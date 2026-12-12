@@ -122,6 +122,15 @@ fn help(key: &str) -> &'static str {
         "serve.prefix_cache" => {
             "Opt-in resident reuse within one authenticated inference listener."
         }
+        "serve.prefix_cache_policy" => {
+            "Original paged model replacement: auto, lru or fifo; not an authorization grant."
+        }
+        "serve.prefix_cache_entries" => {
+            "Auto or 0..=8 checkpoint upper bound; 0 disables retention. Actual admission can be smaller."
+        }
+        "serve.prefix_cache_idle_secs" => {
+            "Lazy idle expiry on cache access or pressure; 0 disables expiry."
+        }
         "ui.mouse" => {
             "Native mouse capture: auto/always on a capable terminal, never disables it; F8 toggles this session."
         }

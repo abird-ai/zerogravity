@@ -126,6 +126,8 @@ fn retain_prefix(
     let Some(cache) = cache.as_mut() else {
         return Ok(());
     };
+    // Retire expired cache-only metadata before admitting a new snapshot.
+    cache.cache.expire_idle();
     let snapshot = match state.session.snapshot() {
         Ok(snapshot) => snapshot,
         Err(crate::Error::Resource(_)) if state.session.supports_cached_continuations() => {
@@ -154,7 +156,14 @@ pub(super) fn reclaim_prefix_slots(
     resident: &ResidentTextModel,
     spans: &[(usize, usize)],
 ) -> crate::Result<bool> {
-    if !resident.supports_cached_continuations() || cache.is_empty() {
+    if !resident.supports_cached_continuations() {
+        return Ok(false);
+    }
+    let expired = cache.expire_idle();
+    if expired.entries != 0 && resident.prefix_pool_fits(spans)? {
+        return Ok(true);
+    }
+    if cache.is_empty() {
         return Ok(false);
     }
     let victims = {
@@ -290,9 +299,9 @@ impl Executor for SourceText {
             sharing,
         );
         let hit = {
-            let cache = model.prefix_cache.lock().map_err(|_| poison())?;
+            let mut cache = model.prefix_cache.lock().map_err(|_| poison())?;
             cache
-                .as_ref()
+                .as_mut()
                 .and_then(|cache| cache.cache.lookup(&compatibility, prior))
         };
         if let Some(hit) = hit {
@@ -915,7 +924,13 @@ impl Executor for SourceText {
                 .lock()
                 .map_err(|_| poison())?
                 .as_ref()
-                .map(|cache| (cache.cache.snapshot(), cache.cache.policy()));
+                .map(|cache| {
+                    (
+                        cache.cache.snapshot(),
+                        cache.cache.policy(),
+                        cache.cache.idle_timeout(),
+                    )
+                });
             // Snapshot the actual prepared owner, not the earlier smart
             // candidate estimate. Alias rows describe shared ownership; they
             // must not be summed as separate reservations.
@@ -958,10 +973,12 @@ impl Executor for SourceText {
                 "preparation": preparation,
             });
             {
+                model_report["prefix_retention"] = serde_json::json!(model.prefix_retention);
                 model_report["prefix_cache"] = prefix_cache
-                    .map(|(cache, policy)| {
+                    .map(|(cache, policy, idle_timeout)| {
                         serde_json::json!({
                             "policy": policy.as_str(),
+                            "idle_secs": idle_timeout.map_or(0, |ttl| ttl.as_secs()),
                             "entries": cache.entries,
                             "weight": cache.weight,
                             "max_entries": cache.max_entries,

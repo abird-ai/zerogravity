@@ -11,6 +11,29 @@ records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
 
+## 12 Dec — explicit bounded retention and expiry
+
+Original native HIP 0.8B/2B,18432/R64/C8/active8,24GiB device,
+16GiB host, page128, raw2063-token prompt. Typed policy/entry upper
+bound/idle timeout resolved by the original cold owner. FIFO4/idle5s
+admits20 complete roots,4942725120B state reserve; Auto8=24 roots,
+5931270144B; disabled=18 roots,4448452608B and no index. Original
+active/candidate reserve unchanged, lazy physical allocation.
+
+| Model | Cold ms | Warm ms | Expired ms | Disabled repeat ms |
+|---|---:|---:|---:|---:|
+| 0.8B | 634.28 | 23.87 | 620.60 | 613.18 |
+| 2B | 1226.09 | 33.32 | 1210.50 | 1201.37 |
+
+First observed SDK token. Warm2048/2063 reused, expired and disabled0;
+exact generated IDs, text, usage and finish. Four-entry cache holds two
+histories; lazy expiry removes elapsed entries on next access. Default
+Auto LRU/FIFO8 churn recheck both models passes. All eight physical
+arms return to sampled VRAM272363520B, KFD0/busy0. Logs X2
+`tmp/zg-prefix-controls-20261212/run.log`. No broad cold/disabled
+throughput comparison or new CUDA/HTTP physical claim. Gate and
+remaining work in serving TODO.
+
 ## 12 Dec — reference-aware pool-pressure retirement
 
 Native HIP direct-page cache, original physical owners. Saturated

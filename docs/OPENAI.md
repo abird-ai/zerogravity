@@ -174,6 +174,57 @@ generation controls, and compare measured effective memory envelopes.
 A utilization fraction is not itself a proof of equal capacity.
 A caller-attested throughput ratio is not an independent parity grant.
 
+### Resident prefix retention
+
+Enable reuse explicitly on an authenticated listener (set
+`ZEROGRAVITY_API_KEY` in the host environment). The listener's trusted
+sharing scope is independent of cold model retention policy. Client
+request fields never authorize shared state.
+
+~~~sh
+zerogravity serve --offline --model local=qwen3.5-0.8b \
+    --backend rocm --numerical native --active-per-worker 8 \
+    --max-context 18432 --max-output 128 --prefix-cache \
+    --prefix-cache-policy lru --prefix-cache-entries 4 \
+    --prefix-cache-idle-secs 300
+~~~
+
+Equivalent typed document settings:
+
+~~~yaml
+serve:
+  prefix_cache: true
+  prefix_cache_policy: lru
+  prefix_cache_entries: 4
+  prefix_cache_idle_secs: 300
+~~~
+
+- Policy: `auto` (native HIP LRU, CUDA FIFO), `lru`, or `fifo`.
+- Entries: `auto` or 0–8 complete checkpoints, not conversations.
+  Positive explicit counts are upper bounds; physical admission may
+  reduce them. Zero disables model retention; the original execution
+  reserve remains. One history may use both a prompt checkpoint and a
+  consumed-continuation checkpoint.
+- Idle seconds: zero disables expiry (default). Positive values expire
+  entries at the next cache lookup, insertion or physical-pressure pass,
+  measured from insertion or successful restore. A cache with no further
+  activity is not periodically swept. FIFO order does not change on a
+  successful hit even when idle expiry is enabled.
+- `--no-prefix-cache` disables listener sharing, not model-owned retention
+  capacity. Model controls are applied on load/reload, not listener start
+  or a document edit to an already loaded model. The actual cache bounds
+  and policy appear in source-model admission diagnostics; idle pool bytes
+  remain charged and reusable until physical retirement. Non-default
+  enabling controls on an ineligible source route refuse rather than
+  silently promise a cache.
+
+SDK original-source loads carry the same typed `PrefixRetention` in
+`QwenServingProfile::prefix_retention`; use `Default::default()` for
+existing Auto behavior. This is a cold load option, not a per-request
+authorization or live policy mutation. The measured native HIP
+direct-paged paths support the practical reference-aware pressure
+mechanism. CUDA retains its independently qualified backing behavior.
+
 ### Ordinary serving benchmarks
 
 Benchmark the same public listener rather than a separate execution

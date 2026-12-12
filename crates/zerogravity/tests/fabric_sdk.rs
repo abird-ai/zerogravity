@@ -47,6 +47,7 @@ fn qwen_cuda_native_runtime(paged: bool) -> Runtime {
         output: 3,
         max_pending: Some(16),
         cohort_width: 0,
+        prefix_retention: Default::default(),
     };
     let load = if paged {
         ModelLoadRequest::QwenCudaWithStatePolicy {
@@ -105,6 +106,7 @@ fn qwen_cuda_context_runtime(model: &str, context: usize, output: usize) -> Runt
         output,
         max_pending: Some(1),
         cohort_width: 0,
+        prefix_retention: Default::default(),
     };
     let request = if std::env::var_os("ZG_QWEN_CUDA_PAGED").is_some() {
         ModelLoadRequest::QwenCudaWithStatePolicy {
@@ -167,6 +169,7 @@ fn qwen_cuda_population_runtime(model: &str) -> Runtime {
                 output: 3,
                 max_pending: Some(128),
                 cohort_width: 0,
+                prefix_retention: Default::default(),
             },
             provider_bytes: 4608 * MIB,
             device_bytes: 5120 * MIB as u64,
@@ -491,6 +494,7 @@ fn qwen_cuda_source_preadmission_refuses_peer_then_retries() {
                 output: 3,
                 max_pending: Some(4),
                 cohort_width: 0,
+                prefix_retention: Default::default(),
             },
         )
     };
@@ -885,6 +889,7 @@ fn qwen_cuda_paged_scoped_http_skips_replay() {
                 output: 1,
                 max_pending: Some(4),
                 cohort_width: 0,
+                prefix_retention: Default::default(),
             },
             provider_bytes: 4608 * MIB,
             device_bytes: 5120 * MIB as u64,
@@ -1011,6 +1016,7 @@ fn canonical_hip_registration_checks_runtime_limits_and_aliases_before_source_io
             output: 2,
             max_pending: Some(1),
             cohort_width: 0,
+            prefix_retention: Default::default(),
         },
     };
     let error = runtime

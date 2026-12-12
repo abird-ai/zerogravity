@@ -65,6 +65,9 @@ fn typed_documents_and_atomic_profile_edits_share_the_same_owner() {
         set("serve.cohort_width", "3"),
         set("serve.cohort_width", "8"),
         set("serve.device_mib", "0"),
+        set("serve.prefix_cache_policy", "unknown"),
+        set("serve.prefix_cache_entries", "9"),
+        set("serve.prefix_cache_idle_secs", "-1"),
         set("run.api_key", "never-persist"),
         set(
             "model",
@@ -93,6 +96,21 @@ fn typed_documents_and_atomic_profile_edits_share_the_same_owner() {
     .serve
     .unwrap();
     assert_eq!((automatic.cohort_width, automatic.device_mib), (None, None));
+    let retention = b"schema: zerogravity.pipeline.v2\nserve: {prefix_cache: true, prefix_cache_policy: fifo, prefix_cache_entries: 4, prefix_cache_idle_secs: 60}\n";
+    let doc = cfg::validate(&path, retention).unwrap().serve.unwrap();
+    assert_eq!(doc.prefix_cache, Some(true));
+    assert_eq!(
+        doc.prefix_retention(),
+        zerogravity::models::PrefixRetention {
+            policy: Some(zerogravity::models::PrefixCachePolicy::Fifo),
+            max_entries: Some(4),
+            idle_secs: 60,
+        }
+    );
+    let automatic = b"schema: zerogravity.pipeline.v2\nserve: {prefix_cache_policy: auto, prefix_cache_entries: auto, prefix_cache_idle_secs: 0}\n";
+    let doc = cfg::validate(&path, automatic).unwrap().serve.unwrap();
+    assert_eq!(doc.prefix_retention(), Default::default());
+
     missing.create(INITIAL.as_bytes()).unwrap();
     #[cfg(windows)]
     let owner = zerogravity_core::windows_filesystem::PrivateOwner::current().unwrap();
@@ -144,6 +162,10 @@ run:
   entrypoint: {model: main}
   backend: cpu
   task: {context: 64, max_tokens: 3}
+serve:
+  prefix_cache_policy: lru
+  prefix_cache_entries: 4
+  prefix_cache_idle_secs: 120
 ui:
   color: never
 downloads:
@@ -156,6 +178,16 @@ downloads:
     let current = ConfigFile::open(path.clone()).unwrap();
     let report = cfg::explain(&path, current.bytes()).unwrap();
     assert_eq!(report["run.task.context"].value.as_u64(), Some(64));
+    assert_eq!(
+        report["serve.prefix_cache_policy"].value.as_str(),
+        Some("lru")
+    );
+    assert_eq!(report["serve.prefix_cache_entries"].value.as_u64(), Some(4));
+    assert_eq!(
+        report["serve.prefix_cache_idle_secs"].value.as_u64(),
+        Some(120)
+    );
+
     assert_eq!(report["serve.max_context"].value.as_u64(), Some(64));
     assert_eq!(
         report["serve.max_context"].origin,

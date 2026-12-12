@@ -28,10 +28,15 @@ pub struct QwenServingProfile {
     /// Use `QwenCudaSmartOverrides::cohort_width = Some(0)` to explicitly force
     /// sequential execution while keeping smart selection enabled for other knobs.
     pub cohort_width: usize,
+    /// Cold retention policy. Authorization is still supplied by a trusted caller.
+    pub prefix_retention: crate::models::PrefixRetention,
 }
 impl QwenServingProfile {
     pub fn validate_base(self) -> Result<(), ServiceError> {
         use crate::qwen35::plan::{FORWARD_SOURCE_MAX_CONTEXT, FORWARD_SOURCE_MIN_CONTEXT};
+        self.prefix_retention
+            .validate()
+            .map_err(ServiceError::inference)?;
         if !(1..=zerogravity_engine::router::MAX_ACTIVE_PER_WORKER).contains(&self.active)
             || !(FORWARD_SOURCE_MIN_CONTEXT..=FORWARD_SOURCE_MAX_CONTEXT).contains(&self.context)
             || self.output == 0
@@ -112,6 +117,7 @@ struct CachedPrefixes {
 struct Model {
     resident: Mutex<Option<Arc<ResidentTextModel>>>,
     prefix_cache: Mutex<Option<CachedPrefixes>>,
+    prefix_retention: crate::models::PrefixRetention,
     source: Arc<Source>,
     tokenizer: Arc<dyn TextTokenizer>,
     max_token_bytes: usize,
@@ -204,6 +210,7 @@ mod tests {
             output: 2,
             max_pending: Some(4),
             cohort_width: 0,
+            prefix_retention: Default::default(),
         };
         let valid = |profile: QwenServingProfile| {
             profile
@@ -288,6 +295,7 @@ mod tests {
             output: 2,
             max_pending: Some(4),
             cohort_width: 0,
+            prefix_retention: Default::default(),
         };
         let load = |profile, page_tokens, max_append_tokens| {
             load::load_router(

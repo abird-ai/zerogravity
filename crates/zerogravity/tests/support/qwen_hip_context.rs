@@ -217,6 +217,7 @@ fn public_source_32k_capacity_refuses_before_native_creation() {
                 output: 3,
                 max_pending: Some(4),
                 cohort_width: 0,
+                prefix_retention: Default::default(),
             },
         })
         .unwrap_err();

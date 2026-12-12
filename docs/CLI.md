@@ -681,6 +681,11 @@ Public serving compatibility and performance qualification are separate work.
 See [original-source GPU serving policy](OPENAI.md#original-source-gpu-serving-policy)
 for automatic physical cohorts, explicit overrides and ROCm memory
 envelopes.
+[Resident prefix retention](OPENAI.md#resident-prefix-retention) uses
+the same typed CLI/config settings in embedded and attached controls.
+Set policy/capacity/idle expiry before loading the model; start/stop
+sharing is a separate listener control. Changes to cold model settings
+require load/reload; changing a running listener does not resize its model.
 The existing [ordinary benchmark client](OPENAI.md#ordinary-serving-benchmarks)
 measures Chat, Responses or raw Completions through this same listener.
 

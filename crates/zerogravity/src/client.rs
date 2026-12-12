@@ -485,7 +485,7 @@ pub enum LoadInput {
     Path(std::path::PathBuf),
     Prepared {
         request: Box<crate::run_policy::Request>,
-        settings: crate::pipelines::ServeDoc,
+        settings: Box<crate::pipelines::ServeDoc>,
         pending_override: Option<Option<usize>>,
     },
 }
@@ -574,7 +574,7 @@ impl LoadBuilder {
                 LoadInput::Prepared { request, settings, pending_override } => {
                     if request.graph.models.len() != 1 { return Err(RuntimeControlError::Service(ServiceError::new(400, "route_set_required", "load accepts one model declaration"))); }
                     let alias = request.graph.models[0].id.clone();
-                    let plan = crate::loading::prepare(*request, settings, pending_override, Arc::clone(cancel), &|_| {})?
+                    let plan = crate::loading::prepare(*request, *settings, pending_override, Arc::clone(cancel), &|_| {})?
                         .ok_or_else(|| ServiceError::new(499, "cancelled", "model preparation was cancelled"))?;
                     plan.load(runtime.control())?;
                     Some(alias)

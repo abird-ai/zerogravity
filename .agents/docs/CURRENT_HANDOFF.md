@@ -14,6 +14,21 @@ no trust change. This handoff preserves all earlier documents and
 chronological evidence; the entries below are historical snapshots,
 not instructions to redo their completed work.
 
+# 12 Dec — typed cold retention controls
+
+Live [serving TODO](../plans/serving-and-speculation/TODO.md#12-dec--typed-cold-retention-controls-third-slice)
+records the new checkpoint, gate status and remaining qualification.
+Shared typed model-load policy/entry limit/idle expiry through SDK,
+canonical CLI, YAML and configuration editor; listener authorization
+remains independent. Zero retention preserves original execution
+reserve; explicit positive limits are upper bounds. Lazy monotonic
+expiry never resurrects a removed owner. Eight ordinary native HIP
+0.8B/2B arms pass on X2, exact outputs and original idle VRAM restored.
+Previous pressure witnesses do not need to be repeated merely to recover
+the workspace gate. Next implement listener stop/reload producer
+retirement, then scope purge, preserving other sessions. No radix/tier
+work yet; no kernel changes or push.
+
 # 12 Dec — actual pool-pressure retirement
 
 Current [serving TODO](../plans/serving-and-speculation/TODO.md#12-dec--actual-pool-pressure-retirement-second-slice)

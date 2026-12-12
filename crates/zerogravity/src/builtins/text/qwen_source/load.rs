@@ -27,6 +27,16 @@ pub(crate) enum SourceBackend {
 }
 impl SourceBackend {
     fn validate(self, profile: QwenServingProfile) -> Result<(), ServiceError> {
+        #[cfg(all(feature = "model-qwen35", feature = "hip"))]
+        if matches!(self, Self::Hip(_, contract) if contract != NumericalContract::HipRocBlasBf16MixedV2)
+            && profile.prefix_retention.requires_cache()
+        {
+            return Err(ServiceError::new(
+                400,
+                "prefix_retention_unsupported",
+                "explicit ROCm prefix retention requires native numerical execution",
+            ));
+        }
         if self.contract() != NumericalContract::HipRocBlasBf16MixedV2
             && profile.output > crate::run_policy::STANDARD_SERVING_OUTPUT_TOKENS
         {
@@ -519,32 +529,6 @@ pub(crate) fn load_router(
     backend: SourceBackend,
     _operational: &crate::operational::Log,
 ) -> Result<Router, ServiceError> {
-    load_router_with_prefix_policy(
-        aliases,
-        cache,
-        snapshot,
-        profile,
-        backend,
-        _operational,
-        if cfg!(feature = "hip") && backend.contract() == NumericalContract::HipRocBlasBf16MixedV2 {
-            zerogravity_engine::state_cache::PrefixCachePolicy::Lru
-        } else {
-            zerogravity_engine::state_cache::PrefixCachePolicy::Fifo
-        },
-    )
-}
-
-// Replacement is a model-owned policy, not a request-provided authorization
-// scope. Keep FIFO available at the same capacity for the physical comparison.
-fn load_router_with_prefix_policy(
-    aliases: Vec<String>,
-    cache: CacheOptions,
-    snapshot: String,
-    profile: QwenServingProfile,
-    backend: SourceBackend,
-    _operational: &crate::operational::Log,
-    prefix_policy: zerogravity_engine::state_cache::PrefixCachePolicy,
-) -> Result<Router, ServiceError> {
     #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
     let (profile, backend) = normalize_cuda_smart_input(profile, backend);
     backend.validate(profile)?;
@@ -664,6 +648,23 @@ fn load_router_with_prefix_policy(
             .and_then(|a| a.retained_prefix_capacity())
             .map(|entries| (entries, profile.context * entries)),
     };
+    let retention = profile.prefix_retention;
+    let prefix_policy = retention.policy.unwrap_or(if hip_fill {
+        crate::models::PrefixCachePolicy::Lru
+    } else {
+        crate::models::PrefixCachePolicy::Fifo
+    });
+    if cache_bounds.is_none() && retention.requires_cache() {
+        return Err(ServiceError::new(
+            400,
+            "prefix_retention_unsupported",
+            "explicit prefix retention requires selected paged source execution",
+        ));
+    }
+    let cache_bounds = cache_bounds.and_then(|(admitted, weight)| {
+        let entries = retention.entry_bound(admitted);
+        (entries != 0).then_some((entries, weight.min(profile.context * entries)))
+    });
     let prefix_cache = if let Some((max_entries, max_weight)) = cache_bounds {
         // Bound retained token history plus the incoming assembled history.
         let bytes = TextPrefixCache::storage_bytes(
@@ -678,11 +679,16 @@ fn load_router_with_prefix_policy(
             bytes as u64,
         ) {
             Ok(storage) => Some(CachedPrefixes {
-                cache: TextPrefixCache::with_policy(max_entries, max_weight, prefix_policy)
-                    .map_err(ServiceError::inference)?,
+                cache: TextPrefixCache::with_idle_timeout(
+                    max_entries,
+                    max_weight,
+                    prefix_policy,
+                    retention.idle_timeout(),
+                )
+                .map_err(ServiceError::inference)?,
                 _storage: storage,
             }),
-            Err(error) if hip_fill && error.status == 503 => None,
+            Err(error) if hip_fill && !retention.requires_cache() && error.status == 503 => None,
             Err(error) => return Err(error),
         }
     } else {
@@ -714,7 +720,9 @@ fn load_router_with_prefix_policy(
     };
     #[cfg(not(all(feature = "model-qwen35", feature = "hip")))]
     let resident = prepare()?;
-    if (!hip_fill && resident.supports_shared_prefix() != prefix_cache.is_some())
+    if (!hip_fill
+        && retention.max_entries != Some(0)
+        && resident.supports_shared_prefix() != prefix_cache.is_some())
         || (prefix_cache.is_some() && !resident.supports_shared_prefix())
     {
         // No new cache allocation after the physical owner is prepared.
@@ -729,6 +737,7 @@ fn load_router_with_prefix_policy(
     let model = Arc::new(Model {
         resident: Mutex::new(Some(resident)),
         prefix_cache: Mutex::new(prefix_cache),
+        prefix_retention: retention,
         source,
         tokenizer,
         max_token_bytes,
@@ -881,7 +890,13 @@ fn open_source_for_serving(
                     profile.cohort_width,
                     budget,
                     state,
-                    8, // Auto: at most four prompt/continuation pairs; shrink to fit.
+                    // Preserve the original two-root execution envelope even
+                    // when the logical cache is disabled or capped at one.
+                    profile
+                        .prefix_retention
+                        .max_entries
+                        .unwrap_or(crate::models::PrefixRetention::MAX_EXPLICIT_ENTRIES)
+                        .max(2),
                     None,
                 )
             };
@@ -2876,6 +2891,7 @@ mod cuda_paged_tests {
                 output: 1,
                 max_pending: Some(4),
                 cohort_width: 0,
+                prefix_retention: Default::default(),
             },
             SourceBackend::Cuda {
                 provider_bytes: PROVIDER_BYTES,
@@ -3007,6 +3023,7 @@ mod cuda_paged_tests {
                 output: 1,
                 max_pending: Some(2),
                 cohort_width: 0,
+                prefix_retention: Default::default(),
             },
             SourceBackend::Cuda {
                 provider_bytes: PROVIDER_BYTES,

@@ -190,6 +190,7 @@ fn public_completion_cancellation_and_retirement() {
                 output: 3,
                 max_pending: Some(4),
                 cohort_width: 0,
+                prefix_retention: Default::default(),
             },
             provider_bytes: if streamed { 512 * MIB } else { 4608 * MIB },
             device_bytes: 5120 * MIB as u64,

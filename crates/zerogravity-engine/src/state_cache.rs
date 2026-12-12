@@ -10,6 +10,7 @@ use std::{
     collections::VecDeque,
     num::{NonZeroU64, NonZeroUsize},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 /// Explicit authorization domain for cross-request prefix reuse.
@@ -75,6 +76,7 @@ struct PrefixEntry<U, T, K> {
     units: Arc<[U]>,
     payload: Arc<T>,
     weight: usize,
+    last_used: Option<Instant>,
 }
 
 /// One immutable cache hit. frontier is the number of matched semantic units.
@@ -176,7 +178,8 @@ fn gcd(mut left: usize, mut right: usize) -> usize {
 }
 
 /// Replacement policy for a bounded semantic cache, not a physical allocator.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum PrefixCachePolicy {
     Fifo,
     #[default]
@@ -188,6 +191,44 @@ impl PrefixCachePolicy {
             Self::Fifo => "fifo",
             Self::Lru => "lru",
         }
+    }
+}
+
+/// Cold model-owned controls. None selects the backend's existing Auto policy;
+/// a positive entry count is an upper bound, not guaranteed physical capacity.
+/// Zero disables retention. Idle seconds zero disables expiry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct PrefixRetention {
+    pub policy: Option<PrefixCachePolicy>,
+    pub max_entries: Option<usize>,
+    pub idle_secs: u64,
+}
+impl PrefixRetention {
+    pub const MAX_EXPLICIT_ENTRIES: usize = 8;
+
+    pub fn validate(self) -> Result<()> {
+        if self
+            .max_entries
+            .is_some_and(|n| n > Self::MAX_EXPLICIT_ENTRIES)
+        {
+            return Err(Error::InvalidInput(
+                "prefix cache entries must be auto or 0..=8".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn requires_cache(self) -> bool {
+        self.max_entries != Some(0)
+            && (self.policy.is_some() || self.max_entries.is_some() || self.idle_secs != 0)
+    }
+
+    pub fn entry_bound(self, admitted: usize) -> usize {
+        self.max_entries.map_or(admitted, |n| n.min(admitted))
+    }
+
+    pub fn idle_timeout(self) -> Option<Duration> {
+        (self.idle_secs != 0).then(|| Duration::from_secs(self.idle_secs))
     }
 }
 
@@ -203,6 +244,7 @@ pub struct PrefixCache<U, T, K> {
     max_weight: usize,
     weight: usize,
     policy: PrefixCachePolicy,
+    idle_timeout: Option<Duration>,
 }
 
 impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
@@ -236,6 +278,15 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
         max_weight: usize,
         policy: PrefixCachePolicy,
     ) -> Result<Self> {
+        Self::with_idle_timeout(max_entries, max_weight, policy, None)
+    }
+
+    pub fn with_idle_timeout(
+        max_entries: usize,
+        max_weight: usize,
+        policy: PrefixCachePolicy,
+        idle_timeout: Option<Duration>,
+    ) -> Result<Self> {
         if max_entries == 0 || max_weight == 0 {
             return Err(Error::Limit(
                 "prefix cache requires positive entry and weight bounds".into(),
@@ -247,7 +298,39 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
             max_weight,
             weight: 0,
             policy,
+            idle_timeout: idle_timeout.filter(|duration| !duration.is_zero()),
         })
+    }
+
+    pub fn idle_timeout(&self) -> Option<Duration> {
+        self.idle_timeout
+    }
+
+    /// Lazy, bounded expiry on cache access or physical pressure. No clock
+    /// reads when disabled, and no periodic thread or per-token sweep.
+    pub fn expire_idle(&mut self) -> PrefixCacheEviction {
+        match self.idle_timeout {
+            Some(timeout) => self.expire_at(Instant::now(), timeout),
+            None => PrefixCacheEviction::default(),
+        }
+    }
+
+    fn expire_at(&mut self, now: Instant, timeout: Duration) -> PrefixCacheEviction {
+        let mut eviction = PrefixCacheEviction::default();
+        self.entries.retain(|entry| {
+            if entry
+                .last_used
+                .is_some_and(|used| now.saturating_duration_since(used) >= timeout)
+            {
+                eviction.entries += 1;
+                eviction.weight += entry.weight;
+                false
+            } else {
+                true
+            }
+        });
+        self.weight -= eviction.weight;
+        eviction
     }
 
     pub fn policy(&self) -> PrefixCachePolicy {
@@ -288,6 +371,7 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
             ));
         }
 
+        self.expire_idle();
         if let Some(index) = self
             .entries
             .iter()
@@ -328,15 +412,17 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
             units,
             payload,
             weight,
+            last_used: self.idle_timeout.map(|_| Instant::now()),
         });
         Ok(())
     }
 
     pub fn lookup(
-        &self,
+        &mut self,
         compatibility: &PrefixCompatibility<K>,
         request: &[U],
     ) -> Option<PrefixHit<T>> {
+        self.expire_idle();
         let mut best = None::<&PrefixEntry<U, T, K>>;
         for entry in self.entries.iter().rev() {
             if &entry.compatibility != compatibility
@@ -364,17 +450,21 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
         request: &[U],
         hit: &PrefixHit<T>,
     ) {
-        if self.policy != PrefixCachePolicy::Lru {
+        if self.policy != PrefixCachePolicy::Lru && self.idle_timeout.is_none() {
             return;
         }
+        self.expire_idle();
         if let Some(index) = self.entries.iter().position(|entry| {
             &entry.compatibility == compatibility
                 && entry.units.len() == hit.frontier
                 && request.starts_with(&entry.units)
                 && Arc::ptr_eq(&entry.payload, &hit.payload)
         }) {
-            let entry = self.entries.remove(index).expect("retained prefix index");
-            self.entries.push_back(entry);
+            self.entries[index].last_used = self.idle_timeout.map(|_| Instant::now());
+            if self.policy == PrefixCachePolicy::Lru {
+                let entry = self.entries.remove(index).expect("retained prefix index");
+                self.entries.push_back(entry);
+            }
         }
     }
 
@@ -572,6 +662,54 @@ mod tests {
                 .unwrap();
             assert!(cache.lookup(&key, &[1]).is_none());
             assert_eq!(cache.weight(), 10);
+        }
+    }
+
+    #[test]
+    fn idle_expiry_uses_successful_reuse_without_changing_fifo_order() {
+        let key = compatibility(SourceIdentity::for_new_allocation().unwrap(), 20);
+        let ttl = Duration::from_secs(60);
+        for policy in [PrefixCachePolicy::Fifo, PrefixCachePolicy::Lru] {
+            let mut cache = PrefixCache::with_idle_timeout(3, 10, policy, Some(ttl)).unwrap();
+            for token in 1..=3u32 {
+                cache
+                    .insert(key, Arc::from([token]), Arc::new(token), 1)
+                    .unwrap();
+            }
+            let old = Instant::now() - Duration::from_secs(45);
+            for entry in &mut cache.entries {
+                entry.last_used = Some(old);
+            }
+            let retained = cache.lookup(&key, &[1]).unwrap();
+            let unread = cache.lookup(&key, &[2]).unwrap();
+            cache.record_reuse(&key, &[1], &retained);
+            assert_eq!(
+                cache.payloads().map(|p| **p).collect::<Vec<_>>(),
+                if policy == PrefixCachePolicy::Fifo {
+                    vec![1, 2, 3]
+                } else {
+                    vec![2, 3, 1]
+                }
+            );
+            let removed = cache.expire_at(old + ttl, ttl);
+            assert_eq!(
+                removed,
+                PrefixCacheEviction {
+                    entries: 2,
+                    weight: 2
+                }
+            );
+            assert!(cache.lookup(&key, &[2]).is_none());
+            assert_eq!(*unread.payload, 2);
+            cache.record_reuse(&key, &[2], &unread);
+            assert_eq!(cache.len(), 1);
+            assert_eq!(cache.weight(), 1);
+            // Lookup must exclude and retire elapsed entries, not merely
+            // rely on a periodic cleanup. An escaped payload remains valid.
+            cache.entries[0].last_used = Some(Instant::now() - ttl);
+            assert!(cache.lookup(&key, &[1]).is_none());
+            assert_eq!(*retained.payload, 1);
+            assert!(cache.is_empty());
         }
     }
 

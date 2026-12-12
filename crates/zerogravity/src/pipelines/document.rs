@@ -279,6 +279,40 @@ pub struct ServeDoc {
     pub enable_error_details: Option<bool>,
     /// Opt in to one authenticated listener's resident prefix sharing.
     pub prefix_cache: Option<bool>,
+    /// Model-owned replacement policy, separate from listener authorization.
+    #[serde(default, deserialize_with = "auto_prefix_policy")]
+    pub prefix_cache_policy: Option<crate::models::PrefixCachePolicy>,
+    /// Upper bound; zero disables retention, auto follows actual admission.
+    #[serde(default, deserialize_with = "auto_usize")]
+    pub prefix_cache_entries: Option<usize>,
+    /// Lazy idle expiry; zero (default) disables expiry.
+    pub prefix_cache_idle_secs: Option<u64>,
+}
+impl ServeDoc {
+    pub fn prefix_retention(&self) -> crate::models::PrefixRetention {
+        crate::models::PrefixRetention {
+            policy: self.prefix_cache_policy,
+            max_entries: self.prefix_cache_entries,
+            idle_secs: self.prefix_cache_idle_secs.unwrap_or(0),
+        }
+    }
+}
+
+fn auto_prefix_policy<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<crate::models::PrefixCachePolicy>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    enum Choice {
+        Auto,
+        Fifo,
+        Lru,
+    }
+    Ok(match Option::<Choice>::deserialize(deserializer)? {
+        None | Some(Choice::Auto) => None,
+        Some(Choice::Fifo) => Some(crate::models::PrefixCachePolicy::Fifo),
+        Some(Choice::Lru) => Some(crate::models::PrefixCachePolicy::Lru),
+    })
 }
 
 fn auto_usize<'de, D: serde::Deserializer<'de>>(

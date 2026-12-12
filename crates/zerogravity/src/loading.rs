@@ -484,6 +484,7 @@ fn prepare_routes(
                 output: request.task.max_tokens,
                 max_pending: pending,
                 cohort_width: 0,
+                prefix_retention: settings.prefix_retention(),
             };
             profile.validate_base()?;
             let target = crate::models::qwen_target_for_snapshot(&digest).expect("approved digest");
@@ -584,6 +585,11 @@ fn prepare_routes(
         }
     }
 
+    if settings.prefix_retention().requires_cache() {
+        return Err(invalid(
+            "explicit prefix retention requires an eligible original paged GPU source",
+        ));
+    }
     if settings.cohort_width.is_some() || settings.device_mib.is_some() {
         return Err(invalid(
             "canonical CPU GGUF serving does not accept GPU cohort/device limits",

@@ -39,6 +39,8 @@ struct Parsed {
     pending: Option<Option<usize>>,
     cohort: Option<Option<usize>>,
     device_mib: Option<Option<usize>>,
+    prefix_policy: Option<Option<zerogravity::models::PrefixCachePolicy>>,
+    prefix_entries: Option<Option<usize>>,
     file: Option<String>,
     profile: Option<String>,
     pull: bool,
@@ -159,6 +161,32 @@ impl Invocation {
                     } else {
                         Some(parse_usize(value, flag)?)
                     });
+                }
+                "--prefix-cache-policy" => {
+                    use zerogravity::models::PrefixCachePolicy;
+                    p.prefix_policy = Some(match value {
+                        "auto" => None,
+                        "fifo" => Some(PrefixCachePolicy::Fifo),
+                        "lru" => Some(PrefixCachePolicy::Lru),
+                        _ => return Err(invalid("prefix cache policy must be auto, fifo or lru")),
+                    });
+                    p.canonical = true;
+                }
+                "--prefix-cache-entries" => {
+                    p.prefix_entries = Some(if value == "auto" {
+                        None
+                    } else {
+                        Some(parse_usize(value, flag)?)
+                    });
+                    p.canonical = true;
+                }
+                "--prefix-cache-idle-secs" => {
+                    p.settings.prefix_cache_idle_secs = Some(
+                        value
+                            .parse::<u64>()
+                            .map_err(|_| invalid("invalid prefix cache idle seconds"))?,
+                    );
+                    p.canonical = true;
                 }
                 "--max-context" => p.overrides.task.context = Some(parse_usize(value, flag)?),
                 "--max-output" => p.overrides.task.max_tokens = Some(parse_usize(value, flag)?),
@@ -291,8 +319,11 @@ impl Invocation {
             response_mib,
             enable_per_request_metrics,
             enable_error_details,
-            prefix_cache
+            prefix_cache,
+            prefix_cache_idle_secs
         );
+        settings.prefix_cache_policy = p.prefix_policy.unwrap_or(settings.prefix_cache_policy);
+        settings.prefix_cache_entries = p.prefix_entries.unwrap_or(settings.prefix_cache_entries);
         settings.cohort_width = p.cohort.unwrap_or(settings.cohort_width);
         settings.device_mib = p.device_mib.unwrap_or(settings.device_mib);
         zerogravity::configuration::validate_serving_capacity(&settings).map_err(core)?;
@@ -397,6 +428,9 @@ serve:
   max_context: 64
   max_output: 256
   max_pending_requests: 3
+  prefix_cache_policy: fifo
+  prefix_cache_entries: 4
+  prefix_cache_idle_secs: 60
 "#,
             )
             .unwrap();
@@ -418,6 +452,37 @@ serve:
             assert_eq!(doc.request.headroom, Headroom::Bytes(0));
             assert_eq!(doc.settings.workers, Some(1));
             assert_eq!(doc.settings.max_pending_requests, Some(3));
+            assert_eq!(
+                doc.settings.prefix_retention(),
+                zerogravity::models::PrefixRetention {
+                    policy: Some(zerogravity::models::PrefixCachePolicy::Fifo),
+                    max_entries: Some(4),
+                    idle_secs: 60,
+                }
+            );
+            let Invocation::Canonical(retention) = parse(&[
+                "--config",
+                path,
+                "--prefix-cache-policy",
+                "auto",
+                "--prefix-cache-entries",
+                "0",
+                "--prefix-cache-idle-secs",
+                "0",
+            ])
+            .unwrap() else {
+                panic!("retention overrides")
+            };
+            assert_eq!(
+                retention.settings.prefix_retention(),
+                zerogravity::models::PrefixRetention {
+                    policy: None,
+                    max_entries: Some(0),
+                    idle_secs: 0,
+                }
+            );
+            assert!(parse(&["by-name:tiny", "--prefix-cache-entries", "9"]).is_err());
+            assert!(parse(&["by-name:tiny", "--prefix-cache-policy", "unknown"]).is_err());
             let Invocation::Canonical(native) = parse(&[
                 "--config",
                 path,

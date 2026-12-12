@@ -125,6 +125,7 @@ pub(super) fn run(
             output: request.task.max_tokens,
             max_pending: Some(1),
             cohort_width: 0,
+            prefix_retention: Default::default(),
         };
         let load = load_request(
             &request,

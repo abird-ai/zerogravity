@@ -356,6 +356,8 @@ These are ordered end-to-end milestones, not separate gates for helpers.
   L5 `tmp/zg-retention-pressure-20261212/{source-gpu,final-assembled-gate}.log`.
   Do not infer complete new gate acceptance from previous13/13 coverage;
   no rerun of the passed physical arms needed.
+- Recovery on unchanged `365c73cc`: cpu, sdk, cache, references, cpu-product, serving, native-protocol, native-ui, acquisition, portable-release, tooling passed. All13 workspace phases now covered across the recorded runs.
+  L5 `tmp/zg-prefix-controls-20261212/gate-recovery.log`.
 - Next: public typed policy/capacity controls and optional idle expiry;
   listener stop/reload drains old scoped producers then clears their
   retention; additional disabled/cold performance and provider/context
@@ -371,6 +373,67 @@ These are ordered end-to-end milestones, not separate gates for helpers.
   reload and continued unrelated work. Keep milestone2 open; broader
   global idle trim and GPU/RAM/SSD residency remain later work. No kernel
   changes or push.
+
+#### 12 Dec — typed cold retention controls (third slice)
+
+- Shared `PrefixRetention` in model load profile; same typed values
+  projected through canonical CLI/YAML and config editor. Policy Auto
+  keeps native direct HIP LRU and CUDA FIFO; explicit LRU/FIFO available
+  on a selected paged source. `prefix_cache_entries` Auto or0..8
+  is an upper bound, not a guaranteed admission. Zero disables model
+  retention, preserves the original2*active+2 execution envelope.
+  CUDA keeps original physical inventory; cap restricts retained entries.
+  Explicit positive settings on ineligible routes refuse. Preserve
+  direct-run Auto behavior for persistent model owners.
+- Independent listener authorization remains `prefix_cache` (default off,
+  authenticated opt-in). No per-request policy or authorization from
+  content. Model settings apply at load/reload, not live listener start.
+  `prefix_cache_idle_secs` zero off; positive lazy expiry on lookup,
+  insertion or physical pressure, not an idle timer. Use monotonic
+  insertion/successful-restore time. FIFO hit refreshes the timeout,
+  not replacement order. Old/replaced/expired snapshots never
+  resurrect; external physical readers remain valid. No clock reads
+  when expiry disabled. Diagnostic prefix_cache is applied policy,
+  entries/weight and expiry; prefix_retention records requested values.
+- Public SDK `QwenServingProfile` now has a required
+  `prefix_retention: PrefixRetention` field; existing callers use
+  Default::default(). Explicit bounded policy 0..8 preserves the
+  existing larger CUDA Auto bound. Read-only cache inventory can
+  include elapsed entries until the next lazy maintenance operation.
+  CLI/docs describe cold settings and separate sharing.
+- X2 original 0.8B/2B BF16,18432/R64/C8/active8,24GiB device,
+  16GiB host, page128. Explicit FIFO4/idle5s admits20 roots,
+  state reserve4942725120B; Auto8 gives24/5931270144B;
+  disabled gives18/4448452608B and no cache. Same input2063:
+  cold/warm/expired first observed SDK token ms
+  0.8B634.28/23.87/620.60; 2B1226.09/33.32/1210.50.
+  Warm2048 reused, expired0, exact generated IDs/text/usage/finish.
+  Disabled cold/repeat633.41/613.18ms and1239.62/1201.37ms,
+  both zero reuse, exact. Two histories fill four entries; post-expiry
+  only new two checkpoints remain. Old Auto8 LRU/FIFO churn and
+  concurrent-reader regressions both models pass; oldest replay
+  LRU24.53/33.65ms vs FIFO615.35/1203.04ms. All eight physical
+  arms retire to sampled272363520B, KFD0/busy0. X2 logs
+  `tmp/zg-prefix-controls-20261212/run.log`.
+- Final source: original21 Rust files match L5-authored tested overlay;
+  cold client LoadInput::Prepared settings boxed after L5 Clippy size check.
+  X2 seven cache tests, configuration integration, canonical CLI parse
+  and HIP-only all-test-target compile pass; final source gate also passes.
+  Broader X2 desktop Clippy blocked by uncached offline async-stream;
+  no dependency downloads. L5 final checks passed: source, default strict CLI Clippy.
+  Not completed in L5 final gate: CUDA-only serving/acquisition test compile, minimal serving CLI parsing.
+  L5 `tmp/zg-prefix-controls-20261212/final-gate.log`; X2
+  `control-checks-recovery.log` and `source-check.log` in same directory.
+  Full new workspace gate remains open; do not rerun successful physical
+  arms just to recover compilation/test coverage. Prior365c73cc gate13/13
+  recovered on unchanged source (portable build interrupted, then resumed).
+- Scope of measurement: actual ordinary source loader/SDK worker,
+  not new end-to-end HTTP listener tests or new CUDA physical tests.
+  No pressure frequency, broad cold performance or kernel claim.
+- Next listener stop/reload and scoped producer lifetime, including
+  real HTTP/Responses/Realtime routes, preserving unrelated sessions;
+  existing pressure-based qualification remains valid. No radix/tier
+  work until practical milestones close.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.

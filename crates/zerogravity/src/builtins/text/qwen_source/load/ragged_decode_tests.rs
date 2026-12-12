@@ -1418,16 +1418,38 @@ fn native_hip_shared_prefix_fork_matches_replay() {
 #[test]
 #[ignore = "approved original HIP source; scoped concurrent prefix ownership and eviction"]
 fn native_hip_scoped_prefix_pressure() {
-    qualify_native_hip_retention(zerogravity_engine::state_cache::PrefixCachePolicy::Lru);
+    qualify_native_hip_retention(crate::models::PrefixRetention::default());
 }
 
 #[test]
 #[ignore = "approved original HIP source; equal-budget FIFO retention control"]
 fn native_hip_fifo_retention() {
-    qualify_native_hip_retention(zerogravity_engine::state_cache::PrefixCachePolicy::Fifo);
+    qualify_native_hip_retention(crate::models::PrefixRetention {
+        policy: Some(crate::models::PrefixCachePolicy::Fifo),
+        ..Default::default()
+    });
 }
 
-fn qualify_native_hip_retention(policy: zerogravity_engine::state_cache::PrefixCachePolicy) {
+#[test]
+#[ignore = "approved original HIP source; explicit bound and idle expiry"]
+fn native_hip_bounded_expiring_retention() {
+    qualify_native_hip_retention(crate::models::PrefixRetention {
+        max_entries: Some(4),
+        policy: Some(crate::models::PrefixCachePolicy::Fifo),
+        idle_secs: 5,
+    });
+}
+
+#[test]
+#[ignore = "approved original HIP source; disabled retention preserves exact execution"]
+fn native_hip_disabled_retention() {
+    qualify_native_hip_retention(crate::models::PrefixRetention {
+        max_entries: Some(0),
+        ..Default::default()
+    });
+}
+
+fn qualify_native_hip_retention(retention: crate::models::PrefixRetention) {
     use std::time::{Duration, Instant};
     use zerogravity_engine::{
         router::{Request, RequestEvents, ResponseEvent, TokenMetricsRequest},
@@ -1437,7 +1459,7 @@ fn qualify_native_hip_retention(policy: zerogravity_engine::state_cache::PrefixC
         crate::gpu::register_hiprtc_worker(std::path::Path::new(&worker)).unwrap();
     }
     let snapshot = std::env::var("ZG_QWEN_SOURCE_SNAPSHOT").unwrap();
-    let mut router = load_router_with_prefix_policy(
+    let mut router = load_router(
         vec!["source".into()],
         CacheOptions::new(None, 96 * 1024 * 1024 * 1024),
         snapshot,
@@ -1447,13 +1469,13 @@ fn qualify_native_hip_retention(policy: zerogravity_engine::state_cache::PrefixC
             output: 128,
             max_pending: Some(16),
             cohort_width: 8,
+            prefix_retention: retention,
         },
         SourceBackend::Hip(
             crate::gpu::HipSourceBudget::new(24 * 1024 * 1024 * 1024).unwrap(),
             NumericalContract::HipRocBlasBf16MixedV2,
         ),
         &crate::operational::Log::default(),
-        policy,
     )
     .unwrap();
     let corpus: serde_json::Value = serde_json::from_slice(
@@ -1565,16 +1587,20 @@ fn qualify_native_hip_retention(policy: zerogravity_engine::state_cache::PrefixC
     };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let initial = report(&router);
-        let capacity = initial["prefix_cache"]["max_entries"].as_u64().unwrap() as usize;
-        assert_eq!(initial["prefix_cache"]["policy"], policy.as_str());
-        assert_eq!(
-            capacity, 8,
-            "normal 24GiB profile must retain several histories"
-        );
+        assert_eq!(initial["prefix_retention"], serde_json::json!(retention));
+        let policy = retention.policy.unwrap_or(PrefixCachePolicy::Lru);
+        let capacity = initial["prefix_cache"]["max_entries"].as_u64().unwrap_or(0) as usize;
+        assert_eq!(capacity, retention.max_entries.unwrap_or(8));
+        if capacity != 0 {
+            assert_eq!(initial["prefix_cache"]["policy"], policy.as_str());
+            assert_eq!(initial["prefix_cache"]["idle_secs"], retention.idle_secs);
+        } else {
+            assert!(initial["prefix_cache"].is_null());
+        }
         let fit = &initial["preparation"];
         let roots = fit["root_count"].as_u64().unwrap();
         let root_bytes = fit["root_bytes"].as_u64().unwrap();
-        assert_eq!(roots, 16 + capacity as u64);
+        assert_eq!(roots, 16 + capacity.max(2) as u64);
         assert_eq!(fit["state_reserve_bytes"], roots * root_bytes);
         assert_eq!(initial["paged_pool"]["max_vector_sets"], roots);
         let pool_bytes = initial["paged_pool"]["max_pages"].as_u64().unwrap()
@@ -1585,6 +1611,49 @@ fn qualify_native_hip_retention(policy: zerogravity_engine::state_cache::PrefixC
             fit["model_required_bytes"].as_u64().unwrap()
                 <= fit["admitted_model_capacity_bytes"].as_u64().unwrap()
         );
+        if retention.max_entries.is_some() {
+            let scope = PrefixSharingScope::fresh().unwrap();
+            let cold = run(&router, scope, prompt);
+            let warm = run(&router, scope, prompt);
+            assert_eq!(cold.cached, 0);
+            warm.assert_same(&cold);
+            if capacity == 0 {
+                assert_eq!(warm.cached, 0);
+                assert!(report(&router)["prefix_cache"].is_null());
+                assert_eq!(occupied(&router), 0);
+                eprintln!(
+                    "HIP_PREFIX_DISABLED_PASS roots={roots} state_reserve={} cold_ms={:?} repeat_ms={:?} exact=true",
+                    fit["state_reserve_bytes"], cold.ttft_ms, warm.ttft_ms
+                );
+            } else {
+                assert_eq!(warm.cached, 2048);
+                let second = run(&router, scope, histories[1]);
+                assert_eq!(second.cached, 0);
+                assert_eq!(report(&router)["prefix_cache"]["entries"], capacity);
+                // Lazy expiry: no timer; old entries become ineligible at
+                // the next cache access. Recompute with the original state.
+                std::thread::sleep(
+                    Duration::from_secs(retention.idle_secs) + Duration::from_millis(100),
+                );
+                let expired = run(&router, scope, prompt);
+                assert_eq!(expired.cached, 0);
+                expired.assert_same(&cold);
+                assert_eq!(report(&router)["prefix_cache"]["entries"], 2);
+                router.invalidate_prefix_scope(scope).unwrap();
+                assert_eq!(occupied(&router), 0);
+                eprintln!(
+                    "HIP_PREFIX_CONTROLS_PASS policy={} entries={capacity} idle_secs={} roots={roots} state_reserve={} cold_ms={:?} warm_ms={:?} expired_ms={:?} warm_cached={} expired_cached=0 exact=true",
+                    policy.as_str(),
+                    retention.idle_secs,
+                    fit["state_reserve_bytes"],
+                    cold.ttft_ms,
+                    warm.ttft_ms,
+                    expired.ttft_ms,
+                    warm.cached
+                );
+            }
+            return;
+        }
         if policy == PrefixCachePolicy::Lru {
             let a = PrefixSharingScope::fresh().unwrap();
             let b = PrefixSharingScope::fresh().unwrap();
