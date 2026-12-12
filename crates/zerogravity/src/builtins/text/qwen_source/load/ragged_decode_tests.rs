@@ -1136,10 +1136,8 @@ fn native_hip_shared_prefix_fork_matches_replay() {
                 a.logits.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
                 b.logits.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
             );
-            assert_eq!(
-                domains(&fork, 144, &plan).await,
-                domains(&replay, 144, &plan).await
-            );
+            let expected_suffix = domains(&fork, 144, &plan).await;
+            assert_eq!(expected_suffix, domains(&replay, 144, &plan).await);
             drop((a, b, replay));
             let mut sibling = model.session().await.unwrap();
             sibling.fork_shared_prefix(&cached).unwrap();
@@ -1148,6 +1146,262 @@ fn native_hip_shared_prefix_fork_matches_replay() {
             let pools = model.paged_pool_snapshot().unwrap().unwrap();
             assert_eq!(pools.allocated_pages, pools.idle_pages);
             assert_eq!(pools.vector_allocated_sets, pools.vector_idle_sets);
+
+            // Deliberately hold all six real vector sets in the original
+            // 512-token diagnostic model. Ordinary serving reserves active/
+            // candidate credit, so don't manufacture normal serving pressure.
+            use zerogravity_engine::state_cache::{PrefixCompatibility, PrefixSharingScope};
+            let cache_bytes = TextPrefixCache::storage_bytes(8, 9 * 512).unwrap();
+            let _storage = parts
+                .source
+                .plan
+                .source()
+                .reserve_workspace(cache_bytes)
+                .unwrap();
+            let mut cache = TextPrefixCache::new(8, 8 * 512).unwrap();
+            let scope = PrefixSharingScope::fresh().unwrap();
+            let mut active = model.session().await.unwrap();
+            prefix(&mut active, &plan, &ids).await;
+            let active_key = PrefixCompatibility::new(active.state_identity().unwrap(), scope);
+            cache
+                .insert(
+                    active_key,
+                    Arc::from(&ids[..127]),
+                    Arc::new(active.snapshot().unwrap()),
+                    127,
+                )
+                .unwrap();
+            // Two independent cache-owned snapshot handles of one actual root;
+            // neither alone can free its shared vector set or KV pages.
+            let mut producer = model.session().await.unwrap();
+            prefix(&mut producer, &plan, &ids[144..]).await;
+            let shared_key = PrefixCompatibility::new(producer.state_identity().unwrap(), scope);
+            let other_scope = PrefixSharingScope::fresh().unwrap();
+            let second_key =
+                PrefixCompatibility::new(producer.state_identity().unwrap(), other_scope);
+            let history = &ids[144..271];
+            cache
+                .insert(
+                    shared_key,
+                    Arc::from(history),
+                    Arc::new(producer.snapshot().unwrap()),
+                    127,
+                )
+                .unwrap();
+            cache
+                .insert(
+                    second_key,
+                    Arc::from(history),
+                    Arc::new(producer.snapshot().unwrap()),
+                    127,
+                )
+                .unwrap();
+            drop(producer);
+            // Three additional independent actual committed roots.
+            for base in [300, 450, 600] {
+                let mut producer = model.session().await.unwrap();
+                prefix(&mut producer, &plan, &ids[base..]).await;
+                cache
+                    .insert(
+                        active_key,
+                        Arc::from(&ids[base..base + 127]),
+                        Arc::new(producer.snapshot().unwrap()),
+                        127,
+                    )
+                    .unwrap();
+            }
+            let mut incoming = model.session().await.unwrap();
+            let before = model.paged_pool_snapshot().unwrap().unwrap();
+            assert_eq!(before.vector_allocated_sets, 6);
+            assert_eq!(before.vector_idle_sets, 0);
+            let spans = [(0, 64)];
+            assert!(!model.prefix_pool_fits(&spans).unwrap());
+            let call = plan
+                .bind_invocation(InvocationPhase::Prefill, 0, Arc::from(&ids[..64]), false)
+                .unwrap();
+            assert!(matches!(
+                incoming
+                    .prepare(
+                        call.bound_invocation(),
+                        InvocationPhase::Prefill,
+                        ResidentOutput::StateOnly,
+                        None
+                    )
+                    .await
+                    .unwrap(),
+                ResidentTextPreparation::Capacity
+            ));
+            let hit = cache.lookup(&shared_key, history).unwrap();
+            // This original snapshot reader prevents retiring the shared set,
+            // even if the other cache entry were removed.
+            assert_eq!(
+                model
+                    .prefix_pressure_victims(&cache.payloads().collect::<Vec<_>>(), &spans)
+                    .unwrap(),
+                vec![3]
+            );
+            drop(hit);
+            assert_eq!(
+                model
+                    .prefix_pressure_victims(&cache.payloads().collect::<Vec<_>>(), &spans)
+                    .unwrap(),
+                vec![1, 2]
+            );
+            assert!(
+                super::super::execute::reclaim_prefix_slots(&mut cache, &model, &spans).unwrap()
+            );
+            let after = model.paged_pool_snapshot().unwrap().unwrap();
+            assert_eq!(after.vector_idle_sets, 1);
+            assert_eq!(after.vector_allocated_sets, before.vector_allocated_sets);
+            assert_eq!(after.allocated_pages, before.allocated_pages);
+            assert!(after.idle_pages > before.idle_pages);
+            assert_eq!(cache.len(), 4);
+            assert!(cache.lookup(&active_key, &ids[..127]).is_some());
+            assert!(cache.lookup(&shared_key, history).is_none());
+            assert!(cache.lookup(&second_key, history).is_none());
+            let ResidentTextPreparation::Ready(pending) = incoming
+                .prepare(
+                    call.bound_invocation(),
+                    InvocationPhase::Prefill,
+                    ResidentOutput::StateOnly,
+                    None,
+                )
+                .await
+                .unwrap()
+            else {
+                panic!("original pressure retry refused")
+            };
+            assert!(matches!(
+                incoming.commit(pending).unwrap(),
+                ResidentTextPublication::Committed(_)
+            ));
+            assert_eq!(incoming.binding().frontier(), 64);
+            assert_eq!(domains(&active, 127, &plan).await, expected);
+            // No available victim is necessary if another slot is not demanded.
+            drop((incoming, active));
+            cache.clear();
+            let final_pool = model.paged_pool_snapshot().unwrap().unwrap();
+            assert_eq!(final_pool.allocated_pages, final_pool.idle_pages);
+            assert_eq!(
+                final_pool.vector_allocated_sets,
+                final_pool.vector_idle_sets
+            );
+            eprintln!(
+                "HIP_PREFIX_PHYSICAL_PRESSURE_PASS evicted=2 pinned_skipped=true vectors_idle={}->{} pages_idle={}->{} allocated_unchanged=true retry=true exact_reader=true final_idle=true",
+                before.vector_idle_sets,
+                after.vector_idle_sets,
+                before.idle_pages,
+                after.idle_pages
+            );
+            // Page-only pressure with actual shared pages across distinct
+            // committed frontiers. Reuse the existing finite pressure probe.
+            #[cfg(feature = "qwen35-hip-checkpoint-qualification")]
+            {
+                let mut active = model.session().await.unwrap();
+                prefix(&mut active, &plan, &ids).await;
+                cache
+                    .insert(
+                        active_key,
+                        Arc::from(&ids[..127]),
+                        Arc::new(active.snapshot().unwrap()),
+                        127,
+                    )
+                    .unwrap();
+                let mut producer = model.session().await.unwrap();
+                let history = &ids[144..];
+                prefix(&mut producer, &plan, history).await;
+                for base in [127, 144] {
+                    let end = base + 17;
+                    let call = plan
+                        .bind_invocation(
+                            InvocationPhase::Prefill,
+                            base,
+                            Arc::from(&history[base..end]),
+                            true,
+                        )
+                        .unwrap();
+                    drop(prefill(&mut producer, &call, false).await);
+                    cache
+                        .insert(
+                            active_key,
+                            Arc::from(&history[..end]),
+                            Arc::new(producer.snapshot().unwrap()),
+                            end,
+                        )
+                        .unwrap();
+                }
+                drop(producer);
+                let pool = model.paged_pool_snapshot().unwrap().unwrap();
+                let held = model
+                    .diagnostic_hold_paged_pages(
+                        pool.max_pages - (pool.allocated_pages - pool.idle_pages),
+                    )
+                    .unwrap();
+                let full = model.paged_pool_snapshot().unwrap().unwrap();
+                assert_eq!(full.allocated_pages, full.max_pages);
+                assert_eq!(full.idle_pages, 0);
+                assert!(full.vector_idle_sets > 0);
+                let spans = [(127, 17)];
+                let call = plan
+                    .bind_invocation(
+                        InvocationPhase::Prefill,
+                        127,
+                        Arc::from(&ids[127..144]),
+                        true,
+                    )
+                    .unwrap();
+                assert!(matches!(
+                    active
+                        .prepare(
+                            call.bound_invocation(),
+                            InvocationPhase::Prefill,
+                            ResidentOutput::Logits,
+                            None
+                        )
+                        .await
+                        .unwrap(),
+                    ResidentTextPreparation::Capacity
+                ));
+                // Neither branch snapshot alone supplies the 24 fresh
+                // pages; the common immutable full page counts once.
+                let first = cache.lookup(&active_key, &history[..144]).unwrap();
+                let second = cache.lookup(&active_key, &history[..161]).unwrap();
+                assert!(
+                    !super::super::execute::reclaim_prefix_slots(&mut cache, &model, &spans)
+                        .unwrap()
+                );
+                assert_eq!(cache.len(), 3);
+                drop((first, second));
+                assert_eq!(
+                    model
+                        .prefix_pressure_victims(&cache.payloads().collect::<Vec<_>>(), &spans)
+                        .unwrap(),
+                    vec![1, 2]
+                );
+                assert!(
+                    super::super::execute::reclaim_prefix_slots(&mut cache, &model, &spans)
+                        .unwrap()
+                );
+                let after = model.paged_pool_snapshot().unwrap().unwrap();
+                assert_eq!(after.allocated_pages, full.allocated_pages);
+                assert_eq!(after.idle_pages, 36);
+                assert_eq!(cache.len(), 1);
+                assert!(cache.lookup(&active_key, &ids[..127]).is_some());
+                drop(prefill(&mut active, &call, false).await);
+                assert_eq!(domains(&active, 144, &plan).await, expected_suffix);
+                drop((active, held));
+                cache.clear();
+                let final_pool = model.paged_pool_snapshot().unwrap().unwrap();
+                assert_eq!(final_pool.allocated_pages, final_pool.idle_pages);
+                assert_eq!(
+                    final_pool.vector_allocated_sets,
+                    final_pool.vector_idle_sets
+                );
+                eprintln!(
+                    "HIP_PREFIX_PAGE_PRESSURE_PASS full_pages={} idle_pages=0->36 required=24 shared_unique=true pinned_refusal=true retry_exact=true final_idle=true",
+                    full.max_pages
+                );
+            }
         })
     }));
     let closed = block_on(model.shutdown());

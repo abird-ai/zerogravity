@@ -14,6 +14,20 @@ no trust change. This handoff preserves all earlier documents and
 chronological evidence; the entries below are historical snapshots,
 not instructions to redo their completed work.
 
+# 12 Dec — actual pool-pressure retirement
+
+Current [serving TODO](../plans/serving-and-speculation/TODO.md#12-dec--actual-pool-pressure-retirement-second-slice)
+records source, physical evidence and quality-gate closure status. The
+previous retained-capacity checkpoint `ec854755` has all13 phases
+covered (`fe5fdf5f` records recovery). New pressure selection is advisory,
+uses original completion/backing ownership, and retries at most once
+only after actual pool fit. Both model vector/page saturation witnesses
+and ordinary LRU/FIFO regressions pass. Complete remaining gate work
+without repeating successful physical runs; next policy/capacity
+controls and listener stop/reload producer retirement. Full older
+archival reading remains incomplete; active contracts govern. Kernel
+optimization stays parked; no push.
+
 # 12 Dec — practical retained capacity and LRU
 
 Live [serving TODO](../plans/serving-and-speculation/TODO.md#12-dec--practical-retained-capacity-and-lru-first-slice)

@@ -299,6 +299,79 @@ These are ordered end-to-end milestones, not separate gates for helpers.
   producers finish, cold/disabled performance and additional context/model
   qualification. No tier/radix or kernel changes in this slice.
 
+#### 12 Dec — actual pool-pressure retirement (second slice)
+
+- On native HIP direct paging, a pre-submission capacity refusal can
+  inspect at most eight cold-ordered retained snapshots. Derive demand
+  from original append geometry, vector-set slots, page slots and fresh
+  backing byte capacity. Temporary ownership maps are host-admitted and
+  constructed only on pressure. Deduplicate complete backing sets and
+  shared KV pages, exclude external readers and incomplete, fenced or
+  unknown-completion views. A bounded mask search chooses the coldest
+  sufficient group, not a fixed count of unrelated cache entries.
+- Refcounts and sole-full-view ledger observations are advisory only.
+  Eviction removes exact selected cache references under the cache lock;
+  original PoolUse retirement and actual idle slots establish whether a
+  single original prepare/open retry is possible. Never retry submitted
+  work. A refusal with no sufficient group keeps the cache. No new
+  allocator, persistent accounting authority, per-token pressure scan,
+  global idle backing trim or extra physical credit. Ordinary LRU/FIFO
+  replacement remains unchanged; idle backing is still charged.
+- X2 original 0.8B/2B, context512, page128, original two-session plan:
+  controlled diagnostic saturation of all six vector sets with actual
+  full-state snapshots. Oldest live root remains exact; external reader
+  excludes a candidate sharing an original set. Releasing that reader
+  allows removal of two cache entries, one shared set; idle vectors0->1,
+  pages12->24, allocated backing unchanged. Real capacity refusal followed
+  by successful original preparation and exact retry/reader state.
+- Additional feature-gated finite page-only pressure witness: two distinct
+  committed frontiers144/161 share a complete immutable prefix page in
+  each KV plane; active127+17 requires24 fresh pages. All288 page slots
+  occupied, vector slots available. Pin both candidate snapshots: refuse
+  without eviction. Release readers: select the two-entry group, recover
+  exactly36 unique pages (not48), retry against original complete-domain
+  oracle, all pages and vector sets idle after retirement. Both model
+  witnesses pass under `qwen35-hip-checkpoint-qualification`; normal
+  serving has no pressure-holding probe. These deliberately saturate the
+  original pool and directly exercise the serving reclamation helper and
+  original retry, not a forced end-to-end HTTP capacity event. No claim
+  about typical pressure frequency or reclaimed VRAM.
+- Original eight-checkpoint/18432/R64/C8/24GiB serving regressions also
+  pass for both policies/models, including seven sibling completions and
+  independent cancellation in LRU. Hot oldest revisit FIFO613.77/1204.72ms
+  versus LRU24.25/33.70ms; reused0 versus2048/2063, exact outputs.
+  Six ordinary qualification arms and two added page-pressure arms all
+  retire to sampled272363520B, KFD0/busy0. X2 logs
+  `tmp/zg-retention-pressure-20261212/run.log` and
+  `tmp/zg-retention-page-20261212/run.log` (per-arm logs alongside).
+- Focused core backing and engine cache tests:6+6 passed. First gate
+  reached CUDA qualification compilation after passing source, ordinary
+  GPU builds/CLI/refusal checks, then hit600s timeout. Applied only the
+  tested feature-gated page probe delta; verified all10 owned Rust files
+  byte-for-byte against the X2 overlay. Final assembled gate: source and
+  full GPU phases pass, CPU dependency isolation and strict Clippy pass;
+  390s deadline during CPU test compilation. No test failure observed.
+  Resume CPU then SDK/cache/references/CPU-product/serving/native-protocol/
+  native-ui/acquisition/portable-release/tooling on unchanged source.
+  L5 `tmp/zg-retention-pressure-20261212/{source-gpu,final-assembled-gate}.log`.
+  Do not infer complete new gate acceptance from previous13/13 coverage;
+  no rerun of the passed physical arms needed.
+- Next: public typed policy/capacity controls and optional idle expiry;
+  listener stop/reload drains old scoped producers then clears their
+  retention; additional disabled/cold performance and provider/context
+  qualification. Keep listener authorization separate from model-owned
+  policy and cold capacity. Existing ordinary model capacity is2..8;
+  define explicit override/disabled semantics within the admitted bound
+  rather than unbounded retention or a separate policy store. Listener
+  ingress stop and task/background joins alone only drop RequestEvents
+  (request cancellation), not the scheduled/active producer. Carry a
+  scoped retirement owner through that existing queue/active lifetime,
+  wait outside runtime/registry/cache locks, then purge only that scope.
+  Test late terminal retention, cancellation, two listener scopes,
+  reload and continued unrelated work. Keep milestone2 open; broader
+  global idle trim and GPU/RAM/SSD residency remain later work. No kernel
+  changes or push.
+
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.
 Current kernel optimization and all its open parity work stay intact.

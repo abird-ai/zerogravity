@@ -226,6 +226,8 @@ impl ResidentModel {
                 .await
             {
                 Ok(candidate) => candidates.push(candidate),
+                // Candidate allocation has not submitted device work.
+                Err(Error::Resource(_)) => return Ok(None),
                 Err(Error::Limit(reason))
                     if matches!(
                         reason.as_str(),

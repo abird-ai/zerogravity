@@ -378,6 +378,35 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
         }
     }
 
+    /// Borrow payloads in coldest-first policy order. Selection cannot create
+    /// a reader or change recency. The owner may inspect physical capacity.
+    pub fn payloads(&self) -> impl ExactSizeIterator<Item = &Arc<T>> {
+        self.entries.iter().map(|entry| &entry.payload)
+    }
+
+    /// Remove only the selected original entries while the caller still owns
+    /// the cache lock. Physical credit is never implied by this result.
+    pub fn evict_indices(&mut self, indices: &[usize]) -> Result<PrefixCacheEviction> {
+        if indices
+            .last()
+            .is_some_and(|&index| index >= self.entries.len())
+            || indices.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Err(Error::State("invalid prefix eviction selection".into()));
+        }
+        let mut eviction = PrefixCacheEviction::default();
+        for &index in indices.iter().rev() {
+            let entry = self
+                .entries
+                .remove(index)
+                .expect("validated prefix eviction index");
+            eviction.entries += 1;
+            eviction.weight += entry.weight;
+        }
+        self.weight -= eviction.weight;
+        Ok(eviction)
+    }
+
     pub fn invalidate_scope(&mut self, sharing: PrefixSharingScope) -> PrefixCacheEviction {
         let mut eviction = PrefixCacheEviction::default();
         self.entries.retain(|entry| {
@@ -544,6 +573,35 @@ mod tests {
             assert!(cache.lookup(&key, &[1]).is_none());
             assert_eq!(cache.weight(), 10);
         }
+    }
+
+    #[test]
+    fn physical_policy_removes_only_selected_entries_in_original_order() {
+        let key = compatibility(SourceIdentity::for_new_allocation().unwrap(), 20);
+        let mut cache = PrefixCache::new(4, 16).unwrap();
+        for token in 1..=4u32 {
+            cache
+                .insert(key, Arc::from([token]), Arc::new(token), token as usize)
+                .unwrap();
+        }
+        assert!(cache.evict_indices(&[2, 1]).is_err());
+        assert!(cache.evict_indices(&[1, 4]).is_err());
+        assert_eq!(cache.weight(), 10);
+        let reader = cache.lookup(&key, &[2]).unwrap();
+        let evicted = cache.evict_indices(&[1, 2]).unwrap();
+        assert_eq!(
+            evicted,
+            PrefixCacheEviction {
+                entries: 2,
+                weight: 5
+            }
+        );
+        assert_eq!(
+            cache.payloads().map(|p| **p).collect::<Vec<_>>(),
+            vec![1, 4]
+        );
+        assert_eq!(*reader.payload, 2);
+        assert_eq!(cache.weight(), 5);
     }
 
     #[test]

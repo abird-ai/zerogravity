@@ -74,11 +74,14 @@ fn cancellation_and_ready_do_not_return_backing_before_actual_retirement_and_las
     let view = ledger
         .admit_backing_view(backing, 0, 128, BufferRole::RecurrentState)
         .unwrap();
+    assert!(ledger.unpinned_full_backing_view(view).unwrap());
     let event = ledger.submit(0, &[(view, DeviceAccess::Write)]).unwrap();
+    assert!(!ledger.unpinned_full_backing_view(view).unwrap());
     ledger.request_cancel(event).unwrap();
     assert!(ledger.release_lease(view).is_err());
     assert!(ledger.require_idle_backing(backing).is_err());
     ledger.report_physical_ready(event).unwrap(); // cancelled work retires, no publication
+    assert!(ledger.unpinned_full_backing_view(view).unwrap());
     assert!(ledger.require_idle_backing(backing).is_err());
     ledger.release_lease(view).unwrap();
     ledger.require_idle_backing(backing).unwrap();

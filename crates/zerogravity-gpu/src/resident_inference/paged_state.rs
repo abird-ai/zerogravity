@@ -606,6 +606,14 @@ impl ResidentPagedKvDomain {
 
     pub(crate) fn leases(&self) -> Result<Vec<ResidentLease>> {
         let mut leases = Vec::with_capacity(self.keys.page_count() + self.values.page_count());
+        self.visit_leases(|lease| leases.push(lease.clone()))?;
+        Ok(leases)
+    }
+
+    pub(crate) fn visit_leases<'a>(
+        &'a self,
+        mut visit: impl FnMut(&'a ResidentLease),
+    ) -> Result<()> {
         for table in [&self.keys, &self.values] {
             for index in 0..table.page_count() {
                 let (lease, valid) = table
@@ -614,10 +622,10 @@ impl ResidentPagedKvDomain {
                 if valid == 0 || valid > table.geometry().page_bytes() {
                     return Err(Error::State("paged KV page valid extent differs".into()));
                 }
-                leases.push(lease.clone());
+                visit(lease);
             }
         }
-        Ok(leases)
+        Ok(())
     }
 
     pub(crate) fn snapshot_planes(

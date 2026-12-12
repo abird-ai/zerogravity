@@ -46,6 +46,8 @@ mod admission;
     target_os = "linux"
 ))]
 mod checkpoint;
+#[cfg(all(feature = "hip-source", feature = "hip"))]
+mod retention;
 pub use zerogravity_core::provider::ResidentTextAdmission;
 
 pub(super) const CONTROL_BYTES: usize = 64 * 1024;
@@ -69,7 +71,7 @@ pub struct ResidentTextPagedPoolSnapshot {
     pub page_bytes: usize,
 }
 
-#[cfg(all(feature = "hardware-abort-probe", feature = "cuda-cublas"))]
+#[cfg(feature = "hardware-abort-probe")]
 pub struct ResidentTextPagedPressure {
     _pages: Vec<ResidentLease>,
 }
@@ -1129,7 +1131,7 @@ impl ResidentTextModel {
             .ok_or_else(|| Error::State("resident-text state pool is not paged".into()))
     }
 
-    #[cfg(all(feature = "hardware-abort-probe", feature = "cuda-cublas"))]
+    #[cfg(feature = "hardware-abort-probe")]
     pub fn diagnostic_hold_paged_pages(&self, count: usize) -> Result<ResidentTextPagedPressure> {
         let states = self
             .inner

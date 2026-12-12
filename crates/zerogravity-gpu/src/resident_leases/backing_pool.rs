@@ -482,6 +482,11 @@ impl ResidentPagePool {
         Ok(Arc::new(Self { pool, page }))
     }
 
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    pub(crate) fn backing_pool(&self) -> &ResidentPool {
+        &self.pool
+    }
+
     pub(crate) fn page_bytes(&self) -> usize {
         self.page.bytes
     }
@@ -816,6 +821,52 @@ impl ResidentLease {
                 && self.role() == BufferRole::RecurrentState
                 && self.bytes() == plane.layout.bytes
         })
+    }
+
+    /// A pressure-time hint from this original use, never spendable credit.
+    /// All known cache references must cover every view of the complete set;
+    /// the existing ledger must report no pins or fences. PoolUse::drop and
+    /// observed idle slots, not these host counts, establish actual reuse.
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    pub(crate) fn pool_retirement_hint(
+        &self,
+        pool: &ResidentPool,
+        cache_refs: usize,
+    ) -> Result<(DeviceBackingId, usize, bool)> {
+        let usage = self
+            .0
+            .pool_use
+            .as_ref()
+            .filter(|usage| std::ptr::eq(usage.pool.as_ref(), pool))
+            .ok_or_else(|| Error::State("prefix pressure original pool use differs".into()))?;
+        let planes = usage
+            .planes
+            .as_ref()
+            .ok_or_else(|| Error::State("prefix pressure retired pool use".into()))?;
+        let first = planes
+            .first()
+            .ok_or_else(|| Error::State("prefix pressure empty pool use".into()))?;
+        let plane = self
+            .pooled_root_backing()
+            .ok_or_else(|| Error::State("prefix pressure not a full state plane".into()))?;
+        if !planes
+            .iter()
+            .any(|owned| std::ptr::eq(owned.as_ref(), plane))
+        {
+            return Err(Error::State("prefix pressure pool plane differs".into()));
+        }
+        let possible = usage.reusable.load(Ordering::Acquire)
+            && Arc::strong_count(usage) == planes.len()
+            && Arc::strong_count(&self.0) == cache_refs
+            && self.is_initialized()
+            && !self.0.quarantined.load(Ordering::Acquire)
+            && self
+                .service()
+                .ledger
+                .lock()
+                .map_err(|_| Error::State("resident lease ledger poisoned".into()))?
+                .unpinned_full_backing_view(self.id())?;
+        Ok((first.id, planes.len(), possible))
     }
 
     /// Called only after the original ledger accepts an exclusive write.

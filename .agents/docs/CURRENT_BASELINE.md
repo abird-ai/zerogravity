@@ -11,6 +11,32 @@ records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
 
+## 12 Dec — reference-aware pool-pressure retirement
+
+Native HIP direct-page cache, original physical owners. Saturated
+context512 diagnostic witnesses on X2 0.8B/2B: vector-only pressure,
+6 occupied vector sets; evict two eligible references to one shared
+set, idle vectors0->1 and pages12->24. Independently held page-only
+pressure, all288 physical pages occupied; append127+17 needs24. Pinned
+branch histories refuse unchanged; remove both after reader retirement,
+36 unique pages become idle, allocated backing unchanged. Retry and
+active complete-state oracle exact. Pressure hints are not credit;
+actual PoolUse retirement and re-observed fit permit one retry.
+All six ordinary arms and both extra page-pressure arms return to
+sampled272363520B, KFD0/busy0. Eight-checkpoint ordinary C8 churn
+recheck, oldest revisit first observed SDK token:
+
+| Model | FIFO (0 reused) | LRU (2048/2063 reused) |
+|---|---:|---:|
+| 0.8B | 613.77 ms | 24.25 ms |
+| 2B | 1204.72 ms | 33.70 ms |
+
+Exact original outputs; no new cold-path comparison or broad
+throughput claim. Logs X2 `tmp/zg-retention-pressure-20261212` and
+`tmp/zg-retention-page-20261212`; gate status and next work in serving
+TODO. Global idle backing trim/tier accounting remain open.
+
+
 ## 12 Dec — practical retained capacity and LRU
 
 Original BF16 0.8B/2B on X2, context18432, R64, active8/cohort8,

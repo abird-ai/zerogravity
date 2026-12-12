@@ -148,6 +148,62 @@ fn retain_prefix(
         .map_err(ServiceError::inference)
 }
 
+#[cfg(all(feature = "model-qwen35", feature = "hip"))]
+pub(super) fn reclaim_prefix_slots(
+    cache: &mut TextPrefixCache,
+    resident: &ResidentTextModel,
+    spans: &[(usize, usize)],
+) -> crate::Result<bool> {
+    if !resident.supports_cached_continuations() || cache.is_empty() {
+        return Ok(false);
+    }
+    let victims = {
+        let snapshots = cache.payloads().collect::<Vec<_>>();
+        resident.prefix_pressure_victims(&snapshots, spans)?
+    };
+    if victims.is_empty() {
+        return Ok(false);
+    }
+    cache.evict_indices(&victims)?;
+    // Only the original pool's actual retirement can permit the one retry.
+    // An outstanding reader, completion or new pressure may prevent it.
+    resident.prefix_pool_fits(spans)
+}
+
+fn reclaim_prefix_pressure(model: &Model, spans: &[(usize, usize)]) -> Result<bool, ServiceError> {
+    #[cfg(all(feature = "model-qwen35", feature = "hip"))]
+    {
+        let resident = model.resident()?;
+        if !resident.supports_cached_continuations() {
+            return Ok(false);
+        }
+        let mut cache = model.prefix_cache.lock().map_err(|_| poison())?;
+        if let Some(cache) = cache.as_mut() {
+            return reclaim_prefix_slots(&mut cache.cache, &resident, spans)
+                .map_err(ServiceError::inference);
+        }
+    }
+    #[cfg(not(all(feature = "model-qwen35", feature = "hip")))]
+    let _ = (model, spans);
+    Ok(false)
+}
+
+/// Preparation::Capacity proves no submission. Retry at most once after
+/// an observed relevant pool deficit has actually become satisfiable.
+fn prepare_with_retention<T>(
+    model: &Model,
+    spans: impl FnOnce() -> Vec<(usize, usize)>,
+    mut prepare: impl FnMut() -> crate::Result<T>,
+    capacity: impl FnOnce(&T) -> bool,
+) -> Result<T, ServiceError> {
+    let result = prepare().map_err(ServiceError::inference)?;
+    if capacity(&result) && reclaim_prefix_pressure(model, &spans())? {
+        prepare().map_err(ServiceError::inference)
+    } else {
+        Ok(result)
+    }
+}
+
 impl Executor for SourceText {
     type Model = Arc<Model>;
     type State = State;
@@ -162,7 +218,19 @@ impl Executor for SourceText {
         if flag.load(Ordering::Acquire) {
             return Err(cancelled());
         }
-        let session = block_on(model.resident()?.session()).map_err(ServiceError::inference)?;
+        let resident = model.resident()?;
+        let session = match block_on(resident.session()) {
+            Err(crate::Error::Limit(reason)) if reason == "resident pool exhausted" => {
+                if !reclaim_prefix_pressure(model, &[(0, 0)])? {
+                    return Err(ServiceError::inference(crate::Error::Limit(reason)));
+                }
+                if flag.load(Ordering::Acquire) {
+                    return Err(cancelled());
+                }
+                block_on(resident.session()).map_err(ServiceError::inference)?
+            }
+            result => result.map_err(ServiceError::inference)?,
+        };
         Ok((
             State {
                 session,
@@ -435,6 +503,23 @@ impl Executor for SourceText {
             })
         })?;
         let model = rows[0].model.resident()?;
+        let spans = || {
+            rows.iter()
+                .map(|row| {
+                    (
+                        Self::frontier(&row.state),
+                        if work.phase == Phase::Prefill {
+                            row.prefill_count()
+                        } else {
+                            1
+                        },
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let capacity = |result: &ResidentTextCohortPreparation| {
+            matches!(result, ResidentTextCohortPreparation::Capacity)
+        };
         let ready = match work.phase {
             Phase::Prefill => {
                 let invocations = rows
@@ -457,9 +542,12 @@ impl Executor for SourceText {
                     .zip(&invocations)
                     .map(|(row, invocation)| (&row.state.session, invocation.bound_invocation()))
                     .collect::<Vec<_>>();
-                match block_on(model.prepare_prefill_cohort_admitted(&inputs))
-                    .map_err(ServiceError::inference)?
-                {
+                match prepare_with_retention(
+                    &rows[0].model,
+                    spans,
+                    || block_on(model.prepare_prefill_cohort_admitted(&inputs)),
+                    capacity,
+                )? {
                     ResidentTextCohortPreparation::Capacity => {
                         return Ok(Preparation::Capacity);
                     }
@@ -497,9 +585,12 @@ impl Executor for SourceText {
                             )
                         })
                         .collect::<Vec<_>>();
-                    match block_on(model.prepare_greedy_decode_cohort_admitted(&inputs))
-                        .map_err(ServiceError::inference)?
-                    {
+                    match prepare_with_retention(
+                        &rows[0].model,
+                        spans,
+                        || block_on(model.prepare_greedy_decode_cohort_admitted(&inputs)),
+                        capacity,
+                    )? {
                         ResidentTextCohortPreparation::Capacity => {
                             return Ok(Preparation::Capacity);
                         }
@@ -515,9 +606,12 @@ impl Executor for SourceText {
                                 (&row.state.session, invocation.bound_invocation())
                             })
                             .collect::<Vec<_>>();
-                        match block_on(model.prepare_decode_cohort_admitted(&inputs))
-                            .map_err(ServiceError::inference)?
-                        {
+                        match prepare_with_retention(
+                            &rows[0].model,
+                            spans,
+                            || block_on(model.prepare_decode_cohort_admitted(&inputs)),
+                            capacity,
+                        )? {
                             ResidentTextCohortPreparation::Capacity => {
                                 return Ok(Preparation::Capacity);
                             }
@@ -673,46 +767,51 @@ impl Executor for SourceText {
             .map_err(ServiceError::inference)?;
         // Always drive submitted work to original completion/quarantine. No
         // cancellation race, dropped submitted future, or retry after an error.
-        let pending = match block_on(async {
-            if device_greedy {
-                if let Some(token) = device_input.as_ref() {
-                    row.state
-                        .session
-                        .prepare_greedy_device_token(
-                            invocation.bound_invocation(),
-                            mode,
-                            token,
-                            Some(row.cancelled.clone()),
-                        )
-                        .await
-                } else {
-                    row.state
-                        .session
-                        .prepare_greedy(
-                            invocation.bound_invocation(),
-                            mode,
-                            Some(row.cancelled.clone()),
-                        )
-                        .await
-                }
-            } else {
-                row.state
-                    .session
-                    .prepare(
-                        invocation.bound_invocation(),
-                        mode,
-                        if readout {
-                            ResidentOutput::Logits
+        let pending = match prepare_with_retention(
+            &row.model,
+            || vec![(base, consumed)],
+            || {
+                block_on(async {
+                    if device_greedy {
+                        if let Some(token) = device_input.as_ref() {
+                            row.state
+                                .session
+                                .prepare_greedy_device_token(
+                                    invocation.bound_invocation(),
+                                    mode,
+                                    token,
+                                    Some(row.cancelled.clone()),
+                                )
+                                .await
                         } else {
-                            ResidentOutput::StateOnly
-                        },
-                        Some(row.cancelled.clone()),
-                    )
-                    .await
-            }
-        })
-        .map_err(ServiceError::inference)?
-        {
+                            row.state
+                                .session
+                                .prepare_greedy(
+                                    invocation.bound_invocation(),
+                                    mode,
+                                    Some(row.cancelled.clone()),
+                                )
+                                .await
+                        }
+                    } else {
+                        row.state
+                            .session
+                            .prepare(
+                                invocation.bound_invocation(),
+                                mode,
+                                if readout {
+                                    ResidentOutput::Logits
+                                } else {
+                                    ResidentOutput::StateOnly
+                                },
+                                Some(row.cancelled.clone()),
+                            )
+                            .await
+                    }
+                })
+            },
+            |result| matches!(result, ResidentTextPreparation::Capacity),
+        )? {
             ResidentTextPreparation::Ready(pending) => pending,
             ResidentTextPreparation::Capacity => {
                 return Err(ServiceError::new(

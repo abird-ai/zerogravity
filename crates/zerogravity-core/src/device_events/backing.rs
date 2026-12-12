@@ -91,6 +91,27 @@ impl DeviceEventLedger {
         Ok(id)
     }
 
+    /// Advisory retirement eligibility of the sole full backing view.
+    /// Neither this observation nor a host reference count releases a pin.
+    /// Actual retirement still requires release_lease and require_idle_backing.
+    pub fn unpinned_full_backing_view(&self, id: BufferLeaseId) -> Result<bool> {
+        let lease = self
+            .leases
+            .get(&id)
+            .ok_or_else(|| Error::State("unknown device backing view".into()))?;
+        let Some(range) = lease.backing else {
+            return Ok(false);
+        };
+        let backing = &self.backings[&range.id];
+        Ok(!lease.fenced
+            && !lease.writer
+            && lease.readers == 0
+            && !backing.fenced
+            && backing.views.len() == 1
+            && range.offset == 0
+            && lease.bytes == backing.bytes)
+    }
+
     pub fn require_idle_backing(&self, id: DeviceBackingId) -> Result<()> {
         let backing = self
             .backings
