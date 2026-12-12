@@ -1,11 +1,18 @@
 pub use zerogravity_core::{Error, Result, accelerator};
 pub mod artifact;
+#[cfg(any(
+    feature = "state-checkpoint",
+    all(feature = "cache", target_os = "linux")
+))]
+mod checked_payload;
 #[cfg(feature = "state-checkpoint")]
 pub mod checkpoint;
 pub mod codecs;
 pub mod config;
 pub mod derived;
 pub mod json_allocation;
+#[cfg(all(feature = "cache", target_os = "linux"))]
+pub mod local_image;
 pub mod sharded;
 pub mod source_weights;
 #[cfg(all(

@@ -928,15 +928,25 @@ Keep all historical results and the ordered checklist intact.
   same original admission and Ready; physical8K/16320 restore~10/
   18–19ms, both models exact, pressure/abort guards and13/13 gates.
   No live probe in production.
-- [~] [H2d bounded selected fair-prefill RAM promotion](../../docs/ROCM_SELECTED_RAM_PROMOTION_2026-12-13.md):
+- [x] [H2d bounded selected fair-prefill RAM promotion](../../docs/ROCM_SELECTED_RAM_PROMOTION_2026-12-13.md):
   separate opt-in, one bounded idle-backed attempt in selected quantum,
   actual idle-only original checkout, private Ready and exact scope
   commit, safe replay. Both models physical guards and8K pairs30/30
   exact, multi13/13 exact, first no-idle refusal then warm restore.
-  Long15/15 exact, steps16736→416; final assembled gate in report. No default,
-  fresh-allocation or concurrent DMA claim. Next H3 local SSD and
-  measured advanced policies after remaining qualification; defer
-  broader allocation/transfer cohorts until justified.
+  Long15/15 exact, steps16736→416; all13 workspace phases recovered.
+  No default, fresh-allocation or concurrent DMA claim.
+- [~] [H3a explicit anonymous local SSD image](../../docs/ROCM_LOCAL_SSD_IMAGE_2026-12-13.md):
+  original checked payload IO, one explicit local quota owner,
+  anonymous preallocated synced extent and independently pinned digest,
+  typed metadata only in admitted RAM. Both small models10/10 exact
+  native roundtrip + final4/4, original replacement/host refusal,
+  two16K extents under512MiB and third refused. No serving SSD yet.
+  Final assembled gate in report.
+- [ ] H3b idle-only SSD placement in original semantic cache:
+  explicit shared store, quota, minimum free floor, exact scope/
+  entry/expiry/cancel revalidation and actual Ready, no live disk IO,
+  qualify repeated/edited/churn/pressure/retirement. Then measured
+  advanced policies; defer broader transfer cohorts until justified.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.

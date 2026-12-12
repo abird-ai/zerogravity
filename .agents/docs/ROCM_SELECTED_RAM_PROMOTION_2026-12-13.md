@@ -262,3 +262,9 @@ acquisition, portable-release and tooling on signed checkpoint.
 All owned jobs terminal/acknowledged. No incomplete phase counted.
 Source-only candidate reverse-check exact, prior unrelated index
 untouched. No default/live-policy expansion, push or kernel restart.
+
+Recovered on exact signed37d2b872 before H3 source authoring:
+native-protocol, native-UI, acquisition, portable-release, tooling
+all pass (tmp/zg-selected-ram-20261213/recovery-gate.log, exit0).
+All13 H2d workspace phases now complete across original/recovery
+runs. No change to the separate opt-in/default idle-only behavior.

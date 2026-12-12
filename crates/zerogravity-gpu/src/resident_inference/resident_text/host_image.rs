@@ -2,6 +2,11 @@
 //! The serving caller owns canonical-prefix provenance and sharing authority.
 use super::*;
 
+#[cfg(target_os = "linux")]
+mod ssd;
+#[cfg(target_os = "linux")]
+pub use ssd::ResidentTextSsdImage;
+
 struct HostPlane {
     layout: ResidentBufferLayout,
     active_elements: usize,

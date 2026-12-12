@@ -308,16 +308,15 @@ steps16817→8625. Lower sustained decode p95 with remaining
 possible individual gap; not hard ITL bound or universal fairness.
 2B Long15/15 exact, first refusal, later16320 hit steps16736→416,
 TTFT18.79s→272ms, leader p95 67→30ms; max69→76ms.
-Final assembled gate evidence in report.
+All13 H2d workspace phases recovered on37d2b872.
 
 Keep this initial bounded path. Do not default-enable, promise
 all host hits or expand fresh allocation/parallel transfer.
 Further bounded private allocation/transfer cohorts and multiple
 eligible host rows are later measured improvements if coverage/
-tail latency warrant them. Next H3 local SSD using existing
-semantic owner and opt-in admission after H2d workspace/Long
-qualification. No detached worker, second cache/queue or increase
-in physical active slots.
+tail latency warrant them. H2d final assembled gate13/13 recovered;
+continue H3 using existing semantic owner and opt-in admission.
+No detached worker, second cache/queue or increase in physical slots.
 
 ## H3 — local SSD, then measured advanced policies
 
@@ -329,6 +328,59 @@ where compatible, not model cache paths or last-rename-wins persistence
 as a shared-object authority. Reuse native image transfer and one
 logical cache record; host staging must remain bounded. Local-only
 before external provider, no persistence implied by RAM grant.
+
+### H3a — explicit anonymous native local image, 13 Dec
+
+[Physical and integrity report](../../docs/ROCM_LOCAL_SSD_IMAGE_2026-12-13.md).
+Linux-only explicit local image store: held authorized directory,
+one block-rounded quota owner shared by clones, pre/post fstatvfs
+free-space floor, actual preallocation/write/sync, require regular
+unlinked inode and allocated data blocks within retained quota.
+Anonymous O_TMPFILE|EXCL mode0600, final descriptor close retires
+file before quota; no named path/orphan scan/restart persistence
+or secure erasure. Reuse existing checked checkpoint SHA256
+payload writer/reader, original named checkpoint unchanged.
+Retained expected digest and typed manifest independent of disk,
+bounded128KiB IO workspace admitted separately. No disk-derived
+allocation sizes or external image constructor.
+
+Native opaque host image -> SSD -> fully verified admitted RAM
+image -> existing GPU private Ready and publication. Original
+live service-generation identity mandatory, no canonical scope
+authority inferred. Both small models5 frontiers2K/8K/16K,
+10/10 exact42 domains/248320 logits; final allocated-block guard
+4/4 exact8K/16K and actual two16K files443940864B under512MiB
+quota, third safely refused. Original owner replacement refused,
+actual host-pressure/cancel and final disk owner retirement.
+Retained16K host charge212.5MiB→0.83MiB metadata, disk211.7MiB.
+Advised verified read~154ms plus GPU~19ms, independent prefill
+7.5/12.3s; not cold-media guarantee or serving TTFT. OS page
+cache and filesystem metadata/COW distinct accounting. No
+net UMA memory claim. No SSD serving integration yet.
+
+### H3b — next bounded idle SSD placement
+
+Use one explicit shared LocalImageStore per configured storage
+capacity (not separate quota instances for requests/models).
+Operator-authorized directory, byte quota and minimum free floor;
+zero/default no SSD. Third opaque payload in original semantic
+cache, retained disk metadata charged as RAM, no second index.
+One idle operation at a time: spill cold eligible host image
+when RAM quota pressure and original logical headroom justify,
+exact entry/scope/expiry/cancel recheck after synced write,
+drop original host outside lock. On failure keep original.
+No chained unbounded GPU->RAM->SSD or spill on forced logical
+eviction, no live disk IO. On idle disk hit materialize fully
+verified admitted host image, original private Ready and exact
+entry/scope commit; count hit only after publication. Safe
+capacity/stale/corruption fallback, invalidate only matching
+confirmed corrupt payload. File owner drops on existing eviction/
+expiry/scope/shutdown, no path sweep. Unknown submitted GPU work
+remains fenced. Selected live promotion stays RAM-only.
+Qualify actual file quota and host pressure, scope/replacement/
+expiry/cancel after transfer, repeated/edited histories/churn,
+graceful and fault retirement, exact outputs/work and timings.
+Broaden only if measured. H3a final workspace status in report.
 
 Compare same physical capacity and real reuse under LRU/FIFO/TTL first.
 Only then test size/reclaimable-byte and recompute-value policies,

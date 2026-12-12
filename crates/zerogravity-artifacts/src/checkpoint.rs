@@ -1,8 +1,9 @@
 //! Explicit cold checkpoint file IO. Integrity is not authentication.
 //! The caller owns compatibility, allocation admission and state publication.
 
+pub use crate::checked_payload::IO_WORKSPACE_BYTES;
+use crate::checked_payload::{BUFFER_BYTES, read_payload, write_payload};
 use crate::{Error, Result};
-use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, BufReader, BufWriter, Read, Write},
@@ -10,10 +11,6 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-/// One bounded streaming buffer and fixed control/hash scratch. The model
-/// owner admits this before starting IO; payload allocations are separate.
-pub const IO_WORKSPACE_BYTES: u64 = 128 * 1024;
-const BUFFER_BYTES: usize = 64 * 1024;
 const DIGEST_BYTES: u64 = 32;
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
@@ -103,31 +100,7 @@ pub fn open_regular(path: &Path) -> Result<File> {
     Ok(file)
 }
 
-struct HashWriter<'a> {
-    writer: &'a mut BufWriter<File>,
-    hash: Sha256,
-    remaining: u64,
-}
-impl Write for HashWriter<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() as u64 > self.remaining {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "checkpoint exceeds declared length",
-            ));
-        }
-        let n = self.writer.write(bytes)?;
-        self.hash.update(&bytes[..n]);
-        self.remaining -= n as u64;
-        Ok(n)
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        self.writer.flush()
-    }
-}
-
-/// Write exactly the caller's bounded payload plus its SHA256 trailer, using
-/// the same atomic publication primitive as other checkpoint formats.
+/// Write exactly the caller's bounded payload plus its SHA256 trailer.
 pub fn write_checked(
     path: &Path,
     payload_bytes: u64,
@@ -137,33 +110,10 @@ pub fn write_checked(
         .checked_add(DIGEST_BYTES)
         .ok_or_else(|| Error::Limit("checkpoint length overflow".into()))?;
     atomic_write(path, |writer| {
-        let mut hashing = HashWriter {
-            writer,
-            hash: Sha256::new(),
-            remaining: payload_bytes,
-        };
-        write(&mut hashing)?;
-        if hashing.remaining != 0 {
-            return Err(Error::Malformed(
-                "checkpoint shorter than declared length".into(),
-            ));
-        }
-        let digest = hashing.hash.finalize();
+        let digest = write_payload(writer, payload_bytes, write)?;
         writer.write_all(&digest)?;
         Ok(())
     })
-}
-
-struct HashReader<'a> {
-    reader: io::Take<&'a mut BufReader<File>>,
-    hash: Sha256,
-}
-impl Read for HashReader<'_> {
-    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        let n = self.reader.read(bytes)?;
-        self.hash.update(&bytes[..n]);
-        Ok(n)
-    }
 }
 
 /// Decode privately from one bounded descriptor; return the candidate only
@@ -184,19 +134,11 @@ pub fn read_checked<T>(
         return Err(Error::Limit("checkpoint exceeds file budget".into()));
     }
     let mut reader = BufReader::with_capacity(BUFFER_BYTES, file);
-    let mut hashing = HashReader {
-        reader: (&mut reader).take(payload_bytes),
-        hash: Sha256::new(),
-    };
-    let candidate = decode(&mut hashing, payload_bytes)?;
-    if hashing.reader.limit() != 0 {
-        return Err(Error::Malformed("checkpoint payload extent differs".into()));
-    }
-    let actual = hashing.hash.finalize();
+    let (candidate, actual) = read_payload(&mut reader, payload_bytes, decode)?;
     let mut expected = [0u8; DIGEST_BYTES as usize];
     reader.read_exact(&mut expected)?;
     let mut extra = [0u8; 1];
-    if actual.as_slice() != expected || reader.read(&mut extra)? != 0 {
+    if actual != expected || reader.read(&mut extra)? != 0 {
         return Err(Error::Malformed(
             "checkpoint integrity/extent mismatch".into(),
         ));

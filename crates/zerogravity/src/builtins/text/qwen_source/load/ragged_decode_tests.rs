@@ -1989,6 +1989,18 @@ fn native_hip_reference64_host_image_roundtrip() {
 }
 
 #[test]
+#[ignore = "approved original HIP Reference64; explicitly authorized anonymous local SSD images"]
+fn native_hip_reference64_ssd_image_roundtrip() {
+    qualify_reference64(Reference64Check::SsdImage);
+}
+
+#[test]
+#[ignore = "approved original HIP Reference64; SSD image rejects replacement owner"]
+fn native_hip_reference64_ssd_image_owner_replacement() {
+    qualify_reference64(Reference64Check::SsdImageOwner);
+}
+
+#[test]
 #[ignore = "approved original HIP Reference64; native host image rejects replacement owner"]
 fn native_hip_reference64_host_image_owner_replacement() {
     qualify_reference64(Reference64Check::HostImageOwner);
@@ -2020,6 +2032,8 @@ enum Reference64Check {
     Branch,
     HostImage,
     HostImageOwner,
+    SsdImage,
+    SsdImageOwner,
     RamPlacement,
     #[cfg(feature = "qwen35-hip-checkpoint-qualification")]
     RamPoolTrim,
@@ -2109,7 +2123,10 @@ fn qualify_reference64(check: Reference64Check) {
         &std::fs::read(std::env::var("ZG_SMALL_MODEL_PROMPTS").unwrap()).unwrap(),
     )
     .unwrap();
-    let longest = check == Reference64Check::HostImage;
+    let longest = matches!(
+        check,
+        Reference64Check::HostImage | Reference64Check::SsdImage
+    );
     #[cfg(feature = "qwen35-hip-checkpoint-qualification")]
     let longest = longest || check == Reference64Check::RamPoolTrim;
     let ids = if longest {
@@ -2135,7 +2152,10 @@ fn qualify_reference64(check: Reference64Check) {
     // Full 64-token state-only checkpoint cadence used by the actual
     // scheduler. A private final tail and teacher readout stay independent.
     let boundary = (ids.len() - 1) / 64 * 64;
-    if check == Reference64Check::HostImageOwner {
+    if matches!(
+        check,
+        Reference64Check::HostImageOwner | Reference64Check::SsdImageOwner
+    ) {
         let arbiter = ResourceArbiter::process_shared();
         let host = PhysicalDeviceKey::new("host", "system-ram").unwrap();
         let image = block_on(async {
@@ -2163,6 +2183,14 @@ fn qualify_reference64(check: Reference64Check) {
             snapshot.export_host_image().await.unwrap()
         });
         let original_identity = image.state_identity();
+        let store = (check == Reference64Check::SsdImageOwner).then(qualification_ssd_store);
+        let (image, disk) = if let Some(store) = &store {
+            let disk = image.store_on_ssd(store, None).unwrap();
+            drop(image);
+            (None, Some(disk))
+        } else {
+            (Some(image), None)
+        };
         block_on(model.shutdown()).unwrap();
         // Same original source and geometry, different live prepared owner.
         let replacement = block_on(
@@ -2189,24 +2217,40 @@ fn qualify_reference64(check: Reference64Check) {
             let base = session.binding();
             let pool = replacement.paged_pool_snapshot().unwrap().unwrap();
             let before = arbiter.snapshot(&host).unwrap().reserved;
-            assert!(matches!(
-                session.restore_host_image(&image, None).await,
-                Err(crate::Error::State(_))
-            ));
+            let charge = if let Some(image) = image {
+                assert!(matches!(
+                    session.restore_host_image(&image, None).await,
+                    Err(crate::Error::State(_))
+                ));
+                assert_eq!(arbiter.snapshot(&host).unwrap().reserved, before);
+                image.reserved_host_bytes()
+            } else {
+                let disk = disk.unwrap();
+                assert!(matches!(
+                    disk.load_host_image(&replacement, None),
+                    Err(crate::Error::State(_))
+                ));
+                assert_eq!(arbiter.snapshot(&host).unwrap().reserved, before);
+                disk.reserved_host_bytes()
+            };
             assert_eq!(session.binding(), base);
             assert_eq!(replacement.paged_pool_snapshot().unwrap().unwrap(), pool);
-            assert_eq!(arbiter.snapshot(&host).unwrap().reserved, before);
-            let charge = image.reserved_host_bytes();
-            drop(image);
             assert_eq!(
                 before - arbiter.snapshot(&host).unwrap().reserved,
                 charge as u64
             );
         });
         block_on(replacement.shutdown()).unwrap();
-        eprintln!(
-            "HIP_HOST_IMAGE_OWNER_PASS old_model_retired_with_image=true foreign_refused=true export_capacity_refused=true unchanged=true"
-        );
+        if let Some(store) = store {
+            assert_eq!(store.reserved_bytes(), 0);
+            eprintln!(
+                "HIP_SSD_IMAGE_OWNER_PASS old_model_retired_with_image=true foreign_refused=true disk_retired=true unchanged=true"
+            );
+        } else {
+            eprintln!(
+                "HIP_HOST_IMAGE_OWNER_PASS old_model_retired_with_image=true foreign_refused=true export_capacity_refused=true unchanged=true"
+            );
+        }
         return;
     }
     let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -2218,6 +2262,10 @@ fn qualify_reference64(check: Reference64Check) {
             }
             if check == Reference64Check::HostImage {
                 qualify_host_image(&model, plan, &ids).await;
+                return;
+            }
+            if check == Reference64Check::SsdImage {
+                qualify_ssd_image(&model, plan, &ids).await;
                 return;
             }
             #[cfg(feature = "qwen35-hip-checkpoint-qualification")]
@@ -2790,6 +2838,157 @@ async fn qualify_ram_pool_trim(
         assert_eq!(pool.vector_allocated_sets, pool.vector_idle_sets);
         eprintln!(
             "HIP_RAM_TRIM_PASS target={target} pages={pages} vectors={vectors} ledger_bytes={freed} trim_ms={trim_ms:.3} restore_ms={restore_ms:.3} before={before_sample:?} idle={idle_sample:?} trimmed={after_sample:?} pinned_peer_exact=true all_domains={} logits={} retired=true",
+            original.len(),
+            expected.1.len()
+        );
+    }
+}
+
+fn qualification_ssd_store() -> zerogravity_artifacts::local_image::LocalImageStore {
+    // Explicit qualification authorization: no default directory, creation
+    // of named files or fallback to model cache storage.
+    let path = std::env::var_os("ZG_SSD_IMAGE_DIR").expect("explicit local SSD image directory");
+    let path = std::path::Path::new(&path);
+    assert_eq!(std::fs::read_dir(path).unwrap().count(), 0);
+    zerogravity_artifacts::local_image::LocalImageStore::open(
+        path,
+        512 * 1024 * 1024,
+        1024 * 1024 * 1024,
+    )
+    .unwrap()
+}
+
+async fn qualify_ssd_image(model: &Arc<ResidentTextModel>, plan: &QwenForwardPlan, tokens: &[u32]) {
+    use crate::resource_arbiter::{AllocationClass, AllocationRequest};
+    use std::{sync::atomic::AtomicBool, time::Instant};
+    let store = qualification_ssd_store();
+    let arbiter = ResourceArbiter::process_shared();
+    let host = PhysicalDeviceKey::new("host", "system-ram").unwrap();
+    let reserved = || arbiter.snapshot(&host).unwrap().reserved;
+    let targets = std::env::var("ZG_HOST_IMAGE_FRONTIERS").unwrap_or_else(|_| "2048,2112".into());
+    for target in targets.split(',').map(|v| v.parse::<usize>().unwrap()) {
+        assert!(target.is_multiple_of(64) && target + 17 <= tokens.len());
+        let ids = &tokens[..target + 17];
+        let mut source = model.session().await.unwrap();
+        reference64_state_only_until(&mut source, plan, ids, target).await;
+        let original = domains(&source, target, plan).await;
+        let snap = source.snapshot().unwrap();
+        let start = Instant::now();
+        let image = snap.export_host_image().await.unwrap();
+        let export_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let expected = reference64_finish(&mut source, plan, ids).await;
+        drop((source, snap));
+        let pool = model.paged_pool_snapshot().unwrap().unwrap();
+        assert_eq!(pool.allocated_pages, pool.idle_pages);
+        assert_eq!(pool.vector_allocated_sets, pool.vector_idle_sets);
+        let before = reserved();
+        let payload = image.payload_bytes();
+        let host_bytes = image.reserved_host_bytes();
+        let cancel = AtomicBool::new(true);
+        assert!(image.store_on_ssd(&store, Some(&cancel)).is_err());
+        assert_eq!(reserved(), before);
+        assert_eq!(store.reserved_bytes(), 0);
+        let start = Instant::now();
+        let disk = image.store_on_ssd(&store, None).unwrap();
+        let write_ms = start.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(disk.payload_bytes(), payload as u64);
+        assert_eq!(disk.frontier(), target);
+        assert_eq!(disk.state_identity(), model.state_identity().unwrap());
+        assert_eq!(reserved() - before, disk.reserved_host_bytes() as u64);
+        assert_eq!(store.reserved_bytes(), disk.reserved_disk_bytes());
+        let physical = disk.allocated_disk_bytes().unwrap();
+        let disk_bytes = disk.reserved_disk_bytes();
+        let meta = disk.reserved_host_bytes();
+        assert!(physical <= disk_bytes);
+        if target == 16384 {
+            // Two real 16K extents coexist under the same explicit 512MiB
+            // store. The third cannot fit, and must leave the source image
+            // and retained charges intact.
+            let second = image.store_on_ssd(&store, None).unwrap();
+            assert_eq!(second.reserved_disk_bytes(), disk_bytes);
+            let before_quota = reserved();
+            assert_eq!(store.reserved_bytes(), 2 * disk_bytes);
+            assert!(matches!(
+                image.store_on_ssd(&store, None),
+                Err(crate::Error::Resource(_))
+            ));
+            assert_eq!(reserved(), before_quota);
+            assert_eq!(store.reserved_bytes(), 2 * disk_bytes);
+            drop(second);
+            assert_eq!(store.reserved_bytes(), disk_bytes);
+            assert_eq!(before_quota - reserved(), meta as u64);
+            eprintln!(
+                "HIP_SSD_QUOTA_PASS held_bytes={} limit={} third_refused=true source_unchanged=true",
+                2 * disk_bytes,
+                store.max_bytes()
+            );
+        }
+        let before = reserved();
+        drop(image);
+        assert_eq!(before - reserved(), host_bytes as u64);
+        let before = reserved();
+        assert!(disk.load_host_image(model, Some(&cancel)).is_err());
+        assert_eq!(reserved(), before);
+        // Actual original host admission exhausted. No file consumption or
+        // partial host publication on failure.
+        let hold = arbiter
+            .admit(
+                &host,
+                ResourceOwner::new("reference64", "ssd-load-pressure").unwrap(),
+                &[AllocationRequest {
+                    kind: AllocationClass::Scratch,
+                    bytes: arbiter.snapshot(&host).unwrap().remaining,
+                }],
+            )
+            .unwrap();
+        assert!(matches!(
+            disk.load_host_image(model, None),
+            Err(crate::Error::Resource(_))
+        ));
+        drop(hold);
+        assert_eq!(reserved(), before);
+        assert_eq!(store.reserved_bytes(), disk_bytes);
+        disk.advise_drop_cache().unwrap();
+        let start = Instant::now();
+        let reloaded = disk.load_host_image(model, None).unwrap();
+        let read_ms = start.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(reserved() - before, host_bytes as u64);
+        assert_eq!(reloaded.payload_bytes(), payload);
+        assert_eq!(reloaded.state_identity(), model.state_identity().unwrap());
+        let before = reserved();
+        let peer = disk.clone();
+        drop(disk);
+        assert_eq!(store.reserved_bytes(), disk_bytes);
+        assert_eq!(reserved(), before);
+        drop(peer);
+        assert_eq!(store.reserved_bytes(), 0);
+        assert_eq!(before - reserved(), meta as u64);
+        assert_eq!(
+            std::fs::read_dir(std::env::var_os("ZG_SSD_IMAGE_DIR").unwrap())
+                .unwrap()
+                .count(),
+            0
+        );
+
+        let mut restored = model.session().await.unwrap();
+        let start = Instant::now();
+        restored.restore_host_image(&reloaded, None).await.unwrap();
+        let restore_ms = start.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(domains(&restored, target, plan).await, original);
+        assert_eq!(reference64_finish(&mut restored, plan, ids).await, expected);
+        drop((restored, reloaded));
+        let mut fresh = model.session().await.unwrap();
+        let start = Instant::now();
+        reference64_state_only_until(&mut fresh, plan, ids, target).await;
+        let prefill_ms = start.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(domains(&fresh, target, plan).await, original);
+        assert_eq!(reference64_finish(&mut fresh, plan, ids).await, expected);
+        drop(fresh);
+        let pool = model.paged_pool_snapshot().unwrap().unwrap();
+        assert_eq!(pool.allocated_pages, pool.idle_pages);
+        assert_eq!(pool.vector_allocated_sets, pool.vector_idle_sets);
+        eprintln!(
+            "HIP_SSD_IMAGE_PASS frontier={target} payload={payload} disk_reserved={disk_bytes} disk_allocated={physical} metadata_host={meta} host_image={host_bytes} export_ms={export_ms:.3} write_sync_ms={write_ms:.3} advised_read_ms={read_ms:.3} restore_ms={restore_ms:.3} prefill_ms={prefill_ms:.3} domains={} logits={} original_dropped=true host_refusal=true cancellation=true disk_retired=true",
             original.len(),
             expected.1.len()
         );

@@ -53,8 +53,14 @@ no repeated scan/copy, original admission unchanged; physical8K/
 explicit opt-in, actual idle-only checkout, one selected quantum.
 Both models exact physical guard and8K matched pairs, multi exact.
 No automatic fresh allocation, trim, default or net memory claim.
-Next [H3 local SSD](LOCAL_PREFIX_TIERS.md) after final H2d gates;
-broader transfer cohorts only as measured follow-up.
+H2d all13 workspace phases recovered.
+[H3a explicit local SSD images](../../docs/ROCM_LOCAL_SSD_IMAGE_2026-12-13.md):
+anonymous owned descriptor, bounded quota/free floor/preallocation/
+sync, checked digest and typed extent, same original owner; both
+models10/10 native roundtrips + final4/4 and physical512MiB quota.
+Retained16K metadata0.83MiB, disk211.7MiB, read~154ms + GPU~19ms.
+Next [H3b idle SSD placement](LOCAL_PREFIX_TIERS.md) after final
+H3a gate, one semantic owner, no live disk IO or restart persistence.
 
 ### Elastic context and residency — 28 Nov
 

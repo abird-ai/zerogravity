@@ -48,6 +48,8 @@ mod admission;
 mod checkpoint;
 #[cfg(all(feature = "hip-source", feature = "hip"))]
 mod host_image;
+#[cfg(all(feature = "hip-source", feature = "hip", target_os = "linux"))]
+pub use host_image::ResidentTextSsdImage;
 #[cfg(all(feature = "hip-source", feature = "hip"))]
 pub use host_image::{ResidentTextHostImage, ResidentTextHostImageReady};
 #[cfg(all(feature = "hip-source", feature = "hip"))]

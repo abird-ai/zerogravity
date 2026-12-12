@@ -348,4 +348,5 @@ pub use resident_inference::{CudaForwardSourceInventory, CudaForwardWeightStorag
 #[cfg(all(feature = "hip-source", feature = "hip", target_os = "linux"))]
 pub use resident_inference::{
     HipTextAdmission, ResidentTextHostImage, ResidentTextHostImageReady, ResidentTextInventory,
+    ResidentTextSsdImage,
 };
