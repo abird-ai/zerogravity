@@ -201,6 +201,17 @@ Next compare complete decoded vs prefilled state at matched frontier,
 qualify exact continuation or conservative fallback before widening
 partial-hit cadence. No premature index or new owner.
 
+### Canonical prefill compatibility (12 Dec)
+
+[Recovered witness and qualification](../../docs/ROCM_DECODE_PREFILL_COMPATIBILITY_2026-12-12.md).
+Reference64 decoded completion roots differ before fork (layer0
+GatedDelta); preserve private live continuations, retain aligned
+state-only canonical prefill roots only. Fresh generated-history10/10,
+churn44/44 and edited28/28 exact; all13 workspace and both listener
+checks pass. One root per ordinary history makes four-entry retention
+useful for four histories. Keep conservative spare headroom; next learn
+one earlier full64 frontier strictly beyond an actual partial hit.
+
 ### Common-frontier sharing selected (12 Dec)
 
 [Complete evidence](../../docs/ROCM_BRANCH_FRONTIER_REUSE_2026-12-12.md).

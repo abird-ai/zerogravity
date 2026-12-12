@@ -408,7 +408,9 @@ fn qualify_listener_prefix_retirement(arithmetic: zerogravity::models::Projectio
         a.shutdown().unwrap();
         drop(sockets);
         idle();
-        assert_eq!(report()["prefix_cache"]["entries"], 2);
+        // Reference64 retains the peer's canonical prefill checkpoint,
+        // not a numerically incompatible completed decode root.
+        assert_eq!(report()["prefix_cache"]["entries"], 1);
         let peer_warm = request(b.local_addr());
         idle();
         assert_eq!(cached(&peer_warm), 2048);

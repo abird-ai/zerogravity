@@ -140,3 +140,53 @@ window expired before full gate completion. No whole-gate acceptance.
 Recover SDK and subsequent phases on exact candidate before declaring
 this unit accepted; additionally rerun historical capacity/churn and
 listener retirement as appropriate. Signed local checkpoint only.
+
+## Recovered qualification — 12 Dec continuation
+
+Exact 9bca78e2 runtime and retained X2 release binary/patch digests
+revalidated; X2 fast-forwarded by checked L5-authored local bundle.
+Original source/GPU/CPU plus ten recovered L5 phases SDK/cache/references/
+CPU-product/serving/native-protocol/native-UI/acquisition/portable-release/
+tooling: all13 pass (recovery-gate.log, exit0). The initial bundle
+transport reported leftover cleanup despite fast-forward; independent
+subsequent inspection confirmed exact clean HEAD, empty index, no live
+git/compute processes. No new trust/network/upstream configuration.
+
+Measured original 8K cap128 at both4/8-entry LRU and disabled,
+both models, 24GiB device/16GiB host, active/cohort8, same exact frozen
+corpus/Reference64. Fresh controls run on current fallback binary.
+44/44 churn and28/28 edited responses exact including prompt hash,
+complete IDs, text, token usage/finish and actual model-step accounting.
+108 measured requests, 12 graceful HTTP lifetimes, excluding warmups.
+All retire272351232B, KFD0/busy0.
+
+| Model | Churn steps disabled/on (4 or8) | Warm TTFT median disabled/4/8 ms |
+|---|---|---|
+|0.8B|91663/42575|2905.19/38.83/37.45|
+|2B|91431/42343|5324.29/50.11/47.99|
+
+Four independent histories and LRU-touched oldest all hit (six hits,
+49088 input tokens saved). Four slots retain four canonical roots;
+warmup evicted as needed. Peak observed post-drain occupied pages
+3072 vs4608 with eight entries, not peak memory or free VRAM.
+Edited sequence both models: disabled58086, tight4 25574, LRU8 18534
+executed steps; only8 learns7040. Later edit TTFT fresh/on0.8B
+2888.9/479.8ms,2B5296.4/807.9ms. Tight4 later edit cold but all
+ordinary repeats/revisit hit. Existing headroom unchanged.
+
+Existing Reference64 cold-listener retirement test expected the former
+two entries per peer history; corrected only its Reference64 assertion
+to one. Both real X2 tests pass (11.96/16.33s): three waits, stopped
+listener fully removed, peer warm2048, replacement miss0, final
+occupied0 and sampled VRAM exactly restored. Stock fixture unchanged.
+Previous one-entry producer/follower tests remain green. No new broad
+CUDA/stock/27B/Long/Extended parity claim.
+
+Raw evidence in tmp/zg-decode-prefill-20261212/recovery-results/{churn,edits},
+recovery-{churn,edits,listener,gate}.log, listener.patch and original
+per-model receipts. L5 reading cursor remains as above; no new archival
+completion claim. Next bounded partial-hit adaptation may learn a full64
+frontier strictly beyond the actual restored cursor and before the last
+ordinary checkpoint, using the existing spare three-entry headroom.
+Compare actual generated-history siblings and hierarchical edits; no
+new decode-root reuse, index or eviction policy.

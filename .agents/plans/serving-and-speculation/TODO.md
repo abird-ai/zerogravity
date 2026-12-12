@@ -871,15 +871,21 @@ Keep all historical results and the ordered checklist intact.
   prefill; private completion roots not reusable as fresh prefill.
   Generated-history10/10 exact vs disabled, next TTFT127/182ms vs
   fresh2924/5363ms. Additional176 replay tokens. No arithmetic change.
-- [~] Source/GPU/CPU gate passed; SDK and later phases need recovery.
-  Both one-entry producer/follower cancellation/scope/pressure tests pass.
+- [x] All13 workspace phases recovered on9bca78e2. Both physical
+  one-entry cancellation/scope/pressure and listener retirement pass;
+  Reference64 listener fixture now expects one canonical peer root.
+  Fresh 8K capacity/churn44/44 and edits28/28 exact at4/8 entries,
+  both models; 108 requests/12 lifetimes retire sampled272351232B.
+  Four entries retain four independent histories, six warm hits and
+  same executed steps as8; 3072 vs4608 post-drain occupied pages.
+  Eight learns7040; tight4 skips but all repeats/revisit warm.
   First arithmetic edge: 0.8B layer0 GatedDelta, identical operands/prior,
-  different recurrent state (internal primitive unisolated). No claim of
-  exact decode-origin replay, stock arithmetic, other providers or broad
-  workload coverage.
-  Keep learning headroom conservative; measure capacity/churn under
-  the new publication cadence before broad acceptance. Next canonical
-  generated-history reuse and partial-hit adaptation, then measured
+  different recurrent state (internal primitive unisolated). No claim
+  of exact decode-origin replay, stock, other providers or broad coverage.
+- [~] Canonical generated-history reuse and partial-hit adaptation next:
+  one useful aligned demand beyond actual restored cursor, original
+  spare headroom, no decoded root, new index or eviction policy. Compare
+  generated sibling and hierarchical edited histories, then measured
   indexing; advanced retention/tiering remains later.
 
 The first two milestones are the practical initial product boundary.
