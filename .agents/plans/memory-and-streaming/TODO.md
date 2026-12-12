@@ -44,8 +44,13 @@ pages; all13 H2a workspace gates recovered.
 actual export/Ready revoke/replace/expire/cancel and vector/page
 pressure exact both models; cold trim native backing retired,
 RSS falls but driver VRAM/GTT near unchanged. Keep trim diagnostic,
-no net UMA claim. Next [H2c concurrent promotion economics/fairness](LOCAL_PREFIX_TIERS.md)
-before H3; whole-image staging separately admitted.
+no net UMA claim. [H2c live promotion economics and immutable upload](../../docs/ROCM_LIVE_RAM_PROMOTION_ECONOMICS_2026-12-13.md):
+actual live probe33/33 paired exact, far less prefill/TTFT and better
+p95, but max single gap. Selected immutable host shared Bytes,
+no repeated scan/copy, original admission unchanged; physical8K/
+16320 restore~10/18–19ms, pressure/abort guards and13/13 gates pass.
+Next [H2d bounded selected prefill promotion](LOCAL_PREFIX_TIERS.md),
+already-idle backing first; no live enable or net memory claim.
 
 ### Elastic context and residency — 28 Nov
 

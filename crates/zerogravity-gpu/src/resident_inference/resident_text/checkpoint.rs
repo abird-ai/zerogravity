@@ -314,7 +314,7 @@ impl ResidentTextSession {
         #[cfg(feature = "hardware-abort-probe")]
         let launched = leases.len();
         for (lease, data) in leases.into_iter().zip(packed) {
-            initialization.upload_owned_into(lease, data)?;
+            initialization.upload_owned_into(lease, Bytes::from_bytes_vec(data))?;
         }
         #[cfg(feature = "hardware-abort-probe")]
         if model

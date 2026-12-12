@@ -263,16 +263,42 @@ Observed RSS falls125.94/222MiB, driver VRAM ~unchanged, GTT unchanged.
 No reliable net UMA DRAM or global admission credit; do not enable
 automatic trim. Keep cold diagnostic gated; no live worker cleanup.
 
-Remaining H2c: assess bounded concurrent promotion versus replay
-and measured decode ITL/goodput. Existing mixed live host-only
-arrival replays8K; potential large prefill saving but whole-image
-copy/initialization and per-model allocation lock may delay decode.
-Measure actual intervals, staging peaks and fairness first. Only if
-justified, park one admitted transfer row with existing scheduler/
-physical queue and private Ready, exact scope/entry recheck,
-cancellation and drain; preserve resident fast path. No separate
-transfer daemon or cache registry by default. Then H3 local SSD
-and measured per-tier policies.
+### H2c — live promotion economics and immutable upload, 13 Dec
+
+[Full H2c measurements](../../docs/ROCM_LIVE_RAM_PROMOTION_ECONOMICS_2026-12-13.md).
+H2b final5 workspace phases recovered, all13. Isolated blocking
+live-admission probe, no production enable, both small models8K and
+2B16K, 33/33 paired exact. Live promotion avoids8K/16K prefill
+and improves incoming TTFT from4.38/8.15/17.97s to0.12/0.18/0.24s,
+leader commit p95 improves but worst gap increases (up to154ms
+at16K). Original first16K import101ms vs49ms warm backing.
+Allocation/validation and copy/write dominate, not physical queue.
+
+Small immutable native host image improvement selected: keep
+original validated independent backing as shared Bytes, avoid
+second numeric scan and eager whole-plane host copy at import.
+Revalidate actual owner/destination layout/extent/Ready, retain
+same host/staging admission and completion/quarantine owners.
+Both models physical8K/16320 exact42 domains/248320 logits,
+restore~10ms/18–19ms; pressure/publication and submitted-abort
+guards pass, all13 exact-source workspace phases. Live probe
+8K physical17–25ms fresh/10ms warm, reduced single-gap cost
+but no live scheduling claim. No numerical/default change.
+
+Next H2d: qualify one bounded host promotion as selected prefill
+work in existing fair_round, not arbitrary blocking live ingress.
+Initially require complete already-idle backing, actual original
+allocation authority checks, conservative measured8K/16K payload
+bound, one selected pristine row per round, no stacked transfers
+or live demotion. Preserve immediate resident lookup and existing
+scope/entry recheck, actual Ready before cached cursor update,
+ordinary tail next round and safe replay fallback. Measure
+multi-arrival coverage, max ITL and goodput; if fresh backing
+or whole-image gaps still matter, qualify bounded private
+allocation/transfer cohorts with actual complete-domain coverage
+before broadening. No detached worker, second cache/queue or
+increase in physical active slots. Then H3 local SSD and measured
+per-tier policies.
 
 ## H3 — local SSD, then measured advanced policies
 

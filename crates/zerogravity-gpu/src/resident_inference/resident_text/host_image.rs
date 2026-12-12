@@ -5,7 +5,9 @@ use super::*;
 struct HostPlane {
     layout: ResidentBufferLayout,
     active_elements: usize,
-    bytes: Vec<u8>,
+    // Private, immutable admitted native backing. Shared Bytes clones
+    // preserve the allocation; backend mutation would copy on write.
+    bytes: Bytes,
 }
 
 struct HostDomain {
@@ -165,7 +167,10 @@ impl ResidentTextSnapshot {
                 let raw = read
                     .next()
                     .ok_or_else(|| Error::State("native host image plane missing".into()))?;
-                let bytes = copy_bytes(&raw)?;
+                // read_snapshot_planes has already validated the actual
+                // typed bytes and inactive page tail. Keep independent
+                // host backing, then share it immutably across restores.
+                let bytes = Bytes::from_bytes_vec(copy_bytes(&raw)?).shared();
                 copied = copied
                     .checked_add(bytes.len())
                     .ok_or_else(|| Error::Limit("native host image copied extent".into()))?;
@@ -295,13 +300,14 @@ impl ResidentTextSession {
                     "native host image plane coverage differs".into(),
                 ));
             }
+            // HostPlane is private and only constructed from validated
+            // native readback. Revalidate destination layout and exact
+            // extents, not the same immutable numeric payload again.
             for ((lease, layout, active), plane) in planes.into_iter().zip(&stored.planes) {
                 if layout != plane.layout
                     || active != plane.active_elements
                     || lease.bytes() != plane.bytes.len()
                     || lease.is_initialized()
-                    || !resident_plane_finite(&plane.bytes, layout)?
-                    || !resident_plane_tail_zero(&plane.bytes, layout, active)?
                 {
                     return Err(Error::State("native host image typed plane differs".into()));
                 }
@@ -343,7 +349,10 @@ impl ResidentTextSession {
         #[cfg(feature = "hardware-abort-probe")]
         let launched = uploads.len();
         for (lease, plane) in uploads {
-            init.upload_owned_into(&lease, copy_bytes(&plane.bytes)?)?;
+            // A shared controller clone retains the original admitted
+            // bytes, without an eager whole-plane host copy. Keep the
+            // image and staging owners through actual completion.
+            init.upload_owned_into(&lease, plane.bytes.clone())?;
         }
         #[cfg(feature = "hardware-abort-probe")]
         if model

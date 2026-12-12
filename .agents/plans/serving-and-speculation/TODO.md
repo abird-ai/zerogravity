@@ -914,18 +914,25 @@ Keep all historical results and the ordered checklist intact.
   exact vs prior fresh/resident, same work, half occupied pool pages;
   no claim of actual VRAM/UMA DRAM reduction. All13 workspace phases
   recovered on d9267f31.
-- [~] [H2b transfer guards and cold trim](../../docs/ROCM_RAM_PLACEMENT_GUARDS_AND_TRIM_2026-12-13.md):
+- [x] [H2b transfer guards and cold trim](../../docs/ROCM_RAM_PLACEMENT_GUARDS_AND_TRIM_2026-12-13.md):
   both models actual export/Ready revoke/replace/expire/cancel,
   full24-vector and41468/41472-page pressure, exact retry42 domains/
   248320 logits. Cold diagnostic trim exact original backing
   retirement8K/16K, pinned peer and restored continuation exact;
   RSS falls but driver VRAM/GTT near unchanged. No automatic trim
-  or net UMA memory claim. Final assembled validation below in report.
-- [ ] H2c measure bounded concurrent host promotion vs cold replay
-  and live decode fairness, extend only if justified; use existing
-  scheduler/physical queue and private Ready. Then H3 local SSD
-  and measured advanced policies. No numerical/default/kernel
-  change.
+  or net UMA memory claim. All13 workspace phases recovered.
+- [x] [H2c live promotion economics and immutable upload](../../docs/ROCM_LIVE_RAM_PROMOTION_ECONOMICS_2026-12-13.md):
+  isolated blocking probe33/33 exact across both small8K and2B16K,
+  huge prefill/TTFT saving and better leader p95 but longer max gaps.
+  Selected immutable native shared bytes/no repeated numeric scan,
+  same original admission and Ready; physical8K/16320 restore~10/
+  18–19ms, both models exact, pressure/abort guards and13/13 gates.
+  No live probe in production.
+- [ ] H2d qualify at most one bounded already-idle-backed host
+  promotion as selected fair prefill work, actual original allocation
+  and scope/entry/Ready checks, replay fallback; multi-arrival max
+  ITL, goodput and coverage before broadening. Then H3 local SSD
+  and measured advanced policies. No numerical/default/kernel change.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.

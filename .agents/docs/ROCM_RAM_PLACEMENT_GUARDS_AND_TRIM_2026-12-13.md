@@ -206,3 +206,9 @@ H2a all13 recovered; do not count incomplete H2b phases as passes.
 All owned jobs terminal and acknowledged, source-only final patch
 reverse-checked. No push. H2b physical guards and diagnostic trim
 selected in measured scope; final assembled repeat pending.
+
+Recovered on exact signed3435fd93 before H2c source changes:
+native-protocol/native-UI/acquisition/portable-release/tooling all
+pass (tmp/zg-ram-guards-20261213/recovery-gate.log, exit0).
+All13 H2b workspace phases now complete.
+See [H2c live promotion economics](ROCM_LIVE_RAM_PROMOTION_ECONOMICS_2026-12-13.md).

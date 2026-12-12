@@ -1907,17 +1907,13 @@ impl ResidentInitialization<'_> {
         any(feature = "state-checkpoint", feature = "hip"),
         target_os = "linux"
     ))]
-    pub(crate) fn upload_owned_into(
-        &mut self,
-        lease: &ResidentLease,
-        bytes: Vec<u8>,
-    ) -> Result<()> {
+    pub(crate) fn upload_owned_into(&mut self, lease: &ResidentLease, bytes: Bytes) -> Result<()> {
         if bytes.len() != lease.bytes() {
             return Err(Error::State(
                 "resident initialization upload extent differs".into(),
             ));
         }
-        self.upload_initializing(lease, || Bytes::from_bytes_vec(bytes))
+        self.upload_initializing(lease, || bytes)
     }
 
     fn upload_initializing(
