@@ -11,6 +11,26 @@ records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
 
+## 12 Dec — authenticated listener producer retirement and reload
+
+Original native HIP 0.8B/2B,18432/R64/C8/active8,24GiB device,
+16GiB host, page128, Auto8. Public HTTP completion raw2063-token
+prompt; both independent listeners use the same compatibility opt-in
+key, but distinct issued scope identities. Per-model cold/warm exact
+generated IDs, text, completion counts and finish. Warm2048 reused,
+independent peer0, surviving peer2048, restarted listener0, first
+request after model reload0, warmed reload2048. Background Responses
+on actual user content accepted; stop original listener and all its
+producers then purge its checkpoints. Both models occupied408->204
+pages on first stop, then0 after final stop; all vector sets idle.
+Whole lifecycle tests23.75/32.57s (not latency/throughput estimates).
+Both physical arms return exactly to VRAM272363520B, KFD0/busy0.
+X2 `tmp/zg-listener-retirement-20261212/run.log`, `08-http.log`,
+`2b-http.log`. Controlled completion/background/Realtime late terminal
+and queued unrelated-worker tests also pass; these are transport
+fixtures, not new physical Realtime qualification. New CUDA physical
+and broad cold/disabled comparisons remain open.
+
 ## 12 Dec — explicit bounded retention and expiry
 
 Original native HIP 0.8B/2B,18432/R64/C8/active8,24GiB device,

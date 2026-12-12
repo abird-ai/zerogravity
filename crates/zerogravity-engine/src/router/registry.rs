@@ -906,7 +906,15 @@ impl<A: Executor> Models for Registry<A> {
         &self,
         sharing: PrefixSharingScope,
     ) -> std::result::Result<PrefixCacheEviction, ServiceError> {
-        A::invalidate_prefix_scope(&self.snapshot(), sharing)
+        let models = self
+            .routes()
+            .iter()
+            .filter_map(|(alias, route)| match route.state().model.clone() {
+                Some(RouteModel::Text(model)) => Some((alias.clone(), model)),
+                _ => None,
+            })
+            .collect();
+        A::invalidate_prefix_scope(&models, sharing)
     }
     fn retirement_pending(&self) -> bool {
         A::retirement_pending(&self.snapshot())

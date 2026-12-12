@@ -460,8 +460,15 @@ fn configured_prefix_scope_refuses_unaware_text_service() {
     let _lock = test_support::lock();
     let host = test_support::host();
     let service = Script::new(host);
+    assert!(
+        ServerBuilder::from_service(service.clone())
+            .prefix_cache(true)
+            .build()
+            .is_err()
+    );
     let server = ServerBuilder::from_service(service.clone())
         .bind("127.0.0.1:0".parse().unwrap())
+        .api_key(Some("fixture-key".into()))
         .prefix_sharing_scope(Some(
             zerogravity_engine::state_cache::PrefixSharingScope::new(7).unwrap(),
         ))
@@ -470,7 +477,14 @@ fn configured_prefix_scope_refuses_unaware_text_service() {
         .start()
         .unwrap();
     let body = r#"{"model":"fixture","prompt":"hello","max_tokens":1}"#;
-    let response = exchange(server.local_addr(), &post("/v1/completions", body));
+    let response = exchange(
+        server.local_addr(),
+        &post("/v1/completions", body).replacen(
+            "Host: localhost\r\n",
+            "Host: localhost\r\nAuthorization: Bearer fixture-key\r\n",
+            1,
+        ),
+    );
     assert!(response.starts_with("HTTP/1.1 400"));
     assert_eq!(
         document(&response)["error"]["code"],

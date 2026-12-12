@@ -179,7 +179,16 @@ A caller-attested throughput ratio is not an independent parity grant.
 Enable reuse explicitly on an authenticated listener (set
 `ZEROGRAVITY_API_KEY` in the host environment). The listener's trusted
 sharing scope is independent of cold model retention policy. Client
-request fields never authorize shared state.
+request fields never authorize shared state. Every authenticated listener
+start issues a fresh scope, shared by that listener's text-producing
+routes (including background Responses and qualified Realtime).
+Stopping the listener closes ingress, cancels and joins its protocol
+tasks, waits for its original queued/active producers to retire, and
+then purges that scope's retained prefixes. Other listeners and direct
+SDK scopes are not invalidated. Restarting a listener or reloading its
+model starts with a cache miss; subsequent eligible requests can reuse
+the new checkpoints. The model's admitted idle pool remains owned and
+reusable until model retirement.
 
 ~~~sh
 zerogravity serve --offline --model local=qwen3.5-0.8b \
@@ -217,6 +226,16 @@ serve:
   remain charged and reusable until physical retirement. Non-default
   enabling controls on an ineligible source route refuse rather than
   silently promise a cache.
+
+SDK servers opt in with `ServerBuilder::prefix_cache(true)` and an API
+key. The older `prefix_sharing_scope(Some(key))` spelling remains an opt-in
+but no longer shares the supplied key across listener generations or
+with direct SDK requests. Explicit trusted SDK request scopes keep
+their existing semantics. Scoped `TextService` ingress now carries
+`PrefixRequestScope`; custom adapters must forward it into the original
+scheduler (direct explicit keys convert with `.into()`). An unaware
+service refuses scoped ingress rather than silently dropping the scope.
+Do not synchronously join a listener from one of its own producers.
 
 SDK original-source loads carry the same typed `PrefixRetention` in
 `QwenServingProfile::prefix_retention`; use `Default::default()` for

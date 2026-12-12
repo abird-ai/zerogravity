@@ -8,7 +8,10 @@ pub use zerogravity_engine::router::{
 pub use zerogravity_engine::transcription::{
     TranscriptionLimits, TranscriptionReceipt, TranscriptionRequest,
 };
-use zerogravity_engine::{Runtime, router::Router, state_cache::PrefixSharingScope};
+use zerogravity_engine::{
+    Runtime,
+    router::{PrefixRequestScope, Router},
+};
 
 type Result<T> = std::result::Result<T, ServiceError>;
 
@@ -24,7 +27,7 @@ pub trait TextService: Send + Sync + 'static {
         &self,
         request: Request,
         ingress: Vec<ServingCharge>,
-        sharing: PrefixSharingScope,
+        sharing: PrefixRequestScope,
     ) -> Result<RequestEvents> {
         let _ = (request, ingress, sharing);
         Err(ServiceError::new(
@@ -49,7 +52,7 @@ pub trait TextService: Send + Sync + 'static {
         &self,
         request: SemanticRequest,
         ingress: Vec<ServingCharge>,
-        sharing: PrefixSharingScope,
+        sharing: PrefixRequestScope,
     ) -> Result<RequestEvents> {
         if request.input.is_chat() {
             self.validate_chat(&request.model)?;
@@ -136,7 +139,7 @@ pub trait TextService: Send + Sync + 'static {
         _request: SemanticRequest,
         _registration: u64,
         _ingress: Vec<ServingCharge>,
-        _sharing: Option<PrefixSharingScope>,
+        _sharing: Option<PrefixRequestScope>,
     ) -> Result<RequestEvents> {
         Err(ServiceError::new(
             404,
@@ -179,7 +182,7 @@ impl TextService for Runtime {
         request: SemanticRequest,
         registration: u64,
         ingress: Vec<ServingCharge>,
-        sharing: Option<PrefixSharingScope>,
+        sharing: Option<PrefixRequestScope>,
     ) -> Result<RequestEvents> {
         Runtime::request_realtime_text_admitted(self, request, registration, ingress, sharing)
     }
@@ -243,7 +246,7 @@ impl TextService for Runtime {
         &self,
         request: Request,
         ingress: Vec<ServingCharge>,
-        sharing: PrefixSharingScope,
+        sharing: PrefixRequestScope,
     ) -> Result<RequestEvents> {
         self.request_semantic_admitted_scoped(request.into(), ingress, sharing)
     }
@@ -258,7 +261,7 @@ impl TextService for Runtime {
         &self,
         request: SemanticRequest,
         ingress: Vec<ServingCharge>,
-        sharing: PrefixSharingScope,
+        sharing: PrefixRequestScope,
     ) -> Result<RequestEvents> {
         self.request_semantic_ingress(request, ingress, Some(sharing))
     }
@@ -291,7 +294,7 @@ impl TextService for Router {
         request: SemanticRequest,
         registration: u64,
         ingress: Vec<ServingCharge>,
-        sharing: Option<PrefixSharingScope>,
+        sharing: Option<PrefixRequestScope>,
     ) -> Result<RequestEvents> {
         Router::request_realtime_text_admitted(self, request, registration, ingress, sharing)
     }
@@ -352,9 +355,9 @@ impl TextService for Router {
         &self,
         request: Request,
         ingress: Vec<ServingCharge>,
-        sharing: PrefixSharingScope,
+        sharing: PrefixRequestScope,
     ) -> Result<RequestEvents> {
-        Router::request_admitted_scoped(self, request, ingress, sharing)
+        Router::request_semantic_ingress(self, request.into(), ingress, Some(sharing))
     }
     fn request_semantic_admitted(
         &self,
@@ -367,9 +370,9 @@ impl TextService for Router {
         &self,
         request: SemanticRequest,
         ingress: Vec<ServingCharge>,
-        sharing: PrefixSharingScope,
+        sharing: PrefixRequestScope,
     ) -> Result<RequestEvents> {
-        Router::request_semantic_admitted_scoped(self, request, ingress, sharing)
+        Router::request_semantic_ingress(self, request, ingress, Some(sharing))
     }
     fn charge_ingress(&self, session: &str, bytes: u64) -> Result<ServingCharge> {
         Router::charge_ingress(self, session, bytes)

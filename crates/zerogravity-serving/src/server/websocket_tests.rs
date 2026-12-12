@@ -1,5 +1,5 @@
 //! Transport and controlled realtime lifecycle fixtures; no learned math.
-mod realtime;
+pub(super) mod realtime;
 use super::*;
 use crate::{
     service::ServiceError,
@@ -44,7 +44,7 @@ fn handshake(address: SocketAddr, path: &str, bearer: bool, key: &str, length: u
     socket.read_to_string(&mut response).unwrap();
     response
 }
-fn upgrade(address: SocketAddr) -> WebSocket<TcpStream> {
+pub(super) fn upgrade(address: SocketAddr) -> WebSocket<TcpStream> {
     let mut request = "ws://localhost/v1/realtime?model=fixture"
         .into_client_request()
         .unwrap();

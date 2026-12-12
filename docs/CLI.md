@@ -684,8 +684,11 @@ envelopes.
 [Resident prefix retention](OPENAI.md#resident-prefix-retention) uses
 the same typed CLI/config settings in embedded and attached controls.
 Set policy/capacity/idle expiry before loading the model; start/stop
-sharing is a separate listener control. Changes to cold model settings
-require load/reload; changing a running listener does not resize its model.
+sharing is a separate authenticated listener control. On stop, the
+listener joins its own producers and purges only its retained prefixes;
+a new listener has a fresh scope. Other sessions remain independent.
+Changes to cold model settings require load/reload; changing a running
+listener does not resize its model.
 The existing [ordinary benchmark client](OPENAI.md#ordinary-serving-benchmarks)
 measures Chat, Responses or raw Completions through this same listener.
 

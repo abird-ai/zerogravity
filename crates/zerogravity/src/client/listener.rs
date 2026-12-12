@@ -164,7 +164,7 @@ impl ExactModel {
         &self,
         request: SemanticRequest,
         ingress: Vec<ServingCharge>,
-        sharing: Option<crate::runtime::PrefixSharingScope>,
+        sharing: Option<zerogravity_engine::router::PrefixRequestScope>,
     ) -> std::result::Result<RequestEvents, ServiceError> {
         if request.model != self.model.alias {
             return Err(ServiceError::new(
@@ -200,7 +200,7 @@ impl TextService for ExactModel {
         &self,
         request: Request,
         ingress: Vec<ServingCharge>,
-        sharing: crate::runtime::PrefixSharingScope,
+        sharing: zerogravity_engine::router::PrefixRequestScope,
     ) -> std::result::Result<RequestEvents, ServiceError> {
         self.request(request.into(), ingress, Some(sharing))
     }
@@ -208,7 +208,7 @@ impl TextService for ExactModel {
         &self,
         request: SemanticRequest,
         ingress: Vec<ServingCharge>,
-        sharing: crate::runtime::PrefixSharingScope,
+        sharing: zerogravity_engine::router::PrefixRequestScope,
     ) -> std::result::Result<RequestEvents, ServiceError> {
         self.request(request, ingress, Some(sharing))
     }

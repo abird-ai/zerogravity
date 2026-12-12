@@ -34,8 +34,8 @@ use tokio::{
     time,
 };
 use zerogravity_engine::{
+    router::PrefixRequestScope,
     router::{ServiceError, pending::ServingCharge},
-    state_cache::PrefixSharingScope,
 };
 
 const MAX_HEADERS: usize = 8 * 1024;
@@ -61,7 +61,7 @@ pub(crate) struct ServeConfig {
     pub api_key: Option<String>,
     pub enable_per_request_metrics: bool,
     pub errors: ErrorReporting,
-    pub prefix_sharing_scope: Option<PrefixSharingScope>,
+    pub prefix_sharing_scope: Option<PrefixRequestScope>,
     pub limits: IngressLimits,
     pub response_timeout: Duration,
     pub realtime: Option<websocket::Admission>,
@@ -676,10 +676,11 @@ impl Connection {
             drop(parts);
             host.shutdown.check()?;
             let deadline = time::Instant::now() + host.config.response_timeout;
-            let events = match host.config.prefix_sharing_scope {
-                Some(scope) => host
-                    .service
-                    .request_semantic_admitted_scoped(task, ingress, scope),
+            let events = match &host.config.prefix_sharing_scope {
+                Some(scope) => {
+                    host.service
+                        .request_semantic_admitted_scoped(task, ingress, scope.clone())
+                }
                 None => host.service.request_semantic_admitted(task, ingress),
             }
             .map_err(|error| {

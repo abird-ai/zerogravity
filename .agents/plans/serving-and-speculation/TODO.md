@@ -427,6 +427,7 @@ These are ordered end-to-end milestones, not separate gates for helpers.
   Full new workspace gate remains open; do not rerun successful physical
   arms just to recover compilation/test coverage. Prior365c73cc gate13/13
   recovered on unchanged source (portable build interrupted, then resumed).
+- Recovery on unchanged `aa11c0cc`: CUDA-only serving/acquisition test compile and minimal serving CLI tests pass. Workspace phases 13/13 covered (source prior, gpu, cpu, sdk, cache, references, cpu-product, serving, native-protocol, native-ui, acquisition, portable-release, tooling recovered). L5 `tmp/zg-listener-retirement-20261212/prior-gate.log`.
 - Scope of measurement: actual ordinary source loader/SDK worker,
   not new end-to-end HTTP listener tests or new CUDA physical tests.
   No pressure frequency, broad cold performance or kernel claim.
@@ -434,6 +435,63 @@ These are ordered end-to-end milestones, not separate gates for helpers.
   real HTTP/Responses/Realtime routes, preserving unrelated sessions;
   existing pressure-based qualification remains valid. No radix/tier
   work until practical milestones close.
+
+#### 12 Dec — authenticated listener producer retirement (fourth slice)
+
+- Each authenticated opt-in start issues a fresh listener generation.
+  SDK `ServerBuilder::prefix_cache(true)` is the canonical opt-in;
+  legacy `prefix_sharing_scope(Some(key))` opts in without adopting
+  the supplied key. This intentionally disallows cross-listener and
+  listener/direct-SDK scope sharing. Direct explicit trusted SDK keys
+  retain their semantics. Unauthenticated scope configuration refuses;
+  custom `TextService` implementations must forward the typed
+  `PrefixRequestScope` (direct explicit keys convert with `.into()`).
+- One admitted listener lifetime owner and guard in the original
+  Scheduled/Active producer, last to retire after state/session and model
+  reader. The ordinary completion, Responses/background and eligible
+  Realtime paths share this seam. Stop ingress and join/cancel protocol
+  tasks, close the scope to admission, wait for original producers
+  (not response receipt drop or terminal frame), then invalidate the
+  exact scope in its weak original registry. Original FIFO cancellation
+  sweep removes cancelled pending entries even when unrelated active work
+  holds the worker. Do not hold runtime/model/queue locks during the wait.
+  Draining registry owners participate in purge; already retired owners
+  do not require another model owner. Same listener can bind a new
+  registry only after the old one disappears. No per-token tracking,
+  second scheduler, allocator or cancellation registry.
+- Controlled actual sockets: queued listener stop preserves active and
+  queued independent SDK work; completion/background/Realtime stop
+  waits for deliberately held late terminal publication and purges it
+  without invalidating peer or replacement generation. Auth refusal
+  and unaware adapter refusal pass. These witnesses are lifecycle
+  fixtures, not numerical or physical Realtime qualification.
+- Actual X2 native0.8B/2B,18432/R64/C8/active8,24GiB device,
+  16GiB host, page128, Auto8: original raw2063 input. Exact text,
+  generated IDs/counts and finish. Warm2048, independent peer0,
+  surviving peer2048, restarted listener0, reloaded model0 then2048.
+  Background Responses accepted from original user content. After
+  stopping first listener, cache4->2 and occupied408->204 pages;
+  last stop cache0/pages0, all vector sets idle. Whole tests23.75/32.57s;
+  both retire to VRAM272363520B, KFD0/busy0. X2
+  `tmp/zg-listener-retirement-20261212/run.log` and per-model logs.
+  First build failed missing fixture error-type import; first physical
+  attempt rejected the already templated raw prompt as Responses user
+  content. Corrected both in L5-authored test source; retained failure
+  logs `run-compile1.log`, `run-http1.log`, `08-http1.log`.
+- Final tested overlay matches all22 Rust files on L5. X2 strict
+  engine/serving all-target Clippy and full library tests138/63 pass.
+  L5 new checkpoint checks: source, default strict CLI Clippy.
+  Not completed in the final bounded gate: CUDA-only serving/acquisition test compile, minimal serving CLI parsing.
+  Full new workspace gate remains open. X2 `check.log`, L5
+  `final-gate.log` in `tmp/zg-listener-retirement-20261212`.
+- New source-only gate and broader regression status below; earlier
+  pressure/controls witnesses retain their measured scope. No repeated
+  successful physical arms required merely for workspace coverage.
+  Do not infer physical CUDA/Realtime, broad cold/disabled performance,
+  global idle VRAM trim or all-provider acceptance. Practical measured
+  resident behavior is now established on native HIP0.8B/2B, including
+  lifecycle. Close remaining gate/qualification before improved reuse;
+  leave tiering and kernel optimization parked.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.

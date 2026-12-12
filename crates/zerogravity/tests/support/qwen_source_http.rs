@@ -7,6 +7,15 @@ use std::{
 };
 
 pub(super) fn connect(address: SocketAddr, path: &str, body: &Value, id: &str) -> TcpStream {
+    connect_with_key(address, path, body, id, None)
+}
+pub(super) fn connect_with_key(
+    address: SocketAddr,
+    path: &str,
+    body: &Value,
+    id: &str,
+    key: Option<&str>,
+) -> TcpStream {
     let body = serde_json::to_vec(body).unwrap();
     let mut socket = TcpStream::connect(address).unwrap();
     socket
@@ -15,7 +24,10 @@ pub(super) fn connect(address: SocketAddr, path: &str, body: &Value, id: &str) -
     socket
         .set_write_timeout(Some(Duration::from_secs(30)))
         .unwrap();
-    write!(socket, "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nX-Request-ID: {id}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+    let auth = key.map_or_else(String::new, |key| {
+        format!("Authorization: Bearer {key}\r\n")
+    });
+    write!(socket, "POST {path} HTTP/1.1\r\nHost: localhost\r\n{auth}Content-Type: application/json\r\nX-Request-ID: {id}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
     socket.write_all(&body).unwrap();
     socket
 }

@@ -914,7 +914,7 @@ fn qwen_cuda_paged_scoped_http_skips_replay() {
     );
 
     let request = |address: SocketAddr, label: &str| {
-        let socket = qwen_source_http::connect(
+        let socket = qwen_source_http::connect_with_key(
             address,
             "/v1/completions",
             &json!({
@@ -925,6 +925,7 @@ fn qwen_cuda_paged_scoped_http_skips_replay() {
                 "return_token_ids":true
             }),
             label,
+            Some("prefix-fixture"),
         );
         let mut reader = BufReader::new(socket);
         let head = qwen_source_http::headers(&mut reader);
@@ -940,7 +941,7 @@ fn qwen_cuda_paged_scoped_http_skips_replay() {
     let model_tokens = |address: SocketAddr| {
         let mut socket = TcpStream::connect(address).unwrap();
         socket
-            .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer prefix-fixture\r\nConnection: close\r\n\r\n")
             .unwrap();
         let mut reader = BufReader::new(socket);
         let head = qwen_source_http::headers(&mut reader);
@@ -962,6 +963,7 @@ fn qwen_cuda_paged_scoped_http_skips_replay() {
                 output_bytes: 64 * 1024,
             })
             .enable_per_request_metrics(true)
+            .api_key(Some("prefix-fixture".into()))
             .prefix_sharing_scope(Some(scope))
             .build()
             .unwrap()

@@ -15,11 +15,11 @@ use std::{future::poll_fn, io, sync::Arc, time::Duration};
 use tokio::time::{self, Instant};
 use tokio_tungstenite::tungstenite::Message;
 use zerogravity_engine::{
+    router::PrefixRequestScope,
     router::{
         ChatMessage, ChatRole, RequestEvents, ResponseEvent, SemanticRequest, ServiceError,
         TextInput, pending::ServingCharge, validate_alias,
     },
-    state_cache::PrefixSharingScope,
 };
 
 type Result<T> = std::result::Result<T, ServiceError>;
@@ -147,7 +147,7 @@ async fn item_events(socket: &mut Socket, item: Value, previous: Option<String>)
 
 pub(crate) fn admission(
     service: Arc<dyn TextService>,
-    sharing: Option<PrefixSharingScope>,
+    sharing: Option<PrefixRequestScope>,
     body_limit: usize,
     errors: ErrorReporting,
     response_timeout: Duration,
@@ -169,7 +169,7 @@ pub(crate) fn admission(
             response_timeout,
             alias: alias.to_owned(),
             registration,
-            sharing,
+            sharing: sharing.clone(),
             conversation: id("conv_")?,
             history: Vec::with_capacity(MAX_ITEMS),
             history_bytes: 0,
@@ -190,7 +190,7 @@ struct Session {
     response_timeout: Duration,
     alias: String,
     registration: u64,
-    sharing: Option<PrefixSharingScope>,
+    sharing: Option<PrefixRequestScope>,
     conversation: String,
     history: Vec<ChatMessage>,
     history_bytes: usize,
@@ -370,7 +370,7 @@ impl Session {
             },
             self.registration,
             vec![charge],
-            self.sharing,
+            self.sharing.clone(),
         )
     }
     async fn run(mut self, mut socket: Socket) -> io::Result<()> {

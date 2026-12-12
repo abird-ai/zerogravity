@@ -325,6 +325,7 @@ impl Rig {
                 prompt_admission: None,
                 transport: None,
                 model_reader: None,
+                scope_producer: None,
             };
             rows.push_back(
                 Active::<StatusOnly>::new(

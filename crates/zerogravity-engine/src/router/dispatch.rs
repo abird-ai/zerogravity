@@ -665,6 +665,7 @@ pub struct Scheduled {
     pub transport: Option<Arc<ServingCharge>>,
     /// Only direct diagnostic row construction may omit the registry reader.
     pub model_reader: Option<ModelRead>,
+    pub scope_producer: Option<super::prefix_scope::ScopedProducer>,
 }
 // Text work remains inline; only encoder work needs the boxed batch
 // state. No extra per-token indirection or separate pending queue.
@@ -702,7 +703,7 @@ impl Work {
 pub struct Router {
     models: Arc<dyn registry::Models>,
     host: HostPool,
-    queue: PendingQueue<Work>,
+    queue: Arc<PendingQueue<Work>>,
     stats: Arc<WorkStats>,
     active_limit: usize,
     workers: Vec<thread::JoinHandle<()>>,
@@ -996,6 +997,7 @@ impl Router {
             pending::checked_sum(&[
                 arc_bytes::<registry::Registry<A>>()?,
                 arc_bytes::<WorkStats>()?,
+                arc_bytes::<PendingQueue<Work>>()?,
                 // One owner per distinct prepared model (at most alias count).
                 // Covers the additional route Arc/state and stable slot.
                 (arc_bytes::<registry::Route<A>>()? + fixed_size::<Arc<registry::Route<A>>>()?)
@@ -1007,7 +1009,7 @@ impl Router {
         )?;
         let models = Arc::new(registry::Registry::<A>::new(models, encoders, speech)?);
         let stats = Arc::new(WorkStats::default());
-        let queue = PendingQueue::new(host.clone(), config.max_pending)?;
+        let queue = Arc::new(PendingQueue::new(host.clone(), config.max_pending)?);
         let rows = vecdeque_backing_bytes::<worker::Active<A>>(config.active)?;
         let extra = if matches!(config.policy, WorkPolicy::Waves(_)) {
             // Three persistent queues plus bounded wave/group/retry temporaries.
@@ -1224,7 +1226,7 @@ impl Router {
         request: SemanticRequest,
         registration: u64,
         ingress: Vec<ServingCharge>,
-        sharing: Option<crate::state_cache::PrefixSharingScope>,
+        sharing: Option<super::PrefixRequestScope>,
     ) -> Result<RequestEvents, ServiceError> {
         self.request_realtime_text_with(request, registration, ingress, sharing, MAX_INPUT_BYTES)
     }
@@ -1234,7 +1236,7 @@ impl Router {
         request: SemanticRequest,
         registration: u64,
         ingress: Vec<ServingCharge>,
-        sharing: Option<crate::state_cache::PrefixSharingScope>,
+        sharing: Option<super::PrefixRequestScope>,
         input_limit: usize,
     ) -> Result<RequestEvents, ServiceError> {
         if self.realtime_text_registration(&request.model)? != registration {
@@ -1361,7 +1363,7 @@ impl Router {
         request: SemanticRequest,
         sharing: crate::state_cache::PrefixSharingScope,
     ) -> Result<RequestEvents, ServiceError> {
-        self.request_with(request, None, Some(sharing), MAX_INPUT_BYTES)
+        self.request_with(request, None, Some(sharing.into()), MAX_INPUT_BYTES)
     }
     /// Transfer already-admitted ingress without copying or re-admitting it.
     pub fn request_admitted(
@@ -1392,7 +1394,15 @@ impl Router {
         ingress: Vec<ServingCharge>,
         sharing: crate::state_cache::PrefixSharingScope,
     ) -> Result<RequestEvents, ServiceError> {
-        self.request_with(request, Some(ingress), Some(sharing), MAX_INPUT_BYTES)
+        self.request_semantic_ingress(request, ingress, Some(sharing.into()))
+    }
+    pub fn request_semantic_ingress(
+        &self,
+        request: SemanticRequest,
+        ingress: Vec<ServingCharge>,
+        sharing: Option<super::PrefixRequestScope>,
+    ) -> Result<RequestEvents, ServiceError> {
+        self.request_with(request, Some(ingress), sharing, MAX_INPUT_BYTES)
     }
     /// Count the selected model's complete rendered input (including its
     /// generation prefix). The borrowed input stays caller-owned. No queue
@@ -1690,7 +1700,7 @@ impl Router {
         &self,
         request: SemanticRequest,
         ingress: Option<Vec<ServingCharge>>,
-        prefix_sharing: Option<crate::state_cache::PrefixSharingScope>,
+        prefix_sharing: Option<super::PrefixRequestScope>,
         max_input_bytes: usize,
     ) -> Result<RequestEvents, ServiceError> {
         let (model, reader) = self.models.acquire(&request.model)?;
@@ -1711,7 +1721,7 @@ impl Router {
         &self,
         mut request: SemanticRequest,
         ingress: Option<Vec<ServingCharge>>,
-        prefix_sharing: Option<crate::state_cache::PrefixSharingScope>,
+        prefix_sharing: Option<super::PrefixRequestScope>,
         max_input_bytes: usize,
         retained: RetainedText,
     ) -> Result<RequestEvents, ServiceError> {
@@ -1828,6 +1838,13 @@ impl Router {
             metrics: request.token_metrics.take(),
             _charges: token_metrics.is_some().then(|| Arc::clone(&charges)),
         };
+        let (prefix_sharing, scope_producer) = match prefix_sharing {
+            Some(sharing) => {
+                let (key, producer) = sharing.admit(&self.models, &self.queue)?;
+                (Some(key), producer)
+            }
+            None => (None, None),
+        };
         let scheduled = Scheduled {
             payload: Some(RequestLease {
                 request: SemanticRequest {
@@ -1847,6 +1864,7 @@ impl Router {
             }),
             transport: Some(Arc::clone(&transport)),
             model_reader: Some(model_reader),
+            scope_producer,
         };
         if let Err((error, _)) = self.queue.enqueue(ticket, Work::Text(scheduled)) {
             return Err(error);

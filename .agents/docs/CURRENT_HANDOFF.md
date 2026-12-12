@@ -14,6 +14,25 @@ no trust change. This handoff preserves all earlier documents and
 chronological evidence; the entries below are historical snapshots,
 not instructions to redo their completed work.
 
+# 12 Dec — authenticated listener retirement and reload
+
+Live [serving TODO](../plans/serving-and-speculation/TODO.md#12-dec--authenticated-listener-producer-retirement-fourth-slice)
+records the selected scope and current gate status. Fresh authenticated
+listener generations; original queued/active producer barrier, weak
+registry, exact post-join scope purge. Preserve independent SDK work
+and peer listeners, including late terminal publication. Controlled
+completion/background/Realtime and queued-peer tests pass; native HIP
+0.8B/2B public HTTP plus background stop and model reload witnesses
+pass with exact output and reused token counts. Both leave zero occupied
+pages, all vector sets idle, and return to original GPU baseline.
+Engine138/serving63 library tests and strict crate Clippy pass.
+New SDK compatibility spelling is opt-in, not supplied cross-generation
+key; direct explicit SDK keys unchanged. Recover outstanding workspace
+coverage without repeating passed physical witnesses. No new physical
+CUDA/Realtime or broad performance qualification. Remaining independent
+provider qualification and improved reuse are in the single serving
+checklist. No kernel/tier changes or push.
+
 # 12 Dec — typed cold retention controls
 
 Live [serving TODO](../plans/serving-and-speculation/TODO.md#12-dec--typed-cold-retention-controls-third-slice)

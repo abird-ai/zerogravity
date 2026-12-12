@@ -5,12 +5,12 @@ use serde_json::{Value, json};
 use std::sync::Mutex;
 use zerogravity_core::resource_arbiter::AllocationClass;
 use zerogravity_engine::{
+    router::PrefixRequestScope,
     router::{
         ChatMessage, ChatRole, ResponseEvent, TextInput,
         event_channel::mpsc,
         pending::{CancelToken, ServingHost},
     },
-    state_cache::PrefixSharingScope,
 };
 
 struct Probe {
@@ -42,7 +42,7 @@ impl TextService for Probe {
         request: SemanticRequest,
         registration: u64,
         ingress: Vec<ServingCharge>,
-        sharing: Option<PrefixSharingScope>,
+        sharing: Option<PrefixRequestScope>,
     ) -> std::result::Result<RequestEvents, ServiceError> {
         if self.realtime_text_registration(&request.model)? != registration {
             return Err(ServiceError::new(
@@ -118,7 +118,7 @@ fn send(client: &mut WebSocket<TcpStream>, value: Value) {
         .send(Message::Text(value.to_string().into()))
         .unwrap();
 }
-fn read(client: &mut WebSocket<TcpStream>, kind: &str) -> Value {
+pub(in crate::server) fn read(client: &mut WebSocket<TcpStream>, kind: &str) -> Value {
     for _ in 0..20 {
         let event: Value =
             serde_json::from_str(client.read().unwrap().into_text().unwrap().as_str()).unwrap();
@@ -134,7 +134,7 @@ fn read(client: &mut WebSocket<TcpStream>, kind: &str) -> Value {
     }
     panic!("missing {kind}")
 }
-fn user(client: &mut WebSocket<TcpStream>, text: &str) {
+pub(in crate::server) fn user(client: &mut WebSocket<TcpStream>, text: &str) {
     send(
         client,
         json!({"type":"conversation.item.create","item":{"type":"message","role":"user","content":[{"type":"input_text","text":text}]}}),
@@ -142,7 +142,7 @@ fn user(client: &mut WebSocket<TcpStream>, text: &str) {
     let item = read(client, "conversation.item.done");
     assert_eq!(item["item"]["content"][0]["text"], text);
 }
-fn respond(client: &mut WebSocket<TcpStream>) -> Value {
+pub(in crate::server) fn respond(client: &mut WebSocket<TcpStream>) -> Value {
     send(client, json!({"type":"response.create"}));
     read(client, "response.created")
 }

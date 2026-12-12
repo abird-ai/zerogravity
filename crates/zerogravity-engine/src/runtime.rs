@@ -598,7 +598,7 @@ impl Runtime {
             router.request_with(
                 request,
                 None,
-                Some(sharing),
+                Some(sharing.into()),
                 self.inner.limits.max_input_bytes,
             )
         })
@@ -615,7 +615,7 @@ impl Runtime {
         request: crate::router::SemanticRequest,
         registration: u64,
         ingress: Vec<crate::router::pending::ServingCharge>,
-        sharing: Option<crate::state_cache::PrefixSharingScope>,
+        sharing: Option<crate::router::PrefixRequestScope>,
     ) -> std::result::Result<RequestEvents, ServiceError> {
         self.with_text_router(|router| {
             router.request_realtime_text_with(
@@ -634,7 +634,7 @@ impl Runtime {
         &self,
         request: crate::router::SemanticRequest,
         ingress: Vec<crate::router::pending::ServingCharge>,
-        sharing: Option<crate::state_cache::PrefixSharingScope>,
+        sharing: Option<crate::router::PrefixRequestScope>,
     ) -> std::result::Result<RequestEvents, ServiceError> {
         self.with_text_router(|router| {
             request.validate_input(self.inner.limits.max_input_bytes)?;
@@ -652,7 +652,7 @@ impl Runtime {
         request: crate::router::SemanticRequest,
         registration_id: u64,
         ingress: Vec<crate::router::pending::ServingCharge>,
-        sharing: Option<crate::state_cache::PrefixSharingScope>,
+        sharing: Option<crate::router::PrefixRequestScope>,
     ) -> std::result::Result<RequestEvents, ServiceError> {
         self.with_text_router(|router| {
             if router

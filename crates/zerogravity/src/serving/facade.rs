@@ -14,7 +14,7 @@ impl TextService for crate::Runtime {
         request: SemanticRequest,
         registration: u64,
         ingress: Vec<ServingCharge>,
-        sharing: Option<zerogravity_engine::state_cache::PrefixSharingScope>,
+        sharing: Option<zerogravity_engine::router::PrefixRequestScope>,
     ) -> Result<RequestEvents> {
         self.engine
             .request_realtime_text_admitted(request, registration, ingress, sharing)
@@ -77,6 +77,24 @@ impl TextService for crate::Runtime {
         ingress: Vec<ServingCharge>,
     ) -> Result<RequestEvents> {
         self.engine.request_semantic_admitted(request, ingress)
+    }
+    fn request_semantic_admitted_scoped(
+        &self,
+        request: SemanticRequest,
+        ingress: Vec<ServingCharge>,
+        sharing: zerogravity_engine::router::PrefixRequestScope,
+    ) -> Result<RequestEvents> {
+        self.engine
+            .request_semantic_admitted_scoped(request, ingress, sharing)
+    }
+    fn request_admitted_scoped(
+        &self,
+        request: Request,
+        ingress: Vec<ServingCharge>,
+        sharing: zerogravity_engine::router::PrefixRequestScope,
+    ) -> Result<RequestEvents> {
+        self.engine
+            .request_admitted_scoped(request, ingress, sharing)
     }
     fn charge_ingress(&self, session: &str, bytes: u64) -> Result<ServingCharge> {
         self.engine.charge_ingress(session, bytes)

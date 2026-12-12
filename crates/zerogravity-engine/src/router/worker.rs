@@ -65,15 +65,19 @@ pub struct Active<A: Executor> {
     _source_lease: A::Lease,
     _cancel: CancelToken,
     _model_reader: Option<ModelRead>,
+    _scope_producer: Option<super::prefix_scope::ScopedProducer>,
 }
 impl<A: Executor> Active<A> {
     pub fn new(
-        job: Scheduled,
+        mut job: Scheduled,
         model: A::Model,
         config: WorkerConfig,
         host: &HostPool,
         stats: Arc<WorkStats>,
     ) -> Result<Self, ServiceError> {
+        // Declared before all other local owners: also last on open/restore
+        // refusal, not merely on successful Active construction.
+        let scope_producer = job.scope_producer.take();
         let Scheduled {
             payload,
             metrics,
@@ -83,6 +87,7 @@ impl<A: Executor> Active<A> {
             prompt_admission,
             transport,
             model_reader,
+            scope_producer: _,
         } = job;
         let lease = payload.ok_or_else(|| {
             ServiceError::new(
@@ -167,6 +172,7 @@ impl<A: Executor> Active<A> {
             _source_lease: source_lease,
             _cancel: cancel,
             _model_reader: model_reader,
+            _scope_producer: scope_producer,
         })
     }
     pub fn prefill_count(&self) -> usize {

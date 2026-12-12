@@ -12,7 +12,10 @@ use std::{
 };
 use zerogravity_engine::{
     Runtime,
-    router::pending::{self, ServingCharge},
+    router::{
+        ListenerPrefixScope,
+        pending::{self, ServingCharge},
+    },
     state_cache::PrefixSharingScope,
 };
 
@@ -31,7 +34,7 @@ pub struct ServerBuilder {
     api_key: Option<String>,
     enable_per_request_metrics: bool,
     errors: http::ErrorReporting,
-    prefix_sharing_scope: Option<PrefixSharingScope>,
+    prefix_cache: bool,
     // Private test override; ordinary sessions use capability-gated admission.
     realtime: Option<http::RealtimeAdmission>,
 }
@@ -53,17 +56,33 @@ struct AcceptCaptures {
     service: Arc<dyn TextService>,
     shutdown: Arc<http::Shutdown>,
     config: http::ServeConfig,
+    prefix_scope: Option<ListenerPrefixScope>,
     metrics: Arc<Counters>,
 }
 impl AcceptCaptures {
     fn run(self) -> std::io::Result<()> {
-        http::serve(
-            self.listener,
-            self.service,
-            self.shutdown,
-            self.config,
-            self.metrics,
-        )
+        let scope = self.prefix_scope;
+        // Unwind also drops the protocol runtime and every connection/task.
+        // Perform the same producer barrier on normal failure and panic.
+        let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            http::serve(
+                self.listener,
+                self.service,
+                self.shutdown,
+                self.config,
+                self.metrics,
+            )
+        }));
+        let retired = scope.map_or(Ok(()), |scope| {
+            scope
+                .retire()
+                .map(|_| ())
+                .map_err(|e| std::io::Error::other(e.to_string()))
+        });
+        match served {
+            Ok(result) => result.and(retired),
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
     }
 }
 impl ServerBuilder {
@@ -80,7 +99,7 @@ impl ServerBuilder {
             api_key: None,
             enable_per_request_metrics: false,
             errors: http::ErrorReporting::default(),
-            prefix_sharing_scope: None,
+            prefix_cache: false,
             realtime: None,
         }
     }
@@ -120,11 +139,16 @@ impl ServerBuilder {
         self.errors.observer = Some(Arc::new(observer));
         self
     }
-    /// Trusted server-owned authorization scope for cross-request prefix reuse.
-    /// HTTP clients cannot supply or override this value.
-    pub fn prefix_sharing_scope(mut self, scope: Option<PrefixSharingScope>) -> Self {
-        self.prefix_sharing_scope = scope;
+    /// Authenticated, listener-generation-local resident prefix sharing.
+    pub fn prefix_cache(mut self, enabled: bool) -> Self {
+        self.prefix_cache = enabled;
         self
+    }
+    /// Compatibility spelling: a supplied key opts in, but does not permit
+    /// sharing across listener generations or with direct SDK requests.
+    /// Each successful start issues its own fresh scope.
+    pub fn prefix_sharing_scope(self, scope: Option<PrefixSharingScope>) -> Self {
+        self.prefix_cache(scope.is_some())
     }
     /// Cold validation only: no listener, model load or thread creation.
     pub fn build(self) -> Result<Server> {
@@ -132,6 +156,11 @@ impl ServerBuilder {
         self.limits.validate()?;
         zerogravity_core::run_policy::validate_response_timeout(self.response_timeout)?;
         auth::validate_listener(self.address, self.api_key.as_deref(), self.errors.details)?;
+        if self.prefix_cache && self.api_key.is_none() {
+            return Err(Error::InvalidInput(
+                "prefix caching requires authenticated listener".into(),
+            ));
+        }
         Ok(Server { builder: self })
     }
 }
@@ -172,6 +201,11 @@ impl Server {
             std::mem::size_of::<ServerHandle>() as u64,
             std::mem::size_of::<(usize, usize, http::Shutdown)>() as u64,
             http::SERVER_HEADROOM,
+            if builder.prefix_cache {
+                ListenerPrefixScope::allocation_bytes()
+            } else {
+                0
+            },
             std::mem::size_of::<(usize, usize, Counters)>() as u64,
             service_layout.size() as u64,
             builder
@@ -189,10 +223,14 @@ impl Server {
         let listener = TcpListener::bind(builder.address).map_err(io_error)?;
         listener.set_nonblocking(true).map_err(io_error)?;
         let address = listener.local_addr().map_err(io_error)?;
+        let prefix_scope = builder
+            .prefix_cache
+            .then(ListenerPrefixScope::fresh)
+            .transpose()?;
         let realtime = builder.realtime.or_else(|| {
             Some(http::realtime_admission(
                 builder.service.clone(),
-                builder.prefix_sharing_scope,
+                prefix_scope.as_ref().map(ListenerPrefixScope::request),
                 builder.limits.body_bytes,
                 builder.errors.clone(),
                 builder.response_timeout,
@@ -206,11 +244,12 @@ impl Server {
                 api_key: builder.api_key,
                 enable_per_request_metrics: builder.enable_per_request_metrics,
                 errors: builder.errors,
-                prefix_sharing_scope: builder.prefix_sharing_scope,
+                prefix_sharing_scope: prefix_scope.as_ref().map(ListenerPrefixScope::request),
                 limits: builder.limits,
                 response_timeout: builder.response_timeout,
                 realtime,
             },
+            prefix_scope,
             metrics: Arc::clone(&metrics),
         };
         let worker = std::thread::Builder::new()

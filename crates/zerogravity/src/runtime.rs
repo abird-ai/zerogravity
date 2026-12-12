@@ -258,6 +258,7 @@ pub use zerogravity_engine::model_instance::{
     LogitModel, ModelInstance, PreparedModel, PromptBounds, TextSession, TextTokenizer,
 };
 pub use zerogravity_engine::router as text;
+pub use zerogravity_engine::router::{ListenerPrefixScope, PrefixRequestScope};
 pub use zerogravity_engine::scheduler::SchedulerLimits;
 pub use zerogravity_engine::state_cache::{PrefixCacheEviction, PrefixSharingScope};
 
