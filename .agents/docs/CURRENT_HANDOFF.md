@@ -1,4 +1,24 @@
-# Current comprehensive entrypoint — 11 Dec 2026, prefix reuse and retention
+# Current comprehensive entrypoint — 12 Dec 2026, historical reuse and numerical follow-up
+
+[Authoritative master](FULL_COMPREHENSIVE_HANDOFF_2026-12-12_HISTORICAL_PREFIX_REUSE.md) ·
+[Standalone starting prompt](NEXT_AGENT_2026-12-12_HISTORICAL_PREFIX_REUSE.md) ·
+[Complete 12 Dec interval and next witness](ROCM_PREFIX_RETENTION_HISTORY_AND_OPEN_WORK_2026-12-12.md) ·
+[Complete retained-record reading map](READING_MAP_2026-12-12_HISTORICAL_PREFIX_REUSE.md).
+
+Inspected pre-handoff bc1a38b6, selected runtime2824a615.
+Practical resident/LRU, identical and divergent common-frontier sharing,
+and historical adaptation are accepted in their measured native HIP
+scope. Latest matched-control88/88 exact, separate generated-history
+fresh7/10 exact (same three inherited differences in prior enabled).
+Next resolve decoded-history vs fresh-prefill numerical equivalence
+or conservative compatibility/fallback; no wider reuse before proof.
+Tested overlay full13/147 engine; combined independent build commits
+74705206/84a22f35 not independently requalified. All actual retained
+records preserved; current source and owning TODO outrank historic
+snapshots. Revalidate HEAD/jobs. Kernel6a0bf4eb parked. No push.
+Older handoff bodies below are historical and remain integral.
+
+# Historical comprehensive entrypoint — 11 Dec 2026, prefix reuse and retention
 
 [Master handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-11_PREFIX_REUSE_AND_RETENTION.md) ·
 [Standalone starting prompt](NEXT_AGENT_2026-12-11_PREFIX_REUSE_AND_RETENTION.md) ·

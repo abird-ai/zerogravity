@@ -1,4 +1,16 @@
-# Current performance baseline — selected results through 11 Dec 2026
+# Current performance baseline — selected results through 12 Dec 2026
+
+[Authoritative comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-12_HISTORICAL_PREFIX_REUSE.md) ·
+[Complete 12 Dec interval](ROCM_PREFIX_RETENTION_HISTORY_AND_OPEN_WORK_2026-12-12.md) · [next-agent prompt](NEXT_AGENT_2026-12-12_HISTORICAL_PREFIX_REUSE.md).
+Inspected bc1a38b6; latest inference2824a615, full13 tested overlay/
+147 engine,88/88 matched-control exact. Inherited generated-history
+fresh7/10 exact remains OPEN (old and new same three mismatches);
+see historical report and interval §G. No inference change in this
+handoff. Combined independent build changes remain separately
+unqualified in this lane. The older baseline text below preserves
+its original measurement scopes and dates.
+
+# Historical performance baseline — selected results through 11 Dec 2026
 
 [Current comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-10_FLIGHT_BOUNDARY.md) ·
 [Full new history and owning work](ROCM_FLIGHT_BOUNDARY_HISTORY_AND_OPEN_WORK_2026-12-10.md) ·

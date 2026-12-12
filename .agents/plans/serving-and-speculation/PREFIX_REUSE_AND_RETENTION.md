@@ -4,7 +4,15 @@ Owner: @pvl
 
 # Prefix reuse and cache retention
 
-11 Dec 2026 — user-directed delivery plan; design only.
+11 Dec 2026 — original user-directed delivery plan; selected
+implementation/measurement follow-ups through 12 Dec below.
+[Current comprehensive master](../../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-12_HISTORICAL_PREFIX_REUSE.md).
+Stages1/2 accepted in measured native HIP scope. Stage3 historical
+adaptation selected; generated-history decode-origin vs prefill-replay
+exactness remains open. See the owning TODO and
+[actual numerical witness and next investigation](../../docs/ROCM_PREFIX_RETENTION_HISTORY_AND_OPEN_WORK_2026-12-12.md#g-open--generated-assistant-history-decode-origin-vs-prefill-replay).
+Original design/pending language below retains historical context;
+the live TODO and newer measured checkpoints supersede it.
 
 ## Activation and scope
 

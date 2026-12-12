@@ -824,6 +824,13 @@ These are ordered end-to-end milestones, not separate gates for helpers.
 
 #### 12 Dec — historical miss adaptation; generated-history discrepancy open
 
+Current continuation: [full master](../../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-12_HISTORICAL_PREFIX_REUSE.md) §§5–6;
+[actual recovered teacher tokens, hashes and next physical witness](../../docs/ROCM_PREFIX_RETENTION_HISTORY_AND_OPEN_WORK_2026-12-12.md#g-open--generated-assistant-history-decode-origin-vs-prefill-replay).
+The next unit is numerical correctness, not further cadence or index
+optimization. Previous stage1/2 acceptances are limited measured
+scopes, not a universal claim of generated-history exactness.
+Keep all historical results and the ordered checklist intact.
+
 - [Report](../../docs/ROCM_HISTORICAL_PREFIX_REUSE_2026-12-12.md).
   Reference64 pristine compatible miss learns one earlier full64
   target>=1024. Original committed retention, observed extra+two
