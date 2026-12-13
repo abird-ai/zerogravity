@@ -1,5 +1,10 @@
 # Requirements and test traceability
 
+**Design and acceptance reference:** preserve original gate IDs and
+requirements. Current delivery order, scope and work tracking are in the
+[implementation plan](FULL_IMPLEMENTATION_PLAN.md) and [plan queue](TODO.md);
+old planned/status text is not a current completion claim.
+
 This is the stable repository target for acceptance/evidence navigation. It is
 not a historical matrix of every prior run. Cross-window context starts at
 [CURRENT_HANDOFF.md](../docs/CURRENT_HANDOFF.md).

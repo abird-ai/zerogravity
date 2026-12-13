@@ -53,13 +53,13 @@ coding does not add corresponding source-storage enum variants.
 
 | Family | Source codec / metadata TODO | CPU operator TODO | GPU CUDA/HIP/Vulkan TODO |
 |---|---|---|---|
-| q1 | [source](../../../crates/zerogravity-artifacts/src/quant/q1/README.md) | [CPU](../../../crates/zerogravity-cpu/src/source/quantization/q1/README.md) | [GPU](../../../crates/zerogravity-gpu/src/quantization/q1/README.md) |
-| q2 | [source](../../../crates/zerogravity-artifacts/src/quant/q2/README.md) | [CPU](../../../crates/zerogravity-cpu/src/source/quantization/q2/README.md) | [GPU](../../../crates/zerogravity-gpu/src/quantization/q2/README.md) |
-| q3 | [source](../../../crates/zerogravity-artifacts/src/quant/q3/README.md) | [CPU](../../../crates/zerogravity-cpu/src/source/quantization/q3/README.md) | [GPU](../../../crates/zerogravity-gpu/src/quantization/q3/README.md) |
-| q4 | [source](../../../crates/zerogravity-artifacts/src/quant/q4/README.md) | [CPU](../../../crates/zerogravity-cpu/src/source/quantization/q4/README.md) | [GPU](../../../crates/zerogravity-gpu/src/quantization/q4/README.md) |
-| q6 | [source](../../../crates/zerogravity-artifacts/src/quant/q6/README.md) | [CPU](../../../crates/zerogravity-cpu/src/source/quantization/q6/README.md) | [GPU](../../../crates/zerogravity-gpu/src/quantization/q6/README.md) |
-| q8 | [source](../../../crates/zerogravity-artifacts/src/quant/q8/README.md) | [CPU](../../../crates/zerogravity-cpu/src/source/quantization/q8/README.md) | [GPU](../../../crates/zerogravity-gpu/src/quantization/q8/README.md) |
-| nvfp4 | [source](../../../crates/zerogravity-artifacts/src/quant/nvfp4/README.md) | [CPU](../../../crates/zerogravity-cpu/src/source/quantization/nvfp4/README.md) | [GPU](../../../crates/zerogravity-gpu/src/quantization/nvfp4/README.md) |
+| q1 | [source](../../../crates/zerogravity-artifacts/src/codecs/q1/README.md) | [CPU](../../../crates/zerogravity-cpu/src/source/quantization/q1/README.md) | [GPU](../../../crates/zerogravity-gpu/src/quantization/q1/README.md) |
+| q2 | [source](../../../crates/zerogravity-artifacts/src/codecs/q2/README.md) | [CPU](../../../crates/zerogravity-cpu/src/source/quantization/q2/README.md) | [GPU](../../../crates/zerogravity-gpu/src/quantization/q2/README.md) |
+| q3 | [source](../../../crates/zerogravity-artifacts/src/codecs/q3/README.md) | [CPU](../../../crates/zerogravity-cpu/src/source/quantization/q3/README.md) | [GPU](../../../crates/zerogravity-gpu/src/quantization/q3/README.md) |
+| q4 | [source](../../../crates/zerogravity-artifacts/src/codecs/q4/README.md) | [CPU](../../../crates/zerogravity-cpu/src/source/quantization/q4/README.md) | [GPU](../../../crates/zerogravity-gpu/src/quantization/q4/README.md) |
+| q6 | [source](../../../crates/zerogravity-artifacts/src/codecs/q6/README.md) | [CPU](../../../crates/zerogravity-cpu/src/source/quantization/q6/README.md) | [GPU](../../../crates/zerogravity-gpu/src/quantization/q6/README.md) |
+| q8 | [source](../../../crates/zerogravity-artifacts/src/codecs/q8/README.md) | [CPU](../../../crates/zerogravity-cpu/src/source/quantization/q8/README.md) | [GPU](../../../crates/zerogravity-gpu/src/quantization/q8/README.md) |
+| nvfp4 | [source](../../../crates/zerogravity-artifacts/src/codecs/nvfp4/README.md) | [CPU](../../../crates/zerogravity-cpu/src/source/quantization/nvfp4/README.md) | [GPU](../../../crates/zerogravity-gpu/src/quantization/nvfp4/README.md) |
 | BF16 precision | [source](../../../crates/zerogravity-artifacts/src/precision/bf16/README.md) | [CPU](../../../crates/zerogravity-cpu/src/precision/bf16/README.md) | [GPU](../../../crates/zerogravity-gpu/src/precision/bf16/README.md) |
 
 ## Acceptance before support changes

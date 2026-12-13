@@ -1,10 +1,10 @@
 # CLI and device routing
 
-**24 Nov delivery order:** the [full implementation plan](../FULL_IMPLEMENTATION_PLAN.md)
-sets phase priority. Shared foundations (including optional compiled-provider
-scaffolding), CLI/TUI/Web and serving, ROCm, CUDA, Vulkan, then concrete
-compiled providers. Native Hugging Face/Safetensors and GGUF are primary.
-Older ordering below is context; valid owner constraints remain authoritative.
+**Current authority:** [plan queue](../TODO.md) and [implementation plan](../FULL_IMPLEMENTATION_PLAN.md)
+set delivery order. Dated priority, continuation and status statements below
+are historical evidence unless confirmed by the current selected scope; keep
+all unfinished requirements and actual qualification limits.
+
 
 Base: `fb68d8fa165de16e21d1bd37afef3790b80da971`
 
@@ -522,7 +522,7 @@ Retain accepted UX-1–10 ownership and keyboard behavior.
     2,539 passed, zero failures, 109 explicit skips across 318 Rust suites.
     Strict lint, feature boundaries, release Web/TUI/installer/scripts pass.
     See [live checkpoint](../../docs/CURRENT_HANDOFF.md) and
-    [takeover context](../../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX_PM1.md).
+    [takeover context](../../archive/2026-q4/RETIRED_CONTEXT.md#retired-agents-archive-2026-q4-notes-full-comprehensive-handoff-2026-11-26-ux-pm1-md).
 
 
 - [x] User follow-up: model-local Execution selector in native and Web cached

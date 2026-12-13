@@ -1,4 +1,4 @@
-# Fabric vNext transition — active implementation queue
+# Fabric vNext transition — accepted scope and delegated extensions
 
 Author: Project owner
 Co-authors: GPT-6
@@ -6,7 +6,7 @@ Owner: @pvl — main-session coordinator
 
 Base: `1c35172`
 
-## Current direction — functional transition and scoped Q2 accepted
+## Accepted functional transition and scoped Q2
 
 - Source `8c43844`, CUDA repair `8d761c4`; S0–S3/F0–F4 ownership and current
   functionality accepted. Original ForwardPlan/source, SessionAuthority/root,
@@ -19,6 +19,12 @@ Base: `1c35172`
   unqualified/Unsupported; no new performance or general residency claim.
 - Main only. Both recurrences remain cancelled; no push, acquisition, gfx90c,
   recovery/privilege change. Root README/external checkout preserved.
+
+This is the scoped transition acceptance record, not a live migration queue.
+Remaining E01–E10 and later unchecked extension rows are delegated to the
+[full implementation plan](../FULL_IMPLEMENTATION_PLAN.md#plan-crosswalk) and
+its current owners; none is marked complete by this transition. The original
+source, failure and test scopes below are preserved.
 
 ## Historical foundation evidence — assembled gate passed
 

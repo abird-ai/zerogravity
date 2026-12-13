@@ -1,6 +1,6 @@
 # Rust workspace, interfaces, implementation practices and contributor workflow
 
-**Current layout and model contracts ·16 October2026:** [H25](../plans/CURRENT_STATUS_AND_TRACKING.md) is accepted and committed as `8c39aa8`. The workspace now also contains the reviewed ninth Gemma4 contract library and Qwen3.8 source metadata APIs; their [separate main integration gates](../plans/model-execution/TODO.md) pass. These describe original configuration/tensor semantics and do not enable trained new-model inference. The ownership map below supersedes historical bootstrap sketches. One mathematical schedule, one source-identity issuer, independent session roots, sole physical admission and actual completion/quarantine remain mandatory.
+**Current layout and model contracts ·16 October2026:** [H25](../archive/2026-q4/RETIRED_CONTEXT.md#retired-agents-plans-current-status-and-tracking-md) is accepted and committed as `8c39aa8`. The workspace now also contains the reviewed ninth Gemma4 contract library and Qwen3.8 source metadata APIs; their [separate main integration gates](../plans/model-execution/TODO.md) pass. These describe original configuration/tensor semantics and do not enable trained new-model inference. The ownership map below supersedes historical bootstrap sketches. One mathematical schedule, one source-identity issuer, independent session roots, sole physical admission and actual completion/quarantine remain mandatory.
 
 | Workspace package | Responsibility |
 |---|---|

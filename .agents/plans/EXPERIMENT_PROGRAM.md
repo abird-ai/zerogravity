@@ -1,5 +1,10 @@
 # zerogravity — Project-neutral experimental program, H01–H43 (v4 reviewed)
 
+**Design and acceptance reference:** preserve original gate IDs and
+requirements. Current delivery order, scope and work tracking are in the
+[implementation plan](FULL_IMPLEMENTATION_PLAN.md) and [plan queue](TODO.md);
+old planned/status text is not a current completion claim.
+
 **15 Oct 2026 — SERVOPT 36 future concurrency/benchmark experiments:** [vLLM parity and combinatory source acceptance](serving-and-speculation/research/VLLM_PARITY_AND_COMBINATORY_SPECIALIZATION_ACCEPTANCE_2026-10-15.md) adds SERVOPT-01..36: API queue and queued prefill token/byte/tenant capacity, source-correct KV/SWA/GDN/MLA hybrid prefix intersection, continuous decode + chunk prefill QoS/fairness, true physical kernel batch, target-only vs MTP/DFlash, SSD expert cache/source IO, captured graph pinning, distributed P/D state/collectives and multimodal task deadlines. Benchmark vLLM V1 and vLLM-Omni **with same exact model/quant/tokenizer/source semantics and comparable hardware/config**. Sweeps 1/2/4/8/16/32/64 requests, burst arrivals, prompt classes, 15-vs-18 grouped MoE rows, cache and cold/warm, full offered request denominator and rejected/timeouts. Optimize **valid committed SLO-goodput + fairness** not raw drafts or selected-work counts. No experiments were run under this documentation update.
 
 

@@ -1,5 +1,10 @@
 # TODO — model acquisition
 
+**Current authority:** [plan queue](../TODO.md) and [implementation plan](../FULL_IMPLEMENTATION_PLAN.md)
+set delivery order. Dated priority, continuation and status statements below
+are historical evidence unless confirmed by the current selected scope; keep
+all unfinished requirements and actual qualification limits.
+
 Status: active
 Provenance: 9239719
 Scope: P03; prerequisite to new acquisition/loader claims.

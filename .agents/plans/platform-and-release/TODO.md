@@ -1,8 +1,13 @@
 # Platform and release
 
+**Current authority:** [plan queue](../TODO.md) and [implementation plan](../FULL_IMPLEMENTATION_PLAN.md)
+set delivery order. Dated priority, continuation and status statements below
+are historical evidence unless confirmed by the current selected scope; keep
+all unfinished requirements and actual qualification limits.
+
 Provenance commit: `6d74f76`.
 Scope: remaining P00/P04/P05/P08/P20/P21/P22/P23.
-Contracts: [P00–P23 roadmap](../IMPLEMENTATION_ROADMAP.md),
+Contracts: [P00–P23 roadmap](../../archive/2026-q4/RETIRED_CONTEXT.md#retired-agents-plans-implementation-roadmap-md),
 [minimal execution spine](../../docs/MINIMAL_EXECUTION_SPINE_AND_PROTOCOL_V4.md),
 [compiler/task refinement](../../docs/TASK_PROGRAM_AND_COMPILER_REFINEMENT_V4.md),
 [release gates](../RELEASE_ACCEPTANCE_GATES.md).
@@ -48,7 +53,7 @@ independent of model and backend selection. Deliver in coherent batches:
   static musl realized; all three headers/checksums verified, actual
   static musl cache smoke passed. Native Mac filesystem execution remains
   open until the existing GitHub native-runner gate runs. See the
-  [desktop portability handoff](../../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-03_DESKTOP_PORTABILITY_AND_RELEASE.md).
+  [desktop portability handoff](../../archive/2026-q4/RETIRED_CONTEXT.md#retired-agents-docs-full-comprehensive-handoff-2026-12-03-desktop-portability-and-release-md).
   Implemented shared foreground cancellation and native desktop cold memory
   observations; enabled serving in desktop release profiles. Linux existing
   CLI/process/serving shutdown and host-memory regressions plus strict Clippy
@@ -884,5 +889,5 @@ build or general model/backend grant. Historical failures keep their source scop
   independently of the existing portable CPU releases; no silent change to
   those release definitions or claim of cross-target execution.
 
-- [ ] Qualify all six [CPU release definitions](../../../docs/DEVELOPMENT.md#cpu-cross-release-definitions) with actual target execution, installer checksum/version/refusal cases and platform signing/authenticity policy. Build definitions and same-host checks do not establish other-target support.
+- [ ] Qualify all six [CPU release definitions](../../../docs/DEVELOPMENT.md#linux-gnu-and-desktop-releases) with actual target execution, installer checksum/version/refusal cases and platform signing/authenticity policy. Build definitions and same-host checks do not establish other-target support.
 - [ ] Test enabled NixOS service lifecycle and runtime-secret handling after serving is implemented; the currently disabled service definition and module evaluation are not a running-server claim.

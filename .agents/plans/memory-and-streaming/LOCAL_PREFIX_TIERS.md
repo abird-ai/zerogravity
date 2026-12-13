@@ -141,7 +141,7 @@ operation only. No transparent tier or policy change until qualified.
 
 ### H1 measured result (12 Dec)
 
-[Physical report](../../docs/ROCM_NATIVE_HOST_IMAGE_2026-12-12.md).
+[Physical report](evidence/ROCM_NATIVE_HOST_IMAGE_2026-12-12.md).
 Explicit native image implemented using the original typed readback,
 pool checkout, private append plan, owned upload and complete Ready.
 Both original small models six frontiers2048/2112/8128/8192/16320/
@@ -231,7 +231,7 @@ qualification.
 
 ### H2a — idle admission placement, 12 Dec
 
-[Measured idle RAM placement](../../docs/ROCM_IDLE_RAM_PREFIX_PLACEMENT_2026-12-12.md).
+[Measured idle RAM placement](evidence/ROCM_IDLE_RAM_PREFIX_PLACEMENT_2026-12-12.md).
 Keep default resident-only; opt-in retained RAM MiB and soft resident
 entry target within existing total logical bound. One transfer per
 idle admission on original single source worker; live rows only
@@ -247,7 +247,7 @@ This is not actual driver-memory reduction or full H2 acceptance.
 
 ### H2b — physical publication guards and cold trim, 13 Dec
 
-[Full H2b evidence](../../docs/ROCM_RAM_PLACEMENT_GUARDS_AND_TRIM_2026-12-13.md).
+[Full H2b evidence](evidence/ROCM_RAM_PLACEMENT_GUARDS_AND_TRIM_2026-12-13.md).
 H2a all13 workspace phases recovered. Actual native export and private
 Ready publication interleavings qualify revoke/replace/expire/cancel
 on both small models, no stale root or hit, unchanged destination
@@ -265,7 +265,7 @@ automatic trim. Keep cold diagnostic gated; no live worker cleanup.
 
 ### H2c — live promotion economics and immutable upload, 13 Dec
 
-[Full H2c measurements](../../docs/ROCM_LIVE_RAM_PROMOTION_ECONOMICS_2026-12-13.md).
+[Full H2c measurements](evidence/ROCM_LIVE_RAM_PROMOTION_ECONOMICS_2026-12-13.md).
 H2b final5 workspace phases recovered, all13. Isolated blocking
 live-admission probe, no production enable, both small models8K and
 2B16K, 33/33 paired exact. Live promotion avoids8K/16K prefill
@@ -287,7 +287,7 @@ but no live scheduling claim. No numerical/default change.
 
 ### H2d — selected fair-prefill RAM promotion, 13 Dec
 
-[Physical and serving evidence](../../docs/ROCM_SELECTED_RAM_PROMOTION_2026-12-13.md).
+[Physical and serving evidence](evidence/ROCM_SELECTED_RAM_PROMOTION_2026-12-13.md).
 Separate explicit live-promotion opt-in, false/default preserves
 idle-only RAM. One actual attempt in already selected pristine
 scoped prefill work after decode priority, bounded to16384 tokens/
@@ -331,7 +331,7 @@ before external provider, no persistence implied by RAM grant.
 
 ### H3a — explicit anonymous native local image, 13 Dec
 
-[Physical and integrity report](../../docs/ROCM_LOCAL_SSD_IMAGE_2026-12-13.md).
+[Physical and integrity report](evidence/ROCM_LOCAL_SSD_IMAGE_2026-12-13.md).
 Linux-only explicit local image store: held authorized directory,
 one block-rounded quota owner shared by clones, pre/post fstatvfs
 free-space floor, actual preallocation/write/sync, require regular
@@ -360,7 +360,7 @@ net UMA memory claim. No SSD serving integration yet.
 
 ### H3b — bounded idle SSD placement, 13 Dec
 
-[Physical and serving evidence](../../docs/ROCM_IDLE_SSD_PREFIX_PLACEMENT_2026-12-13.md).
+[Physical and serving evidence](evidence/ROCM_IDLE_SSD_PREFIX_PLACEMENT_2026-12-13.md).
 H3a all13 workspace phases recovered. One explicit shared store
 for original source aliases, exclusive cooperative directory
 inode lock, no duplicate store opens or lock file.
@@ -397,7 +397,7 @@ measured follow-up; no persistent or external store.
 
 ### H3c — practical replacement and expiry measurements, 13 Dec
 
-[Measured policy comparison](../../docs/ROCM_THREE_TIER_POLICY_2026-12-13.md).
+[Measured policy comparison](evidence/ROCM_THREE_TIER_POLICY_2026-12-13.md).
 Same six logical entries, host128MiB/SSD512MiB, resident target2.
 Both small models8K LRU/FIFO20/20 paired exact; LRU preserves8192
 tokens on a touched history through eviction pressure, FIFO misses;
@@ -410,7 +410,7 @@ matched exact; keep LRU/FIFO/TTL choices.
 
 ### H3d — measured competing tier frontiers, 13 Dec
 
-[Physical comparison](../../docs/ROCM_TIER_FRONTIER_COSTS_2026-12-13.md).
+[Physical comparison](evidence/ROCM_TIER_FRONTIER_COSTS_2026-12-13.md).
 Both models8K/16320, same actual scoped canonical state, three
 samples per path at64/128/256/512/1024 delta;180/180 full logits,
 60/60 complete state exact. Shorter resident64 wins all four
@@ -419,7 +419,7 @@ at128/256; no universal crossover or HTTP TTFT claim in H3d.
 
 ### H3e — conservative idle tier selection, 13 Dec
 
-[Candidate and qualification](../../docs/ROCM_CONSERVATIVE_TIER_SELECTOR_2026-12-13.md).
+[Candidate and qualification](evidence/ROCM_CONSERVATIVE_TIER_SELECTOR_2026-12-13.md).
 H3e accepted in measured scope; both small models188 logits/68 full states exact; physical guards both pass; HTTP12/12 exact, TTFT146.8→63.8ms and160.4→130.7ms; one aligned64-token replay avoids SSD restore. No default or kernel change.
 After complete gate, measure size/reclaimable-byte/recompute-value
 placement and replacement before broadening.
@@ -431,3 +431,34 @@ Separate replacement, expiry, admission, placement and physical safety.
 No new scoring framework or exotic default without measured gain.
 Parked authoritative sessions, process restart and cross-device
 migration are later distinct contracts.
+
+### Next size/reclaimable-byte baseline — prepared, not run
+
+Start from selected runtime `e7c448e5` and the same H3e original BF16
+Qwen3.5 0.8B/2B Reference64 path. Use the existing private serving
+lifecycle and original source/tokenizer/corpus checks. One bounded
+heterogeneous trace: cold A=16386, B=122, C=2063, D=8145,
+extend E=8197 (D/E aligned shared8128), touch A, new F=1044/G=8180,
+revisit A/B/C/D/E. One distinct 122-token warmup. Natural EOS,
+cap128; diagnostic, not canonical Long output benchmark.
+Both LRU/FIFO arms: six entries, resident target2, RAM128MiB,
+SSD512MiB, context18432, active/cohort8, device24GiB/host16GiB,
+TTL off. Counterbalance order 0.8B LRU/FIFO, 2B FIFO/LRU.
+Record output IDs/text/finish/usage, actual completed work, pool
+and tier occupancy, transfer/refusal and full owned retirement.
+The original L5-authored scratch runner was syntax/corpus-digest checked
+on X2; no measured requests were launched. If still retained, use
+`tmp/zg-heterogeneous-retention-20261213/{measure.py,http.sh,private.sh}`;
+candidate CLI and hashes are in the H3e evidence. Otherwise reconstruct
+from the existing frozen numeric-medium/selected-workloads and the
+original lifecycle helper. Scratch is optional, never a live dependency.
+
+Separately compare the actual cold-order sufficient victim group with
+simple sufficient-group alternatives at equal physical capacity using
+the existing native shared-prefix pressure test. Real shared/pinned
+vector/page backing, distinct short/long roots, real incoming demand and
+actual post-drop fit; count only complete unique eligible backing.
+Evicted logical token lengths, reusable pool bytes and released VRAM
+are different. Retain prelaunch Capacity-only one retry and exact
+surviving-state/replay checks. No new ledger or policy framework.
+Do not choose a new default without measured benefit and safety.

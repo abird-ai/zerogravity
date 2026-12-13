@@ -11,7 +11,7 @@ does not reopen completed backend work or qualify the capabilities below.
 
 ## Existing architecture and phase ownership
 
-Use the [implementation roadmap](../../IMPLEMENTATION_ROADMAP.md),
+Use the [implementation roadmap](../../../archive/2026-q4/RETIRED_CONTEXT.md#retired-agents-plans-implementation-roadmap-md),
 [backend execution contract](../../../docs/ACCELERATOR_EXECUTION_FAMILIES_AND_BACKEND_CONTRACT.md)
 and [single-owner execution spine](../../../docs/MINIMAL_EXECUTION_SPINE_AND_PROTOCOL_V4.md).
 This makes existing device-native StepProgram and graph-execution ideas concrete;

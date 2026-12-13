@@ -76,11 +76,11 @@ The native command guard always requires actual user/network isolation and
 Cargo offline mode. Default CPP commands do not require LLVM. Explicit
 `--require-llvm` and `--verify-only` verify the existing pinned cache; they never
 acquire it. Accepted qualification and limits are recorded in the
-[baseline TODO](../../.agents/plans/CURRENT_STATUS_AND_TRACKING.md).
+[baseline TODO](../../.agents/archive/2026-q4/RETIRED_CONTEXT.md#retired-agents-plans-current-status-and-tracking-md).
 
 ## Accepted qualification baseline
 
-The [owner-approved checkpoint](../../.agents/plans/CURRENT_STATUS_AND_TRACKING.md)
+The [owner-approved checkpoint](../../.agents/archive/2026-q4/RETIRED_CONTEXT.md#retired-agents-plans-current-status-and-tracking-md)
 records completed physical qualification and limits. Its raw records are retired.
 Follow the [plan TODO index](../../.agents/plans/TODO.md) for future
 changes; use the current commands above rather than restoring old probe paths.

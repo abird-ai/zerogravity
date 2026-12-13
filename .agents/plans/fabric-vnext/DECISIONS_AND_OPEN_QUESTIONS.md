@@ -202,4 +202,4 @@ The 26-Oct file-tree inventory was read-only on a moving and very dirty branch. 
 
 **Work status:** the 27-Oct documentation-only phase is historical. Current main has since advanced substantially; use the canonical current handoff/status files and revalidate source-dependent assumptions before implementing this architecture.
 
-Full next-agent starting prompt and document read order: [HANDOFF.md](HANDOFF.md).
+Full next-agent starting prompt and document read order: [HANDOFF.md](../../archive/2026-q4/RETIRED_CONTEXT.md#retired-agents-plans-fabric-vnext-handoff-md).

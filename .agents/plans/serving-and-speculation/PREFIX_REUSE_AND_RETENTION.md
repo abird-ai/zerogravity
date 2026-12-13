@@ -5,16 +5,18 @@ Owner: @pvl
 # Prefix reuse and cache retention
 
 11 Dec 2026 — original user-directed delivery plan; selected
-implementation/measurement follow-ups through 12 Dec below.
-[Current comprehensive master](../../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-12_HISTORICAL_PREFIX_REUSE.md).
+implementation/measurement follow-ups through 13 Dec.
+[Current handoff](../../docs/CURRENT_HANDOFF.md).
 Stages1–3 accepted in measured native HIP scopes; Reference64
 decoded completion roots remain private (canonical prefill fallback).
-[Final partial-hit guards and measured index](../../docs/ROCM_PREFIX_STAGE3_QUALIFICATION_2026-12-12.md).
-[H1 native host-image roundtrip](../../docs/ROCM_NATIVE_HOST_IMAGE_2026-12-12.md)
-implemented/qualified in measured small-model HIP scope. Next
-[local prefix tier implementation order](../memory-and-streaming/LOCAL_PREFIX_TIERS.md):
-bounded RAM placement, then local SSD and advanced policies. Original design/pending language below
-retains historical context; live TODO/newer checkpoints supersede it.
+[Final partial-hit guards and measured index](evidence/ROCM_PREFIX_STAGE3_QUALIFICATION_2026-12-12.md).
+Native host images, bounded RAM/SSD tiers and conservative H3e restore
+selection are accepted in their measured scopes. Next: heterogeneous
+size/reclaimable-byte retention measurement, then recompute-value and
+advanced policies. See [local prefix tiers](../memory-and-streaming/LOCAL_PREFIX_TIERS.md)
+and [H3e evidence](../memory-and-streaming/evidence/ROCM_CONSERVATIVE_TIER_SELECTOR_2026-12-13.md).
+Original design/pending language below retains historical context; the
+live TODO and accepted checkpoints control continuation.
 
 ## Activation and scope
 
@@ -23,8 +25,8 @@ is parked at signed checkpoint `6a0bf4eb`; its baseline, evidence and open
 work remain intact. The serving TODO owns ordered delivery and validation.
 The first practical resident prefix reuse path works on original native
 HIP 0.8B/2B, including independent shared-prefix cohorts. See the serving
-TODO for exact measured scope, remaining gate/retirement work and the
-next practical eviction milestone.
+TODO for the accepted resident/eviction scope and current advanced
+retention milestones.
 
 Deliver in this order: **practical prefix reuse → practical eviction →
 better prefix reuse → better eviction/retention, including tiering.**
@@ -193,7 +195,7 @@ qualification precede branching and generated-history reuse.
 
 ### Historical miss adaptation (12 Dec)
 
-[Measured report](../../docs/ROCM_HISTORICAL_PREFIX_REUSE_2026-12-12.md).
+[Measured report](evidence/ROCM_HISTORICAL_PREFIX_REUSE_2026-12-12.md).
 One earlier compatible pristine miss target, retained only with observed
 spare headroom. Fixed75% wins measured edit-rich work, adaptive
 preserves slots before edits. Matched tight4 and independent-history
@@ -205,7 +207,7 @@ partial-hit cadence. No premature index or new owner.
 
 ### Canonical prefill compatibility (12 Dec)
 
-[Recovered witness and qualification](../../docs/ROCM_DECODE_PREFILL_COMPATIBILITY_2026-12-12.md).
+[Recovered witness and qualification](evidence/ROCM_DECODE_PREFILL_COMPATIBILITY_2026-12-12.md).
 Reference64 decoded completion roots differ before fork (layer0
 GatedDelta); preserve private live continuations, retain aligned
 state-only canonical prefill roots only. Fresh generated-history10/10,
@@ -216,17 +218,17 @@ one earlier full64 frontier strictly beyond an actual partial hit.
 
 ### Canonical partial-hit adaptation (12 Dec)
 
-[Measured candidate](../../docs/ROCM_PARTIAL_HIT_ADAPTATION_2026-12-12.md):
+[Measured candidate](evidence/ROCM_PARTIAL_HIT_ADAPTATION_2026-12-12.md):
 learn one compatible canonical full64 target beyond restored frontier
 when spare headroom permits. Both small models generated-sibling and
 2B Long hierarchical edited histories exact vs fresh, all13 gate
-phases pass. [Final guards](../../docs/ROCM_PREFIX_STAGE3_QUALIFICATION_2026-12-12.md)
+phases pass. [Final guards](evidence/ROCM_PREFIX_STAGE3_QUALIFICATION_2026-12-12.md)
 passed on exact731d1b31 source; resident index scan retained after
 measurement. No decode-origin reuse or new index.
 
 ### Common-frontier sharing selected (12 Dec)
 
-[Complete evidence](../../docs/ROCM_BRANCH_FRONTIER_REUSE_2026-12-12.md).
+[Complete evidence](evidence/ROCM_BRANCH_FRONTIER_REUSE_2026-12-12.md).
 Live pristine divergent singleton requests now share an exact aligned
 future frontier with an existing original producer. Demand only at
 the next committed full64 chunk, ordinary cache owner; retain separate
@@ -365,7 +367,7 @@ the first divergence. Keep the original numerical contract and measure
 actual avoided work, without padding or a second producer registry.
 See the [owning checkpoint](TODO.md#12-dec--first-prefill-refresh-and-rejected-cold-producer-coalescing).
 
-**12 Dec attribution and follow-up:** [complete physical/HTTP witness](../../docs/ROCM_PREFIX_SHAPE_ATTRIBUTION_2026-12-12.md).
+**12 Dec attribution and follow-up:** [complete physical/HTTP witness](evidence/ROCM_PREFIX_SHAPE_ATTRIBUTION_2026-12-12.md).
 Stock singleton/cohort differences originate at the first observed
 projection, before any reuse. Existing authenticated Reference64
 makes sampled complete states/logits exact across widths in both

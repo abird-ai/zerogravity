@@ -1,20 +1,13 @@
 # Cpu gpu optimization
 
-**24 Nov delivery order:** the [full implementation plan](../FULL_IMPLEMENTATION_PLAN.md)
-sets phase priority. Shared foundations (including optional compiled-provider
-scaffolding), CLI/TUI/Web and serving, ROCm, CUDA, Vulkan, then concrete
-compiled providers. Native Hugging Face/Safetensors and GGUF are primary.
-Older ordering below is context; valid owner constraints remain authoritative.
+**Current authority:** [plan queue](../TODO.md) and [implementation plan](../FULL_IMPLEMENTATION_PLAN.md)
+set delivery order. Dated priority, continuation and status statements below
+are historical evidence unless confirmed by the current selected scope; keep
+all unfinished requirements and actual qualification limits.
+The ROCm kernel campaign is parked at `6a0bf4eb` for the selected retention
+lane; do not restart it implicitly. The cancelled recurrence and device holds
+remain in force.
 
-## Priority override — 31 Oct: Fabric first
-
-Owner prioritizes [Fabric transition](../fabric-vnext-transition/TODO.md).
-Signed S0`7396984` is structural only; preserve all accepted model/operator/
-source/lifetime evidence and all unfinished work below. Historical “resume now”
-orders are deferred, not cancelled requirements. S1–S3/F0–F4 migration and its
-applicable acceptance precede returning to genuine multi-row HIP/general27B,
-populated CUDA/HIP contexts, C1..C64 and matched vLLM. Recurrence`17aafa71` stays
-cancelled; no automatic hardware restart or new production permit.
 
 
 Provenance commit: `6d74f76`.
@@ -913,7 +906,7 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 - All three affected GEMM families passed the physical output/guard checks.
   Original 0.8B logits/all 42 domains remained exact at frontiers 47–50; the
   1,022–1,024 CPU-reference metrics and greedy IDs were unchanged. Both joined.
-  [Long-prefill trace, A/B and vLLM](../../docs/CURRENT_BASELINE.md#warp-loads-for-32-row-projection-tiles).
+  [Long-prefill trace, A/B and vLLM](../model-execution/evidence/PERFORMANCE_HISTORY.md#warp-loads-for-32-row-projection-tiles).
 
 ### d33ac407 — Validate immutable CUDA GDN schedules at preparation
 
@@ -922,7 +915,7 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
   On the RTX 3060, ragged 2B B8 and 0.8B B2 matched singleton IDs, score bits,
   all 42 state domains and full-logit continuation. Paged 0.8B cancellation,
   discard and boundary restore passed; the device retired after each run.
-- [Matched serving results](../../docs/CURRENT_BASELINE.md#validate-the-immutable-gdn-schedule-at-preparation): no consistent throughput gain.
+- [Matched serving results](../model-execution/evidence/PERFORMANCE_HISTORY.md#validate-the-immutable-gdn-schedule-at-preparation): no consistent throughput gain.
 
 ### ec5abaa8 — CUDA private prefill control uploads
 
@@ -933,7 +926,7 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
   matched all 248,320 logits and state. Both GPU owners retired. Paged 0.8B
   prelaunch cancellation, abandoned candidate, cancel-after-ready and restore
   across the four-token boundary preserved the original root and exact state.
-- [Physical copies, A/B and vLLM](../../docs/CURRENT_BASELINE.md#upload-only-the-controls-used-by-a-private-gdn-prefill-partition):
+- [Physical copies, A/B and vLLM](../model-execution/evidence/PERFORMANCE_HISTORY.md#upload-only-the-controls-used-by-a-private-gdn-prefill-partition):
   720 fewer host-to-device copies per full-width first token wave. Together:
   +3.8% median native throughput; staggered arrivals: no consistent win.
 - Full isolated `scripts/check.sh` passed all 13 phases with the Windows pull
@@ -948,7 +941,7 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
   handles. On SM86 the 2B eight-row and 0.8B two-row ragged cohorts matched
   singleton tokens/score bits and all 42 domains through prefill and two
   decode steps, plus all 248,320 logits at singleton continuation. Both retired.
-- [First-token trace and mixed C8 A/B](../../docs/CURRENT_BASELINE.md#mixed-2b-prefill-where-the-first-token-waits):
+- [First-token trace and mixed C8 A/B](../model-execution/evidence/PERFORMANCE_HISTORY.md#mixed-2b-prefill-where-the-first-token-waits):
   448/448 exact responses; native throughput improved in both run orders for
   simultaneous and staggered arrivals. Fresh matched replay: 112/112 exact
   per provider; 213.85 vs 314.65 output tok/s (68.0% of vLLM). No scheduler
@@ -966,12 +959,12 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 
 - Mixed-wave readback traced to cumulative compiler output exhaustion.
   Reuse code across launch extents, keep exact per-launch validation and
-  report the initiating error before skipped consumers. [Physical replay](../../docs/CURRENT_BASELINE.md#mixed-2b-waves-compiler-budget-exhaustion):
+  report the initiating error before skipped consumers. [Physical replay](../model-execution/evidence/PERFORMANCE_HISTORY.md#mixed-2b-waves-compiler-budget-exhaustion):
   528/528 exact responses and joined shutdown under the unchanged budget.
 
 ### 906ee775 — CUDA split-wave delivery trial
 
-- [First old/new pair and failed reverse pair](../../docs/CURRENT_BASELINE.md#split-wave-delivery-eager-presentation-is-not-qualified).
+- [First old/new pair and failed reverse pair](../model-execution/evidence/PERFORMANCE_HISTORY.md#split-wave-delivery-eager-presentation-is-not-qualified).
   Eager presentation reduced post-commit delay but did not address
   pre-commit latency. No worker change selected. Preserve credit,
   cancellation, one advance per row and final-root inspection.
@@ -990,7 +983,7 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
   exact on all eight requests. An auxiliary width-four cap produced 4/2/1
   steps instead of sixteen width-four steps: all eight outputs matched,
   but this was not a fixed-width-four replay.
-- [Warmed C8 versus vLLM](../../docs/CURRENT_BASELINE.md#after-isolating-two-row-cuda-decode-state):
+- [Warmed C8 versus vLLM](../model-execution/evidence/PERFORMANCE_HISTORY.md#after-isolating-two-row-cuda-decode-state):
   80/80 timed native responses matched singleton; vLLM varied on two.
   Retain all waves, including the slow split waves.
 - All 13 isolated workspace phases passed across two runs. The first
@@ -1000,7 +993,7 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 
 ### 8a882f96 — Mixed-prompt CUDA serving baseline
 
-- [Warmed original 2B C8 vs vLLM](../../docs/CURRENT_BASELINE.md#mixed-prompts-qwen35-2b-cuda-at-c8): 205.63 vs 322.76 output tok/s, but only 78/80 timed native responses matched singleton. Both failing requests returned to width two. Two fixed-width pairs reproduced without any regrouping; the four-row control matched. No kernel or selector change.
+- [Warmed original 2B C8 vs vLLM](../model-execution/evidence/PERFORMANCE_HISTORY.md#mixed-prompts-qwen35-2b-cuda-at-c8): 205.63 vs 322.76 output tok/s, but only 78/80 timed native responses matched singleton. Both failing requests returned to width two. Two fixed-width pairs reproduced without any regrouping; the four-row control matched. No kernel or selector change.
 
 ### 82dbd8b1 — CUDA ragged prefill: keep coefficients with the consuming lane
 
@@ -1021,7 +1014,7 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 
 - Use warp fragment loads only on the wide ordered K64 tile. Keep the scalar
   load template, guarded staging, accumulation order and status path. No new
-  allocator, runtime option or fixture. [2B C8 A/B and vLLM](../../docs/CURRENT_BASELINE.md#cuda-ordered-prefill-warp-matrix-loads).
+  allocator, runtime option or fixture. [2B C8 A/B and vLLM](../model-execution/evidence/PERFORMANCE_HISTORY.md#cuda-ordered-prefill-warp-matrix-loads).
 - Guarded ordered GEMM passed, including both displaced and aligned 65×65
   edges. Original 2B (8×47) and 0.8B (8×48) matched singleton token, score
   and all 42 state domains at prefill and two decode steps, then all logits
@@ -1038,7 +1031,7 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
   full-vocabulary continuation and shutdown passed. The ordered GEMM sweep
   covered aligned and displaced 65×65 tile edges with guard/retirement checks.
   The full isolated workspace gate passed.
-- [2B C8 A/B and matched serving](../../docs/CURRENT_BASELINE.md#cuda-ordered-prefill-64-wide-reduction-tiles).
+- [2B C8 A/B and matched serving](../model-execution/evidence/PERFORMANCE_HISTORY.md#cuda-ordered-prefill-64-wide-reduction-tiles).
 
 ### f9291f6d — CUDA session root initialization
 
@@ -1049,7 +1042,7 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 - 0.8B pooled contiguous and paged roots matched all 42 state domains after
   prefill/decode at widths 2/4/8; paged cancel/discard/restore passed. 2B B8
   matched singleton state and full-vocabulary continuation; all models retired.
-  The full isolated workspace gate passed. [2B A/B and matched C8 serving](../../docs/CURRENT_BASELINE.md#cuda-session-root-initialization).
+  The full isolated workspace gate passed. [2B A/B and matched C8 serving](../model-execution/evidence/PERFORMANCE_HISTORY.md#cuda-session-root-initialization).
 
 ### 16a0ada8 — CUDA decode RMS across independent rows
 
@@ -1060,7 +1053,7 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
   score bits and all 42 state domains in every lane. The next singleton step
   matched all 248,320 logits and all state; direct cohort logits were not read.
   The full isolated workspace gate passed.
-  [Matched C8 serving and 2B profile](../../docs/CURRENT_BASELINE.md#c8-after-preserving-the-one-token-decode-rms-reduction).
+  [Matched C8 serving and 2B profile](../model-execution/evidence/PERFORMANCE_HISTORY.md#c8-after-preserving-the-one-token-decode-rms-reduction).
 
 ### 630ca71c — CUDA GEMM compiler budget
 
@@ -1068,7 +1061,7 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
   cache identity rules, compiler limits or retained candidate availability.
   The original 2B C8 server no longer exhausts the cumulative image budget;
   234 physical GEMM cases, the shared-input pair and the isolated workspace gate passed.
-  [Matched C8 result and scope](../../docs/CURRENT_BASELINE.md#qwen35-2b-matched-c8-after-the-cohort-fixes).
+  [Matched C8 result and scope](../model-execution/evidence/PERFORMANCE_HISTORY.md#qwen35-2b-matched-c8-after-the-cohort-fixes).
 
 ### 9015437b — CUDA GDN packed prefill
 
@@ -1079,7 +1072,7 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 ### 8e1f92c7 — CUDA single-row segmented projection selection
 
 - Select the retained K64 implementation for eligible one-row projections;
-  keep K32 for other singleton geometry. [Matched serving results](../../docs/CURRENT_BASELINE.md#single-row-k64-after-gdn-schedule-reuse).
+  keep K32 for other singleton geometry. [Matched serving results](../model-execution/evidence/PERFORMANCE_HISTORY.md#single-row-k64-after-gdn-schedule-reuse).
 - `46cd7d56`: run the existing guarded GEMM sweep in fresh compiler contexts
   by reduction family; no change to comparisons or production budgets.
   All 234 existing physical cases and the full isolated workspace gate passed.
@@ -1087,25 +1080,25 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 ### 3331ca8b — CUDA single-request GDN schedule reuse
 
 - Reuse the immutable cold layout and one invocation-local schedule; keep
-  each layer’s state and launch bindings independent. [Model and serving results](../../docs/CURRENT_BASELINE.md#prepare-the-gdn-schedule-once-per-forward-call).
+  each layer’s state and launch bindings independent. [Model and serving results](../model-execution/evidence/PERFORMANCE_HISTORY.md#prepare-the-gdn-schedule-once-per-forward-call).
 - `4f3b646f` restores compilation of the CUDA qualification unit target;
   the GDN runtime tests exercise layout, lane width, bindings and state aliasing.
 
 ### 7ebfa4e7 — CUDA device queue batch size
 
 - Keep the 32-task device queue. Batches of eight hurt C1 throughput and
-  inter-token latency with unchanged kernels; [comparison](../../docs/CURRENT_BASELINE.md#host-submission-keep-the-32-task-queue).
+  inter-token latency with unchanged kernels; [comparison](../model-execution/evidence/PERFORMANCE_HISTORY.md#host-submission-keep-the-32-task-queue).
 
 ### 111f88e6 — single-row CUDA segmented projections
 
 - Keep the single-row K32 selector and both shared kernel implementations.
-  K64 reduced device time but not C1 serving latency; [comparison](../../docs/CURRENT_BASELINE.md#single-row-segmented-projections-keep-k32).
+  K64 reduced device time but not C1 serving latency; [comparison](../model-execution/evidence/PERFORMANCE_HISTORY.md#single-row-segmented-projections-keep-k32).
 
 ### 298dffb0 — CUDA function launch setup
 
 - Reuse the first successful shared-memory attribute setting on the loaded
   function, across streams. No separate cache or kernel selector. See the
-  [C1 trace, exact-model check and HTTP comparison](../../docs/CURRENT_BASELINE.md#configure-cuda-shared-memory-once-per-loaded-function).
+  [C1 trace, exact-model check and HTTP comparison](../model-execution/evidence/PERFORMANCE_HISTORY.md#configure-cuda-shared-memory-once-per-loaded-function).
 
 ### 6d85559 — correctness comparison gate, 26 Oct
 

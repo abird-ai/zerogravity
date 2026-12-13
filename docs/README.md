@@ -46,8 +46,8 @@ preparation results follow the same host-owned read path.
 |---|---|---|
 | **Technical reader, collaborator or reviewer** | [Whitepaper](WHITEPAPER.md) | [References](REFERENCES.md) and [Publication/Review Checklist](PUBLICATION_AND_REVIEW_CHECKLIST.md) |
 | **Systems/ML engineer implementing the runtime** | [Engineering Specification](ENGINEERING_SPECIFICATION.md) | [Agent Implementation Playbook](../.agents/plans/README.md) and the relevant subsystem contract |
-| **Coding LLM or autonomous agent** | [Plan TODO index](../.agents/plans/TODO.md) | [AGENTS.md](../AGENTS.md), the selected plan TODO and its linked specifications |
-| **Architecture/product lead** | [Whitepaper](WHITEPAPER.md) + [Master Architecture](../.agents/plans/ZEROGRAVITY_MASTER_PLAN_2026-10-10.md) | [Open decisions](../.agents/plans/fabric-vnext/DECISIONS_AND_OPEN_QUESTIONS.md), [Critical Review](../.agents/archive/2026-q4/docs/ARCHITECTURE_V4_CRITICAL_REVIEW_2026-10-12.md), [Final Architecture/Publication Review](../.agents/archive/2026-q4/docs/FINAL_ARCHITECTURE_REVIEW_2026-10-12.md), [Release Gates](../.agents/plans/RELEASE_ACCEPTANCE_GATES.md) |
+| **Coding LLM or autonomous agent** | [AGENTS.md](../AGENTS.md), [current handoff](../.agents/docs/CURRENT_HANDOFF.md) | [Implementation plan](../.agents/plans/FULL_IMPLEMENTATION_PLAN.md), [plan queue](../.agents/plans/TODO.md), selected owner TODO and applicable contracts |
+| **Architecture/product lead** | [Whitepaper](WHITEPAPER.md) + [Reference Architecture](../.agents/docs/MODULAR_AI_SYSTEMS_REFERENCE_ARCHITECTURE.md) | [Open decisions](../.agents/plans/fabric-vnext/DECISIONS_AND_OPEN_QUESTIONS.md), [Critical Review](../.agents/archive/2026-q4/RETIRED_CONTEXT.md#retired-agents-archive-2026-q4-docs-architecture-v4-critical-review-2026-10-12-md), [Final Architecture/Publication Review](../.agents/archive/2026-q4/RETIRED_CONTEXT.md#retired-agents-archive-2026-q4-docs-final-architecture-review-2026-10-12-md), [Release Gates](../.agents/plans/RELEASE_ACCEPTANCE_GATES.md) |
 | **Performance or correctness reviewer** | [Engineering Spec ES-11…13](ENGINEERING_SPECIFICATION.md) | [Benchmark/Numerics](../.agents/docs/NUMERICS_QUALITY_AND_BENCHMARKS.md), [State/Failure Invariants](../.agents/docs/INVARIANTS_AND_FAILURE_SEMANTICS.md), [Experiments](../.agents/plans/EXPERIMENT_PROGRAM.md) |
 
 ## Documentation categories and authority
@@ -81,14 +81,15 @@ The public Engineering Specification governs cross-component consistency. For mo
 | Security and fidelity | [Security and Reliability](../.agents/docs/SECURITY_AND_RELIABILITY.md), [Numerical Quality](../.agents/docs/NUMERICS_QUALITY_AND_BENCHMARKS.md), [Invariants](../.agents/docs/INVARIANTS_AND_FAILURE_SEMANTICS.md) |
 | Rust workspace minimality | [Rust Engineering](../.agents/docs/RUST_WORKSPACE_AND_ENGINEERING.md) |
 
-**Authority rule:** latest explicit user decision and actual verified code/tests outrank static plans; for design-only work, the [Engineering Specification](ENGINEERING_SPECIFICATION.md) and current [Master Plan](../.agents/plans/ZEROGRAVITY_MASTER_PLAN_2026-10-10.md) take precedence over old subsystem appendices when inconsistent. Register contradictions rather than silently creating incompatible interfaces.
+**Authority rule:** latest explicit user decision and actual verified code/tests outrank static plans; for design-only work, the [Engineering Specification](ENGINEERING_SPECIFICATION.md) and [Reference Architecture](../.agents/docs/MODULAR_AI_SYSTEMS_REFERENCE_ARCHITECTURE.md) take precedence over old subsystem appendices when inconsistent. Register contradictions rather than silently creating incompatible interfaces.
 
 ### C. Implementation plans and tests
 
 - [Plan TODO index](../.agents/plans/TODO.md): one line per plan.
 - [Agent workflow](../AGENTS.md): per-plan and per-agent checklists, commit
   provenance, coordinator integration and carrying unfinished items forward.
-- [Architecture roadmap](../.agents/plans/IMPLEMENTATION_ROADMAP.md),
+- [Current handoff](../.agents/docs/CURRENT_HANDOFF.md) and [implementation plan](../.agents/plans/FULL_IMPLEMENTATION_PLAN.md): the single continuation path and delivery roadmap.
+- [Historical phase traceability](../.agents/archive/2026-q4/RETIRED_CONTEXT.md#retired-agents-plans-implementation-roadmap-md),
   [requirements/test design](../.agents/plans/REQUIREMENTS_AND_TEST_TRACEABILITY.md)
   and [decision register](../.agents/plans/fabric-vnext/DECISIONS_AND_OPEN_QUESTIONS.md): design references.
 - [Release gates](../.agents/plans/RELEASE_ACCEPTANCE_GATES.md) and
@@ -100,9 +101,9 @@ The public Engineering Specification governs cross-component consistency. For mo
 Retained for context and legal/provenance review, **not as additional architectural authorities**:
 
 - [Prior-art and License Policy](../.agents/docs/prior-art/PRIOR_ART_LICENSE_AND_PROVENANCE_POLICY.md) and [Original Source Atlas](../.agents/docs/prior-art/RESEARCH_SOURCE_ATLAS.md).
-- [Compiler/Runtime Research](../.agents/docs/prior-art/COMPARATIVE_COMPILER_AND_RUNTIME_RESEARCH_2026-10-10.md), [Historical Reconciliation](../.agents/archive/2026-q4/docs/ARCHITECTURE_RECONCILIATION_AND_AUTHORITY.md), [Strix Halo Dossier](../.agents/docs/prior-art/STRIX_HALO_OPTIMIZATION_DOSSIER.md).
+- [Compiler/Runtime Research](../.agents/docs/prior-art/COMPARATIVE_COMPILER_AND_RUNTIME_RESEARCH_2026-10-10.md), [Historical Reconciliation](../.agents/archive/2026-q4/RETIRED_CONTEXT.md#retired-agents-archive-2026-q4-docs-architecture-reconciliation-and-authority-md), [Strix Halo Dossier](../.agents/docs/prior-art/STRIX_HALO_OPTIMIZATION_DOSSIER.md).
 - [GPU/NPU Source Investigation](../.agents/plans/distributed-execution/research/GUFO_FORK_AND_XDNA2_PREFILL_SOURCE_RESEARCH_2026-10-12.md), [Accelerator Platform Research](../.agents/docs/prior-art/ACCELERATOR_PRIOR_ART_AND_PLATFORM_RESEARCH_2026-10-12.md), [Distributed/Tunnel Research](../.agents/plans/distributed-execution/research/DISTRIBUTED_PRIOR_ART_AND_TUNNEL_RESEARCH_2026-10-12.md), [Router/API Research](../.agents/docs/prior-art/MULTI_MODEL_ROUTER_AND_API_PRIOR_ART_RESEARCH_2026-10-12.md).
-- Retired design snapshots are available in Git history. Their useful rejected-design rationale is retained in the [critical review](../.agents/archive/2026-q4/docs/ARCHITECTURE_V4_CRITICAL_REVIEW_2026-10-12.md); current work is tracked in [plan TODOs](../.agents/plans/TODO.md).
+- Retired design snapshots are available in Git history. Their useful rejected-design rationale is retained in the [critical review](../.agents/archive/2026-q4/RETIRED_CONTEXT.md#retired-agents-archive-2026-q4-docs-architecture-v4-critical-review-2026-10-12-md); current work is tracked in [plan TODOs](../.agents/plans/TODO.md).
 - The external pre-existing research library is **READ-ONLY**.
 
 ## Invariants in one paragraph

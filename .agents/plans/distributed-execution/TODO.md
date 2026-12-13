@@ -1,5 +1,10 @@
 # Distributed execution
 
+**Current authority:** [plan queue](../TODO.md) and [implementation plan](../FULL_IMPLEMENTATION_PLAN.md)
+set delivery order. Dated priority, continuation and status statements below
+are historical evidence unless confirmed by the current selected scope; keep
+all unfinished requirements and actual qualification limits.
+
 Provenance commit: `6d74f76`.
 Scope: P19 plus P04/P05/P09/P10/P16/P23 extensions.
 Contracts: [placement](../../docs/DISTRIBUTED_PLACEMENT_AND_NETWORK_EXECUTION_CONTRACT.md),

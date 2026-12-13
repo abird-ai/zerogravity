@@ -1,5 +1,12 @@
 # Memory and streaming
 
+**Current authority:** [plan queue](../TODO.md) and [implementation plan](../FULL_IMPLEMENTATION_PLAN.md)
+set delivery order. Dated priority, continuation and status statements below
+are historical evidence unless confirmed by the current selected scope; keep
+all unfinished requirements and actual qualification limits.
+Current selected work is size/reclaimable-byte retention after H3e; kernel
+optimization remains parked. Follow the ordered retention checklist.
+
 Provenance commit: `6d74f76`.
 Scope: P03/P05/P07/P10/P12/P16.
 Contracts: [unified residency/SSD](../../docs/UNIFIED_VIRTUAL_TENSOR_RESIDENCY_AND_SSD_STREAMING_2026-10-15.md),
@@ -25,54 +32,54 @@ cache semantics. Existing elastic/tier work below supplies the shared
 contracts; this note is not a second execution checklist.
 
 Reference64 numerical compatibility: see the serving owner’s
-[12 Dec witness and fallback](../../docs/ROCM_DECODE_PREFILL_COMPATIBILITY_2026-12-12.md).
+[12 Dec witness and fallback](../serving-and-speculation/evidence/ROCM_DECODE_PREFILL_COMPATIBILITY_2026-12-12.md).
 Complete-domain fork itself is exact; decode-origin arithmetic is not
 fresh prefill. Restrict publication at the source boundary, not the
 physical pool. No new eviction policy or physical admission owner.
 
-[Stage3 final qualification and measured index](../../docs/ROCM_PREFIX_STAGE3_QUALIFICATION_2026-12-12.md):
+[Stage3 final qualification and measured index](../serving-and-speculation/evidence/ROCM_PREFIX_STAGE3_QUALIFICATION_2026-12-12.md):
 bounded resident scan remains appropriate.
-[H1 native paged host image](../../docs/ROCM_NATIVE_HOST_IMAGE_2026-12-12.md)
+[H1 native paged host image](evidence/ROCM_NATIVE_HOST_IMAGE_2026-12-12.md)
 implemented and physically qualified in measured small-model HIP
 Reference64 scope (12/12 full-state/logit roundtrips, actual host
 refusals, owner replacement and submitted-write quarantine).
-[H2a idle RAM placement](../../docs/ROCM_IDLE_RAM_PREFIX_PLACEMENT_2026-12-12.md):
+[H2a idle RAM placement](evidence/ROCM_IDLE_RAM_PREFIX_PLACEMENT_2026-12-12.md):
 opt-in quota/soft resident target, idle-only transfers, one semantic
 owner; 8K both models22/22 exact, same work, 50% fewer occupied pool
 pages; all13 H2a workspace gates recovered.
-[H2b physical transfer guards and cold trim](../../docs/ROCM_RAM_PLACEMENT_GUARDS_AND_TRIM_2026-12-13.md):
+[H2b physical transfer guards and cold trim](evidence/ROCM_RAM_PLACEMENT_GUARDS_AND_TRIM_2026-12-13.md):
 actual export/Ready revoke/replace/expire/cancel and vector/page
 pressure exact both models; cold trim native backing retired,
 RSS falls but driver VRAM/GTT near unchanged. Keep trim diagnostic,
-no net UMA claim. [H2c live promotion economics and immutable upload](../../docs/ROCM_LIVE_RAM_PROMOTION_ECONOMICS_2026-12-13.md):
+no net UMA claim. [H2c live promotion economics and immutable upload](evidence/ROCM_LIVE_RAM_PROMOTION_ECONOMICS_2026-12-13.md):
 actual live probe33/33 paired exact, far less prefill/TTFT and better
 p95, but max single gap. Selected immutable host shared Bytes,
 no repeated scan/copy, original admission unchanged; physical8K/
 16320 restore~10/18–19ms, pressure/abort guards and13/13 gates pass.
-[H2d bounded selected fair-prefill promotion](../../docs/ROCM_SELECTED_RAM_PROMOTION_2026-12-13.md):
+[H2d bounded selected fair-prefill promotion](evidence/ROCM_SELECTED_RAM_PROMOTION_2026-12-13.md):
 explicit opt-in, actual idle-only checkout, one selected quantum.
 Both models exact physical guard and8K matched pairs, multi exact.
 No automatic fresh allocation, trim, default or net memory claim.
 H2d all13 workspace phases recovered.
-[H3a explicit local SSD images](../../docs/ROCM_LOCAL_SSD_IMAGE_2026-12-13.md):
+[H3a explicit local SSD images](evidence/ROCM_LOCAL_SSD_IMAGE_2026-12-13.md):
 anonymous owned descriptor, bounded quota/free floor/preallocation/
 sync, checked digest and typed extent, same original owner; both
 models10/10 native roundtrips + final4/4 and physical512MiB quota.
 Retained16K metadata0.83MiB, disk211.7MiB, read~154ms + GPU~19ms.
 H3a all13 workspace phases recovered.
-[H3b idle SSD placement](../../docs/ROCM_IDLE_SSD_PREFIX_PLACEMENT_2026-12-13.md):
+[H3b idle SSD placement](evidence/ROCM_IDLE_SSD_PREFIX_PLACEMENT_2026-12-13.md):
 explicit shared directory lock/quota/free floor, one semantic owner,
 actual post-sync/Ready guard/host pressure and both8K24/24 exact,
 tight12/12. No live disk read/write or restart persistence.
 H3b all13 final-source gates recovered on8388dd84.
-[H3c matched policies](../../docs/ROCM_THREE_TIER_POLICY_2026-12-13.md):
+[H3c matched policies](evidence/ROCM_THREE_TIER_POLICY_2026-12-13.md):
 LRU/FIFO both small8K20/20 exact, LRU preserves8192 touched tokens;
 lazy60s TTL both small models18/18 exact; mixed LRU/FIFO22/22
 exact, selected RAM refusal removes serial LRU benefit. Total60/60.
-[Competing tier-frontier costs](../../docs/ROCM_TIER_FRONTIER_COSTS_2026-12-13.md):
+[Competing tier-frontier costs](evidence/ROCM_TIER_FRONTIER_COSTS_2026-12-13.md):
 both models8K/16320,180 logits/60 complete state exact. Resident64
 shorter wins all, SSD512+ wins all.
-[H3e conservative idle selector](../../docs/ROCM_CONSERVATIVE_TIER_SELECTOR_2026-12-13.md):
+[H3e conservative idle selector](evidence/ROCM_CONSERVATIVE_TIER_SELECTOR_2026-12-13.md):
 H3e accepted in measured scope; both small models188 logits/68 full states exact; physical guards both pass; HTTP12/12 exact, TTFT146.8→63.8ms and160.4→130.7ms; one aligned64-token replay avoids SSD restore. No default or kernel change.
 Next measured reclaimable-byte/value policy after complete gate.
 

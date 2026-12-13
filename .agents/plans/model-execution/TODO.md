@@ -1,10 +1,13 @@
 # Model execution
 
-**24 Nov delivery order:** the [full implementation plan](../FULL_IMPLEMENTATION_PLAN.md)
-sets phase priority. Shared foundations (including optional compiled-provider
-scaffolding), CLI/TUI/Web and serving, ROCm, CUDA, Vulkan, then concrete
-compiled providers. Native Hugging Face/Safetensors and GGUF are primary.
-Older ordering below is context; valid owner constraints remain authoritative.
+**Current authority:** [plan queue](../TODO.md) and [implementation plan](../FULL_IMPLEMENTATION_PLAN.md)
+set delivery order. Dated priority, continuation and status statements below
+are historical evidence unless confirmed by the current selected scope; keep
+all unfinished requirements and actual qualification limits.
+The ROCm kernel campaign is parked at `6a0bf4eb` for the selected retention
+lane; do not restart it implicitly. The cancelled recurrence and device holds
+remain in force.
+
 
 ## Current direction — signed shared composition; resident HIP comparison
 
@@ -110,13 +113,13 @@ the source, physical owner, state/root, completion or cancellation contracts.
   all-offered C8 150.45→162.49 tok/s vs 229.18. Both TTFT and ITL improving
   is not claimed for C1 (TTFT +1.98 ms). Exact state/logits, private frontiers,
   finite/status checks and fallback retained. [Matched comparison and separate
-  weight diagnostic](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-selected-cached-decode-on-original-2b).
+  weight diagnostic](evidence/PERFORMANCE_HISTORY.md#6-dec--x2-rocm-selected-cached-decode-on-original-2b).
 - [x] `55bebbf0`: compare original Qwen3.5-2B on X2 with optimized vLLM and screen
   shared prefill kernels. At offered C8, 47+1 actual executions
   2,677→1,403 vs vLLM 1,334 (1+7); cached B8 stays 988 vs 389. The combined
   candidate improves both 47+3 TTFT pairs but loses 7.79% pooled (one real
   split). Retain reusable embedding, convolution, GDN and rotary kernels
-  without a serving selector. [Counts, split and serving results](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-shared-prefill-on-original-2b-not-selected).
+  without a serving selector. [Counts, split and serving results](evidence/PERFORMANCE_HISTORY.md#6-dec--x2-rocm-shared-prefill-on-original-2b-not-selected).
 - [x] `216a04a8`: screen a bounded, source-exact negative exponential in the HIP Gram
   epilogue. Exhaustive CPU and gfx1151 direct/Gram, original state/logits,
   nonzero-prior withholding, tight admission and actor retirement passed.
@@ -129,14 +132,14 @@ the source, physical owner, state/root, completion or cancellation contracts.
   p95 TTFT was flat and one of two load pairs worsened. The reusable inverse
   and vector tail remain available with checked views and a bitwise/sticky
   status differential. No extra production catalogue entries, selector or
-  device bytes. [Six-cell comparison and numerical scope](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-two-pass-gdn-prefill-rms-not-selected).
+  device bytes. [Six-cell comparison and numerical scope](evidence/PERFORMANCE_HISTORY.md#6-dec--x2-rocm-two-pass-gdn-prefill-rms-not-selected).
 - [x] `592e7664`: rejoin one-token native HIP V2 decodes at different committed frontiers.
   The unchanged worker ran 59 mixed width-eight steps per causal 1+7 wave
   instead of zero. C8 47+64: **100.71 → 250.01 tok/s pooled**, delivered ITL
   **77.59 → 26.30 ms**. Genuine 31/47 prefixes matched same-width aligned
   logits, feedback and all state domains; cancellation, retry and tight dense
   fallback passed. Not an aligned speedup: simultaneous 47+16 pooled lost
-  3.45% with one split. [Serving and qualification](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-decode-requests-at-different-committed-positions).
+  3.45% with one split. [Serving and qualification](evidence/PERFORMANCE_HISTORY.md#6-dec--x2-rocm-decode-requests-at-different-committed-positions).
 - [x] Batch eight actual private cached GDN updates on one grid without
   packing state. Prepare padded chunk operands directly, reuse ordered row
   decay, and fuse source RMS without reassociation. Keep ordinary root clears
@@ -144,26 +147,26 @@ the source, physical owner, state/root, completion or cancellation contracts.
   waves/arm: **215.88 → 231.62 tok/s pooled**, **229.21 → 246.28 median**;
   the original ten-wave pooled result was negative. Exact state/logits,
   withholding, dense fallback, four actor retirements and complete gate passed.
-  [Six cells, fixed confirmation and profile](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-private-gdn-cohorts-and-ordered-row-normalization).
+  [Six cells, fixed confirmation and profile](evidence/PERFORMANCE_HISTORY.md#6-dec--x2-rocm-private-gdn-cohorts-and-ordered-row-normalization).
 - [x] Measure and eliminate the host upload for fresh private root clears on
   the original HIP actor. **Do not select for serving:** eight roots × 48 device
   fills replaced 349.5 MiB of host zeros, but all 30 offered C8 waves split in
   the combined trial. Retain the checked full-plane zero primitive only. No
-  queue delay or zero-prior shortcut. [Trace and ordinary comparison](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-device-local-fresh-root-clear-not-selected).
+  queue delay or zero-prior shortcut. [Trace and ordinary comparison](evidence/PERFORMANCE_HISTORY.md#6-dec--x2-rocm-device-local-fresh-root-clear-not-selected).
 - [x] Qualify equal-shape BF16 pointer-array GEMM on the stock gfx1151 actor.
   **Keep `de32a7fe` serving.** Both members exact in all 30 primitive cells;
   source state/logits/withheld roots matched. The actual C8 prefill and cached
   census fell **187 → 139 BF16 dispatches**, but 47+16 gained just **0.58%**
   at the median and pooled **229.56 → 177.11 tok/s** across all offered windows.
   Retain the reusable operation, device transport and race-safe page holds;
-  remove the model selector. [All six cells and split-wave scope](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-paired-bf16-projections-not-selected).
+  remove the model selector. [All six cells and split-wave scope](evidence/PERFORMANCE_HISTORY.md#6-dec--x2-rocm-paired-bf16-projections-not-selected).
 - [x] Share input packing and widen results into source-declared output columns
   (`ef3378af`). Keep each original GEMM. On native gfx1151 use 128-byte weight
   row padding only with the inspected provider, complete physical bindings and
   sufficient room after roots, packets and the working cohort. Tight 8,466 MiB
   keeps the dense width-eight path. Four matched ordinary loads, original 0.8B:
   C8 47+16 **200.99 → 228.89 tok/s**, C1 **41.70 → 47.98**; no vLLM parity
-  claim. See [rates, numerical scope and physical high water](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-shared-projection-input-and-pitched-resident-weights).
+  claim. See [rates, numerical scope and physical high water](evidence/PERFORMANCE_HISTORY.md#6-dec--x2-rocm-shared-projection-input-and-pitched-resident-weights).
 - [x] Mixed production CLI and HIP qualification build (`ad4797bb`): initialize
   the absent CUDA cohort workspace in both singleton diagnostic constructors.
 - [x] Tile Conv4, write private GDN solve operands in place, and fuse full-call
@@ -171,7 +174,7 @@ the source, physical owner, state/root, completion or cancellation contracts.
   original BF16 probability rounding, ordered dots, masked-input checks and
   full KV backing preserved. Exact C1/C8 logits/state and split continuation;
   C8 47+3 TTFT **176.03 → 152.56 ms**, 47+16 **189.24 → 200.54 tok/s**.
-  [Matched serving, vLLM comparison and scope](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-compact-full-attention-and-gdn-prefill-original-08b).
+  [Matched serving, vLLM comparison and scope](evidence/PERFORMANCE_HISTORY.md#6-dec--x2-rocm-compact-full-attention-and-gdn-prefill-original-08b).
 - [x] Batch cached GDN preparation and epilogue over aligned V2 decode requests.
   The recurrent tiles still consume immutable private priors and write disjoint
   candidates. Preserve the per-call sigmoid tail and sticky failure status;
@@ -179,7 +182,7 @@ the source, physical owner, state/root, completion or cancellation contracts.
   C8 47+16 improved **154.86 → 189.53 output tok/s**, median delivered interval
   **41.94 → 33.07 ms**, compact step 2,816 → 1,682 dispatches. Grouped-vs-private
   operator across nine geometries, original C1/C8 full logits/state and
-  withheld append and all 13 isolated workspace phases passed. [Serving comparison and C1 limits](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-batched-triangular-factors-and-cached-gdn-original-08b).
+  withheld append and all 13 isolated workspace phases passed. [Serving comparison and C1 limits](evidence/PERFORMANCE_HISTORY.md#6-dec--x2-rocm-batched-triangular-factors-and-cached-gdn-original-08b).
 - [x] Batch the off-diagonal TRTRI products across independent matrices on
   the inspected rocBLAS 7.2.4 path. Keep the two diagonal inversions, original
   multiply order and distinct TRSM-EX solves; use existing packed padding for
@@ -196,7 +199,7 @@ the source, physical owner, state/root, completion or cancellation contracts.
   154.96 output tok/s**; C8 47+3 TTFT **238.10 → 191.70 ms**. Full BF16 domain,
   full logits, distinct-lane state and withheld append passed. Final cold guard
   retained the table at 24 GiB (C8 47+16 **154.32 tok/s**); all 13 workspace
-  phases passed. [Matched results and limitations](../../docs/CURRENT_BASELINE.md#5-dec--x2-rocm-prefill-and-cached-decode-original-qwen35-08b).
+  phases passed. [Matched results and limitations](evidence/PERFORMANCE_HISTORY.md#5-dec--x2-rocm-prefill-and-cached-decode-original-qwen35-08b).
 - [x] Use native FP32 on the normal-valued path inside the gfx1151 cached GDN
   tile. Products and sums still round separately, in the same 16-term subtotals
   and eight-term carry. Exceptional cases retain the original arithmetic.
@@ -218,7 +221,7 @@ the source, physical owner, state/root, completion or cancellation contracts.
   build, separate load: **236.23 ms / 67.94 tok/s**. State, full logits, split
   append/retry and vendor batch arithmetic passed on the unchanged math.
   All 13 isolated workspace phases passed on the selected build.
-  [Serving comparison and profile limits](../../docs/CURRENT_BASELINE.md#5-dec--x2-rocm-cross-request-gdn-prefill-original-qwen35-08b).
+  [Serving comparison and profile limits](evidence/PERFORMANCE_HISTORY.md#5-dec--x2-rocm-cross-request-gdn-prefill-original-qwen35-08b).
 - [x] Honor the prepared executor's frontier contract when forming decode waves.
   Original 0.8B gfx1151 serving completed 0/8 requests on alternating 46/47
   prompts before the fix; afterwards 40/40 timed simultaneous and 40/40
@@ -238,7 +241,7 @@ the source, physical owner, state/root, completion or cancellation contracts.
   sticky status and zero padding. Scalar differential and original C1/C8
   full logits/state passed. Against the guarded factor-only arm, C8 47+3 TTFT
   **263.08 → 250.86 ms**, output **63.09 → 65.18 tok/s**. See the separate
-  [factor and normalization comparisons](../../docs/CURRENT_BASELINE.md#5-dec--x2-rocm-gdn-prefill-original-qwen35-08b).
+  [factor and normalization comparisons](evidence/PERFORMANCE_HISTORY.md#5-dec--x2-rocm-gdn-prefill-original-qwen35-08b).
   Four actor lifecycle cycles retired cleanly; all 13 isolated workspace phases passed.
 - [x] Reduce original 0.8B prefill latency on Linux gfx1151 native V2. Batch
   contiguous rotary positions per private prompt and compute independent Conv4
@@ -247,7 +250,7 @@ the source, physical owner, state/root, completion or cancellation contracts.
   TTFT fell **329.67 → 282.29 ms**; rotary alone reached 299.91 ms. Full logits,
   greedy packets and all state matched after prefill, continuation and split
   prefill at nonzero base. Both operator differentials and the 13-phase
-  isolated workspace gate passed. [Matched serving results](../../docs/CURRENT_BASELINE.md#5-dec--x2-rocm-first-token-latency-original-qwen35-08b).
+  isolated workspace gate passed. [Matched serving results](evidence/PERFORMANCE_HISTORY.md#5-dec--x2-rocm-first-token-latency-original-qwen35-08b).
 - [x] Close the cached GDN update on Linux gfx1151 native V2. Each workgroup
   keeps 32 value columns of one private head in local memory from decay to
   final query reduction. Preserve the original eight ordered 16-term sums,
@@ -256,7 +259,7 @@ the source, physical owner, state/root, completion or cancellation contracts.
   Actual X2 differential passed on two and 48 value heads. On original 0.8B,
   control and selected V2 matched all 248,320 logits and 42 state domains per
   lane at C1 and distinct-lane C8; checkpoint continuation also matched. The
-  [counterbalanced serving A/B](../../docs/CURRENT_BASELINE.md#5-dec--x2-rocm-cached-recurrent-update-original-qwen35-08b)
+  [counterbalanced serving A/B](evidence/PERFORMANCE_HISTORY.md#5-dec--x2-rocm-cached-recurrent-update-original-qwen35-08b)
   improved C8 47+16 from 96.40 to 107.95 output tok/s. All 13 isolated
   workspace phases passed. No 2B/27B performance or device-memory savings claim.
 - [ ] Phase 4 (CUDA): connect existing owned cuBLAS/cuBLASLt provider to ordinary
@@ -530,7 +533,7 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   7.2.4 builds, real gate/up geometries with adversarial synthetic BF16 words:
   2B exact at every width 1–8 and roughly 20% lower pair time; 0.8B mismatches
   at every width despite identical kernel symbols within the geometry.
-  [Results and limits](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-row-merge-arithmetic-screen-no-selection).
+  [Results and limits](evidence/PERFORMANCE_HISTORY.md#6-dec--x2-rocm-row-merge-arithmetic-screen-no-selection).
   Reject unconditional concatenation. Prove actual admitted full-K unstaggered
   traversal, tail, epilogue and selection constraints for each merge; then use
   one authenticated immutable parent and exact member views. Do not pin a
@@ -539,7 +542,7 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   production consumers. 360 timed public requests matched; 2B C8 pooled
   +0.53%, 0.8B C8 -0.19%, so reject the consumer rather than extend
   qualification of a losing candidate. Retain original separate stock
-  descriptors. [Comparison](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-paired-output-placement-validated-diagnostic).
+  descriptors. [Comparison](evidence/PERFORMANCE_HISTORY.md#6-dec--x2-rocm-paired-output-placement-validated-diagnostic).
 - [x] Repair fresh-process SDK retirement expectations after 11ae77f7
   retained the compiler context. Exactly 2+8 GiB, two Scratch reservations,
   original backend owner, no fence and no model/tokenizer reader retained.
@@ -551,7 +554,7 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   2048×2048 and 24% lower 6144×2048 event time. Retain pitched compact
   BF16 primitive in shared WMMA module, exact Rust physical guards and
   original widened/paired regressions pass. No consumer selected.
-  [Details](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-full-k-small-tile-bf16-projection-screen).
+  [Details](evidence/PERFORMANCE_HISTORY.md#6-dec--x2-rocm-full-k-small-tile-bf16-projection-screen).
 - [x] Repair stale projection status-tree test for both actual reduction
   branches. X2 HIP units: 182 passed, 22 ignored.
 - [ ] Complete assembled gate: L5 source passed, GPU phase timed out during
@@ -564,7 +567,7 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   models; actual 2B/0.8B ragged state/logit/packet/withheld controls and
   cross-binary reference digests match. Expanded operator screen
   2,359,296 comparisons with no finite mismatch/nonfinite status mismatch.
-  [Integrated measurements](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-integrated-full-k-decode-candidate-selection-pending).
+  [Integrated measurements](evidence/PERFORMANCE_HISTORY.md#6-dec--x2-rocm-integrated-full-k-decode-candidate-selection-pending).
   Physical Rust packed/direct-widened regression passes, including
   strided output guards and sticky status. Retain implementation dormant;
   source/architecture gate passes.
@@ -575,7 +578,7 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   Actual selected SDK 676 pure D8 executions, exact singleton state/logit
   and withheld controls plus C2/C4/C8 on both routes, tight 10769 MiB and
   other rocBLAS 7.2.4 build cleanly use stock (736 D8).
-  [Selection and actual limits](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-qualified-cold-full-k-selection).
+  [Selection and actual limits](evidence/PERFORMANCE_HISTORY.md#6-dec--x2-rocm-qualified-cold-full-k-selection).
 - [x] Complete previous assembled gate. Source/GPU and resumed CPU, SDK,
   cache, references, CPU product, serving, native protocol/UI and
   acquisition passed on 9ff56b97; portable-release/tooling passed on
@@ -586,7 +589,7 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   executions; two-wave screen loses to four-wave. Reject default consumer;
   retain exact reusable four-wave primitive and physical differential
   without changing selected source/catalogue.
-  [Measured comparison](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-fused-full-k-gateup-and-activation-not-selected).
+  [Measured comparison](evidence/PERFORMANCE_HISTORY.md#6-dec--x2-rocm-fused-full-k-gateup-and-activation-not-selected).
 - [x] Extend qualified full-K on same stock closure to 16/4096×2048
   and 2048×6144. Direct widened FFN down; 554,400 exact screen words,
   exact 2B/0.8B singleton/cohort state, logits and withheld controls;
@@ -594,14 +597,14 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   actual D8 676→610, 79→13 stock calls. Tight 10769 MiB remains stock.
   Assembled 13-phase gate passes. Reject 512×2048 substitution
   (stagger mismatch) and current WMMA output-head tiling (2.46×
-  slower at D8), keep stock. [Measured baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-extend-qualified-full-k-projection-coverage).
+  slower at D8), keep stock. [Measured baseline](evidence/PERFORMANCE_HISTORY.md#7-dec--x2-rocm-extend-qualified-full-k-projection-coverage).
 - [x] Select K128 vectorized contiguous 248320×2048 output head
   on same inspected stock closure. 35,758,080 exact finite/category/status
   comparisons, actual Rust physical guards and 2B/0.8B state/logit
   continuations pass. 360 exact timed requests, 2B C1/C8 +6.47%/+5.02%
   pooled, later D8 610→609, stock 13→12, head busy 9.1–9.3→6.8–7.2 ms.
   Tight 10769 MiB stock fallback, all 13 workspace phases passed.
-  [Measured baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-select-vectorized-full-k-output-head).
+  [Measured baseline](evidence/PERFORMANCE_HISTORY.md#7-dec--x2-rocm-select-vectorized-full-k-output-head).
 - [x] Screen packed attention RMS/rotary/gate extraction and explicit
   member trig. Physical exact differential, 360 exact public timed
   requests; D8 candidate 609→567, C8 2B +0.27% / 0.8B -1.60%.
@@ -610,7 +613,7 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   and output words, D8 register-retaining 303.382 vs 91.317 µs staged;
   simpler reread 101.597 vs 80.368 µs staged. Keep reread primitive
   unselected; avoid collapsing tiles into occupancy-limited head blocks.
-  [Measured results](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-larger-attention-and-gdn-regions-not-selected).
+  [Measured results](evidence/PERFORMANCE_HISTORY.md#7-dec--x2-rocm-larger-attention-and-gdn-regions-not-selected).
 - [x] Screen exact staggered K/V traversal and integrate independent
   paired K128 widened outputs. 12 variants ×258,048 finite/category
   comparisons; actual original 12 matrices, all widths1–8, exact Rust
@@ -618,7 +621,7 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   All360 exact serving requests; 2B C8 +0.84%, C1 median +1.31%
   (pooled gain affected by control outlier), unchanged0.8B within0.3%.
   All13 assembled phases pass on candidate.
-  [Measured results](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-exact-staggered-kv-pair-selection-pending).
+  [Measured results](evidence/PERFORMANCE_HISTORY.md#7-dec--x2-rocm-exact-staggered-kv-pair-selection-pending).
 - [x] Select the qualified staggered pair. X2 real host fit recovered
   without overrides. Original 2B/0.8B singleton and C2/C4/C8 state,
   logits, packet and withheld/replay digests match exactly. Finite
@@ -626,7 +629,7 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   batches and clean retirement. Four steady D8 steps each: 609→591,
   12→0 stock weight calls; tight 10769 MiB stays stock at 736.
   Reuse the prior matched serving comparison; no additional fixture.
-  [Selected baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-select-qualified-staggered-kv).
+  [Selected baseline](evidence/PERFORMANCE_HISTORY.md#7-dec--x2-rocm-select-qualified-staggered-kv).
 - [x] Native cached GDN: exact ordered FP32 recurrence, uniform private
   pointer choice, 1/2/4/8 cohorts with one recurrence launch each.
   Reusable LDS/register tile choices, original CubeCL reference and
@@ -634,7 +637,7 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   eight physical tests and original 2B/0.8B full-state/logit/withheld
   digests pass. 360 exact matched requests: 2B C1/C8 +0.95%/+2.13%,
   0.8B +1.00%/+2.96%, all 13 workspace phases pass.
-  [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-native-cached-gdn-recurrence).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#7-dec--x2-rocm-native-cached-gdn-recurrence).
 - [x] Select vectorized full-K projection tiles: nine compile-time variants
   exact on 54 rotating original matrices. K64/two-wave medium and
   K128/four-wave tiny/head use existing owners and K16 order. Physical
@@ -643,7 +646,7 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   2B C1/C8 +1.74%/+2.76%; unchanged 0.8B within 0.7%. Finite native
   trace still 591 D8 executions/181 native weight launches/zero stock.
   Fresh optimized vLLM ordinary 2B C1/C8 49.180/235.951 tok/s.
-  [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-vectorized-full-k-projection-tiles).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#7-dec--x2-rocm-vectorized-full-k-projection-tiles).
 - [x] Compact prefill FFN, selected terminal full-K projection, private GDN
   gather and direct state epilogue; reuse scratch-sized independent sigmoid
   calls. Both real models' aligned 2/4/8 full-state/packet/logit/withheld
@@ -652,14 +655,14 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   591; 2B/0.8B C8 first-token TTFT −6.30%/−4.72%. Fresh vLLM trace:
   C8 47+1 1334 kernels, steady D8 389. Instrumented native span increased;
   ordinary delivered gains are the acceptance result.
-  [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-compact-prefill-regions-and-private-gdn-states).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#7-dec--x2-rocm-compact-prefill-regions-and-private-gdn-states).
 - [x] Exact native ordered QKV/direct RMS and grouped bounded Gram.
   Reuse the cached GDN FP32 primitives and ordered row folds, with
   original residual RMS selected (native residual doubles P8 time).
   Initial candidate: 1040 exact requests, full-state witnesses on both
   models, normal/tight SDK, four physical differentials and 13 gates.
   Refined selector passes affected source/GPU gates.
-  [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-exact-ordered-qkv-and-direct-rms).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#7-dec--x2-rocm-exact-ordered-qkv-and-direct-rms).
 - [x] Shared prompt/committed gathers, prefill member Conv4, adjacent
   projection pack reuse and independent vectorized sibling workgroups.
   Original exact state/packet/logit/withheld witnesses on both models,
@@ -667,7 +670,7 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   P8 2082→1564, D8 591→507, native weight calls181→121; 2B C8 +1/+16
   +3.85%/+1.41%, 0.8B C8 +16 +4.16%.
   Workspace gate 13/13; CPU scheduler retry passed unchanged.
-  [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-shared-gathers-and-independent-projection-grids).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#7-dec--x2-rocm-shared-gathers-and-independent-projection-grids).
 - [x] Acquisition, portable-release and tooling gate phases passed
   on 3041e585; previous checkpoint's 13-phase gate complete.
 - [x] Shared native ordered QK/rotary with aligned span reuse and
@@ -678,7 +681,7 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   (below prior vLLM1334); D8 507→465 (prior vLLM389).
   2B C8 +1/+16 +2.47%/+0.52%; 0.8B combined C8 +1 −1.60%
   pooled with lower median TTFT, sustained +0.09%. Retain all waves.
-  [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-shared-rotary-and-private-member-attention).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#7-dec--x2-rocm-shared-rotary-and-private-member-attention).
 - [x] Packed normalization/projection edges, exact gated GDN RMS
   epilogue, one-use adjacency on the original scratch. D8 465→380
   actual executions, P8 unchanged1174; below prior vLLM389/1334.
@@ -687,7 +690,7 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   and all 13 gates pass. 2B/0.8B sustained C8 +0.12%/+0.45%;
   0.8B combined first-token −1.42% pooled, median TTFT slightly lower.
   Execution-count milestone achieved; throughput/latency parity open.
-  [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-packed-normalization-and-gated-projection-edges).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#7-dec--x2-rocm-packed-normalization-and-gated-projection-edges).
 - [x] Non-temporal K64 medium full-K projection operands; original
   pitches and independent paired accumulations. Screen12 variants on55
   authenticated original matrices, all exact; retain two-tile/inactive
@@ -697,7 +700,7 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   matched requests, normal/tight SDK and13 gates pass. Sustained paired
   comparisons favor candidate, but substantial shared-host timing drift
   prevents causal pooled gain attribution.
-  [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-non-temporal-full-k-projection-operands).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#7-dec--x2-rocm-non-temporal-full-k-projection-operands).
 - [x] Fresh original2B native/vLLM/native comparison on a127cef6:
   C1 38.377/49.451, C8 214.679/235.737 tok/s,255 exact requests.
   Pitched tied head selected with128 B row padding and non-temporal
@@ -708,7 +711,7 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   exact timed requests pass. Initial contiguous-view refusal fixed.
   All13 phases across initial/fixed source; final strict CLI Clippy
   passes. Exact final full feature-boundary rerun pending.
-  [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-matched-optimized-comparator-and-pitched-tied-head).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#7-dec--x2-rocm-matched-optimized-comparator-and-pitched-tied-head).
 - [x] Complete final source/GPU feature-boundary gate on75827004
   after the placed-view correction; all13 phases now complete.
 - [x] Ordered paired FP32 Gram/prior products and single core/state
@@ -719,7 +722,7 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   Both original models' state/packet/logits,340 exact timed requests,
   normal/tight SDK and retirement pass. 2B C8 +1 TTFT139→126 ms
   in one matched pair; sustained232.65 tok/s, timing variation retained.
-  [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-ordered-paired-fp32-prefill-products).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#7-dec--x2-rocm-ordered-paired-fp32-prefill-products).
 - [x] Complete portable-release and tooling on4ea53319; all13 gates.
 - [x] Expand existing vectorized BF16 and cyclic sibling projection
   selection for narrow and short prefill, exact stock selection
@@ -730,7 +733,7 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   233.755 tok/s, 0.8B C1/C8 +8.31%/+5.68%; first-token rates
   slightly positive. Cooperative tile screen slower on most large
   shapes, not selected; experimental body retained run-local.
-  [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-narrow-and-short-prefill-bf16-projections).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#7-dec--x2-rocm-narrow-and-short-prefill-bf16-projections).
 - [x] Batch checked private-root clears on the original scoped actor,
   claiming all initializing Writes and retaining the original completion
   owner before submission. No scheduler delay or admission relaxation.
@@ -741,26 +744,26 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   but pooled 2B C8/0.8B C1 regress with slow waves retained.
   Physical P8/D8 model counts unchanged1066/380; 384 fresh-root H2D
   copies replaced by device fills per timed C8 wave.
-  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--x2-rocm-batched-private-root-device-clear).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#8-dec--x2-rocm-batched-private-root-device-clear).
 - [x] Complete the five remaining workspace phases for 68161faa:
   native-protocol, native-ui, acquisition, portable-release, tooling.
   All13 phases passed on the unchanged implementation.
 - [x] Fresh original2B native/optimized-vLLM/native comparison on
   68161faa: C1 42.467/48.746, C8 231.114/233.078 tok/s, 255 exact
   timed requests, all three servers retired. C8 TTFT97.332/103.312 ms.
-  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--x2-rocm-refreshed-optimized-vllm-comparison).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#8-dec--x2-rocm-refreshed-optimized-vllm-comparison).
 - [x] Screen stock BF16 alternatives for large prefill: 900 configurations,
   316 exact,52/52 exact follow-up. Local exact unstaggered selector
   reduces isolated N376 time by10.9%/13.9% on square/down products;
   360 exact timed2B ABBA requests, C8 sustained221.836→206.491
   tok/s (−6.92%). Not selected; all three source edits removed.
   Underlying shared alternative recovered in the 9 Dec preservation audit.
-  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--x2-rocm-large-stock-bf16-solution-screen-not-selected).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#8-dec--x2-rocm-large-stock-bf16-solution-screen-not-selected).
 - [x] Repeat root-clear sustained timing guard: matched ABBA,180 exact
   timed requests, eight clean retirements. 2B C8 206.087→213.178,
   0.8B C1 58.810→58.994 tok/s; TTFT −21.9%/−18.9%. Neither prior
   pooled regression reproduced; keep timing variation and selected clear.
-  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--x2-rocm-root-clear-sustained-timing-recheck).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#8-dec--x2-rocm-root-clear-sustained-timing-recheck).
 - [x] Profile accepted 2B singleton decode; weight projections dominate
   ~18.2/20.5 ms of kernel busy time. Share existing compact FFN and
   packed RMS/GDN lowering with native singleton decode, keep prefill
@@ -770,12 +773,12 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   requests and twelve clean retirements; all13 workspace gates pass.
   Sustained C1 pooled +0.75%/+1.38% (0.8B/2B), lower delivered ITL;
   0.8B C8 guard mixed, combined −1.67%, no causal C8 gain asserted.
-  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--x2-rocm-shared-packed-singleton-decode).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#8-dec--x2-rocm-shared-packed-singleton-decode).
 - [x] Refresh optimized vLLM after shared singleton lowering:
   4f94596f native/vLLM/native, 255 exact requests, three clean retirements.
   2B C1 43.079/48.879, C8 231.492/234.209 tok/s; C8 TTFT/ITL
   97.798/29.256 versus101.823/30.139 ms.
-  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--x2-rocm-refreshed-comparator-after-singleton-lowering).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#8-dec--x2-rocm-refreshed-comparator-after-singleton-lowering).
 - [x] Extend qualified full-K projection to original 27B decode:
   80 stock cells/560 alternatives/224 exact; reusable vectorized cyclic
   traversal preserves original BBS TN reduction, no extra backing/padding.
@@ -783,18 +786,18 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   3.0986→3.3306/10.6325→11.1698 tok/s (+7.49%/+5.05%);
   four cross-binary full-state/logit witnesses exact, all13 gates,
   2B/0.8B serving smoke36 exact including warm, clean GPU retirement.
-  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--x2-rocm-cyclic-full-k-27b-decode).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#8-dec--x2-rocm-cyclic-full-k-27b-decode).
 - [x] Refresh optimized 27B comparator on ca291428: 255 exact timed
   requests, native/vLLM/native, three clean retirements. C1 3.326/3.799,
   C8 11.164/13.316 tok/s; TTFT381/299 and1546/1246 ms, same75GiB.
-  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--x2-rocm-refreshed-optimized-27b-comparison).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#8-dec--x2-rocm-refreshed-optimized-27b-comparison).
 - [x] Screen weight reuse across independent activation tiles:
   80 cells/1360 alternatives/728 exact; production-body59 boundary
   cases exact. Broad two-tile prefill ABBA720 exact timed requests;
   C1 TTFT 40.017→38.885/23.859→21.305 ms (2B/0.8B), but pooled C8
   sustained −7.57%/−10.22%. Reject all production wiring, retain
   reusable compile-time primitive without consumers.
-  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--x2-rocm-reuse-weight-fragments-across-activation-tiles).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#8-dec--x2-rocm-reuse-weight-fragments-across-activation-tiles).
 - [x] Parallelize independent whole-shard authentication in shared
   ExtentSource: at most four scoped workers, original SHA/stamp/chunk
   checks and ordered header closure, atomic admitted scan/stack budget
@@ -802,7 +805,7 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   clean retirements: verified open60.547→22.744s, full readiness
   176.907→142.622s. All13 workspace gates and four prior exact
   27B state/logit witnesses (112 domains) pass. No steady-state gain asserted.
-  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--shared-bounded-parallel-shard-authentication).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#8-dec--shared-bounded-parallel-shard-authentication).
 - [x] Resident upload: admitted wider 8MiB HIP direct windows, borrowed
   authenticated dense bytes, existing 1MiB fallback and original
   finite/coverage/physical completion guards. Original27B ABBA180
@@ -812,7 +815,7 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   retirement; all13 workspace phases pass on unchanged production diff.
   Ordinary physical matrix healthy/first/last unknown pass; corrected
   stale structured resource refusal assertion (control failed identically).
-  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--x2-rocm-wider-authenticated-resident-upload).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#8-dec--x2-rocm-wider-authenticated-resident-upload).
 - [x] Shared bounded parallel extent verification: same staged bytes,
   independent SHA256, up to four scoped workers including caller,
   separately admitted stacks and serial tight/small fallback.
@@ -823,7 +826,7 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   no repeated regression. Exact27B4/4,2B10/10,0.8B10/10, both SDK
   profiles, large-read integrity/admission test and all13 workspace
   phases pass; unchanged GPU upload-owner evidence reused.
-  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--shared-bounded-parallel-extent-verification).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#8-dec--shared-bounded-parallel-extent-verification).
 - [x] Screen larger resident windows and attribute other cold prep.
   24MiB refused by original32MiB copy/bounce workspace cap;16MiB
   within cap lost both ABBA pairs (180 exact timed requests):
@@ -837,7 +840,7 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   93 distinct generated-source hashes and13 repeated occurrences
   costing3.152s RTC. Prior accepted source/ownership/SDK gates
   unchanged; diagnostic exact outputs and clean retirement.
-  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--resident-window-sizing-rejected-cold-catalogue-attribution).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#8-dec--resident-window-sizing-rejected-cold-catalogue-attribution).
 - [x] Exact-source bounded native catalogue code reuse. Original
   resident C++ actor, temporary admitted16MiB within existing
   non-overlapping initialization allowance; exact source equality,
@@ -849,7 +852,7 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   bounded retention unit, all13 workspace phases, exact27B4/4,
   2B10/10,0.8B10/10 and both SDK profiles pass; original unknown
   load/retirement mechanism unchanged (no new physical injection).
-  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--bounded-exact-source-hip-catalogue-code-reuse).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#8-dec--bounded-exact-source-hip-catalogue-code-reuse).
 - [x] Reopen larger windows at user direction: separate bulk source
   read/copy allowance from ordinary32MiB limits; admit actual original
   host bytes through128MiB logical (136MiB rounded,256MiB copy/bounce).
@@ -866,16 +869,16 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   Exact uninstrumented27B4/4,2B10/10,0.8B10/10 and both SDK
   memory profiles pass with joined retirement. Other11 workspace phases
   not rerun (all13 on bulk precursor); no new physical fault injection.
-  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--single-pass-24mib-resident-upload-and-historical-limit-audit).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#8-dec--single-pass-24mib-resident-upload-and-historical-limit-audit).
 - [x] Historical refusal/limit audit: correct the 24MiB classification;
   distinguish policy-blocked, incomplete, deadline miss, measured scoped
   loss/neutral/inconclusive, correctness/ownership failure and selection.
   Review four owning plans, relevant history/baseline and source guards.
-  [Audit and opportunities](../../docs/PERFORMANCE_LIMITS_AND_UNTESTED_OPPORTUNITIES_2026-12-08.md).
+  [Audit and opportunities](evidence/PERFORMANCE_LIMITS_AND_UNTESTED_OPPORTUNITIES_2026-12-08.md).
 ### 8 Dec — host-prioritized performance revisit queue
 
 User order: pvl-x2 first, hardware-gated work deferred. All open
-opportunities in the [audit](../../docs/PERFORMANCE_LIMITS_AND_UNTESTED_OPPORTUNITIES_2026-12-08.md)
+opportunities in the [audit](evidence/PERFORMANCE_LIMITS_AND_UNTESTED_OPPORTUNITIES_2026-12-08.md)
 remain tracked here; historical superseded failures do not require reruns.
 Advance in the following order, skipping only a genuinely blocked cell
 rather than holding unrelated work. A first-stage fit refusal is not a
@@ -895,7 +898,7 @@ weights, trust or device-configuration changes implied.
   geometry and admitted buffer/stack fallback retained. No universal
   saturation claim or new pool. Focused source/cache pass, exact
   physical27B4/4 (passive RTC capture),2B10/10,0.8B10/10, normal
-  and tight SDK replay/retirement pass; remaining11 phases not rerun. [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--scale-independent-authentication-through-32-workers).
+  and tight SDK replay/retirement pass; remaining11 phases not rerun. [Baseline](evidence/PERFORMANCE_HISTORY.md#8-dec--scale-independent-authentication-through-32-workers).
 - [x] X2-02 — Exact-source reuse13/106, independent native compiler
   workers selected on qualified Linux gfx1151 resident text policy.
   Original93 distinct sources/code objects;1–32 in-process callers
@@ -917,7 +920,7 @@ weights, trust or device-configuration changes implied.
   27B4/4,2B10/10,0.8B10/10 state and normal/tight SDK replay exact
   with16 workers. Default CLI registers held ELF, SDK opt-in explicit;
   serial fallback preserved. No new physical unknown wait injection,
-  cache, dependency or budget change. [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--select-native-hiprtc-compiler-workers).
+  cache, dependency or budget change. [Baseline](evidence/PERFORMANCE_HISTORY.md#8-dec--select-native-hiprtc-compiler-workers).
 - [x] X2-03 — Select standalone HIP max-width2 and active2/3.
   Auto2 at active2/3; exact [2,1] scheduler, native greedy arena and
   width-dependent catalogue sized from admitted width, independent
@@ -934,7 +937,7 @@ weights, trust or device-configuration changes implied.
   health widths[2,1]; fix comparator field/self-test. Reference HIP
   0.8B active2 width0/2 exact replay (18 requests). All owners joined,
   all13 workspace phases pass. No new physical fence fault injection.
-  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--standalone-hip-two-member-cohorts-and-active23).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#8-dec--standalone-hip-two-member-cohorts-and-active23).
 - [x] X2-04 — Actual rocBLAS provider scratch and planned geometry
   capacity. 1,400 query cells (current original inventory and wider
   dimensions): all sampled BF16/pair/FP32 products and inversions0
@@ -955,7 +958,7 @@ weights, trust or device-configuration changes implied.
   >128 needs different packed-panel implementation, not just bytes.
   Larger widths/regions remain X2-06/07; current32MiB smaller scratch
   is a possible untested whole-model candidate, not a rejected one.
-  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--actual-rocblas-scratch-requirements-and-planned-geometry-capacity).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#8-dec--actual-rocblas-scratch-requirements-and-planned-geometry-capacity).
 - [x] X2-05 — Revisit shared resident transfer economics (core screen complete).
   - [x] a6cbc26f: packed portable finite BF16 validation and dense/no-pad
     scoped direct eligibility. Matched27B46.485→41.740s (-10.21%);
@@ -963,7 +966,7 @@ weights, trust or device-configuration changes implied.
     All144 matched warm/measured requests exact,30 state/logit witnesses
     cross-binary exact, normal/tight SDK replay and physical retirement;
     affected source/GPU and encoding checks pass. 24/8/1MiB unchanged.
-    [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--packed-finite-bf16-validation-and-dense-direct-resident-upload).
+    [Baseline](evidence/PERFORMANCE_HISTORY.md#8-dec--packed-finite-bf16-validation-and-dense-direct-resident-upload).
   - [x] Completed bulk staging and authenticated adjacent-boundary
     reuse: current27B matched42.737→41.354s,72 exact requests,
     all four clean retirements. Physical27B profile:1,809 actual
@@ -974,7 +977,7 @@ weights, trust or device-configuration changes implied.
     reauthenticate, Windows rereads. 40 source tests,30 candidate
     state/logit witnesses and10 same-binary27B control exact, normal/tight
     SDK replay and joined retirement. No new unknown injection.
-    [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--recycle-completed-resident-source-staging).
+    [Baseline](evidence/PERFORMANCE_HISTORY.md#8-dec--recycle-completed-resident-source-staging).
   - [x] 25817315: complete remaining final workspace phases on the
     unchanged signed staging implementation: native-protocol, native-ui,
     acquisition, portable-release and tooling pass; all13 complete.
@@ -992,7 +995,7 @@ weights, trust or device-configuration changes implied.
     13 phases retained; no complete new all13 gate on dormant interface.
     Individual source-only/pack-only/cache-only effects not independently
     timed; revisit with new consumer.
-    [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--load-scoped-source-and-pitched-packing-reuse-not-selected).
+    [Baseline](evidence/PERFORMANCE_HISTORY.md#8-dec--load-scoped-source-and-pitched-packing-reuse-not-selected).
   - [x] Bounded independently admitted host prefetch selected:
     initial27B ABBA41.356→38.850s; final fallback-hardened BAAB
     40.983→39.982s (-2.44%), three of four order pairs favor candidate.
@@ -1005,7 +1008,7 @@ weights, trust or device-configuration changes implied.
     All144 requests and30 state witnesses exact; normal/tight SDK pass,
     tight zero-padding40 actual flights, clean retirement. Initial affected
     source/gpu/sdk/cache/tooling and final source/gpu pass, not new full13.
-    [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--bounded-resident-host-preparation-overlap).
+    [Baseline](evidence/PERFORMANCE_HISTORY.md#8-dec--bounded-resident-host-preparation-overlap).
   - [x] Physical pipeline window screen24/16/32/64/128/24MiB:
     readiness39.980/39.860/45.108/52.879/59.384s (24 median),
     all exact requested geometry including128 under original16GiB
@@ -1022,7 +1025,7 @@ weights, trust or device-configuration changes implied.
     no stable15.6% claim. Source/gpu/cache/sdk/tooling,40 source
     tests, joined worker test,30 original state witnesses, normal/tight
     SDK and clean retirement pass. Prior full13 gate retained.
-    [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--physical-prefetch-window-size-screen-and-adjacent-boundary-reuse).
+    [Baseline](evidence/PERFORMANCE_HISTORY.md#8-dec--physical-prefetch-window-size-screen-and-adjacent-boundary-reuse).
 
 **Transfer follow-ups — not gating X2-06**
 
@@ -1065,14 +1068,14 @@ weights, trust or device-configuration changes implied.
   1K0.898 vs0.167s,2K2.062 vs0.396s. Standard output-length
   divergence flagged, ratio withheld; raw metrics retained. Optional
   closed-loop varied JSON workloads avoid artificial C1 queue delay.
-  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--initial-realistic-serving-profiles).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#8-dec--initial-realistic-serving-profiles).
 - [x] Initial corrected original2B C1/C32 Micro/Short ABBA against
   pinned optimized vLLM (context512); all280 requests complete.
   Relative output throughput Micro C1 90.68%, Short C1 85.10%,
   Micro C32 46.61%; Short C32 raw328.01/540.86tok/s, ratio withheld
   for five length-divergent request IDs. Actual Micro C32 only four
   C32 commits per run, mixed smaller cohorts also observed.
-  [Baseline](../../docs/CURRENT_BASELINE.md#x2-06--corrected-matched-2b-serving-and-packed-gdn-lane-economics).
+  [Baseline](evidence/PERFORMANCE_HISTORY.md#x2-06--corrected-matched-2b-serving-and-packed-gdn-lane-economics).
 - [x] 10 Dec user decision: prioritize Everyday/Standard, Extended8K,
   Long16K and larger source-valid admitted contexts. Micro/Short remain
   rapid diagnostics and guardrails; modest costs are acceptable for
@@ -1300,7 +1303,7 @@ weights, trust or device-configuration changes implied.
   actual host reservation/liveness economics in X2-11; not a
   physical VRAM fit failure. Rocprofv3 serving prelaunch SIGSEGV
   is a tooling blocker, not device performance. See
-  [exact-reference screen](../../docs/ROCM_EXACT_REFERENCE_PREFILL_SCREEN_2026-12-09.md).
+  [exact-reference screen](evidence/ROCM_EXACT_REFERENCE_PREFILL_SCREEN_2026-12-09.md).
   9 Dec preservation audit (15 Nov–9 Dec:491 source-changing
   commits, focused recent180,145 retained experiment patches).
   Four additional reusable mechanics were absent: scratch-bounded
@@ -1601,17 +1604,17 @@ weights, trust or device-configuration changes implied.
   populations and 27B Long. User explicitly stopped broad matrix;
   use targeted experiments instead. Historical 2B C1 identity exact; C32
   exact inputs with output differences. No full consistency or parity claim.
-  9 Dec priority reset: [physical attribution and architecture](../../docs/ROCM_PARITY_ARCHITECTURE_2026-12-09.md). First extend
+  9 Dec priority reset: [physical attribution and architecture](../cpu-gpu-optimization/ROCM_PARITY_ARCHITECTURE_2026-12-09.md). First extend
   measured exact packed attention to 1K/2K and R128, price actual
   geometry, eliminate historical KV repacking/append copies. Separate
   independent GDN chunk preparation from exact recurrent carry;
   wide vocabulary producer-local reduction and graph replay. No
   silent numerical contract changes.
-  [Current compact KV handoff](../../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-09_KV_STORAGE.md)
-  and [detailed history](../../docs/ROCM_KV_STORAGE_HISTORY_AND_OPEN_WORK_2026-12-09.md).
+  [Historical compact KV handoff](../../archive/2026-q4/RETIRED_CONTEXT.md#retired-agents-docs-full-comprehensive-handoff-2026-12-09-kv-storage-md)
+  and [detailed history](../../archive/2026-q4/RETIRED_CONTEXT.md#retired-agents-docs-rocm-kv-storage-history-and-open-work-2026-12-09-md).
   Final35c8d9d6 recovery revalidated: all88 exact, state and scoped
   gates pass; synchronized, idle. No repeated recovery required.
-  [Previous packed attention handoff](../../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-09_PACKED_ATTENTION.md)
+  [Previous packed attention handoff](../../archive/2026-q4/RETIRED_CONTEXT.md#retired-agents-docs-full-comprehensive-handoff-2026-12-09-packed-attention-md)
   is historical; old overlays not current work.
   Continue shared projections/attention and exact-order variants
   before changing recurrence/reduction semantics.
@@ -1634,7 +1637,7 @@ weights, trust or device-configuration changes implied.
   9 Dec user correction: small repeatable net-positive, low-cost
   changes are valuable and compound. No arbitrary minimum speedup
   or universal no-harm rule across different regimes. Reopen scoped
-  candidates in [compounding review](../../docs/PERFORMANCE_COMPOUNDING_REVIEW_2026-12-09.md)
+  candidates in [compounding review](evidence/PERFORMANCE_COMPOUNDING_REVIEW_2026-12-09.md)
   before/alongside larger architecture work, not a separate full matrix:
   QK/PV compiler-visible exact scheduling, narrow two-activation-tile
   singleton, retained gate/up fusion and paired placement, surviving
@@ -1777,7 +1780,7 @@ weights, trust or device-configuration changes implied.
   for evidence.
 
   10 Dec actual accepted C8 Long attribution:
-  [trace and QK screen](../../docs/ROCM_C8_LONG_ATTRIBUTION_2026-12-10.md).
+  [trace and QK screen](evidence/ROCM_C8_LONG_ATTRIBUTION_2026-12-10.md).
   Same real Long corpus/cap64, R64/page128/context18432/24GiB/16GiB.
   Fresh HTTP58.218s/8.217tok/s; SDK trace all8 exact IDs to HTTP,
   same397642 dispatches,52.277s GPU kernels. QK16.794s first,
@@ -1812,7 +1815,7 @@ weights, trust or device-configuration changes implied.
   Continue exact tiled attention and shape-stable execution without
   reapplying rejected subgroup/PV changes. Retain X2-08–13.
   10 Dec real-workload retest review:
-  [specific prior results and rationale](../../docs/REAL_WORKLOAD_PERFORMANCE_REVIEW_2026-12-10.md).
+  [specific prior results and rationale](evidence/REAL_WORKLOAD_PERFORMANCE_REVIEW_2026-12-10.md).
   Scratch-bounded smaller GDN lane tiles: actual2B C8 R64/page128/
   context18432 at tight14256MiB/16GiB host, same cold upper and
   resource bounds. Full R64 mandatory126943232B + full arena
@@ -1855,7 +1858,7 @@ weights, trust or device-configuration changes implied.
   passed; refined R512 selected.
   R1024 prior measured loss unchanged. Fresh all-six-profile2B
   C1/C8 matched HTTP baseline and actual native/vLLM physical
-  traces: [current refresh](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md).
+  traces: [current refresh](evidence/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md).
   C1 Extended2.238/2.282s TTFT,16.931/13.092tok/s; Long
   6.422/5.301s,7.963/6.895. C8 Extended20.928/22.952s,
   21.643/18.845; Long57.831/45.446s,8.261/9.869.
@@ -1900,7 +1903,7 @@ weights, trust or device-configuration changes implied.
   target remaining exact PV/projections and real host gaps with
   X2-08/09. No static model-specific selector, no repeated
   grouped R4/R2 path or new vLLM claim.
-  [Actual results](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-aligned-packed-paged-qk-score-stores-11-dec).
+  [Actual results](evidence/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-aligned-packed-paged-qk-score-stores-11-dec).
 
 - [ ] X2-08 — Compact greedy HIP graph replay, reuse prepared/capture
   ownership primitives, actual capture/provider/stream legality,
@@ -1931,7 +1934,7 @@ weights, trust or device-configuration changes implied.
   increase HIP integrated max_bytes_count16 (32 historically hung),
   bypass retirement, or weaken capture legality. Measure actual
   gaps and HTTP2K/8K/16K; no predicted12s recoverable.
-  See [host follow-up](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-actual-host-submission-and-page-binding-10-dec).
+  See [host follow-up](evidence/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-actual-host-submission-and-page-binding-10-dec).
   Scoped actual table wait measurement: Long write_to_gpu11.882s,
   11.725s nested fence waits, .141s driver copies. Table-only coalescing
   within original combined extent and same queue limit reduces bindings
@@ -2028,11 +2031,11 @@ weights, trust or device-configuration changes implied.
   scratch reuse. No arbitrary persistent cache, aliased raw
   handles as independent leases, changed full root capacity,
   escaped output reuse or relaxed fault/ownership checks.
-  [Arena results](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-retain-the-already-priced-packed-gdn-arena-10-dec).
-  [Ledger results](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-compact-canonical-resident-and-device-ledger-indexing-10-dec).
-  [Results](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-reuse-borrowed-state-accesses-throughout-hip-cohort-preparation-10-dec).
-  [Results](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-borrowed-cohort-validation-and-one-physical-union-proof-10-dec).
-  [Detailed staging/boundary follow-up](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-staging-fences-and-coalesced-serial-tables-10-dec).
+  [Arena results](evidence/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-retain-the-already-priced-packed-gdn-arena-10-dec).
+  [Ledger results](evidence/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-compact-canonical-resident-and-device-ledger-indexing-10-dec).
+  [Results](evidence/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-reuse-borrowed-state-accesses-throughout-hip-cohort-preparation-10-dec).
+  [Results](evidence/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-borrowed-cohort-validation-and-one-physical-union-proof-10-dec).
+  [Detailed staging/boundary follow-up](evidence/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-staging-fences-and-coalesced-serial-tables-10-dec).
   Make X2-08/09 a co-priority with X2-07 attention scaling.
   HIP vendor compute/server.rs graph_prepare/begin_capture
   explicitly reject an active prepared native cache; do not
@@ -2115,7 +2118,7 @@ weights, trust or device-configuration changes implied.
   Native R512/page128,411618 dispatches, actual model upper8016382644B,
   host upper16272392988B. This is a real serving observation, not
   an independent full-state oracle, new capacity beyond32768 or C8 fit.
-  [Fresh results](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-11.md).
+  [Fresh results](evidence/ROCM_REAL_WORKLOAD_BASELINE_2026-12-11.md).
   Complete baseline continuations before new optimization:0.8B C8
   and27B C1 missing comparators recovered except explicitly timed-out
   cells; actual0.8B C1 30720:512 complete. Both new small-model
@@ -2134,7 +2137,7 @@ weights, trust or device-configuration changes implied.
   New27B shared full-cap Medium remains unmeasured.
   0.8B C8 30720:512 unrun. Complete remaining arms with
   actual matched settings after applicable capacity prerequisites.
-  [Current numeric baseline](../../docs/ROCM_NUMERIC_WORKLOAD_BASELINE_2026-12-11.md).
+  [Current numeric baseline](evidence/ROCM_NUMERIC_WORKLOAD_BASELINE_2026-12-11.md).
   Fixed180s native response lifetime formerly blocked both
   0.8B C8 16384:256 and2B C8 30720:512 after actual admission.
   Implemented finite server-owned response_timeout_secs (default
@@ -2180,7 +2183,7 @@ weights, trust or device-configuration changes implied.
   all5 new server retirements including recovered27B. All13
   workspace phases pass after recovering the last4 on unchanged
   runtime source. Corrected stale optional HIP profile test's
-  old513-output refusal to1025; actual X2 test passes. [Actual results](../../docs/ROCM_NUMERIC_WORKLOAD_BASELINE_2026-12-11.md#independent-text-generation-capacity-and-30k1k-qualification).
+  old513-output refusal to1025; actual X2 test passes. [Actual results](evidence/ROCM_NUMERIC_WORKLOAD_BASELINE_2026-12-11.md#independent-text-generation-capacity-and-30k1k-qualification).
   For >1024 sustained outputs, continue independent generation and
   observation eligibility (do not raise MAX_TOKEN_OBSERVATIONS
   alongside the generation ceiling). Price actual requested
@@ -2309,7 +2312,7 @@ weights, trust or device-configuration changes implied.
   high-position source oracle open. Keep all-model vLLM goal.
   Actual0.8B C8 prefill attribution and direct-paged candidate
   complete physical and balanced serving qualification; see
-  [current measured record](../../docs/CURRENT_BASELINE.md#11-dec--08b-c8-direct-paged-cohort-candidate).
+  [current measured record](evidence/PERFORMANCE_HISTORY.md#11-dec--08b-c8-direct-paged-cohort-candidate).
   8192:128 TTFT81.114->14.985s, normalized pair speed4.693/4.814x,
   prior optimized vLLM1.378/1.383x. 8192:256 TTFT81.490->14.752s,
   normalized speed3.886/4.106x, prior vLLM1.175/1.236x.
@@ -2327,7 +2330,7 @@ weights, trust or device-configuration changes implied.
   2048:64 SDK trace complete: wave99.584s, last first-text77.916s,
   union76.450s, all512 output, 178977 dispatches. Generic QK/PV
  39.049s before last first text, largest matrix family21.772s.
-  Both jobs exit0/ack, clean GPU/owners. See [actual attribution](../../docs/CURRENT_BASELINE.md#11-dec--selected-08b-and-27b-c8-physical-reprofiling).
+  Both jobs exit0/ack, clean GPU/owners. See [actual attribution](evidence/PERFORMANCE_HISTORY.md#11-dec--selected-08b-and-27b-c8-physical-reprofiling).
 - [x] X2-07: independently qualify and select original27B C8
   R64/page128 at context2560/75GiB device/16GiB host. All112-domain
   eight-lane differential and terminal/continuation exact through2002;
@@ -2337,7 +2340,7 @@ weights, trust or device-configuration changes implied.
   5.1002->8.48135, 89.0%/94.2% retained optimized vLLM throughput.
   All13 assembled gates and clean retirement pass. Narrow geometry
   predicate, existing cold fallback, no six-head multiquery expansion
-  or new arithmetic. [Actual evidence](../../docs/CURRENT_BASELINE.md#11-dec--27b-c8-direct-paged-cohort).
+  or new arithmetic. [Actual evidence](evidence/PERFORMANCE_HISTORY.md#11-dec--27b-c8-direct-paged-cohort).
 - [x] X2-07: selected27B C8 Standard actual paged reprofile.
   Largest BF16 stock GEMM family22.012s/52.4% of elapsed
   through last first text. Select common exact WGM4 stock
@@ -2347,7 +2350,7 @@ weights, trust or device-configuration changes implied.
   pair and Standard ABBA48/48 complete,3072 output, exact IDs/text.
   Standard median42.052->41.097s TTFT,8.4969->8.6305tok/s,
   95.9% retained vLLM throughput. Clean retirement.
-  [Actual evidence](../../docs/CURRENT_BASELINE.md#11-dec--selected-27b-paged-prefill-attribution-and-stock-equivalent-projection-screen).
+  [Actual evidence](evidence/PERFORMANCE_HISTORY.md#11-dec--selected-27b-paged-prefill-attribution-and-stock-equivalent-projection-screen).
 - [x] X2-07: actual selected small-model Medium attribution;
   0.8B stock projections account for ~61% of traced1K:256
   elapsed at C1/C8. Exact shared native K128 decode projection
@@ -2362,7 +2365,7 @@ weights, trust or device-configuration changes implied.
   differences retained, fixed-call exact not schedule-invariant.
   Post-change SDK same output populations show device union
   4.210->3.187s C1/8.148->6.318s C8. No new padding/27B math.
-  [Evidence](../../docs/CURRENT_BASELINE.md#11-dec--small-model-medium-attribution-and-exact-native-decode-projections).
+  [Evidence](evidence/PERFORMANCE_HISTORY.md#11-dec--small-model-medium-attribution-and-exact-native-decode-projections).
 - [x] X2-07: exact native compact singleton attention for
   four-query shared-head tile, one row, history>=128, original
   ordered score/probability/PV lowering; no new allocation.
@@ -2374,7 +2377,7 @@ weights, trust or device-configuration changes implied.
   C8 2K guard unchanged. Same-population1K device union3.187->2.757s.
   Fresh optimized vLLM17/17, two clean lifetimes: equal-output
   C1 95.7%/111.5%/143.4%, C8 2K103.0%; C1 TTFT still loses.
-  [Evidence](../../docs/CURRENT_BASELINE.md#11-dec--native-compact-singleton-attention).
+  [Evidence](evidence/PERFORMANCE_HISTORY.md#11-dec--native-compact-singleton-attention).
 - [x] Exact shared cached GDN coefficient arithmetic: native finite IEEE
   lowering shared with prefill, original exceptional portable fallback,
   exp, rounding and two-stage boundary unchanged. All128 fixed-state/
@@ -2382,7 +2385,7 @@ weights, trust or device-configuration changes implied.
   Native132/132,21415 outputs,16 clean lifetimes; 0.8B C1 repeatable
   +4.9%, C8 pair+3.0%; 2B C1 pairs+1.7%/+1.5%, C8 Standard+0.8%,
   C8 1K mixed; 27B Standard pair neutral. Retained vLLM ratios and
-  TTFT/output variations preserved. [Evidence](../../docs/CURRENT_BASELINE.md#11-dec--shared-exact-cached-gdn-coefficient-arithmetic).
+  TTFT/output variations preserved. [Evidence](evidence/PERFORMANCE_HISTORY.md#11-dec--shared-exact-cached-gdn-coefficient-arithmetic).
 - [x] X2-07: selected GDN residual profile on all three actual
   small-model 1K cells: 0.8B C1 cached log-shift181.192->22.859ms,
   GPU union2.757->2.598s; C8 both models selected routes pass.
@@ -2394,7 +2397,7 @@ weights, trust or device-configuration changes implied.
   -10.2% in actual16K single pair; rate +1.3/3.2/7.2/6.7%.
   Generation cost stable, host/weight/state unchanged, +43.4MiB
   workspace; retained vLLM throughput ahead on all four,
-  singleton TTFT still behind. [Evidence](../../docs/CURRENT_BASELINE.md#11-dec--original-08b-exact-r256-singleton-prefill).
+  singleton TTFT still behind. [Evidence](evidence/PERFORMANCE_HISTORY.md#11-dec--original-08b-exact-r256-singleton-prefill).
 - [x] X2-07: shared exact compact contiguous packed-Q writer;
   reuse paged four-score branch, alignment/ragged fallback,
   no new scratch or selector. All36 operator cells and status,
@@ -2404,7 +2407,7 @@ weights, trust or device-configuration changes implied.
   Native52/52,8412 output, six clean lifetimes, exact paired
   text/counts; unchanged dispatch/admission. Four small-model
   throughput cells ahead of retained vLLM, TTFT still behind.
-  [Evidence](../../docs/CURRENT_BASELINE.md#11-dec--shared-exact-contiguous-packed-qk-score-writer).
+  [Evidence](evidence/PERFORMANCE_HISTORY.md#11-dec--shared-exact-contiguous-packed-qk-score-writer).
 - [x] X2-07: exact wider contiguous temporal PV (D4 only
   complete temporal batch>=16; D2 tail), shared ordered full-tile
   sum and wave-local probability transpose. All18 PV screen
@@ -2416,7 +2419,7 @@ weights, trust or device-configuration changes implied.
   text/counts, no new scratch/dispatch/admission. Retained vLLM
   0.8B C1 throughput ahead all four; 2B C8 1K and27B C1 Standard
   still behind; TTFT remains open.
-  [Evidence](../../docs/CURRENT_BASELINE.md#11-dec--wider-contiguous-temporal-pv-and-exact-probability-preparation).
+  [Evidence](evidence/PERFORMANCE_HISTORY.md#11-dec--wider-contiguous-temporal-pv-and-exact-probability-preparation).
 - [x] X2-07: original0.8B exact R512 contiguous singleton
   capacity, common reference64 IDs at512, unchanged2B/27B
   and page eligibility.18 stock shape/width cells screened,
@@ -2429,7 +2432,7 @@ weights, trust or device-configuration changes implied.
   union1.492->1.452s, dispatch113117->106931. Narrow512x1024
   stock fallback0.0357s/1536 calls. Retained vLLM8K all three
   axes win, other C1 TTFT still behind.
-  [Evidence](../../docs/CURRENT_BASELINE.md#11-dec--original-08b-exact-r512-contiguous-prefill).
+  [Evidence](evidence/PERFORMANCE_HISTORY.md#11-dec--original-08b-exact-r512-contiguous-prefill).
 - [x] X2-07: exact R512 tail/narrow projection recovery,
   six existing reference64 shapes through512 and narrow512x1024
   native through512 only for reference64.120 stock/12 narrow
@@ -2443,7 +2446,7 @@ weights, trust or device-configuration changes implied.
   8K all three observed axes win; other singleton TTFT gaps.
   Actual SDK8K stock BBS0.288->0.252s,1536 fallback calls
   removed, dispatch106931->105395, first text1.683->1.636s.
-  [Evidence](../../docs/CURRENT_BASELINE.md#11-dec--exact-r512-terminal-and-narrow-projection-recovery).
+  [Evidence](evidence/PERFORMANCE_HISTORY.md#11-dec--exact-r512-terminal-and-narrow-projection-recovery).
 - [ ] Next X2-07: prioritize actual selected2B C8 1K and27B C8
   Standard residual deficits; reprofile and choose largest
   credible exact shared improvement, including packed QK/host
@@ -2466,7 +2469,7 @@ weights, trust or device-configuration changes implied.
   from admitted execution. Defer only the specific non-fitting cells.
 - [ ] X2-12 — Retained authentic row merge, narrow prefill/attention/GDN
   and other useful dormant primitives on changed shapes/layouts.
-  Review the [10 Dec real-workload audit](../../docs/REAL_WORKLOAD_PERFORMANCE_REVIEW_2026-12-10.md)
+  Review the [10 Dec real-workload audit](evidence/REAL_WORKLOAD_PERFORMANCE_REVIEW_2026-12-10.md)
   for earlier short-only dispatch candidates (recurrent private
   state, coalesced/certified projection status, prepacked input,
   RMS cascade/tail, GDN subtotals, projection siblings). Inspect
@@ -2515,8 +2518,8 @@ weights, trust or device-configuration changes implied.
   selectors (including one-page runahead, broad two-tile prefill,
   alternate stock solution, occupancy-limited fusion and historical
   CUDA variants) remain revisitable on materially new geometry,
-  consumer, provider or implementation. See the [prior limits audit](../../docs/PERFORMANCE_LIMITS_AND_UNTESTED_OPPORTUNITIES_2026-12-08.md#4-preserve-genuine-negatives-retest-only-with-a-reason)
-  and [10 Dec retest review](../../docs/REAL_WORKLOAD_PERFORMANCE_REVIEW_2026-12-10.md).
+  consumer, provider or implementation. See the [prior limits audit](evidence/PERFORMANCE_LIMITS_AND_UNTESTED_OPPORTUNITIES_2026-12-08.md#4-preserve-genuine-negatives-retest-only-with-a-reason)
+  and [10 Dec retest review](evidence/REAL_WORKLOAD_PERFORMANCE_REVIEW_2026-12-10.md).
   A meaningful larger-context/output regime is a valid reason to reopen
   a short-only or unexercised-shape result; not a mandate to rerun
   identical losing tests.

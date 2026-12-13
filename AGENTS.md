@@ -170,12 +170,15 @@ When working on a repo-owned Cargo project:
 
 ### Read first
 
-- Use the [plan index](.agents/plans/TODO.md) and the owning plan TODO for
-  current work, delivery order, holds and required checks.
-- For continuation context, see the
-  [current handoff](.agents/docs/CURRENT_HANDOFF.md). The
-  [former planning preface](.agents/docs/PLAN-CONTINUATION-2026-12-11.md) is
-  historical context, not a second checklist or authority to act.
+- Start with the [current handoff](.agents/docs/CURRENT_HANDOFF.md), then
+  [full implementation plan](.agents/plans/FULL_IMPLEMENTATION_PLAN.md) and
+  [plan index](.agents/plans/TODO.md). Read the selected owning TODO and
+  applicable contracts, actual source and evidence.
+- The index owns delivery priority; individual TODOs own detailed work and
+  verification. The handoff is the single continuation guide. Historical
+  rationale and retired snapshots are recoverable through
+  [retired context](.agents/archive/2026-q4/RETIRED_CONTEXT.md); do not
+  require a complete historical reread for each takeover.
 
 ### Checkout and host ownership
 
@@ -202,7 +205,9 @@ identities and historical evidence while migrating actual consumers.
 - Commit verified implementation, tests and plan updates together with explicit
   paths. Keep interrupted run files until their work is recovered.
 - Keep qualification evidence with its owning plan. The live ROCm evidence is
-  under [model-execution](.agents/plans/model-execution/evidence/).
+  with its owners: [model execution](.agents/plans/model-execution/evidence/),
+  [serving](.agents/plans/serving-and-speculation/evidence/), and
+  [memory](.agents/plans/memory-and-streaming/evidence/).
 - No mandatory run receipts, source snapshots, per-file hashes, archives or
   generated handoffs. Actual model/content hashes and numerical acceptance
   limits remain part of the implementation wherever needed.

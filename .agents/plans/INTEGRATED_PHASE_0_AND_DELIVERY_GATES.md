@@ -1,5 +1,10 @@
 # zerogravity — Independent Stage-0 feasibility and delivery gates (v4 reviewed)
 
+**Design and acceptance reference:** preserve original gate IDs and
+requirements. Current delivery order, scope and work tracking are in the
+[implementation plan](FULL_IMPLEMENTATION_PLAN.md) and [plan queue](TODO.md);
+old planned/status text is not a current completion claim.
+
 **2026-10-12 · NOT STARTED.** This is the project-neutral execution plan for architecture feasibility. It retains stable IDs **S0-00…S0-14** and optional NPU IDs **S0-NPU-A…F**; all remain PLANNED/NOT_STARTED. Normative math/task/kernel/resource contracts are in `../docs/MODULAR_AI_SYSTEMS_REFERENCE_ARCHITECTURE.md` and `../docs/COMPOSITION_AND_EXTENSION_CONTRACTS.md`.
 
 ## 1. Hard problem and mitigation
@@ -95,7 +100,7 @@ Per experiment/phase record commit/source, actual machine topology (CPU/GPU/NPU/
 
 ## v4 correction and dedicated proof gates — 2026-10-12
 
-**Authority:** [Critical review](../archive/2026-q4/docs/ARCHITECTURE_V4_CRITICAL_REVIEW_2026-10-12.md), [execution/state](../docs/MINIMAL_EXECUTION_SPINE_AND_PROTOCOL_V4.md), [compiler/task](../docs/TASK_PROGRAM_AND_COMPILER_REFINEMENT_V4.md). Stable S0-00…S0-14 and S0-NPU-A…F remain PLANNED; **S0-V4-A…J** are *review closure tests*, not extra compulsory crates or a new entire implementation phase. Fold their smallest proofs into P04–P09 during the first vertical slice; later tests are deferred appropriately.
+**Authority:** [Critical review](../archive/2026-q4/RETIRED_CONTEXT.md#retired-agents-archive-2026-q4-docs-architecture-v4-critical-review-2026-10-12-md), [execution/state](../docs/MINIMAL_EXECUTION_SPINE_AND_PROTOCOL_V4.md), [compiler/task](../docs/TASK_PROGRAM_AND_COMPILER_REFINEMENT_V4.md). Stable S0-00…S0-14 and S0-NPU-A…F remain PLANNED; **S0-V4-A…J** are *review closure tests*, not extra compulsory crates or a new entire implementation phase. Fold their smallest proofs into P04–P09 during the first vertical slice; later tests are deferred appropriately.
 
 | Review gate | Why | Minimum convincing proof |
 |---|---|---|

@@ -1,6 +1,11 @@
 # zerogravity — Model-neutral release, quality and composability gates (v4 reviewed)
 
-**2026-10-12 · NOT EXECUTED.** All stage and release gates are proposed verification rules for the original modular AI architecture, not declarations that code exists. Use `IMPLEMENTATION_ROADMAP.md`, `INTEGRATED_PHASE_0_AND_DELIVERY_GATES.md`, the modular AI reference architecture and composition contracts as authority.
+**Design and acceptance reference:** preserve original gate IDs and
+requirements. Current delivery order, scope and work tracking are in the
+[implementation plan](FULL_IMPLEMENTATION_PLAN.md) and [plan queue](TODO.md);
+old planned/status text is not a current completion claim.
+
+**Original design: 2026-10-12.** These are acceptance criteria, not declarations of execution. Consult the [implementation plan](FULL_IMPLEMENTATION_PLAN.md) for current order, [stage gates](INTEGRATED_PHASE_0_AND_DELIVERY_GATES.md), owner TODOs, the modular reference architecture and composition contracts for actual scope and qualification.
 
 ## 1. Approval states
 

@@ -1,12 +1,15 @@
 # Serving and speculation
 
-**24 Nov delivery order:** the [full implementation plan](../FULL_IMPLEMENTATION_PLAN.md)
-sets phase priority. Shared foundations (including optional compiled-provider
-scaffolding), CLI/TUI/Web and serving, ROCm, CUDA, Vulkan, then concrete
-compiled providers. Native Hugging Face/Safetensors and GGUF are primary.
-Older ordering below is context; valid owner constraints remain authoritative.
+**Current authority:** [plan queue](../TODO.md) and [implementation plan](../FULL_IMPLEMENTATION_PLAN.md)
+set delivery order. Dated priority, continuation and status statements below
+are historical evidence unless confirmed by the current selected scope; keep
+all unfinished requirements and actual qualification limits.
+Current selected work is size/reclaimable-byte retention after H3e; kernel
+optimization remains parked. Follow the ordered retention checklist.
 
-## Current priority — correctness and hardware-native throughput
+
+<a id="current-priority--correctness-and-hardware-native-throughput"></a>
+## Historical throughput priority — before the retention lane
 
 24 Nov: explicit rocBLAS native resident execution now runs real source
 models through the existing shared scheduler/root owner. Projection-only
@@ -495,7 +498,7 @@ These are ordered end-to-end milestones, not separate gates for helpers.
 
 #### 12 Dec — realistic practical retention baseline (fifth slice)
 
-- [Full measured report](../../docs/ROCM_PRACTICAL_PREFIX_RETENTION_BASELINE_2026-12-12.md) records
+- [Full measured report](evidence/ROCM_PRACTICAL_PREFIX_RETENTION_BASELINE_2026-12-12.md) records
   exact runtime `a5874f1a`, original source/tokenizer verification,
   actual request/counter/lifetime evidence and every result/receipt digest.
   X2 native HIP0.8B/2B,18432/R64/C8/active8/page128,24GiB device/16GiB
@@ -602,7 +605,7 @@ These are ordered end-to-end milestones, not separate gates for helpers.
 
 #### 12 Dec — prefix projection shape attribution and canonical reuse candidate
 
-- [Physical/HTTP evidence and exact hashes](../../docs/ROCM_PREFIX_SHAPE_ATTRIBUTION_2026-12-12.md).
+- [Physical/HTTP evidence and exact hashes](evidence/ROCM_PREFIX_SHAPE_ATTRIBUTION_2026-12-12.md).
   Selected runtime remains 88a9eafd; diagnostic overlays only, no
   stock arithmetic change or permanent environment switch. Stage3 active.
 - Same-owner native R64/paged128 state-only frontier64/128/512/2048,
@@ -750,7 +753,7 @@ These are ordered end-to-end milestones, not separate gates for helpers.
   remaining phases on committed runtime (L5
   tmp/zg-cold-prefix-20261212/assembled-gate.log). No repeat of passed
   physical lifetimes merely for gate recovery.
-- [Complete measured evidence](../../docs/ROCM_COLD_PREFIX_PRODUCTION_2026-12-12.md).
+- [Complete measured evidence](evidence/ROCM_COLD_PREFIX_PRODUCTION_2026-12-12.md).
   Original Long guard actual16386:cap256 C8, same typed arithmetic,
   fresh independent/shared controls: both16/16 exact. 0.8B output214
   each,132800->18112 steps,TTFT42160->8021ms,34.29->129.06tok/s;
@@ -780,7 +783,7 @@ These are ordered end-to-end milestones, not separate gates for helpers.
 
 #### 12 Dec — bounded common-frontier branch reuse selected
 
-- [Complete evidence](../../docs/ROCM_BRANCH_FRONTIER_REUSE_2026-12-12.md).
+- [Complete evidence](evidence/ROCM_BRANCH_FRONTIER_REUSE_2026-12-12.md).
   Existing inline one-wait relation carries exact full64 target >=1024
   before both private tails and ahead of original producer; admitted
   Reference64 + scope + owner required. Next-chunk demand recomputed
@@ -824,14 +827,13 @@ These are ordered end-to-end milestones, not separate gates for helpers.
 
 #### 12 Dec — historical miss adaptation; generated-history discrepancy open
 
-Current continuation: [full master](../../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-12_HISTORICAL_PREFIX_REUSE.md) §§5–6;
-[actual recovered teacher tokens, hashes and next physical witness](../../docs/ROCM_PREFIX_RETENTION_HISTORY_AND_OPEN_WORK_2026-12-12.md#g-open--generated-assistant-history-decode-origin-vs-prefill-replay).
-The next unit is numerical correctness, not further cadence or index
-optimization. Previous stage1/2 acceptances are limited measured
-scopes, not a universal claim of generated-history exactness.
-Keep all historical results and the ordered checklist intact.
+Historical checkpoint: generated-history discrepancy was open at this point.
+The subsequent canonical fallback and partial-hit qualification below supersede
+this next-step instruction; see [current handoff](../../docs/CURRENT_HANDOFF.md).
+Retain the original failing generated-history comparison and
+[exact archived numerical witness](../../archive/2026-q4/RETIRED_CONTEXT.md#retired-agents-docs-rocm-prefix-retention-history-and-open-work-2026-12-12-md).
 
-- [Report](../../docs/ROCM_HISTORICAL_PREFIX_REUSE_2026-12-12.md).
+- [Report](evidence/ROCM_HISTORICAL_PREFIX_REUSE_2026-12-12.md).
   Reference64 pristine compatible miss learns one earlier full64
   target>=1024. Original committed retention, observed extra+two
   ordinary-entry headroom checked twice, no learning eviction or
@@ -862,7 +864,7 @@ Keep all historical results and the ordered checklist intact.
 
 #### 12 Dec — generated-history Reference64 compatibility fallback
 
-- [Physical witness and scoped fallback report](../../docs/ROCM_DECODE_PREFILL_COMPATIBILITY_2026-12-12.md).
+- [Physical witness and scoped fallback report](evidence/ROCM_DECODE_PREFILL_COMPATIBILITY_2026-12-12.md).
   Both original small models diverge before fork: first observed
   recurrent0 at8179; decoded/fresh at8304 2/42 domains exact.
   Fork/independent continuation exact. Canonical aligned8128 restore
@@ -882,7 +884,7 @@ Keep all historical results and the ordered checklist intact.
   First arithmetic edge: 0.8B layer0 GatedDelta, identical operands/prior,
   different recurrent state (internal primitive unisolated). No claim
   of exact decode-origin replay, stock, other providers or broad coverage.
-- [x] [Canonical partial-hit adaptation](../../docs/ROCM_PARTIAL_HIT_ADAPTATION_2026-12-12.md):
+- [x] [Canonical partial-hit adaptation](evidence/ROCM_PARTIAL_HIT_ADAPTATION_2026-12-12.md):
   one aligned hint strictly beyond actual restored cursor, original
   spare headroom, no decoded root/new index/eviction policy. All13
   formatted workspace phases pass; generated sibling20/20 and
@@ -891,7 +893,7 @@ Keep all historical results and the ordered checklist intact.
   Long2B14016 vs7808,7517.82→2335.99ms,6208 steps avoided.
   Long fresh last two recovered after deadline, no incomplete response
   counted. Subsequent exact committed-source qualification731d1b31:
-  [stage3 final guards and measured index](../../docs/ROCM_PREFIX_STAGE3_QUALIFICATION_2026-12-12.md).
+  [stage3 final guards and measured index](evidence/ROCM_PREFIX_STAGE3_QUALIFICATION_2026-12-12.md).
   Both one-entry physical lifetime tests pass; unrelated churn44/44
   and tight generated10/10 candidate responses exact vs disabled and
   matched fallback, same cached frontiers/work/entries. Freshly rebuilt
@@ -899,14 +901,14 @@ Keep all historical results and the ordered checklist intact.
   sibling. Index CPU stress measured (five-entry partial-hit path
   14.54us at8K,30.15us16K,120.79us64K); retain bounded scan.
   Stage3 accepted in this measured native HIP Reference64 scope.
-- [x] [H1 native paged host image](../../docs/ROCM_NATIVE_HOST_IMAGE_2026-12-12.md):
+- [x] [H1 native paged host image](../memory-and-streaming/evidence/ROCM_NATIVE_HOST_IMAGE_2026-12-12.md):
   explicit same-owner native byte export/restore via original pool,
   Ready and session authority;12/12 roundtrips exact at six 2K/8K/16K
   frontiers both small models, host pressure/prelaunch cancel,
   replacement owner refusal and submitted228-write quarantine pass.
   16K restore51–53ms, retained212.518MiB + transient426.695MiB
   whole-native-image host envelope. No automatic placement yet.
-- [x] [H2a idle RAM placement](../../docs/ROCM_IDLE_RAM_PREFIX_PLACEMENT_2026-12-12.md):
+- [x] [H2a idle RAM placement](../memory-and-streaming/evidence/ROCM_IDLE_RAM_PREFIX_PLACEMENT_2026-12-12.md):
   opt-in RAM MiB + soft resident target, original total logical
   entries, one cold transfer at idle admission, resident-only live
   rows. Exact entry replacement/revalidation, original physical
@@ -914,51 +916,51 @@ Keep all historical results and the ordered checklist intact.
   exact vs prior fresh/resident, same work, half occupied pool pages;
   no claim of actual VRAM/UMA DRAM reduction. All13 workspace phases
   recovered on d9267f31.
-- [x] [H2b transfer guards and cold trim](../../docs/ROCM_RAM_PLACEMENT_GUARDS_AND_TRIM_2026-12-13.md):
+- [x] [H2b transfer guards and cold trim](../memory-and-streaming/evidence/ROCM_RAM_PLACEMENT_GUARDS_AND_TRIM_2026-12-13.md):
   both models actual export/Ready revoke/replace/expire/cancel,
   full24-vector and41468/41472-page pressure, exact retry42 domains/
   248320 logits. Cold diagnostic trim exact original backing
   retirement8K/16K, pinned peer and restored continuation exact;
   RSS falls but driver VRAM/GTT near unchanged. No automatic trim
   or net UMA memory claim. All13 workspace phases recovered.
-- [x] [H2c live promotion economics and immutable upload](../../docs/ROCM_LIVE_RAM_PROMOTION_ECONOMICS_2026-12-13.md):
+- [x] [H2c live promotion economics and immutable upload](../memory-and-streaming/evidence/ROCM_LIVE_RAM_PROMOTION_ECONOMICS_2026-12-13.md):
   isolated blocking probe33/33 exact across both small8K and2B16K,
   huge prefill/TTFT saving and better leader p95 but longer max gaps.
   Selected immutable native shared bytes/no repeated numeric scan,
   same original admission and Ready; physical8K/16320 restore~10/
   18–19ms, both models exact, pressure/abort guards and13/13 gates.
   No live probe in production.
-- [x] [H2d bounded selected fair-prefill RAM promotion](../../docs/ROCM_SELECTED_RAM_PROMOTION_2026-12-13.md):
+- [x] [H2d bounded selected fair-prefill RAM promotion](../memory-and-streaming/evidence/ROCM_SELECTED_RAM_PROMOTION_2026-12-13.md):
   separate opt-in, one bounded idle-backed attempt in selected quantum,
   actual idle-only original checkout, private Ready and exact scope
   commit, safe replay. Both models physical guards and8K pairs30/30
   exact, multi13/13 exact, first no-idle refusal then warm restore.
   Long15/15 exact, steps16736→416; all13 workspace phases recovered.
   No default, fresh-allocation or concurrent DMA claim.
-- [x] [H3a explicit anonymous local SSD image](../../docs/ROCM_LOCAL_SSD_IMAGE_2026-12-13.md):
+- [x] [H3a explicit anonymous local SSD image](../memory-and-streaming/evidence/ROCM_LOCAL_SSD_IMAGE_2026-12-13.md):
   original checked payload IO, one explicit local quota owner,
   anonymous preallocated synced extent and independently pinned digest,
   typed metadata only in admitted RAM. Both small models10/10 exact
   native roundtrip + final4/4, original replacement/host refusal,
   two16K extents under512MiB and third refused. No serving SSD yet.
   All13 workspace phases recovered on91ffed5f.
-- [x] [H3b idle-only SSD placement](../../docs/ROCM_IDLE_SSD_PREFIX_PLACEMENT_2026-12-13.md):
+- [x] [H3b idle-only SSD placement](../memory-and-streaming/evidence/ROCM_IDLE_SSD_PREFIX_PLACEMENT_2026-12-13.md):
   explicit shared directory owner/quota/free floor, exact same
   semantic cache/Ready, no live disk read/write. Both models actual
   sync/Ready revoke/replace/expire/cancel/host-refusal guards,
   8K24/24 exact and tight12/12, five GPU/one RAM/two SSD at8
   entries. Long12/12 exact; final-source suffix edit exact;
   all13 final-source phases recovered on8388dd84.
-- [x] [H3c practical three-tier replacement/expiry](../../docs/ROCM_THREE_TIER_POLICY_2026-12-13.md):
+- [x] [H3c practical three-tier replacement/expiry](../memory-and-streaming/evidence/ROCM_THREE_TIER_POLICY_2026-12-13.md):
   both small8K LRU/FIFO20/20 exact, LRU saves8192 serial steps;
   real60s TTL/61s hold18/18 exact, lazy expiry; mixed live/idle
   22/22 exact, same replay work after selected RAM refusal.
   Total60/60 paired exact,120 requests/12 lifetimes. No default change.
-- [x] [H3d competing compatible frontier costs](../../docs/ROCM_TIER_FRONTIER_COSTS_2026-12-13.md):
+- [x] [H3d competing compatible frontier costs](../memory-and-streaming/evidence/ROCM_TIER_FRONTIER_COSTS_2026-12-13.md):
   physical both small8K/16320, deltas64..1024,180/180 full logits
   and60/60 complete state exact; shorter resident64 wins all four,
   longer SSD512+ wins all. Context/model-dependent crossover.
-- [x] [H3e conservative idle restore selection](../../docs/ROCM_CONSERVATIVE_TIER_SELECTOR_2026-12-13.md):
+- [x] [H3e conservative idle restore selection](../memory-and-streaming/evidence/ROCM_CONSERVATIVE_TIER_SELECTOR_2026-12-13.md):
   H3e accepted in measured scope; both small models188 logits/68 full states exact; physical guards both pass; HTTP12/12 exact, TTFT146.8→63.8ms and160.4→130.7ms; one aligned64-token replay avoids SSD restore. No default or kernel change.
 - [ ] Next measured size/reclaimable-byte and recompute-value
   placement/replacement at equal physical capacity, after H3e gate.

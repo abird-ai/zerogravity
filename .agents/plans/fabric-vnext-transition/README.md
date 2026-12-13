@@ -2,7 +2,7 @@ Author: Project owner
 Co-authors: GPT-6 (architecture research, 26–27 October 2026)
 Owner: @pvl; later appointed implementation coordinator
 
-# zerogravity Fabric vNext — transition architecture and implementation plan
+# zerogravity Fabric vNext — accepted transition architecture
 
 **Functional transition accepted:** source `8c43844`, CUDA repair `8d761c4`.
 S0–S3/F0–F4 and scoped Q0/Q1/Q2 pass, including all18 finite27B/shared-HIP scopes
@@ -10,7 +10,7 @@ and the final isolated host gate. Earlier SDK/config/source/root/engine owners
 remain authoritative. Unsupported/future features and unqualified model/context/
 performance cells remain explicit; this is no general serving or speed grant.
 Main only; no acquisition, gfx90c launch, recovery or recurrence restart.
-[Current source](CURRENT_SOURCE_RECONCILIATION.md) · [active queue](TODO.md).
+[Current source](CURRENT_SOURCE_RECONCILIATION.md) · [transition acceptance](TODO.md) · [live queue](../TODO.md).
 
 **Created:** 27 October 2026. **Current status: functional migration and scoped Q2 accepted; expansion deferred.**
 **Read-only source observation:** HEAD fadf2b1123309a2118725f2cc005d3edc7ea39f2 (l5, 27 Oct 06:50 UTC). The 26 Oct deep review had 195099ca; preceding refresh had eb38dd5. These are evidence timestamps, not frozen ongoing source. Recheck HEAD before coding.
@@ -171,7 +171,7 @@ The first target source structure and model-neutral contracts are the main early
 
 ## 6. Read the detailed actionable documents in this order
 
-1. [HANDOFF.md](HANDOFF.md) — full context and copyable implementation prompt, immediate operating guard.
+1. [Current handoff](../../docs/CURRENT_HANDOFF.md) — live continuation and operating rules. The following documents describe the transition and its retained acceptance/expansion scope.
 2. [CURRENT_SOURCE_RECONCILIATION.md](CURRENT_SOURCE_RECONCILIATION.md) — code/commit delta with full source status and concrete paths.
 3. [ARCHITECTURE_AND_CRATE_CONTRACTS.md](ARCHITECTURE_AND_CRATE_CONTRACTS.md) — target complete crate/module tree, typed APIs and dependency graph.
 4. [QUANTIZATION_AND_NUMERICS.md](QUANTIZATION_AND_NUMERICS.md) — detailed storage/codec/activation/calibration/qualification matrix.

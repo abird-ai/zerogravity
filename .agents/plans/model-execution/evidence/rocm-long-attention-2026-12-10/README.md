@@ -6,7 +6,7 @@ records rejection of both grouped/PV experiments. Do not apply these patches
 to the current checkout or treat them as accepted selectors. Review actual
 live source, ancestry, authorization, and a meaningful changed hypothesis
 before reusing a primitive. See
-[complete new history](../../../../docs/ROCM_DIRECT_PAGED_HISTORY_AND_OPEN_WORK_2026-12-10.md)
+[complete new history](../../../../archive/2026-q4/RETIRED_CONTEXT.md#retired-agents-docs-rocm-direct-paged-history-and-open-work-2026-12-10-md)
 and [current baseline](../../../../docs/CURRENT_BASELINE.md).
 
 |Archived file|Original L5 path / base|Purpose|
@@ -21,7 +21,7 @@ and [current baseline](../../../../docs/CURRENT_BASELINE.md).
 
 The isolated [QK page/writer patch](qk-page-writer.patch) was subsequently
 selected after repeatable C1/C8 Long improvements, extended medium checks
-and exact ordered-call qualification; see the [follow-up](../../../../docs/ROCM_C8_LONG_ATTRIBUTION_2026-12-10.md#user-follow-up-compound-long-wins-extended-workload-qualification).
+and exact ordered-call qualification; see the [follow-up](../ROCM_C8_LONG_ATTRIBUTION_2026-12-10.md#user-follow-up-compound-long-wins-extended-workload-qualification).
 Do not reapply the archived patch to the current selected source.
 
 The original raw receipts, logs, cached model data and retained native binaries

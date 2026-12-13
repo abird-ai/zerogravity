@@ -438,7 +438,7 @@ Research root: .agents/docs, .agents/plans, docs. The review inventoried around 
 - .agents/plans/memory-and-streaming/TODO.md — source leases, pooled backings, SSD/windows, paged/hybrid state/eviction.
 - .agents/plans/model-execution/README.md — Qwen2B→Qwen27B→Gemma E2B/26B/31B→Flash; metadata-only vs qualified source.
 - .agents/plans/multimodal/TODO.md, distributed-execution/TODO.md — important unimplemented scopes, no premature claims.
-- .agents/plans/IMPLEMENTATION_ROADMAP.md P00–P23; EXPERIMENT_PROGRAM.md H01+; RELEASE_ACCEPTANCE_GATES.md; INTEGRATED_PHASE_0_AND_DELIVERY_GATES.md.
+- Original P00–P23 phase roadmap (exact retired source in the [archive index](../../archive/2026-q4/RETIRED_CONTEXT.md)); current order in [implementation plan](../FULL_IMPLEMENTATION_PLAN.md); EXPERIMENT_PROGRAM.md H01+; RELEASE_ACCEPTANCE_GATES.md; INTEGRATED_PHASE_0_AND_DELIVERY_GATES.md.
 
 ### Conflicts resolved in the vNext design
 

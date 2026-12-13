@@ -39,10 +39,10 @@ The project root is `/home/pvl/spaces/abird/src/zerogravity/`. Its `.agents/docs
 
 **Precedence when documents disagree:**
 
-1. Latest explicit user requirements in [Decision Register](../.agents/plans/fabric-vnext/DECISIONS_AND_OPEN_QUESTIONS.md) and live verified code/tests (once source exists); a new user decision may revise design.
-2. **This integration specification**, [Modular Reference Architecture](../.agents/docs/MODULAR_AI_SYSTEMS_REFERENCE_ARCHITECTURE.md), [Composition Contracts](../.agents/docs/COMPOSITION_AND_EXTENSION_CONTRACTS.md) and [current Master Plan](../.agents/plans/ZEROGRAVITY_MASTER_PLAN_2026-10-10.md).
+1. Latest explicit user requirements in the [original decision register](../.agents/docs/ORIGINAL_DECISION_REGISTER_2026-10-17.md), [subsequent design decisions](../.agents/plans/fabric-vnext/DECISIONS_AND_OPEN_QUESTIONS.md), the live owner plans and verified code/tests; a new user decision may revise design.
+2. **This integration specification**, [Modular Reference Architecture](../.agents/docs/MODULAR_AI_SYSTEMS_REFERENCE_ARCHITECTURE.md), [Composition Contracts](../.agents/docs/COMPOSITION_AND_EXTENSION_CONTRACTS.md).
 3. Detailed current normative subsystem specs for precise operators, numeric and hardware behavior; newer explicit v4.x corrections supersede earlier appended examples.
-4. [Current implementation roadmap](../.agents/plans/IMPLEMENTATION_ROADMAP.md), [Stage0 gates](../.agents/plans/INTEGRATED_PHASE_0_AND_DELIVERY_GATES.md), [experiments](../.agents/plans/EXPERIMENT_PROGRAM.md), [release criteria](../.agents/plans/RELEASE_ACCEPTANCE_GATES.md). They define work and **prove nothing until run**.
+4. [Current implementation roadmap](../.agents/plans/FULL_IMPLEMENTATION_PLAN.md), [Stage0 gates](../.agents/plans/INTEGRATED_PHASE_0_AND_DELIVERY_GATES.md), [experiments](../.agents/plans/EXPERIMENT_PROGRAM.md), [release criteria](../.agents/plans/RELEASE_ACCEPTANCE_GATES.md). They define work and **prove nothing until run**.
 5. Retained design reviews and source-specific research: **attributed non-normative context, not implementation authority**. Superseded snapshot bodies remain in Git history.
 
 In an apparent contradiction, **record it and choose the smallest contract-consistent implementation**, rather than silently inventing source semantics or conflating physical device execution with logical session commit. Research source names are not core Rust API names.
@@ -843,7 +843,7 @@ Expand real MoE/recurrent/indexer/source quant, attention/FFN and heterogeneous 
 
 ### ES-13.3 Existing stable project phase program
 
-The **24 existing IDs remain authoritative** in [Implementation Roadmap](../.agents/plans/IMPLEMENTATION_ROADMAP.md), from ZG-P00 workspace through ZG-P23 extension proof. Supporting [Stage0 Gates](../.agents/plans/INTEGRATED_PHASE_0_AND_DELIVERY_GATES.md) and [Experiments](../.agents/plans/EXPERIMENT_PROGRAM.md) contain a large optional matrix. Every phase has an implementation/validation owner and a proof package.
+The **24 historical phase IDs remain stable traceability references** in the [retired original roadmap](../.agents/archive/2026-q4/RETIRED_CONTEXT.md#retired-agents-plans-implementation-roadmap-md), from ZG-P00 workspace through ZG-P23 extension proof. Supporting [Stage0 Gates](../.agents/plans/INTEGRATED_PHASE_0_AND_DELIVERY_GATES.md) and [Experiments](../.agents/plans/EXPERIMENT_PROGRAM.md) contain a large optional matrix. Current delivery order and implementation/validation ownership follow the [implementation plan](../.agents/plans/FULL_IMPLEMENTATION_PLAN.md#plan-crosswalk) and the live plan queue.
 
 The [Implementation Playbook](../.agents/plans/README.md) groups the stable phases into dependencies, concrete file/trait/test ownership and source-of-truth checks to prevent agents from implementing an isolated advanced feature before basic execution is correct.
 
@@ -898,7 +898,7 @@ Review each proposed optimization against:
 
 ### ES-14.2 Historical traceability and open decisions
 
-The original user decisions, proposals and unresolved product questions remain in [Decision Register](../.agents/plans/fabric-vnext/DECISIONS_AND_OPEN_QUESTIONS.md). The [critical review](../.agents/archive/2026-q4/docs/ARCHITECTURE_V4_CRITICAL_REVIEW_2026-10-12.md) retains rejected-design rationale, and the [research source atlas](../.agents/docs/prior-art/RESEARCH_SOURCE_ATLAS.md) retains prior-art attribution. Superseded v2/v3 bodies remain in Git history. **The currently proposed Rust interfaces are not irreversible public types**, and future measured code may justify revisions. Frozen security, numerical and session guarantees require an explicit decision/test protocol before relaxation.
+The original user decisions, proposals and unresolved product questions remain in [Decision Register](../.agents/plans/fabric-vnext/DECISIONS_AND_OPEN_QUESTIONS.md). The [critical review](../.agents/archive/2026-q4/RETIRED_CONTEXT.md#retired-agents-archive-2026-q4-docs-architecture-v4-critical-review-2026-10-12-md) retains rejected-design rationale, and the [research source atlas](../.agents/docs/prior-art/RESEARCH_SOURCE_ATLAS.md) retains prior-art attribution. Superseded v2/v3 bodies remain in Git history. **The currently proposed Rust interfaces are not irreversible public types**, and future measured code may justify revisions. Frozen security, numerical and session guarantees require an explicit decision/test protocol before relaxation.
 
 ### ES-14.3 What makes the published documents usable independently?
 
@@ -917,7 +917,7 @@ The [Agent Implementation Playbook](../.agents/plans/README.md), [Traceability M
 
 ## ES-15. References and formal source of truth
 
-The [Whitepaper](WHITEPAPER.md) presents the rationale and research context for public review. Its [References](REFERENCES.md) are attributed prior art. The actual normative design is specified here and in the current active source-neutral contracts under `.agents/docs`, with [Master Plan](../.agents/plans/ZEROGRAVITY_MASTER_PLAN_2026-10-10.md) for cross-domain integration, [Release Gates](../.agents/plans/RELEASE_ACCEPTANCE_GATES.md) for concrete acceptance and [Decision Register](../.agents/plans/fabric-vnext/DECISIONS_AND_OPEN_QUESTIONS.md) for exact user intent versus open policy.
+The [Whitepaper](WHITEPAPER.md) presents the rationale and research context for public review. Its [References](REFERENCES.md) are attributed prior art. The actual normative design is specified here and in the current active source-neutral contracts under `.agents/docs`, with [Reference Architecture](../.agents/docs/MODULAR_AI_SYSTEMS_REFERENCE_ARCHITECTURE.md) for cross-domain integration and the [implementation plan](../.agents/plans/FULL_IMPLEMENTATION_PLAN.md) for delivery, [Release Gates](../.agents/plans/RELEASE_ACCEPTANCE_GATES.md) for concrete acceptance and [Decision Register](../.agents/plans/fabric-vnext/DECISIONS_AND_OPEN_QUESTIONS.md) for exact user intent versus open policy.
 
 **Document status: complete integrated design, unimplemented.** This is suitable as an implementation handoff and engineering design-review submission. Performance leadership, public API compatibility, physical accelerator breadth, distributed availability and safety certification remain **testable ambitions rather than achieved facts**.
 

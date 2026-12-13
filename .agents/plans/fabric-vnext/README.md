@@ -5,7 +5,7 @@ Owner: @pvl; future implementation coordinator to be appointed only after resync
 # zerogravity Fabric vNext — complete architecture reference
 
 **31-Oct reconciliation:** this complete architecture remains required by the
-now-active [transition superset](../fabric-vnext-transition/README.md).
+accepted bounded [transition superset](../fabric-vnext-transition/README.md).
 [Plan/source crosswalk](../fabric-vnext-transition/CURRENT_SOURCE_RECONCILIATION.md)
 records recent accepted Qwen work, preserved gaps and S0-first ordering.
 Historical plan-writing holds below are not current implementation authority.
@@ -17,11 +17,11 @@ Historical plan-writing holds below are not current implementation authority.
 
 This file is the normative *proposed* architecture reference for the next conversation, not a retroactive change to existing implementation requirements. The companion reports deliberately retain preceding research, counterexamples, original options and exact user decisions. The entire folder is self-contained for an agent without chat history.
 
-Read [HANDOFF.md](HANDOFF.md) first for the next-agent workflow, [PRIOR_ART_AND_REVALIDATION.md](PRIOR_ART_AND_REVALIDATION.md) for source-level llama.cpp/vLLM/current-zerogravity evidence, [PUBLIC_LIB_AND_SERVING.md](PUBLIC_LIB_AND_SERVING.md) for the 27 October public-library amendments, [IMPLEMENTATION_AND_ACCEPTANCE.md](IMPLEMENTATION_AND_ACCEPTANCE.md) for staged migration, [DECISIONS_AND_OPEN_QUESTIONS.md](DECISIONS_AND_OPEN_QUESTIONS.md) for commitments versus options, and [TODO.md](TODO.md) for held work. The canonical current handoff is `.agents/docs/CURRENT_HANDOFF.md`; it points into the maintained navigation spine and this plan set. Git history retains superseded snapshots.
+Read [the source review](PRIOR_ART_AND_REVALIDATION.md), [public-library contract](PUBLIC_LIB_AND_SERVING.md), [migration and acceptance design](IMPLEMENTATION_AND_ACCEPTANCE.md) and [decisions](DECISIONS_AND_OPEN_QUESTIONS.md) for technical context. The old held migration checklist and separate handoff are retired. The [accepted transition](../fabric-vnext-transition/TODO.md) and [live plan queue](../TODO.md) own the delivered scope and further work.
 
 ## Current handoff method
 
-Use `.agents/docs/CURRENT_HANDOFF.md` as the only cross-window entrypoint. It links to the four maintained planning/status files and to this directory. Do not recreate monolithic archives, documentation SHA catalogues or frozen copies; Git history is the historical record.
+Use `.agents/docs/CURRENT_HANDOFF.md` as the only cross-window entrypoint. It links to the current implementation plan and owning TODOs. Do not recreate monolithic archives, documentation SHA catalogues or frozen copies; Git history is the historical record.
 
 ## 0. Mission, scope and fidelity
 
@@ -360,8 +360,8 @@ Use this pack:
 - [PUBLIC_LIB_AND_SERVING.md](PUBLIC_LIB_AND_SERVING.md): precise 27 October requirements: library API, separate serving library, application assembly, CLI ownership, protocol conformance, lifetime/cancellation and API examples.
 - [IMPLEMENTATION_AND_ACCEPTANCE.md](IMPLEMENTATION_AND_ACCEPTANCE.md): source-to-target file migration map, phased zero-runtime-change plan, gates, performance studies and risk reduction.
 - [DECISIONS_AND_OPEN_QUESTIONS.md](DECISIONS_AND_OPEN_QUESTIONS.md): original/user amendments, settled architectural invariants, rejected alternatives, explicitly undecided policy choices.
-- [HANDOFF.md](HANDOFF.md): mandatory read order, next conversation starting prompt, resync-only instructions and no-edit requirement.
-- [TODO.md](TODO.md): held project-specific checklist, separate from existing .agents/plans/TODO.md owner queue.
+- [Current handoff](../../docs/CURRENT_HANDOFF.md): the sole continuation guide.
+- [Accepted transition](../fabric-vnext-transition/TODO.md): delivered scope and delegated extensions.
 - Existing reference docs: ../pipeline-composition/STRUCTURE_AND_NAMING.md, ../pipeline-composition/REGIONS_AND_PROFILES.md, ../../docs/MODULAR_AI_SYSTEMS_REFERENCE_ARCHITECTURE.md, ../../docs/TASK_PROGRAM_AND_COMPILER_REFINEMENT_V4.md, and the full project documentation tree.
 
 Do not edit source, active TODOs, prior qualification receipts, existing plans, firmware/device settings, model assets, HEAD, branch or push based on this archive. It is a **side reference** created to preserve future design context pending explicit later resynchronization.
