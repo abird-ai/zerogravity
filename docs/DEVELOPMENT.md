@@ -9,8 +9,10 @@ platform, model or release target.
 
 ## Install the CLI
 
-The first prebuilt binary release is pending. To install the portable CPU build
-with the terminal and Web interfaces, use Git and the repository's Rust toolchain:
+For one executable with the product UI, serving and platform backends,
+see [release installers](#release-installers). Until the first dev build
+is published, or to build the portable CPU CLI with the terminal and Web
+interfaces from source, use Git and the repository's Rust toolchain:
 
 ```sh
 git clone https://github.com/abird-ai/zerogravity.git
@@ -396,19 +398,31 @@ needed to build or validate.
    source SBOM and `SHA256SUMS`. The SBOM covers Cargo and CLI web npm
    locks, including optional and development inputs; it does **not** list
    the exact linked libraries or host GPU stack for a given binary.
-4. **Only a version-tag push** can publish. The write job has no checkout
-   or build step. It downloads the validated artifact by ID, checks the
-   hashes, version and live tag commit, then publishes individual files
-   with generated notes. A prerelease such as `v0.2.0-rc.1` is marked
-   prerelease, not latest. Never replace an existing release.
+4. The publication job has no checkout or build step. It downloads the
+   validated bundle by artifact ID, verifies checksums and the live ref
+   against the manifest commit, and publishes individual assets. PRs and
+   manual runs never publish. No existing release or dev tag is overwritten.
 
-Before releasing, review the candidate version, changes, licenses and green
-CI run. Only with explicit release authorization, create and push the matching
-signed tag on the reviewed commit. The tag run builds and tests its own
-artifacts; it does not promote the last successful branch run. Check the
-[release page](https://github.com/abird-ai/zerogravity/releases) and installers
-after publication. If an upload fails, inspect any draft before retrying.
-Checks do not establish physical GPU execution, platform signing or notarization.
+| Push | GitHub release | Installer channel |
+| --- | --- | --- |
+| `main` branch, still at the tested commit | `dev-<full commit SHA>`, prerelease, never Latest | `dev` (default) |
+| Matching stable tag such as `v1.0.0` | Versioned release with generated notes | `main` (GitHub Latest) |
+| Matching prerelease tag such as `v1.0.0-rc.1` | Prerelease, never Latest | Exact pin only |
+
+The **branch** `main` feeds **channel** `dev`. A failed or superseded
+build cannot replace a published dev build. Each dev release gets its own
+commit-specific tag instead of a moving ref. `--version` reports the Cargo
+package version, not the release channel. Use the printed dev tag and
+`release-manifest.json` to identify or reproduce a particular build.
+
+A dev release does not require a stable tag or version bump. Before a
+versioned release, review the changes, version, licenses and green CI run.
+Only with explicit authorization, create and push the matching signed tag
+on the reviewed commit. The tag run builds and tests its own artifacts.
+Check the [release page](https://github.com/abird-ai/zerogravity/releases)
+and installers after publication. If an upload fails, inspect any draft
+before retrying. These checks do not establish physical GPU execution,
+platform signing or notarization.
 
 To inspect a candidate without publishing, set `RUN_ID` to the successful
 run ID and use a new directory. Artifact extraction drops executable bits:
@@ -420,20 +434,41 @@ gh run download "$RUN_ID" -R abird-ai/zerogravity -n zerogravity-binaries -D can
 
 ## Release installers
 
-[install.sh](../install.sh) and [install.ps1](../install.ps1) select an OS/CPU
-asset, verify its SHA-256 and reported binary version, and replace the executable
-under a user-selected directory. They install no service. They require an
-explicit release repository or base URL; no remote repository is guessed.
-For an authorized, existing release:
+Install or update from the newest published **dev** build of
+[abird-ai/zerogravity](https://github.com/abird-ai/zerogravity/releases).
+These commands execute the repository's installer; download and review
+[install.sh](../install.sh) or [install.ps1](../install.ps1) first if preferred.
+
+Linux / macOS:
 
 ```sh
-ZEROGRAVITY_REPO=abird-ai/zerogravity ZEROGRAVITY_VERSION=0.1.0 \
-  ZEROGRAVITY_INSTALL_DIR="$HOME/.local/bin" sh ./install.sh
+curl -fsSL https://raw.githubusercontent.com/abird-ai/zerogravity/main/install.sh | sh
 ```
 
+Windows PowerShell:
+
 ```powershell
-.\install.ps1 -Repository "abird-ai/zerogravity" -Version "0.1.0"
+irm https://raw.githubusercontent.com/abird-ai/zerogravity/main/install.ps1 | iex
 ```
+
+Both install one executable under `~/.local/bin` by default, verify its
+SHA-256 sidecar and reported version, and leave matching installs alone.
+No service or model is installed. Add the directory to PATH if necessary.
+The installer downloads **published assets**, never an untested branch
+binary or a private Actions artifact.
+
+- **Stable:** replace `| sh` with `| sh -s -- main`, or run
+  `.\install.ps1 -Channel main`. Until the first stable release, this
+  fails rather than substituting dev.
+- **Pin:** pass a published version or `dev-<40 hex digits>` instead
+  of `main`, or use `.\install.ps1 -Version <tag>`. Each release's notes
+  include a command pinning both the script and binary. Dev discovery
+  uses the public GitHub Releases API; pinning avoids that API request.
+- **Environment:** `ZEROGRAVITY_CHANNEL=dev|main`. An explicit
+  `ZEROGRAVITY_VERSION` overrides the channel (`latest` means stable).
+  Use `ZEROGRAVITY_INSTALL_DIR` to change the destination and
+  `ZEROGRAVITY_REPO` to select another trusted GitHub repository.
+  An explicit base URL bypasses GitHub discovery.
 
 Linux defaults to the GNU release. Set `ZEROGRAVITY_LINUX_ABI=musl` for
 the static CPU-only asset or `ZEROGRAVITY_LINUX_ABI=musl-vulkan` for the
@@ -444,10 +479,10 @@ compatible runtime closure.
 
 The base URL override is `ZEROGRAVITY_RELEASE_BASE_URL` or PowerShell
 `-ReleaseBaseUrl`. A checksum fetched from the same release host detects
-corruption; it does not authenticate against a compromised host. Release signing
-and Windows/macOS signing remain separately governed work. The offline installer
-fixture is `./scripts/test-install.sh ./target/release/zerogravity` after building
-the local executable.
+corruption; it does not authenticate against a compromised host. Dev tags
+are created by CI, not signed version tags. Platform signing remains separate.
+Run `./scripts/test-install.sh ./target/release/zerogravity` after building
+the local executable for the offline installer fixture.
 
 ## NixOS service definition
 

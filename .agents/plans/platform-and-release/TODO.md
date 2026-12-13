@@ -14,10 +14,12 @@ Contracts: [P00–P23 roadmap](../../archive/2026-q4/RETIRED_CONTEXT.md#retired-
 
 ## Uncommitted
 
-- [ ] Observe the new [release bundle](../../../docs/DEVELOPMENT.md#github-release-pipeline)
-  on hosted CI. Before the first authorized tag, review licenses and signing
-  policy. Verify the published files and installers after release. No tag,
-  publication, platform signing or notarization in the packaging rehearsal.
+- [ ] Verify the first hosted [dev prerelease](../../../docs/DEVELOPMENT.md#github-release-pipeline)
+  and both one-line installers after an authorized push. `main` branch
+  builds publish `dev-<commit>` only after the complete matrix passes.
+  Default installer channel: `dev`; `main` channel: latest stable only.
+  No stable release requested. Keep versioned tags, license review, signing
+  policy and platform signing/notarization separate.
 
 Desktop `product` binaries and installers passed on all four native runners
 ([hosted qualification](#f6e7b1a0--qualify-the-windows-product-on-native-ntfs)).
@@ -908,4 +910,13 @@ build or general model/backend grant. Historical failures keep their source scop
   corrupt metadata, missing and misnamed sidecar checks passed. Nix
   actionlint, shellcheck and nixfmt passed. L5 private-network
   `scripts/check.sh` passed all 13 phases (14 Dec, 00:13–00:22 Singapore).
+- [x] Channel checks (14 Dec): piped POSIX installer, version pins, missing
+  dev, invalid selector, interrupted script and existing installer checks.
+  PowerShell 7 on Linux used stub HTTP responses and a local executable
+  for both channels, pins and missing-channel refusals, not native Windows.
+  Workflow shell with stub GitHub CLI: dev commit target, stable and RC
+  flags, exact install links, moved ref, stale manifest, existing release
+  and existing dev tag refusals. Nix actionlint and shellcheck passed.
+  All 13 private-network `scripts/check.sh` phases passed, 00:44–00:52
+  Singapore, including the installer against the real portable CLI.
 - [ ] Test enabled NixOS service lifecycle and runtime-secret handling after serving is implemented; the currently disabled service definition and module evaluation are not a running-server claim.

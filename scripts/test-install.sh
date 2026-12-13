@@ -52,6 +52,42 @@ env -u ZEROGRAVITY_LINUX_ABI \
 [[ "$(hash_file "$scratch/install/zerogravity")" == "$expected" ]]
 [[ "$("$scratch/install/zerogravity" --version)" == "$("$bin" --version)" ]]
 
+# Exercise the piped entry point without GitHub or a JSON tool on the client.
+mkdir "$scratch/mock"
+cat > "$scratch/mock/curl" <<'SH'
+#!/bin/sh
+set -eu
+while [ "$1" != --output ]; do url="$1"; shift; done
+case "$url" in
+  https://api.github.com/repos/abird-ai/zerogravity/releases)
+    printf '[{"tag_name":"v1.0.0"},{"tag_name":"%s"}]\n' "$DEV_TAG" > "$2" ;;
+  https://github.com/abird-ai/zerogravity/releases/latest/download/VERSION)
+    printf '%s\n' "$PACKAGE_VERSION" > "$2" ;;
+  "https://github.com/abird-ai/zerogravity/releases/download/$EXPECTED_TAG/"*)
+    case "${url##*/}" in
+      VERSION) printf '%s\n' "$PACKAGE_VERSION" > "$2" ;;
+      *) cp "$ASSET_ROOT/${url##*/}" "$2" ;;
+    esac ;;
+  *) echo "Unexpected download: $url" >&2; exit 1 ;;
+esac
+SH
+chmod +x "$scratch/mock/curl"
+(
+  unset ZEROGRAVITY_REPO ZEROGRAVITY_RELEASE_BASE_URL ZEROGRAVITY_CHANNEL ZEROGRAVITY_VERSION ZEROGRAVITY_LINUX_ABI
+  export PATH="$scratch/mock:$PATH" ASSET_ROOT="$scratch/releases" ZEROGRAVITY_INSTALL_DIR="$scratch/channel"
+  export DEV_TAG=dev-1234567890123456789012345678901234567890
+  version="$("$bin" --version)"
+  export PACKAGE_VERSION="${version#zerogravity v}"
+  EXPECTED_TAG="$DEV_TAG" sh -s < "$repo/install.sh"
+  cmp "$bin" "$scratch/channel/zerogravity"
+  EXPECTED_TAG="v$PACKAGE_VERSION" sh -s -- main < "$repo/install.sh"
+  EXPECTED_TAG="v$PACKAGE_VERSION" sh -s -- "v$PACKAGE_VERSION" < "$repo/install.sh"
+  if DEV_TAG=no-dev EXPECTED_TAG="v$PACKAGE_VERSION" sh -s < "$repo/install.sh"; then
+    echo "Missing dev release silently selected another build" >&2
+    exit 1
+  fi
+)
+
 # Hex case and CRLF do not change the checksum.
 printf '%s  %s\r\n' "$(printf %s "$expected" | tr 'a-f' 'A-F')" "$asset" > "$scratch/releases/$asset.sha256"
 installed="$scratch/install/zerogravity"

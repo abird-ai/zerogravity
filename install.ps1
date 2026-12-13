@@ -1,8 +1,9 @@
 param(
-    [string]$Version = $(if ($env:ZEROGRAVITY_VERSION) { $env:ZEROGRAVITY_VERSION } else { "latest" }),
+    [string]$Version = $env:ZEROGRAVITY_VERSION,
     [string]$InstallDir = $env:ZEROGRAVITY_INSTALL_DIR,
     [string]$Repository = $env:ZEROGRAVITY_REPO,
-    [string]$ReleaseBaseUrl = $env:ZEROGRAVITY_RELEASE_BASE_URL
+    [string]$ReleaseBaseUrl = $env:ZEROGRAVITY_RELEASE_BASE_URL,
+    [string]$Channel = $(if ($env:ZEROGRAVITY_CHANNEL) { $env:ZEROGRAVITY_CHANNEL } else { 'dev' })
 )
 
 $ErrorActionPreference = "Stop"
@@ -19,17 +20,43 @@ switch ($Arch.ToString()) {
     default { throw "Unsupported Windows architecture: $Arch (supported: x86_64, ARM64)" }
 }
 
-if (-not $ReleaseBaseUrl) {
-    if (-not $Repository) {
-        throw "Specify -Repository OWNER/zerogravity (after publishing) or -ReleaseBaseUrl. No repository is assumed."
-    }
+if (-not $Repository) { $Repository = 'abird-ai/zerogravity' }
+if ($Channel -cnotin 'dev', 'main') { throw 'Channel must be dev or main.' }
+$Selection = if ($Version) { $Version } else { $Channel }
+$Requested = $null
+if ($Selection -cmatch '^v?([0-9][0-9a-zA-Z.+-]*)$') {
+    $Requested = $Matches[1]
+} elseif ($Selection -cnotin 'dev', 'main', 'latest' -and $Selection -cnotmatch '^dev-[0-9a-f]{40}$') {
+    throw 'Expected dev, main or a release version.'
+}
 
-    if ($Version -eq "latest") {
-        $ReleaseBaseUrl = "https://github.com/$Repository/releases/latest/download"
-    } else {
-        $Tag = if ($Version.StartsWith("v")) { $Version } else { "v$Version" }
-        $ReleaseBaseUrl = "https://github.com/$Repository/releases/download/$Tag"
+function Get-ReleaseVersion([string]$Url) {
+    # GitHub can serve VERSION as application/octet-stream.
+    $Body = (Invoke-WebRequest -UseBasicParsing -Uri "$Url/VERSION").Content
+    if ($Body -is [byte[]]) { $Body = [Text.Encoding]::UTF8.GetString($Body) }
+    return $Body.Trim()
+}
+
+if (-not $ReleaseBaseUrl) {
+    $Releases = "https://github.com/$Repository/releases"
+    if ($Selection -ceq 'dev') {
+        $Published = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repository/releases"
+        $Selection = $Published.tag_name | Where-Object { $_ -cmatch '^dev-[0-9a-f]{40}$' } | Select-Object -First 1
+        if (-not $Selection) { throw 'No published dev build found.' }
+    } elseif ($Selection -cin 'main', 'latest') {
+        try {
+            $Requested = Get-ReleaseVersion "$Releases/latest/download"
+        } catch {
+            throw 'Stable release unavailable; try the dev channel.'
+        }
     }
+    if ($Selection.StartsWith('dev-')) {
+        $Requested = Get-ReleaseVersion "$Releases/download/$Selection"
+    } else {
+        $Selection = "v$Requested"
+    }
+    if ($Requested -cnotmatch '^[0-9][0-9a-zA-Z.+-]*$') { throw 'Invalid release version.' }
+    $ReleaseBaseUrl = "$Releases/download/$Selection"
 }
 
 $WorkDir = Join-Path ([System.IO.Path]::GetTempPath()) ("zerogravity-install-" + [guid]::NewGuid().ToString("N"))
@@ -38,7 +65,7 @@ New-Item -ItemType Directory -Path $WorkDir | Out-Null
 try {
     $File = Join-Path $WorkDir $Asset
     $Sidecar = "$File.sha256"
-    Write-Host "Downloading zerogravity bootstrap $Asset..."
+    Write-Host "Downloading $Asset ($Selection)..."
     Invoke-WebRequest -UseBasicParsing -Uri "$($ReleaseBaseUrl.TrimEnd('/'))/$Asset" -OutFile $File
     Invoke-WebRequest -UseBasicParsing -Uri "$($ReleaseBaseUrl.TrimEnd('/'))/$Asset.sha256" -OutFile $Sidecar
 
@@ -55,11 +82,8 @@ try {
         throw "Downloaded binary does not identify itself as zerogravity."
     }
     $ReportedVersion = $Matches[1].Trim()
-    if ($Version -ne "latest") {
-        $Requested = $Version.TrimStart("v")
-        if ($Requested -ne $ReportedVersion) {
-            throw "Downloaded binary version differs from requested version."
-        }
+    if ($Requested -and $Requested -cne $ReportedVersion) {
+        throw "Downloaded binary version differs from requested version."
     }
 
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
@@ -83,7 +107,7 @@ try {
             Remove-Item -LiteralPath $TempDestination -Force -ErrorAction SilentlyContinue
             Remove-Item -LiteralPath $BackupDestination -Force -ErrorAction SilentlyContinue
         }
-        Write-Host "Installed zerogravity v$ReportedVersion at $Destination (bootstrap binary only)."
+        Write-Host "Installed zerogravity v$ReportedVersion at $Destination."
     }
 
     if (-not (($env:PATH -split ';') -contains $InstallDir)) {
