@@ -311,7 +311,10 @@ fn original_small_hybrid_all_text_tensor_headers_bind_to_the_same_owned_index() 
     assert!(bound.text_tensor_count() > 50);
     assert_eq!(bound.other_tensor_count(), 2);
     assert_eq!(bound.source_identity(), fixture.original.source_identity());
-    assert_eq!(bound.verified_index_sha256(), hash(&fixture.index));
+    assert_eq!(
+        bound.verified_index_sha256(),
+        Some(hash(&fixture.index).as_str())
+    );
     assert_eq!(bound.config_sha256(), hash(&fixture.config));
     let geometry = bound.config().geometry();
     assert_eq!(geometry.hidden_size, 4);
@@ -415,4 +418,113 @@ fn original_qwen_binding_refuses_wrong_missing_extra_shapes_and_source_hashes() 
         )
         .is_err()
     );
+}
+
+#[cfg(feature = "cpu")]
+#[test]
+#[ignore = "requires managed Surogate Qwen3.5-0.8B-FP8 snapshot; run in release"]
+fn dynamic_fp8_single_file_proposes_and_commits_all_text_domains() {
+    use zerogravity_artifacts::cache::{CacheOptions, CacheStore};
+    use zerogravity_model_qwen35::reference::{
+        layer::LayerMath, source::CpuSource, state::StateBridge,
+    };
+
+    const SNAPSHOT: &str = "aa341154689615b4c9b122dac192a255f6622c0186790e8bd875777742a248d6";
+    const CONFIG: &str = "945bd6d8180dc40f42d12de3a052e8e6db8cc4ee52a8913c06dffa162e51d5d0";
+    const FILE: &str = "4a9184fa288658548de47389cb049c2655d61647c7efe392d420bbb7e6f17a29";
+    let store = CacheStore::open_existing(CacheOptions::new(None, 96 << 30)).unwrap();
+    let lease = store.open_snapshot(SNAPSHOT).unwrap();
+    let cfg = lease.read_verified("config.json", 1 << 20).unwrap();
+    let arbiter = ResourceArbiter::new();
+    let resource = PhysicalDeviceKey::new("host", "fp8").unwrap();
+    arbiter.register(resource.clone(), 2 << 30).unwrap();
+    let host = TransferAdmission {
+        arbiter,
+        resource,
+        owner: ResourceOwner::new("qwen", "fp8").unwrap(),
+    };
+    let reserved = || host.arbiter.snapshot(&host.resource).unwrap().reserved;
+    {
+        let weights = lease
+            .single_safetensors("model.safetensors", 2 << 30, &host)
+            .unwrap();
+        drop(lease);
+        assert!(reserved() >= 1_209_145_800);
+        assert!(CpuSource::bind_dynamic_fp8(&weights, &cfg, CONFIG, SNAPSHOT).is_err());
+        assert!(CpuSource::bind_dynamic_fp8(&weights, &cfg, FILE, FILE).is_err());
+        assert!(CpuSource::bind(&weights, &cfg, CONFIG, FILE).is_err());
+        let mut raw: Value = serde_json::from_slice(&cfg).unwrap();
+        let q = &mut raw["quantization_config"];
+        q["activation_scheme"] = json!("static");
+        let invalid = serde_json::to_vec(&raw).unwrap();
+        assert!(CpuSource::bind_dynamic_fp8(&weights, &invalid, &hash(&invalid), FILE).is_err());
+        raw["quantization_config"]["activation_scheme"] = json!("dynamic");
+        raw["quantization_config"]["modules_to_not_convert"] = json!([]);
+        let invalid = serde_json::to_vec(&raw).unwrap();
+        assert!(CpuSource::bind_dynamic_fp8(&weights, &invalid, &hash(&invalid), FILE).is_err());
+
+        let cpu = CpuSource::bind_dynamic_fp8(&weights, &cfg, CONFIG, FILE).unwrap();
+        assert_eq!(cpu.binding().verified_index_sha256(), None);
+        assert_eq!(cpu.binding().source_bundle_sha256(), FILE);
+        assert_eq!(cpu.binding().text_tensor_count(), 470);
+        let math = LayerMath::dynamic_fp8_diagnostic(&cpu).unwrap();
+        let bridge = StateBridge::new(&math);
+        let mut owner = bridge.coordinator_for_model(1).unwrap();
+        let mut sibling = bridge.coordinator_for_model(1).unwrap();
+        let bf16 = LayerMath::bf16_cpu_avx2_diagnostic(&cpu);
+        assert!(
+            StateBridge::new(&bf16)
+                .prepare_diagnostic_token_bf16(&owner, 760)
+                .is_err()
+        );
+        assert!(
+            bridge
+                .prepare_diagnostic_token_bf16_with_trace(&owner, 760)
+                .is_err()
+        );
+        let draft = |c: &zerogravity_core::state::TaskCoordinator| {
+            bridge.prepare_diagnostic_token_bf16(c, 760).unwrap()
+        };
+        let saved = owner.root().clone();
+        drop(draft(&owner));
+        assert!(draft(&owner).publish(&mut sibling).is_err());
+        assert_eq!(sibling.root(), &saved);
+        assert_eq!(owner.root(), &saved);
+        let stale = draft(&owner);
+        draft(&owner).publish(&mut owner).unwrap();
+        let first = owner.root().clone();
+        assert!(stale.publish(&mut owner).is_err());
+        assert!(
+            bridge
+                .prepare_diagnostic_token_bf16(&owner, 248320)
+                .is_err()
+        );
+        assert_eq!(owner.root(), &first);
+        draft(&sibling).publish(&mut sibling).unwrap();
+        assert_eq!(owner.root().domains, sibling.root().domains);
+
+        // Continue "The capital of France is" on independent roots.
+        for id in [6511, 314, 9338, 369] {
+            let step = bridge.prepare_diagnostic_token_bf16(&owner, id).unwrap();
+            assert_eq!(step.required_domains(), 42);
+            let other = bridge.prepare_diagnostic_token_bf16(&sibling, id).unwrap();
+            assert_eq!(step.logits(), other.logits());
+            if id == 369 {
+                assert_eq!(step.logits().len(), 248320);
+                let best = step
+                    .logits()
+                    .iter()
+                    .enumerate()
+                    .max_by(|a, b| a.1.total_cmp(b.1))
+                    .unwrap();
+                assert_eq!(best.0, 11751); // " Paris"
+            }
+            step.publish(&mut owner).unwrap();
+            other.publish(&mut sibling).unwrap();
+        }
+        assert_eq!(first.frontier, 1);
+        assert_eq!(owner.root().frontier, 5);
+        assert_eq!(owner.root().domains, sibling.root().domains);
+    }
+    assert_eq!(reserved(), 0);
 }

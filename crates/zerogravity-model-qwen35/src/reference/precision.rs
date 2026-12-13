@@ -18,6 +18,8 @@ pub enum Precision {
     /// BF16 dtype boundaries plus pinned Torch CPU AVX2 BF16 GEMV order.
     /// Other operators and full trained HF/FLA parity remain unqualified.
     Bf16CpuAvx2Diagnostic,
+    /// Dynamic W8A8 with BF16 boundaries and FP32 recurrent state.
+    DynamicFp8Diagnostic,
 }
 impl Precision {
     pub const fn is_bf16(self) -> bool {
@@ -28,6 +30,7 @@ impl Precision {
             Self::F32 => "f32",
             Self::Bf16Diagnostic => "bf16",
             Self::Bf16CpuAvx2Diagnostic => "bf16-cpu-avx2",
+            Self::DynamicFp8Diagnostic => "dynamic-fp8-bf16",
         }
     }
     /// Convert finite f32 to IEEE BF16 using round-to-nearest, ties-to-even.

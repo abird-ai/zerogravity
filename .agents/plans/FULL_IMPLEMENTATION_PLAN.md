@@ -21,7 +21,7 @@ work and verification. Use those checklists, not a second copy here.
 | --- | --- | --- |
 | 1. Shared foundations | Accepted bounded native/runtime foundation | Maintain the delivered shared owner and all applicable gates; extend only for real consumers |
 | 2. Product/control | UX-11D and PS-F1/F2/F3 accepted in qualified scope | Keep SDK/CLI/TUI/Web/serving unified; later programmable lanes independently qualified |
-| 3a. Quantized execution | **User-selected**, Q4/Q8 CPU and scaled FP8 operator | Trained-source and backend-specific correctness and performance |
+| 3a. Quantized execution | **User-selected**, Q4/Q8 CPU and dynamic FP8 diagnostic | Trained-source and backend-specific correctness and performance |
 | 3a. Prefix/retention lane | Independent tier eviction remains open | Practical resident and reference-aware retention accepted; finish measured per-tier policy improvements |
 | 3b. Linux ROCm parity | Resume parked X2 native work after selected retention lane | Match or exceed optimized matched vLLM across feasible real workloads, preserve correctness |
 | 4. Linux CUDA parity | A1 NVIDIA execution; source authoring L5 | Close applicable numeric/state/lifecycle gaps, then matched native performance |
@@ -164,9 +164,11 @@ Keep public support bounded by actual implementation, grants and tests.
 ### 3a. Quantized execution
 
 [CPU GGUF and real FP8 inputs](model-execution/evidence/CPU_QWEN_K_BLOCKS_Q8_AND_FP8_2026-12-13.md):
-Qwen3.5 Q4_K_M and dedicated Q8_0 run on CPU. E4M3FN inverse-scale
-projection is weight-only. Continue [model execution](model-execution/TODO.md#quantized-execution--13-dec)
-with dynamic FP8, independent model quality and backend qualification.
+Qwen3.5 Q4_K_M and dedicated Q8_0 run on CPU.
+[Dynamic FP8](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md)
+runs full CPU diagnostics with BF16 exceptions. Continue
+[model execution](model-execution/TODO.md#quantized-execution--13-dec)
+with independent quality, product eligibility and backend qualification.
 No automatic lossy conversion or assigned GPU route. Separate parity
 campaign remains parked.
 

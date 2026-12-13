@@ -1,10 +1,6 @@
-//! Original (not converted GGUF) Qwen3.8 dense-text source binding.
-//!
-//! One borrowed immutable SourceWeights allocation, the original pinned index
-//! from that verified allocation, and caller-authorized full config SHA256
-//! define the ordinary 851-tensor Qwen3.8-27B source namespace. The exact
-//! QwenTextConfig geometries are reused; no second tensor parser, source
-//! issuer, model executor or mathematical schedule is introduced.
+//! Original (not converted GGUF) Qwen dense-text source bindings.
+//! One immutable SourceWeights allocation, verified sharded or single-file
+//! content and caller-authorized config. Never synthesize an index.
 //!
 //! This is NOT a trained HF inference pathway: tokenization, BF16 numerical
 //! schedules, GDN grouped Q/K→V packing, vision/MTP learned components,
@@ -23,6 +19,22 @@ use zerogravity_core::source::{SourceTensorRef, TensorSource};
 
 const MAX_CONFIG: usize = 1024 * 1024;
 
+#[cfg(feature = "cpu")]
+mod fp8;
+
+fn verified_config(config_json: &[u8], expected: &str) -> Result<QwenTextConfig> {
+    zerogravity_artifacts::cache::paths::validate_digest(expected)?;
+    if config_json.is_empty()
+        || config_json.len() > MAX_CONFIG
+        || format!("{:x}", Sha256::digest(config_json)) != expected
+    {
+        return Err(Error::Malformed(
+            "original Qwen config content digest/length disagreement".into(),
+        ));
+    }
+    QwenTextConfig::from_json(config_json)
+}
+
 /// Immutable source-bound *ordinary text* view. It retains NO duplicate
 /// large model allocation; the borrow cannot outlive the owner/host-RAM lease.
 pub struct QwenOriginalText<'a> {
@@ -30,7 +42,6 @@ pub struct QwenOriginalText<'a> {
     config: QwenTextConfig,
     text_names: BTreeSet<String>,
     expected_config_sha256: String,
-    verified_index_sha256: String,
     other_tensor_count: usize,
 }
 
@@ -44,22 +55,13 @@ impl<'a> QwenOriginalText<'a> {
         expected_config_sha256: &str,
         expected_index_sha256: &str,
     ) -> Result<Self> {
-        zerogravity_artifacts::cache::paths::validate_digest(expected_config_sha256)?;
         zerogravity_artifacts::cache::paths::validate_digest(expected_index_sha256)?;
-        if config_json.is_empty()
-            || config_json.len() > MAX_CONFIG
-            || format!("{:x}", Sha256::digest(config_json)) != expected_config_sha256
-        {
-            return Err(Error::Malformed(
-                "original Qwen config content digest/length disagreement".into(),
-            ));
-        }
         if source.verified_shard_index_sha256() != Some(expected_index_sha256) {
             return Err(Error::Malformed(
                 "Qwen config bound to a different or unverified source index".into(),
             ));
         }
-        let config = QwenTextConfig::from_json(config_json)?;
+        let config = verified_config(config_json, expected_config_sha256)?;
         let (allowed, other) =
             validate_text_headers(&config, |name| source.tensor(name), source.tensor_names())?;
         for name in &allowed {
@@ -70,7 +72,6 @@ impl<'a> QwenOriginalText<'a> {
             config,
             text_names: allowed,
             expected_config_sha256: expected_config_sha256.into(),
-            verified_index_sha256: expected_index_sha256.into(),
             other_tensor_count: other,
         })
     }
@@ -80,15 +81,15 @@ impl<'a> QwenOriginalText<'a> {
     pub fn config_sha256(&self) -> &str {
         &self.expected_config_sha256
     }
-    /// SHA256 of exact owned original shard contents plus index, not merely
-    /// the index that maps tensor names to paths.
+    /// Exact sharded bundle digest or the original single-file digest.
     pub fn source_bundle_sha256(&self) -> &str {
         self.source
             .verified_bundle_sha256()
-            .expect("QwenOriginalText only binds verified source shards")
+            .or_else(|| self.source.verified_single_sha256())
+            .expect("QwenOriginalText only binds verified source contents")
     }
-    pub fn verified_index_sha256(&self) -> &str {
-        &self.verified_index_sha256
+    pub fn verified_index_sha256(&self) -> Option<&str> {
+        self.source.verified_shard_index_sha256()
     }
     pub fn source_identity(&self) -> SourceIdentity {
         self.source.source_identity()
@@ -181,6 +182,14 @@ fn validate_text_headers<'a>(
             ));
         }
     }
+    let other = check_namespace(&allowed, names)?;
+    Ok((allowed, other))
+}
+
+fn check_namespace<'a>(
+    allowed: &BTreeSet<String>,
+    names: impl Iterator<Item = &'a str>,
+) -> Result<usize> {
     let mut other = 0usize;
     for name in names {
         if !allowed.contains(name) {
@@ -192,7 +201,7 @@ fn validate_text_headers<'a>(
             other += 1;
         }
     }
-    Ok((allowed, other))
+    Ok(other)
 }
 
 /// Authenticated original text metadata over ONE sealed window source.

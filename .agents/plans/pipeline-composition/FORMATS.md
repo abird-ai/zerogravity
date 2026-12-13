@@ -42,7 +42,7 @@ CubeCL body. This inventory does not revoke or expand earlier bounded evidence.
 | Q5_K | 256 / 176 | Portable and AVX2 × Q8_K, single minimum correction | None | None | None | Adapter/source/profile specific |
 | Q6_K | Existing: 256 / 210 | Portable and AVX2 × Q8_K | Shared body; qualify selected path | Shared body; qualify selected path | Shared body; qualify selected path | Adapter/source/profile specific |
 | Q8_0 | Existing: 32 / 34 | Portable and AVX2; separate closed OpenBLAS F32 contract | Shared body; qualify selected path | Shared body; qualify selected path | Shared body; qualify selected path | Adapter/source/profile specific |
-| F8_E4M3 | SafeTensors E4M3FN, 1 / 1 | Explicit F32 inverse-scale grid, 128×128 blocks; ordered F32 FMA | None | None | None | Operator only |
+| F8_E4M3 | SafeTensors E4M3FN, 1 / 1 | 128×128 F32 inverse scales; ordered weight-only FMA or dynamic W8A8 | None | None | None | Qwen CPU diagnostic only |
 | NVFP4 | Not implemented; exact packing/scales unspecified | None | TODO | TODO | TODO | Not granted |
 | BF16 precision | Existing: exact 16-bit decode | Explicit numerical bodies/windows | Native/shared bodies; qualify selected path | Shared bodies; qualify selected path | Shared bodies; qualify selected path | Adapter/source/profile specific |
 
@@ -52,6 +52,10 @@ bytes, not derived weights. For FP8, bind a named `weight` and its
 `weight_scale_inv` via `zerogravity_cpu::source::fp8::BlockScaledE4M3`
 on the same source. The caller must establish the scale convention;
 the dtype alone grants neither unscaled projection nor model support.
+[Dynamic W8A8](../model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md)
+uses complete 128-wide input groups, E4M3FN ties-even, F32 scales
+and eight ordered lanes. Portable or x86-64 AVX2+F16C; separate
+from weight-only `project`. The caller owns BF16 boundaries.
 
 [K-block CPU evidence](../model-execution/evidence/CPU_QWEN_K_BLOCKS_Q8_AND_FP8_2026-12-13.md):
 Q4_K and Q5_K share packed scale/minimum metadata, not the high

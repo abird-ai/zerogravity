@@ -1213,7 +1213,8 @@ availability and does not keep pipeline development on the critical path.
   both mixed Qwen GGUFs exact vs portable; explicit FP8 weight-only
   projection verified on synthetic authenticated weights, not a model.
 - [x] [Q4_K/Q5_K/Q6_K CPU rows, Q8_0 GGUF and real FP8 scale grids](../model-execution/evidence/CPU_QWEN_K_BLOCKS_Q8_AND_FP8_2026-12-13.md).
-  Dynamic FP8, full-model accuracy and native device coverage remain open.
+- [x] [Packed dynamic FP8 and Qwen CPU diagnostic](../model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md).
+  Full-model accuracy, product routing and native devices remain open.
 - [ ] Complete remaining exact Q2/Q3.x/Q4 quant source pipelines,
   full native image/audio/NeMo assemblies, token/codec quality and
   range/resume/cancellation before declaring "all models supported".

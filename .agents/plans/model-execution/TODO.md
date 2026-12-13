@@ -21,9 +21,14 @@ recurrence and device holds remain in force.
 - [ ] Trace the first mismatch in the input to the GDN output projection
   (position 2, layer 1); extend quality and cancellation coverage. Qualify
   optimized ROCm/CUDA consumers separately under physical admission.
-- [ ] Bind Surogate FP8 dynamic activations, BF16 exceptions and exact
-  source configuration. Verify complete quality, state and lifetime
-  before routing; no automatic BF16 conversion or weight-only fallback.
+- [x] [Surogate W8A8 CPU forward and BF16 exceptions](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md).
+  Authenticated single file, 150 ordered projections exact on real
+  inputs. Faster BF16 tied head and packed dynamic rows. Independent
+  roots, stale/foreign refusal and source release checked.
+- [ ] Resolve remaining full-logit differences with matched reductions;
+  both PyTorch controls matched 38/39 top-1 but missed different IDs.
+  Extend FP8 quality, context, cancellation and rewind/restore before
+  product routing. No automatic BF16 conversion or weight-only fallback.
 
 
 ## Current direction — signed shared composition; resident HIP comparison

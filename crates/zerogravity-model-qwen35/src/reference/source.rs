@@ -8,13 +8,16 @@
 use crate::accelerator::MatVecKernel;
 use crate::source::owned::QwenOriginalText;
 use crate::{Error, Result};
+use std::collections::BTreeMap;
 use zerogravity_artifacts::SourceWeights;
 use zerogravity_artifacts::codecs::dequantize;
+use zerogravity_cpu::source::fp8::BlockScaledE4M3;
 
 /// One borrowed verified Safetensors allocation and exact Qwen text geometry.
 /// This does not mint any new model/source identity or resource reservation.
 pub struct CpuSource<'a> {
     bound: QwenOriginalText<'a>,
+    fp8: BTreeMap<String, BlockScaledE4M3<'a>>,
 }
 impl<'a> CpuSource<'a> {
     pub fn bind(
@@ -30,8 +33,49 @@ impl<'a> CpuSource<'a> {
                 expected_config_sha256,
                 expected_index_sha256,
             )?,
+            fp8: BTreeMap::new(),
         })
     }
+
+    /// Borrow a verified single-file checkpoint. Bind and validate all
+    /// dynamic weight/scale pairs once, not at every token.
+    pub fn bind_dynamic_fp8(
+        source: &'a SourceWeights,
+        config_json: &[u8],
+        expected_config_sha256: &str,
+        expected_file_sha256: &str,
+    ) -> Result<Self> {
+        let mut fp8 = BTreeMap::new();
+        let bound = QwenOriginalText::bind_single_fp8(
+            source,
+            config_json,
+            expected_config_sha256,
+            expected_file_sha256,
+            |name| {
+                fp8.insert(name.to_owned(), BlockScaledE4M3::bind(source, name)?);
+                Ok(())
+            },
+        )?;
+        Ok(Self { bound, fp8 })
+    }
+
+    pub(super) fn is_dynamic_fp8(&self) -> bool {
+        !self.fp8.is_empty()
+    }
+
+    pub(super) fn project_dynamic_fp8(&self, name: &str, input: &[f32]) -> Result<Vec<f32>> {
+        if let Some(matrix) = self.fp8.get(name) {
+            return matrix.project_dynamic(input);
+        }
+        // Tied embedding/head and explicitly excluded GDN projections.
+        self.project_with_profile(
+            name,
+            input,
+            None,
+            zerogravity_core::numerics::ProjectionContract::TorchCpuBf16Avx2,
+        )
+    }
+
     pub fn binding(&self) -> &QwenOriginalText<'a> {
         &self.bound
     }
@@ -61,6 +105,9 @@ impl<'a> CpuSource<'a> {
         provider: Option<&dyn MatVecKernel>,
         profile: zerogravity_core::numerics::ProjectionContract,
     ) -> Result<Vec<f32>> {
+        if self.is_dynamic_fp8() && !tensor_name.ends_with(".weight") {
+            return Err(Error::Unsupported("not a Qwen projection weight".into()));
+        }
         let tensor = self.bound.text_tensor(tensor_name)?;
         zerogravity_cpu::source::projection::output_first_projection_with_profile(
             self.bound.source_identity(),

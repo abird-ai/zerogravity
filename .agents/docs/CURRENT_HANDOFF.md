@@ -1,8 +1,8 @@
 # ZeroGravity — current handoff
 
-Updated: 13 December 2026 (Singapore). Qwen3.5 Q4_K_M and Q8_0
-CPU inference follows `58e5e5a3`. Next: dynamic FP8, model quality
-and physical backend coverage.
+Updated: 13 December 2026 (Singapore). Dynamic FP8 CPU diagnostic
+follows Q4_K_M/Q8_0 inference at `a1440fe5`. Next: model quality,
+product eligibility and physical backend coverage.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -116,8 +116,11 @@ L5 has the original mixed GGUFs plus Unsloth Qwen3.5 0.8B Q4_K_M
 and Q8_0. Both new GGUFs run on CPU; use the explicit original Qwen
 sidecars. Packed Q4_K, Q5_K and Q6_K join Q4_0/Q4_1/Q8_0 on
 AVX2+FMA+F16C. Same-input GGML rows exact; independent llama.cpp
-top-1 matched the short trace, not every logit. Surogate 0.8B
-FP8 weights and scales verified, not a runnable FP8 model.
+top-1 matched the short trace, not every logit.
+[Surogate 0.8B dynamic FP8](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md)
+executes full diagnostic CPU forwards. First-token FP8 rows exact
+on matched PyTorch inputs; full-model top-1 38/39 vs each of
+two controls, different misses. Not enabled in `run` or `serve`.
 
 ### Prefix reuse and retention — previous selected lane
 
@@ -274,11 +277,13 @@ execution are separate. Never reinterpret BF16 as a quantized model
 or silently quantize it. New weight acquisition requires approval.
 
 Use the pinned L5 inputs above. The FP8 source is a Base derivative
-with dynamic activation coding, not the GGUF chat checkpoint. Start
-at `crates/zerogravity-cpu/src/source/fp8.rs` and Qwen's source
-bindings. Establish the actual W8A8 schedule and BF16 exclusions
-against an independent reference before routing. Keep GGUF context,
-full-logit differences and ROCm/CUDA qualification separate.
+with dynamic activation coding, not the GGUF chat checkpoint.
+Start at `CpuSource::bind_dynamic_fp8`, `LayerMath::dynamic_fp8_diagnostic`
+and the ignored `qwen_original_owned` test. Use the single-file digest,
+never a fabricated index. Layer 1 MLP down reduction explains the first
+bmm control discrepancy; trace remaining BF16/GDN and attention drift
+against the ordered control. Extend quality, context and session coverage
+before product routing. Keep GGUF and ROCm/CUDA qualification separate.
 
 Afterwards, independent tier eviction remains open. H8g does not
 fix the 8192-token X restore. Account for the extra F uploads and

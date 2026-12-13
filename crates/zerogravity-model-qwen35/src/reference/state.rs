@@ -26,6 +26,7 @@ fn named(slot: StateSlot, dtype: Precision) -> (String, u64) {
         Precision::F32 => 0,
         Precision::Bf16Diagnostic => 0x10,
         Precision::Bf16CpuAvx2Diagnostic => 0x20,
+        Precision::DynamicFp8Diagnostic => 0x30,
     };
     let (name, schema) = match slot {
         StateSlot::Kv(KvDomain(i)) => (format!("qwen.original.kv.{i}"), KV_V1),
@@ -310,6 +311,15 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         selected_gdn_state: Option<Option<usize>>,
     ) -> Result<PreparedToken<'m, 'b, 's>> {
         self.validate_model_owner(coordinator)?;
+        let trace_index = selected_gdn_state
+            .map(|_| {
+                self.math.index_sha256().ok_or_else(|| {
+                    Error::Unsupported(
+                        "indexed Qwen trace cannot describe single-file weights".into(),
+                    )
+                })
+            })
+            .transpose()?;
         let attempt = coordinator.begin_advance(1)?;
         let root = coordinator.root();
         let next_frontier = attempt.frontier();
@@ -392,7 +402,8 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             ));
         }
         let trace = recorder
-            .map(|t| {
+            .zip(trace_index)
+            .map(|(t, index)| {
                 t.finish(TraceBinding {
                     source: attempt.base().source(),
                     coordinator_id: attempt.base().session().get(),
@@ -401,7 +412,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                     token,
                     dtype: self.math.dtype(),
                     config_sha256: self.math.config_sha256().to_owned(),
-                    index_sha256: self.math.index_sha256().to_owned(),
+                    index_sha256: index.to_owned(),
                     bundle_sha256: self.math.bundle_sha256().to_owned(),
                 })
             })

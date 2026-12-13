@@ -103,9 +103,9 @@ zerogravity run ./Qwen3.5-0.8B-Q4_K_M.gguf -d cpu:0 \
   --tokenizer ./Qwen3.5-0.8B/tokenizer.json --prompt "Hello"
 ```
 
-The same command accepts the corresponding Q8_0 GGUF. SafeTensors
-`F8_E4M3` recognition and weight-only projections do not enable
-dynamic FP8 models in `run` or `serve`.
+The same command accepts the corresponding Q8_0 GGUF. Dynamic
+FP8 SafeTensors execution is limited to the Qwen CPU diagnostic.
+It is not enabled in `run` or `serve`.
 
 Device listing/inspection reports observations, not model admission.
 The optional model check uses the original run dry-run planner with the

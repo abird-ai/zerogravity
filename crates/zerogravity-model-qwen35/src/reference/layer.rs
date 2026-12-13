@@ -243,13 +243,25 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             dtype: Precision::Bf16CpuAvx2Diagnostic,
         }
     }
+    /// Block-scaled W8A8 is never selected for a scalar source or vice versa.
+    pub fn dynamic_fp8_diagnostic(cpu: &'borrow CpuSource<'source>) -> Result<Self> {
+        if !cpu.is_dynamic_fp8() {
+            return Err(Error::Unsupported(
+                "dynamic FP8 requires a bound W8A8 source".into(),
+            ));
+        }
+        Ok(Self {
+            cpu,
+            dtype: Precision::DynamicFp8Diagnostic,
+        })
+    }
     pub fn dtype(&self) -> Precision {
         self.dtype
     }
     pub(crate) fn config_sha256(&self) -> &str {
         self.cpu.binding().config_sha256()
     }
-    pub(crate) fn index_sha256(&self) -> &str {
+    pub(crate) fn index_sha256(&self) -> Option<&str> {
         self.cpu.binding().verified_index_sha256()
     }
     pub(crate) fn bundle_sha256(&self) -> &str {
@@ -259,6 +271,14 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         self.dtype.values(values)
     }
     fn project(&self, name: &str, input: &[f32]) -> Result<Vec<f32>> {
+        if self.dtype == Precision::DynamicFp8Diagnostic {
+            return self.round(&self.cpu.project_dynamic_fp8(name, &self.round(input)?)?);
+        }
+        if self.cpu.is_dynamic_fp8() {
+            return Err(Error::Unsupported(
+                "FP8 source requires dynamic FP8 math".into(),
+            ));
+        }
         if self.dtype == Precision::F32 {
             // Preserve the original FP32 diagnostic fast path exactly,
             // without staging a duplicate activation vector.

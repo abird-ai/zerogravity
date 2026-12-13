@@ -1,0 +1,114 @@
+# Qwen3.5 0.8B dynamic FP8 CPU — 13 Dec 2026
+
+L5, after `a1440fe5`. Complete **diagnostic** text forward, not a
+`run`/`serve` registration, vendor FP8 parity or GPU result.
+
+## Source and arithmetic
+
+- [Original managed inputs and hashes](CPU_QWEN_K_BLOCKS_Q8_AND_FP8_2026-12-13.md):
+  `surogate/Qwen3.5-0.8B-FP8@1423a80c469215a6045bd4cdb9f342fcc293d0ea`.
+  Base derivative, not the GGUF chat source. This time use
+  `SnapshotLease::single_safetensors` directly, no diagnostic index.
+  Pin config and actual file separately. Source reservation
+  1,210,453,448 bytes → 0; not a total RSS figure.
+- `CpuSource::bind_dynamic_fp8` binds 470 text tensors: 150 E4M3FN
+  matrices, 150 positive finite F32 inverse-scale grids, 170 BF16.
+  Check active module exclusions against actual roles. Tied embedding
+  and head, GDN conv and A/B projections stay BF16, as do parameters
+  including A_log and norm. Exclusions for absent layers do not create
+  roles. 153 vision tensors outside text. No MTP route.
+- Dynamic floating-scale profile follows the local vLLM
+  `model_executor/layers/quantization/utils/fp8_utils.py` per-token
+  group and block-scaled Triton equations, not UE8M0 or a claim about
+  device instruction order. Transformers fine-grained FP8 routes dynamic
+  per-K-block scales to external kernels; no remote kernel loaded.
+  For each complete 128-wide group: BF16 input widened to F32,
+  `s = max(max(abs(x)), 1e-10) * (1/448)`, clamp `x/s` to ±448 and
+  round E4M3FN nearest-even. Reuse across rows. Eight ordered F32 lanes,
+  reduce offsets 4,2,1. Multiply by s then the original 128×128 weight
+  scale, add groups in order, round result BF16. Separate from the
+  ordered weight-only F32 FMA operator. No expanded weight cache.
+- AVX2+F16C shifts packed magnitude into binary16 with exponent bias
+  difference 8, restoring the exact factor 256 after reduction. Native
+  AVX2+FMA specialization also accelerates the shared Torch CPU BF16
+  reduction without changing its 64-element register order or tails.
+- `LayerMath::dynamic_fp8_diagnostic` with `StateBridge` reuses the
+  BF16 boundaries, FP32 recurrence and atomic source-bound coordinator.
+  Distinct state schemas. Single-file weights have no verified index;
+  indexed traces refuse rather than substituting the file hash.
+
+## Independent comparison
+
+Offline CPU PyTorch 2.14.0+cu130, Transformers 5.20.2
+`Qwen3_5TextModel`, eager attention, original tokenizer/config, strict
+assignment of unconverted parameters, tied BF16 head. Replaced only
+the 150 converted linears with PyTorch tensor operations using the
+above scale formula and `torch.float8_e4m3fn` casts. No native vendor
+FP8 kernel, implicit dequantization fallback or alternate checkpoint.
+
+- Captured all first-token (`The`, ID 760) linear inputs. Independent
+  explicit PyTorch eight-lane reduction vs Rust portable and selected:
+  **399,360/399,360 F32 outputs bit-exact** before BF16 casts.
+- Full model: one token per call with cache, raw prompts, greedy,
+  12 generated IDs each. Feed identical histories from the four-thread
+  PyTorch F32 `bmm` per group + scaled group sum reference to both
+  models. Compare all 248,320 logits per step via
+  `tools/model-correctness/accuracy.py`, next ID as NLL target.
+  Also replay those histories with one-thread PyTorch explicit ordered
+  FP8 dots. These are separate controls, not an isolated thread A/B.
+
+| Prompt | PyTorch dots | Top-1 | Mean KL | Max abs | Mean ΔNLL |
+| --- | --- | ---: | ---: | ---: | ---: |
+| France | bmm | 16/16 | 0.00483638 | 1.0 | +0.005067 |
+| Fibonacci | bmm | 22/23 | 0.00453280 | 1.3125 | −0.005471 |
+| France | ordered | 15/16 | 0.00549174 | 1.0 | −0.011008 |
+| Fibonacci | ordered | 23/23 | 0.00643243 | 1.125 | −0.039905 |
+
+- Free generation vs bmm: `The capital of France is` → ` Paris.`
+  then repeats the sentence, 12/12 IDs equal. For
+  `def fibonacci(n):\n    if n < 2:`, first 10/12 IDs equal,
+  then Rust ` return fibonacci` (460, 73111) vs ` a,` (264, 11).
+  Aligned position 21: logits for (264,460) were (20.75,20.625)
+  reference vs (20.75,20.875) Rust. Ordered control disagrees instead
+  at France position 4: reference tie 279/11751 at 14.6875 vs Rust
+  14.625/15.0. Neither comparison establishes quality or logit parity.
+- First token, same activations: ordered vs bmm changes five BF16
+  outputs across all planes. First at zero-based layer 1 MLP down:
+  two rounded rows (220,688), max pre-cast difference 2.98e−8. Only
+  channel 688 survives the residual; next normalized input 0.359375
+  vs 0.361328125. Substituting just that projection's bmm result in
+  a side calculation restores the entire next QKV input and output.
+  The unmodified replay preserved every first-token Rust logit.
+  This explains one early divergence, not all drift. Trace non-FP8
+  arithmetic with matched reductions before product enablement.
+
+## Release measurements and checks
+
+Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;
+do not multiply the speedups.
+
+- All 150 projections on the above real inputs, 8 passes per arm
+  visit, portable branch vs selected (16 observations each):
+  median **93.267 → 26.668 ms** (3.50×). Binding excluded.
+- Same selected W8A8 in both arms, before/after shared BF16 fast path:
+  first 12 aligned France forwards per visit including prepare and
+  publication, 24 observations each, median **248.489 → 114.006 ms**
+  (2.18×). Loading and result writes excluded. All logits at every
+  step and 42 final state domains byte-identical. Final optimized
+  replay also matched pre-optimization Rust logits and generated IDs
+  for both full traces. Not long-context, serving or vendor speed.
+- Release `qwen_original_owned` (3 incl. ignored real source):
+  config/file disagreement, unsupported static or missing exclusions,
+  foreign and stale publication, dropped proposal, invalid token,
+  independent continuation, full domains, Paris ID and release.
+  Reproduce under the private harness with
+  `cargo test --locked --offline --release -p zerogravity-model-qwen35 --features cpu,source-binding --test qwen_original_owned -- --include-ignored`
+  using the pinned managed snapshot and existing 96 GiB cache policy.
+- CPU cache-feature library 133 passed/12 ignored, Qwen CPU +
+  source-binding library 202 passed/1 ignored, both all-target Clippy
+  clean. Assembled private-network `scripts/check.sh` all 13 phases
+  passed 21:14:30–21:33:27 Singapore. Initial test closure borrow
+  fixed before these gates. Auxiliary PyTorch reduction probe aborted
+  at import on a non-monotonic clock; rerun pinned to one CPU passed.
+- Open: broader quality/context, mid-execution cancellation, session
+  rewind/restore, product admission, GPU consumers and matched serving.

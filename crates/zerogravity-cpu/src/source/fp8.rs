@@ -1,5 +1,5 @@
-//! Weight-only SafeTensors E4M3FN × f32. Explicit 128×128 inverse-scale
-//! convention, not an activation-quantized W8A8 or vendor FP8 profile.
+//! Packed E4M3FN with 128×128 F32 inverse scales. Weight-only and
+//! dynamic W8A8 are distinct CPU arithmetic contracts.
 use super::MAX_MATRIX_ROWS;
 use crate::codecs::e4m3fn_to_f32;
 use crate::{Error, Result};
@@ -68,12 +68,48 @@ impl<'a> BlockScaledE4M3<'a> {
 
     /// F32 weight × inverse scale, then ordered F32 multiply-add per column.
     pub fn project(&self, input: &[f32]) -> Result<Vec<f32>> {
+        self.validate_input(input)?;
+        #[cfg(target_arch = "x86_64")]
+        if is_x86_feature_detected!("fma") {
+            // SAFETY: runtime feature check above, same rounded dot.
+            return self.rows(|row, scales| unsafe { dot_fma(row, scales, input) });
+        }
+        self.rows(|row, scales| dot(row, scales, input))
+    }
+
+    /// Dynamic E4M3FN per 128 input channels. Eight ordered F32 lanes
+    /// per block; scale by activation then weight, sum blocks in order.
+    /// Caller owns input/output dtype boundaries (e.g. BF16).
+    pub fn project_dynamic(&self, input: &[f32]) -> Result<Vec<f32>> {
+        self.validate_input(input)?;
+        if !self.columns.is_multiple_of(BLOCK) {
+            return Err(Error::Unsupported(
+                "FP8 requires complete activation groups".into(),
+            ));
+        }
+        let groups: Vec<_> = input
+            .as_chunks::<BLOCK>()
+            .0
+            .iter()
+            .map(Activation::new)
+            .collect();
+        #[cfg(target_arch = "x86_64")]
+        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("f16c") {
+            // SAFETY: both target features checked; complete blocks above.
+            return self.rows(|row, scales| unsafe { dynamic_avx2(row, scales, &groups) });
+        }
+        self.rows(|row, scales| dynamic_dot(row, scales, &groups, block_dot))
+    }
+
+    fn validate_input(&self, input: &[f32]) -> Result<()> {
         if input.len() != self.columns || !input.iter().all(|v| v.is_finite()) {
             return Err(Error::Malformed("FP8 projection input".into()));
         }
+        Ok(())
+    }
+
+    fn rows(&self, compute: impl Fn(&[u8], &[[u8; 4]]) -> f32 + Sync) -> Result<Vec<f32>> {
         crate::runtime::record_generic_rayon();
-        #[cfg(target_arch = "x86_64")]
-        let fma = is_x86_feature_detected!("fma");
         let output: Vec<_> = self
             .codes
             .par_chunks_exact(self.columns)
@@ -81,12 +117,7 @@ impl<'a> BlockScaledE4M3<'a> {
             .map(|(i, row)| {
                 let start = (i / BLOCK) * self.scale_columns;
                 let scales = &self.scales[start..start + self.scale_columns];
-                #[cfg(target_arch = "x86_64")]
-                if fma {
-                    // SAFETY: runtime feature check above, same rounded dot.
-                    return unsafe { dot_fma(row, scales, input) };
-                }
-                dot(row, scales, input)
+                compute(row, scales)
             })
             .collect();
         if !output.iter().all(|x| x.is_finite()) {
@@ -112,6 +143,142 @@ fn dot(row: &[u8], scales: &[[u8; 4]], input: &[f32]) -> f32 {
         }
     }
     sum
+}
+
+struct Activation {
+    values: [f32; BLOCK],
+    scale: f32,
+}
+
+impl Activation {
+    fn new(input: &[f32; BLOCK]) -> Self {
+        let peak = input.iter().fold(1e-10f32, |a, x| a.max(x.abs()));
+        let scale = peak * (1.0 / 448.0);
+        Self {
+            values: input.map(|x| round_e4m3fn(x / scale)),
+            scale,
+        }
+    }
+}
+
+// Finite input, saturating round-to-nearest-even. Keep the exact widened
+// values for reuse across output rows; subnormals have a fixed 2^-9 step.
+fn round_e4m3fn(x: f32) -> f32 {
+    if x.abs() < 1.0 / 64.0 {
+        return (x * 512.0).round_ties_even() / 512.0;
+    }
+    let bits = x.clamp(-448.0, 448.0).to_bits();
+    f32::from_bits((bits + 0x7ffff + ((bits >> 20) & 1)) & !0xfffff)
+}
+
+#[inline(always)]
+fn dynamic_dot(
+    row: &[u8],
+    scales: &[[u8; 4]],
+    groups: &[Activation],
+    dot: impl Fn(&[u8; BLOCK], &[f32; BLOCK]) -> f32,
+) -> f32 {
+    let mut sum = 0.0;
+    for ((codes, x), &bytes) in row.as_chunks::<BLOCK>().0.iter().zip(groups).zip(scales) {
+        sum += dot(codes, &x.values) * x.scale * f32::from_le_bytes(bytes);
+    }
+    sum
+}
+
+#[inline]
+fn reduce(v: [f32; 8]) -> f32 {
+    ((v[0] + v[4]) + (v[2] + v[6])) + ((v[1] + v[5]) + (v[3] + v[7]))
+}
+
+fn block_dot(codes: &[u8; BLOCK], input: &[f32; BLOCK]) -> f32 {
+    let mut lanes = [0.0; 8];
+    for i in 0..BLOCK {
+        lanes[i % 8] += e4m3fn_to_f32(codes[i]) * input[i];
+    }
+    reduce(lanes)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,f16c")]
+fn dynamic_avx2(row: &[u8], scales: &[[u8; 4]], groups: &[Activation]) -> f32 {
+    use std::arch::x86_64::*;
+    dynamic_dot(row, scales, groups, |codes, input| {
+        let mut sum = _mm256_setzero_ps();
+        for i in (0..BLOCK).step_by(8) {
+            // SAFETY: 8 contiguous elements within each 128-element array.
+            let (bytes, x) = unsafe {
+                (
+                    _mm_loadu_si64(codes.as_ptr().add(i)),
+                    _mm256_loadu_ps(input.as_ptr().add(i)),
+                )
+            };
+            // Shift E4M3 magnitude into the low 4 exponent and top 3
+            // fraction bits of F16. The bias difference scales *every*
+            // finite value by 2^-8, including subnormals and signed zero.
+            let wide = _mm_cvtepu8_epi16(bytes);
+            let sign = _mm_slli_epi16::<8>(_mm_and_si128(wide, _mm_set1_epi16(128)));
+            let mag = _mm_slli_epi16::<7>(_mm_and_si128(wide, _mm_set1_epi16(127)));
+            let w = _mm256_cvtph_ps(_mm_or_si128(sign, mag));
+            sum = _mm256_add_ps(sum, _mm256_mul_ps(x, w));
+        }
+        let mut lanes = [0.0; 8];
+        // SAFETY: one full vector, unaligned store.
+        unsafe { _mm256_storeu_ps(lanes.as_mut_ptr(), sum) };
+        reduce(lanes) * 256.0
+    })
+}
+
+#[cfg(test)]
+mod dynamic_tests {
+    use super::*;
+
+    #[test]
+    fn saturate_and_round_ties_to_even() {
+        for code in 0..126 {
+            let a = e4m3fn_to_f32(code);
+            let b = e4m3fn_to_f32(code + 1);
+            let midpoint = (a + b) * 0.5;
+            let even = if code % 2 == 0 { a } else { b };
+            assert_eq!(round_e4m3fn(midpoint.next_down()), a);
+            assert_eq!(round_e4m3fn(midpoint), even);
+            assert_eq!(round_e4m3fn(-midpoint).to_bits(), (-even).to_bits());
+            assert_eq!(round_e4m3fn(midpoint.next_up()), b);
+        }
+        assert_eq!(round_e4m3fn(-500.), -448.);
+        assert_eq!(round_e4m3fn(500.), 448.);
+        assert_eq!(Activation::new(&[0.; BLOCK]).scale, 1e-10 * (1. / 448.));
+    }
+
+    #[test]
+    fn dynamic_rows_preserve_block_order_and_scales() {
+        let codes: Vec<_> = (0..129 * 256)
+            .map(|i| ((i * 29) % 256) as u8)
+            .map(|x| if x & 127 == 127 { 0 } else { x })
+            .collect();
+        let scales = [0.025f32, 0.5, 1.5, 0.125].map(f32::to_le_bytes);
+        let matrix = BlockScaledE4M3 {
+            codes: &codes,
+            scales: &scales,
+            columns: 256,
+            scale_columns: 2,
+        };
+        let input: [f32; 256] =
+            std::array::from_fn(|i| (i as f32 - 97.) * if i < 128 { 0.1 } else { -0.001 });
+        let groups: Vec<_> = input
+            .as_chunks::<BLOCK>()
+            .0
+            .iter()
+            .map(Activation::new)
+            .collect();
+        let output = matrix.project_dynamic(&input).unwrap();
+        for (i, row) in codes.chunks_exact(256).enumerate() {
+            let expected = dynamic_dot(row, &scales[i / BLOCK * 2..], &groups, block_dot);
+            assert_eq!(output[i].to_bits(), expected.to_bits());
+        }
+        assert!(matrix.project_dynamic(&[0.; 128]).is_err());
+        assert!(matrix.project_dynamic(&[f32::INFINITY; 256]).is_err());
+        assert_eq!(matrix.project_dynamic(&[0.; 256]).unwrap(), vec![0.; 129]);
+    }
 }
 
 #[cfg(all(test, feature = "cache", unix))]

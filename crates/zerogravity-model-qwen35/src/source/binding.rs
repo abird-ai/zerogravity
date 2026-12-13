@@ -162,7 +162,7 @@ impl OriginalQwenBinding {
             config_json,
             BindingPins {
                 config: checked.config_sha256(),
-                index: checked.verified_index_sha256(),
+                index: index_sha256,
                 bundle: checked.source_bundle_sha256(),
                 text: checked.text_tensor_count(),
                 other: checked.other_tensor_count(),

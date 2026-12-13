@@ -6,6 +6,16 @@ This is the measured-result entrance, not a second handoff or priority
 queue. See the [current handoff](CURRENT_HANDOFF.md) and
 [full plan](../plans/FULL_IMPLEMENTATION_PLAN.md).
 
+## Dynamic FP8 CPU diagnostic
+
+[Qwen3.5 0.8B W8A8](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md):
+Ryzen 7 5800H, four Rayon threads, A/B/B/A. All 150 projections
+portable → AVX2+F16C median 93.267→26.668 ms. Separately, with
+selected FP8 fixed, shared BF16 fast path cut short full-token
+median 248.489→114.006 ms; exact logits and 42 final domains vs
+unoptimized BF16. Full-model PyTorch differences remain. No CLI,
+serving, longer-context or device result.
+
 ## Packed GGUF CPU forward
 
 [Qwen3.5 0.8B K blocks and dedicated Q8](../plans/model-execution/evidence/CPU_QWEN_K_BLOCKS_Q8_AND_FP8_2026-12-13.md):

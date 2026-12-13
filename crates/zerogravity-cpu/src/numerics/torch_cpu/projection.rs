@@ -25,6 +25,22 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 pub(crate) fn dot_bf16_cpu_avx2(row: &[u8], x: &[f32]) -> f32 {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+        // SAFETY: both target features checked; identical reduction below.
+        return unsafe { native_dot(row, x) };
+    }
+    dot(row, x)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn native_dot(row: &[u8], x: &[f32]) -> f32 {
+    dot(row, x)
+}
+
+#[inline(always)]
+fn dot(row: &[u8], x: &[f32]) -> f32 {
     let weight = |i: usize| {
         let at = 2 * i;
         f32::from_bits(u32::from(u16::from_le_bytes([row[at], row[at + 1]])) << 16)
@@ -33,11 +49,13 @@ pub(crate) fn dot_bf16_cpu_avx2(row: &[u8], x: &[f32]) -> f32 {
     let aligned = x.len() / 64 * 64;
     let vector_end = x.len() / 16 * 16;
     let mut registers = [[0.0f32; 8]; 8];
-    for chunk in (0..aligned).step_by(64) {
+    let blocks = row[..aligned * 2].as_chunks::<128>().0;
+    for (bytes, activations) in blocks.iter().zip(x.as_chunks::<64>().0) {
         for (register, lanes) in registers.iter_mut().enumerate() {
             for (lane, sum) in lanes.iter_mut().enumerate() {
-                let i = chunk + register * 8 + lane;
-                *sum = weight(i).mul_add(x[i], *sum);
+                let i = register * 8 + lane;
+                let w = f32::from_le_bytes([0, 0, bytes[2 * i], bytes[2 * i + 1]]);
+                *sum = w.mul_add(activations[i], *sum);
             }
         }
     }
