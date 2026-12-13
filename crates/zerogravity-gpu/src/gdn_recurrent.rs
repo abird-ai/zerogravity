@@ -1,6 +1,8 @@
 //! Source single-token GDN recurrence. Every independently rounded stage
 //! crosses a real FP32 buffer boundary. Only readback returns a state proposal.
-use crate::source_accumulation;
+// Recurrent updates retain even one-bit errors. Widening through FP64
+// can double-round a source FP32 FMA at a midpoint.
+use crate::source_arithmetic::fused;
 use cubecl::prelude::*;
 
 #[cube(launch_unchecked)]
@@ -42,13 +44,7 @@ pub(crate) fn dot_lanes(
             sum = partial[at];
         }
         let i = block * 32 + lane;
-        let sum = source_accumulation::source_mul_add(
-            state[column * width + i],
-            qkv[head_base + i],
-            sum,
-            true,
-        );
-        partial[at] = sum;
+        partial[at] = fused(state[column * width + i], qkv[head_base + i], sum);
     }
 }
 
@@ -119,8 +115,7 @@ pub(crate) fn update(
     if at < elements {
         let column = at / width;
         let k_at = values + (column / width) * width + at % width;
-        proposed[at] =
-            source_accumulation::source_mul_add(qkv[k_at], delta[column], decayed[at], true);
+        proposed[at] = fused(qkv[k_at], delta[column], decayed[at]);
     }
 }
 

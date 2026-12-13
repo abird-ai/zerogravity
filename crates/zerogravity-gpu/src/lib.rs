@@ -103,11 +103,6 @@ mod silu;
 mod source_accumulation;
 #[cfg(feature = "hip-source")]
 mod source_activation;
-#[cfg(any(
-    feature = "cuda-cublas",
-    feature = "gemma-bf16-qualification",
-    feature = "hip-source"
-))]
 mod source_arithmetic;
 #[cfg(any(
     feature = "cuda-cublas",

@@ -58,6 +58,10 @@ fn finite_bits(mut bits:u32)->u32 {
  if bits&0x7f800000==0x7f800000 {bits^=0x00800000} bits
 }
 fn main() {
+ // Q8_0 Standard, GDN state update: FP64 lands on an FP32 midpoint.
+ let [a,b,c]=[0xbbbcfe87,0xbc11ad28,0xbe674e13].map(f32::from_bits);
+ assert_eq!(((f64::from(a)*f64::from(b)+f64::from(c)) as f32).to_bits(),0xbe6740a2);
+ assert_eq!(fused(a,b,c).to_bits(),0xbe6740a1);
  let mut counts=[0;2];
  for raw in 0..=u16::MAX {
   let a=f32::from_bits(u32::from(raw)<<16);
