@@ -110,10 +110,7 @@ impl Invocation {
                         p.offline = true;
                         p.canonical = true;
                     }
-                    "--enable-error-details" => {
-                        p.settings.enable_error_details = Some(true);
-                        p.canonical = true;
-                    }
+                    "--enable-error-details" => p.settings.enable_error_details = Some(true),
                     "--prefix-cache" | "--no-prefix-cache" => {
                         p.settings.prefix_cache = Some(flag == "--prefix-cache");
                     }
@@ -685,6 +682,13 @@ serve:
             assert!(matches!(
                 parse(&["--model", "local=./weights.gguf"]),
                 Ok(Invocation::Legacy(_))
+            ));
+            assert!(matches!(
+                parse(&[
+                    "--model", "local=./weights.gguf", "--backend", "rocm",
+                    "--source-profile", "gguf", "--enable-error-details",
+                ]),
+                Ok(Invocation::Legacy(options)) if options.enable_error_details && options.backend == "rocm"
             ));
             assert!(matches!(
                 parse(&["--model", "remote=by-name:tiny"]),
