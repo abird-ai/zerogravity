@@ -3411,6 +3411,57 @@ async fn qualify_ram_placement(
                 assert_eq!(reference64_finish(&mut session, plan, ids).await, expected);
             }
         }
+        // Two resident and two RAM ranking witnesses. Actual shared COW
+        // backing, complete host images, and genuine successful reuse.
+        for spill in [false, true] {
+            for hot in [false, true] {
+                let mut adapter = placement_fixture(resident, parts, host, true);
+                let retention = &mut Arc::get_mut(&mut adapter).unwrap().prefix_retention;
+                retention.host_mib = 64;
+                if spill {
+                    retention.resident_entries = Some(1);
+                }
+                let frontiers = if spill {
+                    [64, 1024, 128, 512]
+                } else if hot {
+                    [64, 128, 1024, 2048]
+                } else {
+                    [64, 1984, 1024, 2048]
+                };
+                let mut entries: Vec<(usize, TextPrefixPayload)> = Vec::new();
+                for (index, frontier) in frontiers.into_iter().enumerate() {
+                    let mut source = resident.session().await.unwrap();
+                    if !spill && !hot && index == 3 {
+                        // The 1984 root and 2048 descendant have distinct
+                        // vector/tail backing but share the preceding pages.
+                        let TextPrefixPayload::Resident(parent) = &entries[1].1 else {
+                            unreachable!()
+                        };
+                        source.fork_shared_prefix(parent).unwrap();
+                    }
+                    reference64_state_only_until(&mut source, plan, ids, frontier).await;
+                    let snapshot = source.snapshot().unwrap();
+                    let payload = if spill && matches!(index, 1 | 2) {
+                        TextPrefixPayload::Host(snapshot.export_host_image().await.unwrap())
+                    } else {
+                        TextPrefixPayload::Resident(snapshot)
+                    };
+                    entries.push((frontier, payload));
+                }
+                let entries: [(usize, TextPrefixPayload); 4] = entries.try_into().ok().unwrap();
+                let mut restored =
+                    super::super::execute::placement::qualification::placement_value(
+                        &adapter,
+                        ids,
+                        entries,
+                        hot.then_some(if spill { 2 } else { 3 }),
+                        if spill && hot { 1 } else { 2 },
+                        spill,
+                    )
+                    .await;
+                assert_eq!(reference64_finish(&mut restored, plan, ids).await, expected);
+            }
+        }
     }
     let pool = resident.paged_pool_snapshot().unwrap().unwrap();
     assert_eq!(pool.allocated_pages, pool.idle_pages);

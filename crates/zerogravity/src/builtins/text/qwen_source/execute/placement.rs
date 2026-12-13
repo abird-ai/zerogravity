@@ -67,7 +67,13 @@ fn demote_cold(model: &Model, cancel: &AtomicBool) -> Result<(), ServiceError> {
             })
             .collect::<Vec<_>>();
         let Some(index) = resident
-            .prefix_demotion_candidate(&candidates)
+            .prefix_demotion_candidate_by_value(&candidates, |index| {
+                cache
+                    .cache
+                    .payloads()
+                    .nth(skip + index)
+                    .is_some_and(|p| cache.cache.placement_reused(p))
+            })
             .map_err(ServiceError::inference)?
         else {
             // Only consider disk if RAM quota prevented a useful original
@@ -422,7 +428,9 @@ fn publish_host_restore(
         hit.frontier,
         model.max_context(),
     );
-    cache.cache.record_reuse(compatibility, prior, hit);
+    cache
+        .cache
+        .record_placement_reuse(compatibility, prior, hit);
     if hit.payload.disk_bytes() != 0 {
         cache.placement.ssd_restores = cache.placement.ssd_restores.saturating_add(1);
     } else {

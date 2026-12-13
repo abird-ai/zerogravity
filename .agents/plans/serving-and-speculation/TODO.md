@@ -4,8 +4,8 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-Current selected work is tier-specific placement value after H8b;
-kernel optimization remains parked. Follow the ordered retention checklist.
+Current selected work is spill usefulness after H8c; kernel
+optimization remains parked. Follow the ordered retention checklist.
 
 
 <a id="current-priority--correctness-and-hardware-native-throughput"></a>
@@ -1002,10 +1002,16 @@ Retain the original failing generated-history comparison and
   same work, peak4704→4608 occupied pages; RAM0→2/SSD0→3 restores.
   Hot-short TTFT regression, no net memory claim. Nearby8 unchanged,
   all13 gates. Original defaults unchanged.
-- [ ] Next measure tier-specific placement value, actual marginal
-  backing and export/spill/restore economics; avoid wasted moves
-  and hot-short regressions while preserving survivor/fit authority.
-  Independent tier eviction/adaptation remain open.
+- [x] [H8c reuse-aware tier placement](../memory-and-streaming/evidence/ROCM_TIER_PLACEMENT_VALUE_2026-12-13.md):
+  actual reuse and singleton backing rank; reused RAM optional
+  spill refused. Eight actual ranking arms, original guards.
+  Rank-only58/58 rejected; refined144/144 exact,144 requests/six
+  lifetimes, mixed RAM2→5/SSD3→0, same work/peak4608, later F faster,
+  final GPU occupancy higher. Nearby8 work preserved; all13 gates.
+- [ ] Next measure spill usefulness across successive admissions,
+  actual unused transfers and marginal backing; preserve ownership,
+  survivor/fit and no future credit. Later repeated idle promotion,
+  independent tier eviction/adaptation open.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.

@@ -4,8 +4,8 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-Current selected work is tier-specific placement value after H8b;
-kernel optimization remains parked. Follow the ordered retention checklist.
+Current selected work is spill usefulness after H8c; kernel
+optimization remains parked. Follow the ordered retention checklist.
 
 Provenance commit: `6d74f76`.
 Scope: P03/P05/P07/P10/P12/P16.
@@ -109,8 +109,11 @@ gates.
 [H8b](evidence/ROCM_FULL_CACHE_PLACEMENT_2026-12-13.md) one-insertion survivors under FIFO/LRU,
 actual192 pages/one vector demoted, six exact restores. Both models
 144/144 exact, mixed6 peak4704→4608, off-tier reuse with hot-short
-TTFT cost; nearby8 unchanged. Next tier-specific placement value;
-serving owns order.
+TTFT cost; nearby8 unchanged.
+[H8c](evidence/ROCM_TIER_PLACEMENT_VALUE_2026-12-13.md) reuse and marginal backing rank, optional
+reused RAM spill veto. Eight actual ranking arms; rank-only58/58
+rejected, refined144/144 exact, same work/peak4608, RAM2→5/SSD3→0,
+final backing higher. Next spill usefulness; serving owns order.
 
 ### Elastic context and residency — 28 Nov
 

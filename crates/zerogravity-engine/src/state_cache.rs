@@ -77,7 +77,8 @@ struct PrefixEntry<U, T, K> {
     payload: Arc<T>,
     weight: usize,
     last_used: Option<Instant>,
-    // Only the protected recompute policy sets this on a successful reuse.
+    // Recompute protection, or actual reuse evidence for explicit cold
+    // tier placement. Neither is an authoritative physical pin.
     protected: bool,
 }
 
@@ -748,7 +749,37 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
         request: &[U],
         hit: &PrefixHit<T>,
     ) {
-        if self.policy == PrefixCachePolicy::Fifo && self.idle_timeout.is_none() {
+        self.record_reuse_inner(compatibility, request, hit, false);
+    }
+
+    /// The explicit tier route also remembers actual reuse, independently
+    /// of FIFO/LRU replacement order. The existing bounded entry owns this
+    /// evidence until eviction; it confers only an advisory movement rank.
+    pub fn record_placement_reuse(
+        &mut self,
+        compatibility: &PrefixCompatibility<K>,
+        request: &[U],
+        hit: &PrefixHit<T>,
+    ) {
+        self.record_reuse_inner(compatibility, request, hit, !self.policy.uses_replay_cost());
+    }
+
+    pub fn placement_reused(&self, payload: &Arc<T>) -> bool {
+        !self.policy.uses_replay_cost()
+            && self
+                .entries
+                .iter()
+                .any(|entry| entry.protected && Arc::ptr_eq(&entry.payload, payload))
+    }
+
+    fn record_reuse_inner(
+        &mut self,
+        compatibility: &PrefixCompatibility<K>,
+        request: &[U],
+        hit: &PrefixHit<T>,
+        placement: bool,
+    ) {
+        if self.policy == PrefixCachePolicy::Fifo && self.idle_timeout.is_none() && !placement {
             return;
         }
         self.expire_idle();
@@ -759,6 +790,9 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
                 && Arc::ptr_eq(&entry.payload, &hit.payload)
         }) {
             self.entries[index].last_used = self.idle_timeout.map(|_| Instant::now());
+            if placement {
+                self.entries[index].protected = true;
+            }
             if self.policy != PrefixCachePolicy::Fifo {
                 let mut entry = self.entries.remove(index).expect("retained prefix index");
                 if self.policy.protects_reuse() {
@@ -896,6 +930,45 @@ mod tests {
 
     fn compatibility(source: SourceIdentity, sharing: u64) -> PrefixCompatibility<SourceIdentity> {
         PrefixCompatibility::new(source, PrefixSharingScope::new(sharing).unwrap())
+    }
+
+    #[test]
+    fn tier_reuse_is_exact_and_independent_of_cold_order() {
+        let source = SourceIdentity::for_new_allocation().unwrap();
+        let key = compatibility(source, 20);
+        let foreign = compatibility(source, 21);
+        for policy in [PrefixCachePolicy::Fifo, PrefixCachePolicy::Lru] {
+            let mut cache = PrefixCache::with_policy(3, 16, policy).unwrap();
+            for token in 1..=3 {
+                cache
+                    .insert(key, Arc::from([token]), Arc::new(token), 1)
+                    .unwrap();
+            }
+            let hit = cache.lookup(&key, &[1]).unwrap();
+            assert!(!cache.placement_reused(&hit.payload));
+            cache.record_placement_reuse(&foreign, &[1], &hit);
+            assert!(!cache.placement_reused(&hit.payload));
+            cache.record_placement_reuse(&key, &[1], &hit);
+            assert!(cache.placement_reused(&hit.payload));
+            let order = cache.payloads().map(|p| **p).collect::<Vec<_>>();
+            assert_eq!(
+                order,
+                if policy == PrefixCachePolicy::Fifo {
+                    vec![1, 2, 3]
+                } else {
+                    vec![2, 3, 1]
+                }
+            );
+            let replacement = Arc::new(1);
+            assert!(cache.replace_payload(&hit.payload, replacement.clone()));
+            assert!(cache.placement_reused(&replacement));
+            assert!(!cache.placement_reused(&hit.payload));
+            let fresh = Arc::new(4);
+            cache.insert(key, Arc::from([4]), fresh.clone(), 1).unwrap();
+            cache.record_placement_reuse(&key, &[1], &hit);
+            assert!(!cache.placement_reused(&fresh));
+            assert!(!cache.placement_reused(&hit.payload));
+        }
     }
 
     #[test]

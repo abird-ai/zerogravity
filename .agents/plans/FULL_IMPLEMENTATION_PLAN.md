@@ -194,16 +194,20 @@ mixed full-cache no useful tier restores. No wider eviction/default.
 survivor-aware full-cache movement, one-insertion forecast without
 early eviction/credit. Actual restores, modest occupied reduction,
 local hot-short costs. Original defaults unchanged.
+[H8c](memory-and-streaming/evidence/ROCM_TIER_PLACEMENT_VALUE_2026-12-13.md) qualifies
+actual reuse and marginal backing rank, reused RAM spill veto;
+rank-only rejected, mixed disk restore eliminated, final GPU
+occupancy higher. Next spill usefulness; unchanged defaults.
 
 Deliver next in this order, retaining exact scope and separate policy
 and physical mechanisms:
 
-1. Measure tier-specific placement value and marginal backing.
-   H8b enables steady movement but hot-short restores and later
-   evictions expose transfer costs. Equal capacity and exact outputs.
-2. Qualify bounded independent tier placement/eviction only where
-   useful under original survivor, fit and ownership authority.
-   No speculative credit or second allocator.
+1. Measure spill usefulness across successive admissions and actual
+   transfer/replay/marginal backing costs; H8c LRU unused cold spill.
+   No speculative credit or additional owner.
+2. Qualify bounded independent tier placement/eviction and repeated
+   idle restore promotion only where measured useful. Preserve
+   survivor, physical fit, ownership, and original Ready.
 3. Further adaptive policies, demand/admission history and richer
    tier selection only for measured gaps. Keep negative evidence
    and defaults.

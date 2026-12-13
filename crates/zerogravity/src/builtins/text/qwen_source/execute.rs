@@ -395,7 +395,13 @@ fn restore_resident_prefix(
             .map_err(ServiceError::inference)?;
         state.feedback = None;
         if let Some(cache) = model.prefix_cache.lock().map_err(|_| poison())?.as_mut() {
-            cache.cache.record_reuse(&compatibility, prior, &hit);
+            if model.prefix_retention.host_mib != 0 {
+                cache
+                    .cache
+                    .record_placement_reuse(&compatibility, prior, &hit);
+            } else {
+                cache.cache.record_reuse(&compatibility, prior, &hit);
+            }
         }
         return Ok(hit.frontier);
     }

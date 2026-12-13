@@ -645,10 +645,7 @@ pub(in crate::builtins::text::qwen_source) async fn full_cache_survivors(
     let mut restored = vec![receiving.session];
     let lru = policy == crate::models::PrefixCachePolicy::Lru;
     demote_cold(model, &cancel).unwrap();
-    assert_eq!(
-        with_cache(model, |c| c.placement.ssd_spills),
-        u64::from(lru)
-    );
+    assert_eq!(with_cache(model, |c| c.placement.ssd_spills), 0);
     retain(5, roots.next().unwrap());
     assert!(roots.next().is_none());
     with_cache(model, |c| {
@@ -656,7 +653,7 @@ pub(in crate::builtins::text::qwen_source) async fn full_cache_survivors(
         if lru {
             assert!(matches!(
                 hit.unwrap().payload.as_ref(),
-                TextPrefixPayload::Ssd(_)
+                TextPrefixPayload::Host(_)
             ));
         } else {
             assert!(hit.is_none());
@@ -672,19 +669,134 @@ pub(in crate::builtins::text::qwen_source) async fn full_cache_survivors(
         restored.push(receiving.session);
     }
     with_cache(model, |c| {
-        assert_eq!(c.placement.restores, 1);
-        assert_eq!(c.placement.ssd_restores, u64::from(lru));
+        assert_eq!(c.placement.restores, 1 + u64::from(lru));
+        assert_eq!(c.placement.ssd_restores, 0);
         c.cache.clear();
         assert_eq!(c.ssd_store.as_ref().unwrap().reserved_bytes(), 0);
     });
     eprintln!(
-        "HIP_FULL_CACHE_PLACEMENT_PASS policy={} pages_reusable={} vectors=1 imminent_export_refused=true imminent_spill_skipped=true actual_admission_survived=true ram_restores=1 ssd_restores={} spills={}",
+        "HIP_FULL_CACHE_PLACEMENT_PASS policy={} pages_reusable={} vectors=1 imminent_export_refused=true imminent_spill_skipped=true actual_admission_survived=true reused_spill_skipped=true ram_restores={} ssd_restores=0 spills=0",
         policy.as_str(),
         before.0 - after.0,
-        u64::from(lru),
-        u64::from(lru)
+        1 + u64::from(lru)
     );
     restored
+}
+
+/// Actual competing survivors, with heterogeneous backing or host prices.
+/// The caller constructs original native payloads and checks restored state.
+pub(in crate::builtins::text::qwen_source) async fn placement_value(
+    model: &Arc<Model>,
+    ids: &[u32],
+    entries: [(usize, TextPrefixPayload); 4],
+    reused: Option<usize>,
+    expected: usize,
+    spill: bool,
+) -> ResidentTextSession {
+    use crate::models::PrefixCachePolicy;
+    let resident = model.resident().unwrap();
+    let identity = resident.state_identity().unwrap();
+    let scopes: Vec<_> = (0..entries.len())
+        .map(|_| PrefixSharingScope::fresh().unwrap())
+        .collect();
+    let key = |index: usize| PrefixCompatibility::new(identity, scopes[index]);
+    let cancel = AtomicBool::new(false);
+    let frontiers = entries.each_ref().map(|(frontier, _)| *frontier);
+    with_cache(model, |c| {
+        c.cache = TextPrefixCache::with_policy(4, 4 * model.max_context(), PrefixCachePolicy::Fifo)
+            .unwrap();
+    });
+    for (index, (frontier, payload)) in entries.into_iter().enumerate() {
+        insert(model, key(index), &ids[..frontier], Arc::new(payload));
+    }
+    if let Some(index) = reused {
+        let mut receiving = state(resident.session().await.unwrap());
+        assert_eq!(
+            SourceText::restore_idle_prefix(
+                model,
+                &mut receiving,
+                ids,
+                Some(scopes[index]),
+                &cancel
+            )
+            .unwrap(),
+            frontiers[index]
+        );
+        drop(receiving);
+        with_cache(model, |c| {
+            let hit = c.cache.lookup(&key(index), ids).unwrap();
+            assert!(c.cache.placement_reused(&hit.payload));
+        });
+    }
+    let before = occupied(&resident);
+    let publication = with_cache(model, |c| c.cache.publication());
+    // Both ordinary controls would select the first feasible cold
+    // survivor; the changed consumer must select by actual value.
+    if !spill {
+        with_cache(model, |c| {
+            let snapshots = c
+                .cache
+                .cold_admission_survivors(model.max_context())
+                .unwrap()
+                .map(|p| p.resident())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                resident.prefix_demotion_candidate(&snapshots).unwrap(),
+                Some(0)
+            );
+        });
+    }
+    let start = std::time::Instant::now();
+    demote_cold(model, &cancel).unwrap();
+    let move_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let after = occupied(&resident);
+    with_cache(model, |c| {
+        assert_eq!(c.cache.publication(), publication);
+        assert_eq!(c.cache.len(), 4);
+        for index in 0..4 {
+            let hit = c.cache.lookup(&key(index), ids).unwrap();
+            if spill {
+                assert_eq!(hit.payload.disk_bytes() != 0, index == expected);
+            } else {
+                assert_eq!(hit.payload.resident().is_none(), index == expected);
+            }
+        }
+        assert_eq!(c.placement.demotions, u64::from(!spill));
+        assert_eq!(c.placement.ssd_spills, u64::from(spill));
+    });
+    if spill {
+        assert_eq!(after, before);
+    } else {
+        // Independent 1024 root, unlike the longer shared candidate.
+        assert_eq!(before.0 - after.0, 96);
+        assert_eq!(before.1 - after.1, 1);
+    }
+    let mut receiving = state(resident.session().await.unwrap());
+    let start = std::time::Instant::now();
+    assert_eq!(
+        SourceText::restore_idle_prefix(
+            model,
+            &mut receiving,
+            ids,
+            Some(scopes[expected]),
+            &cancel
+        )
+        .unwrap(),
+        frontiers[expected]
+    );
+    let restore_ms = start.elapsed().as_secs_f64() * 1000.0;
+    with_cache(model, |c| {
+        c.cache.clear();
+        assert_eq!(c.ssd_store.as_ref().unwrap().reserved_bytes(), 0);
+    });
+    eprintln!(
+        "HIP_TIER_PLACEMENT_VALUE_PASS spill={spill} reused={reused:?} selected={} frontier={} pages_reusable={} vector_sets={} move_ms={move_ms:.3} restore_ms={restore_ms:.3}",
+        expected,
+        frontiers[expected],
+        before.0 - after.0,
+        before.1 - after.1
+    );
+    receiving.session
 }
 
 /// Nearby RAM admission can refuse; the original SSD fallback must not

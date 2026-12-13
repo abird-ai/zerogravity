@@ -503,12 +503,22 @@ work, peak4704→4608 occupied pages, RAM0→2/SSD0→3 restores.
 Hot-short TTFT cost; no net UMA claim. Nearby8 unchanged.
 All13 gates, original defaults.
 
-### Next — tier-specific placement value
+### H8c — reuse-aware tier placement, 13 Dec
 
-Measure actual marginal reusable backing versus export/spill/restore
-cost, repeated short-hot demand and later eviction of moved roots.
-Compare equal actual limits and original policies; select only
-useful bounded decisions. Preserve one-insertion survivor safety,
-native image/Ready, quota/free floor, idle SSD, selected idle RAM,
-pin/expiry/cancel and actual retirement. Independent replacement
-and wider adaptive/parked-state work remain open.
+[Measured scope](evidence/ROCM_TIER_PLACEMENT_VALUE_2026-12-13.md).
+Original reuse Boolean and singleton reusable backing rank, no
+logical order change. Optional SSD spill excludes reused RAM.
+Eight actual ranking arms and original guards. Rank-only58/58
+screen rejected; refined144/144 exact, same work/peak4608,
+RAM2→5/SSD3→0, later F faster with higher final GPU occupancy.
+Nearby8 work preserved, all13 final gates. Original defaults.
+
+### Next — spill usefulness
+
+Measure whether a spill enables a useful demotion across successive
+ordinary admissions; H8c LRU still writes one unused cold image.
+Actual physical marginal backing/replay/transfer, no speculative
+quota retirement or new owner. Keep survivor/Ready, original
+scope, quota/free floor, pin/expiry/cancel, idle SSD and selected
+idle-backed RAM. Later repeated idle restore promotion and
+independent tier eviction/adaptation remain open.

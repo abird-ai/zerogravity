@@ -1,7 +1,7 @@
 # Current performance baseline
 
-Reconciled 13 December 2026, latest accepted runtime: H8b survivor-aware
-full-cache placement, descended from `6efdb9f7`.
+Reconciled 13 December 2026, latest accepted runtime: H8c reuse-aware
+tier placement, descended from `570a8092`.
 This is the measured-result entrance, not a second handoff or priority
 queue. See the [current handoff](CURRENT_HANDOFF.md) and
 [full plan](../plans/FULL_IMPLEMENTATION_PLAN.md).
@@ -10,7 +10,22 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 Original BF16 Qwen3.5 0.8B/2B; exact scoped Reference64 canonical
 prefill and opt-in local tiers. Kernel campaign remains parked
-(`6a0bf4eb`). [H8b survivor-aware placement](../plans/memory-and-streaming/evidence/ROCM_FULL_CACHE_PLACEMENT_2026-12-13.md):
+(`6a0bf4eb`). [H8c reuse-aware placement](../plans/memory-and-streaming/evidence/ROCM_TIER_PLACEMENT_VALUE_2026-12-13.md):
+
+| Model/policy | Executed (equal) | Shift F TTFT old/new | Wall old/new |
+|---|---:|---:|---:|
+|0.8B lru|102237|51.799/32.48ms|80.570/80.356s|
+|0.8B fifo|118621|50.69/33.013ms|88.859/88.694s|
+|2B lru|101939|62.579/44.338ms|137.203/137.112s|
+|2B fifo|118323|62.949/45.01ms|149.547/149.289s|
+
+144/144 exact,144 new requests/six lifetimes. Mixed peak4608
+unchanged, RAM2→5/SSD3→0 restores, final resident backing higher.
+Rank-only58/58 negative retained, refined physical ranking and
+original guards pass. Nearby8 work preserved. All13 final gates.
+Next spill usefulness across successive admissions.
+
+Prior [H8b survivor-aware placement](../plans/memory-and-streaming/evidence/ROCM_FULL_CACHE_PLACEMENT_2026-12-13.md):
 
 | Model | Policy | Executed steps (old/new equal) | Wall old/new |
 |---|---|---:|---:|
@@ -24,7 +39,7 @@ full-cache arms,192 reusable pages/one vector, six restores exact.
 Mixed6 peak4704→4608 occupied pages, same allocated peak, final
 tiers6/0/0→4/1/1; actual RAM0→2 and SSD0→3 restores per arm.
 Short-hot restore TTFT regresses; no net memory or throughput claim.
-Nearby8 unchanged; all13 gates. Next tier-specific placement value.
+Nearby8 unchanged; all13 gates. H8c refines movement value.
 
 Prior [H8a tier economics and nearby RAM](../plans/memory-and-streaming/evidence/ROCM_NEARBY_RAM_RESTORE_2026-12-13.md):
 

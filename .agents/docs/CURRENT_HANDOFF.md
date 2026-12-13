@@ -1,8 +1,8 @@
 # ZeroGravity — current handoff
 
-Updated: 13 December 2026 (Singapore). Current source: signed H8b
-survivor-aware full-cache placement checkpoint containing this update,
-descended from H8a `6efdb9f7`.
+Updated: 13 December 2026 (Singapore). Current source: signed H8c
+reuse-aware tier placement checkpoint containing this update,
+descended from H8b `570a8092`.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -97,7 +97,7 @@ no foreign inference engine hidden behind native APIs.
 | Nov 24–28 | Shared closed-region/native provider, prepared physical bindings, state and completion foundations; UX-11D CLI/TUI/Web/serving exit accepted on qualified paths. Populated HIP, source and CUDA scopes remain separately bounded. |
 | Nov 29–Dec 3 | PS-F1/F2/F3 common programmable-service foundation accepted. SDK/native attachment, retained operations, authenticated CPU-region and checkpoint contracts; independent later MCP/transport/authoring/composition lanes. Desktop packaging/portability foundational checks delivered; defer further Windows/macOS parity. |
 | Dec 5–11 | Linux ROCm first: native rocBLAS/packed GDN, resident source upload, workspace, compact feedback, paged state, wider prefill/decode, ordered attention and measured scheduling/ownership improvements. Keep negative experiments and reusable dormant primitives. Actual matched workload baselines, 64K/80K positional fit and limited sustained generation; not complete model/context/concurrency parity. |
-| Dec 11–13 | User parked kernel optimization at `6a0bf4eb` and selected practical prefix reuse and retention. Resident stages 1–3 qualified in measured scope, then explicit RAM/SSD placements and conservative restore selection. H4 feasible SSD placement, H5–H7 resident replay-value policies and H8a nearby RAM restore and H8b survivor-aware placement accepted in measured scopes. |
+| Dec 11–13 | User parked kernel optimization at `6a0bf4eb` and selected practical prefix reuse and retention. Resident stages 1–3 qualified in measured scope, then explicit RAM/SSD placements and conservative restore selection. H4 feasible SSD placement, H5–H7 resident replay-value policies and H8a nearby RAM restore and H8b survivor-aware and H8c reuse-aware placement accepted in measured scopes. |
 
 Read the [Fabric transition acceptance](../plans/fabric-vnext-transition/TODO.md),
 [programmable-service TODO](../plans/programmable-service/TODO.md),
@@ -210,22 +210,32 @@ Accepted native HIP original BF16 Qwen3.5 0.8B/2B scopes:
   RAM restores0→2, SSD0→3; small F off-tier TTFT increases.
   Nearby8 unchanged; all13 gates. Original defaults unchanged.
 
-### Immediate next coherent unit — tier-specific placement value
+- [H8c reuse-aware placement](../plans/memory-and-streaming/evidence/ROCM_TIER_PLACEMENT_VALUE_2026-12-13.md):
+  existing reuse Boolean, exact successful restore only, cold
+  logical order unchanged. GPU rank by reuse/unique reusable bytes;
+  optional SSD spill excludes reused RAM, smallest sufficient
+  unrestored image. Eight physical ranking arms, original guards.
+  Rank-only58/58 screen rejected: extra LRU spill, same hot-F disk.
+  Refined144/144 exact,144 requests/six lifetimes, mixed work and
+  peak occupied4608 unchanged; RAM2→5/SSD3→0 restores, later F
+  faster; final occupied higher. Nearby8 work preserved; all13 gates.
 
-1. Measure actual marginal reusable backing versus transfer and
-   restore costs for H8b surviving candidates, especially repeated
-   short-hot F and one-off movements followed by later eviction.
-   Equal capacity, existing FIFO/LRU and resident-only controls.
-2. Qualify simple bounded value-aware placement/eviction only where
-   measured useful. Keep survivor/physical-fit/retirement authority,
-   original Ready, quota/free floor, pinning, expiry and idle-only
-   SSD/selected idle-backed RAM. Do not extend resident replay
-   scoring blindly across tiers or add a second allocator.
-3. Independent tier replacement, broader adaptive admission,
+### Immediate next coherent unit — spill usefulness
+
+1. Measure spill-only work that does not enable useful later
+   demotion/restore. H8c LRU still writes a cold image without a
+   disk hit. Consider conservative successive-admission survivor
+   feasibility, actual marginal backing and transfer cost. No
+   future physical credit or new allocator.
+2. Preserve exact ownership/Ready/expiry/quota/pins, one idle
+   transfer, selected idle RAM and original physical fit. Compare
+   H8b/H8c and original controls at equal admitted limits. Later
+   qualify repeated idle restore promotion where useful.
+3. Independent per-tier eviction, wider adaptive policies,
    contexts/models/backends and parked continuations remain open.
    Original defaults and kernel park remain.
 
-Use H8b report and current source; no duplicate handoff.
+Use H8c report and current source; no duplicate handoff.
 
 ## 5. Performance, correctness and remaining work
 
@@ -265,10 +275,11 @@ acquisition follows AGENTS.md, with standard configured trust.
 Transfer exact L5-authored bundles or owned overlays to execution hosts,
 not source edits or upstream push as transport.
 
-Last H8b validation: X2 tested exact L5 overlay on H8a `6efdb9f7`,
-reverted only owned overlay, returned to283406336B idle VRAM, empty
-KFD, busy0. All13 workspace phases passed; A1 untouched. Recheck
-current HEADs, ancestry, worktrees, identity, owners and resources first.
+Last H8c validation: X2 tested exact L5 refined overlay on H8b
+`570a8092`, reverted only owned overlay, returned to283406336B
+idle VRAM, busy0, empty KFD. All13 final-source phases passed.
+Rank-only gate intentionally stopped after six phases. A1 untouched.
+Recheck current HEADs, worktrees, identity, owners and resources.
 
 Use normal warmed main target, actual Nix environment when required,
 and private-network harness per AGENTS.md. Reuse valid exact-source

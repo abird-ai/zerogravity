@@ -258,6 +258,12 @@ cold entries required for one upcoming full-context insertion.
 The forecast reserves no physical backing or future quota, and
 publication rechecks the exact surviving entry. Later requests
 may still evict it. No live demotion or spill.
+Idle demotion prefers entries without actual successful reuse,
+then greater independently reusable backing, with cold order
+breaking ties. Optional SSD spill selects the smallest sufficient
+unrestored host image; an already reused RAM image is not spilled
+only to satisfy the soft resident target. Ordinary FIFO/LRU
+replacement and physical reclamation remain authoritative.
 
 SDK servers opt in with `ServerBuilder::prefix_cache(true)` and an API
 key. The older `prefix_sharing_scope(Some(key))` spelling remains an opt-in

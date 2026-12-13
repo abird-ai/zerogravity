@@ -27,7 +27,14 @@ pub(super) fn select_spill(
                 return None;
             };
             let bytes = image.payload_bytes();
-            (Arc::strong_count(p) == 1 && image.is_unique() && bytes as u64 <= disk_remaining)
+            // A proactive spill is optional. Keep a reused host image
+            // rather than add repeated disk reads just to meet a soft
+            // resident target. Actual semantic/physical eviction is
+            // unchanged and can still retire it.
+            (Arc::strong_count(p) == 1
+                && image.is_unique()
+                && !cache.cache.placement_reused(p)
+                && bytes as u64 <= disk_remaining)
                 .then_some((p, bytes))
         })
     };
@@ -35,7 +42,7 @@ pub(super) fn select_spill(
         return Ok(None);
     };
     let available = remaining.saturating_add(released);
-    // Price a single possible spill before selecting the cold resident.
+    // Price a single possible spill before selecting a useful resident.
     // An older image that cannot fit even after that spill must not hide
     // a later physically useful, feasible demotion. SSD retains metadata,
     // so only the original host payload bytes can become available.
@@ -53,7 +60,13 @@ pub(super) fn select_spill(
         })
         .collect::<Vec<_>>();
     let Some(index) = resident
-        .prefix_demotion_candidate(&snapshots)
+        .prefix_demotion_candidate_by_value(&snapshots, |index| {
+            cache
+                .cache
+                .payloads()
+                .nth(skip + index)
+                .is_some_and(|p| cache.cache.placement_reused(p))
+        })
         .map_err(ServiceError::inference)?
     else {
         return Ok(None);
@@ -62,12 +75,15 @@ pub(super) fn select_spill(
         .expect("selected original resident")
         .host_image_reserved_bytes()
         .map_err(ServiceError::inference)?;
-    Ok(spillable().find_map(|(p, bytes)| {
-        (remaining.saturating_add(bytes) >= needed).then(|| Spill {
+    // The eligible images have no observed reuse. Move the smallest
+    // sufficient payload, preserving cold order on equal prices.
+    Ok(spillable()
+        .filter(|(_, bytes)| remaining.saturating_add(*bytes) >= needed)
+        .min_by_key(|(_, bytes)| *bytes)
+        .map(|(p, _)| Spill {
             store: store.clone(),
             victim: p.clone(),
-        })
-    }))
+        }))
 }
 
 fn record_failure(model: &Model) -> Result<(), ServiceError> {
@@ -122,6 +138,7 @@ pub(super) fn publish_spill(
         cache.cache.expire_idle();
         if Arc::strong_count(&victim) != 2
             || !image.is_unique()
+            || cache.cache.placement_reused(&victim)
             || !survives_admission(model, &cache.cache, &victim)
         {
             return Ok(());

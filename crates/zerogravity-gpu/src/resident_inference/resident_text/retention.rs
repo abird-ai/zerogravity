@@ -196,6 +196,32 @@ impl ResidentTextModel {
         }))
     }
 
+    /// Advisory idle placement rank: prefer roots without actual reuse,
+    /// then greater independently reusable original backing. Do not count
+    /// shared pages unless removing this singleton really retires them.
+    /// Cold order breaks ties; physical ownership still decides retirement.
+    pub fn prefix_demotion_candidate_by_value(
+        &self,
+        snapshots: &[Option<&ResidentTextSnapshot>],
+        reused: impl Fn(usize) -> bool,
+    ) -> Result<Option<usize>> {
+        let gains = self.prefix_retirement_gains(snapshots)?;
+        let Some(pool) = self.paged_pool_snapshot()? else {
+            return Ok(None);
+        };
+        Ok((0..snapshots.len())
+            .filter_map(|index| {
+                let gain = gains[1 << index];
+                let bytes = gain
+                    .pages
+                    .saturating_mul(pool.page_bytes)
+                    .saturating_add(gain.vectors.saturating_mul(pool.vector_set_bytes));
+                (bytes != 0).then_some((reused(index), std::cmp::Reverse(bytes), index))
+            })
+            .min()
+            .map(|(_, _, index)| index))
+    }
+
     fn prefix_retirement_gains(
         &self,
         snapshots: &[Option<&ResidentTextSnapshot>],
