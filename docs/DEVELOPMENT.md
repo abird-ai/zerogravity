@@ -9,10 +9,51 @@ platform, model or release target.
 
 ## Install the CLI
 
-For one executable with the product UI, serving and platform backends,
-see [release installers](#release-installers). Until the first dev build
-is published, or to build the portable CPU CLI with the terminal and Web
-interfaces from source, use Git and the repository's Rust toolchain:
+### Quick install
+
+Run the command for your platform to install or update ZeroGravity.
+The default channel is **`dev`**.
+
+**Linux / macOS**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/abird-ai/zerogravity/main/install.sh | sh
+```
+
+**Windows PowerShell**
+
+```powershell
+irm https://raw.githubusercontent.com/abird-ai/zerogravity/main/install.ps1 | iex
+```
+
+The `main` in the URL selects the installer script, **not** the release channel.
+To choose a channel explicitly, download and review [install.sh](../install.sh)
+or [install.ps1](../install.ps1), then run:
+
+| Channel | What gets installed | Linux / macOS | Windows PowerShell |
+| --- | --- | --- | --- |
+| `dev` (default) | Latest tested build published from the `main` branch | `sh ./install.sh dev` | `.\install.ps1 -Channel dev` |
+| `main` | Latest stable release | `sh ./install.sh main` | `.\install.ps1 -Channel main` |
+
+For **stable** with the one-liners above, replace `| sh` with `| sh -s -- main`
+or set `$env:ZEROGRAVITY_CHANNEL = 'main'` in your PowerShell session.
+Until the first [stable release](https://github.com/abird-ai/zerogravity/releases),
+`main` stops with an error rather than installing `dev`. To pin a specific
+build, see [release installers](#release-installers).
+
+Both installers select the executable for your system, verify its SHA-256
+and reported version, and leave a matching installation unchanged. Add
+`~/.local/bin` to `PATH` if needed. No models or services are installed.
+
+### Run
+
+Run `zerogravity doctor` to check your runtimes, then follow the
+[Quick start](../README.md#quick-start) to run a local model or open the UI.
+
+### Build from source
+
+To build the portable CPU CLI with the terminal and Web interfaces, use
+Git and the repository's Rust toolchain:
 
 ```sh
 git clone https://github.com/abird-ai/zerogravity.git
@@ -434,34 +475,11 @@ gh run download "$RUN_ID" -R abird-ai/zerogravity -n zerogravity-binaries -D can
 
 ## Release installers
 
-Install or update from the newest published **dev** build of
-[abird-ai/zerogravity](https://github.com/abird-ai/zerogravity/releases).
-These commands execute the repository's installer; download and review
-[install.sh](../install.sh) or [install.ps1](../install.ps1) first if preferred.
+See [Quick install](#quick-install) for the `dev` and `main` commands.
+Both channels download published assets, never a private Actions artifact.
 
-Linux / macOS:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/abird-ai/zerogravity/main/install.sh | sh
-```
-
-Windows PowerShell:
-
-```powershell
-irm https://raw.githubusercontent.com/abird-ai/zerogravity/main/install.ps1 | iex
-```
-
-Both install one executable under `~/.local/bin` by default, verify its
-SHA-256 sidecar and reported version, and leave matching installs alone.
-No service or model is installed. Add the directory to PATH if necessary.
-The installer downloads **published assets**, never an untested branch
-binary or a private Actions artifact.
-
-- **Stable:** replace `| sh` with `| sh -s -- main`, or run
-  `.\install.ps1 -Channel main`. Until the first stable release, this
-  fails rather than substituting dev.
-- **Pin:** pass a published version or `dev-<40 hex digits>` instead
-  of `main`, or use `.\install.ps1 -Version <tag>`. Each release's notes
+- **Pin:** use `sh ./install.sh <tag>` or `.\install.ps1 -Version <tag>`
+  with a published version or `dev-<40 hex digits>`. Each release's notes
   include a command pinning both the script and binary. Dev discovery
   uses the public GitHub Releases API; pinning avoids that API request.
 - **Environment:** `ZEROGRAVITY_CHANNEL=dev|main`. An explicit
