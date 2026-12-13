@@ -3,6 +3,7 @@
 // batch_quant_projection, batch_quant_qualification, q4_q8 and q4.
 pub(crate) mod activation;
 pub(crate) mod activation_fused;
+pub(crate) mod affine_k;
 pub(crate) mod batch_projection;
 #[cfg(feature = "qualification")]
 pub(crate) mod batch_qualification;
@@ -12,3 +13,19 @@ pub(crate) mod q4_0;
 pub(crate) mod q4_1;
 pub(crate) mod q6_k;
 pub(crate) mod q8_0;
+
+pub(crate) fn is_gfx1151(client: &cubecl::client::Client) -> bool {
+    #[cfg(all(feature = "hip", target_os = "linux"))]
+    {
+        client.service_id().service
+            == std::any::TypeId::of::<
+                <cubecl::hip::HipRuntime as cubecl_runtime::runtime::Runtime>::Server,
+            >()
+            && client.properties().identity.fingerprint == "hip-kernel_gfx1151"
+    }
+    #[cfg(not(all(feature = "hip", target_os = "linux")))]
+    {
+        let _ = client;
+        false
+    }
+}

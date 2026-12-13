@@ -32,14 +32,14 @@ use zerogravity_core::accelerator::{
         TensorView, ValueId,
     },
 };
-use zerogravity_core::encoding::StoredTensorEncoding;
+use zerogravity_core::encoding::{QuantScheme, StoredTensorEncoding};
 use zerogravity_core::source::TensorSource;
 #[cfg(all(test, feature = "qualification"))]
 use zerogravity_model_qwen35::LoadedQwenModel;
 
 const SCRATCH_SLOTS: usize = 12;
 
-/// Wider HIP GGUF is diagnostic pending CPU agreement. Require whole
+/// Wider HIP GGUF is diagnostic pending full-context qualification. Require whole
 /// value-padding tiles and stay in the exact softmax reciprocal domain.
 pub fn hip_gguf_qualification_context(capacity: usize) -> bool {
     cfg!(all(
@@ -1087,39 +1087,6 @@ impl ResidentProgram {
                     None
                 };
                 tensor.validate_source(model)?;
-                if matches!(node.operation, PlanOperation::Project { .. })
-                    && projected.insert(tensor.name.clone())
-                {
-                    let block = if tensor.kind
-                        == StoredTensorEncoding::Quantized(
-                            zerogravity_core::encoding::QuantScheme::Q6K,
-                        ) {
-                        256
-                    } else {
-                        32
-                    };
-                    if tensor.kind
-                        != StoredTensorEncoding::Scalar(
-                            zerogravity_core::encoding::ScalarDType::F32,
-                        )
-                    {
-                        source_bytes = checked_sum([
-                            source_bytes,
-                            bytes(
-                                (tensor.columns / block) * tensor.rows,
-                                if tensor.kind
-                                    == StoredTensorEncoding::Quantized(
-                                        zerogravity_core::encoding::QuantScheme::Q4_1,
-                                    )
-                                {
-                                    8
-                                } else {
-                                    4
-                                },
-                            )?,
-                        ])?;
-                    }
-                }
                 if let Some(prior) = seen.get(&tensor.name) {
                     if prior != tensor {
                         return Err(Error::State(
@@ -1225,6 +1192,10 @@ impl ResidentProgram {
                         ) =>
                 {
                     let l = ActivationLayout::new(tensor.kind, tensor.columns, tensor.rows)?;
+                    if projected.insert(tensor.name.clone()) {
+                        let factors = bytes(l.composite_count, if l.with_bias { 8 } else { 4 })?;
+                        source_bytes = checked_sum([source_bytes, factors])?;
+                    }
                     status_bytes = checked_sum([status_bytes, (l.blocks + l.rows) * 4])?;
                     vec![
                         l.blocks * 16,
@@ -1434,6 +1405,24 @@ impl ResidentProgram {
         })
     }
 
+    pub(crate) fn ensure_source_capability(client: &Client, plan: &ForwardPlan) -> Result<()> {
+        if !crate::quantization::is_gfx1151(client) {
+            for node in plan.nodes() {
+                if let PlanOperation::Project { tensor } = &node.operation
+                    && matches!(
+                        tensor.kind,
+                        StoredTensorEncoding::Quantized(QuantScheme::Q4K | QuantScheme::Q5K)
+                    )
+                {
+                    return Err(Error::Unsupported(
+                        "resident affine K projections require Linux HIP gfx1151".into(),
+                    ));
+                }
+            }
+        }
+        Self::ensure_capability(client)
+    }
+
     /// Check the complete resident shader profile before physical submission.
     pub fn ensure_capability(client: &Client) -> Result<()> {
         source_accumulation::ensure_capability(client, SourceAccumulation::WideF64)?;
@@ -1470,7 +1459,7 @@ impl ResidentProgram {
     ) -> Result<Self> {
         let plan = plan.into();
         let preflight = Self::preflight(model.as_ref(), &plan)?;
-        Self::ensure_capability(client)?;
+        Self::ensure_source_capability(client, &plan)?;
         let mut allocation = ProgramAllocator {
             client,
             allocate: &mut allocate,
@@ -2834,6 +2823,21 @@ impl ResidentProgram {
                             true,
                         ),
                         StoredTensorEncoding::Quantized(
+                            scheme @ (QuantScheme::Q4K | QuantScheme::Q5K),
+                        ) => crate::quantization::affine_k::affine_k_q8_k_gemv::launch_unchecked(
+                            client,
+                            grid(tensor.rows),
+                            threads(),
+                            arg(&t.packed, t.elements),
+                            arg(&dynamic.scales, l.composite_count),
+                            arg(&dynamic.offsets, l.composite_count),
+                            arg(&dynamic.codes, l.columns),
+                            arg(&out.handle, tensor.rows),
+                            l.blocks,
+                            tensor.rows,
+                            scheme == QuantScheme::Q5K,
+                        ),
+                        StoredTensorEncoding::Quantized(
                             zerogravity_core::encoding::QuantScheme::Q6K,
                         ) => crate::quantization::q6_k::q6_k_q8_k_gemv::launch_unchecked(
                             client,
@@ -3945,10 +3949,11 @@ mod tests {
     #[ignore = "requires both existing trained checkpoints; metadata only, no GPU or token math"]
     fn real_source_preflight_counts_tied_embedding_once_and_all_private_domains() {
         let cache = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/models");
-        for name in ["qwen35-0.8b", "qwen35-2b"] {
-            let dir = cache.join(name);
-            let model =
-                LoadedQwenModel::open(&dir.join("model.gguf"), &dir.join("config.json")).unwrap();
+        let originals =
+            ["qwen35-0.8b", "qwen35-2b"].map(|name| (name, cache.join(name).join("model.gguf")));
+        let extra = std::env::var_os("ZEROGRAVITY_TEST_GGUF").map(|p| ("extra", p.into()));
+        for (name, path) in originals.into_iter().chain(extra) {
+            let model = LoadedQwenModel::open(&path, &path.with_file_name("config.json")).unwrap();
             for cap in [256, 512] {
                 for logits in [false, true] {
                     let plan = model.forward_plan(cap, logits, false).unwrap();
@@ -4020,26 +4025,14 @@ mod tests {
                                     zerogravity_core::encoding::ScalarDType::F32,
                                 )
                         {
-                            source += t.rows
-                                * (t.columns
-                                    / if t.kind
-                                        == StoredTensorEncoding::Quantized(
-                                            zerogravity_core::encoding::QuantScheme::Q6K,
-                                        )
-                                    {
-                                        256
-                                    } else {
-                                        32
-                                    })
-                                * if t.kind
-                                    == StoredTensorEncoding::Quantized(
-                                        zerogravity_core::encoding::QuantScheme::Q4_1,
-                                    )
-                                {
-                                    8
-                                } else {
-                                    4
-                                };
+                            let factor_bytes = match t.kind {
+                                StoredTensorEncoding::Quantized(
+                                    QuantScheme::Q4_1 | QuantScheme::Q4K | QuantScheme::Q5K,
+                                ) => 8,
+                                _ => 4,
+                            };
+                            source +=
+                                t.rows * (t.columns / t.kind.block().0 as usize) * factor_bytes;
                         }
                     }
                     source += plan

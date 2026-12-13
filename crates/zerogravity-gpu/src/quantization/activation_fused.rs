@@ -8,6 +8,7 @@ use crate::quantization::activation::{ActivationLayout, PARAMETER_WORDS};
 use crate::source_float::{round_source, widen_source};
 use cubecl::{client::Client, prelude::*, server::Handle};
 use cubecl_common::device::ServiceId;
+#[cfg(test)]
 use zerogravity_core::encoding::StoredTensorEncoding;
 use zerogravity_core::{Error, Result};
 
@@ -52,16 +53,7 @@ fn is_cuda_server(service: std::any::TypeId) -> bool {
 // Only activation preparation is shared. The other CUDA lowerings keep
 // their own service checks.
 fn selected(client: &Client) -> bool {
-    #[cfg(all(feature = "hip", target_os = "linux"))]
-    if client.service_id().service
-        == std::any::TypeId::of::<
-            <cubecl::hip::HipRuntime as cubecl_runtime::runtime::Runtime>::Server,
-        >()
-        && client.properties().identity.fingerprint == "hip-kernel_gfx1151"
-    {
-        return true;
-    }
-    is_cuda_service(client)
+    super::is_gfx1151(client) || is_cuda_service(client)
 }
 
 /// Check cold hardware eligibility before the owner's first initialization.
@@ -170,28 +162,10 @@ impl PreparedBlocks {
 }
 
 fn geometry(layout: &ActivationLayout, batch: usize) -> Result<Geometry> {
-    if ![1, 2, 4, 8].contains(&batch) || (layout.signed_scale && layout.with_bias) {
-        return Err(Error::Malformed(
-            "fused activation batch/codec layout".into(),
-        ));
+    if ![1, 2, 4, 8].contains(&batch) {
+        return Err(Error::Malformed("fused activation batch size".into()));
     }
-    let kind = if layout.signed_scale {
-        StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q6K)
-    } else if layout.with_bias {
-        StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_1)
-    } else {
-        StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q8_0)
-    };
-    let expected = ActivationLayout::new(kind, layout.columns, layout.rows)?;
-    if layout.block_width != expected.block_width
-        || layout.blocks != expected.blocks
-        || layout.composite_count != expected.composite_count
-        || layout.workspace_bytes != expected.workspace_bytes
-    {
-        return Err(Error::Malformed(
-            "fused activation noncanonical layout".into(),
-        ));
-    }
+    layout.validate()?;
     let count = |n: usize| {
         n.checked_mul(batch)
             .filter(|&n| u32::try_from(n).is_ok() && n.checked_mul(4).is_some())
@@ -413,6 +387,8 @@ mod tests {
             StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_0),
             StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_1),
             StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q8_0),
+            StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4K),
+            StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q5K),
             StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q6K),
         ] {
             for batch in [1, 2, 4, 8] {

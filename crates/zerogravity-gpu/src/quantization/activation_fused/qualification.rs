@@ -295,6 +295,7 @@ fn launch_composites(
                 l.blocks,
                 l.rows,
                 l.with_bias,
+                l.signed_scale,
             );
         }
     }

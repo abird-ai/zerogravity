@@ -10,7 +10,6 @@ use crate::quantization::activation_fused::{BlockBindings, PreparedBlocks};
 use cubecl::{client::Client, prelude::*, server::Handle};
 use zerogravity_core::Error;
 use zerogravity_core::Result;
-use zerogravity_core::encoding::StoredTensorEncoding;
 
 /// Ten original handles: input/static metadata and seven quant work buffers.
 /// Source bytes and final GEMV output are separately owned by the caller.
@@ -30,37 +29,10 @@ pub(crate) struct DeviceActivation {
 }
 
 impl DeviceActivation {
-    /// Check public layout fields against their canonical source geometry.
-    /// This is metadata validation only, with no activation arithmetic.
-    fn validate_layout(layout: &ActivationLayout) -> Result<()> {
-        let kind = if layout.signed_scale {
-            if layout.with_bias {
-                return Err(Error::Malformed("Q8_K has no bias sum".into()));
-            }
-            StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q6K)
-        } else if layout.with_bias {
-            StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_1)
-        } else {
-            // Q4_0 and Q8_0 have identical activation layouts.
-            StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q8_0)
-        };
-        let expected = ActivationLayout::new(kind, layout.columns, layout.rows)?;
-        if layout.block_width != expected.block_width
-            || layout.blocks != expected.blocks
-            || layout.composite_count != expected.composite_count
-            || layout.workspace_bytes != expected.workspace_bytes
-        {
-            return Err(Error::Malformed(
-                "device activation layout differs from source geometry".into(),
-            ));
-        }
-        Ok(())
-    }
-
     /// Includes input, source scales, actual/dummy biases and all seven
     /// workspace buffers. Excludes compressed source and final GEMV output.
     pub fn admission_bytes(layout: &ActivationLayout) -> Result<usize> {
-        Self::validate_layout(layout)?;
+        layout.validate()?;
         layout
             .workspace_bytes
             .checked_add(Self::upload_bytes(layout)?)
@@ -71,7 +43,7 @@ impl DeviceActivation {
     /// This differs from admitted bytes because device work buffers start
     /// empty and are filled by the source kernels, never uploaded as answers.
     pub fn upload_bytes(layout: &ActivationLayout) -> Result<usize> {
-        Self::validate_layout(layout)?;
+        layout.validate()?;
         let bias_words = if layout.with_bias {
             layout.composite_count
         } else {
@@ -88,7 +60,7 @@ impl DeviceActivation {
     /// Both GPU-written status buffers must be physically read back along
     /// with the real matrix output before any Completed/Ready publication.
     pub fn status_bytes(layout: &ActivationLayout) -> Result<usize> {
-        Self::validate_layout(layout)?;
+        layout.validate()?;
         layout
             .blocks
             .checked_add(layout.rows)
@@ -105,7 +77,7 @@ impl DeviceActivation {
         weight_scales: &[f32],
         biases: &[f32],
     ) -> Result<()> {
-        Self::validate_layout(layout)?;
+        layout.validate()?;
         if input.len() != layout.columns
             || input.iter().any(|x| !x.is_finite())
             || weight_scales.len() != layout.composite_count
@@ -173,7 +145,7 @@ impl DeviceActivation {
         biases: Handle,
         workspace: [Handle; 7],
     ) -> Result<Self> {
-        Self::validate_layout(layout)?;
+        layout.validate()?;
         let [
             parameters,
             scaled,
@@ -379,6 +351,7 @@ impl DeviceActivation {
                 layout.blocks,
                 layout.rows,
                 layout.with_bias,
+                layout.signed_scale,
             );
             dispatches += 1;
         }

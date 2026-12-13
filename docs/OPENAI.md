@@ -26,9 +26,10 @@ zerogravity serve --model local=./Qwen3.5-0.8B-Q8_0.gguf \
 ```
 
 This resident GPU GGUF route requires a 512-token context, including
-room for output. Tested on gfx1151 with Q8_0 and mixed Q4_0 with a
-Q8_0 embedding and tied head. This does not enable general GPU `run`
-or Q4_K_M serving.
+room for output. On Linux gfx1151 the same command also works with
+`Qwen3.5-0.8B-Q4_K_M.gguf` (Q4_K/Q5_K projections, Q6_K embedding
+and tied head) and the mixed Q4_0 file with a Q8_0 embedding and head.
+This does not enable general GPU `run`.
 
 The same runtime can be embedded through the Rust SDK's
 `Runtime::server()` / `serving::ServerBuilder`. The CLI, SDK and local

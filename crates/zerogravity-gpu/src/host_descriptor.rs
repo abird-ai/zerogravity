@@ -8,7 +8,7 @@ use zerogravity_artifacts::codecs::{f16_to_f32, f32_to_f16_rne};
 use zerogravity_core::Error;
 use zerogravity_core::Result;
 use zerogravity_core::accelerator::MatVecRegion;
-use zerogravity_core::encoding::StoredTensorEncoding;
+use zerogravity_core::encoding::{QuantScheme, StoredTensorEncoding};
 use zerogravity_core::placement::PreparedTensorLayout;
 
 pub struct StaticSource {
@@ -51,17 +51,15 @@ impl StaticSource {
                     .checked_mul(region.columns / 2)
                     .ok_or_else(|| Error::Limit("Q4_0 GPU buffer size overflow".into()))
             }
-            StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_1)
-            | StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q8_0)
-            | StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q6K)
+            StoredTensorEncoding::Quantized(
+                QuantScheme::Q4_1
+                | QuantScheme::Q8_0
+                | QuantScheme::Q4K
+                | QuantScheme::Q5K
+                | QuantScheme::Q6K,
+            )
             | StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::F32) => {
-                let block = if region.kind
-                    == StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q6K)
-                {
-                    256
-                } else {
-                    32
-                };
+                let block = (region.kind.block().0 as usize).max(32);
                 if !region.columns.is_multiple_of(block) {
                     return Err(Error::Unsupported(
                         "GPU source vector alignment invalid".into(),
@@ -81,13 +79,7 @@ impl StaticSource {
         if layout.byte_len()? != region.packed_weights.len() {
             return Err(Error::Malformed("GPU source weight length mismatch".into()));
         }
-        let block_width = if region.kind
-            == StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q6K)
-        {
-            256
-        } else {
-            32
-        };
+        let block_width = (region.kind.block().0 as usize).max(32);
         let blocks = region.columns / block_width;
         let count = blocks
             .checked_mul(region.rows)
@@ -101,15 +93,13 @@ impl StaticSource {
                 count
             },
         );
-        let mut biases = Vec::with_capacity(
-            if region.kind
-                == StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_1)
-            {
-                count
-            } else {
-                0
-            },
+        let has_bias = matches!(
+            region.kind,
+            StoredTensorEncoding::Quantized(
+                QuantScheme::Q4_1 | QuantScheme::Q4K | QuantScheme::Q5K
+            )
         );
+        let mut biases = Vec::with_capacity(if has_bias { count } else { 0 });
         let mut gpu = Vec::with_capacity(gpu_bytes);
         if region.kind == StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::F32)
         {
@@ -120,21 +110,7 @@ impl StaticSource {
             }
             gpu.extend_from_slice(region.packed_weights);
         } else {
-            let physical = match region.kind {
-                StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_0) => {
-                    18
-                }
-                StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_1) => {
-                    20
-                }
-                StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q8_0) => {
-                    34
-                }
-                StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q6K) => {
-                    210
-                }
-                _ => unreachable!("admitted source format"),
-            };
+            let physical = region.kind.block().1 as usize;
             for chunk in region.packed_weights.chunks_exact(physical) {
                 let scale = if region.kind
                     == StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q6K)
@@ -147,11 +123,7 @@ impl StaticSource {
                     return Err(Error::Malformed("GPU source scale nonfinite".into()));
                 }
                 scales.push(scale);
-                if region.kind
-                    == StoredTensorEncoding::Quantized(
-                        zerogravity_core::encoding::QuantScheme::Q4_1,
-                    )
-                {
+                if has_bias {
                     let bias = f16_to_f32(u16::from_le_bytes([chunk[2], chunk[3]]));
                     if !bias.is_finite() {
                         return Err(Error::Malformed("GPU source bias nonfinite".into()));
@@ -231,6 +203,14 @@ impl StaticSource {
     }
 
     pub fn dynamic(&self, activation: &[f32]) -> Result<DynamicStep> {
+        if matches!(
+            self.kind,
+            StoredTensorEncoding::Quantized(QuantScheme::Q4K | QuantScheme::Q5K)
+        ) {
+            return Err(Error::Unsupported(
+                "affine K requires resident device preparation".into(),
+            ));
+        }
         if activation.len() != self.cols || !activation.iter().all(|v| v.is_finite()) {
             return Err(Error::Malformed(
                 "GPU live activation geometry/finite mismatch".into(),
@@ -460,6 +440,20 @@ mod layout_tests {
                 0,
             ),
             (
+                StoredTensorEncoding::Quantized(QuantScheme::Q4K),
+                256,
+                2,
+                144,
+                0,
+            ),
+            (
+                StoredTensorEncoding::Quantized(QuantScheme::Q5K),
+                256,
+                2,
+                176,
+                0,
+            ),
+            (
                 StoredTensorEncoding::Quantized(QuantScheme::Q6K),
                 256,
                 2,
@@ -470,6 +464,12 @@ mod layout_tests {
             let mut packed = vec![0u8; block_bytes * rows];
             for block in packed.chunks_exact_mut(block_bytes) {
                 block[scale_offset..scale_offset + 2].copy_from_slice(&0x3800u16.to_le_bytes());
+                if matches!(
+                    kind,
+                    StoredTensorEncoding::Quantized(QuantScheme::Q4K | QuantScheme::Q5K)
+                ) {
+                    block[2..4].copy_from_slice(&0x3400u16.to_le_bytes());
+                }
             }
             let input = vec![0.0; columns];
             let region = MatVecRegion {
@@ -491,6 +491,25 @@ mod layout_tests {
                 assert_eq!(bytes, packed);
             }
             assert_eq!(descriptor.gpu_bytes, bytes.len());
+            if matches!(
+                kind,
+                StoredTensorEncoding::Quantized(QuantScheme::Q4K | QuantScheme::Q5K)
+            ) {
+                assert_eq!(descriptor.biases(), &[0.25, 0.25]);
+                assert!(descriptor.dynamic(&input).is_err());
+                let step = descriptor.dynamic_device(&input).unwrap();
+                assert_eq!(step.layout.blocks, 1);
+                assert!(step.layout.signed_scale && step.layout.with_bias);
+                let mut invalid = packed.clone();
+                invalid[block_bytes + 2..block_bytes + 4].copy_from_slice(&0x7c00u16.to_le_bytes());
+                assert!(matches!(
+                    StaticSource::from_region(MatVecRegion {
+                        packed_weights: &invalid,
+                        ..region
+                    }),
+                    Err(Error::Malformed(_))
+                ));
+            }
             assert!(matches!(
                 StaticSource::from_region(MatVecRegion {
                     packed_weights: &packed[..packed.len() - 1],
@@ -516,8 +535,8 @@ mod layout_tests {
         assert!(descriptor.weight_scales.is_empty());
     }
     #[test]
-    fn known_q4k_pairing_and_layout_do_not_grant_a_gpu_implementation() {
-        let kind = StoredTensorEncoding::Quantized(QuantScheme::Q4K);
+    fn known_q3k_pairing_and_layout_do_not_grant_a_gpu_implementation() {
+        let kind = StoredTensorEncoding::Quantized(QuantScheme::Q3K);
         assert_eq!(
             zerogravity_core::numerics::ProjectionContract::Source
                 .activation(kind)
@@ -529,9 +548,9 @@ mod layout_tests {
                 .unwrap()
                 .byte_len()
                 .unwrap(),
-            144
+            110
         );
-        let packed = [0u8; 144];
+        let packed = [0u8; 110];
         let input = [0.0; 256];
         let region = MatVecRegion {
             source_identity: SourceIdentity::for_new_allocation().unwrap(),

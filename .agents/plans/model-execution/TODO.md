@@ -22,13 +22,16 @@ recurrence and device holds remain in force.
 - [ ] Wider product contexts: keep ordinary GGUF at 512 pending full
   upper-bound prompts, more sources and independent quality checks.
   Qualification-only HIP buffers reach 4096; this is not prompt coverage.
-- [ ] [Q4_K_M on ROCm](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  bind Q4_K and Q5_K without changing existing Q6_K/Q8_0 numerics.
-  Verified [0.8B source](evidence/CPU_QWEN_K_BLOCKS_Q8_AND_FP8_2026-12-13.md):
-  98 Q4_K; Q5_K on all 18 QKV and 18 SSM output weights; Q6_K on the
-  tied embedding/head, 12 FFN down and four V; Q8_0 on 36 SSM alpha/beta.
-  Reuse signed Q8_K preparation, not Q4_1's Q8_1 sum. Budget both factors
-  (14,090,240 bytes if retaining two F32s per Q4_K/Q5_K block).
+- [x] [Q4_K_M on X2](evidence/ROCM_AFFINE_K_2026-12-14.md): original 0.8B
+  Q4_K/Q5_K projections × signed Q8_K, existing Q6_K/Q8_0.
+  Both factors charged. Short, Everyday and Standard: 11 responses,
+  419 IDs exact vs CPU including controls. All logits, observed layers
+  and 42 domains exact at 27 Standard histories. Replay, retirement and
+  all 13 workspace gates passed. Faster llama.cpp HIP continuations differ.
+- [ ] [Next ROCm mixes](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
+  Q2_K needs Q3_K alongside Q4_K/Q6_K on the existing CPU diagnostic.
+  Then Q1/Q2, IQ and ternary. Recreated diagnostics are not independent
+  checkpoint quality evidence.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.

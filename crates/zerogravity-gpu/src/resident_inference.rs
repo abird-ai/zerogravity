@@ -1163,7 +1163,7 @@ impl ResidentModel {
         };
         let service =
             physical.attach_model(ResidentSource::Tensor(model.clone()), owner, provider_cap)?;
-        ResidentProgram::ensure_capability(service.client())?;
+        ResidentProgram::ensure_source_capability(service.client(), &plan)?;
         let ticket = service.queue().submit(
             service.budget(),
             service.owner().clone(),

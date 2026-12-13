@@ -3,7 +3,8 @@
 //! H14 is source-bit qualified on AMD/NVIDIA Vulkan. This module does not submit work,
 //! admit memory, perform readbacks, publish state or provide a CPU fallback.
 //! Its seven source-rounded stages consume resident activations and immutable
-//! source scales/biases, producing the SAME layout as `host_descriptor::dynamic`.
+//! source scales/biases. Affine K minimum factors use the Q8_K scale,
+//! not the half-rounded Q8_1 sum.
 //! Q8_K may omit the two sum-only stages. Every dependent stage must be a
 //! separate physical dispatch; no host-calculated dynamic scale/code is input.
 //!
@@ -15,7 +16,7 @@ use crate::source_float::{round_source, widen_source};
 use cubecl::prelude::*;
 use zerogravity_core::Error;
 use zerogravity_core::Result;
-use zerogravity_core::encoding::StoredTensorEncoding;
+use zerogravity_core::encoding::{QuantScheme, StoredTensorEncoding};
 use zerogravity_core::numerics::{ActivationEncoding, ProjectionContract};
 
 /// Parameter words for each source activation block: inverse, unrounded d,
@@ -28,7 +29,7 @@ pub(crate) const COMPOSITE_NONFINITE: u32 = 8;
 
 /// Bounded host metadata only. All actual allocations must be included in the
 /// caller's existing physical reservation/retention and completion receipts.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ActivationLayout {
     pub columns: usize,
     pub rows: usize,
@@ -36,6 +37,7 @@ pub(crate) struct ActivationLayout {
     pub blocks: usize,
     pub composite_count: usize,
     pub signed_scale: bool,
+    /// Second composite per block: Q4_1 offset or affine K minimum factor.
     pub with_bias: bool,
     /// Includes parameters, scaled inputs, codes, both status arrays and full
     /// composite output buffers. Excludes resident input/static source buffers.
@@ -45,29 +47,50 @@ pub(crate) struct ActivationLayout {
 
 impl ActivationLayout {
     pub fn new(kind: StoredTensorEncoding, columns: usize, rows: usize) -> Result<Self> {
-        // Existing implementation guard, independent of a known codec pairing.
-        if !matches!(
-            kind,
-            StoredTensorEncoding::Quantized(
-                zerogravity_core::encoding::QuantScheme::Q4_0
-                    | zerogravity_core::encoding::QuantScheme::Q4_1
-                    | zerogravity_core::encoding::QuantScheme::Q8_0
-                    | zerogravity_core::encoding::QuantScheme::Q6K
-            )
-        ) {
+        let StoredTensorEncoding::Quantized(
+            scheme @ (QuantScheme::Q4_0
+            | QuantScheme::Q4_1
+            | QuantScheme::Q8_0
+            | QuantScheme::Q4K
+            | QuantScheme::Q5K
+            | QuantScheme::Q6K),
+        ) = kind
+        else {
             return Err(Error::Unsupported(
-                "device activation encoding is Q8_0/Q8_1/Q8_K only".into(),
+                "device activation codec unavailable".into(),
+            ));
+        };
+        let (signed_scale, with_bias) = match ProjectionContract::Source.activation(kind)? {
+            ActivationEncoding::GgmlQ8_0 => (false, false),
+            ActivationEncoding::GgmlQ8_1 => (false, true),
+            ActivationEncoding::GgmlQ8K => {
+                (true, matches!(scheme, QuantScheme::Q4K | QuantScheme::Q5K))
+            }
+            ActivationEncoding::Scalar(_) => {
+                unreachable!("quantized source implementation checked")
+            }
+        };
+        let layout = Self::geometry(columns, rows, signed_scale, with_bias)?;
+        // K kernels address the original tensor in bytes, not just block IDs.
+        if signed_scale && layout.composite_count > u32::MAX as usize / kind.block().1 as usize {
+            return Err(Error::Limit(
+                "packed K weights exceed shader index domain".into(),
             ));
         }
-        let (block_width, signed_scale, with_bias) =
-            match ProjectionContract::Source.activation(kind)? {
-                ActivationEncoding::GgmlQ8_0 => (32, false, false),
-                ActivationEncoding::GgmlQ8_1 => (32, false, true),
-                ActivationEncoding::GgmlQ8K => (256, true, false),
-                ActivationEncoding::Scalar(_) => {
-                    unreachable!("quantized source implementation checked")
-                }
-            };
+        Ok(layout)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if *self != Self::geometry(self.columns, self.rows, self.signed_scale, self.with_bias)? {
+            return Err(Error::Malformed(
+                "device activation layout differs from source geometry".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn geometry(columns: usize, rows: usize, signed_scale: bool, with_bias: bool) -> Result<Self> {
+        let block_width = if signed_scale { 256 } else { 32 };
         if rows == 0
             || columns == 0
             || !columns.is_multiple_of(block_width)
@@ -439,7 +462,7 @@ pub(crate) fn sum_halves(
 }
 
 /// Launch 7: materialize existing per-source-block F32 composite scales and
-/// optional Q4_1 offsets from IMMUTABLE static arrays. One invocation per row
+/// optional offsets from immutable static arrays. One invocation per row
 /// emits one status, avoiding unchecked atomics or an N*blocks status buffer.
 /// No bias/offset element is read/written when with_bias=false; bind a valid
 /// single dummy element for each unused buffer argument.
@@ -454,6 +477,7 @@ pub(crate) fn composites(
     #[comptime] blocks: usize,
     #[comptime] rows: usize,
     #[comptime] with_bias: bool,
+    #[comptime] signed_scale: bool,
 ) {
     let row = ABSOLUTE_POS;
     if row < rows {
@@ -470,7 +494,12 @@ pub(crate) fn composites(
             }
             if with_bias {
                 let a = biases[index];
-                let b = parameters[block * 4 + 3];
+                // Q4_K/Q5_K corrections are integer group sums times -d * dmin.
+                let b = if signed_scale {
+                    -parameters[block * 4 + 2]
+                } else {
+                    parameters[block * 4 + 3]
+                };
                 let sign = (u32::reinterpret(a) ^ u32::reinterpret(b)) & 0x80000000u32;
                 let offset = round_source(widen_source(a) * widen_source(b), sign);
                 offsets[index] = offset;
@@ -601,6 +630,16 @@ mod tests {
                 128,
             ),
             (
+                StoredTensorEncoding::Quantized(QuantScheme::Q4K),
+                3584,
+                1024,
+            ),
+            (
+                StoredTensorEncoding::Quantized(QuantScheme::Q5K),
+                1024,
+                6144,
+            ),
+            (
                 StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q6K),
                 2048,
                 4096,
@@ -611,16 +650,14 @@ mod tests {
             assert_eq!(layout.rows, rows);
             assert_eq!(layout.blocks * layout.block_width, columns);
             assert_eq!(layout.composite_count, rows * layout.blocks);
-            assert_eq!(
-                layout.signed_scale,
-                kind == StoredTensorEncoding::Quantized(
-                    zerogravity_core::encoding::QuantScheme::Q6K
-                )
-            );
+            assert_eq!(layout.signed_scale, kind.block().0 == 256);
             assert_eq!(
                 layout.with_bias,
-                kind == StoredTensorEncoding::Quantized(
-                    zerogravity_core::encoding::QuantScheme::Q4_1
+                matches!(
+                    kind,
+                    StoredTensorEncoding::Quantized(
+                        QuantScheme::Q4_1 | QuantScheme::Q4K | QuantScheme::Q5K
+                    )
                 )
             );
             let offsets = if layout.with_bias {
@@ -649,6 +686,15 @@ mod tests {
             )
             .is_err()
         );
+        for scheme in [QuantScheme::Q4K, QuantScheme::Q5K, QuantScheme::Q6K] {
+            let kind = StoredTensorEncoding::Quantized(scheme);
+            let rows = u32::MAX as usize / kind.block().1 as usize;
+            assert!(ActivationLayout::new(kind, 256, rows).is_ok());
+            assert!(matches!(
+                ActivationLayout::new(kind, 256, rows + 1),
+                Err(Error::Limit(_))
+            ));
+        }
         assert!(
             ActivationLayout::new(
                 StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q6K),

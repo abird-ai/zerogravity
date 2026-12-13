@@ -17,6 +17,13 @@ Before the fix, staged → fused activation preparation reduced elapsed
 7.8–10.8% on four Everyday/Standard pairs; no corrected staged retiming.
 Same-file llama.cpp HIP is much faster; independent continuations differ.
 
+[Original 0.8B Q4_K_M](../plans/model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md):
+Short 122/56 to EOS, 7.082 s median. Diagnostic Everyday 1016/73
+to EOS, 50.871 s; Standard 2042/128, 108.508 s. Uncached C1,
+419/419 IDs matched CPU. Different delivered lengths across files;
+not a format speedup. Same-file llama.cpp HIP Standard 0.928 s,
+34 common IDs; quality not matched.
+
 ## Dynamic FP8 CPU diagnostic
 
 [Qwen3.5 0.8B W8A8](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md):

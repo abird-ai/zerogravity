@@ -173,8 +173,9 @@ runs full CPU diagnostics with BF16 exceptions. Continue
 [model execution](model-execution/TODO.md#quantized-execution--13-dec)
 with independent quality, product eligibility and backend qualification.
 [Resident HIP GGUF](model-execution/evidence/ROCM_RESIDENT_GGUF_2026-12-14.md) serves Qwen3.5
-0.8B Q8_0 and mixed Q4_0 on X2. Follow the [optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b)
-for Q4_K_M and Qwen4-35B-A3B. No automatic lossy conversion; the
+0.8B Q8_0, mixed Q4_0 and [Q4_K_M](model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md)
+on X2. Follow the [optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b)
+for lower-bit mixes and Qwen4-35B-A3B. No automatic lossy conversion; the
 separate kernel campaign remains parked.
 
 ### 3a. Prefix and retention lane

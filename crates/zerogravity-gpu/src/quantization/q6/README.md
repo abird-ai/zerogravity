@@ -11,8 +11,9 @@ integer/scale accumulation. Do not replace it with a dequantized F32 dot.
 
 - [ ] CUDA: implement missing exact variants or qualify the existing shared
   body with actual compiler/ABI/source/profile/geometry and device capability.
-- [ ] HIP: implement missing exact variants or qualify the existing shared
-  body independently; preserve the local gfx90c launch hold.
+- [x] Linux HIP gfx1151: [Qwen3.5 0.8B Q4_K_M](../../../../../.agents/plans/model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md),
+  including the Q6_K embedding/tied head, FFN down and V projections.
+  Other devices need separate checks; retain the gfx90c hold.
 - [ ] Vulkan: implement missing exact variants or qualify the existing shared
   body independently, including shader arithmetic and binding/grid limits.
 - [ ] For each selected path, test authentic source bytes, adversarial codec
