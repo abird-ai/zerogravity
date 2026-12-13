@@ -238,12 +238,24 @@ pub enum StateSpec {
 /// Shared CPU/resident portable state admission bound, unchanged from v1.
 pub const MAX_QWEN_STATE_BYTES: usize = 1024 * 1024 * 1024;
 
+/// GGUF CPU GDN rounding, fixed for the session. This is independent
+/// of tensor packing; changing it can change the generated tokens.
+#[cfg(feature = "cpu")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GgufSoftplus {
+    /// Existing source, external kernel and checkpoint contract.
+    ReferenceV1,
+    /// GGML log1pf(expf(x)) with a linear branch above 20.
+    Log1p,
+}
+
 /// Only the mutable per-request/session frontier and an optional device region
 /// specializer. Cloning an Arc<LoadedQwenModel> never clones GGUF bytes.
 #[cfg(feature = "cpu")]
 pub struct QwenDenseCpu {
     model: Arc<LoadedQwenModel>,
     kernel: Option<Arc<dyn MatVecKernel>>,
+    softplus: GgufSoftplus,
     state: QwenState,
     authority: SessionAuthority,
 }
@@ -354,6 +366,14 @@ fn softplus(x: f32) -> f32 {
 #[cfg(feature = "cpu")]
 pub fn source_gdn_coefficients(
     region: GdnCoefficientRegion<'_>,
+) -> Result<GdnCoefficientCompleted> {
+    gdn_coefficients(region, softplus)
+}
+
+#[cfg(feature = "cpu")]
+fn gdn_coefficients(
+    region: GdnCoefficientRegion<'_>,
+    softplus: impl Fn(f32) -> f32,
 ) -> Result<GdnCoefficientCompleted> {
     region.validate()?;
     let mut result = GdnCoefficientCompleted {
@@ -566,6 +586,16 @@ impl LoadedQwenModel {
         QwenDenseCpu::from_shared(self.clone())
     }
 
+    /// Select GGUF GDN arithmetic before creating any proposals. Log1p
+    /// sessions support local snapshots, not reference-only checkpoint I/O.
+    #[cfg(feature = "cpu")]
+    pub fn new_session_with_softplus(
+        self: &Arc<Self>,
+        softplus: GgufSoftplus,
+    ) -> Result<QwenDenseCpu> {
+        QwenDenseCpu::from_shared_with_softplus(self.clone(), softplus)
+    }
+
     pub fn source_identity(&self) -> crate::accelerator::SourceIdentity {
         self.weights.source_identity()
     }
@@ -674,6 +704,13 @@ impl QwenDenseCpu {
     /// Binds only the mutable session frontier. No original GGUF or cached
     /// source-layer bytes are copied when this method is called.
     pub fn from_shared(model: Arc<LoadedQwenModel>) -> Result<Self> {
+        Self::from_shared_with_softplus(model, GgufSoftplus::ReferenceV1)
+    }
+
+    fn from_shared_with_softplus(
+        model: Arc<LoadedQwenModel>,
+        softplus: GgufSoftplus,
+    ) -> Result<Self> {
         model.require_execution_profile()?;
         let authority = SessionAuthority::new(model.source_identity())?;
         let binding = authority.binding();
@@ -681,6 +718,7 @@ impl QwenDenseCpu {
         Ok(Self {
             model,
             kernel: None,
+            softplus,
             state: QwenState {
                 layers,
                 position: 0,
@@ -887,6 +925,10 @@ impl QwenDenseCpu {
         &self,
         region: GdnCoefficientRegion<'_>,
     ) -> Result<GdnCoefficientCompleted> {
+        // External coefficient providers have the reference-v1 contract.
+        if self.softplus == GgufSoftplus::Log1p {
+            return gdn_coefficients(region, |x| if x > 20. { x } else { x.exp().ln_1p() });
+        }
         region.validate()?;
         let ready = match &self.kernel {
             Some(kernel) => kernel.try_gdn_coefficients(region)?,

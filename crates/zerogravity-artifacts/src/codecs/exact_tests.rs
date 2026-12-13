@@ -87,17 +87,98 @@ fn q4_1_offset_and_q6_k_signed_scales_keep_source_lane_order() {
 }
 
 #[test]
+fn low_bit_layouts_distinguish_consecutive_codes_and_k_planes() {
+    use StoredTensorEncoding::Quantized;
+    let mut small = [0xe4; 18];
+    small[..2].copy_from_slice(&0x3c00u16.to_le_bytes());
+    let q1 = dequantize(Quantized(QuantScheme::Q1_0), &small, 128).unwrap();
+    assert_eq!(q1, [-1., -1., 1., -1., -1., 1., 1., 1.].repeat(16));
+    let q2 = dequantize(Quantized(QuantScheme::Q2_0), &small, 64).unwrap();
+    assert_eq!(q2, [-1., 0., 1., 2.].repeat(16));
+
+    let mut q2 = [0xe4; 84];
+    q2[..16].fill(0x32);
+    q2[80..].copy_from_slice(&[0, 0x3c, 0, 0x38]); // d=1, dmin=0.5
+    let decoded = dequantize(Quantized(QuantScheme::Q2K), &q2, 256).unwrap();
+    for (g, codes) in decoded.chunks_exact(32).enumerate() {
+        assert_eq!(codes, &[2. * (g % 4) as f32 - 1.5; 32]);
+    }
+
+    let mut q3 = [0xe4; 110];
+    q3[..32].fill(0xaa);
+    q3[96..104].fill(0x21);
+    q3[104..108].fill(0xaa); // scales +1 then +2
+    q3[108..].copy_from_slice(&0x3c00u16.to_le_bytes());
+    let decoded = dequantize(Quantized(QuantScheme::Q3K), &q3, 256).unwrap();
+    for (codes, value) in decoded
+        .chunks_exact(32)
+        .zip([-4., 1., -2., 3., -8., 2., -4., 6.])
+    {
+        assert_eq!(codes, &[value; 32]);
+    }
+}
+
+#[test]
+fn nonlinear_and_ternary_codes_preserve_scale_and_tail_layouts() {
+    use StoredTensorEncoding::Quantized;
+    let mut w = [0xf0; 136];
+    w[..2].copy_from_slice(&0x3c00u16.to_le_bytes());
+    let nl = dequantize(Quantized(QuantScheme::Iq4Nl), &w[..18], 32).unwrap();
+    assert_eq!(&nl[..16], &[-127.; 16]);
+    assert_eq!(&nl[16..], &[113.; 16]);
+    w[2..4].fill(0xaa);
+    w[4..8].fill(0xf1);
+    let xs = dequantize(Quantized(QuantScheme::Iq4Xs), &w, 256).unwrap();
+    for (i, group) in xs.chunks_exact(32).enumerate() {
+        let scale = if i % 2 == 0 { 1. } else { 15. };
+        assert_eq!(&group[..16], &[-127. * scale; 16]);
+        assert_eq!(&group[16..], &[113. * scale; 16]);
+    }
+    let mut w = [0; 54];
+    w[0] = 86;
+    w[32] = 171;
+    w[48] = 128;
+    w[52..].copy_from_slice(&0x3c00u16.to_le_bytes());
+    let t = dequantize(Quantized(QuantScheme::Tq1_0), &w, 256).unwrap();
+    assert_eq!((t[0], t[32], t[160], t[176]), (0., -1., 1., -1.));
+    assert!(t[240..].iter().step_by(4).all(|&x| x == 0.));
+    let mut w = [0x24; 66];
+    w[64..].copy_from_slice(&0x3c00u16.to_le_bytes());
+    let t = dequantize(Quantized(QuantScheme::Tq2_0), &w, 256).unwrap();
+    assert_eq!((t[0], t[32], t[64], t[96]), (-1., 0., 1., -1.));
+}
+
+#[test]
 fn every_codec_rejects_truncated_and_excess_bytes() {
+    use {QuantScheme::*, StoredTensorEncoding::Quantized};
     for encoding in [
         StoredTensorEncoding::Scalar(ScalarDType::F32),
         StoredTensorEncoding::Scalar(ScalarDType::F16),
         StoredTensorEncoding::Scalar(ScalarDType::Bf16),
-        StoredTensorEncoding::Quantized(QuantScheme::Q4_0),
-        StoredTensorEncoding::Quantized(QuantScheme::Q4_1),
-        StoredTensorEncoding::Quantized(QuantScheme::Q4K),
-        StoredTensorEncoding::Quantized(QuantScheme::Q5K),
-        StoredTensorEncoding::Quantized(QuantScheme::Q6K),
-        StoredTensorEncoding::Quantized(QuantScheme::Q8_0),
+        Quantized(Q4_0),
+        Quantized(Q4_1),
+        Quantized(Q4K),
+        Quantized(Q5K),
+        Quantized(Q1_0),
+        Quantized(Q2_0),
+        Quantized(Q2K),
+        Quantized(Q3K),
+        Quantized(Iq4Nl),
+        Quantized(Iq4Xs),
+        Quantized(Tq1_0),
+        Quantized(Tq2_0),
+        Quantized(Q5_0),
+        Quantized(Q5_1),
+        Quantized(Iq2Xxs),
+        Quantized(Iq2Xs),
+        Quantized(Iq3Xxs),
+        Quantized(Iq1S),
+        Quantized(Iq3S),
+        Quantized(Iq2S),
+        Quantized(Iq1M),
+        Quantized(MxFp4),
+        Quantized(Q6K),
+        Quantized(Q8_0),
     ] {
         let (elements, bytes) = encoding.block();
         for length in [0, bytes - 1, bytes + 1] {
@@ -118,11 +199,35 @@ fn every_codec_rejects_truncated_and_excess_bytes() {
 
 #[test]
 fn every_quantized_scale_and_offset_rejects_nonfinite_values() {
+    use {QuantScheme::*, StoredTensorEncoding::Quantized};
+    let mut m = [0; 56];
+    m[53] = 0xc0;
+    m[55] = 0x70; // IQ1_M split base = +infinity
+    assert!(dequantize(Quantized(Iq1M), &m, 256).is_err());
+    let mut mx = [0; 17];
+    mx[0] = 255;
+    assert!(dequantize(Quantized(MxFp4), &mx, 32).is_err());
     for (scheme, offsets) in [
         (QuantScheme::Q4_0, &[0][..]),
         (QuantScheme::Q4_1, &[0, 2][..]),
         (QuantScheme::Q4K, &[0, 2][..]),
         (QuantScheme::Q5K, &[0, 2][..]),
+        (QuantScheme::Q1_0, &[0][..]),
+        (QuantScheme::Q2_0, &[0][..]),
+        (QuantScheme::Q2K, &[80, 82][..]),
+        (QuantScheme::Q3K, &[108][..]),
+        (QuantScheme::Iq4Nl, &[0][..]),
+        (QuantScheme::Iq4Xs, &[0][..]),
+        (QuantScheme::Tq1_0, &[52][..]),
+        (QuantScheme::Tq2_0, &[64][..]),
+        (QuantScheme::Q5_0, &[0][..]),
+        (QuantScheme::Q5_1, &[0, 2][..]),
+        (QuantScheme::Iq2Xxs, &[0][..]),
+        (QuantScheme::Iq2Xs, &[0][..]),
+        (QuantScheme::Iq3Xxs, &[0][..]),
+        (QuantScheme::Iq1S, &[0][..]),
+        (QuantScheme::Iq3S, &[0][..]),
+        (QuantScheme::Iq2S, &[0][..]),
         (QuantScheme::Q6K, &[208][..]),
         (QuantScheme::Q8_0, &[0][..]),
     ] {

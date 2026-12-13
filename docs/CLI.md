@@ -88,11 +88,21 @@ backend-wide routes are shown with a reason, not selectable.
 The ordinary CPU text route currently uses GGUF; original Qwen
 Safetensors snapshots use their qualified CUDA/ROCm routes.
 
-For supported Qwen3.5 GGUFs, `-d cpu:0` selects packed Q4_0, Q4_1,
-Q4_K, Q5_K, Q6_K and Q8_0 projections automatically on x86-64 with
-AVX2, FMA and F16C. Other CPUs use portable arithmetic. Support
-depends on the actual tensor types, not just the filename. For
-example, the tested Unsloth 0.8B Q4_K_M also uses Q5_K, Q6_K and Q8_0.
+For supported Qwen3.5 GGUFs, `-d cpu:0` selects packed projections
+automatically on x86-64 with AVX2, FMA and F16C. Other CPUs use
+portable arithmetic. Supported weight layouts:
+
+- Q1_0, Q2_0, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0 and Q2_K through Q6_K.
+- IQ1_S/M, IQ2_XXS/XS/S, IQ3_XXS/S, IQ4_NL/XS, TQ1_0, TQ2_0 and MXFP4.
+
+Support depends on the actual tensor types, not just the filename.
+For example, the tested Unsloth 0.8B Q4_K_M also uses Q5_K, Q6_K
+and Q8_0. Weight support does not guarantee text quality. GGML
+NVFP4 and F8_E4M3 with external scales are not supported.
+
+The CLI retains ReferenceV1 rounding. For matching llama.cpp v1.1.1
+GDN softplus in Rust, use `model.new_session_with_softplus(GgufSoftplus::Log1p)`.
+That session supports local snapshots, not ReferenceV1 checkpoints.
 
 If the GGUF lacks adjacent sidecars, pass the matching original
 model configuration and tokenizer explicitly:

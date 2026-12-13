@@ -1,14 +1,12 @@
 # Q2 CPU operators
 
-No Q2 source operator is implemented. No source variant is recognized.
+- Q2_0 × Q8_0: two activation groups, alternating block accumulators.
+- Q2_K × Q8_K: paired minima enter the same eight lanes before products.
+- TQ2_0 × Q8_K: unsigned products then signed activation-sum correction.
+- IQ2_XXS/XS/S × Q8_K: odd multipliers, final factor 1/8.
 
-## TODO
-
-- [ ] Require the exact implemented source codec/metadata contract first.
-- [ ] Implement an explicitly declared activation/weight/output and
-  accumulation/rounding contract over retained authentic source bytes.
-- [ ] Compare independent operator outputs and rejection cases, then qualify
-  applicable model/state/ownership behavior under the shared correctness policy.
+[Portable](../../quantization.rs) and [AVX2/FMA/F16C](../avx2.rs)
+read packed weights; model qualification remains source-specific.
 
 Source layout: [Q2 codec](../../../../../zerogravity-artifacts/src/codecs/q2/README.md).
 Required acceptance: [format matrix and qualification](../../../../../../.agents/plans/pipeline-composition/FORMATS.md).

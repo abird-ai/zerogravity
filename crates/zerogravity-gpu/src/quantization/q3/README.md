@@ -1,7 +1,7 @@
 # Q3 GPU operators
 
-Reserved documentation home. No Q3 codec or GPU kernel is implemented.
-The exact source format must be specified and implemented before lowering.
+The shared Q3 source codecs do not provide a GPU kernel.
+Select and qualify each exact format independently.
 
 ## TODO
 

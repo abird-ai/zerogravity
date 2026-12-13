@@ -2,6 +2,8 @@
 
 #[cfg(test)]
 mod exact_tests;
+pub mod iq;
+pub mod low_bit;
 mod q4;
 mod q6;
 mod q8;
@@ -79,6 +81,8 @@ pub fn dequantize(kind: StoredTensorEncoding, data: &[u8], elements: usize) -> R
     let mut out = Vec::new();
     out.try_reserve_exact(elements)
         .map_err(|_| Error::Limit("reference tensor allocation failed".into()))?;
+    use iq::Grid;
+    use zerogravity_core::encoding::{QuantScheme::*, StoredTensorEncoding::Quantized};
     match kind {
         StoredTensorEncoding::I64 | StoredTensorEncoding::F8E4M3 => {
             unreachable!("standalone codec checked before allocation")
@@ -105,30 +109,40 @@ pub fn dequantize(kind: StoredTensorEncoding, data: &[u8], elements: usize) -> R
                 );
             }
         }
-        StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q8_0) => {
-            q8::decode_q8_0(data, &mut out)?
+        Quantized(Q5_0) => low_bit::decode_finite(&mut out, low_bit::q5::<22>(data.as_chunks().0))?,
+        Quantized(Q5_1) => low_bit::decode_finite(&mut out, low_bit::q5::<24>(data.as_chunks().0))?,
+        Quantized(Iq2Xxs) => {
+            low_bit::decode_finite(&mut out, iq::Iq2Xxs.values(data.as_chunks().0))?
         }
-        StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_0) => {
-            q4::decode_q4_0(data, &mut out)?
+        Quantized(Iq2Xs) => low_bit::decode_finite(&mut out, iq::Iq2Xs.values(data.as_chunks().0))?,
+        Quantized(Iq3Xxs) => {
+            low_bit::decode_finite(&mut out, iq::Iq3Xxs.values(data.as_chunks().0))?
         }
-        StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_1) => {
-            q4::decode_q4_1(data, &mut out)?
-        }
-        StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q6K) => {
-            q6::decode_q6_k(data, &mut out)?
-        }
-        StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4K) => {
-            q4::decode_affine_k(
-                data.as_chunks::<144>().0.iter().map(AffineKBlock::q4),
-                &mut out,
-            )?
-        }
-        StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q5K) => {
-            q4::decode_affine_k(
-                data.as_chunks::<176>().0.iter().map(AffineKBlock::q5),
-                &mut out,
-            )?
-        }
+        Quantized(Iq1S) => low_bit::decode_finite(&mut out, iq::Iq1S.values(data.as_chunks().0))?,
+        Quantized(Iq3S) => low_bit::decode_finite(&mut out, iq::Iq3S.values(data.as_chunks().0))?,
+        Quantized(Iq2S) => low_bit::decode_finite(&mut out, iq::Iq2S.values(data.as_chunks().0))?,
+        Quantized(Iq1M) => low_bit::decode_finite(&mut out, iq::Iq1M.values(data.as_chunks().0))?,
+        Quantized(MxFp4) => low_bit::decode_finite(&mut out, low_bit::mxfp4(data.as_chunks().0))?,
+        Quantized(Q1_0) => low_bit::decode_finite(&mut out, low_bit::q1_0(data.as_chunks().0))?,
+        Quantized(Q2_0) => low_bit::decode_finite(&mut out, low_bit::q2_0(data.as_chunks().0))?,
+        Quantized(Q2K) => low_bit::decode_finite(&mut out, low_bit::q2_k(data.as_chunks().0))?,
+        Quantized(Q3K) => low_bit::decode_finite(&mut out, low_bit::q3_k(data.as_chunks().0))?,
+        Quantized(Iq4Nl) => low_bit::decode_finite(&mut out, low_bit::iq4_nl(data.as_chunks().0))?,
+        Quantized(Iq4Xs) => low_bit::decode_finite(&mut out, low_bit::iq4_xs(data.as_chunks().0))?,
+        Quantized(Tq1_0) => low_bit::decode_finite(&mut out, low_bit::tq1_0(data.as_chunks().0))?,
+        Quantized(Tq2_0) => low_bit::decode_finite(&mut out, low_bit::tq2_0(data.as_chunks().0))?,
+        Quantized(Q8_0) => q8::decode_q8_0(data, &mut out)?,
+        Quantized(Q4_0) => q4::decode_q4_0(data, &mut out)?,
+        Quantized(Q4_1) => q4::decode_q4_1(data, &mut out)?,
+        Quantized(Q6K) => q6::decode_q6_k(data, &mut out)?,
+        Quantized(Q4K) => q4::decode_affine_k(
+            data.as_chunks::<144>().0.iter().map(AffineKBlock::q4),
+            &mut out,
+        )?,
+        Quantized(Q5K) => q4::decode_affine_k(
+            data.as_chunks::<176>().0.iter().map(AffineKBlock::q5),
+            &mut out,
+        )?,
     }
     Ok(out)
 }

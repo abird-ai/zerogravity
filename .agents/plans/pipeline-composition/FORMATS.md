@@ -33,9 +33,15 @@ CubeCL body. This inventory does not revoke or expand earlier bounded evidence.
 
 | Exact format | Metadata/scalar codec | CPU source projection | CUDA | HIP | Vulkan | Complete model support |
 |---|---|---|---|---|---|---|
-| Q1 family | Not implemented; exact variant unspecified | None | TODO | TODO | TODO | Not granted |
-| Q2 family | Not implemented; exact variant unspecified | None | TODO | TODO | TODO | Not granted |
-| Q3 family | Not implemented; exact variant unspecified | None | TODO | TODO | TODO | Not granted |
+| Q1_0, Q2_0 | 128 / 18, 64 / 18 | Portable and AVX2 × Q8_0; four vs two activation groups | None | None | None | CPU diagnostics |
+| Q2_K, Q3_K | 256 / 84, 110 | Portable and AVX2 × Q8_K; minima vs signed subscales | None | None | None | Mixed Q2_K CPU diagnostic |
+| IQ1_S, IQ1_M | 256 / 50, 56 | Portable and AVX2 × Q8_K; block vs lane shifts | None | None | None | Mixed CPU diagnostic |
+| IQ2_XXS, IQ2_XS, IQ2_S | 256 / 66, 74, 82 | Portable and AVX2 × Q8_K | None | None | None | Mixed CPU diagnostic |
+| IQ3_XXS, IQ3_S | 256 / 98, 110 | Portable and AVX2 × Q8_K | None | None | None | Mixed CPU diagnostic |
+| IQ4_NL, IQ4_XS | 32 / 18, 256 / 136 | Portable and AVX2 × Q8_0, Q8_K respectively | None | None | None | CPU diagnostics |
+| TQ1_0, TQ2_0 | 256 / 54, 66 | Portable and AVX2 × Q8_K | None | None | None | CPU diagnostics; free trace diverged |
+| MXFP4 | 32 / 17 | Portable and AVX2 × Q8_0; E8M0 × E2M1 | None | None | None | Mixed CPU diagnostic |
+| Q5_0, Q5_1 | 32 / 22, 24 | Portable and AVX2 × Q8_0, Q8_1 respectively | None | None | None | Mixed CPU diagnostic |
 | Q4_0 | Existing: 32 elements / 18 bytes | Portable and AVX2; distinct 8-row order | Shared body; qualify selected path | Shared body; qualify selected path | Shared body; qualify selected path | Adapter/source/profile specific |
 | Q4_1 | Existing: 32 / 20 | Portable and AVX2; explicit offset | Shared body; qualify selected path | Shared body; qualify selected path | Shared body; qualify selected path | Adapter/source/profile specific |
 | Q4_K | 256 / 144 | Portable and AVX2 × Q8_K, four minimum lanes | None | None | None | Adapter/source/profile specific |
@@ -43,7 +49,7 @@ CubeCL body. This inventory does not revoke or expand earlier bounded evidence.
 | Q6_K | Existing: 256 / 210 | Portable and AVX2 × Q8_K | Shared body; qualify selected path | Shared body; qualify selected path | Shared body; qualify selected path | Adapter/source/profile specific |
 | Q8_0 | Existing: 32 / 34 | Portable and AVX2; separate closed OpenBLAS F32 contract | Shared body; qualify selected path | Shared body; qualify selected path | Shared body; qualify selected path | Adapter/source/profile specific |
 | F8_E4M3 | SafeTensors E4M3FN, 1 / 1 | 128×128 F32 inverse scales; ordered weight-only FMA or dynamic W8A8 | None | None | None | Qwen CPU diagnostic only |
-| NVFP4 | Not implemented; exact packing/scales unspecified | None | TODO | TODO | TODO | Not granted |
+| GGML NVFP4, F8_E4M3 | Require external weight scales; not admitted | None | TODO | TODO | TODO | Not granted |
 | BF16 precision | Existing: exact 16-bit decode | Explicit numerical bodies/windows | Native/shared bodies; qualify selected path | Shared bodies; qualify selected path | Shared bodies; qualify selected path | Adapter/source/profile specific |
 
 [CPU evidence and boundaries](../model-execution/evidence/CPU_PACKED_QWEN_AND_FP8_2026-12-13.md):
@@ -62,6 +68,14 @@ Q4_K and Q5_K share packed scale/minimum metadata, not the high
 plane or correction order. File tags such as Q4_K_M can mix formats.
 No generic bit-width packing is recognized. Dynamic Q8_1/Q8_K
 activation coding does not add source-storage variants.
+
+[GGML CPU checks](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md): llama.cpp v1.1.1 has
+24 packed CPU weight types not requiring external scales. Q8_1 and
+Q8_K lack weight dots. Removed/interleaved layouts are not valid
+on-disk alternatives. Model file labels (e.g. IQ2_M) are not type IDs.
+GPU support does not follow from shared metadata. Qwen GGUF CPU
+sessions can explicitly select `GgufSoftplus::Log1p` for v1.1.1 GDN
+rounding; weight encoding never selects that schedule implicitly.
 
 ## Concrete family homes
 

@@ -1,0 +1,98 @@
+# GGML packed CPU weight families — 13 Dec 2026
+
+L5, Ryzen 7 5800H. All 24 GGML CPU quantized weight dots without
+external scales in llama.cpp v1.1.1 now have portable Rust and
+AVX2/FMA/F16C paths. [Format matrix](../../pipeline-composition/FORMATS.md).
+No expanded weight cache or runtime dependency on GGML.
+
+## Scope
+
+Disposable execution diagnostics, **not** published checkpoints or
+quality recommendations. Source, sidecars and CPU reference setup:
+[Unsloth Qwen3.5 0.8B Q8_0](CPU_QWEN_K_BLOCKS_Q8_AND_FP8_2026-12-13.md).
+Verified original unchanged. Used `llama-quantize --allow-requantize`
+with four threads on separate copies; no BF16 conversion or acquisition.
+
+- Q1_0, Q2_0, TQ1_0 and TQ2_0: 186 of the named type plus Q6_K.
+- Q2_K: 132 Q2_K, 30 Q3_K, 24 Q4_K and one Q6_K.
+- IQ4_NL/XS: 159 of the named type, 27 Q5_K and one Q6_K.
+- Mixed grid probe: Q8_0 with `blk.3` through `blk.12` `ffn_up.weight`
+  overridden in order to Q5_0, Q5_1, IQ2_XXS, IQ2_XS, IQ3_XXS, IQ1_S,
+  IQ3_S, IQ2_S, IQ1_M and MXFP4. Calibration: `llama-imatrix` on one
+  128-token chunk of the existing first 1024:128 engineering prompt,
+  186 entries. No claim of representative calibration.
+
+## Matched GGML arithmetic
+
+The remaining GGUF drift on this trace was GDN softplus, not the
+packed rows. GGML v1.1.1 CPU `unary-ops.cpp::op_softplus` uses
+`log1pf(expf(x))` up to 20, then x. The existing reference rounds
+1 + exp(x) before log, with a separate branch below −20. Changing
+only softplus in a diagnostic coefficient override recovered every
+logit across the eight files.
+
+The Rust API now fixes that choice at session creation:
+
+```rust
+use zerogravity_model_qwen35::GgufSoftplus;
+let session = model.new_session_with_softplus(GgufSoftplus::Log1p)?;
+```
+
+Replayed all eight plus the **published Q8_0 and Q4_K_M** through
+that API: **39,731,200/39,731,200** F32 logits bit-exact to llama.cpp
+and **120/120** free greedy IDs identical. Same-input GGML rows exact
+across all ten. Rust replay/rollback/restore passed, including all 42
+final domains. No cross-engine state or longer-context claim.
+
+No change to `new_session()`, CLI defaults, external GDN kernels or
+checkpoint identity. Log1p computes coefficients on CPU and refuses
+reference-only checkpoints. The original 0.8B/2B release checkpoint
+test passed, including rejection across schedules.
+
+## ReferenceV1 control and speed
+
+Release, four Rayon threads, A/B/B/A portable vs selected Rust.
+Median ms per full forward, 16 aligned steps per pass, 32 samples/arm.
+Fresh sessions; all 248,320 logits each step and all 42 final state
+domains byte-identical. Includes companion schemes; not an isolated
+kernel gain, long-context, serving, GPU or vendor speed comparison.
+
+Independent llama.cpp Haswell CPU, F32 KV, no repack or flash attention,
+one token at a time. Same raw France prompt and greedy schedule as the
+Q8_0 comparison above. Top-1 and mean KL use all 16 aligned histories
+and the complete vocabulary (`tools/model-correctness/accuracy.py`).
+Free = matching generated IDs by position, out of 12.
+
+| Diagnostic | Portable → selected ms | Top-1 /16 | Mean KL | Free /12 |
+|---|---:|---:|---:|---:|
+| Q1_0 | 257.033 → 80.758 | 16 | 0.000527 | 12 |
+| Q2_0 | 243.483 → 82.192 | 16 | 0.000645 | 12 |
+| Q2_K | 339.045 → 86.562 | 15 | 0.003632 | 8 |
+| IQ4_NL | 328.418 → 90.043 | 16 | 0.000098 | 12 |
+| IQ4_XS | 315.393 → 85.099 | 16 | 0.001991 | 12 |
+| TQ1_0 | 374.791 → 82.389 | 13 | 0.048584 | 0 |
+| TQ2_0 | 315.892 → 80.073 | 13 | 0.048584 | 0 |
+| Mixed grid | 237.691 → 101.587 | 16 | 0.000121 | 12 |
+
+**Default vs v1.1.1.** Q2_K diverged at generated ID 9; both
+ternary copies diverged immediately. Q1_0 produced only whitespace in
+both engines. IQ4 and the mixed grid began with “ Paris.” Agreement
+on noisy outputs is not evidence of useful model quality.
+
+- Against GGML on identical Rust activations: 82,976,768/82,976,768
+  row outputs exact (187 quantized matrices/step, eight files, ReferenceV1).
+  All 37,312 independently decoded values in the 18 added block
+  formats matched bitwise, including IQ1_M's split scale.
+- Prefill without logits, rollback after invalid input, restore,
+  stale draft/foreign snapshot refusal, continuation and reset passed
+  on every file. Existing short traces reused. No new cancellation claim.
+- No matched Qwen GGUF loader/quantizer in installed vLLM 0.33.0
+  on L5. Do not compare to a different BF16 checkpoint.
+  GGML refuses to create NVFP4 without an external weight scale;
+  neither that nor GGML F8_E4M3 is admitted by these paths.
+- Release CLI, explicit original sidecars and CPU, raw France prompt:
+  mixed grid, Q2_K, Q1_0 and TQ2_0 each completed 5 prompt + 12
+  generated tokens. Q1_0 emitted whitespace, TQ2_0 incoherent text.
+- L5 private-network `scripts/check.sh` passed all 13 phases
+  (22:46–23:09 Singapore) after integrating the session option.
+  No physical GPU qualification.

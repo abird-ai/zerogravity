@@ -202,6 +202,7 @@ impl LoadedQwenModel {
 
 impl QwenDenseCpu {
     fn require_committed_cpu(&self) -> Result<()> {
+        self.require_checkpoint_arithmetic()?;
         if self.kernel.is_some() {
             return Err(Error::Unsupported(
                 "committed checkpoint requires native CPU without an external kernel".into(),

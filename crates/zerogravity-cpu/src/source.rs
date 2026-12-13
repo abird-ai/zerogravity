@@ -13,7 +13,7 @@ use crate::accelerator::{
     validate_completed,
 };
 use crate::artifact::TensorInfo;
-use crate::codecs::{AffineKBlock, dequantize, f16_to_f32};
+use crate::codecs::{AffineKBlock, dequantize, f16_to_f32, iq, low_bit};
 use crate::numerics::torch_cpu::projection::dot_bf16_cpu_avx2;
 use crate::{Error, Result};
 use quantization::QuantizedActivation;
@@ -365,7 +365,13 @@ fn dot_f32_source_reduction(row: &[u8], x: &[f32]) -> f32 {
     result
 }
 
+fn dot_values(values: impl Iterator<Item = f32>, x: &[f32]) -> f32 {
+    values.zip(x).fold(0., |sum, (w, &v)| sum + w * v)
+}
+
 fn dot_row(kind: StoredTensorEncoding, row: &[u8], x: &[f32]) -> f32 {
+    use crate::codecs::iq::Grid;
+    use zerogravity_core::encoding::{QuantScheme::*, StoredTensorEncoding::Quantized};
     match kind {
         StoredTensorEncoding::I64 | StoredTensorEncoding::F8E4M3 => {
             unreachable!("validated floating projection")
@@ -388,7 +394,7 @@ fn dot_row(kind: StoredTensorEncoding, row: &[u8], x: &[f32]) -> f32 {
                 }) * v
             })
             .sum(),
-        StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q8_0) => {
+        Quantized(Q8_0) => {
             let mut sum = 0f32;
             for (block, inp) in row.chunks_exact(34).zip(x.chunks_exact(32)) {
                 let scale = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
@@ -401,22 +407,12 @@ fn dot_row(kind: StoredTensorEncoding, row: &[u8], x: &[f32]) -> f32 {
             }
             sum
         }
-        StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_0)
-        | StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_1) => {
-            let len = if kind
-                == StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_0)
-            {
-                18
-            } else {
-                20
-            };
+        Quantized(Q4_0) | Quantized(Q4_1) => {
+            let len = if kind == Quantized(Q4_0) { 18 } else { 20 };
             let mut sum = 0f32;
             for (block, inp) in row.chunks_exact(len).zip(x.chunks_exact(32)) {
                 let scale = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
-                let offset = if kind
-                    == StoredTensorEncoding::Quantized(
-                        zerogravity_core::encoding::QuantScheme::Q4_0,
-                    ) {
+                let offset = if kind == Quantized(Q4_0) {
                     -8.0 * scale
                 } else {
                     f16_to_f32(u16::from_le_bytes([block[2], block[3]]))
@@ -431,7 +427,25 @@ fn dot_row(kind: StoredTensorEncoding, row: &[u8], x: &[f32]) -> f32 {
             }
             sum
         }
-        StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4K) => row
+        Quantized(Q5_0) => dot_values(low_bit::q5::<22>(row.as_chunks().0), x),
+        Quantized(Q5_1) => dot_values(low_bit::q5::<24>(row.as_chunks().0), x),
+        Quantized(Iq2Xxs) => dot_values(iq::Iq2Xxs.values(row.as_chunks().0), x),
+        Quantized(Iq2Xs) => dot_values(iq::Iq2Xs.values(row.as_chunks().0), x),
+        Quantized(Iq3Xxs) => dot_values(iq::Iq3Xxs.values(row.as_chunks().0), x),
+        Quantized(Iq1S) => dot_values(iq::Iq1S.values(row.as_chunks().0), x),
+        Quantized(Iq3S) => dot_values(iq::Iq3S.values(row.as_chunks().0), x),
+        Quantized(Iq2S) => dot_values(iq::Iq2S.values(row.as_chunks().0), x),
+        Quantized(Iq1M) => dot_values(iq::Iq1M.values(row.as_chunks().0), x),
+        Quantized(MxFp4) => dot_values(low_bit::mxfp4(row.as_chunks().0), x),
+        Quantized(Q1_0) => dot_values(low_bit::q1_0(row.as_chunks().0), x),
+        Quantized(Q2_0) => dot_values(low_bit::q2_0(row.as_chunks().0), x),
+        Quantized(Q2K) => dot_values(low_bit::q2_k(row.as_chunks().0), x),
+        Quantized(Q3K) => dot_values(low_bit::q3_k(row.as_chunks().0), x),
+        Quantized(Iq4Nl) => dot_values(low_bit::iq4_nl(row.as_chunks().0), x),
+        Quantized(Iq4Xs) => dot_values(low_bit::iq4_xs(row.as_chunks().0), x),
+        Quantized(Tq1_0) => dot_values(low_bit::tq1_0(row.as_chunks().0), x),
+        Quantized(Tq2_0) => dot_values(low_bit::tq2_0(row.as_chunks().0), x),
+        Quantized(Q4K) => row
             .as_chunks::<144>()
             .0
             .iter()
@@ -439,7 +453,7 @@ fn dot_row(kind: StoredTensorEncoding, row: &[u8], x: &[f32]) -> f32 {
             .flat_map(AffineKBlock::values)
             .zip(x)
             .fold(0., |sum, (w, &v)| sum + w * v),
-        StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q5K) => row
+        Quantized(Q5K) => row
             .as_chunks::<176>()
             .0
             .iter()
@@ -447,7 +461,7 @@ fn dot_row(kind: StoredTensorEncoding, row: &[u8], x: &[f32]) -> f32 {
             .flat_map(AffineKBlock::values)
             .zip(x)
             .fold(0., |sum, (w, &v)| sum + w * v),
-        StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q6K) => {
+        Quantized(Q6K) => {
             let mut sum = 0.0f32;
             for (b, inp) in row.chunks_exact(210).zip(x.chunks_exact(256)) {
                 let d = f16_to_f32(u16::from_le_bytes([b[208], b[209]]));
@@ -589,6 +603,37 @@ mod tests {
         region.columns = 32;
         region.packed_weights = &packed[..18];
         assert!(source_reference_projection(region).is_err());
+    }
+
+    #[test]
+    fn equal_byte_counts_do_not_identify_the_low_bit_weight_format() {
+        use zerogravity_core::encoding::QuantScheme;
+        let mut packed = [0; 18];
+        packed[..2].copy_from_slice(&0x3c00u16.to_le_bytes());
+        let input = [127.; 128];
+        let mut region = MatVecRegion {
+            source_identity: SourceIdentity::unbound(),
+            tensor_name: "synthetic.quant.weight",
+            kind: StoredTensorEncoding::Quantized(QuantScheme::Q1_0),
+            columns: 128,
+            rows: 1,
+            packed_weights: &packed,
+            activation: &input,
+        };
+        assert_eq!(source_reference_projection(region).unwrap(), [-128. * 127.]);
+        for (scheme, width, level) in [
+            (QuantScheme::Q2_0, 64, -1.),
+            (QuantScheme::Iq4Nl, 32, -127.),
+        ] {
+            region.kind = StoredTensorEncoding::Quantized(scheme);
+            assert!(source_reference_projection(region).is_err());
+            region.columns = width;
+            region.activation = &input[..width];
+            assert_eq!(
+                source_reference_projection(region).unwrap(),
+                [width as f32 * level * 127.]
+            );
+        }
     }
 
     #[test]

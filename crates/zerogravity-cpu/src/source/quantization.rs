@@ -5,7 +5,11 @@
 mod avx2;
 
 use super::dot_row;
-use crate::codecs::{AffineKBlock, f16_to_f32, f32_to_f16_rne};
+use crate::codecs::{
+    AffineKBlock, f16_to_f32, f32_to_f16_rne,
+    iq::{self, Correction, Grid},
+    low_bit::{self, LowKBlock, LowKExtra, q1_code, q2_code},
+};
 use crate::{Error, Result};
 use zerogravity_core::encoding::StoredTensorEncoding;
 use zerogravity_core::numerics::ActivationEncoding;
@@ -176,11 +180,39 @@ pub(super) fn dot_row_with_activation(
     original: &[f32],
     activation: &QuantizedActivation,
 ) -> f32 {
+    use zerogravity_core::encoding::{QuantScheme::*, StoredTensorEncoding::Quantized};
     match (kind, activation) {
-        (
-            StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_0),
-            QuantizedActivation::Small(blocks),
-        ) => {
+        (Quantized(Iq4Nl), QuantizedActivation::Small(blocks)) => {
+            dot_lookup4::<18>(row, blocks, &low_bit::IQ4_LEVELS)
+        }
+        (Quantized(MxFp4), QuantizedActivation::Small(blocks)) => {
+            dot_lookup4::<17>(row, blocks, &low_bit::FP4_LEVELS)
+        }
+        (Quantized(Q5_0), QuantizedActivation::Small(blocks)) => dot_q5::<22>(row, blocks),
+        (Quantized(Q5_1), QuantizedActivation::Small(blocks)) => dot_q5::<24>(row, blocks),
+        (Quantized(Iq2Xxs), QuantizedActivation::Big(blocks)) => dot_grid(iq::Iq2Xxs, row, blocks),
+        (Quantized(Iq2Xs), QuantizedActivation::Big(blocks)) => dot_grid(iq::Iq2Xs, row, blocks),
+        (Quantized(Iq3Xxs), QuantizedActivation::Big(blocks)) => dot_grid(iq::Iq3Xxs, row, blocks),
+        (Quantized(Iq1S), QuantizedActivation::Big(blocks)) => dot_grid(iq::Iq1S, row, blocks),
+        (Quantized(Iq3S), QuantizedActivation::Big(blocks)) => dot_grid(iq::Iq3S, row, blocks),
+        (Quantized(Iq2S), QuantizedActivation::Big(blocks)) => dot_grid(iq::Iq2S, row, blocks),
+        (Quantized(Iq1M), QuantizedActivation::Big(blocks)) => dot_grid(iq::Iq1M, row, blocks),
+        (Quantized(Iq4Xs), QuantizedActivation::Big(blocks)) => dot_iq4_xs(row, blocks),
+        (Quantized(Tq1_0), QuantizedActivation::Big(blocks)) => {
+            dot_ternary(row, blocks, low_bit::tq1_code)
+        }
+        (Quantized(Tq2_0), QuantizedActivation::Big(blocks)) => {
+            dot_ternary(row, blocks, low_bit::tq2_code)
+        }
+        (Quantized(Q1_0), QuantizedActivation::Small(blocks)) => dot_q1_0(row, blocks),
+        (Quantized(Q2_0), QuantizedActivation::Small(blocks)) => dot_q2_0(row, blocks),
+        (Quantized(Q2K), QuantizedActivation::Big(blocks)) => {
+            dot_low_k(row.as_chunks::<84>().0.iter().map(LowKBlock::q2), blocks)
+        }
+        (Quantized(Q3K), QuantizedActivation::Big(blocks)) => {
+            dot_low_k(row.as_chunks::<110>().0.iter().map(LowKBlock::q3), blocks)
+        }
+        (Quantized(Q4_0), QuantizedActivation::Small(blocks)) => {
             // Source x86 GGML AVX2/FMA reduction topology, expressed as
             // portable Rust scalar lanes: 8 dot accumulators (four i8 pairs
             // each), fused scale*integer accumulation per 32-element block,
@@ -207,10 +239,7 @@ pub(super) fn dot_row_with_activation(
             }
             sum8(lanes)
         }
-        (
-            StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q8_0),
-            QuantizedActivation::Small(blocks),
-        ) => {
+        (Quantized(Q8_0), QuantizedActivation::Small(blocks)) => {
             // Source GGML Haswell nonrepacked Q8_0 x Q8_0 uses one f32
             // FMA accumulator per 4-element integer lane, then an ordered
             // 8-lane horizontal sum. A single int32 block sum accumulated in
@@ -229,10 +258,7 @@ pub(super) fn dot_row_with_activation(
             }
             sum8(lanes)
         }
-        (
-            StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_1),
-            QuantizedActivation::Small(blocks),
-        ) => {
+        (Quantized(Q4_1), QuantizedActivation::Small(blocks)) => {
             // Source Haswell Q4_1 x Q8_1 uses a floating zero-point
             // correction accumulated separately across blocks. The 8 SIMD
             // integer partial dot sums (four values per lane) are combined
@@ -261,10 +287,7 @@ pub(super) fn dot_row_with_activation(
             }
             sum8(lanes) + summs
         }
-        (
-            StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q6K),
-            QuantizedActivation::Big(blocks),
-        ) => {
+        (Quantized(Q6K), QuantizedActivation::Big(blocks)) => {
             // Source Haswell GGML Q6_K × Q8_K: one signed integer
             // accumulator per 32 consecutive activation positions (8 lanes
             // per 256-value superblock), then FMA each lane with its f32
@@ -317,17 +340,11 @@ pub(super) fn dot_row_with_activation(
             }
             sum8(lanes)
         }
-        (
-            StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4K),
-            QuantizedActivation::Big(blocks),
-        ) => dot_affine_k(
+        (Quantized(Q4K), QuantizedActivation::Big(blocks)) => dot_affine_k(
             row.as_chunks::<144>().0.iter().map(AffineKBlock::q4),
             blocks,
         ),
-        (
-            StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q5K),
-            QuantizedActivation::Big(blocks),
-        ) => dot_affine_k(
+        (Quantized(Q5K), QuantizedActivation::Big(blocks)) => dot_affine_k(
             row.as_chunks::<176>().0.iter().map(AffineKBlock::q5),
             blocks,
         ),
@@ -343,6 +360,238 @@ pub(super) fn dot_row_with_activation(
 
 fn sum8([a, b, c, d, e, f, g, h]: [f32; 8]) -> f32 {
     ((a + e) + (c + g)) + ((b + f) + (d + h))
+}
+
+fn dot_q5<const N: usize>(row: &[u8], blocks: &[Q8SmallBlock]) -> f32 {
+    let mut lanes = [0.; 8];
+    let mut offset = 0.;
+    for (w, a) in row.as_chunks::<N>().0.iter().zip(blocks) {
+        let scale = f16_to_f32(u16::from_le_bytes([w[0], w[1]])) * a.d;
+        if N == 24 {
+            offset += f16_to_f32(u16::from_le_bytes([w[2], w[3]])) * a.s;
+        }
+        for (lane, acc) in lanes.iter_mut().enumerate() {
+            let mut value = 0;
+            for i in 4 * lane..4 * lane + 4 {
+                value += i32::from(low_bit::q5_code(w, i)) * i32::from(a.qs[i]);
+            }
+            *acc = scale.mul_add(value as f32, *acc);
+        }
+    }
+    if N == 24 {
+        sum8(lanes) + offset
+    } else {
+        sum8(lanes)
+    }
+}
+
+// The grid format is a zero-sized marker. Only IQ1 has shifts: one
+// scalar chain for S vs eight independent lanes for M.
+fn dot_grid<const N: usize, G: Grid<N>>(_: G, row: &[u8], blocks: &[Q8KBlock]) -> f32 {
+    let mut lanes = [0.; 8];
+    let mut delta = [0.; 8];
+    for (w, a) in row.as_chunks::<N>().0.iter().zip(blocks) {
+        let mut dot = [0; 8];
+        let mut shifts = [0; 8];
+        for (g, x) in a.qs.as_chunks::<32>().0.iter().enumerate() {
+            let group = G::group(w, g);
+            for (i, &v) in x.iter().enumerate() {
+                let value = i32::from(v) * i32::from(group.scales[i / 16]);
+                dot[i / 4] += value * i32::from(group.codes[i / 8][i % 8]);
+                match G::CORRECTION {
+                    Correction::None => {}
+                    Correction::PerBlock => shifts[0] += value * i32::from(group.shifts[0]),
+                    Correction::PerLane => shifts[i / 4] += value * i32::from(group.shifts[i / 8]),
+                }
+            }
+        }
+        let d = a.d * f16_to_f32(G::scale(w));
+        for i in 0..8 {
+            lanes[i] = d.mul_add(dot[i] as f32, lanes[i]);
+            if G::CORRECTION == Correction::PerLane
+                || (i == 0 && G::CORRECTION == Correction::PerBlock)
+            {
+                delta[i] = d.mul_add(shifts[i] as f32, delta[i]);
+            }
+        }
+    }
+    match G::CORRECTION {
+        Correction::None => sum8(lanes) * G::FACTOR,
+        Correction::PerBlock => sum8(lanes) + 0.125 * delta[0],
+        Correction::PerLane => sum8(lanes) + 0.125 * sum8(delta),
+    }
+}
+
+fn lookup_products(qs: &[u8; 16], input: &[i8; 32], levels: &[i8; 16]) -> [i32; 8] {
+    let mut sums = [0; 8];
+    for (i, &x) in input.iter().enumerate() {
+        sums[i / 4] += i32::from(low_bit::lookup4(qs, i, levels)) * i32::from(x);
+    }
+    sums
+}
+
+// IQ4_NL and MXFP4 reduce pairs of blocks first. The odd tail contributes a
+// single scaled integer sum after the horizontal reduction.
+fn lookup_scale<const N: usize>(w: &[u8; N]) -> f32 {
+    if N == 17 {
+        low_bit::mx_scale(w[0])
+    } else {
+        f16_to_f32(u16::from_le_bytes([w[0], w[1]]))
+    }
+}
+
+fn lookup_tail<const N: usize>(sum: f32, w: &[u8; N], a: &Q8SmallBlock, levels: &[i8; 16]) -> f32 {
+    let scale = a.d * lookup_scale(w);
+    let dot: i32 = lookup_products(w.last_chunk().unwrap(), &a.qs, levels)
+        .iter()
+        .sum();
+    scale.mul_add(dot as f32, sum)
+}
+
+fn dot_lookup4<const N: usize>(row: &[u8], blocks: &[Q8SmallBlock], levels: &[i8; 16]) -> f32 {
+    let weights = row.as_chunks::<N>().0;
+    let even = blocks.len() & !1;
+    let mut acc = [[0.; 8]; 2];
+    for (b, (w, a)) in weights.iter().zip(blocks).take(even).enumerate() {
+        let scale = a.d * lookup_scale(w);
+        let dot = lookup_products(w.last_chunk().unwrap(), &a.qs, levels);
+        for (lane, v) in acc[b % 2].iter_mut().zip(dot) {
+            *lane = scale.mul_add(v as f32, *lane);
+        }
+    }
+    let sum = sum8(std::array::from_fn(|i| acc[0][i] + acc[1][i]));
+    if even == blocks.len() {
+        sum
+    } else {
+        lookup_tail(sum, &weights[even], &blocks[even], levels)
+    }
+}
+
+fn dot_iq4_xs(row: &[u8], blocks: &[Q8KBlock]) -> f32 {
+    let mut lanes = [0.; 8];
+    for (w, a) in row.as_chunks::<136>().0.iter().zip(blocks) {
+        let mut dot = [0; 8];
+        for (g, (qs, input)) in w[8..]
+            .as_chunks()
+            .0
+            .iter()
+            .zip(a.qs.as_chunks().0)
+            .enumerate()
+        {
+            let scale = i32::from(low_bit::iq4_scale(w, g));
+            for (lane, prod) in dot
+                .iter_mut()
+                .zip(lookup_products(qs, input, &low_bit::IQ4_LEVELS))
+            {
+                *lane += prod * scale;
+            }
+        }
+        let d = a.d * f16_to_f32(u16::from_le_bytes([w[0], w[1]]));
+        for (lane, v) in lanes.iter_mut().zip(dot) {
+            *lane = d.mul_add(v as f32, *lane);
+        }
+    }
+    sum8(lanes)
+}
+
+fn dot_ternary<const N: usize>(
+    row: &[u8],
+    blocks: &[Q8KBlock],
+    code: impl Fn(&[u8; N], usize) -> u8,
+) -> f32 {
+    let mut lanes = [0.; 8];
+    for (w, a) in row.as_chunks::<N>().0.iter().zip(blocks) {
+        let mut dot = [0; 8];
+        for (i, &x) in a.qs.iter().enumerate() {
+            dot[(i / 4) % 8] += i32::from(code(w, i)) * i32::from(x);
+        }
+        let scale = a.d * f16_to_f32(u16::from_le_bytes(*w.last_chunk().unwrap()));
+        // GGML distributes the -1 correction by adjacent 16-value
+        // activation sums, not by the code product lanes.
+        for (i, lane) in lanes.iter_mut().enumerate() {
+            let v = dot[i] - i32::from(a.sums[2 * i] + a.sums[2 * i + 1]);
+            *lane = scale.mul_add(v as f32, *lane);
+        }
+    }
+    sum8(lanes)
+}
+
+// Q1_0 combines four Q8_0 groups before applying the weight scale.
+fn dot_q1_0(row: &[u8], blocks: &[Q8SmallBlock]) -> f32 {
+    let mut lanes = [0.; 8];
+    for (w, group) in row
+        .as_chunks::<18>()
+        .0
+        .iter()
+        .zip(blocks.as_chunks::<4>().0)
+    {
+        let d = f16_to_f32(u16::from_le_bytes([w[0], w[1]]));
+        let mut sub = [0.; 8];
+        for (bytes, a) in w[2..].chunks_exact(4).zip(group) {
+            for (j, lane) in sub.iter_mut().enumerate() {
+                let mut sum = 0i32;
+                for i in 4 * j..4 * j + 4 {
+                    sum += i32::from(a.qs[i].wrapping_mul(q1_code(bytes[i / 8], i)));
+                }
+                *lane = a.d.mul_add(sum as f32, *lane);
+            }
+        }
+        for (lane, value) in lanes.iter_mut().zip(sub) {
+            *lane = d.mul_add(value, *lane);
+        }
+    }
+    sum8(lanes)
+}
+
+// Q2_0 instead folds the weight scale into each of two Q8_0 groups,
+// alternating even/odd weight blocks between independent FMA chains.
+fn dot_q2_0(row: &[u8], blocks: &[Q8SmallBlock]) -> f32 {
+    let mut acc = [[0.; 8]; 2];
+    for (b, (w, group)) in row
+        .as_chunks::<18>()
+        .0
+        .iter()
+        .zip(blocks.as_chunks::<2>().0)
+        .enumerate()
+    {
+        let d = f16_to_f32(u16::from_le_bytes([w[0], w[1]]));
+        for (codes, a) in w[2..].chunks_exact(8).zip(group) {
+            for (j, lane) in acc[b % 2].iter_mut().enumerate() {
+                let mut sum = 0i32;
+                for i in 0..4 {
+                    sum += i32::from(q2_code(codes[j], i)) * i32::from(a.qs[4 * j + i]);
+                }
+                *lane = (d * a.d).mul_add(sum as f32, *lane);
+            }
+        }
+    }
+    sum8(std::array::from_fn(|i| acc[0][i] + acc[1][i]))
+}
+
+fn dot_low_k<'a>(weights: impl Iterator<Item = LowKBlock<'a>>, blocks: &[Q8KBlock]) -> f32 {
+    let mut lanes = [0.; 8];
+    for (w, a) in weights.zip(blocks) {
+        // Q2_K: paired subblock minima enter the same eight lanes first.
+        if let LowKExtra::Minima { d, mins } = &w.extra {
+            let dm = -a.d * f16_to_f32(*d);
+            for (i, lane) in lanes.iter_mut().enumerate() {
+                let j = 2 * i;
+                let offset = i32::from(mins[j]) * i32::from(a.sums[j])
+                    + i32::from(mins[j + 1]) * i32::from(a.sums[j + 1]);
+                *lane = dm.mul_add(offset as f32, *lane);
+            }
+        }
+        let mut products = [0i32; 8];
+        for (i, &q) in a.qs.iter().enumerate() {
+            products[(i / 4) % 8] +=
+                i32::from(w.scales[i / 16]) * i32::from(w.code(i)) * i32::from(q);
+        }
+        let scale = a.d * f16_to_f32(w.d);
+        for (lane, sum) in lanes.iter_mut().zip(products) {
+            *lane = scale.mul_add(sum as f32, *lane);
+        }
+    }
+    sum8(lanes)
 }
 
 fn dot_affine_k<'a>(weights: impl Iterator<Item = AffineKBlock<'a>>, blocks: &[Q8KBlock]) -> f32 {
@@ -433,32 +682,75 @@ mod tests {
     }
 
     #[test]
-    fn k_rows_match_ggml_haswell() {
-        // llama.cpp v1.1.1 quantize_row_q8_K + ggml_vec_dot_q*_K_q8_K.
-        // Nonuniform scales, high planes and cancellation across blocks.
-        let input: Vec<_> = (0..256 * 11)
-            .map(|i| (((83 * i + i / 13) % 311) as f32 - 155.) / 32.)
-            .collect();
-        let activation = QuantizedActivation::prepare(ActivationEncoding::GgmlQ8K, &input).unwrap();
+    fn packed_rows_match_ggml_haswell() {
+        // llama.cpp v1.1.1 quantize_row_q8_* + ggml_vec_dot_*.
+        // Nonuniform scales, high planes and cancellation across 11 blocks.
         for (scheme, expected) in [
+            (QuantScheme::Q1_0, 0x420d_a7f6),
+            (QuantScheme::Q2_0, 0x416d_2f70),
+            (QuantScheme::Q2K, 0x43bb_7864),
+            (QuantScheme::Q3K, 0xc434_9bb0),
+            (QuantScheme::Iq4Nl, 0x443f_e8e3),
+            (QuantScheme::Iq4Xs, 0xc7b7_0035),
+            (QuantScheme::Tq1_0, 0x4263_bb41),
+            (QuantScheme::Tq2_0, 0x4322_54ac),
+            (QuantScheme::Q5_0, 0xc2dd_2250),
+            (QuantScheme::Q5_1, 0xc301_aba0),
+            (QuantScheme::Iq2Xxs, 0xc523_6a52),
+            (QuantScheme::Iq2Xs, 0xc555_66fd),
+            (QuantScheme::Iq3Xxs, 0xc6b1_9d04),
+            (QuantScheme::Iq1S, 0xc2a4_af9c),
+            (QuantScheme::Iq3S, 0x4605_7d49),
+            (QuantScheme::Iq2S, 0x4524_8f00),
+            (QuantScheme::Iq1M, 0x43a0_a59d),
+            (QuantScheme::MxFp4, 0x4161_9cae),
             (QuantScheme::Q4K, 0xc5d9_d056),
             (QuantScheme::Q5K, 0xc718_51e7),
             (QuantScheme::Q6K, 0xc7a5_978a),
         ] {
             let kind = StoredTensorEncoding::Quantized(scheme);
-            let bytes = kind.block().1 as usize;
+            let (width, bytes) = kind.block();
+            let bytes = bytes as usize;
+            let input: Vec<_> = (0..width * 11)
+                .map(|i| (((83 * i + i / 13) % 311) as f32 - 155.) / 32.)
+                .collect();
+            let activation = QuantizedActivation::prepare(
+                zerogravity_core::numerics::ProjectionContract::Source
+                    .activation(kind)
+                    .unwrap(),
+                &input,
+            )
+            .unwrap();
             let mut row = vec![0; bytes * 11];
             for (i, w) in row.chunks_exact_mut(bytes).enumerate() {
                 for (j, b) in w.iter_mut().enumerate() {
                     *b = (29 * j + 53 * i) as u8;
                 }
-                let at = if scheme == QuantScheme::Q6K {
-                    208
-                } else {
-                    w[2..4].copy_from_slice(&(0x3041 + i as u16).to_le_bytes());
-                    0
+                let at = match scheme {
+                    QuantScheme::Q2K => 80,
+                    QuantScheme::Q3K => 108,
+                    QuantScheme::Tq1_0 => 52,
+                    QuantScheme::Tq2_0 => 64,
+                    QuantScheme::Q6K => 208,
+                    _ => 0,
                 };
-                w[at..at + 2].copy_from_slice(&[0x3801u16, 1, 0xbba1, 0x2111][i % 4].to_le_bytes());
+                if matches!(
+                    scheme,
+                    QuantScheme::Q2K | QuantScheme::Q4K | QuantScheme::Q5K | QuantScheme::Q5_1
+                ) {
+                    w[at + 2..at + 4].copy_from_slice(&(0x3041 + i as u16).to_le_bytes());
+                }
+                let d = [0x3801u16, 1, 0xbba1, 0x2111][i % 4];
+                match scheme {
+                    QuantScheme::Iq1M => {
+                        for j in 0..4 {
+                            let byte = &mut w[49 + 2 * j];
+                            *byte = (*byte & 15) | ((((d >> (4 * j)) & 15) as u8) << 4);
+                        }
+                    }
+                    QuantScheme::MxFp4 => w[0] = 120 + (i % 7) as u8,
+                    _ => w[at..at + 2].copy_from_slice(&d.to_le_bytes()),
+                }
             }
             let portable = dot_row_with_activation(kind, &row, &input, &activation);
             let selected = row_dot(kind, 1, &input, &activation)(&row);

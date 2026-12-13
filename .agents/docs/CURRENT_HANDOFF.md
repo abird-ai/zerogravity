@@ -1,8 +1,8 @@
 # ZeroGravity — current handoff
 
-Updated: 13 December 2026 (Singapore). Dynamic FP8 CPU diagnostic
-follows Q4_K_M/Q8_0 inference at `a1440fe5`. Next: model quality,
-product eligibility and physical backend coverage.
+Updated: 13 December 2026 (Singapore). Packed CPU GGML weight
+families follow the dynamic FP8 diagnostic at `cb55bb55`. Next:
+externally scaled GGML weights, model quality and device coverage.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -110,13 +110,22 @@ the old checkpoint narratives here.
 
 ## 4. Active work — quantized execution
 
+[GGML CPU coverage](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
+24 packed weight types, including all current K and IQ weight dots,
+Q1_0/Q2_0, Q5_0/Q5_1, ternary and MXFP4. Eight disposable Qwen
+diagnostics and both published GGUF controls matched all 16 full
+logit vectors and 12 generated IDs per file with the Rust session
+option `GgufSoftplus::Log1p`. Existing ReferenceV1 and CLI defaults
+unchanged; Q2_K and ternary diverge from v1.1.1 on those defaults.
+Derived diagnostics are not recommended conversions.
+
 [Current sources and results](../plans/model-execution/evidence/CPU_QWEN_K_BLOCKS_Q8_AND_FP8_2026-12-13.md)
 and [open model work](../plans/model-execution/TODO.md#quantized-execution--13-dec).
 L5 has the original mixed GGUFs plus Unsloth Qwen3.5 0.8B Q4_K_M
 and Q8_0. Both new GGUFs run on CPU; use the explicit original Qwen
 sidecars. Packed Q4_K, Q5_K and Q6_K join Q4_0/Q4_1/Q8_0 on
 AVX2+FMA+F16C. Same-input GGML rows exact; independent llama.cpp
-top-1 matched the short trace, not every logit.
+top-1 matched the short trace, not every logit with ReferenceV1.
 [Surogate 0.8B dynamic FP8](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md)
 executes full diagnostic CPU forwards. First-token FP8 rows exact
 on matched PyTorch inputs; full-model top-1 38/39 vs each of
@@ -269,14 +278,22 @@ Accepted native HIP original BF16 Qwen3.5 0.8B/2B scopes:
 
 ### Immediate next coherent unit — quantized inference
 
-Follow the user's Q8, FP8 and Q4 request via the existing
+Target all GGML quantizations via the existing
 [format owner](../plans/pipeline-composition/FORMATS.md) and
 [model execution](../plans/model-execution/TODO.md). Inspect actual
 tensor encodings; model quality, source arithmetic and physical
 execution are separate. Never reinterpret BF16 as a quantized model
 or silently quantize it. New weight acquisition requires approval.
 
-Use the pinned L5 inputs above. The FP8 source is a Base derivative
+Next: GGML NVFP4 and F8_E4M3 require a separate weight scale.
+Bind its actual shape, source and application order; do not treat
+them as MXFP4 or the SafeTensors W8A8 profile. Q8_1 and Q8_K are
+activation partners, not missing GGML CPU weight dots. Reuse the
+existing trace and model checks. Get matched vLLM feedback as soon
+as the same weights and profile run; no generic Qwen GGUF loader
+in the installed L5 vLLM. Qualify physical paths separately.
+
+The SafeTensors FP8 source is a Base derivative
 with dynamic activation coding, not the GGUF chat checkpoint.
 Start at `CpuSource::bind_dynamic_fp8`, `LayerMath::dynamic_fp8_diagnostic`
 and the ignored `qwen_original_owned` test. Use the single-file digest,

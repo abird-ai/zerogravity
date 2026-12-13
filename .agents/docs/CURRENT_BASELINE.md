@@ -18,6 +18,16 @@ serving, longer-context or device result.
 
 ## Packed GGUF CPU forward
 
+[GGML families](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
+eight derived Qwen3.5 0.8B diagnostics, four Rayon threads on
+Ryzen 7 5800H. Portable → selected median ms per short forward:
+Q1_0 257.033→80.758, Q2_0 243.483→82.192, mixed Q2_K
+339.045→86.562. Across all eight, 2.34–4.55× vs portable with
+identical logits and final state. ReferenceV1 speed comparison;
+separate Log1p sessions matched all independent short-trace logits
+and generated tokens on these eight plus Q8_0 and Q4_K_M. Includes companion formats;
+not an isolated kernel gain, quality or vendor speed comparison.
+
 [Qwen3.5 0.8B K blocks and dedicated Q8](../plans/model-execution/evidence/CPU_QWEN_K_BLOCKS_Q8_AND_FP8_2026-12-13.md):
 Ryzen 7 5800H, four Rayon threads, 16 aligned forwards per pass,
 A/B/B/A. Portable → selected median ms: Q4_K_M 263.406→85.250,

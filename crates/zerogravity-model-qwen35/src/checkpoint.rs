@@ -20,6 +20,18 @@ mod committed;
 #[cfg(all(feature = "state-checkpoint", feature = "cpu"))]
 pub use committed::{CommittedCheckpointCompatibility, CommittedCheckpointMetadata};
 
+#[cfg(feature = "cpu")]
+impl QwenDenseCpu {
+    fn require_checkpoint_arithmetic(&self) -> Result<()> {
+        if self.softplus != GgufSoftplus::ReferenceV1 {
+            return Err(Error::Unsupported(
+                "checkpoint requires reference-v1 GDN arithmetic".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[cfg(feature = "diagnostic-cpu-checkpoint")]
 const MAGIC: [u8; 16] = *b"ZGQWENCPU_STATE1";
 #[cfg(feature = "diagnostic-cpu-checkpoint")]
@@ -411,6 +423,7 @@ impl QwenDenseCpu {
     /// Export only this session's committed numerical state, sharing its
     /// immutable CPU storage. No session/root metadata is made portable.
     pub fn checkpoint(&self) -> Result<QwenCheckpoint> {
+        self.require_checkpoint_arithmetic()?;
         self.validate_state(&self.state)?;
         if self.state.attempt.is_some() || self.state.binding != self.authority.binding() {
             return Err(Error::State(
@@ -431,6 +444,7 @@ impl QwenDenseCpu {
     /// source. A verified disk load is required to rebind a different source
     /// allocation. Success advances root and epoch, invalidating old drafts.
     pub fn restore_checkpoint(&mut self, checkpoint: &QwenCheckpoint) -> Result<()> {
+        self.require_checkpoint_arithmetic()?;
         self.authority.preflight_replacement()?;
         if checkpoint.source != self.model.source_identity() {
             return Err(Error::State(
@@ -472,6 +486,7 @@ impl QwenDenseCpu {
         model_sha256: [u8; 32],
         tokens_sha256: [u8; 32],
     ) -> Result<()> {
+        self.require_checkpoint_arithmetic()?;
         self.authority.preflight_replacement()?;
         let checkpoint = self
             .model
@@ -576,6 +591,15 @@ mod tests {
             let mut original = model.new_session().unwrap();
             original.prefill_chunk_without_logits(&[11, 353]).unwrap();
             let checkpoint = original.checkpoint().unwrap();
+            let mut log1p = model
+                .new_session_with_softplus(GgufSoftplus::Log1p)
+                .unwrap();
+            assert!(matches!(
+                log1p.restore_checkpoint(&checkpoint),
+                Err(Error::Unsupported(_))
+            ));
+            assert!(matches!(log1p.checkpoint(), Err(Error::Unsupported(_))));
+            assert_eq!(log1p.position(), 0);
             let from_domains = model
                 .checkpoint_from_domains(checkpoint.position(), &checkpoint.domain_values())
                 .unwrap();

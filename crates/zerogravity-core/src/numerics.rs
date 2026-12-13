@@ -187,12 +187,34 @@ impl ProjectionContract {
                 StoredTensorEncoding::Scalar(_) => {
                     ActivationEncoding::Scalar(ActivationPrecision::F32)
                 }
-                StoredTensorEncoding::Quantized(QuantScheme::Q4_0 | QuantScheme::Q8_0) => {
-                    ActivationEncoding::GgmlQ8_0
-                }
-                StoredTensorEncoding::Quantized(QuantScheme::Q4_1) => ActivationEncoding::GgmlQ8_1,
                 StoredTensorEncoding::Quantized(
-                    QuantScheme::Q4K | QuantScheme::Q5K | QuantScheme::Q6K,
+                    QuantScheme::Q1_0
+                    | QuantScheme::Q2_0
+                    | QuantScheme::Iq4Nl
+                    | QuantScheme::MxFp4
+                    | QuantScheme::Q5_0
+                    | QuantScheme::Q4_0
+                    | QuantScheme::Q8_0,
+                ) => ActivationEncoding::GgmlQ8_0,
+                StoredTensorEncoding::Quantized(QuantScheme::Q4_1 | QuantScheme::Q5_1) => {
+                    ActivationEncoding::GgmlQ8_1
+                }
+                StoredTensorEncoding::Quantized(
+                    QuantScheme::Q2K
+                    | QuantScheme::Q3K
+                    | QuantScheme::Iq2Xxs
+                    | QuantScheme::Iq2Xs
+                    | QuantScheme::Iq3Xxs
+                    | QuantScheme::Iq1S
+                    | QuantScheme::Iq3S
+                    | QuantScheme::Iq2S
+                    | QuantScheme::Iq1M
+                    | QuantScheme::Iq4Xs
+                    | QuantScheme::Tq1_0
+                    | QuantScheme::Tq2_0
+                    | QuantScheme::Q4K
+                    | QuantScheme::Q5K
+                    | QuantScheme::Q6K,
                 ) => ActivationEncoding::GgmlQ8K,
             }),
             Self::TorchCpuBf16Avx2 => {
@@ -276,6 +298,24 @@ mod tests {
             (QuantScheme::Q6K, ActivationEncoding::GgmlQ8K),
             (QuantScheme::Q4K, ActivationEncoding::GgmlQ8K),
             (QuantScheme::Q5K, ActivationEncoding::GgmlQ8K),
+            (QuantScheme::Q1_0, ActivationEncoding::GgmlQ8_0),
+            (QuantScheme::Q2_0, ActivationEncoding::GgmlQ8_0),
+            (QuantScheme::Q2K, ActivationEncoding::GgmlQ8K),
+            (QuantScheme::Q3K, ActivationEncoding::GgmlQ8K),
+            (QuantScheme::Iq4Nl, ActivationEncoding::GgmlQ8_0),
+            (QuantScheme::Iq4Xs, ActivationEncoding::GgmlQ8K),
+            (QuantScheme::Tq1_0, ActivationEncoding::GgmlQ8K),
+            (QuantScheme::Tq2_0, ActivationEncoding::GgmlQ8K),
+            (QuantScheme::Q5_0, ActivationEncoding::GgmlQ8_0),
+            (QuantScheme::Q5_1, ActivationEncoding::GgmlQ8_1),
+            (QuantScheme::Iq2Xxs, ActivationEncoding::GgmlQ8K),
+            (QuantScheme::Iq2Xs, ActivationEncoding::GgmlQ8K),
+            (QuantScheme::Iq3Xxs, ActivationEncoding::GgmlQ8K),
+            (QuantScheme::Iq1S, ActivationEncoding::GgmlQ8K),
+            (QuantScheme::Iq3S, ActivationEncoding::GgmlQ8K),
+            (QuantScheme::Iq2S, ActivationEncoding::GgmlQ8K),
+            (QuantScheme::Iq1M, ActivationEncoding::GgmlQ8K),
+            (QuantScheme::MxFp4, ActivationEncoding::GgmlQ8_0),
         ] {
             let storage = StoredTensorEncoding::Quantized(scheme);
             assert_eq!(

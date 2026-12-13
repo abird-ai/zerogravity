@@ -1,17 +1,15 @@
 # Q1 source format
 
-Reserved documentation home. No Q1 source codec, metadata tag or packing
-contract is implemented. The family name specifies no container layout.
+- Q1_0: 128 values / 18 bytes. Little-endian F16 base, LSB-first
+  sign bits (clear = −1).
+- TQ1_0: 256 / 54. Five trits per byte in 32- and 16-byte stripes,
+  four per byte in the last four bytes, then F16 base.
+- IQ1_S/M: 256 / 50 or 56. Signed grids and ±1/8 shifts. S uses
+  a leading F16 base; M splits it over four subscale words.
 
-## TODO
-
-- [ ] Select a released, pinned exact variant and authoritative byte layout.
-- [ ] Specify packing/order, signedness or codebook, scale/offset encoding,
-  block geometry, special values, endianness and checked byte extents.
-- [ ] Add only that variant's metadata recognition and bounded scalar codec,
-  with independent byte fixtures and malformed/truncated/overflow cases.
-- [ ] Keep unknown variants `Unsupported`; codec availability alone grants
-  no CPU/GPU operator or complete model support.
+[Packed layouts](../low_bit.rs) · [importance grids](../iq.rs).
+All multibyte fields little-endian. Use the checked [decoder](../mod.rs)
+for byte extents and nonfinite refusals. Unknown variants stay unsupported.
 
 Shared metadata authority: [StoredTensorEncoding](../../../../zerogravity-core/src/encoding.rs).
 Execution/qualification: [format matrix](../../../../../.agents/plans/pipeline-composition/FORMATS.md).

@@ -9,6 +9,23 @@ recurrence and device holds remain in force.
 
 ## Quantized execution — 13 Dec
 
+- [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
+  all 24 without external scales, including K, IQ and TQ.
+  Eight derived Qwen diagnostics: same-input projections exact,
+  faster full forwards, portable/selected logits and state identical.
+  Not a quality grant. Default Q2_K and TQ free tokens differ from llama.cpp.
+- [x] Isolate short-trace GGUF drift: GDN softplus rounding. Opt-in
+  `GgufSoftplus::Log1p` matched every logit and greedy ID on the eight
+  diagnostics and both published GGUFs. Default and checkpoints remain
+  ReferenceV1. See the same [comparison](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md).
+- [ ] Complete GGML coverage: NVFP4 and F8_E4M3 need explicit
+  weight-scale binding. Check scale ownership, geometry and application
+  order against the source; no implicit unit scale or W8A8 substitution.
+  Q8_1/Q8_K are activation-only on GGML CPU. Keep retired tags rejected.
+- [ ] Compare completed paths to vLLM as soon as a matched load and
+  arithmetic profile exist. Use GGML directly for GGUF source math.
+  No generic Qwen GGUF route in L5's installed vLLM 0.33.0.
+
 - [x] [Q4_0/Q4_1/Q8_0 CPU and scaled FP8 operator](evidence/CPU_PACKED_QWEN_AND_FP8_2026-12-13.md).
   Real mixed Qwen3.5 0.8B/2B: all logits and final 42 domains exact
   vs portable CPU, faster short decode. E4M3FN checked against PyTorch;
@@ -18,8 +35,7 @@ recurrence and device holds remain in force.
   forward. Portable/selected full logits and 42 final domains exact.
   Independent llama.cpp short-trace top-1 matched; logits not exact.
   CPU CLI also completed the 1033/2063-token engineering prompts.
-- [ ] Trace the first mismatch in the input to the GDN output projection
-  (position 2, layer 1); extend quality and cancellation coverage. Qualify
+- [ ] Extend GGUF quality, context and cancellation coverage. Qualify
   optimized ROCm/CUDA consumers separately under physical admission.
 - [x] [Surogate W8A8 CPU forward and BF16 exceptions](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md).
   Authenticated single file, 150 ordered projections exact on real

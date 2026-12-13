@@ -1,7 +1,7 @@
 # Q2 GPU operators
 
-Reserved documentation home. No Q2 codec or GPU kernel is implemented.
-The exact source format must be specified and implemented before lowering.
+The shared Q2 source codecs do not provide a GPU kernel.
+Select and qualify each exact format independently.
 
 ## TODO
 
