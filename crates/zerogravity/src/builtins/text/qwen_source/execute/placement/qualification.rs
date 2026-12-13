@@ -346,6 +346,79 @@ pub(in crate::builtins::text::qwen_source) async fn run(
     receiving.session
 }
 
+/// A first hit and a pinned repeat stay in RAM. Retain the next committed
+/// checkpoint, then fork it without a fourth upload. Both continuations
+/// outlive scope revocation; the caller advances and compares them.
+pub(in crate::builtins::text::qwen_source) async fn repeated_restore(
+    model: &Arc<Model>,
+    ids: &[u32],
+    image: ResidentTextHostImage,
+    policy: crate::models::PrefixCachePolicy,
+) -> [ResidentTextSession; 2] {
+    let resident = model.resident().unwrap();
+    let scope = PrefixSharingScope::fresh().unwrap();
+    let key = PrefixCompatibility::new(image.state_identity(), scope);
+    let frontier = image.frontier();
+    let bytes = image.reserved_host_bytes();
+    let cancel = AtomicBool::new(false);
+    with_cache(model, |c| {
+        c.cache = TextPrefixCache::with_policy(4, 4 * model.max_context(), policy).unwrap();
+    });
+    insert(
+        model,
+        key,
+        &ids[..frontier],
+        Arc::new(TextPrefixPayload::Host(image)),
+    );
+    let publication = with_cache(model, |c| c.cache.publication());
+    let restore = || async {
+        let mut row = state(resident.session().await.unwrap());
+        let start = std::time::Instant::now();
+        assert_eq!(
+            SourceText::restore_idle_prefix(model, &mut row, ids, Some(scope), &cancel).unwrap(),
+            frontier
+        );
+        (row.session, start.elapsed().as_secs_f64() * 1000.0)
+    };
+    let before = occupied(&resident);
+    let (first, first_ms) = restore().await;
+    drop(first);
+    assert_eq!(occupied(&resident), before);
+    let pinned = with_cache(model, |c| c.cache.lookup(&key, ids).unwrap());
+    let (second, pinned_ms) = restore().await;
+    drop(second);
+    with_cache(model, |c| {
+        assert!(c.cache.contains_hit(&key, ids, &pinned));
+        assert_eq!(retained_host_bytes(&c.cache), bytes);
+    });
+    drop(pinned);
+    let (restored, promote_ms) = restore().await;
+    let retained = occupied(&resident);
+    with_cache(model, |c| {
+        assert_eq!(c.cache.publication(), publication);
+        assert_eq!(retained_host_bytes(&c.cache), 0);
+        let hit = c.cache.lookup(&key, ids).unwrap();
+        assert_eq!(
+            hit.payload.resident().unwrap().binding(),
+            restored.binding()
+        );
+        assert!(c.cache.placement_reused(&hit.payload));
+    });
+    let (fork, fork_ms) = restore().await;
+    assert_ne!(fork.binding().session(), restored.binding().session());
+    assert_eq!(occupied(&resident), retained);
+    assert_eq!(with_cache(model, |c| c.placement.restores), 3);
+    invalidate(model, scope);
+    assert_eq!(occupied(&resident), retained);
+    eprintln!(
+        "HIP_REPEAT_RESTORE_PASS policy={} frontier={frontier} host_bytes={bytes} pages={} vectors={} first_ms={first_ms:.3} pinned_ms={pinned_ms:.3} promote_ms={promote_ms:.3} fork_ms={fork_ms:.3}",
+        policy.as_str(),
+        retained.0 - before.0,
+        retained.1 - before.1
+    );
+    [restored, fork]
+}
+
 /// Exercise actual sync/Ready boundaries with the same semantic entry and
 /// original placement owner as idle serving. No fake file or GPU readiness.
 pub(in crate::builtins::text::qwen_source) async fn run_ssd(

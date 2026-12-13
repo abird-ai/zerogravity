@@ -1,7 +1,7 @@
 # Current performance baseline
 
-Reconciled 13 December 2026, latest accepted runtime: H8c reuse-aware
-tier placement, descended from `570a8092`.
+Reconciled 13 December 2026, latest accepted runtime: H8e repeated
+idle RAM restore promotion, based on H8c `67dc232d`.
 This is the measured-result entrance, not a second handoff or priority
 queue. See the [current handoff](CURRENT_HANDOFF.md) and
 [full plan](../plans/FULL_IMPLEMENTATION_PLAN.md).
@@ -10,7 +10,17 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 Original BF16 Qwen3.5 0.8B/2B; exact scoped Reference64 canonical
 prefill and opt-in local tiers. Kernel campaign remains parked
-(`6a0bf4eb`). [H8c reuse-aware placement](../plans/memory-and-streaming/evidence/ROCM_TIER_PLACEMENT_VALUE_2026-12-13.md):
+(`6a0bf4eb`). [H8e repeated idle RAM restore](../plans/memory-and-streaming/evidence/ROCM_REPEATED_IDLE_RESTORE_2026-12-13.md):
+166/166 exact paired outputs and unchanged executed work vs H8c.
+On eight repeated 8192-token hits, RAM uploads 8→2 per model.
+Median TTFT on hits 3–8: 48.221→36.967ms (0.8B), 56.524→45.632ms
+(2B). Occupied +768 pages / one vector, allocated pages unchanged,
+allocated vectors +1, retained RAM −121784320B. Mixed FIFO/LRU
+restores 5→3, shift/return F faster but one extra demotion and
+shift X ~12ms slower. Nearby retains another checkpoint without a
+later hit. No general throughput or UMA saving claim. All 13 gates.
+
+Prior [H8c reuse-aware placement](../plans/memory-and-streaming/evidence/ROCM_TIER_PLACEMENT_VALUE_2026-12-13.md):
 
 | Model/policy | Executed (equal) | Shift F TTFT old/new | Wall old/new |
 |---|---:|---:|---:|
@@ -26,7 +36,7 @@ original guards pass. Nearby8 work preserved. All13 final gates.
 [H8d successive-admission screen](../plans/memory-and-streaming/evidence/ROCM_SUCCESSIVE_ADMISSION_SPILL_SCREEN_2026-12-13.md)
 rejected: both models144/144 exact, all placement/work counters
 unchanged, unused LRU spill remains. Physical guards/all13 pass;
-no runtime change. Next repeated idle restore promotion.
+no runtime change.
 
 Prior [H8b survivor-aware placement](../plans/memory-and-streaming/evidence/ROCM_FULL_CACHE_PLACEMENT_2026-12-13.md):
 

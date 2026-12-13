@@ -15,9 +15,12 @@ restore, H4/H8b/H8c placement and H5–H7 explicit resident value
 policies accepted in measured scopes. H8c reuse/marginal backing
 rank and reused-RAM spill veto remove mixed disk restores; higher
 final resident occupancy, rank-only rejected. [H8d](../memory-and-streaming/evidence/ROCM_SUCCESSIVE_ADMISSION_SPILL_SCREEN_2026-12-13.md) successive-admission screen neutral and rejected.
-Next repeated idle restore promotion; unused spill economics open.
-Original defaults, broader tier eviction and adaptive admission
-open. See [local prefix tiers](../memory-and-streaming/LOCAL_PREFIX_TIERS.md)
+[H8e](../memory-and-streaming/evidence/ROCM_REPEATED_IDLE_RESTORE_2026-12-13.md)
+retains the already committed checkpoint on a direct idle RAM hit
+with prior successful reuse. No extra upload; faster repeated 8K
+hits at the cost of retained backing and a slower displaced mixed hit.
+Defaults unchanged. Independent tier eviction, spill value and
+adaptive admission remain open. See [local prefix tiers](../memory-and-streaming/LOCAL_PREFIX_TIERS.md)
 and [H8c evidence](../memory-and-streaming/evidence/ROCM_TIER_PLACEMENT_VALUE_2026-12-13.md).
 Original design/pending language below retains historical context; the
 live TODO and accepted checkpoints control continuation.

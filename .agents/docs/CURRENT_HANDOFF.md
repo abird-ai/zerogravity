@@ -1,10 +1,9 @@
 # ZeroGravity — current handoff
 
-Updated: 13 December 2026 (Singapore). Accepted runtime: H8c
-`67dc232d98fa15d5b828aa57a82e914ece4498a2`, reuse-aware tier placement.
-H8d was rejected and closed in signed documentation commit
-`88a6579c7146c762231835b2f3a31c2055a4a118`. This handoff refresh is
-documentation only. Next: H8e, repeated idle restore promotion.
+Updated: 13 December 2026 (Singapore). Accepted runtime: H8e,
+repeated idle RAM restore promotion, on H8c `67dc232d` via
+`7f194b14`. H8d rejected (`88a6579c`). Next: independent tier
+placement and eviction, starting with optional SSD spill value.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -228,78 +227,54 @@ Accepted native HIP original BF16 Qwen3.5 0.8B/2B scopes:
   observed placement/work unchanged; same unused LRU spill.
   Reject selector, keep original H8c source and defaults.
 
-### Immediate next coherent unit — H8e: repeated idle restore promotion
+- [H8e repeated idle RAM restore](../plans/memory-and-streaming/evidence/ROCM_REPEATED_IDLE_RESTORE_2026-12-13.md):
+  opt-in native HIP Reference64 only. A prior successful reuse of
+  the same retained entry can keep the already committed checkpoint
+  on a direct idle RAM hit. Original metadata admission and page/vector
+  owners; no extra upload, setting, change to selected live RAM
+  or live SSD. Exact revalidation, replacement, expiry and pin guards.
+  Original mixed/nearby 144/144 exact. Mixed RAM restores 5→3, both
+  later short F hits faster; one more cold demotion and slower shift X.
+  Nearby D retention adds GPU backing without a later hit here.
+  Repeated 8K LRU 22/22 exact, uploads 8→2, median hits 3–8
+  ~11ms faster on both models. All 13 workspace phases passed.
 
-**H8c accepted; H8d closed; H8e not started.** The previous recovery
-re-audited both models' full H8d mixed/nearby matrix. All 144 pairs
-were exact, and per-request placement, work and occupied/allocated
-page/vector observations were unchanged from H8c. LRU still writes
-one 121307136B cold image without a later restore. The two-admission
-forecast adds no measured benefit; its owned Rust overlay was
-reversed. Do not replay H8d or extend its horizon blindly.
+### Immediate next coherent unit — optional SSD spill value
 
-1. Read the serving and memory owner TODOs, local tier design and
-   H8c/H8d evidence linked above. Reuse the actual H8c mixed29 and
-   nearby8 (14 requests) source/corpus and lifecycle checks. H8c
-   mixed6 has five RAM restores and zero SSD restores per arm,
-   peak4608 occupied pages; quantify the repeated short F hits and
-   their remaining cost against resident hits. Measure marginal
-   resident backing and retained host charge, actual fit and restore
-   work. Do not infer per-root identity from aggregate bytes/counters.
-2. Inspect the existing implementation before choosing a mechanism:
-   - `crates/zerogravity/src/builtins/text/qwen_source/execute/placement.rs`:
-     `restore_idle`, `restore_host`, `publish_host_restore`,
-     `restore_selected`, `demote_cold` and `publish_demotion`;
-     companion `placement/ssd.rs` and `placement/qualification.rs`.
-   - `crates/zerogravity-engine/src/state_cache.rs`:
-     `record_placement_reuse`, `placement_reused`, `contains_hit`,
-     `replace_payload`, cold-admission survivors and exact scope/
-     expiry semantics. The existing Boolean is actual reuse evidence,
-     not a general frequency counter or a pin. Preserve FIFO/LRU
-     order, weight and semantic publication identity.
-   - GPU `resident_inference/resident_text/host_image.rs` and
-     `resident_text.rs`: existing host-image Ready, idle-only backing
-     admission, native snapshot ownership/COW, and physical pool/lease
-     accounting in `resident_text/retention.rs`.
-3. First evaluate whether retaining the exact successfully restored
-   resident checkpoint can avoid repeated uploads by reusing the
-   already committed state and original snapshot/placement primitive.
-   This is a candidate direction, not an accepted implementation.
-   Use only actually admitted backing; bound additional retained
-   lifetime/metadata, preserve active continuation independence and
-   revalidate exact still-retained payload/scope/frontier. No second
-   upload just for caching, no speculative reclaim/host quota credit,
-   no extra demotion/spill on a hit, no fresh backing in the existing
-   selected live restore path, no live SSD. A promotion refusal must
-   not turn a valid restore into a failed request or revive stale
-   state. Keep original cache/continuation owners; do not hold a
-   cache lock across transfer or introduce a parallel index.
-4. Measure matched FIFO/LRU mixed/nearby controls at equal limits,
-   including genuine repeated hits, a one-off restore, pressure/
-   insufficient idle backing, expiry/replacement/revocation/cancel
-   and exact continuation/COW where changed. Compare TTFT, actual
-   model steps, cache/transfer counters, unique reusable backing,
-   occupied and allocated pages/vectors, host/SSD charge and
-   complete retirement. Qualify full logits/state and actual
-   natural-EOS outputs on both original BF16 small models. Adopt
-   only a useful bounded policy; keep negative observations and
-   existing fallback if no meaningful advantage.
-5. Further unused-spill economics, independent per-tier replacement,
-   adaptive admission, broader contexts/models/backends and parked
-   authoritative continuations remain open. Do not introduce a
-   new public policy knob or change defaults merely to screen a
-   candidate. Kernel optimization remains parked at `6a0bf4eb`.
+Separate H8e SSD-off diagnostic, both models LRU: 86/86 exact.
+Mixed spills 1→0, demotions 7→4, RAM restores 3→1, same work and
+peak occupied/allocated backing. The unread disk image made room
+for a demotion at scan X but did not buy a lasting capacity gain.
+Nearby without disk saves 64 steps yet adds 768 occupied pages and
+one vector. These are different disk allowances, **not** a qualified
+replacement rule. Compare at equal tier limits. Include a positive
+full-cache pressure case, not only the mixed trace: mixed spilled at
+full cache, nearby while still growing.
 
-Existing reproducible evidence (optional scratch, not a dependency):
-`tmp/zg-placement-value-refined-20261213/` on L5/X2 contains H8c's
-exact candidate patch, gates, native/HTTP logs, raw result/receipt
-and audit records. `tmp/zg-spill-usefulness-20261213/` contains H8d's
-rejected final overlay, initial borrow-check refusal, same-source
-13-phase gate, raw results and audit. The owning reports give exact
-binary/patch identities and test geometry; the H8c production source
-is already committed. If scratch is absent, reconstruct only the
-needed experiment from the owning source and authenticated corpus,
-not the rejected overlay.
+1. Keep the evidence scopes separate. H8d's two-insertion forecast
+   was neutral; do not replay it. An unread spill can still help.
+   H8e exposes a second, independent problem: releasing 1K host backing
+   permits a later 8K demotion. Fewer transfers can cost more bytes.
+   Look for a concrete, repeated placement or eviction loss before
+   changing eligibility or pressure order. Measure both stable hot
+   demand and the phase shift, with natural EOS and equal admission.
+2. Read the serving and memory TODOs and designs above. Inspect
+   `crates/zerogravity/src/builtins/text/qwen_source/execute/placement.rs`
+   and `placement/{ssd,qualification}.rs`, the engine's `state_cache.rs`,
+   GPU `resident_text/{host_image,retention}.rs` and actual model tests.
+   Keep per-tier eligibility, logical eviction, exact successful reuse
+   and physical retirement distinct. No speculative quota or reclaim
+   credit, blind cross-tier replay scoring, second owner, new defaults
+   or live disk transfers. No duplicate upload just to cache a hit.
+3. Broader adaptive admission only for measured gaps; then wider
+   models, contexts, concurrency and separately qualified parked
+   continuations. Kernel optimization remains parked at `6a0bf4eb`.
+
+Evidence: `tmp/zg-idle-restore-20261213/` on L5 (candidate patch,
+gate, readers and review) and X2 (binaries, results, lifecycle
+receipts and physical logs). Original H8c controls in
+`tmp/zg-placement-value-refined-20261213/`. Reuse exact applicable
+evidence; the owning reports record the measured scopes and losses.
 
 ## 5. Performance, correctness and remaining work
 
@@ -339,18 +314,13 @@ acquisition follows AGENTS.md, with standard configured trust.
 Transfer exact L5-authored bundles or owned overlays to execution hosts,
 not source edits or upstream push as transport.
 
-Handoff revalidation, 13 Dec: L5/X2 clean single main checkouts
-at pre-refresh signed docs checkpoint `88a6579c`; no staged changes
-or running durable jobs. The non-document tree equals accepted H8c
-and its Rust diff matches the tested overlay byte-for-byte. L5 was
-24 commits ahead of its tracked `bc1a38b6` before this refresh.
-H8d all13 phases and144/144 exact, then only its owned overlay
-reversed. X2 283406336B idle VRAM, busy0, empty KFD; previous full
-retirement audit confirms no retained extents. Completed historical
-job receipts are not running jobs. A1 not used or changed in
-this handoff. Revalidate live HEADs, ancestry, source identity,
-worktrees/index, job ownership and available RAM/disk/VRAM before
-execution; no tracker change or upstream fetch/push required.
+H8e, 13 Dec: L5 and X2 started clean at `7f194b14`. X2 executed
+the L5-authored patch, then returned to that clean base. L5 holds
+the signed H8e checkpoint; do not assume X2 already has it. Check
+live HEADs, ancestry, worktrees, index, job ownership, available
+RAM/disk and VRAM before execution. After qualification: no owned
+jobs, X2 idle at 283406336B VRAM, busy 0, empty KFD and no retained
+extent. A1 untouched. No tracker change or upstream push required.
 
 Use normal warmed main target, actual Nix environment when required,
 and private-network harness per AGENTS.md. Reuse valid exact-source
@@ -372,13 +342,13 @@ Use this prompt; there is no separate dated next-agent document:
 > A1 is NVIDIA execution and validation only. Read AGENTS.md and
 > this CURRENT_HANDOFF.md completely, then the full implementation
 > plan, live plan queue and baseline. Read the selected serving and
-> memory owner TODO/design, H8c/H8d reports and actual source/tests
+> memory owner TODO/design, H8e evidence and actual source/tests
 > named in section 4. Revalidate the live repository and physical
-> owners. Preserve accepted H8c and rejected H8d; do not rerun
-> historical sweeps or restore the rejected patch. Proceed with H8e
-> repeated idle restore promotion under the original numerical,
-> semantic and physical contracts. Measure before selecting the
-> simplest useful policy. Keep defaults unchanged and kernel work
+> owners. Preserve H8c/H8e and the negative H8d result. Continue
+> independent tier placement and eviction, starting with measured
+> SSD spill value under the original numerical, semantic and
+> physical contracts. Measure before selecting a policy.
+> Keep defaults unchanged and kernel work
 > parked; verify the affected real paths and assembled gate, retire
 > owned jobs and sign only owned paths at a coherent boundary.
 > No push or other unauthorized changes.

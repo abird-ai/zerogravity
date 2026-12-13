@@ -4,8 +4,8 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-Current selected work is repeated idle restore promotion after H8d
-screen; kernel optimization remains parked. Follow the ordered retention checklist.
+Current work after H8e: independent tier placement and eviction,
+starting with optional SSD spill value. Kernel optimization remains parked.
 
 Provenance commit: `6d74f76`.
 Scope: P03/P05/P07/P10/P12/P16.
@@ -116,7 +116,12 @@ rejected, refined144/144 exact, same work/peak4608, RAM2→5/SSD3→0,
 final backing higher.
 [H8d](evidence/ROCM_SUCCESSIVE_ADMISSION_SPILL_SCREEN_2026-12-13.md) successive-admission spill screen,
 144/144 exact and all13, no change in placement or work; reject.
-Next repeated idle promotion; serving owns order. Spill economics open.
+[H8e](evidence/ROCM_REPEATED_IDLE_RESTORE_2026-12-13.md) shares
+the committed idle restore under existing snapshot admission. First
+use and pinned repeat stay in RAM. Both models exact after independent
+fork, scope purge and COW. 166/166 HTTP pairs; 8K restores 8→2 at
++768 occupied pages/one vector, no extra allocated pages in that
+trace. Nearby allocated pages +768. All 13 gates. Serving owns order.
 
 ### Elastic context and residency — 28 Nov
 

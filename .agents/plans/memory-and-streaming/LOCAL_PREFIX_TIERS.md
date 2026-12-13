@@ -520,11 +520,24 @@ Two-admission horizon physically passes,144/144 exact, all13 gates;
 mixed and nearby placement/work unchanged, same unused LRU spill.
 Reject more restrictive selector; H8c runtime retained.
 
-### Next — repeated idle restore promotion
+### H8e — repeated idle RAM restore promotion, 13 Dec
 
-Measure repeatedly restored host roots, actual idle resident backing,
-transfer/replay and TTFT at equal capacity. Qualify bounded useful
-promotion only through original Ready, ownership, fit and retirement.
-No new index or speculative credit. Unused spill economics remain
-open; do not repeat the neutral two-admission screen. Independent
-tier eviction/adaptation and parked continuations remain open.
+[Measured scope](evidence/ROCM_REPEATED_IDLE_RESTORE_2026-12-13.md).
+On the longest direct idle RAM hit with prior successful placement
+reuse, try to retain the committed session snapshot. Charge reader
+metadata, share immutable backing, then recheck the exact payload,
+scope, frontier, identity, cancellation and pins under the original
+owners. Change placement only. A refusal leaves the valid row alone.
+No extra GPU checkout, upload, demotion, spill or quota credit.
+Selected live RAM, nearby fallback and SSD restore unchanged.
+Both models: 8K restores 8→2, hits 3–8 faster, at +768 occupied
+pages and one vector. Mixed later displacement and nearby backing
+costs remain. Exact independent continuation/COW, 166/166 HTTP pairs
+and all 13 gates.
+
+### Next — independent tier placement and eviction
+
+Measure SSD writes against actual subsequent demotions, restores,
+reusable backing and displaced hot hits. Do not extend H8d blindly
+or assume reclaim credit. Adaptive admission and authoritative
+parked continuations remain separate.

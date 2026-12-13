@@ -201,20 +201,22 @@ occupancy higher. Unchanged defaults.
 [H8d](memory-and-streaming/evidence/ROCM_SUCCESSIVE_ADMISSION_SPILL_SCREEN_2026-12-13.md) screens
 successive-admission spill feasibility: all controls unchanged,
 unused spill remains; reject production selector.
+[H8e](memory-and-streaming/evidence/ROCM_REPEATED_IDLE_RESTORE_2026-12-13.md) retains
+an exact repeatedly restored idle RAM checkpoint without another
+upload. Both models: 8K restores 8→2, same work, faster subsequent
+TTFT. Extra retained backing and mixed phase-shift costs remain.
 
 Deliver next in this order, retaining exact scope and separate policy
 and physical mechanisms:
 
-1. Measure repeated idle RAM restore promotion, actual backing
-   and transfer/replay economics. Qualify bounded useful placement
-   under original survivor/fit/ownership and Ready.
-2. Independent tier placement/eviction and unused spill economics
-   remain open; H8d two-admission horizon neutral. No speculative
-   credit or additional owner.
-3. Further adaptive policies, demand/admission history and richer
+1. Independent tier placement/eviction: measure when optional SSD
+   writes enable useful RAM demotions and when they add only cost.
+   Preserve the original survivor, fit, ownership and Ready checks.
+   No speculative credit or new owner. Do not extend H8d blindly.
+2. Further adaptive policies, demand/admission history and richer
    tier selection only for measured gaps. Keep negative evidence
    and defaults.
-4. Broader prefix/index/scheduling and policy evaluation only as a
+3. Broader prefix/index/scheduling and policy evaluation only as a
    concrete gap requires it; 27B, wider contexts/concurrency, backends,
    cached-vLLM comparison and original quality/lifetime qualification.
    Full authoritative parked continuations, secure persistence and

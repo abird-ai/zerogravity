@@ -218,13 +218,20 @@ pub(super) fn restore_idle(
     let compatibility = PrefixCompatibility::new(identity, sharing);
     let hit = {
         let mut guard = model.prefix_cache.lock().map_err(|_| poison())?;
-        guard
-            .as_mut()
-            .and_then(|cache| cache.cache.lookup(&compatibility, prior))
+        guard.as_mut().and_then(|cache| {
+            let hit = cache.cache.lookup(&compatibility, prior)?;
+            // Sample before this restore records its own reuse.
+            let repeated = matches!(hit.payload.as_ref(), TextPrefixPayload::Host(_))
+                && cache.cache.placement_reused(&hit.payload);
+            Some((hit, repeated))
+        })
     };
-    if let Some(hit) = hit {
+    if let Some((hit, repeated)) = hit {
         if let TextPrefixPayload::Host(image) = hit.payload.as_ref() {
             if restore_host(model, state, &compatibility, prior, &hit, image, cancel)? {
+                if repeated {
+                    retain_restored(model, state, &compatibility, prior, &hit, cancel);
+                }
                 return Ok(hit.frontier);
             }
         } else if let TextPrefixPayload::Ssd(image) = hit.payload.as_ref() {
@@ -281,6 +288,39 @@ pub(super) fn restore_idle(
         demote_cold(model, cancel)?;
     }
     SourceText::restore_prefix(model, state, prompt, Some(sharing))
+}
+
+/// Best effort after a committed idle RAM restore. Snapshot admits only
+/// metadata and shares the immutable pages/vector with the private row.
+/// No extra upload, eviction or credit for a still-pinned host image.
+fn retain_restored(
+    model: &Model,
+    state: &State,
+    compatibility: &PrefixCompatibility<crate::gpu::ResidentTextStateIdentity>,
+    prior: &[u32],
+    hit: &zerogravity_engine::state_cache::PrefixHit<TextPrefixPayload>,
+    cancel: &AtomicBool,
+) {
+    let TextPrefixPayload::Host(image) = hit.payload.as_ref() else {
+        return;
+    };
+    if let Ok(snapshot) = state.session.snapshot()
+        && snapshot.binding().frontier() == hit.frontier as u64
+        && snapshot
+            .state_identity()
+            .is_ok_and(|id| id == *compatibility.state())
+        && let Ok(mut guard) = model.prefix_cache.lock()
+        && let Some(cache) = guard.as_mut()
+        && cache.cache.contains_hit(compatibility, prior, hit)
+        && Arc::strong_count(&hit.payload) == 2
+        && image.is_unique()
+        && !cancel.load(Ordering::Acquire)
+    {
+        cache.cache.replace_payload(
+            &hit.payload,
+            Arc::new(TextPrefixPayload::Resident(snapshot)),
+        );
+    }
 }
 
 /// Selected prefill only: no live demotion, no fresh backing. Bound the

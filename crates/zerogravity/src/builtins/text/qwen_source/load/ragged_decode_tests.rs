@@ -3386,6 +3386,32 @@ async fn qualify_ram_placement(
     let mut restored = restored;
     assert_eq!(reference64_finish(&mut restored, plan, ids).await, expected);
     drop((restored, adapter));
+    if !ssd {
+        use crate::models::PrefixCachePolicy;
+        for (policy, frontier) in [
+            (PrefixCachePolicy::Fifo, 1024),
+            (PrefixCachePolicy::Lru, 1984),
+        ] {
+            let adapter = placement_fixture(resident, parts, host, false);
+            let mut source = resident.session().await.unwrap();
+            reference64_state_only_until(&mut source, plan, ids, frontier).await;
+            let image = source
+                .snapshot()
+                .unwrap()
+                .export_host_image()
+                .await
+                .unwrap();
+            drop(source);
+            let rows = super::super::execute::placement::qualification::repeated_restore(
+                &adapter, ids, image, policy,
+            )
+            .await;
+            for mut row in rows {
+                // Includes partial-page COW at 1984 while the sibling is live.
+                assert_eq!(reference64_finish(&mut row, plan, ids).await, expected);
+            }
+        }
+    }
     if ssd {
         use crate::models::PrefixCachePolicy;
         for policy in [PrefixCachePolicy::Lru, PrefixCachePolicy::Fifo] {

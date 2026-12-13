@@ -4,8 +4,8 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-Current selected work is repeated idle restore promotion after H8d
-screen; kernel optimization remains parked. Follow the ordered retention checklist.
+Current work after H8e: independent tier placement and eviction,
+starting with optional SSD spill value. Kernel optimization remains parked.
 
 
 <a id="current-priority--correctness-and-hardware-native-throughput"></a>
@@ -1012,9 +1012,17 @@ Retain the original failing generated-history comparison and
   two-admission native refusal/positive guards,144/144 exact and
   all13 gates; placement/work unchanged, unused LRU spill remains.
   Reject selector, preserve H8c source.
-- [ ] Next measure repeated idle RAM restore promotion, actual
-  backing, fit and transfer cost. Preserve survivor/Ready/ownership.
-  Unused spill economics, independent tier eviction/adaptation open.
+- [x] [H8e repeated idle RAM restore](../memory-and-streaming/evidence/ROCM_REPEATED_IDLE_RESTORE_2026-12-13.md):
+  prior successful reuse, exact committed snapshot, no extra upload.
+  Both models: eight independent continuation/COW comparisons,
+  166/166 exact HTTP pairs, unchanged work, all 13 gates. Repeated
+  8K RAM restores 8→2; median TTFT on hits 3–8 down ~11ms. Mixed
+  restores 5→3 with slower shift X; nearby retains more backing.
+  Separate SSD-off diagnostic 86/86 exact: fewer mixed movements
+  but +768 occupied pages and one vector nearby without disk.
+- [ ] Next price optional SSD spills against useful subsequent RAM
+  demotions and actual backing at equal limits, including pressure
+  at full cache. Independent tier eviction and adaptation remain open.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.
