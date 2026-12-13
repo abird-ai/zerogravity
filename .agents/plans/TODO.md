@@ -11,10 +11,9 @@ Updated: 13 December 2026.
 PS-F1/F2/F3 are accepted. Linux x86-64 ROCm first, CUDA next, Vulkan
 then optional compiled providers. Current owner-selected lane is
 prefix reuse and retention; the kernel campaign is parked at
-`6a0bf4eb` until resumed. H8c reuse-aware placement and H8e repeated
-idle RAM restore promotion accepted in measured opt-in native HIP
-scopes. H8d spill forecast rejected. Next: independent tier placement
-and eviction, starting with optional SSD spill value. No default change.
+`6a0bf4eb` until resumed. H8f optional SSD spill screen accepted
+in measured opt-in native HIP scopes. Next: direct GPU→RAM demotion
+cost and value, then independent tier eviction. No default change.
 
 Active entries are in delivery order within their priority; correctness
 and common-authority prerequisites apply to the affected consumer.
@@ -24,7 +23,7 @@ additional desktop feature parity. No new P0 incident or owner assignment.
 
 ## Active
 
-- [~] P1 serving-and-speculation — @pvl — **selected now:** independent tier placement and eviction after H8e; measure SSD spill value — [TODO](serving-and-speculation/TODO.md#deferred-prefix-reuse-and-cache-retention)
+- [~] P1 serving-and-speculation — @pvl — **selected now:** direct GPU→RAM demotion value after H8f; independent tier eviction — [TODO](serving-and-speculation/TODO.md#deferred-prefix-reuse-and-cache-retention)
 - [~] P1 memory-and-streaming — @pvl — physical backing and tier policy consumer; elastic/resident/streamed expansion stays open — [TODO](memory-and-streaming/TODO.md)
 - [~] P1 numerics-and-context — @pvl — exact and declared native source correctness, context/replay/independent-reference prerequisites for affected consumers — [TODO](numerics-and-context/TODO.md)
 - [~] P1 cpu-gpu-optimization — @pvl — kernel campaign parked; resume ROCm→CUDA→Vulkan measured parity; preserve useful negative alternatives — [TODO](cpu-gpu-optimization/TODO.md)

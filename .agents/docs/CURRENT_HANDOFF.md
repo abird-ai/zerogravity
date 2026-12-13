@@ -1,9 +1,8 @@
 # ZeroGravity — current handoff
 
-Updated: 13 December 2026 (Singapore). Accepted runtime: H8e,
-repeated idle RAM restore promotion, on H8c `67dc232d` via
-`7f194b14`. H8d rejected (`88a6579c`). Next: independent tier
-placement and eviction, starting with optional SSD spill value.
+Updated: 13 December 2026 (Singapore). Accepted runtime: H8f,
+idle-backing screen for optional SSD spills, based on H8e
+`99cc6f41`. Next: direct GPU→RAM demotion cost and value.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -239,42 +238,44 @@ Accepted native HIP original BF16 Qwen3.5 0.8B/2B scopes:
   Repeated 8K LRU 22/22 exact, uploads 8→2, median hits 3–8
   ~11ms faster on both models. All 13 workspace phases passed.
 
-### Immediate next coherent unit — optional SSD spill value
+- [H8f optional SSD spill value](../plans/memory-and-streaming/evidence/ROCM_IDLE_BACKING_SPILL_VALUE_2026-12-13.md):
+  keep H8e ranking. Skip optional writes when idle GPU pages **and**
+  vector sets cover the selected singleton's marginal gain. Both
+  small models: mixed LRU spills 1→0, demotions 7→4, RAM restores
+  3→1. Faster 2K revisit and F repeats, slower first F. FIFO, nearby
+  and stable 8K placement unchanged. 166/166 original pairs plus
+  58/58 reverse-order mixed LRU, all 13 gates. Full-cache pressure
+  still permits useful spill and subsequent demotion. No new defaults.
 
-Separate H8e SSD-off diagnostic, both models LRU: 86/86 exact.
-Mixed spills 1→0, demotions 7→4, RAM restores 3→1, same work and
-peak occupied/allocated backing. The unread disk image made room
-for a demotion at scan X but did not buy a lasting capacity gain.
-Nearby without disk saves 64 steps yet adds 768 occupied pages and
-one vector. These are different disk allowances, **not** a qualified
-replacement rule. Compare at equal tier limits. Include a positive
-full-cache pressure case, not only the mixed trace: mixed spilled at
-full cache, nearby while still growing.
+### Immediate next coherent unit — direct GPU→RAM demotion value
 
-1. Keep the evidence scopes separate. H8d's two-insertion forecast
-   was neutral; do not replay it. An unread spill can still help.
-   H8e exposes a second, independent problem: releasing 1K host backing
-   permits a later 8K demotion. Fewer transfers can cost more bytes.
-   Look for a concrete, repeated placement or eviction loss before
-   changing eligibility or pressure order. Measure both stable hot
-   demand and the phase shift, with natural EOS and equal admission.
-2. Read the serving and memory TODOs and designs above. Inspect
-   `crates/zerogravity/src/builtins/text/qwen_source/execute/placement.rs`
-   and `placement/{ssd,qualification}.rs`, the engine's `state_cache.rs`,
-   GPU `resident_text/{host_image,retention}.rs` and actual model tests.
-   Keep per-tier eligibility, logical eviction, exact successful reuse
-   and physical retirement distinct. No speculative quota or reclaim
-   credit, blind cross-tier replay scoring, second owner, new defaults
-   or live disk transfers. No duplicate upload just to cache a hit.
-3. Broader adaptive admission only for measured gaps; then wider
-   models, contexts, concurrency and separately qualified parked
-   continuations. Kernel optimization remains parked at `6a0bf4eb`.
+1. Check the remaining cost of cold exports against useful backing.
+   At mixed LRU hot F1 the cache still demotes on a 1044-token
+   miss. The host charge reaches 121784320B and occupied pages fall
+   vs H8e, but TTFT regresses. Shift X still uploads 8192. Check
+   revisit B separately: its direct demotion precedes the first
+   H8f decision. FIFO still uploads F twice. Do not infer individual
+   victim identity or DMA timing from totals.
+2. Inspect `demote_cold`, `publish_demotion`, `placement/{ssd,qualification}.rs`
+   under `crates/zerogravity/src/builtins/text/qwen_source/execute/`,
+   engine `state_cache.rs` and GPU `resident_text/{retention,host_image}.rs`.
+   Direct demotion can release GPU backing immediately; an SSD spill
+   cannot. Do not automatically extend H8f to demotion, H8d's forecast
+   or resident replay scoring across tiers. Compare at equal limits
+   against H8f mixed FIFO/LRU, nearby and affected hot or pressure
+   cases. Check natural EOS, delivered work, phase shifts, unique
+   gain, allocated vs occupied backing, charges and actual retirement.
+3. Keep the original logical order, private Ready, independent readers,
+   exact scope, cancellation, expiry, quota and physical owners. No
+   speculative credit, live SSD, new defaults or duplicate movement.
+   Independent tier eviction remains open. Adaptive admission only
+   for measured gaps; wider models, contexts, concurrency and parked
+   continuations remain distinct. Kernel work parked at `6a0bf4eb`.
 
-Evidence: `tmp/zg-idle-restore-20261213/` on L5 (candidate patch,
-gate, readers and review) and X2 (binaries, results, lifecycle
-receipts and physical logs). Original H8c controls in
-`tmp/zg-placement-value-refined-20261213/`. Reuse exact applicable
-evidence; the owning reports record the measured scopes and losses.
+Evidence: `tmp/zg-spill-value-20261213/` on L5/X2 (tested delta,
+cumulative overlay, gate, native and HTTP results, audits and paired
+LRU rerun). H8e and its separate SSD-off diagnostic:
+`tmp/zg-idle-restore-20261213/`. Reuse applicable exact evidence.
 
 ## 5. Performance, correctness and remaining work
 
@@ -314,9 +315,9 @@ acquisition follows AGENTS.md, with standard configured trust.
 Transfer exact L5-authored bundles or owned overlays to execution hosts,
 not source edits or upstream push as transport.
 
-H8e, 13 Dec: L5 and X2 started clean at `7f194b14`. X2 executed
-the L5-authored patch, then returned to that clean base. L5 holds
-the signed H8e checkpoint; do not assume X2 already has it. Check
+H8f, 13 Dec: L5 started clean at `99cc6f41`. X2 executed the
+cumulative L5 overlay and returned to its clean `7f194b14` base.
+L5 holds the signed H8f checkpoint; do not assume X2 has it. Check
 live HEADs, ancestry, worktrees, index, job ownership, available
 RAM/disk and VRAM before execution. After qualification: no owned
 jobs, X2 idle at 283406336B VRAM, busy 0, empty KFD and no retained
@@ -342,14 +343,13 @@ Use this prompt; there is no separate dated next-agent document:
 > A1 is NVIDIA execution and validation only. Read AGENTS.md and
 > this CURRENT_HANDOFF.md completely, then the full implementation
 > plan, live plan queue and baseline. Read the selected serving and
-> memory owner TODO/design, H8e evidence and actual source/tests
+> memory owner TODO/design, H8f evidence and actual source/tests
 > named in section 4. Revalidate the live repository and physical
-> owners. Preserve H8c/H8e and the negative H8d result. Continue
-> independent tier placement and eviction, starting with measured
-> SSD spill value under the original numerical, semantic and
-> physical contracts. Measure before selecting a policy.
-> Keep defaults unchanged and kernel work
-> parked; verify the affected real paths and assembled gate, retire
+> owners. Continue independent tier placement and eviction with
+> direct GPU→RAM demotion economics under the original numerical,
+> semantic and physical contracts. Measure before selecting a policy.
+> Keep defaults unchanged and kernel work parked. Verify the
+> affected real paths and assembled gate, retire
 > owned jobs and sign only owned paths at a coherent boundary.
 > No push or other unauthorized changes.
 

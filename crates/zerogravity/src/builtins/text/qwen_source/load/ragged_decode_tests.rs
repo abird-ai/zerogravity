@@ -3475,17 +3475,25 @@ async fn qualify_ram_placement(
                     entries.push((frontier, payload));
                 }
                 let entries: [(usize, TextPrefixPayload); 4] = entries.try_into().ok().unwrap();
-                let mut restored =
-                    super::super::execute::placement::qualification::placement_value(
-                        &adapter,
-                        ids,
-                        entries,
-                        hot.then_some(if spill { 2 } else { 3 }),
-                        if spill && hot { 1 } else { 2 },
-                        spill,
-                    )
-                    .await;
-                assert_eq!(reference64_finish(&mut restored, plan, ids).await, expected);
+                let incoming = if spill {
+                    let mut source = resident.session().await.unwrap();
+                    reference64_state_only_until(&mut source, plan, ids, 64).await;
+                    Some(source.snapshot().unwrap())
+                } else {
+                    None
+                };
+                let restored = super::super::execute::placement::qualification::placement_value(
+                    &adapter,
+                    ids,
+                    entries,
+                    hot.then_some(if spill { 2 } else { 3 }),
+                    if spill && hot { 1 } else { 2 },
+                    incoming,
+                )
+                .await;
+                for mut row in restored {
+                    assert_eq!(reference64_finish(&mut row, plan, ids).await, expected);
+                }
             }
         }
     }

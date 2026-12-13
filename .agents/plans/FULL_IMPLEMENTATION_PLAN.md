@@ -205,14 +205,18 @@ unused spill remains; reject production selector.
 an exact repeatedly restored idle RAM checkpoint without another
 upload. Both models: 8K restores 8→2, same work, faster subsequent
 TTFT. Extra retained backing and mixed phase-shift costs remain.
+[H8f](memory-and-streaming/evidence/ROCM_IDLE_BACKING_SPILL_VALUE_2026-12-13.md) skips
+optional SSD writes when idle backing covers the chosen demotion's
+gain. Both models avoid the mixed LRU spill while retaining nearby
+movement and useful spill under full-cache pressure.
 
 Deliver next in this order, retaining exact scope and separate policy
 and physical mechanisms:
 
-1. Independent tier placement/eviction: measure when optional SSD
-   writes enable useful RAM demotions and when they add only cost.
-   Preserve the original survivor, fit, ownership and Ready checks.
-   No speculative credit or new owner. Do not extend H8d blindly.
+1. Independent tier placement/eviction: measure direct GPU→RAM
+   export cost against useful backing and later restore cost.
+   Preserve survivor, fit, ownership and Ready checks. No speculative
+   credit or blind extension of H8f to direct movement.
 2. Further adaptive policies, demand/admission history and richer
    tier selection only for measured gaps. Keep negative evidence
    and defaults.

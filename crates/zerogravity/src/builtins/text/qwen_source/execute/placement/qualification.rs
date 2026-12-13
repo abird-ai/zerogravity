@@ -764,9 +764,10 @@ pub(in crate::builtins::text::qwen_source) async fn placement_value(
     entries: [(usize, TextPrefixPayload); 4],
     reused: Option<usize>,
     expected: usize,
-    spill: bool,
-) -> ResidentTextSession {
+    incoming: Option<ResidentTextSnapshot>,
+) -> Vec<ResidentTextSession> {
     use crate::models::PrefixCachePolicy;
+    let spill = incoming.is_some();
     let resident = model.resident().unwrap();
     let identity = resident.state_identity().unwrap();
     let scopes: Vec<_> = (0..entries.len())
@@ -801,11 +802,27 @@ pub(in crate::builtins::text::qwen_source) async fn placement_value(
             assert!(c.cache.placement_reused(&hit.payload));
         });
     }
-    let before = occupied(&resident);
     let publication = with_cache(model, |c| c.cache.publication());
-    // Both ordinary controls would select the first feasible cold
-    // survivor; the changed consumer must select by actual value.
-    if !spill {
+    let mut held = Vec::new();
+    if spill {
+        // The surviving 512 root can release 48 pages and one vector.
+        // Same full cache, same quota: refuse with slack, then consume
+        // only idle vectors with real readers. Fresh capacity is not idle.
+        let pool = resident.paged_pool_snapshot().unwrap().unwrap();
+        assert!(pool.idle_pages >= 48 && pool.vector_idle_sets > 0);
+        demote_cold(model, &cancel).unwrap();
+        with_cache(model, |c| {
+            assert_eq!(c.placement.ssd_spills, 0);
+            assert_eq!(c.ssd_store.as_ref().unwrap().reserved_bytes(), 0);
+        });
+        assert_eq!(resident.paged_pool_snapshot().unwrap().unwrap(), pool);
+        for _ in 0..pool.vector_idle_sets {
+            held.push(resident.session().await.unwrap().snapshot().unwrap());
+        }
+        let pressure = resident.paged_pool_snapshot().unwrap().unwrap();
+        assert_eq!(pressure.vector_idle_sets, 0);
+        assert_eq!(pressure.idle_pages, pool.idle_pages);
+    } else {
         with_cache(model, |c| {
             let snapshots = c
                 .cache
@@ -819,6 +836,7 @@ pub(in crate::builtins::text::qwen_source) async fn placement_value(
             );
         });
     }
+    let before = occupied(&resident);
     let start = std::time::Instant::now();
     demote_cold(model, &cancel).unwrap();
     let move_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -837,27 +855,71 @@ pub(in crate::builtins::text::qwen_source) async fn placement_value(
         assert_eq!(c.placement.demotions, u64::from(!spill));
         assert_eq!(c.placement.ssd_spills, u64::from(spill));
     });
-    if spill {
+    if let Some(incoming) = incoming {
         assert_eq!(after, before);
+        // Ordinary insertion evicts the imminent root. Only the next
+        // idle attempt can use the RAM actually released by the spill.
+        insert(
+            model,
+            PrefixCompatibility::new(identity, PrefixSharingScope::fresh().unwrap()),
+            &ids[..incoming.binding().frontier() as usize],
+            Arc::new(TextPrefixPayload::Resident(incoming)),
+        );
+        // Occupy the vector just retired by ordinary eviction.
+        held.push(resident.session().await.unwrap().snapshot().unwrap());
+        assert_eq!(
+            resident
+                .paged_pool_snapshot()
+                .unwrap()
+                .unwrap()
+                .vector_idle_sets,
+            0
+        );
+        let full = occupied(&resident);
+        demote_cold(model, &cancel).unwrap();
+        assert_eq!(occupied(&resident), (full.0 - 48, full.1 - 1));
+        with_cache(model, |c| {
+            assert_eq!((c.placement.ssd_spills, c.placement.demotions), (1, 1));
+            assert!(c.cache.lookup(&key(0), ids).is_none());
+            assert!(matches!(
+                c.cache.lookup(&key(3), ids).unwrap().payload.as_ref(),
+                TextPrefixPayload::Host(_)
+            ));
+        });
     } else {
         // Independent 1024 root, unlike the longer shared candidate.
         assert_eq!(before.0 - after.0, 96);
         assert_eq!(before.1 - after.1, 1);
     }
-    let mut receiving = state(resident.session().await.unwrap());
-    let start = std::time::Instant::now();
-    assert_eq!(
-        SourceText::restore_idle_prefix(
-            model,
-            &mut receiving,
-            ids,
-            Some(scopes[expected]),
-            &cancel
-        )
-        .unwrap(),
-        frontiers[expected]
-    );
-    let restore_ms = start.elapsed().as_secs_f64() * 1000.0;
+    drop(held);
+    let restore = async |index: usize| {
+        let mut receiving = state(resident.session().await.unwrap());
+        let start = std::time::Instant::now();
+        assert_eq!(
+            SourceText::restore_idle_prefix(
+                model,
+                &mut receiving,
+                ids,
+                Some(scopes[index]),
+                &cancel
+            )
+            .unwrap(),
+            frontiers[index]
+        );
+        (receiving.session, start.elapsed().as_secs_f64() * 1000.0)
+    };
+    let (row, restore_ms) = restore(expected).await;
+    let mut restored = vec![row];
+    if spill {
+        restored.push(restore(3).await.0);
+        with_cache(model, |c| {
+            assert_eq!(c.placement.ssd_restores, 1);
+            assert_eq!(c.placement.restores, 1 + u64::from(reused.is_some()));
+        });
+        eprintln!(
+            "HIP_SPILL_VALUE_PASS idle_skip=true full_cache=true pages_reusable=48 vector_sets=1"
+        );
+    }
     with_cache(model, |c| {
         c.cache.clear();
         assert_eq!(c.ssd_store.as_ref().unwrap().reserved_bytes(), 0);
@@ -869,7 +931,7 @@ pub(in crate::builtins::text::qwen_source) async fn placement_value(
         before.0 - after.0,
         before.1 - after.1
     );
-    receiving.session
+    restored
 }
 
 /// Nearby RAM admission can refuse; the original SSD fallback must not

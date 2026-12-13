@@ -535,9 +535,20 @@ pages and one vector. Mixed later displacement and nearby backing
 costs remain. Exact independent continuation/COW, 166/166 HTTP pairs
 and all 13 gates.
 
-### Next — independent tier placement and eviction
+### H8f — optional SSD spill value, 13 Dec
 
-Measure SSD writes against actual subsequent demotions, restores,
-reusable backing and displaced hot hits. Do not extend H8d blindly
-or assume reclaim credit. Adaptive admission and authoritative
-parked continuations remain separate.
+[Measured scope](evidence/ROCM_IDLE_BACKING_SPILL_VALUE_2026-12-13.md).
+Use the same singleton lease coverage and H8e rank. Only for
+optional SSD spill, decline if idle pages **and** vector sets
+already cover the preferred target's gain. Neither fresh capacity
+nor a future demotion counts as idle. Unchanged actual admission,
+revalidation and retirement. Mixed LRU avoids one write, three
+demotions and two RAM restores. Nearby and useful full-cache
+spill preserved. 166/166 plus 58/58 pairs exact, all 13 gates.
+
+### Next — direct GPU→RAM demotion value
+
+Weigh the first F miss and later X restore against actual backing
+released and later hot hits. Direct demotion has immediate value;
+do not extend the spill rule blindly. Independent tier eviction,
+adaptive admission and parked continuations remain open.

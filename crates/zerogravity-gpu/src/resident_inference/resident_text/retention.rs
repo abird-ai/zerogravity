@@ -205,6 +205,25 @@ impl ResidentTextModel {
         snapshots: &[Option<&ResidentTextSnapshot>],
         reused: impl Fn(usize) -> bool,
     ) -> Result<Option<usize>> {
+        self.ranked_prefix_demotion(snapshots, reused, false)
+    }
+
+    /// Same best root, but only if its predicted release exceeds the
+    /// current idle supply of pages or vector sets. Not a fit guarantee.
+    pub fn prefix_demotion_candidate_beyond_idle(
+        &self,
+        snapshots: &[Option<&ResidentTextSnapshot>],
+        reused: impl Fn(usize) -> bool,
+    ) -> Result<Option<usize>> {
+        self.ranked_prefix_demotion(snapshots, reused, true)
+    }
+
+    fn ranked_prefix_demotion(
+        &self,
+        snapshots: &[Option<&ResidentTextSnapshot>],
+        reused: impl Fn(usize) -> bool,
+        require_idle_shortfall: bool,
+    ) -> Result<Option<usize>> {
         let gains = self.prefix_retirement_gains(snapshots)?;
         let Some(pool) = self.paged_pool_snapshot()? else {
             return Ok(None);
@@ -219,7 +238,13 @@ impl ResidentTextModel {
                 (bytes != 0).then_some((reused(index), std::cmp::Reverse(bytes), index))
             })
             .min()
-            .map(|(_, _, index)| index))
+            .map(|(_, _, index)| index)
+            .filter(|&index| {
+                let gain = gains[1 << index];
+                !require_idle_shortfall
+                    || gain.pages > pool.idle_pages
+                    || gain.vectors > pool.vector_idle_sets
+            }))
     }
 
     fn prefix_retirement_gains(

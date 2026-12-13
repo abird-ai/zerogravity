@@ -4,8 +4,8 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-Current work after H8e: independent tier placement and eviction,
-starting with optional SSD spill value. Kernel optimization remains parked.
+Current work after H8f: direct GPU→RAM demotion value and
+independent tier eviction. Kernel optimization remains parked.
 
 Provenance commit: `6d74f76`.
 Scope: P03/P05/P07/P10/P12/P16.
@@ -121,7 +121,12 @@ the committed idle restore under existing snapshot admission. First
 use and pinned repeat stay in RAM. Both models exact after independent
 fork, scope purge and COW. 166/166 HTTP pairs; 8K restores 8→2 at
 +768 occupied pages/one vector, no extra allocated pages in that
-trace. Nearby allocated pages +768. All 13 gates. Serving owns order.
+trace. Nearby allocated pages +768. All 13 gates.
+[H8f](evidence/ROCM_IDLE_BACKING_SPILL_VALUE_2026-12-13.md) avoids
+one 121307136B mixed LRU spill per arm with unchanged peak backing.
+Four full-cache pressure arms still release 48 pages and one vector
+on the following demotion; RAM/SSD state and logits exact. 166/166
+plus 58/58 HTTP pairs and all 13 gates. Serving owns order.
 
 ### Elastic context and residency — 28 Nov
 

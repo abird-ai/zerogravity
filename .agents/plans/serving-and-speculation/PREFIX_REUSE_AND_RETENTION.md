@@ -19,8 +19,10 @@ final resident occupancy, rank-only rejected. [H8d](../memory-and-streaming/evid
 retains the already committed checkpoint on a direct idle RAM hit
 with prior successful reuse. No extra upload; faster repeated 8K
 hits at the cost of retained backing and a slower displaced mixed hit.
-Defaults unchanged. Independent tier eviction, spill value and
-adaptive admission remain open. See [local prefix tiers](../memory-and-streaming/LOCAL_PREFIX_TIERS.md)
+[H8f](../memory-and-streaming/evidence/ROCM_IDLE_BACKING_SPILL_VALUE_2026-12-13.md)
+avoids optional SSD writes when the pool already has the predicted
+gain idle. No default change. Direct GPU→RAM movement value,
+independent tier eviction and adaptive admission remain open. See [local prefix tiers](../memory-and-streaming/LOCAL_PREFIX_TIERS.md)
 and [H8c evidence](../memory-and-streaming/evidence/ROCM_TIER_PLACEMENT_VALUE_2026-12-13.md).
 Original design/pending language below retains historical context; the
 live TODO and accepted checkpoints control continuation.

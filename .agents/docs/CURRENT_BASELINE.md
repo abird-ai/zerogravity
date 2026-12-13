@@ -1,7 +1,7 @@
 # Current performance baseline
 
-Reconciled 13 December 2026, latest accepted runtime: H8e repeated
-idle RAM restore promotion, based on H8c `67dc232d`.
+Reconciled 13 December 2026, latest accepted runtime: H8f optional
+SSD spill screen, based on H8e `99cc6f41`.
 This is the measured-result entrance, not a second handoff or priority
 queue. See the [current handoff](CURRENT_HANDOFF.md) and
 [full plan](../plans/FULL_IMPLEMENTATION_PLAN.md).
@@ -10,7 +10,16 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 Original BF16 Qwen3.5 0.8B/2B; exact scoped Reference64 canonical
 prefill and opt-in local tiers. Kernel campaign remains parked
-(`6a0bf4eb`). [H8e repeated idle RAM restore](../plans/memory-and-streaming/evidence/ROCM_REPEATED_IDLE_RESTORE_2026-12-13.md):
+(`6a0bf4eb`). [H8f optional SSD spill value](../plans/memory-and-streaming/evidence/ROCM_IDLE_BACKING_SPILL_VALUE_2026-12-13.md):
+mixed LRU avoids a 121307136B write on both models. Demotions
+7→4, RAM restores 3→1, SSD restores zero. Same peak 3936 occupied /
+4644 allocated pages and model work. Revisit C and later hot F
+faster; first F slower. FIFO, nearby and repeated 8K placements
+unchanged. Full-cache spill still enables 48 pages and one vector
+under pressure. 166/166 paired outputs and 58/58 reverse-order
+replication exact, all 13 gates. No broad throughput claim.
+
+Prior [H8e repeated idle RAM restore](../plans/memory-and-streaming/evidence/ROCM_REPEATED_IDLE_RESTORE_2026-12-13.md):
 166/166 exact paired outputs and unchanged executed work vs H8c.
 On eight repeated 8192-token hits, RAM uploads 8→2 per model.
 Median TTFT on hits 3–8: 48.221→36.967ms (0.8B), 56.524→45.632ms

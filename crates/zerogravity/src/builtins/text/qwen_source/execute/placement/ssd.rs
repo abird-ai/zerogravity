@@ -59,8 +59,10 @@ pub(super) fn select_spill(
             (needed > remaining && needed <= available).then_some(snapshot)
         })
         .collect::<Vec<_>>();
+    // A spill alone frees no GPU backing. Skip the write if the pool
+    // already has the chosen demotion's marginal gain available idle.
     let Some(index) = resident
-        .prefix_demotion_candidate_by_value(&snapshots, |index| {
+        .prefix_demotion_candidate_beyond_idle(&snapshots, |index| {
             cache
                 .cache
                 .payloads()
