@@ -919,4 +919,9 @@ build or general model/backend grant. Historical failures keep their source scop
   and existing dev tag refusals. Nix actionlint and shellcheck passed.
   All 13 private-network `scripts/check.sh` phases passed, 00:44–00:52
   Singapore, including the installer against the real portable CLI.
+- [x] Commit pins (14 Dec): GitHub expanded `abdef29a` to the expected SHA.
+  Offline POSIX and PowerShell 7 (Linux) fixtures checked short/full SHAs,
+  dev and version-only releases, and rejection of a matching version with
+  the wrong manifest commit. PowerShell also rejected missing releases and
+  HTTP 503. Nix ShellCheck passed. Public install verification remains open.
 - [ ] Test enabled NixOS service lifecycle and runtime-secret handling after serving is implemented; the currently disabled service definition and module evaluation are not a running-server claim.

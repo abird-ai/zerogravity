@@ -1,5 +1,23 @@
 # Zerogravity CLI
 
+## Quick install
+
+**Linux / macOS**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/abird-ai/zerogravity/main/install.sh | sh
+```
+
+**Windows PowerShell**
+
+```powershell
+irm https://raw.githubusercontent.com/abird-ai/zerogravity/main/install.ps1 | iex
+```
+
+`dev` (default) · `main` (stable) · [version or commit SHA](../../docs/DEVELOPMENT.md#release-installers) — `| sh -s -- <ref>` or `.\install.ps1 <ref>`
+
+## Build and features
+
 This package owns the sole `zerogravity` executable, argument handling and text
 rendering. Default workspace `cargo build`, `cargo run -- ...` and source
 installation (`cargo install --path crates/zerogravity-cli`) select the full

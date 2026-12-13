@@ -11,9 +11,6 @@ platform, model or release target.
 
 ### Quick install
 
-Run the command for your platform to install or update ZeroGravity.
-The default channel is **`dev`**.
-
 **Linux / macOS**
 
 ```sh
@@ -26,24 +23,7 @@ curl -fsSL https://raw.githubusercontent.com/abird-ai/zerogravity/main/install.s
 irm https://raw.githubusercontent.com/abird-ai/zerogravity/main/install.ps1 | iex
 ```
 
-The `main` in the URL selects the installer script, **not** the release channel.
-To choose a channel explicitly, download and review [install.sh](../install.sh)
-or [install.ps1](../install.ps1), then run:
-
-| Channel | What gets installed | Linux / macOS | Windows PowerShell |
-| --- | --- | --- | --- |
-| `dev` (default) | Latest tested build published from the `main` branch | `sh ./install.sh dev` | `.\install.ps1 -Channel dev` |
-| `main` | Latest stable release | `sh ./install.sh main` | `.\install.ps1 -Channel main` |
-
-For **stable** with the one-liners above, replace `| sh` with `| sh -s -- main`
-or set `$env:ZEROGRAVITY_CHANNEL = 'main'` in your PowerShell session.
-Until the first [stable release](https://github.com/abird-ai/zerogravity/releases),
-`main` stops with an error rather than installing `dev`. To pin a specific
-build, see [release installers](#release-installers).
-
-Both installers select the executable for your system, verify its SHA-256
-and reported version, and leave a matching installation unchanged. Add
-`~/.local/bin` to `PATH` if needed. No models or services are installed.
+`dev` (default) · `main` (stable) · [version or commit SHA](#release-installers) — `| sh -s -- <ref>` or `.\install.ps1 <ref>`
 
 ### Run
 
@@ -475,13 +455,22 @@ gh run download "$RUN_ID" -R abird-ai/zerogravity -n zerogravity-binaries -D can
 
 ## Release installers
 
-See [Quick install](#quick-install) for the `dev` and `main` commands.
-Both channels download published assets, never a private Actions artifact.
+[Quick install](#quick-install) reads the script from the `main` branch but
+installs the latest published **`dev`** build by default. The **`main`**
+channel requires a stable release. Neither channel falls back to the other.
 
-- **Pin:** use `sh ./install.sh <tag>` or `.\install.ps1 -Version <tag>`
-  with a published version or `dev-<40 hex digits>`. Each release's notes
-  include a command pinning both the script and binary. Dev discovery
-  uses the public GitHub Releases API; pinning avoids that API request.
+Pass one argument to [install.sh](../install.sh) or [install.ps1](../install.ps1):
+`dev`, `main`, a version or a commit SHA. Both installers verify the executable's
+SHA-256 and version. Add `~/.local/bin` to `PATH` if needed.
+
+- **Commit:** use a full SHA or an unambiguous prefix of at least seven hex
+  digits. GitHub expands short SHAs. The installer looks for `dev-<sha>`
+  first, then a versioned release for that commit. It checks the published
+  manifest's commit before downloading the executable. Matching the package
+  version alone is not enough. Unpublished commits are never built locally.
+- **Tag:** pass a published version (with or without `v`) or `dev-<full SHA>`
+  to bypass discovery. Release notes include a command pinning both the
+  installer and binary. PowerShell also accepts `-Version` or `-Channel`.
 - **Environment:** `ZEROGRAVITY_CHANNEL=dev|main`. An explicit
   `ZEROGRAVITY_VERSION` overrides the channel (`latest` means stable).
   Use `ZEROGRAVITY_INSTALL_DIR` to change the destination and

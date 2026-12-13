@@ -22,12 +22,57 @@ switch ($Arch.ToString()) {
 
 if (-not $Repository) { $Repository = 'abird-ai/zerogravity' }
 if ($Channel -cnotin 'dev', 'main') { throw 'Channel must be dev or main.' }
+function Get-ReleaseManifest([string]$Url) {
+    try {
+        Invoke-RestMethod -Uri "$Url/release-manifest.json"
+    } catch {
+        if ([int]$_.Exception.Response.StatusCode -ne 404) { throw }
+        return $null
+    }
+}
+
 $Selection = if ($Version) { $Version } else { $Channel }
 $Requested = $null
-if ($Selection -cmatch '^v?([0-9][0-9a-zA-Z.+-]*)$') {
+$Releases = "https://github.com/$Repository/releases"
+if ($Selection -match '\A[0-9a-f]{7,40}\z') {
+    $Commit = $Selection.ToLowerInvariant()
+    if ($ReleaseBaseUrl) {
+        $Manifest = Get-ReleaseManifest $ReleaseBaseUrl.TrimEnd('/')
+    } else {
+        if ($Commit.Length -lt 40) {
+            $Resolved = (Invoke-RestMethod -Uri "https://api.github.com/repos/$Repository/commits/$Commit" `
+                -Headers @{ Accept = 'application/vnd.github.sha' }).Trim()
+            if ($Resolved -cnotmatch '\A[0-9a-f]{40}\z' -or -not $Resolved.StartsWith($Commit)) {
+                throw "Invalid commit response for $Commit."
+            }
+            $Commit = $Resolved
+        }
+        $Selection = "dev-$Commit"
+        $ReleaseBaseUrl = "$Releases/download/$Selection"
+        $Manifest = Get-ReleaseManifest $ReleaseBaseUrl
+        if ($null -eq $Manifest) {
+            # A version tag may be the only release. Confirm its commit below.
+            $Project = Invoke-RestMethod -Uri "https://raw.githubusercontent.com/$Repository/$Commit/Cargo.toml"
+            if ($Project -cnotmatch '(?m)^\[workspace\.package\]\s+version *= *"([0-9][0-9a-zA-Z.+-]*)"') {
+                throw "No release version for $Commit."
+            }
+            $Selection = "v$($Matches[1])"
+            $ReleaseBaseUrl = "$Releases/download/$Selection"
+            $Manifest = Get-ReleaseManifest $ReleaseBaseUrl
+        }
+    }
+    if ($null -eq $Manifest) { throw "No release for $Commit." }
+    if ($Manifest.git_commit -cnotmatch '\A[0-9a-f]{40}\z' -or -not $Manifest.git_commit.StartsWith($Commit)) {
+        throw "No matching release for $Commit."
+    }
+    $Requested = $Manifest.version
+    if ($Requested -cnotmatch '\A[0-9][0-9a-zA-Z.+-]*\z' -or ($Selection.StartsWith('v') -and $Selection -cne "v$Requested")) {
+        throw 'Invalid release version.'
+    }
+} elseif ($Selection -cmatch '^v?([0-9][0-9a-zA-Z.+-]*)$') {
     $Requested = $Matches[1]
 } elseif ($Selection -cnotin 'dev', 'main', 'latest' -and $Selection -cnotmatch '^dev-[0-9a-f]{40}$') {
-    throw 'Expected dev, main or a release version.'
+    throw 'Expected dev, main, a release version or a commit.'
 }
 
 function Get-ReleaseVersion([string]$Url) {
@@ -38,7 +83,6 @@ function Get-ReleaseVersion([string]$Url) {
 }
 
 if (-not $ReleaseBaseUrl) {
-    $Releases = "https://github.com/$Repository/releases"
     if ($Selection -ceq 'dev') {
         $Published = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repository/releases"
         $Selection = $Published.tag_name | Where-Object { $_ -cmatch '^dev-[0-9a-f]{40}$' } | Select-Object -First 1

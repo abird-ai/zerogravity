@@ -57,16 +57,33 @@ mkdir "$scratch/mock"
 cat > "$scratch/mock/curl" <<'SH'
 #!/bin/sh
 set -eu
-while [ "$1" != --output ]; do url="$1"; shift; done
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --output) shift; out=$1 ;;
+    https://*) url=$1 ;;
+  esac
+  shift
+done
+releases=https://github.com/abird-ai/zerogravity/releases
 case "$url" in
   https://api.github.com/repos/abird-ai/zerogravity/releases)
-    printf '[{"tag_name":"v1.0.0"},{"tag_name":"%s"}]\n' "$DEV_TAG" > "$2" ;;
-  https://github.com/abird-ai/zerogravity/releases/latest/download/VERSION)
-    printf '%s\n' "$PACKAGE_VERSION" > "$2" ;;
-  "https://github.com/abird-ai/zerogravity/releases/download/$EXPECTED_TAG/"*)
+    printf '[{"tag_name":"v1.0.0"},{"tag_name":"%s"}]\n' "$DEV_TAG" > "$out" ;;
+  https://api.github.com/repos/abird-ai/zerogravity/commits/1234abcd)
+    printf '%s' "${DEV_TAG#dev-}" ;;
+  "$releases/latest/download/VERSION")
+    printf '%s\n' "$PACKAGE_VERSION" > "$out" ;;
+  "$releases/download/$DEV_TAG/release-manifest.json"|"$releases/download/v$PACKAGE_VERSION/release-manifest.json")
+    if [ "$url" = "$releases/download/$DEV_TAG/release-manifest.json" ]; then
+      printf '%s' "${DEV_STATUS:-200}"
+      [ "${DEV_STATUS:-200}" = 200 ] || exit 0
+    fi
+    printf '{"git_commit":"%s","version":"%s"}\n' "${PUBLISHED:-${DEV_TAG#dev-}}" "$PACKAGE_VERSION" > "$out" ;;
+  "https://raw.githubusercontent.com/abird-ai/zerogravity/${DEV_TAG#dev-}/Cargo.toml")
+    printf '[workspace.package]\nversion = "%s"\n' "$PACKAGE_VERSION" > "$out" ;;
+  "$releases/download/$EXPECTED_TAG/"*)
     case "${url##*/}" in
-      VERSION) printf '%s\n' "$PACKAGE_VERSION" > "$2" ;;
-      *) cp "$ASSET_ROOT/${url##*/}" "$2" ;;
+      VERSION) printf '%s\n' "$PACKAGE_VERSION" > "$out" ;;
+      *) cp "$ASSET_ROOT/${url##*/}" "$out" ;;
     esac ;;
   *) echo "Unexpected download: $url" >&2; exit 1 ;;
 esac
@@ -75,13 +92,21 @@ chmod +x "$scratch/mock/curl"
 (
   unset ZEROGRAVITY_REPO ZEROGRAVITY_RELEASE_BASE_URL ZEROGRAVITY_CHANNEL ZEROGRAVITY_VERSION ZEROGRAVITY_LINUX_ABI
   export PATH="$scratch/mock:$PATH" ASSET_ROOT="$scratch/releases" ZEROGRAVITY_INSTALL_DIR="$scratch/channel"
-  export DEV_TAG=dev-1234567890123456789012345678901234567890
+  export DEV_TAG=dev-1234abcd90123456789012345678901234567890
   version="$("$bin" --version)"
   export PACKAGE_VERSION="${version#zerogravity v}"
   EXPECTED_TAG="$DEV_TAG" sh -s < "$repo/install.sh"
   cmp "$bin" "$scratch/channel/zerogravity"
   EXPECTED_TAG="v$PACKAGE_VERSION" sh -s -- main < "$repo/install.sh"
   EXPECTED_TAG="v$PACKAGE_VERSION" sh -s -- "v$PACKAGE_VERSION" < "$repo/install.sh"
+  EXPECTED_TAG="$DEV_TAG" sh -s -- 1234ABCD < "$repo/install.sh"
+  DEV_STATUS=404 EXPECTED_TAG="v$PACKAGE_VERSION" sh -s -- "${DEV_TAG#dev-}" < "$repo/install.sh"
+  if DEV_STATUS=404 PUBLISHED=deadbeef90123456789012345678901234567890 EXPECTED_TAG="v$PACKAGE_VERSION" \
+      sh -s -- 1234abcd < "$repo/install.sh" 2> "$scratch/mismatch"; then
+    echo 'A release with the right version but wrong commit was accepted' >&2
+    exit 1
+  fi
+  grep -Fq 'no matching release' "$scratch/mismatch"
   if DEV_TAG=no-dev EXPECTED_TAG="v$PACKAGE_VERSION" sh -s < "$repo/install.sh"; then
     echo "Missing dev release silently selected another build" >&2
     exit 1
