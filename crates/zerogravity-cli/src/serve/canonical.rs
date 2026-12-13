@@ -184,9 +184,10 @@ impl Invocation {
                         "lru" => Some(PrefixCachePolicy::Lru),
                         "recompute" => Some(PrefixCachePolicy::Recompute),
                         "recompute-protected" => Some(PrefixCachePolicy::RecomputeProtected),
+                        "recompute-aged" => Some(PrefixCachePolicy::RecomputeAged),
                         _ => {
                             return Err(invalid(
-                                "prefix cache policy must be auto, fifo, lru, recompute or recompute-protected",
+                                "prefix cache policy must be auto, fifo, lru, recompute, recompute-protected or recompute-aged",
                             ));
                         }
                     });

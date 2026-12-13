@@ -4,8 +4,8 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-Current selected work is admission/aging and phase adaptation after H6;
-kernel optimization remains parked. Follow the ordered retention checklist.
+Current selected work is independent tier cost/value after H7; kernel
+optimization remains parked. Follow the ordered retention checklist.
 
 Provenance commit: `6d74f76`.
 Scope: P03/P05/P07/P10/P12/P16.
@@ -96,8 +96,11 @@ negative evidence. Original default and tier policies unchanged.
 actual reused half-segment protection, explicit resident policy.
 Hot-short pressure replay384→320. Both models150/150 exact,
 first21 work -2048 vs H5; peak5376→4704 occupied pages; phase
-shift +5120 steps. Original tier/default unchanged. Next bounded
-admission/aging and phase adaptation; serving owns order.
+shift +5120 steps. Original tier/default unchanged.
+[H7](evidence/ROCM_AGED_RECOMPUTE_RETENTION_2026-12-13.md) publication-aware aging, stale-pressure384→128,
+strict admission448→512 rejected. Both models232/232 exact,
+first25 -8192 vs H6, full29 -3072 vs H5, peak5376→4704 pages;
+later D misses. Next independent tier cost/value; serving owns order.
 
 ### Elastic context and residency — 28 Nov
 

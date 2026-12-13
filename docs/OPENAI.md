@@ -209,7 +209,7 @@ serve:
 ~~~
 
 - Policy: `auto` (native HIP LRU, CUDA FIFO), `lru`, `fifo`,
-  `recompute`, or `recompute-protected`. Both recompute policies
+  `recompute`, `recompute-protected`, or `recompute-aged`. The recompute policies
   require original native ROCm 0.8B/2B with
   `--projection-arithmetic reference64` and resident-only retention
   (no RAM/SSD tiers). Recompute minimizes estimated lost replay tokens
@@ -219,7 +219,11 @@ serve:
   Recompute-protected additionally starts new roots on probation and
   gives actual successful reuses priority within a segment capped at
   half the admitted entries (rounded down). New successful reuses age
-  the coldest protection out of that segment. This is bounded
+  the coldest protection out of that segment. Recompute-aged also
+  ages protection after each admitted publication: only actually
+  reused roots in the newest half of all entries remain protected.
+  Older protection is cleared, not resurrected by removing newer roots.
+  This is bounded
   second-use protection, not an unbounded frequency history or a
   guarantee of admission. Expiry, scope, pinning and physical fit
   remain authoritative. Auto is unchanged.

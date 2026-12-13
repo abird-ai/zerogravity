@@ -1,8 +1,8 @@
 # ZeroGravity — current handoff
 
-Updated: 13 December 2026 (Singapore). Current source: the signed H6
-bounded reuse-protection checkpoint containing this update, descended
-from H5 `a3304212`.
+Updated: 13 December 2026 (Singapore). Current source: signed H7
+publication-aware aging checkpoint containing this update, descended
+from H6 `47119365`.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -97,7 +97,7 @@ no foreign inference engine hidden behind native APIs.
 | Nov 24–28 | Shared closed-region/native provider, prepared physical bindings, state and completion foundations; UX-11D CLI/TUI/Web/serving exit accepted on qualified paths. Populated HIP, source and CUDA scopes remain separately bounded. |
 | Nov 29–Dec 3 | PS-F1/F2/F3 common programmable-service foundation accepted. SDK/native attachment, retained operations, authenticated CPU-region and checkpoint contracts; independent later MCP/transport/authoring/composition lanes. Desktop packaging/portability foundational checks delivered; defer further Windows/macOS parity. |
 | Dec 5–11 | Linux ROCm first: native rocBLAS/packed GDN, resident source upload, workspace, compact feedback, paged state, wider prefill/decode, ordered attention and measured scheduling/ownership improvements. Keep negative experiments and reusable dormant primitives. Actual matched workload baselines, 64K/80K positional fit and limited sustained generation; not complete model/context/concurrency parity. |
-| Dec 11–13 | User parked kernel optimization at `6a0bf4eb` and selected practical prefix reuse and retention. Resident stages 1–3 qualified in measured scope, then explicit RAM/SSD placements and conservative restore selection. H4 feasible SSD placement, H5 recompute and H6 bounded protected recompute accepted in measured resident scopes. |
+| Dec 11–13 | User parked kernel optimization at `6a0bf4eb` and selected practical prefix reuse and retention. Resident stages 1–3 qualified in measured scope, then explicit RAM/SSD placements and conservative restore selection. H4 feasible SSD placement and H5–H7 bounded resident replay-value policies accepted in measured scopes. |
 
 Read the [Fabric transition acceptance](../plans/fabric-vnext-transition/TODO.md),
 [programmable-service TODO](../plans/programmable-service/TODO.md),
@@ -180,22 +180,34 @@ Accepted native HIP original BF16 Qwen3.5 0.8B/2B scopes:
   regresses5120 steps vs recompute because scanned X8K must replay.
   Keep both opt-in, no default or kernel change.
 
-### Immediate next coherent unit — admission and adaptation
+- [H7 publication-aware aging](../plans/memory-and-streaming/evidence/ROCM_AGED_RECOMPUTE_RETENTION_2026-12-13.md):
+  explicit resident `recompute-aged`, no new per-entry metadata.
+  Recent protection preserved; stale-pressure replay384→128.
+  Strict admission screen448→512 with four repeated refusals:
+  reject unconditional lower-value admission. Both models232/232
+  exact,290 requests/ten lifetimes, original H6 controls unchanged.
+  First25 saves8192 vs H6,3072 vs H5; full29 saves3072 vs H5.
+  Peak occupied5376→4704 pages, hot F/G, long A and shifted X hit;
+  old D later misses. All13 gates pass. No default/kernel change.
 
-1. Measure actual admission/aging and phase changes against FIFO/LRU/
-   recompute/protected controls. H6 protects stable hot histories but
-   loses one later-reused 8K scan root. Test practical bounded admission
-   or aging only where it improves actual useful work and warm/cold TTFT,
-   preserving long-history value and actual physical capacity.
-2. Preserve original exact scope, resident compatibility, pinned
-   readers, bounded groups, physical retirement and single prelaunch
-   retry; no new allocator or speculative credit. New roots still
-   enter probation under H6, not reject-on-repeated-miss admission.
-3. Independent GPU/RAM/SSD replacement/restore cost, adaptive policy,
-   wider contexts/models/backends and authoritative parked continuation
-   remain separate. Original defaults and kernel park remain.
+### Immediate next coherent unit — per-tier cost and value
 
-Use the H6 report and current source; no duplicate handoff.
+1. Measure actual resident/RAM/SSD retention and restore costs on
+   original mixed-length, shared-prefix and phase-shift workloads,
+   equal admitted limits and explicit ownership. Compare LRU/FIFO
+   controls and existing resident value policies in their scopes.
+   Distinguish marginal reusable backing from allocated/freed bytes,
+   actual replay from restore cost, and tier placement from eviction.
+2. Qualify a simple bounded independent tier decision only where
+   measured useful. Preserve original native image/Ready validation,
+   idle SSD, selected idle-backing RAM promotion, exact compatible
+   frontier and physical fit/retirement/retry. No second allocator,
+   speculative credit, broad live IO or new index without need.
+3. Broader admission history, adaptive policies, contexts/models/
+   backends and parked authoritative continuation remain separate.
+   Original defaults and kernel park remain.
+
+Use the owning H7 report and current source; no duplicate handoff.
 
 ## 5. Performance, correctness and remaining work
 
@@ -235,11 +247,11 @@ acquisition follows AGENTS.md, with standard configured trust.
 Transfer exact L5-authored bundles or owned overlays to execution hosts,
 not source edits or upstream push as transport.
 
-Last H6 validation: X2 tested exact L5 overlay on H5 `a3304212`,
+Last H7 validation: X2 tested exact L5 overlay on H6 `47119365`,
 reverted only that overlay, returned to283406336B idle VRAM, empty
-KFD, busy0. All13 workspace phases passed; A1 untouched. Recheck exact
-current HEADs, ancestry, worktrees, source/fixture identity, ownership
-and resources before any execution. Preserve other owners and jobs.
+KFD, busy0. All13 workspace phases passed; initial sandbox setup
+refusal recovered unchanged. A1 untouched. Recheck exact current
+HEADs, ancestry, worktrees, identity, owners and resources first.
 
 Use normal warmed main target, actual Nix environment when required,
 and private-network harness per AGENTS.md. Reuse valid exact-source

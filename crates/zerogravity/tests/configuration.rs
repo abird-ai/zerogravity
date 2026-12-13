@@ -127,6 +127,7 @@ fn typed_documents_and_atomic_profile_edits_share_the_same_owner() {
     for policy in [
         zerogravity::models::PrefixCachePolicy::Recompute,
         zerogravity::models::PrefixCachePolicy::RecomputeProtected,
+        zerogravity::models::PrefixCachePolicy::RecomputeAged,
     ] {
         let yaml = format!(
             "schema: zerogravity.pipeline.v2\nserve: {{prefix_cache: true, prefix_cache_policy: {}, projection_arithmetic: reference64}}\n",

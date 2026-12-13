@@ -1089,6 +1089,7 @@ mod tests {
         for policy in [
             crate::models::PrefixCachePolicy::Recompute,
             crate::models::PrefixCachePolicy::RecomputeProtected,
+            crate::models::PrefixCachePolicy::RecomputeAged,
         ] {
             let recompute = QwenServingProfile {
                 prefix_retention: crate::models::PrefixRetention {

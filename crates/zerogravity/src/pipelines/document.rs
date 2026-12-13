@@ -355,6 +355,8 @@ fn auto_prefix_policy<'de, D: serde::Deserializer<'de>>(
         Recompute,
         #[serde(rename = "recompute-protected")]
         RecomputeProtected,
+        #[serde(rename = "recompute-aged")]
+        RecomputeAged,
     }
     Ok(match Option::<Choice>::deserialize(deserializer)? {
         None | Some(Choice::Auto) => None,
@@ -364,6 +366,7 @@ fn auto_prefix_policy<'de, D: serde::Deserializer<'de>>(
         Some(Choice::RecomputeProtected) => {
             Some(crate::models::PrefixCachePolicy::RecomputeProtected)
         }
+        Some(Choice::RecomputeAged) => Some(crate::models::PrefixCachePolicy::RecomputeAged),
     })
 }
 

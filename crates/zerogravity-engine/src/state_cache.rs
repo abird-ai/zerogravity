@@ -191,6 +191,9 @@ pub enum PrefixCachePolicy {
     /// Keep a bounded segment of actually reused checkpoints ahead of probation.
     #[serde(rename = "recompute-protected")]
     RecomputeProtected,
+    /// Reuse protection ages with admitted publications as well as reuse.
+    #[serde(rename = "recompute-aged")]
+    RecomputeAged,
 }
 impl PrefixCachePolicy {
     pub const fn as_str(self) -> &'static str {
@@ -199,11 +202,19 @@ impl PrefixCachePolicy {
             Self::Lru => "lru",
             Self::Recompute => "recompute",
             Self::RecomputeProtected => "recompute-protected",
+            Self::RecomputeAged => "recompute-aged",
         }
     }
 
     pub const fn uses_replay_cost(self) -> bool {
-        matches!(self, Self::Recompute | Self::RecomputeProtected)
+        matches!(
+            self,
+            Self::Recompute | Self::RecomputeProtected | Self::RecomputeAged
+        )
+    }
+
+    const fn protects_reuse(self) -> bool {
+        matches!(self, Self::RecomputeProtected | Self::RecomputeAged)
     }
 }
 
@@ -335,6 +346,8 @@ impl PrefixReplayCosts {
 /// restore moves the still-retained entry to the newest end. Recompute uses
 /// cold order for equal marginal replay loss. RecomputeProtected additionally
 /// prefers keeping actually reused roots, capped at half the admitted entries.
+/// RecomputeAged clears protection outside the newest half of all entries
+/// after an admitted publication or successful reuse.
 /// Physical payload ownership and reclamation remain with the backend.
 pub struct PrefixCache<U, T, K> {
     entries: VecDeque<PrefixEntry<U, T, K>>,
@@ -629,7 +642,20 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
             protected,
         });
         self.publication = publication;
+        if self.policy == PrefixCachePolicy::RecomputeAged {
+            self.age_protection();
+        }
         Ok(())
+    }
+
+    fn age_protection(&mut self) {
+        let mut remaining = self.max_entries / 2;
+        for entry in self.entries.iter_mut().rev() {
+            if self.policy == PrefixCachePolicy::RecomputeAged || entry.protected {
+                entry.protected &= remaining != 0;
+                remaining = remaining.saturating_sub(1);
+            }
+        }
     }
 
     pub fn lookup(
@@ -715,18 +741,12 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
             self.entries[index].last_used = self.idle_timeout.map(|_| Instant::now());
             if self.policy != PrefixCachePolicy::Fifo {
                 let mut entry = self.entries.remove(index).expect("retained prefix index");
-                if self.policy == PrefixCachePolicy::RecomputeProtected {
+                if self.policy.protects_reuse() {
                     entry.protected = true;
                 }
                 self.entries.push_back(entry);
-                if self.policy == PrefixCachePolicy::RecomputeProtected {
-                    // The newest reused half can survive scans. A newly reused
-                    // entry displaces the coldest protection, not its state.
-                    let mut remaining = self.max_entries / 2;
-                    for entry in self.entries.iter_mut().rev().filter(|e| e.protected) {
-                        entry.protected = remaining != 0;
-                        remaining = remaining.saturating_sub(1);
-                    }
+                if self.policy.protects_reuse() {
+                    self.age_protection();
                 }
             }
         }
@@ -856,6 +876,53 @@ mod tests {
 
     fn compatibility(source: SourceIdentity, sharing: u64) -> PrefixCompatibility<SourceIdentity> {
         PrefixCompatibility::new(source, PrefixSharingScope::new(sharing).unwrap())
+    }
+
+    #[test]
+    fn aged_recompute_expires_protection_on_admission_without_reviving_it() {
+        let key = compatibility(SourceIdentity::for_new_allocation().unwrap(), 20);
+        for policy in [
+            PrefixCachePolicy::RecomputeProtected,
+            PrefixCachePolicy::RecomputeAged,
+        ] {
+            let mut cache = PrefixCache::with_policy(4, 64, policy).unwrap();
+            let retain = |cache: &mut PrefixCache<u32, (), SourceIdentity>, token, len| {
+                cache
+                    .insert(key, Arc::from(vec![token; len]), Arc::new(()), len)
+                    .unwrap();
+            };
+            retain(&mut cache, 1, 2);
+            let hit = cache.lookup(&key, &[1, 1]).unwrap();
+            cache.record_reuse(&key, &[1, 1], &hit);
+            retain(&mut cache, 2, 4);
+            assert_eq!(cache.replay_costs().unwrap().protected, 1);
+            retain(&mut cache, 3, 6);
+            retain(&mut cache, 4, 8);
+            assert_eq!(
+                cache.replay_costs().unwrap().protected,
+                u8::from(policy == PrefixCachePolicy::RecomputeProtected)
+            );
+            // Removing newer roots cannot revive aged protection.
+            cache.evict_indices(&[2, 3]).unwrap();
+            assert_eq!(
+                cache.replay_costs().unwrap().protected,
+                u8::from(policy == PrefixCachePolicy::RecomputeProtected)
+            );
+            // Both admit new roots; only the aged policy can retire the stale short root.
+            retain(&mut cache, 3, 6);
+            retain(&mut cache, 4, 8);
+            retain(&mut cache, 5, 10);
+            assert_eq!(
+                cache.lookup(&key, &[1, 1]).is_some(),
+                policy == PrefixCachePolicy::RecomputeProtected
+            );
+            if let Some(hit) = cache.lookup(&key, &[5; 10]) {
+                cache.record_reuse(&key, &[5; 10], &hit);
+            }
+            assert_eq!(cache.invalidate_scope(key.sharing).entries, 4);
+            assert!(cache.is_empty());
+            assert_eq!(cache.replay_costs().unwrap().protected, 0);
+        }
     }
 
     #[test]

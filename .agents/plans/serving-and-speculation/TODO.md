@@ -4,8 +4,8 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-Current selected work is admission/aging and phase adaptation after H6;
-kernel optimization remains parked. Follow the ordered retention checklist.
+Current selected work is independent tier cost/value after H7; kernel
+optimization remains parked. Follow the ordered retention checklist.
 
 
 <a id="current-priority--correctness-and-hardware-native-throughput"></a>
@@ -982,10 +982,17 @@ Retain the original failing generated-history comparison and
   hits and long A preserved, first21 saves2048 vs H5; peak occupied
   5376→4704 pages. Full25 phase shift +5120 vs recompute. All13 gates;
   keep both options and original defaults.
-- [ ] Next measure bounded admission/aging and phase adaptation,
-  stable hot reuse and later-reused scans at equal actual capacity.
-  No new index without measured need; preserve physical safety and
-  original scopes. Independent tier costs remain open.
+- [x] [H7 publication-aware aging and admission screen](../memory-and-streaming/evidence/ROCM_AGED_RECOMPUTE_RETENTION_2026-12-13.md):
+  explicit resident-only aged recompute, no new metadata; actual
+  stale-pressure384→128, strict admission448→512/four refusals rejected.
+  Both models232/232 exact,290 requests/ten lifetimes, first25
+  -8192 vs H6 and full29 -3072 vs H5, peak5376→4704 pages.
+  Later D misses; original defaults and all13 gates pass.
+- [ ] Next measure independent GPU/RAM/SSD cost/value and marginal
+  backing at equal actual capacity, original mixed and phase shifts.
+  Preserve native image/Ready/ownership, idle SSD and physical fit;
+  qualify only a simple bounded useful tier decision. Broader
+  admission/adaptive policies remain open.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.

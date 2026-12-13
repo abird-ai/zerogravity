@@ -1,7 +1,7 @@
 # Current performance baseline
 
-Reconciled 13 December 2026, latest accepted runtime: H6 bounded
-protected resident recompute, descended from `a3304212`.
+Reconciled 13 December 2026, latest accepted runtime: H7 bounded
+publication-aware aging, descended from `47119365`.
 This is the measured-result entrance, not a second handoff or priority
 queue. See the [current handoff](CURRENT_HANDOFF.md) and
 [full plan](../plans/FULL_IMPLEMENTATION_PLAN.md).
@@ -10,7 +10,21 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 Original BF16 Qwen3.5 0.8B/2B; exact scoped Reference64 canonical
 prefill and opt-in local tiers. Kernel campaign remains parked
-(`6a0bf4eb`). [H6 protected recompute](../plans/memory-and-streaming/evidence/ROCM_PROTECTED_RECOMPUTE_RETENTION_2026-12-13.md):
+(`6a0bf4eb`). [H7 aged protection](../plans/memory-and-streaming/evidence/ROCM_AGED_RECOMPUTE_RETENTION_2026-12-13.md):
+
+| Model | First25 recompute/protected/aged steps | Full29 recompute/protected/aged steps | Full29 recompute/aged wall |
+|---|---:|---:|---:|
+|0.8B|71075/76195/68003|79773/91997/76701|70.444/68.688s|
+|2B|70826/75946/67754|79475/91699/76403|120.550/118.735s|
+
+232/232 exact,290 requests/ten lifetimes; all H6 controls unchanged.
+Stale-pressure replay384→128; strict admission448→512 rejected.
+Aged first25 -8192 vs H6, first25/full29 -3072 vs H5, peak
+5376→4704 pages, hot F/G, A and X preserved; later D misses.
+Explicit resident-only, unchanged defaults. All13 gate phases pass.
+Next actual independent tier cost/value and marginal backing.
+
+Prior [H6 protected recompute](../plans/memory-and-streaming/evidence/ROCM_PROTECTED_RECOMPUTE_RETENTION_2026-12-13.md):
 
 | Model | Full25 LRU/recompute/protected work | First21 recompute/protected work | Full25 recompute/protected wall |
 |---|---:|---:|---:|
@@ -21,8 +35,8 @@ prefill and opt-in local tiers. Kernel campaign remains parked
 Physical hot-short replay384→320; both models hot F2/F3 restored,
 final16K A stays warm; peak occupied5376→4704 pages (84MiB).
 Phase shift replays X8K, full25 +5120 steps vs recompute, -17344 vs
-LRU. Select explicit resident-only policy, not default; next bounded
-admission/aging and phase adaptation. All13 gate phases pass.
+LRU. Explicit resident-only option, not default. H7 addresses the
+phase-shift loss in its measured trace. All13 H6 gates passed.
 
 Prior [H5 measured recompute policy](../plans/memory-and-streaming/evidence/ROCM_RECOMPUTE_RETENTION_2026-12-13.md):
 

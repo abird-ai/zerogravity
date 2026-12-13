@@ -471,11 +471,23 @@ Both models150/150 exact, first21 saves2048 vs H5, peak occupied
 5376→4704 pages. Full25 phase shift +5120 vs H5 from later-reused
 scan miss. No universal improvement or default/tier change.
 
-### Next — admission, aging and phase adaptation
+### H7 — publication-aware aging, 13 Dec
 
-Measure stable hot/long reuse and actual phase changes with the four
-controls. H6 probation is still unconditional admission of new
-roots; assess a bounded useful admission/aging mechanism only with
-real replay/TTFT and physical fit. Original exact scope, pinned/
-expiry/cancel/owner guards and retirement/retry remain authoritative.
-Broader independent tier costs and parked continuations remain open.
+[Measured scope](evidence/ROCM_AGED_RECOMPUTE_RETENTION_2026-12-13.md).
+Explicit resident Reference64 `recompute-aged` uses existing protection
+and newest-half recency; age after admitted publication and actual reuse.
+Stale-pressure384→128, recent protection unchanged, exact retry/pinning.
+Strict rejection screen448→512/four refusals rejected.
+Both models232/232 exact, first25 -8192 vs H6/full29 -3072 vs H5,
+peak occupied5376→4704 pages, later D misses. All13 gates pass.
+
+### Next — independent tier cost/value
+
+Measure actual GPU/RAM/SSD marginal backing and competing restore/
+replay costs on mixed shared and phase-shift workloads at equal
+admitted limits. Keep resident-only value controls qualified within
+scope, original tier LRU/FIFO controls. Qualify bounded useful
+placement/replacement without new owner/index or speculative credit;
+native image/Ready, idle disk, selected idle-backing RAM promotion,
+pinning, expiry/cancel, reobserve/retry unchanged. Wider policies,
+admission history and parked continuations remain open.

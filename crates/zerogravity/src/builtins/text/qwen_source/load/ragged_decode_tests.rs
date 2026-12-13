@@ -2833,20 +2833,31 @@ async fn qualify_reference64_recompute_pressure(
         .unwrap();
     let scope = PrefixSharingScope::fresh().unwrap();
     let key = PrefixCompatibility::new(model.state_identity().unwrap(), scope);
-    let histories = [&ids[..145], &ids[300..637]];
-    assert_ne!(histories[0][..64], histories[1][..64]);
+    let all_histories = [&ids[..145], &ids[300..637], &ids[650..859], &ids[900..1173]];
+    for (i, history) in all_histories.iter().enumerate() {
+        for other in &all_histories[..i] {
+            assert_ne!(history[..64], other[..64]);
+        }
+    }
     let mut expected = None;
-    for (hot_short, policy) in [
-        (false, PrefixCachePolicy::Lru),
-        (false, PrefixCachePolicy::Recompute),
-        (true, PrefixCachePolicy::Lru),
-        (true, PrefixCachePolicy::Recompute),
-        (true, PrefixCachePolicy::RecomputeProtected),
+    for (hot_short, stale_short, policy) in [
+        (false, false, PrefixCachePolicy::Lru),
+        (false, false, PrefixCachePolicy::Recompute),
+        (true, false, PrefixCachePolicy::Lru),
+        (true, false, PrefixCachePolicy::Recompute),
+        (true, false, PrefixCachePolicy::RecomputeProtected),
+        (true, false, PrefixCachePolicy::RecomputeAged),
+        (true, true, PrefixCachePolicy::RecomputeProtected),
+        (true, true, PrefixCachePolicy::RecomputeAged),
     ] {
+        let histories = &all_histories[..if stale_short { 4 } else { 2 }];
+        let bounds = if stale_short { 4 } else { 8 };
         let mut cache =
-            TextPrefixCache::with_policy(8, 8 * plan.context_capacity_tokens(), policy).unwrap();
+            TextPrefixCache::with_policy(bounds, bounds * plan.context_capacity_tokens(), policy)
+                .unwrap();
         let mut references = Vec::new();
-        for (history, target) in histories.into_iter().zip([128, 320]) {
+        for (index, &history) in histories.iter().enumerate() {
+            let target = (history.len() - 1) / 64 * 64;
             let mut producer = model.session().await.unwrap();
             if target == 320 && !hot_short {
                 reference64_state_only_until(&mut producer, plan, history, 256).await;
@@ -2869,8 +2880,20 @@ async fn qualify_reference64_recompute_pressure(
                 )
                 .unwrap();
             references.push(reference64_finish(&mut producer, plan, history).await);
+            if stale_short && index == 0 {
+                let mut reader = model.session().await.unwrap();
+                let hit = cache.lookup(&key, &history[..target]).unwrap();
+                reader
+                    .fork_shared_prefix(hit.payload.resident().unwrap())
+                    .unwrap();
+                assert_eq!(
+                    reference64_finish(&mut reader, plan, history).await,
+                    references[0]
+                );
+                cache.record_reuse(&key, history, &hit);
+            }
         }
-        if hot_short {
+        if hot_short && !stale_short {
             // A real independent destination restored the smaller root.
             // Only this completed restore grants the protected policy value.
             let mut reader = model.session().await.unwrap();
@@ -2916,19 +2939,34 @@ async fn qualify_reference64_recompute_pressure(
             ResidentTextPreparation::Capacity
         ));
         let spans = [(0, 64)];
-        let expected_index = match (hot_short, policy) {
-            (true, PrefixCachePolicy::Recompute) => 1,
-            (false, PrefixCachePolicy::Recompute) => 2,
+        let expected_index = match (stale_short, hot_short, policy) {
+            (true, _, PrefixCachePolicy::RecomputeProtected) => 2,
+            (false, true, PrefixCachePolicy::Recompute) => 1,
+            (false, false, PrefixCachePolicy::Recompute) => 2,
             _ => 0,
         };
         assert_eq!(
             super::super::execute::resident_prefix_victims(&cache, model, &spans).unwrap(),
             vec![expected_index]
         );
-        let pinned = cache.lookup(&key, &histories[1][..320]).unwrap();
+        let pinned = if stale_short {
+            let history = histories[expected_index];
+            cache.lookup(&key, history).unwrap()
+        } else {
+            cache.lookup(&key, &histories[1][..320]).unwrap()
+        };
+        let pinned_victim = if stale_short {
+            if policy == PrefixCachePolicy::RecomputeProtected {
+                3
+            } else {
+                2
+            }
+        } else {
+            usize::from(hot_short)
+        };
         assert_eq!(
             super::super::execute::resident_prefix_victims(&cache, model, &spans).unwrap(),
-            vec![usize::from(hot_short)]
+            vec![pinned_victim]
         );
         drop(pinned);
         assert!(super::super::execute::reclaim_prefix_slots(&mut cache, model, &spans).unwrap());
@@ -2961,7 +2999,13 @@ async fn qualify_reference64_recompute_pressure(
         let mut replayed = 0;
         let mut replay_ms = 0.0;
         let mut restore_ms = 0.0;
-        let revisits: &[usize] = if hot_short { &[0, 1, 0, 0] } else { &[0, 1] };
+        let revisits: &[usize] = if stale_short {
+            &[0, 1, 2, 3, 2]
+        } else if hot_short {
+            &[0, 1, 0, 0]
+        } else {
+            &[0, 1]
+        };
         for &index in revisits {
             let history = histories[index];
             let mut session = model.session().await.unwrap();
@@ -2984,11 +3028,13 @@ async fn qualify_reference64_recompute_pressure(
         }
         assert_eq!(
             replayed,
-            match (hot_short, policy) {
-                (true, PrefixCachePolicy::Recompute) => 384,
-                (true, _) => 320,
-                (false, PrefixCachePolicy::Recompute) => 64,
-                (false, _) => 128,
+            match (stale_short, hot_short, policy) {
+                (true, _, PrefixCachePolicy::RecomputeProtected) => 384,
+                (true, _, _) => 128,
+                (false, true, PrefixCachePolicy::Recompute) => 384,
+                (false, true, _) => 320,
+                (false, false, PrefixCachePolicy::Recompute) => 64,
+                (false, false, _) => 128,
             }
         );
         cache.clear();
@@ -2996,8 +3042,81 @@ async fn qualify_reference64_recompute_pressure(
         assert_eq!(retired.allocated_pages, retired.idle_pages);
         assert_eq!(retired.vector_allocated_sets, retired.vector_idle_sets);
         eprintln!(
-            "HIP_REFERENCE64_RECOMPUTE_PRESSURE_PASS hot_short={hot_short} policy={} victim={expected_index} replayed={replayed} replay_ms={replay_ms:.3} restore_ms={restore_ms:.3} vectors=1 full_domains=exact logits=exact pinned_refusal=true final_idle=true",
+            "HIP_REFERENCE64_RECOMPUTE_PRESSURE_PASS hot_short={hot_short} stale_short={stale_short} policy={} victim={expected_index} replayed={replayed} replay_ms={replay_ms:.3} restore_ms={restore_ms:.3} vectors=1 full_domains=exact logits=exact pinned_refusal=true final_idle=true",
             policy.as_str()
+        );
+    }
+
+    // Test the admission alternative on real independent original roots.
+    // A strict one-revisit value gate can refuse a repeatedly demanded
+    // short root forever. Use one logical entry to isolate that decision;
+    // this diagnostic gate is deliberately not a serving policy.
+    for reject_lower_value in [false, true] {
+        let mut cache = TextPrefixCache::with_policy(
+            1,
+            plan.context_capacity_tokens(),
+            PrefixCachePolicy::RecomputeAged,
+        )
+        .unwrap();
+        let mut references = Vec::new();
+        for history in &all_histories[..2] {
+            let mut session = model.session().await.unwrap();
+            let frontier = (history.len() - 1) / 64 * 64;
+            reference64_state_only_until(&mut session, plan, history, frontier).await;
+            if frontier == 320 {
+                cache
+                    .insert(
+                        key,
+                        Arc::from(&history[..frontier]),
+                        Arc::new(TextPrefixPayload::Resident(session.snapshot().unwrap())),
+                        frontier,
+                    )
+                    .unwrap();
+            }
+            references.push(reference64_finish(&mut session, plan, history).await);
+        }
+        let mut replayed = 0;
+        let mut refused = 0;
+        for index in [0, 0, 0, 0, 1] {
+            let history = all_histories[index];
+            let frontier = (history.len() - 1) / 64 * 64;
+            let mut session = model.session().await.unwrap();
+            if let Some(hit) = cache.lookup(&key, history) {
+                session
+                    .fork_shared_prefix(hit.payload.resident().unwrap())
+                    .unwrap();
+                cache.record_reuse(&key, history, &hit);
+            } else {
+                replayed += frontier;
+                reference64_state_only_until(&mut session, plan, history, frontier).await;
+                // These independent histories have no surviving predecessor.
+                let loss = cache.replay_costs().unwrap().lost_units(1);
+                if reject_lower_value && loss > frontier {
+                    refused += 1;
+                } else {
+                    cache
+                        .insert(
+                            key,
+                            Arc::from(&history[..frontier]),
+                            Arc::new(TextPrefixPayload::Resident(session.snapshot().unwrap())),
+                            frontier,
+                        )
+                        .unwrap();
+                }
+            }
+            assert_eq!(
+                reference64_finish(&mut session, plan, history).await,
+                references[index]
+            );
+        }
+        assert_eq!(replayed, if reject_lower_value { 512 } else { 448 });
+        assert_eq!(refused, if reject_lower_value { 4 } else { 0 });
+        cache.clear();
+        let retired = model.paged_pool_snapshot().unwrap().unwrap();
+        assert_eq!(retired.allocated_pages, retired.idle_pages);
+        assert_eq!(retired.vector_allocated_sets, retired.vector_idle_sets);
+        eprintln!(
+            "HIP_REFERENCE64_ADMISSION_SCREEN_PASS reject_lower_value={reject_lower_value} replayed={replayed} refused={refused} full_domains=exact logits=exact final_idle=true"
         );
     }
 }

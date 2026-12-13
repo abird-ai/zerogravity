@@ -183,19 +183,23 @@ Original defaults stay unchanged.
 second-use protection on original resident Reference64. Short-hot
 and long replay benefits, lower occupancy, adverse phase-shift loss;
 both explicit policies retained, not a default switch.
+[H7](memory-and-streaming/evidence/ROCM_AGED_RECOMPUTE_RETENTION_2026-12-13.md) qualifies
+publication-aware aging without new metadata. Stable/shift reuse
+improves, stale protection ages; strict reject-lower-value admission
+regresses repeated demand. Original defaults unchanged.
 
 Deliver next in this order, retaining exact scope and separate policy
 and physical mechanisms:
 
-1. Measure admission/aging and adaptation across stable reuse and
-   workload phase shifts against the four resident controls.
-   H6 protects short-hot and long value but loses a later-reused scan.
-2. Qualify only bounded useful admission/replacement policies with
-   original ownership/physical fit, no speculative credit or extra
-   index without measured need. Compare work, TTFT and occupancy.
-3. Independent GPU/RAM/SSD cost/value, size-aware and adaptive
-   policies where measured. Keep admission, expiry, replacement,
-   placement, restore and safety separate.
+1. Measure independent GPU/RAM/SSD cost/value and marginal backing
+   at equal actual limits, mixed/phase-shift workloads, actual
+   transfer and replay cost. Keep original controls.
+2. Qualify a bounded useful tier decision through original
+   ownership/physical fit; no speculative credit or new allocator.
+   Separate placement, replacement, admission, expiry, restore/safety.
+3. Further adaptive policies, demand/admission history and richer
+   tier selection only for measured gaps. Preserve H7's negative
+   strict-admission evidence and default.
 4. Broader prefix/index/scheduling and policy evaluation only as a
    concrete gap requires it; 27B, wider contexts/concurrency, backends,
    cached-vLLM comparison and original quality/lifetime qualification.
