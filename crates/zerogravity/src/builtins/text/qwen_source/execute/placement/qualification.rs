@@ -561,16 +561,20 @@ pub(in crate::builtins::text::qwen_source) async fn run_ssd(
 pub(in crate::builtins::text::qwen_source) async fn competing_restore(
     model: &Arc<Model>,
     ids: &[u32],
-    shorter: TextPrefixPayload,
+    shorter: Option<TextPrefixPayload>,
     short: usize,
     disk: Option<&crate::gpu::ResidentTextSsdImage>,
+    expect_frontier: usize,
 ) -> (ResidentTextSession, f64) {
     let resident = model.resident().unwrap();
     let scope = PrefixSharingScope::fresh().unwrap();
     let key = PrefixCompatibility::new(resident.state_identity().unwrap(), scope);
     with_cache(model, |c| c.cache.clear());
-    insert(model, key, &ids[..short], Arc::new(shorter));
-    let expected = if let Some(disk) = disk {
+    let has_resident = shorter.as_ref().is_some_and(|p| p.resident().is_some());
+    if let Some(shorter) = shorter {
+        insert(model, key, &ids[..short], Arc::new(shorter));
+    }
+    if let Some(disk) = disk {
         let frontier = disk.frontier();
         assert!(short < frontier && frontier < ids.len());
         insert(
@@ -579,25 +583,32 @@ pub(in crate::builtins::text::qwen_source) async fn competing_restore(
             &ids[..frontier],
             Arc::new(TextPrefixPayload::Ssd(disk.clone())),
         );
-        with_cache(model, |c| {
-            let hit = c
-                .cache
-                .lookup_where(&key, &ids[..ids.len() - 1], |p| p.resident().is_some())
-                .unwrap();
-            assert_eq!(hit.frontier, short);
-        });
-        frontier
-    } else {
-        short
-    };
+        if has_resident {
+            with_cache(model, |c| {
+                let hit = c
+                    .cache
+                    .lookup_where(&key, &ids[..ids.len() - 1], |p| p.resident().is_some())
+                    .unwrap();
+                assert_eq!(hit.frontier, short);
+            });
+        }
+    }
     let mut receiving = state(resident.session().await.unwrap());
     let cancel = AtomicBool::new(false);
+    let disk_restores = with_cache(model, |c| c.placement.ssd_restores);
     let start = std::time::Instant::now();
     let restored =
         SourceText::restore_idle_prefix(model, &mut receiving, ids, Some(scope), &cancel).unwrap();
     let elapsed = start.elapsed().as_secs_f64() * 1000.0;
-    assert_eq!(restored, expected);
-    assert_eq!(receiving.session.binding().frontier(), expected as u64);
+    assert_eq!(restored, expect_frontier);
+    assert_eq!(
+        receiving.session.binding().frontier(),
+        expect_frontier as u64
+    );
+    assert_eq!(
+        with_cache(model, |c| c.placement.ssd_restores),
+        disk_restores + u64::from(disk.is_some_and(|d| d.frontier() == expect_frontier))
+    );
     with_cache(model, |c| c.cache.clear());
     (receiving.session, elapsed)
 }

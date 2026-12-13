@@ -415,12 +415,14 @@ Both models8K/16320, same actual scoped canonical state, three
 samples per path at64/128/256/512/1024 delta;180/180 full logits,
 60/60 complete state exact. Shorter resident64 wins all four
 scopes, longer SSD512+ wins all. Narrow context-dependent margins
-at128/256; no universal crossover or HTTP TTFT claim. No new
-production selector. Next qualify one conservative idle-only
-resident-one-chunk-shorter candidate via original lookup, scope
-and physical owners; actual HTTP competing frontier, cancellation,
-expiry, fallback and unchanged long-SSD guard. Only then broaden
-cost/size/reclaimable-byte/value choices where measured.
+at128/256; no universal crossover or HTTP TTFT claim in H3d.
+
+### H3e — conservative idle tier selection, 13 Dec
+
+[Candidate and qualification](../../docs/ROCM_CONSERVATIVE_TIER_SELECTOR_2026-12-13.md).
+H3e accepted in measured scope; both small models188 logits/68 full states exact; physical guards both pass; HTTP12/12 exact, TTFT146.8→63.8ms and160.4→130.7ms; one aligned64-token replay avoids SSD restore. No default or kernel change.
+After complete gate, measure size/reclaimable-byte/recompute-value
+placement and replacement before broadening.
 
 Compare same physical capacity and real reuse under LRU/FIFO/TTL first.
 Only then test size/reclaimable-byte and recompute-value policies,

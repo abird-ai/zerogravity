@@ -158,3 +158,5 @@ Final exact test-only source and GPU feature-boundary gates pass on
 L5 (final-gate.log), and the exact release physical test passes on X2.
 Prior runtime8388dd84 all13 assembled phases remain the runtime gate;
 the other11 phases were not repeated solely for this test/docs change.
+
+Follow-up: [H3e conservative idle selector](ROCM_CONSERVATIVE_TIER_SELECTOR_2026-12-13.md).

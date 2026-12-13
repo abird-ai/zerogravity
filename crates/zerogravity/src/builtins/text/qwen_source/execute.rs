@@ -314,6 +314,87 @@ fn prepare_with_retention<T>(
     }
 }
 
+fn restore_resident_prefix(
+    model: &Arc<Model>,
+    state: &mut State,
+    prompt: &[u32],
+    sharing: Option<zerogravity_engine::state_cache::PrefixSharingScope>,
+    minimum: Option<usize>,
+) -> Result<usize, ServiceError> {
+    let Some(sharing) = sharing else {
+        return Ok(0);
+    };
+    if !state.session.supports_shared_prefix() {
+        return Ok(0);
+    }
+    // Cached state-only checkpoints have no logit feedback. At least
+    // the final prompt token must execute on the destination session.
+    let Some((_, prior)) = prompt.split_last() else {
+        return Ok(0);
+    };
+    let (compatibility, hit) = {
+        let mut cache = model.prefix_cache.lock().map_err(|_| poison())?;
+        let Some(cache) = cache.as_mut() else {
+            return Ok(0);
+        };
+        let publication = cache.cache.publication();
+        if state.prefix_publication == Some(publication) {
+            return Ok(0);
+        }
+        let compatibility = PrefixCompatibility::new(
+            state
+                .session
+                .state_identity()
+                .map_err(ServiceError::inference)?,
+            sharing,
+        );
+        let hit = cache.cache.lookup_where(&compatibility, prior, |payload| {
+            payload.resident().is_some()
+        });
+        if minimum.is_some_and(|minimum| {
+            !hit.as_ref()
+                .is_some_and(|hit| hit.frontier >= minimum && hit.frontier.is_multiple_of(64))
+        }) {
+            return Ok(0);
+        }
+        state.prefix_publication = Some(publication);
+        state.historical_checkpoint = if state.session.supports_cached_continuations() {
+            historical_checkpoint(
+                &cache.cache,
+                &compatibility,
+                prior,
+                hit.as_ref().map_or(0, |hit| hit.frontier),
+                model.source.plan.context_capacity_tokens(),
+            )
+        } else {
+            None
+        };
+        (compatibility, hit)
+    };
+    if let Some(hit) = hit {
+        let snapshot = hit.payload.resident().expect("resident lookup filter");
+        if snapshot.binding().frontier() != hit.frontier as u64
+            || snapshot.state_identity().map_err(ServiceError::inference)? != *compatibility.state()
+        {
+            return Err(ServiceError::new(
+                500,
+                "prefix_cache",
+                "cached snapshot differs from original key/frontier",
+            ));
+        }
+        state
+            .session
+            .fork_shared_prefix(snapshot)
+            .map_err(ServiceError::inference)?;
+        state.feedback = None;
+        if let Some(cache) = model.prefix_cache.lock().map_err(|_| poison())?.as_mut() {
+            cache.cache.record_reuse(&compatibility, prior, &hit);
+        }
+        return Ok(hit.frontier);
+    }
+    Ok(0)
+}
+
 impl Executor for SourceText {
     type Model = Arc<Model>;
     type State = State;
@@ -383,73 +464,7 @@ impl Executor for SourceText {
         prompt: &[u32],
         sharing: Option<zerogravity_engine::state_cache::PrefixSharingScope>,
     ) -> Result<usize, ServiceError> {
-        let Some(sharing) = sharing else {
-            return Ok(0);
-        };
-        if !state.session.supports_shared_prefix() {
-            return Ok(0);
-        }
-        // Cached state-only checkpoints have no logit feedback. At least
-        // the final prompt token must execute on the destination session.
-        let Some((_, prior)) = prompt.split_last() else {
-            return Ok(0);
-        };
-        let (compatibility, hit) = {
-            let mut cache = model.prefix_cache.lock().map_err(|_| poison())?;
-            let Some(cache) = cache.as_mut() else {
-                return Ok(0);
-            };
-            let publication = cache.cache.publication();
-            if state.prefix_publication == Some(publication) {
-                return Ok(0);
-            }
-            state.prefix_publication = Some(publication);
-            let compatibility = PrefixCompatibility::new(
-                state
-                    .session
-                    .state_identity()
-                    .map_err(ServiceError::inference)?,
-                sharing,
-            );
-            let hit = cache.cache.lookup_where(&compatibility, prior, |payload| {
-                payload.resident().is_some()
-            });
-            state.historical_checkpoint = if state.session.supports_cached_continuations() {
-                historical_checkpoint(
-                    &cache.cache,
-                    &compatibility,
-                    prior,
-                    hit.as_ref().map_or(0, |hit| hit.frontier),
-                    model.source.plan.context_capacity_tokens(),
-                )
-            } else {
-                None
-            };
-            (compatibility, hit)
-        };
-        if let Some(hit) = hit {
-            let snapshot = hit.payload.resident().expect("resident lookup filter");
-            if snapshot.binding().frontier() != hit.frontier as u64
-                || snapshot.state_identity().map_err(ServiceError::inference)?
-                    != *compatibility.state()
-            {
-                return Err(ServiceError::new(
-                    500,
-                    "prefix_cache",
-                    "cached snapshot differs from original key/frontier",
-                ));
-            }
-            state
-                .session
-                .fork_shared_prefix(snapshot)
-                .map_err(ServiceError::inference)?;
-            state.feedback = None;
-            if let Some(cache) = model.prefix_cache.lock().map_err(|_| poison())?.as_mut() {
-                cache.cache.record_reuse(&compatibility, prior, &hit);
-            }
-            return Ok(hit.frontier);
-        }
-        Ok(0)
+        restore_resident_prefix(model, state, prompt, sharing, None)
     }
     fn restore_idle_prefix(
         model: &Self::Model,

@@ -240,6 +240,22 @@ pub(super) fn restore_idle(
                     "native SSD image differs from original key/frontier",
                 ));
             }
+            // Measured original Reference64 GPU replay wins over SSD for
+            // one aligned chunk at 8K–16K. Keep longer/unqualified gaps and
+            // RAM-only alternatives on the original restore path.
+            if (8192..=16320).contains(&hit.frontier) && hit.frontier.is_multiple_of(64) {
+                check_cancel(cancel)?;
+                let restored = restore_resident_prefix(
+                    model,
+                    state,
+                    prompt,
+                    Some(sharing),
+                    Some(hit.frontier - 64),
+                )?;
+                if restored != 0 {
+                    return Ok(restored);
+                }
+            }
             if ssd::restore(model, state, &compatibility, prior, &hit, image, cancel)? {
                 return Ok(hit.frontier);
             }

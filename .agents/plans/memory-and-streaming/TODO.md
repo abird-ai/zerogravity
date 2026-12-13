@@ -71,8 +71,10 @@ lazy60s TTL both small models18/18 exact; mixed LRU/FIFO22/22
 exact, selected RAM refusal removes serial LRU benefit. Total60/60.
 [Competing tier-frontier costs](../../docs/ROCM_TIER_FRONTIER_COSTS_2026-12-13.md):
 both models8K/16320,180 logits/60 complete state exact. Resident64
-shorter wins all, SSD512+ wins all. Next conservative idle-only
-cost-aware selector and actual HTTP guard; no default change.
+shorter wins all, SSD512+ wins all.
+[H3e conservative idle selector](../../docs/ROCM_CONSERVATIVE_TIER_SELECTOR_2026-12-13.md):
+H3e accepted in measured scope; both small models188 logits/68 full states exact; physical guards both pass; HTTP12/12 exact, TTFT146.8→63.8ms and160.4→130.7ms; one aligned64-token replay avoids SSD restore. No default or kernel change.
+Next measured reclaimable-byte/value policy after complete gate.
 
 ### Elastic context and residency — 28 Nov
 

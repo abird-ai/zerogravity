@@ -2946,25 +2946,36 @@ async fn qualify_competing_tiers(
                 // Same retained native owners across all arms. Only semantic
                 // availability of the longer SSD root changes in the controls.
                 for tier in if repeat % 2 == 0 {
-                    [0, 1, 2]
+                    [0, 1, 2, 3, 4]
                 } else {
-                    [2, 1, 0]
+                    [4, 3, 2, 1, 0]
                 } {
-                    let payload = if tier == 1 {
-                        TextPrefixPayload::Host(host_image.clone())
-                    } else {
-                        TextPrefixPayload::Resident(snapshot.clone())
+                    // One SSD-only and one RAM/SSD control at the
+                    // changed frontier, without multiplying the matrix.
+                    if tier >= 3 && (delta != 64 || repeat != 0) {
+                        continue;
+                    }
+                    let payload = match tier {
+                        1 | 4 => Some(TextPrefixPayload::Host(host_image.clone())),
+                        3 => None,
+                        _ => Some(TextPrefixPayload::Resident(snapshot.clone())),
                     };
-                    if tier == 2 && repeat == 0 {
+                    if tier >= 2 && repeat == 0 {
                         // Advisory per-file eviction, not a cold-media guarantee.
                         disk.advise_drop_cache().unwrap();
                     }
+                    let expected_frontier = if tier >= 3 || (tier == 2 && delta != 64) {
+                        target
+                    } else {
+                        short
+                    };
                     let (mut receiving, restore_ms) = competing_restore(
                         &adapter,
                         ids,
                         payload,
                         short,
-                        (tier == 2).then_some(&disk),
+                        (tier >= 2).then_some(&disk),
+                        expected_frontier,
                     )
                     .await;
                     let start = Instant::now();
@@ -2976,8 +2987,8 @@ async fn qualify_competing_tiers(
                     }
                     drop(receiving);
                     eprintln!(
-                        "HIP_TIER_FRONTIER_PASS target={target} delta={delta} tier={} repeat={repeat} restore_ms={restore_ms:.3} readout_ms={readout_ms:.3} total_ms={:.3} logits={} domains_checked={}",
-                        ["resident", "ram", "ssd"][tier],
+                        "HIP_TIER_FRONTIER_PASS target={target} delta={delta} tier={} repeat={repeat} restore_ms={restore_ms:.3} readout_ms={readout_ms:.3} total_ms={:.3} restored={expected_frontier} logits={} domains_checked={}",
+                        ["resident", "ram", "competing", "ssd_only", "ram_ssd"][tier],
                         restore_ms + readout_ms,
                         expected.1.len(),
                         if repeat == 0 { expected.0.len() } else { 0 }

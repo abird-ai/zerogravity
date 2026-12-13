@@ -954,15 +954,14 @@ Keep all historical results and the ordered checklist intact.
   real60s TTL/61s hold18/18 exact, lazy expiry; mixed live/idle
   22/22 exact, same replay work after selected RAM refusal.
   Total60/60 paired exact,120 requests/12 lifetimes. No default change.
-- [~] [H3d competing compatible frontier costs](../../docs/ROCM_TIER_FRONTIER_COSTS_2026-12-13.md):
+- [x] [H3d competing compatible frontier costs](../../docs/ROCM_TIER_FRONTIER_COSTS_2026-12-13.md):
   physical both small8K/16320, deltas64..1024,180/180 full logits
   and60/60 complete state exact; shorter resident64 wins all four,
   longer SSD512+ wins all. Context/model-dependent crossover.
-  Next scoped idle-only one-full64-shorter resident candidate,
-  original exact lookup/Ready authority and safe fallback; qualify
-  actual HTTP and existing longer SSD path. Then measured size/
-  reclaimable-byte and recompute-value placement/replacement.
-  No new production selector, default, index or broader transfer.
+- [x] [H3e conservative idle restore selection](../../docs/ROCM_CONSERVATIVE_TIER_SELECTOR_2026-12-13.md):
+  H3e accepted in measured scope; both small models188 logits/68 full states exact; physical guards both pass; HTTP12/12 exact, TTFT146.8→63.8ms and160.4→130.7ms; one aligned64-token replay avoids SSD restore. No default or kernel change.
+- [ ] Next measured size/reclaimable-byte and recompute-value
+  placement/replacement at equal physical capacity, after H3e gate.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.
