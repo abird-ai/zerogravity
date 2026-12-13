@@ -329,7 +329,7 @@ impl BatchProgram {
                     .layout
                     .ok_or_else(|| Error::State("batch projection layout absent".into()))?;
                 let flags = &inner.legacy()?.node_status[index];
-                PreparedBlocks::prepare_cuda(
+                PreparedBlocks::prepare(
                     client,
                     &layout,
                     rows,

@@ -523,12 +523,29 @@ fn fixture_bits_cover_finite_boundaries_and_real_fault_words() {
 #[test]
 #[ignore = "release CUDA physical activation preparation differential qualification"]
 fn cuda_all_codecs_b1_b2_b4_b8_exact_original_preparation() {
+    compare_preparation(
+        cubecl::Device::Cuda(cubecl::device::CudaDevice::new(0)),
+        "CUDA",
+    );
+}
+
+#[cfg(all(feature = "hip", target_os = "linux"))]
+#[test]
+#[ignore = "release HIP gfx1151 physical activation preparation differential qualification"]
+fn hip_all_codecs_b1_b2_b4_b8_exact_original_preparation() {
+    compare_preparation(
+        cubecl::Device::Hip(cubecl::device::AmdDevice::new(0)),
+        "HIP",
+    );
+}
+
+fn compare_preparation(device: cubecl::Device, backend: &str) {
     if cfg!(debug_assertions) {
         panic!("physical activation preparation requires --release");
     }
     futures_lite::future::block_on(async {
         let service = ResidentService::new(
-            cubecl::Device::Cuda(cubecl::device::CudaDevice::new(0)),
+            device,
             SourceIdentity::for_new_allocation()?,
             ResourceOwner::new("activation-preparation", "physical-differential")?,
             64 * 1024 * 1024,
@@ -552,7 +569,7 @@ fn cuda_all_codecs_b1_b2_b4_b8_exact_original_preparation() {
         if ResourceArbiter::process_shared().snapshot(&key)?.reserved != 0 {
             return Err(Error::State("fused preparation physical envelope remained reserved".into()));
         }
-        println!("CUDA_FUSED_ACTIVATION_PREPARATION_PASS codecs=4 batches=1,2,4,8 cases={cases} compared_words={words} all_intermediates_exact=1 original_queue_and_leases=1 published_roots=0 performance_qualified=0");
+        println!("{backend}_FUSED_ACTIVATION_PREPARATION_PASS codecs=4 batches=1,2,4,8 cases={cases} compared_words={words} all_intermediates_exact=1 original_queue_and_leases=1 published_roots=0 performance_qualified=0");
         Ok::<(), Error>(())
     }).expect("physical activation preparation differential qualification");
 }

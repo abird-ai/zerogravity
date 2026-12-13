@@ -1,4 +1,4 @@
-//! Candidate block-local fusion of the original dynamic Q8 preparation.
+//! Block-local fusion of the original dynamic Q8 preparation.
 //!
 //! The caller retains the original scratch leases, queue slot and completion
 //! guard. No allocation, upload, composite scale, status merge or publication
@@ -49,10 +49,25 @@ fn is_cuda_server(service: std::any::TypeId) -> bool {
     }
 }
 
+// Only activation preparation is shared. The other CUDA lowerings keep
+// their own service checks.
+fn selected(client: &Client) -> bool {
+    #[cfg(all(feature = "hip", target_os = "linux"))]
+    if client.service_id().service
+        == std::any::TypeId::of::<
+            <cubecl::hip::HipRuntime as cubecl_runtime::runtime::Runtime>::Server,
+        >()
+        && client.properties().identity.fingerprint == "hip-kernel_gfx1151"
+    {
+        return true;
+    }
+    is_cuda_service(client)
+}
+
 /// Check cold hardware eligibility before the owner's first initialization.
 /// Other explicitly selected backends retain their original source lowering.
 pub(crate) fn ensure_selected_capability(client: &Client) -> Result<()> {
-    if !is_cuda_service(client) {
+    if !selected(client) {
         return Ok(());
     }
     crate::source_accumulation::ensure_capability(
@@ -92,21 +107,20 @@ pub(crate) struct PreparedBlocks {
 }
 
 impl PreparedBlocks {
-    /// None means an explicitly selected non-CUDA backend, never a recoverable
-    /// CUDA error. CUDA shape/capability/binding errors propagate unchanged.
-    pub(crate) fn for_cuda(
+    /// None selects the staged path. Errors never change the lowering.
+    pub(crate) fn for_selected(
         client: &Client,
         layout: &ActivationLayout,
         batch: usize,
         binding: &BlockBindings<'_>,
     ) -> Result<Option<Self>> {
-        if !is_cuda_service(client) {
+        if !selected(client) {
             return Ok(None);
         }
-        Self::prepare_cuda(client, layout, batch, binding).map(Some)
+        Self::prepare(client, layout, batch, binding).map(Some)
     }
 
-    pub(crate) fn prepare_cuda(
+    pub(crate) fn prepare(
         client: &Client,
         layout: &ActivationLayout,
         batch: usize,
@@ -204,9 +218,9 @@ pub(crate) fn validate(
     batch: usize,
     binding: &BlockBindings<'_>,
 ) -> Result<()> {
-    if !is_cuda_service(client) {
+    if !selected(client) {
         return Err(Error::Unsupported(
-            "fused activation CUDA-only lowering".into(),
+            "fused activation unavailable for this device".into(),
         ));
     }
     let g = geometry(layout, batch)?;
@@ -241,14 +255,18 @@ pub(crate) fn validate(
 
 /// One actual launch; composite formation and both original status merges
 /// remain separate. All owning leases must already be pinned by the caller.
-#[cfg(all(test, feature = "qualification", feature = "cuda"))]
+#[cfg(all(
+    test,
+    feature = "qualification",
+    any(feature = "cuda", all(feature = "hip", target_os = "linux"))
+))]
 pub(crate) fn launch(
     client: &Client,
     layout: &ActivationLayout,
     batch: usize,
     binding: &BlockBindings<'_>,
 ) -> Result<usize> {
-    PreparedBlocks::prepare_cuda(client, layout, batch, binding)?.launch(client)
+    PreparedBlocks::prepare(client, layout, batch, binding)?.launch(client)
 }
 
 /// A workgroup owns a complete source block. Only shared memory crosses a
@@ -351,7 +369,11 @@ fn prepare_blocks(
     }
 }
 
-#[cfg(all(test, feature = "qualification", feature = "cuda"))]
+#[cfg(all(
+    test,
+    feature = "qualification",
+    any(feature = "cuda", all(feature = "hip", target_os = "linux"))
+))]
 mod qualification;
 
 #[cfg(test)]

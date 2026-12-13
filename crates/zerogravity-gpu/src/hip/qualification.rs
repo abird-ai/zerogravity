@@ -396,6 +396,11 @@ async fn run(unknown: bool, sealed_miss: bool, rocblas: bool, direct_pages: bool
         CYCLES
     } {
         let catalogue = if direct_pages {
+            #[cfg(not(feature = "qwen-source-qualification"))]
+            return Err(Error::Unsupported(
+                "direct KV qualification disabled".into(),
+            ));
+            #[cfg(feature = "qwen-source-qualification")]
             crate::resident_inference::direct_kv_catalogue(service.client())?
         } else {
             kernels(service.client())
@@ -427,6 +432,7 @@ async fn run(unknown: bool, sealed_miss: bool, rocblas: bool, direct_pages: bool
             unsafe { PreparedHipNative::prepare(service.client(), catalogue, admission.clone()) }
                 .map_err(|e| Error::State(format!("actual native prepare: {e}")))?;
         assert_eq!(native.inventory().modules, kernel_count);
+        #[cfg(feature = "qwen-source-qualification")]
         if direct_pages {
             crate::resident_inference::direct_kv_witness(&service, &native, unknown).await?;
             if unknown {
@@ -899,12 +905,14 @@ fn actual_native_rocblas_lifecycle() {
     futures_lite::future::block_on(run(false, false, true, false)).unwrap();
 }
 
+#[cfg(feature = "qwen-source-qualification")]
 #[test]
 #[ignore = "owned X2 gfx1151 direct compact page append/attention differential"]
 fn actual_direct_compact_paged_attention() {
     futures_lite::future::block_on(run(false, false, false, true)).unwrap();
 }
 
+#[cfg(feature = "qwen-source-qualification")]
 #[test]
 #[ignore = "owned X2 gfx1151 direct compact page indirect-read unknown completion"]
 fn actual_direct_compact_paged_unknown() {

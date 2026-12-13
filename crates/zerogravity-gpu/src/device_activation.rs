@@ -235,7 +235,7 @@ impl DeviceActivation {
     }
 
     fn bind_blocks(&self, client: &Client) -> Result<Option<PreparedBlocks>> {
-        PreparedBlocks::for_cuda(
+        PreparedBlocks::for_selected(
             client,
             &self.layout,
             1,
@@ -266,8 +266,8 @@ impl DeviceActivation {
         ]
     }
 
-    /// CUDA uses two cold-bound launches. Other explicitly selected backends
-    /// retain the original seven/five-stage source lowering. No error fallback.
+    /// Two cold-bound launches when fused; otherwise seven or five stages.
+    /// No error fallback.
     pub fn launch_prepare(&self, client: &Client, layout: &ActivationLayout) -> Result<usize> {
         if layout.columns != self.layout.columns
             || layout.rows != self.layout.rows
