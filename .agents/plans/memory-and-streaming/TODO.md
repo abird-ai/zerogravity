@@ -4,8 +4,8 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-Current selected work is spill usefulness after H8c; kernel
-optimization remains parked. Follow the ordered retention checklist.
+Current selected work is repeated idle restore promotion after H8d
+screen; kernel optimization remains parked. Follow the ordered retention checklist.
 
 Provenance commit: `6d74f76`.
 Scope: P03/P05/P07/P10/P12/P16.
@@ -113,7 +113,10 @@ TTFT cost; nearby8 unchanged.
 [H8c](evidence/ROCM_TIER_PLACEMENT_VALUE_2026-12-13.md) reuse and marginal backing rank, optional
 reused RAM spill veto. Eight actual ranking arms; rank-only58/58
 rejected, refined144/144 exact, same work/peak4608, RAM2→5/SSD3→0,
-final backing higher. Next spill usefulness; serving owns order.
+final backing higher.
+[H8d](evidence/ROCM_SUCCESSIVE_ADMISSION_SPILL_SCREEN_2026-12-13.md) successive-admission spill screen,
+144/144 exact and all13, no change in placement or work; reject.
+Next repeated idle promotion; serving owns order. Spill economics open.
 
 ### Elastic context and residency — 28 Nov
 

@@ -513,12 +513,18 @@ screen rejected; refined144/144 exact, same work/peak4608,
 RAM2→5/SSD3→0, later F faster with higher final GPU occupancy.
 Nearby8 work preserved, all13 final gates. Original defaults.
 
-### Next — spill usefulness
+### H8d — successive-admission spill screen, 13 Dec
 
-Measure whether a spill enables a useful demotion across successive
-ordinary admissions; H8c LRU still writes one unused cold image.
-Actual physical marginal backing/replay/transfer, no speculative
-quota retirement or new owner. Keep survivor/Ready, original
-scope, quota/free floor, pin/expiry/cancel, idle SSD and selected
-idle-backed RAM. Later repeated idle restore promotion and
-independent tier eviction/adaptation remain open.
+[Measured negative](evidence/ROCM_SUCCESSIVE_ADMISSION_SPILL_SCREEN_2026-12-13.md).
+Two-admission horizon physically passes,144/144 exact, all13 gates;
+mixed and nearby placement/work unchanged, same unused LRU spill.
+Reject more restrictive selector; H8c runtime retained.
+
+### Next — repeated idle restore promotion
+
+Measure repeatedly restored host roots, actual idle resident backing,
+transfer/replay and TTFT at equal capacity. Qualify bounded useful
+promotion only through original Ready, ownership, fit and retirement.
+No new index or speculative credit. Unused spill economics remain
+open; do not repeat the neutral two-admission screen. Independent
+tier eviction/adaptation and parked continuations remain open.

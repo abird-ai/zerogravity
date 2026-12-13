@@ -197,17 +197,20 @@ local hot-short costs. Original defaults unchanged.
 [H8c](memory-and-streaming/evidence/ROCM_TIER_PLACEMENT_VALUE_2026-12-13.md) qualifies
 actual reuse and marginal backing rank, reused RAM spill veto;
 rank-only rejected, mixed disk restore eliminated, final GPU
-occupancy higher. Next spill usefulness; unchanged defaults.
+occupancy higher. Unchanged defaults.
+[H8d](memory-and-streaming/evidence/ROCM_SUCCESSIVE_ADMISSION_SPILL_SCREEN_2026-12-13.md) screens
+successive-admission spill feasibility: all controls unchanged,
+unused spill remains; reject production selector.
 
 Deliver next in this order, retaining exact scope and separate policy
 and physical mechanisms:
 
-1. Measure spill usefulness across successive admissions and actual
-   transfer/replay/marginal backing costs; H8c LRU unused cold spill.
-   No speculative credit or additional owner.
-2. Qualify bounded independent tier placement/eviction and repeated
-   idle restore promotion only where measured useful. Preserve
-   survivor, physical fit, ownership, and original Ready.
+1. Measure repeated idle RAM restore promotion, actual backing
+   and transfer/replay economics. Qualify bounded useful placement
+   under original survivor/fit/ownership and Ready.
+2. Independent tier placement/eviction and unused spill economics
+   remain open; H8d two-admission horizon neutral. No speculative
+   credit or additional owner.
 3. Further adaptive policies, demand/admission history and richer
    tier selection only for measured gaps. Keep negative evidence
    and defaults.

@@ -23,7 +23,10 @@ prefill and opt-in local tiers. Kernel campaign remains parked
 unchanged, RAM2→5/SSD3→0 restores, final resident backing higher.
 Rank-only58/58 negative retained, refined physical ranking and
 original guards pass. Nearby8 work preserved. All13 final gates.
-Next spill usefulness across successive admissions.
+[H8d successive-admission screen](../plans/memory-and-streaming/evidence/ROCM_SUCCESSIVE_ADMISSION_SPILL_SCREEN_2026-12-13.md)
+rejected: both models144/144 exact, all placement/work counters
+unchanged, unused LRU spill remains. Physical guards/all13 pass;
+no runtime change. Next repeated idle restore promotion.
 
 Prior [H8b survivor-aware placement](../plans/memory-and-streaming/evidence/ROCM_FULL_CACHE_PLACEMENT_2026-12-13.md):
 

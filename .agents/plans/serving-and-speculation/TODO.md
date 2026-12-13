@@ -4,8 +4,8 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-Current selected work is spill usefulness after H8c; kernel
-optimization remains parked. Follow the ordered retention checklist.
+Current selected work is repeated idle restore promotion after H8d
+screen; kernel optimization remains parked. Follow the ordered retention checklist.
 
 
 <a id="current-priority--correctness-and-hardware-native-throughput"></a>
@@ -1008,10 +1008,13 @@ Retain the original failing generated-history comparison and
   Rank-only58/58 rejected; refined144/144 exact,144 requests/six
   lifetimes, mixed RAM2→5/SSD3→0, same work/peak4608, later F faster,
   final GPU occupancy higher. Nearby8 work preserved; all13 gates.
-- [ ] Next measure spill usefulness across successive admissions,
-  actual unused transfers and marginal backing; preserve ownership,
-  survivor/fit and no future credit. Later repeated idle promotion,
-  independent tier eviction/adaptation open.
+- [x] [H8d successive-admission spill screen](../memory-and-streaming/evidence/ROCM_SUCCESSIVE_ADMISSION_SPILL_SCREEN_2026-12-13.md):
+  two-admission native refusal/positive guards,144/144 exact and
+  all13 gates; placement/work unchanged, unused LRU spill remains.
+  Reject selector, preserve H8c source.
+- [ ] Next measure repeated idle RAM restore promotion, actual
+  backing, fit and transfer cost. Preserve survivor/Ready/ownership.
+  Unused spill economics, independent tier eviction/adaptation open.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.

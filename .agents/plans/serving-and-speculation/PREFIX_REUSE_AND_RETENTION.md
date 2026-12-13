@@ -14,7 +14,8 @@ Native host images, bounded RAM/SSD tiers, H3e/H8a conservative
 restore, H4/H8b/H8c placement and H5–H7 explicit resident value
 policies accepted in measured scopes. H8c reuse/marginal backing
 rank and reused-RAM spill veto remove mixed disk restores; higher
-final resident occupancy, rank-only rejected. Next spill usefulness.
+final resident occupancy, rank-only rejected. [H8d](../memory-and-streaming/evidence/ROCM_SUCCESSIVE_ADMISSION_SPILL_SCREEN_2026-12-13.md) successive-admission screen neutral and rejected.
+Next repeated idle restore promotion; unused spill economics open.
 Original defaults, broader tier eviction and adaptive admission
 open. See [local prefix tiers](../memory-and-streaming/LOCAL_PREFIX_TIERS.md)
 and [H8c evidence](../memory-and-streaming/evidence/ROCM_TIER_PLACEMENT_VALUE_2026-12-13.md).

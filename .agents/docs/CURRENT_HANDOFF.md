@@ -1,8 +1,8 @@
 # ZeroGravity — current handoff
 
-Updated: 13 December 2026 (Singapore). Current source: signed H8c
-reuse-aware tier placement checkpoint containing this update,
-descended from H8b `570a8092`.
+Updated: 13 December 2026 (Singapore). Accepted runtime: H8c
+`67dc232d`, reuse-aware tier placement. H8d is a measured negative
+screen; this documentation checkpoint changes no runtime.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -220,22 +220,27 @@ Accepted native HIP original BF16 Qwen3.5 0.8B/2B scopes:
   peak occupied4608 unchanged; RAM2→5/SSD3→0 restores, later F
   faster; final occupied higher. Nearby8 work preserved; all13 gates.
 
-### Immediate next coherent unit — spill usefulness
+- [H8d successive-admission spill screen](../plans/memory-and-streaming/evidence/ROCM_SUCCESSIVE_ADMISSION_SPILL_SCREEN_2026-12-13.md):
+  two-admission survivor horizon passes native refusal and positive
+  movement guards; all13 gate phases,144/144 exact pairs. All
+  observed placement/work unchanged; same unused LRU spill.
+  Reject selector, keep original H8c source and defaults.
 
-1. Measure spill-only work that does not enable useful later
-   demotion/restore. H8c LRU still writes a cold image without a
-   disk hit. Consider conservative successive-admission survivor
-   feasibility, actual marginal backing and transfer cost. No
-   future physical credit or new allocator.
-2. Preserve exact ownership/Ready/expiry/quota/pins, one idle
-   transfer, selected idle RAM and original physical fit. Compare
-   H8b/H8c and original controls at equal admitted limits. Later
-   qualify repeated idle restore promotion where useful.
+### Immediate next coherent unit — repeated idle restore promotion
+
+1. Measure actual repeatedly restored RAM roots (H8c short F),
+   resident backing gain/cost and original physical idle fit.
+   Compare exact output/work, TTFT, placement and actual quotas.
+   Qualify promotion only when repeated reuse and admitted backing
+   justify it; retain original Ready and one-transfer boundary.
+2. Unused spill remains an economic gap; two-admission horizon
+   was neutral. Revisit only with concrete evidence of a useful
+   decision, not an arbitrary longer forecast or speculative credit.
 3. Independent per-tier eviction, wider adaptive policies,
    contexts/models/backends and parked continuations remain open.
    Original defaults and kernel park remain.
 
-Use H8c report and current source; no duplicate handoff.
+Use H8c accepted runtime and H8d report; no duplicate handoff.
 
 ## 5. Performance, correctness and remaining work
 
@@ -275,11 +280,12 @@ acquisition follows AGENTS.md, with standard configured trust.
 Transfer exact L5-authored bundles or owned overlays to execution hosts,
 not source edits or upstream push as transport.
 
-Last H8c validation: X2 tested exact L5 refined overlay on H8b
-`570a8092`, reverted only owned overlay, returned to283406336B
-idle VRAM, busy0, empty KFD. All13 final-source phases passed.
-Rank-only gate intentionally stopped after six phases. A1 untouched.
-Recheck current HEADs, worktrees, identity, owners and resources.
+Last recovery: H8c exact signed commit `67dc232d` was already
+synchronized, all13 phases and144/144 comparisons revalidated.
+H8d exact overlay fully tested, all13 and144/144, then rejected and
+reversed (only owned patch). X2 returned to283406336B idle VRAM,
+busy0, empty KFD/extent directory; A1 untouched. Recheck current
+HEADs, worktrees, identity, owners and resources before execution.
 
 Use normal warmed main target, actual Nix environment when required,
 and private-network harness per AGENTS.md. Reuse valid exact-source
