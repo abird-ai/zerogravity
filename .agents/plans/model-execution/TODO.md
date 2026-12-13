@@ -13,11 +13,17 @@ recurrence and device holds remain in force.
   Real mixed Qwen3.5 0.8B/2B: all logits and final 42 domains exact
   vs portable CPU, faster short decode. E4M3FN checked against PyTorch;
   authenticated synthetic scale grid only. No FP8 CLI route.
-- [ ] Locate authorized dedicated Q8 and trained FP8 sources. Bind
-  actual configuration, original scales and activation arithmetic;
-  verify complete model quality, state and lifetime before routing.
-  Measure optimized CPU/GPU separately per model/backend. No Q4_K
-  projection from scalar decode, no automatic BF16 conversion.
+- [x] [Q4_K_M and Q8_0 CPU execution; real FP8 weight-only check](evidence/CPU_QWEN_K_BLOCKS_Q8_AND_FP8_2026-12-13.md).
+  All 187 quantized matrices per GGUF checked against GGML during
+  forward. Portable/selected full logits and 42 final domains exact.
+  Independent llama.cpp short-trace top-1 matched; logits not exact.
+  CPU CLI also completed the 1033/2063-token engineering prompts.
+- [ ] Trace the first mismatch in the input to the GDN output projection
+  (position 2, layer 1); extend quality and cancellation coverage. Qualify
+  optimized ROCm/CUDA consumers separately under physical admission.
+- [ ] Bind Surogate FP8 dynamic activations, BF16 exceptions and exact
+  source configuration. Verify complete quality, state and lifetime
+  before routing; no automatic BF16 conversion or weight-only fallback.
 
 
 ## Current direction — signed shared composition; resident HIP comparison

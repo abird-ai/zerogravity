@@ -1,8 +1,8 @@
 # ZeroGravity — current handoff
 
-Updated: 13 December 2026 (Singapore). Packed Q4/Q8 CPU dispatch
-and a block-scaled FP8 operator follow H8g `9345e223`. Next:
-trained quantized sources and qualified backend coverage.
+Updated: 13 December 2026 (Singapore). Qwen3.5 Q4_K_M and Q8_0
+CPU inference follows `58e5e5a3`. Next: dynamic FP8, model quality
+and physical backend coverage.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -110,12 +110,14 @@ the old checkpoint narratives here.
 
 ## 4. Active work — quantized execution
 
-[Current evidence](../plans/model-execution/evidence/CPU_PACKED_QWEN_AND_FP8_2026-12-13.md)
+[Current sources and results](../plans/model-execution/evidence/CPU_QWEN_K_BLOCKS_Q8_AND_FP8_2026-12-13.md)
 and [open model work](../plans/model-execution/TODO.md#quantized-execution--13-dec).
-L5 has both mixed Qwen3.5 GGUFs. Packed CPU Q4_0/Q4_1/Q8_0 is
-automatic on AVX2+FMA+F16C. No dedicated Q8 or trained FP8 checkpoint
-found in inspected inputs. E4M3FN is an explicit weight-only CPU
-operator, not CLI model support. See the next unit below.
+L5 has the original mixed GGUFs plus Unsloth Qwen3.5 0.8B Q4_K_M
+and Q8_0. Both new GGUFs run on CPU; use the explicit original Qwen
+sidecars. Packed Q4_K, Q5_K and Q6_K join Q4_0/Q4_1/Q8_0 on
+AVX2+FMA+F16C. Same-input GGML rows exact; independent llama.cpp
+top-1 matched the short trace, not every logit. Surogate 0.8B
+FP8 weights and scales verified, not a runnable FP8 model.
 
 ### Prefix reuse and retention — previous selected lane
 
@@ -271,11 +273,12 @@ tensor encodings; model quality, source arithmetic and physical
 execution are separate. Never reinterpret BF16 as a quantized model
 or silently quantize it. New weight acquisition requires approval.
 
-Start with `zerogravity-cpu/src/source/{quantization/avx2,fp8}.rs`
-under `crates/`, `zerogravity-core/src/encoding.rs` and the
-existing source owner. Confirm authorized source/revision before
-new acquisition. Qualify actual full models, longer contexts and
-physical backends separately. Do not assume Q4_K, W8A8 or unscaled FP8.
+Use the pinned L5 inputs above. The FP8 source is a Base derivative
+with dynamic activation coding, not the GGUF chat checkpoint. Start
+at `crates/zerogravity-cpu/src/source/fp8.rs` and Qwen's source
+bindings. Establish the actual W8A8 schedule and BF16 exclusions
+against an independent reference before routing. Keep GGUF context,
+full-logit differences and ROCm/CUDA qualification separate.
 
 Afterwards, independent tier eviction remains open. H8g does not
 fix the 8192-token X restore. Account for the extra F uploads and

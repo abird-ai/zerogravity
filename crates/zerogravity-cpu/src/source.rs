@@ -13,7 +13,7 @@ use crate::accelerator::{
     validate_completed,
 };
 use crate::artifact::TensorInfo;
-use crate::codecs::{dequantize, f16_to_f32};
+use crate::codecs::{AffineKBlock, dequantize, f16_to_f32};
 use crate::numerics::torch_cpu::projection::dot_bf16_cpu_avx2;
 use crate::{Error, Result};
 use quantization::QuantizedActivation;
@@ -277,12 +277,6 @@ pub fn source_reference_projection_with_profile(
             ));
         }
     }
-    if region.kind == StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4K)
-    {
-        return Err(Error::Unsupported(
-            "GGUF Q4_K x Q8_K physical dot not independently qualified for this CPU runner".into(),
-        ));
-    }
     let layout = PreparedTensorLayout::packed_rows(region.kind, region.columns, region.rows)?;
     let row_bytes = layout.row_bytes();
     if layout.byte_len()? != region.packed_weights.len() {
@@ -437,35 +431,22 @@ fn dot_row(kind: StoredTensorEncoding, row: &[u8], x: &[f32]) -> f32 {
             }
             sum
         }
-        StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4K) => {
-            let mut sum = 0.0f32;
-            for (b, inp) in row.chunks_exact(144).zip(x.chunks_exact(256)) {
-                let d = f16_to_f32(u16::from_le_bytes([b[0], b[1]]));
-                let dm = f16_to_f32(u16::from_le_bytes([b[2], b[3]]));
-                let scales = &b[4..16];
-                let qs = &b[16..144];
-                for group in 0..8 {
-                    let (scale, min) = if group < 4 {
-                        (scales[group] & 63, scales[group + 4] & 63)
-                    } else {
-                        (
-                            (scales[group + 4] & 15) | ((scales[group - 4] >> 6) << 4),
-                            (scales[group + 4] >> 4) | ((scales[group] >> 6) << 4),
-                        )
-                    };
-                    let scale = d * f32::from(scale);
-                    let min = dm * f32::from(min);
-                    let group_bytes = &qs[(group / 2) * 32..(group / 2 + 1) * 32];
-                    let group_x = &inp[group * 32..(group + 1) * 32];
-                    let high = group % 2 == 1;
-                    for (&raw, &x) in group_bytes.iter().zip(group_x) {
-                        let q = if high { raw >> 4 } else { raw & 15 };
-                        sum += (f32::from(q) * scale - min) * x;
-                    }
-                }
-            }
-            sum
-        }
+        StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4K) => row
+            .as_chunks::<144>()
+            .0
+            .iter()
+            .map(AffineKBlock::q4)
+            .flat_map(AffineKBlock::values)
+            .zip(x)
+            .fold(0., |sum, (w, &v)| sum + w * v),
+        StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q5K) => row
+            .as_chunks::<176>()
+            .0
+            .iter()
+            .map(AffineKBlock::q5)
+            .flat_map(AffineKBlock::values)
+            .zip(x)
+            .fold(0., |sum, (w, &v)| sum + w * v),
         StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q6K) => {
             let mut sum = 0.0f32;
             for (b, inp) in row.chunks_exact(210).zip(x.chunks_exact(256)) {
@@ -611,7 +592,7 @@ mod tests {
     }
 
     #[test]
-    fn q4_k_decodes_nonzero_source_bytes_but_source_exact_projection_is_unsupported() {
+    fn q4_k_source_projection_uses_quantized_activations() {
         let kind = StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4K);
         let mut packed = [0u8; 144];
         packed[..2].copy_from_slice(&0x3c00u16.to_le_bytes()); // d = 1
@@ -626,8 +607,10 @@ mod tests {
             let expected: f32 = if group % 2 == 0 { 0.5 } else { 8.5 };
             assert!(values.iter().all(|v| v.to_bits() == expected.to_bits()));
         }
-        // Valid standalone source geometry; decoding does not qualify Q4_K x Q8_K.
-        let input = [1.0; 256];
+        // d = -1; 0.25 vanishes in Q8_K but contributes to the diagnostic.
+        let mut input = [0.25; 256];
+        input[0] = 127.0;
+        input[32] = -2.0;
         let region = MatVecRegion {
             source_identity: SourceIdentity::for_new_allocation().unwrap(),
             tensor_name: "synthetic.q4_k.weight",
@@ -637,13 +620,8 @@ mod tests {
             packed_weights: &packed,
             activation: &input,
         };
-        match source_reference_projection(region) {
-            Err(Error::Unsupported(message)) => assert_eq!(
-                message,
-                "GGUF Q4_K x Q8_K physical dot not independently qualified for this CPU runner"
-            ),
-            other => panic!("expected Q4_K source-exact refusal, got {other:?}"),
-        }
+        assert_eq!(source_reference_projection(region).unwrap(), [46.5]);
+        assert_eq!(dot_row(kind, &packed, &input), 332.25);
     }
 
     #[test]
@@ -653,6 +631,7 @@ mod tests {
             StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_1),
             StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q8_0),
             StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4K),
+            StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q5K),
             StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q6K),
         ] {
             let (block, bytes) = kind.block();

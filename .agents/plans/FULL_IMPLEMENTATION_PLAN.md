@@ -163,11 +163,12 @@ Keep public support bounded by actual implementation, grants and tests.
 
 ### 3a. Quantized execution
 
-[13 Dec CPU qualification](model-execution/evidence/CPU_PACKED_QWEN_AND_FP8_2026-12-13.md):
-Q4_0/Q4_1/Q8_0 packed GGUF projections and one explicit E4M3FN
-inverse-scale operator. Continue [model execution](model-execution/TODO.md#quantized-execution--13-dec)
-with actual authorized checkpoints. No automatic lossy conversion
-or assigned GPU route. Separate parity campaign remains parked.
+[CPU GGUF and real FP8 inputs](model-execution/evidence/CPU_QWEN_K_BLOCKS_Q8_AND_FP8_2026-12-13.md):
+Qwen3.5 Q4_K_M and dedicated Q8_0 run on CPU. E4M3FN inverse-scale
+projection is weight-only. Continue [model execution](model-execution/TODO.md#quantized-execution--13-dec)
+with dynamic FP8, independent model quality and backend qualification.
+No automatic lossy conversion or assigned GPU route. Separate parity
+campaign remains parked.
 
 ### 3a. Prefix and retention lane
 

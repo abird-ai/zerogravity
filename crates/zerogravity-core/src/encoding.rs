@@ -19,6 +19,7 @@ pub enum QuantScheme {
     Q8_0,
     Q6K,
     Q4K,
+    Q5K,
 }
 
 // Declaration order preserves source encoding ordering in inventories.
@@ -59,6 +60,7 @@ impl StoredTensorEncoding {
             Self::Quantized(QuantScheme::Q6K) => "Q6_K",
             Self::Quantized(QuantScheme::Q8_0) => "Q8_0",
             Self::Quantized(QuantScheme::Q4K) => "Q4_K",
+            Self::Quantized(QuantScheme::Q5K) => "Q5_K",
             Self::I64 => "I64",
             Self::F8E4M3 => "F8_E4M3",
         }
@@ -74,6 +76,7 @@ impl StoredTensorEncoding {
             Self::Quantized(QuantScheme::Q6K) => (256, 210),
             Self::Quantized(QuantScheme::Q8_0) => (32, 34),
             Self::Quantized(QuantScheme::Q4K) => (256, 144),
+            Self::Quantized(QuantScheme::Q5K) => (256, 176),
             Self::I64 => (1, 8),
             Self::F8E4M3 => (1, 1),
         }
@@ -101,6 +104,7 @@ impl StoredTensorEncoding {
             14 => Ok(Self::Quantized(QuantScheme::Q6K)),
             8 => Ok(Self::Quantized(QuantScheme::Q8_0)),
             12 => Ok(Self::Quantized(QuantScheme::Q4K)),
+            13 => Ok(Self::Quantized(QuantScheme::Q5K)),
             30 => Ok(Self::Scalar(ScalarDType::Bf16)),
             other => Err(Error::Unsupported(format!(
                 "GGUF ggml tensor type {other}: no validated byte codec"
@@ -222,6 +226,13 @@ mod tests {
                 "Q4K",
                 (256, 144),
             ),
+            (
+                13,
+                StoredTensorEncoding::Quantized(QuantScheme::Q5K),
+                "Q5_K",
+                "Q5K",
+                (256, 176),
+            ),
         ];
         for &(code, encoding, name, debug, (block, bytes)) in &cases {
             assert_eq!(StoredTensorEncoding::from_ggml(code).unwrap(), encoding);
@@ -254,7 +265,7 @@ mod tests {
     #[test]
     fn unknown_and_future_codecs_remain_unavailable() {
         for code in (0..=40).chain([u32::MAX]) {
-            if ![0, 1, 2, 3, 8, 12, 14, 30].contains(&code) {
+            if ![0, 1, 2, 3, 8, 12, 13, 14, 30].contains(&code) {
                 assert!(matches!(
                     StoredTensorEncoding::from_ggml(code),
                     Err(Error::Unsupported(_))

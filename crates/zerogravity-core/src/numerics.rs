@@ -170,7 +170,7 @@ pub enum ActivationEncoding {
 
 impl ProjectionContract {
     /// Source pairing only. Shape, source ownership, backend and implementation
-    /// checks remain mandatory; Q4_K's known pairing does not implement its dot.
+    /// checks remain mandatory; a known pairing does not grant kernel support.
     pub fn activation(self, weights: StoredTensorEncoding) -> Result<ActivationEncoding> {
         match self {
             Self::Source => Ok(match weights {
@@ -191,9 +191,9 @@ impl ProjectionContract {
                     ActivationEncoding::GgmlQ8_0
                 }
                 StoredTensorEncoding::Quantized(QuantScheme::Q4_1) => ActivationEncoding::GgmlQ8_1,
-                StoredTensorEncoding::Quantized(QuantScheme::Q6K | QuantScheme::Q4K) => {
-                    ActivationEncoding::GgmlQ8K
-                }
+                StoredTensorEncoding::Quantized(
+                    QuantScheme::Q4K | QuantScheme::Q5K | QuantScheme::Q6K,
+                ) => ActivationEncoding::GgmlQ8K,
             }),
             Self::TorchCpuBf16Avx2 => {
                 if weights != StoredTensorEncoding::Scalar(ScalarDType::Bf16) {
@@ -275,6 +275,7 @@ mod tests {
             (QuantScheme::Q8_0, ActivationEncoding::GgmlQ8_0),
             (QuantScheme::Q6K, ActivationEncoding::GgmlQ8K),
             (QuantScheme::Q4K, ActivationEncoding::GgmlQ8K),
+            (QuantScheme::Q5K, ActivationEncoding::GgmlQ8K),
         ] {
             let storage = StoredTensorEncoding::Quantized(scheme);
             assert_eq!(

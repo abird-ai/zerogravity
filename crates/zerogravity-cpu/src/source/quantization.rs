@@ -1,11 +1,11 @@
 //! Source-exact GGUF activation coding and integer-dot reduction schedules.
-//! Source validation, Q4_K refusal and the dequantized diagnostic stay at the boundary.
+//! Source validation and the dequantized diagnostic stay at the boundary.
 
 #[cfg(target_arch = "x86_64")]
 mod avx2;
 
 use super::dot_row;
-use crate::codecs::{f16_to_f32, f32_to_f16_rne};
+use crate::codecs::{AffineKBlock, f16_to_f32, f32_to_f16_rne};
 use crate::{Error, Result};
 use zerogravity_core::encoding::StoredTensorEncoding;
 use zerogravity_core::numerics::ActivationEncoding;
@@ -23,6 +23,7 @@ pub(super) struct Q8SmallBlock {
 pub(super) struct Q8KBlock {
     d: f32, // GGUF Q8_K signed dynamic f32 scale
     qs: [i8; 256],
+    sums: [i16; 16], // one signed sum per 16, shared by all rows
 }
 
 pub(super) enum QuantizedActivation {
@@ -89,7 +90,11 @@ impl QuantizedActivation {
                     for (i, &x) in block.iter().enumerate() {
                         qs[i] = (x * inv).round_ties_even().clamp(-128.0, 127.0) as i8;
                     }
-                    out.push(Q8KBlock { d, qs });
+                    let mut sums = [0; 16];
+                    for (sum, group) in sums.iter_mut().zip(qs.chunks_exact(16)) {
+                        *sum = group.iter().map(|&q| i16::from(q)).sum();
+                    }
+                    out.push(Q8KBlock { d, qs, sums });
                 }
                 Ok(Self::Big(out))
             }
@@ -107,7 +112,7 @@ pub(super) fn row_dot<'a>(
 ) -> impl Fn(&[u8]) -> f32 + 'a {
     let repacked = rows.is_multiple_of(8);
     #[cfg(target_arch = "x86_64")]
-    let simd = matches!(activation, QuantizedActivation::Small(_)) && avx2::available();
+    let simd = !matches!(activation, QuantizedActivation::Direct) && avx2::available();
     move |row| {
         if let QuantizedActivation::Small(blocks) = activation {
             #[cfg(target_arch = "x86_64")]
@@ -123,6 +128,11 @@ pub(super) fn row_dot<'a>(
             {
                 return dot_q4_0_repacked_8x8_source_row(row, blocks);
             }
+        }
+        #[cfg(target_arch = "x86_64")]
+        if simd && let QuantizedActivation::Big(blocks) = activation {
+            // SAFETY: same feature guard as the small-block path.
+            return unsafe { avx2::dot_k(kind, row, blocks) };
         }
         dot_row_with_activation(kind, row, input, activation)
     }
@@ -195,11 +205,7 @@ pub(super) fn dot_row_with_activation(
                     *accumulator = d.mul_add(dot as f32, *accumulator);
                 }
             }
-            let r0 = lanes[0] + lanes[4];
-            let r1 = lanes[1] + lanes[5];
-            let r2 = lanes[2] + lanes[6];
-            let r3 = lanes[3] + lanes[7];
-            (r0 + r2) + (r1 + r3)
+            sum8(lanes)
         }
         (
             StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q8_0),
@@ -221,11 +227,7 @@ pub(super) fn dot_row_with_activation(
                     *acc = (pair_dot as f32).mul_add(scale, *acc);
                 }
             }
-            let r0 = lanes[0] + lanes[4];
-            let r1 = lanes[1] + lanes[5];
-            let r2 = lanes[2] + lanes[6];
-            let r3 = lanes[3] + lanes[7];
-            (r0 + r2) + (r1 + r3)
+            sum8(lanes)
         }
         (
             StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_1),
@@ -257,11 +259,7 @@ pub(super) fn dot_row_with_activation(
                     *acc = (partial as f32).mul_add(scale, *acc);
                 }
             }
-            let r0 = lanes[0] + lanes[4];
-            let r1 = lanes[1] + lanes[5];
-            let r2 = lanes[2] + lanes[6];
-            let r3 = lanes[3] + lanes[7];
-            ((r0 + r2) + (r1 + r3)) + summs
+            sum8(lanes) + summs
         }
         (
             StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q6K),
@@ -308,10 +306,7 @@ pub(super) fn dot_row_with_activation(
                     let mut offset = 0i32;
                     for sub in 0..2 {
                         let group16 = lane * 2 + sub;
-                        let q8sum = quant.qs[group16 * 16..(group16 + 1) * 16]
-                            .iter()
-                            .map(|&v| i32::from(v))
-                            .sum::<i32>();
+                        let q8sum = i32::from(quant.sums[group16]);
                         offset += q8sum * i32::from(scales[group16] as i8);
                     }
                     *acc -= 32 * offset;
@@ -320,19 +315,22 @@ pub(super) fn dot_row_with_activation(
                     *acc = (code as f32).mul_add(scale, *acc);
                 }
             }
-            let r0 = lanes[0] + lanes[4];
-            let r1 = lanes[1] + lanes[5];
-            let r2 = lanes[2] + lanes[6];
-            let r3 = lanes[3] + lanes[7];
-            (r0 + r2) + (r1 + r3)
+            sum8(lanes)
         }
-        // Q4_K is not present in the two initial Qwen checkpoints. Leave its
-        // independent FP32 dequant numerical oracle operational pending a
-        // separately source-qualified Q4_K x Q8_K block dot.
         (
             StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4K),
-            QuantizedActivation::Big(_),
-        ) => dot_row(kind, row, original),
+            QuantizedActivation::Big(blocks),
+        ) => dot_affine_k(
+            row.as_chunks::<144>().0.iter().map(AffineKBlock::q4),
+            blocks,
+        ),
+        (
+            StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q5K),
+            QuantizedActivation::Big(blocks),
+        ) => dot_affine_k(
+            row.as_chunks::<176>().0.iter().map(AffineKBlock::q5),
+            blocks,
+        ),
         (
             StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::F32)
             | StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::F16)
@@ -341,6 +339,42 @@ pub(super) fn dot_row_with_activation(
         ) => dot_row(kind, row, original),
         _ => unreachable!("shape/codec validated before GEMV dispatch"),
     }
+}
+
+fn sum8([a, b, c, d, e, f, g, h]: [f32; 8]) -> f32 {
+    ((a + e) + (c + g)) + ((b + f) + (d + h))
+}
+
+fn dot_affine_k<'a>(weights: impl Iterator<Item = AffineKBlock<'a>>, blocks: &[Q8KBlock]) -> f32 {
+    let mut lanes = [0f32; 8];
+    let mut mins = [0f32; 4];
+    for (w, a) in weights.zip(blocks) {
+        let (d, dm) = w.factors();
+        let mut products = [0i32; 8];
+        let mut offsets = [0i32; 4];
+        for group in 0..8 {
+            let sum = a.sums[2 * group] + a.sums[2 * group + 1];
+            offsets[group / 2] += i32::from(w.mins[group]) * i32::from(sum);
+            for i in 0..32 {
+                products[i / 4] += i32::from(w.scales[group])
+                    * i32::from(w.code(group, i))
+                    * i32::from(a.qs[32 * group + i]);
+            }
+        }
+        for (lane, value) in lanes.iter_mut().zip(products) {
+            *lane = (a.d * d).mul_add(value as f32, *lane);
+        }
+        // Q5_K combines the integer correction before FMA; Q4_K
+        // accumulates four float lanes and reduces them only at the end.
+        if w.high.is_some() {
+            mins[0] = (-a.d * dm).mul_add(offsets.iter().sum::<i32>() as f32, mins[0]);
+        } else {
+            for (lane, value) in mins.iter_mut().zip(offsets) {
+                *lane = (-a.d * dm).mul_add(value as f32, *lane);
+            }
+        }
+    }
+    sum8(lanes) + ((mins[0] + mins[2]) + (mins[1] + mins[3]))
 }
 
 #[cfg(test)]
@@ -395,6 +429,41 @@ mod tests {
                     "{scheme:?}/{rows}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn k_rows_match_ggml_haswell() {
+        // llama.cpp v1.1.1 quantize_row_q8_K + ggml_vec_dot_q*_K_q8_K.
+        // Nonuniform scales, high planes and cancellation across blocks.
+        let input: Vec<_> = (0..256 * 11)
+            .map(|i| (((83 * i + i / 13) % 311) as f32 - 155.) / 32.)
+            .collect();
+        let activation = QuantizedActivation::prepare(ActivationEncoding::GgmlQ8K, &input).unwrap();
+        for (scheme, expected) in [
+            (QuantScheme::Q4K, 0xc5d9_d056),
+            (QuantScheme::Q5K, 0xc718_51e7),
+            (QuantScheme::Q6K, 0xc7a5_978a),
+        ] {
+            let kind = StoredTensorEncoding::Quantized(scheme);
+            let bytes = kind.block().1 as usize;
+            let mut row = vec![0; bytes * 11];
+            for (i, w) in row.chunks_exact_mut(bytes).enumerate() {
+                for (j, b) in w.iter_mut().enumerate() {
+                    *b = (29 * j + 53 * i) as u8;
+                }
+                let at = if scheme == QuantScheme::Q6K {
+                    208
+                } else {
+                    w[2..4].copy_from_slice(&(0x3041 + i as u16).to_le_bytes());
+                    0
+                };
+                w[at..at + 2].copy_from_slice(&[0x3801u16, 1, 0xbba1, 0x2111][i % 4].to_le_bytes());
+            }
+            let portable = dot_row_with_activation(kind, &row, &input, &activation);
+            let selected = row_dot(kind, 1, &input, &activation)(&row);
+            assert_eq!(portable.to_bits(), expected, "portable {scheme:?}");
+            assert_eq!(selected.to_bits(), expected, "selected {scheme:?}");
         }
     }
 

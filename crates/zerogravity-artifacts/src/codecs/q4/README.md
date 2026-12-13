@@ -5,8 +5,10 @@
 | `Q4_0` | 32 | 18 |
 | `Q4_1` | 32 | 20 |
 | `Q4_K` | 256 | 144 |
+| `Q5_K` | 256 | 176 |
 
-Existing private scalar bodies: [q4.rs](../q4.rs).
+[q4.rs](../q4.rs) shares the six-bit scale/minimum layout between
+Q4_K and Q5_K. Only Q5_K has a 32-byte high plane before the nibbles.
 Common byte-length/allocation checks: [codecs](../mod.rs).
 
 Q4_0 low/high nibble order, Q4_1 offset and Q4_K packed local scales/minima

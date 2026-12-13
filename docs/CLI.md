@@ -88,12 +88,24 @@ backend-wide routes are shown with a reason, not selectable.
 The ordinary CPU text route currently uses GGUF; original Qwen
 Safetensors snapshots use their qualified CUDA/ROCm routes.
 
-For supported Qwen3.5 GGUFs, `-d cpu:0` selects packed Q4_0, Q4_1
-and Q8_0 projections automatically on x86-64 with AVX2, FMA and
-F16C. Other CPUs keep the portable implementation. Check the tensor
-types, not just the file tag: Q4_K projections (including those in
-Q4_K_M files) are not supported by this CPU path. SafeTensors
-`F8_E4M3` recognition does not enable FP8 models in `run` or `serve`.
+For supported Qwen3.5 GGUFs, `-d cpu:0` selects packed Q4_0, Q4_1,
+Q4_K, Q5_K, Q6_K and Q8_0 projections automatically on x86-64 with
+AVX2, FMA and F16C. Other CPUs use portable arithmetic. Support
+depends on the actual tensor types, not just the filename. For
+example, the tested Unsloth 0.8B Q4_K_M also uses Q5_K, Q6_K and Q8_0.
+
+If the GGUF lacks adjacent sidecars, pass the matching original
+model configuration and tokenizer explicitly:
+
+```sh
+zerogravity run ./Qwen3.5-0.8B-Q4_K_M.gguf -d cpu:0 \
+  --model-config ./Qwen3.5-0.8B/config.json \
+  --tokenizer ./Qwen3.5-0.8B/tokenizer.json --prompt "Hello"
+```
+
+The same command accepts the corresponding Q8_0 GGUF. SafeTensors
+`F8_E4M3` recognition and weight-only projections do not enable
+dynamic FP8 models in `run` or `serve`.
 
 Device listing/inspection reports observations, not model admission.
 The optional model check uses the original run dry-run planner with the

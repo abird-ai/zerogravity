@@ -95,6 +95,7 @@ fn every_codec_rejects_truncated_and_excess_bytes() {
         StoredTensorEncoding::Quantized(QuantScheme::Q4_0),
         StoredTensorEncoding::Quantized(QuantScheme::Q4_1),
         StoredTensorEncoding::Quantized(QuantScheme::Q4K),
+        StoredTensorEncoding::Quantized(QuantScheme::Q5K),
         StoredTensorEncoding::Quantized(QuantScheme::Q6K),
         StoredTensorEncoding::Quantized(QuantScheme::Q8_0),
     ] {
@@ -121,6 +122,7 @@ fn every_quantized_scale_and_offset_rejects_nonfinite_values() {
         (QuantScheme::Q4_0, &[0][..]),
         (QuantScheme::Q4_1, &[0, 2][..]),
         (QuantScheme::Q4K, &[0, 2][..]),
+        (QuantScheme::Q5K, &[0, 2][..]),
         (QuantScheme::Q6K, &[208][..]),
         (QuantScheme::Q8_0, &[0][..]),
     ] {

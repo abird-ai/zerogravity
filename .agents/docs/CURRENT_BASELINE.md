@@ -8,6 +8,13 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 ## Packed GGUF CPU forward
 
+[Qwen3.5 0.8B K blocks and dedicated Q8](../plans/model-execution/evidence/CPU_QWEN_K_BLOCKS_Q8_AND_FP8_2026-12-13.md):
+Ryzen 7 5800H, four Rayon threads, 16 aligned forwards per pass,
+A/B/B/A. Portable → selected median ms: Q4_K_M 263.406→85.250,
+Q8_0 222.520→97.039. Logits and 42 final domains identical to
+portable. Same-activation GGML rows exact; independent llama.cpp
+full logits differ. Not a server or GPU benchmark.
+
 [13 Dec comparison](../plans/model-execution/evidence/CPU_PACKED_QWEN_AND_FP8_2026-12-13.md):
 Ryzen 7 5800H, four Rayon threads, mixed Qwen3.5 GGUFs. A/B/B/A
 median per-forward ms: 0.8B 181.3→91.4; 2B 414.5→266.3. All logits

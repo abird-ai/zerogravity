@@ -38,8 +38,9 @@ CubeCL body. This inventory does not revoke or expand earlier bounded evidence.
 | Q3 family | Not implemented; exact variant unspecified | None | TODO | TODO | TODO | Not granted |
 | Q4_0 | Existing: 32 elements / 18 bytes | Portable and AVX2; distinct 8-row order | Shared body; qualify selected path | Shared body; qualify selected path | Shared body; qualify selected path | Adapter/source/profile specific |
 | Q4_1 | Existing: 32 / 20 | Portable and AVX2; explicit offset | Shared body; qualify selected path | Shared body; qualify selected path | Shared body; qualify selected path | Adapter/source/profile specific |
-| Q4_K | Existing: 256 / 144 | Explicitly Unsupported in source projection | No kernel here; TODO | No kernel here; TODO | No kernel here; TODO | Not granted by codec |
-| Q6_K | Existing: 256 / 210 | Source body, signed dynamic Q8_K | Shared body; qualify selected path | Shared body; qualify selected path | Shared body; qualify selected path | Adapter/source/profile specific |
+| Q4_K | 256 / 144 | Portable and AVX2 × Q8_K, four minimum lanes | None | None | None | Adapter/source/profile specific |
+| Q5_K | 256 / 176 | Portable and AVX2 × Q8_K, single minimum correction | None | None | None | Adapter/source/profile specific |
+| Q6_K | Existing: 256 / 210 | Portable and AVX2 × Q8_K | Shared body; qualify selected path | Shared body; qualify selected path | Shared body; qualify selected path | Adapter/source/profile specific |
 | Q8_0 | Existing: 32 / 34 | Portable and AVX2; separate closed OpenBLAS F32 contract | Shared body; qualify selected path | Shared body; qualify selected path | Shared body; qualify selected path | Adapter/source/profile specific |
 | F8_E4M3 | SafeTensors E4M3FN, 1 / 1 | Explicit F32 inverse-scale grid, 128×128 blocks; ordered F32 FMA | None | None | None | Operator only |
 | NVFP4 | Not implemented; exact packing/scales unspecified | None | TODO | TODO | TODO | Not granted |
@@ -52,10 +53,11 @@ bytes, not derived weights. For FP8, bind a named `weight` and its
 on the same source. The caller must establish the scale convention;
 the dtype alone grants neither unscaled projection nor model support.
 
-The existing CPU Q4_K refusal remains required despite scalar decoding and a
-diagnostic dequantized dot. Q4_0/Q4_1/Q4_K, Q6_K and Q8_0 are exact variants;
-no generic Q4/Q6/Q8 packing is recognized. Dynamic Q8_1/Q8_K activation
-coding does not add corresponding source-storage enum variants.
+[K-block CPU evidence](../model-execution/evidence/CPU_QWEN_K_BLOCKS_Q8_AND_FP8_2026-12-13.md):
+Q4_K and Q5_K share packed scale/minimum metadata, not the high
+plane or correction order. File tags such as Q4_K_M can mix formats.
+No generic bit-width packing is recognized. Dynamic Q8_1/Q8_K
+activation coding does not add source-storage variants.
 
 ## Concrete family homes
 

@@ -6,6 +6,8 @@ mod q4;
 mod q6;
 mod q8;
 
+pub use q4::AffineKBlock;
+
 use crate::{Error, Result};
 use zerogravity_core::encoding::StoredTensorEncoding;
 
@@ -116,7 +118,16 @@ pub fn dequantize(kind: StoredTensorEncoding, data: &[u8], elements: usize) -> R
             q6::decode_q6_k(data, &mut out)?
         }
         StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4K) => {
-            q4::decode_q4_k(data, &mut out)?
+            q4::decode_affine_k(
+                data.as_chunks::<144>().0.iter().map(AffineKBlock::q4),
+                &mut out,
+            )?
+        }
+        StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q5K) => {
+            q4::decode_affine_k(
+                data.as_chunks::<176>().0.iter().map(AffineKBlock::q5),
+                &mut out,
+            )?
         }
     }
     Ok(out)
@@ -216,6 +227,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(&data[128..160], &[49.0; 32]);
+
+        let mut q5k = [0u8; 176];
+        q5k[..16].copy_from_slice(&q4k[..16]);
+        q5k[48..].copy_from_slice(&q4k[16..]);
+        q5k[17] = 1 << 4; // group 4, position 1: add 16 * 22
+        let values = dequantize(
+            StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q5K),
+            &q5k,
+            256,
+        )
+        .unwrap();
+        assert_eq!(&values[128..131], &[49.0, 401.0, 49.0]);
     }
 
     #[test]
