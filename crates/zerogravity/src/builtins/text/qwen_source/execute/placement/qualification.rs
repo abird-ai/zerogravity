@@ -555,3 +555,49 @@ pub(in crate::builtins::text::qwen_source) async fn run_ssd(
     );
     receiving.session
 }
+
+/// Controlled competing-frontier witness. In the SSD arm both exact
+/// semantic roots exist; the shorter-only arms omit the longer entry.
+pub(in crate::builtins::text::qwen_source) async fn competing_restore(
+    model: &Arc<Model>,
+    ids: &[u32],
+    shorter: TextPrefixPayload,
+    short: usize,
+    disk: Option<&crate::gpu::ResidentTextSsdImage>,
+) -> (ResidentTextSession, f64) {
+    let resident = model.resident().unwrap();
+    let scope = PrefixSharingScope::fresh().unwrap();
+    let key = PrefixCompatibility::new(resident.state_identity().unwrap(), scope);
+    with_cache(model, |c| c.cache.clear());
+    insert(model, key, &ids[..short], Arc::new(shorter));
+    let expected = if let Some(disk) = disk {
+        let frontier = disk.frontier();
+        assert!(short < frontier && frontier < ids.len());
+        insert(
+            model,
+            key,
+            &ids[..frontier],
+            Arc::new(TextPrefixPayload::Ssd(disk.clone())),
+        );
+        with_cache(model, |c| {
+            let hit = c
+                .cache
+                .lookup_where(&key, &ids[..ids.len() - 1], |p| p.resident().is_some())
+                .unwrap();
+            assert_eq!(hit.frontier, short);
+        });
+        frontier
+    } else {
+        short
+    };
+    let mut receiving = state(resident.session().await.unwrap());
+    let cancel = AtomicBool::new(false);
+    let start = std::time::Instant::now();
+    let restored =
+        SourceText::restore_idle_prefix(model, &mut receiving, ids, Some(scope), &cancel).unwrap();
+    let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(restored, expected);
+    assert_eq!(receiving.session.binding().frontier(), expected as u64);
+    with_cache(model, |c| c.cache.clear());
+    (receiving.session, elapsed)
+}

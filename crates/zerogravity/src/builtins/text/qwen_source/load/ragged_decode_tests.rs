@@ -2023,6 +2023,12 @@ fn native_hip_reference64_ssd_placement_guards() {
 }
 
 #[test]
+#[ignore = "approved original HIP Reference64; competing compatible local prefix restore costs"]
+fn native_hip_reference64_competing_tier_frontiers() {
+    qualify_reference64(Reference64Check::CompetingFrontiers);
+}
+
+#[test]
 #[ignore = "approved original HIP Reference64; exact native RAM placement guards"]
 fn native_hip_reference64_ram_placement_guards() {
     qualify_reference64(Reference64Check::RamPlacement);
@@ -2045,6 +2051,7 @@ enum Reference64Check {
     SsdImageOwner,
     RamPlacement,
     SsdPlacement,
+    CompetingFrontiers,
     #[cfg(feature = "qwen35-hip-checkpoint-qualification")]
     RamPoolTrim,
     #[cfg(feature = "qwen35-hip-checkpoint-qualification")]
@@ -2135,7 +2142,9 @@ fn qualify_reference64(check: Reference64Check) {
     .unwrap();
     let longest = matches!(
         check,
-        Reference64Check::HostImage | Reference64Check::SsdImage
+        Reference64Check::HostImage
+            | Reference64Check::SsdImage
+            | Reference64Check::CompetingFrontiers
     );
     #[cfg(feature = "qwen35-hip-checkpoint-qualification")]
     let longest = longest || check == Reference64Check::RamPoolTrim;
@@ -2295,6 +2304,10 @@ fn qualify_reference64(check: Reference64Check) {
                     check == Reference64Check::SsdPlacement,
                 )
                 .await;
+                return;
+            }
+            if check == Reference64Check::CompetingFrontiers {
+                qualify_competing_tiers(&model, &parts, &host, &ids).await;
                 return;
             }
             if check == Reference64Check::Branch {
@@ -2470,11 +2483,11 @@ async fn reference64_state_only_until(
         assert_eq!(read.state_only_steps, 1);
     }
 }
-async fn reference64_finish(
+async fn reference64_logits(
     session: &mut ResidentTextSession,
     plan: &QwenForwardPlan,
     tokens: &[u32],
-) -> (Domains, Vec<u32>) {
+) -> Vec<u32> {
     let end = (tokens.len() - 1) / 64 * 64;
     reference64_state_only_until(session, plan, tokens, end).await;
     let phase = if tokens.len() - end == 1 {
@@ -2495,10 +2508,16 @@ async fn reference64_finish(
     let ResidentTextPublication::Committed(read) = session.commit(pending).unwrap() else {
         panic!("branch tail discarded")
     };
-    (
-        domains(session, tokens.len(), plan).await,
-        read.logits.iter().map(|v| v.to_bits()).collect(),
-    )
+    read.logits.iter().map(|v| v.to_bits()).collect()
+}
+
+async fn reference64_finish(
+    session: &mut ResidentTextSession,
+    plan: &QwenForwardPlan,
+    tokens: &[u32],
+) -> (Domains, Vec<u32>) {
+    let logits = reference64_logits(session, plan, tokens).await;
+    (domains(session, tokens.len(), plan).await, logits)
 }
 
 /// Real original roots and full vocabulary readout after a divergent suffix.
@@ -2699,16 +2718,13 @@ async fn qualify_host_image_abort(
     );
 }
 
-async fn qualify_ram_placement(
+fn placement_fixture(
     resident: &Arc<ResidentTextModel>,
     parts: &SourceParts,
     host: &ServingHost,
-    tokens: &[u32],
     ssd: bool,
-) {
+) -> Arc<Model> {
     let plan = &parts.source.plan;
-    let target = 2048;
-    let ids = &tokens[..target + 17];
     let storage = host
         .admit(
             "reference64",
@@ -2717,7 +2733,7 @@ async fn qualify_ram_placement(
             TextPrefixCache::storage_bytes(8, 10 * plan.context_capacity_tokens()).unwrap() as u64,
         )
         .unwrap();
-    let adapter = Arc::new(Model {
+    Arc::new(Model {
         resident: Mutex::new(Some(resident.clone())),
         prefix_cache: Mutex::new(Some(CachedPrefixes {
             #[cfg(feature = "hip")]
@@ -2737,7 +2753,20 @@ async fn qualify_ram_placement(
         tokenizer: parts.tokenizer.clone(),
         max_token_bytes: parts.max_token_bytes,
         _metadata: parts.metadata.clone(),
-    });
+    })
+}
+
+async fn qualify_ram_placement(
+    resident: &Arc<ResidentTextModel>,
+    parts: &SourceParts,
+    host: &ServingHost,
+    tokens: &[u32],
+    ssd: bool,
+) {
+    let plan = &parts.source.plan;
+    let target = 2048;
+    let ids = &tokens[..target + 17];
+    let adapter = placement_fixture(resident, parts, host, ssd);
     let mut source = resident.session().await.unwrap();
     reference64_state_only_until(&mut source, plan, ids, target).await;
     let original = domains(&source, target, plan).await;
@@ -2868,6 +2897,101 @@ async fn qualify_ram_pool_trim(
             expected.1.len()
         );
     }
+}
+
+/// Compare actual same-owner state roots; keep setup and diagnostic
+/// readback out of the restore-plus-prefill/readout timing.
+async fn qualify_competing_tiers(
+    resident: &Arc<ResidentTextModel>,
+    parts: &SourceParts,
+    host: &ServingHost,
+    tokens: &[u32],
+) {
+    use super::super::execute::placement::qualification::competing_restore;
+    use std::time::Instant;
+    let plan = &parts.source.plan;
+    let adapter = placement_fixture(resident, parts, host, true);
+    let store = adapter
+        .prefix_cache
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .ssd_store
+        .clone()
+        .unwrap();
+    for target in [8192, 16320] {
+        let ids = &tokens[..target + 17];
+        let mut source = resident.session().await.unwrap();
+        let mut shorter = Vec::new();
+        for delta in [1024, 512, 256, 128, 64] {
+            reference64_state_only_until(&mut source, plan, ids, target - delta).await;
+            shorter.push((delta, source.snapshot().unwrap()));
+        }
+        reference64_state_only_until(&mut source, plan, ids, target).await;
+        let disk = source
+            .snapshot()
+            .unwrap()
+            .export_host_image()
+            .await
+            .unwrap()
+            .store_on_ssd(&store, None)
+            .unwrap();
+        let expected = reference64_finish(&mut source, plan, ids).await;
+        drop(source);
+        for (delta, snapshot) in shorter {
+            let host_image = snapshot.export_host_image().await.unwrap();
+            let short = target - delta;
+            for repeat in 0..3 {
+                // Same retained native owners across all arms. Only semantic
+                // availability of the longer SSD root changes in the controls.
+                for tier in if repeat % 2 == 0 {
+                    [0, 1, 2]
+                } else {
+                    [2, 1, 0]
+                } {
+                    let payload = if tier == 1 {
+                        TextPrefixPayload::Host(host_image.clone())
+                    } else {
+                        TextPrefixPayload::Resident(snapshot.clone())
+                    };
+                    if tier == 2 && repeat == 0 {
+                        // Advisory per-file eviction, not a cold-media guarantee.
+                        disk.advise_drop_cache().unwrap();
+                    }
+                    let (mut receiving, restore_ms) = competing_restore(
+                        &adapter,
+                        ids,
+                        payload,
+                        short,
+                        (tier == 2).then_some(&disk),
+                    )
+                    .await;
+                    let start = Instant::now();
+                    let logits = reference64_logits(&mut receiving, plan, ids).await;
+                    let readout_ms = start.elapsed().as_secs_f64() * 1000.0;
+                    assert_eq!(logits, expected.1);
+                    if repeat == 0 {
+                        assert_eq!(domains(&receiving, ids.len(), plan).await, expected.0);
+                    }
+                    drop(receiving);
+                    eprintln!(
+                        "HIP_TIER_FRONTIER_PASS target={target} delta={delta} tier={} repeat={repeat} restore_ms={restore_ms:.3} readout_ms={readout_ms:.3} total_ms={:.3} logits={} domains_checked={}",
+                        ["resident", "ram", "ssd"][tier],
+                        restore_ms + readout_ms,
+                        expected.1.len(),
+                        if repeat == 0 { expected.0.len() } else { 0 }
+                    );
+                }
+            }
+        }
+        drop(disk);
+        assert_eq!(store.reserved_bytes(), 0);
+        let pool = resident.paged_pool_snapshot().unwrap().unwrap();
+        assert_eq!(pool.allocated_pages, pool.idle_pages);
+        assert_eq!(pool.vector_allocated_sets, pool.vector_idle_sets);
+    }
+    drop((store, adapter));
 }
 
 fn qualification_ssd_store() -> zerogravity_artifacts::local_image::LocalImageStore {

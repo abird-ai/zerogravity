@@ -402,15 +402,25 @@ Same six logical entries, host128MiB/SSD512MiB, resident target2.
 Both small models8K LRU/FIFO20/20 paired exact; LRU preserves8192
 tokens on a touched history through eviction pressure, FIFO misses;
 8192 fewer executed steps and final3840 vs4608 occupied pages.
-Idle TTL actual61s hold vs off, 0.8B; lazy access expiry,
-retained disk charge drops to zero on first replay, no background sweep.
-Total 29/29 matched exact; keep current LRU/FIFO/TTL choices.
+Idle TTL actual61s hold vs off, both small models;18/18 exact,
+lazy access expiry, disk charge drops on first replay, no sweeper.
+Mixed live/idle22/22 exact; LRU selected RAM attempt refused on
+both models, FIFO no attempt, same replay work. Total60/60
+matched exact; keep LRU/FIFO/TTL choices.
 
-No default or source change. Complete 2B TTL pair separately; Next measure mixed live/idle
-policy arrivals and competing compatible tier-frontiers before
-size/reclaimable-byte/recompute-value refinement. See report.
-Do not change longest exact lookup or add a policy framework on
-unmeasured cost estimates.
+### H3d — measured competing tier frontiers, 13 Dec
+
+[Physical comparison](../../docs/ROCM_TIER_FRONTIER_COSTS_2026-12-13.md).
+Both models8K/16320, same actual scoped canonical state, three
+samples per path at64/128/256/512/1024 delta;180/180 full logits,
+60/60 complete state exact. Shorter resident64 wins all four
+scopes, longer SSD512+ wins all. Narrow context-dependent margins
+at128/256; no universal crossover or HTTP TTFT claim. No new
+production selector. Next qualify one conservative idle-only
+resident-one-chunk-shorter candidate via original lookup, scope
+and physical owners; actual HTTP competing frontier, cancellation,
+expiry, fallback and unchanged long-SSD guard. Only then broaden
+cost/size/reclaimable-byte/value choices where measured.
 
 Compare same physical capacity and real reuse under LRU/FIFO/TTL first.
 Only then test size/reclaimable-byte and recompute-value policies,

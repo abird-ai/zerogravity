@@ -67,9 +67,12 @@ tight12/12. No live disk read/write or restart persistence.
 H3b all13 final-source gates recovered on8388dd84.
 [H3c matched policies](../../docs/ROCM_THREE_TIER_POLICY_2026-12-13.md):
 LRU/FIFO both small8K20/20 exact, LRU preserves8192 touched tokens;
-lazy60s TTL validated on 0.8B. Total29/29 paired exact.
-No source/default change. Complete 2B TTL pair separately; Next mixed arrival/competing frontier
-cost comparisons, then measured physical capacity policies.
+lazy60s TTL both small models18/18 exact; mixed LRU/FIFO22/22
+exact, selected RAM refusal removes serial LRU benefit. Total60/60.
+[Competing tier-frontier costs](../../docs/ROCM_TIER_FRONTIER_COSTS_2026-12-13.md):
+both models8K/16320,180 logits/60 complete state exact. Resident64
+shorter wins all, SSD512+ wins all. Next conservative idle-only
+cost-aware selector and actual HTTP guard; no default change.
 
 ### Elastic context and residency — 28 Nov
 

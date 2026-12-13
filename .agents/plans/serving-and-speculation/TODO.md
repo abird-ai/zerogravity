@@ -949,14 +949,20 @@ Keep all historical results and the ordered checklist intact.
   8K24/24 exact and tight12/12, five GPU/one RAM/two SSD at8
   entries. Long12/12 exact; final-source suffix edit exact;
   all13 final-source phases recovered on8388dd84.
-- [~] [H3c practical three-tier replacement/expiry](../../docs/ROCM_THREE_TIER_POLICY_2026-12-13.md):
-  both small8K LRU/FIFO20/20 paired exact; LRU saves8192 steps on
-  touched-history reuse under same six-entry cap. Actual60s idle TTL
-  with61s hold, lazy expiry on access, 0.8B; total29/29
-  paired exact. Existing defaults unchanged; Complete 2B TTL pair separately; next mixed live/idle
-  policy arrivals and competing compatible frontier restore costs.
-  Size/reclaimable-byte and recompute-value choices only after
-  measurement; defer broader transfer cohorts until justified.
+- [x] [H3c practical three-tier replacement/expiry](../../docs/ROCM_THREE_TIER_POLICY_2026-12-13.md):
+  both small8K LRU/FIFO20/20 exact, LRU saves8192 serial steps;
+  real60s TTL/61s hold18/18 exact, lazy expiry; mixed live/idle
+  22/22 exact, same replay work after selected RAM refusal.
+  Total60/60 paired exact,120 requests/12 lifetimes. No default change.
+- [~] [H3d competing compatible frontier costs](../../docs/ROCM_TIER_FRONTIER_COSTS_2026-12-13.md):
+  physical both small8K/16320, deltas64..1024,180/180 full logits
+  and60/60 complete state exact; shorter resident64 wins all four,
+  longer SSD512+ wins all. Context/model-dependent crossover.
+  Next scoped idle-only one-full64-shorter resident candidate,
+  original exact lookup/Ready authority and safe fallback; qualify
+  actual HTTP and existing longer SSD path. Then measured size/
+  reclaimable-byte and recompute-value placement/replacement.
+  No new production selector, default, index or broader transfer.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.

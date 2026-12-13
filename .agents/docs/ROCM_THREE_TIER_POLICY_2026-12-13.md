@@ -163,3 +163,14 @@ owned-extents directory. Preserve the control and partial raw evidence;
 restart only the TTL arm in a separate bounded lifetime.
 Paired summary SHA256
 de6fc4b1b19a343d3356e887a2686e9d3db4e71eebac14e83b14e67cd159d2af.
+
+## 13 Dec recovery and next measured result
+
+The previously interrupted2B TTL arm completed separately; both
+models18/18 matched expiry exact. New mixed live/idle LRU/FIFO
+22/22 exact; LRU's selected RAM attempts refuse on current idle
+backing, both policies replay. Combined60/60 paired exact across
+12 complete lifetimes. Actual competing tier frontiers measured
+on both models8K/16320;180/180 logits and60/60 full state exact.
+See [follow-up](ROCM_TIER_FRONTIER_COSTS_2026-12-13.md).
+The earlier incomplete-arm note is historical; no pending TTL arm.
