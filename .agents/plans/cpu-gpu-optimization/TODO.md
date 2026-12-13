@@ -24,6 +24,84 @@ Architecture: [Astra high shared/family/model boundary review](../pipeline-compo
 
 ## Uncommitted
 
+### Quantized ROCm and Qwen4-35B-A3B
+
+**Pickup after the current quantization checkpoint.** Qwen4-35B-A3B is
+**the next new model, before Qwen3.8-Flash-Next**. Use existing Qwen3.5
+0.8B/2B for fast feedback and Qwen3.8 27B as a dense control, not new
+prerequisites. This work does not restart the separate parked campaign.
+
+- [ ] Reconcile the delivered [CPU/source work](../model-execution/TODO.md#quantized-execution--13-dec)
+  and [format matrix](../pipeline-composition/FORMATS.md) first. Reuse
+  accepted arithmetic and state evidence. Distinguish stored blocks, mixed
+  file labels, activation-only Q8_1/Q8_K and external scales (NVFP4 and
+  GGML F8_E4M3). No silent requantization or implicit unit scales.
+- [ ] **First X2 result:** resident HIP prefill and greedy decode of the
+  existing Qwen3.5 Q8_0 and mixed Q4_0 sources. Inspect actual tensors,
+  including embedding/head and companion formats. Start with the shared
+  [GPU operators](../../../crates/zerogravity-gpu/src/quantization/README.md);
+  reuse resident uploads, GDN/attention where compatible, paged state,
+  admission, completion and serving. Keep weights packed, activation coding
+  on device and host traffic off the inner loop. Report any CPU fallback.
+  Compare the first working path immediately, not after full format coverage.
+- [ ] Extend to Q4_K_M (also Q5_K/Q6_K/Q8_0), then Q2/Q1 including IQ
+  and ternary variants. Cover all active GGML weight families including
+  remaining Q3/Q5, K, IQ, MXFP4 and explicitly scaled formats. Prioritize
+  real consumer mixes; missing variants must refuse before submission.
+  Do not make the long tail a prerequisite for Qwen4.
+- [ ] **Qwen4-35B-A3B text first.** Verify [original configuration](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/main/config.json),
+  tokenizer, template, tensor roles, split files and available sources;
+  obtain authorization for new weights. Target [UD-Q4_K_XL, then UD-Q8_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
+  for same-file comparisons. Derive geometry, never alias Flash-Next:
+  40 layers (30 GDN, 10 sparse attention), 256 routed experts, top 8 plus
+  shared expert. Account separately for the learned bigram/trigram table
+  and optional MTP weights; 3B active is not the memory footprint.
+  Validate original routing, lookup history, logits, state and continuation
+  before timing. Deliver ordinary generation before requiring drafts or vision.
+- [ ] Profile gfx1151 by workload: packed wave reductions for decode,
+  tiled matrix instructions and shared-memory reuse for prefill, grouped
+  expert projections for batches and verification. Keep routing, sparse
+  selection and resident expert hits on GPU. Measure fusion of GDN,
+  router/top-k and projection epilogues against full requests. Bound lookup
+  paging and expert staging under actual shared RAM; never double-count UMA.
+- [ ] With [serving](../serving-and-speculation/TODO.md), add Qwen4 MTP,
+  compatible DFlash2 and prompt lookup as distinct options. Adapt verification
+  depth to accepted work and cost; fall back to ordinary decode when slower.
+  Preserve target sampling, accepted-prefix rollback and independent session
+  roots. Measure cold prompts, agent follow-ups and concurrent sessions.
+- [ ] **Only then add Flash-Next**, reusing the qualified sparse attention,
+  MoE, GDN, lookup and verification primitives with its own model semantics.
+  Extend to CUDA and other devices by measured regime. Keep derived layouts
+  and cooperative XDNA2 prefill optional, separately qualified and safe.
+
+#### Comparisons and acceptance
+
+- Use GGML for source arithmetic, llama.cpp ROCm and Gufo for matching
+  GGUFs, and vLLM as soon as source, arithmetic and serving profiles match.
+  A missing GGUF route is not a BF16 comparison. Separate serial, drafted,
+  per-user and aggregate rates; match prompts, context depth, power,
+  cache state, output policy and timing boundary. Treat unlike results as
+  orientation, not parity or fixed acceptance thresholds.
+- Qwen4, Max+ 395 / 128 GB, upstream reports only: [Gufo](https://github.com/gufo-org/gufo/blob/HEAD/docs/internal/models/qwen4-35b-a3b/BENCHMARKS.md)
+  pp2048/tg128 at depth 0: 3,638/60.3 tok/s without drafting; at 32K
+  depth 3,302/57.5. [Halogen](https://github.com/peonist-ai/halogen-flash-server/blob/HEAD/docs/performance.md)
+  0.23.3 cold 8K prompt: 3,855–4,180 tok/s including one reply step;
+  0.22.0 HT4 with drafting: 161–163 tok/s single-stream greedy coding/agent
+  workload on the engine socket, not raw decode or HTTP. For later work see
+  [Gufo Flash-Next](https://github.com/gufo-org/gufo/blob/HEAD/docs/internal/models/qwen3.8-flash-next/BENCHMARKS.md).
+- Reuse [existing workloads](../../../tools/serve-workloads/README.md):
+  1K/2K first, 8K/16K for scaling, longer as admitted; C1 then C8 as fit
+  permits. Report TTFT, inter-token latency, actual output to EOS/cap,
+  throughput, memory, quality and losses. Check cancellation, restore and
+  physical retirement on changed paths. Batch the assembled gate; add tests
+  only for new contracts or failures, not per-helper fixtures or receipts.
+- Keep model semantics in model crates and reusable operators in shared Rust.
+  Prefer simple borrowed APIs, static dispatch and preparation-time selection.
+  Retain useful primitives even when a selector loses. No parallel runtime,
+  allocator or per-model engine; optimize measured hot paths.
+
+### Earlier open work
+
 - [x] Compare the actual fused CUDA head, not just its greedy result. On SM86,
   0.8B B2 (47/46 prompt tokens), 0.8B B4 (48/49) and 2B B8 (47/46)
   matched singleton bits for every lane’s 248,320 logits on ragged prefill
