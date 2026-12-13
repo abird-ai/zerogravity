@@ -924,4 +924,12 @@ build or general model/backend grant. Historical failures keep their source scop
   dev and version-only releases, and rejection of a matching version with
   the wrong manifest commit. PowerShell also rejected missing releases and
   HTTP 503. Nix ShellCheck passed. Public install verification remains open.
+- [x] Windows x86-64 cross-build repair (14 Dec):
+  [first dev run](https://github.com/abird-ai/zerogravity/actions/runs/49137631359)
+  at `abdef29a`: 14 passed; Windows x86-64 alone failed (E0609).
+  Portable validation, packaging and publication skipped. Matched the paged
+  KV append snapshot helper to its Linux-only HIP field and caller.
+  L5 `.#dist-windows-x86_64` built; PE x86-64 and SHA-256 verified.
+  Private-network `scripts/check.sh` passed all 13 phases with the fix
+  and installer changes (01:43–01:57 Singapore). Hosted rerun still needed.
 - [ ] Test enabled NixOS service lifecycle and runtime-secret handling after serving is implemented; the currently disabled service definition and module evaluation are not a running-server claim.

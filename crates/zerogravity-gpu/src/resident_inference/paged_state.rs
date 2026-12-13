@@ -1023,7 +1023,7 @@ fn snapshot_table_planes(
 }
 
 impl ResidentPagedKvAppend {
-    #[cfg(all(feature = "hip-source", feature = "hip"))]
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
     pub(crate) fn private_planes(
         &self,
     ) -> Result<Vec<(ResidentLease, ResidentBufferLayout, usize)>> {
