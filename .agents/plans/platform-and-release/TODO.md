@@ -14,12 +14,10 @@ Contracts: [P00–P23 roadmap](../../archive/2026-q4/RETIRED_CONTEXT.md#retired-
 
 ## Uncommitted
 
-- [ ] Verify the first hosted [dev prerelease](../../../docs/DEVELOPMENT.md#github-release-pipeline)
-  and both one-line installers after an authorized push. `main` branch
-  builds publish `dev-<commit>` only after the complete matrix passes.
-  Default installer channel: `dev`; `main` channel: latest stable only.
-  No stable release requested. Keep versioned tags, license review, signing
-  policy and platform signing/notarization separate.
+- [ ] Public Windows one-liner end to end on Windows. Public lookup and
+  checksum passed on Linux; Windows CI installed from local HTTP.
+  Keep versioned tags, license review, signing policy and platform
+  signing/notarization separate. No stable release requested.
 
 Desktop `product` binaries and installers passed on all four native runners
 ([hosted qualification](#f6e7b1a0--qualify-the-windows-product-on-native-ntfs)).
@@ -923,7 +921,7 @@ build or general model/backend grant. Historical failures keep their source scop
   Offline POSIX and PowerShell 7 (Linux) fixtures checked short/full SHAs,
   dev and version-only releases, and rejection of a matching version with
   the wrong manifest commit. PowerShell also rejected missing releases and
-  HTTP 503. Nix ShellCheck passed. Public install verification remains open.
+  HTTP 503. Nix ShellCheck passed.
 - [x] Windows x86-64 cross-build repair (14 Dec):
   [first dev run](https://github.com/abird-ai/zerogravity/actions/runs/49137631359)
   at `abdef29a`: 14 passed; Windows x86-64 alone failed (E0609).
@@ -931,5 +929,21 @@ build or general model/backend grant. Historical failures keep their source scop
   KV append snapshot helper to its Linux-only HIP field and caller.
   L5 `.#dist-windows-x86_64` built; PE x86-64 and SHA-256 verified.
   Private-network `scripts/check.sh` passed all 13 phases with the fix
-  and installer changes (01:43–01:57 Singapore). Hosted rerun still needed.
+  and installer changes (01:43–01:57 Singapore). The next run at
+  `e9da0efb` lost its macOS ARM64 runner before any steps (hosted capacity).
+- [x] [First automatic dev prerelease](https://github.com/abird-ai/zerogravity/releases/tag/dev-178c8cd4e6230a962bf3b4a2823a6c478bad42a5)
+  (14 Dec, 03:13 Singapore): [25/25 jobs](https://github.com/abird-ai/zerogravity/actions/runs/49145742855)
+  at `178c8cd4`, including Windows x86-64, native installers, package
+  and publication. Public tag, release target and manifest match the
+  tested commit. Prerelease only; stable latest API returned 404.
+  Anonymous downloads: 29/29 asset sizes and GitHub digests matched,
+  aggregate checksums and 11 sidecars exact. Manifest covers all ten
+  binaries; CycloneDX 1.6 matched all 756 source-lock components.
+- [x] Both raw installers matched the release and tested source. L5 Linux
+  x86-64 installed the default GNU executable in fresh directories, exact
+  bytes and `zerogravity v0.1.0`. Explicit dev, full tag, full SHA and
+  `178c8cd4` left the installed file unchanged. PowerShell 7 on Linux
+  resolved the public default, downloaded and verified the Windows x64
+  binary, stopping before PE execution. Native x64 and ARM64 Windows
+  CI installed the built assets from loopback and rejected bad sidecars.
 - [ ] Test enabled NixOS service lifecycle and runtime-secret handling after serving is implemented; the currently disabled service definition and module evaluation are not a running-server claim.
