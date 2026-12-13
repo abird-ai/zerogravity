@@ -11,13 +11,13 @@ Stages1–3 accepted in measured native HIP scopes; Reference64
 decoded completion roots remain private (canonical prefill fallback).
 [Final partial-hit guards and measured index](evidence/ROCM_PREFIX_STAGE3_QUALIFICATION_2026-12-12.md).
 Native host images, bounded RAM/SSD tiers, H3e/H8a conservative
-restore, H4 feasible placement and H5–H7 explicit resident value
-policies accepted in measured scopes. H8a nearby RAM64 wins over
-longer SSD in measured range; mixed full-cache headroom exposes
-no useful tier movement. Next steady full-cache placement with
-original ownership. Original defaults, broader tier eviction and
-adaptive admission open. See [local prefix tiers](../memory-and-streaming/LOCAL_PREFIX_TIERS.md)
-and [H8a evidence](../memory-and-streaming/evidence/ROCM_NEARBY_RAM_RESTORE_2026-12-13.md).
+restore, H4/H8b placement and H5–H7 explicit resident value
+policies accepted in measured scopes. H8b full-cache survivors
+enable actual tier reuse, modest occupied reduction and hot-short
+TTFT cost. Next tier-specific placement value, original ownership.
+Original defaults, broader tier eviction and adaptive admission
+open. See [local prefix tiers](../memory-and-streaming/LOCAL_PREFIX_TIERS.md)
+and [H8b evidence](../memory-and-streaming/evidence/ROCM_FULL_CACHE_PLACEMENT_2026-12-13.md).
 Original design/pending language below retains historical context; the
 live TODO and accepted checkpoints control continuation.
 

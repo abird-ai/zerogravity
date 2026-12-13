@@ -496,6 +496,26 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
                 .is_some_and(|n| n <= self.max_weight)
     }
 
+    /// Conservative survivors of one ordinary cold-order insertion.
+    /// Ignores duplicate replacement (which can only reduce eviction).
+    /// Not a reservation or prediction of later publications/pressure.
+    pub fn cold_admission_survivors(
+        &self,
+        weight: usize,
+    ) -> Option<impl ExactSizeIterator<Item = &Arc<T>>> {
+        if self.policy.uses_replay_cost() || weight == 0 || weight > self.max_weight {
+            return None;
+        }
+        let mut remaining = self.weight;
+        let mut skip = 0;
+        while self.entries.len() - skip >= self.max_entries || remaining > self.max_weight - weight
+        {
+            remaining -= self.entries.get(skip)?.weight;
+            skip += 1;
+        }
+        Some(self.payloads().skip(skip))
+    }
+
     /// Exact compatible ancestor relations in the current cold order.
     /// The caller must use the same unchanged cache when applying a mask.
     pub fn replay_costs(&self) -> Option<PrefixReplayCosts> {
@@ -876,6 +896,44 @@ mod tests {
 
     fn compatibility(source: SourceIdentity, sharing: u64) -> PrefixCompatibility<SourceIdentity> {
         PrefixCompatibility::new(source, PrefixSharingScope::new(sharing).unwrap())
+    }
+
+    #[test]
+    fn cold_admission_survivors_match_ordinary_count_and_weight_retirement() {
+        let key = compatibility(SourceIdentity::for_new_allocation().unwrap(), 20);
+        for policy in [PrefixCachePolicy::Fifo, PrefixCachePolicy::Lru] {
+            let mut cache = PrefixCache::with_policy(4, 20, policy).unwrap();
+            for (token, weight) in [(1, 2), (2, 4), (3, 6), (4, 8)] {
+                cache
+                    .insert(key, Arc::from([token]), Arc::new(token), weight)
+                    .unwrap();
+            }
+            let hit = cache.lookup(&key, &[1]).unwrap();
+            cache.record_reuse(&key, &[1], &hit);
+            let predicted = cache
+                .cold_admission_survivors(9)
+                .unwrap()
+                .map(|p| **p)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                predicted,
+                if policy == PrefixCachePolicy::Fifo {
+                    vec![4]
+                } else {
+                    vec![4, 1]
+                }
+            );
+            assert_eq!(cache.len(), 4);
+            assert!(cache.cold_admission_survivors(21).is_none());
+            cache.insert(key, Arc::from([5]), Arc::new(5), 9).unwrap();
+            assert_eq!(
+                cache.payloads().map(|p| **p).collect::<Vec<_>>(),
+                predicted.into_iter().chain([5]).collect::<Vec<_>>()
+            );
+        }
+        let cache: PrefixCache<u32, (), SourceIdentity> =
+            PrefixCache::with_policy(4, 20, PrefixCachePolicy::RecomputeAged).unwrap();
+        assert!(cache.cold_admission_survivors(1).is_none());
     }
 
     #[test]

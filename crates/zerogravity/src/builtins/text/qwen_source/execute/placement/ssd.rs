@@ -15,13 +15,14 @@ pub(super) fn select_spill(
     cache: &CachedPrefixes,
     resident: &ResidentTextModel,
     remaining: usize,
+    skip: usize,
 ) -> Result<Option<Spill>, ServiceError> {
     let Some(store) = &cache.ssd_store else {
         return Ok(None);
     };
     let disk_remaining = store.max_bytes().saturating_sub(store.reserved_bytes());
     let spillable = || {
-        cache.cache.payloads().filter_map(|p| {
+        cache.cache.payloads().skip(skip).filter_map(|p| {
             let TextPrefixPayload::Host(image) = p.as_ref() else {
                 return None;
             };
@@ -41,6 +42,7 @@ pub(super) fn select_spill(
     let snapshots = cache
         .cache
         .payloads()
+        .skip(skip)
         .map(|p| {
             if Arc::strong_count(p) != 1 {
                 return None;
@@ -120,7 +122,7 @@ pub(super) fn publish_spill(
         cache.cache.expire_idle();
         if Arc::strong_count(&victim) != 2
             || !image.is_unique()
-            || !cache.cache.fits_without_eviction(1, model.max_context())
+            || !survives_admission(model, &cache.cache, &victim)
         {
             return Ok(());
         }

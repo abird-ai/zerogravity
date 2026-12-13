@@ -556,6 +556,137 @@ pub(in crate::builtins::text::qwen_source) async fn run_ssd(
     receiving.session
 }
 
+/// Actual independent roots under full logical capacity. No early
+/// eviction, guessed host quota credit, or synthetic backing.
+pub(in crate::builtins::text::qwen_source) async fn full_cache_survivors(
+    model: &Arc<Model>,
+    roots: Vec<ResidentTextSnapshot>,
+    ids: &[u32],
+    target: usize,
+    policy: crate::models::PrefixCachePolicy,
+) -> Vec<ResidentTextSession> {
+    let resident = model.resident().unwrap();
+    let identity = resident.state_identity().unwrap();
+    let scopes: Vec<_> = (0..roots.len())
+        .map(|_| PrefixSharingScope::fresh().unwrap())
+        .collect();
+    let key = |index: usize| PrefixCompatibility::new(identity, scopes[index]);
+    let cancel = AtomicBool::new(false);
+    let mut roots = roots.into_iter();
+    with_cache(model, |c| {
+        c.cache = TextPrefixCache::with_policy(4, 4 * model.max_context(), policy).unwrap();
+    });
+    let retain = |index, root| {
+        insert(
+            model,
+            key(index),
+            &ids[..target],
+            Arc::new(TextPrefixPayload::Resident(root)),
+        )
+    };
+    for index in 0..4 {
+        retain(index, roots.next().unwrap());
+    }
+    let publication = with_cache(model, |c| c.cache.publication());
+    let before = occupied(&resident);
+    // Completed export of a now-ineligible imminent victim may not publish.
+    let imminent = with_cache(model, |c| c.cache.payloads().next().unwrap().clone());
+    let image = imminent
+        .resident()
+        .unwrap()
+        .export_host_image()
+        .await
+        .unwrap();
+    publish_demotion(model, &resident, imminent, image, &cancel).unwrap();
+    assert_eq!(occupied(&resident), before);
+    assert_eq!(with_cache(model, |c| c.placement.demotions), 0);
+    demote_cold(model, &cancel).unwrap();
+    let after = occupied(&resident);
+    assert!(after.0 < before.0);
+    assert_eq!(after.1 + 1, before.1);
+    with_cache(model, |c| {
+        assert_eq!(c.cache.len(), 4);
+        assert_eq!(c.cache.publication(), publication);
+        assert!(
+            c.cache
+                .lookup(&key(0), ids)
+                .unwrap()
+                .payload
+                .resident()
+                .is_some()
+        );
+        assert!(matches!(
+            c.cache.lookup(&key(1), ids).unwrap().payload.as_ref(),
+            TextPrefixPayload::Host(_)
+        ));
+        assert_eq!(c.placement.demotions, 1);
+    });
+    retain(4, roots.next().unwrap());
+    with_cache(model, |c| {
+        assert!(c.cache.lookup(&key(0), ids).is_none());
+        assert!(matches!(
+            c.cache.lookup(&key(1), ids).unwrap().payload.as_ref(),
+            TextPrefixPayload::Host(_)
+        ));
+    });
+    // The full RAM quota cannot be "released" by a hypothetical eviction,
+    // and an imminent RAM victim must not be written to disk.
+    demote_cold(model, &cancel).unwrap();
+    assert_eq!(
+        with_cache(model, |c| (c.placement.demotions, c.placement.ssd_spills)),
+        (1, 0)
+    );
+    let mut receiving = state(resident.session().await.unwrap());
+    assert_eq!(
+        SourceText::restore_idle_prefix(model, &mut receiving, ids, Some(scopes[1]), &cancel)
+            .unwrap(),
+        target
+    );
+    let mut restored = vec![receiving.session];
+    let lru = policy == crate::models::PrefixCachePolicy::Lru;
+    demote_cold(model, &cancel).unwrap();
+    assert_eq!(
+        with_cache(model, |c| c.placement.ssd_spills),
+        u64::from(lru)
+    );
+    retain(5, roots.next().unwrap());
+    assert!(roots.next().is_none());
+    with_cache(model, |c| {
+        let hit = c.cache.lookup(&key(1), ids);
+        if lru {
+            assert!(matches!(
+                hit.unwrap().payload.as_ref(),
+                TextPrefixPayload::Ssd(_)
+            ));
+        } else {
+            assert!(hit.is_none());
+        }
+    });
+    if lru {
+        let mut receiving = state(resident.session().await.unwrap());
+        assert_eq!(
+            SourceText::restore_idle_prefix(model, &mut receiving, ids, Some(scopes[1]), &cancel)
+                .unwrap(),
+            target
+        );
+        restored.push(receiving.session);
+    }
+    with_cache(model, |c| {
+        assert_eq!(c.placement.restores, 1);
+        assert_eq!(c.placement.ssd_restores, u64::from(lru));
+        c.cache.clear();
+        assert_eq!(c.ssd_store.as_ref().unwrap().reserved_bytes(), 0);
+    });
+    eprintln!(
+        "HIP_FULL_CACHE_PLACEMENT_PASS policy={} pages_reusable={} vectors=1 imminent_export_refused=true imminent_spill_skipped=true actual_admission_survived=true ram_restores=1 ssd_restores={} spills={}",
+        policy.as_str(),
+        before.0 - after.0,
+        u64::from(lru),
+        u64::from(lru)
+    );
+    restored
+}
+
 /// Nearby RAM admission can refuse; the original SSD fallback must not
 /// publish an incomplete root or leak a private transfer reservation.
 pub(in crate::builtins::text::qwen_source) async fn competing_ram_refusal(

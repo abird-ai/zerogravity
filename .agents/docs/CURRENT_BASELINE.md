@@ -1,7 +1,7 @@
 # Current performance baseline
 
-Reconciled 13 December 2026, latest accepted runtime: H8a nearby
-RAM restore, descended from `76cb131e`.
+Reconciled 13 December 2026, latest accepted runtime: H8b survivor-aware
+full-cache placement, descended from `6efdb9f7`.
 This is the measured-result entrance, not a second handoff or priority
 queue. See the [current handoff](CURRENT_HANDOFF.md) and
 [full plan](../plans/FULL_IMPLEMENTATION_PLAN.md).
@@ -10,7 +10,23 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 Original BF16 Qwen3.5 0.8B/2B; exact scoped Reference64 canonical
 prefill and opt-in local tiers. Kernel campaign remains parked
-(`6a0bf4eb`). [H8a tier economics and nearby RAM](../plans/memory-and-streaming/evidence/ROCM_NEARBY_RAM_RESTORE_2026-12-13.md):
+(`6a0bf4eb`). [H8b survivor-aware placement](../plans/memory-and-streaming/evidence/ROCM_FULL_CACHE_PLACEMENT_2026-12-13.md):
+
+| Model | Policy | Executed steps (old/new equal) | Wall old/new |
+|---|---|---:|---:|
+|0.8B|lru|102237|80.496/80.570s|
+|0.8B|fifo|118621|88.526/88.859s|
+|2B|lru|101939|136.850/137.203s|
+|2B|fifo|118323|149.366/149.547s|
+
+144/144 exact paired,144 new requests/six lifetimes; four real
+full-cache arms,192 reusable pages/one vector, six restores exact.
+Mixed6 peak4704→4608 occupied pages, same allocated peak, final
+tiers6/0/0→4/1/1; actual RAM0→2 and SSD0→3 restores per arm.
+Short-hot restore TTFT regresses; no net memory or throughput claim.
+Nearby8 unchanged; all13 gates. Next tier-specific placement value.
+
+Prior [H8a tier economics and nearby RAM](../plans/memory-and-streaming/evidence/ROCM_NEARBY_RAM_RESTORE_2026-12-13.md):
 
 | Model | First E SSD/RAM TTFT | Repeated E SSD/resident TTFT | Executed old/new |
 |---|---:|---:|---:|
@@ -22,7 +38,7 @@ Actual342 logits/114 states exact, original and new guards.
 occupied2412→3180 pages at E, disk242614272→121307136B.
 No net memory/throughput claim. Mixed6 LRU/FIFO controls and
 candidate LRU same work as resident, one short demotion/no restores.
-Next steady full-cache placement, not blind tier score extension.
+H8b qualifies steady full-cache placement in measured scope.
 All13 final-source gates passed, original defaults unchanged.
 
 Prior [H7 aged protection](../plans/memory-and-streaming/evidence/ROCM_AGED_RECOMPUTE_RETENTION_2026-12-13.md):

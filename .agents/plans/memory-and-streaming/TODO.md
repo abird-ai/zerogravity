@@ -4,7 +4,7 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-Current selected work is steady full-cache tier placement after H8a;
+Current selected work is tier-specific placement value after H8b;
 kernel optimization remains parked. Follow the ordered retention checklist.
 
 Provenance commit: `6d74f76`.
@@ -105,7 +105,12 @@ later D misses.
 actual342 logits/114 states, guards,144/144 paired exact.
 Target SSD restores3→1, +64 replay, occupied2412→3180,
 disk charge halved. Mixed6 one short demotion/no restores, all13
-gates. Next steady full-cache placement; serving owns order.
+gates.
+[H8b](evidence/ROCM_FULL_CACHE_PLACEMENT_2026-12-13.md) one-insertion survivors under FIFO/LRU,
+actual192 pages/one vector demoted, six exact restores. Both models
+144/144 exact, mixed6 peak4704→4608, off-tier reuse with hot-short
+TTFT cost; nearby8 unchanged. Next tier-specific placement value;
+serving owns order.
 
 ### Elastic context and residency — 28 Nov
 

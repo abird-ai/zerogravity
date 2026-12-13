@@ -21,10 +21,10 @@ fn retained_host_bytes(cache: &TextPrefixCache) -> usize {
     cache.payloads().map(|p| p.host_bytes()).sum()
 }
 
-/// One independent cold root, only with room for the incoming ordinary
-/// checkpoint. Do not spend a transfer on an immediate logical eviction.
-/// The idle worker owns the entire operation; cache locks only select and
-/// revalidate. Invalidation can still race and must never resurrect a root.
+/// Only consider roots surviving one ordinary cold-order insertion,
+/// conservatively priced at full context. This forecasts logical eviction,
+/// not physical fit or any later publication. The idle worker owns the
+/// operation; revalidate the exact survivor after transfer.
 fn demote_cold(model: &Model, cancel: &AtomicBool) -> Result<(), ServiceError> {
     check_cancel(cancel)?;
     let resident = model.resident()?;
@@ -40,20 +40,20 @@ fn demote_cold(model: &Model, cancel: &AtomicBool) -> Result<(), ServiceError> {
             .payloads()
             .filter(|p| p.resident().is_some())
             .count();
-        if count <= retention.resident_target(cache.cache.snapshot().max_entries)
-            || !cache.cache.fits_without_eviction(1, model.max_context())
-        {
+        if count <= retention.resident_target(cache.cache.snapshot().max_entries) {
             return Ok(());
         }
+        let Some(survivors) = cache.cache.cold_admission_survivors(model.max_context()) else {
+            return Ok(());
+        };
+        let skip = cache.cache.len() - survivors.len();
         let remaining = retention
             .host_bytes()
             .saturating_sub(retained_host_bytes(&cache.cache));
         if remaining == 0 && cache.ssd_store.is_none() {
             return Ok(());
         }
-        let candidates = cache
-            .cache
-            .payloads()
+        let candidates = survivors
             .map(|p| {
                 let snapshot = p.resident()?;
                 if Arc::strong_count(p) != 1 {
@@ -72,7 +72,7 @@ fn demote_cold(model: &Model, cancel: &AtomicBool) -> Result<(), ServiceError> {
         else {
             // Only consider disk if RAM quota prevented a useful original
             // resident demotion. Drop the cache lock before any SSD IO.
-            let spill = ssd::select_spill(cache, &resident, remaining)?;
+            let spill = ssd::select_spill(cache, &resident, remaining, skip)?;
             drop(guard);
             if let Some(spill) = spill {
                 ssd::spill(model, spill, cancel)?;
@@ -82,7 +82,7 @@ fn demote_cold(model: &Model, cancel: &AtomicBool) -> Result<(), ServiceError> {
         cache
             .cache
             .payloads()
-            .nth(index)
+            .nth(skip + index)
             .expect("original selected cache entry")
             .clone()
     };
@@ -93,6 +93,16 @@ fn demote_cold(model: &Model, cancel: &AtomicBool) -> Result<(), ServiceError> {
         Err(error) => return Err(ServiceError::inference(error)),
     };
     publish_demotion(model, &resident, victim, image, cancel)
+}
+
+fn survives_admission(
+    model: &Model,
+    cache: &TextPrefixCache,
+    victim: &Arc<TextPrefixPayload>,
+) -> bool {
+    cache
+        .cold_admission_survivors(model.max_context())
+        .is_some_and(|mut survivors| survivors.any(|p| Arc::ptr_eq(p, victim)))
 }
 
 fn publish_demotion(
@@ -130,7 +140,7 @@ fn publish_demotion(
             || retained_host_bytes(&cache.cache)
                 .checked_add(image.reserved_host_bytes())
                 .is_none_or(|n| n > retention.host_bytes())
-            || !cache.cache.fits_without_eviction(1, model.max_context())
+            || !survives_admission(model, &cache.cache, &victim)
             || resident
                 .prefix_demotion_candidate(&[Some(snapshot)])
                 .map_err(ServiceError::inference)?
@@ -261,7 +271,7 @@ pub(super) fn restore_idle(
         }
         // Hot resident hits need no tier work; refusal/staleness falls back
         // to the best remaining resident checkpoint or normal prefill.
-    } else {
+    } else if prior.len() >= 64 {
         demote_cold(model, cancel)?;
     }
     SourceText::restore_prefix(model, state, prompt, Some(sharing))

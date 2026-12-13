@@ -3386,6 +3386,32 @@ async fn qualify_ram_placement(
     let mut restored = restored;
     assert_eq!(reference64_finish(&mut restored, plan, ids).await, expected);
     drop((restored, adapter));
+    if ssd {
+        use crate::models::PrefixCachePolicy;
+        for policy in [PrefixCachePolicy::Lru, PrefixCachePolicy::Fifo] {
+            let mut adapter = placement_fixture(resident, parts, host, true);
+            // One real 2048 image fits, two do not. Original independent
+            // prepared roots use distinct scopes in the placement witness.
+            Arc::get_mut(&mut adapter)
+                .unwrap()
+                .prefix_retention
+                .host_mib = 64;
+            let mut roots = Vec::new();
+            for _ in 0..6 {
+                let mut source = resident.session().await.unwrap();
+                reference64_state_only_until(&mut source, plan, ids, target).await;
+                roots.push(source.snapshot().unwrap());
+            }
+            let restored = super::super::execute::placement::qualification::full_cache_survivors(
+                &adapter, roots, ids, target, policy,
+            )
+            .await;
+            for mut session in restored {
+                assert_eq!(domains(&session, target, plan).await, original);
+                assert_eq!(reference64_finish(&mut session, plan, ids).await, expected);
+            }
+        }
+    }
     let pool = resident.paged_pool_snapshot().unwrap().unwrap();
     assert_eq!(pool.allocated_pages, pool.idle_pages);
     assert_eq!(pool.vector_allocated_sets, pool.vector_idle_sets);

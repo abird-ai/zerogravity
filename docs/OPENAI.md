@@ -252,6 +252,12 @@ at aligned8192..16320, based on measured original small-model cost.
 A refused or stale RAM candidate keeps the original SSD fallback.
 This is a bounded latency choice, not a new eviction policy or
 general guarantee of lower latency. No live SSD transfer.
+For idle placement with FIFO/LRU, the existing tier route can
+move a checkpoint even at full logical capacity, excluding the
+cold entries required for one upcoming full-context insertion.
+The forecast reserves no physical backing or future quota, and
+publication rechecks the exact surviving entry. Later requests
+may still evict it. No live demotion or spill.
 
 SDK servers opt in with `ServerBuilder::prefix_cache(true)` and an API
 key. The older `prefix_sharing_scope(Some(key))` spelling remains an opt-in

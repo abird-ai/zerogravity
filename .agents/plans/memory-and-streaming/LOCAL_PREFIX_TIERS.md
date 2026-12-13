@@ -492,12 +492,23 @@ lower SSD charge, no net memory saving. Mixed6 LRU/FIFO controls and
 candidate LRU no useful tier movement after full logical cache;
 combined144/144 paired,230 requests/ten lifetimes, all13 gates.
 
-### Next — steady full-cache placement
+### H8b — survivor-aware full-cache placement, 13 Dec
 
-Measure actual admission victims and surviving roots at equal
-capacity; existing headroom guard avoids IO on imminent eviction.
-Qualify useful bounded independent tier placement using actual
-marginal backing/replay/transfer and ownership, not raw size.
-Keep original native image/Ready, quota/free floor, idle SSD,
-selected idle-backing RAM, pin/expiry/cancel and reobserve/retry.
-Wider per-tier replacement, adaptive policies and parked state open.
+[Measured scope](evidence/ROCM_FULL_CACHE_PLACEMENT_2026-12-13.md).
+Original FIFO/LRU one-insertion survivor view; no early eviction or
+credit. Actual4 arms,192 reusable pages/one vector, six exact
+restores; imminent export refused and spill skipped. Mixed6 both
+models144/144 paired,144 new requests/six lifetimes; unchanged
+work, peak4704→4608 occupied pages, RAM0→2/SSD0→3 restores.
+Hot-short TTFT cost; no net UMA claim. Nearby8 unchanged.
+All13 gates, original defaults.
+
+### Next — tier-specific placement value
+
+Measure actual marginal reusable backing versus export/spill/restore
+cost, repeated short-hot demand and later eviction of moved roots.
+Compare equal actual limits and original policies; select only
+useful bounded decisions. Preserve one-insertion survivor safety,
+native image/Ready, quota/free floor, idle SSD, selected idle RAM,
+pin/expiry/cancel and actual retirement. Independent replacement
+and wider adaptive/parked-state work remain open.

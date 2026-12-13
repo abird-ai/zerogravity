@@ -4,7 +4,7 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-Current selected work is steady full-cache tier placement after H8a;
+Current selected work is tier-specific placement value after H8b;
 kernel optimization remains parked. Follow the ordered retention checklist.
 
 
@@ -995,10 +995,17 @@ Retain the original failing generated-history comparison and
   occupancy, lower disk charge. Mixed6 original LRU/FIFO and candidate
   LRU no useful tier restores. Combined144/144 exact,230 requests/
   ten lifetimes, all13 gates. No broader eviction/default change.
-- [ ] Next measure steady full-cache placement, useful surviving
-  roots under bounded admission and actual marginal backing/reuse.
-  Preserve headroom safety; price export/spill vs replay, avoid IO
-  on imminent victims. Independent tier eviction/adaptation open.
+- [x] [H8b survivor-aware full-cache placement](../memory-and-streaming/evidence/ROCM_FULL_CACHE_PLACEMENT_2026-12-13.md):
+  original FIFO/LRU one-insertion survivors, no early eviction or
+  quota credit. Actual4 arms,192 pages/one vector, six restores exact.
+  Both models144/144 pairs,144 new requests/six lifetimes. Mixed6
+  same work, peak4704→4608 occupied pages; RAM0→2/SSD0→3 restores.
+  Hot-short TTFT regression, no net memory claim. Nearby8 unchanged,
+  all13 gates. Original defaults unchanged.
+- [ ] Next measure tier-specific placement value, actual marginal
+  backing and export/spill/restore economics; avoid wasted moves
+  and hot-short regressions while preserving survivor/fit authority.
+  Independent tier eviction/adaptation remain open.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.

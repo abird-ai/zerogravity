@@ -190,16 +190,20 @@ regresses repeated demand. Original defaults unchanged.
 [H8a](memory-and-streaming/evidence/ROCM_NEARBY_RAM_RESTORE_2026-12-13.md) qualifies
 nearby RAM64 vs longer SSD at8192..16320, actual tier economics,
 mixed full-cache no useful tier restores. No wider eviction/default.
+[H8b](memory-and-streaming/evidence/ROCM_FULL_CACHE_PLACEMENT_2026-12-13.md) qualifies
+survivor-aware full-cache movement, one-insertion forecast without
+early eviction/credit. Actual restores, modest occupied reduction,
+local hot-short costs. Original defaults unchanged.
 
 Deliver next in this order, retaining exact scope and separate policy
 and physical mechanisms:
 
-1. Measure useful full-cache placement at equal admitted limits.
-   H8a's mixed trace exposes headroom guard; actual surviving roots,
-   marginal backing, transfer/replay cost, not just size.
-2. Qualify bounded independent tier placement/eviction where useful
-   under original fit/ownership, no speculative credit or second
-   allocator. Keep admission, replacement, expiry, restore separate.
+1. Measure tier-specific placement value and marginal backing.
+   H8b enables steady movement but hot-short restores and later
+   evictions expose transfer costs. Equal capacity and exact outputs.
+2. Qualify bounded independent tier placement/eviction only where
+   useful under original survivor, fit and ownership authority.
+   No speculative credit or second allocator.
 3. Further adaptive policies, demand/admission history and richer
    tier selection only for measured gaps. Keep negative evidence
    and defaults.
