@@ -4,9 +4,20 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-The ROCm kernel campaign is parked at `6a0bf4eb` for the selected retention
-lane; do not restart it implicitly. The cancelled recurrence and device holds
-remain in force.
+The ROCm kernel campaign is parked at `6a0bf4eb`. The cancelled
+recurrence and device holds remain in force.
+
+## Quantized execution — 13 Dec
+
+- [x] [Q4_0/Q4_1/Q8_0 CPU and scaled FP8 operator](evidence/CPU_PACKED_QWEN_AND_FP8_2026-12-13.md).
+  Real mixed Qwen3.5 0.8B/2B: all logits and final 42 domains exact
+  vs portable CPU, faster short decode. E4M3FN checked against PyTorch;
+  authenticated synthetic scale grid only. No FP8 CLI route.
+- [ ] Locate authorized dedicated Q8 and trained FP8 sources. Bind
+  actual configuration, original scales and activation arithmetic;
+  verify complete model quality, state and lifetime before routing.
+  Measure optimized CPU/GPU separately per model/backend. No Q4_K
+  projection from scalar decode, no automatic BF16 conversion.
 
 
 ## Current direction — signed shared composition; resident HIP comparison

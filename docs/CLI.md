@@ -88,6 +88,13 @@ backend-wide routes are shown with a reason, not selectable.
 The ordinary CPU text route currently uses GGUF; original Qwen
 Safetensors snapshots use their qualified CUDA/ROCm routes.
 
+For supported Qwen3.5 GGUFs, `-d cpu:0` selects packed Q4_0, Q4_1
+and Q8_0 projections automatically on x86-64 with AVX2, FMA and
+F16C. Other CPUs keep the portable implementation. Check the tensor
+types, not just the file tag: Q4_K projections (including those in
+Q4_K_M files) are not supported by this CPU path. SafeTensors
+`F8_E4M3` recognition does not enable FP8 models in `run` or `serve`.
+
 Device listing/inspection reports observations, not model admission.
 The optional model check uses the original run dry-run planner with the
 selected physical identity, never a second allocator or loader. Dry-run

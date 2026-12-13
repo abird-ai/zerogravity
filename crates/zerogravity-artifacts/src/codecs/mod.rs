@@ -9,6 +9,28 @@ mod q8;
 use crate::{Error, Result};
 use zerogravity_core::encoding::StoredTensorEncoding;
 
+/// SafeTensors F8_E4M3 (E4M3FN, bias 7). Both signed zeros, finite
+/// exponent 15 except ±0x7f. This decodes a code, not a scaled weight.
+#[inline]
+pub fn e4m3fn_to_f32(code: u8) -> f32 {
+    const VALUES: [f32; 256] = {
+        let mut values = [0.0; 256];
+        let mut i = 0;
+        while i < 256 {
+            let magnitude = (i & 127) as u32;
+            let bits = match magnitude {
+                0..=7 => (magnitude as f32 / 512.0).to_bits(),
+                127 => f32::NAN.to_bits(),
+                _ => (120 << 23) + (magnitude << 20),
+            };
+            values[i] = f32::from_bits(bits | ((i as u32 & 128) << 24));
+            i += 1;
+        }
+        values
+    };
+    VALUES[code as usize]
+}
+
 /// Decodes IEEE binary16 exactly into f32, including subnormals and NaN/Inf.
 pub fn f16_to_f32(bits: u16) -> f32 {
     let sign = (u32::from(bits & 0x8000)) << 16;
@@ -34,6 +56,11 @@ pub fn f16_to_f32(bits: u16) -> f32 {
 /// Reference decoding, intended for correctness fixtures rather than speed.
 /// Q4_0 has 16 low-nibble values followed by 16 high-nibble values per block.
 pub fn dequantize(kind: StoredTensorEncoding, data: &[u8], elements: usize) -> Result<Vec<f32>> {
+    if kind == StoredTensorEncoding::F8E4M3 {
+        return Err(Error::Unsupported(
+            "FP8 weights require explicit scales".into(),
+        ));
+    }
     if kind == StoredTensorEncoding::I64 {
         return Err(Error::Unsupported(
             "I64 source buffer is not a floating weight".into(),
@@ -51,7 +78,9 @@ pub fn dequantize(kind: StoredTensorEncoding, data: &[u8], elements: usize) -> R
     out.try_reserve_exact(elements)
         .map_err(|_| Error::Limit("reference tensor allocation failed".into()))?;
     match kind {
-        StoredTensorEncoding::I64 => unreachable!("integer buffers refused before allocation"),
+        StoredTensorEncoding::I64 | StoredTensorEncoding::F8E4M3 => {
+            unreachable!("standalone codec checked before allocation")
+        }
         StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::F32) => {
             for b in data.chunks_exact(4) {
                 out.push(f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
@@ -96,6 +125,24 @@ pub fn dequantize(kind: StoredTensorEncoding, data: &[u8], elements: usize) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn e4m3fn_signed_zero_subnormals_and_extended_finite_range() {
+        for (code, expected) in [
+            (0, 0.0f32),
+            (1, 1.0 / 512.0),
+            (7, 7.0 / 512.0),
+            (8, 1.0 / 64.0),
+            (0x38, 1.0),
+            (0x78, 256.0),
+            (0x7e, 448.0),
+        ] {
+            assert_eq!(e4m3fn_to_f32(code).to_bits(), expected.to_bits());
+            assert_eq!(e4m3fn_to_f32(code | 128).to_bits(), (-expected).to_bits());
+        }
+        assert!(e4m3fn_to_f32(127).is_nan() && e4m3fn_to_f32(255).is_nan());
+        assert!(dequantize(StoredTensorEncoding::F8E4M3, &[0x38], 1).is_err());
+    }
 
     #[test]
     fn f16_specials_subnormal_and_normal() {

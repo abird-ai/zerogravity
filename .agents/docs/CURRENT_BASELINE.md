@@ -6,6 +6,15 @@ This is the measured-result entrance, not a second handoff or priority
 queue. See the [current handoff](CURRENT_HANDOFF.md) and
 [full plan](../plans/FULL_IMPLEMENTATION_PLAN.md).
 
+## Packed GGUF CPU forward
+
+[13 Dec comparison](../plans/model-execution/evidence/CPU_PACKED_QWEN_AND_FP8_2026-12-13.md):
+Ryzen 7 5800H, four Rayon threads, mixed Qwen3.5 GGUFs. A/B/B/A
+median per-forward ms: 0.8B 181.3→91.4; 2B 414.5→266.3. All logits
+on eight steps and all 42 final state domains identical to portable.
+Short decode only, not server throughput. SafeTensors FP8 code and
+scaled operator checks do not establish trained-model performance.
+
 ## Native HIP prefix retention
 
 [H8g direct export value](../plans/memory-and-streaming/evidence/ROCM_DIRECT_EXPORT_VALUE_2026-12-13.md):

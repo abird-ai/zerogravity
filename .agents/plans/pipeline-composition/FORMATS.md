@@ -13,7 +13,7 @@ actual floating code/scale format rather than an integer Q4 substitution.
 
 | Responsibility | Home |
 |---|---|
-| Source metadata and bounded scalar codec | `artifacts/src/quant/`, existing artifact readers and core `QuantKind` |
+| Source metadata and bounded scalar codec | `artifacts/src/codecs/`, existing artifact readers and core `StoredTensorEncoding` |
 | CPU source operators | `cpu/src/source/quantization/`, existing `source.rs` and exact `numerics/` contracts |
 | Shared GPU packed-source arithmetic | `gpu/src/quantization/` |
 | Device compiler, ABI and physical implementation | Existing GPU `cuda/`, `hip/`, `vulkan/` owners |
@@ -36,13 +36,21 @@ CubeCL body. This inventory does not revoke or expand earlier bounded evidence.
 | Q1 family | Not implemented; exact variant unspecified | None | TODO | TODO | TODO | Not granted |
 | Q2 family | Not implemented; exact variant unspecified | None | TODO | TODO | TODO | Not granted |
 | Q3 family | Not implemented; exact variant unspecified | None | TODO | TODO | TODO | Not granted |
-| Q4_0 | Existing: 32 elements / 18 bytes | Source and distinct 8-row repack bodies | Shared body; qualify selected path | Shared body; qualify selected path | Shared body; qualify selected path | Adapter/source/profile specific |
-| Q4_1 | Existing: 32 / 20 | Source body, explicit offset | Shared body; qualify selected path | Shared body; qualify selected path | Shared body; qualify selected path | Adapter/source/profile specific |
+| Q4_0 | Existing: 32 elements / 18 bytes | Portable and AVX2; distinct 8-row order | Shared body; qualify selected path | Shared body; qualify selected path | Shared body; qualify selected path | Adapter/source/profile specific |
+| Q4_1 | Existing: 32 / 20 | Portable and AVX2; explicit offset | Shared body; qualify selected path | Shared body; qualify selected path | Shared body; qualify selected path | Adapter/source/profile specific |
 | Q4_K | Existing: 256 / 144 | Explicitly Unsupported in source projection | No kernel here; TODO | No kernel here; TODO | No kernel here; TODO | Not granted by codec |
 | Q6_K | Existing: 256 / 210 | Source body, signed dynamic Q8_K | Shared body; qualify selected path | Shared body; qualify selected path | Shared body; qualify selected path | Adapter/source/profile specific |
-| Q8_0 | Existing: 32 / 34 | Source body; separate closed OpenBLAS F32 contract | Shared body; qualify selected path | Shared body; qualify selected path | Shared body; qualify selected path | Adapter/source/profile specific |
+| Q8_0 | Existing: 32 / 34 | Portable and AVX2; separate closed OpenBLAS F32 contract | Shared body; qualify selected path | Shared body; qualify selected path | Shared body; qualify selected path | Adapter/source/profile specific |
+| F8_E4M3 | SafeTensors E4M3FN, 1 / 1 | Explicit F32 inverse-scale grid, 128×128 blocks; ordered F32 FMA | None | None | None | Operator only |
 | NVFP4 | Not implemented; exact packing/scales unspecified | None | TODO | TODO | TODO | Not granted |
 | BF16 precision | Existing: exact 16-bit decode | Explicit numerical bodies/windows | Native/shared bodies; qualify selected path | Shared bodies; qualify selected path | Shared bodies; qualify selected path | Adapter/source/profile specific |
+
+[CPU evidence and boundaries](../model-execution/evidence/CPU_PACKED_QWEN_AND_FP8_2026-12-13.md):
+AVX2 additionally requires F16C and FMA. These are original GGUF
+bytes, not derived weights. For FP8, bind a named `weight` and its
+`weight_scale_inv` via `zerogravity_cpu::source::fp8::BlockScaledE4M3`
+on the same source. The caller must establish the scale convention;
+the dtype alone grants neither unscaled projection nor model support.
 
 The existing CPU Q4_K refusal remains required despite scalar decoding and a
 diagnostic dequantized dot. Q4_0/Q4_1/Q4_K, Q6_K and Q8_0 are exact variants;

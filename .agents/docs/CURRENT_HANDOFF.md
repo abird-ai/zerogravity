@@ -1,8 +1,8 @@
 # ZeroGravity — current handoff
 
-Updated: 13 December 2026 (Singapore). H8g direct export screen
-follows H8f `9c8046eb`. User-selected next: optimized Q4/Q8 and
-FP8 support. Keep independent tier eviction open.
+Updated: 13 December 2026 (Singapore). Packed Q4/Q8 CPU dispatch
+and a block-scaled FP8 operator follow H8g `9345e223`. Next:
+trained quantized sources and qualified backend coverage.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -108,7 +108,16 @@ and incomplete scopes. The measured [execution history](../plans/model-execution
 and domain evidence retain the tested decisions rather than repeating
 the old checkpoint narratives here.
 
-## 4. Active work — prefix reuse and retention
+## 4. Active work — quantized execution
+
+[Current evidence](../plans/model-execution/evidence/CPU_PACKED_QWEN_AND_FP8_2026-12-13.md)
+and [open model work](../plans/model-execution/TODO.md#quantized-execution--13-dec).
+L5 has both mixed Qwen3.5 GGUFs. Packed CPU Q4_0/Q4_1/Q8_0 is
+automatic on AVX2+FMA+F16C. No dedicated Q8 or trained FP8 checkpoint
+found in inspected inputs. E4M3FN is an explicit weight-only CPU
+operator, not CLI model support. See the next unit below.
+
+### Prefix reuse and retention — previous selected lane
 
 The [ordered serving checklist](../plans/serving-and-speculation/TODO.md#deferred-prefix-reuse-and-cache-retention),
 [prefix contract](../plans/serving-and-speculation/PREFIX_REUSE_AND_RETENTION.md)
@@ -262,6 +271,12 @@ tensor encodings; model quality, source arithmetic and physical
 execution are separate. Never reinterpret BF16 as a quantized model
 or silently quantize it. New weight acquisition requires approval.
 
+Start with `zerogravity-cpu/src/source/{quantization/avx2,fp8}.rs`
+under `crates/`, `zerogravity-core/src/encoding.rs` and the
+existing source owner. Confirm authorized source/revision before
+new acquisition. Qualify actual full models, longer contexts and
+physical backends separately. Do not assume Q4_K, W8A8 or unscaled FP8.
+
 Afterwards, independent tier eviction remains open. H8g does not
 fix the 8192-token X restore. Account for the extra F uploads and
 earlier backing growth; preserve logical order, actual fit, Ready,
@@ -313,7 +328,8 @@ Do not assume X2 has the L5 commits. Check
 live HEADs, ancestry, worktrees, index, job ownership, available
 RAM/disk and VRAM before execution. After qualification: no owned
 jobs, X2 idle at 283406336B VRAM, busy 0, empty KFD and no retained
-extent. A1 inventory connection timed out; no A1 execution.
+extent. A1 read-only inventory succeeded on the configured route
+after a bound-interface timeout; no NVIDIA execution.
 
 Use normal warmed main target, actual Nix environment when required,
 and private-network harness per AGENTS.md. Reuse valid exact-source

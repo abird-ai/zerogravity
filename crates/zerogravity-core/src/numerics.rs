@@ -174,6 +174,11 @@ impl ProjectionContract {
     pub fn activation(self, weights: StoredTensorEncoding) -> Result<ActivationEncoding> {
         match self {
             Self::Source => Ok(match weights {
+                StoredTensorEncoding::F8E4M3 => {
+                    return Err(Error::Unsupported(
+                        "FP8 projection requires an explicit scale contract".into(),
+                    ));
+                }
                 StoredTensorEncoding::I64 => {
                     return Err(Error::Unsupported(
                         "integer source buffer has no projection activation codec".into(),

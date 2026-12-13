@@ -1,5 +1,6 @@
 //! CPU access and operations over an immutable source owner.
 
+pub mod fp8;
 pub mod projection;
 mod quantization;
 #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
@@ -15,9 +16,7 @@ use crate::artifact::TensorInfo;
 use crate::codecs::{dequantize, f16_to_f32};
 use crate::numerics::torch_cpu::projection::dot_bf16_cpu_avx2;
 use crate::{Error, Result};
-use quantization::{
-    QuantizedActivation, dot_q4_0_repacked_8x8_source_row, dot_row_with_activation,
-};
+use quantization::QuantizedActivation;
 use rayon::prelude::*;
 use std::path::Path;
 use zerogravity_artifacts::SourceWeights;
@@ -112,9 +111,12 @@ impl SourceCpu<'_> {
     /// Used for independently checked FP32 ideal-reference projection probes.
     pub fn matvec_fp32_reference(&self, name: &str, input: &[f32]) -> Result<Vec<f32>> {
         let t = self.tensor(name)?;
-        if t.kind == StoredTensorEncoding::I64 {
+        if matches!(
+            t.kind,
+            StoredTensorEncoding::I64 | StoredTensorEncoding::F8E4M3
+        ) {
             return Err(Error::Unsupported(
-                "integer source buffer is not a projection weight".into(),
+                "source buffer is not a standalone projection weight".into(),
             ));
         }
         if t.shape.len() != 2 || t.shape[0] != input.len() as u64 || t.shape[1] > MAX_MATRIX_ROWS {
@@ -157,9 +159,12 @@ impl SourceCpu<'_> {
         provider: Option<&dyn MatVecKernel>,
     ) -> Result<Vec<f32>> {
         let t = self.tensor(name)?;
-        if t.kind == StoredTensorEncoding::I64 {
+        if matches!(
+            t.kind,
+            StoredTensorEncoding::I64 | StoredTensorEncoding::F8E4M3
+        ) {
             return Err(Error::Unsupported(
-                "integer source buffer is not a projection weight".into(),
+                "source buffer is not a standalone projection weight".into(),
             ));
         }
         if t.shape.len() != 2 || t.shape[0] != input.len() as u64 || t.shape[1] > MAX_MATRIX_ROWS {
@@ -289,6 +294,7 @@ pub fn source_reference_projection_with_profile(
     // diagnostic. All dot_row primitives below are shared with CPU Qwen.
     let activation =
         QuantizedActivation::prepare(profile.activation(region.kind)?, region.activation)?;
+    let dot = quantization::row_dot(region.kind, region.rows, region.activation, &activation);
     let mut output = vec![0f32; region.rows];
     // Bounded Rayon split: <= MAX_MATRIX_ROWS rows, depth <= 20, no nested
     // Rayon and no per-worker deque growth beyond the splitter.
@@ -299,18 +305,8 @@ pub fn source_reference_projection_with_profile(
         .for_each(|(dst, row)| {
             *dst = if profile == ProjectionContract::TorchCpuBf16Avx2 {
                 dot_bf16_cpu_avx2(row, region.activation)
-            } else if region.kind
-                == StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_0)
-                && region.rows.is_multiple_of(8)
-            {
-                match &activation {
-                    QuantizedActivation::Small(blocks) => {
-                        dot_q4_0_repacked_8x8_source_row(row, blocks)
-                    }
-                    _ => unreachable!("Q4_0 always prepares Q8_0 blocks"),
-                }
             } else {
-                dot_row_with_activation(region.kind, row, region.activation, &activation)
+                dot(row)
             };
         });
     if !output.iter().all(|v| v.is_finite()) {
@@ -377,7 +373,9 @@ fn dot_f32_source_reduction(row: &[u8], x: &[f32]) -> f32 {
 
 fn dot_row(kind: StoredTensorEncoding, row: &[u8], x: &[f32]) -> f32 {
     match kind {
-        StoredTensorEncoding::I64 => unreachable!("validated floating projection"),
+        StoredTensorEncoding::I64 | StoredTensorEncoding::F8E4M3 => {
+            unreachable!("validated floating projection")
+        }
         StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::F32) => {
             dot_f32_source_reduction(row, x)
         }

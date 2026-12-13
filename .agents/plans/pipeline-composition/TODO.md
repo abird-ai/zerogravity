@@ -1209,6 +1209,9 @@ availability and does not keep pipeline development on the critical path.
   learned n-gram embeddings/MTP and separate speculative n-gram/draft,
   with measured model-real speed/quality/physical safety gates.
 
+- [x] [Packed Q4/Q8 and scaled FP8 CPU operators](../model-execution/evidence/CPU_PACKED_QWEN_AND_FP8_2026-12-13.md):
+  both mixed Qwen GGUFs exact vs portable; explicit FP8 weight-only
+  projection verified on synthetic authenticated weights, not a model.
 - [ ] Complete remaining exact Q2/Q3.x/Q4 quant source pipelines,
   full native image/audio/NeMo assemblies, token/codec quality and
   range/resume/cancellation before declaring "all models supported".

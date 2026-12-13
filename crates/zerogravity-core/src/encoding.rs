@@ -31,6 +31,9 @@ pub enum StoredTensorEncoding {
     /// Original integer buffers (e.g. BERT position IDs), not activation
     /// precision and never a floating-point or quantized projection codec.
     I64,
+    /// SafeTensors E4M3FN codes. Scale convention belongs to the model,
+    /// not the raw plane; never infer a standalone matrix from the dtype.
+    F8E4M3,
 }
 
 impl std::fmt::Debug for StoredTensorEncoding {
@@ -40,6 +43,7 @@ impl std::fmt::Debug for StoredTensorEncoding {
             Self::Scalar(dtype) => std::fmt::Debug::fmt(dtype, f),
             Self::Quantized(scheme) => std::fmt::Debug::fmt(scheme, f),
             Self::I64 => f.write_str("I64"),
+            Self::F8E4M3 => f.write_str("F8E4M3"),
         }
     }
 }
@@ -56,6 +60,7 @@ impl StoredTensorEncoding {
             Self::Quantized(QuantScheme::Q8_0) => "Q8_0",
             Self::Quantized(QuantScheme::Q4K) => "Q4_K",
             Self::I64 => "I64",
+            Self::F8E4M3 => "F8_E4M3",
         }
     }
 
@@ -70,6 +75,7 @@ impl StoredTensorEncoding {
             Self::Quantized(QuantScheme::Q8_0) => (32, 34),
             Self::Quantized(QuantScheme::Q4K) => (256, 144),
             Self::I64 => (1, 8),
+            Self::F8E4M3 => (1, 1),
         }
     }
 
@@ -108,6 +114,7 @@ impl StoredTensorEncoding {
             "F16" => Ok(Self::Scalar(ScalarDType::F16)),
             "BF16" => Ok(Self::Scalar(ScalarDType::Bf16)),
             "I64" => Ok(Self::I64),
+            "F8_E4M3" => Ok(Self::F8E4M3),
             other => Err(Error::Unsupported(format!(
                 "safetensors dtype {other}: no validated tensor codec"
             ))),
@@ -255,7 +262,18 @@ mod tests {
             }
         }
         for code in [
-            "", "f32", "F64", "I8", "Q1", "Q2_K", "Q3_K", "Q4_K", "NVFP4", "EXL3",
+            "",
+            "f32",
+            "F64",
+            "F8_E4M3FNUZ",
+            "F8_E5M2",
+            "I8",
+            "Q1",
+            "Q2_K",
+            "Q3_K",
+            "Q4_K",
+            "NVFP4",
+            "EXL3",
         ] {
             assert!(matches!(
                 StoredTensorEncoding::from_safetensors(code),

@@ -1,6 +1,9 @@
 //! Source-exact GGUF activation coding and integer-dot reduction schedules.
 //! Source validation, Q4_K refusal and the dequantized diagnostic stay at the boundary.
 
+#[cfg(target_arch = "x86_64")]
+mod avx2;
+
 use super::dot_row;
 use crate::codecs::{f16_to_f32, f32_to_f16_rne};
 use crate::{Error, Result};
@@ -92,6 +95,36 @@ impl QuantizedActivation {
             }
             ActivationEncoding::Scalar(_) => Ok(Self::Direct),
         }
+    }
+}
+
+/// Select once per projection, before splitting rows across workers.
+pub(super) fn row_dot<'a>(
+    kind: StoredTensorEncoding,
+    rows: usize,
+    input: &'a [f32],
+    activation: &'a QuantizedActivation,
+) -> impl Fn(&[u8]) -> f32 + 'a {
+    let repacked = rows.is_multiple_of(8);
+    #[cfg(target_arch = "x86_64")]
+    let simd = matches!(activation, QuantizedActivation::Small(_)) && avx2::available();
+    move |row| {
+        if let QuantizedActivation::Small(blocks) = activation {
+            #[cfg(target_arch = "x86_64")]
+            if simd {
+                // SAFETY: the matrix dispatch checked every required feature.
+                return unsafe { avx2::dot(kind, repacked, row, blocks) };
+            }
+            if repacked
+                && kind
+                    == StoredTensorEncoding::Quantized(
+                        zerogravity_core::encoding::QuantScheme::Q4_0,
+                    )
+            {
+                return dot_q4_0_repacked_8x8_source_row(row, blocks);
+            }
+        }
+        dot_row_with_activation(kind, row, input, activation)
     }
 }
 
@@ -314,6 +347,56 @@ pub(super) fn dot_row_with_activation(
 mod tests {
     use super::*;
     use zerogravity_core::encoding::QuantScheme;
+
+    #[test]
+    fn packed_rows_preserve_source_dot_bits() {
+        // Cross lane boundaries, half subnormals, signed extremes, offset
+        // cancellation and the distinct eight-row Q4_0 reduction.
+        let blocks: Vec<_> = (0..33)
+            .map(|i| Q8SmallBlock {
+                d: (i + 1) as f32 / 512.0,
+                s: (i as f32 - 13.0) * 0.125,
+                qs: std::array::from_fn(|j| {
+                    if i == 0 {
+                        -128
+                    } else {
+                        (73 * j + i * 37) as i8
+                    }
+                }),
+            })
+            .collect();
+        let activation = QuantizedActivation::Small(blocks);
+        let QuantizedActivation::Small(blocks) = &activation else {
+            unreachable!()
+        };
+        for scheme in [QuantScheme::Q4_0, QuantScheme::Q4_1, QuantScheme::Q8_0] {
+            let kind = StoredTensorEncoding::Quantized(scheme);
+            let bytes = kind.block().1 as usize;
+            let mut row = vec![0u8; blocks.len() * bytes];
+            for (i, w) in row.chunks_exact_mut(bytes).enumerate() {
+                for (j, b) in w.iter_mut().enumerate() {
+                    *b = if i == 0 { 128 } else { (53 * i + 29 * j) as u8 };
+                }
+                w[..2].copy_from_slice(&[0x3801u16, 1, 0xbba1, 0x2111][i % 4].to_le_bytes());
+                if scheme == QuantScheme::Q4_1 {
+                    w[2..4].copy_from_slice(&0xbc01u16.to_le_bytes());
+                }
+            }
+            let expected = dot_row_with_activation(kind, &row, &[], &activation);
+            let single = if scheme == QuantScheme::Q4_0 {
+                dot_q4_0_repacked_8x8_source_row(&row, blocks)
+            } else {
+                expected
+            };
+            for (rows, reference) in [(7, expected), (8, single)] {
+                assert_eq!(
+                    row_dot(kind, rows, &[], &activation)(&row).to_bits(),
+                    reference.to_bits(),
+                    "{scheme:?}/{rows}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn small_activation_keeps_ties_even_half_scales_and_zero() {

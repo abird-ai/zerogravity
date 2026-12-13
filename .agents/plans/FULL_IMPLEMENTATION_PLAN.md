@@ -21,7 +21,8 @@ work and verification. Use those checklists, not a second copy here.
 | --- | --- | --- |
 | 1. Shared foundations | Accepted bounded native/runtime foundation | Maintain the delivered shared owner and all applicable gates; extend only for real consumers |
 | 2. Product/control | UX-11D and PS-F1/F2/F3 accepted in qualified scope | Keep SDK/CLI/TUI/Web/serving unified; later programmable lanes independently qualified |
-| 3a. Selected prefix/retention lane | **Active now**, kernel optimization parked | Practical resident and reference-aware retention accepted; finish measured per-tier policy improvements |
+| 3a. Quantized execution | **User-selected**, Q4/Q8 CPU and scaled FP8 operator | Trained-source and backend-specific correctness and performance |
+| 3a. Prefix/retention lane | Independent tier eviction remains open | Practical resident and reference-aware retention accepted; finish measured per-tier policy improvements |
 | 3b. Linux ROCm parity | Resume parked X2 native work after selected retention lane | Match or exceed optimized matched vLLM across feasible real workloads, preserve correctness |
 | 4. Linux CUDA parity | A1 NVIDIA execution; source authoring L5 | Close applicable numeric/state/lifecycle gaps, then matched native performance |
 | 5. Linux Vulkan parity | Actual model and native backend acceptance | Correct real-model execution, competitive matched Vulkan performance |
@@ -160,7 +161,15 @@ Keep public support bounded by actual implementation, grants and tests.
 
 ## 3. Linux ROCm — AMD parity
 
-### 3a. Current prefix and retention lane
+### 3a. Quantized execution
+
+[13 Dec CPU qualification](model-execution/evidence/CPU_PACKED_QWEN_AND_FP8_2026-12-13.md):
+Q4_0/Q4_1/Q8_0 packed GGUF projections and one explicit E4M3FN
+inverse-scale operator. Continue [model execution](model-execution/TODO.md#quantized-execution--13-dec)
+with actual authorized checkpoints. No automatic lossy conversion
+or assigned GPU route. Separate parity campaign remains parked.
+
+### 3a. Prefix and retention lane
 
 See [prefix design](serving-and-speculation/PREFIX_REUSE_AND_RETENTION.md),
 [ordered checklist](serving-and-speculation/TODO.md#deferred-prefix-reuse-and-cache-retention),
@@ -215,7 +224,7 @@ oversized exports on smaller misses under logical pressure if the
 first append fits. Faster short misses, extra LRU uploads and
 earlier allocation. No general throughput claim.
 
-User-selected next: optimized Q8/FP8/Q4 inference under the
+Current priority: optimized Q8/FP8/Q4 inference under the
 [format contracts](pipeline-composition/FORMATS.md). Retention queue:
 
 1. Independent tier eviction. Measure later hits, the remaining X
