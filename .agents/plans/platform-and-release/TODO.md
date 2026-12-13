@@ -14,6 +14,11 @@ Contracts: [P00–P23 roadmap](../../archive/2026-q4/RETIRED_CONTEXT.md#retired-
 
 ## Uncommitted
 
+- [ ] Observe the new [release bundle](../../../docs/DEVELOPMENT.md#github-release-pipeline)
+  on hosted CI. Before the first authorized tag, review licenses and signing
+  policy. Verify the published files and installers after release. No tag,
+  publication, platform signing or notarization in the packaging rehearsal.
+
 Desktop `product` binaries and installers passed on all four native runners
 ([hosted qualification](#f6e7b1a0--qualify-the-windows-product-on-native-ntfs)).
 Windows local HF import, by-name aliases/exchange and reclamation remain
@@ -889,5 +894,18 @@ build or general model/backend grant. Historical failures keep their source scop
   independently of the existing portable CPU releases; no silent change to
   those release definitions or claim of cross-target execution.
 
-- [ ] Qualify all six [CPU release definitions](../../../docs/DEVELOPMENT.md#linux-gnu-and-desktop-releases) with actual target execution, installer checksum/version/refusal cases and platform signing/authenticity policy. Build definitions and same-host checks do not establish other-target support.
+- [x] Ten [distribution binaries](../../../docs/DEVELOPMENT.md#linux-gnu-and-desktop-releases):
+  [hosted run 48968949223](https://github.com/abird-ai/zerogravity/actions/runs/48968949223)
+  at `bc1a38b6` passed all builds and native jobs. Prior workflow, no publication.
+- [x] Release rehearsal (14 Dec): assembled those ten unchanged binaries and
+  sidecars with `scripts/assemble-release.py`. Checked headers, version,
+  hashes and native imports (no mandatory CUDA/HIP/Vulkan libraries).
+  Installed the x86-64 static musl asset offline; exact bytes and version.
+  CycloneDX 1.6 schema passed for 756 Cargo/npm source components. No
+  linked-library, license-audit or device qualification claim.
+- [x] Actual workflow shell with a stub publisher: 29 individual files;
+  stable and prerelease flags, tag mismatch, moved tag, existing release,
+  corrupt metadata, missing and misnamed sidecar checks passed. Nix
+  actionlint, shellcheck and nixfmt passed. L5 private-network
+  `scripts/check.sh` passed all 13 phases (14 Dec, 00:13–00:22 Singapore).
 - [ ] Test enabled NixOS service lifecycle and runtime-secret handling after serving is implemented; the currently disabled service definition and module evaluation are not a running-server claim.

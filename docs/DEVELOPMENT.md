@@ -220,7 +220,7 @@ Keep the default full gate; use named phases only for bounded execution
 or targeted recovery. The x86-64 GNU release build and startup/installer
 checks also passed in an isolated Debian 12 build root. The optimized ARM64
 GNU cross build against a Debian 12 sysroot passed ELF ABI and SDK-free
-startup under QEMU. Native ARM64 and desktop runner validation remain open.
+startup under QEMU. For native runner coverage, see [release CI](#github-release-pipeline).
 
 A plain full-feature Cargo build, without the packaged runtime manifest
 or SDK environment overrides, also resolved the active Nix profile's CUDA
@@ -232,11 +232,17 @@ mix glibc versions or treat discovery as execution qualification.
 
 ## Linux GNU and desktop releases
 
-The primary Linux assets retain the installer-compatible names, but use the
-native GNU ABI. CI builds them in Debian 12 (glibc 2.36), without vendor SDKs
-or a GPU. The build helper checks the ELF interpreter, required glibc symbol
-versions, absence of build-local RPATH/RUNPATH and absence of GPU DT_NEEDED
-entries before accepting the artifact. The cold startup check additionally
+**Install one executable for your OS and architecture.** The six default
+assets cover x86-64 and ARM64 Linux, Windows and macOS. Pick the regular
+Linux binary on glibc systems; the four musl variants are alternatives,
+not extra files. No separate NVIDIA or AMD edition is required. The CLI,
+terminal and Web interfaces ship together. Model weights and GPU drivers
+and libraries do not. Use `zerogravity doctor` to inspect runtime availability.
+
+The primary Linux assets use the native GNU ABI. CI builds them in Debian 12
+(glibc 2.36), without vendor SDKs or a GPU. The build helper checks the
+ELF interpreter and required glibc symbol versions. It rejects build-local
+RPATH/RUNPATH and GPU DT_NEEDED entries. The cold startup check additionally
 verifies the workspace version, CPU inventory, expected compiled backends
 and actionable runtime failures with a clean SDK environment. It runs
 before the release asset and checksum are materialized.
@@ -298,9 +304,9 @@ Service owner and joined retirement path. Cold memory observation and
 foreground cancellation have native Windows/macOS implementations. Both
 macOS and both Windows release builds passed. The ARM64 Windows executable
 statically links the LLVM-MinGW unwinder and uses the Windows system UCRT;
-its PE imports no longer require a separate toolchain DLL. Startup on
-native Windows remains unqualified on both architectures.
-The Mac release profiles now select acquisition. The shared cache,
+its PE imports no longer require a separate toolchain DLL. Both architectures
+have passed [native Windows CI](#github-release-pipeline).
+The Mac release profiles select acquisition. The shared cache,
 acquisition, facade and CLI compile on Intel and ARM64 macOS; the artifact
 unit-test harness links on both. Local APFS with enforced ownership and
 no extended ACL is required for a writable Mac cache. Both case modes
@@ -314,18 +320,18 @@ all three headers/checksums verified and the actual musl cache smoke passed.
 macOS now selects the shared product profile. Native attachment uses the
 same Unix HTTP/SSE owner and fixed grants as Linux, with descriptor-relative
 socket operations, exact APFS name checks and peer UID authentication.
-Native Mac filesystem/transport execution remains unqualified. The Windows
-cache SDK and CLI use the same canonical snapshot, pull and verified-source
+Native macOS CI exercises APFS and local transport. The Windows cache
+SDK and CLI use the same canonical snapshot, pull and verified-source
 owners. Cache storage requires a local NTFS volume with an allocation unit
 of at most 4 KiB and an owner-private root. Let the store create the root;
 it does not repair inherited ACLs. `model list` and other cold reads never
 create it. `XDG_CACHE_HOME` takes precedence over the home fallback
 (`USERPROFILE` when `HOME` is absent on Windows).
 
-Windows release profiles still omit acquisition and authenticated native
-hosting. Source builds with `acquisition` expose explicit pulls, not
-Windows by-name exchange, local HF import or snapshot reclamation. With
-`native`, the SDK and daemon share the existing HTTP/SSE protocol over
+Both Windows releases enable the shared `product` profile, including
+explicit pulls and authenticated native hosting. Windows by-name exchange,
+local HF import and snapshot reclamation remain unsupported.
+The SDK and daemon share the existing HTTP/SSE protocol over
 local-only named pipes. The kernel checks the protected user-only DACL on
 open; both sides inspect their held pipe handle. The daemon retains its
 exclusive reservation through Service shutdown. No TCP or PID-based fallback.
@@ -365,27 +371,52 @@ The Nix-native package is a different artifact with a compatible runtime closure
 not a portable ELF copied from the Nix store. On NixOS use `nix run .#zerogravity`
 or install the native package. A foreign GNU ELF may need a compatible ELF
 interpreter (for example nix-ld) before its own discovery code can execute.
-The [GitHub Actions workflow](../.github/workflows/build-binaries.yml)
-runs on pull requests, main pushes, manual dispatch and version tags.
-It builds both GNU Linux assets and eight portable cross assets using the
-existing Nix targets, one build per target to bound hosted-runner disk and
-memory usage. The local `release-all` aggregate uses the same outputs and
-shared release metadata. The portable binaries are then run on matching
-x86-64/ARM64 Linux, Windows and macOS runners, checking their checksums,
-workspace version, executable headers, compiled backends and cold startup.
-Linux GNU builds run the ABI, startup and installer checks in Debian 12; macOS runs the
-POSIX installer fixture and Windows validates the PowerShell installer.
-All ten binaries and their SHA-256 sidecars are required before publishing
-a matching version tag. Existing releases are not overwritten. Ordinary
-CI runs upload the individual portable/desktop and GNU artifacts without
-publishing.
-The earlier eight-binary set was assembled locally from the same
-Rust source, with verified headers, SHA-256 sidecars and shared metadata.
-Both GNU builds meet the Debian 12 ABI baseline; the x86-64 installer
-fixture passed on the refreshed GNU artifact. Native GitHub runner execution
-remains unverified until the workflow runs.
-These checks do not establish physical GPU qualification, Authenticode
-signing or macOS notarization.
+
+## GitHub release pipeline
+
+[Build binaries](../.github/workflows/build-binaries.yml) runs on PRs, pushes
+to `main`, manual dispatch and `v*` tag pushes. **Manual dispatch is a
+rehearsal, even when a tag is selected.** No repository write access is
+needed to build or validate.
+
+1. Check the Nix flake (including Rust tests, lint, packages and module),
+   and run native Windows and macOS source tests. A version tag must match
+   `v` followed by `[workspace.package].version` in `Cargo.toml`.
+2. Build the eight Nix cross targets on separate runners and both GNU
+   targets natively on Debian 12. Test the actual executables on matching
+   OS/architecture runners: version, architecture, compiled backends,
+   startup and applicable product and installer checks. Dynamic musl runs
+   on Alpine with software Vulkan. [Hosted run 48968949223](https://github.com/abird-ai/zerogravity/actions/runs/48968949223)
+   passed these build and native gates before bundle assembly was added.
+3. [Assemble](../scripts/assemble-release.py) the exact ten outputs from
+   that run, checking each filename, sidecar and shared version. Download
+   `zerogravity-binaries` from the run for 14 days (individual build
+   artifacts: 7 days). It includes both installers, the project license,
+   `VERSION`, `PLATFORMS.txt`, a commit/size/SHA-256 manifest, a CycloneDX
+   source SBOM and `SHA256SUMS`. The SBOM covers Cargo and CLI web npm
+   locks, including optional and development inputs; it does **not** list
+   the exact linked libraries or host GPU stack for a given binary.
+4. **Only a version-tag push** can publish. The write job has no checkout
+   or build step. It downloads the validated artifact by ID, checks the
+   hashes, version and live tag commit, then publishes individual files
+   with generated notes. A prerelease such as `v0.2.0-rc.1` is marked
+   prerelease, not latest. Never replace an existing release.
+
+Before releasing, review the candidate version, changes, licenses and green
+CI run. Only with explicit release authorization, create and push the matching
+signed tag on the reviewed commit. The tag run builds and tests its own
+artifacts; it does not promote the last successful branch run. Check the
+[release page](https://github.com/abird-ai/zerogravity/releases) and installers
+after publication. If an upload fails, inspect any draft before retrying.
+Checks do not establish physical GPU execution, platform signing or notarization.
+
+To inspect a candidate without publishing, set `RUN_ID` to the successful
+run ID and use a new directory. Artifact extraction drops executable bits:
+
+```sh
+gh run download "$RUN_ID" -R abird-ai/zerogravity -n zerogravity-binaries -D candidate
+(cd candidate && sha256sum --check --strict SHA256SUMS)
+```
 
 ## Release installers
 
@@ -396,12 +427,12 @@ explicit release repository or base URL; no remote repository is guessed.
 For an authorized, existing release:
 
 ```sh
-ZEROGRAVITY_REPO=OWNER/zerogravity ZEROGRAVITY_VERSION=0.1.0 \
-  ZEROGRAVITY_INSTALL_DIR="$HOME/.local/bin" ./install.sh
+ZEROGRAVITY_REPO=abird-ai/zerogravity ZEROGRAVITY_VERSION=0.1.0 \
+  ZEROGRAVITY_INSTALL_DIR="$HOME/.local/bin" sh ./install.sh
 ```
 
 ```powershell
-.\install.ps1 -Repository "OWNER/zerogravity" -Version "0.1.0"
+.\install.ps1 -Repository "abird-ai/zerogravity" -Version "0.1.0"
 ```
 
 Linux defaults to the GNU release. Set `ZEROGRAVITY_LINUX_ABI=musl` for

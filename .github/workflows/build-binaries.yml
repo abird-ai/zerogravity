@@ -21,9 +21,19 @@ jobs:
     timeout-minutes: 120
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check version tag before building
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "Tag $GITHUB_REF_NAME does not match workspace version v$version" >&2
+            exit 1
+          fi
       - name: Install Nix
-        uses: cachix/install-nix-action@v31
+        uses: cachix/install-nix-action@v32
       - name: Check workspace, Nix packages and module
         run: nix --extra-experimental-features "nix-command flakes" flake check --no-write-lock-file --show-trace
 
@@ -46,9 +56,11 @@ jobs:
           - macos-aarch64
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Install Nix
-        uses: cachix/install-nix-action@v31
+        uses: cachix/install-nix-action@v32
       - name: Build checksummed distribution
         run: nix --extra-experimental-features "nix-command flakes" build --no-write-lock-file .#dist-${{ matrix.target }} --out-link result-release
       - name: Materialize release artifact
@@ -65,11 +77,12 @@ jobs:
           nix --extra-experimental-features "nix-command flakes" build --no-write-lock-file .#release-metadata --out-link result-metadata
           cp -L result-metadata/* artifacts/
       - name: Upload CI artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: zerogravity-release-cross-${{ matrix.target }}
           path: artifacts/
           if-no-files-found: error
+          retention-days: 7
 
   linux-gnu:
     name: Native Linux GNU release (${{ matrix.arch }})
@@ -91,7 +104,9 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends build-essential ca-certificates curl git pkg-config clang libclang-dev cmake python3 libssl-dev
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Install declared Rust toolchain
         shell: bash
         run: |
@@ -104,11 +119,12 @@ jobs:
         shell: bash
         run: bash scripts/test-install.sh artifacts/zerogravity-linux-${{ matrix.arch }}
       - name: Upload validated native Linux artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: zerogravity-release-gnu-${{ matrix.arch }}
           path: artifacts/
           if-no-files-found: error
+          retention-days: 7
 
   desktop-foundations:
     name: Native desktop foundations (${{ matrix.runner }})
@@ -127,7 +143,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - &windows-ntfs-temp
         name: Select local NTFS scratch for Windows fixtures
         if: runner.os == 'Windows'
@@ -227,14 +245,16 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - *windows-ntfs-temp
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         if: ${{ !matrix.alpine }}
         with:
           python-version: "3.13"
       - name: Download the actual release binaries
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: zerogravity-release-cross-${{ matrix.target }}
           path: artifacts
@@ -318,64 +338,93 @@ jobs:
                   finally:
                       server.shutdown()
 
-  release:
-    name: Publish a GitHub Release only for matching version tags
-    if: startsWith(github.ref, 'refs/tags/v')
+  package:
+    name: Assemble validated release
     needs: [build, linux-gnu, desktop-foundations, native-platform-tests]
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Download this run's per-target artifacts without merging
+        uses: actions/download-artifact@v8
+        with:
+          pattern: zerogravity-release-*
+          path: inputs
+      - name: Validate and package binaries, installers and source SBOM
+        run: |
+          python3 -B scripts/assemble-release.py inputs artifacts --commit "$(git rev-parse HEAD)"
+          cd artifacts
+          sha256sum --check --strict SHA256SUMS
+          sha256sum --check --strict ./*.sha256
+      - name: Upload complete release set
+        id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: zerogravity-binaries
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish GitHub Release
+    if: github.event_name == 'push' && !github.event.deleted && startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
-      - name: Download validated artifacts
-        uses: actions/download-artifact@v4
+      - name: Download only the validated bundle
+        uses: actions/download-artifact@v8
         with:
-          pattern: zerogravity-release-*
+          artifact-ids: ${{ needs.package.outputs.artifact-id }}
           merge-multiple: true
           path: artifacts
-      - name: Publish release assets without silently overwriting a tag
+      - name: Check bundle integrity and tag
+        working-directory: artifacts
+        run: |
+          sha256sum --check --strict SHA256SUMS
+          test "v$(cat VERSION)" = "$GITHUB_REF_NAME"
+      - name: Publish individual assets without replacing an existing release
+        working-directory: artifacts
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_NOTES: |
+            Choose **one executable** for your OS and architecture (`x86_64` or `aarch64`).
+            - Linux: `zerogravity-linux-<arch>` (glibc 2.36+, CPU/CUDA/ROCm/Vulkan).
+            - Windows: `zerogravity-windows-<arch>.exe` (CPU/CUDA/Vulkan; ROCm on x86-64 only).
+            - macOS: `zerogravity-macos-<arch>` (CPU/Vulkan via a portability driver).
+            - Optional Linux variants: `-musl` for static CPU only, `-musl-vulkan` for dynamic musl with Vulkan.
+
+            GPU drivers, runtime libraries and model weights are separate. Compiled backends do not guarantee support for every model or device.
+
+            Verify your download with its `.sha256` sidecar. On Linux and macOS, make the binary executable with `chmod +x`. Alternatively, download and review the installer for your platform, then run:
+            - Linux/macOS: `ZEROGRAVITY_REPO=${{ github.repository }} ZEROGRAVITY_VERSION=${{ github.ref_name }} sh ./install.sh`
+            - Windows PowerShell: `.\install.ps1 -Repository ${{ github.repository }} -Version ${{ github.ref_name }}`
+
+            Run `zerogravity doctor` to check the installed runtimes.
         run: |
           set -euo pipefail
-          expected="v$(cat artifacts/VERSION)"
-          if [ "$GITHUB_REF_NAME" != "$expected" ]; then
-            echo "Tag $GITHUB_REF_NAME does not match workspace version $expected" >&2
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF" --jq .sha)
+          if [[ "$commit" != "$(jq -er .git_commit release-manifest.json)" ]]; then
+            echo "Tag no longer resolves to the tested commit" >&2
             exit 1
           fi
-          assets=(
-            zerogravity-linux-x86_64
-            zerogravity-linux-aarch64
-            zerogravity-linux-x86_64-musl
-            zerogravity-linux-aarch64-musl
-            zerogravity-linux-x86_64-musl-vulkan
-            zerogravity-linux-aarch64-musl-vulkan
-            zerogravity-windows-x86_64.exe
-            zerogravity-windows-aarch64.exe
-            zerogravity-macos-x86_64
-            zerogravity-macos-aarch64
-          )
-          (
-            cd artifacts
-            for asset in "${assets[@]}"; do
-              test -f "$asset"
-              test -f "$asset.sha256"
-              # Bind each sidecar to exactly its corresponding release asset.
-              sha256sum "$asset" | cmp - "$asset.sha256"
-            done
-          )
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $GITHUB_REF_NAME already exists. Refusing to overwrite signed/versioned assets." >&2
+            echo "Release $GITHUB_REF_NAME already exists; refusing to overwrite it" >&2
             exit 1
           fi
-          cat >> artifacts/PLATFORMS.txt <<'EOF'
-          zerogravity-linux-x86_64: Linux x86_64 (glibc >= 2.36, CUDA/ROCm/Vulkan compiled; runtime SDK and driver external)
-          zerogravity-linux-aarch64: Linux ARM64 (glibc >= 2.36, CUDA/ROCm/Vulkan compiled; runtime SDK and driver external)
-          EOF
-          files=(artifacts/VERSION artifacts/PLATFORMS.txt)
-          for asset in "${assets[@]}"; do
-            files+=("artifacts/$asset" "artifacts/$asset.sha256")
-          done
-          gh release create "$GITHUB_REF_NAME" "${files[@]}" --verify-tag \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "zerogravity $GITHUB_REF_NAME" \
-            --notes "Linux, Windows and macOS binaries for x86-64 and ARM64. GNU Linux includes CPU/CUDA/ROCm/Vulkan on both architectures. Dynamic musl includes CPU/Vulkan; static musl is CPU-only. Windows and macOS include target-specific compiled GPU backends. See PLATFORMS.txt for scope. Compiled features and native startup do not establish physical GPU qualification."
+          flags=()
+          if [[ "${GITHUB_REF_NAME%%+*}" == *-* ]]; then
+            flags+=(--prerelease --latest=false)
+          fi
+          assets=(SHA256SUMS)
+          while read -r _ file; do assets+=("$file"); done < SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag "${flags[@]}" \
+            --title "zerogravity $GITHUB_REF_NAME" --generate-notes \
+            --notes "$RELEASE_NOTES"
