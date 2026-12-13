@@ -4,8 +4,8 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-Current work after H8f: direct GPU→RAM demotion value and
-independent tier eviction. Kernel optimization remains parked.
+After H8g: independent tier eviction remains open behind the
+user's quantized inference request. Kernel campaign remains parked.
 
 Provenance commit: `6d74f76`.
 Scope: P03/P05/P07/P10/P12/P16.
@@ -127,6 +127,10 @@ one 121307136B mixed LRU spill per arm with unchanged peak backing.
 Four full-cache pressure arms still release 48 pages and one vector
 on the following demotion; RAM/SSD state and logits exact. 166/166
 plus 58/58 HTTP pairs and all 13 gates. Serving owns order.
+[H8g](evidence/ROCM_DIRECT_EXPORT_VALUE_2026-12-13.md): full-cache
+65-token misses skip a 2048-token export with slack; exhausted vector
+capacity still releases 192 pages and one vector per arm. Mixed LRU:
+earlier allocation, same sampled peak. 166/166 exact; all 13 gates.
 
 ### Elastic context and residency — 28 Nov
 

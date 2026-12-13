@@ -1,8 +1,8 @@
 # ZeroGravity — current handoff
 
-Updated: 13 December 2026 (Singapore). Accepted runtime: H8f,
-idle-backing screen for optional SSD spills, based on H8e
-`99cc6f41`. Next: direct GPU→RAM demotion cost and value.
+Updated: 13 December 2026 (Singapore). H8g direct export screen
+follows H8f `9c8046eb`. User-selected next: optimized Q4/Q8 and
+FP8 support. Keep independent tier eviction open.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -247,35 +247,27 @@ Accepted native HIP original BF16 Qwen3.5 0.8B/2B scopes:
   58/58 reverse-order mixed LRU, all 13 gates. Full-cache pressure
   still permits useful spill and subsequent demotion. No new defaults.
 
-### Immediate next coherent unit — direct GPU→RAM demotion value
+- [H8g direct export value](../plans/memory-and-streaming/evidence/ROCM_DIRECT_EXPORT_VALUE_2026-12-13.md):
+  under logical admission pressure, skip a larger full-image export
+  for a smaller cold miss when the first append fits. Both models:
+  faster B and F1, two extra F uploads in LRU, earlier pool growth,
+  same peak and work. No throughput claim. Pressure still demotes.
 
-1. Check the remaining cost of cold exports against useful backing.
-   At mixed LRU hot F1 the cache still demotes on a 1044-token
-   miss. The host charge reaches 121784320B and occupied pages fall
-   vs H8e, but TTFT regresses. Shift X still uploads 8192. Check
-   revisit B separately: its direct demotion precedes the first
-   H8f decision. FIFO still uploads F twice. Do not infer individual
-   victim identity or DMA timing from totals.
-2. Inspect `demote_cold`, `publish_demotion`, `placement/{ssd,qualification}.rs`
-   under `crates/zerogravity/src/builtins/text/qwen_source/execute/`,
-   engine `state_cache.rs` and GPU `resident_text/{retention,host_image}.rs`.
-   Direct demotion can release GPU backing immediately; an SSD spill
-   cannot. Do not automatically extend H8f to demotion, H8d's forecast
-   or resident replay scoring across tiers. Compare at equal limits
-   against H8f mixed FIFO/LRU, nearby and affected hot or pressure
-   cases. Check natural EOS, delivered work, phase shifts, unique
-   gain, allocated vs occupied backing, charges and actual retirement.
-3. Keep the original logical order, private Ready, independent readers,
-   exact scope, cancellation, expiry, quota and physical owners. No
-   speculative credit, live SSD, new defaults or duplicate movement.
-   Independent tier eviction remains open. Adaptive admission only
-   for measured gaps; wider models, contexts, concurrency and parked
-   continuations remain distinct. Kernel work parked at `6a0bf4eb`.
+### Immediate next coherent unit — quantized inference
 
-Evidence: `tmp/zg-spill-value-20261213/` on L5/X2 (tested delta,
-cumulative overlay, gate, native and HTTP results, audits and paired
-LRU rerun). H8e and its separate SSD-off diagnostic:
-`tmp/zg-idle-restore-20261213/`. Reuse applicable exact evidence.
+Follow the user's Q8, FP8 and Q4 request via the existing
+[format owner](../plans/pipeline-composition/FORMATS.md) and
+[model execution](../plans/model-execution/TODO.md). Inspect actual
+tensor encodings; model quality, source arithmetic and physical
+execution are separate. Never reinterpret BF16 as a quantized model
+or silently quantize it. New weight acquisition requires approval.
+
+Afterwards, independent tier eviction remains open. H8g does not
+fix the 8192-token X restore. Account for the extra F uploads and
+earlier backing growth; preserve logical order, actual fit, Ready,
+reader safety and quotas. No live SSD or new defaults. Evidence:
+`tmp/zg-direct-value-20261213/` on L5/X2 and H8f controls in
+`tmp/zg-spill-value-20261213/`.
 
 ## 5. Performance, correctness and remaining work
 
@@ -315,13 +307,13 @@ acquisition follows AGENTS.md, with standard configured trust.
 Transfer exact L5-authored bundles or owned overlays to execution hosts,
 not source edits or upstream push as transport.
 
-H8f, 13 Dec: L5 started clean at `99cc6f41`. X2 executed the
+H8g, 13 Dec: L5 started at `9c8046eb`. X2 executed the
 cumulative L5 overlay and returned to its clean `7f194b14` base.
-L5 holds the signed H8f checkpoint; do not assume X2 has it. Check
+Do not assume X2 has the L5 commits. Check
 live HEADs, ancestry, worktrees, index, job ownership, available
 RAM/disk and VRAM before execution. After qualification: no owned
 jobs, X2 idle at 283406336B VRAM, busy 0, empty KFD and no retained
-extent. A1 untouched. No tracker change or upstream push required.
+extent. A1 inventory connection timed out; no A1 execution.
 
 Use normal warmed main target, actual Nix environment when required,
 and private-network harness per AGENTS.md. Reuse valid exact-source
@@ -342,12 +334,11 @@ Use this prompt; there is no separate dated next-agent document:
 > for all authoring; X2 is AMD/ROCm execution and validation only;
 > A1 is NVIDIA execution and validation only. Read AGENTS.md and
 > this CURRENT_HANDOFF.md completely, then the full implementation
-> plan, live plan queue and baseline. Read the selected serving and
-> memory owner TODO/design, H8f evidence and actual source/tests
-> named in section 4. Revalidate the live repository and physical
-> owners. Continue independent tier placement and eviction with
-> direct GPU→RAM demotion economics under the original numerical,
-> semantic and physical contracts. Measure before selecting a policy.
+> plan, live plan queue and baseline. Read the selected format and
+> execution contracts and actual source/tests in section 4.
+> Revalidate live source, weights and physical owners. Continue
+> optimized quantized support without changing numerical, semantic
+> or physical contracts. Keep independent tier eviction open.
 > Keep defaults unchanged and kernel work parked. Verify the
 > affected real paths and assembled gate, retire
 > owned jobs and sign only owned paths at a coherent boundary.

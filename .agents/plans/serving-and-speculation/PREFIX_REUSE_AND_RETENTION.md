@@ -21,7 +21,9 @@ with prior successful reuse. No extra upload; faster repeated 8K
 hits at the cost of retained backing and a slower displaced mixed hit.
 [H8f](../memory-and-streaming/evidence/ROCM_IDLE_BACKING_SPILL_VALUE_2026-12-13.md)
 avoids optional SSD writes when the pool already has the predicted
-gain idle. No default change. Direct GPU→RAM movement value,
+gain idle. [H8g](../memory-and-streaming/evidence/ROCM_DIRECT_EXPORT_VALUE_2026-12-13.md)
+defers oversized direct exports for small misses when ordinary
+admission predicts eviction and the first append fits. No default change;
 independent tier eviction and adaptive admission remain open. See [local prefix tiers](../memory-and-streaming/LOCAL_PREFIX_TIERS.md)
 and [H8c evidence](../memory-and-streaming/evidence/ROCM_TIER_PLACEMENT_VALUE_2026-12-13.md).
 Original design/pending language below retains historical context; the

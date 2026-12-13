@@ -210,13 +210,17 @@ optional SSD writes when idle backing covers the chosen demotion's
 gain. Both models avoid the mixed LRU spill while retaining nearby
 movement and useful spill under full-cache pressure.
 
-Deliver next in this order, retaining exact scope and separate policy
-and physical mechanisms:
+[H8g](memory-and-streaming/evidence/ROCM_DIRECT_EXPORT_VALUE_2026-12-13.md) defers
+oversized exports on smaller misses under logical pressure if the
+first append fits. Faster short misses, extra LRU uploads and
+earlier allocation. No general throughput claim.
 
-1. Independent tier placement/eviction: measure direct GPU→RAM
-   export cost against useful backing and later restore cost.
-   Preserve survivor, fit, ownership and Ready checks. No speculative
-   credit or blind extension of H8f to direct movement.
+User-selected next: optimized Q8/FP8/Q4 inference under the
+[format contracts](pipeline-composition/FORMATS.md). Retention queue:
+
+1. Independent tier eviction. Measure later hits, the remaining X
+   upload and transient backing. Preserve survivor, fit, ownership
+   and Ready checks. No speculative credit.
 2. Further adaptive policies, demand/admission history and richer
    tier selection only for measured gaps. Keep negative evidence
    and defaults.

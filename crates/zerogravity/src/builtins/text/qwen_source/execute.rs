@@ -106,6 +106,8 @@ fn completion(read: &InferenceReadback, consumed: usize, readout: bool) -> Compl
         ..Completion::default()
     }
 }
+const REFERENCE64_PAGE_TOKENS: usize = 128;
+
 fn reference64_prefix_geometry(identity: &crate::gpu::ResidentTextStateIdentity) -> bool {
     let geometry = identity.geometry();
     identity.selected().mode == zerogravity_core::provider::ExecutionMode::Native
@@ -113,7 +115,7 @@ fn reference64_prefix_geometry(identity: &crate::gpu::ResidentTextStateIdentity)
         && geometry.projection_reference_rows() == Some(64)
         && identity.state_policy()
             == (zerogravity_core::provider::ResidentStatePolicy::Paged {
-                page_tokens: 128,
+                page_tokens: REFERENCE64_PAGE_TOKENS,
                 max_append_tokens: 64,
             })
 }

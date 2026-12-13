@@ -25,7 +25,11 @@ fn retained_host_bytes(cache: &TextPrefixCache) -> usize {
 /// conservatively priced at full context. This forecasts logical eviction,
 /// not physical fit or any later publication. The idle worker owns the
 /// operation; revalidate the exact survivor after transfer.
-fn demote_cold(model: &Model, cancel: &AtomicBool) -> Result<(), ServiceError> {
+fn demote_cold(
+    model: &Model,
+    prompt_tokens: usize,
+    cancel: &AtomicBool,
+) -> Result<(), ServiceError> {
     check_cancel(cancel)?;
     let resident = model.resident()?;
     let retention = model.prefix_retention;
@@ -85,6 +89,19 @@ fn demote_cold(model: &Model, cancel: &AtomicBool) -> Result<(), ServiceError> {
             }
             return Ok(());
         };
+        // At capacity, don't make a small miss export a larger complete
+        // image just for the soft target. Price the page span, not the
+        // singleton gain. Never count an anticipated eviction toward fit.
+        let pages = |tokens: u64| tokens.div_ceil(REFERENCE64_PAGE_TOKENS as u64);
+        let snapshot = candidates[index].expect("ranked resident");
+        if skip != 0
+            && pages(snapshot.binding().frontier()) > pages(prompt_tokens as u64)
+            && resident
+                .prefix_pool_fits(&[(0, 64)])
+                .map_err(ServiceError::inference)?
+        {
+            return Ok(());
+        }
         cache
             .cache
             .payloads()
@@ -285,7 +302,7 @@ pub(super) fn restore_idle(
         // Hot resident hits need no tier work; refusal/staleness falls back
         // to the best remaining resident checkpoint or normal prefill.
     } else if prior.len() >= 64 {
-        demote_cold(model, cancel)?;
+        demote_cold(model, prompt.len(), cancel)?;
     }
     SourceText::restore_prefix(model, state, prompt, Some(sharing))
 }

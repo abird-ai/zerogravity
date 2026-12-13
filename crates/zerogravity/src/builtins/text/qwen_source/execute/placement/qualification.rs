@@ -40,6 +40,20 @@ fn occupied(resident: &ResidentTextModel) -> (usize, usize) {
     )
 }
 
+// Exhaust vector capacity with empty original roots, not mock budgets.
+async fn exhaust_vectors(resident: &Arc<ResidentTextModel>) -> Vec<ResidentTextSnapshot> {
+    let pool = resident.paged_pool_snapshot().unwrap().unwrap();
+    let available = pool.max_vector_sets - (pool.vector_allocated_sets - pool.vector_idle_sets);
+    let mut held = Vec::with_capacity(available);
+    for _ in 0..available {
+        held.push(resident.session().await.unwrap().snapshot().unwrap());
+    }
+    let full = resident.paged_pool_snapshot().unwrap().unwrap();
+    assert_eq!(full.vector_allocated_sets, full.max_vector_sets);
+    assert_eq!(full.vector_idle_sets, 0);
+    held
+}
+
 pub(in crate::builtins::text::qwen_source) async fn run(
     model: &Arc<Model>,
     snapshot: ResidentTextSnapshot,
@@ -225,18 +239,8 @@ pub(in crate::builtins::text::qwen_source) async fn run(
         tokens,
         Arc::new(TextPrefixPayload::Host(image.clone())),
     );
-    // Actual vector-pool exhaustion, retaining only empty original roots.
-    // No new owner, artificial budget or huge page population required.
-    let pool = resident.paged_pool_snapshot().unwrap().unwrap();
-    let available = pool.max_vector_sets - (pool.vector_allocated_sets - pool.vector_idle_sets);
-    let mut held = Vec::with_capacity(available);
-    for _ in 0..available {
-        let session = resident.session().await.unwrap();
-        held.push(session.snapshot().unwrap());
-    }
-    let full = resident.paged_pool_snapshot().unwrap().unwrap();
-    assert_eq!(full.vector_allocated_sets, full.max_vector_sets);
-    assert_eq!(full.vector_idle_sets, 0);
+    let held = exhaust_vectors(&resident).await;
+    let available = held.len();
     let occupied_full = occupied(&resident);
     let host_full = host();
     assert_eq!(
@@ -673,9 +677,35 @@ pub(in crate::builtins::text::qwen_source) async fn full_cache_survivors(
     publish_demotion(model, &resident, imminent, image, &cancel).unwrap();
     assert_eq!(occupied(&resident), before);
     assert_eq!(with_cache(model, |c| c.placement.demotions), 0);
-    demote_cold(model, &cancel).unwrap();
+    // An unrelated short miss must not pay for a larger export while
+    // the first append fits. Exhaust actual vector capacity and retry.
+    {
+        let mut cold = state(resident.session().await.unwrap());
+        let scope = PrefixSharingScope::fresh().unwrap();
+        let miss = |row: &mut State| {
+            assert_eq!(
+                SourceText::restore_idle_prefix(model, row, &ids[..65], Some(scope), &cancel)
+                    .unwrap(),
+                0
+            );
+        };
+        let first = [(0, 64)];
+        assert!(resident.prefix_pool_fits(&first).unwrap());
+        let pool = resident.paged_pool_snapshot().unwrap().unwrap();
+        miss(&mut cold);
+        assert_eq!(resident.paged_pool_snapshot().unwrap().unwrap(), pool);
+        with_cache(model, |c| {
+            assert_eq!((c.placement.demotions, c.placement.ssd_spills), (0, 0));
+            assert_eq!(retained_host_bytes(&c.cache), 0);
+            assert_eq!(c.cache.publication(), publication);
+        });
+        let _held = exhaust_vectors(&resident).await;
+        assert!(!resident.prefix_pool_fits(&first).unwrap());
+        miss(&mut cold);
+        assert!(resident.prefix_pool_fits(&first).unwrap());
+    }
     let after = occupied(&resident);
-    assert!(after.0 < before.0);
+    assert_eq!(before.0 - after.0, 192);
     assert_eq!(after.1 + 1, before.1);
     with_cache(model, |c| {
         assert_eq!(c.cache.len(), 4);
@@ -704,7 +734,7 @@ pub(in crate::builtins::text::qwen_source) async fn full_cache_survivors(
     });
     // The full RAM quota cannot be "released" by a hypothetical eviction,
     // and an imminent RAM victim must not be written to disk.
-    demote_cold(model, &cancel).unwrap();
+    demote_cold(model, ids.len(), &cancel).unwrap();
     assert_eq!(
         with_cache(model, |c| (c.placement.demotions, c.placement.ssd_spills)),
         (1, 0)
@@ -717,7 +747,7 @@ pub(in crate::builtins::text::qwen_source) async fn full_cache_survivors(
     );
     let mut restored = vec![receiving.session];
     let lru = policy == crate::models::PrefixCachePolicy::Lru;
-    demote_cold(model, &cancel).unwrap();
+    demote_cold(model, ids.len(), &cancel).unwrap();
     assert_eq!(with_cache(model, |c| c.placement.ssd_spills), 0);
     retain(5, roots.next().unwrap());
     assert!(roots.next().is_none());
@@ -748,7 +778,7 @@ pub(in crate::builtins::text::qwen_source) async fn full_cache_survivors(
         assert_eq!(c.ssd_store.as_ref().unwrap().reserved_bytes(), 0);
     });
     eprintln!(
-        "HIP_FULL_CACHE_PLACEMENT_PASS policy={} pages_reusable={} vectors=1 imminent_export_refused=true imminent_spill_skipped=true actual_admission_survived=true reused_spill_skipped=true ram_restores={} ssd_restores=0 spills=0",
+        "HIP_FULL_CACHE_PLACEMENT_PASS policy={} oversized_skip=true pressure_demote=true pages_reusable={} vectors=1 imminent_export_refused=true imminent_spill_skipped=true actual_admission_survived=true reused_spill_skipped=true ram_restores={} ssd_restores=0 spills=0",
         policy.as_str(),
         before.0 - after.0,
         1 + u64::from(lru)
@@ -810,7 +840,7 @@ pub(in crate::builtins::text::qwen_source) async fn placement_value(
         // only idle vectors with real readers. Fresh capacity is not idle.
         let pool = resident.paged_pool_snapshot().unwrap().unwrap();
         assert!(pool.idle_pages >= 48 && pool.vector_idle_sets > 0);
-        demote_cold(model, &cancel).unwrap();
+        demote_cold(model, ids.len(), &cancel).unwrap();
         with_cache(model, |c| {
             assert_eq!(c.placement.ssd_spills, 0);
             assert_eq!(c.ssd_store.as_ref().unwrap().reserved_bytes(), 0);
@@ -838,7 +868,7 @@ pub(in crate::builtins::text::qwen_source) async fn placement_value(
     }
     let before = occupied(&resident);
     let start = std::time::Instant::now();
-    demote_cold(model, &cancel).unwrap();
+    demote_cold(model, ids.len(), &cancel).unwrap();
     let move_ms = start.elapsed().as_secs_f64() * 1000.0;
     let after = occupied(&resident);
     with_cache(model, |c| {
@@ -876,7 +906,7 @@ pub(in crate::builtins::text::qwen_source) async fn placement_value(
             0
         );
         let full = occupied(&resident);
-        demote_cold(model, &cancel).unwrap();
+        demote_cold(model, ids.len(), &cancel).unwrap();
         assert_eq!(occupied(&resident), (full.0 - 48, full.1 - 1));
         with_cache(model, |c| {
             assert_eq!((c.placement.ssd_spills, c.placement.demotions), (1, 1));

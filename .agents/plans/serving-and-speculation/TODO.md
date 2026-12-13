@@ -4,8 +4,8 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-Current work after H8f: direct GPU→RAM demotion value and
-independent tier eviction. Kernel optimization remains parked.
+After H8g: independent tier eviction remains open behind the
+user's quantized inference request. Kernel campaign remains parked.
 
 
 <a id="current-priority--correctness-and-hardware-native-throughput"></a>
@@ -1026,9 +1026,11 @@ Retain the original failing generated-history comparison and
   revisit and F repeats, slower first F. FIFO/nearby/stable 8K
   placement unchanged. Full-cache pressure and exact restore pass.
   166/166 plus 58/58 reverse-order pairs exact; all 13 gates.
-- [ ] Next compare direct GPU→RAM demotion cost, marginal backing
-  and displaced hits at equal capacity. Independent tier eviction
-  and evidence-driven admission remain open.
+- [x] [H8g direct export value](../memory-and-streaming/evidence/ROCM_DIRECT_EXPORT_VALUE_2026-12-13.md):
+  skip oversized direct exports for smaller cold misses under logical
+  pressure if the first append fits. Faster B/F1 but two extra LRU
+  uploads. Same work and peak; 166 exact pairs, all 13 gates.
+- [ ] Independent tier eviction and evidence-driven admission.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.

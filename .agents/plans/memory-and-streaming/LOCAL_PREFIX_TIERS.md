@@ -546,9 +546,13 @@ revalidation and retirement. Mixed LRU avoids one write, three
 demotions and two RAM restores. Nearby and useful full-cache
 spill preserved. 166/166 plus 58/58 pairs exact, all 13 gates.
 
-### Next — direct GPU→RAM demotion value
+### H8g — direct GPU→RAM export value, 13 Dec
 
-Weigh the first F miss and later X restore against actual backing
-released and later hot hits. Direct demotion has immediate value;
-do not extend the spill rule blindly. Independent tier eviction,
-adaptive admission and parked continuations remain open.
+[Measured scope](evidence/ROCM_DIRECT_EXPORT_VALUE_2026-12-13.md). After the ordinary
+survivor ranking selects a RAM-eligible root, defer its export only
+if logical admission would displace an entry, its full page span
+exceeds the prompt's and the current pool can fit the first append.
+No alternate transfer, forecast credit or reservation. Retain actual
+physical retry, ownership and publication rules. Faster short misses
+at the cost of two more mixed LRU uploads and earlier backing growth.
+Independent tier eviction, admission and parked continuations remain open.

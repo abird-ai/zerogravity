@@ -1,12 +1,18 @@
 # Current performance baseline
 
-Reconciled 13 December 2026, latest accepted runtime: H8f optional
-SSD spill screen, based on H8e `99cc6f41`.
+Reconciled 13 December 2026. Native HIP prefix baseline: H8g
+direct export screen vs H8f `9c8046eb`.
 This is the measured-result entrance, not a second handoff or priority
 queue. See the [current handoff](CURRENT_HANDOFF.md) and
 [full plan](../plans/FULL_IMPLEMENTATION_PLAN.md).
 
-## Current selected lane: native HIP prefix retention
+## Native HIP prefix retention
+
+[H8g direct export value](../plans/memory-and-streaming/evidence/ROCM_DIRECT_EXPORT_VALUE_2026-12-13.md):
+mixed LRU revisit B 181→43 / 263→81ms, first F 351→315 / 659→617ms.
+Extra demotion and two extra RAM hits requiring upload, earlier pool
+growth, same work and sampled peak. Mixed FIFO two fewer demotions.
+166/166 exact HTTP comparisons and all 13 gates. No throughput claim.
 
 Original BF16 Qwen3.5 0.8B/2B; exact scoped Reference64 canonical
 prefill and opt-in local tiers. Kernel campaign remains parked
