@@ -4,8 +4,8 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-Current selected work is independent tier cost/value after H7; kernel
-optimization remains parked. Follow the ordered retention checklist.
+Current selected work is steady full-cache tier placement after H8a;
+kernel optimization remains parked. Follow the ordered retention checklist.
 
 
 <a id="current-priority--correctness-and-hardware-native-throughput"></a>
@@ -988,11 +988,17 @@ Retain the original failing generated-history comparison and
   Both models232/232 exact,290 requests/ten lifetimes, first25
   -8192 vs H6 and full29 -3072 vs H5, peak5376→4704 pages.
   Later D misses; original defaults and all13 gates pass.
-- [ ] Next measure independent GPU/RAM/SSD cost/value and marginal
-  backing at equal actual capacity, original mixed and phase shifts.
-  Preserve native image/Ready/ownership, idle SSD and physical fit;
-  qualify only a simple bounded useful tier decision. Broader
-  admission/adaptive policies remain open.
+- [x] [H8a independent tier costs and nearby RAM restore](../memory-and-streaming/evidence/ROCM_NEARBY_RAM_RESTORE_2026-12-13.md):
+  original opt-in idle SSD8192..16320/64 prefers resident then RAM,
+  original fallback. Actual342 logits/114 states and guards exact,
+  targeted28/28 exact, +64 steps, SSD restores3→1; higher resident
+  occupancy, lower disk charge. Mixed6 original LRU/FIFO and candidate
+  LRU no useful tier restores. Combined144/144 exact,230 requests/
+  ten lifetimes, all13 gates. No broader eviction/default change.
+- [ ] Next measure steady full-cache placement, useful surviving
+  roots under bounded admission and actual marginal backing/reuse.
+  Preserve headroom safety; price export/spill vs replay, avoid IO
+  on imminent victims. Independent tier eviction/adaptation open.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.

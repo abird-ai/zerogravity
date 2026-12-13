@@ -187,19 +187,22 @@ both explicit policies retained, not a default switch.
 publication-aware aging without new metadata. Stable/shift reuse
 improves, stale protection ages; strict reject-lower-value admission
 regresses repeated demand. Original defaults unchanged.
+[H8a](memory-and-streaming/evidence/ROCM_NEARBY_RAM_RESTORE_2026-12-13.md) qualifies
+nearby RAM64 vs longer SSD at8192..16320, actual tier economics,
+mixed full-cache no useful tier restores. No wider eviction/default.
 
 Deliver next in this order, retaining exact scope and separate policy
 and physical mechanisms:
 
-1. Measure independent GPU/RAM/SSD cost/value and marginal backing
-   at equal actual limits, mixed/phase-shift workloads, actual
-   transfer and replay cost. Keep original controls.
-2. Qualify a bounded useful tier decision through original
-   ownership/physical fit; no speculative credit or new allocator.
-   Separate placement, replacement, admission, expiry, restore/safety.
+1. Measure useful full-cache placement at equal admitted limits.
+   H8a's mixed trace exposes headroom guard; actual surviving roots,
+   marginal backing, transfer/replay cost, not just size.
+2. Qualify bounded independent tier placement/eviction where useful
+   under original fit/ownership, no speculative credit or second
+   allocator. Keep admission, replacement, expiry, restore separate.
 3. Further adaptive policies, demand/admission history and richer
-   tier selection only for measured gaps. Preserve H7's negative
-   strict-admission evidence and default.
+   tier selection only for measured gaps. Keep negative evidence
+   and defaults.
 4. Broader prefix/index/scheduling and policy evaluation only as a
    concrete gap requires it; 27B, wider contexts/concurrency, backends,
    cached-vLLM comparison and original quality/lifetime qualification.

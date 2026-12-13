@@ -3521,28 +3521,51 @@ async fn qualify_competing_tiers(
         .ssd_store
         .clone()
         .unwrap();
-    for target in [8192, 16320] {
+    for target in [2048, 8192, 16320] {
         let ids = &tokens[..target + 17];
         let mut source = resident.session().await.unwrap();
         let mut shorter = Vec::new();
         for delta in [1024, 512, 256, 128, 64] {
+            if target == 2048 && delta > 256 {
+                continue;
+            }
             reference64_state_only_until(&mut source, plan, ids, target - delta).await;
             shorter.push((delta, source.snapshot().unwrap()));
         }
         reference64_state_only_until(&mut source, plan, ids, target).await;
-        let disk = source
+        let start = Instant::now();
+        let image = source
             .snapshot()
             .unwrap()
             .export_host_image()
             .await
-            .unwrap()
-            .store_on_ssd(&store, None)
             .unwrap();
+        let export_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let start = Instant::now();
+        let disk = image.store_on_ssd(&store, None).unwrap();
+        eprintln!(
+            "HIP_TIER_COST_IMAGE target={target} payload_bytes={} ram_bytes={} ssd_bytes={} ssd_metadata={} export_ms={export_ms:.3} spill_ms={:.3}",
+            image.payload_bytes(),
+            image.reserved_host_bytes(),
+            disk.reserved_disk_bytes(),
+            disk.reserved_host_bytes(),
+            start.elapsed().as_secs_f64() * 1000.0
+        );
+        drop(image);
         let expected = reference64_finish(&mut source, plan, ids).await;
         drop(source);
         for (delta, snapshot) in shorter {
             let host_image = snapshot.export_host_image().await.unwrap();
             let short = target - delta;
+            if target == 8192 && delta == 64 {
+                super::super::execute::placement::qualification::competing_ram_refusal(
+                    &adapter,
+                    ids,
+                    &host_image,
+                    &disk,
+                )
+                .await;
+            }
             for repeat in 0..3 {
                 // Same retained native owners across all arms. Only semantic
                 // availability of the longer SSD root changes in the controls.
@@ -3551,9 +3574,9 @@ async fn qualify_competing_tiers(
                 } else {
                     [4, 3, 2, 1, 0]
                 } {
-                    // One SSD-only and one RAM/SSD control at the
-                    // changed frontier, without multiplying the matrix.
-                    if tier >= 3 && (delta != 64 || repeat != 0) {
+                    // Real SSD-only and RAM/SSD counterfactuals for
+                    // the nearby crossover; retain the larger-gap controls.
+                    if tier >= 3 && delta > 256 {
                         continue;
                     }
                     let payload = match tier {
@@ -3565,7 +3588,8 @@ async fn qualify_competing_tiers(
                         // Advisory per-file eviction, not a cold-media guarantee.
                         disk.advise_drop_cache().unwrap();
                     }
-                    let expected_frontier = if tier >= 3 || (tier == 2 && delta != 64) {
+                    let nearby = target >= 8192 && delta == 64;
+                    let expected_frontier = if tier == 3 || (matches!(tier, 2 | 4) && !nearby) {
                         target
                     } else {
                         short

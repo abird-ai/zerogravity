@@ -1,8 +1,8 @@
 # ZeroGravity — current handoff
 
-Updated: 13 December 2026 (Singapore). Current source: signed H7
-publication-aware aging checkpoint containing this update, descended
-from H6 `47119365`.
+Updated: 13 December 2026 (Singapore). Current source: signed H8a
+nearby RAM restore checkpoint containing this update, descended
+from H7 `76cb131e`.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -97,7 +97,7 @@ no foreign inference engine hidden behind native APIs.
 | Nov 24–28 | Shared closed-region/native provider, prepared physical bindings, state and completion foundations; UX-11D CLI/TUI/Web/serving exit accepted on qualified paths. Populated HIP, source and CUDA scopes remain separately bounded. |
 | Nov 29–Dec 3 | PS-F1/F2/F3 common programmable-service foundation accepted. SDK/native attachment, retained operations, authenticated CPU-region and checkpoint contracts; independent later MCP/transport/authoring/composition lanes. Desktop packaging/portability foundational checks delivered; defer further Windows/macOS parity. |
 | Dec 5–11 | Linux ROCm first: native rocBLAS/packed GDN, resident source upload, workspace, compact feedback, paged state, wider prefill/decode, ordered attention and measured scheduling/ownership improvements. Keep negative experiments and reusable dormant primitives. Actual matched workload baselines, 64K/80K positional fit and limited sustained generation; not complete model/context/concurrency parity. |
-| Dec 11–13 | User parked kernel optimization at `6a0bf4eb` and selected practical prefix reuse and retention. Resident stages 1–3 qualified in measured scope, then explicit RAM/SSD placements and conservative restore selection. H4 feasible SSD placement and H5–H7 bounded resident replay-value policies accepted in measured scopes. |
+| Dec 11–13 | User parked kernel optimization at `6a0bf4eb` and selected practical prefix reuse and retention. Resident stages 1–3 qualified in measured scope, then explicit RAM/SSD placements and conservative restore selection. H4 feasible SSD placement, H5–H7 resident replay-value policies and H8a nearby RAM restore accepted in measured scopes. |
 
 Read the [Fabric transition acceptance](../plans/fabric-vnext-transition/TODO.md),
 [programmable-service TODO](../plans/programmable-service/TODO.md),
@@ -190,24 +190,33 @@ Accepted native HIP original BF16 Qwen3.5 0.8B/2B scopes:
   Peak occupied5376→4704 pages, hot F/G, long A and shifted X hit;
   old D later misses. All13 gates pass. No default/kernel change.
 
-### Immediate next coherent unit — per-tier cost and value
+- [H8a independent tier costs and nearby RAM restore](../plans/memory-and-streaming/evidence/ROCM_NEARBY_RAM_RESTORE_2026-12-13.md):
+  existing opt-in idle SSD aligned8192..16320 can prefer nearby
+  RAM64 after resident miss, original Ready/capacity fallback.
+  Both models342 full logits/114 states exact, guards passed.
+  Natural target28/28 exact, +64 steps, SSD restores3→1, first
+  and repeated E faster, occupied pages2412→3180, disk charge
+ 242614272→121307136B. Mixed six-entry controls/candidate exact,
+  one demotion/no restores or spills. Combined144/144 paired,
+ 230 requests/ten lifetimes. All13 gates. No tier eviction change.
 
-1. Measure actual resident/RAM/SSD retention and restore costs on
-   original mixed-length, shared-prefix and phase-shift workloads,
-   equal admitted limits and explicit ownership. Compare LRU/FIFO
-   controls and existing resident value policies in their scopes.
-   Distinguish marginal reusable backing from allocated/freed bytes,
-   actual replay from restore cost, and tier placement from eviction.
-2. Qualify a simple bounded independent tier decision only where
-   measured useful. Preserve original native image/Ready validation,
-   idle SSD, selected idle-backing RAM promotion, exact compatible
-   frontier and physical fit/retirement/retry. No second allocator,
-   speculative credit, broad live IO or new index without need.
-3. Broader admission history, adaptive policies, contexts/models/
-   backends and parked authoritative continuation remain separate.
-   Original defaults and kernel park remain.
+### Immediate next coherent unit — steady full-cache placement
 
-Use the owning H7 report and current source; no duplicate handoff.
+1. Measure current full logical-cache admission/placement boundary.
+   Six-entry mixed trace has one short demotion then no useful tier
+   work because fits_without_eviction guards transfer. Identify which
+   actual bounded admission victims and surviving roots have useful
+   unique backing and reuse; avoid IO on roots about to be evicted.
+2. Compare original LRU/FIFO placement and resident value controls
+   at equal real limits, measure transfer/replay/occupancy and
+   exact state/outputs. Qualify only a simple feasible tier decision.
+   Original native image/Ready, quota/free floor, pinning, idle SSD,
+   selected idle-backing RAM and actual retirement remain authoritative.
+3. Independent per-tier value/eviction, broader admission and adaptive
+   policies, contexts/models/backends and parked authoritative state
+   remain separate. Original defaults and kernel park remain.
+
+Use H8a report and current source; no duplicate handoff.
 
 ## 5. Performance, correctness and remaining work
 
@@ -247,10 +256,10 @@ acquisition follows AGENTS.md, with standard configured trust.
 Transfer exact L5-authored bundles or owned overlays to execution hosts,
 not source edits or upstream push as transport.
 
-Last H7 validation: X2 tested exact L5 overlay on H6 `47119365`,
-reverted only that overlay, returned to283406336B idle VRAM, empty
-KFD, busy0. All13 workspace phases passed; initial sandbox setup
-refusal recovered unchanged. A1 untouched. Recheck exact current
+Last H8a validation: X2 tested exact L5 overlay on H7 `76cb131e`,
+reverted only owned overlay, returned to283406336B idle VRAM, empty
+KFD, busy0. All13 workspace phases passed after same-source recovery
+of unchanged CPU scheduler assertion. A1 untouched. Recheck current
 HEADs, ancestry, worktrees, identity, owners and resources first.
 
 Use normal warmed main target, actual Nix environment when required,

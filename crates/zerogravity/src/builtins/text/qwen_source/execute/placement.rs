@@ -208,28 +208,7 @@ pub(super) fn restore_idle(
     };
     if let Some(hit) = hit {
         if let TextPrefixPayload::Host(image) = hit.payload.as_ref() {
-            if image.frontier() != hit.frontier || image.state_identity() != identity {
-                return Err(ServiceError::new(
-                    500,
-                    "prefix_cache",
-                    "native host image differs from original key/frontier",
-                ));
-            }
-            // Prepared private Ready, no destination publication yet.
-            let pending = match block_on(state.session.prepare_host_image(image, Some(cancel))) {
-                Ok(pending) => Some(pending),
-                Err(error) if capacity_refusal(&error) => None,
-                Err(error) => {
-                    check_cancel(cancel)?;
-                    return Err(ServiceError::inference(error));
-                }
-            };
-            check_cancel(cancel)?;
-            // Expired, replaced or scope-invalidated while transferring:
-            // dropping the private Ready leaves the destination pristine.
-            if let Some(pending) = pending
-                && publish_host_restore(model, state, &compatibility, prior, &hit, pending, cancel)?
-            {
+            if restore_host(model, state, &compatibility, prior, &hit, image, cancel)? {
                 return Ok(hit.frontier);
             }
         } else if let TextPrefixPayload::Ssd(image) = hit.payload.as_ref() {
@@ -241,8 +220,8 @@ pub(super) fn restore_idle(
                 ));
             }
             // Measured original Reference64 GPU replay wins over SSD for
-            // one aligned chunk at 8K–16K. Keep longer/unqualified gaps and
-            // RAM-only alternatives on the original restore path.
+            // one aligned chunk at 8K–16K. Keep longer/unqualified gaps
+            // on the original restore path.
             if (8192..=16320).contains(&hit.frontier) && hit.frontier.is_multiple_of(64) {
                 check_cancel(cancel)?;
                 let restored = restore_resident_prefix(
@@ -254,6 +233,26 @@ pub(super) fn restore_idle(
                 )?;
                 if restored != 0 {
                     return Ok(restored);
+                }
+                // Measured original idle RAM restore plus one chunk can
+                // also beat the longer SSD transfer at this scale. Unlike
+                // a resident fork, RAM can refuse physical admission;
+                // keep the original disk hit and try it on refusal.
+                let nearby = {
+                    let mut guard = model.prefix_cache.lock().map_err(|_| poison())?;
+                    guard.as_mut().and_then(|cache| {
+                        cache.cache.lookup_where(&compatibility, prior, |p| {
+                            matches!(p, TextPrefixPayload::Host(image)
+                                if image.frontier() >= hit.frontier - 64
+                                    && image.frontier().is_multiple_of(64))
+                        })
+                    })
+                };
+                if let Some(nearby) = nearby
+                    && let TextPrefixPayload::Host(image) = nearby.payload.as_ref()
+                    && restore_host(model, state, &compatibility, prior, &nearby, image, cancel)?
+                {
+                    return Ok(nearby.frontier);
                 }
             }
             if ssd::restore(model, state, &compatibility, prior, &hit, image, cancel)? {
@@ -340,6 +339,44 @@ pub(super) fn restore_selected(
         Ok(Some(hit.frontier))
     } else {
         Ok(Some(0))
+    }
+}
+
+/// Original idle RAM restore; private Ready is dropped on refusal or
+/// stale publication. Shared by longest and nearby compatible host hits.
+fn restore_host(
+    model: &Model,
+    state: &mut State,
+    compatibility: &PrefixCompatibility<crate::gpu::ResidentTextStateIdentity>,
+    prior: &[u32],
+    hit: &zerogravity_engine::state_cache::PrefixHit<TextPrefixPayload>,
+    image: &crate::gpu::ResidentTextHostImage,
+    cancel: &AtomicBool,
+) -> Result<bool, ServiceError> {
+    check_cancel(cancel)?;
+    if image.frontier() != hit.frontier || image.state_identity() != *compatibility.state() {
+        return Err(ServiceError::new(
+            500,
+            "prefix_cache",
+            "native host image differs from original key/frontier",
+        ));
+    }
+    // Prepared private Ready, no destination publication yet.
+    let pending = match block_on(state.session.prepare_host_image(image, Some(cancel))) {
+        Ok(pending) => Some(pending),
+        Err(error) if capacity_refusal(&error) => None,
+        Err(error) => {
+            check_cancel(cancel)?;
+            return Err(ServiceError::inference(error));
+        }
+    };
+    check_cancel(cancel)?;
+    // Expiry, replacement and scope invalidation leave the destination
+    // pristine. The original publication function remains authoritative.
+    if let Some(pending) = pending {
+        publish_host_restore(model, state, compatibility, prior, hit, pending, cancel)
+    } else {
+        Ok(false)
     }
 }
 

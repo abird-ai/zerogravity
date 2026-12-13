@@ -1,7 +1,7 @@
 # Current performance baseline
 
-Reconciled 13 December 2026, latest accepted runtime: H7 bounded
-publication-aware aging, descended from `47119365`.
+Reconciled 13 December 2026, latest accepted runtime: H8a nearby
+RAM restore, descended from `76cb131e`.
 This is the measured-result entrance, not a second handoff or priority
 queue. See the [current handoff](CURRENT_HANDOFF.md) and
 [full plan](../plans/FULL_IMPLEMENTATION_PLAN.md).
@@ -10,7 +10,22 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 Original BF16 Qwen3.5 0.8B/2B; exact scoped Reference64 canonical
 prefill and opt-in local tiers. Kernel campaign remains parked
-(`6a0bf4eb`). [H7 aged protection](../plans/memory-and-streaming/evidence/ROCM_AGED_RECOMPUTE_RETENTION_2026-12-13.md):
+(`6a0bf4eb`). [H8a tier economics and nearby RAM](../plans/memory-and-streaming/evidence/ROCM_NEARBY_RAM_RESTORE_2026-12-13.md):
+
+| Model | First E SSD/RAM TTFT | Repeated E SSD/resident TTFT | Executed old/new |
+|---|---:|---:|---:|
+|0.8B|144.258/78.601ms|141.089/37.176ms|43899/43963|
+|2B|144.758/106.827ms|131.834/45.676ms|43679/43743|
+
+Actual342 logits/114 states exact, original and new guards.
+144/144 paired,230 requests/ten lifetimes. SSD restores3→1, RAM1→2;
+occupied2412→3180 pages at E, disk242614272→121307136B.
+No net memory/throughput claim. Mixed6 LRU/FIFO controls and
+candidate LRU same work as resident, one short demotion/no restores.
+Next steady full-cache placement, not blind tier score extension.
+All13 final-source gates passed, original defaults unchanged.
+
+Prior [H7 aged protection](../plans/memory-and-streaming/evidence/ROCM_AGED_RECOMPUTE_RETENTION_2026-12-13.md):
 
 | Model | First25 recompute/protected/aged steps | Full29 recompute/protected/aged steps | Full29 recompute/aged wall |
 |---|---:|---:|---:|
@@ -22,7 +37,7 @@ Stale-pressure replay384→128; strict admission448→512 rejected.
 Aged first25 -8192 vs H6, first25/full29 -3072 vs H5, peak
 5376→4704 pages, hot F/G, A and X preserved; later D misses.
 Explicit resident-only, unchanged defaults. All13 gate phases pass.
-Next actual independent tier cost/value and marginal backing.
+H8a qualifies a bounded tier restore choice; wider tier costs open.
 
 Prior [H6 protected recompute](../plans/memory-and-streaming/evidence/ROCM_PROTECTED_RECOMPUTE_RETENTION_2026-12-13.md):
 

@@ -245,6 +245,14 @@ serve:
   enabling controls on an ineligible source route refuse rather than
   silently promise a cache.
 
+Explicit native Reference64 RAM/SSD tiers retain the original model
+and listener scope. Idle restore may prefer a compatible resident
+or RAM checkpoint one canonical 64-token chunk behind an SSD root
+at aligned8192..16320, based on measured original small-model cost.
+A refused or stale RAM candidate keeps the original SSD fallback.
+This is a bounded latency choice, not a new eviction policy or
+general guarantee of lower latency. No live SSD transfer.
+
 SDK servers opt in with `ServerBuilder::prefix_cache(true)` and an API
 key. The older `prefix_sharing_scope(Some(key))` spelling remains an opt-in
 but no longer shares the supplied key across listener generations or

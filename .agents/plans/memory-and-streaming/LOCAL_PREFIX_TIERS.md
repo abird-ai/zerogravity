@@ -481,13 +481,23 @@ Strict rejection screen448→512/four refusals rejected.
 Both models232/232 exact, first25 -8192 vs H6/full29 -3072 vs H5,
 peak occupied5376→4704 pages, later D misses. All13 gates pass.
 
-### Next — independent tier cost/value
+### H8a — independent tier economics and nearby RAM, 13 Dec
 
-Measure actual GPU/RAM/SSD marginal backing and competing restore/
-replay costs on mixed shared and phase-shift workloads at equal
-admitted limits. Keep resident-only value controls qualified within
-scope, original tier LRU/FIFO controls. Qualify bounded useful
-placement/replacement without new owner/index or speculative credit;
-native image/Ready, idle disk, selected idle-backing RAM promotion,
-pinning, expiry/cancel, reobserve/retry unchanged. Wider policies,
-admission history and parked continuations remain open.
+[Measured scope](evidence/ROCM_NEARBY_RAM_RESTORE_2026-12-13.md).
+Existing opt-in idle SSD8192..16320/64 tries compatible resident then
+RAM, private Ready and original fallback. Actual342 logits/114
+states exact, original/new guards, targeted28/28 pairs; +64 steps,
+SSD restores3→1, first/repeated E faster. More occupied backing,
+lower SSD charge, no net memory saving. Mixed6 LRU/FIFO controls and
+candidate LRU no useful tier movement after full logical cache;
+combined144/144 paired,230 requests/ten lifetimes, all13 gates.
+
+### Next — steady full-cache placement
+
+Measure actual admission victims and surviving roots at equal
+capacity; existing headroom guard avoids IO on imminent eviction.
+Qualify useful bounded independent tier placement using actual
+marginal backing/replay/transfer and ownership, not raw size.
+Keep original native image/Ready, quota/free floor, idle SSD,
+selected idle-backing RAM, pin/expiry/cancel and reobserve/retry.
+Wider per-tier replacement, adaptive policies and parked state open.

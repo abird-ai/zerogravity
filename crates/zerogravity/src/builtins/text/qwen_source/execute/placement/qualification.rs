@@ -556,6 +556,90 @@ pub(in crate::builtins::text::qwen_source) async fn run_ssd(
     receiving.session
 }
 
+/// Nearby RAM admission can refuse; the original SSD fallback must not
+/// publish an incomplete root or leak a private transfer reservation.
+pub(in crate::builtins::text::qwen_source) async fn competing_ram_refusal(
+    model: &Arc<Model>,
+    ids: &[u32],
+    ram: &ResidentTextHostImage,
+    disk: &crate::gpu::ResidentTextSsdImage,
+) {
+    use crate::resource_arbiter::{
+        AllocationClass, AllocationRequest, PhysicalDeviceKey, ResourceArbiter, ResourceOwner,
+    };
+    let resident = model.resident().unwrap();
+    let scope = PrefixSharingScope::fresh().unwrap();
+    let key = PrefixCompatibility::new(resident.state_identity().unwrap(), scope);
+    let foreign = PrefixCompatibility::new(*key.state(), PrefixSharingScope::fresh().unwrap());
+    let short = ram.frontier();
+    let target = disk.frontier();
+    assert_eq!(short + 64, target);
+    let cancel = AtomicBool::new(false);
+    with_cache(model, |c| c.cache.clear());
+    let ram_payload = Arc::new(TextPrefixPayload::Host(ram.clone()));
+    let disk_payload = Arc::new(TextPrefixPayload::Ssd(disk.clone()));
+    insert(model, foreign, &ids[..short], ram_payload.clone());
+    insert(model, key, &ids[..target], disk_payload.clone());
+    let mut receiving = state(resident.session().await.unwrap());
+    // The other listener's nearby RAM entry is not eligible.
+    assert_eq!(
+        SourceText::restore_idle_prefix(model, &mut receiving, ids, Some(scope), &cancel).unwrap(),
+        target
+    );
+    drop(receiving);
+    with_cache(model, |c| c.cache.clear());
+    insert(model, key, &ids[..short], ram_payload);
+    insert(model, key, &ids[..target], disk_payload);
+    let mut receiving = state(resident.session().await.unwrap());
+    let base = receiving.session.binding();
+    let arbiter = ResourceArbiter::process_shared();
+    let resource = PhysicalDeviceKey::new("host", "system-ram").unwrap();
+    let host = || arbiter.snapshot(&resource).unwrap().reserved;
+    let before = host();
+    let counters = with_cache(model, |c| {
+        (
+            c.placement.restores,
+            c.placement.ssd_restores,
+            c.placement.ssd_failures,
+        )
+    });
+    let hold = arbiter
+        .admit(
+            &resource,
+            ResourceOwner::new("reference64", "competing-ram-refusal").unwrap(),
+            &[AllocationRequest {
+                kind: AllocationClass::Scratch,
+                bytes: arbiter.snapshot(&resource).unwrap().remaining,
+            }],
+        )
+        .unwrap();
+    assert_eq!(
+        SourceText::restore_idle_prefix(model, &mut receiving, ids, Some(scope), &cancel).unwrap(),
+        0
+    );
+    assert_eq!(receiving.session.binding(), base);
+    drop(hold);
+    assert_eq!(host(), before);
+    assert_eq!(
+        with_cache(model, |c| (
+            c.placement.restores,
+            c.placement.ssd_restores,
+            c.placement.ssd_failures
+        )),
+        (counters.0, counters.1, counters.2 + 1)
+    );
+    assert_eq!(
+        SourceText::restore_idle_prefix(model, &mut receiving, ids, Some(scope), &cancel).unwrap(),
+        short
+    );
+    assert_eq!(receiving.session.binding().frontier(), short as u64);
+    with_cache(model, |c| c.cache.clear());
+    drop(receiving);
+    eprintln!(
+        "HIP_TIER_COMPETING_GUARDS_PASS foreign_ram_refused=true capacity_fallback=true pristine=true retry=true"
+    );
+}
+
 /// Controlled competing-frontier witness. In the SSD arm both exact
 /// semantic roots exist; the shorter-only arms omit the longer entry.
 pub(in crate::builtins::text::qwen_source) async fn competing_restore(
@@ -571,6 +655,7 @@ pub(in crate::builtins::text::qwen_source) async fn competing_restore(
     let key = PrefixCompatibility::new(resident.state_identity().unwrap(), scope);
     with_cache(model, |c| c.cache.clear());
     let has_resident = shorter.as_ref().is_some_and(|p| p.resident().is_some());
+    let has_host = matches!(shorter.as_ref(), Some(TextPrefixPayload::Host(_)));
     if let Some(shorter) = shorter {
         insert(model, key, &ids[..short], Arc::new(shorter));
     }
@@ -596,6 +681,7 @@ pub(in crate::builtins::text::qwen_source) async fn competing_restore(
     let mut receiving = state(resident.session().await.unwrap());
     let cancel = AtomicBool::new(false);
     let disk_restores = with_cache(model, |c| c.placement.ssd_restores);
+    let ram_restores = with_cache(model, |c| c.placement.restores);
     let start = std::time::Instant::now();
     let restored =
         SourceText::restore_idle_prefix(model, &mut receiving, ids, Some(scope), &cancel).unwrap();
@@ -608,6 +694,10 @@ pub(in crate::builtins::text::qwen_source) async fn competing_restore(
     assert_eq!(
         with_cache(model, |c| c.placement.ssd_restores),
         disk_restores + u64::from(disk.is_some_and(|d| d.frontier() == expect_frontier))
+    );
+    assert_eq!(
+        with_cache(model, |c| c.placement.restores),
+        ram_restores + u64::from(has_host && expect_frontier == short)
     );
     with_cache(model, |c| c.cache.clear());
     (receiving.session, elapsed)
