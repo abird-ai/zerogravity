@@ -11,10 +11,10 @@ Updated: 13 December 2026.
 PS-F1/F2/F3 are accepted. Linux x86-64 ROCm first, CUDA next, Vulkan
 then optional compiled providers. Current owner-selected lane is
 prefix reuse and retention; the kernel campaign is parked at
-`6a0bf4eb` until resumed. H4 heterogeneous pressure/size-aware idle
-placement is accepted in measured small-model ROCm scopes. Next
-measure recompute-value replacement in serving and memory, retaining
-the original cold pressure default. Broader policy/parity remains open.
+`6a0bf4eb` until resumed. H5 explicit resident-only recompute-value
+retention is accepted in measured small-model ROCm scopes. Next
+measure frequency/admission and scan resistance in serving and memory.
+Original defaults and broader policy/parity remain open.
 
 Active entries are in delivery order within their priority; correctness
 and common-authority prerequisites apply to the affected consumer.
@@ -24,7 +24,7 @@ additional desktop feature parity. No new P0 incident or owner assignment.
 
 ## Active
 
-- [~] P1 serving-and-speculation — @pvl — **selected now:** practical cache and feasible size-aware placement accepted; recompute-value and broader policy qualification — [TODO](serving-and-speculation/TODO.md#deferred-prefix-reuse-and-cache-retention)
+- [~] P1 serving-and-speculation — @pvl — **selected now:** practical cache, feasible placement and opt-in recompute accepted; frequency/admission and scan resistance — [TODO](serving-and-speculation/TODO.md#deferred-prefix-reuse-and-cache-retention)
 - [~] P1 memory-and-streaming — @pvl — physical backing and tier policy consumer; elastic/resident/streamed expansion stays open — [TODO](memory-and-streaming/TODO.md)
 - [~] P1 numerics-and-context — @pvl — exact and declared native source correctness, context/replay/independent-reference prerequisites for affected consumers — [TODO](numerics-and-context/TODO.md)
 - [~] P1 cpu-gpu-optimization — @pvl — kernel campaign parked; resume ROCm→CUDA→Vulkan measured parity; preserve useful negative alternatives — [TODO](cpu-gpu-optimization/TODO.md)

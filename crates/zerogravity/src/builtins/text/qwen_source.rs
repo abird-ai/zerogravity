@@ -62,6 +62,15 @@ impl QwenServingProfile {
         self.prefix_retention
             .validate()
             .map_err(ServiceError::inference)?;
+        if self.prefix_retention.policy == Some(crate::models::PrefixCachePolicy::Recompute)
+            && self.projection_arithmetic != crate::models::ProjectionArithmetic::Reference64
+        {
+            return Err(ServiceError::new(
+                400,
+                "prefix_recompute_unsupported",
+                "recompute prefix retention requires explicit resident Reference64",
+            ));
+        }
         if self.prefix_retention.host_mib != 0
             && self.projection_arithmetic != crate::models::ProjectionArithmetic::Reference64
         {

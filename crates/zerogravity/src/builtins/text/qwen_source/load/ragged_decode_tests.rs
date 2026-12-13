@@ -1067,8 +1067,19 @@ async fn qualify_heterogeneous_prefix_pressure(
     for shared in [false, true] {
         let mut initial_pool = None;
         let mut active_logits = None;
-        for singleton in [false, true] {
+        for (recompute, singleton) in [(false, false), (false, true), (true, shared)] {
             assert!(cache.is_empty());
+            let bounds = cache.snapshot();
+            *cache = TextPrefixCache::with_policy(
+                bounds.max_entries,
+                bounds.max_weight,
+                if recompute {
+                    crate::models::PrefixCachePolicy::Recompute
+                } else {
+                    crate::models::PrefixCachePolicy::Lru
+                },
+            )
+            .unwrap();
             let mut active = model.session().await.unwrap();
             advance(&mut active, plan, ids, 127).await;
             let key = PrefixCompatibility::new(
@@ -1155,16 +1166,25 @@ async fn qualify_heterogeneous_prefix_pressure(
                     .collect::<Vec<_>>();
                 model.prefix_pressure_victims(&candidates, &spans).unwrap()
             };
+            let expected_victims = if recompute && shared {
+                vec![4]
+            } else {
+                vec![1, 2]
+            };
+            assert_eq!(
+                super::super::execute::resident_prefix_victims(cache, model, &spans).unwrap(),
+                expected_victims
+            );
+            let pinned = cache.lookup(&key, &histories[2].0[..320]).unwrap();
+            assert!(select_singleton(cache).is_empty());
             assert_eq!(
                 super::super::execute::resident_prefix_victims(cache, model, &spans).unwrap(),
                 vec![1, 2]
             );
-            let pinned = cache.lookup(&key, &histories[2].0[..320]).unwrap();
-            assert!(select_singleton(cache).is_empty());
             drop(pinned);
             let alternative = select_singleton(cache);
             assert_eq!(alternative, vec![4]);
-            if singleton {
+            if singleton && !recompute {
                 cache.evict_indices(&alternative).unwrap();
                 assert!(model.prefix_pool_fits(&spans).unwrap());
             } else {
@@ -1194,12 +1214,15 @@ async fn qualify_heterogeneous_prefix_pressure(
             // a shared surviving 128-token frontier avoids that replay.
             let mut replayed = 0;
             let mut replay_ms = 0.0;
+            let mut restore_ms = 0.0;
             for (&(history, frontier), expected) in histories.iter().zip(&references) {
                 let mut session = model.session().await.unwrap();
                 if let Some(hit) = cache.lookup(&key, &history[..frontier]) {
+                    let started = std::time::Instant::now();
                     session
                         .fork_shared_prefix(hit.payload.resident().unwrap())
                         .unwrap();
+                    restore_ms += started.elapsed().as_secs_f64() * 1000.0;
                     assert_eq!(session.binding().frontier(), hit.frontier as u64);
                 }
                 let started = std::time::Instant::now();
@@ -1223,7 +1246,7 @@ async fn qualify_heterogeneous_prefix_pressure(
             assert_eq!(retired.allocated_pages, retired.idle_pages);
             assert_eq!(retired.vector_allocated_sets, retired.vector_idle_sets);
             eprintln!(
-                "HIP_PREFIX_HETEROGENEOUS_PRESSURE_PASS shared={shared} singleton={singleton} victims={} pages={pages} vectors={vectors} reusable_bytes={bytes} replayed={replayed} replay_ms={replay_ms:.3} exact_logits=4 all_domains=exact pinned_refusal=true final_idle=true",
+                "HIP_PREFIX_HETEROGENEOUS_PRESSURE_PASS shared={shared} recompute={recompute} singleton={singleton} victims={} pages={pages} vectors={vectors} reusable_bytes={bytes} replayed={replayed} replay_ms={replay_ms:.3} restore_ms={restore_ms:.3} exact_logits=4 all_domains=exact pinned_refusal=true final_idle=true",
                 if singleton { 1 } else { 2 },
             );
         }
@@ -2281,6 +2304,13 @@ fn native_hip_reference64_ssd_placement_guards() {
     qualify_reference64(Reference64Check::SsdPlacement);
 }
 
+#[cfg(feature = "qwen35-hip-checkpoint-qualification")]
+#[test]
+#[ignore = "approved original HIP Reference64; recompute pressure and surviving checkpoints"]
+fn native_hip_reference64_recompute_pressure() {
+    qualify_reference64(Reference64Check::RecomputePressure);
+}
+
 #[test]
 #[ignore = "approved original HIP Reference64; competing compatible local prefix restore costs"]
 fn native_hip_reference64_competing_tier_frontiers() {
@@ -2311,6 +2341,8 @@ enum Reference64Check {
     RamPlacement,
     SsdPlacement,
     CompetingFrontiers,
+    #[cfg(feature = "qwen35-hip-checkpoint-qualification")]
+    RecomputePressure,
     #[cfg(feature = "qwen35-hip-checkpoint-qualification")]
     RamPoolTrim,
     #[cfg(feature = "qwen35-hip-checkpoint-qualification")]
@@ -2569,6 +2601,11 @@ fn qualify_reference64(check: Reference64Check) {
                 qualify_competing_tiers(&model, &parts, &host, &ids).await;
                 return;
             }
+            #[cfg(feature = "qwen35-hip-checkpoint-qualification")]
+            if check == Reference64Check::RecomputePressure {
+                qualify_reference64_recompute_pressure(&model, plan, &ids).await;
+                return;
+            }
             if check == Reference64Check::Branch {
                 let corpus: serde_json::Value = serde_json::from_slice(
                     &std::fs::read(std::env::var("ZG_BRANCH_CORPUS").unwrap()).unwrap(),
@@ -2777,6 +2814,169 @@ async fn reference64_finish(
 ) -> (Domains, Vec<u32>) {
     let logits = reference64_logits(session, plan, tokens).await;
     (domains(session, tokens.len(), plan).await, logits)
+}
+
+#[cfg(feature = "qwen35-hip-checkpoint-qualification")]
+async fn qualify_reference64_recompute_pressure(
+    model: &Arc<ResidentTextModel>,
+    plan: &QwenForwardPlan,
+    ids: &[u32],
+) {
+    use zerogravity_engine::state_cache::{
+        PrefixCachePolicy, PrefixCompatibility, PrefixSharingScope,
+    };
+    let _storage = plan
+        .source()
+        .reserve_workspace(
+            TextPrefixCache::storage_bytes(8, 9 * plan.context_capacity_tokens()).unwrap(),
+        )
+        .unwrap();
+    let scope = PrefixSharingScope::fresh().unwrap();
+    let key = PrefixCompatibility::new(model.state_identity().unwrap(), scope);
+    let histories = [&ids[..145], &ids[300..637]];
+    assert_ne!(histories[0][..64], histories[1][..64]);
+    let mut expected = None;
+    for policy in [PrefixCachePolicy::Lru, PrefixCachePolicy::Recompute] {
+        let mut cache =
+            TextPrefixCache::with_policy(8, 8 * plan.context_capacity_tokens(), policy).unwrap();
+        let mut references = Vec::new();
+        for (history, target) in histories.into_iter().zip([128, 320]) {
+            let mut producer = model.session().await.unwrap();
+            if target == 320 {
+                reference64_state_only_until(&mut producer, plan, history, 256).await;
+                cache
+                    .insert(
+                        key,
+                        Arc::from(&history[..256]),
+                        Arc::new(TextPrefixPayload::Resident(producer.snapshot().unwrap())),
+                        256,
+                    )
+                    .unwrap();
+            }
+            reference64_state_only_until(&mut producer, plan, history, target).await;
+            cache
+                .insert(
+                    key,
+                    Arc::from(&history[..target]),
+                    Arc::new(TextPrefixPayload::Resident(producer.snapshot().unwrap())),
+                    target,
+                )
+                .unwrap();
+            references.push(reference64_finish(&mut producer, plan, history).await);
+        }
+        let mut incoming = model.session().await.unwrap();
+        let call = plan
+            .bind_invocation(
+                InvocationPhase::Prefill,
+                0,
+                Arc::from(&ids[700..764]),
+                false,
+            )
+            .unwrap();
+        let pool = model.paged_pool_snapshot().unwrap().unwrap();
+        let available = pool.max_vector_sets - (pool.vector_allocated_sets - pool.vector_idle_sets);
+        let mut held = Vec::new();
+        for _ in 0..available {
+            let session = model.session().await.unwrap();
+            held.push(session.snapshot().unwrap());
+        }
+        let full = model.paged_pool_snapshot().unwrap().unwrap();
+        assert_eq!(full.vector_idle_sets, 0);
+        assert_eq!(full.vector_allocated_sets, full.max_vector_sets);
+        assert!(matches!(
+            incoming
+                .prepare(
+                    call.bound_invocation(),
+                    InvocationPhase::Prefill,
+                    ResidentOutput::StateOnly,
+                    None
+                )
+                .await
+                .unwrap(),
+            ResidentTextPreparation::Capacity
+        ));
+        let spans = [(0, 64)];
+        let expected_index = if policy == PrefixCachePolicy::Recompute {
+            2
+        } else {
+            0
+        };
+        assert_eq!(
+            super::super::execute::resident_prefix_victims(&cache, model, &spans).unwrap(),
+            vec![expected_index]
+        );
+        let pinned = cache.lookup(&key, &histories[1][..320]).unwrap();
+        assert_eq!(
+            super::super::execute::resident_prefix_victims(&cache, model, &spans).unwrap(),
+            vec![0]
+        );
+        drop(pinned);
+        assert!(super::super::execute::reclaim_prefix_slots(&mut cache, model, &spans).unwrap());
+        let after = model.paged_pool_snapshot().unwrap().unwrap();
+        assert_eq!(after.vector_idle_sets, 1);
+        assert_eq!(after.vector_allocated_sets, full.vector_allocated_sets);
+        let ResidentTextPreparation::Ready(pending) = incoming
+            .prepare(
+                call.bound_invocation(),
+                InvocationPhase::Prefill,
+                ResidentOutput::StateOnly,
+                None,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("recompute pressure retry refused")
+        };
+        assert!(matches!(
+            incoming.commit(pending).unwrap(),
+            ResidentTextPublication::Committed(_)
+        ));
+        let state = domains(&incoming, 64, plan).await;
+        if let Some(original) = &expected {
+            assert_eq!(&state, original);
+        } else {
+            expected = Some(state);
+        }
+        drop((incoming, held));
+        let mut replayed = 0;
+        let mut replay_ms = 0.0;
+        let mut restore_ms = 0.0;
+        for (history, original) in histories.into_iter().zip(references) {
+            let mut session = model.session().await.unwrap();
+            let frontier = (history.len() - 1) / 64 * 64;
+            if let Some(hit) = cache.lookup(&key, &history[..frontier]) {
+                let started = std::time::Instant::now();
+                session
+                    .fork_shared_prefix(hit.payload.resident().unwrap())
+                    .unwrap();
+                restore_ms += started.elapsed().as_secs_f64() * 1000.0;
+            }
+            replayed += frontier - session.binding().frontier() as usize;
+            let started = std::time::Instant::now();
+            reference64_state_only_until(&mut session, plan, history, frontier).await;
+            replay_ms += started.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(
+                reference64_finish(&mut session, plan, history).await,
+                original
+            );
+        }
+        assert_eq!(
+            replayed,
+            if policy == PrefixCachePolicy::Recompute {
+                64
+            } else {
+                128
+            }
+        );
+        cache.clear();
+        let retired = model.paged_pool_snapshot().unwrap().unwrap();
+        assert_eq!(retired.allocated_pages, retired.idle_pages);
+        assert_eq!(retired.vector_allocated_sets, retired.vector_idle_sets);
+        eprintln!(
+            "HIP_REFERENCE64_RECOMPUTE_PRESSURE_PASS policy={} victim={expected_index} replayed={replayed} replay_ms={replay_ms:.3} restore_ms={restore_ms:.3} vectors=1 full_domains=exact logits=exact pinned_refusal=true final_idle=true",
+            policy.as_str()
+        );
+    }
 }
 
 /// Real original roots and full vocabulary readout after a divergent suffix.

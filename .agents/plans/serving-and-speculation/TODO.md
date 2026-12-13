@@ -4,8 +4,8 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-Current selected work is recompute-value replacement after H4; kernel
-optimization remains parked. Follow the ordered retention checklist.
+Current selected work is frequency/admission and scan resistance after H5;
+kernel optimization remains parked. Follow the ordered retention checklist.
 
 
 <a id="current-priority--correctness-and-hardware-native-throughput"></a>
@@ -970,11 +970,15 @@ Retain the original failing generated-history comparison and
   same work, occupied pages3168→2412, extra host/SSD charge and <1%
   single-trace wall cost. Both physical guards and all13 gates pass.
   No default, pressure-policy or kernel change.
-- [ ] Next measured recompute-value-aware replacement at equal actual
-  capacity, accounting for the best surviving compatible frontier,
-  actual reusable vector/page bytes, replay/restore cost and recency.
-  Retain cold controls, original fit/retry/ownership; qualify a simple
-  candidate only where measured useful. Broader per-tier policies open.
+- [x] [H5 bounded resident recompute-value retention](../memory-and-streaming/evidence/ROCM_RECOMPUTE_RETENTION_2026-12-13.md).
+  Explicit Reference64 resident-only policy; original defaults. Actual
+  group fit/retry, independent/shared/vector replay254/192/64, exact
+  logits/state. Both models84/84 exact, saves23488 steps vs LRU;
+  peak4704→5376 pages. Hot F2/F3 lose LRU hits. All13 gates pass.
+- [ ] Next measured frequency/admission/aging and scan resistance:
+  protect short-hot reuse without sacrificing long-history value.
+  Keep cold/recompute controls, actual ownership/fit/retry, exact
+  outputs and measured occupancy. Broader per-tier costs remain open.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.

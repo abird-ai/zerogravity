@@ -1,7 +1,7 @@
 # Current performance baseline
 
-Reconciled 13 December 2026, latest accepted runtime: H4 feasible
-idle SSD placement, descended from `e7c448e5`.
+Reconciled 13 December 2026, latest accepted runtime: H5 bounded
+resident recompute-value retention, descended from `5369f57e`.
 This is the measured-result entrance, not a second handoff or priority
 queue. See the [current handoff](CURRENT_HANDOFF.md) and
 [full plan](../plans/FULL_IMPLEMENTATION_PLAN.md).
@@ -10,7 +10,22 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 Original BF16 Qwen3.5 0.8B/2B; exact scoped Reference64 canonical
 prefill and opt-in local tiers. Kernel campaign remains parked
-(`6a0bf4eb`). [H4 measured placement and pressure report](../plans/memory-and-streaming/evidence/ROCM_SIZE_AWARE_PLACEMENT_2026-12-13.md):
+(`6a0bf4eb`). [H5 measured recompute policy](../plans/memory-and-streaming/evidence/ROCM_RECOMPUTE_RETENTION_2026-12-13.md):
+
+| Model | FIFO/LRU/recompute steps | LRU/recompute wall | Final A LRU/recompute TTFT |
+|---|---:|---:|---:|
+|0.8B|109253/92869/69381|65.257/55.181s|8029.073/51.103ms|
+|2B|109007/92623/69135|110.833/94.052s|12513.327/57.547ms|
+
+Resident-only Reference64, same six entries and admitted capacity;
+84/84 exact policy comparisons,126 requests/six lifetimes. Both models
+save23488 steps vs LRU; peak occupied4704→5376 pages, no VRAM release
+claim. Actual independent/shared/vector pressure replay254→254,
+254→192,128→64. Short-hot F2/F3 regress: LRU hits become misses.
+Keep explicit recompute, unchanged default; next frequency/admission
+and scan resistance. All physical and13 workspace phases pass.
+
+Prior [H4 measured placement and pressure report](../plans/memory-and-streaming/evidence/ROCM_SIZE_AWARE_PLACEMENT_2026-12-13.md):
 
 | Model | Mixed FIFO/LRU steps | Long revisit FIFO/LRU TTFT | Feasible spill trace wall old/new |
 | --- | ---: | ---: | ---: |
@@ -26,8 +41,6 @@ at equal six entries/work and budgets (94.5MiB available capacity);
 host44613632→121874432B, SSD0→22216704B. Single-trace wall +0.86%/+0.34%;
 not freed VRAM, net UMA saving or throughput gain. Both physical
 guards and all13 final-source workspace phases pass.
-Next: measured recompute-value replacement with surviving compatible
-frontiers and actual backing fit.
 
 Prior H3e conservative idle restore qualification:
 

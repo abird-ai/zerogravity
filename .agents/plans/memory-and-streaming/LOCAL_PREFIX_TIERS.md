@@ -451,16 +451,21 @@ one additional spill/disk restore, <1% single-trace wall cost. Both
 physical guards and all13 workspace phases pass. Not a VRAM release,
 net UMA saving or general replacement/default change.
 
-### Next — measured recompute-value replacement
+### H5 — bounded recompute-value retention, 13 Dec
 
-Use bounded existing sufficient-victim groups, actual marginal
-replay from the best surviving compatible canonical frontier, physical
-unique backing, recency and measured restore/recompute economics.
-Compare cold LRU/FIFO and the candidate at equal actual limits on
-independent, shared and mixed histories with real pressure and reuse.
-Keep original prelaunch Capacity-only retry, actual retirement/reobserve,
-all-state/logit exactness, live/pinned/expiry/cancel/owner guards.
-No new index, allocator or scoring framework; qualify a simple bounded
-policy only where useful. Further frequency, admission/scan resistance,
-adaptive per-tier policy, broader model/context and parked continuation
-remain distinct open work.
+[Measured result](evidence/ROCM_RECOMPUTE_RETENTION_2026-12-13.md).
+Explicit resident-only Reference64 policy uses surviving compatible
+frontiers and bounded sufficient victims; real independent/shared/
+vector replay254→254,254→192,128→64. Original fit/retry/retirement.
+Both models84/84 exact,23488 fewer steps vs LRU with peak occupied
+4704→5376 pages. No net memory saving. Short-hot scan misses expose
+one-revisit limitation; keep original defaults. All13 gates passed.
+
+### Next — frequency/admission and scan resistance
+
+Use actual H5 mixed and scan trace, plus practical hot-short and
+long-history controls, at equal admitted capacity. Qualify a simple
+bounded mechanism only on measured useful work/TTFT, actual fit,
+occupancy and exact outputs. Keep pinned/expiry/cancel/owner guards.
+Separate tier restore cost, broader placement and parked continuations
+remain open; no new allocator or index.

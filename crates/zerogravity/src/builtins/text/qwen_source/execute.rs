@@ -251,6 +251,13 @@ pub(super) fn resident_prefix_victims(
             }
         })
         .collect::<Vec<_>>();
+    if cache.policy() == crate::models::PrefixCachePolicy::Recompute
+        && cache.payloads().all(|payload| payload.resident().is_some())
+        && let Some(costs) = cache.replay_costs()
+    {
+        return resident
+            .prefix_pressure_victims_by_cost(&snapshots, spans, |mask| costs.lost_units(mask));
+    }
     resident.prefix_pressure_victims(&snapshots, spans)
 }
 

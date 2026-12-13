@@ -1086,6 +1086,24 @@ mod tests {
                 .code,
             "projection_arithmetic_unsupported"
         );
+        let recompute = QwenServingProfile {
+            prefix_retention: crate::models::PrefixRetention {
+                policy: Some(crate::models::PrefixCachePolicy::Recompute),
+                ..Default::default()
+            },
+            ..profile
+        };
+        assert!(recompute.validate_base().is_ok());
+        assert_eq!(
+            QwenServingProfile {
+                projection_arithmetic: ProjectionArithmetic::Auto,
+                ..recompute
+            }
+            .validate_base()
+            .unwrap_err()
+            .code,
+            "prefix_recompute_unsupported"
+        );
         for bad in [
             QwenServingProfile {
                 active: 4,

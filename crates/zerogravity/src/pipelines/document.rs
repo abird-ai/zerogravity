@@ -352,11 +352,13 @@ fn auto_prefix_policy<'de, D: serde::Deserializer<'de>>(
         Auto,
         Fifo,
         Lru,
+        Recompute,
     }
     Ok(match Option::<Choice>::deserialize(deserializer)? {
         None | Some(Choice::Auto) => None,
         Some(Choice::Fifo) => Some(crate::models::PrefixCachePolicy::Fifo),
         Some(Choice::Lru) => Some(crate::models::PrefixCachePolicy::Lru),
+        Some(Choice::Recompute) => Some(crate::models::PrefixCachePolicy::Recompute),
     })
 }
 

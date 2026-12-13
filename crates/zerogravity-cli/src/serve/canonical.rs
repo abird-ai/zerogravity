@@ -182,7 +182,12 @@ impl Invocation {
                         "auto" => None,
                         "fifo" => Some(PrefixCachePolicy::Fifo),
                         "lru" => Some(PrefixCachePolicy::Lru),
-                        _ => return Err(invalid("prefix cache policy must be auto, fifo or lru")),
+                        "recompute" => Some(PrefixCachePolicy::Recompute),
+                        _ => {
+                            return Err(invalid(
+                                "prefix cache policy must be auto, fifo, lru or recompute",
+                            ));
+                        }
                     });
                     p.canonical = true;
                 }

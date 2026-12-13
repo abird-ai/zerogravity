@@ -4,8 +4,8 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-Current selected work is recompute-value replacement after H4; kernel
-optimization remains parked. Follow the ordered retention checklist.
+Current selected work is frequency/admission and scan resistance after H5;
+kernel optimization remains parked. Follow the ordered retention checklist.
 
 Provenance commit: `6d74f76`.
 Scope: P03/P05/P07/P10/P12/P16.
@@ -86,8 +86,13 @@ mixed26/26 exact, LRU saves16384 steps both models; eight real pressure
 arms reject unconditional fewest-victim policy. Feasible single-spill
 selection20/20 exact, both guards, all13 gate phases. Occupied pages
 3168→2412, +94.5MiB available page capacity, more RAM/disk charge,
-not freed VRAM or net UMA. Next recompute-value replacement under
-actual fit with surviving compatible frontiers; serving owns order.
+not freed VRAM or net UMA.
+[H5](evidence/ROCM_RECOMPUTE_RETENTION_2026-12-13.md):
+opt-in resident-only recompute, actual sufficient-group fit and
+surviving-prefix cost. Both models84/84 exact,23488 fewer steps vs
+LRU, peak occupied4704→5376 pages; short-hot scan misses retained as
+negative evidence. Original default and tier policies unchanged.
+Next frequency/admission/scan resistance; serving owns order.
 
 ### Elastic context and residency — 28 Nov
 

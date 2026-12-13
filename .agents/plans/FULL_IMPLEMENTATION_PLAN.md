@@ -174,20 +174,23 @@ restore; no change to default or kernel selection.
 completes equal-capacity heterogeneous LRU/FIFO and physical victim
 comparisons, and accepts feasible single-spill idle SSD placement.
 No general fewest-victim or size-aware replacement policy is selected.
+[H5](memory-and-streaming/evidence/ROCM_RECOMPUTE_RETENTION_2026-12-13.md)
+adds explicit resident-only recompute-value replacement, with actual
+surviving-compatible loss and original physical fit. Mixed/scan work
+improves on both models; short-hot misses and larger occupancy remain.
+Original defaults stay unchanged.
 
 Deliver next in this order, retaining exact scope and separate policy
 and physical mechanisms:
 
-1. Measure recompute-value-aware replacement with the best surviving
-   compatible frontier, actual replay/restore cost, and recency.
-   Compare real work, TTFT, occupancy and exact results against cold
-   LRU/FIFO controls at equal actual capacity.
-2. Qualify bounded size/reclaimable-byte/value replacement only where
-   measured benefit and original physical fit support it. Reuse existing
-   subset gains and admission; no speculative credit or new index.
-3. Frequency, admission, scan resistance, adaptive independent GPU/
-   RAM/SSD policies where measured. Keep simple controls and separate
-   admission, expiry, replacement, placement, restore and safety.
+1. Measure frequency, aging, admission and scan resistance against
+   FIFO/LRU/recompute controls, particularly the H5 short-hot losses.
+   Compare actual executed work, TTFT, occupancy and exact results.
+2. Qualify bounded useful policies with original ownership/physical
+   fit; reuse existing cache and subset gains, no speculative credit.
+3. Independent GPU/RAM/SSD cost/value, size-aware and adaptive
+   policies where measured. Keep admission, expiry, replacement,
+   placement, restore and safety separate.
 4. Broader prefix/index/scheduling and policy evaluation only as a
    concrete gap requires it; 27B, wider contexts/concurrency, backends,
    cached-vLLM comparison and original quality/lifetime qualification.
