@@ -381,8 +381,10 @@ When applying externally prepared source bytes, ensure modification times are
 fresh enough that Cargo cannot reuse stale build products; unchanged bytes may
 need a narrow timestamp refresh before rerunning the same affected checks.
 
-The root README is user-authored: leave its bytes unchanged. The local
-Renoir/gfx90c AMD launch hold remains. Use subagents for independent
+The root README is user-authored. Leave it unchanged unless the user
+explicitly requests or approves edits.
+
+The local Renoir/gfx90c AMD launch hold remains. Use subagents for independent
 implementation/review/test work; the main agent coordinates, reconciles,
 decides and merges. Preserve unrelated user work.
 

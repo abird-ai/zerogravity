@@ -14,8 +14,23 @@ One native runtime. From local models to distributed fleets.
 
 ## Quick start
 
-Use the `zerogravity` executable on your PATH. The first prebuilt release is
-pending; [install from source](docs/DEVELOPMENT.md#install-the-cli) for now.
+### Install
+
+**Linux / macOS**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/abird-ai/zerogravity/main/install.sh | sh
+```
+
+**Windows PowerShell**
+
+```powershell
+irm https://raw.githubusercontent.com/abird-ai/zerogravity/main/install.ps1 | iex
+```
+
+`dev` (default) · `main` (stable) · [version or commit SHA](docs/DEVELOPMENT.md#release-installers) — `| sh -s -- <ref>` or `.\install.ps1 <ref>`
+
+### Run
 
 Run a local **Qwen3.5 0.8B or 2B GGUF** with its matching `config.json` and
 `tokenizer.json` alongside it:
