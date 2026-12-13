@@ -152,6 +152,7 @@ impl Fixture {
             )
             .unwrap(),
             group: 0,
+            context: GPU_CAPACITY,
             hidden_width: source.geometry().hidden_size as usize,
             vocabulary_size: source.geometry().vocab_size,
             cohort_width,

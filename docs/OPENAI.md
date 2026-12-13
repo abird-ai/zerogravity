@@ -15,6 +15,21 @@ For an already available compatible GGUF:
 zerogravity serve --model local=./model.gguf --listen 127.0.0.1:8000
 ```
 
+For Qwen3.5 0.8B Q8_0 on Linux ROCm, keep the matching original
+`config.json` and `tokenizer.json` next to the GGUF. For example:
+
+```sh
+zerogravity serve --model local=./Qwen3.5-0.8B-Q8_0.gguf \
+  --backend rocm --source-profile gguf --workers 1 --active-per-worker 1 \
+  --max-context 512 --max-output 128 --provider-mib 4096 --device-mib 6144 \
+  --host-mib 6144 --no-prefix-cache
+```
+
+This resident GPU GGUF route requires a 512-token context, including
+room for output. Tested on gfx1151 with Q8_0 and mixed Q4_0 with a
+Q8_0 embedding and tied head. This does not enable general GPU `run`
+or Q4_K_M serving.
+
 The same runtime can be embedded through the Rust SDK's
 `Runtime::server()` / `serving::ServerBuilder`. The CLI, SDK and local
 control UI share the original model and resource owners. Cold

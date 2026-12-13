@@ -1114,6 +1114,14 @@ impl ResidentModel {
         validate_provider(&device)?;
         let native_batch = matches!(device, Device::Cuda(_));
         let plan = plan.into();
+        if !crate::resident_program::supported_prefix_capacity(
+            plan.prefix_capacity(),
+            matches!(device, Device::Hip(_)),
+        ) {
+            return Err(Error::Unsupported(
+                "resident context for selected device".into(),
+            ));
+        }
         let (capacity, vocab, preflight) = preflight_profile(model.as_ref(), &plan)?;
         if preflight.source != model.source_identity() {
             return Err(Error::State("resident preflight source mismatch".into()));

@@ -2,7 +2,7 @@
 
 Author: Project owner
 Owner: @pvl
-Updated: 13 December 2026
+Updated: 14 December 2026
 
 **One execution fabric. Native models first. Mature operators wherever
 possible. Compiled execution where it earns its place.**
@@ -172,8 +172,10 @@ binding; activation layouts are not extra weight types.
 runs full CPU diagnostics with BF16 exceptions. Continue
 [model execution](model-execution/TODO.md#quantized-execution--13-dec)
 with independent quality, product eligibility and backend qualification.
-No automatic lossy conversion or assigned GPU route. Separate parity
-campaign remains parked.
+[Resident HIP GGUF](model-execution/evidence/ROCM_RESIDENT_GGUF_2026-12-14.md) serves Qwen3.5
+0.8B Q8_0 and mixed Q4_0 on X2. Follow the [optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b)
+for Q4_K_M and Qwen4-35B-A3B. No automatic lossy conversion; the
+separate kernel campaign remains parked.
 
 ### 3a. Prefix and retention lane
 

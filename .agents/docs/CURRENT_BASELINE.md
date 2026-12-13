@@ -1,10 +1,21 @@
 # Current performance baseline
 
-Reconciled 13 December 2026. Native HIP prefix baseline: H8g
+Reconciled 14 December 2026. Native HIP prefix baseline: H8g
 direct export screen vs H8f `9c8046eb`.
 This is the measured-result entrance, not a second handoff or priority
 queue. See the [current handoff](CURRENT_HANDOFF.md) and
 [full plan](../plans/FULL_IMPLEMENTATION_PLAN.md).
+
+## Resident GGUF on X2
+
+[Qwen3.5 0.8B, gfx1151](../plans/model-execution/evidence/ROCM_RESIDENT_GGUF_2026-12-14.md):
+uncached C1 after the GDN fix: Short median 10.674 s Q8_0, 9.893 s
+mixed Q4_0. Diagnostic 2304-capacity Everyday/Standard 53.936/108.157 s
+Q8_0 and 51.918/103.499 s mixed. All 1,369 generated IDs including
+warmups matched CPU. Ordinary GPU GGUF stays at 512.
+Before the fix, staged → fused activation preparation reduced elapsed
+7.8–10.8% on four Everyday/Standard pairs; no corrected staged retiming.
+Same-file llama.cpp HIP is much faster; independent continuations differ.
 
 ## Dynamic FP8 CPU diagnostic
 

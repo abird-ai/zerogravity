@@ -9,6 +9,27 @@ recurrence and device holds remain in force.
 
 ## Quantized execution — 13 Dec
 
+- [x] [X2 resident Q8_0 and mixed Q4_0](evidence/ROCM_RESIDENT_GGUF_2026-12-14.md):
+  original Qwen3.5 0.8B GGUFs, device activation fusion, wide KV
+  transport, short logits/state and uncached Everyday/Standard diagnostics.
+- [x] Trace Q8_0 Standard CPU vs HIP: GDN update at input 588 rounded
+  twice. Shared exact fused arithmetic restored all logits and state
+  at 129 sampled positions through the previously divergent output 64.
+  Corrected HIP vs ReferenceV1 CPU: 22/22 responses, 1,369/1,369 IDs;
+  both original sources and healthy/unknown retirement checks passed.
+  Same-input llama.cpp CPU: ReferenceV1 62/64 Standard decisions;
+  diagnostic Log1p matched all 66 complete vocabularies bit for bit.
+- [ ] Wider product contexts: keep ordinary GGUF at 512 pending full
+  upper-bound prompts, more sources and independent quality checks.
+  Qualification-only HIP buffers reach 4096; this is not prompt coverage.
+- [ ] [Q4_K_M on ROCm](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
+  bind Q4_K and Q5_K without changing existing Q6_K/Q8_0 numerics.
+  Verified [0.8B source](evidence/CPU_QWEN_K_BLOCKS_Q8_AND_FP8_2026-12-13.md):
+  98 Q4_K; Q5_K on all 18 QKV and 18 SSM output weights; Q6_K on the
+  tied embedding/head, 12 FFN down and four V; Q8_0 on 36 SSM alpha/beta.
+  Reuse signed Q8_K preparation, not Q4_1's Q8_1 sum. Budget both factors
+  (14,090,240 bytes if retaining two F32s per Q4_K/Q5_K block).
+
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.
   Eight derived Qwen diagnostics: same-input projections exact,

@@ -53,6 +53,7 @@ struct Model {
     cache_snapshot: Option<String>,
     tokenizer: Arc<dyn TextTokenizer>,
     group: usize,
+    context: usize,
     hidden_width: usize,
     vocabulary_size: u64,
     cohort_width: usize,
@@ -78,7 +79,7 @@ impl PreparedModel for Model {
         self.tokenizer.clone()
     }
     fn max_context(&self) -> usize {
-        GPU_CAPACITY
+        self.context
     }
     fn max_token_bytes(&self) -> usize {
         self.max_token_bytes
@@ -177,22 +178,19 @@ fn policy(active: usize, cohort_width: usize) -> WorkPolicy {
 }
 fn start(
     models: BTreeMap<String, Arc<Model>>,
-    active: usize,
-    output: usize,
-    cohort_width: usize,
+    profile: GpuProfile,
     host: ServingHost,
-    max_pending: Option<usize>,
 ) -> Result<Router, ServiceError> {
     Router::with_executor::<NativeText>(
         models,
         host,
         WorkerConfig {
             workers: 1,
-            active,
-            context: GPU_CAPACITY,
-            output,
-            max_pending,
-            policy: policy(active, cohort_width),
+            active: profile.active,
+            context: profile.context,
+            output: profile.output,
+            max_pending: profile.max_pending,
+            policy: policy(profile.active, profile.cohort_width),
         },
     )
 }

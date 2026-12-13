@@ -1,7 +1,7 @@
 # Plan queue
 
 Owner: @pvl — serialized integration.
-Updated: 13 December 2026.
+Updated: 14 December 2026.
 
 [Current handoff](../docs/CURRENT_HANDOFF.md) ·
 [Full implementation plan](FULL_IMPLEMENTATION_PLAN.md#delivery-order) ·
@@ -22,11 +22,11 @@ additional desktop feature parity. No new P0 incident or owner assignment.
 
 ## Active
 
-- [~] P1 model-execution — @pvl — **selected now:** all GGML quantizations; separate scales, quality and native consumers after CPU K/IQ/Q support — [TODO](model-execution/TODO.md#quantized-execution--13-dec)
+- [~] P1 model-execution — @pvl — **selected now:** Q4_K_M on ROCm after X2 resident Q8_0 and mixed Q4_0; separate scales and quality open — [TODO](model-execution/TODO.md#quantized-execution--13-dec)
 - [~] P1 serving-and-speculation — @pvl — after H8g: independent tier eviction — [TODO](serving-and-speculation/TODO.md#deferred-prefix-reuse-and-cache-retention)
 - [~] P1 memory-and-streaming — @pvl — physical backing and tier policy consumer; elastic/resident/streamed expansion stays open — [TODO](memory-and-streaming/TODO.md)
 - [~] P1 numerics-and-context — @pvl — exact and declared native source correctness, context/replay/independent-reference prerequisites for affected consumers — [TODO](numerics-and-context/TODO.md)
-- [~] P1 cpu-gpu-optimization — @pvl — kernel campaign parked; resume ROCm→CUDA→Vulkan measured parity; preserve useful negative alternatives — [TODO](cpu-gpu-optimization/TODO.md)
+- [~] P1 cpu-gpu-optimization — @pvl — quantized ROCm then Qwen4-35B-A3B; separate kernel campaign parked — [TODO](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b)
 - [~] P1 pipeline-composition — @pvl — accepted shared foundations; close concrete region/assembly/provider and task consumers — [TODO](pipeline-composition/TODO.md)
 - [ ] P1 programmable-service — @pvl — PS foundations accepted; independent SDK/MCP/attachment/authoring/continuation extensions — [TODO](programmable-service/TODO.md)
 - [~] P1 cli-device-routing — @pvl — maintain native product/control/source/device boundaries; remaining UX and route scopes — [TODO](cli-device-routing/TODO.md)

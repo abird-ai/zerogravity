@@ -1,4 +1,4 @@
-//! Opt-in physical source/one-state/completion probe; no learned-model permit.
+//! Opt-in physical completion probes. Learned GGUF input only in its explicit test.
 #![allow(dead_code)]
 use super::*;
 #[cfg(all(feature = "hip", feature = "hardware-abort-probe"))]
@@ -856,6 +856,61 @@ fn tiny_source_plan_and_shared_reference_are_closed_without_a_device() -> Result
         return Err(Error::State("portable cold fixture host final0".into()));
     }
     Ok(())
+}
+
+#[cfg(all(feature = "hip", target_os = "linux"))]
+#[test]
+#[ignore = "release X2 gfx1151; ZEROGRAVITY_TEST_GGUF with adjacent original config.json"]
+fn physical_hip_gguf_wide_state() -> Result<()> {
+    use zerogravity_model_qwen35::{LoadedQwenModel, QwenDenseCpu};
+
+    assert!(!cfg!(debug_assertions), "release-only physical comparison");
+    let path = std::path::PathBuf::from(std::env::var_os("ZEROGRAVITY_TEST_GGUF").unwrap());
+    let source = LoadedQwenModel::open(&path, &path.with_file_name("config.json"))?;
+    let mut cpu = QwenDenseCpu::from_shared(source.clone())?;
+    // A complete KV plane exceeds a single bounded copy and finite certificate.
+    let plan = source.forward_plan(4096, true, true)?;
+    futures_lite::future::block_on(async {
+        let device = Backend::Hip.device();
+        Backend::Hip.validate(&device)?;
+        let model = ResidentModel::load(device, source, plan, 4 << 30, 6 << 30).await?;
+        let key = model.service.physical_key();
+        let mut session = model.session().await?;
+        let prompt = [1, 7, 11];
+        let read = session.forward(&prompt, false).await?;
+        exact_words(&cpu.prefill_transaction(&prompt)?, &read.logits, "prefill")?;
+        let saved = session.snapshot();
+        queue_cancel(&model)?;
+        let stale = session.prepare(&[17], false).await?;
+        session.restore(&saved)?;
+        let restored = session.binding();
+        assert!(session.commit(stale).is_err());
+        assert_eq!(session.binding(), restored);
+
+        let expected = cpu.forward(17)?;
+        let domains = cpu.snapshot().domain_values();
+        for pass in ["decode", "replay"] {
+            let read = session.forward(&[17], false).await?;
+            exact_words(&expected, &read.logits, pass)?;
+            let actual = session.snapshot().read_domains().await?;
+            assert_eq!(actual.len(), domains.len());
+            for (slot, words) in &domains {
+                let (_, output) = actual.iter().find(|(id, _)| id == slot).unwrap();
+                exact_words(words, output, &format!("{pass} {slot:?}"))?;
+            }
+            session.restore(&saved)?;
+        }
+        drop((saved, session, model));
+        let budget = ResourceArbiter::process_shared().snapshot(&key)?;
+        assert_eq!(budget.reserved, 0);
+        assert!(!budget.fenced);
+        eprintln!(
+            "HIP_GGUF_STATE_PASS logits={} domains={} stale_refused=true replay=true physical_reserved=0",
+            expected.len(),
+            domains.len()
+        );
+        Ok(())
+    })
 }
 
 #[cfg(feature = "hip")]

@@ -663,7 +663,7 @@ impl BatchProgram {
                         );
                     }
                 } else {
-                    dispatches += self.certify(client, &value.handle, value.elements);
+                    dispatches += self.inner.certify(client, &value.handle, value.elements);
                     continue;
                 }
                 dispatches += 1;
@@ -893,57 +893,6 @@ impl BatchProgram {
         self.prepare_state_transports(client, bindings, scatter)?
             .iter()
             .try_fold(0, |count, transport| Ok(count + transport.launch(client)?))
-    }
-
-    fn certify(&self, client: &Client, source: &Handle, elements: usize) -> usize {
-        let mut dispatches = 0;
-        for offset in (0..elements).step_by(crate::program_kernels::MAX_WORD_OPS) {
-            let count = (elements - offset).min(crate::program_kernels::MAX_WORD_OPS);
-            unsafe {
-                crate::program_kernels::certify_finite_strided::launch_unchecked(
-                    client,
-                    grid(count),
-                    threads(),
-                    arg(source, elements),
-                    arg(&self.inner.status, 1),
-                    offset as u32,
-                    count as u32,
-                    1,
-                    count,
-                );
-            }
-            dispatches += 1;
-        }
-        dispatches
-    }
-
-    #[allow(clippy::too_many_arguments)] // Explicit physical ranges, bounded per dispatch.
-    fn copy_dense(
-        &self,
-        client: &Client,
-        source: &Handle,
-        source_elements: usize,
-        source_offset: usize,
-        destination: &Handle,
-        destination_elements: usize,
-        destination_offset: usize,
-        elements: usize,
-    ) -> usize {
-        let mut dispatches = 0;
-        for offset in (0..elements).step_by(crate::program_kernels::MAX_WORD_OPS) {
-            let count = (elements - offset).min(crate::program_kernels::MAX_WORD_OPS);
-            self.inner.copy::<false>(
-                client,
-                source,
-                source_elements,
-                destination,
-                destination_elements,
-                TensorView::vector(source_offset + offset, count),
-                destination_offset + offset,
-            );
-            dispatches += 1;
-        }
-        dispatches
     }
 
     fn kv(&self, version: StateVersion) -> (&DeviceBuffer, &DeviceBuffer) {
@@ -1178,7 +1127,7 @@ impl BatchProgram {
                     let query = geometry.query_heads * geometry.width;
                     let key = cap * geometry.kv_heads * geometry.width;
                     let columns = geometry.query_heads * cap;
-                    let mut count = self.copy_dense(
+                    let mut count = self.inner.copy_dense(
                         client,
                         &input(0).handle,
                         query,
@@ -1188,7 +1137,7 @@ impl BatchProgram {
                         0,
                         query,
                     );
-                    count += self.copy_dense(
+                    count += self.inner.copy_dense(
                         client,
                         &keys.handle,
                         key,
@@ -1241,7 +1190,7 @@ impl BatchProgram {
                         columns,
                     );
                     count += 1;
-                    count += self.copy_dense(
+                    count += self.inner.copy_dense(
                         client,
                         scratch(5),
                         columns * 2,
@@ -1286,7 +1235,7 @@ impl BatchProgram {
                     let probabilities = geometry.query_heads * cap;
                     let value = cap * geometry.kv_heads * geometry.width;
                     let columns = geometry.query_heads * geometry.width;
-                    let mut count = self.copy_dense(
+                    let mut count = self.inner.copy_dense(
                         client,
                         &input(0).handle,
                         probabilities,
@@ -1296,7 +1245,7 @@ impl BatchProgram {
                         0,
                         probabilities,
                     );
-                    count += self.copy_dense(
+                    count += self.inner.copy_dense(
                         client,
                         &values.handle,
                         value,
@@ -1357,7 +1306,9 @@ impl BatchProgram {
                         ))
                 }
                 PlanOperation::CheckFinite { .. } => {
-                    Ok(self.certify(client, &input(0).handle, input(0).elements))
+                    Ok(self
+                        .inner
+                        .certify(client, &input(0).handle, input(0).elements))
                 }
                 // Original source kernels, accumulation order, physical rounding
                 // boundaries and attention padding remain the authority.
@@ -1395,7 +1346,7 @@ impl BatchProgram {
         )?;
         let mut dispatches = 0;
         for (i, offset) in [(0, 0), (1, q), (2, q + k)] {
-            dispatches += self.copy_dense(
+            dispatches += self.inner.copy_dense(
                 client,
                 &input(i).handle,
                 input(i).elements,
@@ -1500,7 +1451,7 @@ impl BatchProgram {
             dispatches += 5;
         }
         for (i, offset) in [(0, 0), (1, q), (2, q + k)] {
-            dispatches += self.copy_dense(
+            dispatches += self.inner.copy_dense(
                 client,
                 scratch(6),
                 count,

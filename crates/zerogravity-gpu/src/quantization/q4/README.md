@@ -14,8 +14,8 @@ complete-eight-row eligibility and the Q4_1 zero-point contribution.
 
 - [ ] CUDA: implement missing exact variants or qualify the existing shared
   body with actual compiler/ABI/source/profile/geometry and device capability.
-- [ ] HIP: implement missing exact variants or qualify the existing shared
-  body independently; preserve the local gfx90c launch hold.
+- [x] HIP gfx1151: [Qwen3.5 0.8B mixed Q4_0 serving](../../../../../.agents/plans/model-execution/evidence/ROCM_RESIDENT_GGUF_2026-12-14.md).
+  Fused activation preparation; other devices and formats need separate checks.
 - [ ] Vulkan: implement missing exact variants or qualify the existing shared
   body independently, including shader arithmetic and binding/grid limits.
 - [ ] For each selected path, test authentic source bytes, adversarial codec

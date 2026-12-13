@@ -39,8 +39,20 @@ use zerogravity_model_qwen35::LoadedQwenModel;
 
 const SCRATCH_SLOTS: usize = 12;
 
-fn supported_prefix_capacity(capacity: usize) -> bool {
+/// Wider HIP GGUF is diagnostic pending CPU agreement. Require whole
+/// value-padding tiles and stay in the exact softmax reciprocal domain.
+pub fn hip_gguf_qualification_context(capacity: usize) -> bool {
+    cfg!(all(
+        feature = "qualification",
+        feature = "hip",
+        target_os = "linux"
+    )) && (768..=4096).contains(&capacity)
+        && capacity.is_multiple_of(256)
+}
+
+pub(crate) fn supported_prefix_capacity(capacity: usize, hip: bool) -> bool {
     matches!(capacity, 256 | 512)
+        || (hip && hip_gguf_qualification_context(capacity))
         || (cfg!(all(feature = "qualification", feature = "cuda"))
             && matches!(capacity, 768 | 1024))
 }
@@ -963,7 +975,8 @@ impl ResidentProgram {
         if plan.source() != model.source_identity()
             || !plan.source().is_bound()
             || plan.frontier_delta() != 1
-            || !supported_prefix_capacity(plan.prefix_capacity())
+            // Metadata accepts the union; load_attached checks the actual device.
+            || !supported_prefix_capacity(plan.prefix_capacity(), true)
         {
             return Err(Error::Unsupported(
                 "resident plan source/capacity/frontier unsupported".into(),
@@ -2233,32 +2246,29 @@ impl ResidentProgram {
                             self.plan.prefix_capacity(),
                         );
                     }
-                } else {
-                    #[cfg(all(feature = "cuda-native-qualification", target_os = "linux"))]
-                    match &self.body {
-                        ResidentProgramBody::Native(native) => {
-                            native.certify(value, &self.status)?
-                        }
-                        ResidentProgramBody::NativeFull(native) => {
-                            // Counts actual launches; retained finite cohorts
-                            // run at the terminal original-flight boundary.
-                            let n = native.certify(value, &self.status)?;
-                            dispatches += n;
-                            continue;
-                        }
-                        ResidentProgramBody::FusedCohort(body) => {
-                            dispatches += body.certify(value, &self.status)?;
-                            continue;
-                        }
-                        ResidentProgramBody::Qwen2BComponent(body) => {
-                            body.certify(value, &self.status)?
-                        }
-                        _ => self.certify(client, &value.handle, value.elements),
-                    }
-                    #[cfg(not(all(feature = "cuda-native-qualification", target_os = "linux")))]
-                    self.certify(client, &value.handle, value.elements);
+                    dispatches += 1;
+                    continue;
                 }
-                dispatches += 1;
+                #[cfg(all(feature = "cuda-native-qualification", target_os = "linux"))]
+                let count = match &self.body {
+                    ResidentProgramBody::Native(native) => {
+                        native.certify(value, &self.status)?;
+                        1
+                    }
+                    // Retained finite cohorts run at the terminal original-flight boundary.
+                    ResidentProgramBody::NativeFull(native) => {
+                        native.certify(value, &self.status)?
+                    }
+                    ResidentProgramBody::FusedCohort(body) => body.certify(value, &self.status)?,
+                    ResidentProgramBody::Qwen2BComponent(body) => {
+                        body.certify(value, &self.status)?;
+                        1
+                    }
+                    _ => self.certify(client, &value.handle, value.elements),
+                };
+                #[cfg(not(all(feature = "cuda-native-qualification", target_os = "linux")))]
+                let count = self.certify(client, &value.handle, value.elements);
+                dispatches += count;
             }
             #[cfg(all(feature = "cuda-native-qualification", target_os = "linux"))]
             match &self.body {
@@ -2346,8 +2356,7 @@ impl ResidentProgram {
             .filter(|_| output == ResidentOutput::Logits);
         if let Some(logits) = logits {
             let output = &self.values[logits.0 as usize];
-            self.certify(client, &output.handle, output.elements);
-            dispatches += 1;
+            dispatches += self.certify(client, &output.handle, output.elements);
         }
         // Certify all private proposals without moving a state scalar to host.
         let candidate_rows: Vec<&[StateBinding]> = match &current {
@@ -2363,8 +2372,7 @@ impl ResidentProgram {
         for row in candidate_rows {
             for binding in row {
                 for value in binding.candidate.buffers() {
-                    self.certify(client, &value.handle, value.elements);
-                    dispatches += 1;
+                    dispatches += self.certify(client, &value.handle, value.elements);
                 }
             }
         }
@@ -2496,20 +2504,55 @@ impl ResidentProgram {
             );
         }
     }
-    fn certify(&self, client: &Client, source: &Handle, n: usize) {
-        unsafe {
-            crate::program_kernels::certify_finite_strided::launch_unchecked(
-                client,
-                grid(n),
-                threads(),
-                arg(source, n),
-                arg(&self.status, 1),
-                0,
-                n as u32,
-                1,
-                n,
-            );
+    fn certify(&self, client: &Client, source: &Handle, elements: usize) -> usize {
+        let mut dispatches = 0;
+        for offset in (0..elements).step_by(crate::program_kernels::MAX_WORD_OPS) {
+            let count = (elements - offset).min(crate::program_kernels::MAX_WORD_OPS);
+            unsafe {
+                crate::program_kernels::certify_finite_strided::launch_unchecked(
+                    client,
+                    grid(count),
+                    threads(),
+                    arg(source, elements),
+                    arg(&self.status, 1),
+                    offset as u32,
+                    count as u32,
+                    1,
+                    count,
+                );
+            }
+            dispatches += 1;
         }
+        dispatches
+    }
+
+    #[allow(clippy::too_many_arguments)] // Explicit physical ranges, bounded per dispatch.
+    fn copy_dense(
+        &self,
+        client: &Client,
+        source: &Handle,
+        source_elements: usize,
+        source_offset: usize,
+        destination: &Handle,
+        destination_elements: usize,
+        destination_offset: usize,
+        elements: usize,
+    ) -> usize {
+        let mut dispatches = 0;
+        for offset in (0..elements).step_by(crate::program_kernels::MAX_WORD_OPS) {
+            let count = (elements - offset).min(crate::program_kernels::MAX_WORD_OPS);
+            self.copy::<false>(
+                client,
+                source,
+                source_elements,
+                destination,
+                destination_elements,
+                TensorView::vector(source_offset + offset, count),
+                destination_offset + offset,
+            );
+            dispatches += 1;
+        }
+        dispatches
     }
     fn launch_node(
         &self,
@@ -3232,14 +3275,15 @@ impl ResidentProgram {
                         TensorView::vector(0, query),
                         0,
                     );
-                    self.copy::<false>(
+                    let copies = self.copy_dense(
                         client,
                         &keys.handle,
                         key,
+                        0,
                         s(0),
                         query + key,
-                        TensorView::vector(0, key),
                         query,
+                        key,
                     );
                     for block in 0..g.width / 32 {
                         let (previous, lanes) = if block % 2 == 0 {
@@ -3276,7 +3320,7 @@ impl ResidentProgram {
                     } else {
                         s(1)
                     };
-                    let mut count = 2 + g.width / 32 * 3;
+                    let mut count = 1 + copies + g.width / 32 * 3;
                     count += self.attention_reduce(client, last, other, s(5), columns);
                     crate::attention_qk::scale::launch_unchecked(
                         client,
@@ -3329,14 +3373,15 @@ impl ResidentProgram {
                         TensorView::vector(0, probabilities),
                         0,
                     );
-                    self.copy::<false>(
+                    let copies = self.copy_dense(
                         client,
                         &values.handle,
                         value,
+                        0,
                         s(0),
                         probabilities + value,
-                        TensorView::vector(0, value),
                         probabilities,
+                        value,
                     );
                     // Exact source padded length is RUNTIME metadata; extra all-zero
                     // FMA blocks can change -0 to +0 and must never execute.
@@ -3368,12 +3413,12 @@ impl ResidentProgram {
                     }
                     let last = if (blocks - 1) % 2 == 0 { s(1) } else { s(2) };
                     let other = if (blocks - 1) % 2 == 0 { s(2) } else { s(1) };
-                    Ok(2 + blocks * 3
+                    Ok(1 + copies
+                        + blocks * 3
                         + self.attention_reduce(client, last, other, &output(0).handle, columns))
                 }
                 PlanOperation::CheckFinite { .. } => {
-                    self.certify(client, &input(0).handle, input(0).elements);
-                    Ok(1)
+                    Ok(self.certify(client, &input(0).handle, input(0).elements))
                 }
                 PlanOperation::Observe { .. } | PlanOperation::ObserveState { .. } => Ok(0),
             }
@@ -3748,14 +3793,22 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn only_original_and_opt_in_diagnostic_context_capacities() {
+    fn context_capacity_respects_device_padding_and_reciprocal_domain() {
         for capacity in [256, 512] {
-            assert!(supported_prefix_capacity(capacity));
+            assert!(supported_prefix_capacity(capacity, false));
         }
-        for capacity in [768, 1024] {
+        for capacity in [768, 1024, 1280, 2304, 4096] {
+            let diagnostic = cfg!(all(feature = "qualification", feature = "cuda"))
+                && matches!(capacity, 768 | 1024);
+            assert_eq!(supported_prefix_capacity(capacity, false), diagnostic);
             assert_eq!(
-                supported_prefix_capacity(capacity),
-                cfg!(all(feature = "qualification", feature = "cuda"))
+                supported_prefix_capacity(capacity, true),
+                diagnostic
+                    || cfg!(all(
+                        feature = "qualification",
+                        feature = "hip",
+                        target_os = "linux"
+                    ))
             );
         }
         for capacity in [
@@ -3769,12 +3822,13 @@ mod tests {
             769,
             1023,
             1025,
-            2048,
-            4096,
+            4095,
+            4097,
+            4352,
             8192,
             usize::MAX,
         ] {
-            assert!(!supported_prefix_capacity(capacity));
+            assert!(!supported_prefix_capacity(capacity, true));
         }
     }
 
@@ -4014,12 +4068,12 @@ mod tests {
                 let plan = model.forward_plan(cap, true, false).unwrap();
                 assert!(ResidentProgram::preflight(model.as_ref(), &plan).is_err());
             }
-            for cap in [768, 1024] {
+            for cap in [768, 1024, 2304, 4096] {
                 let plan = model.forward_plan(cap, true, false).unwrap();
                 let result = ResidentProgram::preflight(model.as_ref(), &plan);
                 assert_eq!(
                     result.is_ok(),
-                    cfg!(all(feature = "qualification", feature = "cuda")),
+                    supported_prefix_capacity(cap, true),
                     "capacity={cap}: {:?}",
                     result.as_ref().err()
                 );

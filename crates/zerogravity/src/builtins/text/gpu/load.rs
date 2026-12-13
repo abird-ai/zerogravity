@@ -54,21 +54,17 @@ pub(crate) fn preflight_cuda_toolkit(backend: GpuBackend) -> Result<(), ServiceE
     check_cuda_toolkit(&installed)
 }
 
-pub fn validate_profile(
-    workers: usize,
-    active: usize,
-    max_context: usize,
-    max_output: usize,
-    provider_mib: usize,
-    device_mib: usize,
-) -> Result<(), ServiceError> {
-    if workers != 1
-        || !(1..=8).contains(&active)
-        || max_context != GPU_CAPACITY
-        || !(1..=GPU_CAPACITY).contains(&max_output)
-        || !(256..=65536).contains(&provider_mib)
-        || !(256..=65536).contains(&device_mib)
-        || provider_mib > device_mib
+fn validate_profile(backend: GpuBackend, profile: &GpuProfile) -> Result<(), ServiceError> {
+    let context_ok = profile.context == GPU_CAPACITY
+        || (backend == GpuBackend::Hip
+            && crate::gpu::hip_gguf_qualification_context(profile.context));
+    if profile.workers != 1
+        || !(1..=8).contains(&profile.active)
+        || !context_ok
+        || !(1..=GPU_CAPACITY).contains(&profile.output)
+        || !(256..=65536).contains(&profile.provider_mib)
+        || !(256..=65536).contains(&profile.device_mib)
+        || profile.provider_mib > profile.device_mib
     {
         return Err(ServiceError::new(
             400,
@@ -92,15 +88,14 @@ pub(crate) fn load_gpu_router_declared(
     profile: GpuProfile,
 ) -> Result<Router, ServiceError> {
     let GpuProfile {
-        workers,
         active,
         context,
-        output,
         provider_mib,
         device_mib,
         cohort_width,
         host_mib,
         max_pending,
+        ..
     } = profile;
     if !(256..=1_048_576).contains(&host_mib) {
         return Err(ServiceError::new(
@@ -116,7 +111,7 @@ pub(crate) fn load_gpu_router_declared(
             "max-pending-requests must be a positive count or none",
         ));
     }
-    validate_profile(workers, active, context, output, provider_mib, device_mib)?;
+    validate_profile(backend, &profile)?;
     if cohort_width != 0
         && (!matches!(cohort_width, 2 | 4 | 8)
             || backend != GpuBackend::Cuda
@@ -152,7 +147,7 @@ pub(crate) fn load_gpu_router_declared(
             weights: source,
             tokenizer,
             max_token_bytes,
-        } = local::load(alias, selected, &host, target, GPU_CAPACITY)?;
+        } = local::load(alias, selected, &host, target, context)?;
         let hidden_width =
             usize::try_from(source.model().geometry().hidden_size).map_err(|_| {
                 ServiceError::new(400, "source_hidden", "invalid Qwen source hidden width")
@@ -168,7 +163,7 @@ pub(crate) fn load_gpu_router_declared(
             source,
             crate::models::ProgramRequest {
                 task: crate::task::TaskKind::Language,
-                context: GPU_CAPACITY,
+                context,
                 logits: true,
                 observations: true,
             },
@@ -191,6 +186,7 @@ pub(crate) fn load_gpu_router_declared(
             cache_snapshot,
             tokenizer,
             group,
+            context,
             hidden_width,
             vocabulary_size,
             cohort_width,
@@ -199,7 +195,7 @@ pub(crate) fn load_gpu_router_declared(
             _metadata: metadata,
         }))
     })?;
-    start(models, active, output, cohort_width, host, max_pending)
+    start(models, profile, host)
 }
 #[cfg(test)]
 mod tests {
@@ -283,17 +279,61 @@ mod tests {
 
     #[test]
     fn gpu_profile_is_bounded_before_any_device_lookup() {
-        assert!(validate_profile(1, 2, 512, 16, 2048, 4096).is_ok());
+        let profile = GpuProfile {
+            workers: 1,
+            active: 2,
+            context: 512,
+            output: 16,
+            provider_mib: 2048,
+            device_mib: 4096,
+            cohort_width: 0,
+            host_mib: 4096,
+            max_pending: None,
+        };
+        assert!(validate_profile(GpuBackend::Cuda, &profile).is_ok());
+        for context in [1280, 2304, 4096] {
+            let wide = GpuProfile { context, ..profile };
+            assert_eq!(
+                validate_profile(GpuBackend::Hip, &wide).is_ok(),
+                crate::gpu::hip_gguf_qualification_context(context),
+            );
+            assert!(validate_profile(GpuBackend::Cuda, &wide).is_err());
+        }
         for bad in [
-            (2, 2, 512, 16, 2048, 4096),
-            (1, 0, 512, 16, 2048, 4096),
-            (1, 9, 512, 16, 2048, 4096),
-            (1, 2, 8192, 16, 2048, 4096),
-            (1, 2, 512, 513, 2048, 4096),
-            (1, 2, 512, 16, 4096, 2048),
-            (1, 2, 512, 16, 0, 4096),
+            GpuProfile {
+                workers: 2,
+                ..profile
+            },
+            GpuProfile {
+                active: 0,
+                ..profile
+            },
+            GpuProfile {
+                active: 9,
+                ..profile
+            },
+            GpuProfile {
+                context: 513,
+                ..profile
+            },
+            GpuProfile {
+                context: 8192,
+                ..profile
+            },
+            GpuProfile {
+                output: 513,
+                ..profile
+            },
+            GpuProfile {
+                device_mib: 1024,
+                ..profile
+            },
+            GpuProfile {
+                provider_mib: 0,
+                ..profile
+            },
         ] {
-            assert!(validate_profile(bad.0, bad.1, bad.2, bad.3, bad.4, bad.5).is_err());
+            assert!(validate_profile(GpuBackend::Hip, &bad).is_err());
         }
     }
 }

@@ -1,8 +1,7 @@
 # ZeroGravity — current handoff
 
-Updated: 13 December 2026 (Singapore). Packed CPU GGML weight
-families follow the dynamic FP8 diagnostic at `cb55bb55`. Next:
-externally scaled GGML weights, model quality and device coverage.
+Updated: 14 December 2026 (Singapore). Resident Q8_0 and mixed Q4_0
+on X2 follow the packed CPU families at `96fa5f17`. Next: Q4_K_M on ROCm.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -109,6 +108,20 @@ and domain evidence retain the tested decisions rather than repeating
 the old checkpoint narratives here.
 
 ## 4. Active work — quantized execution
+
+[Resident HIP GGUF](../plans/model-execution/evidence/ROCM_RESIDENT_GGUF_2026-12-14.md): X2 gfx1151
+Qwen3.5 0.8B Q8_0 and mixed Q4_0, uncached greedy `serve` through
+Everyday and Standard. Fused activation preparation, not a new matmul.
+Single-rounding GDN (`becbd065`) fixed Q8_0 Standard output 64:
+CPU/HIP logits and state matched at 129 sampled positions. All 1,369
+generated IDs and 22 output hashes matched ReferenceV1 in free generation.
+Ordinary context stays 512. Larger capacities remain diagnostic:
+2304 served; 4096 tested with short inputs, not a full prompt.
+See the [example](../../docs/OPENAI.md#start-a-local-server). Next,
+[Q4_K_M](../plans/cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
+add Q4_K/Q5_K with the exact Q8_K activation and preserve Q6_K/Q8_0.
+Qwen4-35B-A3B is the next new model, before Flash-Next. The unrelated
+kernel campaign remains parked.
 
 [GGML CPU coverage](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
 24 packed weight types, including all current K and IQ weight dots,

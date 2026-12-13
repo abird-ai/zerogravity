@@ -158,13 +158,19 @@ fn cold_source_capacity_and_packed_shape_guards_precede_device_ownership() {
             &candidate,
             &plan(candidate.identity, capacity, 32, ParameterSlot::Token, true),
         );
+        let supported = cfg!(all(feature = "qualification", feature = "cuda"))
+            || cfg!(all(
+                feature = "qualification",
+                feature = "hip",
+                target_os = "linux"
+            ));
         assert_eq!(
             result.is_ok(),
-            cfg!(all(feature = "qualification", feature = "cuda")),
+            supported,
             "capacity={capacity}: {:?}",
             result.as_ref().err()
         );
-        if !cfg!(all(feature = "qualification", feature = "cuda")) {
+        if !supported {
             assert_eq!(candidate.reads.load(Ordering::Relaxed), 0);
         }
     }

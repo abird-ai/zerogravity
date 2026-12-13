@@ -31,19 +31,21 @@ Architecture: [Astra high shared/family/model boundary review](../pipeline-compo
 0.8B/2B for fast feedback and Qwen3.8 27B as a dense control, not new
 prerequisites. This work does not restart the separate parked campaign.
 
-- [ ] Reconcile the delivered [CPU/source work](../model-execution/TODO.md#quantized-execution--13-dec)
+- [x] Reconcile the delivered [CPU/source work](../model-execution/TODO.md#quantized-execution--13-dec)
   and [format matrix](../pipeline-composition/FORMATS.md) first. Reuse
   accepted arithmetic and state evidence. Distinguish stored blocks, mixed
   file labels, activation-only Q8_1/Q8_K and external scales (NVFP4 and
   GGML F8_E4M3). No silent requantization or implicit unit scales.
-- [ ] **First X2 result:** resident HIP prefill and greedy decode of the
+- [x] **[First X2 result](../model-execution/evidence/ROCM_RESIDENT_GGUF_2026-12-14.md):** resident HIP prefill and greedy decode of the
   existing Qwen3.5 Q8_0 and mixed Q4_0 sources. Inspect actual tensors,
   including embedding/head and companion formats. Start with the shared
   [GPU operators](../../../crates/zerogravity-gpu/src/quantization/README.md);
   reuse resident uploads, GDN/attention where compatible, paged state,
   admission, completion and serving. Keep weights packed, activation coding
   on device and host traffic off the inner loop. Report any CPU fallback.
-  Compare the first working path immediately, not after full format coverage.
+  Same-file llama.cpp HIP remains substantially faster. GDN double
+  rounding fixed in the [shared recurrence](../model-execution/TODO.md#quantized-execution--13-dec);
+  wide-context serving stays diagnostic.
 - [ ] Extend to Q4_K_M (also Q5_K/Q6_K/Q8_0), then Q2/Q1 including IQ
   and ternary variants. Cover all active GGML weight families including
   remaining Q3/Q5, K, IQ, MXFP4 and explicitly scaled formats. Prioritize

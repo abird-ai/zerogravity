@@ -84,7 +84,9 @@ pub use resident_program::bf16_text::{
 pub use resident_program::qwen2b_component::{ComponentOutput, ComponentRecipe};
 #[cfg(all(feature = "cuda-native-qualification", target_os = "linux"))]
 pub use resident_program::source_bindings::{SourceBindings, SourceSelection};
-pub use resident_program::{ResidentBufferLayout, ResidentPhysicalType};
+pub use resident_program::{
+    ResidentBufferLayout, ResidentPhysicalType, hip_gguf_qualification_context,
+};
 #[cfg(all(feature = "cuda-native-qualification", target_os = "linux"))]
 pub use resident_program::{StateLayout, StateRequirement};
 mod model_provider;
