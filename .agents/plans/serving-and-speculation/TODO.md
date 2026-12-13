@@ -4,7 +4,7 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-Current selected work is size/reclaimable-byte retention after H3e; kernel
+Current selected work is recompute-value replacement after H4; kernel
 optimization remains parked. Follow the ordered retention checklist.
 
 
@@ -962,8 +962,19 @@ Retain the original failing generated-history comparison and
   longer SSD512+ wins all. Context/model-dependent crossover.
 - [x] [H3e conservative idle restore selection](../memory-and-streaming/evidence/ROCM_CONSERVATIVE_TIER_SELECTOR_2026-12-13.md):
   H3e accepted in measured scope; both small models188 logits/68 full states exact; physical guards both pass; HTTP12/12 exact, TTFT146.8→63.8ms and160.4→130.7ms; one aligned64-token replay avoids SSD restore. No default or kernel change.
-- [ ] Next measured size/reclaimable-byte and recompute-value
-  placement/replacement at equal physical capacity, after H3e gate.
+- [x] [H4 heterogeneous backing and feasible idle placement](../memory-and-streaming/evidence/ROCM_SIZE_AWARE_PLACEMENT_2026-12-13.md):
+  mixed LRU/FIFO26/26 exact, saves16384 steps both models. Eight actual
+  pressure arms: singleton replay independent320/shared192 vs cold254;
+  reject unconditional fewest-victim selection. Idle SSD spill checks
+  feasible resident cost before cold choice,20/20 exact HTTP pairs,
+  same work, occupied pages3168→2412, extra host/SSD charge and <1%
+  single-trace wall cost. Both physical guards and all13 gates pass.
+  No default, pressure-policy or kernel change.
+- [ ] Next measured recompute-value-aware replacement at equal actual
+  capacity, accounting for the best surviving compatible frontier,
+  actual reusable vector/page bytes, replay/restore cost and recency.
+  Retain cold controls, original fit/retry/ownership; qualify a simple
+  candidate only where measured useful. Broader per-tier policies open.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.

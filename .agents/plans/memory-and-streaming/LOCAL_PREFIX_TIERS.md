@@ -432,33 +432,35 @@ No new scoring framework or exotic default without measured gain.
 Parked authoritative sessions, process restart and cross-device
 migration are later distinct contracts.
 
-### Next size/reclaimable-byte baseline — prepared, not run
+### H4 — heterogeneous pressure and feasible local placement, 13 Dec
 
-Start from selected runtime `e7c448e5` and the same H3e original BF16
-Qwen3.5 0.8B/2B Reference64 path. Use the existing private serving
-lifecycle and original source/tokenizer/corpus checks. One bounded
-heterogeneous trace: cold A=16386, B=122, C=2063, D=8145,
-extend E=8197 (D/E aligned shared8128), touch A, new F=1044/G=8180,
-revisit A/B/C/D/E. One distinct 122-token warmup. Natural EOS,
-cap128; diagnostic, not canonical Long output benchmark.
-Both LRU/FIFO arms: six entries, resident target2, RAM128MiB,
-SSD512MiB, context18432, active/cohort8, device24GiB/host16GiB,
-TTL off. Counterbalance order 0.8B LRU/FIFO, 2B FIFO/LRU.
-Record output IDs/text/finish/usage, actual completed work, pool
-and tier occupancy, transfer/refusal and full owned retirement.
-The original L5-authored scratch runner was syntax/corpus-digest checked
-on X2; no measured requests were launched. If still retained, use
-`tmp/zg-heterogeneous-retention-20261213/{measure.py,http.sh,private.sh}`;
-candidate CLI and hashes are in the H3e evidence. Otherwise reconstruct
-from the existing frozen numeric-medium/selected-workloads and the
-original lifecycle helper. Scratch is optional, never a live dependency.
+[Measured comparison and accepted fix](evidence/ROCM_SIZE_AWARE_PLACEMENT_2026-12-13.md).
+Both original small models, mixed LRU/FIFO26/26 exact, LRU saves16384
+steps at equal capacity. Eight physical arms compare cold-order group
+and sufficient singleton with actual shared/pinned backing. Independent
+singleton needs320 replay vs254; shared surviving ancestor needs192.
+Reject universal size or fewest-victim preference; keep original
+pressure selection and post-retirement fit/retry.
 
-Separately compare the actual cold-order sufficient victim group with
-simple sufficient-group alternatives at equal physical capacity using
-the existing native shared-prefix pressure test. Real shared/pinned
-vector/page backing, distinct short/long roots, real incoming demand and
-actual post-drop fit; count only complete unique eligible backing.
-Evicted logical token lengths, reusable pool bytes and released VRAM
-are different. Retain prelaunch Capacity-only one retry and exact
-surviving-state/replay checks. No new ledger or policy framework.
-Do not choose a new default without measured benefit and safety.
+Idle SSD spill selection filters actual resident host-image prices by
+remaining host capacity plus one eligible unique host payload, preserving
+cold order and the original physical retirement proof. Oversize root
+cannot hide a feasible later one. 20/20 paired exact, same executed
+steps, same six entries, occupied pages3168→2412; more retained RAM/SSD,
+one additional spill/disk restore, <1% single-trace wall cost. Both
+physical guards and all13 workspace phases pass. Not a VRAM release,
+net UMA saving or general replacement/default change.
+
+### Next — measured recompute-value replacement
+
+Use bounded existing sufficient-victim groups, actual marginal
+replay from the best surviving compatible canonical frontier, physical
+unique backing, recency and measured restore/recompute economics.
+Compare cold LRU/FIFO and the candidate at equal actual limits on
+independent, shared and mixed histories with real pressure and reuse.
+Keep original prelaunch Capacity-only retry, actual retirement/reobserve,
+all-state/logit exactness, live/pinned/expiry/cancel/owner guards.
+No new index, allocator or scoring framework; qualify a simple bounded
+policy only where useful. Further frequency, admission/scan resistance,
+adaptive per-tier policy, broader model/context and parked continuation
+remain distinct open work.

@@ -1,7 +1,8 @@
 # ZeroGravity — current handoff
 
-Updated: 13 December 2026 (Singapore). Source checkpoint:
-`e7c448e5ac5e0ce4efcbb284335414f5bbb411c7`.
+Updated: 13 December 2026 (Singapore). Current source: the signed H4
+size-aware idle placement checkpoint containing this update, descended
+from H3e `e7c448e5` and documentation consolidation `0b09693b`.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -96,7 +97,7 @@ no foreign inference engine hidden behind native APIs.
 | Nov 24–28 | Shared closed-region/native provider, prepared physical bindings, state and completion foundations; UX-11D CLI/TUI/Web/serving exit accepted on qualified paths. Populated HIP, source and CUDA scopes remain separately bounded. |
 | Nov 29–Dec 3 | PS-F1/F2/F3 common programmable-service foundation accepted. SDK/native attachment, retained operations, authenticated CPU-region and checkpoint contracts; independent later MCP/transport/authoring/composition lanes. Desktop packaging/portability foundational checks delivered; defer further Windows/macOS parity. |
 | Dec 5–11 | Linux ROCm first: native rocBLAS/packed GDN, resident source upload, workspace, compact feedback, paged state, wider prefill/decode, ordered attention and measured scheduling/ownership improvements. Keep negative experiments and reusable dormant primitives. Actual matched workload baselines, 64K/80K positional fit and limited sustained generation; not complete model/context/concurrency parity. |
-| Dec 11–13 | User parked kernel optimization at `6a0bf4eb` and selected practical prefix reuse and retention. Resident stages 1–3 qualified in measured scope, then explicit RAM/SSD placements and conservative restore selection. Latest source `e7c448e5`. |
+| Dec 11–13 | User parked kernel optimization at `6a0bf4eb` and selected practical prefix reuse and retention. Resident stages 1–3 qualified in measured scope, then explicit RAM/SSD placements and conservative restore selection. H4 heterogeneous pressure evidence and size-aware feasible SSD placement accepted in the measured scope. |
 
 Read the [Fabric transition acceptance](../plans/fabric-vnext-transition/TODO.md),
 [programmable-service TODO](../plans/programmable-service/TODO.md),
@@ -150,41 +151,39 @@ Accepted native HIP original BF16 Qwen3.5 0.8B/2B scopes:
   All 13 workspace phases passed across original and same-source
   resumed runs. See [H3e qualification](../plans/memory-and-streaming/evidence/ROCM_CONSERVATIVE_TIER_SELECTOR_2026-12-13.md).
 
-### Immediate next coherent unit — not yet run
+- [H4 heterogeneous backing and feasible local placement](../plans/memory-and-streaming/evidence/ROCM_SIZE_AWARE_PLACEMENT_2026-12-13.md):
+  both models LRU/FIFO26/26 exact, LRU saves16384 steps at equal
+  capacity. Eight physical pressure arms pass; independent singleton
+  costs320 replay vs254, shared ancestor singleton costs192 vs254.
+  Reject unconditional fewest-victim selection. Idle SSD feasibility
+  fix20/20 exact HTTP pairs, same work, occupied3168→2412 pages
+  (94.5MiB capacity), host/disk charge increases; <1% single-trace
+  wall cost. Both physical guards and all13 final workspace phases
+  pass. No net UMA saving, default/pressure/kernel change.
 
-1. Measure heterogeneous short/medium/long independent and shared
-   prefixes under equal actual capacity, existing LRU/FIFO, natural EOS.
-   Compare actual retained backing, evictions, recomputation, TTFT and
-   output identity. Distinguish logical replacement from real physical
-   pressure. Preserve existing default and original numerical identity.
+### Immediate next coherent unit — recompute-value replacement
+
+1. Measure marginal lost reusable work for sufficient eligible victim
+   groups, relative to the best surviving compatible frontier. Keep
+   LRU/FIFO at equal actual capacity as controls. Use real replay and
+   restore timings, recency, exact output/state and actual occupancy.
+   Shared ancestors can change the marginal replay economics; reject
+   unconditional byte-size, victim-count or logical-length choices.
 2. Reuse `resident_text/retention.rs` bounded subset gains (at most eight
-   roots, 256 masks). Count only unique complete vector/page backing
-   covered by eligible cache-owned references; skip active/escaping
-   readers. Fit actual demand and remaining admitted bytes, then retire
-   through original owners, reobserve and retry once on prelaunch
-   Capacity. Do not introduce another allocator, cache index, reference
-   ledger or speculative credit.
-3. Qualify size/reclaimable-byte selection only where a measured policy
-   beats current cold order at the same physical limits. Then
-   recompute-value, frequency/admission/scan resistance and adaptive
-   independent tier policies. Preserve simple controls and qualified
-   fallback. Wider contexts/models/backends and authoritative parked
-   continuations remain separate gates.
+   roots, 256 masks), original compatibility checks and complete backing
+   ownership. Count only unique eligible complete vector/page backing;
+   skip active/escaping readers, retire through original owners,
+   reobserve and retry once on prelaunch Capacity. No new allocator,
+   cache index, reference ledger or speculative credit.
+3. Qualify a simple bounded candidate only on measured benefit and
+   actual fit, then frequency/admission/scan resistance and adaptive
+   independent tier policies. Broader size-aware replacement, wider
+   contexts/models/backends and authoritative parked continuations
+   remain open. Preserve original fallback and kernel park.
 
-Prepared, syntax/digest-checked but unrun L5-authored measurement:
-`tmp/zg-heterogeneous-retention-20261213/{measure.py,http.sh,private.sh}`
-on L5/X2. Same H3e candidate CLI, verified source/tokenizers, seven
-histories with input lengths 16386,122,2063,8145,8197,1044,8180; shorter/
-longer pair shares aligned8128. Six entries, resident target2,
-RAM128MiB/SSD512MiB, context18432, active/cohort8, device24GiB/host16GiB,
-Reference64, no TTL, natural EOS cap128. Compare 13 requests/arm plus
-warmup. Counterbalance policy order by model. This is a retention
-diagnostic, not the canonical Long output benchmark. See scratch
-`tmp/zg-context-recovery-20261213/continuation.md` for exact invocation
-and earlier H3e artifact paths; scratch is optional evidence, not
-required project architecture or a second live queue. Reconstruct from
-the retained corpus/design if it expires. Do not run a GPU without
-fresh ownership/capacity checks.
+The H4 report contains completed trace geometry and physical results.
+Use current source and measured evidence, not stale prepared traces.
+Reconstruct optional scratch from owning source/corpus if needed.
 
 ## 5. Performance, correctness and remaining work
 
@@ -196,7 +195,7 @@ true token timing where available, explicit concurrency/cache/capacity.
 Equal-output normalization is an estimate, not a measured run.
 Source-real fixed-identity replay, independent reference/model quality,
 HTTP usage and physical lifecycle are distinct gates. No broad
-cached-vLLM, 27B retention, CUDA/Vulkan or 64K+ parity claim from H3e.
+cached-vLLM, 27B retention, CUDA/Vulkan or 64K+ parity claim from H3e/H4.
 
 After the selected retention lane, return to Linux ROCm kernel and
 matched serving parity, CUDA, Vulkan, then optional compiled providers;
@@ -224,15 +223,14 @@ acquisition follows AGENTS.md, with standard configured trust.
 Transfer exact L5-authored bundles or owned overlays to execution hosts,
 not source edits or upstream push as transport.
 
-Last observed during context recovery: L5 and X2 clean at e7c448e5,
-L5 15 ahead of tracked bc1a38b6; X2 has older tracking ref.
-A1 clean at ancestor a6744b12, no need to synchronize for ROCm.
-X2 c6:00.0 idle 283406336B VRAM, empty KFD; A1 RTX4060 9MiB/8188MiB,
-idle. No outstanding durable jobs. These are past observations,
-not permission to launch or proof of present free capacity.
-Recheck live HEADs, ancestry, index/worktrees, source/fixture identity,
-jobs/build/device owners, RAM/disk/VRAM before any execution. Keep
-other owners and their jobs untouched.
+Last H4 validation: L5 parent `0b09693b`; X2 tested exact overlay
+on H3e `e7c448e5`, then reverted only the owned overlay. X2 c6:00.0
+returned to283406336B idle VRAM, empty KFD, busy0, SSD extent directory
+empty. A1 was untouched. The tested H4 source and consolidation are
+the next exact X2 synchronization target. Recheck live HEADs,
+ancestry, index/worktrees, source/fixture identity, jobs/build/device
+owners, RAM/disk/VRAM before execution; these observations are not
+permission to launch. Keep other owners and their jobs untouched.
 
 Use normal warmed main target, actual Nix environment when required,
 and private-network harness per AGENTS.md. Reuse valid exact-source

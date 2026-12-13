@@ -19,15 +19,35 @@ pub(super) fn select_spill(
     let Some(store) = &cache.ssd_store else {
         return Ok(None);
     };
+    let disk_remaining = store.max_bytes().saturating_sub(store.reserved_bytes());
+    let spillable = || {
+        cache.cache.payloads().filter_map(|p| {
+            let TextPrefixPayload::Host(image) = p.as_ref() else {
+                return None;
+            };
+            let bytes = image.payload_bytes();
+            (Arc::strong_count(p) == 1 && image.is_unique() && bytes as u64 <= disk_remaining)
+                .then_some((p, bytes))
+        })
+    };
+    let Some(released) = spillable().map(|(_, bytes)| bytes).max() else {
+        return Ok(None);
+    };
+    let available = remaining.saturating_add(released);
+    // Price a single possible spill before selecting the cold resident.
+    // An older image that cannot fit even after that spill must not hide
+    // a later physically useful, feasible demotion. SSD retains metadata,
+    // so only the original host payload bytes can become available.
     let snapshots = cache
         .cache
         .payloads()
         .map(|p| {
-            if Arc::strong_count(p) == 1 {
-                p.resident()
-            } else {
-                None
+            if Arc::strong_count(p) != 1 {
+                return None;
             }
+            let snapshot = p.resident()?;
+            let needed = snapshot.host_image_reserved_bytes().ok()?;
+            (needed > remaining && needed <= available).then_some(snapshot)
         })
         .collect::<Vec<_>>();
     let Some(index) = resident
@@ -40,22 +60,11 @@ pub(super) fn select_spill(
         .expect("selected original resident")
         .host_image_reserved_bytes()
         .map_err(ServiceError::inference)?;
-    if needed <= remaining {
-        return Ok(None);
-    }
-    let disk_remaining = store.max_bytes().saturating_sub(store.reserved_bytes());
-    Ok(cache.cache.payloads().find_map(|p| {
-        let TextPrefixPayload::Host(image) = p.as_ref() else {
-            return None;
-        };
-        (Arc::strong_count(p) == 1
-            && image.is_unique()
-            && image.payload_bytes() as u64 <= disk_remaining
-            && remaining.saturating_add(image.payload_bytes()) >= needed)
-            .then(|| Spill {
-                store: store.clone(),
-                victim: p.clone(),
-            })
+    Ok(spillable().find_map(|(p, bytes)| {
+        (remaining.saturating_add(bytes) >= needed).then(|| Spill {
+            store: store.clone(),
+            victim: p.clone(),
+        })
     }))
 }
 

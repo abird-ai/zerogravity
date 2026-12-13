@@ -10,11 +10,13 @@ implementation/measurement follow-ups through 13 Dec.
 Stages1–3 accepted in measured native HIP scopes; Reference64
 decoded completion roots remain private (canonical prefill fallback).
 [Final partial-hit guards and measured index](evidence/ROCM_PREFIX_STAGE3_QUALIFICATION_2026-12-12.md).
-Native host images, bounded RAM/SSD tiers and conservative H3e restore
-selection are accepted in their measured scopes. Next: heterogeneous
-size/reclaimable-byte retention measurement, then recompute-value and
-advanced policies. See [local prefix tiers](../memory-and-streaming/LOCAL_PREFIX_TIERS.md)
-and [H3e evidence](../memory-and-streaming/evidence/ROCM_CONSERVATIVE_TIER_SELECTOR_2026-12-13.md).
+Native host images, bounded RAM/SSD tiers, conservative H3e restore
+selection and H4 feasible idle SSD placement are accepted in their
+measured scopes. H4 rejects unconditional fewest-victim selection;
+next measure recompute-value replacement with surviving compatible
+frontiers, actual reclaimable backing and recency, then advanced
+policies. See [local prefix tiers](../memory-and-streaming/LOCAL_PREFIX_TIERS.md)
+and [H4 evidence](../memory-and-streaming/evidence/ROCM_SIZE_AWARE_PLACEMENT_2026-12-13.md).
 Original design/pending language below retains historical context; the
 live TODO and accepted checkpoints control continuation.
 

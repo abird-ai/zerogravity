@@ -1,6 +1,7 @@
 # Current performance baseline
 
-Reconciled 13 December 2026, latest accepted runtime `e7c448e5`.
+Reconciled 13 December 2026, latest accepted runtime: H4 feasible
+idle SSD placement, descended from `e7c448e5`.
 This is the measured-result entrance, not a second handoff or priority
 queue. See the [current handoff](CURRENT_HANDOFF.md) and
 [full plan](../plans/FULL_IMPLEMENTATION_PLAN.md).
@@ -9,7 +10,26 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 Original BF16 Qwen3.5 0.8B/2B; exact scoped Reference64 canonical
 prefill and opt-in local tiers. Kernel campaign remains parked
-(`6a0bf4eb`). H3e conservative idle restore qualification:
+(`6a0bf4eb`). [H4 measured placement and pressure report](../plans/memory-and-streaming/evidence/ROCM_SIZE_AWARE_PLACEMENT_2026-12-13.md):
+
+| Model | Mixed FIFO/LRU steps | Long revisit FIFO/LRU TTFT | Feasible spill trace wall old/new |
+| --- | ---: | ---: | ---: |
+| 0.8B | 58957/42573 | 7976.771/48.646ms | 26.951/27.183s |
+| 2B | 58726/42342 | 13260.064/106.878ms | 44.516/44.666s |
+
+Mixed26/26 and placement20/20 paired outputs exact; eight serving
+lifetimes retire. Both models save16384 steps with LRU at equal mixed
+capacity. Eight actual page-pressure arms: independent singleton costs320
+vs254 replay tokens, shared ancestor192 vs254. Keep cold pressure
+selection. Idle spill feasibility fix reduces occupied pages3168→2412
+at equal six entries/work and budgets (94.5MiB available capacity);
+host44613632→121874432B, SSD0→22216704B. Single-trace wall +0.86%/+0.34%;
+not freed VRAM, net UMA saving or throughput gain. Both physical
+guards and all13 final-source workspace phases pass.
+Next: measured recompute-value replacement with surviving compatible
+frontiers and actual backing fit.
+
+Prior H3e conservative idle restore qualification:
 
 | Model | Previous idle SSD TTFT | Nearby resident TTFT | Executed steps | SSD restores |
 | --- | ---: | ---: | ---: | ---: |
@@ -30,7 +50,6 @@ Prior [three-tier study](../plans/memory-and-streaming/evidence/ROCM_THREE_TIER_
 RAM promotion can refuse. [Competing tier costs](../plans/memory-and-streaming/evidence/ROCM_TIER_FRONTIER_COSTS_2026-12-13.md):
 physical 8K/16320, 180/180 full logits, 60/60 all-state checks;
 resident64 wins, SSD512+ wins in measured scopes. No general crossover.
-Next: equal-capacity heterogeneous size/reclaimable-byte policy study.
 No default change, broader 27B/CUDA/extended/cached-vLLM qualification.
 
 ## Kernel performance and workload comparison
@@ -38,7 +57,7 @@ No default change, broader 27B/CUDA/extended/cached-vLLM qualification.
 - [Current numeric grid, normalization and recovered larger cells](../plans/model-execution/evidence/ROCM_NUMERIC_WORKLOAD_BASELINE_2026-12-11.md)
   contains actual per-model C1/C8 tables, original prompt families and
   source-bound partial/refused cells. Its selected earlier runtime
-  and later measured scopes are explicit; not a fresh H3e uncached run.
+  and later measured scopes are explicit; not a fresh H4 uncached run.
 - [Real-workload baseline](../plans/model-execution/evidence/ROCM_REAL_WORKLOAD_BASELINE_2026-12-11.md),
   [physical 0.8B C8 attribution](../plans/model-execution/evidence/ROCM_08_C8_PREFILL_ATTRIBUTION_2026-12-11.md)
   and [complete execution history](../plans/model-execution/evidence/PERFORMANCE_HISTORY.md)

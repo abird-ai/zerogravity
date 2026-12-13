@@ -979,6 +979,257 @@ fn paged_cohort_matches_contiguous(
     }
 }
 
+#[cfg(feature = "qwen35-hip-checkpoint-qualification")]
+async fn qualify_heterogeneous_prefix_pressure(
+    model: &Arc<ResidentTextModel>,
+    plan: &QwenForwardPlan,
+    ids: &[u32],
+    cache: &mut TextPrefixCache,
+    expected_suffix: &Domains,
+) {
+    use zerogravity_engine::state_cache::{PrefixCompatibility, PrefixSharingScope};
+
+    async fn advance(
+        session: &mut ResidentTextSession,
+        plan: &QwenForwardPlan,
+        history: &[u32],
+        frontier: usize,
+    ) -> usize {
+        let first = session.binding().frontier() as usize;
+        let mut base = first;
+        while base < frontier {
+            let end = (base + 64).min(frontier);
+            let call = plan
+                .bind_invocation(
+                    InvocationPhase::Prefill,
+                    base,
+                    Arc::from(&history[base..end]),
+                    false,
+                )
+                .unwrap();
+            let ResidentTextPreparation::Ready(pending) = session
+                .prepare(
+                    call.bound_invocation(),
+                    InvocationPhase::Prefill,
+                    ResidentOutput::StateOnly,
+                    None,
+                )
+                .await
+                .unwrap()
+            else {
+                panic!("heterogeneous replay admission")
+            };
+            assert!(matches!(
+                session.commit(pending).unwrap(),
+                ResidentTextPublication::Committed(_)
+            ));
+            base = end;
+        }
+        assert_eq!(session.binding().frontier(), frontier as u64);
+        frontier - first
+    }
+
+    async fn suffix(
+        session: &mut ResidentTextSession,
+        plan: &QwenForwardPlan,
+        history: &[u32],
+        base: usize,
+    ) -> Reference {
+        let call = plan
+            .bind_invocation(
+                InvocationPhase::Prefill,
+                base,
+                Arc::from(&history[base..base + 17]),
+                true,
+            )
+            .unwrap();
+        let read = prefill(session, &call, false).await;
+        Reference {
+            logits: read.logits.iter().map(|v| v.to_bits()).collect(),
+            greedy: selected(&read, false),
+            domains: domains(session, base + 17, plan).await,
+        }
+    }
+
+    // All roots come from real original-source execution. Hold the original
+    // physical page pool at the same capacity in both arms. The alternative
+    // is a diagnostic sufficient singleton, not a production policy.
+    let histories = [(&ids[144..], 127), (&ids[300..], 127), (&ids[450..], 320)];
+    let independent = &ids[900..];
+    for (i, (history, _)) in histories.iter().enumerate() {
+        assert_ne!(history[..64], ids[..64]);
+        assert_ne!(history[..64], independent[..64]);
+        for (other, _) in &histories[..i] {
+            assert_ne!(history[..64], other[..64]);
+        }
+    }
+    let spans = [(127, 17)];
+    for shared in [false, true] {
+        let mut initial_pool = None;
+        let mut active_logits = None;
+        for singleton in [false, true] {
+            assert!(cache.is_empty());
+            let mut active = model.session().await.unwrap();
+            advance(&mut active, plan, ids, 127).await;
+            let key = PrefixCompatibility::new(
+                active.state_identity().unwrap(),
+                PrefixSharingScope::fresh().unwrap(),
+            );
+            let retain =
+                |cache: &mut TextPrefixCache, session: &ResidentTextSession, history: &[u32]| {
+                    let frontier = session.binding().frontier() as usize;
+                    cache
+                        .insert(
+                            key,
+                            Arc::from(&history[..frontier]),
+                            Arc::new(TextPrefixPayload::Resident(session.snapshot().unwrap())),
+                            frontier,
+                        )
+                        .unwrap();
+                };
+            retain(cache, &active, ids);
+            let mut references = Vec::new();
+            for (index, &(history, frontier)) in histories.iter().enumerate() {
+                if index == 2 && !shared {
+                    let mut other = model.session().await.unwrap();
+                    advance(&mut other, plan, independent, 128).await;
+                    retain(cache, &other, independent);
+                }
+                let mut producer = model.session().await.unwrap();
+                if index == 2 && shared {
+                    advance(&mut producer, plan, history, 128).await;
+                    retain(cache, &producer, history);
+                }
+                advance(&mut producer, plan, history, frontier).await;
+                retain(cache, &producer, history);
+                references.push(suffix(&mut producer, plan, history, frontier).await);
+            }
+            assert_eq!(cache.len(), 5);
+            let pool = model.paged_pool_snapshot().unwrap().unwrap();
+            let held = model
+                .diagnostic_hold_paged_pages(
+                    pool.max_pages - (pool.allocated_pages - pool.idle_pages),
+                )
+                .unwrap();
+            let full = model.paged_pool_snapshot().unwrap().unwrap();
+            assert_eq!(full.allocated_pages, full.max_pages);
+            assert_eq!(full.idle_pages, 0);
+            assert!(full.vector_idle_sets > 0);
+            if let Some(original) = initial_pool {
+                assert_eq!(full, original);
+            } else {
+                initial_pool = Some(full);
+            }
+            let call = plan
+                .bind_invocation(
+                    InvocationPhase::Prefill,
+                    127,
+                    Arc::from(&ids[127..144]),
+                    true,
+                )
+                .unwrap();
+            assert!(!model.prefix_pool_fits(&spans).unwrap());
+            assert!(matches!(
+                active
+                    .prepare(
+                        call.bound_invocation(),
+                        InvocationPhase::Prefill,
+                        ResidentOutput::Logits,
+                        None
+                    )
+                    .await
+                    .unwrap(),
+                ResidentTextPreparation::Capacity
+            ));
+            let select_singleton = |cache: &TextPrefixCache| {
+                let candidates = cache
+                    .payloads()
+                    .enumerate()
+                    .map(|(i, p)| {
+                        if i == 4 && Arc::strong_count(p) == 1 {
+                            p.resident()
+                        } else {
+                            None
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                model.prefix_pressure_victims(&candidates, &spans).unwrap()
+            };
+            assert_eq!(
+                super::super::execute::resident_prefix_victims(cache, model, &spans).unwrap(),
+                vec![1, 2]
+            );
+            let pinned = cache.lookup(&key, &histories[2].0[..320]).unwrap();
+            assert!(select_singleton(cache).is_empty());
+            drop(pinned);
+            let alternative = select_singleton(cache);
+            assert_eq!(alternative, vec![4]);
+            if singleton {
+                cache.evict_indices(&alternative).unwrap();
+                assert!(model.prefix_pool_fits(&spans).unwrap());
+            } else {
+                assert!(super::super::execute::reclaim_prefix_slots(cache, model, &spans).unwrap());
+            }
+            let after = model.paged_pool_snapshot().unwrap().unwrap();
+            assert_eq!(after.allocated_pages, full.allocated_pages);
+            assert_eq!(after.vector_allocated_sets, full.vector_allocated_sets);
+            let vectors = after.vector_idle_sets - full.vector_idle_sets;
+            let pages = after.idle_pages - full.idle_pages;
+            assert_eq!(vectors, if singleton { 1 } else { 2 });
+            assert_eq!(pages, if singleton && !shared { 36 } else { 24 });
+            assert_eq!(cache.len(), if singleton { 4 } else { 3 });
+            let bytes = vectors * after.vector_set_bytes + pages * after.page_bytes;
+            let read = prefill(&mut active, &call, false).await;
+            let logits = read.logits.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+            if let Some(original) = &active_logits {
+                assert_eq!(&logits, original);
+            } else {
+                active_logits = Some(logits);
+            }
+            assert_eq!(&domains(&active, 144, plan).await, expected_suffix);
+            drop((read, active, held));
+
+            // Probe the surviving cache without new publication/eviction.
+            // Missing work is executed, with the original chunk schedule;
+            // a shared surviving 128-token frontier avoids that replay.
+            let mut replayed = 0;
+            let mut replay_ms = 0.0;
+            for (&(history, frontier), expected) in histories.iter().zip(&references) {
+                let mut session = model.session().await.unwrap();
+                if let Some(hit) = cache.lookup(&key, &history[..frontier]) {
+                    session
+                        .fork_shared_prefix(hit.payload.resident().unwrap())
+                        .unwrap();
+                    assert_eq!(session.binding().frontier(), hit.frontier as u64);
+                }
+                let started = std::time::Instant::now();
+                replayed += advance(&mut session, plan, history, frontier).await;
+                replay_ms += started.elapsed().as_secs_f64() * 1000.0;
+                let actual = suffix(&mut session, plan, history, frontier).await;
+                assert_eq!(actual.logits, expected.logits);
+                assert_eq!(actual.greedy, expected.greedy);
+                assert_eq!(actual.domains, expected.domains);
+            }
+            assert_eq!(
+                replayed,
+                if singleton {
+                    if shared { 192 } else { 320 }
+                } else {
+                    254
+                }
+            );
+            cache.clear();
+            let retired = model.paged_pool_snapshot().unwrap().unwrap();
+            assert_eq!(retired.allocated_pages, retired.idle_pages);
+            assert_eq!(retired.vector_allocated_sets, retired.vector_idle_sets);
+            eprintln!(
+                "HIP_PREFIX_HETEROGENEOUS_PRESSURE_PASS shared={shared} singleton={singleton} victims={} pages={pages} vectors={vectors} reusable_bytes={bytes} replayed={replayed} replay_ms={replay_ms:.3} exact_logits=4 all_domains=exact pinned_refusal=true final_idle=true",
+                if singleton { 1 } else { 2 },
+            );
+        }
+    }
+}
+
 #[test]
 #[ignore = "approved original HIP source; complete-domain shared prefix COW"]
 fn native_hip_shared_prefix_fork_matches_replay() {
@@ -1429,6 +1680,14 @@ fn native_hip_shared_prefix_fork_matches_replay() {
                     "HIP_PREFIX_PAGE_PRESSURE_PASS full_pages={} idle_pages=0->36 required=24 shared_unique=true pinned_refusal=true retry_exact=true final_idle=true",
                     full.max_pages
                 );
+                qualify_heterogeneous_prefix_pressure(
+                    &model,
+                    &plan,
+                    &ids,
+                    &mut cache,
+                    &expected_suffix,
+                )
+                .await;
             }
         })
     }));

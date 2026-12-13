@@ -4,7 +4,7 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-Current selected work is size/reclaimable-byte retention after H3e; kernel
+Current selected work is recompute-value replacement after H4; kernel
 optimization remains parked. Follow the ordered retention checklist.
 
 Provenance commit: `6d74f76`.
@@ -81,7 +81,13 @@ both models8K/16320,180 logits/60 complete state exact. Resident64
 shorter wins all, SSD512+ wins all.
 [H3e conservative idle selector](evidence/ROCM_CONSERVATIVE_TIER_SELECTOR_2026-12-13.md):
 H3e accepted in measured scope; both small models188 logits/68 full states exact; physical guards both pass; HTTP12/12 exact, TTFT146.8→63.8ms and160.4→130.7ms; one aligned64-token replay avoids SSD restore. No default or kernel change.
-Next measured reclaimable-byte/value policy after complete gate.
+[H4 heterogeneous pressure and size-aware idle placement](evidence/ROCM_SIZE_AWARE_PLACEMENT_2026-12-13.md):
+mixed26/26 exact, LRU saves16384 steps both models; eight real pressure
+arms reject unconditional fewest-victim policy. Feasible single-spill
+selection20/20 exact, both guards, all13 gate phases. Occupied pages
+3168→2412, +94.5MiB available page capacity, more RAM/disk charge,
+not freed VRAM or net UMA. Next recompute-value replacement under
+actual fit with surviving compatible frontiers; serving owns order.
 
 ### Elastic context and residency — 28 Nov
 

@@ -170,16 +170,21 @@ canonical Reference64 bounded historical/branching reuse and opt-in
 GPU/RAM/SSD tiering accepted on measured small original native HIP paths.
 H3e conservatively chooses a nearby resident frontier over idle SSD
 restore; no change to default or kernel selection.
+[H4](memory-and-streaming/evidence/ROCM_SIZE_AWARE_PLACEMENT_2026-12-13.md)
+completes equal-capacity heterogeneous LRU/FIFO and physical victim
+comparisons, and accepts feasible single-spill idle SSD placement.
+No general fewest-victim or size-aware replacement policy is selected.
 
 Deliver next in this order, retaining exact scope and separate policy
 and physical mechanisms:
 
-1. Equal-capacity heterogeneous size and sharing baseline (LRU/FIFO
-   and existing lazy TTL); actual reference-aware physically reusable
-   vector/page backing, real model steps/TTFT and owner retirement.
-2. Size/reclaimable-byte-aware placement/replacement, then recompute
-   value. Reuse bounded existing eviction-group gains and original
-   admission; no speculative credit or premature scoring/index system.
+1. Measure recompute-value-aware replacement with the best surviving
+   compatible frontier, actual replay/restore cost, and recency.
+   Compare real work, TTFT, occupancy and exact results against cold
+   LRU/FIFO controls at equal actual capacity.
+2. Qualify bounded size/reclaimable-byte/value replacement only where
+   measured benefit and original physical fit support it. Reuse existing
+   subset gains and admission; no speculative credit or new index.
 3. Frequency, admission, scan resistance, adaptive independent GPU/
    RAM/SSD policies where measured. Keep simple controls and separate
    admission, expiry, replacement, placement, restore and safety.
@@ -193,8 +198,8 @@ Owner queue remains authoritative for further subphase order. Default
 production is not changed by a diagnostic win. Preserve physical fit,
 authorization, actual completion, cancellation, root/reader safety and
 recompute equivalence. Revisit rejected candidates only with a new
-measured regime or changed economics. The prior selected source and
-next prepared trace are in [current handoff](../docs/CURRENT_HANDOFF.md).
+measured regime or changed economics. The current checkpoint and next bounded experiment are in
+[current handoff](../docs/CURRENT_HANDOFF.md).
 
 ### 3b. Parked kernel campaign — resume when selected
 
