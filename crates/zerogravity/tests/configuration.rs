@@ -124,23 +124,29 @@ fn typed_documents_and_atomic_profile_edits_share_the_same_owner() {
     let automatic = b"schema: zerogravity.pipeline.v2\nserve: {prefix_cache_policy: auto, prefix_cache_entries: auto, prefix_cache_idle_secs: 0}\n";
     let doc = cfg::validate(&path, automatic).unwrap().serve.unwrap();
     assert_eq!(doc.prefix_retention(), Default::default());
-    let recompute = cfg::validate(
-        &path,
-        b"schema: zerogravity.pipeline.v2\nserve: {prefix_cache: true, prefix_cache_policy: recompute, projection_arithmetic: reference64}\n",
-    ).unwrap().serve.unwrap();
-    assert_eq!(
-        recompute.prefix_retention().policy,
-        Some(zerogravity::models::PrefixCachePolicy::Recompute)
-    );
-    assert!(recompute.prefix_retention().validate().is_ok());
-    assert!(
-        zerogravity::models::PrefixRetention {
-            host_mib: 128,
-            ..recompute.prefix_retention()
-        }
-        .validate()
-        .is_err()
-    );
+    for policy in [
+        zerogravity::models::PrefixCachePolicy::Recompute,
+        zerogravity::models::PrefixCachePolicy::RecomputeProtected,
+    ] {
+        let yaml = format!(
+            "schema: zerogravity.pipeline.v2\nserve: {{prefix_cache: true, prefix_cache_policy: {}, projection_arithmetic: reference64}}\n",
+            policy.as_str()
+        );
+        let recompute = cfg::validate(&path, yaml.as_bytes())
+            .unwrap()
+            .serve
+            .unwrap();
+        assert_eq!(recompute.prefix_retention().policy, Some(policy));
+        assert!(recompute.prefix_retention().validate().is_ok());
+        assert!(
+            zerogravity::models::PrefixRetention {
+                host_mib: 128,
+                ..recompute.prefix_retention()
+            }
+            .validate()
+            .is_err()
+        );
+    }
 
     missing.create(INITIAL.as_bytes()).unwrap();
     #[cfg(windows)]

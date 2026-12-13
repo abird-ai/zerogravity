@@ -461,11 +461,21 @@ Both models84/84 exact,23488 fewer steps vs LRU with peak occupied
 4704→5376 pages. No net memory saving. Short-hot scan misses expose
 one-revisit limitation; keep original defaults. All13 gates passed.
 
-### Next — frequency/admission and scan resistance
+### H6 — bounded reused-segment protection, 13 Dec
 
-Use actual H5 mixed and scan trace, plus practical hot-short and
-long-history controls, at equal admitted capacity. Qualify a simple
-bounded mechanism only on measured useful work/TTFT, actual fit,
-occupancy and exact outputs. Keep pinned/expiry/cancel/owner guards.
-Separate tier restore cost, broader placement and parked continuations
-remain open; no new allocator or index.
+[Measured scope](evidence/ROCM_PROTECTED_RECOMPUTE_RETENTION_2026-12-13.md).
+Explicit resident Reference64 `recompute-protected`, actual successful
+restore protects at most half of entries; new reuses age coldest
+protection. Real hot-short vector-pressure384→320, original guards.
+Both models150/150 exact, first21 saves2048 vs H5, peak occupied
+5376→4704 pages. Full25 phase shift +5120 vs H5 from later-reused
+scan miss. No universal improvement or default/tier change.
+
+### Next — admission, aging and phase adaptation
+
+Measure stable hot/long reuse and actual phase changes with the four
+controls. H6 probation is still unconditional admission of new
+roots; assess a bounded useful admission/aging mechanism only with
+real replay/TTFT and physical fit. Original exact scope, pinned/
+expiry/cancel/owner guards and retirement/retry remain authoritative.
+Broader independent tier costs and parked continuations remain open.

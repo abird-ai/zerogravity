@@ -62,7 +62,10 @@ impl QwenServingProfile {
         self.prefix_retention
             .validate()
             .map_err(ServiceError::inference)?;
-        if self.prefix_retention.policy == Some(crate::models::PrefixCachePolicy::Recompute)
+        if self
+            .prefix_retention
+            .policy
+            .is_some_and(crate::models::PrefixCachePolicy::uses_replay_cost)
             && self.projection_arithmetic != crate::models::ProjectionArithmetic::Reference64
         {
             return Err(ServiceError::new(

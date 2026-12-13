@@ -208,14 +208,21 @@ serve:
   prefix_cache_idle_secs: 300
 ~~~
 
-- Policy: `auto` (native HIP LRU, CUDA FIFO), `lru`, `fifo`, or
-  explicit `recompute`. Recompute currently requires original native ROCm
-  0.8B/2B with `--projection-arithmetic reference64` and resident-only
-  retention (no RAM/SSD tiers). Among bounded sufficient eviction groups,
-  it minimizes estimated lost replay tokens after accounting for compatible
-  surviving checkpoints, with LRU order breaking ties. This estimates
-  one revisit per removed entry, not actual future latency or frequency.
-  Physical fit and retirement remain authoritative. Auto is unchanged.
+- Policy: `auto` (native HIP LRU, CUDA FIFO), `lru`, `fifo`,
+  `recompute`, or `recompute-protected`. Both recompute policies
+  require original native ROCm 0.8B/2B with
+  `--projection-arithmetic reference64` and resident-only retention
+  (no RAM/SSD tiers). Recompute minimizes estimated lost replay tokens
+  among sufficient groups after accounting for compatible surviving
+  checkpoints, with LRU order breaking ties. It estimates one revisit
+  per removed entry, not actual future latency.
+  Recompute-protected additionally starts new roots on probation and
+  gives actual successful reuses priority within a segment capped at
+  half the admitted entries (rounded down). New successful reuses age
+  the coldest protection out of that segment. This is bounded
+  second-use protection, not an unbounded frequency history or a
+  guarantee of admission. Expiry, scope, pinning and physical fit
+  remain authoritative. Auto is unchanged.
 - Entries: `auto` or 0–8 complete checkpoints, not conversations.
   Positive explicit counts are upper bounds; physical admission may
   reduce them. Zero disables model retention; the original execution

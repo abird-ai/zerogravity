@@ -126,7 +126,7 @@ fn help(key: &str) -> &'static str {
             "Cold original source projection selection: auto or reference64; native ROCm paged cohort only."
         }
         "serve.prefix_cache_policy" => {
-            "Original paged model replacement: auto, lru, fifo or recompute (resident Reference64 only); not an authorization grant."
+            "Original paged model replacement: auto, lru, fifo, recompute or recompute-protected (recompute policies: resident Reference64 only); not an authorization grant."
         }
         "serve.prefix_cache_entries" => {
             "Auto or 0..=8 checkpoint upper bound; 0 disables retention. Actual admission can be smaller."

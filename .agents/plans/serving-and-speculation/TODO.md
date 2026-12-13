@@ -4,7 +4,7 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-Current selected work is frequency/admission and scan resistance after H5;
+Current selected work is admission/aging and phase adaptation after H6;
 kernel optimization remains parked. Follow the ordered retention checklist.
 
 
@@ -975,10 +975,17 @@ Retain the original failing generated-history comparison and
   group fit/retry, independent/shared/vector replay254/192/64, exact
   logits/state. Both models84/84 exact, saves23488 steps vs LRU;
   peak4704→5376 pages. Hot F2/F3 lose LRU hits. All13 gates pass.
-- [ ] Next measured frequency/admission/aging and scan resistance:
-  protect short-hot reuse without sacrificing long-history value.
-  Keep cold/recompute controls, actual ownership/fit/retry, exact
-  outputs and measured occupancy. Broader per-tier costs remain open.
+- [x] [H6 bounded second-use protected recompute](../memory-and-streaming/evidence/ROCM_PROTECTED_RECOMPUTE_RETENTION_2026-12-13.md):
+  resident-only explicit policy, half-capacity reuse protection.
+  Actual hot-short replay384→320, pinned fallback, exact state/logits.
+  Both models150/150 exact,200 requests/eight lifetimes. Hot F2/F3
+  hits and long A preserved, first21 saves2048 vs H5; peak occupied
+  5376→4704 pages. Full25 phase shift +5120 vs recompute. All13 gates;
+  keep both options and original defaults.
+- [ ] Next measure bounded admission/aging and phase adaptation,
+  stable hot reuse and later-reused scans at equal actual capacity.
+  No new index without measured need; preserve physical safety and
+  original scopes. Independent tier costs remain open.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.

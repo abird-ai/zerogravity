@@ -1,7 +1,7 @@
 # Current performance baseline
 
-Reconciled 13 December 2026, latest accepted runtime: H5 bounded
-resident recompute-value retention, descended from `5369f57e`.
+Reconciled 13 December 2026, latest accepted runtime: H6 bounded
+protected resident recompute, descended from `a3304212`.
 This is the measured-result entrance, not a second handoff or priority
 queue. See the [current handoff](CURRENT_HANDOFF.md) and
 [full plan](../plans/FULL_IMPLEMENTATION_PLAN.md).
@@ -10,7 +10,21 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 Original BF16 Qwen3.5 0.8B/2B; exact scoped Reference64 canonical
 prefill and opt-in local tiers. Kernel campaign remains parked
-(`6a0bf4eb`). [H5 measured recompute policy](../plans/memory-and-streaming/evidence/ROCM_RECOMPUTE_RETENTION_2026-12-13.md):
+(`6a0bf4eb`). [H6 protected recompute](../plans/memory-and-streaming/evidence/ROCM_PROTECTED_RECOMPUTE_RETENTION_2026-12-13.md):
+
+| Model | Full25 LRU/recompute/protected work | First21 recompute/protected work | Full25 recompute/protected wall |
+|---|---:|---:|---:|
+|0.8B|93539/71075/76195|69381/67333|61.808/63.450s|
+|2B|93290/70826/75946|69135/67087|106.384/109.835s|
+
+150/150 exact,200 requests/eight lifetimes; H5 controls unchanged.
+Physical hot-short replay384→320; both models hot F2/F3 restored,
+final16K A stays warm; peak occupied5376→4704 pages (84MiB).
+Phase shift replays X8K, full25 +5120 steps vs recompute, -17344 vs
+LRU. Select explicit resident-only policy, not default; next bounded
+admission/aging and phase adaptation. All13 gate phases pass.
+
+Prior [H5 measured recompute policy](../plans/memory-and-streaming/evidence/ROCM_RECOMPUTE_RETENTION_2026-12-13.md):
 
 | Model | FIFO/LRU/recompute steps | LRU/recompute wall | Final A LRU/recompute TTFT |
 |---|---:|---:|---:|
@@ -22,8 +36,8 @@ Resident-only Reference64, same six entries and admitted capacity;
 save23488 steps vs LRU; peak occupied4704→5376 pages, no VRAM release
 claim. Actual independent/shared/vector pressure replay254→254,
 254→192,128→64. Short-hot F2/F3 regress: LRU hits become misses.
-Keep explicit recompute, unchanged default; next frequency/admission
-and scan resistance. All physical and13 workspace phases pass.
+Keep explicit recompute, unchanged default. H6 addresses short-hot
+losses in its measured scope; all H5 physical and13 phases passed.
 
 Prior [H4 measured placement and pressure report](../plans/memory-and-streaming/evidence/ROCM_SIZE_AWARE_PLACEMENT_2026-12-13.md):
 

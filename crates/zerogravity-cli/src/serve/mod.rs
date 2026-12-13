@@ -304,7 +304,7 @@ pub(super) fn help() {
              Original GPU: --numerical source|native (native ROCm), --cohort-width auto|0|2|4|8 (2: ROCm).\n\
              Original ROCm: optional --device-mib auto|MiB sets an exact admission envelope within live headroom.\n\
              Original native ROCm: --projection-arithmetic auto|reference64 (cold plan, independent of cache).\n\
-             Original paged source: --prefix-cache-policy auto|lru|fifo|recompute (recompute: resident Reference64 only), --prefix-cache-entries auto|0..8, --prefix-cache-idle-secs SECONDS (0 off). Opt-in Reference64 RAM: --prefix-cache-host-mib N, --prefix-cache-resident-entries N (soft target). --prefix-cache-live-promotion true|false (default false, idle-backed selected prefill). Opt-in idle SSD: --prefix-cache-ssd-directory PATH, --prefix-cache-ssd-mib N (0 off), --prefix-cache-ssd-min-free-mib N.\n\
+             Original paged source: --prefix-cache-policy auto|lru|fifo|recompute|recompute-protected (recompute policies: resident Reference64 only), --prefix-cache-entries auto|0..8, --prefix-cache-idle-secs SECONDS (0 off). Opt-in Reference64 RAM: --prefix-cache-host-mib N, --prefix-cache-resident-entries N (soft target). --prefix-cache-live-promotion true|false (default false, idle-backed selected prefill). Opt-in idle SSD: --prefix-cache-ssd-directory PATH, --prefix-cache-ssd-mib N (0 off), --prefix-cache-ssd-min-free-mib N.\n\
              Legacy explicit local/diagnostic serving: --model ID=MODEL.gguf [--listen 127.0.0.1:8000] \
              [--backend cpu|cuda|vulkan-nvidia|vulkan-amd|rocm] \
              [--source-profile gguf|fixed-prompt-bf16|qwen35-cuda-bf16] [--native-artifacts DIR] \

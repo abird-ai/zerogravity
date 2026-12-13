@@ -133,17 +133,18 @@ impl ResidentTextModel {
         snapshots: &[Option<&ResidentTextSnapshot>],
         spans: &[(usize, usize)],
     ) -> Result<Vec<usize>> {
-        self.prefix_pressure_victims_by_cost(snapshots, spans, |_| 0)
+        self.prefix_pressure_victims_by_cost(snapshots, spans, |_| (0, 0))
     }
 
     /// Apply an advisory semantic cost only to physically sufficient groups.
-    /// Original cold order breaks ties; actual owners still retire and fit
-    /// must be observed again. A zero cost preserves the cold-order control.
+    /// Compare (protected loss, replay units), with cold order for ties.
+    /// Actual owners still retire and fit must be observed again.
+    /// Zero cost preserves the cold-order control.
     pub fn prefix_pressure_victims_by_cost(
         &self,
         snapshots: &[Option<&ResidentTextSnapshot>],
         spans: &[(usize, usize)],
-        mut cost: impl FnMut(u8) -> usize,
+        mut cost: impl FnMut(u8) -> (u32, usize),
     ) -> Result<Vec<usize>> {
         let Some(fit) = self.prefix_pool_fit(spans)? else {
             return Ok(Vec::new());
@@ -163,7 +164,7 @@ impl ResidentTextModel {
                     mask
                 }
             });
-        let mut best = (usize::MAX, 0usize);
+        let mut best = ((u32::MAX, usize::MAX), 0usize);
         for (mask, &gain) in gains.iter().enumerate().take(limit).skip(1) {
             if mask & !eligible != 0 || !fit.fits(gain) {
                 continue;
@@ -171,7 +172,7 @@ impl ResidentTextModel {
             let candidate = (cost(mask as u8), mask);
             if best.1 == 0 || candidate < best {
                 best = candidate;
-                if best.0 == 0 {
+                if best.0 == (0, 0) {
                     break;
                 }
             }

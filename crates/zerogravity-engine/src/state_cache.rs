@@ -77,6 +77,8 @@ struct PrefixEntry<U, T, K> {
     payload: Arc<T>,
     weight: usize,
     last_used: Option<Instant>,
+    // Only the protected recompute policy sets this on a successful reuse.
+    protected: bool,
 }
 
 /// One immutable cache hit. frontier is the number of matched semantic units.
@@ -186,6 +188,9 @@ pub enum PrefixCachePolicy {
     Lru,
     /// Bounded marginal replay units; recency breaks equal-value ties.
     Recompute,
+    /// Keep a bounded segment of actually reused checkpoints ahead of probation.
+    #[serde(rename = "recompute-protected")]
+    RecomputeProtected,
 }
 impl PrefixCachePolicy {
     pub const fn as_str(self) -> &'static str {
@@ -193,7 +198,12 @@ impl PrefixCachePolicy {
             Self::Fifo => "fifo",
             Self::Lru => "lru",
             Self::Recompute => "recompute",
+            Self::RecomputeProtected => "recompute-protected",
         }
+    }
+
+    pub const fn uses_replay_cost(self) -> bool {
+        matches!(self, Self::Recompute | Self::RecomputeProtected)
     }
 }
 
@@ -224,7 +234,7 @@ impl PrefixRetention {
                 "prefix cache entries must be auto or 0..=8".into(),
             ));
         }
-        if self.policy == Some(PrefixCachePolicy::Recompute) && self.host_mib != 0 {
+        if self.policy.is_some_and(PrefixCachePolicy::uses_replay_cost) && self.host_mib != 0 {
             return Err(Error::InvalidInput(
                 "recompute prefix retention currently requires resident-only backing".into(),
             ));
@@ -286,9 +296,19 @@ pub struct PrefixReplayCosts {
     frontiers: [usize; PrefixRetention::MAX_EXPLICIT_ENTRIES],
     predecessors: [u8; PrefixRetention::MAX_EXPLICIT_ENTRIES],
     incoming: [usize; PrefixRetention::MAX_EXPLICIT_ENTRIES],
+    protected: u8,
 }
 
 impl PrefixReplayCosts {
+    /// Compare protected-root losses before marginal replay units.
+    /// Ordinary recompute has an empty protected segment.
+    pub fn eviction_cost(&self, victims: u8) -> (u32, usize) {
+        (
+            (victims & self.protected).count_ones(),
+            self.lost_units(victims),
+        )
+    }
+
     pub fn lost_units(&self, victims: u8) -> usize {
         let mut loss = 0usize;
         for (i, &frontier) in self.frontiers.iter().enumerate() {
@@ -311,9 +331,10 @@ impl PrefixReplayCosts {
 /// Small bounded cache for complete-domain prefix candidates.
 ///
 /// The deque is in eviction order. Lookup is a bounded linear scan with no
-/// allocation; the longest exact prefix wins. Under LRU and Recompute, only
-/// a successful restore moves the still-retained entry to the newest end.
-/// Recompute uses that cold order for equal marginal replay loss.
+/// allocation; the longest exact prefix wins. Except under FIFO, a successful
+/// restore moves the still-retained entry to the newest end. Recompute uses
+/// cold order for equal marginal replay loss. RecomputeProtected additionally
+/// prefers keeping actually reused roots, capped at half the admitted entries.
 /// Physical payload ownership and reclamation remain with the backend.
 pub struct PrefixCache<U, T, K> {
     entries: VecDeque<PrefixEntry<U, T, K>>,
@@ -370,9 +391,7 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
                 "prefix cache requires positive entry and weight bounds".into(),
             ));
         }
-        if policy == PrefixCachePolicy::Recompute
-            && max_entries > PrefixRetention::MAX_EXPLICIT_ENTRIES
-        {
+        if policy.uses_replay_cost() && max_entries > PrefixRetention::MAX_EXPLICIT_ENTRIES {
             return Err(Error::Limit(
                 "recompute prefix retention requires at most eight entries".into(),
             ));
@@ -481,9 +500,13 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
             frontiers: [0; PrefixRetention::MAX_EXPLICIT_ENTRIES],
             predecessors: [0; PrefixRetention::MAX_EXPLICIT_ENTRIES],
             incoming: [0; PrefixRetention::MAX_EXPLICIT_ENTRIES],
+            protected: 0,
         };
         for (i, entry) in self.entries.iter().enumerate() {
             costs.frontiers[i] = entry.units.len();
+            if entry.protected {
+                costs.protected |= 1 << i;
+            }
             for (j, other) in self.entries.iter().enumerate() {
                 if i != j
                     && entry.compatibility == other.compatibility
@@ -512,7 +535,7 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
             .replay_costs_with_incoming(Some((compatibility, units)))
             .expect("bounded recompute cache");
         let count = self.entries.len();
-        let mut best = (usize::MAX, 0usize);
+        let mut best = ((u32::MAX, usize::MAX), 0usize);
         for mask in 1..(1usize << count) {
             if count - mask.count_ones() as usize >= self.max_entries {
                 continue;
@@ -527,7 +550,7 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
             if self.weight - retired_weight > self.max_weight - weight {
                 continue;
             }
-            let candidate = (costs.lost_units(mask as u8), mask);
+            let candidate = (costs.eviction_cost(mask as u8), mask);
             if best.1 == 0 || candidate < best {
                 best = candidate;
             }
@@ -553,6 +576,7 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
             .checked_add(1)
             .ok_or_else(|| Error::Limit("prefix publication counter exhausted".into()))?;
         self.expire_idle();
+        let mut protected = false;
         if let Some(index) = self
             .entries
             .iter()
@@ -562,13 +586,16 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
                 .entries
                 .remove(index)
                 .ok_or_else(|| Error::State("prefix cache duplicate removal".into()))?;
+            // Exact replacement preserves evidence of an earlier real restore;
+            // publication alone does not promote a previously unseen root.
+            protected = removed.protected;
             self.weight = self
                 .weight
                 .checked_sub(removed.weight)
                 .ok_or_else(|| Error::State("prefix cache weight underflow".into()))?;
         }
 
-        if self.policy == PrefixCachePolicy::Recompute && !self.fits_without_eviction(1, weight) {
+        if self.policy.uses_replay_cost() && !self.fits_without_eviction(1, weight) {
             let victims = self.recompute_insert_victims(&compatibility, &units, weight);
             self.evict_indices(&victims)?;
         }
@@ -599,6 +626,7 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
             payload,
             weight,
             last_used: self.idle_timeout.map(|_| Instant::now()),
+            protected,
         });
         self.publication = publication;
         Ok(())
@@ -686,8 +714,20 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
         }) {
             self.entries[index].last_used = self.idle_timeout.map(|_| Instant::now());
             if self.policy != PrefixCachePolicy::Fifo {
-                let entry = self.entries.remove(index).expect("retained prefix index");
+                let mut entry = self.entries.remove(index).expect("retained prefix index");
+                if self.policy == PrefixCachePolicy::RecomputeProtected {
+                    entry.protected = true;
+                }
                 self.entries.push_back(entry);
+                if self.policy == PrefixCachePolicy::RecomputeProtected {
+                    // The newest reused half can survive scans. A newly reused
+                    // entry displaces the coldest protection, not its state.
+                    let mut remaining = self.max_entries / 2;
+                    for entry in self.entries.iter_mut().rev().filter(|e| e.protected) {
+                        entry.protected = remaining != 0;
+                        remaining = remaining.saturating_sub(1);
+                    }
+                }
             }
         }
     }
@@ -816,6 +856,70 @@ mod tests {
 
     fn compatibility(source: SourceIdentity, sharing: u64) -> PrefixCompatibility<SourceIdentity> {
         PrefixCompatibility::new(source, PrefixSharingScope::new(sharing).unwrap())
+    }
+
+    #[test]
+    fn protected_recompute_requires_real_reuse_and_bounds_the_segment() {
+        let source = SourceIdentity::for_new_allocation().unwrap();
+        let key = compatibility(source, 20);
+        let foreign = compatibility(source, 21);
+        let mut cache = PrefixCache::with_idle_timeout(
+            4,
+            64,
+            PrefixCachePolicy::RecomputeProtected,
+            Some(Duration::from_secs(60)),
+        )
+        .unwrap();
+        for (token, len) in [(1, 2), (2, 4), (3, 6), (4, 8)] {
+            cache
+                .insert(key, Arc::from(vec![token; len]), Arc::new(token), len)
+                .unwrap();
+        }
+        let hit = cache.lookup(&key, &[1, 1]).unwrap();
+        assert_eq!(cache.replay_costs().unwrap().protected, 0);
+        cache.record_reuse(&foreign, &[1, 1], &hit);
+        assert_eq!(cache.replay_costs().unwrap().protected, 0);
+        cache.record_reuse(&key, &[1, 1], &hit);
+        assert_eq!(cache.replay_costs().unwrap().protected, 0b1000);
+        // Admit a cold long scan; the hot shorter root must survive.
+        cache
+            .insert(key, Arc::from([5; 10]), Arc::new(5), 10)
+            .unwrap();
+        assert!(cache.lookup(&key, &[1, 1]).is_some());
+        assert!(cache.lookup(&key, &[2; 4]).is_none());
+        // Exact publication does not lose actual reuse evidence.
+        cache
+            .insert(key, Arc::from([1, 1]), Arc::new(1), 2)
+            .unwrap();
+        assert_eq!(cache.replay_costs().unwrap().protected, 0b1000);
+        let old = cache.lookup(&key, &[3; 6]).unwrap();
+        cache
+            .insert(key, Arc::from([3; 6]), Arc::new(3), 6)
+            .unwrap();
+        cache.record_reuse(&key, &[3; 6], &old);
+        assert_eq!(cache.replay_costs().unwrap().protected.count_ones(), 1);
+        for request in [&[3; 6][..], &[4; 8][..]] {
+            let hit = cache.lookup(&key, request).unwrap();
+            cache.record_reuse(&key, request, &hit);
+        }
+        // Two newer successful reuses age the old short root to probation.
+        assert_eq!(cache.replay_costs().unwrap().protected, 0b1100);
+        cache
+            .insert(key, Arc::from([6; 12]), Arc::new(6), 12)
+            .unwrap();
+        assert!(cache.lookup(&key, &[1, 1]).is_none());
+        // Protection cannot override expiry.
+        assert_eq!(
+            cache
+                .expire_at(
+                    Instant::now() + Duration::from_secs(61),
+                    Duration::from_secs(60)
+                )
+                .entries,
+            4
+        );
+        assert!(cache.is_empty());
+        assert_eq!(cache.replay_costs().unwrap().protected, 0);
     }
 
     #[test]

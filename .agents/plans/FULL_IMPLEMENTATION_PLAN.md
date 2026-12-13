@@ -179,15 +179,20 @@ adds explicit resident-only recompute-value replacement, with actual
 surviving-compatible loss and original physical fit. Mixed/scan work
 improves on both models; short-hot misses and larger occupancy remain.
 Original defaults stay unchanged.
+[H6](memory-and-streaming/evidence/ROCM_PROTECTED_RECOMPUTE_RETENTION_2026-12-13.md) qualifies bounded
+second-use protection on original resident Reference64. Short-hot
+and long replay benefits, lower occupancy, adverse phase-shift loss;
+both explicit policies retained, not a default switch.
 
 Deliver next in this order, retaining exact scope and separate policy
 and physical mechanisms:
 
-1. Measure frequency, aging, admission and scan resistance against
-   FIFO/LRU/recompute controls, particularly the H5 short-hot losses.
-   Compare actual executed work, TTFT, occupancy and exact results.
-2. Qualify bounded useful policies with original ownership/physical
-   fit; reuse existing cache and subset gains, no speculative credit.
+1. Measure admission/aging and adaptation across stable reuse and
+   workload phase shifts against the four resident controls.
+   H6 protects short-hot and long value but loses a later-reused scan.
+2. Qualify only bounded useful admission/replacement policies with
+   original ownership/physical fit, no speculative credit or extra
+   index without measured need. Compare work, TTFT and occupancy.
 3. Independent GPU/RAM/SSD cost/value, size-aware and adaptive
    policies where measured. Keep admission, expiry, replacement,
    placement, restore and safety separate.

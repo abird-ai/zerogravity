@@ -353,12 +353,17 @@ fn auto_prefix_policy<'de, D: serde::Deserializer<'de>>(
         Fifo,
         Lru,
         Recompute,
+        #[serde(rename = "recompute-protected")]
+        RecomputeProtected,
     }
     Ok(match Option::<Choice>::deserialize(deserializer)? {
         None | Some(Choice::Auto) => None,
         Some(Choice::Fifo) => Some(crate::models::PrefixCachePolicy::Fifo),
         Some(Choice::Lru) => Some(crate::models::PrefixCachePolicy::Lru),
         Some(Choice::Recompute) => Some(crate::models::PrefixCachePolicy::Recompute),
+        Some(Choice::RecomputeProtected) => {
+            Some(crate::models::PrefixCachePolicy::RecomputeProtected)
+        }
     })
 }
 

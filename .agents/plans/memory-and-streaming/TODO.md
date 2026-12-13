@@ -4,7 +4,7 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-Current selected work is frequency/admission and scan resistance after H5;
+Current selected work is admission/aging and phase adaptation after H6;
 kernel optimization remains parked. Follow the ordered retention checklist.
 
 Provenance commit: `6d74f76`.
@@ -92,7 +92,12 @@ opt-in resident-only recompute, actual sufficient-group fit and
 surviving-prefix cost. Both models84/84 exact,23488 fewer steps vs
 LRU, peak occupied4704→5376 pages; short-hot scan misses retained as
 negative evidence. Original default and tier policies unchanged.
-Next frequency/admission/scan resistance; serving owns order.
+[H6](evidence/ROCM_PROTECTED_RECOMPUTE_RETENTION_2026-12-13.md):
+actual reused half-segment protection, explicit resident policy.
+Hot-short pressure replay384→320. Both models150/150 exact,
+first21 work -2048 vs H5; peak5376→4704 occupied pages; phase
+shift +5120 steps. Original tier/default unchanged. Next bounded
+admission/aging and phase adaptation; serving owns order.
 
 ### Elastic context and residency — 28 Nov
 

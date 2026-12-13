@@ -2836,13 +2836,19 @@ async fn qualify_reference64_recompute_pressure(
     let histories = [&ids[..145], &ids[300..637]];
     assert_ne!(histories[0][..64], histories[1][..64]);
     let mut expected = None;
-    for policy in [PrefixCachePolicy::Lru, PrefixCachePolicy::Recompute] {
+    for (hot_short, policy) in [
+        (false, PrefixCachePolicy::Lru),
+        (false, PrefixCachePolicy::Recompute),
+        (true, PrefixCachePolicy::Lru),
+        (true, PrefixCachePolicy::Recompute),
+        (true, PrefixCachePolicy::RecomputeProtected),
+    ] {
         let mut cache =
             TextPrefixCache::with_policy(8, 8 * plan.context_capacity_tokens(), policy).unwrap();
         let mut references = Vec::new();
         for (history, target) in histories.into_iter().zip([128, 320]) {
             let mut producer = model.session().await.unwrap();
-            if target == 320 {
+            if target == 320 && !hot_short {
                 reference64_state_only_until(&mut producer, plan, history, 256).await;
                 cache
                     .insert(
@@ -2863,6 +2869,20 @@ async fn qualify_reference64_recompute_pressure(
                 )
                 .unwrap();
             references.push(reference64_finish(&mut producer, plan, history).await);
+        }
+        if hot_short {
+            // A real independent destination restored the smaller root.
+            // Only this completed restore grants the protected policy value.
+            let mut reader = model.session().await.unwrap();
+            let hit = cache.lookup(&key, &histories[0][..128]).unwrap();
+            reader
+                .fork_shared_prefix(hit.payload.resident().unwrap())
+                .unwrap();
+            assert_eq!(
+                reference64_finish(&mut reader, plan, histories[0]).await,
+                references[0]
+            );
+            cache.record_reuse(&key, histories[0], &hit);
         }
         let mut incoming = model.session().await.unwrap();
         let call = plan
@@ -2896,10 +2916,10 @@ async fn qualify_reference64_recompute_pressure(
             ResidentTextPreparation::Capacity
         ));
         let spans = [(0, 64)];
-        let expected_index = if policy == PrefixCachePolicy::Recompute {
-            2
-        } else {
-            0
+        let expected_index = match (hot_short, policy) {
+            (true, PrefixCachePolicy::Recompute) => 1,
+            (false, PrefixCachePolicy::Recompute) => 2,
+            _ => 0,
         };
         assert_eq!(
             super::super::execute::resident_prefix_victims(&cache, model, &spans).unwrap(),
@@ -2908,7 +2928,7 @@ async fn qualify_reference64_recompute_pressure(
         let pinned = cache.lookup(&key, &histories[1][..320]).unwrap();
         assert_eq!(
             super::super::execute::resident_prefix_victims(&cache, model, &spans).unwrap(),
-            vec![0]
+            vec![usize::from(hot_short)]
         );
         drop(pinned);
         assert!(super::super::execute::reclaim_prefix_slots(&mut cache, model, &spans).unwrap());
@@ -2941,7 +2961,9 @@ async fn qualify_reference64_recompute_pressure(
         let mut replayed = 0;
         let mut replay_ms = 0.0;
         let mut restore_ms = 0.0;
-        for (history, original) in histories.into_iter().zip(references) {
+        let revisits: &[usize] = if hot_short { &[0, 1, 0, 0] } else { &[0, 1] };
+        for &index in revisits {
+            let history = histories[index];
             let mut session = model.session().await.unwrap();
             let frontier = (history.len() - 1) / 64 * 64;
             if let Some(hit) = cache.lookup(&key, &history[..frontier]) {
@@ -2957,15 +2979,16 @@ async fn qualify_reference64_recompute_pressure(
             replay_ms += started.elapsed().as_secs_f64() * 1000.0;
             assert_eq!(
                 reference64_finish(&mut session, plan, history).await,
-                original
+                references[index]
             );
         }
         assert_eq!(
             replayed,
-            if policy == PrefixCachePolicy::Recompute {
-                64
-            } else {
-                128
+            match (hot_short, policy) {
+                (true, PrefixCachePolicy::Recompute) => 384,
+                (true, _) => 320,
+                (false, PrefixCachePolicy::Recompute) => 64,
+                (false, _) => 128,
             }
         );
         cache.clear();
@@ -2973,7 +2996,7 @@ async fn qualify_reference64_recompute_pressure(
         assert_eq!(retired.allocated_pages, retired.idle_pages);
         assert_eq!(retired.vector_allocated_sets, retired.vector_idle_sets);
         eprintln!(
-            "HIP_REFERENCE64_RECOMPUTE_PRESSURE_PASS policy={} victim={expected_index} replayed={replayed} replay_ms={replay_ms:.3} restore_ms={restore_ms:.3} vectors=1 full_domains=exact logits=exact pinned_refusal=true final_idle=true",
+            "HIP_REFERENCE64_RECOMPUTE_PRESSURE_PASS hot_short={hot_short} policy={} victim={expected_index} replayed={replayed} replay_ms={replay_ms:.3} restore_ms={restore_ms:.3} vectors=1 full_domains=exact logits=exact pinned_refusal=true final_idle=true",
             policy.as_str()
         );
     }
