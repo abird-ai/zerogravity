@@ -1,7 +1,7 @@
 # ZeroGravity — current handoff
 
-Updated: 14 December 2026 (Singapore). X2 now serves original
-Qwen3.5 0.8B Q4_K_M. Next: mixed Q2_K/Q3_K on ROCm.
+Updated: 14 December 2026 (Singapore). X2 runs the mixed Q2_K/Q3_K
+diagnostic. Next: Q1_0/Q2_0 × Q8_0 on ROCm.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -123,9 +123,13 @@ See the [example](../../docs/OPENAI.md#start-a-local-server).
 Q4_K/Q5_K × signed Q8_K, existing Q6_K embedding/tied head and
 Q8_0. Uncached C1 matched CPU on 11/11 requests and 419 IDs.
 Same-file llama.cpp HIP still much faster with differing continuations.
+
+[Mixed Q2_K/Q3_K](../plans/model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#mixed-q2_k-and-q3_k):
+690/690 IDs matched CPU. Repetitive output; not a quality result.
+On Standard, 105 of 113 seconds went to first token.
 [Next](../plans/cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-add Q2_K/Q3_K for the mixed diagnostic; keep original sources intact
-and separate execution diagnostics from published model quality.
+share Q8_0 activation preparation across Q1_0/Q2_0 projections.
+Compare with same-file llama.cpp as soon as the path runs.
 Qwen4-35B-A3B is the next new model, before Flash-Next. The unrelated
 kernel campaign remains parked.
 

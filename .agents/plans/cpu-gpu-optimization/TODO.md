@@ -49,10 +49,14 @@ prerequisites. This work does not restart the separate parked campaign.
 - [x] [Original Q4_K_M on X2](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md):
   Q4_K/Q5_K plus Q6_K/Q8_0. Uncached C1 matched ReferenceV1 CPU
   through Standard. Prefill remains far slower than llama.cpp HIP.
-- [ ] Extend to Q2/Q1 including IQ and ternary variants. Start with the
-  [mixed Q2_K/Q3_K diagnostic](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md).
-  Cover all active GGML weight families including
-  remaining Q3/Q5, K, IQ, MXFP4 and explicitly scaled formats. Prioritize
+- [x] [Mixed Q2_K/Q3_K on X2](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#mixed-q2_k-and-q3_k):
+  resident packed projections. Everyday matched llama.cpp HIP output,
+  but TTFT was 49.12 s vs 0.12 s. Target token-serial prefill, not
+  additional text fixtures.
+- [ ] Q1_0/Q2_0: reuse Q8_0 activation groups and the existing
+  [CPU diagnostics](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md).
+  Compare directly to llama.cpp HIP. Extend to IQ, ternary,
+  remaining Q5, MXFP4 and explicitly scaled formats. Prioritize
   real consumer mixes; missing variants must refuse before submission.
   Do not make the long tail a prerequisite for Qwen4.
 - [ ] **Qwen4-35B-A3B text first.** Verify [original configuration](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/main/config.json),

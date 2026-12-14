@@ -387,6 +387,8 @@ mod tests {
             StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_0),
             StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_1),
             StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q8_0),
+            StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q2K),
+            StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q3K),
             StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4K),
             StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q5K),
             StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q6K),

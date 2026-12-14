@@ -8,11 +8,44 @@ pub(crate) mod batch_projection;
 #[cfg(feature = "qualification")]
 pub(crate) mod batch_qualification;
 mod common;
+pub(crate) mod low_k;
 pub(crate) mod projection;
 pub(crate) mod q4_0;
 pub(crate) mod q4_1;
 pub(crate) mod q6_k;
 pub(crate) mod q8_0;
+
+use zerogravity_core::encoding::{QuantScheme, StoredTensorEncoding};
+use zerogravity_core::{Error, Result};
+
+/// F16 scale position in the original block; an optional second factor follows it.
+pub(crate) struct BlockFactors {
+    pub scale_offset: usize,
+    pub with_bias: bool,
+}
+
+impl BlockFactors {
+    pub fn new(kind: StoredTensorEncoding) -> Result<Self> {
+        use QuantScheme::*;
+        use StoredTensorEncoding::Quantized;
+        let (scale_offset, with_bias) = match kind {
+            Quantized(Q4_0 | Q8_0) => (0, false),
+            Quantized(Q4_1 | Q4K | Q5K) => (0, true),
+            Quantized(Q2K) => (80, true),
+            Quantized(Q3K) => (108, false),
+            Quantized(Q6K) => (208, false),
+            _ => {
+                return Err(Error::Unsupported(
+                    "GPU source encoding not implemented".into(),
+                ));
+            }
+        };
+        Ok(Self {
+            scale_offset,
+            with_bias,
+        })
+    }
+}
 
 pub(crate) fn is_gfx1151(client: &cubecl::client::Client) -> bool {
     #[cfg(all(feature = "hip", target_os = "linux"))]

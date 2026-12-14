@@ -24,6 +24,11 @@ to EOS, 50.871 s; Standard 2042/128, 108.508 s. Uncached C1,
 not a format speedup. Same-file llama.cpp HIP Standard 0.928 s,
 34 common IDs; quality not matched.
 
+[Mixed Q2_K/Q3_K diagnostic](../plans/model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#mixed-q2_k-and-q3_k):
+Short median 10.594 s; diagnostic Everyday/Standard 56.330/112.616 s.
+All hit the 128-token limit with repetitive output. Same-file llama.cpp
+HIP matched Everyday IDs in 0.695/0.716 s; Standard differed immediately.
+
 ## Dynamic FP8 CPU diagnostic
 
 [Qwen3.5 0.8B W8A8](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md):

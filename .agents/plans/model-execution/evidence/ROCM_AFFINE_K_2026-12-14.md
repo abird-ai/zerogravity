@@ -1,6 +1,6 @@
-# Qwen3.5 0.8B Q4_K_M — resident ROCm, 14 Dec 2026
+# Qwen3.5 0.8B K blocks — resident ROCm, 14 Dec 2026
 
-## Source and scope
+## Original Q4_K_M
 
 - X2 Linux, AMD Radeon 8060S, PCI `0000:c6:00.0`, gfx1151 wave32,
   ROCm 7.2.4. L5 release builds (LTO off, 16 codegen units);
@@ -123,3 +123,52 @@ ZeroGravity is substantially slower, especially prefill. Different
 arithmetic, endpoints, continuations, EOS accounting and Short capacity:
 not quality-matched speed ratios. No matched vLLM GGUF or Gufo result.
 No model-quality, concurrency or longer-context acceptance.
+
+## Mixed Q2_K and Q3_K
+
+Recreated the [CPU diagnostic](CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md)
+from verified Unsloth Q8_0 with llama.cpp 1.1.1
+`--allow-requantize … Q2_K 4`. Original unchanged. All comparisons used
+the same derived GGUF (SHA-256
+`bc8b8a3084b638dc21178ab0b3fec460cb10505fa6aafdb86f445a21594027a3`),
+sidecars and X2 setup as above. Not a published checkpoint or a recommended conversion.
+
+- 132 Q2_K, 30 Q3_K (all FFN down and attention output), 24 Q4_K
+  (QKV and V), tied Q6_K embedding/head and 133 F32 tensors.
+  [Packed GEMV](../../../../crates/zerogravity-gpu/src/quantization/low_k.rs)
+  shares signed Q8_K preparation. Q2_K applies paired minima before
+  the product FMA; Q3_K uses signed subscales and a separate high plane.
+  Linux HIP gfx1151 resident projections only. No new embedding, batch
+  or other backend path. Capacity 512 with logits: 511,548,024 bytes
+  accounted including 17,950,720 bytes of static factors; not peak VRAM.
+- Same uncached C1 procedure as above, all three prompts reached the
+  128-token limit. Short median of three; others once. Two independent
+  same-file llama.cpp HIP runs agreed with each other on all six requests.
+
+| Prompt / capacity | Elapsed s | TTFT s | Interval ms | llama.cpp elapsed s | llama.cpp TTFT s | Common IDs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Short / 512 | 10.594 | 4.862 | 45.14 | 0.613 / 0.617 | 0.082 / 0.071 | 128 |
+| Everyday / 2304 | 56.330 | 49.120 | 56.77 | 0.695 / 0.716 | 0.123 / 0.122 | 128 |
+| Standard / 2304 | 112.616 | 105.015 | 59.85 | 0.835 / 0.857 | 0.224 / 0.223 | 0 |
+
+- Prefill dominates: Standard took 2,169 token steps and 11,114,159
+  forward dispatches overall. Ordinary context stays 512. Short and
+  Everyday matched llama.cpp text but ended with 118 and 124 IDs
+  repeating `332,271`. Standard diverged at token one (760 vs 31248);
+  France shared only the first ID. No quality or speedup claim.
+- ReferenceV1 CPU vs HIP: all 11 responses, text hashes and 690 IDs
+  exact including controls. No cache hits or failed GPU quanta. Same
+  result before and after simplifying the shader scale expression.
+  Standard trace as above excluding length 1: all 26 sampled histories
+  bit-exact (6,456,320 logits, 12,402 observations, 42 domains each).
+- Independent llama.cpp Haswell CPU, four threads, F32 K/V, flash off, one token
+  per decode: identical 2,042 prompt IDs. At the 16 sampled prefill
+  lengths through 1920, ReferenceV1 top-1 matched 15/16 (1408: 303 vs
+  11); mean KL(llama.cpp ‖ HIP) 0.006486, next-prompt-token mean NLL
+  4.4710 vs 4.4074. CPU Log1p matched all 3,973,120 logit words.
+  Diagnostic arithmetic only; no HIP profile or threshold change.
+- Short state/replay, cancellation, stale refusal and healthy/unknown
+  controls as above passed. All 11 processes retired separately to
+  283,406,336 bytes VRAM, idle, no KFD clients. Focused release tests,
+  tied-source preflight and all 13 private workspace phases passed
+  after correcting a CubeCL literal/runtime type mismatch.

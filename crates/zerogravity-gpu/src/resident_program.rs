@@ -1411,11 +1411,16 @@ impl ResidentProgram {
                 if let PlanOperation::Project { tensor } = &node.operation
                     && matches!(
                         tensor.kind,
-                        StoredTensorEncoding::Quantized(QuantScheme::Q4K | QuantScheme::Q5K)
+                        StoredTensorEncoding::Quantized(
+                            QuantScheme::Q2K
+                                | QuantScheme::Q3K
+                                | QuantScheme::Q4K
+                                | QuantScheme::Q5K
+                        )
                     )
                 {
                     return Err(Error::Unsupported(
-                        "resident affine K projections require Linux HIP gfx1151".into(),
+                        "resident Q2_K through Q5_K projections require Linux HIP gfx1151".into(),
                     ));
                 }
             }
@@ -2823,6 +2828,24 @@ impl ResidentProgram {
                             true,
                         ),
                         StoredTensorEncoding::Quantized(
+                            scheme @ (QuantScheme::Q2K | QuantScheme::Q3K),
+                        ) => crate::quantization::low_k::low_k_q8_k_gemv::launch_unchecked(
+                            client,
+                            grid(tensor.rows),
+                            threads(),
+                            arg(&t.packed, t.elements),
+                            arg(&dynamic.scales, l.composite_count),
+                            arg(
+                                &dynamic.offsets,
+                                if l.with_bias { l.composite_count } else { 1 },
+                            ),
+                            arg(&dynamic.codes, l.columns),
+                            arg(&out.handle, tensor.rows),
+                            l.blocks,
+                            tensor.rows,
+                            scheme == QuantScheme::Q3K,
+                        ),
+                        StoredTensorEncoding::Quantized(
                             scheme @ (QuantScheme::Q4K | QuantScheme::Q5K),
                         ) => crate::quantization::affine_k::affine_k_q8_k_gemv::launch_unchecked(
                             client,
@@ -4027,7 +4050,10 @@ mod tests {
                         {
                             let factor_bytes = match t.kind {
                                 StoredTensorEncoding::Quantized(
-                                    QuantScheme::Q4_1 | QuantScheme::Q4K | QuantScheme::Q5K,
+                                    QuantScheme::Q4_1
+                                    | QuantScheme::Q2K
+                                    | QuantScheme::Q4K
+                                    | QuantScheme::Q5K,
                                 ) => 8,
                                 _ => 4,
                             };

@@ -1,14 +1,15 @@
 # Q3 GPU operators
 
-The shared Q3 source codecs do not provide a GPU kernel.
-Select and qualify each exact format independently.
+[Q3_K × signed Q8_K](../low_k.rs): 110-byte blocks, signed six-bit
+subscales and a separate high plane. No minimum term.
 
 ## TODO
 
 - [ ] CUDA: implement missing exact variants or qualify the existing shared
   body with actual compiler/ABI/source/profile/geometry and device capability.
-- [ ] HIP: implement missing exact variants or qualify the existing shared
-  body independently; preserve the local gfx90c launch hold.
+- [x] Linux HIP gfx1151: [mixed Q2_K diagnostic](../../../../../.agents/plans/model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#mixed-q2_k-and-q3_k).
+  Resident single-row Q3_K projections only. Other variants and devices
+  need separate qualification; retain the gfx90c hold.
 - [ ] Vulkan: implement missing exact variants or qualify the existing shared
   body independently, including shader arithmetic and binding/grid limits.
 - [ ] For each selected path, test authentic source bytes, adversarial codec
