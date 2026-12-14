@@ -1,6 +1,32 @@
 //! Source-exact GGUF activation coding and integer-dot reduction schedules.
 //! Source validation and the dequantized diagnostic stay at the boundary.
 
+// NVFP4 and F8_E4M3: adapted from llama.cpp 1.1.1, ggml/src/ggml-cpu/
+// {arch/x86/quants.c,quants.c}. Applies to the AVX2 implementations too.
+/*
+MIT License
+
+Copyright (c) 2023-2026 The ggml authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+
 #[cfg(target_arch = "x86_64")]
 mod avx2;
 
@@ -116,27 +142,27 @@ pub(super) fn row_dot<'a>(
 ) -> impl Fn(&[u8]) -> f32 + 'a {
     let repacked = rows.is_multiple_of(8);
     #[cfg(target_arch = "x86_64")]
-    let simd = !matches!(activation, QuantizedActivation::Direct) && avx2::available();
+    let simd = (!matches!(activation, QuantizedActivation::Direct)
+        || kind == StoredTensorEncoding::F8E4M3)
+        && avx2::available();
     move |row| {
-        if let QuantizedActivation::Small(blocks) = activation {
-            #[cfg(target_arch = "x86_64")]
-            if simd {
-                // SAFETY: the matrix dispatch checked every required feature.
-                return unsafe { avx2::dot(kind, repacked, row, blocks) };
-            }
-            if repacked
-                && kind
-                    == StoredTensorEncoding::Quantized(
-                        zerogravity_core::encoding::QuantScheme::Q4_0,
-                    )
-            {
-                return dot_q4_0_repacked_8x8_source_row(row, blocks);
-            }
-        }
         #[cfg(target_arch = "x86_64")]
-        if simd && let QuantizedActivation::Big(blocks) = activation {
-            // SAFETY: same feature guard as the small-block path.
-            return unsafe { avx2::dot_k(kind, row, blocks) };
+        if simd {
+            // SAFETY: the matrix dispatch checked every required feature.
+            return unsafe {
+                match activation {
+                    QuantizedActivation::Small(blocks) => avx2::dot(kind, repacked, row, blocks),
+                    QuantizedActivation::Big(blocks) => avx2::dot_k(kind, row, blocks),
+                    QuantizedActivation::Direct => avx2::f8_e4m3(row, input),
+                }
+            };
+        }
+        if let QuantizedActivation::Small(blocks) = activation
+            && repacked
+            && kind
+                == StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_0)
+        {
+            return dot_q4_0_repacked_8x8_source_row(row, blocks);
         }
         dot_row_with_activation(kind, row, input, activation)
     }
@@ -182,6 +208,8 @@ pub(super) fn dot_row_with_activation(
 ) -> f32 {
     use zerogravity_core::encoding::{QuantScheme::*, StoredTensorEncoding::Quantized};
     match (kind, activation) {
+        (StoredTensorEncoding::F8E4M3, QuantizedActivation::Direct) => dot_f8_e4m3(row, original),
+        (Quantized(NvFp4), QuantizedActivation::Small(blocks)) => dot_nvfp4(row, blocks),
         (Quantized(Iq4Nl), QuantizedActivation::Small(blocks)) => {
             dot_lookup4::<18>(row, blocks, &low_bit::IQ4_LEVELS)
         }
@@ -420,6 +448,36 @@ fn dot_grid<const N: usize, G: Grid<N>>(_: G, row: &[u8], blocks: &[Q8KBlock]) -
         Correction::PerBlock => sum8(lanes) + 0.125 * delta[0],
         Correction::PerLane => sum8(lanes) + 0.125 * sum8(delta),
     }
+}
+
+#[inline(always)]
+fn dot_f8_e4m3(row: &[u8], input: &[f32]) -> f32 {
+    super::dot_f32_source_reduction(input, |i| crate::codecs::e4m3fn_to_f32(row[i]))
+}
+
+fn dot_nvfp4(row: &[u8], blocks: &[Q8SmallBlock]) -> f32 {
+    let mut lanes = [0f32; 8];
+    for (w, pair) in row
+        .as_chunks::<36>()
+        .0
+        .iter()
+        .zip(blocks.as_chunks::<2>().0)
+    {
+        for (g, codes) in w[4..].as_chunks::<8>().0.iter().enumerate() {
+            let a = &pair[g / 2];
+            let scale = low_bit::nv_scale(w[g]) * a.d;
+            let base = (g % 2) * 16;
+            for j in 0..4 {
+                let mut dot = 0i32;
+                for i in j * 4..j * 4 + 4 {
+                    dot += i32::from(low_bit::nv_code(codes, i)) * i32::from(a.qs[base + i]);
+                }
+                let lane = &mut lanes[base / 4 + j];
+                *lane = scale.mul_add(dot as f32, *lane);
+            }
+        }
+    }
+    sum8(lanes)
 }
 
 fn lookup_products(qs: &[u8; 16], input: &[i8; 32], levels: &[i8; 16]) -> [i32; 8] {

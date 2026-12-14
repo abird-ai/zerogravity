@@ -7,8 +7,9 @@ use crate::codecs::dequantize;
 ))]
 pub use crate::verified_shards::{ExpectedSourceShard, SourceOpenLimits, VerifiedShardPlan};
 use crate::{Error, Result};
-use std::{collections::HashMap, path::Path};
+use std::{collections::HashMap, ops::Range, path::Path};
 use zerogravity_core::accelerator::{EmbeddingRegion, SourceIdentity};
+use zerogravity_core::encoding::{QuantScheme, ScalarDType, StoredTensorEncoding};
 use zerogravity_core::resource_arbiter::GlobalResourceLease;
 #[cfg(all(
     feature = "cache",
@@ -35,7 +36,11 @@ pub use tensor_window::{
 /// One source identity, possibly backed by several independently verified
 /// immutable allocations. GGUF keeps the original 4GiB policy.
 enum SourceStorage {
-    Gguf(Vec<u8>),
+    Gguf {
+        bytes: Vec<u8>,
+        /// Dense weight name → external F32 scale in the same allocation.
+        scales: HashMap<String, Range<usize>>,
+    },
     #[cfg(all(
         feature = "cache",
         any(target_os = "linux", target_os = "macos", windows)
@@ -45,7 +50,7 @@ enum SourceStorage {
 impl SourceStorage {
     fn total_bytes(&self) -> usize {
         match self {
-            Self::Gguf(source) => source.len(),
+            Self::Gguf { bytes, .. } => bytes.len(),
             #[cfg(all(
                 feature = "cache",
                 any(target_os = "linux", target_os = "macos", windows)
@@ -55,7 +60,7 @@ impl SourceStorage {
     }
     fn file(&self, shard: usize) -> Option<&[u8]> {
         match self {
-            Self::Gguf(source) if shard == 0 => Some(source),
+            Self::Gguf { bytes, .. } if shard == 0 => Some(bytes),
             #[cfg(all(
                 feature = "cache",
                 any(target_os = "linux", target_os = "macos", windows)
@@ -100,6 +105,76 @@ pub struct SourceWeights {
         any(target_os = "linux", target_os = "macos", windows)
     ))]
     _memory: Option<GlobalResourceLease>,
+}
+
+/// Only the directory reparsed from the owned bytes may issue bindings.
+/// Corresponding ranges were checked for overflow, overlap and EOF by parse_gguf.
+fn bind_gguf_scales(
+    tensors: &HashMap<String, TensorInfo>,
+    source: &[u8],
+) -> Result<HashMap<String, Range<usize>>> {
+    let range = |t: &TensorInfo| t.byte_offset as usize..(t.byte_offset + t.byte_len) as usize;
+    let mut scales = HashMap::new();
+    for t in tensors.values().filter(|t| t.uses_gguf_scaling()) {
+        if t.name.ends_with(".input_scale") {
+            return Err(Error::Unsupported("GGUF input scaling".into()));
+        }
+        if let Some(stem) = t.name.strip_suffix(".scale") {
+            let name = format!("{stem}.weight");
+            let w = tensors
+                .get(&name)
+                .ok_or_else(|| Error::Malformed(format!("orphan GGUF scale '{}'", t.name)))?;
+            let [columns, rows] = w.shape.as_slice() else {
+                return Err(Error::Unsupported(format!(
+                    "non-dense scaled weight '{name}'"
+                )));
+            };
+            if stem.is_empty()
+                || *columns == 0
+                || *rows == 0
+                || t.kind != StoredTensorEncoding::Scalar(ScalarDType::F32)
+                || t.shape.len() > 4
+                || t.shape[1..].iter().any(|&n| n != 1)
+                || (t.shape[0] != 1 && t.shape[0] != *rows)
+                || source[range(t)]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|&b| !f32::from_le_bytes(b).is_finite())
+            {
+                return Err(Error::Malformed(format!(
+                    "invalid GGUF output scale '{}'",
+                    t.name
+                )));
+            }
+            scales.insert(name, range(t));
+        }
+    }
+    for w in tensors.values().filter(|w| w.kind.requires_ggml_scale()) {
+        if !scales.contains_key(&w.name) {
+            return Err(Error::Malformed(format!(
+                "missing GGUF output scale for '{}'",
+                w.name
+            )));
+        }
+        let data = &source[range(w)];
+        let valid = match w.kind {
+            StoredTensorEncoding::Quantized(QuantScheme::NvFp4) => data
+                .as_chunks::<36>()
+                .0
+                .iter()
+                .all(|b| b[..4].iter().all(|&d| d < 127)),
+            StoredTensorEncoding::F8E4M3 => data.iter().all(|code| code & 127 != 127),
+            _ => unreachable!("GGML scale-required types"),
+        };
+        if !valid {
+            return Err(Error::Malformed(format!(
+                "invalid GGUF codes in '{}'",
+                w.name
+            )));
+        }
+    }
+    Ok(scales)
 }
 
 impl std::fmt::Debug for SourceWeights {
@@ -204,9 +279,13 @@ impl SourceWeights {
             .into_iter()
             .map(|t| (t.name.clone(), t))
             .collect();
+        let scales = bind_gguf_scales(&tensors, &source)?;
         Ok(Self {
             source_identity: SourceIdentity::for_new_allocation()?,
-            source: SourceStorage::Gguf(source),
+            source: SourceStorage::Gguf {
+                bytes: source,
+                scales,
+            },
             #[cfg(feature = "state-checkpoint")]
             gguf_digest: std::sync::OnceLock::new(),
             tensors,
@@ -361,7 +440,7 @@ impl SourceWeights {
     pub fn gguf_content_sha256(&self) -> Result<[u8; 32]> {
         use sha2::{Digest, Sha256};
         match &self.source {
-            SourceStorage::Gguf(bytes) => Ok(*self
+            SourceStorage::Gguf { bytes, .. } => Ok(*self
                 .gguf_digest
                 .get_or_init(|| Sha256::digest(bytes).into())),
             #[cfg(all(
@@ -406,6 +485,30 @@ impl SourceWeights {
     ))]
     pub fn verified_bundle_sha256(&self) -> Option<&str> {
         self.verified_bundle_sha256.as_deref()
+    }
+
+    pub fn has_gguf_scales(&self) -> bool {
+        matches!(&self.source, SourceStorage::Gguf { scales, .. } if !scales.is_empty())
+    }
+
+    /// Little-endian F32 multiplier after the completed dot: one value or
+    /// one per output row. Never inferred from a SafeTensors plane.
+    pub fn gguf_projection_scale(&self, name: &str) -> Option<&[[u8; 4]]> {
+        match &self.source {
+            SourceStorage::Gguf { bytes, scales } if !scales.is_empty() => {
+                Some(bytes[scales.get(name)?.clone()].as_chunks().0)
+            }
+            _ => None,
+        }
+    }
+
+    fn require_unscaled(&self, name: &str) -> Result<()> {
+        if self.gguf_projection_scale(name).is_some() {
+            return Err(Error::Unsupported(format!(
+                "'{name}' needs a scaled GGUF projection"
+            )));
+        }
+        Ok(())
     }
 
     pub fn contains(&self, key: &str) -> bool {
@@ -486,6 +589,7 @@ impl SourceWeights {
         token: u32,
         name: &'a str,
     ) -> Result<EmbeddingRegion<'a>> {
+        self.require_unscaled(name)?;
         let t = self.tensor(name)?;
         if t.shape.len() != 2 {
             return Err(Error::Malformed("token embedding rank invalid".into()));
@@ -507,6 +611,7 @@ impl SourceWeights {
 
     /// Small dense convolution matrices only (not arbitrary model weights).
     pub fn matrix_f32(&self, name: &str) -> Result<Vec<f32>> {
+        self.require_unscaled(name)?;
         let t = self.tensor(name)?;
         if t.shape.len() != 2 || t.shape.iter().product::<u64>() > 100_000 {
             return Err(Error::Limit(
@@ -527,6 +632,7 @@ impl zerogravity_core::source::TensorSource for SourceWeights {
         self.source_identity()
     }
     fn tensor(&self, name: &str) -> Result<zerogravity_core::source::SourceTensorRef<'_>> {
+        self.require_unscaled(name)?;
         let info = self.tensor(name)?;
         let tensor = zerogravity_core::source::SourceTensorRef {
             kind: info.kind,

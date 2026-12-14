@@ -38,6 +38,7 @@ pub enum QuantScheme {
     Iq2S,
     Iq1M,
     MxFp4,
+    NvFp4,
 }
 
 // Declaration order preserves source encoding ordering in inventories.
@@ -50,7 +51,7 @@ pub enum StoredTensorEncoding {
     /// Original integer buffers (e.g. BERT position IDs), not activation
     /// precision and never a floating-point or quantized projection codec.
     I64,
-    /// SafeTensors E4M3FN codes. Scale convention belongs to the model,
+    /// E4M3FN codes (SafeTensors or GGML). Scale convention belongs to the model,
     /// not the raw plane; never infer a standalone matrix from the dtype.
     F8E4M3,
 }
@@ -97,6 +98,7 @@ impl StoredTensorEncoding {
             Self::Quantized(QuantScheme::Iq2S) => "IQ2_S",
             Self::Quantized(QuantScheme::Iq1M) => "IQ1_M",
             Self::Quantized(QuantScheme::MxFp4) => "MXFP4",
+            Self::Quantized(QuantScheme::NvFp4) => "NVFP4",
             Self::I64 => "I64",
             Self::F8E4M3 => "F8_E4M3",
         }
@@ -131,6 +133,7 @@ impl StoredTensorEncoding {
             Self::Quantized(QuantScheme::Iq2S) => (256, 82),
             Self::Quantized(QuantScheme::Iq1M) => (256, 56),
             Self::Quantized(QuantScheme::MxFp4) => (32, 17),
+            Self::Quantized(QuantScheme::NvFp4) => (64, 36),
             Self::I64 => (1, 8),
             Self::F8E4M3 => (1, 1),
         }
@@ -147,6 +150,12 @@ impl StoredTensorEncoding {
         (elements / block)
             .checked_mul(bytes)
             .ok_or_else(|| Error::Limit("tensor byte size overflow".into()))
+    }
+
+    /// GGML weight planes that cannot stand alone. Other matmuls can
+    /// also carry an explicit output scale in the GGUF directory.
+    pub fn requires_ggml_scale(self) -> bool {
+        matches!(self, Self::Quantized(QuantScheme::NvFp4) | Self::F8E4M3)
     }
 
     pub fn from_ggml(code: u32) -> Result<Self> {
@@ -176,8 +185,10 @@ impl StoredTensorEncoding {
             34 => Ok(Self::Quantized(QuantScheme::Tq1_0)),
             35 => Ok(Self::Quantized(QuantScheme::Tq2_0)),
             39 => Ok(Self::Quantized(QuantScheme::MxFp4)),
+            40 => Ok(Self::Quantized(QuantScheme::NvFp4)),
             41 => Ok(Self::Quantized(QuantScheme::Q1_0)),
             42 => Ok(Self::Quantized(QuantScheme::Q2_0)),
+            43 => Ok(Self::F8E4M3),
             other => Err(Error::Unsupported(format!(
                 "GGUF ggml tensor type {other}: no validated byte codec"
             ))),
@@ -274,6 +285,14 @@ mod tests {
             (22, Quantized(Iq2S), "IQ2_S", "Iq2S", (256, 82)),
             (29, Quantized(Iq1M), "IQ1_M", "Iq1M", (256, 56)),
             (39, Quantized(MxFp4), "MXFP4", "MxFp4", (32, 17)),
+            (40, Quantized(NvFp4), "NVFP4", "NvFp4", (64, 36)),
+            (
+                43,
+                StoredTensorEncoding::F8E4M3,
+                "F8_E4M3",
+                "F8E4M3",
+                (1, 1),
+            ),
         ];
         for &(code, encoding, name, debug, (block, bytes)) in &cases {
             assert_eq!(StoredTensorEncoding::from_ggml(code).unwrap(), encoding);
@@ -297,7 +316,11 @@ mod tests {
                     StoredTensorEncoding::from_safetensors(name).unwrap(),
                     encoding
                 );
-                assert!(matches!(encoding.byte_len(u64::MAX), Err(Error::Limit(_))));
+                if bytes > 1 {
+                    assert!(matches!(encoding.byte_len(u64::MAX), Err(Error::Limit(_))));
+                } else {
+                    assert_eq!(encoding.byte_len(u64::MAX).unwrap(), u64::MAX);
+                }
             }
         }
         assert!(cases.windows(2).all(|pair| pair[0].1 < pair[1].1));
@@ -306,8 +329,7 @@ mod tests {
     #[test]
     fn unknown_and_future_codecs_remain_unavailable() {
         for code in (0..=44).chain([u32::MAX]) {
-            if !matches!(code, 0..=3 | 6..=8 | 10..=14 | 16..=23 | 29..=30 | 34..=35 | 39 | 41..=42)
-            {
+            if !matches!(code, 0..=3 | 6..=8 | 10..=14 | 16..=23 | 29..=30 | 34..=35 | 39..=43) {
                 assert!(matches!(
                     StoredTensorEncoding::from_ggml(code),
                     Err(Error::Unsupported(_))

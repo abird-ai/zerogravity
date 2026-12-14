@@ -163,12 +163,14 @@ paths here. No general checkpoint or quality claim.
 
 [HIP kernel IDs](../plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md)
 use compile-time source hashes, not a per-launch scan.
-Next: reject unconsumed GGUF scale companions, then bind
-[GGML NVFP4 and F8_E4M3](../plans/pipeline-composition/FORMATS.md#external-ggml-scales--not-yet-admitted)
-to explicit same-source scales. Upstream CPU controls confirmed that
-optional `*.scale` also changes Q8_0. Types 40 and 43 remain unsupported.
-Qwen4-35B-A3B is the next new model, before Flash-Next. The unrelated
-kernel campaign remains parked.
+[GGML NVFP4 and F8_E4M3](../plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md)
+and optional Q8_0 output scales work in CPU source projections only.
+Bare descriptors and Qwen model routes refuse before execution.
+Next: [Qwen4-35B-A3B text](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md)
+before Flash-Next. Validate split GGUF directories and bind each tensor
+to its shard; use local controls before any new weight acquisition.
+A scaled per-layer lookup needs a post-gather multiplier, not a dense
+dot. The unrelated kernel campaign stays parked.
 
 [GGML CPU coverage](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
 24 packed weight types, including all current K and IQ weight dots,
@@ -345,9 +347,10 @@ tensor encodings; model quality, source arithmetic and physical
 execution are separate. Never reinterpret BF16 as a quantized model
 or silently quantize it. New weight acquisition requires approval.
 
-GGML NVFP4 and F8_E4M3 require a separate weight scale.
-Bind its actual shape, source and application order; do not treat
-them as MXFP4 or the SafeTensors W8A8 profile. Q8_1 and Q8_K are
+[External GGML scales](../plans/pipeline-composition/FORMATS.md#external-ggml-scales)
+are bound by `SourceWeights` for CPU dense projections. Future model
+and device plans must preserve both operands; never reinterpret them
+as MXFP4 or SafeTensors W8A8. Q8_1 and Q8_K are
 activation partners, not missing GGML CPU weight dots. Reuse the
 existing trace and model checks. Get matched vLLM feedback as soon
 as the same weights and profile run; no generic Qwen GGUF loader

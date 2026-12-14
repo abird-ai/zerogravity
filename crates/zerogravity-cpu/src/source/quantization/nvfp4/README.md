@@ -1,14 +1,12 @@
 # NVFP4 CPU operators
 
-No NVFP4 source operator is implemented. No source variant is recognized.
+[Dense GGUF projection](../../../../../../.agents/plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md)
+via `CpuWeights::matvec`. Two Q8_0 inputs per block; four UE4M3
+groups, each with 16 E2M1 values. Portable and AVX2 keep eight lanes
+and two ordered FMAs per lane. Multiply the final F32 dot by the
+same-source scalar or output-row scale.
 
-## TODO
-
-- [ ] Require the exact implemented source codec/metadata contract first.
-- [ ] Implement an explicitly declared activation/weight/output and
-  accumulation/rounding contract over retained authentic source bytes.
-- [ ] Compare independent operator outputs and rejection cases, then qualify
-  applicable model/state/ownership behavior under the shared correctness policy.
+Model roles, state and physical execution remain unqualified.
 
 Source layout: [NVFP4 codec](../../../../../zerogravity-artifacts/src/codecs/nvfp4/README.md).
 Required acceptance: [format matrix and qualification](../../../../../../.agents/plans/pipeline-composition/FORMATS.md).

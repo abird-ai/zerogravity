@@ -427,6 +427,15 @@ impl LoadedQwenModel {
     ) -> Result<()> {
         Self::validate_direct_geometry(geometry)?;
         SourceWeights::validate_gguf_info(info)?;
+        if info
+            .tensors
+            .iter()
+            .any(artifact::TensorInfo::uses_gguf_scaling)
+        {
+            return Err(Error::Unsupported(
+                "Qwen GGUF plans do not bind external scales".into(),
+            ));
+        }
         if info.architecture.as_deref() != Some("qwen35") {
             return Err(Error::Unsupported(
                 "Qwen runner needs qwen35 GGUF tensors".into(),
@@ -456,6 +465,11 @@ impl LoadedQwenModel {
     }
 
     fn from_checked_source(weights: SourceWeights, g: ModelGeometry) -> Result<Arc<Self>> {
+        if weights.has_gguf_scales() {
+            return Err(Error::Unsupported(
+                "Qwen GGUF plans do not bind external scales".into(),
+            ));
+        }
         if weights.architecture() != "qwen35" {
             return Err(Error::Unsupported(
                 "Qwen runner needs qwen35 GGUF tensors".into(),

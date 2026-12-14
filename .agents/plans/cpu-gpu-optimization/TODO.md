@@ -111,14 +111,20 @@ arithmetic, admitted buffers, queue and completion ownership.
   44 release kernel ID bodies no longer scan source. Standard elapsed
   fell 15.5–17.7% on Q4_K_M and 12.6–15.9% on Q8_0 in both run orders.
   Same device code, launches and output IDs.
-- [x] [Reconcile GGML external scales](../pipeline-composition/FORMATS.md#external-ggml-scales--not-yet-admitted):
+- [x] [Reconcile GGML external scales](../pipeline-composition/FORMATS.md#external-ggml-scales):
   80/80 upstream CPU control outputs. Even Q8_0 accepts a companion.
-- [ ] Reject unconsumed scale companions, then bind GGML NVFP4 and
-  F8_E4M3 with explicit scale ownership. Missing variants must refuse
-  before submission. Prioritize real consumer mixes.
+- [x] [GGUF output-scale binding and CPU projections](../model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md):
+  NVFP4, F8_E4M3 and optional Q8_0 scales; 108,862/108,862 words
+  exact. Unscaled providers and model plans refuse before execution.
+- [ ] Extend paired operands to real model roles and qualified GPU
+  consumers. Keep input scales and expert axes separate.
   Do not make the long tail a prerequisite for Qwen4.
-- [ ] **Qwen4-35B-A3B text first.** Verify [original configuration](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/main/config.json),
-  tokenizer, template, tensor roles, split files and available sources;
+- [x] [Qwen4 public source review](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md):
+  config, all 40 indexed block roles, lookup history, tokenizer protocol
+  and both split listings. No weight or GGUF-header qualification.
+- [ ] **Qwen4-35B-A3B text first.** Validate complete GGUF families
+  on local controls. Bind authenticated shard extents and preserve
+  lookup history. Verify actual tensor layouts, token IDs and template;
   obtain authorization for new weights. Target [UD-Q4_K_XL, then UD-Q8_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
   for same-file comparisons. Derive geometry, never alias Flash-Next:
   40 layers (30 GDN, 10 sparse attention), 256 routed experts, top 8 plus

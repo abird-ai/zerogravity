@@ -223,6 +223,18 @@ pub fn mx_scale(e: u8) -> f32 {
     }
 }
 
+/// Half the unsigned E4M3 scale for the doubled FP4 levels. Source
+/// admission rejects the sign bit and the reserved magnitude 127.
+#[inline]
+pub fn nv_scale(code: u8) -> f32 {
+    super::e4m3fn_to_f32(code) * 0.5
+}
+
+#[inline]
+pub fn nv_code(group: &[u8; 8], i: usize) -> i8 {
+    FP4_LEVELS[usize::from((group[i % 8] >> (4 * (i / 8))) & 15)]
+}
+
 pub fn mxfp4(blocks: &[[u8; 17]]) -> impl Iterator<Item = f32> {
     blocks.iter().flat_map(|w| {
         let d = mx_scale(w[0]);

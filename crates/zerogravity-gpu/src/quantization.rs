@@ -52,6 +52,11 @@ impl BlockFactors {
             Q6K => (Half(208), false),
             Iq1M => (BlockScale::Iq1M, false),
             MxFp4 => (BlockScale::E8M0, false),
+            NvFp4 => {
+                return Err(Error::Unsupported(
+                    "GPU NVFP4 requires external scale binding".into(),
+                ));
+            }
         };
         Ok(Self { scale, with_bias })
     }

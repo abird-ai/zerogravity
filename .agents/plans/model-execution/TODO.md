@@ -76,8 +76,13 @@ recurrence and device holds remain in force.
   original Q4_K_M and Q8_0, bitwise CPU logits and state at 512/4096.
   Same launch counts; less host work per launch.
 - [ ] [Next](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  explicit GGML weight scales. Qwen4-35B-A3B remains the next
-  new model, not gated on exhaustive format coverage.
+  [Qwen4-35B-A3B text](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md):
+  split GGUF directory validation and shard ownership. Reuse verified
+  extent reads and admission from `source_weights/tensor_window.rs`.
+  Keep GGUF axes and family identity distinct from the SafeTensors
+  index. GGML 1.1.1 `gguf_writer.py` writes u16 ordinal/count and i32
+  tensor total; subsequent parts may omit architecture. The merge tool
+  resets `split.count` to zero. Preserve valid merged files.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.
@@ -88,10 +93,11 @@ recurrence and device holds remain in force.
   `GgufSoftplus::Log1p` matched every logit and greedy ID on the eight
   diagnostics and both published GGUFs. Default and checkpoints remain
   ReferenceV1. See the same [comparison](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md).
-- [ ] Complete GGML coverage: NVFP4 and F8_E4M3 need explicit
-  weight-scale binding. Check scale ownership, geometry and application
-  order against the source; no implicit unit scale or W8A8 substitution.
-  Q8_1/Q8_K are activation-only on GGML CPU. Keep retired tags rejected.
+- [x] [Dense external scales](evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md):
+  NVFP4 × Q8_0, F8_E4M3 × F32 and optional Q8_0 scaling. CPU source
+  projections only. Q8_1/Q8_K remain activation-only.
+- [ ] Bind scaled model roles and qualify model/state and device paths.
+  Do not let a bare descriptor bypass scale identity or arithmetic.
 - [ ] Compare completed paths to vLLM as soon as a matched load and
   arithmetic profile exist. Use GGML directly for GGUF source math.
   No generic Qwen GGUF route in L5's installed vLLM 0.33.0.

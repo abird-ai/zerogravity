@@ -49,7 +49,7 @@ CubeCL body. This inventory does not revoke or expand earlier bounded evidence.
 | Q6_K | Existing: 256 / 210 | Portable and AVX2 × Q8_K | Shared body; qualify selected path | gfx1151 embedding, packed GEMV and matrix tiles | Shared body; qualify selected path | [Qwen3.5 0.8B Q4_K_M serve](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md) |
 | Q8_0 | Existing: 32 / 34 | Portable and AVX2; separate closed OpenBLAS F32 contract | Shared body; qualify selected path | gfx1151 packed GEMV and matrix tiles | Shared body; qualify selected path | [Qwen3.5 0.8B GGUF serve](../model-execution/evidence/ROCM_RESIDENT_GGUF_2026-12-14.md) |
 | F8_E4M3 | SafeTensors E4M3FN, 1 / 1 | 128×128 F32 inverse scales; ordered weight-only FMA or dynamic W8A8 | None | None | None | Qwen CPU diagnostic only |
-| GGML NVFP4, F8_E4M3 | Require external weight scales; not admitted | None | TODO | TODO | TODO | Not granted |
+| [GGML NVFP4, F8_E4M3](#external-ggml-scales) | 64 / 36, 1 / 1 plus external F32 | [× Q8_0, × F32 respectively](../model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md) | None | None | None | Not granted |
 | BF16 precision | Existing: exact 16-bit decode | Explicit numerical bodies/windows | Native/shared bodies; qualify selected path | Shared bodies; qualify selected path | Shared bodies; qualify selected path | Adapter/source/profile specific |
 
 [Native HIP packed rows](../model-execution/evidence/ROCM_PACKED_ROWS_2026-12-14.md):
@@ -89,7 +89,11 @@ GPU support does not follow from shared metadata. Qwen GGUF CPU
 sessions can explicitly select `GgufSoftplus::Log1p` for v1.1.1 GDN
 rounding; weight encoding never selects that schedule implicitly.
 
-### External GGML scales · not yet admitted
+### External GGML scales
+
+[CPU source projections](../model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md) only.
+No scaled model admission. The `*.scale` is part of the dot contract,
+not an activation choice or a standalone dequantization rule.
 
 llama.cpp 1.1.1: `ggml_needs_scale`, `llama-model-loader.cpp`,
 `ggml_mul_mat_ext` and CPU `ggml_compute_forward_mul_mat_scale`:
@@ -109,8 +113,8 @@ llama.cpp 1.1.1: `ggml_needs_scale`, `llama-model-loader.cpp`,
   maps 0x7f to zero, not a validity check.
 - F8_E4M3 (43): signed E4M3FN bytes × F32 activations. Same scalar
   code as SafeTensors, not its 128×128 inverse-scale or W8A8 contract.
-- `llama-quantize` refuses to invent either scale. Keep rejecting both
-  tags until the paired source and execution checks below pass.
+- `llama-quantize` refuses to invent either scale. Metadata recognition
+  is separate from validated source binding.
 - CPU Haswell NVFP4: eight lanes of four signed products. Each lane
   uses its 16-code group’s UE4M3 scale × 0.5 × rounded Q8_0 scale
   with doubled E2M1 levels (0, 1, 2, 3, 4, 6, 8, 12 and their negatives).
@@ -148,15 +152,19 @@ Synthetic operator control **only**, not ZeroGravity execution.
 
 #### Admission work
 
-- [ ] Reject unconsumed scale companions before execution, including on
-  existing types. The current GGUF directory and bare matrix region do
-  not convey that pairing. Check the actual owned source as well as
-  metadata-only routing. Keep SafeTensors scale conventions separate.
-- [ ] Bind and validate source identity, weight role, finite payload,
-  scale shape and output axis before allowing dense scaled projections.
-  Refuse unsupported input scales, expert axes and `prism.hadamard`
-  transforms rather than treating them as ordinary dense tensors.
-  Carry scale storage through admission, slicing and completion.
+- [x] CPU: pair dense weights with finite F32 scalar or per-row scales
+  in the same immutable GGUF. Check both new code planes. Refuse
+  unsupported input scales, expert axes and `prism.hadamard` transforms.
+- [x] Refuse unconsumed scales, even on existing types, before Qwen
+  model execution. Check both routing metadata and owned sources.
+- [ ] Carry the pair through model role validation, plan recording,
+  slicing, device admission and completion. Qualify checkpoint
+  arithmetic and physical consumers separately.
+- [ ] Distinguish scaled gathers. In llama.cpp 1.1.1
+  `src/models/qwen4exp.cpp`, `per_layer_token_embd.weight` is a
+  two-dimensional **lookup**, not a projection. Its optional scalar
+  F32 `per_layer_token_embd.scale` follows row selection. Check actual
+  shard encodings; neither presence nor dtype follows from the model name.
 
 ## Concrete family homes
 

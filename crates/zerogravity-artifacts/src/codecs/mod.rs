@@ -13,7 +13,7 @@ pub use q4::AffineKBlock;
 use crate::{Error, Result};
 use zerogravity_core::encoding::StoredTensorEncoding;
 
-/// SafeTensors F8_E4M3 (E4M3FN, bias 7). Both signed zeros, finite
+/// F8_E4M3 (E4M3FN, bias 7). Both signed zeros, finite
 /// exponent 15 except ±0x7f. This decodes a code, not a scaled weight.
 #[inline]
 pub fn e4m3fn_to_f32(code: u8) -> f32 {
@@ -60,10 +60,8 @@ pub fn f16_to_f32(bits: u16) -> f32 {
 /// Reference decoding, intended for correctness fixtures rather than speed.
 /// Q4_0 has 16 low-nibble values followed by 16 high-nibble values per block.
 pub fn dequantize(kind: StoredTensorEncoding, data: &[u8], elements: usize) -> Result<Vec<f32>> {
-    if kind == StoredTensorEncoding::F8E4M3 {
-        return Err(Error::Unsupported(
-            "FP8 weights require explicit scales".into(),
-        ));
+    if kind.requires_ggml_scale() {
+        return Err(Error::Unsupported("weights require explicit scales".into()));
     }
     if kind == StoredTensorEncoding::I64 {
         return Err(Error::Unsupported(
@@ -84,7 +82,7 @@ pub fn dequantize(kind: StoredTensorEncoding, data: &[u8], elements: usize) -> R
     use iq::Grid;
     use zerogravity_core::encoding::{QuantScheme::*, StoredTensorEncoding::Quantized};
     match kind {
-        StoredTensorEncoding::I64 | StoredTensorEncoding::F8E4M3 => {
+        StoredTensorEncoding::I64 | StoredTensorEncoding::F8E4M3 | Quantized(NvFp4) => {
             unreachable!("standalone codec checked before allocation")
         }
         StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::F32) => {
@@ -275,7 +273,11 @@ mod tests {
                 .byte_len(u64::MAX)
                 .is_err()
         );
-        assert!(StoredTensorEncoding::from_ggml(40).is_err());
+        let nv = StoredTensorEncoding::from_ggml(40).unwrap();
+        assert!(matches!(
+            dequantize(nv, &[0; 36], 64),
+            Err(Error::Unsupported(_))
+        ));
         let mut q8 = [0u8; 34];
         q8[0..2].copy_from_slice(&0x7c00u16.to_le_bytes());
         assert!(

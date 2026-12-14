@@ -135,6 +135,11 @@ serving, longer-context or device result.
 
 ## Packed GGUF CPU forward
 
+[External scales](../plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md):
+108,862/108,862 CPU outputs matched GGML on dense NVFP4, F8_E4M3
+and optionally scaled Q8_0. Derived projections, not a scaled model.
+No device or checkpoint grant.
+
 [GGML families](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
 eight derived Qwen3.5 0.8B diagnostics, four Rayon threads on
 Ryzen 7 5800H. Portable → selected median ms per short forward:

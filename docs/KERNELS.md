@@ -64,6 +64,8 @@ not full-model parity. [Ordinary GPU GGUF][serve] uses a 512-token context.
 [Packed weights][formats] × activation. All **24** GGML weight types without
 external scales have projection implementations on [CPU][cpuq] (portable
 Rust + AVX2/FMA/F16C) and [ROCm][gpuq] (Linux gfx1151).
+An [external output scale][scaled] changes the dot even for Q8_0.
+Only CPU source projections consume it; Qwen model loading rejects it.
 Q8_1 and Q8_K are activation partners. Q4_K_M is a file mix, not a dot type.
 
 | Weight × activation / optimization | ROCm | CUDA | Vulkan | CPU |
@@ -82,7 +84,7 @@ Q8_1 and Q8_K are activation partners. Q4_K_M is a file mix, not a dot type.
 | [IQ3_XXS, IQ3_S × Q8_K][grids] | ◑ | — | — | ◑ |
 | [TQ1_0, TQ2_0 × Q8_K · ternary][ternary] | ◑ | — | — | ◑ |
 | [MXFP4 × Q8_0][grids] | ◑ | — | — | ◑ |
-| [GGML NVFP4, F8_E4M3 · external scales][scaled] | — | — | — | — |
+| [GGML NVFP4 × Q8_0, F8_E4M3 × F32 · output scales][scaled] | — | — | — | ◑† |
 | SafeTensors E4M3FN · weight-only, 128×128 scales | — | — | — | ◑† |
 | SafeTensors E4M3FN · dynamic W8A8, 128-channel groups | — | — | — | ◕† |
 
@@ -198,7 +200,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 as throughput. Update the affected row with each kernel or selector change;
 link measurements before raising a rating. Group specializations by operation.
 
-[scaled]: ../.agents/plans/pipeline-composition/FORMATS.md#external-ggml-scales--not-yet-admitted
+[scaled]: ../.agents/plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md
 [hashes]: ../.agents/plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md
 [grids]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md
 [q5]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_Q5_2026-12-14.md

@@ -3,6 +3,8 @@
 pub mod fp8;
 pub mod projection;
 mod quantization;
+#[cfg(test)]
+mod scaled_tests;
 #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub mod window_embedding;
 #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
@@ -20,8 +22,8 @@ use quantization::QuantizedActivation;
 use rayon::prelude::*;
 use std::path::Path;
 use zerogravity_artifacts::SourceWeights;
-use zerogravity_core::encoding::StoredTensorEncoding;
-use zerogravity_core::numerics::ProjectionContract;
+use zerogravity_core::encoding::{QuantScheme, StoredTensorEncoding};
+use zerogravity_core::numerics::{ActivationEncoding, ActivationPrecision, ProjectionContract};
 use zerogravity_core::placement::PreparedTensorLayout;
 pub(crate) const MAX_MATRIX_ROWS: u64 = 1_000_000;
 
@@ -111,15 +113,19 @@ impl SourceCpu<'_> {
     /// Used for independently checked FP32 ideal-reference projection probes.
     pub fn matvec_fp32_reference(&self, name: &str, input: &[f32]) -> Result<Vec<f32>> {
         let t = self.tensor(name)?;
-        if matches!(
-            t.kind,
-            StoredTensorEncoding::I64 | StoredTensorEncoding::F8E4M3
-        ) {
+        if t.kind == StoredTensorEncoding::I64
+            || t.kind.requires_ggml_scale()
+            || self.gguf_projection_scale(name).is_some()
+        {
             return Err(Error::Unsupported(
                 "source buffer is not a standalone projection weight".into(),
             ));
         }
-        if t.shape.len() != 2 || t.shape[0] != input.len() as u64 || t.shape[1] > MAX_MATRIX_ROWS {
+        if input.is_empty()
+            || t.shape.len() != 2
+            || t.shape[0] != input.len() as u64
+            || t.shape[1] > MAX_MATRIX_ROWS
+        {
             return Err(Error::Malformed(format!(
                 "FP32 reference matvec shape {name}"
             )));
@@ -159,15 +165,18 @@ impl SourceCpu<'_> {
         provider: Option<&dyn MatVecKernel>,
     ) -> Result<Vec<f32>> {
         let t = self.tensor(name)?;
-        if matches!(
-            t.kind,
-            StoredTensorEncoding::I64 | StoredTensorEncoding::F8E4M3
-        ) {
+        let scale = self.gguf_projection_scale(name);
+        if t.kind == StoredTensorEncoding::I64 || (t.kind.requires_ggml_scale() && scale.is_none())
+        {
             return Err(Error::Unsupported(
                 "source buffer is not a standalone projection weight".into(),
             ));
         }
-        if t.shape.len() != 2 || t.shape[0] != input.len() as u64 || t.shape[1] > MAX_MATRIX_ROWS {
+        if input.is_empty()
+            || t.shape.len() != 2
+            || t.shape[0] != input.len() as u64
+            || t.shape[1] > MAX_MATRIX_ROWS
+        {
             return Err(Error::Malformed(format!(
                 "matvec '{}' mismatch: {:?} vs input {}",
                 name,
@@ -186,16 +195,21 @@ impl SourceCpu<'_> {
         if !input.iter().all(|v| v.is_finite()) {
             return Err(Error::Malformed("nonfinite GEMV input".into()));
         }
+        let request = MatVecRegion {
+            source_identity: self.source_identity(),
+            tensor_name: name,
+            kind: t.kind,
+            columns: input.len(),
+            rows,
+            packed_weights: source,
+            activation: input,
+        };
         if let Some(provider) = provider {
-            let request = MatVecRegion {
-                source_identity: self.source_identity(),
-                tensor_name: name,
-                kind: t.kind,
-                columns: input.len(),
-                rows,
-                packed_weights: source,
-                activation: input,
-            };
+            if scale.is_some() {
+                return Err(Error::Unsupported(
+                    "matvec provider cannot bind GGUF scales".into(),
+                ));
+            }
             match provider.try_execute(request)? {
                 RegionExecution::Unsupported => {}
                 RegionExecution::Completed(values) => {
@@ -204,15 +218,7 @@ impl SourceCpu<'_> {
                 }
             }
         }
-        source_reference_projection(MatVecRegion {
-            source_identity: self.source_identity(),
-            tensor_name: name,
-            kind: t.kind,
-            columns: input.len(),
-            rows,
-            packed_weights: source,
-            activation: input,
-        })
+        project_rows(request, ProjectionContract::Source, scale)
     }
 }
 
@@ -250,6 +256,15 @@ pub fn source_reference_projection_with_profile(
     region: MatVecRegion<'_>,
     profile: ProjectionContract,
 ) -> Result<Vec<f32>> {
+    project_rows(region, profile, None)
+}
+
+// Only SourceCpu may supply a scale: from the same immutable GGUF as the row.
+fn project_rows(
+    region: MatVecRegion<'_>,
+    profile: ProjectionContract,
+    scale: Option<&[[u8; 4]]>,
+) -> Result<Vec<f32>> {
     if region.rows == 0
         || region.rows as u64 > MAX_MATRIX_ROWS
         || region.columns == 0
@@ -286,8 +301,16 @@ pub fn source_reference_projection_with_profile(
     }
     // Prepare source GGML Q8 activation once, not a changed dequantized-F32
     // diagnostic. All dot_row primitives below are shared with CPU Qwen.
-    let activation =
-        QuantizedActivation::prepare(profile.activation(region.kind)?, region.activation)?;
+    let encoding = match (scale, region.kind) {
+        (Some(_), StoredTensorEncoding::Quantized(QuantScheme::NvFp4)) => {
+            ActivationEncoding::GgmlQ8_0
+        }
+        (Some(_), StoredTensorEncoding::F8E4M3) => {
+            ActivationEncoding::Scalar(ActivationPrecision::F32)
+        }
+        _ => profile.activation(region.kind)?,
+    };
+    let activation = QuantizedActivation::prepare(encoding, region.activation)?;
     let dot = quantization::row_dot(region.kind, region.rows, region.activation, &activation);
     let mut output = vec![0f32; region.rows];
     // Bounded Rayon split: <= MAX_MATRIX_ROWS rows, depth <= 20, no nested
@@ -303,6 +326,18 @@ pub fn source_reference_projection_with_profile(
                 dot(row)
             };
         });
+    // GGML mul_mat_ext broadcasts after reduction, not into the codes or activations.
+    if let Some(scale) = scale {
+        if let [scalar] = scale {
+            let factor = f32::from_le_bytes(*scalar);
+            output.iter_mut().for_each(|v| *v *= factor);
+        } else {
+            debug_assert_eq!(scale.len(), output.len());
+            for (v, &factor) in output.iter_mut().zip(scale) {
+                *v *= f32::from_le_bytes(factor);
+            }
+        }
+    }
     if !output.iter().all(|v| v.is_finite()) {
         return Err(Error::Malformed(format!(
             "nonfinite result from matrix '{}'",
@@ -322,21 +357,15 @@ pub fn source_reference_projection_with_profile(
 ///
 /// This is a source/ISA-specific numerical reference, not an optimized SIMD
 /// implementation, and is independent of a foreign inference runtime.
-fn dot_f32_source_reduction(row: &[u8], x: &[f32]) -> f32 {
+#[inline(always)]
+fn dot_f32_source_reduction(x: &[f32], weight: impl Fn(usize) -> f32) -> f32 {
     let np = x.len() & !31usize;
     let mut accum = [[0.0f32; 8]; 4];
     for base in (0..np).step_by(32) {
         for (j, lanes) in accum.iter_mut().enumerate() {
             for (lane, sum) in lanes.iter_mut().enumerate() {
                 let index = base + j * 8 + lane;
-                let offset = index * 4;
-                let value = f32::from_le_bytes([
-                    row[offset],
-                    row[offset + 1],
-                    row[offset + 2],
-                    row[offset + 3],
-                ]);
-                *sum = value.mul_add(x[index], *sum);
+                *sum = weight(index).mul_add(x[index], *sum);
             }
         }
     }
@@ -353,14 +382,7 @@ fn dot_f32_source_reduction(row: &[u8], x: &[f32]) -> f32 {
     ];
     let mut result = (horizontal[0] + horizontal[1]) + (horizontal[2] + horizontal[3]);
     for (index, &v) in x.iter().enumerate().skip(np) {
-        let offset = index * 4;
-        let value = f32::from_le_bytes([
-            row[offset],
-            row[offset + 1],
-            row[offset + 2],
-            row[offset + 3],
-        ]);
-        result += value * v;
+        result += weight(index) * v;
     }
     result
 }
@@ -373,11 +395,12 @@ fn dot_row(kind: StoredTensorEncoding, row: &[u8], x: &[f32]) -> f32 {
     use crate::codecs::iq::Grid;
     use zerogravity_core::encoding::{QuantScheme::*, StoredTensorEncoding::Quantized};
     match kind {
-        StoredTensorEncoding::I64 | StoredTensorEncoding::F8E4M3 => {
+        StoredTensorEncoding::I64 | StoredTensorEncoding::F8E4M3 | Quantized(NvFp4) => {
             unreachable!("validated floating projection")
         }
         StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::F32) => {
-            dot_f32_source_reduction(row, x)
+            let words = row.as_chunks::<4>().0;
+            dot_f32_source_reduction(x, |i| f32::from_le_bytes(words[i]))
         }
         StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::F16)
         | StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::Bf16) => row

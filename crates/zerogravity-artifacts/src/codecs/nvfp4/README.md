@@ -1,17 +1,17 @@
 # NVFP4 source format
 
 Target: llama.cpp 1.1.1 GGUF v3 type 40, not MXFP4 or a generic
-four-bit tensor. [Layout and scale ownership](../../../../../.agents/plans/pipeline-composition/FORMATS.md#external-ggml-scales--not-yet-admitted).
-Not yet recognized or executable.
+four-bit tensor. [Layout and scale ownership](../../../../../.agents/plans/pipeline-composition/FORMATS.md#external-ggml-scales).
+CPU dense projection only. Each 36-byte block encodes 64 weights.
+Raw blocks alone cannot be used as a standalone weight.
 
 ## TODO
 
 - [x] Select the released variant and specify group order, unsigned
   scale codes, doubled E2M1 levels and external F32 scale semantics.
-- [ ] Validate little-endian F32 companions and checked row/byte extents.
-  Add only that variant's metadata recognition and bounded scalar codec,
-  with independent byte fixtures and malformed/truncated/overflow cases.
-- [ ] Keep unknown variants `Unsupported`; codec availability alone grants
+- [x] Validate UE4M3 scales, same-source little-endian F32 companions,
+  block alignment and checked byte extents. Reject truncated payloads.
+- [x] Keep unknown variants `Unsupported`; codec availability alone grants
   no CPU/GPU operator or complete model support.
 
 NVFP4 must retain its actual floating code/scale contract; do not substitute

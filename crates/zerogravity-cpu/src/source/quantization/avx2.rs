@@ -27,6 +27,7 @@ pub(super) fn dot(
     match kind {
         Quantized(Iq4Nl) => lookup4::<18>(row, blocks, &low_bit::IQ4_LEVELS),
         Quantized(MxFp4) => lookup4::<17>(row, blocks, &low_bit::FP4_LEVELS),
+        Quantized(NvFp4) => nvfp4(row, blocks),
         Quantized(Q5_0) => small::<22, false>(row, blocks),
         Quantized(Q5_1) => small::<24, false>(row, blocks),
         Quantized(Q1_0) => q1_0(row, blocks),
@@ -252,7 +253,7 @@ fn products(codes: __m256i, x: &[i8; 32], scale: __m256i) -> __m256i {
 }
 
 #[target_feature(enable = "avx2")]
-fn lookup_pairs(qs: &[u8; 16], x: &[i8; 32], levels: &[i8; 16]) -> __m256i {
+fn lookup_pairs<const GROUP16: bool>(qs: &[u8; 16], x: &[i8; 32], levels: &[i8; 16]) -> __m256i {
     // SAFETY: fixed-size groups, all loads unaligned.
     let (packed, table, input) = unsafe {
         (
@@ -263,9 +264,42 @@ fn lookup_pairs(qs: &[u8; 16], x: &[i8; 32], levels: &[i8; 16]) -> __m256i {
     };
     let both = _mm256_set_m128i(_mm_srli_epi16::<4>(packed), packed);
     let codes = _mm256_and_si256(both, _mm256_set1_epi8(15));
+    // NVFP4 interleaves low/high nibbles per eight bytes, not sixteen.
+    let codes = if GROUP16 {
+        _mm256_permute4x64_epi64::<0xd8>(codes)
+    } else {
+        codes
+    };
     let w = _mm256_shuffle_epi8(_mm256_broadcastsi128_si256(table), codes);
     // Put the sign on the weight (never -128). Pairs fit i16.
     _mm256_maddubs_epi16(_mm256_abs_epi8(input), _mm256_sign_epi8(w, input))
+}
+
+#[target_feature(enable = "avx2,fma,f16c")]
+pub(super) fn f8_e4m3(row: &[u8], input: &[f32]) -> f32 {
+    super::dot_f8_e4m3(row, input)
+}
+
+#[target_feature(enable = "avx2,fma,f16c")]
+fn nvfp4(row: &[u8], blocks: &[Q8SmallBlock]) -> f32 {
+    let mut lanes = _mm256_setzero_ps();
+    for (w, pair) in row
+        .as_chunks::<36>()
+        .0
+        .iter()
+        .zip(blocks.as_chunks::<2>().0)
+    {
+        for (i, (qs, a)) in w[4..].as_chunks::<16>().0.iter().zip(pair).enumerate() {
+            let pairs = lookup_pairs::<true>(qs, &a.qs, &low_bit::FP4_LEVELS);
+            let dot = _mm256_madd_epi16(pairs, _mm256_set1_epi16(1));
+            let scales = _mm256_set_m128(
+                _mm_set1_ps(low_bit::nv_scale(w[2 * i + 1]) * a.d),
+                _mm_set1_ps(low_bit::nv_scale(w[2 * i]) * a.d),
+            );
+            lanes = _mm256_fmadd_ps(scales, _mm256_cvtepi32_ps(dot), lanes);
+        }
+    }
+    sum8(lanes)
 }
 
 #[target_feature(enable = "avx2,fma,f16c")]
@@ -280,7 +314,7 @@ fn lookup4<const N: usize>(row: &[u8], blocks: &[Q8SmallBlock], levels: &[i8; 16
             } else {
                 half(u16::from_le_bytes([w[0], w[1]]))
             };
-        let pairs = lookup_pairs(w.last_chunk().unwrap(), &a.qs, levels);
+        let pairs = lookup_pairs::<false>(w.last_chunk().unwrap(), &a.qs, levels);
         let dot = _mm256_madd_epi16(pairs, _mm256_set1_epi16(1));
         acc[b % 2] = _mm256_fmadd_ps(_mm256_set1_ps(scale), _mm256_cvtepi32_ps(dot), acc[b % 2]);
     }
@@ -307,7 +341,10 @@ fn iq4_xs(row: &[u8], blocks: &[Q8KBlock]) -> f32 {
             let factors = _mm256_set1_epi16(i16::from(low_bit::iq4_scale(w, g)));
             dot = _mm256_add_epi32(
                 dot,
-                _mm256_madd_epi16(lookup_pairs(qs, input, &low_bit::IQ4_LEVELS), factors),
+                _mm256_madd_epi16(
+                    lookup_pairs::<false>(qs, input, &low_bit::IQ4_LEVELS),
+                    factors,
+                ),
             );
         }
         let scale = a.d * half(u16::from_le_bytes([w[0], w[1]]));

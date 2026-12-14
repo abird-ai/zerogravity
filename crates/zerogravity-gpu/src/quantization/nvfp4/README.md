@@ -1,7 +1,8 @@
 # NVFP4 GPU operators
 
-Reserved documentation home. No NVFP4 codec or GPU kernel is implemented.
-The exact source format must be specified and implemented before lowering.
+The shared codec recognizes GGUF type 40. No GPU execution.
+Block preparation refuses before upload: a packed weight without its
+external F32 scale is not a valid operand.
 
 ## TODO
 

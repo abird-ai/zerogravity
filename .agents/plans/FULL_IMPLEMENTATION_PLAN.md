@@ -166,8 +166,9 @@ Keep public support bounded by actual implementation, grants and tests.
 [CPU GGUF and real FP8 inputs](model-execution/evidence/CPU_QWEN_K_BLOCKS_Q8_AND_FP8_2026-12-13.md):
 Qwen3.5 Q4_K_M and dedicated Q8_0 run on CPU.
 [Packed CPU families](model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md) cover the 24 GGML weight dots
-without external scales. NVFP4 and GGML FP8 require explicit scale
-binding; activation layouts are not extra weight types.
+without external scales. [NVFP4 and GGML FP8](model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md)
+bind explicit output scales on CPU. Operator only; model plans refuse
+external scales. Activation layouts are not extra weight types.
 [Dynamic FP8](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md)
 runs full CPU diagnostics with BF16 exceptions. Continue
 [model execution](model-execution/TODO.md#quantized-execution--13-dec)
@@ -199,9 +200,8 @@ same path on requantized diagnostics, as do
 and [IQ1/2/3 and MXFP4](model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md).
 [Static HIP source hashes](model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md)
 move host work out of kernel launches without changing device code.
-Next: externally scaled GGML formats.
-Qwen4-35B-A3B is the next new
-model; it does not wait on the full format list. No automatic lossy conversion.
+Next: [Qwen4-35B-A3B text and split GGUF ownership](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md).
+Do not wait on the full format list. No automatic lossy conversion.
 The separate BF16 campaign remains parked.
 [Optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).
 

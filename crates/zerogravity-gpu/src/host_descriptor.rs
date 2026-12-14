@@ -603,6 +603,29 @@ mod layout_tests {
         assert!(descriptor.weight_scales.is_empty());
     }
     #[test]
+    fn external_scale_planes_refuse_before_upload() {
+        for kind in [
+            StoredTensorEncoding::Quantized(QuantScheme::NvFp4),
+            StoredTensorEncoding::F8E4M3,
+        ] {
+            let packed = vec![0; kind.byte_len(64).unwrap() as usize];
+            let region = MatVecRegion {
+                source_identity: SourceIdentity::for_new_allocation().unwrap(),
+                tensor_name: "scaled.weight",
+                kind,
+                columns: 64,
+                rows: 1,
+                packed_weights: &packed,
+                activation: &[0.; 64],
+            };
+            assert!(matches!(
+                StaticSource::gpu_bytes_for(region),
+                Err(Error::Unsupported(_))
+            ));
+        }
+    }
+
+    #[test]
     fn split_iq1_and_e8m0_scales_keep_original_bytes_and_refuse_nonfinite() {
         for scheme in [QuantScheme::Iq1M, QuantScheme::MxFp4] {
             let kind = StoredTensorEncoding::Quantized(scheme);

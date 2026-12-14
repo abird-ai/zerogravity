@@ -42,6 +42,16 @@ pub struct TensorInfo {
     pub byte_offset: u64,
     pub byte_len: u64,
 }
+impl TensorInfo {
+    /// GGUF directory flag only. Neither an execution permit nor a
+    /// statement about SafeTensors scale conventions.
+    pub fn uses_gguf_scaling(&self) -> bool {
+        self.kind.requires_ggml_scale()
+            || self.name.ends_with(".scale")
+            || self.name.ends_with(".input_scale")
+    }
+}
+
 #[derive(Debug)]
 pub struct ArtifactInfo {
     pub format: ArtifactFormat,
@@ -592,6 +602,11 @@ pub fn parse_gguf<R: Read + Seek>(reader: &mut R, file_len: u64) -> Result<Artif
                 "empty or duplicate GGUF metadata key".into(),
             ));
         }
+        if key.starts_with("prism.hadamard.") {
+            return Err(Error::Unsupported(
+                "GGUF folded Hadamard weights require an input transform".into(),
+            ));
+        }
         let ty = r.u32()?;
         let capture = key == "general.architecture" || key == "general.alignment";
         let value = r.metadata_value(ty, 0, capture)?;
@@ -853,6 +868,18 @@ mod tests {
         assert_eq!(info.architecture.as_deref(), Some("test"));
         assert_eq!(info.tensors.len(), 1);
         assert_eq!(info.tensors[0].byte_offset, bytes.len() as u64 - 16);
+        let mut folded = bytes.clone();
+        folded.splice(
+            24..52,
+            22u64
+                .to_le_bytes()
+                .into_iter()
+                .chain(*b"prism.hadamard.version"),
+        );
+        assert!(matches!(
+            parse_gguf(&mut Cursor::new(&folded), folded.len() as u64),
+            Err(Error::Unsupported(_))
+        ));
         let mut bad = bytes.clone();
         bad[4] = 8; // unsupported version
         assert!(parse_gguf(&mut Cursor::new(&bad), bad.len() as u64).is_err());
