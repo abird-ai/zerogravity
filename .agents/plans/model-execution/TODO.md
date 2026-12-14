@@ -52,8 +52,11 @@ recurrence and device holds remain in force.
   one Wave32 per FP32 state column. Exact single-rounding update,
   both dots and private proposal checks. Both originals match the CPU
   through tiled prefill, scalar decode and replay.
-- [ ] [Next: fuse](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b)
-  ordered softmax, gates and remaining checks. Revisit KV append.
+- [x] [Ordered HIP softmax and gates](evidence/ROCM_GGUF_ORDERED_F32_2026-12-14.md):
+  causal rows, SiLU, sigmoid, convolution, GDN coefficients and
+  producer checks. Both originals exact through replay.
+- [ ] [Next](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
+  remaining per-position work, KV append, tiled matrix prefill and decode selection.
   TQ1_0/TQ2_0 and other formats stay queued.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):

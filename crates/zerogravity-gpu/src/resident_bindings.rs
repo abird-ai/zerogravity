@@ -187,7 +187,7 @@ pub(crate) fn certify_interval(
         let bits = input[i];
         let x = f32::reinterpret(bits);
         if (bits & 0x7f800000u32) == 0x7f800000u32 || x < low || x > high {
-            status[0].fetch_or(16u32);
+            status[0].fetch_or(crate::program_kernels::OUTSIDE_INTERVAL);
         }
     }
 }

@@ -324,7 +324,7 @@ impl ResidentProgram {
                         )?;
                         // The fused producer checked every output and proposal word
                         // before bank reuse. Terminal proposal checks still apply.
-                        if legacy.fused_recurrence(&node.operation) {
+                        if legacy.certifies_output(&node.operation) {
                             continue;
                         }
                         if !matches!(node.operation, PlanOperation::View(_)) {

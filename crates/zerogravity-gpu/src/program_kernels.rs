@@ -17,6 +17,7 @@ pub(crate) const ARGMAX_RECORD_WORDS: usize = 3;
 pub(crate) const VIEW_OUT_OF_BOUNDS: u32 = 1;
 pub(crate) const NONFINITE_VALUE: u32 = 2;
 pub(crate) const INVALID_REDUCTION: u32 = 4;
+pub(crate) const OUTSIDE_INTERVAL: u32 = 16;
 
 /// Count invocation words and validate nonoverlapping destination rows. Input
 /// rows may overlap or broadcast. Binder separately validates runtime offsets

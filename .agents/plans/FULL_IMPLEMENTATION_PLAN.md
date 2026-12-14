@@ -187,8 +187,10 @@ now widens projections and compatible operators across eight prompt tokens.
 [Direct attention](model-execution/evidence/ROCM_GGUF_DIRECT_ATTENTION_2026-12-14.md)
 reads private FP32 KV without restaging. [Fused recurrence](model-execution/evidence/ROCM_GGUF_GDN_2026-12-14.md)
 keeps FP32 state columns in registers for the update and readout.
-Next: ordered softmax, gates and checks, larger matrix tiles, then
-more formats and Qwen4-35B-A3B. No automatic lossy conversion.
+[Ordered FP32 producers](model-execution/evidence/ROCM_GGUF_ORDERED_F32_2026-12-14.md)
+fuse softmax, gates, convolution, coefficients and checks. Next:
+KV append, larger matrix tiles and decode selection, then more
+formats and Qwen4-35B-A3B. No automatic lossy conversion.
 The separate BF16 campaign remains parked.
 [Optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).
 

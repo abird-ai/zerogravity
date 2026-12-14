@@ -84,12 +84,12 @@ arithmetic, admitted buffers, queue and completion ownership.
   adapt GGML `gated_delta_net.cu` register columns. Decay **before**
   the key dot, single-rounding update, scale **after** the query dot.
   Share the QK tree and certify state/output at the producer.
-- [ ] Fuse ordered softmax, gates and remaining checks on real prompts.
-  Start with GGML `ggml-cuda/softmax.cu` row ownership, not its `expf`
-  or parallel sum. Use the source exponential polynomial, groups of
-  eight, ordered FP64 total and double-then-single reciprocal. Share
-  compatible math with SiLU; keep distinct range and quotient handling.
-  Revisit convolution, coefficients and KV append separately. Preserve
+- [x] [Ordered softmax, gates and checks](../model-execution/evidence/ROCM_GGUF_ORDERED_F32_2026-12-14.md):
+  GGML row ownership and vector polynomial, eight-lane groups,
+  ordered FP64 total and double-then-single reciprocal. Separate
+  scalar exponential for sigmoid and GDN coefficients. Convolution
+  preserves each product before addition.
+- [ ] Revisit private KV append and remaining per-position costs. Preserve
   private state, cancellation and completion ownership. Compare warmed
   Everyday/Standard TTFT, decode, memory and actual delivered IDs with
   the exact route and same-file llama.cpp; report differing continuations.

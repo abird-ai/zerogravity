@@ -8,6 +8,13 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 ## Resident GGUF on X2
 
+[Ordered FP32 producers](../plans/model-execution/evidence/ROCM_GGUF_ORDERED_F32_2026-12-14.md):
+Qwen3.5 0.8B vs `bcda5ffb`, uncached C1 at diagnostic capacity 2304.
+One Standard pair per file: Q4_K_M 26.980 → 17.077 s; Q8_0
+33.287 → 23.541 s. First text 14.638 / 20.483 s. Same 128 IDs,
+1,565,802 fewer forward launches per request. Same-file llama.cpp
+HIP 0.911 / 1.121 s with different continuations.
+
 [Fused recurrence](../plans/model-execution/evidence/ROCM_GGUF_GDN_2026-12-14.md):
 original Qwen3.5 0.8B vs `7a2856f4`, uncached C1, 2304 diagnostic
 capacity. One Standard pair per file: 33.589 → 27.227 s Q4_K_M,

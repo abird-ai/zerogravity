@@ -787,8 +787,18 @@ struct LegacyProgram {
 
 #[cfg(all(feature = "hip-source", target_os = "linux"))]
 impl LegacyProgram {
-    fn fused_recurrence(&self, op: &PlanOperation) -> bool {
-        self.gfx1151_wave32 && matches!(op, PlanOperation::Recurrent { width: 128 })
+    /// Every output and any proposed state are checked at the producer.
+    fn certifies_output(&self, op: &PlanOperation) -> bool {
+        self.gfx1151_wave32
+            && matches!(
+                op,
+                PlanOperation::Recurrent { width: 128 }
+                    | PlanOperation::AttentionSoftmax { .. }
+                    | PlanOperation::Silu { .. }
+                    | PlanOperation::SigmoidGate
+                    | PlanOperation::Coefficients { .. }
+                    | PlanOperation::Conv { .. }
+            )
     }
 }
 
@@ -2378,9 +2388,13 @@ impl ResidentProgram {
                     body.enqueue(index, node, permits, cancelled)?
                 }
             };
-            // A preflight-validated View fully writes its dense destination and
-            // certifies every copied word in the same kernel. All other output
-            // certificates (including Contiguous aliases) remain separate.
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            if let ResidentProgramBody::Legacy(legacy) = &self.body
+                && legacy.certifies_output(&node.operation)
+            {
+                continue;
+            }
+            // A preflight-validated View fully writes and certifies its destination.
             if matches!(node.operation, PlanOperation::View(_)) {
                 #[cfg(all(feature = "qwen-source-qualification", target_os = "linux"))]
                 if let ResidentProgramBody::Bf16TextSource(body) = &self.body {
@@ -2840,6 +2854,58 @@ impl ResidentProgram {
             }
         };
         let cap = self.plan.prefix_capacity();
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        if legacy.certifies_output(&node.operation)
+            && !matches!(node.operation, PlanOperation::Recurrent { .. })
+        {
+            use crate::hip::ordered_f32::Operation;
+            let first = &input(0).handle;
+            let out = &output(0).handle;
+            let kernel = match &node.operation {
+                PlanOperation::AttentionSoftmax { .. } => Operation::Softmax {
+                    capacity: cap,
+                    valid: p.valid_tokens,
+                    scores: first,
+                    probabilities: out,
+                },
+                PlanOperation::Silu { multiplied } => Operation::Silu {
+                    input: first,
+                    multiplier: multiplied.then(|| &input(1).handle),
+                    output: out,
+                },
+                PlanOperation::SigmoidGate => Operation::Sigmoid {
+                    gate: &input(1).handle,
+                    value: first,
+                    tables: &legacy.exp_tables,
+                    output: out,
+                },
+                PlanOperation::Coefficients { dt, a, scale } => Operation::Coefficients {
+                    alpha: first,
+                    beta: &input(1).handle,
+                    dt: &legacy.constants[dt.0 as usize],
+                    a: &legacy.constants[a.0 as usize],
+                    tables: &legacy.exp_tables,
+                    scale: *scale,
+                    packed: out,
+                    softplus: &output(1).handle,
+                    raw: &output(2).handle,
+                },
+                PlanOperation::Conv { weights } => {
+                    let effect = node.state.expect("conv effect");
+                    Operation::Conv {
+                        input: first,
+                        weights: &legacy.constants[weights.0 as usize],
+                        prior: &vector(effect.read).handle,
+                        next: &vector(effect.write).handle,
+                        output: out,
+                    }
+                }
+                _ => unreachable!("certified FP32 producer"),
+            };
+            // SAFETY: same immutable plan, admitted values, private state versions
+            // and enclosing flight as the staged operations below.
+            return unsafe { kernel.enqueue(client, input(0).elements, &self.status) };
+        }
         // SAFETY: immutable typed plan, preflight and validated state bindings
         // bound every offset/count. Parent retains the complete original cohort.
         unsafe {
@@ -3314,7 +3380,7 @@ impl ResidentProgram {
                     let m = n * width;
                     let effect = node.state.expect("recurrent effect");
                     #[cfg(all(feature = "hip-source", target_os = "linux"))]
-                    if legacy.fused_recurrence(&node.operation) {
+                    if legacy.certifies_output(&node.operation) {
                         crate::hip::gdn::enqueue_f32(
                             client,
                             n / width,

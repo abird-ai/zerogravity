@@ -2,10 +2,11 @@
 
 [Models & supported checkpoints](MODELS.md) · [Workload comparisons][baseline]
 
-**Current focus: [GGUF execution on ROCm][columns].** Q8_0 and Q4_K_M
+**Current focus: [GGUF execution on ROCm][ordered].** Q8_0 and Q4_K_M
 project eight prompt tokens together. Attention reads keys and values
 directly. Each Gated DeltaNet layer updates its state and reads it out
-in one GPU launch per position.
+in one GPU launch per position. Softmax, gates, convolution and
+coefficient generation now check their own outputs.
 
 **—** No path · **○** Implemented · **◔** Selected · **◑** Verified ·
 **◕** Measured gain · **●** Repeated gains across shapes or workloads
@@ -107,6 +108,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | Shared rotary tables / batched positions | ◕ | ◑ | — | — |
 | GQA · QK, scale, causal mask, softmax, PV, gate | ◑ | ◑ | ◔ | ◑ |
 | [GGUF · direct FP32 QK and PV][direct] | ● | — | — | — |
+| [GGUF · ordered FP32 softmax and causal masking][ordered] | ◕ | — | — | — |
 | Grouped heads · compact KV, ordered scores / PV | ◕ | ◑ | — | — |
 | Direct paged attention · no dense history rebuild | ◑ | ◔ | — | — |
 | [FlashAttention 2 / FlashInfer decode][flash] · optional | — | ○ | — | — |
@@ -115,6 +117,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | [Gated DeltaNet][gdn] | ROCm | CUDA | Vulkan | CPU |
 |---|:---:|:---:|:---:|:---:|
 | Causal convolution · history, SiLU | ◑ | ◑ | ◔ | ◑ |
+| [GGUF · FP32 convolution and GDN coefficients][ordered] | ◕ | — | — | — |
 | Q/K normalization, sigmoid β, softplus, log decay | ◑ | ◑ | ◔ | ◑ |
 | Recurrent dot, residual, fused update, readout | ◑ | ◑ | ◔ | ◑ |
 | [GGUF · fused FP32 recurrence and finite checks][columns] | ● | — | — | — |
@@ -126,6 +129,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | Feed-forward network | ROCm | CUDA | Vulkan | CPU |
 |---|:---:|:---:|:---:|:---:|
 | Ordered exp, sigmoid, SiLU, gate × up, down projection, residual | ◑ | ◑ | ◔ | ◑ |
+| [GGUF · fused SiLU and sigmoid gates with finite checks][ordered] | ◕ | — | — | — |
 | Compact BF16 FFN · SiLU lookup, multiply, pack | ◕ | ◔ | — | — |
 | [Gemma][gemma] · GELU, layer inputs, scaling, soft cap | ○† | ○† | ○† | ◑† |
 | [MoE][moe] · router, top-k, expert projections, combine | — | — | — | ○† |
@@ -161,6 +165,8 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 
 | Compared scope | Before → after | What changed |
 |---|---:|---|
+| [ROCm Q4_K_M][ordered] · 0.8B, 2,042+128 | 26.98 → 17.08 s | Ordered FP32 producers together, diagnostic capacity |
+| [ROCm Q8_0][ordered] · 0.8B, 2,042+128 | 33.29 → 23.54 s | Same combined change; no separate gate-only latency claim |
 | [ROCm Q4_K_M][columns] · 0.8B, 2,042+128 | 33.59 → 27.23 s | Fused recurrence, full request at diagnostic capacity |
 | [ROCm Q8_0][columns] · 0.8B, 2,042+128 | 39.28 → 32.35 s | Same test; both files saved 1.05 million launches per request |
 | [ROCm Q4_K_M][direct] · 0.8B, 2,042+128 | 60.64 → 37.93 s | Earlier direct QK and PV, separate paired runs |
@@ -177,6 +183,7 @@ as throughput. Update the affected row with each kernel or selector change;
 link measurements before raising a rating. Group specializations by operation.
 
 [columns]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_GDN_2026-12-14.md
+[ordered]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_ORDERED_F32_2026-12-14.md
 [direct]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_DIRECT_ATTENTION_2026-12-14.md
 [prompt]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_PREFILL_2026-12-14.md
 [native]: ../.agents/plans/model-execution/evidence/ROCM_PACKED_ROWS_2026-12-14.md

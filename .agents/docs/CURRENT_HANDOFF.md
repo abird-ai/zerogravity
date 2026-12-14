@@ -1,7 +1,7 @@
 # ZeroGravity — current handoff
 
-Updated: 14 December 2026 (Singapore). [Fused GGUF recurrence](../plans/model-execution/evidence/ROCM_GGUF_GDN_2026-12-14.md)
-on X2. Next: ordered softmax, gates and remaining checks.
+Updated: 14 December 2026 (Singapore). [Ordered GGUF producers](../plans/model-execution/evidence/ROCM_GGUF_ORDERED_F32_2026-12-14.md)
+on X2. Next: KV append, matrix prefill and decode selection.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -140,11 +140,12 @@ On Standard, 105 of 113 seconds went to first token.
 shared native execution, upstream GPU kernels first. Original Q8_0 and
 Q4_K_M use eight-position packed HIP tiles, not stock MMQ. QK and PV
 read the private KV planes directly. GDN now updates and reads each
-layer in one launch per position. On the [122-token trace](../plans/model-execution/evidence/ROCM_GGUF_GDN_2026-12-14.md#real-prompt-trace),
-recurrence arithmetic fell from 125.19 to 9.49 ms summed. Packed
-projections took 126.11 ms, softmax 103.55 ms and checks/status 65.06 ms.
-Start with `attention_softmax.rs`, `silu.rs` and the resident launch
-sequence. Preserve the source exponential, ordered normalization,
+layer in one launch per position. Softmax, gates, convolution and
+coefficients check their own outputs. On the [122-token trace](../plans/model-execution/evidence/ROCM_GGUF_ORDERED_F32_2026-12-14.md#real-prompt-trace),
+softmax fell from 103.96 to 2.94 ms summed. Packed projections took
+124.75 ms, checks/status 45.95 ms, RMS 36.34 ms and RoPE 31.58 ms.
+Start with `hip/packed_rows.hip`, `resident_program/packed_prefill.rs`
+and the KV append. Preserve the source exponential, ordered normalization,
 two private banks, causal masks and merged completion.
 Verify device placement for same-file llama.cpp HIP
 comparisons. Defer TQ1_0, TQ2_0 and the format tail until the foundation

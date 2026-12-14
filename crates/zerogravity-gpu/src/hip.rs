@@ -12,6 +12,8 @@ mod qualification;
 pub(crate) mod gdn;
 #[cfg(all(feature = "hip-source", feature = "hip", target_os = "linux"))]
 pub(crate) mod ordered_attention;
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+pub(crate) mod ordered_f32;
 
 #[cfg(all(feature = "hip-source", target_os = "linux"))]
 pub(crate) fn gfx1151_wave32(client: &cubecl::client::Client, threads: u32) -> bool {
