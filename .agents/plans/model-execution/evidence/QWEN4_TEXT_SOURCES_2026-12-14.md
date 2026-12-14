@@ -70,7 +70,7 @@ Apache-2.0; check auxiliary assets separately.
   `src/models/qwen4exp.cpp`: lazy `per_layer_token_embd.weight`,
   optional `per_layer_token_embd.scale`, `ggml_get_rows` → `ggml_scale`
   → reshape. F8_E4M3 requires the companion. No dense dot or input scale.
-- `TextSource::open` declares just this lookup to the
+- `TextSource::open` declares this lookup separately to the
   [split reader](../../../../crates/zerogravity-artifacts/src/source_weights/tensor_window/gguf.rs).
   After directory closure, read the finite scalar once through the
   admitted verified extent on its actual shard. A sealed `VerifiedLookup`
@@ -87,13 +87,53 @@ Apache-2.0; check auxiliary assets separately.
   whole vs state-only split vs singles, cancellation, drop, retry,
   admission failure and release. A selected FP8 NaN and finite-scale
   overflow left roots unchanged; another row succeeded after the NaN.
-- Missing, orphan, wrong shape/type, nonfinite, input, output and expert
-  scales refused. Foreign history and table handles refused. Gathered
-  values retain their reservation after model drop; final release to zero.
+- Lookup-only opening refused missing, orphan, wrong shape/type,
+  nonfinite, input, output and expert scales. Foreign history and table
+  handles refused. Gathered values retain their reservation after model
+  drop; final release to zero.
 - Private focused run after fixing test closure lifetimes: 115 artifact
   tests, six Qwen4 CPU/text and three binding-only tests passed; strict
   Clippy passed. No NVFP4 lookup, device or real checkpoint claim.
   Extended checks remain in the combined sweep.
+
+## Split dense projections
+
+15 Dec 2026 · two synthetic shards, CPU only.
+
+- llama.cpp 1.1.1 `src/models/qwen4exp.cpp` uses `build_lora_mm`
+  for the untied readout and trunk projections. `llama-graph.cpp`
+  passes the output companion to `ggml_mul_mat_ext`. The PLE lookup
+  and convolution are not these dots. Reuse the [CPU arithmetic
+  controls](CPU_GGML_EXTERNAL_SCALES_2026-12-14.md), not a new profile.
+- [Paired windows](../../../../crates/zerogravity-artifacts/src/source_weights/tensor_window/projection.rs):
+  verify finite F32 scalar or per-output-row factors in bounded reads
+  after directory closure. Require a pair for F8_E4M3 and NVFP4.
+  Reauthenticate both operands through the same issuer, each at its
+  actual shard offset. Validate scale-required codes on accessed tiles.
+  `project_rows` multiplies once after the complete dot. No expanded
+  weights or resident copy of the scale vector.
+- [Role closure](../../../../crates/zerogravity-model-qwen35/src/qwen4/tensors.rs):
+  count companions only on actual rank-two trunk and readout dots.
+  Reject scaled token embeddings, norms, convolution, squeezed gates,
+  routed expert planes, drafts, input scales and unused roles. Ordinary
+  and lookup-only opens still refuse dense scales. No Qwen3.5 change.
+- [Split control](../../../../crates/zerogravity-model-qwen35/src/qwen4/tests/scales.rs):
+  with the window cache off, scaled FP8 PLE, FP8 merged QKV/Z and
+  untied output plus scaled Q8_0 indexer K matched **272/272** unscaled
+  logit words exactly. Reused the corrected sigmoid control and whole,
+  split, cancelled and single-step replay. The 96-row projection used
+  tiles of 64 and 32 with period-three factors. Separate NVFP4 × Q8_0
+  readout dot: all 16 rows matched the Haswell expression times their
+  signed factors, including zero. Not an NVFP4 checkpoint run.
+- Missing and invalid pairs, bare access, wrong issuer, cancellation,
+  out-of-bounds rows and a one-byte staging shortfall refused. Invalid FP8/NVFP4
+  codes or finite-factor overflow did not publish a root. A held slice
+  kept both planes live after model drop; final host charge zero.
+- First run hit the 8 MiB fixture disk cap. Reused the same large primary
+  for malformed cases by varying only the small companion shard. No
+  limit change. Private checks: 115 artifact, one CPU scaled-dot, nine
+  Qwen4 CPU/text and three binding-only tests, strict Clippy and targeted
+  rustfmt passed. Extended sweep deferred. No genuine weights, GPU or product grant.
 
 ## Causal indexer
 

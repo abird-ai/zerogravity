@@ -158,9 +158,13 @@ Synthetic operator control **only**, not ZeroGravity execution.
   unsupported input scales, expert axes and `prism.hadamard` transforms.
 - [x] Refuse unconsumed scales, even on existing types, before Qwen
   model execution. Check both routing metadata and owned sources.
-- [ ] Carry the pair through model role validation, plan recording,
-  slicing, device admission and completion. Qualify checkpoint
-  arithmetic and physical consumers separately.
+- [x] [Split dense CPU roles](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-dense-projections):
+  pair Qwen4 trunk and readout tiles with the corresponding scale span.
+  Ordinary and lookup-only opens still reject dense scales.
+- [ ] Bind routed planes separately: `ggml_mul_mat_id_ext` selects
+  scalar, per-expert or per-row-per-expert factors by expert ID.
+- [ ] Carry the pair through plan recording, device admission and
+  completion. Qualify checkpoint arithmetic and physical consumers separately.
 - [x] Distinguish scaled gathers. In llama.cpp 1.1.1
   `src/models/qwen4exp.cpp`, `per_layer_token_embd.weight` is a
   two-dimensional **lookup**, not a projection. Its optional scalar

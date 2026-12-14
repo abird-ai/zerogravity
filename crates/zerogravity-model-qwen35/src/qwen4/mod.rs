@@ -48,15 +48,15 @@ pub struct TextSource {
 }
 
 impl TextSource {
-    /// Open a complete split family. Only the PLE table may carry a
-    /// post-gather scalar. All model roles still have to close.
+    /// Bind the post-gather PLE scalar separately from the post-dot
+    /// scales of the declared trunk and readout projections.
     pub fn open(
         plan: VerifiedWindowPlan,
         config_json: &[u8],
         expected_config_sha256: &str,
         cancelled: &std::sync::atomic::AtomicBool,
     ) -> Result<Self> {
-        let source = plan.open_with_gguf_lookup(lookup::WEIGHT, cancelled)?;
+        let source = plan.open_with_gguf_projections(Some(lookup::WEIGHT), cancelled)?;
         Self::bind(source, config_json, expected_config_sha256)
     }
 

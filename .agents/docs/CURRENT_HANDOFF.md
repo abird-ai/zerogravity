@@ -165,7 +165,7 @@ paths here. No general checkpoint or quality claim.
 use compile-time source hashes, not a per-launch scan.
 [GGML NVFP4 and F8_E4M3](../plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md)
 and optional Q8_0 output scales work in CPU source projections only.
-Bare descriptors and Qwen projection plans refuse these scales.
+Bare descriptors and Qwen3.5 projection plans refuse these scales.
 [Split GGUF windows](../plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md)
 bind authenticated shard-local extents. All 320 Q8_0 tensors matched
 original and merge. A synthetic table passed reads across 4 and 8 GiB.
@@ -188,7 +188,7 @@ the per-layer attention/GDN operation and returns the gated readout.
 [Native tokenizer](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-token-protocol):
 check all three original files independently. No BOS or compatibility fallback.
 [Scaled lookup](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#scaled-lookup):
-`TextSource::open` declares only the PLE table. Synthetic Q4_0 and
+`TextSource::open` binds PLE as a lookup. Synthetic Q4_0 and
 F8_E4M3 match GGML with one F32 multiplier after row selection.
 [Bounded CPU generation](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-cpu-generation):
 `NativeTokenizer::greedy` creates its own source-bound session.
@@ -200,9 +200,11 @@ operator scratch. Synthetic 8,192 and 16,387 capacity; 17 tokens run.
 [GDN gate correction](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#gdn-output-gate-correction):
 sigmoid after RMS, SiLU convolution. Rebuilt the three-block control
 with the configured Transformers gate. All 272 logits within 1e-5.
-Next: bind dense scales to split GGUF projections on CPU, including
-Qwen4 readout. Preserve exact row offsets when slicing. Reuse the
-packed CPU dots and keep post-gather PLE scaling distinct.
+[Split dense projections](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-dense-projections):
+`VerifiedProjection` pairs each tile with scalar or absolute-row factors.
+Synthetic FP8 trunk/readout, Q8_0 indexer and scaled PLE replayed bitwise.
+Next: bind routed expert scales separately using `ggml_mul_mat_id_ext`.
+Index by selected expert ID, not rank. Preserve dense-only refusals.
 Genuine Qwen4 weights still require approval; no product route.
 Finish Qwen4 before Flash-Next.
 Focused checks per implementation turn; one extended sweep at end.
@@ -384,7 +386,7 @@ execution are separate. Never reinterpret BF16 as a quantized model
 or silently quantize it. New weight acquisition requires approval.
 
 [External GGML scales](../plans/pipeline-composition/FORMATS.md#external-ggml-scales)
-are bound by `SourceWeights` for CPU dense projections. Future model
+are bound by `SourceWeights` and paired split CPU windows. Future model
 and device plans must preserve both operands; never reinterpret them
 as MXFP4 or SafeTensors W8A8. Q8_1 and Q8_K are
 activation partners, not missing GGML CPU weight dots. Reuse the

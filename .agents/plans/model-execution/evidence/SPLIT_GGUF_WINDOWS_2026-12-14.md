@@ -92,5 +92,6 @@ gathers before relying on one authenticated miss per head.
 - Private network: strict Clippy and 135 focused tests (library, cache
   bridge, matrix binding, SSD extents, tensor windows and verified shards).
 - No tokenization, model binding, physical GPU, serving or performance
-  qualification. See later [scaled lookup controls](QWEN4_TEXT_SOURCES_2026-12-14.md#scaled-lookup).
+  qualification. See later [scaled lookup](QWEN4_TEXT_SOURCES_2026-12-14.md#scaled-lookup)
+  and [paired dense windows](QWEN4_TEXT_SOURCES_2026-12-14.md#split-dense-projections).
   Genuine checkpoint roles and working sets still require separate checks.

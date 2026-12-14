@@ -255,28 +255,63 @@ pub fn project_gguf_matrix(
     input: &[f32],
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> Result<Vec<f32>> {
-    source.require_matrix_binding(matrix)?;
-    if matrix.axes() != crate::accelerator::program::MatrixAxes::InputOutput
-        || matrix.columns() != input.len()
-        || matrix.rows() as u64 > MAX_MATRIX_ROWS
-    {
+    let projection =
+        zerogravity_artifacts::source_weights::VerifiedProjection::unscaled(matrix.clone())?;
+    project_gguf(source, &projection, input, cancelled)
+}
+
+/// Project paired GGUF operands without ever exposing a standalone weight
+/// window. The caller admits result and activation, as for unscaled matrices.
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+pub fn project_gguf(
+    source: &zerogravity_artifacts::source_weights::VerifiedTensorSource,
+    projection: &zerogravity_artifacts::source_weights::VerifiedProjection,
+    input: &[f32],
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<Vec<f32>> {
+    let rows = projection.tile_rows(source)?;
+    let count = projection.rows();
+    if projection.columns() != input.len() || count as u64 > MAX_MATRIX_ROWS {
         return Err(Error::Malformed("GGUF projection geometry".into()));
     }
-    // Keep even an unaligned window within the ordinary 32-chunk read cap.
-    let bytes = (16 * source.staging_chunk_bytes()).min(4 << 20);
-    let stride = matrix.tensor().kind.byte_len(matrix.columns() as u64)? as usize;
-    let rows = (bytes / stride).max(1);
-    if rows >= matrix.rows() {
-        let window = source.read_rows_cancellable(matrix, 0..matrix.rows(), cancelled)?;
-        return project_gguf_window(&window, input);
-    }
-    let _tile = source.reserve_workspace(rows * size_of::<f32>())?;
-    let mut result = Vec::with_capacity(matrix.rows());
+    let tensor = projection.tensor();
+    let tiled = rows < count;
+    let _tile = tiled
+        .then(|| source.reserve_workspace(rows * size_of::<f32>()))
+        .transpose()?;
+    let mut result = if tiled {
+        Vec::with_capacity(count)
+    } else {
+        Vec::new()
+    };
     let mut previous = None;
-    for start in (0..matrix.rows()).step_by(rows) {
-        let end = (start + rows).min(matrix.rows());
-        let window = source.read_rows_reusing(matrix, start..end, Some(cancelled), previous)?;
-        result.extend(project_gguf_window(&window, input)?);
+    for start in (0..count).step_by(rows) {
+        let end = (start + rows).min(count);
+        let window = source.read_projection_rows(projection, start..end, cancelled, previous)?;
+        let (packed_weights, scale) = window.operands();
+        let values = project_rows(
+            MatVecRegion {
+                source_identity: source.source_identity(),
+                tensor_name: &tensor.name,
+                kind: tensor.kind,
+                columns: projection.columns(),
+                rows: end - start,
+                packed_weights,
+                activation: input,
+            },
+            ProjectionContract::Source,
+            scale,
+        )?;
+        if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(Error::State("GGUF projection cancelled".into()));
+        }
+        if !tiled {
+            return Ok(values);
+        }
+        result.extend(values);
         previous = Some(window);
     }
     Ok(result)
@@ -400,7 +435,9 @@ fn project_rows(
             let factor = f32::from_le_bytes(*scalar);
             output.iter_mut().for_each(|v| *v *= factor);
         } else {
-            debug_assert_eq!(scale.len(), output.len());
+            if scale.len() != output.len() {
+                return Err(Error::Malformed("GGUF projection scale extent".into()));
+            }
             for (v, &factor) in output.iter_mut().zip(scale) {
                 *v *= f32::from_le_bytes(factor);
             }

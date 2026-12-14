@@ -6,6 +6,7 @@ use zerogravity_core::encoding::StoredTensorEncoding;
 struct Roles<'a> {
     source: &'a VerifiedTensorSource,
     count: usize,
+    trunk: bool,
 }
 
 impl Roles<'_> {
@@ -21,6 +22,16 @@ impl Roles<'_> {
     }
     fn weight(&mut self, name: &str, shape: &[u64]) -> Result<()> {
         self.tensor(&format!("{name}.weight"), shape)
+    }
+    // Count a companion only for an actual dense consumer. Draft weights
+    // are inventory only; embeddings, norms and convolutions are not dots.
+    fn projection(&mut self, role: &str, shape: &[u64; 2]) -> Result<()> {
+        let name = format!("{role}.weight");
+        self.tensor(&name, shape)?;
+        if self.trunk && self.source.gguf_projection(&name)?.has_scale() {
+            self.count += 1;
+        }
+        Ok(())
     }
     // Original grouped RMS weights are flat. Only the contiguous
     // [hidden, streams] reshape has the same per-stream order.
@@ -38,12 +49,12 @@ impl Roles<'_> {
     }
     fn pair(&mut self, prefix: &str, names: [&str; 3], input: u64, a: u64, b: u64) -> Result<()> {
         let [merged, first, second] = names;
-        let merged = format!("{prefix}{merged}.weight");
-        if self.source.tensor_info(&merged).is_ok() {
-            self.tensor(&merged, &[input, a + b])
+        let merged = format!("{prefix}{merged}");
+        if self.source.tensor_info(&format!("{merged}.weight")).is_ok() {
+            self.projection(&merged, &[input, a + b])
         } else {
-            self.weight(&format!("{prefix}{first}"), &[input, a])?;
-            self.weight(&format!("{prefix}{second}"), &[input, b])
+            self.projection(&format!("{prefix}{first}"), &[input, a])?;
+            self.projection(&format!("{prefix}{second}"), &[input, b])
         }
     }
 }
@@ -57,17 +68,19 @@ pub(super) fn validate(
     let mut r = Roles {
         source,
         count: lookup.tensor_count(),
+        trunk: true,
     };
     let h = c.hidden_size;
     let hc = h * c.hc_count;
     let rank = c.hc_lowrank;
     r.weight("token_embd", &[h, c.vocab_size])?;
-    r.weight("output", &[h, c.vocab_size])?;
+    r.projection("output", &[h, c.vocab_size])?;
     r.norm("output_hc_norm", c)?;
-    r.weight("output_hc_down", &[hc, rank])?;
-    r.weight("output_hc_up", &[rank, hc])?;
+    r.projection("output_hc_down", &[hc, rank])?;
+    r.projection("output_hc_up", &[rank, hc])?;
     let trunk = c.layer_types.len();
     for i in 0..trunk + draft {
+        r.trunk = i < trunk;
         let prefix = format!("blk.{i}.");
         let w = |name: &str| format!("{prefix}{name}");
         for stem in ["hc_attn", "hc_ffn"] {
@@ -80,11 +93,11 @@ pub(super) fn validate(
                 rank,
                 c.hc_count,
             )?;
-            r.weight(&format!("{base}up"), &[rank, hc])?;
+            r.projection(&format!("{base}up"), &[rank, hc])?;
         }
         if i + 1 == c.ple_layer_ids[0] as usize {
-            r.weight(&w("ple_key"), &[c.ple_embed_dim, hc])?;
-            r.weight(&w("ple_value"), &[c.ple_embed_dim, h])?;
+            r.projection(&w("ple_key"), &[c.ple_embed_dim, hc])?;
+            r.projection(&w("ple_value"), &[c.ple_embed_dim, h])?;
             for role in ["ple_norm_key", "ple_norm_query", "ple_norm_conv"] {
                 r.norm(&w(role), c)?;
             }
@@ -111,19 +124,19 @@ pub(super) fn validate(
                 n,
             )?;
             r.weight(&w("ssm_norm"), &[c.linear_value_head_dim])?;
-            r.weight(&w("ssm_out"), &[inner, h])?;
+            r.projection(&w("ssm_out"), &[inner, h])?;
         } else {
             let q = c.num_attention_heads * c.head_dim;
             let kv = c.num_key_value_heads * c.head_dim;
-            r.weight(&w("attn_q"), &[h, q * 2])?;
-            r.weight(&w("attn_k"), &[h, kv])?;
-            r.weight(&w("attn_v"), &[h, kv])?;
-            r.weight(&w("attn_output"), &[q, h])?;
+            r.projection(&w("attn_q"), &[h, q * 2])?;
+            r.projection(&w("attn_k"), &[h, kv])?;
+            r.projection(&w("attn_v"), &[h, kv])?;
+            r.projection(&w("attn_output"), &[q, h])?;
             r.weight(&w("attn_q_norm"), &[c.head_dim])?;
             r.weight(&w("attn_k_norm"), &[c.head_dim])?;
             let d = c.indexer_head_dim;
-            r.weight(&w("indexer.q_proj"), &[h, d * c.indexer_n_heads])?;
-            r.weight(&w("indexer.k_proj"), &[h, d])?;
+            r.projection(&w("indexer.q_proj"), &[h, d * c.indexer_n_heads])?;
+            r.projection(&w("indexer.k_proj"), &[h, d])?;
             r.weight(&w("indexer.q_norm"), &[d])?;
             r.weight(&w("indexer.k_norm"), &[d])?;
         }
@@ -132,7 +145,7 @@ pub(super) fn validate(
             c.moe_intermediate_size,
             c.shared_expert_intermediate_size,
         );
-        r.weight(&w("ffn_gate_inp"), &[h, experts])?;
+        r.projection(&w("ffn_gate_inp"), &[h, experts])?;
         if source.tensor_info(&w("ffn_gate_up_exps.weight")).is_ok() {
             r.weight(&w("ffn_gate_up_exps"), &[h, m * 2, experts])?;
         } else {
@@ -145,11 +158,11 @@ pub(super) fn validate(
         if source.tensor_info(&shared_gate)?.shape.len() == 1 {
             r.tensor(&shared_gate, &[h])?;
         } else {
-            r.tensor(&shared_gate, &[h, 1])?;
+            r.projection(&w("ffn_gate_inp_shexp"), &[h, 1])?;
         }
-        r.weight(&w("ffn_gate_shexp"), &[h, s])?;
-        r.weight(&w("ffn_up_shexp"), &[h, s])?;
-        r.weight(&w("ffn_down_shexp"), &[s, h])?;
+        r.projection(&w("ffn_gate_shexp"), &[h, s])?;
+        r.projection(&w("ffn_up_shexp"), &[h, s])?;
+        r.projection(&w("ffn_down_shexp"), &[s, h])?;
         if i >= trunk {
             r.weight(&w("nextn.eh_proj"), &[h * 2, h])?;
             r.weight(&w("nextn.enorm"), &[h])?;

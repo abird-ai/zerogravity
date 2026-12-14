@@ -144,78 +144,150 @@ impl VerifiedWindowPlan {
         weight: &str,
         cancelled: &AtomicBool,
     ) -> Result<VerifiedTensorSource> {
+        self.open_gguf(
+            Consumers {
+                lookup: Some(weight),
+                projections: false,
+            },
+            cancelled,
+        )
+    }
+
+    /// Verify dense pairs in the closed directory. Neither plane becomes a
+    /// bare operand. Models must bind each actual projection by name and
+    /// account for its companion when closing their role inventory.
+    pub fn open_with_gguf_projections(
+        self,
+        lookup: Option<&str>,
+        cancelled: &AtomicBool,
+    ) -> Result<VerifiedTensorSource> {
+        self.open_gguf(
+            Consumers {
+                lookup,
+                projections: true,
+            },
+            cancelled,
+        )
+    }
+
+    fn open_gguf(
+        self,
+        consumers: Consumers<'_>,
+        cancelled: &AtomicBool,
+    ) -> Result<VerifiedTensorSource> {
         if !matches!(self.directory, Directory::SplitGguf(_)) {
-            return Err(Error::Unsupported("expected split GGUF lookup".into()));
+            return Err(Error::Unsupported("expected split GGUF".into()));
         }
-        self.open_inner(Some(cancelled), Some(weight))
+        self.open_inner(Some(cancelled), consumers)
     }
 }
 
-/// Both members of the pair belong to the same closed, verified directory.
-/// Keep the immutable scalar, never a view of the backing inode.
+#[derive(Default)]
+pub(super) struct Consumers<'a> {
+    lookup: Option<&'a str>,
+    projections: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Scales {
+    pub(super) lookup: Option<LookupScale>,
+    // Same issuer's weight name -> companion in its actual shard. Bounded
+    // by the GGUF directory charge, never a copy of the scale table.
+    pub(super) dense: BTreeMap<String, Arc<TensorLocation>>,
+}
+
 pub(super) struct LookupScale {
     pub(super) weight: Arc<TensorLocation>,
-    companion: Arc<TensorLocation>,
     pub(super) value: f32,
 }
 
-impl LookupScale {
-    pub(super) fn contains(&self, name: &str) -> bool {
-        name == self.weight.info.name || name == self.companion.info.name
+impl Scales {
+    pub(super) fn is_lookup(&self, name: &str) -> bool {
+        self.lookup
+            .as_ref()
+            .is_some_and(|s| s.weight.info.name == name)
     }
 }
 
-pub(super) fn bind_lookup_scale(
-    tensors: &BTreeMap<String, Arc<TensorLocation>>,
-    shards: &[WindowShard],
-    admission: &TransferAdmission,
-    name: Option<&str>,
-) -> Result<Option<LookupScale>> {
-    let mut scaled = tensors.values().filter(|t| t.info.uses_gguf_scaling());
-    let Some(name) = name else {
-        if scaled.next().is_some() {
-            return Err(Error::Unsupported("undeclared split GGUF scale".into()));
+impl Consumers<'_> {
+    pub(super) fn bind(
+        self,
+        tensors: &BTreeMap<String, Arc<TensorLocation>>,
+        shards: &[WindowShard],
+        admission: &TransferAdmission,
+        chunk_bytes: usize,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<Scales> {
+        if let Some(name) = self.lookup
+            && (!name.ends_with(".weight")
+                || name == ".weight"
+                || tensors.get(name).is_none_or(|w| w.info.shape.len() != 2))
+        {
+            return Err(Error::Malformed(
+                "missing or invalid GGUF lookup table".into(),
+            ));
         }
-        return Ok(None);
-    };
-    let weight = tensors
-        .get(name)
-        .filter(|t| t.info.shape.len() == 2)
-        .ok_or_else(|| Error::Malformed("missing or invalid GGUF lookup table".into()))?;
-    let stem = name
-        .strip_suffix(".weight")
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| Error::Malformed("expected GGUF lookup weight".into()))?;
-    let key = format!("{stem}.scale");
-    let fp8 = weight.info.kind == StoredTensorEncoding::F8E4M3;
-    for t in scaled {
-        if t.info.name != key && !(fp8 && Arc::ptr_eq(t, weight)) {
-            return Err(Error::Unsupported(format!(
-                "unsupported split GGUF scaling: {}",
-                t.info.name
-            )));
+        let mut scales = Scales::default();
+        for t in tensors.values().filter(|t| t.info.uses_gguf_scaling()) {
+            source_not_cancelled(cancelled)?;
+            let info = &t.info;
+            if info.name.ends_with(".input_scale") {
+                return Err(Error::Unsupported("GGUF input scaling".into()));
+            }
+            let Some(stem) = info.name.strip_suffix(".scale") else {
+                continue;
+            };
+            let name = format!("{stem}.weight");
+            let weight = tensors
+                .get(&name)
+                .ok_or_else(|| Error::Malformed(format!("orphan GGUF scale '{}'", info.name)))?;
+            let source = &shards[t.shard].source;
+            if self.lookup == Some(name.as_str()) {
+                if info.shape != [1]
+                    || info.kind != StoredTensorEncoding::Scalar(ScalarDType::F32)
+                    || (weight.info.kind.requires_ggml_scale()
+                        && weight.info.kind != StoredTensorEncoding::F8E4M3)
+                {
+                    return Err(Error::Malformed("invalid GGUF lookup pair".into()));
+                }
+                let window = source.read_window(info.byte_offset, 4, admission)?;
+                let value = f32::from_le_bytes(window.as_slice().try_into().expect("one F32"));
+                if !value.is_finite() {
+                    return Err(Error::Malformed("nonfinite GGUF lookup scale".into()));
+                }
+                scales.lookup = Some(LookupScale {
+                    weight: weight.clone(),
+                    value,
+                });
+            } else if self.projections {
+                super::super::validate_gguf_scale(&weight.info, info)?;
+                // Reject nonfinite factors even in rows not reached by the
+                // first request. Reauthenticate the exact slice at use.
+                let tile = projection::tile_bytes(chunk_bytes);
+                let mut offset = 0;
+                while offset < info.byte_len {
+                    source_not_cancelled(cancelled)?;
+                    let bytes = (info.byte_len - offset).min(tile as u64) as usize;
+                    let window = source.read_window(info.byte_offset + offset, bytes, admission)?;
+                    super::super::validate_gguf_factors(window.as_slice())?;
+                    offset += bytes as u64;
+                }
+                scales.dense.insert(name, t.clone());
+            } else {
+                return Err(Error::Unsupported("undeclared split GGUF scale".into()));
+            }
         }
-    }
-    let Some(companion) = tensors.get(&key) else {
-        if fp8 {
-            return Err(Error::Malformed("missing F8_E4M3 lookup scale".into()));
+        for w in tensors
+            .values()
+            .filter(|w| w.info.kind.requires_ggml_scale())
+        {
+            if !scales.is_lookup(&w.info.name) && !scales.dense.contains_key(&w.info.name) {
+                return Err(Error::Malformed(format!(
+                    "missing GGUF scale for '{}'",
+                    w.info.name
+                )));
+            }
         }
-        return Ok(None);
-    };
-    let info = &companion.info;
-    if info.shape != [1] || info.kind != StoredTensorEncoding::Scalar(ScalarDType::F32) {
-        return Err(Error::Malformed("GGUF lookup scale must be one F32".into()));
+        Ok(scales)
     }
-    let window = shards[companion.shard]
-        .source
-        .read_window(info.byte_offset, 4, admission)?;
-    let value = f32::from_le_bytes(window.as_slice().try_into().expect("one F32"));
-    if !value.is_finite() {
-        return Err(Error::Malformed("nonfinite GGUF lookup scale".into()));
-    }
-    Ok(Some(LookupScale {
-        weight: weight.clone(),
-        companion: companion.clone(),
-        value,
-    }))
 }

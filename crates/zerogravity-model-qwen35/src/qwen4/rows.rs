@@ -1,9 +1,8 @@
 //! Cold role binding and authenticated single-row operations shared by the trunk.
 use super::{Error, Result, VerifiedTensorSource};
 use std::sync::atomic::AtomicBool;
-use zerogravity_artifacts::{codecs::dequantize, source_weights::VerifiedMatrix};
-use zerogravity_core::accelerator::program::MatrixAxes;
-use zerogravity_cpu::source::project_gguf_matrix;
+use zerogravity_artifacts::{codecs::dequantize, source_weights::VerifiedProjection};
+use zerogravity_cpu::source::project_gguf;
 
 pub(super) struct Rows<'m, 'a> {
     pub(super) source: &'m VerifiedTensorSource,
@@ -11,9 +10,8 @@ pub(super) struct Rows<'m, 'a> {
 }
 
 impl Rows<'_, '_> {
-    pub(super) fn matrix(&self, role: &str) -> Result<VerifiedMatrix> {
-        self.source
-            .matrix(&format!("{role}.weight"), MatrixAxes::InputOutput)
+    pub(super) fn matrix(&self, role: &str) -> Result<VerifiedProjection> {
+        self.source.gguf_projection(&format!("{role}.weight"))
     }
 
     // Cold, small scalar operands only. Grouped gamma is already 1 + w in GGUF.
@@ -36,7 +34,7 @@ impl Rows<'_, '_> {
         Ok(values)
     }
 
-    pub(super) fn project(&self, matrix: &VerifiedMatrix, input: &[f32]) -> Result<Vec<f32>> {
-        project_gguf_matrix(self.source, matrix, input, self.cancelled)
+    pub(super) fn project(&self, matrix: &VerifiedProjection, input: &[f32]) -> Result<Vec<f32>> {
+        project_gguf(self.source, matrix, input, self.cancelled)
     }
 }

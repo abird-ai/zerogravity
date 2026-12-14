@@ -2,6 +2,8 @@
 #[cfg(feature = "text")]
 mod generation;
 #[cfg(feature = "cpu")]
+mod scales;
+#[cfg(feature = "cpu")]
 mod state;
 #[cfg(feature = "cpu")]
 mod streams;
@@ -48,6 +50,15 @@ fn parts(table_type: u32, scale: Option<(&str, f32)>) -> [Vec<u8>; 2] {
 }
 
 fn family(table_type: u32, scale: Option<(&str, f32)>, config: &[u8]) -> [Vec<u8>; 2] {
+    split(table_type, scale, config, &[])
+}
+
+fn split(
+    table_type: u32,
+    scale: Option<(&str, f32)>,
+    config: &[u8],
+    companions: &[(&str, &[f32])],
+) -> [Vec<u8>; 2] {
     let mut original: serde_json::Value = serde_json::from_slice(config).unwrap();
     let c: TextConfig = serde_json::from_value(original["text_config"].take()).unwrap();
     let vocab = c.vocab_size;
@@ -250,10 +261,19 @@ fn family(table_type: u32, scale: Option<(&str, f32)>, config: &[u8]) -> [Vec<u8
         }
         field(key, 9, &v);
     }
+    let secondary = 1 + companions.len() as u64;
+    total += companions.len() as i32;
     let header = |i: u16| {
         let mut b = b"GGUF".to_vec();
         b.extend(3u32.to_le_bytes());
-        b.extend((if i == 0 { total as u64 - 1 } else { 1 }).to_le_bytes());
+        b.extend(
+            (if i == 0 {
+                total as u64 - secondary
+            } else {
+                secondary
+            })
+            .to_le_bytes(),
+        );
         b.extend((if i == 0 { 4 + count } else { 3 }).to_le_bytes());
         for (key, value) in [("split.no", i), ("split.count", 2)] {
             string(&mut b, key);
@@ -280,13 +300,13 @@ fn family(table_type: u32, scale: Option<(&str, f32)>, config: &[u8]) -> [Vec<u8
     b.extend(32u64.to_le_bytes());
     b.extend(table_type.to_le_bytes());
     b.extend(0u64.to_le_bytes());
-    b.resize(b.len().next_multiple_of(32), 0);
+    let mut table = Vec::new();
     for row in 0..32u8 {
         match table_type {
             2 => {
                 let d = if scale.is_some() { 0x3a00u16 } else { 0x3c00 }; // 0.75 or 1
-                b.extend(d.to_le_bytes());
-                b.extend([row; 16]);
+                table.extend(d.to_le_bytes());
+                table.extend([row; 16]);
             }
             43 => {
                 // Twice the unscaled Q4_0 values in E4M3FN, -16 through +14.
@@ -294,13 +314,25 @@ fn family(table_type: u32, scale: Option<(&str, f32)>, config: &[u8]) -> [Vec<u8
                     0xd8, 0xd6, 0xd4, 0xd2, 0xd0, 0xcc, 0xc8, 0xc0, 0, 0x40, 0x48, 0x4c, 0x50,
                     0x52, 0x54, 0x56,
                 ];
-                b.extend([codes[(row & 15) as usize]; 16]);
-                b.extend([codes[(row >> 4) as usize]; 16]);
+                table.extend([codes[(row & 15) as usize]; 16]);
+                table.extend([codes[(row >> 4) as usize]; 16]);
             }
-            0 => b.extend([0u8; 32 * 4]),
+            0 => table.extend([0u8; 32 * 4]),
             _ => unreachable!(),
         }
     }
+    // Dense weights live on the primary, companions on the other shard.
+    for &(name, factors) in companions {
+        table.resize(table.len().next_multiple_of(32), 0);
+        string(&mut b, name);
+        b.extend(1u32.to_le_bytes());
+        b.extend((factors.len() as u64).to_le_bytes());
+        b.extend(0u32.to_le_bytes());
+        b.extend((table.len() as u64).to_le_bytes());
+        table.extend(factors.iter().flat_map(|v| v.to_le_bytes()));
+    }
+    b.resize(b.len().next_multiple_of(32), 0);
+    b.extend(table);
     [a, b]
 }
 
@@ -570,13 +602,24 @@ fn check_scale_refusals(store: &CacheStore, host: &TransferAdmission) {
     let bind =
         |pair: &[Vec<u8>; 2]| TextSource::open(plan(store, host, pair), CONFIG, &digest, &stop);
     assert!(bind(&parts(43, None)).is_err());
+    let dense = split(2, None, CONFIG, &[("output.scale", &[0.5])]);
+    assert!(
+        plan(store, host, &dense)
+            .open_with_gguf_lookup(lookup::WEIGHT, &stop)
+            .is_err()
+    );
+    assert!(bind(&dense).is_ok());
     for name in [
         "orphan.scale",
         "per_layer_token_embd.input_scale",
-        "output.scale",
+        "output.input_scale",
+        "token_embd.scale",
+        "blk.1.ple_conv1d.scale",
+        "blk.0.hc_ffn_norm.scale",
+        "blk.1.ffn_gate_inp_shexp.scale",
         "blk.0.ffn_down_exps.scale",
     ] {
-        assert!(bind(&parts(2, Some((name, 0.5)))).is_err());
+        assert!(bind(&split(2, None, CONFIG, &[(name, &[0.5])])).is_err());
     }
     assert!(bind(&parts(43, Some((SCALE, f32::NAN)))).is_err());
     let mut pair = parts(0, Some((SCALE, 1.0)));

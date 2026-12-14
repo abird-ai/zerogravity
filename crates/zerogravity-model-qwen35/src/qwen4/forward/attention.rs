@@ -1,7 +1,7 @@
 //! Append the current KV row before consuming the mask. Omissions affect this query
 //! only; future queries can recover entire previously omitted groups.
 use super::{
-    Error, IndexAttempt, Result, Rows, TextConfig, VerifiedMatrix, WindowWorkspace,
+    Error, IndexAttempt, Result, Rows, TextConfig, VerifiedProjection, WindowWorkspace,
     state::{StateReservation, extent, slots},
 };
 use crate::accelerator::{
@@ -10,10 +10,10 @@ use crate::accelerator::{
 use std::sync::Arc;
 
 pub(super) struct Attention {
-    q: VerifiedMatrix,
-    k: VerifiedMatrix,
-    v: VerifiedMatrix,
-    output: VerifiedMatrix,
+    q: VerifiedProjection,
+    k: VerifiedProjection,
+    v: VerifiedProjection,
+    output: VerifiedProjection,
     q_norm: Vec<f32>,
     k_norm: Vec<f32>,
     keys: Vec<Arc<[f32]>>,

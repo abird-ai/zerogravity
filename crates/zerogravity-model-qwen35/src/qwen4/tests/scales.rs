@@ -1,0 +1,190 @@
+//! Cross-shard dense scales and PLE in the same transaction.
+use super::*;
+use zerogravity_artifacts::{
+    artifact::parse_gguf,
+    codecs::{e4m3fn_to_f32, f16_to_f32, f32_to_f16_rne},
+};
+use zerogravity_core::accelerator::program::MatrixAxes;
+use zerogravity_cpu::source::project_gguf;
+
+// Shrink a synthetic matrix in place, leaving the next aligned tensor intact.
+fn retag<'a>(part: &'a mut [u8], name: &str, tag: u8) -> &'a mut [u8] {
+    let info = parse_gguf(&mut std::io::Cursor::new(&*part), part.len() as u64).unwrap();
+    let t = info.tensors.iter().find(|t| t.name == name).unwrap();
+    assert_eq!(t.shape.len(), 2);
+    let at = part
+        .windows(name.len())
+        .position(|w| w == name.as_bytes())
+        .unwrap();
+    part[at + name.len() + 4 + 16] = tag;
+    &mut part[t.byte_offset as usize..][..t.byte_len as usize]
+}
+
+fn fp8(part: &mut [u8], name: &str, factors: &[f32]) {
+    let data = retag(part, name, 43);
+    let original = data.to_vec();
+    for (i, &b) in original.as_chunks::<4>().0.iter().enumerate() {
+        let x = f32::from_le_bytes(b) / factors[i / 64];
+        data[i] = (0..=255).find(|&code| e4m3fn_to_f32(code) == x).unwrap();
+    }
+}
+
+#[test]
+fn scaled_readout_and_trunk_replay_across_tiles() {
+    let (path, store, host) = fixture("dense", 128 << 20);
+    let stop = AtomicBool::new(false);
+    let reserved = || host.arbiter.snapshot(&host.resource).unwrap().reserved;
+    let bind = |pair: &[Vec<u8>; 2]| {
+        TextSource::open(
+            plan(&store, &host, pair).without_window_cache(),
+            CONFIG,
+            &hash(CONFIG),
+            &stop,
+        )
+    };
+    let reference = traversal::check(&bind(&parts(2, None)).unwrap());
+    // 256-byte authentication chunks: 64 FP8 rows per tile, then 32.
+    // Period three deliberately changes phase across that boundary.
+    let factors: [f32; 96] = std::array::from_fn(|i| [0.5, 2., 4.][i % 3]);
+    let mut pair = split(
+        43,
+        Some((SCALE, 0.5)),
+        CONFIG,
+        &[
+            ("output.scale", &factors[..16]),
+            ("blk.0.attn_qkv_gate.scale", &factors),
+            ("blk.2.indexer.k_proj.scale", &[0.5]),
+        ],
+    );
+    let merged = "blk.0.attn_qkv_gate.weight";
+    fp8(&mut pair[0], merged, &factors);
+    fp8(&mut pair[0], "output.weight", &factors[..16]);
+    retag(&mut pair[0], "blk.2.indexer.k_proj.weight", 8)[3] = 2;
+    let model = bind(&pair).unwrap();
+    let source = model.source();
+    let baseline = reserved();
+    assert_eq!(traversal::check(&model), reference);
+    assert_eq!(reserved(), baseline);
+    assert!(source.gguf_projection(lookup::WEIGHT).is_err());
+    for name in [merged, "output.weight", "blk.2.indexer.k_proj.weight"] {
+        assert!(source.matrix(name, MatrixAxes::InputOutput).is_err());
+        assert!(source.gguf_lookup(name).is_err());
+    }
+    assert!(source.parameter("output.scale").is_err());
+    assert!(source.dense_parameter("output.scale", &[16]).is_err());
+    let p = source.gguf_projection(merged).unwrap();
+    let read = |r| source.read_projection_rows(&p, r, &stop, None);
+    assert!(read(95..97).is_err());
+    let other = bind(&pair).unwrap();
+    assert!(project_gguf(other.source(), &p, &[1.; 64], &stop).is_err());
+    drop(other);
+    assert!(project_gguf(source, &p, &[1.; 64], &AtomicBool::new(true)).is_err());
+    // Leave enough for the weight but one byte short of the pair.
+    let probe = read(63..66).unwrap();
+    let pair_bytes = reserved() - baseline;
+    drop(probe);
+    let hold = source
+        .reserve_backend_workspace(
+            (source.workspace_limit_bytes().unwrap() - baseline - pair_bytes + 1) as usize,
+        )
+        .unwrap();
+    assert!(matches!(read(63..66), Err(Error::Resource(_))));
+    drop(hold);
+    assert_eq!(reserved(), baseline);
+    let slice = read(63..66).unwrap();
+    let witness = source.weak_owner();
+    drop(p);
+    drop(model);
+    assert!(witness.retained());
+    assert!(reserved() > baseline);
+    let (weights, scales) = slice.operands();
+    assert_eq!(weights.len(), 3 * 64);
+    assert!(
+        scales
+            .unwrap()
+            .iter()
+            .map(|&b| f32::from_le_bytes(b))
+            .eq(factors[63..66].iter().copied())
+    );
+    drop(slice);
+    assert!(!witness.retained());
+    assert_eq!(reserved(), 0);
+    drop(store);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn paired_dots_validate_both_planes_before_publication() {
+    let (path, store, host) = fixture("paired", 128 << 20);
+    let stop = AtomicBool::new(false);
+    let bind = |pair: &[Vec<u8>; 2]| {
+        TextSource::open(plan(&store, &host, pair), CONFIG, &hash(CONFIG), &stop)
+    };
+    let factors: [f32; 16] = std::array::from_fn(|i| (i as f32 - 5.) * 0.7);
+    let mut pair = split(2, None, CONFIG, &[("output.scale", &factors)]);
+    assert!(plan(&store, &host, &pair).open().is_err());
+    assert!(
+        plan(&store, &host, &pair)
+            .open_with_gguf_lookup(lookup::WEIGHT, &stop)
+            .is_err()
+    );
+    let name = "output.weight";
+    let model = bind(&pair).unwrap();
+    assert!(model.source().dense_parameter(name, &[64, 16]).is_err());
+    drop(model);
+    // Same nontrivial GGML Haswell NVFP4 x Q8_0 control as the owned reader.
+    let mut block = [0x21; 36];
+    block[..4].copy_from_slice(&[0x38, 0x40, 0x44, 0x48]);
+    retag(&mut pair[0], name, 40)[..16 * 36].copy_from_slice(&block.repeat(16));
+    let x: [f32; 64] = std::array::from_fn(|i| [127., 1., 63., 2., 23., 3., 7., 4.][i / 8]);
+    let dot = 1052. + 3260. * f16_to_f32(f32_to_f16_rne(23. / 127.));
+    let model = bind(&pair).unwrap();
+    let source = model.source();
+    let p = source.gguf_projection(name).unwrap();
+    assert_eq!(
+        project_gguf(source, &p, &x, &stop).unwrap(),
+        factors.map(|f| dot * f)
+    );
+    drop(p);
+    drop(model);
+
+    for tag in [40, 43] {
+        let mut missing = parts(2, None);
+        retag(&mut missing[0], name, tag);
+        assert!(bind(&missing).is_err());
+        let mut bad = pair.clone();
+        retag(&mut bad[0], name, tag)[0] = 127;
+        let model = bind(&bad).unwrap();
+        let mut session = model.session(2, &stop).unwrap();
+        let root = session.binding();
+        assert!(session.prepare(&[1], &stop).is_err());
+        assert_eq!(session.binding(), root);
+        session.prefill_without_logits(&[1], &stop).unwrap();
+    }
+    let mut bad = pair.clone();
+    let last = bad[1].len() - 4;
+    bad[1][last..].copy_from_slice(&f32::INFINITY.to_le_bytes());
+    assert!(bind(&bad).is_err());
+    let key = "output.scale";
+    let at = pair[1]
+        .windows(key.len())
+        .position(|w| w == key.as_bytes())
+        .unwrap()
+        + key.len();
+    for (j, value) in [(4, 15), (12, 1)] {
+        let mut bad = pair.clone();
+        bad[1][at + j] = value;
+        assert!(bind(&bad).is_err());
+    }
+    // A finite multiplier may still overflow after the final reduction.
+    let model = bind(&parts(2, Some(("output.scale", f32::MAX)))).unwrap();
+    let mut session = model.session(2, &stop).unwrap();
+    let root = session.binding();
+    assert!(session.prepare(&[1], &stop).is_err());
+    assert_eq!(session.binding(), root);
+    drop(session);
+    drop(model);
+    assert_eq!(host.arbiter.snapshot(&host.resource).unwrap().reserved, 0);
+    drop(store);
+    std::fs::remove_dir_all(path).unwrap();
+}

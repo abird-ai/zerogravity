@@ -1,11 +1,11 @@
 //! PLE gates a shared value separately for each stream. Convolution history
 //! contains normalized gated values, not the raw embeddings or GDN inputs.
-use super::{Error, Result, Rows, TextConfig, VerifiedMatrix, finite, normalize};
+use super::{Error, Result, Rows, TextConfig, VerifiedProjection, finite, normalize};
 use zerogravity_cpu::ops::causal_conv4_step;
 
 pub(super) struct Ple {
-    key: VerifiedMatrix,
-    value: VerifiedMatrix,
+    key: VerifiedProjection,
+    value: VerifiedProjection,
     key_norm: Vec<f32>,
     query_norm: Vec<f32>,
     conv_norm: Vec<f32>,

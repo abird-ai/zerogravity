@@ -29,9 +29,9 @@ mod tensor_window;
     any(target_os = "linux", target_os = "macos", windows)
 ))]
 pub use tensor_window::{
-    GatheredRows, ParameterWindow, SourceOwnerWitness, TensorWindow, VerifiedLookup,
-    VerifiedMatrix, VerifiedParameter, VerifiedTensorSource, VerifiedWindowPlan, WindowCacheStats,
-    WindowOpenLimits, WindowWorkspace,
+    GatheredRows, ParameterWindow, ProjectionWindow, SourceOwnerWitness, TensorWindow,
+    VerifiedLookup, VerifiedMatrix, VerifiedParameter, VerifiedProjection, VerifiedTensorSource,
+    VerifiedWindowPlan, WindowCacheStats, WindowOpenLimits, WindowWorkspace,
 };
 
 /// One source identity, possibly backed by several independently verified
@@ -108,6 +108,61 @@ pub struct SourceWeights {
     _memory: Option<GlobalResourceLease>,
 }
 
+// GGML broadcasts along output rows; trailing singleton dimensions are inert.
+fn validate_gguf_scale(w: &TensorInfo, t: &TensorInfo) -> Result<()> {
+    let [columns, rows] = w.shape.as_slice() else {
+        return Err(Error::Unsupported(format!(
+            "non-dense scaled weight '{}'",
+            w.name
+        )));
+    };
+    if w.name == ".weight"
+        || *columns == 0
+        || *rows == 0
+        || t.kind != StoredTensorEncoding::Scalar(ScalarDType::F32)
+        || t.shape.len() > 4
+        || t.shape[1..].iter().any(|&n| n != 1)
+        || (t.shape[0] != 1 && t.shape[0] != *rows)
+    {
+        return Err(Error::Malformed(format!(
+            "invalid GGUF output scale '{}'",
+            t.name
+        )));
+    }
+    Ok(())
+}
+
+fn validate_gguf_factors(bytes: &[u8]) -> Result<()> {
+    if bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|&b| !f32::from_le_bytes(b).is_finite())
+    {
+        return Err(Error::Malformed("nonfinite GGUF output scale".into()));
+    }
+    Ok(())
+}
+
+fn validate_gguf_codes(w: &TensorInfo, data: &[u8]) -> Result<()> {
+    let valid = match w.kind {
+        StoredTensorEncoding::Quantized(QuantScheme::NvFp4) => data
+            .as_chunks::<36>()
+            .0
+            .iter()
+            .all(|b| b[..4].iter().all(|&d| d < 127)),
+        StoredTensorEncoding::F8E4M3 => data.iter().all(|code| code & 127 != 127),
+        _ => unreachable!("GGML scale-required types"),
+    };
+    if !valid {
+        return Err(Error::Malformed(format!(
+            "invalid GGUF codes in '{}'",
+            w.name
+        )));
+    }
+    Ok(())
+}
+
 /// Only the directory reparsed from the owned bytes may issue bindings.
 /// Corresponding ranges were checked for overflow, overlap and EOF by parse_gguf.
 fn bind_gguf_scales(
@@ -125,29 +180,8 @@ fn bind_gguf_scales(
             let w = tensors
                 .get(&name)
                 .ok_or_else(|| Error::Malformed(format!("orphan GGUF scale '{}'", t.name)))?;
-            let [columns, rows] = w.shape.as_slice() else {
-                return Err(Error::Unsupported(format!(
-                    "non-dense scaled weight '{name}'"
-                )));
-            };
-            if stem.is_empty()
-                || *columns == 0
-                || *rows == 0
-                || t.kind != StoredTensorEncoding::Scalar(ScalarDType::F32)
-                || t.shape.len() > 4
-                || t.shape[1..].iter().any(|&n| n != 1)
-                || (t.shape[0] != 1 && t.shape[0] != *rows)
-                || source[range(t)]
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .any(|&b| !f32::from_le_bytes(b).is_finite())
-            {
-                return Err(Error::Malformed(format!(
-                    "invalid GGUF output scale '{}'",
-                    t.name
-                )));
-            }
+            validate_gguf_scale(w, t)?;
+            validate_gguf_factors(&source[range(t)])?;
             scales.insert(name, range(t));
         }
     }
@@ -158,22 +192,7 @@ fn bind_gguf_scales(
                 w.name
             )));
         }
-        let data = &source[range(w)];
-        let valid = match w.kind {
-            StoredTensorEncoding::Quantized(QuantScheme::NvFp4) => data
-                .as_chunks::<36>()
-                .0
-                .iter()
-                .all(|b| b[..4].iter().all(|&d| d < 127)),
-            StoredTensorEncoding::F8E4M3 => data.iter().all(|code| code & 127 != 127),
-            _ => unreachable!("GGML scale-required types"),
-        };
-        if !valid {
-            return Err(Error::Malformed(format!(
-                "invalid GGUF codes in '{}'",
-                w.name
-            )));
-        }
+        validate_gguf_codes(w, &source[range(w)])?;
     }
     Ok(scales)
 }

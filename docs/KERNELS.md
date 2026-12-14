@@ -69,7 +69,7 @@ not full-model parity. [Ordinary GPU GGUF][serve] uses a 512-token context.
 external scales have projection implementations on [CPU][cpuq] (portable
 Rust + AVX2/FMA/F16C) and [ROCm][gpuq] (Linux gfx1151).
 An [external output scale][scaled] changes the dot even for Q8_0.
-Only CPU source projections consume it; Qwen model loading rejects it.
+CPU source projections consume it. Qwen3.5 model loading rejects it.
 Q8_1 and Q8_K are activation partners. Q4_K_M is a file mix, not a dot type.
 
 | Weight × activation / optimization | ROCm | CUDA | Vulkan | CPU |
@@ -89,6 +89,7 @@ Q8_1 and Q8_K are activation partners. Q4_K_M is a file mix, not a dot type.
 | [TQ1_0, TQ2_0 × Q8_K · ternary][ternary] | ◑ | — | — | ◑ |
 | [MXFP4 × Q8_0][grids] | ◑ | — | — | ◑ |
 | [GGML NVFP4 × Q8_0, F8_E4M3 × F32 · output scales][scaled] | — | — | — | ◑† |
+| [Qwen4 split GGUF][dense-q4] · scalar and per-row scales after dense dots | — | — | — | ◑† |
 | SafeTensors E4M3FN · weight-only, 128×128 scales | — | — | — | ◑† |
 | SafeTensors E4M3FN · dynamic W8A8, 128-channel groups | — | — | — | ◕† |
 
@@ -212,6 +213,7 @@ as throughput. Update the affected row with each kernel or selector change;
 link measurements before raising a rating. Group specializations by operation.
 
 [split]: ../.agents/plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md
+[dense-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-dense-projections
 [ple-scale]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#scaled-lookup
 [ple]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#source-and-lookup-controls
 [qsa]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#causal-indexer

@@ -144,8 +144,10 @@ arithmetic, admitted buffers, queue and completion ownership.
   Long reservations, short synthetic replay. Operator bound unchanged.
 - [x] [GDN output gate](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#gdn-output-gate-correction):
   sigmoid after RMS. Rechecked synthetic logits and split replay.
-- [ ] **Qwen4-35B-A3B text first.** Next: bind split GGUF scalar and
-  per-output-row scales to dense CPU projections. Keep PLE separate.
+- [x] [Split dense projections](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-dense-projections):
+  paired CPU tiles and absolute row offsets. Synthetic replay matched.
+- [ ] **Qwen4-35B-A3B text first.** Next: bind routed expert scales by
+  original expert ID, not top-k rank. Keep dense and PLE semantics separate.
   Verify actual tensor layouts, token IDs and broader template behavior;
   obtain authorization for new weights. Target [UD-Q4_K_XL, then UD-Q8_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
   for same-file comparisons. Derive geometry, never alias Flash-Next:

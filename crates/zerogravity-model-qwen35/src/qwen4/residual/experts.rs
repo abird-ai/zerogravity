@@ -1,7 +1,7 @@
 //! GGML build_moe_ffn: full softmax before selection, normalized selected
 //! weights, SwiGLU then down projection, ranked accumulation. The shared
 //! expert has a separate sigmoid gate, never a slot in the routed top-k.
-use super::{Error, Result, Rows, TextConfig, VerifiedMatrix, finite};
+use super::{Error, Result, Rows, TextConfig, VerifiedProjection, finite};
 use zerogravity_artifacts::source_weights::VerifiedParameter;
 use zerogravity_core::accelerator::MatVecRegion;
 use zerogravity_cpu::{
@@ -10,21 +10,21 @@ use zerogravity_cpu::{
 };
 
 pub(super) struct Experts<'m> {
-    router: VerifiedMatrix,
+    router: VerifiedProjection,
     // Borrow authenticated names; bind only selected planes, not one
     // descriptor per expert per layer.
     gate: &'m str,
     up: Option<&'m str>,
     down: &'m str,
     share: SharedGate,
-    shared_gate: VerifiedMatrix,
-    shared_up: VerifiedMatrix,
-    shared_down: VerifiedMatrix,
+    shared_gate: VerifiedProjection,
+    shared_up: VerifiedProjection,
+    shared_down: VerifiedProjection,
 }
 
 enum SharedGate {
     Vector(VerifiedParameter),
-    Matrix(VerifiedMatrix),
+    Matrix(VerifiedProjection),
 }
 
 impl SharedGate {
@@ -92,7 +92,11 @@ impl<'m> Experts<'m> {
         )?;
         let mut result = vec![0.; input.len()];
         for (expert, weight) in selected {
-            let plane = |name| rows.source.expert_matrix(name, expert);
+            let plane = |name| {
+                rows.source
+                    .expert_matrix(name, expert)
+                    .and_then(VerifiedProjection::unscaled)
+            };
             let mut gate = rows.project(&plane(self.gate)?, input)?;
             if let Some(up) = self.up {
                 swiglu(&mut gate, &rows.project(&plane(up)?, input)?);

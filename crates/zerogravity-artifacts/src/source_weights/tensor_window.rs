@@ -25,8 +25,10 @@ mod backend_workspace;
 mod cache;
 mod gather;
 mod gguf;
+mod projection;
 pub use cache::WindowCacheStats;
 pub use gather::{GatheredRows, VerifiedLookup};
+pub use projection::{ProjectionWindow, VerifiedProjection};
 
 #[derive(Clone, Copy, Debug)]
 pub struct WindowOpenLimits {
@@ -89,7 +91,7 @@ struct TensorLocation {
 struct SourceOwner {
     identity: SourceIdentity,
     gguf_architecture: Option<String>,
-    lookup_scale: Option<gguf::LookupScale>,
+    scales: gguf::Scales,
     gguf_metadata: BTreeMap<String, GgufValue>,
     index_sha256: String,
     bundle_sha256: String,
@@ -342,15 +344,15 @@ impl VerifiedWindowPlan {
         self.limits.max_metadata_bytes
     }
     pub fn open(self) -> Result<VerifiedTensorSource> {
-        self.open_inner(None, None)
+        self.open_inner(None, gguf::Consumers::default())
     }
     pub fn open_cancellable(self, cancelled: &AtomicBool) -> Result<VerifiedTensorSource> {
-        self.open_inner(Some(cancelled), None)
+        self.open_inner(Some(cancelled), gguf::Consumers::default())
     }
     fn open_inner(
         mut self,
         cancelled: Option<&AtomicBool>,
-        lookup: Option<&str>,
+        consumers: gguf::Consumers<'_>,
     ) -> Result<VerifiedTensorSource> {
         source_not_cancelled(cancelled)?;
         let mut tensors = BTreeMap::new();
@@ -443,7 +445,7 @@ impl VerifiedWindowPlan {
                 source,
             });
         }
-        let (gguf_architecture, lookup_scale) = match self.directory {
+        let (gguf_architecture, scales) = match self.directory {
             Directory::Safetensors(index) => {
                 if tensors.len() != index.tensors().len() || payload != index.declared_total_size()
                 {
@@ -451,13 +453,19 @@ impl VerifiedWindowPlan {
                         "verified window tensors do not close original index".into(),
                     ));
                 }
-                (None, None)
+                (None, gguf::Scales::default())
             }
             Directory::SplitGguf(family) => {
                 let architecture = family.finish(tensors.len())?;
                 source_not_cancelled(cancelled)?;
-                let scale = gguf::bind_lookup_scale(&tensors, &shards, &self.admission, lookup)?;
-                (Some(architecture), scale)
+                let scales = consumers.bind(
+                    &tensors,
+                    &shards,
+                    &self.admission,
+                    self.limits.scan_chunk_bytes,
+                    cancelled,
+                )?;
+                (Some(architecture), scales)
             }
         };
         source_not_cancelled(cancelled)?;
@@ -476,7 +484,7 @@ impl VerifiedWindowPlan {
         Ok(VerifiedTensorSource(Arc::new(SourceOwner {
             identity,
             gguf_architecture,
-            lookup_scale,
+            scales,
             gguf_metadata,
             index_sha256: self.index_sha256,
             bundle_sha256: self.bundle_sha256,
@@ -798,17 +806,15 @@ impl VerifiedTensorSource {
     pub fn metadata_reserved_bytes(&self) -> u64 {
         self.0.metadata_bytes
     }
-    // A scaled lookup is not a bare matrix or dense parameter, even when
-    // its underlying codec is independently usable (e.g. Q4_0 or F32).
+    // Even independently decodable weights must not lose their companion.
     fn require_unscaled(&self, name: &str) -> Result<()> {
-        if self
-            .0
-            .lookup_scale
-            .as_ref()
-            .is_some_and(|s| s.contains(name))
+        if self.gguf_architecture().is_some()
+            && (name.ends_with(".scale")
+                || self.0.scales.dense.contains_key(name)
+                || self.0.scales.is_lookup(name))
         {
             return Err(Error::Unsupported(
-                "scaled GGUF lookup requires a gather".into(),
+                "scaled GGUF operand requires its bound consumer".into(),
             ));
         }
         Ok(())
@@ -1023,6 +1029,7 @@ impl VerifiedTensorSource {
 
     /// Contiguous expert plane: GGUF [input,output,expert] or SafeTensors [expert,output,input].
     pub fn expert_matrix(&self, name: &str, expert: usize) -> Result<VerifiedMatrix> {
+        self.require_unscaled(name)?;
         let location = self
             .0
             .tensors

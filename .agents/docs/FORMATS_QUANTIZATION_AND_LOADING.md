@@ -75,8 +75,12 @@ the pinned files, checks the directories and issues one source identity.
   `TextSource::open` declares one GGUF lookup. Require a finite F32
   `[1]` companion for F8_E4M3; optional for ordinary table codecs.
   Decode selected rows, multiply once, then scatter duplicates.
-  Neither operand is available as a bare matrix or parameter. No
-  split dense, input, expert or NVFP4 scale support.
+  No NVFP4 lookup.
+- [Scaled dense projections](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-dense-projections):
+  bind rank-two weights and finite F32 scalar or row factors by name.
+  The companion can live on another shard. Slice by absolute output row
+  and scale once after reduction. Neither lookup nor projection operands
+  escape as bare matrices or parameters. No input or routed expert scales.
 
 ## 4. Safetensors / HF
 

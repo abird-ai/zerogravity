@@ -20,7 +20,8 @@ impl VerifiedLookup {
 impl VerifiedMatrix {
     fn lookup_scale(&self) -> Option<f32> {
         self.owner
-            .lookup_scale
+            .scales
+            .lookup
             .as_ref()
             .filter(|s| Arc::ptr_eq(&s.weight, &self.location))
             .map(|s| s.value)
@@ -42,6 +43,9 @@ impl GatheredRows {
 impl VerifiedTensorSource {
     /// Bind the original matrix and any declared same-family scalar together.
     pub fn gguf_lookup(&self, name: &str) -> Result<VerifiedLookup> {
+        if !self.0.scales.is_lookup(name) {
+            self.require_unscaled(name)?;
+        }
         self.matrix_inner(name, MatrixAxes::InputOutput)
             .map(VerifiedLookup)
     }

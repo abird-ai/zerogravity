@@ -211,8 +211,9 @@ passed synthetic replay; native text controls passed separately.
 synthetic Q4_0 and F8_E4M3 gathers. [Native greedy generation](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-cpu-generation)
 passed split CPU controls. [Retained state](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-state-admission)
 passed long capacity admission with short replay. The corrected GDN
-sigmoid gate passed independent synthetic controls. Next: scaled
-split GGUF dense CPU projections. Genuine checkpoints still need approval.
+sigmoid gate passed independent synthetic controls. [Scaled dense
+projections](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-dense-projections) matched split CPU replay.
+Next: routed expert scales by ID. Genuine checkpoints still need approval.
 Do not wait on the full format list. No automatic lossy conversion.
 The separate BF16 campaign remains parked.
 [Optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).

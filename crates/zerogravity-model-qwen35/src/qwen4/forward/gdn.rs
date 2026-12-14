@@ -1,15 +1,15 @@
 //! GGML Qwen4 GDN. conversion/qwen.py reorders all V-indexed operands
 //! from grouped to tiled heads, including the columns of the output matrix.
 use super::{
-    Error, Result, Rows, TextConfig, VerifiedMatrix, WindowWorkspace,
+    Error, Result, Rows, TextConfig, VerifiedProjection, WindowWorkspace,
     state::{StateReservation, extent, zeros},
 };
 use crate::accelerator::GdnCoefficientRegion;
 use zerogravity_cpu::ops::gdn_conv_step;
 
 struct Pair {
-    first: VerifiedMatrix,
-    second: Option<VerifiedMatrix>,
+    first: VerifiedProjection,
+    second: Option<VerifiedProjection>,
     split: usize,
 }
 
@@ -45,7 +45,7 @@ pub(super) struct Gdn {
     dt: Vec<f32>,
     a: Vec<f32>,
     gamma: Vec<f32>,
-    output: VerifiedMatrix,
+    output: VerifiedProjection,
     active: Vec<f32>,
     draft: Vec<f32>,
     _workspace: WindowWorkspace,

@@ -13,14 +13,14 @@ use crate::session_root::{RootAttempt, RootBinding, SessionAuthority};
 use attention::Attention;
 use gdn::Gdn;
 use std::sync::{Arc, atomic::AtomicBool};
-use zerogravity_artifacts::source_weights::{VerifiedMatrix, WindowWorkspace};
+use zerogravity_artifacts::source_weights::{VerifiedProjection, WindowWorkspace};
 
 pub struct TextSession<'m> {
     model: &'m TextSource,
     authority: SessionAuthority,
     residuals: ResidualStack<'m>,
     layers: Vec<Layer>,
-    output: VerifiedMatrix,
+    output: VerifiedProjection,
     _workspace: WindowWorkspace,
     state: Arc<StateReservation>,
 }

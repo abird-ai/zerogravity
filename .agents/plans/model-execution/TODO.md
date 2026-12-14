@@ -105,9 +105,12 @@ recurrence and device holds remain in force.
 - [x] [GDN gate correction](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#gdn-output-gate-correction):
   sigmoid after RMS, SiLU convolution. All 272 synthetic logits within
   1e-5 of the corrected Transformers-based control.
+- [x] [Split dense projections](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-dense-projections):
+  authenticated scalar and row scales, tiled FP8 trunk and untied output,
+  Q8_0 indexer and NVFP4 readout dot. Synthetic CPU controls only.
 - [ ] [Next](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  carry [dense scales](../pipeline-composition/FORMATS.md#external-ggml-scales)
-  through authenticated split CPU projection roles and row slicing.
+  bind routed expert scales separately by selected expert ID and output
+  row. Keep ordinary, lookup-only and dense-only opens closed to them.
   Verify genuine directories, model state, continuations and fit separately.
   No new weights without approval.
   Consolidate extended checks and benchmarks at end.
@@ -124,7 +127,7 @@ recurrence and device holds remain in force.
 - [x] [Dense external scales](evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md):
   NVFP4 × Q8_0, F8_E4M3 × F32 and optional Q8_0 scaling. CPU source
   projections only. Q8_1/Q8_K remain activation-only.
-- [ ] Bind scaled model roles and qualify model/state and device paths.
+- [ ] Qualify scaled checkpoint roles, model/state and device paths.
   Do not let a bare descriptor bypass scale identity or arithmetic.
 - [ ] Compare completed paths to vLLM as soon as a matched load and
   arithmetic profile exist. Use GGML directly for GGUF source math.

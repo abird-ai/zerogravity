@@ -12,7 +12,9 @@ use super::{
 use experts::Experts;
 use ple::Ple;
 use std::sync::{Arc, atomic::AtomicBool};
-use zerogravity_artifacts::source_weights::{GatheredRows, VerifiedMatrix, WindowWorkspace};
+use zerogravity_artifacts::source_weights::{
+    GatheredRows, VerifiedMatrix, VerifiedProjection, WindowWorkspace,
+};
 
 pub struct ResidualStack<'m> {
     model: &'m TextSource,
@@ -78,7 +80,10 @@ impl TextSource {
             source: self.source(),
             cancelled,
         };
-        let embedding = rows.matrix("token_embd")?;
+        let embedding = rows.source.matrix(
+            "token_embd.weight",
+            zerogravity_core::accelerator::program::MatrixAxes::InputOutput,
+        )?;
         let mut layers = Vec::with_capacity(n as usize);
         for i in 0..n {
             layers.push(Layer {
@@ -218,9 +223,9 @@ impl ResidualAttempt<'_, '_> {
 
 struct Mixer {
     norm: Vec<f32>,
-    down: VerifiedMatrix,
-    inject: Option<VerifiedMatrix>,
-    up: VerifiedMatrix,
+    down: VerifiedProjection,
+    inject: Option<VerifiedProjection>,
+    up: VerifiedProjection,
 }
 
 impl Mixer {

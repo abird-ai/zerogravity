@@ -9,17 +9,16 @@ use std::ops::Range;
 use std::sync::{Arc, atomic::AtomicBool};
 use zerogravity_artifacts::{
     codecs::dequantize,
-    source_weights::{VerifiedMatrix, WindowWorkspace},
+    source_weights::{VerifiedProjection, WindowWorkspace},
 };
-use zerogravity_core::accelerator::program::MatrixAxes;
-use zerogravity_cpu::{ops::top_k_mask, source::project_gguf_matrix};
+use zerogravity_cpu::{ops::top_k_mask, source::project_gguf};
 
 /// Compressed keys are append-only. The unfinished group has two sums:
 /// the accepted prefix and the current private attempt.
 pub struct Indexer {
     layer: usize,
-    q: VerifiedMatrix,
-    k: VerifiedMatrix,
+    q: VerifiedProjection,
+    k: VerifiedProjection,
     groups: Groups,
     position: usize,
     partial: Vec<f32>,
@@ -125,8 +124,8 @@ impl TextSource {
         };
         let name = |role: &str| format!("blk.{layer}.indexer.{role}.weight");
         let source = self.source();
-        let q = source.matrix(&name("q_proj"), MatrixAxes::InputOutput)?;
-        let k = source.matrix(&name("k_proj"), MatrixAxes::InputOutput)?;
+        let q = source.gguf_projection(&name("q_proj"))?;
+        let k = source.gguf_projection(&name("k_proj"))?;
         // Scores and ranking remain scratch, not compressed history.
         // Two gammas, Q/K results and F32-width transient activation.
         let count = state.capacity / shape.ratio;
@@ -199,8 +198,8 @@ impl IndexAttempt<'_> {
         if hidden.len() != index.k.columns() || hidden.iter().any(|v| !v.is_finite()) {
             return Err(Error::Malformed("indexer hidden row".into()));
         }
-        let project = |matrix: &VerifiedMatrix| {
-            project_gguf_matrix(index.source(), matrix, hidden, self.cancelled)
+        let project = |matrix: &VerifiedProjection| {
+            project_gguf(index.source(), matrix, hidden, self.cancelled)
         };
         let key = project(&index.k)?;
         // No ranking can change a fully visible prefix. Keys are still
