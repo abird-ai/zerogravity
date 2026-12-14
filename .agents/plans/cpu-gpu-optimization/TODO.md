@@ -80,15 +80,19 @@ arithmetic, admitted buffers, queue and completion ownership.
 - [x] [Direct ReferenceV1 QK and PV](../model-execution/evidence/ROCM_GGUF_DIRECT_ATTENTION_2026-12-14.md):
   read token-major KV without staging on gfx1151. Retain raw dots,
   masked scores, softmax, certificates and exact PV padding.
-- [ ] Fuse GDN, gates and checks on real prompts. Revisit softmax and
-  KV append separately. Preserve private state, cancellation and
-  completion ownership when fusing certificates. Compare warmed
+- [x] [Fused ReferenceV1 GDN recurrence](../model-execution/evidence/ROCM_GGUF_GDN_2026-12-14.md):
+  adapt GGML `gated_delta_net.cu` register columns. Decay **before**
+  the key dot, single-rounding update, scale **after** the query dot.
+  Share the QK tree and certify state/output at the producer.
+- [ ] Fuse ordered softmax, gates and remaining checks on real prompts.
+  Start with GGML `ggml-cuda/softmax.cu` row ownership, not its `expf`
+  or parallel sum. Use the source exponential polynomial, groups of
+  eight, ordered FP64 total and double-then-single reciprocal. Share
+  compatible math with SiLU; keep distinct range and quotient handling.
+  Revisit convolution, coefficients and KV append separately. Preserve
+  private state, cancellation and completion ownership. Compare warmed
   Everyday/Standard TTFT, decode, memory and actual delivered IDs with
   the exact route and same-file llama.cpp; report differing continuations.
-  Start with GGML `gated_delta_net.cu` register-resident state columns.
-  Keep the 32-lane ReferenceV1 tree and multiply decay **before** the
-  key dot, unlike its scalar-gate path. vLLM FLA `fused_recurrent.py`
-  scales Q early; preserve our final scale and single-rounding update.
 - [ ] After the foundation, TQ1_0/TQ2_0: reuse GGML Vulkan `types.glsl` and `dequant_funcs.glsl`
   unpacking with the x86 Q8_K lane corrections. llama.cpp 1.1.1 HIP
   lacks these matmul cases; check for CPU fallback in comparisons.

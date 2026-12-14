@@ -292,7 +292,7 @@ impl BatchProgram {
                 #[cfg(all(feature = "hip-source", target_os = "linux"))]
                 prefill: None,
                 #[cfg(all(feature = "hip-source", target_os = "linux"))]
-                direct_attention: false,
+                gfx1151_wave32: false,
                 token: allocator.empty(ResidentBufferRole::Parameter, bytes(rows, 4)?)?,
                 exp_tables: original.legacy()?.exp_tables.clone(),
                 trig_tables: original.legacy()?.trig_tables.clone(),

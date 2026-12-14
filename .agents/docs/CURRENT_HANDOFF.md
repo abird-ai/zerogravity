@@ -1,7 +1,7 @@
 # ZeroGravity — current handoff
 
-Updated: 14 December 2026 (Singapore). [Direct GGUF attention](../plans/model-execution/evidence/ROCM_GGUF_DIRECT_ATTENTION_2026-12-14.md)
-on X2. Next: GDN and remaining per-position work.
+Updated: 14 December 2026 (Singapore). [Fused GGUF recurrence](../plans/model-execution/evidence/ROCM_GGUF_GDN_2026-12-14.md)
+on X2. Next: ordered softmax, gates and remaining checks.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -139,12 +139,14 @@ On Standard, 105 of 113 seconds went to first token.
 [Selected direction](../plans/cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
 shared native execution, upstream GPU kernels first. Original Q8_0 and
 Q4_K_M use eight-position packed HIP tiles, not stock MMQ. QK and PV
-read the private KV planes directly. On the [122-token trace](../plans/model-execution/evidence/ROCM_GGUF_DIRECT_ATTENTION_2026-12-14.md#real-prompt),
-GDN recurrence still took 50,508 launches (124.85 ms summed), softmax
-27,816 (103.75 ms). Start with `gdn_recurrent.rs`,
-`resident_program/packed_prefill.rs` and the per-position launch sequence.
-Keep the ReferenceV1 FMA tree, two private banks, causal masks and
-merged completion. Verify device placement for same-file llama.cpp HIP
+read the private KV planes directly. GDN now updates and reads each
+layer in one launch per position. On the [122-token trace](../plans/model-execution/evidence/ROCM_GGUF_GDN_2026-12-14.md#real-prompt-trace),
+recurrence arithmetic fell from 125.19 to 9.49 ms summed. Packed
+projections took 126.11 ms, softmax 103.55 ms and checks/status 65.06 ms.
+Start with `attention_softmax.rs`, `silu.rs` and the resident launch
+sequence. Preserve the source exponential, ordered normalization,
+two private banks, causal masks and merged completion.
+Verify device placement for same-file llama.cpp HIP
 comparisons. Defer TQ1_0, TQ2_0 and the format tail until the foundation
 is in place.
 Qwen4-35B-A3B is the next new model, before Flash-Next. The unrelated
@@ -418,7 +420,7 @@ Use this prompt; there is no separate dated next-agent document:
 > plan, live plan queue and baseline. Read the selected format and
 > execution contracts and actual source/tests in section 4.
 > Revalidate live source, weights and physical owners. Continue
-> native GGUF GDN and per-position fusion on Q8_0/Q4_K_M,
+> native GGUF softmax, gates and checks on Q8_0/Q4_K_M,
 > upstream kernels first.
 > Preserve numerical, semantic and physical contracts and defaults.
 > Keep independent tier eviction open and the unrelated BF16 campaign

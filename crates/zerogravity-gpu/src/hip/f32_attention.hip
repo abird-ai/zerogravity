@@ -40,11 +40,7 @@ void zg_f32_scores(const float* query, const float* keys, float* dots, float* sc
         #pragma unroll
         for(unsigned i=0;i<256;i+=32)
             dot=attention_fma(query[head*256+i+lane],keys[key+i+lane],dot);
-        #pragma unroll
-        for(unsigned stride=16;stride>=4;stride>>=1)
-            dot=ordered_add(dot,__shfl_xor(dot,stride,32));
-        dot=ordered_add(dot,__shfl_xor(dot,1,32));
-        dot=ordered_add(dot,__shfl_xor(dot,2,32));
+        dot=source_sum32(dot);
     }
     if(lane==0) {
         dots[at]=dot;

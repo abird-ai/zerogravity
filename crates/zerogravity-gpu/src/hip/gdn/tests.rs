@@ -6,6 +6,81 @@ use cubecl_common::profile::TimingMethod;
 use futures_lite::future::block_on;
 
 #[test]
+#[ignore = "physical ReferenceV1 FP32 GDN differential on X2"]
+fn hip_f32_gdn_columns() -> Result<()> {
+    use zerogravity_core::accelerator::GdnCoefficients;
+
+    assert!(!cfg!(debug_assertions), "release only");
+    assert!(matches!(
+        std::env::var("ZG_NATIVE_GPU_ISOLATION").as_deref(),
+        Ok("unshare-user-network" | "bubblewrap-child-network-namespace")
+    ));
+    let client = cubecl::Device::Hip(cubecl::device::AmdDevice::new(0)).client();
+    assert!(crate::hip::gfx1151_wave32(&client, 128));
+    let upload = |v: &[f32]| client.create_from_slice(f32::as_bytes(v));
+    let read = |h: &Handle| client.read_one(h.clone()).unwrap();
+    let mut prior = vec![0.0; 128 * 128];
+    let mut key = [0.0; 128];
+    let mut value = [0.0; 128];
+    let mut query = [0.0; 128];
+    // Cancel the key dot. The first update is the original Q8_0 Standard
+    // double-rounding counterexample; multiplication through FP64 fails.
+    let [a, b, c] = [0xbbbcfe87, 0xbc11ad28, 0xbe674e13].map(f32::from_bits);
+    prior[..2].fill(c);
+    key[..2].copy_from_slice(&[a, -a]);
+    value[0] = b;
+    query[0] = 1.0;
+    prior[128 + 31] = f32::from_bits(1);
+    prior[128 + 127] = -0.0;
+    prior[2 * 128] = 2.0;
+    let mut expected = prior.clone();
+    let mut result = [0.0; 128];
+    zerogravity_model_qwen35::source_gdn_recurrent_step(
+        &mut expected,
+        &query,
+        &key,
+        &value,
+        GdnCoefficients {
+            gain: 1.0,
+            beta: 1.0,
+            scale: 0.125,
+        },
+        &mut result,
+    )?;
+    assert_eq!(expected[0].to_bits(), 0xbe6740a1);
+    let previous = upload(&prior);
+    let k = upload(&key);
+    let v = upload(&value);
+    let coeff = upload(&[1.0, 1.0, 0.125]);
+    let next = client.empty(prior.len() * 4);
+    let out = client.empty(query.len() * 4);
+    let status = client.create_from_slice(u32::as_bytes(&[0x40]));
+    let run = |q: &Handle| unsafe {
+        enqueue_f32(
+            &client,
+            1,
+            [&previous, q, &k, &v, &coeff, &next, &out, &status],
+        )
+    };
+    assert!(run(&coeff).is_err());
+    run(&upload(&query))?;
+    assert_eq!(&read(&next)[..], f32::as_bytes(&expected));
+    assert_eq!(&read(&out)[..], f32::as_bytes(&result));
+    assert_eq!(&read(&status)[..], u32::as_bytes(&[0x40]));
+    // Only the readout overflows. A later clean row must not erase its bit.
+    let mut overflow = query;
+    overflow[0] = f32::MAX;
+    run(&upload(&overflow))?;
+    run(&upload(&query))?;
+    assert_eq!(
+        &read(&status)[..],
+        u32::as_bytes(&[0x40 | crate::program_kernels::NONFINITE_VALUE])
+    );
+    assert_eq!(&read(&previous)[..], f32::as_bytes(&prior));
+    Ok(())
+}
+
+#[test]
 #[ignore = "physical native cached GDN differential and timing on X2"]
 fn cached_gdn_matches_tiled_recurrence() {
     assert!(matches!(

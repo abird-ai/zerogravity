@@ -48,9 +48,13 @@ recurrence and device holds remain in force.
 - [x] [Direct HIP attention](evidence/ROCM_GGUF_DIRECT_ATTENTION_2026-12-14.md):
   QK and PV over the private FP32 planes. Exact logits and 42 state
   domains through the 256-token padding transition on both originals.
+- [x] [Fused HIP recurrence](evidence/ROCM_GGUF_GDN_2026-12-14.md):
+  one Wave32 per FP32 state column. Exact single-rounding update,
+  both dots and private proposal checks. Both originals match the CPU
+  through tiled prefill, scalar decode and replay.
 - [ ] [Next: fuse](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b)
-  recurrence, gates and checks. Keep the remaining softmax and KV
-  append costs visible. TQ1_0/TQ2_0 and other formats stay queued.
+  ordered softmax, gates and remaining checks. Revisit KV append.
+  TQ1_0/TQ2_0 and other formats stay queued.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.

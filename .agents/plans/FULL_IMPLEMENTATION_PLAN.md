@@ -185,9 +185,11 @@ projection implementations by source arithmetic, device and phase.
 Q8_0 and Q4_K_M on gfx1151. [Causal prefill](model-execution/evidence/ROCM_GGUF_PREFILL_2026-12-14.md)
 now widens projections and compatible operators across eight prompt tokens.
 [Direct attention](model-execution/evidence/ROCM_GGUF_DIRECT_ATTENTION_2026-12-14.md)
-reads private FP32 KV without restaging. Next: recurrence, gates and
-checks, then more formats and Qwen4-35B-A3B. No automatic lossy
-conversion. The separate BF16 campaign remains parked.
+reads private FP32 KV without restaging. [Fused recurrence](model-execution/evidence/ROCM_GGUF_GDN_2026-12-14.md)
+keeps FP32 state columns in registers for the update and readout.
+Next: ordered softmax, gates and checks, larger matrix tiles, then
+more formats and Qwen4-35B-A3B. No automatic lossy conversion.
+The separate BF16 campaign remains parked.
 [Optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).
 
 ### 3a. Prefix and retention lane

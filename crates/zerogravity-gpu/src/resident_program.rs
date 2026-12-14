@@ -779,11 +779,19 @@ struct LegacyProgram {
     #[cfg(all(feature = "hip-source", target_os = "linux"))]
     prefill: Option<packed_prefill::Tile>,
     #[cfg(all(feature = "hip-source", target_os = "linux"))]
-    direct_attention: bool,
+    gfx1151_wave32: bool,
     token: Handle,
     exp_tables: Handle,
     trig_tables: Handle,
 }
+
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+impl LegacyProgram {
+    fn fused_recurrence(&self, op: &PlanOperation) -> bool {
+        self.gfx1151_wave32 && matches!(op, PlanOperation::Recurrent { width: 128 })
+    }
+}
+
 enum ResidentProgramBody {
     #[cfg(all(feature = "hip-source", feature = "hip", target_os = "linux"))]
     TextExecution(Arc<text_execution::Cold>),
@@ -1661,7 +1669,7 @@ impl ResidentProgram {
                 #[cfg(all(feature = "hip-source", target_os = "linux"))]
                 prefill: None,
                 #[cfg(all(feature = "hip-source", target_os = "linux"))]
-                direct_attention: crate::hip::gfx1151_wave32(client, 128),
+                gfx1151_wave32: crate::hip::gfx1151_wave32(client, 128),
                 token: allocation.empty(ResidentBufferRole::Parameter, 4)?,
                 exp_tables: allocation.upload(
                     ResidentBufferRole::Source,
@@ -3305,6 +3313,24 @@ impl ResidentProgram {
                     let n = input(0).elements;
                     let m = n * width;
                     let effect = node.state.expect("recurrent effect");
+                    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                    if legacy.fused_recurrence(&node.operation) {
+                        crate::hip::gdn::enqueue_f32(
+                            client,
+                            n / width,
+                            [
+                                &vector(effect.read).handle,
+                                &input(0).handle,
+                                &input(1).handle,
+                                &input(2).handle,
+                                &input(3).handle,
+                                &vector(effect.write).handle,
+                                &output(0).handle,
+                                &self.status,
+                            ],
+                        )?;
+                        return Ok(1);
+                    }
                     for i in 0..3 {
                         self.copy::<false>(
                             client,
@@ -3534,7 +3560,7 @@ impl ResidentProgram {
                 } => {
                     let (keys, _) = kv(*version);
                     #[cfg(all(feature = "hip-source", target_os = "linux"))]
-                    if legacy.direct_attention && g.width == 256 {
+                    if legacy.gfx1151_wave32 && g.width == 256 {
                         crate::hip::ordered_attention::OrderedAttention::f32_scores(
                             client,
                             *g,
@@ -3649,7 +3675,7 @@ impl ResidentProgram {
                 } => {
                     let (_, values) = kv(*version);
                     #[cfg(all(feature = "hip-source", target_os = "linux"))]
-                    if legacy.direct_attention && g.width == 256 {
+                    if legacy.gfx1151_wave32 && g.width == 256 {
                         crate::hip::ordered_attention::OrderedAttention::f32_values(
                             client,
                             *g,

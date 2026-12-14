@@ -207,5 +207,85 @@ pub(crate) unsafe fn enqueue_cached(
     }
 }
 
+const F32_SOURCE: &str = concat!(
+    include_str!("ordered.hip"),
+    include_str!("f32_wave.hip"),
+    include_str!("f32_gdn.hip")
+);
+
+/// ReferenceV1: contiguous keys per column, FP32 state and output.
+struct F32Gdn;
+
+impl KernelMetadata for F32Gdn {
+    fn id(&self) -> KernelId {
+        KernelId::new::<Self>().cube_dim(Dim3::new_1d(128)).info((
+            source_hash(F32_SOURCE),
+            crate::program_kernels::NONFINITE_VALUE,
+        ))
+    }
+
+    fn address_type(&self) -> ElemType {
+        ElemType::UInt(UIntKind::U32)
+    }
+}
+
+impl CubeKernel for F32Gdn {
+    fn define(&self) -> KernelDefinition {
+        let settings =
+            KernelSettings::new(Dim3::new_1d(128), ExecutionMode::Checked, AddressType::U32);
+        KernelDefinition {
+            body: Scope::root(settings.clone()),
+            settings,
+            info: Info::default(),
+        }
+    }
+
+    fn source(&self) -> Option<PrecompiledSource> {
+        Some(PrecompiledSource {
+            source: format!(
+                "#define ZG_NONFINITE_VALUE {}u\n{F32_SOURCE}",
+                crate::program_kernels::NONFINITE_VALUE
+            ),
+            entrypoint_name: "zg_f32_gdn".into(),
+            lang: "hip",
+        })
+    }
+}
+
+/// # Safety
+/// Qualified gfx1151 Wave32. The original flight retains immutable inputs,
+/// disjoint private proposal/output and initialized attempt status.
+pub(crate) unsafe fn enqueue_f32(
+    client: &Client,
+    heads: usize,
+    [prior, query, key, value, coeff, next, output, status]: [&Handle; 8],
+) -> Result<()> {
+    if !(1..=64).contains(&heads) {
+        return Err(Error::State("FP32 GDN head count".into()));
+    }
+    let columns = heads * 128;
+    let vector = columns * 4;
+    let state = vector * 128;
+    let grid = columns / 4;
+    use BufferIOAttr::*;
+    let bindings = [
+        (prior, state, ReadOnly),
+        (query, vector, ReadOnly),
+        (key, vector, ReadOnly),
+        (value, vector, ReadOnly),
+        (coeff, heads * 3 * 4, ReadOnly),
+        (next, state, WriteOnly),
+        (output, vector, WriteOnly),
+        (status, 4, ReadWrite),
+    ];
+    check_launch(client, [grid, 1], bindings.map(|(h, n, _)| (h, n, 4)))?;
+    let mut args = KernelArguments::new();
+    for (h, _, access) in bindings {
+        args = args.with_buffer_io(h.clone().binding(), access);
+    }
+    client.launch(Box::new(F32Gdn), CubeCount::Static(grid as u32, 1, 1), args);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests;

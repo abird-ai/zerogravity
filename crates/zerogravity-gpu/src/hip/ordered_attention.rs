@@ -21,6 +21,13 @@ const SOURCE: &str = concat!(
     include_str!("ordered_attention.hip")
 );
 
+const F32_SOURCE: &str = concat!(
+    include_str!("ordered.hip"),
+    include_str!("ordered_attention.hip"),
+    include_str!("f32_wave.hip"),
+    include_str!("f32_attention.hip")
+);
+
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(crate) enum OrderedAttention {
     Scores {
@@ -786,7 +793,7 @@ impl KernelMetadata for OrderedAttention {
             if self.uses_packed_pv_source() {
                 source_hash(include_str!("packed_pv.hip"))
             } else if matches!(self, Self::F32Scores | Self::F32Values) {
-                source_hash(include_str!("f32_attention.hip"))
+                source_hash(F32_SOURCE)
             } else {
                 0
             },
@@ -816,12 +823,7 @@ impl CubeKernel for OrderedAttention {
                 )
                 .into()
             } else if matches!(self, Self::F32Scores | Self::F32Values) {
-                concat!(
-                    include_str!("ordered.hip"),
-                    include_str!("ordered_attention.hip"),
-                    include_str!("f32_attention.hip")
-                )
-                .into()
+                F32_SOURCE.into()
             } else {
                 SOURCE.into()
             },

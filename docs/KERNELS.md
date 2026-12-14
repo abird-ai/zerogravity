@@ -2,9 +2,10 @@
 
 [Models & supported checkpoints](MODELS.md) · [Workload comparisons][baseline]
 
-**Current focus: [GGUF execution on ROCm][direct].** Q8_0 and Q4_K_M
+**Current focus: [GGUF execution on ROCm][columns].** Q8_0 and Q4_K_M
 project eight prompt tokens together. Attention reads keys and values
-directly. Recurrent updates still run one position at a time.
+directly. Each Gated DeltaNet layer updates its state and reads it out
+in one GPU launch per position.
 
 **—** No path · **○** Implemented · **◔** Selected · **◑** Verified ·
 **◕** Measured gain · **●** Repeated gains across shapes or workloads
@@ -116,6 +117,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | Causal convolution · history, SiLU | ◑ | ◑ | ◔ | ◑ |
 | Q/K normalization, sigmoid β, softplus, log decay | ◑ | ◑ | ◔ | ◑ |
 | Recurrent dot, residual, fused update, readout | ◑ | ◑ | ◔ | ◑ |
+| [GGUF · fused FP32 recurrence and finite checks][columns] | ● | — | — | — |
 | Chunk prefill · cumulative decay, Gram, triangular solve, recompute, state | ◕ | ◑ | — | — |
 | Cached batch · private conv / recurrent updates, gated RMS | ◕ | ◕ | — | — |
 
@@ -159,7 +161,9 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 
 | Compared scope | Before → after | What changed |
 |---|---:|---|
-| [ROCm Q4_K_M][direct] · 0.8B, 2,042+128 | 60.64 → 37.93 s | Direct QK and PV, full request at diagnostic capacity |
+| [ROCm Q4_K_M][columns] · 0.8B, 2,042+128 | 33.59 → 27.23 s | Fused recurrence, full request at diagnostic capacity |
+| [ROCm Q8_0][columns] · 0.8B, 2,042+128 | 39.28 → 32.35 s | Same test; both files saved 1.05 million launches per request |
+| [ROCm Q4_K_M][direct] · 0.8B, 2,042+128 | 60.64 → 37.93 s | Earlier direct QK and PV, separate paired runs |
 | [ROCm Q8_0][direct] · 0.8B, 2,042+128 | 68.70 → 38.69 s | Same test; llama.cpp still faster with different outputs |
 | [ROCm Q4_K_M][prompt] · 0.8B, 2,042+128 | 92.77 → 61.84 s | Earlier eight-position prefill vs serial |
 | [ROCm Q8_0][prompt] · 0.8B, 2,042+128 | 96.98 → 67.71 s | Same prefill test; both cold warmups were slower |
@@ -172,6 +176,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 as throughput. Update the affected row with each kernel or selector change;
 link measurements before raising a rating. Group specializations by operation.
 
+[columns]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_GDN_2026-12-14.md
 [direct]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_DIRECT_ATTENTION_2026-12-14.md
 [prompt]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_PREFILL_2026-12-14.md
 [native]: ../.agents/plans/model-execution/evidence/ROCM_PACKED_ROWS_2026-12-14.md

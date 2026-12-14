@@ -322,6 +322,11 @@ impl ResidentProgram {
                             &position.states,
                             &execution,
                         )?;
+                        // The fused producer checked every output and proposal word
+                        // before bank reuse. Terminal proposal checks still apply.
+                        if legacy.fused_recurrence(&node.operation) {
+                            continue;
+                        }
                         if !matches!(node.operation, PlanOperation::View(_)) {
                             for (out, id) in node.outputs.iter().enumerate() {
                                 let v = &values[id.0 as usize];
