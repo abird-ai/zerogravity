@@ -72,7 +72,7 @@ local requantizations, not published checkpoints.
 | Qwen3.5 0.8B · [split GGUF][split] | CPU | All 320 tensors matched the original Q8_0 after a local split. File reads only, no split `run` or `serve`. |
 | Qwen4 · [per-layer embedding][ple] | CPU | Integer addresses and [scaled Q4_0 and FP8 lookups][ple-scale] on synthetic split files. No checkpoint execution. |
 | Qwen4 · [sparse indexer][qsa] | CPU | Grouped keys and causal masks on synthetic inputs. Exact ties can differ from PyTorch. |
-| Qwen4 · [text traversal][walk] | CPU | Three synthetic blocks: GDN, sparse attention, [residual streams and experts][streams]. Replay matched; GDN output gate correction pending. |
+| Qwen4 · [text traversal][walk] | CPU | Three synthetic blocks: GDN, sparse attention, [residual streams and experts][streams]. All 272 logits within 1e-5 of the independent control. Replay matched. |
 | Qwen4 · [state admission][state-q4] | CPU | Synthetic split model: reserved 8,192 or 16,387 positions, ran 17 tokens. Tested refusal, retry and release. |
 | Qwen4 · [native text protocol][native-q4] | CPU | Verified vocabulary, raw text and the published single-user high-effort prompt. No general chat or tools. |
 | Qwen4 · [greedy generation][generate-q4] | CPU | Synthetic split weights and byte vocabulary: chunked prefill, both stops, cancellation and retry. No checkpoint run. |

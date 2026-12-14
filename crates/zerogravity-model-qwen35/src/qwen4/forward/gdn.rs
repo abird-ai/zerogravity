@@ -162,8 +162,9 @@ impl Gdn {
         }
         let mut output =
             crate::source_grouped_rms_normalize(&core, &self.gamma, heads, c.rms_norm_eps)?;
+        // Qwen4 uses sigmoid after RMS; SiLU belongs to the convolution.
         for (y, gate) in output.iter_mut().zip(z) {
-            *y *= crate::silu(gate);
+            *y *= crate::sigmoid(gate);
         }
         rows.project(&self.output, &output)
     }

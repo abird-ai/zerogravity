@@ -439,15 +439,21 @@ fn authenticated_text_components_are_ordered_and_transactional() {
     let source = open(&shards);
     let digest = hash(CONFIG);
     assert!(TextSource::bind(source.clone(), CONFIG, &hash(b"other")).is_err());
-    let wrong = std::str::from_utf8(CONFIG)
-        .unwrap()
-        .replace("\"ple_layer_ids\":[2]", "\"ple_layer_ids\":[1]");
-    assert!(TextSource::bind(source.clone(), wrong.as_bytes(), &hash(wrong.as_bytes())).is_err());
-    let wrong = std::str::from_utf8(CONFIG).unwrap().replace(
-        "\"num_experts\":4",
-        "\"num_experts\":4,\"norm_topk_prob\":false",
-    );
-    assert!(TextSource::bind(source.clone(), wrong.as_bytes(), &hash(wrong.as_bytes())).is_err());
+    let config = std::str::from_utf8(CONFIG).unwrap();
+    for wrong in [
+        config.replace("\"ple_layer_ids\":[2]", "\"ple_layer_ids\":[1]"),
+        config.replace(
+            "\"num_experts\":4",
+            "\"num_experts\":4,\"norm_topk_prob\":false",
+        ),
+        config.replace(
+            "\"output_gate_type\":\"sigmoid\"",
+            "\"output_gate_type\":\"silu\"",
+        ),
+    ] {
+        let bytes = wrong.as_bytes();
+        assert!(TextSource::bind(source.clone(), bytes, &hash(bytes)).is_err());
+    }
     let model = TextSource::bind(source, CONFIG, &digest).unwrap();
     assert_eq!(model.lookup_layer(), 1);
     #[cfg(feature = "cpu")]

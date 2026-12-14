@@ -184,13 +184,6 @@ Apache-2.0; check auxiliary assets separately.
 
 ## Transactional text traversal
 
-**15 Dec correction pending:** the original Rust control and its eager
-comparison used SiLU on the GDN output gate. The bound config requires
-sigmoid. See llama.cpp 1.1.1 `models/qwen4exp.cpp:714–724` and Transformers
-5.20.2 `Qwen4ExpTextGatedDeltaNet` (`config.output_gate_type`). Retain
-SiLU for the convolution. The numbers below establish replay for the
-tested implementation, not correct Qwen4 logits.
-
 - [TextSource::session](../../../../crates/zerogravity-model-qwen35/src/qwen4/forward.rs)
   uses the verified host owner for private layer banks, capacity-bounded
   KV, scratch, gather buffers and untied readout. No implied admission
@@ -203,7 +196,8 @@ tested implementation, not correct Qwen4 logits.
   output columns, so V head h uses K head h modulo K count, not HF's
   grouped repeat. Four-tap causal history, SiLU, source two-stage L2,
   converted negative A and GGML Log1p softplus, value-major FMA update,
-  post-dot scale and gated RMS. No Qwen3.5 default or compatibility change.
+  post-dot scale and RMS followed by **sigmoid(Z)**. No Qwen3.5
+  arithmetic or compatibility change.
 - [Attention](../../../../crates/zerogravity-model-qwen35/src/qwen4/forward/attention.rs):
   index the same mixed input as Q/K/V. Split Q and gate **per head**,
   normalize Q/K, rotate at absolute positions. Use chronological selected
@@ -217,21 +211,45 @@ tested implementation, not correct Qwen4 logits.
 - [Synthetic control](../../../../crates/zerogravity-model-qwen35/src/qwen4/tests/traversal.rs):
   two GDN blocks (merged and separate, 2 K / 4 V), one indexed GQA
   block (2 Q / 1 KV), Q4_0 PLE and a Q8_0 routed pair. No substitute
-  blocks. Independent CPU PyTorch eager equations plus Transformers
-  5.20.2 `torch_recurrent_gated_delta_rule`, software Q8_0 rounding
-  and earlier-group tie policy. At 12–17 visible tokens the chosen
-  complete groups were 0/2, 0/1, 0/1, 0/1, 0/3, 0/3.
-  Corrected the control's missing stream-1 term in the low-rank mix.
-  All 17 × 16 logits within the synthetic stack's 1e-5 absolute bound;
-  not a model accuracy threshold or an upstream bitwise claim.
+  blocks. CPU PyTorch eager equations, software Q8_0 rounding for
+  index keys and routed projections, earlier-group ties. Both streams
+  contribute to the low-rank mix.
 - One 17-token transaction, 7 state-only + 10 after dropped and
   cancelled divergent attempts, and 17 single steps: identical final
   logit bits. Checked empty/invalid IDs, context exhaustion, independent
   sessions, refused host admission and reservations back to baseline,
-  then zero. Private Qwen library: 231 passed, one local-model test
-  ignored; three binding-only controls passed. Strict Clippy with and
-  without CPU passed after boxing the cold indexer and shortening
-  eight test literals without changing their F32 bits. Extended gate deferred.
+  then zero. The original traversal checks (231 Qwen library passes,
+  one local-model test ignored, three binding-only passes) predate
+  the output gate correction below.
+
+### GDN output gate correction
+
+- 15 Dec: Rust and the first eager control both used SiLU for Z. The bound
+  `output_gate_type` is sigmoid; the GDN convolution keeps
+  `hidden_act=silu`. See llama.cpp 1.1.1 `src/models/qwen4exp.cpp`
+  (714–724, 1170, 1216), Transformers 5.20.2
+  `Qwen4ExpTextGatedDeltaNet` and vLLM 0.33.0
+  `qwen_gdn_linear_attn.py` (659–671). Do not use the standalone
+  RMS gate's default. A config requesting SiLU on Z is refused.
+- Rebuilt the 17-token CPU control with PyTorch 2.14.0,
+  `torch_recurrent_gated_delta_rule` and the configured Transformers
+  norm. Cross-checked both layers against full Transformers GDN
+  forwards, mapping tiled V operands and output columns back to
+  grouped order [0, 2, 1, 3]. Peak absolute differences between these
+  controls: 5.97e-8 or less per block, 4.77e-7 or less across 272 logits.
+- Recovered all 34 previous F32 channel values with SiLU. Correcting
+  Q8_0 emulation alone left those logits unchanged. Switching Z to
+  sigmoid changed **255/272** beyond 1e-5 (max absolute 4.60152).
+  At 12–17 visible tokens both corrected controls selected complete
+  groups 0/2, **1/2** (previously 0/1), 0/1, 0/1, 0/3, 0/3.
+- Rust: **272/272** within the unchanged 1e-5 absolute bound against
+  the corrected recurrent control. Scaled FP8 PLE and unscaled Q4_0
+  logits bit-identical. Split, cancelled retry and single-step replay,
+  greedy byte generation and retained-state admission passed. Synthetic
+  evidence only, not a checkpoint accuracy threshold.
+- Private focused checks: 7 CPU/text, 6 CPU and 4 text-only Qwen4
+  test runs passed, plus strict Clippy with and without CPU and
+  targeted rustfmt. Extended gate deferred.
 
 ## Native token protocol
 

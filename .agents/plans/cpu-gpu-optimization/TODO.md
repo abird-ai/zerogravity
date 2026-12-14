@@ -142,8 +142,10 @@ arithmetic, admitted buffers, queue and completion ownership.
 - [x] [Retained CPU state](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-state-admission):
   capacity-derived KV, QSA and recurrent banks on the same host arbiter.
   Long reservations, short synthetic replay. Operator bound unchanged.
-- [ ] **Qwen4-35B-A3B text first.** Next: fix the GDN output gate
-  (sigmoid, not SiLU) and repeat the independent traversal comparison.
+- [x] [GDN output gate](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#gdn-output-gate-correction):
+  sigmoid after RMS. Rechecked synthetic logits and split replay.
+- [ ] **Qwen4-35B-A3B text first.** Next: bind split GGUF scalar and
+  per-output-row scales to dense CPU projections. Keep PLE separate.
   Verify actual tensor layouts, token IDs and broader template behavior;
   obtain authorization for new weights. Target [UD-Q4_K_XL, then UD-Q8_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
   for same-file comparisons. Derive geometry, never alias Flash-Next:

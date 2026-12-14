@@ -133,7 +133,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 |---|:---:|:---:|:---:|:---:|
 | Causal convolution · history, SiLU | ◑ | ◑ | ◔ | ◑ |
 | [GGUF · FP32 convolution and GDN coefficients][ordered] | ◕ | — | — | — |
-| [Qwen4 GDN][walk] · output gate correction pending | — | — | — | ○† |
+| [Qwen4 GDN][walk] · tiled value heads, SiLU convolution and sigmoid output gate | — | — | — | ◑† |
 | Q/K normalization, sigmoid β, softplus, log decay | ◑ | ◑ | ◔ | ◑ |
 | Recurrent dot, residual, fused update, readout | ◑ | ◑ | ◔ | ◑ |
 | [GGUF · fused FP32 recurrence and finite checks][columns] | ● | — | — | — |

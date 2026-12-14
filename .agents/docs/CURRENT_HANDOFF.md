@@ -197,9 +197,12 @@ from length and PLE history reset. Synthetic split control only.
 [Retained state](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-state-admission):
 one host reservation for KV, QSA and recurrent banks, separate from
 operator scratch. Synthetic 8,192 and 16,387 capacity; 17 tokens run.
-Next: fix `qwen4/forward/gdn.rs` post-RMS Z gate (sigmoid per config,
-not SiLU). Preserve convolution SiLU. Regenerate the independent
-traversal control before relying on logits; see the traversal note.
+[GDN gate correction](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#gdn-output-gate-correction):
+sigmoid after RMS, SiLU convolution. Rebuilt the three-block control
+with the configured Transformers gate. All 272 logits within 1e-5.
+Next: bind dense scales to split GGUF projections on CPU, including
+Qwen4 readout. Preserve exact row offsets when slicing. Reuse the
+packed CPU dots and keep post-gather PLE scaling distinct.
 Genuine Qwen4 weights still require approval; no product route.
 Finish Qwen4 before Flash-Next.
 Focused checks per implementation turn; one extended sweep at end.

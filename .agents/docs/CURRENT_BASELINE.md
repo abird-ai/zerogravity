@@ -151,9 +151,9 @@ matched 4,623 GGML Haswell score words on projected controls.
 13 synthetic tokens with attention/GDN substituted. Normalized routing
 matched all eight GGML selected weights separately.
 [Full CPU traversal](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#transactional-text-traversal):
-final logits bitwise equal after rollback and retry. The old numerical
-control used the wrong GDN output gate. Native rank file matched
-the published digest and high-effort prompt.
+272 synthetic logits within 1e-5 of the corrected sigmoid-gate
+control; final logits bitwise equal after rollback and retry.
+Native rank file matched the published digest and high-effort prompt.
 [Bounded CPU generation](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-cpu-generation):
 synthetic raw and framed prompts produced the same two byte tokens
 under chunking and retry. Both stops and length checked separately.

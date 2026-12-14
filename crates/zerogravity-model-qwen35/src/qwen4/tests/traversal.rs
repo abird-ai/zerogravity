@@ -142,27 +142,27 @@ pub(super) fn check(model: &TextSource) -> Vec<u32> {
     let end = retry.commit().unwrap();
     assert_eq!((end.root(), end.frontier()), (2, n as u64));
 
-    // CPU PyTorch eager control with Transformers' recurrent delta rule,
-    // tiled V order and earlier-group ties. Each vocabulary row reads one
-    // of these two nonzero final channels (including the sparse suffix).
+    // Transformers 5.20.2 recurrent delta rule and configured sigmoid
+    // RMS gate, tiled V order and earlier-group ties. Each vocabulary
+    // row reads one of these two nonzero final channels.
     let hidden: [[f32; 2]; 17] = [
-        [3.3862035, -0.9693618],
-        [3.3979745, -0.5292568],
-        [3.3828983, -0.9415302],
-        [3.3895802, -0.93492293],
-        [-0.9661338, 3.3147807],
-        [3.3956745, -0.8403534],
-        [3.4001675, -0.56221914],
-        [3.3671415, -0.022302937],
-        [3.3852997, -0.99994755],
-        [3.3969016, -0.60748553],
-        [3.3409047, -1.332996],
-        [3.3912013, -0.8923414],
-        [-0.8341865, 3.8497887],
-        [3.4012504, -0.64742446],
-        [3.3366725, -1.3236493],
-        [3.3950672, -0.79792297],
-        [3.3901052, -0.6336165],
+        [3.336865, -1.2587645],
+        [3.3884053, -0.8006116],
+        [3.3421683, -1.1905098],
+        [3.3567207, -1.2470415],
+        [3.2966704, -1.286736],
+        [3.3343437, -1.2656155],
+        [3.3845232, -0.8610896],
+        [3.3784113, -0.1888669],
+        [3.3397312, -1.2533267],
+        [3.374462, -0.9326147],
+        [3.2881422, -1.5111514],
+        [3.3592298, -1.2313861],
+        [3.3636808, -0.44437265],
+        [3.3521755, -1.1669809],
+        [3.2884135, -1.5421007],
+        [3.3506246, -1.1200807],
+        [3.3642616, -0.85604554],
     ];
     let mut words = Vec::new();
     let mut singles = model.session(n, &stop).unwrap();
