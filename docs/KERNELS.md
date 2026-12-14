@@ -90,6 +90,7 @@ Q8_1 and Q8_K are activation partners. Q4_K_M is a file mix, not a dot type.
 | [MXFP4 × Q8_0][grids] | ◑ | — | — | ◑ |
 | [GGML NVFP4 × Q8_0, F8_E4M3 × F32 · output scales][scaled] | — | — | — | ◑† |
 | [Qwen4 split GGUF][dense-q4] · scalar and per-row scales after dense dots | — | — | — | ◑† |
+| [Qwen4 routed projections][routed-q4] · scalar, per-expert and per-row-per-expert scales | — | — | — | ◑† |
 | SafeTensors E4M3FN · weight-only, 128×128 scales | — | — | — | ◑† |
 | SafeTensors E4M3FN · dynamic W8A8, 128-channel groups | — | — | — | ◕† |
 
@@ -213,6 +214,7 @@ as throughput. Update the affected row with each kernel or selector change;
 link measurements before raising a rating. Group specializations by operation.
 
 [split]: ../.agents/plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md
+[routed-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#routed-expert-scales
 [dense-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-dense-projections
 [ple-scale]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#scaled-lookup
 [ple]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#source-and-lookup-controls

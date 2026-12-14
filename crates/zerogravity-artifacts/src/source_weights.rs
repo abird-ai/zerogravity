@@ -30,8 +30,8 @@ mod tensor_window;
 ))]
 pub use tensor_window::{
     GatheredRows, ParameterWindow, ProjectionWindow, SourceOwnerWitness, TensorWindow,
-    VerifiedLookup, VerifiedMatrix, VerifiedParameter, VerifiedProjection, VerifiedTensorSource,
-    VerifiedWindowPlan, WindowCacheStats, WindowOpenLimits, WindowWorkspace,
+    VerifiedExperts, VerifiedLookup, VerifiedMatrix, VerifiedParameter, VerifiedProjection,
+    VerifiedTensorSource, VerifiedWindowPlan, WindowCacheStats, WindowOpenLimits, WindowWorkspace,
 };
 
 /// One source identity, possibly backed by several independently verified
@@ -108,28 +108,45 @@ pub struct SourceWeights {
     _memory: Option<GlobalResourceLease>,
 }
 
-// GGML broadcasts along output rows; trailing singleton dimensions are inert.
-fn validate_gguf_scale(w: &TensorInfo, t: &TensorInfo) -> Result<()> {
-    let [columns, rows] = w.shape.as_slice() else {
-        return Err(Error::Unsupported(format!(
-            "non-dense scaled weight '{}'",
-            w.name
-        )));
-    };
+// Physical GGML coordinates. Output rows include the expert-plane offset.
+#[derive(Clone, Copy)]
+enum ScaleAxis {
+    Scalar,
+    Output,
+    Expert,
+}
+
+fn gguf_scale_axis(w: &TensorInfo, t: &TensorInfo, allow_experts: bool) -> Result<ScaleAxis> {
+    let invalid = || Error::Malformed(format!("invalid GGUF output scale '{}'", t.name));
     if w.name == ".weight"
-        || *columns == 0
-        || *rows == 0
+        || w.shape.contains(&0)
         || t.kind != StoredTensorEncoding::Scalar(ScalarDType::F32)
-        || t.shape.len() > 4
-        || t.shape[1..].iter().any(|&n| n != 1)
-        || (t.shape[0] != 1 && t.shape[0] != *rows)
+        || !(1..=4).contains(&t.shape.len())
+        || t.shape.iter().skip(2).any(|&n| n != 1)
     {
-        return Err(Error::Malformed(format!(
-            "invalid GGUF output scale '{}'",
-            t.name
-        )));
+        return Err(invalid());
     }
-    Ok(())
+    // GGML pads unused axes with ones. A routed vector indexes experts,
+    // never channels, including when both dimensions have the same size.
+    let first = t.shape[0];
+    let second = t.shape.get(1).copied().unwrap_or(1);
+    match w.shape.as_slice() {
+        [_, rows] => match (first, second) {
+            (1, 1) => Ok(ScaleAxis::Scalar),
+            (n, 1) if n == *rows => Ok(ScaleAxis::Output),
+            _ => Err(invalid()),
+        },
+        [_, rows, experts] if allow_experts => match (first, second) {
+            (1, 1) => Ok(ScaleAxis::Scalar),
+            (n, 1) if n == *experts => Ok(ScaleAxis::Expert),
+            (n, e) if n == *rows && e == *experts => Ok(ScaleAxis::Output),
+            _ => Err(invalid()),
+        },
+        _ => Err(Error::Unsupported(format!(
+            "unsupported scaled weight '{}'",
+            w.name
+        ))),
+    }
 }
 
 fn validate_gguf_factors(bytes: &[u8]) -> Result<()> {
@@ -180,7 +197,7 @@ fn bind_gguf_scales(
             let w = tensors
                 .get(&name)
                 .ok_or_else(|| Error::Malformed(format!("orphan GGUF scale '{}'", t.name)))?;
-            validate_gguf_scale(w, t)?;
+            gguf_scale_axis(w, t, false)?;
             validate_gguf_factors(&source[range(t)])?;
             scales.insert(name, range(t));
         }

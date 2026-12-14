@@ -57,7 +57,7 @@ fn split(
     table_type: u32,
     scale: Option<(&str, f32)>,
     config: &[u8],
-    companions: &[(&str, &[f32])],
+    companions: &[(&str, &[u64], &[f32])],
 ) -> [Vec<u8>; 2] {
     let mut original: serde_json::Value = serde_json::from_slice(config).unwrap();
     let c: TextConfig = serde_json::from_value(original["text_config"].take()).unwrap();
@@ -321,12 +321,13 @@ fn split(
             _ => unreachable!(),
         }
     }
-    // Dense weights live on the primary, companions on the other shard.
-    for &(name, factors) in companions {
+    // Projection weights live on the primary, companions on the other shard.
+    for &(name, shape, factors) in companions {
         table.resize(table.len().next_multiple_of(32), 0);
         string(&mut b, name);
-        b.extend(1u32.to_le_bytes());
-        b.extend((factors.len() as u64).to_le_bytes());
+        assert_eq!(shape.iter().product::<u64>(), factors.len() as u64);
+        b.extend((shape.len() as u32).to_le_bytes());
+        b.extend(shape.iter().flat_map(|n| n.to_le_bytes()));
         b.extend(0u32.to_le_bytes());
         b.extend((table.len() as u64).to_le_bytes());
         table.extend(factors.iter().flat_map(|v| v.to_le_bytes()));
@@ -602,7 +603,7 @@ fn check_scale_refusals(store: &CacheStore, host: &TransferAdmission) {
     let bind =
         |pair: &[Vec<u8>; 2]| TextSource::open(plan(store, host, pair), CONFIG, &digest, &stop);
     assert!(bind(&parts(43, None)).is_err());
-    let dense = split(2, None, CONFIG, &[("output.scale", &[0.5])]);
+    let dense = split(2, None, CONFIG, &[("output.scale", &[1], &[0.5])]);
     assert!(
         plan(store, host, &dense)
             .open_with_gguf_lookup(lookup::WEIGHT, &stop)
@@ -617,10 +618,38 @@ fn check_scale_refusals(store: &CacheStore, host: &TransferAdmission) {
         "blk.1.ple_conv1d.scale",
         "blk.0.hc_ffn_norm.scale",
         "blk.1.ffn_gate_inp_shexp.scale",
-        "blk.0.ffn_down_exps.scale",
+        "blk.0.ffn_down_exps.input_scale",
     ] {
-        assert!(bind(&split(2, None, CONFIG, &[(name, &[0.5])])).is_err());
+        assert!(bind(&split(2, None, CONFIG, &[(name, &[1], &[0.5])])).is_err());
     }
+    let key = "blk.0.ffn_down_exps.scale";
+    let routed = split(2, None, CONFIG, &[(key, &[1], &[0.5])]);
+    assert!(plan(store, host, &routed).open().is_err());
+    assert!(
+        plan(store, host, &routed)
+            .open_with_gguf_lookup(lookup::WEIGHT, &stop)
+            .is_err()
+    );
+    assert!(
+        plan(store, host, &routed)
+            .open_with_gguf_projections(Some(lookup::WEIGHT), &stop)
+            .is_err()
+    );
+    assert!(bind(&routed).is_ok());
+    // Not output-only, flattened, transposed, or an extra nontrivial axis.
+    for shape in [&[64][..], &[256], &[4, 64], &[64, 2, 2]] {
+        let factors = vec![1.; shape.iter().product::<u64>() as usize];
+        assert!(bind(&split(2, None, CONFIG, &[(key, shape, &factors)])).is_err());
+    }
+    assert!(
+        bind(&split(
+            2,
+            None,
+            CONFIG,
+            &[(key, &[4], &[1., 1., 1., f32::NAN])]
+        ))
+        .is_err()
+    );
     assert!(bind(&parts(43, Some((SCALE, f32::NAN)))).is_err());
     let mut pair = parts(0, Some((SCALE, 1.0)));
     let model = bind(&pair).unwrap();

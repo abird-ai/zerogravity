@@ -93,5 +93,6 @@ gathers before relying on one authenticated miss per head.
   bridge, matrix binding, SSD extents, tensor windows and verified shards).
 - No tokenization, model binding, physical GPU, serving or performance
   qualification. See later [scaled lookup](QWEN4_TEXT_SOURCES_2026-12-14.md#scaled-lookup)
-  and [paired dense windows](QWEN4_TEXT_SOURCES_2026-12-14.md#split-dense-projections).
+  and the paired [dense](QWEN4_TEXT_SOURCES_2026-12-14.md#split-dense-projections)
+  and [routed](QWEN4_TEXT_SOURCES_2026-12-14.md#routed-expert-scales) windows.
   Genuine checkpoint roles and working sets still require separate checks.

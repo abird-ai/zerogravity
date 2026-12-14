@@ -74,6 +74,7 @@ local requantizations, not published checkpoints.
 | Qwen4 · [sparse indexer][qsa] | CPU | Grouped keys and causal masks on synthetic inputs. Exact ties can differ from PyTorch. |
 | Qwen4 · [text traversal][walk] | CPU | Three synthetic blocks: GDN, sparse attention, [residual streams and experts][streams]. All 272 logits within 1e-5 of the independent control. Replay matched. |
 | Qwen4 · [split dense projections][dense-q4] | CPU | Synthetic FP8 trunk and readout, scaled Q8_0 indexer and PLE: 272/272 logit words unchanged. NVFP4 dot tested separately. |
+| Qwen4 · [routed expert scales][routed-q4] | CPU | Three GGML layouts matched by expert ID. Synthetic FP8 and Q8_0 experts preserved all 272 logit words. |
 | Qwen4 · [state admission][state-q4] | CPU | Synthetic split model: reserved 8,192 or 16,387 positions, ran 17 tokens. Tested refusal, retry and release. |
 | Qwen4 · [native text protocol][native-q4] | CPU | Verified vocabulary, raw text and the published single-user high-effort prompt. No general chat or tools. |
 | Qwen4 · [greedy generation][generate-q4] | CPU | Synthetic split weights and byte vocabulary: chunked prefill, both stops, cancellation and retry. No checkpoint run. |
@@ -159,6 +160,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [inputs]: ../.agents/plans/model-execution/evidence/CPU_QWEN_K_BLOCKS_Q8_AND_FP8_2026-12-13.md#inputs
 [low]: ../.agents/plans/model-execution/TODO.md#quantized-execution--13-dec
 [split]: ../.agents/plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md
+[routed-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#routed-expert-scales
 [dense-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-dense-projections
 [ple-scale]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#scaled-lookup
 [ple]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#source-and-lookup-controls

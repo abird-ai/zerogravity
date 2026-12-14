@@ -108,9 +108,12 @@ recurrence and device holds remain in force.
 - [x] [Split dense projections](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-dense-projections):
   authenticated scalar and row scales, tiled FP8 trunk and untied output,
   Q8_0 indexer and NVFP4 readout dot. Synthetic CPU controls only.
+- [x] [Routed expert scales](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#routed-expert-scales):
+  original selected ID and absolute output row; merged and separate
+  projections. Three GGML layouts and synthetic split replay matched.
 - [ ] [Next](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  bind routed expert scales separately by selected expert ID and output
-  row. Keep ordinary, lookup-only and dense-only opens closed to them.
+  stream native greedy text across token boundaries. Bound UTF-8 carry,
+  preserve byte access and token accounting, test terminal and retry paths.
   Verify genuine directories, model state, continuations and fit separately.
   No new weights without approval.
   Consolidate extended checks and benchmarks at end.

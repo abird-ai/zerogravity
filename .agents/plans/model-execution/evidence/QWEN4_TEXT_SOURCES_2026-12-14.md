@@ -115,8 +115,9 @@ Apache-2.0; check auxiliary assets separately.
 - [Role closure](../../../../crates/zerogravity-model-qwen35/src/qwen4/tensors.rs):
   count companions only on actual rank-two trunk and readout dots.
   Reject scaled token embeddings, norms, convolution, squeezed gates,
-  routed expert planes, drafts, input scales and unused roles. Ordinary
-  and lookup-only opens still refuse dense scales. No Qwen3.5 change.
+  drafts, input scales and unused roles. Ordinary and lookup-only opens
+  still refuse dense scales. Routed planes require the separate grant below.
+  No Qwen3.5 change.
 - [Split control](../../../../crates/zerogravity-model-qwen35/src/qwen4/tests/scales.rs):
   with the window cache off, scaled FP8 PLE, FP8 merged QKV/Z and
   untied output plus scaled Q8_0 indexer K matched **272/272** unscaled
@@ -134,6 +135,46 @@ Apache-2.0; check auxiliary assets separately.
   limit change. Private checks: 115 artifact, one CPU scaled-dot, nine
   Qwen4 CPU/text and three binding-only tests, strict Clippy and targeted
   rustfmt passed. Extended sweep deferred. No genuine weights, GPU or product grant.
+
+## Routed expert scales
+
+15 Dec 2026 · CPU only, synthetic split GGUF.
+
+- llama.cpp 1.1.1: `build_lora_mm_id` passes the weight companion to
+  `ggml_mul_mat_id_ext`. After reduction, GGML CPU
+  `ggml_compute_forward_mul_mat_id_scale` loads the original expert ID
+  from the route. For weight `[input,rows,experts]` use finite F32
+  `[1]`, `[experts]` or `[rows,experts]` at index `0`, `id` or
+  `id * rows + row`. Only trailing singleton axes are inert.
+- [Split opening](../../../../crates/zerogravity-artifacts/src/source_weights/tensor_window/gguf.rs):
+  `open_with_gguf_experts` adds routed pairs to the dense grant.
+  Ordinary, lookup-only, dense-only and direct single-file readers
+  do not admit routed scales. No bare expert, input scale or folded transform.
+- [VerifiedExperts](../../../../crates/zerogravity-artifacts/src/source_weights/tensor_window/projection.rs):
+  one stack per weight. The sealed selected plane fixes the factor
+  offset too. Reuse the paired tile reader and post-dot multiply.
+  [Qwen4](../../../../crates/zerogravity-model-qwen35/src/qwen4/residual/experts.rs)
+  scales merged or separate gate/up before SwiGLU and down before ranked
+  accumulation. No table expansion, per-expert catalog or router change.
+- Two-thread Haswell GGML F32 graph and [Rust split controls](../../../../crates/zerogravity-model-qwen35/src/qwen4/tests/scales.rs):
+  `[64,32,4]`, routes `[3,1] [2,0] [1,3]`, inputs 1.713, −2.25,
+  0.625 on channel 0. Both matched **192/192 words per layout** against
+  the same expressions, including signed zero. First oracle incorrectly
+  propagated negative input signs through empty dots (132/192 bit matches,
+  all numerically equal). Use positive zero before multiplying those rows.
+  Substituting rank changed ten values per non-scalar layout; restarting
+  the row index at the second tile changed six. Expert 3 rows 15..18
+  read factors 111..114 in the two-axis case.
+- Added scaled FP8 merged and separate pairs, down and scaled Q8_0
+  merged experts to the dense + PLE traversal. **272/272** logit words
+  identical to unscaled replay. Wrong shapes, missing pairs, nonfinite
+  factors, overflow, foreign issuer and invalid IDs refused. Invalid FP8
+  in selected expert 3 left root and host charge unchanged. Same session
+  retried with IDs 0 and 1. Held slices survived model drop; final charge zero.
+- Private focused checks: 115 artifact, one CPU scaled-dot, ten Qwen4
+  CPU/text and three binding-only tests passed. Rechecked all ten CPU/text
+  tests after strengthening refusal and retry. Strict Clippy and targeted
+  rustfmt passed. Extended sweep deferred; no actual checkpoint or GPU claim.
 
 ## Causal indexer
 

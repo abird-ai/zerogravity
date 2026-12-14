@@ -80,7 +80,10 @@ the pinned files, checks the directories and issues one source identity.
   bind rank-two weights and finite F32 scalar or row factors by name.
   The companion can live on another shard. Slice by absolute output row
   and scale once after reduction. Neither lookup nor projection operands
-  escape as bare matrices or parameters. No input or routed expert scales.
+  escape as bare matrices or parameters.
+- [Routed projections](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#routed-expert-scales):
+  separate split grant for `[input,output,expert]`. Select F32 scalar,
+  expert vector or `[output,expert]` slice by original ID. No input scales.
 
 ## 4. Safetensors / HF
 

@@ -1,5 +1,6 @@
 //! Sealed GGUF dot operands. A scaled weight never becomes a standalone
 //! matrix, gather, generic transfer or source descriptor.
+use super::super::ScaleAxis;
 use super::*;
 
 // Leave room for unaligned boundary chunks under the ordinary 32-chunk cap.
@@ -7,9 +8,35 @@ pub(super) fn tile_bytes(chunk_bytes: usize) -> usize {
     (16 * chunk_bytes).min(4 << 20)
 }
 
+#[derive(Clone)]
+pub(super) struct Scale {
+    pub(super) companion: Arc<TensorLocation>,
+    pub(super) axis: ScaleAxis,
+}
+
 pub struct VerifiedProjection {
     matrix: VerifiedMatrix,
-    scale: Option<Arc<TensorLocation>>,
+    scale: Option<Scale>,
+}
+
+/// One authenticated stack, not one binding or read per possible route.
+pub struct VerifiedExperts {
+    matrix: VerifiedMatrix,
+    count: usize,
+    scale: Option<Scale>,
+}
+
+impl VerifiedExperts {
+    pub fn has_scale(&self) -> bool {
+        self.scale.is_some()
+    }
+
+    pub fn select(&self, expert: usize) -> Result<VerifiedProjection> {
+        Ok(VerifiedProjection {
+            matrix: self.matrix.clone().at_expert(expert, self.count)?,
+            scale: self.scale.clone(),
+        })
+    }
 }
 
 /// Both staging leases and the original source remain live together.
@@ -28,13 +55,31 @@ impl ProjectionWindow {
 }
 
 impl VerifiedTensorSource {
-    pub fn gguf_projection(&self, name: &str) -> Result<VerifiedProjection> {
-        let scale = self.0.scales.dense.get(name).cloned();
+    fn projection_scale(&self, name: &str) -> Result<Option<Scale>> {
+        let scale = self.0.scales.projections.get(name).cloned();
         if scale.is_none() {
             self.require_unscaled(name)?;
         }
+        Ok(scale)
+    }
+
+    pub fn gguf_projection(&self, name: &str) -> Result<VerifiedProjection> {
+        let scale = self.projection_scale(name)?;
         let matrix = self.matrix_inner(name, MatrixAxes::InputOutput)?;
         Ok(VerifiedProjection { matrix, scale })
+    }
+
+    pub fn gguf_experts(&self, name: &str) -> Result<VerifiedExperts> {
+        if self.matrix_axes() != MatrixAxes::InputOutput {
+            return Err(Error::Unsupported("expected GGUF expert axes".into()));
+        }
+        let scale = self.projection_scale(name)?;
+        let (matrix, count) = self.expert_geometry(name)?;
+        Ok(VerifiedExperts {
+            matrix,
+            count,
+            scale,
+        })
     }
 
     pub fn read_projection_rows(
@@ -50,18 +95,20 @@ impl VerifiedTensorSource {
         if matrix.tensor().kind.requires_ggml_scale() {
             super::super::validate_gguf_codes(matrix.tensor(), weights.as_slice())?;
         }
-        let scale = if let Some(companion) = &projection.scale {
-            let info = &companion.info;
-            // Absolute output coordinates, not tile-relative rows. The
-            // directory checked the full byte range against this shard.
-            let range = if info.shape[0] == 1 {
-                0..1
-            } else {
-                weights.row_range()
+        let scale = if let Some(Scale { companion, axis }) = &projection.scale {
+            // The sealed matrix already carries the selected ID as a row
+            // offset. No independent rank, slot or scale index from callers.
+            let (first, count) = match axis {
+                ScaleAxis::Scalar => (0, 1),
+                ScaleAxis::Expert => ((matrix.first_row / matrix.rows) as u64, 1),
+                ScaleAxis::Output => (
+                    matrix.first_row as u64 + weights.rows.start as u64,
+                    weights.rows.len(),
+                ),
             };
-            let start = info.byte_offset + range.start as u64 * 4;
-            let bytes = range
-                .len()
+            // Complete plane and F32 extent verified at directory closure.
+            let start = companion.info.byte_offset + first * 4;
+            let bytes = count
                 .checked_mul(4)
                 .ok_or_else(|| Error::Limit("GGUF scale window length".into()))?;
             source_not_cancelled(Some(cancelled))?;

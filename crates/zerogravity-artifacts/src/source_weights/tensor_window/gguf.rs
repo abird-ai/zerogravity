@@ -147,7 +147,7 @@ impl VerifiedWindowPlan {
         self.open_gguf(
             Consumers {
                 lookup: Some(weight),
-                projections: false,
+                projections: Projections::None,
             },
             cancelled,
         )
@@ -164,7 +164,23 @@ impl VerifiedWindowPlan {
         self.open_gguf(
             Consumers {
                 lookup,
-                projections: true,
+                projections: Projections::Dense,
+            },
+            cancelled,
+        )
+    }
+
+    /// Also permit rank-three routed weights. Only a selected plane
+    /// of a bound expert tensor may consume its scale.
+    pub fn open_with_gguf_experts(
+        self,
+        lookup: Option<&str>,
+        cancelled: &AtomicBool,
+    ) -> Result<VerifiedTensorSource> {
+        self.open_gguf(
+            Consumers {
+                lookup,
+                projections: Projections::DenseAndRouted,
             },
             cancelled,
         )
@@ -185,7 +201,15 @@ impl VerifiedWindowPlan {
 #[derive(Default)]
 pub(super) struct Consumers<'a> {
     lookup: Option<&'a str>,
-    projections: bool,
+    projections: Projections,
+}
+
+#[derive(Default, PartialEq)]
+enum Projections {
+    #[default]
+    None,
+    Dense,
+    DenseAndRouted,
 }
 
 #[derive(Default)]
@@ -193,7 +217,7 @@ pub(super) struct Scales {
     pub(super) lookup: Option<LookupScale>,
     // Same issuer's weight name -> companion in its actual shard. Bounded
     // by the GGUF directory charge, never a copy of the scale table.
-    pub(super) dense: BTreeMap<String, Arc<TensorLocation>>,
+    pub(super) projections: BTreeMap<String, projection::Scale>,
 }
 
 pub(super) struct LookupScale {
@@ -259,8 +283,12 @@ impl Consumers<'_> {
                     weight: weight.clone(),
                     value,
                 });
-            } else if self.projections {
-                super::super::validate_gguf_scale(&weight.info, info)?;
+            } else if self.projections != Projections::None {
+                let axis = super::super::gguf_scale_axis(
+                    &weight.info,
+                    info,
+                    self.projections == Projections::DenseAndRouted,
+                )?;
                 // Reject nonfinite factors even in rows not reached by the
                 // first request. Reauthenticate the exact slice at use.
                 let tile = projection::tile_bytes(chunk_bytes);
@@ -272,7 +300,13 @@ impl Consumers<'_> {
                     super::super::validate_gguf_factors(window.as_slice())?;
                     offset += bytes as u64;
                 }
-                scales.dense.insert(name, t.clone());
+                scales.projections.insert(
+                    name,
+                    projection::Scale {
+                        companion: t.clone(),
+                        axis,
+                    },
+                );
             } else {
                 return Err(Error::Unsupported("undeclared split GGUF scale".into()));
             }
@@ -281,7 +315,7 @@ impl Consumers<'_> {
             .values()
             .filter(|w| w.info.kind.requires_ggml_scale())
         {
-            if !scales.is_lookup(&w.info.name) && !scales.dense.contains_key(&w.info.name) {
+            if !scales.is_lookup(&w.info.name) && !scales.projections.contains_key(&w.info.name) {
                 return Err(Error::Malformed(format!(
                     "missing GGUF scale for '{}'",
                     w.info.name

@@ -1,4 +1,4 @@
-//! Cross-shard dense scales and PLE in the same transaction.
+//! Cross-shard dense, routed and PLE scales in the same transaction.
 use super::*;
 use zerogravity_artifacts::{
     artifact::parse_gguf,
@@ -11,20 +11,22 @@ use zerogravity_cpu::source::project_gguf;
 fn retag<'a>(part: &'a mut [u8], name: &str, tag: u8) -> &'a mut [u8] {
     let info = parse_gguf(&mut std::io::Cursor::new(&*part), part.len() as u64).unwrap();
     let t = info.tensors.iter().find(|t| t.name == name).unwrap();
-    assert_eq!(t.shape.len(), 2);
+    assert!(matches!(t.shape.len(), 2 | 3));
     let at = part
         .windows(name.len())
         .position(|w| w == name.as_bytes())
         .unwrap();
-    part[at + name.len() + 4 + 16] = tag;
+    part[at + name.len() + 4 + 8 * t.shape.len()] = tag;
     &mut part[t.byte_offset as usize..][..t.byte_len as usize]
 }
 
 fn fp8(part: &mut [u8], name: &str, factors: &[f32]) {
     let data = retag(part, name, 43);
     let original = data.to_vec();
+    let stride = original.len() / 4 / factors.len();
+    assert_eq!(stride * factors.len() * 4, original.len());
     for (i, &b) in original.as_chunks::<4>().0.iter().enumerate() {
-        let x = f32::from_le_bytes(b) / factors[i / 64];
+        let x = f32::from_le_bytes(b) / factors[i / stride];
         data[i] = (0..=255).find(|&code| e4m3fn_to_f32(code) == x).unwrap();
     }
 }
@@ -46,20 +48,36 @@ fn scaled_readout_and_trunk_replay_across_tiles() {
     // 256-byte authentication chunks: 64 FP8 rows per tile, then 32.
     // Period three deliberately changes phase across that boundary.
     let factors: [f32; 96] = std::array::from_fn(|i| [0.5, 2., 4.][i % 3]);
+    let expert = [0.5, 2., 4., 0.25];
+    let channels: [f32; 128] = std::array::from_fn(|i| factors[i % 3]);
     let mut pair = split(
         43,
         Some((SCALE, 0.5)),
         CONFIG,
         &[
-            ("output.scale", &factors[..16]),
-            ("blk.0.attn_qkv_gate.scale", &factors),
-            ("blk.2.indexer.k_proj.scale", &[0.5]),
+            ("output.scale", &[16], &factors[..16]),
+            ("blk.0.attn_qkv_gate.scale", &[96], &factors),
+            ("blk.2.indexer.k_proj.scale", &[1], &[0.5]),
+            ("blk.0.ffn_gate_up_exps.scale", &[32, 4], &channels),
+            ("blk.1.ffn_gate_exps.scale", &[4], &expert),
+            ("blk.1.ffn_up_exps.scale", &[1], &[2.]),
+            ("blk.1.ffn_down_exps.scale", &[4], &expert),
+            ("blk.2.ffn_gate_up_exps.scale", &[1], &[0.5]),
         ],
     );
     let merged = "blk.0.attn_qkv_gate.weight";
     fp8(&mut pair[0], merged, &factors);
     fp8(&mut pair[0], "output.weight", &factors[..16]);
     retag(&mut pair[0], "blk.2.indexer.k_proj.weight", 8)[3] = 2;
+    fp8(&mut pair[0], "blk.0.ffn_gate_up_exps.weight", &channels);
+    fp8(&mut pair[0], "blk.1.ffn_gate_exps.weight", &expert);
+    fp8(&mut pair[0], "blk.1.ffn_up_exps.weight", &[2.]);
+    fp8(&mut pair[0], "blk.1.ffn_down_exps.weight", &expert);
+    for block in retag(&mut pair[0], "blk.2.ffn_gate_up_exps.weight", 8).chunks_exact_mut(34) {
+        if block[1] == 0x2c {
+            block[1] = 0x30; // Q8_0 block scale 1/16 -> 1/8
+        }
+    }
     let model = bind(&pair).unwrap();
     let source = model.source();
     let baseline = reserved();
@@ -114,6 +132,136 @@ fn scaled_readout_and_trunk_replay_across_tiles() {
 }
 
 #[test]
+fn selected_planes_match_ggml_mul_mat_id_ext() {
+    let (path, store, host) = fixture("routed", 128 << 20);
+    let stop = AtomicBool::new(false);
+    let bind = |pair: &[Vec<u8>; 2]| {
+        TextSource::open(
+            plan(&store, &host, pair).without_window_cache(),
+            CONFIG,
+            &hash(CONFIG),
+            &stop,
+        )
+    };
+    let name = "blk.0.ffn_gate_up_exps.weight";
+    let key = "blk.0.ffn_gate_up_exps.scale";
+    let per_expert = [0.5, -0.7, 1.25, 0.375];
+    let per_channel: [f32; 128] = std::array::from_fn(|i| (i as f32 - 57.) * 0.07);
+    for (shape, factors) in [
+        (&[1][..], &[0.7][..]),
+        (&[4], &per_expert),
+        (&[32, 4], &per_channel),
+    ] {
+        let pair = split(2, None, CONFIG, &[(key, shape, factors)]);
+        let model = bind(&pair).unwrap();
+        let source = model.source();
+        assert!(source.expert_matrix(name, 3).is_err());
+        assert!(source.gguf_projection(name).is_err());
+        assert!(source.gguf_lookup(name).is_err());
+        assert!(source.dense_parameter(key, shape).is_err());
+        assert!(source.matrix(key, MatrixAxes::InputOutput).is_err());
+        let stack = source.gguf_experts(name).unwrap();
+        assert!(stack.select(4).is_err());
+        // GGML Haswell: two routes per token; IDs 1 and 3 change rank.
+        // Nonzero outputs straddle the two 16-row tiles.
+        for (x, ids) in [(1.713, [3, 1]), (-2.25, [2, 0]), (0.625, [1, 3])] {
+            let mut input = [0.; 64];
+            input[0] = x;
+            for id in ids {
+                let plane = stack.select(id).unwrap();
+                let y = project_gguf(source, &plane, &input, &stop).unwrap();
+                assert_eq!(y.len(), 32);
+                for (row, value) in y.into_iter().enumerate() {
+                    let dot = match row {
+                        0 => x * ((id + 1) as f32 / 16.),
+                        16 => x * 0.25,
+                        _ => 0.,
+                    };
+                    let scale = match shape {
+                        [1] => 0.7,
+                        [4] => per_expert[id],
+                        _ => per_channel[32 * id + row],
+                    };
+                    assert_eq!(value.to_bits(), (dot * scale).to_bits());
+                }
+            }
+        }
+        let other = bind(&pair).unwrap();
+        let plane = stack.select(3).unwrap();
+        assert!(
+            source
+                .read_projection_rows(&plane, 31..33, &stop, None)
+                .is_err()
+        );
+        assert!(
+            other
+                .source()
+                .read_projection_rows(&plane, 15..18, &stop, None)
+                .is_err()
+        );
+        drop(other);
+        let slice = source
+            .read_projection_rows(&plane, 15..18, &stop, None)
+            .unwrap();
+        drop(plane);
+        drop(stack);
+        drop(model);
+        let (weights, scales) = slice.operands();
+        assert_eq!(weights.len(), 3 * 64 * 4);
+        let expected = match shape {
+            [1] => factors,
+            [4] => &per_expert[3..],
+            _ => &per_channel[111..114],
+        };
+        assert!(
+            scales
+                .unwrap()
+                .iter()
+                .map(|&b| f32::from_le_bytes(b))
+                .eq(expected.iter().copied())
+        );
+        drop(slice);
+        assert_eq!(host.arbiter.snapshot(&host.resource).unwrap().reserved, 0);
+    }
+
+    let mut missing = parts(2, None);
+    retag(&mut missing[0], name, 43);
+    assert!(bind(&missing).is_err());
+    // Invalid codes in expert 3 must not poison expert 0. A failing
+    // selected route after private GDN work must leave the root intact.
+    let mut pair = split(2, None, CONFIG, &[(key, &[4], &[8., 1., 1., 1.])]);
+    // Token 0: zero embedding, tied router selects IDs 0 and 1.
+    retag(&mut pair[0], "token_embd.weight", 0)[..64 * 4].fill(0);
+    fp8(&mut pair[0], name, &[1.]);
+    retag(&mut pair[0], name, 43)[3 * 32 * 64] = 127;
+    let model = bind(&pair).unwrap();
+    let source = model.source();
+    let stack = source.gguf_experts(name).unwrap();
+    let good = stack.select(0).unwrap();
+    // Finite dot MAX/4 on row 16 overflows only after scaling by eight.
+    assert!(
+        matches!(project_gguf(source, &good, &[f32::MAX; 64], &stop),
+        Err(Error::Malformed(msg)) if msg.contains("nonfinite result"))
+    );
+    assert!(project_gguf(source, &good, &[1.; 64], &stop).is_ok());
+    let mut session = model.session(1, &stop).unwrap();
+    let before = session.binding();
+    let baseline = source.workspace_reserved_bytes().unwrap();
+    assert!(
+        matches!(session.prepare(&[1], &stop), Err(Error::Malformed(msg)) if msg.contains(name))
+    );
+    assert_eq!(session.binding(), before);
+    assert_eq!(source.workspace_reserved_bytes().unwrap(), baseline);
+    session.prefill_without_logits(&[0], &stop).unwrap();
+    assert_ne!(session.binding(), before);
+    drop((session, good, stack));
+    drop(model);
+    assert_eq!(host.arbiter.snapshot(&host.resource).unwrap().reserved, 0);
+    drop(store);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn paired_dots_validate_both_planes_before_publication() {
     let (path, store, host) = fixture("paired", 128 << 20);
     let stop = AtomicBool::new(false);
@@ -121,7 +269,7 @@ fn paired_dots_validate_both_planes_before_publication() {
         TextSource::open(plan(&store, &host, pair), CONFIG, &hash(CONFIG), &stop)
     };
     let factors: [f32; 16] = std::array::from_fn(|i| (i as f32 - 5.) * 0.7);
-    let mut pair = split(2, None, CONFIG, &[("output.scale", &factors)]);
+    let mut pair = split(2, None, CONFIG, &[("output.scale", &[16], &factors)]);
     assert!(plan(&store, &host, &pair).open().is_err());
     assert!(
         plan(&store, &host, &pair)

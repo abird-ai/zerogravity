@@ -161,7 +161,9 @@ under chunking and retry. Both stops and length checked separately.
 8,192 and 16,387 positions admitted separately, 17 tokens exercised.
 [Split dense projections](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-dense-projections):
 scaled FP8 trunk and readout, Q8_0 indexer and scaled PLE matched
-272/272 synthetic logit words. No Qwen4 checkpoint execution.
+272/272 synthetic logit words. [Routed experts](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#routed-expert-scales)
+also replayed exactly. Scalar, expert and row-by-expert factors matched
+576/576 GGML CPU words. No Qwen4 checkpoint execution.
 
 ## Packed GGUF CPU forward
 

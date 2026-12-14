@@ -153,7 +153,7 @@ Synthetic operator control **only**, not ZeroGravity execution.
 
 #### Admission work
 
-- [x] CPU: pair dense weights with finite F32 scalar or per-row scales
+- [x] Single-file CPU: pair dense weights with finite F32 scalar or per-row scales
   in the same immutable GGUF. Check both new code planes. Refuse
   unsupported input scales, expert axes and `prism.hadamard` transforms.
 - [x] Refuse unconsumed scales, even on existing types, before Qwen
@@ -161,8 +161,9 @@ Synthetic operator control **only**, not ZeroGravity execution.
 - [x] [Split dense CPU roles](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-dense-projections):
   pair Qwen4 trunk and readout tiles with the corresponding scale span.
   Ordinary and lookup-only opens still reject dense scales.
-- [ ] Bind routed planes separately: `ggml_mul_mat_id_ext` selects
-  scalar, per-expert or per-row-per-expert factors by expert ID.
+- [x] [Split routed CPU roles](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#routed-expert-scales):
+  `ggml_mul_mat_id_ext` selects scalar, per-expert or per-row-per-expert
+  factors by original ID. Keep dense-only opens closed to routed pairs.
 - [ ] Carry the pair through plan recording, device admission and
   completion. Qualify checkpoint arithmetic and physical consumers separately.
 - [x] Distinguish scaled gathers. In llama.cpp 1.1.1

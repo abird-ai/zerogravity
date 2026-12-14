@@ -2,20 +2,19 @@
 //! weights, SwiGLU then down projection, ranked accumulation. The shared
 //! expert has a separate sigmoid gate, never a slot in the routed top-k.
 use super::{Error, Result, Rows, TextConfig, VerifiedProjection, finite};
-use zerogravity_artifacts::source_weights::VerifiedParameter;
+use zerogravity_artifacts::source_weights::{VerifiedExperts, VerifiedParameter};
 use zerogravity_core::accelerator::MatVecRegion;
 use zerogravity_cpu::{
     ops::{ggml_source_exp_sum, top_k},
     source::source_reference_projection,
 };
 
-pub(super) struct Experts<'m> {
+pub(super) struct Experts {
     router: VerifiedProjection,
-    // Borrow authenticated names; bind only selected planes, not one
-    // descriptor per expert per layer.
-    gate: &'m str,
-    up: Option<&'m str>,
-    down: &'m str,
+    // Bind the stacks once. Only selected IDs create plane views.
+    gate: VerifiedExperts,
+    up: Option<VerifiedExperts>,
+    down: VerifiedExperts,
     share: SharedGate,
     shared_gate: VerifiedProjection,
     shared_up: VerifiedProjection,
@@ -50,8 +49,8 @@ impl SharedGate {
     }
 }
 
-impl<'m> Experts<'m> {
-    pub(super) fn bind(rows: &Rows<'m, '_>, layer: u64) -> Result<Self> {
+impl Experts {
+    pub(super) fn bind(rows: &Rows<'_, '_>, layer: u64) -> Result<Self> {
         let role = |name: &str| format!("blk.{layer}.ffn_{name}");
         let name = |r: &str| {
             rows.source
@@ -70,9 +69,9 @@ impl<'m> Experts<'m> {
         };
         Ok(Self {
             router: rows.matrix(&role("gate_inp"))?,
-            gate,
-            up,
-            down: name("down_exps")?,
+            gate: rows.source.gguf_experts(gate)?,
+            up: up.map(|name| rows.source.gguf_experts(name)).transpose()?,
+            down: rows.source.gguf_experts(name("down_exps")?)?,
             share,
             shared_gate: rows.matrix(&role("gate_shexp"))?,
             shared_up: rows.matrix(&role("up_shexp"))?,
@@ -92,21 +91,16 @@ impl<'m> Experts<'m> {
         )?;
         let mut result = vec![0.; input.len()];
         for (expert, weight) in selected {
-            let plane = |name| {
-                rows.source
-                    .expert_matrix(name, expert)
-                    .and_then(VerifiedProjection::unscaled)
-            };
-            let mut gate = rows.project(&plane(self.gate)?, input)?;
-            if let Some(up) = self.up {
-                swiglu(&mut gate, &rows.project(&plane(up)?, input)?);
+            let mut gate = rows.project(&self.gate.select(expert)?, input)?;
+            if let Some(up) = &self.up {
+                swiglu(&mut gate, &rows.project(&up.select(expert)?, input)?);
             } else {
                 let width = c.moe_intermediate_size as usize;
                 let (first, second) = gate.split_at_mut(width);
                 swiglu(first, second);
                 gate.truncate(width);
             }
-            let down = rows.project(&plane(self.down)?, &gate)?;
+            let down = rows.project(&self.down.select(expert)?, &gate)?;
             for (dst, v) in result.iter_mut().zip(down) {
                 *dst += v * weight;
             }

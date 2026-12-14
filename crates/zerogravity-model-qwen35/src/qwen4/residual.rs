@@ -19,7 +19,7 @@ use zerogravity_artifacts::source_weights::{
 pub struct ResidualStack<'m> {
     model: &'m TextSource,
     embedding: VerifiedMatrix,
-    layers: Vec<Layer<'m>>,
+    layers: Vec<Layer>,
     head: Mixer,
     ple: Ple,
     history: LookupHistory,
@@ -30,10 +30,10 @@ pub struct ResidualStack<'m> {
     _state: Arc<StateReservation>,
 }
 
-struct Layer<'m> {
+struct Layer {
     attention: Mixer,
     ffn: Mixer,
-    experts: Experts<'m>,
+    experts: Experts,
 }
 
 pub struct ResidualAttempt<'a, 'm> {

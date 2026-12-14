@@ -33,6 +33,14 @@ impl Roles<'_> {
         }
         Ok(())
     }
+    fn experts(&mut self, role: &str, shape: &[u64; 3]) -> Result<()> {
+        let name = format!("{role}.weight");
+        self.tensor(&name, shape)?;
+        if self.trunk && self.source.gguf_experts(&name)?.has_scale() {
+            self.count += 1;
+        }
+        Ok(())
+    }
     // Original grouped RMS weights are flat. Only the contiguous
     // [hidden, streams] reshape has the same per-stream order.
     fn norm(&mut self, name: &str, c: &TextConfig) -> Result<()> {
@@ -147,12 +155,12 @@ pub(super) fn validate(
         );
         r.projection(&w("ffn_gate_inp"), &[h, experts])?;
         if source.tensor_info(&w("ffn_gate_up_exps.weight")).is_ok() {
-            r.weight(&w("ffn_gate_up_exps"), &[h, m * 2, experts])?;
+            r.experts(&w("ffn_gate_up_exps"), &[h, m * 2, experts])?;
         } else {
-            r.weight(&w("ffn_gate_exps"), &[h, m, experts])?;
-            r.weight(&w("ffn_up_exps"), &[h, m, experts])?;
+            r.experts(&w("ffn_gate_exps"), &[h, m, experts])?;
+            r.experts(&w("ffn_up_exps"), &[h, m, experts])?;
         }
-        r.weight(&w("ffn_down_exps"), &[m, h, experts])?;
+        r.experts(&w("ffn_down_exps"), &[m, h, experts])?;
         // One scalar gate per token. GGML also loads a squeezed vector.
         let shared_gate = w("ffn_gate_inp_shexp.weight");
         if source.tensor_info(&shared_gate)?.shape.len() == 1 {

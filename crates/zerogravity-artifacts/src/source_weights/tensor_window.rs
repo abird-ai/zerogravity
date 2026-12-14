@@ -28,7 +28,7 @@ mod gguf;
 mod projection;
 pub use cache::WindowCacheStats;
 pub use gather::{GatheredRows, VerifiedLookup};
-pub use projection::{ProjectionWindow, VerifiedProjection};
+pub use projection::{ProjectionWindow, VerifiedExperts, VerifiedProjection};
 
 #[derive(Clone, Copy, Debug)]
 pub struct WindowOpenLimits {
@@ -810,7 +810,7 @@ impl VerifiedTensorSource {
     fn require_unscaled(&self, name: &str) -> Result<()> {
         if self.gguf_architecture().is_some()
             && (name.ends_with(".scale")
-                || self.0.scales.dense.contains_key(name)
+                || self.0.scales.projections.contains_key(name)
                 || self.0.scales.is_lookup(name))
         {
             return Err(Error::Unsupported(
@@ -1030,6 +1030,11 @@ impl VerifiedTensorSource {
     /// Contiguous expert plane: GGUF [input,output,expert] or SafeTensors [expert,output,input].
     pub fn expert_matrix(&self, name: &str, expert: usize) -> Result<VerifiedMatrix> {
         self.require_unscaled(name)?;
+        let (matrix, count) = self.expert_geometry(name)?;
+        matrix.at_expert(expert, count)
+    }
+
+    fn expert_geometry(&self, name: &str) -> Result<(VerifiedMatrix, usize)> {
         let location = self
             .0
             .tensors
@@ -1062,7 +1067,7 @@ impl VerifiedTensorSource {
             usize::try_from(*columns).map_err(|_| Error::Limit("expert columns".into()))?;
         let row_bytes = usize::try_from(location.info.kind.byte_len(columns as u64)?)
             .map_err(|_| Error::Limit("expert row bytes".into()))?;
-        if expert >= experts
+        if experts == 0
             || rows == 0
             || columns == 0
             || (experts as u64)
@@ -1072,18 +1077,18 @@ impl VerifiedTensorSource {
         {
             return Err(Error::Malformed("expert plane actual shape/extent".into()));
         }
-        let first_row = expert
-            .checked_mul(rows)
-            .ok_or_else(|| Error::Limit("expert offset".into()))?;
-        Ok(VerifiedMatrix {
-            location: location.clone(),
-            owner: self.0.clone(),
-            axes,
-            columns,
-            rows,
-            row_bytes,
-            first_row,
-        })
+        Ok((
+            VerifiedMatrix {
+                location: location.clone(),
+                owner: self.0.clone(),
+                axes,
+                columns,
+                rows,
+                row_bytes,
+                first_row: 0,
+            },
+            experts,
+        ))
     }
     /// Exact sealed issuer/member/range, including a genuine expert plane.
     /// Metadata validation only; never materializes bytes or grants completion.
@@ -1361,6 +1366,16 @@ impl ParameterWindow {
     }
 }
 impl VerifiedMatrix {
+    fn at_expert(mut self, expert: usize, count: usize) -> Result<Self> {
+        if expert >= count {
+            return Err(Error::Malformed("expert plane outside tensor".into()));
+        }
+        self.first_row = expert
+            .checked_mul(self.rows)
+            .ok_or_else(|| Error::Limit("expert offset".into()))?;
+        Ok(self)
+    }
+
     /// Same sealed issuer, actual shard-backed tensor and exact original rows.
     /// Equal geometry or source labels alone do not identify matrix contents.
     pub fn same_binding(&self, other: &Self) -> bool {

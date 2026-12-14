@@ -203,8 +203,11 @@ with the configured Transformers gate. All 272 logits within 1e-5.
 [Split dense projections](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-dense-projections):
 `VerifiedProjection` pairs each tile with scalar or absolute-row factors.
 Synthetic FP8 trunk/readout, Q8_0 indexer and scaled PLE replayed bitwise.
-Next: bind routed expert scales separately using `ggml_mul_mat_id_ext`.
-Index by selected expert ID, not rank. Preserve dense-only refusals.
+[Routed scales](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#routed-expert-scales):
+`VerifiedExperts::select` binds original IDs, not rank. All three layouts
+matched GGML. Dense-only opening still rejects routed scales.
+Next: stream native greedy text. Keep the raw byte API, bounded UTF-8
+carry, exact token accounting and retry semantics. No broader chat claim.
 Genuine Qwen4 weights still require approval; no product route.
 Finish Qwen4 before Flash-Next.
 Focused checks per implementation turn; one extended sweep at end.
