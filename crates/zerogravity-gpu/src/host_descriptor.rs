@@ -400,6 +400,20 @@ mod layout_tests {
         let source = SourceIdentity::for_new_allocation().unwrap();
         for (kind, columns, rows, block_bytes, scale_offset) in [
             (
+                StoredTensorEncoding::Quantized(QuantScheme::Tq1_0),
+                256,
+                2,
+                54,
+                52,
+            ),
+            (
+                StoredTensorEncoding::Quantized(QuantScheme::Tq2_0),
+                256,
+                2,
+                66,
+                64,
+            ),
+            (
                 StoredTensorEncoding::Quantized(QuantScheme::Iq4Nl),
                 32,
                 2,

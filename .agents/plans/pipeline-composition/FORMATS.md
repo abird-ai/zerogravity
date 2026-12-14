@@ -39,7 +39,7 @@ CubeCL body. This inventory does not revoke or expand earlier bounded evidence.
 | IQ2_XXS, IQ2_XS, IQ2_S | 256 / 66, 74, 82 | Portable and AVX2 × Q8_K | None | None | None | Mixed CPU diagnostic |
 | IQ3_XXS, IQ3_S | 256 / 98, 110 | Portable and AVX2 × Q8_K | None | None | None | Mixed CPU diagnostic |
 | IQ4_NL, IQ4_XS | 32 / 18, 256 / 136 | Portable and AVX2 × Q8_0, Q8_K respectively | None | gfx1151 resident GEMV | None | [Separate IQ4_NL and IQ4_XS diagnostics](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#iq4_nl-and-iq4_xs) |
-| TQ1_0, TQ2_0 | 256 / 54, 66 | Portable and AVX2 × Q8_K | None | None | None | CPU diagnostics; free trace diverged |
+| TQ1_0, TQ2_0 | 256 / 54, 66 | Portable and AVX2 × Q8_K | None | gfx1151 packed GEMV and matrix tiles | None | [Requantized diagnostics](../model-execution/evidence/ROCM_GGUF_TERNARY_2026-12-14.md); not published checkpoints |
 | MXFP4 | 32 / 17 | Portable and AVX2 × Q8_0; E8M0 × E2M1 | None | None | None | Mixed CPU diagnostic |
 | Q5_0, Q5_1 | 32 / 22, 24 | Portable and AVX2 × Q8_0, Q8_1 respectively | None | None | None | Mixed CPU diagnostic |
 | Q4_0 | Existing: 32 elements / 18 bytes | Portable and AVX2; distinct 8-row order | Shared body; qualify selected path | gfx1151 fused activation | Shared body; qualify selected path | [Qwen3.5 0.8B GGUF serve](../model-execution/evidence/ROCM_RESIDENT_GGUF_2026-12-14.md) |
@@ -54,6 +54,8 @@ CubeCL body. This inventory does not revoke or expand earlier bounded evidence.
 
 [Native HIP packed rows](../model-execution/evidence/ROCM_PACKED_ROWS_2026-12-14.md):
 Q8_0 × Q8_0 and Q4_K/Q5_K/Q6_K × Q8_K on Linux gfx1151.
+[TQ1_0 and TQ2_0](../model-execution/evidence/ROCM_GGUF_TERNARY_2026-12-14.md)
+use the same signed Q8_K records and adjacent subgroup-sum corrections.
 Compatible adjacent projections share one activation preparation.
 [Matrix prefill](../model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md)
 uses 16 or eight positions from one history, four columns per decoded

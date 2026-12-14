@@ -8,6 +8,12 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 ## Resident GGUF on X2
 
+[Ternary diagnostics](../plans/model-execution/evidence/ROCM_GGUF_TERNARY_2026-12-14.md):
+Qwen3.5 0.8B TQ1_0 / TQ2_0, same decoded values. Uncached C1
+Standard (2,042+128, diagnostic 2304) took 10.778 / 9.968 s.
+llama.cpp took 8.385 / 4.481 s with different continuations and all
+186 ternary projections on CPU despite its 25/25 GPU offload report.
+
 [Matrix prefill and vector decode](../plans/model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md):
 original Qwen3.5 0.8B vs the eight-row build of `8613f504`.
 Primary uncached C1 Standard at diagnostic capacity 2304: Q4_K_M

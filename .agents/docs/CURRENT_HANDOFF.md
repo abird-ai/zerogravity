@@ -1,7 +1,7 @@
 # ZeroGravity — current handoff
 
-Updated: 14 December 2026 (Singapore). [Native GGUF matrix prefill and decode](../plans/model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md)
-on X2. Next: TQ1_0/TQ2_0 using the shared packed execution path.
+Updated: 14 December 2026 (Singapore). [Native TQ1_0 and TQ2_0](../plans/model-execution/evidence/ROCM_GGUF_TERNARY_2026-12-14.md)
+on X2. Next: extend the packed execution path to Q5_0 and Q5_1.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -145,11 +145,15 @@ projections took 70.06 ms and RMS 38.50 ms summed. Standard still
 spends 81–86% of elapsed time before first text. The first Short after warmup regressed
 against eight-row tiles. Ordinary GGUF admission remains 512.
 
-Next: extend `hip/packed_rows.hip` and the cold selector for TQ1_0/TQ2_0.
-Check GGML Vulkan trit unpacking and x86 Q8_K correction order. Verify
-actual placement before comparing with llama.cpp HIP; stock Q8_1 is not
-ReferenceV1. Keep ordered FP32 producers, direct QK/PV, the GDN update,
-causal masks, two private banks and merged status and completion.
+[TQ1_0 and TQ2_0 × Q8_K](../plans/model-execution/evidence/ROCM_GGUF_TERNARY_2026-12-14.md):
+same packed tiles and vector decode. Two different encodings of the same
+ternary values, not published checkpoints. The llama.cpp HIP comparison
+is hybrid: all 186 ternary matrices ran on CPU despite 25/25 offload.
+
+Next: Q5_0/Q5_1. Port GGML `ggml-cuda/vecdotq.cuh` high-bit unpacking,
+not its Q8_1 arithmetic. Match `dot_q5`: Q5_0 uses signed codes × Q8_0;
+Q5_1 uses Q8_1 with the separate offset added after the lane reduction.
+Keep the same source, device, status and completion boundaries.
 Qwen4-35B-A3B is the next new model, before Flash-Next. The unrelated
 kernel campaign remains parked.
 
@@ -421,8 +425,7 @@ Use this prompt; there is no separate dated next-agent document:
 > plan, live plan queue and baseline. Read the selected format and
 > execution contracts and actual source/tests in section 4.
 > Revalidate live source, weights and physical owners. Continue
-> native GGUF softmax, gates and checks on Q8_0/Q4_K_M,
-> upstream kernels first.
+> the selected GGUF work in section 4, upstream kernels first.
 > Preserve numerical, semantic and physical contracts and defaults.
 > Keep independent tier eviction open and the unrelated BF16 campaign
 > parked. Verify the affected real paths and assembled gate, retire

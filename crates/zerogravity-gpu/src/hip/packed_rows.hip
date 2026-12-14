@@ -1,6 +1,8 @@
 // Adapted from llama.cpp v1.1.1 ggml/src/ggml-cuda/{common.cuh,vecdotq.cuh}:
-// ggml_cuda_dp4a and Q8_0 / Q4_K / Q5_K / Q6_K vector dots. Keep the
-// ReferenceV1 activation partner, integer correction lanes and reduction order.
+// ggml_cuda_dp4a and Q8_0 / Q4_K / Q5_K / Q6_K vector dots. TQ1_0 / TQ2_0
+// unpacking from ggml-vulkan/vulkan-shaders/{types,dequant_funcs}.glsl,
+// correction lanes from ggml-cpu/arch/x86/quants.c (ggml_vec_dot_tq*_0_q8_K).
+// Keep the ReferenceV1 activation partner, correction lanes and reduction order.
 /*
 MIT License
 
@@ -47,14 +49,30 @@ __device__ __forceinline__ int factor(const unsigned char* s, unsigned g, bool m
     return ((s[8+i] >> (minimum ? 4 : 0)) & 15) | ((base >> 2) & 48);
 }
 
+// GGML TQ1_0: five digits per byte in 32- then 16-byte stripes;
+// the final four bytes hold four digits each. Decode two byte pairs
+// independently, truncating to u8 *before* multiplying by three.
+__device__ __forceinline__ unsigned trits4(const unsigned char* w, unsigned e) {
+    const unsigned byte = e < 160 ? e % 32 : e < 240 ? 32 + e % 16 : 48;
+    const unsigned digit = e < 160 ? e / 32 : e < 240 ? (e - 160) / 16 : (e - 240) / 4;
+    constexpr unsigned pow3 = (1u << 28) | (3u << 21) | (9u << 14) | (27u << 7) | 81u;
+    const unsigned mul = (pow3 >> (7 * (4 - digit))) & 127;
+    const unsigned x = read4(w + byte);
+    constexpr unsigned mask = 0x00ff00ffu;
+    const unsigned even = (((x & mask) * mul) & mask) * 3;
+    const unsigned odd = ((((x >> 8) & mask) * mul) & mask) * 3;
+    return ((even >> 8) & mask) | (odd & (mask << 8));
+}
+
+enum Format { Q8_0, Q4_K, Q5_K, Q6_K, TQ1_0, TQ2_0 };
+
 // Four independent output channels per wave. Each lane owns the same four
 // products as its CPU counterpart, but corrections are grouped by 32 inputs.
-template<unsigned Bits>
+template<Format F, unsigned stride>
 __device__ __forceinline__ void project(
     const unsigned char* weights, const float* scales, const float* minima,
     const float* parameters, const int* codes, float* output, unsigned* status,
     const unsigned long long* info) {
-    constexpr unsigned stride = Bits == 8 ? 34 : Bits == 6 ? 210 : Bits == 5 ? 176 : 144;
     const unsigned rows = info[0], blocks = info[1];
     const unsigned row = blockIdx.x * (blockDim.x / 8) + threadIdx.x / 8;
     const unsigned lane = threadIdx.x % 8;
@@ -62,7 +80,7 @@ __device__ __forceinline__ void project(
     // GGML mmq.cuh tiles independent result columns over the same
     // packed K fragment. Keep our source lane and block order per column.
     constexpr unsigned N = ZG_COLUMNS;
-    constexpr unsigned record = Bits == 8 ? 8 : 80;
+    constexpr unsigned record = F == Q8_0 ? 8 : 80;
     float sums[N] = {}, corrections[N] = {};
     unsigned flags[N] = {};
     for (unsigned i = 0; i < blocks; ++i) {
@@ -70,20 +88,25 @@ __device__ __forceinline__ void project(
         const unsigned char* w = weights + id * stride;
         const unsigned input = blockIdx.y * N * blocks + i;
         const int* q = codes + input * record;
-        const signed char* sub = reinterpret_cast<const signed char*>(w + (Bits == 6 ? 192 : 0));
+        const signed char* sub = reinterpret_cast<const signed char*>(w + (F == Q6_K ? 192 : 0));
         int products[N] = {};
-        if constexpr (Bits == 8) {
+        if constexpr (F == Q8_0) {
             const unsigned v = read4(w + 2 + lane * 4);
             #pragma unroll
             for (unsigned t = 0; t < N; ++t)
                 products[t] = dot4(v, q[t*blocks*record + lane]);
         } else {
-            const unsigned high5 = Bits == 5 ? read4(w + 16 + lane * 4) : 0;
+            const unsigned high5 = F == Q5_K ? read4(w + 16 + lane * 4) : 0;
             #pragma unroll
             for (unsigned g = 0; g < 8; ++g) {
                 unsigned v;
-                int s;
-                if constexpr (Bits == 6) {
+                int s = 1;
+                if constexpr (F == TQ1_0) {
+                    v = trits4(w, g*32 + lane*4);
+                } else if constexpr (F == TQ2_0) {
+                    const unsigned packed = read4(w + (g/4)*32 + lane*4);
+                    v = (packed >> ((g % 4) * 2)) & 0x03030303u;
+                } else if constexpr (F == Q6_K) {
                     const unsigned j = (g / 4) * 64 + lane * 4;
                     const unsigned lo = read4(w + j + (g & 1) * 32);
                     const unsigned hi = read4(w + 128 + (g / 4) * 32 + lane * 4);
@@ -91,9 +114,9 @@ __device__ __forceinline__ void project(
                       | (((hi >> ((g & 3) * 2)) << 4) & 0x30303030u);
                     s = sub[2*g + lane/4];
                 } else {
-                    const unsigned lo = read4(w + (Bits == 5 ? 48 : 16) + (g/2)*32 + lane*4);
+                    const unsigned lo = read4(w + (F == Q5_K ? 48 : 16) + (g/2)*32 + lane*4);
                     v = (lo >> ((g & 1) * 4)) & 0x0f0f0f0fu;
-                    if constexpr (Bits == 5) v |= ((high5 >> g) << 4) & 0x10101010u;
+                    if constexpr (F == Q5_K) v |= ((high5 >> g) << 4) & 0x10101010u;
                     s = factor(w + 4, g, false);
                 }
                 #pragma unroll
@@ -106,24 +129,27 @@ __device__ __forceinline__ void project(
             const float d = parameters[(input + t*blocks)*4 + 2];
             const float scale = ordered_mul(scales[id], d);
             if (!finite_word(scale)) flags[t] |= 8;
-            if constexpr (Bits != 8) {
+            if constexpr (F != Q8_0) {
                 const int* sums16 = q + t*blocks*record + 64 + 2*lane;
-                if constexpr (Bits == 6) {
+                if constexpr (F == Q6_K) {
                     const int offset = sums16[0]*sub[2*lane] + sums16[1]*sub[2*lane+1];
                     products[t] -= 32 * offset;
+                } else if constexpr (F == TQ1_0 || F == TQ2_0) {
+                    // Adjacent Q8_K sums, not the interleaved product lanes.
+                    products[t] -= sums16[0] + sums16[1];
                 } else {
                     int offset = (sums16[0] + sums16[1]) * factor(w + 4, lane, true);
                     const float bias = ordered_mul(minima[id], -d);
                     if (!finite_word(bias)) flags[t] |= 8;
                     offset += __shfl_xor(offset, 1, 8);
-                    if constexpr (Bits == 5) {
+                    if constexpr (F == Q5_K) {
                         offset += __shfl_xor(offset, 2, 8);
                         offset += __shfl_xor(offset, 4, 8);
                     }
                     corrections[t] = mad(bias, offset, corrections[t]);
                 }
             }
-            if constexpr (Bits == 8 || Bits == 6)
+            if constexpr (F == Q8_0 || F == Q6_K)
                 sums[t] = float(double(scale) * double(products[t]) + double(sums[t]));
             else
                 sums[t] = mad(scale, products[t], sums[t]);
@@ -135,12 +161,12 @@ __device__ __forceinline__ void project(
         #pragma unroll
         for (int mask = 4; mask; mask >>= 1)
             acc = ordered_add(acc, __shfl_xor(acc, mask, 8));
-        if constexpr (Bits == 4) {
+        if constexpr (F == Q4_K) {
             correction = ordered_add(correction, __shfl_xor(correction, 4, 8));
             correction = ordered_add(correction, __shfl_xor(correction, 2, 8));
         }
-        if constexpr (Bits == 5) correction = ordered_add(correction, 0.0f);
-        if constexpr (Bits == 4 || Bits == 5) acc = ordered_add(acc, correction);
+        if constexpr (F == Q5_K) correction = ordered_add(correction, 0.0f);
+        if constexpr (F == Q4_K || F == Q5_K) acc = ordered_add(acc, correction);
         if (!lane) {
             const unsigned at = (blockIdx.y*N + t)*rows + row;
             output[at] = acc;
@@ -149,12 +175,14 @@ __device__ __forceinline__ void project(
     }
 }
 
-#define PACKED_ROWS(name, bits) \
+#define PACKED_ROWS(name, format, stride) \
 extern "C" __global__ void name(const unsigned char* w, const float* scales, const float* minima, \
     const float* parameters, const int* codes, float* out, unsigned* status, const unsigned long long* info) { \
-    project<bits>(w, scales, minima, parameters, codes, out, status, info); \
+    project<format, stride>(w, scales, minima, parameters, codes, out, status, info); \
 }
-PACKED_ROWS(zg_q8_0_rows, 8)
-PACKED_ROWS(zg_q4_k_rows, 4)
-PACKED_ROWS(zg_q5_k_rows, 5)
-PACKED_ROWS(zg_q6_k_rows, 6)
+PACKED_ROWS(zg_q8_0_rows, Q8_0, 34)
+PACKED_ROWS(zg_q4_k_rows, Q4_K, 144)
+PACKED_ROWS(zg_q5_k_rows, Q5_K, 176)
+PACKED_ROWS(zg_q6_k_rows, Q6_K, 210)
+PACKED_ROWS(zg_tq1_0_rows, TQ1_0, 54)
+PACKED_ROWS(zg_tq2_0_rows, TQ2_0, 66)

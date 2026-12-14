@@ -62,9 +62,13 @@ recurrence and device holds remain in force.
   share weight fragments across four columns, compact activation records,
   merged row checks and 16/8-position tiles. Both originals CPU-exact
   through 32 positions together, split replay and 16+8 tail readout.
+- [x] [TQ1_0/TQ2_0 × signed Q8_K on X2](evidence/ROCM_GGUF_TERNARY_2026-12-14.md):
+  shared packed matrix and vector projections, tied Q6_K. Both local
+  requantizations matched CPU logits and all 42 state domains through
+  split prefill, the PV boundary and replay. No text quality claim.
 - [ ] [Next](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  TQ1_0/TQ2_0 and remaining GPU formats. Check actual device placement
-  of upstream comparisons. Qwen4-35B-A3B remains the next new model.
+  Q5_0/Q5_1 and remaining GPU formats. Qwen4-35B-A3B remains the next
+  new model, not gated on exhaustive format coverage.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.

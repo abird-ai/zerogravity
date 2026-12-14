@@ -6,6 +6,9 @@ alternating even/odd blocks between independent accumulators.
 [Q2_K × signed Q8_K](../low_k.rs): 84-byte blocks. Each pair of
 16-code minimum corrections enters its lane before the product FMA.
 
+[TQ2_0 × signed Q8_K](../../hip/packed_rows.hip): two 32-byte stripes
+with four two-bit planes each. Subtract adjacent activation sums before scaling.
+
 ## TODO
 
 - [ ] CUDA: implement missing exact variants or qualify the existing shared
@@ -14,6 +17,7 @@ alternating even/odd blocks between independent accumulators.
 - [x] Linux HIP gfx1151: [Q2_0 diagnostic](../../../../../.agents/plans/model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#q1_0-and-q2_0).
   Both cover resident single-row projections only. Other variants and devices
   need separate qualification; retain the gfx90c hold.
+- [x] Linux HIP gfx1151: [TQ2_0 tiled prefill and vector decode](../../../../../.agents/plans/model-execution/evidence/ROCM_GGUF_TERNARY_2026-12-14.md).
 - [ ] Vulkan: implement missing exact variants or qualify the existing shared
   body independently, including shader arithmetic and binding/grid limits.
 - [ ] For each selected path, test authentic source bytes, adversarial codec

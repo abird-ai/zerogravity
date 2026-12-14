@@ -37,6 +37,8 @@ pub(crate) enum Dot {
     Q4K,
     Q5K,
     Q6K,
+    Tq1,
+    Tq2,
 }
 
 impl Dot {
@@ -49,6 +51,8 @@ impl Dot {
             StoredTensorEncoding::Quantized(QuantScheme::Q4K) => Some(Self::Q4K),
             StoredTensorEncoding::Quantized(QuantScheme::Q5K) => Some(Self::Q5K),
             StoredTensorEncoding::Quantized(QuantScheme::Q6K) => Some(Self::Q6K),
+            StoredTensorEncoding::Quantized(QuantScheme::Tq1_0) => Some(Self::Tq1),
+            StoredTensorEncoding::Quantized(QuantScheme::Tq2_0) => Some(Self::Tq2),
             _ => None,
         }
     }
@@ -202,6 +206,8 @@ impl CubeKernel for Kernel {
                 Dot::Q4K => "zg_q4_k_rows",
                 Dot::Q5K => "zg_q5_k_rows",
                 Dot::Q6K => "zg_q6_k_rows",
+                Dot::Tq1 => "zg_tq1_0_rows",
+                Dot::Tq2 => "zg_tq2_0_rows",
             }
             .into(),
             lang: "hip",

@@ -33,6 +33,8 @@ impl BlockFactors {
         let (scale_offset, with_bias) = match kind {
             Quantized(Q1_0 | Q2_0 | Q4_0 | Q8_0 | Iq4Nl | Iq4Xs) => (0, false),
             Quantized(Q4_1 | Q4K | Q5K) => (0, true),
+            Quantized(Tq1_0) => (52, false),
+            Quantized(Tq2_0) => (64, false),
             Quantized(Q2K) => (80, true),
             Quantized(Q3K) => (108, false),
             Quantized(Q6K) => (208, false),
@@ -54,7 +56,9 @@ pub(crate) fn resident_only(kind: StoredTensorEncoding) -> bool {
     use QuantScheme::*;
     matches!(
         kind,
-        StoredTensorEncoding::Quantized(Q1_0 | Q2_0 | Q2K | Q3K | Q4K | Q5K | Iq4Nl | Iq4Xs)
+        StoredTensorEncoding::Quantized(
+            Q1_0 | Q2_0 | Q2K | Q3K | Q4K | Q5K | Iq4Nl | Iq4Xs | Tq1_0 | Tq2_0
+        )
     )
 }
 

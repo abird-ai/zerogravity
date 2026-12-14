@@ -96,10 +96,14 @@ arithmetic, admitted buffers, queue and completion ownership.
   Ordered RMS, residual and RoPE check their own outputs. Exact replay,
   cancellation and completion. Everyday and Standard elapsed fell on
   both originals; RMS itself regressed. Faster llama.cpp outputs differ.
-- [ ] Next, TQ1_0/TQ2_0: reuse GGML Vulkan `types.glsl` and `dequant_funcs.glsl`
-  unpacking with the x86 Q8_K lane corrections. llama.cpp 1.1.1 HIP
-  lacks these matmul cases; check for CPU fallback in comparisons.
-- [ ] Remaining IQ and Q5, MXFP4 and explicitly scaled formats. Prioritize
+- [x] [TQ1_0/TQ2_0 on X2](../model-execution/evidence/ROCM_GGUF_TERNARY_2026-12-14.md):
+  GGML Vulkan unpacking with the x86 Q8_K correction lanes. Both
+  requantizations matched CPU logits and state. llama.cpp 1.1.1 HIP
+  assigned all 186 ternary projections to CPU, not ROCm0.
+- [ ] Q5_0/Q5_1: adapt GGML `vecdotq.cuh` high bits. Preserve signed
+  Q5_0 × Q8_0 and the separate Q5_1 × Q8_1 offset chain. Qualify
+  matrix and vector products on the shared path.
+- [ ] Remaining IQ, MXFP4 and explicitly scaled formats. Prioritize
   real consumer mixes; missing variants must refuse before submission.
   Do not make the long tail a prerequisite for Qwen4.
 - [ ] **Qwen4-35B-A3B text first.** Verify [original configuration](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/main/config.json),

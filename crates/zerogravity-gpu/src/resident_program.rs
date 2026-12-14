@@ -1474,18 +1474,31 @@ impl ResidentProgram {
 
     pub(crate) fn ensure_source_capability(client: &Client, plan: &ForwardPlan) -> Result<()> {
         let hw = &client.properties().hardware;
-        if !crate::quantization::is_gfx1151(client)
-            || hw.plane_size_min != 32
-            || hw.plane_size_max != 32
-        {
-            for node in plan.nodes() {
-                if let PlanOperation::Project { tensor } = &node.operation
-                    && crate::quantization::resident_only(tensor.kind)
-                {
-                    return Err(Error::Unsupported(
-                        "packed resident projection requires Linux HIP gfx1151 wave32".into(),
-                    ));
+        let wave32 = crate::quantization::is_gfx1151(client)
+            && hw.plane_size_min == 32
+            && hw.plane_size_max == 32;
+        for node in plan.nodes() {
+            let PlanOperation::Project { tensor } = &node.operation else {
+                continue;
+            };
+            if !wave32 && crate::quantization::resident_only(tensor.kind) {
+                return Err(Error::Unsupported(
+                    "packed resident projection requires Linux HIP gfx1151 wave32".into(),
+                ));
+            }
+            // Ternary has no staged dot. Refuse before any upload even on
+            // gfx1151 when the native kernel is unavailable.
+            if matches!(
+                tensor.kind,
+                StoredTensorEncoding::Quantized(QuantScheme::Tq1_0 | QuantScheme::Tq2_0)
+            ) {
+                #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                if crate::hip::packed_rows::Dot::select(client, tensor.kind).is_some() {
+                    continue;
                 }
+                return Err(Error::Unsupported(
+                    "native ternary projection unavailable".into(),
+                ));
             }
         }
         Self::ensure_capability(client)

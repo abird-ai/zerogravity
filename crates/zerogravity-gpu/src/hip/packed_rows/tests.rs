@@ -19,6 +19,8 @@ fn hip_packed_input_rows() -> Result<()> {
             QuantScheme::Q4K,
             QuantScheme::Q5K,
             QuantScheme::Q6K,
+            QuantScheme::Tq1_0,
+            QuantScheme::Tq2_0,
         ] {
             let service = ResidentService::new(
                 cubecl::Device::Hip(cubecl::device::AmdDevice::new(0)),

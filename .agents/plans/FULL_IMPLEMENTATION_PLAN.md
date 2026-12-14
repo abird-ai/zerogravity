@@ -193,7 +193,9 @@ fuse softmax, gates, convolution, coefficients and checks.
 add ordered RMS, residual, direct rotation and incremental private KV.
 [Matrix prefill and vector decode](model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md)
 complete the initial gfx1151 foundation on those two originals.
-Next: TQ1_0/TQ2_0 and other formats. Qwen4-35B-A3B is the next new
+[TQ1_0/TQ2_0](model-execution/evidence/ROCM_GGUF_TERNARY_2026-12-14.md) use the
+same path on requantized diagnostics. Next: Q5_0/Q5_1 and remaining IQ,
+MXFP4 and externally scaled formats. Qwen4-35B-A3B is the next new
 model; it does not wait on the full format list. No automatic lossy conversion.
 The separate BF16 campaign remains parked.
 [Optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).
