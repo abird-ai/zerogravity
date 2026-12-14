@@ -424,7 +424,7 @@ fn fragment_regrow_bytes(size: u64, total: u64, k: u64) -> Result<u64> {
 }
 
 /// Checked version of [`table`].
-fn checked_table(entry: u64, n: u64) -> Result<u64> {
+pub(crate) fn checked_table(entry: u64, n: u64) -> Result<u64> {
     let buckets = buckets_of(n);
     if buckets == 0 {
         return Ok(0);
@@ -1183,6 +1183,11 @@ fn compiler_scratch(literal_bytes: u64, delegates: &[Delegate], instructions: u6
     ])
 }
 
+/// Shared by tokenizers that compile the exact approved Split expression.
+pub(crate) fn split_compiler_scratch() -> Result<u64> {
+    compiler_scratch(SPLIT_LITERAL_BYTES, &SPLIT_DELEGATES, SPLIT_INSTRUCTIONS)
+}
+
 /// Non-Value constructor rows (vocabularies, typed and legacy merges, cache,
 /// added tokens, the split automata construction peak and one compiler
 /// envelope). The Value/Content trees are charged separately.
@@ -1217,7 +1222,7 @@ fn bpe_constructor_static(plan: &TokenizerPlan, source: &Source) -> Result<u64> 
         added,
         BPE_MERGE_SCRATCH,
         checked_regrow(U8_, BPE_MAX_KEY)?,
-        compiler_scratch(SPLIT_LITERAL_BYTES, &SPLIT_DELEGATES, SPLIT_INSTRUCTIONS)?,
+        split_compiler_scratch()?,
         plan.split_program_bytes,
     ])
 }

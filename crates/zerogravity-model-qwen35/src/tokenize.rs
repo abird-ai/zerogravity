@@ -9,7 +9,7 @@ use std::sync::{Mutex, MutexGuard};
 use tokenizers::Tokenizer;
 use zerogravity_core::task::{ChatRole, MAX_CHAT_MESSAGES, TextInput};
 
-mod bounds;
+pub(crate) mod bounds;
 mod source;
 pub use bounds::{TokenizerPlan, constructor_tree_bytes};
 

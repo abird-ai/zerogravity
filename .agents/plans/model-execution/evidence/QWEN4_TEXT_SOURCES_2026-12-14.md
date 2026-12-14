@@ -39,7 +39,7 @@ Apache-2.0; check auxiliary assets separately.
   `qwen4exp` metadata, trunk and optional draft roles. Check native
   axes, separate vs merged projections, one-based → zero-based PLE,
   U64 hash triples and contiguous head spans against the padded table.
-  No Qwen3.5 alias or generation grant. See [scaled lookup](#scaled-lookup)
+  No Qwen3.5 alias or product grant. See [scaled lookup](#scaled-lookup)
   and [native text](#native-token-protocol) for separate controls.
 - [Integer control](../../../../crates/zerogravity-model-qwen35/src/qwen4/lookup.rs):
   all 256 Transformers 5.20.2 diagnostic indices matched at all 17
@@ -250,6 +250,43 @@ Apache-2.0; check auxiliary assets separately.
   17,163/17,163 ordinary IDs matched installed tiktoken 0.14.0 on 203
   Unicode, special-looking and repeated strings. No broader chat, tools,
   tokenizer serving-memory admission or genuine checkpoint qualification.
+
+## Bounded CPU generation
+
+- [NativeTokenizer::greedy](../../../../crates/zerogravity-model-qwen35/src/qwen4/generation.rs)
+  accepts raw text or the single-user high-effort frame. The tokenizer
+  borrows the exact model that checked all three token files. No second
+  model, caller-supplied IDs or compatibility fallback. One private
+  session for the checked prompt plus maximum output span.
+- Charge construction, vocabulary, serialized Split regex and VM, BPE
+  scratch and prompt IDs against the verified source's host budget.
+  Input ≤1 MiB before framing. Prompt backing stays charged through
+  the first decision or drop. Output bytes borrow the vocabulary;
+  no growing transcript or per-token UTF-8 conversion.
+- Publish intermediate prompt chunks without logits. For the final
+  chunk and each feedback ID, use `greedy_finite` on the full readout,
+  validate the winning ID, then commit **before** exposing bytes.
+  No substitution for unmapped padding. A selected stop is neither
+  returned as content nor fed back. Length counts the last presented ID
+  without consuming it. Neither rule changes the PLE reset ID.
+- [Split control](../../../../crates/zerogravity-model-qwen35/src/qwen4/tests/generation.rs):
+  three synthetic blocks, scaled F8_E4M3 PLE, 259 byte/BPE ranks, four
+  protocol IDs, two padding rows. Distinct embedding channels drive
+  known winners through the real residual path. Raw 16-token input
+  (whole or four chunks) and 63-token framed input (chunks of eight)
+  produced bytes `c3 a9` (é) then stop 261. Separate checks: immediate
+  stop 259, length two, cancelled step, refused feedback allocation
+  and retry, unchanged root on unmapped winner 263, invalid spans,
+  rejected conversation and host reservations back to zero. Dropping
+  a run with pending feedback freed its session; the borrowed byte
+  remained valid through the tokenizer.
+- 15 Dec, private focused checks after fixing a missing AtomicBool
+  import: six CPU/text, four text-only and three binding-only Qwen4
+  tests plus 23 shared tokenizer tests passed. Strict Clippy with
+  and without CPU and targeted rustfmt passed. Extended sweep deferred.
+- Synthetic execution only. The published vocabulary and native ID
+  comparison above are separate. No original checkpoint continuation,
+  general chat, service admission, GPU execution or performance claim.
 
 ## Text semantics and remaining checks
 

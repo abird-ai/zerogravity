@@ -190,9 +190,14 @@ check all three original files independently. No BOS or compatibility fallback.
 [Scaled lookup](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#scaled-lookup):
 `TextSource::open` declares only the PLE table. Synthetic Q4_0 and
 F8_E4M3 match GGML with one F32 multiplier after row selection.
-Next: connect native text to admitted, chunked CPU prefill and greedy
-continuation. Preserve source identity, both stops, raw token bytes and
-rollback. Genuine Qwen4 weights still require approval; no product route.
+[Bounded CPU generation](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-cpu-generation):
+`NativeTokenizer::greedy` creates its own source-bound session.
+`next_token` commits before returning raw bytes. Distinguish both stops
+from length and PLE history reset. Synthetic split control only.
+Next: separate retained KV, QSA and recurrent state admission from
+operator scratch. One layer's KV payload alone reaches 32 MiB at 8K
+with the original geometry. Keep real host limits and rollback.
+Genuine Qwen4 weights still require approval; no product route.
 Finish Qwen4 before Flash-Next.
 Focused checks per implementation turn; one extended sweep at end.
 The unrelated kernel campaign stays parked.

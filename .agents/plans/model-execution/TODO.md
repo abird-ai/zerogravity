@@ -96,9 +96,12 @@ recurrence and device holds remain in force.
 - [x] [Scaled split PLE](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#scaled-lookup):
   same-family F32 scalar after gather. Q4_0 and F8_E4M3 controls;
   no bare matrix, parameter or transfer access to the pair.
+- [x] [Bounded CPU generation](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-cpu-generation):
+  source-bound native text, state-only chunks and greedy byte feedback.
+  Synthetic stops, length, cancellation and refused-allocation retry.
 - [ ] [Next](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  connect native text to bounded CPU prefill and greedy continuation.
-  Verify genuine directories, model state, continuations and admission separately.
+  admit retained KV and recurrent state separately from operator scratch.
+  Verify genuine directories, model state, continuations and fit separately.
   No new weights without approval.
   Consolidate extended checks and benchmarks at end.
 

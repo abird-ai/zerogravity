@@ -1,0 +1,118 @@
+//! Single-sequence greedy decoding. The frontier covers consumed input,
+//! not the last presented token. No prefix reuse or product admission.
+use super::{EncodedPrompt, Error, NativeTokenizer, Result, TextSession, check_cancelled};
+use std::sync::atomic::AtomicBool;
+use zerogravity_core::{numerics::greedy_finite, session_root::RootBinding, task::TextInput};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FinishReason {
+    /// Selected but neither presented nor fed back.
+    Stop(u32),
+    Length,
+}
+
+enum Input {
+    Prompt(EncodedPrompt, usize),
+    Feedback(u32),
+    Finished(FinishReason),
+}
+
+/// Owns a private root and at most one outstanding input. The vocabulary
+/// outlives all borrowed token bytes, independently of the next step.
+pub struct Greedy<'a> {
+    tokenizer: &'a NativeTokenizer<'a>,
+    session: TextSession<'a>,
+    prompt_tokens: usize,
+    remaining: usize,
+    input: Input,
+}
+
+impl NativeTokenizer<'_> {
+    /// Raw text or the published high-effort single-user frame. Reserve
+    /// the full requested context, not just an optimistic early EOS span.
+    /// Only the last prompt chunk needs a readout.
+    pub fn greedy(
+        &self,
+        input: &TextInput,
+        max_tokens: usize,
+        prefill_chunk: usize,
+        cancelled: &AtomicBool,
+    ) -> Result<Greedy<'_>> {
+        check_cancelled(cancelled)?;
+        if max_tokens == 0 || prefill_chunk == 0 {
+            return Err(Error::Limit("Qwen4 output or prefill span".into()));
+        }
+        let (text, chat) = input
+            .single_text()
+            .ok_or_else(|| Error::Unsupported("Qwen4 conversation framing".into()))?;
+        let prompt = self.prompt(text, chat, cancelled)?;
+        let prompt_tokens = prompt.ids().len();
+        if prompt_tokens == 0 {
+            return Err(Error::Malformed("empty Qwen4 prompt".into()));
+        }
+        let capacity = prompt_tokens
+            .checked_add(max_tokens)
+            .ok_or_else(|| Error::Limit("Qwen4 generation context".into()))?;
+        let mut session = self.model.session(capacity, cancelled)?;
+        let mut start = 0;
+        while prompt_tokens - start > prefill_chunk {
+            let end = start + prefill_chunk;
+            session.prefill_without_logits(&prompt.ids()[start..end], cancelled)?;
+            start = end;
+        }
+        check_cancelled(cancelled)?;
+        Ok(Greedy {
+            tokenizer: self,
+            session,
+            prompt_tokens,
+            remaining: max_tokens,
+            input: Input::Prompt(prompt, start),
+        })
+    }
+}
+
+impl<'a> Greedy<'a> {
+    pub fn prompt_tokens(&self) -> usize {
+        self.prompt_tokens
+    }
+
+    pub fn binding(&self) -> RootBinding {
+        self.session.binding()
+    }
+
+    pub fn finish_reason(&self) -> Option<FinishReason> {
+        match self.input {
+            Input::Finished(reason) => Some(reason),
+            _ => None,
+        }
+    }
+
+    /// Consume the final prompt chunk or previous token. Errors leave the
+    /// same input pending. Return raw bytes: a token need not be UTF-8.
+    pub fn next_token(&mut self, cancelled: &AtomicBool) -> Result<Option<(u32, &'a [u8])>> {
+        let ids = match &self.input {
+            Input::Prompt(prompt, start) => &prompt.ids()[*start..],
+            Input::Feedback(id) => std::slice::from_ref(id),
+            Input::Finished(_) => return Ok(None),
+        };
+        let attempt = self.session.prepare(ids, cancelled)?;
+        let logits = attempt
+            .logits()
+            .ok_or_else(|| Error::State("missing Qwen4 readout".into()))?;
+        let (id, _) = greedy_finite(logits)?;
+        // A padded vocabulary row is not a decodable token. Refuse before
+        // changing the root rather than picking a different maximum.
+        let bytes = self.tokenizer.token_bytes(id)?;
+        let stop = self.tokenizer.is_stop(id);
+        attempt.commit()?;
+        self.remaining -= 1;
+        self.input = if stop {
+            Input::Finished(FinishReason::Stop(id))
+        } else if self.remaining == 0 {
+            Input::Finished(FinishReason::Length)
+        } else {
+            Input::Feedback(id)
+        };
+        Ok((!stop).then_some((id, bytes)))
+    }
+}

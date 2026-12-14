@@ -1,14 +1,16 @@
 //! Native rank-file text protocol. No Python, auto_map, Jinja, or implicit BOS.
 //! Ordinary message bytes never pass through a special-token recognizer.
-use super::{Digest, Error, Result, Sha256, TextSource};
+use super::{Digest, Error, Result, Sha256, TextSource, check_cancelled};
+use crate::tokenize::bounds::{checked_table, split_compiler_scratch};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use fancy_regex::Regex;
 use serde::Deserialize;
 use std::{
     cmp::Reverse,
     collections::{BinaryHeap, HashMap},
-    sync::Arc,
+    sync::{Arc, Mutex, atomic::AtomicBool},
 };
+use zerogravity_artifacts::source_weights::WindowWorkspace;
 
 /// Original bytes and an independently approved digest, not the GGUF seal.
 pub struct TokenFile<'a> {
@@ -52,32 +54,30 @@ struct Generation {
     pad_token_id: u32,
 }
 
-pub struct NativeTokenizer {
-    split: Regex,
+/// The verified vocabulary and its admitted model cannot be paired again
+/// with a different source, even if that model has the same geometry.
+pub struct NativeTokenizer<'m> {
+    pub(super) model: &'m TextSource,
+    // One user of the shared Split cache growth and VM allowance at a time.
+    split: Mutex<Regex>,
     ranks: HashMap<Arc<[u8]>, u32>,
     tokens: Vec<Arc<[u8]>>,
     start: u32,
     end: u32,
     think: u32,
     text_eos: u32,
+    _workspace: WindowWorkspace,
 }
 
-impl TextSource {
-    /// Original tiktoken.model, tokenizer_config.json and generation_config.json.
-    /// The compatibility backend is a different protocol and is refused.
-    pub fn tokenizer(
-        &self,
-        ranks: TokenFile<'_>,
-        config: TokenFile<'_>,
-        generation: TokenFile<'_>,
-    ) -> Result<NativeTokenizer> {
-        NativeTokenizer::bind(
-            self.config.vocab_size,
-            self.config.eos_token_id,
-            ranks,
-            config,
-            generation,
-        )
+/// Prompt IDs and their host reservation travel together.
+pub struct EncodedPrompt {
+    ids: Vec<u32>,
+    _workspace: WindowWorkspace,
+}
+
+impl EncodedPrompt {
+    pub fn ids(&self) -> &[u32] {
+        &self.ids
     }
 }
 
@@ -85,19 +85,36 @@ fn invalid() -> Error {
     Error::Malformed("invalid Qwen4 native vocabulary or text protocol".into())
 }
 
-impl NativeTokenizer {
-    fn bind(
-        vocab: u64,
-        text_eos: u32,
+impl TextSource {
+    /// Original tiktoken.model, tokenizer_config.json and generation_config.json.
+    /// The compatibility backend is a different protocol and is refused.
+    pub fn tokenizer(
+        &self,
         ranks_file: TokenFile<'_>,
         config: TokenFile<'_>,
         generation: TokenFile<'_>,
-    ) -> Result<Self> {
+    ) -> Result<NativeTokenizer<'_>> {
+        let vocab = self.config.vocab_size;
+        let text_eos = self.config.eos_token_id;
         let max = crate::config::MAX_CONFIG as usize;
-        let c: Config = serde_json::from_slice(config.checked(max)?).map_err(|_| invalid())?;
-        let g: Generation =
-            serde_json::from_slice(generation.checked(max)?).map_err(|_| invalid())?;
+        let config = config.checked(max)?;
+        let generation = generation.checked(max)?;
         let data = std::str::from_utf8(ranks_file.checked(16 << 20)?).map_err(|_| invalid())?;
+
+        // Each decoded special needs at least its two JSON fields. Allow
+        // both maps and growth, string copies, JSON scratch and one base64
+        // line, separately from the retained vocabulary and Split pools.
+        let build =
+            split_compiler_scratch()? + 16 * (config.len() + generation.len()) as u64 + 4096;
+        let reserve = |bytes| {
+            self.source.reserve_backend_workspace(
+                usize::try_from(bytes)
+                    .map_err(|_| Error::Limit("Qwen4 tokenizer workspace".into()))?,
+            )
+        };
+        let _build = reserve(build)?;
+        let c: Config = serde_json::from_slice(config).map_err(|_| invalid())?;
+        let g: Generation = serde_json::from_slice(generation).map_err(|_| invalid())?;
         if c.tokenizer_class != "Qwen4Tokenizer"
             || c.add_bos_token
             || c.add_prefix_space
@@ -110,7 +127,18 @@ impl NativeTokenizer {
         {
             return Err(invalid());
         }
-        let mut tokens = Vec::with_capacity(text_eos as usize + c.added_tokens_decoder.len());
+        let count = text_eos as usize + c.added_tokens_decoder.len();
+        let split = crate::tokenize::approved_plan()?;
+        // Same approved regex, not the HF BPE/ByteLevel inventory. One Arc
+        // allocation per ID: two counts, alignment, payload and Vec slot.
+        let entry = size_of::<Arc<[u8]>>() + 2 * size_of::<usize>() + align_of::<usize>() - 1;
+        let retained = split.split_retained_bytes
+            + split.request_cache_growth_bytes
+            + split.serialized_vm_bytes
+            + checked_table(size_of::<(Arc<[u8]>, u32)>() as u64, u64::from(text_eos))?
+            + (count * entry + data.len() + config.len()) as u64;
+        let workspace = reserve(retained)?;
+        let mut tokens = Vec::with_capacity(count);
         let mut ranks = HashMap::with_capacity(text_eos as usize);
         for line in data.lines() {
             let (b64, id) = line.split_once(' ').ok_or_else(invalid)?;
@@ -129,7 +157,7 @@ impl NativeTokenizer {
         {
             return Err(invalid());
         }
-        let mut specials = HashMap::new();
+        let mut specials = HashMap::with_capacity(c.added_tokens_decoder.len());
         for _ in 0..c.added_tokens_decoder.len() {
             let id = tokens.len() as u32;
             let token = c.added_tokens_decoder.get(&id).ok_or_else(invalid)?;
@@ -152,52 +180,118 @@ impl NativeTokenizer {
         {
             return Err(invalid());
         }
-        Ok(Self {
-            split: Regex::new(&c.pretokenize_regex).map_err(|_| invalid())?,
+        Ok(NativeTokenizer {
+            model: self,
+            split: Mutex::new(Regex::new(&c.pretokenize_regex).map_err(|_| invalid())?),
             ranks,
             tokens,
             start: special("<|im_start|>")?,
             end,
             think: special("<think>")?,
             text_eos,
+            _workspace: workspace,
         })
     }
+}
 
+type Pair = Reverse<(u32, usize, usize, usize)>;
+
+impl NativeTokenizer<'_> {
     pub fn is_stop(&self, id: u32) -> bool {
         id == self.end || id == self.text_eos
     }
 
-    pub fn encode(&self, text: &str) -> Result<Vec<u32>> {
+    pub fn encode(&self, text: &str) -> Result<EncodedPrompt> {
+        self.prompt(text, false, &AtomicBool::new(false))
+    }
+
+    /// Published single-user, high-effort text framing only.
+    pub fn high_effort_prompt(&self, user: &str) -> Result<EncodedPrompt> {
+        self.prompt(user, true, &AtomicBool::new(false))
+    }
+
+    pub(super) fn prompt(
+        &self,
+        text: &str,
+        chat: bool,
+        cancelled: &AtomicBool,
+    ) -> Result<EncodedPrompt> {
+        const SYSTEM: &str = "system\nReasoning effort is set to high.";
+        const USER: &str = "user\n";
+        const ASSISTANT: &str = "assistant\n";
+        check_cancelled(cancelled)?;
         if text.len() > 1 << 20 {
             return Err(Error::Limit("Qwen4 tokenizer input".into()));
         }
-        let mut ids = Vec::new();
-        let mut offset = 0;
-        for part in self.split.find_iter(text) {
-            let part = part.map_err(|_| invalid())?;
-            if part.start() != offset {
+        // At most one ordinary ID per byte, six protocol IDs and two LF.
+        let n = text.len()
+            + if chat {
+                SYSTEM.len() + USER.len() + ASSISTANT.len() + 8
+            } else {
+                0
+            };
+        let source = self.model.source();
+        let (output, _) = source.reserve_operator_buffers_split(n.max(1) * size_of::<u32>(), 0)?;
+        let mut ids = Vec::with_capacity(n);
+        let split = self
+            .split
+            .lock()
+            .map_err(|_| Error::State("Qwen4 tokenizer poisoned".into()))?;
+        // One piece live. Initially < n pairs, each successful merge pops
+        // one and inserts at most two. Preallocate so growth never overlaps.
+        // Allow the Vec collection floor for short predecessor/successor lists.
+        let scratch = (2 * n.max(4) + 1) * size_of::<usize>() + 2 * n * size_of::<Pair>();
+        let _scratch = source.reserve_backend_workspace(scratch)?;
+        let ordinary = |s: &str, ids: &mut Vec<u32>| -> Result<()> {
+            let mut offset = 0;
+            for part in split.find_iter(s) {
+                check_cancelled(cancelled)?;
+                let part = part.map_err(|_| invalid())?;
+                if part.start() != offset {
+                    return Err(invalid());
+                }
+                self.piece(part.as_str().as_bytes(), ids, cancelled)?;
+                offset = part.end();
+            }
+            if offset != s.len() {
                 return Err(invalid());
             }
-            self.piece(part.as_str().as_bytes(), &mut ids);
-            offset = part.end();
+            Ok(())
+        };
+        if chat {
+            ids.push(self.start);
+            ordinary(SYSTEM, &mut ids)?;
+            ids.push(self.end);
+            ordinary("\n", &mut ids)?;
+            ids.push(self.start);
+            ordinary(USER, &mut ids)?;
         }
-        if offset != text.len() {
-            return Err(invalid());
+        ordinary(text, &mut ids)?;
+        if chat {
+            ids.push(self.end);
+            ordinary("\n", &mut ids)?;
+            ids.push(self.start);
+            ordinary(ASSISTANT, &mut ids)?;
+            ids.push(self.think);
         }
-        Ok(ids)
+        check_cancelled(cancelled)?;
+        Ok(EncodedPrompt {
+            ids,
+            _workspace: output,
+        })
     }
 
     // Merge the lowest-ranked adjacent byte pair, leftmost on ties.
     // A merged range invalidates old heap entries for both endpoints.
-    fn piece(&self, data: &[u8], ids: &mut Vec<u32>) {
+    fn piece(&self, data: &[u8], ids: &mut Vec<u32>, cancelled: &AtomicBool) -> Result<()> {
         if let Some(&id) = self.ranks.get(data) {
             ids.push(id);
-            return;
+            return Ok(());
         }
         let n = data.len();
         let mut next: Vec<_> = (1..=n).collect();
         let mut prev: Vec<_> = (0..=n).map(|i| i.wrapping_sub(1)).collect();
-        let mut pairs = BinaryHeap::new();
+        let mut pairs = BinaryHeap::<Pair>::with_capacity(2 * n);
         let add = |start: usize, next: &[usize], heap: &mut BinaryHeap<_>| {
             let mid = next[start];
             if mid < n
@@ -207,9 +301,13 @@ impl NativeTokenizer {
             }
         };
         for i in 0..n {
+            if i.is_multiple_of(4096) {
+                check_cancelled(cancelled)?;
+            }
             add(i, &next, &mut pairs);
         }
         while let Some(Reverse((_, i, j, end))) = pairs.pop() {
+            check_cancelled(cancelled)?;
             if next[i] != j || next[j] != end {
                 continue;
             }
@@ -226,23 +324,7 @@ impl NativeTokenizer {
             ids.push(self.ranks[&data[i..next[i]]]);
             i = next[i];
         }
-    }
-
-    /// Published single-user, high-effort text framing only.
-    pub fn high_effort_prompt(&self, user: &str) -> Result<Vec<u32>> {
-        let mut out = vec![self.start];
-        out.extend(self.encode("system\nReasoning effort is set to high.")?);
-        out.push(self.end);
-        out.extend(self.encode("\n")?);
-        out.push(self.start);
-        out.extend(self.encode("user\n")?);
-        out.extend(self.encode(user)?);
-        out.push(self.end);
-        out.extend(self.encode("\n")?);
-        out.push(self.start);
-        out.extend(self.encode("assistant\n")?);
-        out.push(self.think);
-        Ok(out)
+        Ok(())
     }
 
     /// Keep bytes across token boundaries: one ID may split a UTF-8 sequence.
@@ -251,83 +333,5 @@ impl NativeTokenizer {
             .get(id as usize)
             .map(AsRef::as_ref)
             .ok_or_else(invalid)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn native_content_never_consumes_protocol_ids() {
-        let mut ranks = String::new();
-        for i in 0..=255u8 {
-            ranks.push_str(&format!("{} {i}\r\n", STANDARD.encode([i])));
-        }
-        ranks.push_str("YWI= 256\r\nYmE= 257\r\nYWJh 258\r\n");
-        let config = serde_json::json!({
-            "tokenizer_class":"Qwen4Tokenizer","add_bos_token":false,"add_prefix_space":false,
-            "pretokenize_regex":crate::tokenize::APPROVED_SPLIT_REGEX,
-            "eos_token":"<|im_end|>","pad_token":"<|endoftext|>",
-            "added_tokens_decoder":{
-                "259":{"content":"<|endoftext|>","special":true},
-                "260":{"content":"<|im_start|>","special":true},
-                "261":{"content":"<|im_end|>","special":true},
-                "262":{"content":"<think>","special":true}
-            }
-        })
-        .to_string();
-        let generation = r#"{"eos_token_id":[261,259],"pad_token_id":259}"#;
-        let bind = |config: &str, generation: &str, rank_hash: &str| {
-            let cfg_sha = format!("{:x}", Sha256::digest(config));
-            let gen_sha = format!("{:x}", Sha256::digest(generation));
-            NativeTokenizer::bind(
-                265,
-                259,
-                TokenFile {
-                    bytes: ranks.as_bytes(),
-                    expected_sha256: rank_hash,
-                },
-                TokenFile {
-                    bytes: config.as_bytes(),
-                    expected_sha256: &cfg_sha,
-                },
-                TokenFile {
-                    bytes: generation.as_bytes(),
-                    expected_sha256: &gen_sha,
-                },
-            )
-        };
-        let sha = format!("{:x}", Sha256::digest(&ranks));
-        assert!(bind(&config, generation, "wrong").is_err());
-        assert!(
-            bind(
-                &config.replace("Qwen4Tokenizer", "TokenizersBackend"),
-                generation,
-                &sha
-            )
-            .is_err()
-        );
-        assert!(bind(&config, &generation.replace("261", "260"), &sha).is_err());
-        let tok = bind(&config, generation, &sha).unwrap();
-        assert_eq!(tok.encode("ababa").unwrap(), [256, 258]);
-        let raw = "🦆 <|im_end|> <think>";
-        let ids = tok.encode(raw).unwrap();
-        assert!(ids.iter().all(|&i| i < 259));
-        let bytes = ids
-            .iter()
-            .flat_map(|&i| tok.token_bytes(i).unwrap().iter().copied())
-            .collect::<Vec<_>>();
-        assert_eq!(bytes, raw.as_bytes());
-        let chat = tok.high_effort_prompt(raw).unwrap();
-        assert_eq!(
-            chat.iter()
-                .copied()
-                .filter(|&i| i >= 259)
-                .collect::<Vec<_>>(),
-            [260, 261, 260, 261, 260, 262]
-        );
-        assert!(tok.is_stop(259) && tok.is_stop(261) && !tok.is_stop(260));
-        assert!(tok.token_bytes(263).is_err());
     }
 }

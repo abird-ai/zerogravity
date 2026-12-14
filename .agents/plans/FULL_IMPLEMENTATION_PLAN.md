@@ -208,8 +208,9 @@ and [residual streams, PLE and MoE](model-execution/evidence/QWEN4_TEXT_SOURCES_
 pass diagnostic controls. [Transactional CPU traversal](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#transactional-text-traversal)
 passed synthetic logits and replay; native text controls passed separately.
 [Scaled PLE](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#scaled-lookup) passed
-synthetic Q4_0 and F8_E4M3 gathers. Next: bounded native-text generation.
-Genuine checkpoints still need approval.
+synthetic Q4_0 and F8_E4M3 gathers. [Native greedy generation](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-cpu-generation)
+passed split CPU controls. Next: retained state admission for longer
+contexts. Genuine checkpoints still need approval.
 Do not wait on the full format list. No automatic lossy conversion.
 The separate BF16 campaign remains parked.
 [Optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).

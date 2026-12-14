@@ -153,7 +153,11 @@ matched all eight GGML selected weights separately.
 [Full CPU traversal](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#transactional-text-traversal):
 272 synthetic logits within 1e-5 of the independent control, final
 logits bitwise equal after rollback and retry. Native rank file matched
-the published digest and high-effort prompt. No Qwen4 checkpoint execution.
+the published digest and high-effort prompt.
+[Bounded CPU generation](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-cpu-generation):
+synthetic raw and framed prompts produced the same two byte tokens
+under chunking and retry. Both stops and length checked separately.
+No Qwen4 checkpoint execution.
 
 ## Packed GGUF CPU forward
 

@@ -136,8 +136,13 @@ arithmetic, admitted buffers, queue and completion ownership.
   Synthetic three-block logits; native vocabulary and published prompt separately.
 - [x] [Post-gather scalar](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#scaled-lookup):
   authenticated split Q4_0 and F8_E4M3 lookups on CPU controls.
-- [ ] **Qwen4-35B-A3B text first.** Next: bounded CPU generation
-  from native input, including chunked prefill, stops and cancellation.
+- [x] [Bounded CPU generation](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-cpu-generation):
+  raw and single-user native inputs, chunked prefill, greedy stops and
+  cancellation on a small split family.
+- [ ] **Qwen4-35B-A3B text first.** Next: separate retained KV, QSA
+  and recurrent state admission from the per-operator scratch limit.
+  At 8K, one full layer's two 512-wide F32 KV histories already total
+  32 MiB before handles. Preserve full host accounting and rollback.
   Verify actual tensor layouts, token IDs and broader template behavior;
   obtain authorization for new weights. Target [UD-Q4_K_XL, then UD-Q8_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
   for same-file comparisons. Derive geometry, never alias Flash-Next:

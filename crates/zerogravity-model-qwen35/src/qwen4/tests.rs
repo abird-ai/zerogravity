@@ -1,4 +1,6 @@
 //! Small two-part family, including merged and separate siblings.
+#[cfg(feature = "text")]
+mod generation;
 #[cfg(feature = "cpu")]
 mod streams;
 #[cfg(feature = "cpu")]
@@ -40,6 +42,16 @@ fn string(b: &mut Vec<u8>, s: &str) {
 const SCALE: &str = "per_layer_token_embd.scale";
 
 fn parts(table_type: u32, scale: Option<(&str, f32)>) -> [Vec<u8>; 2] {
+    family(table_type, scale, 16, 9, 64)
+}
+
+fn family(
+    table_type: u32,
+    scale: Option<(&str, f32)>,
+    vocab: u64,
+    eos: u32,
+    context: u32,
+) -> [Vec<u8>; 2] {
     let mut directory = Vec::new();
     let mut payload = Vec::new();
     let mut total = 1i32;
@@ -76,12 +88,16 @@ fn parts(table_type: u32, scale: Option<(&str, f32)>) -> [Vec<u8>; 2] {
             let data = &mut payload[offset..offset + bytes];
             streams::fill(name, data);
             traversal::fill(name, data);
+            #[cfg(feature = "text")]
+            if vocab > 16 {
+                generation::fill(name, data);
+            }
         }
         total += 1;
     };
     for (role, dims) in [
-        ("token_embd", &[64, 16][..]),
-        ("output", &[64, 16]),
+        ("token_embd", &[64, vocab][..]),
+        ("output", &[64, vocab]),
         ("output_hc_norm", &[128]),
         ("output_hc_down", &[128, 8]),
         ("output_hc_up", &[8, 128]),
@@ -167,7 +183,7 @@ fn parts(table_type: u32, scale: Option<(&str, f32)>) -> [Vec<u8>; 2] {
     for (key, n) in [
         ("block_count", 3u32),
         ("embedding_length", 64),
-        ("context_length", 64),
+        ("context_length", context),
         ("full_attention_interval", 3),
         ("attention.head_count", 2),
         ("attention.head_count_kv", 1),
@@ -190,7 +206,7 @@ fn parts(table_type: u32, scale: Option<(&str, f32)>) -> [Vec<u8>; 2] {
         ("ple.ngram_size", 3),
         ("ple.heads_per_ngram", 1),
         ("ple.conv_kernel", 4),
-        ("ple.eos_token_id", 9),
+        ("ple.eos_token_id", eos),
         ("embedding_length_per_layer_input", 32),
         ("rope.dimension_count", 8),
     ] {
@@ -395,19 +411,24 @@ fn plan(store: &CacheStore, host: &TransferAdmission, parts: &[Vec<u8>; 2]) -> V
         .unwrap()
 }
 
-#[test]
-fn authenticated_text_components_are_ordered_and_transactional() {
-    let path = std::env::temp_dir().join(format!("zg-qwen4-{}", std::process::id()));
+fn fixture(label: &str, limit: u64) -> (std::path::PathBuf, CacheStore, TransferAdmission) {
+    let path = std::env::temp_dir().join(format!("zg-qwen4-{label}-{}", std::process::id()));
     std::fs::create_dir(&path).unwrap();
     let store = CacheStore::open(CacheOptions::new(Some(path.join("cache")), 8 << 20)).unwrap();
     let resource = PhysicalDeviceKey::new("host", "lookup").unwrap();
     let arbiter = ResourceArbiter::new();
-    arbiter.register(resource.clone(), 128 << 20).unwrap();
+    arbiter.register(resource.clone(), limit).unwrap();
     let host = TransferAdmission {
         resource,
         arbiter,
         owner: ResourceOwner::new("test", "lookup").unwrap(),
     };
+    (path, store, host)
+}
+
+#[test]
+fn authenticated_text_components_are_ordered_and_transactional() {
+    let (path, store, host) = fixture("traversal", 128 << 20);
     let reserved = || host.arbiter.snapshot(&host.resource).unwrap().reserved;
     let mut shards = parts(2, None);
     let open = |shards: &[Vec<u8>; 2]| plan(&store, &host, shards).open().unwrap();

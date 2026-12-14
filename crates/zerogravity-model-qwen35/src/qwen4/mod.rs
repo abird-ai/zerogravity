@@ -3,6 +3,8 @@
 mod config;
 #[cfg(feature = "cpu")]
 mod forward;
+#[cfg(all(feature = "cpu", feature = "text"))]
+mod generation;
 #[cfg(feature = "cpu")]
 mod indexer;
 mod lookup;
@@ -14,7 +16,7 @@ mod tensors;
 #[cfg(feature = "text")]
 mod tokenize;
 #[cfg(feature = "text")]
-pub use tokenize::{NativeTokenizer, TokenFile};
+pub use tokenize::{EncodedPrompt, NativeTokenizer, TokenFile};
 #[cfg(test)]
 mod tests;
 
@@ -22,6 +24,8 @@ use crate::{Error, Result};
 pub use config::{LayerType, TextConfig};
 #[cfg(feature = "cpu")]
 pub use forward::{TextAttempt, TextSession};
+#[cfg(all(feature = "cpu", feature = "text"))]
+pub use generation::{FinishReason, Greedy};
 #[cfg(feature = "cpu")]
 pub use indexer::{IndexAttempt, IndexSelection, Indexer};
 pub use lookup::{Lookup, LookupHistory};
@@ -97,7 +101,7 @@ impl TextSource {
     }
 }
 
-#[cfg(feature = "cpu")]
+#[cfg(any(feature = "cpu", feature = "text"))]
 fn check_cancelled(flag: &std::sync::atomic::AtomicBool) -> Result<()> {
     if flag.load(std::sync::atomic::Ordering::Acquire) {
         Err(Error::State("Qwen4 execution cancelled".into()))
