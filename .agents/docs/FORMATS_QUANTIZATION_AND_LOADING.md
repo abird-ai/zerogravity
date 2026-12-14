@@ -50,6 +50,12 @@ Format parsers need:
 - support for mapped read-only weights when safe;
 - clear error for uncommon tensor types rather than fallback to reinterpretation.
 
+For [split GGUF sources](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md),
+keep offsets relative to the owning shard's data section. Validate
+the complete family and issue one identity over its ordered members.
+Filename closure alone does not admit execution. Keep single-file
+consumers from accepting individual parts of a split source.
+
 ## 4. Safetensors / HF
 
 Load explicit `config.json`, `tokenizer.json`/other declared tokenizer assets, safetensors index/shards and optional separate vision/audio/mtp modules. Validate tensor dimensions and shard order with a model adapter. Model-specific parameters such as `rope_theta`, sparse indexer geometry, conv widths, GDN/KDA gates, number of experts/top-k, mHC iterations and native context must be declared exactly.
