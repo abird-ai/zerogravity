@@ -24,7 +24,7 @@ impl<const M: usize, const C: usize, const R: bool> KernelMetadata for CachedGdn
     fn id(&self) -> KernelId {
         KernelId::new::<Self>()
             .cube_dim(Dim3::new_1d((C * 8) as u32))
-            .info(source_hash(SOURCE))
+            .info(const { source_hash(SOURCE) })
     }
     fn address_type(&self) -> ElemType {
         ElemType::UInt(UIntKind::U32)
@@ -219,7 +219,7 @@ struct F32Gdn;
 impl KernelMetadata for F32Gdn {
     fn id(&self) -> KernelId {
         KernelId::new::<Self>().cube_dim(Dim3::new_1d(128)).info((
-            source_hash(F32_SOURCE),
+            const { source_hash(F32_SOURCE) },
             crate::program_kernels::NONFINITE_VALUE,
         ))
     }

@@ -91,7 +91,7 @@ impl<
     fn id(&self) -> KernelId {
         KernelId::new::<Self>()
             .cube_dim(Dim3::new_1d(Self::THREADS))
-            .info(source_hash(if VECTOR { VECTOR_SOURCE } else { SOURCE }))
+            .info(const { source_hash(if VECTOR { VECTOR_SOURCE } else { SOURCE }) })
     }
     fn address_type(&self) -> ElemType {
         ElemType::UInt(UIntKind::U32)
@@ -157,7 +157,7 @@ impl<const P: bool, const K: usize, const W: usize, const T: usize, const POLICY
     fn id(&self) -> KernelId {
         KernelId::new::<Self>()
             .cube_dim(Dim3::new_1d((32 * W) as u32))
-            .info(source_hash(VECTOR_SOURCE))
+            .info(const { source_hash(VECTOR_SOURCE) })
     }
     fn address_type(&self) -> ElemType {
         ElemType::UInt(UIntKind::U32)
@@ -314,7 +314,7 @@ impl KernelMetadata for Bf16GateUp {
     fn id(&self) -> KernelId {
         KernelId::new::<Self>()
             .cube_dim(Dim3::new_1d(128))
-            .info(source_hash(GATE_UP_SOURCE))
+            .info(const { source_hash(GATE_UP_SOURCE) })
     }
     fn address_type(&self) -> ElemType {
         ElemType::UInt(UIntKind::U32)
@@ -345,7 +345,7 @@ impl KernelMetadata for Bf16StaggeredPair {
     fn id(&self) -> KernelId {
         KernelId::new::<Self>()
             .cube_dim(Dim3::new_1d(64))
-            .info(source_hash(STAGGERED_SOURCE))
+            .info(const { source_hash(STAGGERED_SOURCE) })
     }
     fn address_type(&self) -> ElemType {
         ElemType::UInt(UIntKind::U32)

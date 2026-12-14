@@ -191,7 +191,7 @@ impl KernelMetadata for Kernel {
                 kind.block().1,
                 self.columns,
                 self.table_hash,
-                source_hash(SOURCE),
+                const { source_hash(SOURCE) },
             ))
     }
     fn address_type(&self) -> ElemType {

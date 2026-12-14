@@ -107,10 +107,10 @@ arithmetic, admitted buffers, queue and completion ownership.
 - [x] [IQ grids and MXFP4 on X2](../model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md):
   compile one dot with its shared codec table. Same-file llama.cpp HIP
   ran all eight target projections on ROCm0, faster with different text.
-- [ ] Move static HIP source hashes out of launch. Release disassembly
-  of `packed_rows::Kernel::id` shows an FNV loop over the entire 16,978
-  bytes per call. Force constant evaluation without changing identity;
-  check other ordered producers and compare actual uncached requests.
+- [x] [Compile-time HIP source hashes](../model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md):
+  44 release kernel ID bodies no longer scan source. Standard elapsed
+  fell 15.5–17.7% on Q4_K_M and 12.6–15.9% on Q8_0 in both run orders.
+  Same device code, launches and output IDs.
 - [ ] GGML NVFP4 and F8_E4M3 with explicit scale ownership. Prioritize
   real consumer mixes; missing variants must refuse before submission.
   Do not make the long tail a prerequisite for Qwen4.

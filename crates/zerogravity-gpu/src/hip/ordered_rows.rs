@@ -36,7 +36,7 @@ impl KernelMetadata for OrderedRows {
     fn id(&self) -> KernelId {
         KernelId::new::<Self>()
             .cube_dim(Dim3::new_1d(128))
-            .info((*self, source_hash(SOURCE)))
+            .info((*self, const { source_hash(SOURCE) }))
     }
     fn address_type(&self) -> ElemType {
         ElemType::UInt(UIntKind::U32)

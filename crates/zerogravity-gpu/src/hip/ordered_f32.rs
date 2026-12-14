@@ -28,7 +28,7 @@ impl KernelMetadata for Kernel {
     fn id(&self) -> KernelId {
         KernelId::new::<Self>().cube_dim(Dim3::new_1d(128)).info((
             self.0,
-            source_hash(SOURCE),
+            const { source_hash(SOURCE) },
             NONFINITE_VALUE,
             OUTSIDE_INTERVAL,
         ))

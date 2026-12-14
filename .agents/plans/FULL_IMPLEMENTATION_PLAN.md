@@ -197,7 +197,9 @@ complete the initial gfx1151 foundation on those two originals.
 same path on requantized diagnostics, as do
 [Q5_0/Q5_1](model-execution/evidence/ROCM_GGUF_Q5_2026-12-14.md)
 and [IQ1/2/3 and MXFP4](model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md).
-Next: precompute HIP source hashes, then externally scaled GGML formats.
+[Static HIP source hashes](model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md)
+move host work out of kernel launches without changing device code.
+Next: externally scaled GGML formats.
 Qwen4-35B-A3B is the next new
 model; it does not wait on the full format list. No automatic lossy conversion.
 The separate BF16 campaign remains parked.

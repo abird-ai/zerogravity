@@ -789,11 +789,11 @@ impl KernelMetadata for OrderedAttention {
     fn id(&self) -> KernelId {
         KernelId::new::<Self>().cube_dim(Dim3::new_1d(128)).info((
             *self,
-            source_hash(SOURCE),
+            const { source_hash(SOURCE) },
             if self.uses_packed_pv_source() {
-                source_hash(include_str!("packed_pv.hip"))
+                const { source_hash(include_str!("packed_pv.hip")) }
             } else if matches!(self, Self::F32Scores | Self::F32Values) {
-                source_hash(F32_SOURCE)
+                const { source_hash(F32_SOURCE) }
             } else {
                 0
             },

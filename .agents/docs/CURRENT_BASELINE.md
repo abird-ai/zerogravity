@@ -8,6 +8,12 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 ## Resident GGUF on X2
 
+[Static HIP source hashes](../plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md):
+uncached C1, original Qwen3.5 0.8B Q4_K_M / Q8_0, diagnostic capacity
+2304. Standard 2,042+128 elapsed 8.949–9.088 / 14.831–14.886 s, down
+15.5–17.7% / 12.6–15.9% against `3902917e`. Identical launch counts
+and output IDs; still 7.124–7.268 / 12.536–12.588 s to first text.
+
 [IQ grids and MXFP4](../plans/model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md):
 one FFN up matrix per format in a local Qwen3.5 0.8B Q8_0 mix.
 Standard 2,042+128 at diagnostic capacity 2304 took 17.675 s vs

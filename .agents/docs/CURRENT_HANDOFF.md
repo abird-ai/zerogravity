@@ -1,7 +1,7 @@
 # ZeroGravity — current handoff
 
-Updated: 14 December 2026 (Singapore). [IQ grids and MXFP4](../plans/model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md)
-on X2. Next: remove launch-time source hashing, then explicitly scaled GGML formats.
+Updated: 14 December 2026 (Singapore). [HIP launch-time hashing](../plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md)
+removed. Next: explicitly scaled GGML formats.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -161,9 +161,12 @@ scales on Linux gfx1151. Sixteen use native packed tiles and decode;
 the other eight are single-row. Only Q8_0 and Q6_K have GGUF embedding
 paths here. No general checkpoint or quality claim.
 
-Next: [precompute static HIP source hashes](../plans/cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).
-The packed source grew; the release kernel ID still scans it on every call.
-Then bind GGML NVFP4 and F8_E4M3 to explicit same-source scales.
+[HIP kernel IDs](../plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md)
+use compile-time source hashes, not a per-launch scan.
+Next: bind [GGML NVFP4 and F8_E4M3](../plans/pipeline-composition/FORMATS.md#external-ggml-scales--not-yet-admitted)
+to explicit same-source scales. Also check optional `*.scale` on
+otherwise supported matrices: upstream `build_lora_mm` passes it to
+`ggml_mul_mat_ext` regardless of weight type. Do not drop it at loading.
 Qwen4-35B-A3B is the next new model, before Flash-Next. The unrelated
 kernel campaign remains parked.
 

@@ -110,7 +110,7 @@ impl KernelMetadata for F32Tile {
     fn id(&self) -> KernelId {
         KernelId::new::<Self>()
             .cube_dim(Dim3::new_1d(self.threads()))
-            .info((*self, source_hash(SOURCE)))
+            .info((*self, const { source_hash(SOURCE) }))
     }
     fn address_type(&self) -> ElemType {
         ElemType::UInt(UIntKind::U32)
@@ -191,7 +191,7 @@ impl KernelMetadata for PanelPair {
     fn id(&self) -> KernelId {
         KernelId::new::<Self>()
             .cube_dim(Dim3::new_1d(128))
-            .info(source_hash(SOURCE))
+            .info(const { source_hash(SOURCE) })
     }
     fn address_type(&self) -> ElemType {
         ElemType::UInt(UIntKind::U32)

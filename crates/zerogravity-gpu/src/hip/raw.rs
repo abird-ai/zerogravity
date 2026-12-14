@@ -2,6 +2,8 @@
 use cubecl::{client::Client, server::Handle};
 use zerogravity_core::{Error, Result};
 
+/// Use `const { source_hash(SOURCE) }` in kernel IDs: a plain call can
+/// scan the entire HIP source on every launch, even in release builds.
 pub(super) const fn source_hash(source: &str) -> u64 {
     let bytes = source.as_bytes();
     let mut hash = 0xcbf29ce484222325u64;

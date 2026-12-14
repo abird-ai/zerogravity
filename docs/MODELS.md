@@ -48,7 +48,8 @@ does not enable the public route. Only text input and output are supported.
   [ROCm on gfx1151][packed] processes Q4_K_M and Q8_0 prompts in groups
   of 16 or eight tokens when memory permits. Smaller tails and decode
   run one token at a time.
-  Wider GPU contexts are diagnostic only.
+  Wider GPU contexts are diagnostic only, including the 2K requests
+  in the [ROCm serving measurements][hashes].
   The [Vulkan test][vulkan] on RADV covered one input and one output token.
 - **File mix matters.** Q4_K_M also uses Q5_K, Q6_K and Q8_0. The
   [CUDA-tested files][batch] use Q4_0 and Q8_0, plus Q4_1 and Q6_K on 2B.
@@ -128,6 +129,7 @@ terms, including the Gemma text encoder in SANA-Sprint.
 Update the relevant row when a model, file, task or backend changes. Link
 an end-to-end result before promoting a candidate or adding a star.
 
+[hashes]: ../.agents/plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md
 [packed]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md
 [q08]: https://huggingface.co/Qwen/Qwen3.5-0.8B
 [q2]: https://huggingface.co/Qwen/Qwen3.5-2B

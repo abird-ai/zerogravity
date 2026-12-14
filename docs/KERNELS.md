@@ -159,6 +159,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | BF16 · chunked prefill, compatible decode batches | ● [★][prefill] | ◕ | — | — |
 | [GGUF batches][batch] · multi-request decode / graph replay | — | ◑ | — | — |
 | [Bound launches][program], aliases, strided views / copies | ◑ | ◑ | ◔ | — |
+| [GGUF · precomputed source hashes for kernel IDs][hashes] | ● | — | — | — |
 | [Finite checks][checks], fused copy checks, merged device status | ◑ | ◑ | ◔ | — |
 | [GGUF · combined row diagnostics and finite checks][matrix] | ◑ | — | — | — |
 | [Queue, leases, completion and fault quarantine][parity] | ◑ | ◑ | ◑ | — |
@@ -174,6 +175,8 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 
 | Compared scope | Before → after | What changed |
 |---|---:|---|
+| [ROCm Q4_K_M][hashes] · 0.8B, 2,042+128 | 10.59 → 8.95 s | Compile-time HIP source hashes, diagnostic capacity |
+| [ROCm Q8_0][hashes] · 0.8B, 2,042+128 | 17.63 → 14.83 s | Same host change; identical device launch counts |
 | [ROCm Q4_K_M][matrix] · 0.8B, 2,042+128 | 13.46 → 10.77 s | Matrix prefill and vector decode, diagnostic capacity |
 | [ROCm Q8_0][matrix] · 0.8B, 2,042+128 | 18.98 → 17.02 s | Same change; first Short after warmup regressed on both files |
 | [ROCm Q4_K_M][position] · 0.8B, 2,042+128 | 17.08 → 13.46 s | RMS, residual, RoPE and KV together, diagnostic capacity |
@@ -195,6 +198,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 as throughput. Update the affected row with each kernel or selector change;
 link measurements before raising a rating. Group specializations by operation.
 
+[hashes]: ../.agents/plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md
 [grids]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md
 [q5]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_Q5_2026-12-14.md
 [ternary]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_TERNARY_2026-12-14.md
