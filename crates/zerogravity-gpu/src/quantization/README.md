@@ -8,6 +8,7 @@ names grant no provider capability. Existing kernel files remain in place.
 - [q2](q2/README.md)
 - [q3](q3/README.md)
 - [q4](q4/README.md)
+- [Q5_0 × Q8_0 and Q5_1 × Q8_1](../hip/packed_rows.hip) · [gfx1151](../../../../.agents/plans/model-execution/evidence/ROCM_GGUF_Q5_2026-12-14.md)
 - [q6](q6/README.md)
 - [q8](q8/README.md)
 - [nvfp4](nvfp4/README.md)

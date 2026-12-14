@@ -344,7 +344,7 @@ fn prepare_blocks(
         sync_cube();
     }
     if packed_dot {
-        // One contiguous 8-word Q8_0 or 80-word Q8_K record per block.
+        // One contiguous 8-word Q8_0/Q8_1 or 80-word Q8_K record per block.
         let words = width / 4usize;
         let sums = if signed_scale { 16usize } else { 0usize };
         let offset = block * (words + sums);

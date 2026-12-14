@@ -31,8 +31,8 @@ impl BlockFactors {
         use QuantScheme::*;
         use StoredTensorEncoding::Quantized;
         let (scale_offset, with_bias) = match kind {
-            Quantized(Q1_0 | Q2_0 | Q4_0 | Q8_0 | Iq4Nl | Iq4Xs) => (0, false),
-            Quantized(Q4_1 | Q4K | Q5K) => (0, true),
+            Quantized(Q1_0 | Q2_0 | Q4_0 | Q5_0 | Q8_0 | Iq4Nl | Iq4Xs) => (0, false),
+            Quantized(Q4_1 | Q5_1 | Q4K | Q5K) => (0, true),
             Quantized(Tq1_0) => (52, false),
             Quantized(Tq2_0) => (64, false),
             Quantized(Q2K) => (80, true),
@@ -51,15 +51,23 @@ impl BlockFactors {
     }
 }
 
-/// Device-prepared resident projections; no standalone or host-prepared route.
-pub(crate) fn resident_only(kind: StoredTensorEncoding) -> bool {
+/// No staged fallback: a native packed dot is mandatory before upload.
+pub(crate) fn requires_packed_dot(kind: StoredTensorEncoding) -> bool {
     use QuantScheme::*;
     matches!(
         kind,
-        StoredTensorEncoding::Quantized(
-            Q1_0 | Q2_0 | Q2K | Q3K | Q4K | Q5K | Iq4Nl | Iq4Xs | Tq1_0 | Tq2_0
-        )
+        StoredTensorEncoding::Quantized(Q5_0 | Q5_1 | Tq1_0 | Tq2_0)
     )
+}
+
+/// Device-prepared resident projections; no standalone or host-prepared route.
+pub(crate) fn resident_only(kind: StoredTensorEncoding) -> bool {
+    use QuantScheme::*;
+    requires_packed_dot(kind)
+        || matches!(
+            kind,
+            StoredTensorEncoding::Quantized(Q1_0 | Q2_0 | Q2K | Q3K | Q4K | Q5K | Iq4Nl | Iq4Xs)
+        )
 }
 
 pub(crate) fn is_gfx1151(client: &cubecl::client::Client) -> bool {

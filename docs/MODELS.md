@@ -70,6 +70,7 @@ local requantizations, not published checkpoints.
 |---|---|---|
 | Qwen3.5 0.8B · [low-bit GGUF][low] | CPU, ROCm | Q1_0, Q2_0, mixed Q2_K/Q3_K, IQ4_NL and IQ4_XS. Execution only, not a quality check. |
 | Qwen3.5 0.8B · [ternary GGUF][ternary] | CPU, ROCm | TQ1_0 and TQ2_0 projections with a tied Q6_K embedding and output. Execution only. |
+| Qwen3.5 0.8B · [Q5 GGUF][q5] | CPU, ROCm | Q5_0 and Q5_1 projections, tied Q6_K embedding and output. Execution only. |
 | Qwen3.5 0.8B · [mixed GGUF][cpu] | CPU | Q5, IQ and MXFP4 projections in one file. |
 | Qwen3.5 0.8B Base · [Surogate FP8][fp8] | CPU | Dynamic W8A8 projections passed; predictions differed from PyTorch. No `run` or `serve`. |
 | Gemma 4 E2B-it · [plain text][gemma] | CPU, ROCm | Bounded generation tests with the original weights. No public chat route. |
@@ -145,6 +146,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [batch]: ../.agents/plans/serving-and-speculation/FUSED_GPU_BATCHING.md#p12-b3--batch-native-resident-forwardplan
 [inputs]: ../.agents/plans/model-execution/evidence/CPU_QWEN_K_BLOCKS_Q8_AND_FP8_2026-12-13.md#inputs
 [low]: ../.agents/plans/model-execution/TODO.md#quantized-execution--13-dec
+[q5]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_Q5_2026-12-14.md
 [ternary]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_TERNARY_2026-12-14.md
 [cpu]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md
 [fp8]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md

@@ -8,6 +8,11 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 ## Resident GGUF on X2
 
+[Mixed Q5_0/Q5_1](../plans/model-execution/evidence/ROCM_GGUF_Q5_2026-12-14.md):
+local Qwen3.5 0.8B diagnostic. Standard 2,042+128 at diagnostic
+capacity 2304 took 10.864 s vs llama.cpp HIP 0.944 s. Same file,
+different continuations.
+
 [Ternary diagnostics](../plans/model-execution/evidence/ROCM_GGUF_TERNARY_2026-12-14.md):
 Qwen3.5 0.8B TQ1_0 / TQ2_0, same decoded values. Uncached C1
 Standard (2,042+128, diagnostic 2304) took 10.778 / 9.968 s.

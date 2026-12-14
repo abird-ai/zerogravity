@@ -66,8 +66,11 @@ recurrence and device holds remain in force.
   shared packed matrix and vector projections, tied Q6_K. Both local
   requantizations matched CPU logits and all 42 state domains through
   split prefill, the PV boundary and replay. No text quality claim.
+- [x] [Packed Q5_0/Q5_1 on X2](evidence/ROCM_GGUF_Q5_2026-12-14.md):
+  mixed Q8_0/Q8_1 activation partners in one diagnostic. Bitwise CPU
+  logits and state, replay, cancellation and completion coverage.
 - [ ] [Next](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  Q5_0/Q5_1 and remaining GPU formats. Qwen4-35B-A3B remains the next
+  IQ1/2/3 and MXFP4. Qwen4-35B-A3B remains the next
   new model, not gated on exhaustive format coverage.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):

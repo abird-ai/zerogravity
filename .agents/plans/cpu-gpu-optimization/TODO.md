@@ -100,9 +100,10 @@ arithmetic, admitted buffers, queue and completion ownership.
   GGML Vulkan unpacking with the x86 Q8_K correction lanes. Both
   requantizations matched CPU logits and state. llama.cpp 1.1.1 HIP
   assigned all 186 ternary projections to CPU, not ROCm0.
-- [ ] Q5_0/Q5_1: adapt GGML `vecdotq.cuh` high bits. Preserve signed
-  Q5_0 × Q8_0 and the separate Q5_1 × Q8_1 offset chain. Qualify
-  matrix and vector products on the shared path.
+- [x] [Q5_0/Q5_1 on X2](../model-execution/evidence/ROCM_GGUF_Q5_2026-12-14.md):
+  adapted GGML high bits. Signed Q5_0 × Q8_0 and separate Q5_1 × Q8_1
+  offsets in both matrix and vector products. Same-file llama.cpp HIP
+  was faster; Everyday and Standard continuations differed.
 - [ ] Remaining IQ, MXFP4 and explicitly scaled formats. Prioritize
   real consumer mixes; missing variants must refuse before submission.
   Do not make the long tail a prerequisite for Qwen4.

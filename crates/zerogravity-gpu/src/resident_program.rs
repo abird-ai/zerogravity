@@ -1486,18 +1486,13 @@ impl ResidentProgram {
                     "packed resident projection requires Linux HIP gfx1151 wave32".into(),
                 ));
             }
-            // Ternary has no staged dot. Refuse before any upload even on
-            // gfx1151 when the native kernel is unavailable.
-            if matches!(
-                tensor.kind,
-                StoredTensorEncoding::Quantized(QuantScheme::Tq1_0 | QuantScheme::Tq2_0)
-            ) {
+            if crate::quantization::requires_packed_dot(tensor.kind) {
                 #[cfg(all(feature = "hip-source", target_os = "linux"))]
                 if crate::hip::packed_rows::Dot::select(client, tensor.kind).is_some() {
                     continue;
                 }
                 return Err(Error::Unsupported(
-                    "native ternary projection unavailable".into(),
+                    "native packed projection unavailable".into(),
                 ));
             }
         }
@@ -4529,6 +4524,7 @@ mod tests {
                             let factor_bytes = match t.kind {
                                 StoredTensorEncoding::Quantized(
                                     QuantScheme::Q4_1
+                                    | QuantScheme::Q5_1
                                     | QuantScheme::Q2K
                                     | QuantScheme::Q4K
                                     | QuantScheme::Q5K,

@@ -33,6 +33,8 @@ mod tests;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(crate) enum Dot {
+    Q5_0,
+    Q5_1,
     Q8,
     Q4K,
     Q5K,
@@ -47,6 +49,8 @@ impl Dot {
             return None;
         }
         match kind {
+            StoredTensorEncoding::Quantized(QuantScheme::Q5_0) => Some(Self::Q5_0),
+            StoredTensorEncoding::Quantized(QuantScheme::Q5_1) => Some(Self::Q5_1),
             StoredTensorEncoding::Quantized(QuantScheme::Q8_0) => Some(Self::Q8),
             StoredTensorEncoding::Quantized(QuantScheme::Q4K) => Some(Self::Q4K),
             StoredTensorEncoding::Quantized(QuantScheme::Q5K) => Some(Self::Q5K),
@@ -202,6 +206,8 @@ impl CubeKernel for Kernel {
         Some(PrecompiledSource {
             source: format!("#define ZG_COLUMNS {}\n{SOURCE}", self.columns),
             entrypoint_name: match self.dot {
+                Dot::Q5_0 => "zg_q5_0_rows",
+                Dot::Q5_1 => "zg_q5_1_rows",
                 Dot::Q8 => "zg_q8_0_rows",
                 Dot::Q4K => "zg_q4_k_rows",
                 Dot::Q5K => "zg_q5_k_rows",

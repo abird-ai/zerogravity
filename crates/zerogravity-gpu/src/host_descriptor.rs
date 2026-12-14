@@ -400,6 +400,20 @@ mod layout_tests {
         let source = SourceIdentity::for_new_allocation().unwrap();
         for (kind, columns, rows, block_bytes, scale_offset) in [
             (
+                StoredTensorEncoding::Quantized(QuantScheme::Q5_0),
+                32,
+                2,
+                22,
+                0,
+            ),
+            (
+                StoredTensorEncoding::Quantized(QuantScheme::Q5_1),
+                32,
+                2,
+                24,
+                0,
+            ),
+            (
                 StoredTensorEncoding::Quantized(QuantScheme::Tq1_0),
                 256,
                 2,
@@ -498,15 +512,16 @@ mod layout_tests {
                 208,
             ),
         ] {
+            let has_min = matches!(
+                kind,
+                StoredTensorEncoding::Quantized(
+                    QuantScheme::Q5_1 | QuantScheme::Q2K | QuantScheme::Q4K | QuantScheme::Q5K
+                )
+            );
             let mut packed = vec![0u8; block_bytes * rows];
             for block in packed.chunks_exact_mut(block_bytes) {
                 block[scale_offset..scale_offset + 2].copy_from_slice(&0x3800u16.to_le_bytes());
-                if matches!(
-                    kind,
-                    StoredTensorEncoding::Quantized(
-                        QuantScheme::Q2K | QuantScheme::Q4K | QuantScheme::Q5K
-                    )
-                ) {
+                if has_min {
                     block[scale_offset + 2..scale_offset + 4]
                         .copy_from_slice(&0x3400u16.to_le_bytes());
                 }
@@ -532,12 +547,6 @@ mod layout_tests {
             }
             assert_eq!(descriptor.gpu_bytes, bytes.len());
             if crate::quantization::resident_only(kind) {
-                let has_min = matches!(
-                    kind,
-                    StoredTensorEncoding::Quantized(
-                        QuantScheme::Q2K | QuantScheme::Q4K | QuantScheme::Q5K
-                    )
-                );
                 assert_eq!(
                     descriptor.biases(),
                     if has_min { &[0.25, 0.25][..] } else { &[] }
@@ -552,7 +561,12 @@ mod layout_tests {
                 assert_eq!(step.layout.signed_scale, columns == 256);
                 assert_eq!(
                     step.layout.row_status_count(),
-                    if columns == 256 { rows } else { 0 }
+                    match kind {
+                        StoredTensorEncoding::Quantized(
+                            QuantScheme::Q1_0 | QuantScheme::Q2_0 | QuantScheme::Iq4Nl,
+                        ) => 0,
+                        _ => rows,
+                    }
                 );
                 assert_eq!(step.layout.with_bias, has_min);
                 let mut invalid = packed.clone();

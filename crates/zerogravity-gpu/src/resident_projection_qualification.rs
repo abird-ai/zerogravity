@@ -215,14 +215,16 @@ impl ResidentProgram {
                             .checked_sub(1)
                             .ok_or_else(|| failure("missing pack"))?;
                         let prior = &self.plan.nodes()[prev];
+                        let contract = zerogravity_core::numerics::ProjectionContract::Source;
+                        let activation = contract.activation(tensor.kind)?;
                         if prior.inputs != node.inputs
                             || !matches!(
                                 bindings.projections[prev].as_deref(),
                                 Some(PreparedProjection::Packed { .. })
                             )
                             || !matches!(&prior.operation, PlanOperation::Project { tensor: other }
-                                if bindings.tensors[&other.name].layout.is_some_and(|l|
-                                    l.columns == layout.columns && l.signed_scale == layout.signed_scale))
+                                if other.columns == layout.columns
+                                    && contract.activation(other.kind)? == activation)
                         {
                             return Err(failure("incompatible shared activation"));
                         }

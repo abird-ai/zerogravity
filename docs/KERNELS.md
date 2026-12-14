@@ -70,7 +70,7 @@ Q8_1 and Q8_K are activation partners. Q4_K_M is a file mix, not a dot type.
 | Q8_0 × Q8_0 | ◕ | ◔ | ◔ | ◑ |
 | Q4_0 × Q8_0 · signed nibbles | ◑ | ◔ | ◔ | ◑ |
 | Q4_1 × Q8_1 · offset | ◔ | ◔ | ◔ | ◑ |
-| Q5_0 × Q8_0 · Q5_1 × Q8_1 | — | — | — | ◑ |
+| [Q5_0 × Q8_0 · Q5_1 × Q8_1][q5] | ◑ | — | — | ◑ |
 | Q1_0, Q2_0 × Q8_0 · grouped dots | ◑ | — | — | ◑ |
 | Q2_K, Q3_K × Q8_K · minima / high plane | ◑ | — | — | ◑ |
 | Q4_K, Q5_K × Q8_K · affine corrections | ◑ | — | — | ◑ |
@@ -95,10 +95,10 @@ Q8_1 and Q8_K are activation partners. Q4_K_M is a file mix, not a dot type.
 | Independent input rows per projection | ◑ | ◑ | — | — |
 | [Tiled GGUF matrix multiplication · 16/8 prompt positions][matrix] | ◕ | — | — | — |
 
-Native HIP dot4: Q8_0, Q4_K, Q5_K, Q6_K, TQ1_0 and TQ2_0.
+Native HIP dot4: Q5_0, Q5_1, Q8_0, Q4_K, Q5_K, Q6_K, TQ1_0 and TQ2_0.
 Prompt tiles reuse weights across columns but keep the same arithmetic
-as decode, not stock MMQ's Q8_1 activation. CUDA request batches are
-not prompt tiles.
+as decode, not stock MMQ rounding. Only Q5_1 here uses Q8_1.
+CUDA request batches are not prompt tiles.
 [Low-bit trials][low] used requantized files; exact execution does not
 establish text quality.
 FP8 projection checks passed, but full-model outputs differ from PyTorch.
@@ -192,6 +192,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 as throughput. Update the affected row with each kernel or selector change;
 link measurements before raising a rating. Group specializations by operation.
 
+[q5]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_Q5_2026-12-14.md
 [ternary]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_TERNARY_2026-12-14.md
 [matrix]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md
 [position]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_PROMPT_ROWS_2026-12-14.md

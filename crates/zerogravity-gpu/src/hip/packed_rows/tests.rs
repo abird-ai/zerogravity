@@ -15,6 +15,8 @@ fn hip_packed_input_rows() -> Result<()> {
     assert!(!cfg!(debug_assertions), "release only");
     futures_lite::future::block_on(async {
         for scheme in [
+            QuantScheme::Q5_0,
+            QuantScheme::Q5_1,
             QuantScheme::Q8_0,
             QuantScheme::Q4K,
             QuantScheme::Q5K,

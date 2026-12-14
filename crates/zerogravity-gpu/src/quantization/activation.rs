@@ -43,7 +43,7 @@ pub(crate) struct ActivationLayout {
     /// Zero when the dot consumes both sets of scales directly.
     pub composite_count: usize,
     pub signed_scale: bool,
-    /// Second composite per block: Q4_1 offset or affine K minimum factor.
+    /// Second composite per block: Q8_1 partner offset or affine K minimum factor.
     pub with_bias: bool,
     /// Includes parameters, scaled inputs, codes, both status arrays and full
     /// composite output buffers. Excludes resident input/static source buffers.
@@ -86,7 +86,7 @@ impl ActivationLayout {
                 StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Iq4Nl)
             );
         // K and direct kernels index packed bytes, not just block IDs.
-        let stride = if signed_scale || direct {
+        let stride = if signed_scale || direct || super::requires_packed_dot(kind) {
             kind.block().1 as usize
         } else {
             1
@@ -447,7 +447,7 @@ pub(crate) fn sum_products(codes: &[i32], parameters: &mut [f32], #[comptime] bl
 }
 
 /// Launch 6 (small blocks only): read the rounded sum product before F16.
-/// The sum may be infinite for codecs that never consume it; only Q4_1 marks
+/// The sum may be infinite for codecs that never consume it; only Q8_1 marks
 /// that as an error. The authoritative host descriptor likewise ignores the
 /// unused small-block sum when no source bias exists.
 #[cube(launch_unchecked)]
@@ -635,6 +635,12 @@ mod tests {
                 2048,
                 128,
             ),
+            (StoredTensorEncoding::Quantized(QuantScheme::Q5_0), 1024, 16),
+            (
+                StoredTensorEncoding::Quantized(QuantScheme::Q5_1),
+                3584,
+                1024,
+            ),
             (StoredTensorEncoding::Quantized(QuantScheme::Q2K), 1024, 16),
             (
                 StoredTensorEncoding::Quantized(QuantScheme::Q3K),
@@ -668,7 +674,11 @@ mod tests {
                 matches!(
                     kind,
                     StoredTensorEncoding::Quantized(
-                        QuantScheme::Q4_1 | QuantScheme::Q2K | QuantScheme::Q4K | QuantScheme::Q5K
+                        QuantScheme::Q4_1
+                            | QuantScheme::Q5_1
+                            | QuantScheme::Q2K
+                            | QuantScheme::Q4K
+                            | QuantScheme::Q5K
                     )
                 )
             );

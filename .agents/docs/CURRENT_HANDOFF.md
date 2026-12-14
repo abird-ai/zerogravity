@@ -1,7 +1,7 @@
 # ZeroGravity — current handoff
 
-Updated: 14 December 2026 (Singapore). [Native TQ1_0 and TQ2_0](../plans/model-execution/evidence/ROCM_GGUF_TERNARY_2026-12-14.md)
-on X2. Next: extend the packed execution path to Q5_0 and Q5_1.
+Updated: 14 December 2026 (Singapore). [Packed Q5_0 and Q5_1](../plans/model-execution/evidence/ROCM_GGUF_Q5_2026-12-14.md)
+on X2. Next: IQ1/2/3 grids and MXFP4.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -150,10 +150,14 @@ same packed tiles and vector decode. Two different encodings of the same
 ternary values, not published checkpoints. The llama.cpp HIP comparison
 is hybrid: all 186 ternary matrices ran on CPU despite 25/25 offload.
 
-Next: Q5_0/Q5_1. Port GGML `ggml-cuda/vecdotq.cuh` high-bit unpacking,
-not its Q8_1 arithmetic. Match `dot_q5`: Q5_0 uses signed codes × Q8_0;
-Q5_1 uses Q8_1 with the separate offset added after the lane reduction.
-Keep the same source, device, status and completion boundaries.
+[Q5_0/Q5_1](../plans/model-execution/evidence/ROCM_GGUF_Q5_2026-12-14.md)
+share packed dot4 but use distinct Q8_0 and Q8_1 activations. Only
+Q5_1 consumes the half-rounded sum. Check actual activation identity
+before reusing a sibling's prepared blocks.
+
+Next: IQ1/2/3 grids and MXFP4. Adapt GGML vector lookups, not stock
+activation arithmetic. Preserve signed grid corrections, E8M0 scales,
+ordered sums and the same device, status and completion boundaries.
 Qwen4-35B-A3B is the next new model, before Flash-Next. The unrelated
 kernel campaign remains parked.
 
