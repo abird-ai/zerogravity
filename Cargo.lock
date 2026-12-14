@@ -6561,6 +6561,8 @@ dependencies = [
 name = "zerogravity-model-qwen35"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "fancy-regex",
  "libc",
  "regex-automata",
  "schemars",

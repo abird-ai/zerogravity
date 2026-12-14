@@ -104,36 +104,7 @@ pub struct AttentionProposal {
     pub source: SourceIdentity,
 }
 
-/// Split original HF query projection by HEAD, not by two flat halves.
-/// Shape is [query_heads, 2 * head_dim] with [Q,gate] per head.
-pub fn split_interleaved_query_gate(
-    raw: &[f32],
-    query_heads: usize,
-    head_dim: usize,
-) -> Result<(Vec<f32>, Vec<f32>)> {
-    let width = head_dim
-        .checked_mul(2)
-        .ok_or_else(|| Error::Limit("query+gate width overflow".into()))?;
-    if query_heads == 0
-        || head_dim == 0
-        || query_heads.checked_mul(width) != Some(raw.len())
-        || raw.iter().any(|v| !v.is_finite())
-    {
-        return Err(Error::Malformed(
-            "original per-head Q/gate projection geometry".into(),
-        ));
-    }
-    if query_heads * head_dim > 1_048_576 {
-        return Err(Error::Limit("original Qwen query/gate stage budget".into()));
-    }
-    let mut query = Vec::with_capacity(query_heads * head_dim);
-    let mut gate = Vec::with_capacity(query_heads * head_dim);
-    for head in raw.chunks_exact(width) {
-        query.extend_from_slice(&head[..head_dim]);
-        gate.extend_from_slice(&head[head_dim..]);
-    }
-    Ok((query, gate))
-}
+pub use crate::split_interleaved_query_gate;
 
 /// Repeat original Q and K per key head into the wider *value* head domain.
 /// For real Qwen3.8, 16 original keys map to 48 value heads: 0,0,0,

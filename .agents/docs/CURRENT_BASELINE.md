@@ -147,7 +147,11 @@ two-part Q4_0 gather. [QSA](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES
 matched 4,623 GGML Haswell score words on projected controls.
 [Residual stack](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#residual-streams-and-experts):
 13 synthetic tokens with attention/GDN substituted. Normalized routing
-matched all eight GGML selected weights separately. No Qwen4 checkpoint execution.
+matched all eight GGML selected weights separately.
+[Full CPU traversal](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#transactional-text-traversal):
+272 synthetic logits within 1e-5 of the independent control, final
+logits bitwise equal after rollback and retry. Native rank file matched
+the published digest and high-effort prompt. No Qwen4 checkpoint execution.
 
 ## Packed GGUF CPU forward
 

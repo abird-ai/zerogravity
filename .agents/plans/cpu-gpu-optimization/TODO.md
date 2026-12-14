@@ -131,9 +131,12 @@ arithmetic, admitted buffers, queue and completion ownership.
   CPU grouped keys, causal membership and cutoff ties on controls.
 - [x] [Residual streams and experts](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#residual-streams-and-experts):
   synthetic CPU stack, dilated PLE, shared and packed routed experts.
-- [ ] **Qwen4-35B-A3B text first.** Next: source-bound traversal,
-  private GDN / attention state, atomic advancement and token protocol.
-  Verify actual tensor layouts, token IDs and template;
+- [x] [Qwen4 text traversal](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#transactional-text-traversal):
+  private CPU GDN, selected KV, QSA and PLE state with atomic advancement.
+  Synthetic three-block logits; native vocabulary and published prompt separately.
+- [ ] **Qwen4-35B-A3B text first.** Next: authenticated split lookup
+  with a post-gather scalar, distinct from dense or expert scales.
+  Verify actual tensor layouts, token IDs and broader template behavior;
   obtain authorization for new weights. Target [UD-Q4_K_XL, then UD-Q8_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
   for same-file comparisons. Derive geometry, never alias Flash-Next:
   40 layers (30 GDN, 10 sparse attention), 256 routed experts, top 8 plus

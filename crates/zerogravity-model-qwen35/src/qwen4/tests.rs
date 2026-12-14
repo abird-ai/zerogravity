@@ -1,6 +1,8 @@
 //! Small unscaled two-part family, including merged and separate siblings.
 #[cfg(feature = "cpu")]
 mod streams;
+#[cfg(feature = "cpu")]
+mod traversal;
 use super::*;
 use std::sync::{Arc, atomic::AtomicBool};
 use zerogravity_artifacts::{
@@ -22,8 +24,8 @@ const CONFIG:&[u8]=br#"{
  "num_attention_heads":2,"num_key_value_heads":1,"head_dim":16,"rms_norm_eps":0.000001,
  "rope_parameters":{"rope_theta":10000000,"partial_rotary_factor":0.5,"mrope_section":[2,1,1],
  "rope_type":"default","mrope_interleaved":true},
- "linear_conv_kernel_dim":4,"linear_key_head_dim":8,"linear_num_key_heads":1,
- "linear_num_value_heads":2,"linear_value_head_dim":8,"hc_count":2,"hc_lowrank":8,
+ "linear_conv_kernel_dim":4,"linear_key_head_dim":8,"linear_num_key_heads":2,
+ "linear_num_value_heads":4,"linear_value_head_dim":8,"hc_count":2,"hc_lowrank":8,
  "indexer_n_heads":2,"indexer_head_dim":8,"indexer_kv_heads":1,"indexer_budget":8,"indexer_compress_ratio":4,
  "num_experts":4,"num_experts_per_tok":2,"moe_intermediate_size":16,"shared_expert_intermediate_size":16,
  "eos_token_id":9,"ple_layer_ids":[2],"ple_embed_dim":64,"ple_conv_kernel_size":4,
@@ -68,7 +70,11 @@ fn parts() -> [Vec<u8>; 2] {
             _ => {}
         }
         #[cfg(feature = "cpu")]
-        streams::fill(name, &mut payload[offset..offset + bytes]);
+        {
+            let data = &mut payload[offset..offset + bytes];
+            streams::fill(name, data);
+            traversal::fill(name, data);
+        }
         total += 1;
     };
     for (role, dims) in [
@@ -122,14 +128,21 @@ fn parts() -> [Vec<u8>; 2] {
             tensor(&format!("blk.{i}.ffn_gate_inp_shexp.weight"), &[64, 1]);
         }
         if i < 2 {
+            if i == 0 {
+                tensor("blk.0.attn_qkv_gate.weight", &[64, 96]);
+                tensor("blk.0.ssm_beta_alpha.weight", &[64, 8]);
+            } else {
+                tensor("blk.1.attn_qkv.weight", &[64, 64]);
+                tensor("blk.1.attn_gate.weight", &[64, 32]);
+                tensor("blk.1.ssm_beta.weight", &[64, 4]);
+                tensor("blk.1.ssm_alpha.weight", &[64, 4]);
+            }
             for (role, dims) in [
-                ("attn_qkv_gate.weight", &[64, 48][..]),
-                ("ssm_conv1d.weight", &[4, 32]),
-                ("ssm_dt.bias", &[2]),
-                ("ssm_a", &[2]),
-                ("ssm_beta_alpha.weight", &[64, 4]),
+                ("ssm_conv1d.weight", &[4, 64][..]),
+                ("ssm_dt.bias", &[4]),
+                ("ssm_a", &[4]),
                 ("ssm_norm.weight", &[8]),
-                ("ssm_out.weight", &[16, 64]),
+                ("ssm_out.weight", &[32, 64]),
             ] {
                 tensor(&format!("blk.{i}.{role}"), dims);
             }
@@ -154,9 +167,9 @@ fn parts() -> [Vec<u8>; 2] {
         ("attention.value_length", 16),
         ("ssm.conv_kernel", 4),
         ("ssm.state_size", 8),
-        ("ssm.inner_size", 16),
-        ("ssm.group_count", 1),
-        ("ssm.time_step_rank", 2),
+        ("ssm.inner_size", 32),
+        ("ssm.group_count", 2),
+        ("ssm.time_step_rank", 4),
         ("hyper_connection.count", 2),
         ("hyper_connection.low_rank", 8),
         ("attention.indexer.head_count", 2),
@@ -398,6 +411,8 @@ fn authenticated_text_components_are_ordered_and_transactional() {
         check_indexer(&model);
         let baseline = reserved();
         streams::check(&model);
+        assert_eq!(reserved(), baseline);
+        traversal::check(&model);
         assert_eq!(reserved(), baseline);
     }
     let initial = model.initial_history();

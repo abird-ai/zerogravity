@@ -15,7 +15,7 @@ pub use bounds::{TokenizerPlan, constructor_tree_bytes};
 
 const CHAT_TEMPLATE_BYTES: usize = "<|im_start|>user\n<|im_end|>\n<|im_start|>assistant\n".len();
 pub const APPROVED_TOKENIZER_BYTES: u64 = source::BASE.bytes;
-const APPROVED_SPLIT_REGEX: &str = r#"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"#;
+pub(crate) const APPROVED_SPLIT_REGEX: &str = r#"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"#;
 // Keep the exact approved expression referenced in non-test builds as well as
 // descriptor tests, without reparsing 12.8 MiB of JSON in production.
 const _: &str = APPROVED_SPLIT_REGEX;

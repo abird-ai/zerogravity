@@ -40,6 +40,10 @@ pub struct IndexSelection<'a> {
 }
 
 impl IndexSelection<'_> {
+    pub(super) fn len(&self) -> usize {
+        self.groups.len() * self.ratio + self.tail.len()
+    }
+
     /// Absolute KV positions, ascending and unique. The dense case is one range.
     pub fn positions(&self) -> impl Iterator<Item = usize> + '_ {
         self.groups
@@ -205,13 +209,22 @@ impl IndexAttempt<'_> {
 
     /// Advance this private layer only. No session or StateRoot publication.
     pub fn commit(self) -> Result<()> {
+        self.validate()?;
+        self.publish();
+        Ok(())
+    }
+
+    pub(super) fn validate(&self) -> Result<usize> {
         check_cancelled(self.cancelled)?;
         if self.failed || self.next == self.index.position {
             return Err(Error::State("invalid indexer proposal".into()));
         }
+        Ok(self.next)
+    }
+
+    pub(super) fn publish(self) {
         self.index.position = self.next;
         std::mem::swap(&mut self.index.partial, &mut self.index.groups.sum);
-        Ok(())
     }
 }
 

@@ -102,6 +102,10 @@ pub(super) fn bind(header: &Header<'_>, bytes: &[u8]) -> Result<(TextConfig, usi
         || c.attention_bias
         || c.hidden_act != "silu"
         || c.output_gate_type != "sigmoid"
+        || !matches!(
+            header.get("attention.scale"),
+            None | Some(GgufValue::F32(0.0))
+        )
         || !c.norm_topk_prob
         || !matches!(
             header.get("expert_weights_scale"),

@@ -1,7 +1,7 @@
 # Qwen4-35B-A3B text sources · 14 Dec 2026
 
-Public listings, configuration, tokenizer documentation, compatibility
-template and tensor index only. No weight download, remote code execution,
+Public metadata, locally verified tokenizer bytes and synthetic weights.
+No weight download, remote code execution,
 published GGUF header inspection or model qualification. Both listings declare
 Apache-2.0; check auxiliary assets separately.
 
@@ -147,7 +147,76 @@ Apache-2.0; check auxiliary assets separately.
   bits. Strict Clippy and formatting passed. No model-wide publication,
   original weight, GPU or performance claim. Extended sweep pending.
 
-## Text semantics to verify
+## Transactional text traversal
+
+- [TextSource::session](../../../../crates/zerogravity-model-qwen35/src/qwen4/forward.rs)
+  uses the verified host owner for private layer banks, capacity-bounded
+  KV, scratch, gather buffers and untied readout. No implied admission
+  for the declared context. One contiguous unpadded text sequence.
+  FFN, attention and readout use authenticated matrix rows, not expanded
+  weights. No draft, GPU, paged KV, checkpoint or serving grant.
+- [GDN](../../../../crates/zerogravity-model-qwen35/src/qwen4/forward/gdn.rs):
+  llama.cpp 1.1.1 `models/qwen4exp.cpp` concatenates QKV then Z and
+  beta then alpha when merged. `conversion/qwen.py` tiles V heads and
+  output columns, so V head h uses K head h modulo K count, not HF's
+  grouped repeat. Four-tap causal history, SiLU, source two-stage L2,
+  converted negative A and GGML Log1p softplus, value-major FMA update,
+  post-dot scale and gated RMS. No Qwen3.5 default or compatibility change.
+- [Attention](../../../../crates/zerogravity-model-qwen35/src/qwen4/forward/attention.rs):
+  index the same mixed input as Q/K/V. Split Q and gate **per head**,
+  normalize Q/K, rotate at absolute positions. Use chronological selected
+  KV (including any visible tail) with ordered QK, softmax and PV,
+  then sigmoid gate and output projection. Retain unselected history.
+- Only successful rows advance the private stack. Before publication
+  validate the complete residual proposal, each QSA and KV frontier,
+  cancellation and the session root. After that only infallible state
+  switches and one root commit. Dropped proposals cannot expose their
+  KV suffix, pooled keys, convolution, recurrence or ID history.
+- [Synthetic control](../../../../crates/zerogravity-model-qwen35/src/qwen4/tests/traversal.rs):
+  two GDN blocks (merged and separate, 2 K / 4 V), one indexed GQA
+  block (2 Q / 1 KV), Q4_0 PLE and a Q8_0 routed pair. No substitute
+  blocks. Independent CPU PyTorch eager equations plus Transformers
+  5.20.2 `torch_recurrent_gated_delta_rule`, software Q8_0 rounding
+  and earlier-group tie policy. At 12–17 visible tokens the chosen
+  complete groups were 0/2, 0/1, 0/1, 0/1, 0/3, 0/3.
+  Corrected the control's missing stream-1 term in the low-rank mix.
+  All 17 × 16 logits within the synthetic stack's 1e-5 absolute bound;
+  not a model accuracy threshold or an upstream bitwise claim.
+- One 17-token transaction, 7 state-only + 10 after dropped and
+  cancelled divergent attempts, and 17 single steps: identical final
+  logit bits. Checked empty/invalid IDs, context exhaustion, independent
+  sessions, refused host admission and reservations back to baseline,
+  then zero. Private Qwen library: 231 passed, one local-model test
+  ignored; three binding-only controls passed. Strict Clippy with and
+  without CPU passed after boxing the cold indexer and shortening
+  eight test literals without changing their F32 bits. Extended gate deferred.
+
+## Native token protocol
+
+- [Rust tokenizer](../../../../crates/zerogravity-model-qwen35/src/qwen4/tokenize.rs):
+  require independent SHA-256 expectations for original ranks, tokenizer
+  config and generation config. Validate byte coverage, ordered ranks,
+  regex, special IDs, no BOS insertion and both stops. Never interpret
+  user bytes as protocol delimiters. Return token bytes before UTF-8
+  assembly. No compatibility alias, remote Python or template execution.
+- The [published tokenizer notes][tok] identify a shared base vocabulary.
+  Enumerated the approved local Qwen3.5 BPE by rank and reversed its
+  byte alphabet. LF serialization did not match. Base64, space, rank
+  and CRLF reproduced the original [listing][hf] LFS size and SHA-256:
+  248,044 ranks, 4,827,458 bytes,
+  `0962a705e31bbe4a227efd28017240ad97378a5aeb16ea0fa0b818048dda7315`.
+  Only the verified serialization was used. No vocabulary download
+  or implicit model/tokenizer substitution.
+- Pinned original tokenizer config SHA-256
+  `905ca410d792e6ac350c8b3047f49ea51ab5e9a2e83f054226a68cf458112d15`,
+  [generation config][gen]
+  `fd7aeda4b1c5c23c80381ab32a06bde66a1da9a0266a3ae75eff7395c83a09fc`.
+  36/36 published single-user high-effort prompt IDs exact. Separately
+  17,163/17,163 ordinary IDs matched installed tiktoken 0.14.0 on 203
+  Unicode, special-looking and repeated strings. No broader chat, tools,
+  tokenizer serving-memory admission or genuine checkpoint qualification.
+
+## Text semantics and remaining checks
 
 - [Config][config] and indexed roles agree: width 2,048, four residual
   streams with rank 256, 40 trunk blocks. 30 gated delta blocks (16 key,

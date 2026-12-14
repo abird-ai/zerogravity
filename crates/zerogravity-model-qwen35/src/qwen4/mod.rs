@@ -1,17 +1,27 @@
-//! Qwen4 MoE text source and per-layer embedding (PLE), not a generation route.
+//! Source-bound Qwen4 MoE text traversal. No product generation route.
 //! Keep the original configuration separate from the converted GGUF identity.
 mod config;
+#[cfg(feature = "cpu")]
+mod forward;
 #[cfg(feature = "cpu")]
 mod indexer;
 mod lookup;
 #[cfg(feature = "cpu")]
 mod residual;
+#[cfg(feature = "cpu")]
+mod rows;
 mod tensors;
+#[cfg(feature = "text")]
+mod tokenize;
+#[cfg(feature = "text")]
+pub use tokenize::{NativeTokenizer, TokenFile};
 #[cfg(test)]
 mod tests;
 
 use crate::{Error, Result};
 pub use config::{LayerType, TextConfig};
+#[cfg(feature = "cpu")]
+pub use forward::{TextAttempt, TextSession};
 #[cfg(feature = "cpu")]
 pub use indexer::{IndexAttempt, IndexSelection, Indexer};
 pub use lookup::{Lookup, LookupHistory};

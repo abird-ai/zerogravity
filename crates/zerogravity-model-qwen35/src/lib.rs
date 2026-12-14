@@ -287,6 +287,38 @@ struct CachedLayer {
     ffn_dim: usize,
 }
 
+/// Split the Qwen query projection by head, not by two flat halves.
+/// Shape is [query_heads, 2 * head_dim] with [Q,gate] per head.
+#[cfg(feature = "cpu")]
+pub fn split_interleaved_query_gate(
+    raw: &[f32],
+    query_heads: usize,
+    head_dim: usize,
+) -> Result<(Vec<f32>, Vec<f32>)> {
+    let width = head_dim
+        .checked_mul(2)
+        .ok_or_else(|| Error::Limit("query+gate width overflow".into()))?;
+    if query_heads == 0
+        || head_dim == 0
+        || query_heads.checked_mul(width) != Some(raw.len())
+        || raw.iter().any(|v| !v.is_finite())
+    {
+        return Err(Error::Malformed(
+            "original per-head Q/gate projection geometry".into(),
+        ));
+    }
+    if query_heads * head_dim > 1_048_576 {
+        return Err(Error::Limit("original Qwen query/gate stage budget".into()));
+    }
+    let mut query = Vec::with_capacity(query_heads * head_dim);
+    let mut gate = Vec::with_capacity(query_heads * head_dim);
+    for head in raw.chunks_exact(width) {
+        query.extend_from_slice(&head[..head_dim]);
+        gate.extend_from_slice(&head[head_dim..]);
+    }
+    Ok((query, gate))
+}
+
 /// Qwen's source GGUF CPU RMSNorm execution semantics: the input square
 /// is rounded to f32 BEFORE ggml's f64 accumulation, then mean and inverse
 /// square root are each rounded to f32; each subsequent multiply is f32.
@@ -362,6 +394,10 @@ pub fn source_silu(region: SiluRegion<'_>) -> Result<Vec<f32>> {
 #[cfg(feature = "cpu")]
 fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
+}
+#[cfg(feature = "cpu")]
+fn log1p_softplus(x: f32) -> f32 {
+    if x > 20. { x } else { x.exp().ln_1p() }
 }
 #[cfg(feature = "cpu")]
 fn softplus(x: f32) -> f32 {
@@ -952,7 +988,7 @@ impl QwenDenseCpu {
     ) -> Result<GdnCoefficientCompleted> {
         // External coefficient providers have the reference-v1 contract.
         if self.softplus == GgufSoftplus::Log1p {
-            return gdn_coefficients(region, |x| if x > 20. { x } else { x.exp().ln_1p() });
+            return gdn_coefficients(region, log1p_softplus);
         }
         region.validate()?;
         let ready = match &self.kernel {

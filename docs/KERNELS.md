@@ -37,6 +37,7 @@ not full-model parity. [Ordinary GPU GGUF][serve] uses a 512-token context.
 |---|:---:|:---:|:---:|:---:|
 | Verified tensor windows · slice, stage, reuse | ◑ | ◑ | ◑ | ◑ |
 | [Split GGUF][split] · verify files and read shard-local rows | — | — | — | ◑† |
+| [Qwen4 native text][native-q4] · byte ranks and high-effort framing | — | — | — | ◑† |
 | [Qwen4 per-layer embedding][ple] · integer lookup and grouped reads | — | — | — | ◑† |
 | [Qwen4 PLE][streams] · stream gates and dilated convolution | — | — | — | ◑† |
 | BF16 · gather, widen, pack, transpose | ◑ | ◑ | ○† | ◑† |
@@ -123,6 +124,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | [GGUF · ordered FP32 softmax and causal masking][ordered] | ◕ | — | — | — |
 | Grouped heads · compact KV, ordered scores / PV | ◕ | ◑ | — | — |
 | [Qwen4 sparse indexer][qsa] · grouped keys and causal selection | — | — | — | ◑† |
+| [Qwen4 attention][walk] · selected KV, grouped heads and sigmoid gate | — | — | — | ◑† |
 | Direct paged attention · no dense history rebuild | ◑ | ◔ | — | — |
 | [FlashAttention 2 / FlashInfer decode][flash] · optional | — | ○ | — | — |
 | Sliding / shared KV, proportional RoPE, value norm | ○† | ○† | ○† | ◑† |
@@ -131,6 +133,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 |---|:---:|:---:|:---:|:---:|
 | Causal convolution · history, SiLU | ◑ | ◑ | ◔ | ◑ |
 | [GGUF · FP32 convolution and GDN coefficients][ordered] | ◕ | — | — | — |
+| [Qwen4 GDN][walk] · tiled value heads and merged or separate projections | — | — | — | ◑† |
 | Q/K normalization, sigmoid β, softplus, log decay | ◑ | ◑ | ◔ | ◑ |
 | Recurrent dot, residual, fused update, readout | ◑ | ◑ | ◔ | ◑ |
 | [GGUF · fused FP32 recurrence and finite checks][columns] | ● | — | — | — |
@@ -210,6 +213,8 @@ link measurements before raising a rating. Group specializations by operation.
 [ple]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#source-and-lookup-controls
 [qsa]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#causal-indexer
 [streams]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#residual-streams-and-experts
+[walk]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#transactional-text-traversal
+[native-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-token-protocol
 [scaled]: ../.agents/plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md
 [hashes]: ../.agents/plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md
 [grids]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md

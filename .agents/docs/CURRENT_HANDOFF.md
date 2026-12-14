@@ -178,17 +178,20 @@ passed a small Q4_0 family, not genuine weights or staging benchmarks.
 [Causal indexer](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#causal-indexer):
 `TextSource::indexer` stages one contiguous layer. Use
 `IndexSelection::positions` in KV order. Earlier groups win exact
-cutoff ties; PyTorch can differ. No model transaction yet.
+cutoff ties; PyTorch can differ.
 [Residual streams and experts](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#residual-streams-and-experts):
 `TextSource::residuals` binds the trunk. `ResidualAttempt::step` takes
 the per-layer attention/GDN operation and returns the gated readout.
-Next: Qwen4-35B-A3B text traversal and token protocol before Flash-Next.
-Wire private GDN, KV and indexer state to the same attempt as PLE;
-check the whole proposal before advancing any domain. Use
-`project_gguf_matrix` for bounded authenticated rows.
-Use focused checks per implementation turn; one extended sweep at end.
-A scaled per-layer lookup needs a post-gather multiplier, not a dense
-dot. The unrelated kernel campaign stays parked.
+[Text traversal](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#transactional-text-traversal):
+`TextSource::session` binds GDN, selected KV, QSA and PLE under one
+`SessionAuthority`. Commit or drop the complete `TextAttempt`.
+[Native tokenizer](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-token-protocol):
+check all three original files independently. No BOS or compatibility fallback.
+Next: authenticated post-gather scalar for a split PLE table, not a dense
+dot. Keep other unsupported scales closed. Genuine Qwen4 weights still
+require approval; no product route. Finish Qwen4 before Flash-Next.
+Focused checks per implementation turn; one extended sweep at end.
+The unrelated kernel campaign stays parked.
 
 [GGML CPU coverage](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
 24 packed weight types, including all current K and IQ weight dots,

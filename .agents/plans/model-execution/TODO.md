@@ -89,9 +89,13 @@ recurrence and device holds remain in force.
 - [x] [Qwen4 residual streams and experts](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#residual-streams-and-experts):
   grouped RMS, gated injection and readout, dilated PLE and selected
   expert planes plus shared gate. Synthetic residual path only.
+- [x] [Qwen4 text traversal](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#transactional-text-traversal):
+  GDN, selected KV and residual stack under one session root. Synthetic
+  logits and rollback verified. [Native token protocol](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-token-protocol)
+  verified on raw text and one high-effort prompt.
 - [ ] [Next](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  Qwen4 source-bound traversal, GDN, causal selected KV, all-domain
-  transactions and token protocol. Verify genuine directories separately.
+  bind a split lookup's optional post-gather scalar. Verify genuine
+  directories, model state, continuations and admission separately.
   No new weights without approval.
   Consolidate extended checks and benchmarks at end.
 

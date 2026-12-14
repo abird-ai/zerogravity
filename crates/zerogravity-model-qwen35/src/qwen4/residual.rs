@@ -5,18 +5,12 @@ mod experts;
 mod ple;
 
 use super::{
-    Error, Lookup, LookupHistory, Result, TextConfig, TextSource, VerifiedTensorSource,
-    check_cancelled,
+    Error, Lookup, LookupHistory, Result, TextConfig, TextSource, check_cancelled, rows::Rows,
 };
 use experts::Experts;
 use ple::Ple;
 use std::sync::atomic::AtomicBool;
-use zerogravity_artifacts::{
-    codecs::dequantize,
-    source_weights::{GatheredRows, VerifiedMatrix, WindowWorkspace},
-};
-use zerogravity_core::accelerator::program::MatrixAxes;
-use zerogravity_cpu::source::project_gguf_matrix;
+use zerogravity_artifacts::source_weights::{GatheredRows, VerifiedMatrix, WindowWorkspace};
 
 pub struct ResidualStack<'m> {
     model: &'m TextSource,
@@ -44,35 +38,6 @@ pub struct ResidualAttempt<'a, 'm> {
     lookup: Lookup,
     row: usize,
     failed: bool,
-}
-
-struct Rows<'m, 'a> {
-    source: &'m VerifiedTensorSource,
-    cancelled: &'a AtomicBool,
-}
-
-impl Rows<'_, '_> {
-    fn matrix(&self, role: &str) -> Result<VerifiedMatrix> {
-        self.source
-            .matrix(&format!("{role}.weight"), MatrixAxes::InputOutput)
-    }
-
-    // Cold, small scalar operands only. Grouped gamma is already 1 + w in GGUF.
-    fn parameter(&self, role: &str) -> Result<Vec<f32>> {
-        let name = format!("{role}.weight");
-        let info = self.source.tensor_info(&name)?;
-        let param = self.source.dense_parameter(&name, &info.shape)?;
-        let window =
-            self.source
-                .read_parameter_cancellable(&param, 0..param.elements(), self.cancelled)?;
-        let values = dequantize(info.kind, window.as_slice(), param.elements())?;
-        finite(&values)?;
-        Ok(values)
-    }
-
-    fn project(&self, matrix: &VerifiedMatrix, input: &[f32]) -> Result<Vec<f32>> {
-        project_gguf_matrix(self.source, matrix, input, self.cancelled)
-    }
 }
 
 impl TextSource {
@@ -224,15 +189,24 @@ impl ResidualAttempt<'_, '_> {
 
     /// Accept only a complete chunk. This is not StateRoot publication.
     pub fn commit(self) -> Result<()> {
+        self.validate()?;
+        self.publish();
+        Ok(())
+    }
+
+    pub(super) fn validate(&self) -> Result<u64> {
         check_cancelled(self.cancelled)?;
-        let next = self.lookup.next_history();
-        let stack = self.stack;
-        if self.failed || stack.position() + self.row as u64 != next.position() {
+        let next = self.lookup.next_history().position();
+        if self.failed || self.stack.position() + self.row as u64 != next {
             return Err(Error::State("incomplete Qwen4 residual proposal".into()));
         }
-        stack.history = next;
+        Ok(next)
+    }
+
+    pub(super) fn publish(self) {
+        let stack = self.stack;
+        stack.history = self.lookup.next_history();
         std::mem::swap(&mut stack.committed, &mut stack.draft);
-        Ok(())
     }
 }
 
