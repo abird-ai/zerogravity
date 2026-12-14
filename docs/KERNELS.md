@@ -36,6 +36,7 @@ not full-model parity. [Ordinary GPU GGUF][serve] uses a 512-token context.
 | Kernel family / optimization | ROCm | CUDA | Vulkan | CPU |
 |---|:---:|:---:|:---:|:---:|
 | Verified tensor windows · slice, stage, reuse | ◑ | ◑ | ◑ | ◑ |
+| [Split GGUF][split] · verify files and read shard-local rows | — | — | — | ◑† |
 | BF16 · gather, widen, pack, transpose | ◑ | ◑ | ○† | ◑† |
 | [GGUF embedding][embed] · Q8_0 / Q6_K row decode | ◑ | ◔ | ◔ | ◑ |
 | Tied embedding / output weights · reuse backing | ◑ | ◑ | ◔ | ◑ |
@@ -200,6 +201,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 as throughput. Update the affected row with each kernel or selector change;
 link measurements before raising a rating. Group specializations by operation.
 
+[split]: ../.agents/plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md
 [scaled]: ../.agents/plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md
 [hashes]: ../.agents/plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md
 [grids]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md

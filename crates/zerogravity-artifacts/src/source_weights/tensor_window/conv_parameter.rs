@@ -4,6 +4,11 @@ impl VerifiedTensorSource {
     /// Original rank3 metadata and raw elements, without model eligibility.
     /// `parameter()` remains rank1-only; no synthetic flattened tensor exists.
     pub fn conv4_parameter(&self, name: &str) -> Result<VerifiedParameter> {
+        if self.matrix_axes() != MatrixAxes::OutputInput {
+            return Err(Error::Unsupported(
+                "conv4 parameter requires SafeTensors axes".into(),
+            ));
+        }
         let location = self
             .0
             .tensors

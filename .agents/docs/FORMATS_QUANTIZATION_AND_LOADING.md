@@ -50,11 +50,23 @@ Format parsers need:
 - support for mapped read-only weights when safe;
 - clear error for uncommon tensor types rather than fallback to reinterpretation.
 
-For [split GGUF sources](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md),
-keep offsets relative to the owning shard's data section. Validate
-the complete family and issue one identity over its ordered members.
-Filename closure alone does not admit execution. Keep single-file
-consumers from accepting individual parts of a split source.
+[Split GGUF windows](../plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md):
+`SnapshotDescriptorLease::prepare_split_gguf_windows` requires one
+complete family of weight entries. Its manifest digest commits to the
+revision, ordered paths, sizes, roles and hashes. Opening authenticates
+the pinned files, checks the directories and issues one source identity.
+
+- One-based filenames, zero-based `split.no` (u16), part count
+  `split.count` (u16), global `split.tensors.count` (i32).
+  First part supplies architecture;
+  later parts may omit it. Active parts cannot load alone. A complete
+  GGML merge with zero count remains a single file.
+- Keep each offset relative to its own data section until resolved to
+  a file-local extent. GGUF matrices use `[input, output]`, with expert
+  planes on the last axis. No synthetic SafeTensors index or concatenation.
+- Use explicit source, metadata and staging budgets. The 4 GiB direct
+  limit is unchanged. Split windows reject external scales; filename
+  closure and source access alone do not admit model execution.
 
 ## 4. Safetensors / HF
 

@@ -52,6 +52,14 @@ impl TensorInfo {
     }
 }
 
+/// Active GGUF split, not the zero-count marker left by a merge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GgufSplit {
+    pub ordinal: u16,
+    pub count: u16,
+    pub total_tensors: usize,
+}
+
 #[derive(Debug)]
 pub struct ArtifactInfo {
     pub format: ArtifactFormat,
@@ -59,6 +67,7 @@ pub struct ArtifactInfo {
     pub tensors: Vec<TensorInfo>,
     /// Only bounded high-value metadata is surfaced during Phase 1.
     pub architecture: Option<String>,
+    pub gguf_split: Option<GgufSplit>,
 }
 
 pub struct Artifact {
@@ -432,6 +441,7 @@ pub fn parse_safetensors<R: Read + Seek>(reader: &mut R, file_len: u64) -> Resul
         file_len,
         tensors,
         architecture: None,
+        gguf_split: None,
     })
 }
 
@@ -505,7 +515,7 @@ impl<R: Read + Seek> GgufReader<'_, R> {
         }
         self.skip(n)
     }
-    fn metadata_value(&mut self, ty: u32, depth: u8, capture: bool) -> Result<Option<String>> {
+    fn skip_metadata_value(&mut self, ty: u32, depth: u8) -> Result<()> {
         if depth > 4 {
             return Err(Error::Limit("GGUF nested arrays too deep".into()));
         }
@@ -515,25 +525,12 @@ impl<R: Read + Seek> GgufReader<'_, R> {
                 if ty == 7 && n > 1 {
                     return Err(Error::Malformed("invalid GGUF bool".into()));
                 }
-                Ok(capture.then(|| n.to_string()))
+                Ok(())
             }
-            2 | 3 => {
-                let v = u16::from_le_bytes(self.take()?);
-                Ok(capture.then(|| v.to_string()))
-            }
-            4..=6 => {
-                let v = self.u32()?;
-                Ok(capture.then(|| v.to_string()))
-            }
-            10..=12 => {
-                let v = self.u64()?;
-                Ok(capture.then(|| v.to_string()))
-            }
-            8 if capture => Ok(Some(self.string(MAX_STRING)?)),
-            8 => {
-                self.skip_string()?;
-                Ok(None)
-            }
+            2 | 3 => self.skip(2),
+            4..=6 => self.skip(4),
+            10..=12 => self.skip(8),
+            8 => self.skip_string(),
             9 => {
                 let element_ty = self.u32()?;
                 let count = self.u64()?;
@@ -554,10 +551,10 @@ impl<R: Read + Seek> GgufReader<'_, R> {
                     )?;
                 } else {
                     for _ in 0..count {
-                        self.metadata_value(element_ty, depth + 1, false)?;
+                        self.skip_metadata_value(element_ty, depth + 1)?;
                     }
                 }
-                Ok(None)
+                Ok(())
             }
             _ => Err(Error::Unsupported(format!("GGUF metadata value type {ty}"))),
         }
@@ -571,6 +568,18 @@ fn align_up(n: u64, alignment: u64) -> Result<u64> {
 }
 
 pub fn parse_gguf<R: Read + Seek>(reader: &mut R, file_len: u64) -> Result<ArtifactInfo> {
+    let mut budget = u64::MAX;
+    parse_gguf_bounded(reader, file_len, MAX_TENSORS, &mut budget)
+}
+
+/// Split readers additionally bound aggregate retained directory storage.
+/// Tokenizer arrays are skipped in place, not copied into the directory.
+pub(crate) fn parse_gguf_bounded<R: Read + Seek>(
+    reader: &mut R,
+    file_len: u64,
+    max_tensors: usize,
+    budget: &mut u64,
+) -> Result<ArtifactInfo> {
     reader.seek(SeekFrom::Start(0))?;
     let mut r = GgufReader {
         r: reader,
@@ -586,9 +595,15 @@ pub fn parse_gguf<R: Read + Seek>(reader: &mut R, file_len: u64) -> Result<Artif
     }
     let n = r.u64()?;
     let m = r.u64()?;
-    if n > MAX_TENSORS as u64 || m > MAX_TENSORS as u64 {
+    if n > max_tensors.min(MAX_TENSORS) as u64 || m > MAX_TENSORS as u64 {
         return Err(Error::Limit("GGUF tensor/metadata count too large".into()));
     }
+    // TensorInfo, bounded names/axes, duplicate/range checks and final
+    // map nodes. Charge variable metadata key and architecture bytes below.
+    *budget = budget
+        .checked_sub(n * 1024 + m * 128)
+        .ok_or_else(|| Error::Limit("GGUF directory metadata budget".into()))?;
+    let (mut ordinal, mut count, mut total) = (None, None, None);
     let mut align = 32u64;
     let mut architecture = None;
     let mut keys = HashSet::new();
@@ -596,7 +611,8 @@ pub fn parse_gguf<R: Read + Seek>(reader: &mut R, file_len: u64) -> Result<Artif
         if r.pos()? > MAX_METADATA {
             return Err(Error::Limit("GGUF metadata exceeds 128 MiB".into()));
         }
-        let key = r.string(MAX_NAME as u64)?;
+        let key = r.string((*budget).min(MAX_NAME as u64))?;
+        *budget -= key.len() as u64;
         if key.is_empty() || !keys.insert(key.clone()) {
             return Err(Error::Malformed(
                 "empty or duplicate GGUF metadata key".into(),
@@ -608,14 +624,20 @@ pub fn parse_gguf<R: Read + Seek>(reader: &mut R, file_len: u64) -> Result<Artif
             ));
         }
         let ty = r.u32()?;
-        let capture = key == "general.architecture" || key == "general.alignment";
-        let value = r.metadata_value(ty, 0, capture)?;
         match key.as_str() {
+            "split.no" if ty == 2 => ordinal = Some(u16::from_le_bytes(r.take()?)),
+            "split.count" if ty == 2 => count = Some(u16::from_le_bytes(r.take()?)),
+            "split.tensors.count" if ty == 5 => total = Some(i32::from_le_bytes(r.take()?)),
+            "split.no" | "split.count" | "split.tensors.count" => {
+                return Err(Error::Malformed("GGUF split metadata type".into()));
+            }
             "general.architecture" => {
                 if ty != 8 {
                     return Err(Error::Malformed("GGUF architecture is not string".into()));
                 }
-                architecture = value;
+                let name = r.string((*budget).min(MAX_STRING))?;
+                *budget -= name.len() as u64;
+                architecture = Some(name);
             }
             "general.alignment" => {
                 if ty != 4 && ty != 10 {
@@ -623,19 +645,34 @@ pub fn parse_gguf<R: Read + Seek>(reader: &mut R, file_len: u64) -> Result<Artif
                         "GGUF alignment is not unsigned integer".into(),
                     ));
                 }
-                align = value
-                    .ok_or_else(|| Error::Malformed("GGUF missing alignment".into()))?
-                    .parse()
-                    .map_err(|_| Error::Malformed("GGUF bad alignment".into()))?;
+                align = if ty == 4 {
+                    u64::from(r.u32()?)
+                } else {
+                    r.u64()?
+                };
                 if !(8..=4096).contains(&align) || !align.is_power_of_two() {
                     return Err(Error::Malformed(
                         "GGUF alignment must be power of two 8..4096".into(),
                     ));
                 }
             }
-            _ => {}
+            _ => r.skip_metadata_value(ty, 0)?,
         }
     }
+    let gguf_split = match (ordinal, count, total) {
+        (None, None, None) => None,
+        (Some(0), Some(0 | 1), Some(t)) if i64::from(t) == n as i64 => None,
+        (Some(ordinal), Some(count), Some(t))
+            if count > 1 && ordinal < count && t > 0 && i64::from(t) >= n as i64 =>
+        {
+            Some(GgufSplit {
+                ordinal,
+                count,
+                total_tensors: t as usize,
+            })
+        }
+        _ => return Err(Error::Malformed("inconsistent GGUF split metadata".into())),
+    };
     let mut tensors = Vec::with_capacity(n as usize);
     let mut names = HashSet::new();
     for _ in 0..n {
@@ -707,6 +744,7 @@ pub fn parse_gguf<R: Read + Seek>(reader: &mut R, file_len: u64) -> Result<Artif
         file_len,
         tensors,
         architecture,
+        gguf_split,
     })
 }
 

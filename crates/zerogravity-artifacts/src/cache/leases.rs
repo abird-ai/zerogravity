@@ -26,6 +26,7 @@ pub struct SnapshotLease {
 /// authentication.
 #[derive(Debug)]
 pub struct SnapshotDescriptorLease {
+    pub(crate) manifest_sha256: String,
     pub(crate) manifest: Manifest,
     pub(crate) files: BTreeMap<String, File>,
 }

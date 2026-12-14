@@ -1135,7 +1135,11 @@ impl CacheStore {
             files.insert(entry.path().to_string(), file);
         }
         check_cancel(cancel)?;
-        Ok(SnapshotDescriptorLease { manifest, files })
+        Ok(SnapshotDescriptorLease {
+            manifest_sha256: digest.to_owned(),
+            manifest,
+            files,
+        })
     }
 
     /// Cooperative cancellation between bounded object reads. Filesystem calls,

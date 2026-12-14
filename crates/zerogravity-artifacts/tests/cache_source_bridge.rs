@@ -58,11 +58,11 @@ impl Drop for Fixture {
 fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
+fn string(output: &mut Vec<u8>, value: &str) {
+    output.extend((value.len() as u64).to_le_bytes());
+    output.extend(value.as_bytes());
+}
 fn gguf(name: &str, values: [f32; 2]) -> Vec<u8> {
-    fn string(output: &mut Vec<u8>, value: &str) {
-        output.extend((value.len() as u64).to_le_bytes());
-        output.extend(value.as_bytes());
-    }
     let mut bytes = b"GGUF".to_vec();
     bytes.extend(3u32.to_le_bytes());
     bytes.extend(1u64.to_le_bytes());
@@ -120,6 +120,13 @@ fn publish_named(
         (CONFIG, CONFIG_BYTES, FileRole::Config),
         (TOKENIZER, TOKENIZER_BYTES, FileRole::Tokenizer),
     ];
+    publish_files(store, files)
+}
+
+fn publish_files<const N: usize>(
+    store: &CacheStore,
+    files: [(&str, &[u8], FileRole); N],
+) -> (String, SnapshotLease) {
     let manifest = Manifest::new(
         ManifestSource::new("local", "synthetic-original", "immutable-v1").unwrap(),
         files
@@ -143,6 +150,189 @@ fn publish_named(
         CommitOutcome::Durable(_)
     ));
     (digest, store.resolve_ref("source").unwrap())
+}
+
+mod split {
+    use super::*;
+    use zerogravity_artifacts::source_weights::WindowOpenLimits;
+    use zerogravity_core::accelerator::program::MatrixAxes::{InputOutput, OutputInput};
+
+    const A: &str = "family/model-00001-of-00002.gguf";
+    const B: &str = "family/model-00002-of-00002.gguf";
+    fn part(index: u16, name: &str, total: i32) -> Vec<u8> {
+        let mut b = b"GGUF".to_vec();
+        b.extend(3u32.to_le_bytes());
+        b.extend(1u64.to_le_bytes());
+        b.extend((3 + u64::from(index == 0)).to_le_bytes());
+        if index == 0 {
+            string(&mut b, "general.architecture");
+            b.extend(8u32.to_le_bytes());
+            string(&mut b, "fixture");
+        }
+        for (key, value) in [("split.no", index), ("split.count", 2)] {
+            string(&mut b, key);
+            b.extend(2u32.to_le_bytes());
+            b.extend(value.to_le_bytes());
+        }
+        string(&mut b, "split.tensors.count");
+        b.extend(5u32.to_le_bytes());
+        b.extend(total.to_le_bytes());
+        string(&mut b, name);
+        let mut shape = vec![32u64, 2];
+        if index != 0 {
+            shape.push(3);
+        }
+        b.extend((shape.len() as u32).to_le_bytes());
+        b.extend(shape.iter().flat_map(|d| d.to_le_bytes()));
+        b.extend(8u32.to_le_bytes()); // Q8_0
+        b.extend(0u64.to_le_bytes()); // both local to their own data section
+        b.resize(b.len().next_multiple_of(32), 0);
+        for row in 0..(if index == 0 { 2 } else { 6 }) {
+            b.extend(0x3c00u16.to_le_bytes());
+            b.extend([row + 10 * index as u8; 32]);
+        }
+        b
+    }
+    #[test]
+    fn merged_marker_requires_a_complete_directory_and_exact_types() {
+        use zerogravity_artifacts::artifact::parse_gguf;
+        let mut merged = part(0, "matrix.weight", 1);
+        let parse = |b: &[u8]| parse_gguf(&mut std::io::Cursor::new(b), b.len() as u64);
+        let key = b"split.count";
+        let ty = merged.windows(key.len()).position(|w| w == key).unwrap() + key.len();
+        merged[ty + 4] = 0; // llama-gguf-split --merge retains ordinal and total
+        SourceWeights::validate_gguf_info(&parse(&merged).unwrap()).unwrap();
+        merged[ty] = 3; // int16 is not uint16
+        assert!(parse(&merged).is_err());
+        let mut partial = part(0, "matrix.weight", 2);
+        partial[ty + 4] = 0;
+        assert!(parse(&partial).is_err());
+    }
+
+    fn host() -> TransferAdmission {
+        let resource = PhysicalDeviceKey::new("host", "split").unwrap();
+        let arbiter = ResourceArbiter::new();
+        arbiter.register(resource.clone(), 32 << 20).unwrap();
+        TransferAdmission {
+            arbiter,
+            resource,
+            owner: ResourceOwner::new("fixture", "split").unwrap(),
+        }
+    }
+    fn limits() -> WindowOpenLimits {
+        WindowOpenLimits {
+            max_metadata_bytes: 16 << 20,
+            scan_chunk_bytes: 64,
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn verified_rows_and_experts_retain_their_actual_shard() {
+        let fixture = Fixture::new();
+        let store = fixture.open();
+        let a = part(0, "matrix.weight", 2);
+        let b = part(1, "experts.weight", 2);
+        let (id, lease) = publish_files(
+            &store,
+            [(B, &b, FileRole::Weights), (A, &a, FileRole::Weights)],
+        );
+        let h = host();
+        let reserved = || h.arbiter.snapshot(&h.resource).unwrap().reserved;
+        assert!(lease.source_weights(A, &h).is_err());
+        drop(lease);
+        let snapshot = store.open_snapshot_descriptors(&id).unwrap();
+        let plan = || snapshot.prepare_split_gguf_windows(limits(), &h).unwrap();
+        assert!(plan().open_cancellable(&AtomicBool::new(true)).is_err());
+        assert_eq!(reserved(), 0);
+        let source = plan().open().unwrap();
+        drop(snapshot);
+        assert_eq!(source.gguf_architecture(), Some("fixture"));
+        assert_eq!(source.verified_shard_index_sha256(), id);
+        assert_eq!(source.source_bytes(), (a.len() + b.len()) as u64);
+        assert!(source.matrix("matrix.weight", OutputInput).is_err());
+        let matrix = source.matrix("matrix.weight", InputOutput).unwrap();
+        assert_eq!((matrix.columns(), matrix.rows()), (32, 2));
+        let row = source.read_rows(&matrix, 1..2).unwrap();
+        assert_eq!(row.as_slice(), &a[a.len() - 34..]);
+        assert_eq!(row.shard_sha256(), hash(&a));
+        let expert = source.expert_matrix("experts.weight", 2).unwrap();
+        assert_eq!(expert.axes(), InputOutput);
+        assert!(source.expert_matrix("experts.weight", 3).is_err());
+        assert!(source.read_rows(&expert, 1..3).is_err());
+        let window = source
+            .read_rows_reusing(&expert, 0..2, None, Some(row))
+            .unwrap();
+        window.require_rows(&expert, 0..2).unwrap();
+        assert_eq!(window.as_slice(), &b[b.len() - 68..]);
+        assert_eq!(window.shard_sha256(), hash(&b));
+        // A valid directory is not proof of an unchanged payload.
+        let mut changed = b.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        fs::write(
+            fixture.root.join(format!("blobs/sha256/{}", hash(&b))),
+            changed,
+        )
+        .unwrap();
+        assert!(source.read_rows(&expert, 1..2).is_err());
+        assert_eq!(window.as_slice(), &b[b.len() - 68..]);
+        let witness = source.weak_owner();
+        drop((source, matrix, expert));
+        assert!(witness.retained());
+        assert!(reserved() >= limits().max_metadata_bytes);
+        drop(window);
+        assert!(!witness.retained());
+        let snapshot = store.open_snapshot_descriptors(&id).unwrap();
+        assert!(
+            snapshot
+                .prepare_split_gguf_windows(limits(), &h)
+                .unwrap()
+                .open()
+                .is_err()
+        );
+        assert_eq!(reserved(), 0);
+    }
+
+    #[test]
+    fn verified_parts_must_close_one_consistent_unscaled_directory() {
+        let fixture = Fixture::new();
+        let store = fixture.open();
+        let h = host();
+        let a = part(0, "first.weight", 2);
+        let (id, _) = publish_files(&store, [(A, &a, FileRole::Weights)]);
+        assert!(
+            store
+                .open_snapshot_descriptors(&id)
+                .unwrap()
+                .prepare_split_gguf_windows(limits(), &h)
+                .is_err()
+        );
+        let mut truncated = part(1, "second.weight", 2);
+        truncated.pop();
+        for (path, b) in [
+            (B, truncated),
+            (
+                "different/model-00002-of-00002.gguf",
+                part(1, "second.weight", 2),
+            ),
+            (B, part(0, "second.weight", 2)),
+            (B, part(1, "first.weight", 2)),
+            (B, part(1, "second.weight", 3)),
+            (B, part(1, "first.scale", 2)),
+        ] {
+            let (id, _) = publish_files(
+                &store,
+                [(A, &a, FileRole::Weights), (path, &b, FileRole::Weights)],
+            );
+            let snapshot = store.open_snapshot_descriptors(&id).unwrap();
+            assert!(
+                snapshot
+                    .prepare_split_gguf_windows(limits(), &h)
+                    .and_then(|p| p.open())
+                    .is_err()
+            );
+            assert_eq!(h.arbiter.snapshot(&h.resource).unwrap().reserved, 0);
+        }
+    }
 }
 
 #[test]

@@ -133,6 +133,14 @@ median 248.489→114.006 ms; exact logits and 42 final domains vs
 unoptimized BF16. Full-model PyTorch differences remain. No CLI,
 serving, longer-context or device result.
 
+## Split GGUF source access
+
+[Verified windows](../plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md):
+320 tensors, 800,881,920 bytes matched the approved Qwen3.5 0.8B Q8_0
+original and upstream merge. A separate synthetic 11.52 GB lookup
+member passed 262/262 reads. Both controls: 32 MiB reader budget,
+zero retained after drop. No scaled family or model execution grant.
+
 ## Packed GGUF CPU forward
 
 [External scales](../plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md):

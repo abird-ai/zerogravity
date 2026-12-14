@@ -1,4 +1,4 @@
-//! Owned verified original-index windows; deliberately not a TensorSource.
+//! Authenticated file windows; deliberately not a TensorSource.
 //! No model permit, borrowed cache slice, GPU readiness or StateRoot publisher.
 use super::SourceWeights;
 use crate::artifact::{TensorInfo, parse_safetensors};
@@ -23,6 +23,7 @@ const METADATA_BASE: u64 = 8 * 1024 * 1024;
 const MAX_METADATA: u64 = 128 * 1024 * 1024;
 mod backend_workspace;
 mod cache;
+mod gguf;
 pub use cache::WindowCacheStats;
 
 #[derive(Clone, Copy, Debug)]
@@ -47,12 +48,24 @@ impl Default for WindowOpenLimits {
     }
 }
 
+struct WindowInput {
+    basename: String,
+    file: std::fs::File,
+    bytes: u64,
+    sha256: String,
+}
+
+enum Directory {
+    Safetensors(SafetensorsIndex),
+    SplitGguf(gguf::Family),
+}
+
 #[must_use]
 pub struct VerifiedWindowPlan {
-    index: SafetensorsIndex,
+    directory: Directory,
     index_sha256: String,
     bundle_sha256: String,
-    shards: Vec<ExpectedSourceShard>,
+    shards: Vec<WindowInput>,
     limits: WindowOpenLimits,
     metadata_baseline: u64,
     source_bytes: u64,
@@ -73,6 +86,7 @@ struct TensorLocation {
 }
 struct SourceOwner {
     identity: SourceIdentity,
+    gguf_architecture: Option<String>,
     index_sha256: String,
     bundle_sha256: String,
     source_bytes: u64,
@@ -111,7 +125,7 @@ impl SourceOwnerWitness {
     }
 }
 
-/// Exact matrix geometry from authenticated original Safetensors headers.
+/// Exact matrix geometry from authenticated original headers.
 /// A descriptor cannot be rebound to another source, name, codec or axes.
 #[derive(Clone)]
 pub struct VerifiedMatrix {
@@ -150,16 +164,14 @@ pub struct ParameterWindow {
     parameter: VerifiedParameter,
 }
 
-impl SourceWeights {
-    /// Authenticate the original index and reserve bounded host metadata.
-    /// This alternative leaves complete owned-source and 4GiB APIs unchanged.
-    pub fn prepare_verified_windows(
-        index_json: &[u8],
-        expected_index_sha256: &str,
-        shards: Vec<ExpectedSourceShard>,
-        limits: WindowOpenLimits,
+impl WindowOpenLimits {
+    fn admit(
+        self,
+        sizes: impl ExactSizeIterator<Item = u64>,
+        carried: u64,
+        index_bytes: usize,
         admission: &TransferAdmission,
-    ) -> Result<VerifiedWindowPlan> {
+    ) -> Result<(u64, u64, GlobalResourceLease)> {
         if admission.resource.backend != "host"
             || [
                 &admission.resource.backend,
@@ -174,43 +186,28 @@ impl SourceWeights {
                 "tensor windows require an existing host resource domain/owner".into(),
             ));
         }
-        if limits.max_source_bytes == 0
-            || limits.max_metadata_bytes == 0
-            || limits.max_metadata_bytes > MAX_METADATA
-            || limits.max_shards == 0
-            || limits.max_shards > 64
-            || limits.max_tensors == 0
-            || limits.max_tensors > 200_000
-            || shards.is_empty()
-            || shards.len() > limits.max_shards
-            || index_json.len() > 8 * 1024 * 1024
+        if self.max_source_bytes == 0
+            || self.max_metadata_bytes == 0
+            || self.max_metadata_bytes > MAX_METADATA
+            || self.max_shards == 0
+            || self.max_shards > 64
+            || self.max_tensors == 0
+            || self.max_tensors > 200_000
+            || sizes.len() == 0
+            || sizes.len() > self.max_shards
         {
             return Err(Error::Limit("verified window source limits".into()));
         }
-        crate::cache::paths::validate_digest(expected_index_sha256)?;
-        if format!("{:x}", Sha256::digest(index_json)) != expected_index_sha256 {
-            return Err(Error::Malformed(
-                "original window index SHA256 mismatch".into(),
-            ));
-        }
         let mut source_bytes = 0u64;
-        let mut carried = 0u64;
         let mut chunk_count = 0u64;
-        for shard in &shards {
-            let (_, bytes, _) = shard.binding();
+        for bytes in sizes {
             source_bytes = source_bytes
                 .checked_add(bytes)
                 .ok_or_else(|| Error::Limit("window source byte sum overflow".into()))?;
             chunk_count = chunk_count
-                .checked_add(ExtentSource::scan_chunk_count(bytes, limits.scan_chunk_bytes)? as u64)
+                .checked_add(ExtentSource::scan_chunk_count(bytes, self.scan_chunk_bytes)? as u64)
                 .ok_or_else(|| Error::Limit("window source chunk sum overflow".into()))?;
-            carried = carried
-                .checked_add(shard.carried_metadata_bytes()?)
-                .ok_or_else(|| Error::Limit("window carried metadata overflow".into()))?;
         }
-        let shard_vector_bytes = (shards.capacity() as u64)
-            .checked_mul(std::mem::size_of::<ExpectedSourceShard>() as u64)
-            .ok_or_else(|| Error::Limit("owned shard vector capacity overflow".into()))?;
         // The retained admission clone and its ledger owner/key labels are
         // bounded metadata; borrowed admission inputs remain caller-owned.
         let admission_labels = [
@@ -224,13 +221,12 @@ impl SourceWeights {
         .sum::<u64>()
             * 4;
         let metadata_baseline = METADATA_BASE
-            .checked_add(index_json.len() as u64 * 16)
+            .checked_add(index_bytes as u64 * 16)
             .and_then(|n| n.checked_add(chunk_count * 512))
             .and_then(|n| n.checked_add(carried))
-            .and_then(|n| n.checked_add(shard_vector_bytes))
             .and_then(|n| n.checked_add(admission_labels))
             .ok_or_else(|| Error::Limit("window metadata envelope overflow".into()))?;
-        if source_bytes > limits.max_source_bytes || metadata_baseline > limits.max_metadata_bytes {
+        if source_bytes > self.max_source_bytes || metadata_baseline > self.max_metadata_bytes {
             return Err(Error::Limit(
                 "source or retained metadata exceeds window budget".into(),
             ));
@@ -241,8 +237,45 @@ impl SourceWeights {
             admission.owner.clone(),
             &[AllocationRequest {
                 kind: AllocationClass::Scratch,
-                bytes: limits.max_metadata_bytes,
+                bytes: self.max_metadata_bytes,
             }],
+        )?;
+        Ok((source_bytes, metadata_baseline, metadata))
+    }
+}
+
+impl SourceWeights {
+    /// Authenticate the original index and reserve bounded host metadata.
+    /// This alternative leaves complete owned-source and 4GiB APIs unchanged.
+    pub fn prepare_verified_windows(
+        index_json: &[u8],
+        expected_index_sha256: &str,
+        shards: Vec<ExpectedSourceShard>,
+        limits: WindowOpenLimits,
+        admission: &TransferAdmission,
+    ) -> Result<VerifiedWindowPlan> {
+        if index_json.len() > 8 * 1024 * 1024 || shards.len() > 64 {
+            return Err(Error::Limit("verified window source limits".into()));
+        }
+        crate::cache::paths::validate_digest(expected_index_sha256)?;
+        if format!("{:x}", Sha256::digest(index_json)) != expected_index_sha256 {
+            return Err(Error::Malformed(
+                "original window index SHA256 mismatch".into(),
+            ));
+        }
+        let mut carried = (shards.capacity() as u64)
+            .checked_mul(size_of::<ExpectedSourceShard>() as u64)
+            .ok_or_else(|| Error::Limit("owned shard vector capacity overflow".into()))?;
+        for shard in &shards {
+            carried = carried
+                .checked_add(shard.carried_metadata_bytes()?)
+                .ok_or_else(|| Error::Limit("window carried metadata overflow".into()))?;
+        }
+        let (source_bytes, metadata_baseline, metadata) = limits.admit(
+            shards.iter().map(|s| s.binding().1),
+            carried,
+            index_json.len(),
+            admission,
         )?;
         let index = SafetensorsIndex::from_json(index_json)?;
         if index.tensors().len() > limits.max_tensors {
@@ -263,8 +296,21 @@ impl SourceWeights {
             ));
         }
         let bundle_sha256 = source_bundle_sha256(expected_index_sha256, &shards)?;
+        let shards = shards
+            .into_iter()
+            .map(|shard| {
+                let (basename, opened, bytes, sha256) = shard.into_parts();
+                let (_, file) = opened.into_open_parts();
+                WindowInput {
+                    basename,
+                    file,
+                    bytes,
+                    sha256,
+                }
+            })
+            .collect();
         Ok(VerifiedWindowPlan {
-            index,
+            directory: Directory::Safetensors(index),
             index_sha256: expected_index_sha256.into(),
             bundle_sha256,
             shards,
@@ -297,18 +343,21 @@ impl VerifiedWindowPlan {
     pub fn open_cancellable(self, cancelled: &AtomicBool) -> Result<VerifiedTensorSource> {
         self.open_inner(Some(cancelled))
     }
-    fn open_inner(self, cancelled: Option<&AtomicBool>) -> Result<VerifiedTensorSource> {
+    fn open_inner(mut self, cancelled: Option<&AtomicBool>) -> Result<VerifiedTensorSource> {
         source_not_cancelled(cancelled)?;
         let mut tensors = BTreeMap::new();
         let mut shards = Vec::with_capacity(self.shards.len());
         let mut payload = 0u64;
-        let mut metadata_used = self.metadata_baseline;
+        let mut remaining = self.limits.max_metadata_bytes - self.metadata_baseline;
         let mut names = Vec::with_capacity(self.shards.len());
         let mut inputs = Vec::with_capacity(self.shards.len());
-        for expected in self.shards {
-            let (basename, opened, bytes, sha256) = expected.into_parts();
-            let (untrusted, file) = opened.into_open_parts();
-            drop(untrusted);
+        for WindowInput {
+            basename,
+            file,
+            bytes,
+            sha256,
+        } in self.shards
+        {
             inputs.push((file, bytes, sha256.clone()));
             names.push((basename, sha256));
         }
@@ -318,42 +367,59 @@ impl VerifiedWindowPlan {
             &self.admission,
             cancelled,
         )?;
+        let verified_count = verified.len();
         for ((basename, sha256), source) in names.into_iter().zip(verified) {
             source_not_cancelled(cancelled)?;
             let bytes = source.file_bytes();
-            // Guard the common parser's allocation before it sees the header.
-            let prefix = source.read_window(0, 8, &self.admission)?;
-            let header_bytes =
-                u64::from_le_bytes(prefix.as_slice().try_into().expect("eight header bytes"));
-            metadata_used = header_bytes
-                .checked_mul(16)
-                .and_then(|n| metadata_used.checked_add(n))
-                .ok_or_else(|| Error::Limit("verified window header envelope overflow".into()))?;
-            if metadata_used > self.limits.max_metadata_bytes {
-                return Err(Error::Limit(
-                    "verified headers exceed retained metadata envelope".into(),
-                ));
-            }
-            drop(prefix);
             let mut reader = VerifiedReader {
                 source: &source,
                 admission: &self.admission,
                 position: 0,
                 chunk_bytes: self.limits.scan_chunk_bytes,
                 cancelled,
+                buffered: None,
             };
-            // Exact geometry comes ONLY from the shared parser reading chunks
-            // authenticated by the successful whole-file scan.
-            let info = parse_safetensors(&mut reader, bytes)?;
+            // Only the authenticated scan supplies the directory and ranges.
             let shard = shards.len();
+            let info = match &mut self.directory {
+                Directory::Safetensors(_) => {
+                    let prefix = source.read_window(0, 8, &self.admission)?;
+                    let header_bytes = u64::from_le_bytes(
+                        prefix.as_slice().try_into().expect("eight header bytes"),
+                    );
+                    remaining = header_bytes
+                        .checked_mul(16)
+                        .and_then(|n| remaining.checked_sub(n))
+                        .ok_or_else(|| {
+                            Error::Limit(
+                                "verified headers exceed retained metadata envelope".into(),
+                            )
+                        })?;
+                    drop(prefix);
+                    parse_safetensors(&mut reader, bytes)?
+                }
+                Directory::SplitGguf(family) => {
+                    let info = crate::artifact::parse_gguf_bounded(
+                        &mut reader,
+                        bytes,
+                        self.limits.max_tensors - tensors.len(),
+                        &mut remaining,
+                    )?;
+                    family.accept(&info, shard, verified_count, self.limits.max_tensors)?;
+                    info
+                }
+            };
             for info in info.tensors {
-                if self.index.tensors().get(&info.name).map(String::as_str)
-                    != Some(basename.as_str())
-                    || tensors.contains_key(&info.name)
-                    || tensors.len() >= self.limits.max_tensors
+                if let Directory::Safetensors(index) = &self.directory
+                    && index.tensors().get(&info.name) != Some(&basename)
                 {
                     return Err(Error::Malformed(
                         "verified original window index/header mismatch".into(),
+                    ));
+                }
+                if tensors.contains_key(&info.name) || tensors.len() >= self.limits.max_tensors {
+                    return Err(Error::Malformed(
+                        "duplicate or excess verified tensor".into(),
                     ));
                 }
                 payload = payload
@@ -367,19 +433,24 @@ impl VerifiedWindowPlan {
                 source,
             });
         }
-        if tensors.len() != self.index.tensors().len()
-            || payload != self.index.declared_total_size()
-        {
-            return Err(Error::Malformed(
-                "verified window tensors do not close original index".into(),
-            ));
-        }
+        let gguf_architecture = match self.directory {
+            Directory::Safetensors(index) => {
+                if tensors.len() != index.tensors().len() || payload != index.declared_total_size()
+                {
+                    return Err(Error::Malformed(
+                        "verified window tensors do not close original index".into(),
+                    ));
+                }
+                None
+            }
+            Directory::SplitGguf(family) => Some(family.finish(tensors.len())?),
+        };
         source_not_cancelled(cancelled)?;
         let identity = SourceIdentity::for_new_allocation()?;
         let cache_bytes = if self.reuse_windows {
             zerogravity_core::optimization::prepaid_window_cache_bytes(
                 self.limits.max_metadata_bytes,
-                metadata_used,
+                self.limits.max_metadata_bytes - remaining,
             )
         } else {
             0
@@ -389,6 +460,7 @@ impl VerifiedWindowPlan {
         let windows = Mutex::new(windows);
         Ok(VerifiedTensorSource(Arc::new(SourceOwner {
             identity,
+            gguf_architecture,
             index_sha256: self.index_sha256,
             bundle_sha256: self.bundle_sha256,
             source_bytes: self.source_bytes,
@@ -651,11 +723,22 @@ impl VerifiedTensorSource {
     pub fn source_bytes(&self) -> u64 {
         self.0.source_bytes
     }
+    /// SafeTensors index or, for split GGUF, the authenticated cache manifest.
     pub fn verified_shard_index_sha256(&self) -> &str {
         &self.0.index_sha256
     }
     pub fn verified_bundle_sha256(&self) -> &str {
         &self.0.bundle_sha256
+    }
+    pub fn gguf_architecture(&self) -> Option<&str> {
+        self.0.gguf_architecture.as_deref()
+    }
+    fn matrix_axes(&self) -> MatrixAxes {
+        if self.gguf_architecture().is_some() {
+            MatrixAxes::InputOutput
+        } else {
+            MatrixAxes::OutputInput
+        }
     }
     /// Immutable authenticated scan geometry, never a capacity/Ready permit.
     pub fn staging_chunk_bytes(&self) -> usize {
@@ -803,11 +886,9 @@ impl VerifiedTensorSource {
         })
     }
     pub fn matrix(&self, name: &str, axes: MatrixAxes) -> Result<VerifiedMatrix> {
-        // This first factory accepts Safetensors only: its contiguous output
-        // rows are the original [output,input] axes; never reinterpret GGUF.
-        if axes != MatrixAxes::OutputInput {
+        if axes != self.matrix_axes() {
             return Err(Error::Unsupported(
-                "original Safetensors window requires OutputInput axes".into(),
+                "matrix axes differ from source format".into(),
             ));
         }
         let location = self
@@ -815,10 +896,14 @@ impl VerifiedTensorSource {
             .tensors
             .get(name)
             .ok_or_else(|| Error::Malformed("original window tensor missing".into()))?;
-        let [rows, columns] = location.info.shape.as_slice() else {
+        let [first, second] = location.info.shape.as_slice() else {
             return Err(Error::Malformed(
                 "original window tensor is not a matrix".into(),
             ));
+        };
+        let (rows, columns) = match axes {
+            MatrixAxes::OutputInput => (first, second),
+            MatrixAxes::InputOutput => (second, first),
         };
         let rows = usize::try_from(*rows)
             .map_err(|_| Error::Limit("window matrix rows overflow".into()))?;
@@ -864,23 +949,30 @@ impl VerifiedTensorSource {
         Ok(matrix)
     }
 
-    /// One contiguous original [expert,output,input] plane; no axis reinterpretation.
+    /// Contiguous expert plane: GGUF [input,output,expert] or SafeTensors [expert,output,input].
     pub fn expert_matrix(&self, name: &str, expert: usize) -> Result<VerifiedMatrix> {
         let location = self
             .0
             .tensors
             .get(name)
             .ok_or_else(|| Error::Malformed("original expert tensor missing".into()))?;
-        let [experts, rows, columns] = location.info.shape.as_slice() else {
+        let [first, rows, last] = location.info.shape.as_slice() else {
             return Err(Error::Malformed(
                 "original expert matrix requires rank3".into(),
             ));
         };
-        if !matches!(
-            location.info.kind,
-            StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::Bf16)
-                | StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::F32)
-        ) {
+        let axes = self.matrix_axes();
+        let (experts, columns) = match axes {
+            MatrixAxes::OutputInput => (first, last),
+            MatrixAxes::InputOutput => (last, first),
+        };
+        if axes == MatrixAxes::OutputInput
+            && !matches!(
+                location.info.kind,
+                StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::Bf16)
+                    | StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::F32)
+            )
+        {
             return Err(Error::Unsupported(
                 "original expert raw BF16/F32 only".into(),
             ));
@@ -907,7 +999,7 @@ impl VerifiedTensorSource {
         Ok(VerifiedMatrix {
             location: location.clone(),
             owner: self.0.clone(),
-            axes: MatrixAxes::OutputInput,
+            axes,
             columns,
             rows,
             row_bytes,
@@ -1317,6 +1409,7 @@ struct VerifiedReader<'a> {
     position: u64,
     chunk_bytes: usize,
     cancelled: Option<&'a AtomicBool>,
+    buffered: Option<StagedSlice>,
 }
 impl Read for VerifiedReader<'_> {
     fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
@@ -1329,6 +1422,31 @@ impl Read for VerifiedReader<'_> {
         if bytes == 0 {
             return Ok(0);
         }
+        // GGUF walks many small fields and seeks over arrays. Retain a
+        // single admitted scan chunk rather than rehashing it per field.
+        if bytes < self.chunk_bytes {
+            let offset = self.position % self.chunk_bytes as u64;
+            let base = self.position - offset;
+            if self
+                .buffered
+                .as_ref()
+                .is_none_or(|s| s.source_offset() != base)
+            {
+                self.buffered = None;
+                let len = (self.source.file_bytes() - base).min(self.chunk_bytes as u64);
+                self.buffered = Some(
+                    self.source
+                        .read_window(base, len as usize, self.admission)
+                        .map_err(std::io::Error::other)?,
+                );
+            }
+            let chunk = &self.buffered.as_ref().unwrap().as_slice()[offset as usize..];
+            let take = bytes.min(chunk.len());
+            output[..take].copy_from_slice(&chunk[..take]);
+            self.position += take as u64;
+            return Ok(take);
+        }
+        self.buffered = None;
         let staged = self
             .source
             .read_window(self.position, bytes, self.admission)

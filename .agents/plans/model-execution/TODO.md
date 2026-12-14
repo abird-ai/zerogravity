@@ -75,14 +75,17 @@ recurrence and device holds remain in force.
 - [x] [Compile-time HIP source hashes](evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md):
   original Q4_K_M and Q8_0, bitwise CPU logits and state at 512/4096.
   Same launch counts; less host work per launch.
+- [x] [Split GGUF windows](evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md):
+  authenticated family and shard-local extents; all 320 tensors match
+  the approved Q8_0 original and upstream merge. Synthetic 160,003,584-row
+  lookup: 262/262 exact reads, including 4 and 8 GiB crossings.
+  Unscaled sources only.
 - [ ] [Next](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  [Qwen4-35B-A3B text](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md):
-  split GGUF directory validation and shard ownership. Reuse verified
-  extent reads and admission from `source_weights/tensor_window.rs`.
-  Keep GGUF axes and family identity distinct from the SafeTensors
-  index. GGML 1.1.1 `gguf_writer.py` writes u16 ordinal/count and i32
-  tensor total; subsequent parts may omit architecture. The merge tool
-  resets `split.count` to zero. Preserve valid merged files.
+  [Qwen4-35B-A3B text](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md).
+  Bind model metadata and tensor roles. Preserve exact PLE integers,
+  validate head ranges against the real table, and test predecessor
+  history across EOS, split prefill and rollback. Keep the tokenizer
+  protocol explicit. No new weights without approval.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.

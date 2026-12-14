@@ -122,14 +122,18 @@ arithmetic, admitted buffers, queue and completion ownership.
 - [x] [Qwen4 public source review](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md):
   config, all 40 indexed block roles, lookup history, tokenizer protocol
   and both split listings. No weight or GGUF-header qualification.
-- [ ] **Qwen4-35B-A3B text first.** Validate complete GGUF families
-  on local controls. Bind authenticated shard extents and preserve
+- [x] [Split GGUF source windows](../model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md):
+  local two-part Q8_0 and upstream merge, exact bytes and released host
+  budget. Not a Qwen4 or scaled-source grant.
+- [ ] **Qwen4-35B-A3B text first.** Bind model roles and per-layer
   lookup history. Verify actual tensor layouts, token IDs and template;
   obtain authorization for new weights. Target [UD-Q4_K_XL, then UD-Q8_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
   for same-file comparisons. Derive geometry, never alias Flash-Next:
   40 layers (30 GDN, 10 sparse attention), 256 routed experts, top 8 plus
   shared expert. Account separately for the learned bigram/trigram table
   and optional MTP weights; 3B active is not the memory footprint.
+  Compare resident or grouped lookup against [per-head read amplification](../model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md#lookup-staging-cost)
+  under actual admission. Smaller authentication chunks cost index space.
   Validate original routing, lookup history, logits, state and continuation
   before timing. Deliver ordinary generation before requiring drafts or vision.
 - [ ] Follow up [first-use Short cost and serial RMS](../model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md#reverse-order-and-short-requests).

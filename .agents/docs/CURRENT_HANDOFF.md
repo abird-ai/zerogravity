@@ -166,9 +166,18 @@ use compile-time source hashes, not a per-launch scan.
 [GGML NVFP4 and F8_E4M3](../plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md)
 and optional Q8_0 output scales work in CPU source projections only.
 Bare descriptors and Qwen model routes refuse before execution.
+[Split GGUF windows](../plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md)
+bind authenticated shard-local extents. All 320 Q8_0 tensors matched
+original and merge. A synthetic table passed reads across 4 and 8 GiB.
+Use `SnapshotDescriptorLease::prepare_split_gguf_windows`
+for unscaled families; no product route or new weight acquisition.
 Next: [Qwen4-35B-A3B text](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md)
-before Flash-Next. Validate split GGUF directories and bind each tensor
-to its shard; use local controls before any new weight acquisition.
+before Flash-Next. Bind model roles and exact integer PLE metadata;
+verify lookup history across EOS, chunk boundaries and rollback.
+Use checkpoint integers, not inferred seeds: rounding the diagnostic
+multipliers through F32 changed 256/256 lookup addresses. Avoid assuming
+one read per head is cheap: 18 KiB of scattered rows staged 1 GiB at
+the default authentication chunk size in that synthetic control.
 A scaled per-layer lookup needs a post-gather multiplier, not a dense
 dot. The unrelated kernel campaign stays parked.
 

@@ -227,6 +227,11 @@ impl SourceWeights {
                 "direct source materialization requires GGUF v3".into(),
             ));
         }
+        if info.gguf_split.is_some() {
+            return Err(Error::Unsupported(
+                "GGUF split requires the complete verified family".into(),
+            ));
+        }
         if info.file_len > MAX_GGUF_SOURCE {
             return Err(Error::Limit(
                 "GGUF source exceeds the 4 GiB direct materialization budget".into(),
@@ -273,6 +278,8 @@ impl SourceWeights {
         source: Vec<u8>,
         _memory: Option<GlobalResourceLease>,
     ) -> Result<Self> {
+        // An inspected directory cannot vouch for the eventual owned bytes.
+        Self::validate_gguf_info(&info)?;
         let shards = info.tensors.iter().map(|t| (t.name.clone(), 0)).collect();
         let tensors = info
             .tensors
