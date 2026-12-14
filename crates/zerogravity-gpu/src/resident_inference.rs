@@ -1709,6 +1709,10 @@ impl ResidentModel {
                         valid_tokens: position + 1,
                     },
                     states: bind_domains(previous, next, position)?,
+                    // First use initializes the entire private bank, including
+                    // its zero tail. On reuse only the other bank's last row
+                    // and this token are missing. Never patch committed state.
+                    reuse_kv: row >= 2,
                 });
                 previous = next;
             }

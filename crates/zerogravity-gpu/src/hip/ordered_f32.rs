@@ -16,7 +16,11 @@ use cubecl_server::kernel::{
 };
 use zerogravity_core::{Error, Result};
 
-const SOURCE: &str = concat!(include_str!("ordered.hip"), include_str!("ordered_f32.hip"));
+const SOURCE: &str = concat!(
+    include_str!("ordered.hip"),
+    include_str!("f32_inverse.hip"),
+    include_str!("ordered_f32.hip")
+);
 
 struct Kernel(&'static str);
 
@@ -56,6 +60,26 @@ impl CubeKernel for Kernel {
 }
 
 pub(crate) enum Operation<'a> {
+    Rms {
+        width: usize,
+        eps: f32,
+        input: &'a Handle,
+        gamma: &'a Handle,
+        output: &'a Handle,
+    },
+    Add {
+        left: &'a Handle,
+        right: &'a Handle,
+        output: &'a Handle,
+    },
+    Rope {
+        width: usize,
+        pairs: usize,
+        kv: usize,
+        inputs: [&'a Handle; 3],
+        trig: &'a Handle,
+        outputs: [&'a Handle; 3],
+    },
     Softmax {
         capacity: usize,
         valid: usize,
@@ -119,8 +143,67 @@ impl Operation<'_> {
             )
         };
         let mut grid = n.div_ceil(128);
-        let mut info = [n as u64, 0];
+        let mut info = [n as u64, 0, 0, 0];
         let (entry, bindings): (_, &[_]) = match self {
+            Self::Rms {
+                width,
+                eps,
+                input,
+                gamma,
+                output,
+            } => {
+                if !(1..=4096).contains(&width)
+                    || !n.is_multiple_of(width)
+                    || !eps.is_finite()
+                    || eps <= 0.
+                {
+                    return Err(Error::State("FP32 RMS geometry".into()));
+                }
+                grid = n / width;
+                info[..2].copy_from_slice(&[width as u64, u64::from(eps.to_bits())]);
+                (
+                    "zg_f32_rms",
+                    &[read(input), (gamma, width * 4, 4, ReadOnly), write(output)],
+                )
+            }
+            Self::Add {
+                left,
+                right,
+                output,
+            } => ("zg_f32_add", &[read(left), read(right), write(output)]),
+            Self::Rope {
+                width,
+                pairs,
+                kv,
+                inputs: [q, k, v],
+                trig,
+                outputs: [query, key, value],
+            } => {
+                if width == 0
+                    || !(1..=width / 2).contains(&pairs)
+                    || !(1..=n).contains(&kv)
+                    || !n.is_multiple_of(width)
+                    || !kv.is_multiple_of(width)
+                {
+                    return Err(Error::State("FP32 rotary geometry".into()));
+                }
+                grid = (n + 2 * kv).div_ceil(128);
+                info[1] = kv as u64;
+                info[2] = width as u64;
+                info[3] = pairs as u64;
+                (
+                    "zg_f32_rope",
+                    &[
+                        read(q),
+                        (k, kv * 4, 4, ReadOnly),
+                        (v, kv * 4, 4, ReadOnly),
+                        (trig, pairs * 8, 4, ReadOnly),
+                        write(query),
+                        (key, kv * 4, 4, WriteOnly),
+                        (value, kv * 4, 4, WriteOnly),
+                    ],
+                )
+            }
             Self::Softmax {
                 capacity,
                 valid,
@@ -134,7 +217,7 @@ impl Operation<'_> {
                     return Err(Error::State("FP32 softmax geometry".into()));
                 }
                 grid = n / capacity;
-                info = [capacity as u64, valid as u64];
+                info[..2].copy_from_slice(&[capacity as u64, valid as u64]);
                 ("zg_f32_softmax", &[read(scores), write(probabilities)])
             }
             Self::Silu {

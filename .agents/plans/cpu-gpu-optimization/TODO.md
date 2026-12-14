@@ -89,10 +89,11 @@ arithmetic, admitted buffers, queue and completion ownership.
   ordered FP64 total and double-then-single reciprocal. Separate
   scalar exponential for sigmoid and GDN coefficients. Convolution
   preserves each product before addition.
-- [ ] Revisit private KV append and remaining per-position costs. Preserve
-  private state, cancellation and completion ownership. Compare warmed
-  Everyday/Standard TTFT, decode, memory and actual delivered IDs with
-  the exact route and same-file llama.cpp; report differing continuations.
+- [x] [Private KV append and per-position work](../model-execution/evidence/ROCM_GGUF_PROMPT_ROWS_2026-12-14.md):
+  retain two private banks, initialize both and patch two slabs on reuse.
+  Ordered RMS, residual and RoPE check their own outputs. Exact replay,
+  cancellation and completion. Everyday and Standard elapsed fell on
+  both originals; RMS itself regressed. Faster llama.cpp outputs differ.
 - [ ] After the foundation, TQ1_0/TQ2_0: reuse GGML Vulkan `types.glsl` and `dequant_funcs.glsl`
   unpacking with the x86 Q8_K lane corrections. llama.cpp 1.1.1 HIP
   lacks these matmul cases; check for CPU fallback in comparisons.

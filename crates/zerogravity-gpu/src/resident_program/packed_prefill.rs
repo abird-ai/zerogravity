@@ -12,6 +12,13 @@ pub(crate) const MAX_FLIGHT_ROWS: usize = 4 * ROWS;
 pub(crate) struct Position {
     pub parameters: RuntimeParameters,
     pub states: Vec<StateBinding>,
+    pub reuse_kv: bool,
+}
+
+pub(super) struct Frame<'a> {
+    pub values: &'a [DeviceBuffer],
+    pub rows: usize,
+    pub reuse_kv: bool,
 }
 
 struct Span {
@@ -84,12 +91,12 @@ impl Layout {
                     packed = true;
                     true
                 }
-                PlanOperation::Add => true,
-                PlanOperation::Rms { groups, .. } => fits(0, input()?) && fits(1, groups * 2),
-                PlanOperation::Silu { .. } => fits(0, input()? * crate::silu::SCRATCH),
-                PlanOperation::SigmoidGate => {
-                    fits(0, input()? * crate::elementwise::SIGMOID_SCRATCH) && fits(1, input()?)
+                // Packed selection requires Wave32. Native gates use no
+                // staged scratch; keep the RMS limit for wider fallbacks.
+                PlanOperation::Add | PlanOperation::Silu { .. } | PlanOperation::SigmoidGate => {
+                    true
                 }
+                PlanOperation::Rms { groups, .. } => fits(0, input()?) && fits(1, groups * 2),
                 _ => false,
             };
             if !wide
@@ -298,7 +305,11 @@ impl ResidentProgram {
                         &tile.rows[row]
                     };
                     let mut execution = NativeExecution::new(None);
-                    execution.tile = Some((values, if span.wide { ROWS } else { 1 }));
+                    execution.tile = Some(Frame {
+                        values,
+                        rows: if span.wide { ROWS } else { 1 },
+                        reuse_kv: position.reuse_kv,
+                    });
                     for i in span.nodes.clone() {
                         let node = &self.plan.state_nodes()[i];
                         if matches!(node.operation, PlanOperation::Embed { .. }) {
@@ -324,7 +335,9 @@ impl ResidentProgram {
                         )?;
                         // The fused producer checked every output and proposal word
                         // before bank reuse. Terminal proposal checks still apply.
-                        if legacy.certifies_output(&node.operation) {
+                        if legacy.certifies_output(&node.operation)
+                            || matches!(node.operation, PlanOperation::AppendKv)
+                        {
                             continue;
                         }
                         if !matches!(node.operation, PlanOperation::View(_)) {

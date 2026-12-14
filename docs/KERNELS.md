@@ -2,11 +2,12 @@
 
 [Models & supported checkpoints](MODELS.md) · [Workload comparisons][baseline]
 
-**Current focus: [GGUF execution on ROCm][ordered].** Q8_0 and Q4_K_M
+**Current focus: [GGUF execution on ROCm][position].** Q8_0 and Q4_K_M
 project eight prompt tokens together. Attention reads keys and values
 directly. Each Gated DeltaNet layer updates its state and reads it out
 in one GPU launch per position. Softmax, gates, convolution and
-coefficient generation now check their own outputs.
+coefficient generation check their own outputs, as do RMSNorm, residual
+adds and rotary position encoding.
 
 **—** No path · **○** Implemented · **◔** Selected · **◑** Verified ·
 **◕** Measured gain · **●** Repeated gains across shapes or workloads
@@ -49,6 +50,7 @@ not full-model parity. [Ordinary GPU GGUF][serve] uses a 512-token context.
 |---|:---:|:---:|:---:|:---:|
 | [Source arithmetic][float] · exact casts, rounding, fused multiply-add | ◑ | ◔ | ◔ | ◑ |
 | RMSNorm · squares, reduction, inverse, weight | ◑ | ◑ | ◔ | ◑ |
+| [GGUF · ordered RMSNorm and residual adds with finite checks][position] | ◑ | — | — | — |
 | Residual + RMSNorm · packed projection input | ◕ | ◑ | — | — |
 | F32 · ordered dot / GEMV | ◔ | ◔ | ◔ | ◑ |
 | F32 · small tiles, paired / batched products | ◑ | ○ | — | ○† |
@@ -105,6 +107,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | [Attention][attention] | ROCm | CUDA | Vulkan | CPU |
 |---|:---:|:---:|:---:|:---:|
 | RoPE · angles, sin/cos, partial rotation | ◑ | ◑ | ◔ | ◑ |
+| [GGUF · direct partial RoPE over Q/K][position] | ◕ | — | — | — |
 | Shared rotary tables / batched positions | ◕ | ◑ | — | — |
 | GQA · QK, scale, causal mask, softmax, PV, gate | ◑ | ◑ | ◔ | ◑ |
 | [GGUF · direct FP32 QK and PV][direct] | ● | — | — | — |
@@ -146,6 +149,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 |---|:---:|:---:|:---:|:---:|
 | [KV / recurrent state][state] · append, gather, scatter, copy | ◑ | ◑ | ◔ | ◑ |
 | Grouped state copies, paged append, private tails | ◑ | ◑ | — | — |
+| [GGUF · incremental append to private prompt KV][position] | ◕ | — | — | — |
 | [Prefix reuse][history] · shared pages, restore, eviction | ● [★][reuse] | ◑ | — | — |
 | [Optional RAM / SSD tiers][tiers] · spill, promote, defer export | ◕ | — | — | — |
 | BF16 · chunked prefill, compatible decode batches | ● [★][prefill] | ◕ | — | — |
@@ -165,6 +169,8 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 
 | Compared scope | Before → after | What changed |
 |---|---:|---|
+| [ROCm Q4_K_M][position] · 0.8B, 2,042+128 | 17.08 → 13.46 s | RMS, residual, RoPE and KV together, diagnostic capacity |
+| [ROCm Q8_0][position] · 0.8B, 2,042+128 | 23.54 → 18.98 s | Same change; RMS alone took longer in a short trace |
 | [ROCm Q4_K_M][ordered] · 0.8B, 2,042+128 | 26.98 → 17.08 s | Ordered FP32 producers together, diagnostic capacity |
 | [ROCm Q8_0][ordered] · 0.8B, 2,042+128 | 33.29 → 23.54 s | Same combined change; no separate gate-only latency claim |
 | [ROCm Q4_K_M][columns] · 0.8B, 2,042+128 | 33.59 → 27.23 s | Fused recurrence, full request at diagnostic capacity |
@@ -182,6 +188,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 as throughput. Update the affected row with each kernel or selector change;
 link measurements before raising a rating. Group specializations by operation.
 
+[position]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_PROMPT_ROWS_2026-12-14.md
 [columns]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_GDN_2026-12-14.md
 [ordered]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_ORDERED_F32_2026-12-14.md
 [direct]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_DIRECT_ATTENTION_2026-12-14.md

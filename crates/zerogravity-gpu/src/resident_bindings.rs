@@ -45,8 +45,25 @@ pub(crate) fn coefficient_output(
     }
 }
 
-/// Every private candidate cell is written; no prior state or future padding
-/// is writable/undefined. Device/session identity is checked by the binder.
+#[cube]
+fn appended(
+    previous: &[u32],
+    current: &[u32],
+    position: u32,
+    i: usize,
+    #[comptime] slab: usize,
+) -> u32 {
+    let token = i / slab;
+    let mut word = 0u32;
+    if token < position as usize {
+        word = previous[i];
+    } else if token == position as usize {
+        word = current[i % slab];
+    }
+    word
+}
+
+/// Every private candidate cell is written, including the zero tail.
 #[cube(launch_unchecked)]
 pub(crate) fn append_kv(
     previous_k: &[u32],
@@ -61,18 +78,37 @@ pub(crate) fn append_kv(
 ) {
     let i = ABSOLUTE_POS;
     if i < slab * capacity {
-        let token = i / slab;
-        let mut key = 0u32;
-        let mut value = 0u32;
-        if token < position as usize {
-            key = previous_k[i];
-            value = previous_v[i];
-        } else if token == position as usize {
-            key = k[i % slab];
-            value = v[i % slab];
-        }
+        candidate_k[i] = appended(previous_k, k, position, i, slab);
+        candidate_v[i] = appended(previous_v, v, position, i, slab);
+    }
+}
+
+/// Full private initialization or two consecutive slabs in an already
+/// initialized alternating bank. Every written word contributes to status.
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+#[cube(launch_unchecked)]
+pub(crate) fn append_prompt_kv(
+    previous_k: &[u32],
+    previous_v: &[u32],
+    k: &[u32],
+    v: &[u32],
+    candidate_k: &mut [u32],
+    candidate_v: &mut [u32],
+    status: &[Atomic<u32>],
+    position: u32,
+    first: u32,
+    #[comptime] slab: usize,
+    #[comptime] tokens: usize,
+) {
+    if ABSOLUTE_POS < slab * tokens {
+        let i = first as usize * slab + ABSOLUTE_POS;
+        let key = appended(previous_k, k, position, i, slab);
+        let value = appended(previous_v, v, position, i, slab);
         candidate_k[i] = key;
         candidate_v[i] = value;
+        if (key & 0x7f800000u32) == 0x7f800000u32 || (value & 0x7f800000u32) == 0x7f800000u32 {
+            status[0].fetch_or(crate::program_kernels::NONFINITE_VALUE);
+        }
     }
 }
 

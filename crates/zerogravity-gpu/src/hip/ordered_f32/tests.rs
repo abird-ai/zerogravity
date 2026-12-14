@@ -68,6 +68,26 @@ fn hip_ordered_f32_rows() -> Result<()> {
         20.000002,
         -20.000002,
     ]);
+    // Independent groups, including a partial wave and the largest native row.
+    for width in [129, 4096] {
+        let input = &x[..2 * width];
+        let gamma = &x[17..17 + width];
+        let expected =
+            zerogravity_model_qwen35::source_grouped_rms_normalize(input, gamma, 2, 1e-6)?;
+        let data = upload(input);
+        let weights = upload(gamma);
+        let result = client.empty(input.len() * 4);
+        let rms = |width| Operation::Rms {
+            input: &data,
+            gamma: &weights,
+            output: &result,
+            width,
+            eps: 1e-6,
+        };
+        assert!(run(rms(0), input.len()).is_err());
+        run(rms(width), input.len())?;
+        check(&result, &expected);
+    }
     let n = x.len();
     let input = upload(&x);
     let output = client.empty(n * 4);
@@ -150,6 +170,21 @@ fn hip_ordered_f32_rows() -> Result<()> {
     let bad = upload(&x);
     run(silu(&bad), n)?;
     assert_eq!(flags(), 0x40 | OUTSIDE_INTERVAL);
+    // Finite operands, overflow only in the residual result.
+    let large = upload(&[f32::MAX]);
+    let add_flags = client.create_from_slice(u32::as_bytes(&[0x40]));
+    let sum = client.empty(4);
+    let add = Operation::Add {
+        left: &large,
+        right: &large,
+        output: &sum,
+    };
+    // SAFETY: single word, disjoint output, initialized status on the same queue.
+    unsafe { add.enqueue(&client, 1, &add_flags)? };
+    assert_eq!(
+        &client.read_one(add_flags).unwrap()[..],
+        u32::as_bytes(&[0x40 | NONFINITE_VALUE])
+    );
     run(
         Operation::Softmax {
             scores: &upload(&scores),

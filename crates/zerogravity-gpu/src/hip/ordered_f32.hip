@@ -1,4 +1,4 @@
-// Adapted from llama.cpp 1.1.1 ggml-cuda/{softmax,unary,ssm-conv}.cu
+// Adapted from llama.cpp 1.1.1 ggml-cuda/{softmax,unary,ssm-conv,norm,rope}.cu
 // and the AVX2/FMA vector exponential in ggml-cpu/vec.h.
 /*
 MIT License
@@ -210,4 +210,71 @@ void zg_f32_conv(const float* input, const float* weights, const float* history,
     output[i] = y;
     if (!finite_word(h1) || !finite_word(h2) || !finite_word(x) || !finite_word(y))
         atomicOr(status, ZG_NONFINITE_VALUE);
+}
+
+// As in GGML norm.cu, one block owns a row. ReferenceV1 requires
+// the serial binary64 sum of individually rounded FP32 squares.
+extern "C" __global__ __launch_bounds__(128)
+void zg_f32_rms(const float* input, const float* gamma, float* output,
+                unsigned* status, const unsigned long long* info) {
+    const unsigned width = info[0], tid = threadIdx.x;
+    input += blockIdx.x * width;
+    output += blockIdx.x * width;
+    __shared__ float squares[4096];
+    for (unsigned i = tid; i < width; i += 128)
+        squares[i] = ordered_mul(input[i], input[i]);
+    __syncthreads();
+    if (!tid) {
+        double total = 0.0;
+        for (unsigned i = 0; i < width; ++i) total += double(squares[i]);
+        const float mean = float(total / double(width));
+        squares[0] = inverse(ordered_add(mean, __uint_as_float(unsigned(info[1]))));
+    }
+    __syncthreads();
+    for (unsigned i = tid; i < width; i += 128) {
+        const float y = ordered_mul(ordered_mul(input[i], squares[0]), gamma[i]);
+        output[i] = y;
+        if (!finite_word(y)) atomicOr(status, ZG_NONFINITE_VALUE);
+    }
+}
+
+extern "C" __global__ __launch_bounds__(128)
+void zg_f32_add(const float* left, const float* right, float* output,
+                unsigned* status, const unsigned long long* info) {
+    const unsigned i = blockIdx.x*128 + threadIdx.x;
+    if (i >= info[0]) return;
+    const float y = ordered_add(left[i], right[i]);
+    output[i] = y;
+    if (!finite_word(y)) atomicOr(status, ZG_NONFINITE_VALUE);
+}
+
+// GGML rope_multi pair ownership. Use the source angle table and
+// split halves, with a rounded second product inside the first FMA.
+extern "C" __global__ __launch_bounds__(128)
+void zg_f32_rope(const float* q, const float* k, const float* v, const float* trig,
+                 float* query, float* key, float* value, unsigned* status,
+                 const unsigned long long* info) {
+    const unsigned nq = info[0], nk = info[1], width = info[2], pairs = info[3];
+    const unsigned i = blockIdx.x*128 + threadIdx.x;
+    if (i >= nq + nk + nk) return;
+    if (i >= nq + nk) {
+        const unsigned j = i - nq - nk;
+        value[j] = v[j];
+        if (!finite_word(v[j])) atomicOr(status, ZG_NONFINITE_VALUE);
+        return;
+    }
+    const float* src = i < nq ? q : k;
+    float* dst = i < nq ? query : key;
+    const unsigned j = i < nq ? i : i - nq, lane = j % width;
+    if (lane >= 2*pairs) {
+        dst[j] = src[j];
+        if (!finite_word(src[j])) atomicOr(status, ZG_NONFINITE_VALUE);
+    } else if (lane < pairs) {
+        const float a = src[j], b = src[j+pairs], s = trig[2*lane], c = trig[2*lane+1];
+        const float x = __builtin_fmaf(a, c, -ordered_mul(b, s));
+        const float y = __builtin_fmaf(a, s, ordered_mul(b, c));
+        dst[j] = x;
+        dst[j+pairs] = y;
+        if (!finite_word(x) || !finite_word(y)) atomicOr(status, ZG_NONFINITE_VALUE);
+    }
 }

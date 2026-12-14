@@ -1,6 +1,6 @@
 //! Ordered source-FP32 angles in the original admitted RoPE scratch.
 //!
-//! Only explicitly selected CUDA uses this lowering. The enclosing original
+//! Selected CUDA and gfx1151 wave32 single-row paths. The enclosing original
 //! attempt owns every handle, status, Ready and unknown-completion quarantine.
 use crate::source_float::{round_source, widen_source};
 use cubecl::{client::Client, prelude::*, server::Handle};
@@ -10,7 +10,7 @@ use zerogravity_core::{Error, Result};
 #[cfg(all(feature = "qualification", feature = "cuda"))]
 pub(crate) mod qualification;
 
-const MAX_HALF: usize = 32;
+pub(crate) const MAX_HALF: usize = 32;
 
 fn words(half: usize, rows: usize) -> Result<usize> {
     if !(1..=MAX_HALF).contains(&half) || ![1, 2, 4, 8].contains(&rows) {
@@ -101,6 +101,16 @@ impl<'a> PreparedAngles<'a> {
         if !crate::quantization::activation_fused::is_cuda_service(client) {
             return Ok(None);
         }
+        Self::single(client, angles, position, theta_scale, half).map(Some)
+    }
+
+    pub(crate) fn single(
+        client: &Client,
+        angles: &'a Handle,
+        position: f32,
+        theta_scale: f32,
+        half: usize,
+    ) -> Result<Self> {
         let count = words(half, 1)?;
         scalars(theta_scale, Some(position))?;
         let _ = buffer(client, angles, count)?;
@@ -108,14 +118,14 @@ impl<'a> PreparedAngles<'a> {
             client,
             crate::source_accumulation::SourceAccumulation::WideF64,
         )?;
-        Ok(Some(Self {
+        Ok(Self {
             service: client.service_id(),
             angles,
             positions: Positions::Single(position),
             theta_scale,
             half,
             rows: 1,
-        }))
+        })
     }
 
     /// Runtime positions were validated by the original per-row parameter

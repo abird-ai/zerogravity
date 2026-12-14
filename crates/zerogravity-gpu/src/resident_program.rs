@@ -533,7 +533,7 @@ struct NativeExecution<'a> {
     #[cfg(all(feature = "hip-source", target_os = "linux"))]
     prompt: Option<&'a [packed_prefill::Position]>,
     #[cfg(all(feature = "hip-source", target_os = "linux"))]
-    tile: Option<(&'a [DeviceBuffer], usize)>,
+    tile: Option<packed_prefill::Frame<'a>>,
     #[cfg(all(feature = "qwen-source-qualification", target_os = "linux"))]
     bf16_text_source: Option<&'a dyn bf16_text_source::Execution>,
     #[cfg(all(feature = "gemma-bf16-qualification", target_os = "linux"))]
@@ -790,15 +790,22 @@ impl LegacyProgram {
     /// Every output and any proposed state are checked at the producer.
     fn certifies_output(&self, op: &PlanOperation) -> bool {
         self.gfx1151_wave32
-            && matches!(
-                op,
+            && match op {
+                PlanOperation::Rms { gamma, .. } => {
+                    self.constants[gamma.0 as usize].size_in_used() <= 4096 * 4
+                }
+                PlanOperation::Rope { geometry, .. } => {
+                    geometry.rotate / 2 <= crate::rope_angles::MAX_HALF
+                }
                 PlanOperation::Recurrent { width: 128 }
-                    | PlanOperation::AttentionSoftmax { .. }
-                    | PlanOperation::Silu { .. }
-                    | PlanOperation::SigmoidGate
-                    | PlanOperation::Coefficients { .. }
-                    | PlanOperation::Conv { .. }
-            )
+                | PlanOperation::Add
+                | PlanOperation::AttentionSoftmax { .. }
+                | PlanOperation::Silu { .. }
+                | PlanOperation::SigmoidGate
+                | PlanOperation::Coefficients { .. }
+                | PlanOperation::Conv { .. } => true,
+                _ => false,
+            }
     }
 }
 
@@ -2826,7 +2833,10 @@ impl ResidentProgram {
         let _ = cancelled;
         let (values, rows) = (self.values.as_slice(), 1usize);
         #[cfg(all(feature = "hip-source", target_os = "linux"))]
-        let (values, rows) = execution.tile.unwrap_or((values, rows));
+        let (values, rows) = execution
+            .tile
+            .as_ref()
+            .map_or((values, rows), |f| (f.values, f.rows));
         let input = |i: usize| &values[node.inputs[i].0 as usize];
         let output = |i: usize| &values[node.outputs[i].0 as usize];
         let s = |i: usize| &legacy.scratch[i];
@@ -2861,7 +2871,55 @@ impl ResidentProgram {
             use crate::hip::ordered_f32::Operation;
             let first = &input(0).handle;
             let out = &output(0).handle;
+            let trig;
+            let mut launches = 0;
             let kernel = match &node.operation {
+                PlanOperation::Rms { gamma, eps, groups } => Operation::Rms {
+                    width: input(0).elements / (groups * rows),
+                    eps: *eps,
+                    input: first,
+                    gamma: &legacy.constants[gamma.0 as usize],
+                    output: out,
+                },
+                PlanOperation::Add => Operation::Add {
+                    left: first,
+                    right: &input(1).handle,
+                    output: out,
+                },
+                PlanOperation::Rope { geometry, .. } => {
+                    let pairs = geometry.rotate / 2;
+                    trig = text_execution::subview(s(2), 0, bytes(pairs, 8)?)?;
+                    let angles = crate::rope_angles::PreparedAngles::single(
+                        client,
+                        s(1),
+                        p.position as f32,
+                        geometry.theta_scale,
+                        pairs,
+                    )?;
+                    launches += angles.launch(client)?;
+                    // SAFETY: original bounded angle and sine/cosine views;
+                    // same tables, queue and enclosing flight as staged RoPE.
+                    unsafe {
+                        crate::source_trig::sincos_angles::launch_unchecked(
+                            client,
+                            grid(pairs),
+                            threads(),
+                            arg(s(1), pairs),
+                            arg(&legacy.trig_tables, crate::source_trig::TRIG_TABLES.len()),
+                            arg(&trig, pairs * 2),
+                            pairs,
+                        );
+                    }
+                    launches += 1;
+                    Operation::Rope {
+                        width: geometry.attention.width,
+                        pairs,
+                        kv: input(1).elements,
+                        inputs: [first, &input(1).handle, &input(2).handle],
+                        trig: &trig,
+                        outputs: [out, &output(1).handle, &output(2).handle],
+                    }
+                }
                 PlanOperation::AttentionSoftmax { .. } => Operation::Softmax {
                     capacity: cap,
                     valid: p.valid_tokens,
@@ -2904,7 +2962,9 @@ impl ResidentProgram {
             };
             // SAFETY: same immutable plan, admitted values, private state versions
             // and enclosing flight as the staged operations below.
-            return unsafe { kernel.enqueue(client, input(0).elements, &self.status) };
+            return Ok(
+                launches + unsafe { kernel.enqueue(client, input(0).elements, &self.status)? }
+            );
         }
         // SAFETY: immutable typed plan, preflight and validated state bindings
         // bound every offset/count. Parent retains the complete original cohort.
@@ -3602,6 +3662,32 @@ impl ResidentProgram {
                     let (previous_k, previous_v) = kv(effect.read);
                     let (candidate_k, candidate_v) = kv(effect.write);
                     let slab = input(0).elements;
+                    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                    if let Some(frame) = &execution.tile {
+                        let first = if frame.reuse_kv {
+                            p.position.saturating_sub(1)
+                        } else {
+                            0
+                        };
+                        let tokens = if first == 0 { cap } else { 2 };
+                        crate::resident_bindings::append_prompt_kv::launch_unchecked(
+                            client,
+                            grid(slab * tokens),
+                            threads(),
+                            arg(&previous_k.handle, slab * cap),
+                            arg(&previous_v.handle, slab * cap),
+                            arg(&input(0).handle, slab),
+                            arg(&input(1).handle, slab),
+                            arg(&candidate_k.handle, slab * cap),
+                            arg(&candidate_v.handle, slab * cap),
+                            arg(&self.status, 1),
+                            p.position as u32,
+                            first as u32,
+                            slab,
+                            tokens,
+                        );
+                        return Ok(1);
+                    }
                     crate::resident_bindings::append_kv::launch_unchecked(
                         client,
                         grid(slab * cap),

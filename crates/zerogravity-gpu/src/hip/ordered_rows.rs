@@ -17,6 +17,7 @@ use zerogravity_core::{Error, Result};
 
 const SOURCE: &str = concat!(
     include_str!("ordered.hip"),
+    include_str!("f32_inverse.hip"),
     include_str!("ordered_rows.hip")
 );
 
