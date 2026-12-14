@@ -141,6 +141,10 @@ original and upstream merge. A separate synthetic 11.52 GB lookup
 member passed 262/262 reads. Both controls: 32 MiB reader budget,
 zero retained after drop. No scaled family or model execution grant.
 
+[Qwen4 lookup](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#source-and-lookup-controls):
+256 exact Transformer diagnostic addresses and a separate synthetic
+two-part Q4_0 gather. No Qwen4 checkpoint execution.
+
 ## Packed GGUF CPU forward
 
 [External scales](../plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md):

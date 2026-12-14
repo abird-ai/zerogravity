@@ -70,6 +70,7 @@ local requantizations, not published checkpoints.
 | Model · task | Tested on | Scope |
 |---|---|---|
 | Qwen3.5 0.8B · [split GGUF][split] | CPU | All 320 tensors matched the original Q8_0 after a local split. File reads only, no split `run` or `serve`. |
+| Qwen4 · [per-layer embedding][ple] | CPU | Integer addresses and a synthetic split-table lookup only. No checkpoint execution. |
 | Qwen3.5 0.8B · [low-bit GGUF][low] | CPU, ROCm | Q1_0, Q2_0, mixed Q2_K/Q3_K, IQ4_NL and IQ4_XS. Execution only, not a quality check. |
 | Qwen3.5 0.8B · [ternary GGUF][ternary] | CPU, ROCm | TQ1_0 and TQ2_0 projections with a tied Q6_K embedding and output. Execution only. |
 | Qwen3.5 0.8B · [Q5 GGUF][q5] | CPU, ROCm | Q5_0 and Q5_1 projections, tied Q6_K embedding and output. Execution only. |
@@ -152,6 +153,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [inputs]: ../.agents/plans/model-execution/evidence/CPU_QWEN_K_BLOCKS_Q8_AND_FP8_2026-12-13.md#inputs
 [low]: ../.agents/plans/model-execution/TODO.md#quantized-execution--13-dec
 [split]: ../.agents/plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md
+[ple]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#source-and-lookup-controls
 [scaled]: ../.agents/plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md
 [grids]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md
 [q5]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_Q5_2026-12-14.md

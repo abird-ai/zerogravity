@@ -171,13 +171,13 @@ bind authenticated shard-local extents. All 320 Q8_0 tensors matched
 original and merge. A synthetic table passed reads across 4 and 8 GiB.
 Use `SnapshotDescriptorLease::prepare_split_gguf_windows`
 for unscaled families; no product route or new weight acquisition.
-Next: [Qwen4-35B-A3B text](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md)
-before Flash-Next. Bind model roles and exact integer PLE metadata;
-verify lookup history across EOS, chunk boundaries and rollback.
-Use checkpoint integers, not inferred seeds: rounding the diagnostic
-multipliers through F32 changed 256/256 lookup addresses. Avoid assuming
-one read per head is cheap: 18 KiB of scattered rows staged 1 GiB at
-the default authentication chunk size in that synthetic control.
+[Qwen4 text roles and lookup](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#source-and-lookup-controls):
+`qwen4::TextSource` checks the original config and split roles.
+Integer history matches 256/256 diagnostic indices. Grouped gathers
+passed a small Q4_0 family, not genuine weights or staging benchmarks.
+Next: Qwen4-35B-A3B causal indexer before Flash-Next. Check complete
+groups plus visible tail at 2,051/2,052, ties, split and rollback.
+Use focused checks per implementation turn; one extended sweep at end.
 A scaled per-layer lookup needs a post-gather multiplier, not a dense
 dot. The unrelated kernel campaign stays parked.
 

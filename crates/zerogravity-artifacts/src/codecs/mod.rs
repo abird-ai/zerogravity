@@ -60,6 +60,18 @@ pub fn f16_to_f32(bits: u16) -> f32 {
 /// Reference decoding, intended for correctness fixtures rather than speed.
 /// Q4_0 has 16 low-nibble values followed by 16 high-nibble values per block.
 pub fn dequantize(kind: StoredTensorEncoding, data: &[u8], elements: usize) -> Result<Vec<f32>> {
+    let mut out = Vec::new();
+    decode(kind, data, elements, &mut out)?;
+    Ok(out)
+}
+
+/// Reuse one private decode buffer across gathered rows.
+pub(crate) fn decode(
+    kind: StoredTensorEncoding,
+    data: &[u8],
+    elements: usize,
+    out: &mut Vec<f32>,
+) -> Result<()> {
     if kind.requires_ggml_scale() {
         return Err(Error::Unsupported("weights require explicit scales".into()));
     }
@@ -76,7 +88,6 @@ pub fn dequantize(kind: StoredTensorEncoding, data: &[u8], elements: usize) -> R
             data.len()
         )));
     }
-    let mut out = Vec::new();
     out.try_reserve_exact(elements)
         .map_err(|_| Error::Limit("reference tensor allocation failed".into()))?;
     use iq::Grid;
@@ -107,42 +118,36 @@ pub fn dequantize(kind: StoredTensorEncoding, data: &[u8], elements: usize) -> R
                 );
             }
         }
-        Quantized(Q5_0) => low_bit::decode_finite(&mut out, low_bit::q5::<22>(data.as_chunks().0))?,
-        Quantized(Q5_1) => low_bit::decode_finite(&mut out, low_bit::q5::<24>(data.as_chunks().0))?,
-        Quantized(Iq2Xxs) => {
-            low_bit::decode_finite(&mut out, iq::Iq2Xxs.values(data.as_chunks().0))?
+        Quantized(Q5_0) => low_bit::decode_finite(out, low_bit::q5::<22>(data.as_chunks().0))?,
+        Quantized(Q5_1) => low_bit::decode_finite(out, low_bit::q5::<24>(data.as_chunks().0))?,
+        Quantized(Iq2Xxs) => low_bit::decode_finite(out, iq::Iq2Xxs.values(data.as_chunks().0))?,
+        Quantized(Iq2Xs) => low_bit::decode_finite(out, iq::Iq2Xs.values(data.as_chunks().0))?,
+        Quantized(Iq3Xxs) => low_bit::decode_finite(out, iq::Iq3Xxs.values(data.as_chunks().0))?,
+        Quantized(Iq1S) => low_bit::decode_finite(out, iq::Iq1S.values(data.as_chunks().0))?,
+        Quantized(Iq3S) => low_bit::decode_finite(out, iq::Iq3S.values(data.as_chunks().0))?,
+        Quantized(Iq2S) => low_bit::decode_finite(out, iq::Iq2S.values(data.as_chunks().0))?,
+        Quantized(Iq1M) => low_bit::decode_finite(out, iq::Iq1M.values(data.as_chunks().0))?,
+        Quantized(MxFp4) => low_bit::decode_finite(out, low_bit::mxfp4(data.as_chunks().0))?,
+        Quantized(Q1_0) => low_bit::decode_finite(out, low_bit::q1_0(data.as_chunks().0))?,
+        Quantized(Q2_0) => low_bit::decode_finite(out, low_bit::q2_0(data.as_chunks().0))?,
+        Quantized(Q2K) => low_bit::decode_finite(out, low_bit::q2_k(data.as_chunks().0))?,
+        Quantized(Q3K) => low_bit::decode_finite(out, low_bit::q3_k(data.as_chunks().0))?,
+        Quantized(Iq4Nl) => low_bit::decode_finite(out, low_bit::iq4_nl(data.as_chunks().0))?,
+        Quantized(Iq4Xs) => low_bit::decode_finite(out, low_bit::iq4_xs(data.as_chunks().0))?,
+        Quantized(Tq1_0) => low_bit::decode_finite(out, low_bit::tq1_0(data.as_chunks().0))?,
+        Quantized(Tq2_0) => low_bit::decode_finite(out, low_bit::tq2_0(data.as_chunks().0))?,
+        Quantized(Q8_0) => q8::decode_q8_0(data, out)?,
+        Quantized(Q4_0) => q4::decode_q4_0(data, out)?,
+        Quantized(Q4_1) => q4::decode_q4_1(data, out)?,
+        Quantized(Q6K) => q6::decode_q6_k(data, out)?,
+        Quantized(Q4K) => {
+            q4::decode_affine_k(data.as_chunks::<144>().0.iter().map(AffineKBlock::q4), out)?
         }
-        Quantized(Iq2Xs) => low_bit::decode_finite(&mut out, iq::Iq2Xs.values(data.as_chunks().0))?,
-        Quantized(Iq3Xxs) => {
-            low_bit::decode_finite(&mut out, iq::Iq3Xxs.values(data.as_chunks().0))?
+        Quantized(Q5K) => {
+            q4::decode_affine_k(data.as_chunks::<176>().0.iter().map(AffineKBlock::q5), out)?
         }
-        Quantized(Iq1S) => low_bit::decode_finite(&mut out, iq::Iq1S.values(data.as_chunks().0))?,
-        Quantized(Iq3S) => low_bit::decode_finite(&mut out, iq::Iq3S.values(data.as_chunks().0))?,
-        Quantized(Iq2S) => low_bit::decode_finite(&mut out, iq::Iq2S.values(data.as_chunks().0))?,
-        Quantized(Iq1M) => low_bit::decode_finite(&mut out, iq::Iq1M.values(data.as_chunks().0))?,
-        Quantized(MxFp4) => low_bit::decode_finite(&mut out, low_bit::mxfp4(data.as_chunks().0))?,
-        Quantized(Q1_0) => low_bit::decode_finite(&mut out, low_bit::q1_0(data.as_chunks().0))?,
-        Quantized(Q2_0) => low_bit::decode_finite(&mut out, low_bit::q2_0(data.as_chunks().0))?,
-        Quantized(Q2K) => low_bit::decode_finite(&mut out, low_bit::q2_k(data.as_chunks().0))?,
-        Quantized(Q3K) => low_bit::decode_finite(&mut out, low_bit::q3_k(data.as_chunks().0))?,
-        Quantized(Iq4Nl) => low_bit::decode_finite(&mut out, low_bit::iq4_nl(data.as_chunks().0))?,
-        Quantized(Iq4Xs) => low_bit::decode_finite(&mut out, low_bit::iq4_xs(data.as_chunks().0))?,
-        Quantized(Tq1_0) => low_bit::decode_finite(&mut out, low_bit::tq1_0(data.as_chunks().0))?,
-        Quantized(Tq2_0) => low_bit::decode_finite(&mut out, low_bit::tq2_0(data.as_chunks().0))?,
-        Quantized(Q8_0) => q8::decode_q8_0(data, &mut out)?,
-        Quantized(Q4_0) => q4::decode_q4_0(data, &mut out)?,
-        Quantized(Q4_1) => q4::decode_q4_1(data, &mut out)?,
-        Quantized(Q6K) => q6::decode_q6_k(data, &mut out)?,
-        Quantized(Q4K) => q4::decode_affine_k(
-            data.as_chunks::<144>().0.iter().map(AffineKBlock::q4),
-            &mut out,
-        )?,
-        Quantized(Q5K) => q4::decode_affine_k(
-            data.as_chunks::<176>().0.iter().map(AffineKBlock::q5),
-            &mut out,
-        )?,
     }
-    Ok(out)
+    Ok(())
 }
 
 #[cfg(test)]

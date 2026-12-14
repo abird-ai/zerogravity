@@ -2,7 +2,7 @@
 
 Public listings, configuration, tokenizer documentation, compatibility
 template and tensor index only. No weight download, remote code execution,
-GGUF header inspection or model qualification. Both listings declare
+published GGUF header inspection or model qualification. Both listings declare
 Apache-2.0; check auxiliary assets separately.
 
 ## Inputs and ownership
@@ -28,15 +28,37 @@ Apache-2.0; check auxiliary assets separately.
   requires one GGUF, config and tokenizer. Even the smaller part exceeds
   the [4 GiB direct materialization limit](../../../../crates/zerogravity-artifacts/src/source_weights.rs).
   Raising it or concatenating files does not solve source ownership.
-- Next: validate a complete authenticated family before issuing a tensor
-  map. Match one-based filenames to zero-based `split.no`, `split.count`
-  and `split.tensors.count`; check the global count, duplicate names,
-  architecture consistency and each file's own offsets, alignment and EOF.
-  Preserve the ordered identity and shard leases; admit actual working
-  sets, including gathered rows, rather than copying the full bundle.
-  Reject partial families, mixed revisions and unbound companions.
-  Do not infer the table location, dtype or optional scale from file size.
-  Exercise with local split controls before seeking new weights.
+- [Split windows](SPLIT_GGUF_WINDOWS_2026-12-14.md) authenticate the
+  complete family and bind each tensor to its own file. Do not infer
+  table location, dtype or optional scale from file size.
+
+## Source and lookup controls
+
+- [Qwen4 adapter](../../../../crates/zerogravity-model-qwen35/src/qwen4/mod.rs):
+  match an independently digested original config to typed primary
+  `qwen4exp` metadata, trunk and optional draft roles. Check native
+  axes, separate vs merged projections, one-based → zero-based PLE,
+  U64 hash triples and contiguous head spans against the padded table.
+  No Qwen3.5 plan, scaled lookup, tokenizer or generation grant.
+- [Integer control](../../../../crates/zerogravity-model-qwen35/src/qwen4/lookup.rs):
+  all 256 Transformers 5.20.2 diagnostic indices matched at all 17
+  splits, including current, preceding and repeated EOS and 248046.
+  Seed 1234 is test provenance only. Reject rounded multipliers.
+- [Synthetic three-block family](../../../../crates/zerogravity-model-qwen35/src/qwen4/tests.rs):
+  640 Q4_0 values matched in token/head order over ten tokens and nine
+  internal splits. [Gather](../../../../crates/zerogravity-artifacts/src/source_weights/tensor_window/gather.rs)
+  groups by authenticated chunk and decodes repeated rows once.
+  Cancellation, invalid tokens and discarded branches preserve the input
+  history. Reopening the same snapshot does not transfer history.
+  Output retains the source reservation; final drop releases it.
+- A malformed negative control enlarged a projection into its neighbour
+  and failed directory validation. Shrinking it instead reached the
+  intended model shape refusal. Wrong digest, layer, integer type,
+  product overflow, overlap and padding also refused.
+- Private focused checks: three Qwen4 tests, 114 artifact library,
+  bridge and window tests, strict Clippy and formatting passed.
+  The earlier 13-phase gate covers split windows only. Defer the
+  assembled gate and measurements. No real Qwen4 weights or timings.
 
 ## Text semantics to verify
 

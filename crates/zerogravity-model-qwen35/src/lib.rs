@@ -23,6 +23,11 @@ pub mod config;
 #[cfg(all(feature = "source-binding", target_os = "linux"))]
 pub mod plan;
 #[cfg(all(
+    feature = "source-binding",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+pub mod qwen4;
+#[cfg(all(
     feature = "cpu",
     feature = "cache",
     any(target_os = "linux", target_os = "macos")

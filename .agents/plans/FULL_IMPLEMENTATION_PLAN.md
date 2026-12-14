@@ -202,7 +202,8 @@ and [IQ1/2/3 and MXFP4](model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md).
 move host work out of kernel launches without changing device code.
 [Split GGUF windows](model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md)
 authenticate unscaled families without direct materialization.
-Next: [Qwen4-35B-A3B text roles and lookup history](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md).
+[Qwen4 source and lookup](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#source-and-lookup-controls)
+pass diagnostic controls. Next: causal grouped indexer.
 Do not wait on the full format list. No automatic lossy conversion.
 The separate BF16 campaign remains parked.
 [Optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).

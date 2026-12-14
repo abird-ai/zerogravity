@@ -1,7 +1,7 @@
 //! Authenticated file windows; deliberately not a TensorSource.
 //! No model permit, borrowed cache slice, GPU readiness or StateRoot publisher.
 use super::SourceWeights;
-use crate::artifact::{TensorInfo, parse_safetensors};
+use crate::artifact::{GgufValue, TensorInfo, parse_safetensors};
 use crate::cache::TransferAdmission;
 use crate::sharded::SafetensorsIndex;
 use crate::ssd_extent::{ExtentSource, StagedSlice, source_not_cancelled};
@@ -23,8 +23,10 @@ const METADATA_BASE: u64 = 8 * 1024 * 1024;
 const MAX_METADATA: u64 = 128 * 1024 * 1024;
 mod backend_workspace;
 mod cache;
+mod gather;
 mod gguf;
 pub use cache::WindowCacheStats;
+pub use gather::GatheredRows;
 
 #[derive(Clone, Copy, Debug)]
 pub struct WindowOpenLimits {
@@ -87,6 +89,7 @@ struct TensorLocation {
 struct SourceOwner {
     identity: SourceIdentity,
     gguf_architecture: Option<String>,
+    gguf_metadata: BTreeMap<String, GgufValue>,
     index_sha256: String,
     bundle_sha256: String,
     source_bytes: u64,
@@ -368,6 +371,7 @@ impl VerifiedWindowPlan {
             cancelled,
         )?;
         let verified_count = verified.len();
+        let mut gguf_metadata = BTreeMap::new();
         for ((basename, sha256), source) in names.into_iter().zip(verified) {
             source_not_cancelled(cancelled)?;
             let bytes = source.file_bytes();
@@ -404,6 +408,7 @@ impl VerifiedWindowPlan {
                         bytes,
                         self.limits.max_tensors - tensors.len(),
                         &mut remaining,
+                        (shard == 0).then_some(&mut gguf_metadata),
                     )?;
                     family.accept(&info, shard, verified_count, self.limits.max_tensors)?;
                     info
@@ -461,6 +466,7 @@ impl VerifiedWindowPlan {
         Ok(VerifiedTensorSource(Arc::new(SourceOwner {
             identity,
             gguf_architecture,
+            gguf_metadata,
             index_sha256: self.index_sha256,
             bundle_sha256: self.bundle_sha256,
             source_bytes: self.source_bytes,
@@ -729,6 +735,10 @@ impl VerifiedTensorSource {
     }
     pub fn verified_bundle_sha256(&self) -> &str {
         &self.0.bundle_sha256
+    }
+    /// Only the authenticated first part supplies model metadata.
+    pub fn gguf_value(&self, key: &str) -> Option<&GgufValue> {
+        self.0.gguf_metadata.get(key)
     }
     pub fn gguf_architecture(&self) -> Option<&str> {
         self.0.gguf_architecture.as_deref()

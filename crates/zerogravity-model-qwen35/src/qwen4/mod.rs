@@ -1,0 +1,89 @@
+//! Qwen4 MoE text source and per-layer embedding (PLE), not a generation route.
+//! Keep the original configuration separate from the converted GGUF identity.
+mod config;
+mod lookup;
+mod tensors;
+#[cfg(test)]
+mod tests;
+
+use crate::{Error, Result};
+pub use config::{LayerType, TextConfig};
+pub use lookup::{Lookup, LookupHistory};
+use sha2::{Digest, Sha256};
+use zerogravity_artifacts::{artifact::GgufValue, source_weights::VerifiedTensorSource};
+
+/// Authenticated trunk layout. The optional draft block is not a trunk layer.
+pub struct TextSource {
+    source: VerifiedTensorSource,
+    config_sha256: String,
+    config: TextConfig,
+    lookup: lookup::Table,
+}
+
+impl TextSource {
+    /// The caller supplies the independently approved original config digest.
+    pub fn bind(
+        source: VerifiedTensorSource,
+        config_json: &[u8],
+        expected_config_sha256: &str,
+    ) -> Result<Self> {
+        if source.gguf_architecture() != Some("qwen4exp") {
+            return Err(Error::Unsupported("expected split qwen4exp GGUF".into()));
+        }
+        if config_json.len() as u64 > crate::config::MAX_CONFIG {
+            return Err(Error::Limit("Qwen4 configuration size".into()));
+        }
+        let config_sha256 = format!("{:x}", Sha256::digest(config_json));
+        if config_sha256 != expected_config_sha256 {
+            return Err(Error::Malformed("Qwen4 config SHA256 mismatch".into()));
+        }
+        let header = Header(&source);
+        let (config, drafts) = config::bind(&header, config_json)?;
+        let lookup = lookup::Table::bind(&header, &config)?;
+        tensors::validate(&source, &config, drafts)?;
+        Ok(Self {
+            source,
+            config_sha256,
+            config,
+            lookup,
+        })
+    }
+
+    pub fn source(&self) -> &VerifiedTensorSource {
+        &self.source
+    }
+    pub fn config(&self) -> &TextConfig {
+        &self.config
+    }
+    pub fn config_sha256(&self) -> &str {
+        &self.config_sha256
+    }
+    /// Zero-based, unlike the original config.
+    pub fn lookup_layer(&self) -> usize {
+        self.config.ple_layer_ids[0] as usize - 1
+    }
+}
+
+struct Header<'a>(&'a VerifiedTensorSource);
+impl Header<'_> {
+    fn get(&self, key: &str) -> Option<&GgufValue> {
+        self.0.gguf_value(&format!("qwen4exp.{key}"))
+    }
+    fn require(&self, key: &str, expected: GgufValue) -> Result<()> {
+        if self.get(key) != Some(&expected) {
+            return Err(Error::Malformed(format!(
+                "Qwen4 GGUF/config mismatch: {key}"
+            )));
+        }
+        Ok(())
+    }
+    fn dimension(&self, key: &str, expected: u64) -> Result<()> {
+        self.require(
+            key,
+            GgufValue::U32(
+                u32::try_from(expected)
+                    .map_err(|_| Error::Limit(format!("Qwen4 dimension: {key}")))?,
+            ),
+        )
+    }
+}

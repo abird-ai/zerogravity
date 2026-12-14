@@ -52,6 +52,19 @@ impl TensorInfo {
     }
 }
 
+/// Small typed header values for model binding. Large tables (notably
+/// tokenizer arrays) and unsupported types are skipped, not coerced.
+#[derive(Debug, PartialEq)]
+pub enum GgufValue {
+    /// Presence is distinct from a missing optional key.
+    Skipped,
+    U32(u32),
+    F32(f32),
+    I32Array(Vec<i32>),
+    U64Array(Vec<u64>),
+    BoolArray(Vec<bool>),
+}
+
 /// Active GGUF split, not the zero-count marker left by a merge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GgufSplit {
@@ -515,27 +528,63 @@ impl<R: Read + Seek> GgufReader<'_, R> {
         }
         self.skip(n)
     }
-    fn skip_metadata_value(&mut self, ty: u32, depth: u8) -> Result<()> {
+    fn boolean(&mut self) -> Result<bool> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(Error::Malformed("invalid GGUF bool".into())),
+        }
+    }
+
+    fn array_values<T>(
+        &mut self,
+        count: u64,
+        mut read: impl FnMut(&mut Self) -> Result<T>,
+    ) -> Result<Vec<T>> {
+        let mut values = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            values.push(read(self)?);
+        }
+        Ok(values)
+    }
+    fn metadata_value(
+        &mut self,
+        ty: u32,
+        depth: u8,
+        capture: bool,
+        budget: &mut u64,
+    ) -> Result<Option<GgufValue>> {
         if depth > 4 {
             return Err(Error::Limit("GGUF nested arrays too deep".into()));
         }
         match ty {
-            0 | 1 | 7 => {
-                let n = self.u8()?;
-                if ty == 7 && n > 1 {
-                    return Err(Error::Malformed("invalid GGUF bool".into()));
-                }
-                Ok(())
+            0 | 1 => self.skip(1)?,
+            2 | 3 => self.skip(2)?,
+            4 if capture => return Ok(Some(GgufValue::U32(self.u32()?))),
+            6 if capture => return Ok(Some(GgufValue::F32(f32::from_bits(self.u32()?)))),
+            4..=6 => self.skip(4)?,
+            7 => {
+                self.boolean()?;
             }
-            2 | 3 => self.skip(2),
-            4..=6 => self.skip(4),
-            10..=12 => self.skip(8),
-            8 => self.skip_string(),
+            10..=12 => self.skip(8)?,
+            8 => self.skip_string()?,
             9 => {
                 let element_ty = self.u32()?;
                 let count = self.u64()?;
                 if count > MAX_ARRAY_ITEMS {
                     return Err(Error::Limit("GGUF array count exceeds 4M".into()));
+                }
+                if capture && count <= 4096 && matches!(element_ty, 5 | 7 | 10) {
+                    *budget = budget
+                        .checked_sub(count * 8)
+                        .ok_or_else(|| Error::Limit("GGUF integer array budget".into()))?;
+                    return Ok(Some(match element_ty {
+                        5 => GgufValue::I32Array(
+                            self.array_values(count, |r| Ok(i32::from_le_bytes(r.take()?)))?,
+                        ),
+                        7 => GgufValue::BoolArray(self.array_values(count, Self::boolean)?),
+                        _ => GgufValue::U64Array(self.array_values(count, Self::u64)?),
+                    }));
                 }
                 if let Some(element_size) = match element_ty {
                     0 | 1 | 7 => Some(1u64),
@@ -544,20 +593,16 @@ impl<R: Read + Seek> GgufReader<'_, R> {
                     10..=12 => Some(8),
                     _ => None,
                 } {
-                    self.skip(
-                        count
-                            .checked_mul(element_size)
-                            .ok_or_else(|| Error::Limit("GGUF array size overflow".into()))?,
-                    )?;
+                    self.skip(count * element_size)?;
                 } else {
                     for _ in 0..count {
-                        self.skip_metadata_value(element_ty, depth + 1)?;
+                        self.metadata_value(element_ty, depth + 1, false, budget)?;
                     }
                 }
-                Ok(())
             }
-            _ => Err(Error::Unsupported(format!("GGUF metadata value type {ty}"))),
+            _ => return Err(Error::Unsupported(format!("GGUF metadata value type {ty}"))),
         }
+        Ok(None)
     }
 }
 
@@ -569,7 +614,7 @@ fn align_up(n: u64, alignment: u64) -> Result<u64> {
 
 pub fn parse_gguf<R: Read + Seek>(reader: &mut R, file_len: u64) -> Result<ArtifactInfo> {
     let mut budget = u64::MAX;
-    parse_gguf_bounded(reader, file_len, MAX_TENSORS, &mut budget)
+    parse_gguf_bounded(reader, file_len, MAX_TENSORS, &mut budget, None)
 }
 
 /// Split readers additionally bound aggregate retained directory storage.
@@ -579,6 +624,7 @@ pub(crate) fn parse_gguf_bounded<R: Read + Seek>(
     file_len: u64,
     max_tensors: usize,
     budget: &mut u64,
+    mut metadata: Option<&mut BTreeMap<String, GgufValue>>,
 ) -> Result<ArtifactInfo> {
     reader.seek(SeekFrom::Start(0))?;
     let mut r = GgufReader {
@@ -656,7 +702,15 @@ pub(crate) fn parse_gguf_bounded<R: Read + Seek>(
                     ));
                 }
             }
-            _ => r.skip_metadata_value(ty, 0)?,
+            _ => {
+                let value = r.metadata_value(ty, 0, metadata.is_some(), budget)?;
+                if let Some(map) = metadata.as_deref_mut() {
+                    *budget = budget
+                        .checked_sub(192 + key.len() as u64)
+                        .ok_or_else(|| Error::Limit("GGUF retained metadata budget".into()))?;
+                    map.insert(key, value.unwrap_or(GgufValue::Skipped));
+                }
+            }
         }
     }
     let gguf_split = match (ordinal, count, total) {

@@ -67,6 +67,10 @@ the pinned files, checks the directories and issues one source identity.
 - Use explicit source, metadata and staging budgets. The 4 GiB direct
   limit is unchanged. Split windows reject external scales; filename
   closure and source access alone do not admit model execution.
+- The primary authenticated header supplies bounded typed metadata.
+  [Qwen4](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#source-and-lookup-controls)
+  checks the original config separately. Keep PLE U64 arrays exact.
+  Group requested rows by authentication chunk, then restore head order.
 
 ## 4. Safetensors / HF
 

@@ -79,13 +79,15 @@ recurrence and device holds remain in force.
   authenticated family and shard-local extents; all 320 tensors match
   the approved Q8_0 original and upstream merge. Synthetic 160,003,584-row
   lookup: 262/262 exact reads, including 4 and 8 GiB crossings.
-  Unscaled sources only.
+  Unscaled sources only. All 13 private workspace phases passed.
+- [x] [Qwen4 text roles and PLE](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#source-and-lookup-controls):
+  typed split metadata and independently digested config; 256 exact
+  diagnostic indices and synthetic Q4_0 gathers with rollback.
 - [ ] [Next](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  [Qwen4-35B-A3B text](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md).
-  Bind model metadata and tensor roles. Preserve exact PLE integers,
-  validate head ranges against the real table, and test predecessor
-  history across EOS, split prefill and rollback. Keep the tokenizer
-  protocol explicit. No new weights without approval.
+  Qwen4 causal indexer, 2,051/2,052 boundary, ties and grouped state.
+  Then residual streams, PLE convolution, experts, traversal and token
+  protocol. Verify genuine directories separately. No new weights
+  without approval. Consolidate extended checks and benchmarks at end.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.
