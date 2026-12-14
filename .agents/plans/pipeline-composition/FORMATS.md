@@ -94,9 +94,14 @@ rounding; weight encoding never selects that schedule implicitly.
 llama.cpp 1.1.1: `ggml_needs_scale`, `llama-model-loader.cpp`,
 `ggml_mul_mat_ext` and CPU `ggml_compute_forward_mul_mat_scale`:
 
-- Dense `*.weight` requires same-source F32 `*.scale`, scalar or one per
-  output channel. Multiply the completed F32 dot, not the input or
-  decoded weights. Treat `*.input_scale` and expert axes separately.
+- NVFP4 and F8_E4M3 require same-source F32 `*.scale`, scalar or one
+  per output channel for dense `*.weight`. Multiply the completed F32 dot,
+  not the input or decoded weights. No implicit scale of one.
+- **Not limited to types 40 and 43.** `llama-model.cpp` and
+  `llama-graph.cpp::build_lora_mm` also bind optional scales on ordinary
+  matrices. A known type such as Q8_0 is insufficient to admit a file.
+  `*.input_scale` is a distinct F32 operand, scalar for dense.
+  Expert scales can also be per expert or per channel and expert.
 - NVFP4 (40): 64 values / 36 bytes. Four UE4M3 scales, one per 16,
   then four eight-byte groups of low/high E2M1 nibbles. GGML CPU
   pairs these with two Q8_0 records. Not MXFP4. Require finite unsigned
@@ -106,6 +111,52 @@ llama.cpp 1.1.1: `ggml_needs_scale`, `llama-model-loader.cpp`,
   code as SafeTensors, not its 128×128 inverse-scale or W8A8 contract.
 - `llama-quantize` refuses to invent either scale. Keep rejecting both
   tags until the paired source and execution checks below pass.
+- CPU Haswell NVFP4: eight lanes of four signed products. Each lane
+  uses its 16-code group’s UE4M3 scale × 0.5 × rounded Q8_0 scale
+  with doubled E2M1 levels (0, 1, 2, 3, 4, 6, 8, 12 and their negatives).
+  Two ordered FMAs per lane per block, then the GGML horizontal sum.
+  F8_E4M3 uses the F32 four-accumulator tree with E4M3FN lookup.
+- Do not infer GPU arithmetic from those CPU dots. Upstream MMVQ
+  pairs NVFP4 with Q8_1; the graph requests BF16 accumulation before
+  applying precision policy. CUDA can fold a scalar scale into the
+  epilogue or apply a separate broadcast. Inspect actual selection.
+
+#### Upstream CPU control · 14 Dec 2026
+
+L5, isolated llama.cpp 1.1.1 `libggml-cpu-haswell`, one thread,
+`ggml_mul_mat_ext` on two 64-element rows and two input vectors.
+Synthetic operator control **only**, not ZeroGravity execution.
+
+- First row: Q8_0 (two unit-scale blocks of +1), F8_E4M3 (0x38),
+  or NVFP4 (scales 38/40/44/48 hex, payload 0x21). Second row
+  negates the weights. First input: repeat each of
+  `[127, 1, 63, 2, 23, 3, m, 4]` eight times. Second input negates it.
+- First probe incorrectly assumed unit Q8_0 scales for `m=7`:
+  1840 expected vs 1841.08984375 observed. Second 32-code record
+  has maximum 23, scale F16(23/127), codes 127/17/39/22.
+  Corrected and repeated with both equal and unequal maxima.
+- **20 graphs, 80/80 exact F32 outputs** against the following dots
+  multiplied by scalar or row scales. Each case included unscaled
+  Q8_0 and all three types with scalar, vector, and vector plus
+  `input_scale=0.125`. Adding the input scale did not change these
+  CPU results. It is not a second output multiplier.
+
+| m | Scalar / row scales | Q8_0 dot | NVFP4 dot | F8_E4M3 dot |
+|---:|---|---:|---:|---:|
+| 127 | 0.5 / [2, 0.25] | 2800 | 3560 | 2800 |
+| 7 | 0.1 / [1.1, 0.2] | 1544 + 1640 × F16(23/127) | 1052 + 3260 × F16(23/127) | 1840 |
+
+#### Admission work
+
+- [ ] Reject unconsumed scale companions before execution, including on
+  existing types. The current GGUF directory and bare matrix region do
+  not convey that pairing. Check the actual owned source as well as
+  metadata-only routing. Keep SafeTensors scale conventions separate.
+- [ ] Bind and validate source identity, weight role, finite payload,
+  scale shape and output axis before allowing dense scaled projections.
+  Refuse unsupported input scales, expert axes and `prism.hadamard`
+  transforms rather than treating them as ordinary dense tensors.
+  Carry scale storage through admission, slicing and completion.
 
 ## Concrete family homes
 

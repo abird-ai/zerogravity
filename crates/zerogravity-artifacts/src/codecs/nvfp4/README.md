@@ -1,14 +1,15 @@
 # NVFP4 source format
 
-Reserved documentation home. No NVFP4 source codec, metadata tag or packing
-contract is implemented. The family name specifies no container layout.
+Target: llama.cpp 1.1.1 GGUF v3 type 40, not MXFP4 or a generic
+four-bit tensor. [Layout and scale ownership](../../../../../.agents/plans/pipeline-composition/FORMATS.md#external-ggml-scales--not-yet-admitted).
+Not yet recognized or executable.
 
 ## TODO
 
-- [ ] Select a released, pinned exact variant and authoritative byte layout.
-- [ ] Specify packing/order, signedness or codebook, scale/offset encoding,
-  block geometry, special values, endianness and checked byte extents.
-- [ ] Add only that variant's metadata recognition and bounded scalar codec,
+- [x] Select the released variant and specify group order, unsigned
+  scale codes, doubled E2M1 levels and external F32 scale semantics.
+- [ ] Validate little-endian F32 companions and checked row/byte extents.
+  Add only that variant's metadata recognition and bounded scalar codec,
   with independent byte fixtures and malformed/truncated/overflow cases.
 - [ ] Keep unknown variants `Unsupported`; codec availability alone grants
   no CPU/GPU operator or complete model support.

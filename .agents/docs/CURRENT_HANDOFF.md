@@ -163,10 +163,10 @@ paths here. No general checkpoint or quality claim.
 
 [HIP kernel IDs](../plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md)
 use compile-time source hashes, not a per-launch scan.
-Next: bind [GGML NVFP4 and F8_E4M3](../plans/pipeline-composition/FORMATS.md#external-ggml-scales--not-yet-admitted)
-to explicit same-source scales. Also check optional `*.scale` on
-otherwise supported matrices: upstream `build_lora_mm` passes it to
-`ggml_mul_mat_ext` regardless of weight type. Do not drop it at loading.
+Next: reject unconsumed GGUF scale companions, then bind
+[GGML NVFP4 and F8_E4M3](../plans/pipeline-composition/FORMATS.md#external-ggml-scales--not-yet-admitted)
+to explicit same-source scales. Upstream CPU controls confirmed that
+optional `*.scale` also changes Q8_0. Types 40 and 43 remain unsupported.
 Qwen4-35B-A3B is the next new model, before Flash-Next. The unrelated
 kernel campaign remains parked.
 

@@ -111,8 +111,11 @@ arithmetic, admitted buffers, queue and completion ownership.
   44 release kernel ID bodies no longer scan source. Standard elapsed
   fell 15.5–17.7% on Q4_K_M and 12.6–15.9% on Q8_0 in both run orders.
   Same device code, launches and output IDs.
-- [ ] GGML NVFP4 and F8_E4M3 with explicit scale ownership. Prioritize
-  real consumer mixes; missing variants must refuse before submission.
+- [x] [Reconcile GGML external scales](../pipeline-composition/FORMATS.md#external-ggml-scales--not-yet-admitted):
+  80/80 upstream CPU control outputs. Even Q8_0 accepts a companion.
+- [ ] Reject unconsumed scale companions, then bind GGML NVFP4 and
+  F8_E4M3 with explicit scale ownership. Missing variants must refuse
+  before submission. Prioritize real consumer mixes.
   Do not make the long tail a prerequisite for Qwen4.
 - [ ] **Qwen4-35B-A3B text first.** Verify [original configuration](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/main/config.json),
   tokenizer, template, tensor roles, split files and available sources;
