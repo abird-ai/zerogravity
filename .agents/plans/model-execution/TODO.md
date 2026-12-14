@@ -69,8 +69,11 @@ recurrence and device holds remain in force.
 - [x] [Packed Q5_0/Q5_1 on X2](evidence/ROCM_GGUF_Q5_2026-12-14.md):
   mixed Q8_0/Q8_1 activation partners in one diagnostic. Bitwise CPU
   logits and state, replay, cancellation and completion coverage.
+- [x] [IQ1/2/3 and MXFP4 on X2](evidence/ROCM_GGUF_GRIDS_2026-12-14.md):
+  seven grid formats and MXFP4, one projection each in a Q8_0 mix.
+  Bitwise CPU logits and state at 512/4096; no embedding extension.
 - [ ] [Next](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  IQ1/2/3 and MXFP4. Qwen4-35B-A3B remains the next
+  explicit GGML weight scales. Qwen4-35B-A3B remains the next
   new model, not gated on exhaustive format coverage.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):

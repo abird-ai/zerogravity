@@ -5,6 +5,22 @@ mod grids;
 
 use super::f16_to_f32;
 use grids::*;
+use zerogravity_core::encoding::QuantScheme;
+
+/// Source-order signed bytes for packed kernel lookups. Four bytes per
+/// IQ3 index, eight per IQ1/IQ2 index, before per-group signs and shifts.
+pub fn codebook(scheme: QuantScheme) -> Option<&'static [i8]> {
+    use QuantScheme::*;
+    Some(match scheme {
+        Iq1S | Iq1M => IQ1S.as_flattened(),
+        Iq2Xxs => IQ2XXS.as_flattened(),
+        Iq2Xs => IQ2XS.as_flattened(),
+        Iq2S => IQ2S.as_flattened(),
+        Iq3Xxs => IQ3XXS.as_flattened(),
+        Iq3S => IQ3S.as_flattened(),
+        _ => return None,
+    })
+}
 
 pub struct Group {
     pub codes: [[i8; 8]; 4],

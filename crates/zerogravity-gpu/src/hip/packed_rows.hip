@@ -1,5 +1,7 @@
 // Adapted from llama.cpp v1.1.1 ggml/src/ggml-cuda/{common.cuh,vecdotq.cuh}:
 // ggml_cuda_dp4a, Q5_0/Q5_1 high bits and Q8_0 / Q4_K / Q5_K / Q6_K vector dots.
+// IQ1/2/3 vec_dot_iq*_q8_1 lookups and MXFP4 get_int_from_table_16
+// (HIP permutation path); accumulation from ggml-cpu/arch/x86/quants.c.
 // TQ1_0 / TQ2_0 unpacking from ggml-vulkan/vulkan-shaders/{types,dequant_funcs}.glsl,
 // correction lanes from ggml-cpu/arch/x86/quants.c (ggml_vec_dot_tq*_0_q8_K).
 // Keep the ReferenceV1 activation partner, correction lanes and reduction order.
@@ -27,7 +29,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
-// Includes ordered.hip. GGUF strides need only two-byte alignment.
+// Includes ordered.hip. MXFP4 has an odd byte stride.
 __device__ __forceinline__ unsigned read4(const unsigned char* p) {
     unsigned v;
     __builtin_memcpy(&v, p, sizeof(v));
@@ -64,12 +66,83 @@ __device__ __forceinline__ unsigned trits4(const unsigned char* w, unsigned e) {
     return ((even >> 8) & mask) | (odd & (mask << 8));
 }
 
-enum Format { Q5_0, Q5_1, Q8_0, Q4_K, Q5_K, Q6_K, TQ1_0, TQ2_0 };
+enum Format {
+    Q5_0, Q5_1, Q8_0, Q4_K, Q5_K, Q6_K, TQ1_0, TQ2_0, MXFP4,
+    IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S
+};
+
+// Instantiated with this format's original Rust codec table.
+extern __device__ __constant__ unsigned zg_table[];
+
+__device__ __forceinline__ unsigned read2(const unsigned char* p) {
+    return unsigned(p[0]) | (unsigned(p[1]) << 8);
+}
+
+__device__ __forceinline__ unsigned even_signs(unsigned signs) {
+    signs &= 127;
+    return signs | ((__builtin_popcount(signs) & 1) << 7);
+}
+
+// Four consecutive values in a 32-weight group. IQ1 grids are already
+// signed and centered; keep the signed eighths out of the integer dot.
+template<Format F>
+__device__ __forceinline__ unsigned grid4(const unsigned char* w, unsigned g,
+                                         unsigned lane, int& scale, int& shift) {
+    const unsigned j = lane / 2, half4 = lane % 2, i = 4*g + j;
+    unsigned index, signs;
+    if constexpr (F == IQ1_S) {
+        const unsigned meta = read2(w + 34 + 2*g);
+        index = w[2+i] | (((meta >> (3*j)) & 7) << 8);
+        scale = 1 + 2*((meta >> 12) & 7);
+        return zg_table[2*index + half4];
+    } else if constexpr (F == IQ1_M) {
+        const unsigned meta = w[32 + i/2] >> (4*(j%2));
+        index = w[i] | ((meta & 7) << 8);
+        const unsigned factors = read2(w + 48 + 2*(g/2));
+        scale = 1 + 2*((factors >> (6*(g%2) + 3*(lane/4))) & 7);
+        shift = (meta & 8) ? -1 : 1;
+        return zg_table[2*index + half4];
+    } else if constexpr (F == IQ2_XXS || F == IQ3_XXS) {
+        const unsigned meta = read4(w + (F == IQ2_XXS ? 6 + 8*g : 66 + 4*g));
+        index = F == IQ2_XXS ? 2*w[2 + 8*g + j] + half4 : w[2 + 8*g + lane];
+        signs = even_signs(meta >> (7*j));
+        scale = 1 + 2*(meta >> 28);
+    } else if constexpr (F == IQ2_XS) {
+        const unsigned word = read2(w + 2 + 2*i);
+        index = 2*(word & 511) + half4;
+        signs = even_signs(word >> 9);
+        scale = 1 + 2*((w[66+g] >> (4*(lane/4))) & 15);
+    } else if constexpr (F == IQ2_S) {
+        const unsigned hi = (w[66+g] >> (2*j)) & 3;
+        index = 2*(w[2+i] | (hi << 8)) + half4;
+        signs = w[34+i];
+        scale = 1 + 2*((w[74+g] >> (4*(lane/4))) & 15);
+    } else {
+        const unsigned hi = (w[66+g] >> lane) & 1;
+        index = w[2 + 8*g + lane] | (hi << 8);
+        signs = w[74+i];
+        scale = 1 + 2*((w[106 + g/2] >> (4*(g%2))) & 15);
+    }
+    // IQ2/3 magnitudes are strictly positive, so per-byte negation
+    // cannot carry into the next code.
+    const unsigned nibble = (signs >> (4*half4)) & 15;
+    const unsigned bits = (nibble * 0x00204081u) & 0x01010101u;
+    return (zg_table[index] ^ (255u * bits)) + bits;
+}
+
+__device__ __forceinline__ unsigned fp4x4(const unsigned char* w, unsigned lane) {
+    const unsigned v = read4(w + 1 + 4*(lane%4)) >> (4*(lane/4));
+    const unsigned sel = v & 0x07070707u;
+    const unsigned lo = __builtin_amdgcn_perm(zg_table[1], zg_table[0], sel);
+    const unsigned hi = __builtin_amdgcn_perm(zg_table[3], zg_table[2], sel);
+    return __builtin_amdgcn_perm(hi, lo, 0x03020100u | ((v & 0x08080808u) >> 1));
+}
 
 // GGML vec_dot_q5_{0,1}_q8_1_impl: consecutive high bits, split
 // low nibbles. One lane per four consecutive codes, not per pair of dots.
 template<Format F>
 __device__ __forceinline__ unsigned small4(const unsigned char* w, unsigned lane) {
+    if constexpr (F == MXFP4) return fp4x4(w, lane);
     if constexpr (F == Q8_0) return read4(w + 2 + lane * 4);
     const unsigned char* qh = w + (F == Q5_0 ? 2 : 4);
     const unsigned hi = read4(qh) >> (lane * 4);
@@ -96,17 +169,20 @@ __device__ __forceinline__ void project(
     // GGML mmq.cuh tiles independent result columns over the same
     // packed K fragment. Keep our source lane and block order per column.
     constexpr unsigned N = ZG_COLUMNS;
-    constexpr bool small = F == Q8_0 || F == Q5_0 || F == Q5_1;
+    constexpr bool small = F == Q8_0 || F == Q5_0 || F == Q5_1 || F == MXFP4;
+    constexpr bool grid = F == IQ1_S || F == IQ1_M || F == IQ2_XXS || F == IQ2_XS
+                       || F == IQ2_S || F == IQ3_XXS || F == IQ3_S;
     constexpr unsigned record = small ? 8 : 80;
     float sums[N] = {}, corrections[N] = {};
     unsigned flags[N] = {};
-    for (unsigned i = 0; i < blocks; ++i) {
+    const unsigned paired = F == MXFP4 ? blocks & ~1u : blocks;
+    for (unsigned i = 0; i < paired; ++i) {
         const unsigned id = row * blocks + i;
         const unsigned char* w = weights + id * stride;
         const unsigned input = blockIdx.y * N * blocks + i;
         const int* q = codes + input * record;
         const signed char* sub = reinterpret_cast<const signed char*>(w + (F == Q6_K ? 192 : 0));
-        int products[N] = {};
+        int products[N] = {}, shifts[N] = {};
         if constexpr (small) {
             const unsigned v = small4<F>(w, lane);
             #pragma unroll
@@ -117,8 +193,10 @@ __device__ __forceinline__ void project(
             #pragma unroll
             for (unsigned g = 0; g < 8; ++g) {
                 unsigned v;
-                int s = 1;
-                if constexpr (F == TQ1_0) {
+                int s = 1, shift = 0;
+                if constexpr (grid) {
+                    v = grid4<F>(w, g, lane, s, shift);
+                } else if constexpr (F == TQ1_0) {
                     v = trits4(w, g*32 + lane*4);
                 } else if constexpr (F == TQ2_0) {
                     const unsigned packed = read4(w + (g/4)*32 + lane*4);
@@ -137,8 +215,12 @@ __device__ __forceinline__ void project(
                     s = factor(w + 4, g, false);
                 }
                 #pragma unroll
-                for (unsigned t = 0; t < N; ++t)
-                    products[t] += s * dot4(v, q[t*blocks*record + 8*g + lane]);
+                for (unsigned t = 0; t < N; ++t) {
+                    const unsigned x = q[t*blocks*record + 8*g + lane];
+                    products[t] += s * dot4(v, x);
+                    if constexpr (F == IQ1_M)
+                        shifts[t] += (shift * s) * dot4(0x01010101u, x);
+                }
             }
         }
         #pragma unroll
@@ -155,13 +237,24 @@ __device__ __forceinline__ void project(
                 corrections[t] = ordered_add(corrections[t], offset);
             } else if constexpr (!small) {
                 const int* sums16 = q + t*blocks*record + 64 + 2*lane;
-                if constexpr (F == Q6_K) {
+                if constexpr (F == IQ1_S) {
+                    // One integer correction per block, not one FMA per lane.
+                    const unsigned meta = read2(w + 34 + 2*lane);
+                    const int s = 1 + 2*((meta >> 12) & 7);
+                    int offset = (sums16[0] + sums16[1]) * ((meta & 0x8000) ? -s : s);
+                    #pragma unroll
+                    for (int mask = 4; mask; mask >>= 1)
+                        offset += __shfl_xor(offset, mask, 8);
+                    corrections[t] = mad(scale, offset, corrections[t]);
+                } else if constexpr (F == IQ1_M) {
+                    corrections[t] = mad(scale, shifts[t], corrections[t]);
+                } else if constexpr (F == Q6_K) {
                     const int offset = sums16[0]*sub[2*lane] + sums16[1]*sub[2*lane+1];
                     products[t] -= 32 * offset;
                 } else if constexpr (F == TQ1_0 || F == TQ2_0) {
                     // Adjacent Q8_K sums, not the interleaved product lanes.
                     products[t] -= sums16[0] + sums16[1];
-                } else {
+                } else if constexpr (!grid) {
                     int offset = (sums16[0] + sums16[1]) * factor(w + 4, lane, true);
                     const float bias = ordered_mul(minima[id], -d);
                     if (!finite_word(bias)) flags[t] |= 8;
@@ -173,7 +266,11 @@ __device__ __forceinline__ void project(
                     corrections[t] = mad(bias, offset, corrections[t]);
                 }
             }
-            if constexpr (F == Q8_0 || F == Q6_K)
+            if constexpr (F == MXFP4) {
+                // Independent even/odd chains, joined before the lane sum.
+                if (i & 1) corrections[t] = mad(scale, products[t], corrections[t]);
+                else sums[t] = mad(scale, products[t], sums[t]);
+            } else if constexpr (F == Q8_0 || F == Q6_K)
                 sums[t] = float(double(scale) * double(products[t]) + double(sums[t]));
             else
                 sums[t] = mad(scale, products[t], sums[t]);
@@ -182,9 +279,31 @@ __device__ __forceinline__ void project(
     #pragma unroll
     for (unsigned t = 0; t < N; ++t) {
         float acc = sums[t], correction = corrections[t];
+        if constexpr (F == MXFP4) acc = ordered_add(acc, correction);
         #pragma unroll
-        for (int mask = 4; mask; mask >>= 1)
+        for (int mask = 4; mask; mask >>= 1) {
             acc = ordered_add(acc, __shfl_xor(acc, mask, 8));
+            if constexpr (F == IQ1_M)
+                correction = ordered_add(correction, __shfl_xor(correction, mask, 8));
+        }
+        if constexpr (F == IQ1_S || F == IQ1_M)
+            acc = ordered_add(acc, ordered_mul(0.125f, correction));
+        if constexpr (F == IQ2_XXS || F == IQ2_XS || F == IQ2_S)
+            acc = ordered_mul(acc, 0.125f);
+        if constexpr (F == IQ3_XXS) acc = ordered_mul(acc, 0.25f);
+        if constexpr (F == MXFP4) {
+            if (paired != blocks) {
+                const unsigned id = row * blocks + paired;
+                const unsigned input = (blockIdx.y*N + t)*blocks + paired;
+                const float scale = ordered_mul(scales[id], parameters[4*input + 2]);
+                if (!finite_word(scale)) flags[t] |= 8;
+                int tail = dot4(fp4x4(weights + id*stride, lane), codes[8*input + lane]);
+                #pragma unroll
+                for (int mask = 4; mask; mask >>= 1)
+                    tail += __shfl_xor(tail, mask, 8);
+                acc = mad(scale, tail, acc);
+            }
+        }
         if constexpr (F == Q4_K) {
             correction = ordered_add(correction, __shfl_xor(correction, 4, 8));
             correction = ordered_add(correction, __shfl_xor(correction, 2, 8));
@@ -204,11 +323,3 @@ extern "C" __global__ void name(const unsigned char* w, const float* scales, con
     const float* parameters, const int* codes, float* out, unsigned* status, const unsigned long long* info) { \
     project<format, stride>(w, scales, minima, parameters, codes, out, status, info); \
 }
-PACKED_ROWS(zg_q5_0_rows, Q5_0, 22)
-PACKED_ROWS(zg_q5_1_rows, Q5_1, 24)
-PACKED_ROWS(zg_q8_0_rows, Q8_0, 34)
-PACKED_ROWS(zg_q4_k_rows, Q4_K, 144)
-PACKED_ROWS(zg_q5_k_rows, Q5_K, 176)
-PACKED_ROWS(zg_q6_k_rows, Q6_K, 210)
-PACKED_ROWS(zg_tq1_0_rows, TQ1_0, 54)
-PACKED_ROWS(zg_tq2_0_rows, TQ2_0, 66)

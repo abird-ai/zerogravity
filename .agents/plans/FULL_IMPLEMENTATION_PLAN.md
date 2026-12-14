@@ -195,8 +195,10 @@ add ordered RMS, residual, direct rotation and incremental private KV.
 complete the initial gfx1151 foundation on those two originals.
 [TQ1_0/TQ2_0](model-execution/evidence/ROCM_GGUF_TERNARY_2026-12-14.md) use the
 same path on requantized diagnostics, as do
-[Q5_0/Q5_1](model-execution/evidence/ROCM_GGUF_Q5_2026-12-14.md). Next: remaining IQ,
-MXFP4 and externally scaled formats. Qwen4-35B-A3B is the next new
+[Q5_0/Q5_1](model-execution/evidence/ROCM_GGUF_Q5_2026-12-14.md)
+and [IQ1/2/3 and MXFP4](model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md).
+Next: precompute HIP source hashes, then externally scaled GGML formats.
+Qwen4-35B-A3B is the next new
 model; it does not wait on the full format list. No automatic lossy conversion.
 The separate BF16 campaign remains parked.
 [Optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).

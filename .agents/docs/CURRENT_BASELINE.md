@@ -8,6 +8,12 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 ## Resident GGUF on X2
 
+[IQ grids and MXFP4](../plans/model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md):
+one FFN up matrix per format in a local Qwen3.5 0.8B Q8_0 mix.
+Standard 2,042+128 at diagnostic capacity 2304 took 17.675 s vs
+llama.cpp HIP 1.048 s. Both delivered 128 tokens; text differed.
+Not a comparison of individual formats.
+
 [Mixed Q5_0/Q5_1](../plans/model-execution/evidence/ROCM_GGUF_Q5_2026-12-14.md):
 local Qwen3.5 0.8B diagnostic. Standard 2,042+128 at diagnostic
 capacity 2304 took 10.864 s vs llama.cpp HIP 0.944 s. Same file,

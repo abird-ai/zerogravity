@@ -18,6 +18,8 @@ with four two-bit planes each. Subtract adjacent activation sums before scaling.
   Both cover resident single-row projections only. Other variants and devices
   need separate qualification; retain the gfx90c hold.
 - [x] Linux HIP gfx1151: [TQ2_0 tiled prefill and vector decode](../../../../../.agents/plans/model-execution/evidence/ROCM_GGUF_TERNARY_2026-12-14.md).
+- [x] Linux HIP gfx1151: [IQ2_XXS, IQ2_XS and IQ2_S tiled prefill and vector decode](../../../../../.agents/plans/model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md).
+  Even-parity or explicit signs; apply the eighth factor after reduction.
 - [ ] Vulkan: implement missing exact variants or qualify the existing shared
   body independently, including shader arithmetic and binding/grid limits.
 - [ ] For each selected path, test authentic source bytes, adversarial codec

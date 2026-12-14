@@ -61,8 +61,9 @@ not full-model parity. [Ordinary GPU GGUF][serve] uses a 512-token context.
 
 ### Quantization
 
-[Packed weights][formats] × activation. **24** GGML weight types without external
-scales on [CPU][cpuq] (portable Rust + AVX2/FMA/F16C); **12** on [ROCm][gpuq].
+[Packed weights][formats] × activation. All **24** GGML weight types without
+external scales have projection implementations on [CPU][cpuq] (portable
+Rust + AVX2/FMA/F16C) and [ROCm][gpuq] (Linux gfx1151).
 Q8_1 and Q8_K are activation partners. Q4_K_M is a file mix, not a dot type.
 
 | Weight × activation / optimization | ROCm | CUDA | Vulkan | CPU |
@@ -76,11 +77,11 @@ Q8_1 and Q8_K are activation partners. Q4_K_M is a file mix, not a dot type.
 | Q4_K, Q5_K × Q8_K · affine corrections | ◑ | — | — | ◑ |
 | Q6_K × Q8_K · signed subscales | ◑ | ◔ | ◔ | ◑ |
 | IQ4_NL × Q8_0 · IQ4_XS × Q8_K · lookup | ◑ | — | — | ◑ |
-| IQ1_S, IQ1_M × Q8_K | — | — | — | ◑ |
-| IQ2_XXS, IQ2_XS, IQ2_S × Q8_K | — | — | — | ◑ |
-| IQ3_XXS, IQ3_S × Q8_K | — | — | — | ◑ |
+| [IQ1_S, IQ1_M × Q8_K][grids] | ◑ | — | — | ◑ |
+| [IQ2_XXS, IQ2_XS, IQ2_S × Q8_K][grids] | ◑ | — | — | ◑ |
+| [IQ3_XXS, IQ3_S × Q8_K][grids] | ◑ | — | — | ◑ |
 | [TQ1_0, TQ2_0 × Q8_K · ternary][ternary] | ◑ | — | — | ◑ |
-| MXFP4 × Q8_0 | — | — | — | ◑ |
+| [MXFP4 × Q8_0][grids] | ◑ | — | — | ◑ |
 | GGML NVFP4, F8_E4M3 · external scales | — | — | — | — |
 | SafeTensors E4M3FN · weight-only, 128×128 scales | — | — | — | ◑† |
 | SafeTensors E4M3FN · dynamic W8A8, 128-channel groups | — | — | — | ◕† |
@@ -95,7 +96,9 @@ Q8_1 and Q8_K are activation partners. Q4_K_M is a file mix, not a dot type.
 | Independent input rows per projection | ◑ | ◑ | — | — |
 | [Tiled GGUF matrix multiplication · 16/8 prompt positions][matrix] | ◕ | — | — | — |
 
-Native HIP dot4: Q5_0, Q5_1, Q8_0, Q4_K, Q5_K, Q6_K, TQ1_0 and TQ2_0.
+Native HIP dot4 covers **16** formats: Q5_0, Q5_1, Q8_0, Q4_K, Q5_K,
+Q6_K, TQ1_0, TQ2_0 and the [seven IQ1/2/3 variants plus MXFP4][grids].
+The other eight have single-row implementations, not these prompt tiles.
 Prompt tiles reuse weights across columns but keep the same arithmetic
 as decode, not stock MMQ rounding. Only Q5_1 here uses Q8_1.
 CUDA request batches are not prompt tiles.
@@ -192,6 +195,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 as throughput. Update the affected row with each kernel or selector change;
 link measurements before raising a rating. Group specializations by operation.
 
+[grids]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md
 [q5]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_Q5_2026-12-14.md
 [ternary]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_TERNARY_2026-12-14.md
 [matrix]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md

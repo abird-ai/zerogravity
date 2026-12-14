@@ -31,41 +31,35 @@ const THREADS: u32 = 128;
 #[cfg(all(test, feature = "qualification"))]
 mod tests;
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(crate) enum Dot {
-    Q5_0,
-    Q5_1,
-    Q8,
-    Q4K,
-    Q5K,
-    Q6K,
-    Tq1,
-    Tq2,
-}
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Dot(QuantScheme);
 
 impl Dot {
     pub(crate) fn select(client: &Client, kind: StoredTensorEncoding) -> Option<Self> {
-        if !super::gfx1151_wave32(client, THREADS) {
+        let StoredTensorEncoding::Quantized(scheme) = kind else {
             return None;
-        }
-        match kind {
-            StoredTensorEncoding::Quantized(QuantScheme::Q5_0) => Some(Self::Q5_0),
-            StoredTensorEncoding::Quantized(QuantScheme::Q5_1) => Some(Self::Q5_1),
-            StoredTensorEncoding::Quantized(QuantScheme::Q8_0) => Some(Self::Q8),
-            StoredTensorEncoding::Quantized(QuantScheme::Q4K) => Some(Self::Q4K),
-            StoredTensorEncoding::Quantized(QuantScheme::Q5K) => Some(Self::Q5K),
-            StoredTensorEncoding::Quantized(QuantScheme::Q6K) => Some(Self::Q6K),
-            StoredTensorEncoding::Quantized(QuantScheme::Tq1_0) => Some(Self::Tq1),
-            StoredTensorEncoding::Quantized(QuantScheme::Tq2_0) => Some(Self::Tq2),
-            _ => None,
+        };
+        use QuantScheme::*;
+        (super::gfx1151_wave32(client, THREADS)
+            && (crate::quantization::requires_packed_dot(kind)
+                || matches!(scheme, Q8_0 | Q4K | Q5K | Q6K)))
+        .then_some(Self(scheme))
+    }
+
+    fn table(self) -> &'static [i8] {
+        use zerogravity_artifacts::codecs::{iq, low_bit};
+        match self.0 {
+            QuantScheme::MxFp4 => &low_bit::FP4_LEVELS,
+            _ => iq::codebook(self.0).unwrap_or_default(),
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 struct Kernel {
     dot: Dot,
     columns: usize,
+    table_hash: u64,
 }
 
 pub(crate) struct PackedRows {
@@ -147,8 +141,16 @@ impl PackedRows {
                 }
             }
         }
+        // Hash the immutable table at binding, never in the launch loop.
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        dot.table().hash(&mut hasher);
         Ok(Self {
-            kernel: Kernel { dot, columns },
+            kernel: Kernel {
+                dot,
+                columns,
+                table_hash: hasher.finish(),
+            },
             grid: grid.map(|n| n as u32),
             shape: [layout.rows as u64, layout.blocks as u64],
             handles: buffers.map(|(h, _, _)| h.clone()),
@@ -181,9 +183,16 @@ impl PackedRows {
 
 impl KernelMetadata for Kernel {
     fn id(&self) -> KernelId {
+        let kind = StoredTensorEncoding::Quantized(self.dot.0);
         KernelId::new::<Self>()
             .cube_dim(Dim3::new_1d(THREADS))
-            .info((*self, source_hash(SOURCE)))
+            .info((
+                kind.name(),
+                kind.block().1,
+                self.columns,
+                self.table_hash,
+                source_hash(SOURCE),
+            ))
     }
     fn address_type(&self) -> ElemType {
         ElemType::UInt(UIntKind::U32)
@@ -203,19 +212,34 @@ impl CubeKernel for Kernel {
         }
     }
     fn source(&self) -> Option<PrecompiledSource> {
+        use std::fmt::Write;
+        let kind = StoredTensorEncoding::Quantized(self.dot.0);
+        let name = kind.name();
+        let stride = kind.block().1;
+        let entry = format!("zg_{}_rows", name.to_ascii_lowercase());
+        // Instantiate only this dot and its codec table, not every variant
+        // for each compilation. No expanded weights or auxiliary binding.
+        let mut source = format!("#define ZG_COLUMNS {}\n{SOURCE}\n", self.columns);
+        let table = self.dot.table();
+        let words = table.as_chunks::<4>().0;
+        write!(
+            source,
+            "__device__ __constant__ unsigned zg_table[{}] = {{",
+            words.len().max(4)
+        )
+        .unwrap();
+        for word in words {
+            write!(
+                source,
+                "0x{:08x}u,",
+                u32::from_le_bytes(word.map(i8::cast_unsigned))
+            )
+            .unwrap();
+        }
+        writeln!(source, "}};\nPACKED_ROWS({entry}, {name}, {stride})").unwrap();
         Some(PrecompiledSource {
-            source: format!("#define ZG_COLUMNS {}\n{SOURCE}", self.columns),
-            entrypoint_name: match self.dot {
-                Dot::Q5_0 => "zg_q5_0_rows",
-                Dot::Q5_1 => "zg_q5_1_rows",
-                Dot::Q8 => "zg_q8_0_rows",
-                Dot::Q4K => "zg_q4_k_rows",
-                Dot::Q5K => "zg_q5_k_rows",
-                Dot::Q6K => "zg_q6_k_rows",
-                Dot::Tq1 => "zg_tq1_0_rows",
-                Dot::Tq2 => "zg_tq2_0_rows",
-            }
-            .into(),
+            source,
+            entrypoint_name: entry,
             lang: "hip",
         })
     }

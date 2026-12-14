@@ -1,7 +1,7 @@
 # ZeroGravity — current handoff
 
-Updated: 14 December 2026 (Singapore). [Packed Q5_0 and Q5_1](../plans/model-execution/evidence/ROCM_GGUF_Q5_2026-12-14.md)
-on X2. Next: IQ1/2/3 grids and MXFP4.
+Updated: 14 December 2026 (Singapore). [IQ grids and MXFP4](../plans/model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md)
+on X2. Next: remove launch-time source hashing, then explicitly scaled GGML formats.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -155,9 +155,15 @@ share packed dot4 but use distinct Q8_0 and Q8_1 activations. Only
 Q5_1 consumes the half-rounded sum. Check actual activation identity
 before reusing a sibling's prepared blocks.
 
-Next: IQ1/2/3 grids and MXFP4. Adapt GGML vector lookups, not stock
-activation arithmetic. Preserve signed grid corrections, E8M0 scales,
-ordered sums and the same device, status and completion boundaries.
+[IQ1/2/3 grids and MXFP4](../plans/model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md)
+complete the 24 GGML weight projection implementations without external
+scales on Linux gfx1151. Sixteen use native packed tiles and decode;
+the other eight are single-row. Only Q8_0 and Q6_K have GGUF embedding
+paths here. No general checkpoint or quality claim.
+
+Next: [precompute static HIP source hashes](../plans/cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).
+The packed source grew; the release kernel ID still scans it on every call.
+Then bind GGML NVFP4 and F8_E4M3 to explicit same-source scales.
 Qwen4-35B-A3B is the next new model, before Flash-Next. The unrelated
 kernel campaign remains parked.
 
@@ -336,7 +342,7 @@ tensor encodings; model quality, source arithmetic and physical
 execution are separate. Never reinterpret BF16 as a quantized model
 or silently quantize it. New weight acquisition requires approval.
 
-After native prefill: GGML NVFP4 and F8_E4M3 require a separate weight scale.
+GGML NVFP4 and F8_E4M3 require a separate weight scale.
 Bind its actual shape, source and application order; do not treat
 them as MXFP4 or the SafeTensors W8A8 profile. Q8_1 and Q8_K are
 activation partners, not missing GGML CPU weight dots. Reuse the

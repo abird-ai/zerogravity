@@ -35,12 +35,12 @@ CubeCL body. This inventory does not revoke or expand earlier bounded evidence.
 |---|---|---|---|---|---|---|
 | Q1_0, Q2_0 | 128 / 18, 64 / 18 | Portable and AVX2 × Q8_0; four vs two activation groups | None | gfx1151 resident GEMV | None | [Separate Q1_0 and Q2_0 diagnostics](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#q1_0-and-q2_0) |
 | Q2_K, Q3_K | 256 / 84, 110 | Portable and AVX2 × Q8_K; minima vs signed subscales | None | gfx1151 resident GEMV | None | [Mixed Q2_K diagnostic](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#mixed-q2_k-and-q3_k) |
-| IQ1_S, IQ1_M | 256 / 50, 56 | Portable and AVX2 × Q8_K; block vs lane shifts | None | None | None | Mixed CPU diagnostic |
-| IQ2_XXS, IQ2_XS, IQ2_S | 256 / 66, 74, 82 | Portable and AVX2 × Q8_K | None | None | None | Mixed CPU diagnostic |
-| IQ3_XXS, IQ3_S | 256 / 98, 110 | Portable and AVX2 × Q8_K | None | None | None | Mixed CPU diagnostic |
+| IQ1_S, IQ1_M | 256 / 50, 56 | Portable and AVX2 × Q8_K; block vs lane shifts | None | gfx1151 packed GEMV and matrix tiles | None | [Mixed diagnostic](../model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md) |
+| IQ2_XXS, IQ2_XS, IQ2_S | 256 / 66, 74, 82 | Portable and AVX2 × Q8_K | None | gfx1151 packed GEMV and matrix tiles | None | [Mixed diagnostic](../model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md) |
+| IQ3_XXS, IQ3_S | 256 / 98, 110 | Portable and AVX2 × Q8_K | None | gfx1151 packed GEMV and matrix tiles | None | [Mixed diagnostic](../model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md) |
 | IQ4_NL, IQ4_XS | 32 / 18, 256 / 136 | Portable and AVX2 × Q8_0, Q8_K respectively | None | gfx1151 resident GEMV | None | [Separate IQ4_NL and IQ4_XS diagnostics](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#iq4_nl-and-iq4_xs) |
 | TQ1_0, TQ2_0 | 256 / 54, 66 | Portable and AVX2 × Q8_K | None | gfx1151 packed GEMV and matrix tiles | None | [Requantized diagnostics](../model-execution/evidence/ROCM_GGUF_TERNARY_2026-12-14.md); not published checkpoints |
-| MXFP4 | 32 / 17 | Portable and AVX2 × Q8_0; E8M0 × E2M1 | None | None | None | Mixed CPU diagnostic |
+| MXFP4 | 32 / 17 | Portable and AVX2 × Q8_0; E8M0 × E2M1 | None | gfx1151 packed GEMV and matrix tiles | None | [Mixed diagnostic](../model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md) |
 | Q5_0, Q5_1 | 32 / 22, 24 | Portable and AVX2 × Q8_0, Q8_1 respectively | None | gfx1151 packed GEMV and matrix tiles | None | [Mixed diagnostic](../model-execution/evidence/ROCM_GGUF_Q5_2026-12-14.md) |
 | Q4_0 | Existing: 32 elements / 18 bytes | Portable and AVX2; distinct 8-row order | Shared body; qualify selected path | gfx1151 fused activation | Shared body; qualify selected path | [Qwen3.5 0.8B GGUF serve](../model-execution/evidence/ROCM_RESIDENT_GGUF_2026-12-14.md) |
 | Q4_1 | Existing: 32 / 20 | Portable and AVX2; explicit offset | Shared body; qualify selected path | Shared body; qualify selected path | Shared body; qualify selected path | Adapter/source/profile specific |
@@ -56,7 +56,9 @@ CubeCL body. This inventory does not revoke or expand earlier bounded evidence.
 Q8_0 × Q8_0 and Q4_K/Q5_K/Q6_K × Q8_K on Linux gfx1151.
 [TQ1_0 and TQ2_0](../model-execution/evidence/ROCM_GGUF_TERNARY_2026-12-14.md)
 use the same signed Q8_K records and adjacent subgroup-sum corrections.
-Compatible adjacent projections share one activation preparation.
+[IQ1/2/3 and MXFP4](../model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md)
+use signed Q8_K and Q8_0 respectively. Only adjacent projections
+with the same input and activation contract share preparation.
 [Matrix prefill](../model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md)
 uses 16 or eight positions from one history, four columns per decoded
 weight fragment. Decode uses one. Same ReferenceV1 and checkpoint contract;
@@ -86,6 +88,24 @@ on-disk alternatives. Model file labels (e.g. IQ2_M) are not type IDs.
 GPU support does not follow from shared metadata. Qwen GGUF CPU
 sessions can explicitly select `GgufSoftplus::Log1p` for v1.1.1 GDN
 rounding; weight encoding never selects that schedule implicitly.
+
+### External GGML scales · not yet admitted
+
+llama.cpp 1.1.1: `ggml_needs_scale`, `llama-model-loader.cpp`,
+`ggml_mul_mat_ext` and CPU `ggml_compute_forward_mul_mat_scale`:
+
+- Dense `*.weight` requires same-source F32 `*.scale`, scalar or one per
+  output channel. Multiply the completed F32 dot, not the input or
+  decoded weights. Treat `*.input_scale` and expert axes separately.
+- NVFP4 (40): 64 values / 36 bytes. Four UE4M3 scales, one per 16,
+  then four eight-byte groups of low/high E2M1 nibbles. GGML CPU
+  pairs these with two Q8_0 records. Not MXFP4. Require finite unsigned
+  scale codes (0–126); upstream's decoder ignores the high bit and
+  maps 0x7f to zero, not a validity check.
+- F8_E4M3 (43): signed E4M3FN bytes × F32 activations. Same scalar
+  code as SafeTensors, not its 128×128 inverse-scale or W8A8 contract.
+- `llama-quantize` refuses to invent either scale. Keep rejecting both
+  tags until the paired source and execution checks below pass.
 
 ## Concrete family homes
 

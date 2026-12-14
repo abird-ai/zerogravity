@@ -11,9 +11,11 @@ after accumulating four independently scaled activation groups.
 - [ ] CUDA: implement missing exact variants or qualify the existing shared
   body with actual compiler/ABI/source/profile/geometry and device capability.
 - [x] Linux HIP gfx1151: [Q1_0 diagnostic](../../../../../.agents/plans/model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#q1_0-and-q2_0).
-  Resident single-row projections only. No IQ1 or other device grant;
+  Resident single-row Q1_0 only. No other device grant;
   retain the gfx90c hold.
 - [x] Linux HIP gfx1151: [TQ1_0 tiled prefill and vector decode](../../../../../.agents/plans/model-execution/evidence/ROCM_GGUF_TERNARY_2026-12-14.md).
+- [x] Linux HIP gfx1151: [IQ1_S and IQ1_M tiled prefill and vector decode](../../../../../.agents/plans/model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md).
+  Signed eighths: one correction per block vs eight per-lane chains.
 - [ ] Vulkan: implement missing exact variants or qualify the existing shared
   body independently, including shader arithmetic and binding/grid limits.
 - [ ] For each selected path, test authentic source bytes, adversarial codec

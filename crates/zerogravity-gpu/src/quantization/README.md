@@ -11,6 +11,7 @@ names grant no provider capability. Existing kernel files remain in place.
 - [Q5_0 × Q8_0 and Q5_1 × Q8_1](../hip/packed_rows.hip) · [gfx1151](../../../../.agents/plans/model-execution/evidence/ROCM_GGUF_Q5_2026-12-14.md)
 - [q6](q6/README.md)
 - [q8](q8/README.md)
+- [IQ1/2/3 × Q8_K and MXFP4 × Q8_0](../hip/packed_rows.hip) · [gfx1151](../../../../.agents/plans/model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md)
 - [nvfp4](nvfp4/README.md)
 
 BF16 has a separate [precision home](../precision/bf16/README.md).

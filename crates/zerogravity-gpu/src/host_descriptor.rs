@@ -101,14 +101,12 @@ impl StaticSource {
             }
             let physical = region.kind.block().1 as usize;
             for chunk in region.packed_weights.chunks_exact(physical) {
-                let header = &chunk[factors.scale_offset..];
-                let scale = f16_to_f32(u16::from_le_bytes([header[0], header[1]]));
+                let (scale, bias) = factors.decode(chunk);
                 if !scale.is_finite() {
                     return Err(Error::Malformed("GPU source scale nonfinite".into()));
                 }
                 scales.push(scale);
-                if factors.with_bias {
-                    let bias = f16_to_f32(u16::from_le_bytes([header[2], header[3]]));
+                if let Some(bias) = bias {
                     if !bias.is_finite() {
                         return Err(Error::Malformed("GPU source bias nonfinite".into()));
                     }
@@ -605,39 +603,38 @@ mod layout_tests {
         assert!(descriptor.weight_scales.is_empty());
     }
     #[test]
-    fn known_iq_pairing_and_layout_do_not_grant_a_gpu_implementation() {
-        let kind = StoredTensorEncoding::Quantized(QuantScheme::Iq2Xxs);
-        assert_eq!(
-            zerogravity_core::numerics::ProjectionContract::Source
-                .activation(kind)
-                .unwrap(),
-            zerogravity_core::numerics::ActivationEncoding::GgmlQ8K
-        );
-        assert_eq!(
-            PreparedTensorLayout::packed_rows(kind, 256, 1)
-                .unwrap()
-                .byte_len()
-                .unwrap(),
-            66
-        );
-        let packed = [0u8; 66];
-        let input = [0.0; 256];
-        let region = MatVecRegion {
-            source_identity: SourceIdentity::for_new_allocation().unwrap(),
-            tensor_name: "unsupported.weight",
-            kind,
-            columns: 256,
-            rows: 1,
-            packed_weights: &packed,
-            activation: &input,
-        };
-        assert!(matches!(
-            StaticSource::from_region(region),
-            Err(Error::Unsupported(_))
-        ));
-        assert!(matches!(
-            crate::quantization::activation::ActivationLayout::new(kind, 256, 1),
-            Err(Error::Unsupported(_))
-        ));
+    fn split_iq1_and_e8m0_scales_keep_original_bytes_and_refuse_nonfinite() {
+        for scheme in [QuantScheme::Iq1M, QuantScheme::MxFp4] {
+            let kind = StoredTensorEncoding::Quantized(scheme);
+            let (columns, stride) = kind.block();
+            let mut packed = vec![0u8; stride as usize];
+            let (expected, invalid) = if scheme == QuantScheme::Iq1M {
+                for (at, byte) in [(49, 0x10), (51, 0x20), (53, 0xc0), (55, 0x30)] {
+                    packed[at] = byte;
+                }
+                (f16_to_f32(0x3c21), (55, 0x70))
+            } else {
+                (f32::from_bits(0x0020_0000), (0, 255))
+            };
+            let input = vec![0.0; columns as usize];
+            let source_identity = SourceIdentity::for_new_allocation().unwrap();
+            let prepare = |packed_weights: &[u8]| {
+                StaticSource::from_region(MatVecRegion {
+                    source_identity,
+                    tensor_name: "packed.weight",
+                    kind,
+                    columns: input.len(),
+                    rows: 1,
+                    packed_weights,
+                    activation: &input,
+                })
+            };
+            let (source, bytes) = prepare(&packed).unwrap();
+            assert_eq!(bytes, packed);
+            assert_eq!(source.weight_scales(), &[expected]);
+            assert!(matches!(source.dynamic(&input), Err(Error::Unsupported(_))));
+            packed[invalid.0] = invalid.1;
+            assert!(matches!(prepare(&packed), Err(Error::Malformed(_))));
+        }
     }
 }

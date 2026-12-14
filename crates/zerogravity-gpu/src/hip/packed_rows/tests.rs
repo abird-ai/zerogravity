@@ -23,6 +23,14 @@ fn hip_packed_input_rows() -> Result<()> {
             QuantScheme::Q6K,
             QuantScheme::Tq1_0,
             QuantScheme::Tq2_0,
+            QuantScheme::Iq1S,
+            QuantScheme::Iq1M,
+            QuantScheme::Iq2Xxs,
+            QuantScheme::Iq2Xs,
+            QuantScheme::Iq2S,
+            QuantScheme::Iq3Xxs,
+            QuantScheme::Iq3S,
+            QuantScheme::MxFp4,
         ] {
             let service = ResidentService::new(
                 cubecl::Device::Hip(cubecl::device::AmdDevice::new(0)),
@@ -57,10 +65,22 @@ async fn compare(
         .collect::<Vec<_>>();
     let factors = crate::quantization::BlockFactors::new(kind)?;
     for (i, block) in w.chunks_exact_mut(stride as usize).enumerate() {
-        let f = &mut block[factors.scale_offset..];
-        f[..2].copy_from_slice(&[i as u8, if i % 2 == 0 { 0xb3 } else { 0x3b }]);
-        if l.with_bias {
-            f[2..4].copy_from_slice(&[i as u8, 0x32]);
+        use crate::quantization::BlockScale;
+        let scale = if i % 2 == 0 { 0xb300 } else { 0x3b00 } | i as u16;
+        match factors.scale {
+            BlockScale::Half(at) => {
+                block[at..at + 2].copy_from_slice(&scale.to_le_bytes());
+                if l.with_bias {
+                    block[at + 2..at + 4].copy_from_slice(&[i as u8, 0x32]);
+                }
+            }
+            BlockScale::Iq1M => {
+                for j in 0..4 {
+                    let byte = &mut block[49 + 2 * j];
+                    *byte = (*byte & 15) | (((scale >> (4 * j)) as u8) << 4);
+                }
+            }
+            BlockScale::E8M0 => block[0] = if i < 3 { i as u8 } else { 120 + (i % 12) as u8 },
         }
     }
     let xs = (0..l.columns * inputs)

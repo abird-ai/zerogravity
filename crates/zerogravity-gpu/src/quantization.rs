@@ -20,34 +20,58 @@ pub(crate) mod q8_0;
 use zerogravity_core::encoding::{QuantScheme, StoredTensorEncoding};
 use zerogravity_core::{Error, Result};
 
-/// F16 scale position in the original block; an optional second factor follows it.
+/// Location and encoding of the immutable per-block scale.
+pub(crate) enum BlockScale {
+    Half(usize),
+    Iq1M,
+    E8M0,
+}
+
 pub(crate) struct BlockFactors {
-    pub scale_offset: usize,
+    pub scale: BlockScale,
     pub with_bias: bool,
 }
 
 impl BlockFactors {
     pub fn new(kind: StoredTensorEncoding) -> Result<Self> {
+        use BlockScale::Half;
         use QuantScheme::*;
-        use StoredTensorEncoding::Quantized;
-        let (scale_offset, with_bias) = match kind {
-            Quantized(Q1_0 | Q2_0 | Q4_0 | Q5_0 | Q8_0 | Iq4Nl | Iq4Xs) => (0, false),
-            Quantized(Q4_1 | Q5_1 | Q4K | Q5K) => (0, true),
-            Quantized(Tq1_0) => (52, false),
-            Quantized(Tq2_0) => (64, false),
-            Quantized(Q2K) => (80, true),
-            Quantized(Q3K) => (108, false),
-            Quantized(Q6K) => (208, false),
-            _ => {
-                return Err(Error::Unsupported(
-                    "GPU source encoding not implemented".into(),
-                ));
-            }
+        let StoredTensorEncoding::Quantized(scheme) = kind else {
+            return Err(Error::Unsupported(
+                "GPU source encoding not implemented".into(),
+            ));
         };
-        Ok(Self {
-            scale_offset,
-            with_bias,
-        })
+        let (scale, with_bias) = match scheme {
+            Q1_0 | Q2_0 | Q4_0 | Q5_0 | Q8_0 | Iq4Nl | Iq4Xs | Iq1S | Iq2Xxs | Iq2Xs | Iq2S
+            | Iq3Xxs | Iq3S => (Half(0), false),
+            Q4_1 | Q5_1 | Q4K | Q5K => (Half(0), true),
+            Tq1_0 => (Half(52), false),
+            Tq2_0 => (Half(64), false),
+            Q2K => (Half(80), true),
+            Q3K => (Half(108), false),
+            Q6K => (Half(208), false),
+            Iq1M => (BlockScale::Iq1M, false),
+            MxFp4 => (BlockScale::E8M0, false),
+        };
+        Ok(Self { scale, with_bias })
+    }
+
+    /// Caller supplies a complete, layout-checked source block.
+    pub fn decode(&self, block: &[u8]) -> (f32, Option<f32>) {
+        use zerogravity_artifacts::codecs::{
+            f16_to_f32,
+            iq::{Grid, Iq1M},
+            low_bit::mx_scale,
+        };
+        let half = |i: usize| f16_to_f32(u16::from_le_bytes([block[i], block[i + 1]]));
+        match self.scale {
+            BlockScale::Half(at) => (half(at), self.with_bias.then(|| half(at + 2))),
+            BlockScale::Iq1M => (
+                f16_to_f32(Iq1M::scale(block.try_into().expect("IQ1_M block"))),
+                None,
+            ),
+            BlockScale::E8M0 => (mx_scale(block[0]), None),
+        }
     }
 }
 
@@ -56,7 +80,19 @@ pub(crate) fn requires_packed_dot(kind: StoredTensorEncoding) -> bool {
     use QuantScheme::*;
     matches!(
         kind,
-        StoredTensorEncoding::Quantized(Q5_0 | Q5_1 | Tq1_0 | Tq2_0)
+        StoredTensorEncoding::Quantized(
+            Q5_0 | Q5_1
+                | Tq1_0
+                | Tq2_0
+                | Iq1S
+                | Iq1M
+                | Iq2Xxs
+                | Iq2Xs
+                | Iq2S
+                | Iq3Xxs
+                | Iq3S
+                | MxFp4
+        )
     )
 }
 

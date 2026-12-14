@@ -104,7 +104,14 @@ arithmetic, admitted buffers, queue and completion ownership.
   adapted GGML high bits. Signed Q5_0 × Q8_0 and separate Q5_1 × Q8_1
   offsets in both matrix and vector products. Same-file llama.cpp HIP
   was faster; Everyday and Standard continuations differed.
-- [ ] Remaining IQ, MXFP4 and explicitly scaled formats. Prioritize
+- [x] [IQ grids and MXFP4 on X2](../model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md):
+  compile one dot with its shared codec table. Same-file llama.cpp HIP
+  ran all eight target projections on ROCm0, faster with different text.
+- [ ] Move static HIP source hashes out of launch. Release disassembly
+  of `packed_rows::Kernel::id` shows an FNV loop over the entire 16,978
+  bytes per call. Force constant evaluation without changing identity;
+  check other ordered producers and compare actual uncached requests.
+- [ ] GGML NVFP4 and F8_E4M3 with explicit scale ownership. Prioritize
   real consumer mixes; missing variants must refuse before submission.
   Do not make the long tail a prerequisite for Qwen4.
 - [ ] **Qwen4-35B-A3B text first.** Verify [original configuration](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/main/config.json),
