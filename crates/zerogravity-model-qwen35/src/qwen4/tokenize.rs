@@ -62,6 +62,7 @@ pub struct NativeTokenizer<'m> {
     split: Mutex<Regex>,
     ranks: HashMap<Arc<[u8]>, u32>,
     tokens: Vec<Arc<[u8]>>,
+    max_token_bytes: usize,
     start: u32,
     end: u32,
     think: u32,
@@ -184,6 +185,7 @@ impl TextSource {
             model: self,
             split: Mutex::new(Regex::new(&c.pretokenize_regex).map_err(|_| invalid())?),
             ranks,
+            max_token_bytes: tokens.iter().map(|t| t.len()).max().ok_or_else(invalid)?,
             tokens,
             start: special("<|im_start|>")?,
             end,
@@ -325,6 +327,11 @@ impl NativeTokenizer<'_> {
             i = next[i];
         }
         Ok(())
+    }
+
+    /// Largest raw entry, including protocol tokens, before UTF-8 decoding.
+    pub fn max_token_bytes(&self) -> usize {
+        self.max_token_bytes
     }
 
     /// Keep bytes across token boundaries: one ID may split a UTF-8 sequence.

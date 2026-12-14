@@ -21,6 +21,11 @@ pub(super) fn fill(name: &str, data: &mut [u8]) {
         (0xa9, 261),
         (b'p' as usize, 259),
         (b'?' as usize, 263),
+        (b's' as usize, 0xe2),
+        (0xe2, 0x82),
+        (0x82, 259),
+        (b'm' as usize, 0xff),
+        (0xff, 256),
     ]
     .into_iter()
     .enumerate()
@@ -99,13 +104,7 @@ fn native_text_stays_bound_from_prompt_to_greedy_bytes() {
         .is_err()
     );
     assert!(bind(&config, &generation.replace("261", "260"), &sha).is_err());
-    let exhaust = || {
-        let available = model.source().workspace_limit_bytes().unwrap() - reserved();
-        model
-            .source()
-            .reserve_backend_workspace(available as usize - 1)
-            .unwrap()
-    };
+    let exhaust = || exhaust_host(model.source());
     let hold = exhaust();
     assert!(matches!(
         bind(&config, generation, &sha),
@@ -113,6 +112,7 @@ fn native_text_stays_bound_from_prompt_to_greedy_bytes() {
     ));
     drop(hold);
     let tok = bind(&config, generation, &sha).unwrap();
+    assert_eq!(tok.max_token_bytes(), "<|endoftext|>".len());
     let retained = reserved();
     assert!(retained > baseline);
     let hold = exhaust();
@@ -148,7 +148,10 @@ fn native_text_stays_bound_from_prompt_to_greedy_bytes() {
     drop(ids);
     assert_eq!(reserved(), retained);
     #[cfg(feature = "cpu")]
-    check_generation(&tok);
+    {
+        check_generation(&tok);
+        check_stream(&tok);
+    }
     assert_eq!(reserved(), retained);
     drop(tok);
     assert_eq!(reserved(), baseline);
@@ -156,6 +159,16 @@ fn native_text_stays_bound_from_prompt_to_greedy_bytes() {
     assert_eq!(reserved(), 0);
     drop(store);
     std::fs::remove_dir_all(path).unwrap();
+}
+
+fn exhaust_host(
+    source: &VerifiedTensorSource,
+) -> zerogravity_artifacts::source_weights::WindowWorkspace {
+    let available =
+        source.workspace_limit_bytes().unwrap() - source.workspace_reserved_bytes().unwrap();
+    source
+        .reserve_backend_workspace(available as usize - 1)
+        .unwrap()
 }
 
 #[cfg(feature = "cpu")]
@@ -187,11 +200,7 @@ fn check_generation(tok: &NativeTokenizer<'_>) {
         let committed = run.binding();
         assert_eq!(committed.frontier(), n as u64);
         assert_eq!(committed.root() as usize, n.div_ceil(chunk));
-        let available =
-            source.workspace_limit_bytes().unwrap() - source.workspace_reserved_bytes().unwrap();
-        let hold = source
-            .reserve_backend_workspace(available as usize - 1)
-            .unwrap();
+        let hold = exhaust_host(source);
         assert!(matches!(run.next_token(&cancel), Err(Error::Resource(_))));
         drop(hold);
         assert_eq!(run.binding(), committed);
@@ -219,6 +228,7 @@ fn check_generation(tok: &NativeTokenizer<'_>) {
     let mut eos = tok.greedy(&raw("p"), 1, 1, &cancel).unwrap();
     assert_eq!(eos.next_token(&cancel).unwrap(), None);
     assert_eq!(eos.finish_reason(), Some(FinishReason::Stop(259)));
+    assert_eq!(eos.completion_tokens(), 0);
     let mut limited = tok.greedy(&raw("x"), 2, 1, &cancel).unwrap();
     assert_eq!(limited.next_token(&cancel).unwrap().unwrap().0, 0xc3);
     assert_eq!(limited.next_token(&cancel).unwrap().unwrap().0, 0xa9);
@@ -234,6 +244,7 @@ fn check_generation(tok: &NativeTokenizer<'_>) {
     ));
     assert_eq!(invalid.binding(), base);
     assert_eq!(invalid.finish_reason(), None);
+    assert_eq!(invalid.completion_tokens(), 0);
     assert!(tok.greedy(&raw(""), 1, 1, &cancel).is_err());
     assert!(tok.greedy(&prompt, 0, 1, &cancel).is_err());
     assert!(tok.greedy(&prompt, 1, 0, &cancel).is_err());
@@ -245,4 +256,94 @@ fn check_generation(tok: &NativeTokenizer<'_>) {
     );
     cancel.store(true, Ordering::Release);
     assert!(tok.greedy(&prompt, 2, 4, &cancel).is_err());
+}
+
+#[cfg(feature = "cpu")]
+fn check_stream(tok: &NativeTokenizer<'_>) {
+    use zerogravity_core::task::{TextInput, Utf8Carry};
+    let cancel = AtomicBool::new(false);
+    let cancelled = AtomicBool::new(true);
+    let source = tok.model.source();
+    let reserved = || source.workspace_reserved_bytes().unwrap();
+    let baseline = reserved();
+    let raw = |s: &str| TextInput::Raw(s.into());
+    let start = |s: &str, n| tok.greedy_text(&raw(s), n, 1, &cancel);
+    let hold = exhaust_host(source);
+    assert!(matches!(start("x", 3), Err(Error::Resource(_))));
+    drop(hold);
+
+    // Same admitted session plus one bounded output and a partial scalar.
+    let plain = tok.greedy(&raw("x"), 3, 1, &cancel).unwrap();
+    let raw_cost = reserved() - baseline;
+    drop(plain);
+    let mut stream = start("x", 3).unwrap();
+    let extra = Utf8Carry::output_bound(tok.max_token_bytes()).unwrap() + size_of::<Utf8Carry>();
+    assert_eq!(reserved() - baseline, raw_cost + extra as u64);
+    assert_eq!(stream.generation().prompt_tokens(), 1);
+    let lead = stream.next_step(&cancel).unwrap().unwrap();
+    assert_eq!(lead.text, "");
+    assert_eq!(lead.finish_reason, None);
+    let (id, bytes) = lead.token.unwrap();
+    assert_eq!(id, 0xc3);
+    let first = stream.generation().binding();
+    assert!(stream.next_step(&cancelled).is_err());
+    let hold = exhaust_host(source);
+    assert!(matches!(stream.next_step(&cancel), Err(Error::Resource(_))));
+    drop(hold);
+    assert_eq!(stream.generation().binding(), first);
+    assert_eq!(stream.generation().completion_tokens(), 1);
+    let tail = stream.next_step(&cancel).unwrap().unwrap();
+    assert_eq!(tail.token.unwrap(), (0xa9, &[0xa9][..]));
+    assert_eq!(tail.text, "é");
+    let stop = stream.next_step(&cancel).unwrap().unwrap();
+    assert_eq!(stop.token, None);
+    assert_eq!(stop.text, "");
+    assert_eq!(stop.finish_reason, Some(FinishReason::Stop(261)));
+    let end = stream.generation().binding();
+    assert_eq!(end.frontier(), 3);
+    assert_eq!(stream.next_step(&cancelled).unwrap(), None);
+    assert_eq!(stream.generation().binding(), end);
+    assert_eq!(stream.generation().completion_tokens(), 2);
+    drop(stream);
+    assert_eq!(bytes, &[0xc3]);
+    assert_eq!(reserved(), baseline);
+
+    // Stop flushes the incomplete E2 82 without emitting or counting EOS.
+    let mut stream = start("s", 3).unwrap();
+    for id in [0xe2, 0x82] {
+        let step = stream.next_step(&cancel).unwrap().unwrap();
+        assert_eq!(step.token.unwrap().0, id);
+        assert_eq!(step.text, "");
+    }
+    let stop = stream.next_step(&cancel).unwrap().unwrap();
+    assert_eq!(stop.token, None);
+    assert_eq!(stop.text, "�");
+    assert_eq!(stop.finish_reason, Some(FinishReason::Stop(259)));
+    assert_eq!(stream.generation().completion_tokens(), 2);
+    assert_eq!(stream.next_step(&cancel).unwrap(), None);
+    drop(stream);
+
+    // Length flushes with the last visible ID, not a later synthetic step.
+    let mut stream = start("x", 1).unwrap();
+    let last = stream.next_step(&cancel).unwrap().unwrap();
+    assert_eq!(last.token.unwrap().0, 0xc3);
+    assert_eq!(last.text, "�");
+    assert_eq!(last.finish_reason, Some(FinishReason::Length));
+    assert_eq!(stream.generation().completion_tokens(), 1);
+    assert_eq!(stream.generation().binding().frontier(), 1);
+    assert_eq!(stream.next_step(&cancel).unwrap(), None);
+    drop(stream);
+
+    // A definitively malformed byte never holds back later BPE text.
+    let mut stream = start("m", 2).unwrap();
+    let bad = stream.next_step(&cancel).unwrap().unwrap();
+    assert_eq!(bad.token.unwrap().1, &[0xff]);
+    assert_eq!(bad.text, "�");
+    assert_eq!(bad.finish_reason, None);
+    let next = stream.next_step(&cancel).unwrap().unwrap();
+    assert_eq!(next.token.unwrap(), (256, &b"ab"[..]));
+    assert_eq!(next.text, "ab");
+    assert_eq!(next.finish_reason, Some(FinishReason::Length));
+    drop(stream);
+    assert_eq!(reserved(), baseline);
 }

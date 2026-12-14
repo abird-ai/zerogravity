@@ -206,8 +206,14 @@ Synthetic FP8 trunk/readout, Q8_0 indexer and scaled PLE replayed bitwise.
 [Routed scales](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#routed-expert-scales):
 `VerifiedExperts::select` binds original IDs, not rank. All three layouts
 matched GGML. Dense-only opening still rejects routed scales.
-Next: stream native greedy text. Keep the raw byte API, bounded UTF-8
-carry, exact token accounting and retry semantics. No broader chat claim.
+[Native streaming](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-text-streaming):
+`NativeTokenizer::greedy_text` returns one `TextStep` per decision.
+A step can have a token but no complete text or flush text at a stop
+without counting another token. The raw `greedy` API remains available.
+Next: load the original config, tiktoken ranks, tokenizer config and
+generation config from a separately authenticated cache snapshot. Pair
+with the split GGUF plan under the same host budget. Preserve independent
+identities and test synthetic generation without compatibility fallback.
 Genuine Qwen4 weights still require approval; no product route.
 Finish Qwen4 before Flash-Next.
 Focused checks per implementation turn; one extended sweep at end.

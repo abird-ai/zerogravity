@@ -160,6 +160,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | [Greedy][greedy] · partial winners, tie reduction, token feedback | ◑ | ◕ | ◔ | ◑ |
 | Batched greedy · independent winners | ◑ | ◑ | — | — |
 | [Qwen4 greedy][generate-q4] · chunked prefill, byte feedback and both stops | — | — | — | ◑† |
+| [Qwen4 text streaming][utf8-q4] · incremental UTF-8 and terminal flush | — | — | — | ◑† |
 
 ## 5 · State & scheduling
 
@@ -223,6 +224,7 @@ link measurements before raising a rating. Group specializations by operation.
 [walk]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#transactional-text-traversal
 [native-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-token-protocol
 [state-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-state-admission
+[utf8-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-text-streaming
 [generate-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-cpu-generation
 [scaled]: ../.agents/plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md
 [hashes]: ../.agents/plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md

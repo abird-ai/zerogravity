@@ -214,7 +214,9 @@ passed long capacity admission with short replay. The corrected GDN
 sigmoid gate passed independent synthetic controls. [Scaled dense
 projections](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-dense-projections) matched split CPU replay.
 [Routed scales](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#routed-expert-scales) matched
-all three GGML layouts by expert ID. Next: bounded native text streaming.
+all three GGML layouts by expert ID. [Native text streaming](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-text-streaming)
+passed split byte, stop and retry controls. Next: bind the original text
+assets and split weights from separate authenticated snapshots.
 Genuine checkpoints still need approval.
 Do not wait on the full format list. No automatic lossy conversion.
 The separate BF16 campaign remains parked.

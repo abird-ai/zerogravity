@@ -157,6 +157,9 @@ Native rank file matched the published digest and high-effort prompt.
 [Bounded CPU generation](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-cpu-generation):
 synthetic raw and framed prompts produced the same two byte tokens
 under chunking and retry. Both stops and length checked separately.
+[UTF-8 streaming](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-text-streaming):
+8,523 deltas and flushes matched Node; 507 complete byte streams matched
+tiktoken. Includes malformed tails, not a checkpoint result.
 [Retained CPU state](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-state-admission):
 8,192 and 16,387 positions admitted separately, 17 tokens exercised.
 [Split dense projections](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-dense-projections):

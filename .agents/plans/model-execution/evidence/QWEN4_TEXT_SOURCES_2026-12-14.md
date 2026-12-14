@@ -394,6 +394,43 @@ Apache-2.0; check auxiliary assets separately.
   comparison above are separate. No original checkpoint continuation,
   general chat, service admission, GPU execution or performance claim.
 
+## Native text streaming
+
+15 Dec 2026 · synthetic CPU generation and independent byte controls.
+
+- [`NativeTokenizer::greedy_text`](../../../../crates/zerogravity-model-qwen35/src/qwen4/generation/stream.rs)
+  wraps the same `Greedy::next_token` and sole publisher. Append each
+  `TextStep::text` through the terminal step. Count visible IDs, not
+  nonempty strings. Bytes borrow the vocabulary; text borrows the reusable
+  buffer. Inspect counts and root through `TextStream::generation`.
+- [`Utf8Carry`](../../../../crates/zerogravity-core/src/task/utf8.rs)
+  keeps only an incomplete scalar (≤3 bytes). Replace malformed sequences
+  with U+FFFD. Flush a truncated scalar once: on the last ID for length,
+  or without a visible ID at stop. No transcript or full-prefix decode.
+  Unlike the service presenter, native rank bytes are available directly.
+  llama.cpp 1.1.1 checks its accumulated UTF-8 tail; vLLM 0.33.0's slow
+  detokenizer can defer a trailing replacement character. Here a literal
+  U+FFFD is complete and does not block subsequent text.
+- Charge the original host before construction: `3 × (largest token bytes + 1)`
+  output bytes plus carry scratch. On the [split fixture](../../../../crates/zerogravity-model-qwen35/src/qwen4/tests/generation.rs)
+  this added 42 + 16 bytes on x86-64. Cancellation and admission failure
+  between C3 and A9 kept the root, pending bytes and count. Retry produced
+  é, then stop 261. E2 82 followed by stop 259 and C3 at length one each
+  flushed once. FF then BPE 256 yielded � then ab. Host charge returned
+  to zero. Raw generation requires no stream buffer.
+- Local byte vocabulary, 507 streams (25,216 bytes): all final strings
+  matched tiktoken 0.14.0 `decode` with replacement. All 8,523 chunks and
+  flushes matched Node 24.22.3 streaming `TextDecoder` with `ignoreBOM`.
+  **Timing distinction:** the first Python incremental comparison failed
+  on ED A0. CPython deferred the already invalid ED A0–BF suffix at 960
+  boundaries; Rust and Node emitted both replacements immediately.
+  No other cumulative prefix differences; final output identical.
+- Private checks after correcting Cargo test filter placement: three core
+  task, ten Qwen4 CPU/text, four text-only and 23 shared tokenizer tests,
+  strict Clippy and targeted rustfmt passed. Rechecked affected CPU and
+  core tests plus both byte controls after adding the timing regression.
+  Extended sweep deferred. No checkpoint, chat expansion or serving grant.
+
 ## Retained state admission
 
 - [State reservation](../../../../crates/zerogravity-model-qwen35/src/qwen4/state.rs):

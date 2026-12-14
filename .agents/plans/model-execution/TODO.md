@@ -111,9 +111,13 @@ recurrence and device holds remain in force.
 - [x] [Routed expert scales](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#routed-expert-scales):
   original selected ID and absolute output row; merged and separate
   projections. Three GGML layouts and synthetic split replay matched.
+- [x] [Native text streaming](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-text-streaming):
+  one admitted buffer, at most three pending bytes. Synthetic split
+  generation retained raw IDs, both stop rules, length and retry.
 - [ ] [Next](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  stream native greedy text across token boundaries. Bound UTF-8 carry,
-  preserve byte access and token accounting, test terminal and retry paths.
+  load the original config and native token files from a separately
+  authenticated cache snapshot alongside the split weights. Exercise
+  both identities through synthetic generation without a product grant.
   Verify genuine directories, model state, continuations and fit separately.
   No new weights without approval.
   Consolidate extended checks and benchmarks at end.

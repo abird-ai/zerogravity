@@ -1,5 +1,8 @@
 //! Single-sequence greedy decoding. The frontier covers consumed input,
 //! not the last presented token. No prefix reuse or product admission.
+mod stream;
+pub use stream::{TextStep, TextStream};
+
 use super::{EncodedPrompt, Error, NativeTokenizer, Result, TextSession, check_cancelled};
 use std::sync::atomic::AtomicBool;
 use zerogravity_core::{numerics::greedy_finite, session_root::RootBinding, task::TextInput};
@@ -23,7 +26,8 @@ pub struct Greedy<'a> {
     tokenizer: &'a NativeTokenizer<'a>,
     session: TextSession<'a>,
     prompt_tokens: usize,
-    remaining: usize,
+    max_tokens: usize,
+    completion_tokens: usize,
     input: Input,
 }
 
@@ -65,7 +69,8 @@ impl NativeTokenizer<'_> {
             tokenizer: self,
             session,
             prompt_tokens,
-            remaining: max_tokens,
+            max_tokens,
+            completion_tokens: 0,
             input: Input::Prompt(prompt, start),
         })
     }
@@ -74,6 +79,11 @@ impl NativeTokenizer<'_> {
 impl<'a> Greedy<'a> {
     pub fn prompt_tokens(&self) -> usize {
         self.prompt_tokens
+    }
+
+    /// Presented IDs, including those with no complete text yet. Excludes stops.
+    pub fn completion_tokens(&self) -> usize {
+        self.completion_tokens
     }
 
     pub fn binding(&self) -> RootBinding {
@@ -105,14 +115,16 @@ impl<'a> Greedy<'a> {
         let bytes = self.tokenizer.token_bytes(id)?;
         let stop = self.tokenizer.is_stop(id);
         attempt.commit()?;
-        self.remaining -= 1;
-        self.input = if stop {
-            Input::Finished(FinishReason::Stop(id))
-        } else if self.remaining == 0 {
+        if stop {
+            self.input = Input::Finished(FinishReason::Stop(id));
+            return Ok(None);
+        }
+        self.completion_tokens += 1;
+        self.input = if self.completion_tokens == self.max_tokens {
             Input::Finished(FinishReason::Length)
         } else {
             Input::Feedback(id)
         };
-        Ok((!stop).then_some((id, bytes)))
+        Ok(Some((id, bytes)))
     }
 }

@@ -148,8 +148,10 @@ arithmetic, admitted buffers, queue and completion ownership.
   paired CPU tiles and absolute row offsets. Synthetic replay matched.
 - [x] [Routed expert scales](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#routed-expert-scales):
   split CPU tiles indexed by original expert ID. No router reweighting.
-- [ ] **Qwen4-35B-A3B text first.** Next: bounded native text streaming
-  over greedy bytes. Preserve token accounting across UTF-8 boundaries.
+- [x] [Native UTF-8 streaming](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-text-streaming):
+  bounded output, exact raw byte access and independent token counts.
+- [ ] **Qwen4-35B-A3B text first.** Next: pair an original config and
+  native tokenizer snapshot with a distinct split GGUF family.
   Verify actual tensor layouts, token IDs and broader template behavior;
   obtain authorization for new weights. Target [UD-Q4_K_XL, then UD-Q8_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
   for same-file comparisons. Derive geometry, never alias Flash-Next:
