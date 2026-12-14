@@ -1,7 +1,7 @@
 # ZeroGravity — current handoff
 
-Updated: 14 December 2026 (Singapore). X2 runs Q1_0/Q2_0 × Q8_0.
-Next: IQ4_NL and IQ4_XS on ROCm.
+Updated: 14 December 2026 (Singapore). X2 runs IQ4_NL and IQ4_XS.
+Next: TQ1_0 and TQ2_0 on ROCm.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -130,9 +130,12 @@ On Standard, 105 of 113 seconds went to first token.
 
 [Q1_0/Q2_0](../plans/model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#q1_0-and-q2_0):
 820/820 IDs matched CPU. Poor text; serial prefill still dominates.
+
+[IQ4_NL × Q8_0 and IQ4_XS × Q8_K](../plans/model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#iq4_nl-and-iq4_xs):
+585/585 IDs matched CPU. Standard TTFT still 93–94% of elapsed time.
 [Next](../plans/cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-IQ4_NL × Q8_0 and IQ4_XS × Q8_K. Use or port compatible llama.cpp
-or vLLM kernels first. Compare with same-file llama.cpp early.
+TQ1_0/TQ2_0 × Q8_K. Use or port compatible llama.cpp or vLLM kernels
+first. Check actual llama.cpp device placement before comparing.
 Qwen4-35B-A3B is the next new model, before Flash-Next. The unrelated
 kernel campaign remains parked.
 

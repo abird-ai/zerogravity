@@ -218,3 +218,48 @@ Same-file llama.cpp HIP at 2304 throughout; prefix = common initial IDs.
   idle, no KFD clients. Focused release tests and both real-source
   preflights passed. All 13 private workspace phases passed on retry
   after rustc lost an incremental working directory.
+
+## IQ4_NL and IQ4_XS
+
+- Two disposable GGUFs from the same verified Q8_0, same procedure
+  and sidecars as above. Each has 159 IQ4 projections, 27 Q5_K
+  (18 QKV, six V, three FFN down), tied Q6_K embedding/head and 133 F32.
+- [Wave32 port](../../../../crates/zerogravity-gpu/src/quantization/iq4.rs)
+  of llama.cpp 1.1.1 GGML x86 dots. Stock HIP pairs both with Q8_1,
+  not the selected arithmetic. Both reuse the codec's nonlinear levels
+  and device activation preparation. NL reduces even/odd Q8_0 FMA chains
+  before adding an unpaired tail. XS uses signed six-bit subscales with
+  Q8_K and one FMA per lane per block. No expanded weights.
+- 512 with logits: 641,772,672 / 590,817,912 bytes accounted, not
+  peak VRAM. NL avoids composite and row status launches: 318 fewer
+  dispatches per model step. Block status still merges on device.
+- Both passed the short prefill, decode and replay checks above with
+  4096-token buffers. All logits and 42 domains exact; cancellation
+  and stale refusal passed. Not a 4096-token prompt or long state trace.
+
+Same warmed uncached C1 setup and capacities as Q1_0/Q2_0, one request
+per row. Same-file llama.cpp HIP offloaded 25/25 layers on both files.
+Prefix = common initial IDs. 128 outputs = length limit, otherwise EOS.
+
+| Format / prompt | Output | Elapsed s | TTFT s | Interval ms | llama.cpp output | llama.cpp elapsed s | llama.cpp TTFT s | Prefix |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| IQ4_NL Short | 62 | 5.982 | 3.859 | 34.81 | 58 | 0.438 | 0.132 | 25 |
+| IQ4_NL Everyday | 52 | 42.243 | 39.911 | 45.74 | 64 | 0.533 | 0.154 | 5 |
+| IQ4_NL Standard | 106 | 90.876 | 85.673 | 49.56 | 118 | 1.002 | 0.296 | 15 |
+| IQ4_XS Short | 128 | 9.219 | 4.264 | 39.02 | 128 | 0.890 | 0.180 | 44 |
+| IQ4_XS Everyday | 57 | 47.989 | 45.133 | 51.01 | 46 | 0.392 | 0.133 | 14 |
+| IQ4_XS Standard | 128 | 101.161 | 94.267 | 54.28 | 128 | 1.065 | 0.318 | 35 |
+
+- ReferenceV1 CPU vs HIP: 14/14 responses, text hashes and 585/585 IDs
+  exact including controls. No cached input or failed GPU quanta.
+  Standard: 10,310,324 / 11,114,159 forward dispatches in 2,148 / 2,169
+  steps. TTFT still 94.3% / 93.2% of elapsed time.
+- Both France controls matched llama.cpp for all 12 IDs. Engineering
+  responses were topical but diverged. No quality or matched-output
+  speed claim.
+- Separate X2 check: one and three IQ4_NL blocks, plus Q1_0/Q2_0
+  on the shared wave reduction. Two inputs × 19 rows each, exact CPU
+  words including the partial wave. All nine X2 processes separately
+  returned to 283,406,336 bytes VRAM, idle with no KFD clients.
+- Focused release tests, both real-source preflights and all 13
+  private-network workspace phases passed.

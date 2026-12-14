@@ -2782,6 +2782,36 @@ impl ResidentProgram {
                         );
                     }
                     match tensor.kind {
+                        StoredTensorEncoding::Quantized(QuantScheme::Iq4Nl) => {
+                            crate::quantization::iq4::iq4_nl_q8_0_gemv::launch_unchecked(
+                                client,
+                                grid(tensor.rows * 8),
+                                threads(),
+                                arg(&t.packed, t.elements),
+                                arg(&t.scales, l.weight_count),
+                                arg(
+                                    &dynamic.parameters,
+                                    l.blocks * crate::quantization::activation::PARAMETER_WORDS,
+                                ),
+                                arg(&dynamic.codes, l.columns),
+                                arg(&out.handle, tensor.rows),
+                                l.blocks,
+                                tensor.rows,
+                            )
+                        }
+                        StoredTensorEncoding::Quantized(QuantScheme::Iq4Xs) => {
+                            crate::quantization::iq4::iq4_xs_q8_k_gemv::launch_unchecked(
+                                client,
+                                grid(tensor.rows * 8),
+                                threads(),
+                                arg(&t.packed, t.elements),
+                                arg(&dynamic.scales, l.composite_count),
+                                arg(&dynamic.codes, l.columns),
+                                arg(&out.handle, tensor.rows),
+                                l.blocks,
+                                tensor.rows,
+                            )
+                        }
                         StoredTensorEncoding::Quantized(
                             scheme @ (QuantScheme::Q1_0 | QuantScheme::Q2_0),
                         ) => crate::quantization::grouped_q8::grouped_q8_gemv::launch_unchecked(

@@ -61,11 +61,13 @@ arithmetic, admitted buffers, queue and completion ownership.
 - [x] [Q1_0/Q2_0 on X2](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#q1_0-and-q2_0):
   shared Q8_0 preparation and GGML eight-lane arithmetic. Standard
   still spent 92–94% of elapsed time reaching the first token.
-- [ ] IQ4_NL/XS: reuse GGML's nibble lookup and existing IQ4 levels.
-  Port the Q8_0 paired blocks/odd tail and Q8_K signed subscales from
-  `ggml-cpu/arch/x86/quants.c`; HIP `vecdotq.cuh` uses Q8_1 instead.
-  Compare directly to llama.cpp HIP. Extend to ternary, remaining IQ
-  and Q5, MXFP4 and explicitly scaled formats. Prioritize
+- [x] [IQ4_NL/XS on X2](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#iq4_nl-and-iq4_xs):
+  ported GGML x86 paired Q8_0 and signed Q8_K dots. Stock HIP uses
+  Q8_1; faster with different continuations. Prefill still dominates.
+- [ ] TQ1_0/TQ2_0: reuse GGML Vulkan `types.glsl` and `dequant_funcs.glsl`
+  unpacking with the x86 Q8_K lane corrections. llama.cpp 1.1.1 HIP
+  lacks these matmul cases; check for CPU fallback in comparisons.
+- [ ] Remaining IQ and Q5, MXFP4 and explicitly scaled formats. Prioritize
   real consumer mixes; missing variants must refuse before submission.
   Do not make the long tail a prerequisite for Qwen4.
 - [ ] **Qwen4-35B-A3B text first.** Verify [original configuration](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/main/config.json),

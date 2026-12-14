@@ -34,6 +34,11 @@ uncached C1 Standard 2042/128 took 100.508/118.680 s, of which
 92.327/111.956 s to first token. Same-file llama.cpp HIP 0.785/0.815 s.
 Different continuations; neither requantization produced useful text.
 
+[IQ4_NL and IQ4_XS diagnostics](../plans/model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#iq4_nl-and-iq4_xs):
+Standard 2042/106 EOS and 2042/128 limit took 90.876/101.161 s,
+85.673/94.267 s to first token. Same-file llama.cpp HIP TTFT
+0.296/0.318 s; different continuations.
+
 ## Dynamic FP8 CPU diagnostic
 
 [Qwen3.5 0.8B W8A8](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md):

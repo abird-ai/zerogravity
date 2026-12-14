@@ -79,9 +79,14 @@ impl ActivationLayout {
         let weight_count = rows
             .checked_mul(columns / weight_width)
             .ok_or_else(|| Error::Limit("device weight count overflow".into()))?;
-        // K and grouped Q8 kernels address original blocks by byte offset.
-        let grouped = weight_width != block_width;
-        let stride = if signed_scale || grouped {
+        // Direct dots consume the original half scales and Q8_0 parameters.
+        let direct = weight_width != block_width
+            || matches!(
+                kind,
+                StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Iq4Nl)
+            );
+        // K and direct kernels index packed bytes, not just block IDs.
+        let stride = if signed_scale || direct {
             kind.block().1 as usize
         } else {
             1
@@ -91,14 +96,14 @@ impl ActivationLayout {
                 "packed weights exceed shader index domain".into(),
             ));
         }
-        let composite_count = if grouped { 0 } else { weight_count };
+        let composite_count = if direct { 0 } else { weight_count };
         let offset_count = if with_bias { composite_count } else { 1 };
         let words = blocks
             .checked_mul(PARAMETER_WORDS + 1)
             .and_then(|n| columns.checked_mul(2).and_then(|m| n.checked_add(m)))
             .and_then(|n| n.checked_add(composite_count))
             .and_then(|n| n.checked_add(offset_count))
-            .and_then(|n| n.checked_add(if grouped { 0 } else { rows }))
+            .and_then(|n| n.checked_add(if direct { 0 } else { rows }))
             .ok_or_else(|| Error::Limit("device activation workspace overflow".into()))?;
         let workspace_bytes = words
             .checked_mul(4)
@@ -696,6 +701,8 @@ mod tests {
         for scheme in [
             QuantScheme::Q1_0,
             QuantScheme::Q2_0,
+            QuantScheme::Iq4Nl,
+            QuantScheme::Iq4Xs,
             QuantScheme::Q2K,
             QuantScheme::Q3K,
             QuantScheme::Q4K,

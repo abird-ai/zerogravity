@@ -9,6 +9,7 @@ pub(crate) mod batch_projection;
 pub(crate) mod batch_qualification;
 mod common;
 pub(crate) mod grouped_q8;
+pub(crate) mod iq4;
 pub(crate) mod low_k;
 pub(crate) mod projection;
 pub(crate) mod q4_0;
@@ -30,7 +31,7 @@ impl BlockFactors {
         use QuantScheme::*;
         use StoredTensorEncoding::Quantized;
         let (scale_offset, with_bias) = match kind {
-            Quantized(Q1_0 | Q2_0 | Q4_0 | Q8_0) => (0, false),
+            Quantized(Q1_0 | Q2_0 | Q4_0 | Q8_0 | Iq4Nl | Iq4Xs) => (0, false),
             Quantized(Q4_1 | Q4K | Q5K) => (0, true),
             Quantized(Q2K) => (80, true),
             Quantized(Q3K) => (108, false),
@@ -53,7 +54,7 @@ pub(crate) fn resident_only(kind: StoredTensorEncoding) -> bool {
     use QuantScheme::*;
     matches!(
         kind,
-        StoredTensorEncoding::Quantized(Q1_0 | Q2_0 | Q2K | Q3K | Q4K | Q5K)
+        StoredTensorEncoding::Quantized(Q1_0 | Q2_0 | Q2K | Q3K | Q4K | Q5K | Iq4Nl | Iq4Xs)
     )
 }
 

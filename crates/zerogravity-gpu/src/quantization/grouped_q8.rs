@@ -1,5 +1,5 @@
 //! Packed 18-byte weights covering several independently scaled Q8_0 groups.
-use super::activation::PARAMETER_WORDS;
+use super::{activation::PARAMETER_WORDS, common::wave_sum8};
 use cubecl::prelude::*;
 
 #[cube]
@@ -80,10 +80,7 @@ pub(crate) fn grouped_q8_gemv(
     if !one_bit {
         even += odd;
     }
-    // Same 4,2,1 tree as eight_lane_reduce; no cross-row exchange.
-    let pairs = even + plane_shuffle_xor(even, 4u32);
-    let quads = pairs + plane_shuffle_xor(pairs, 2u32);
-    let sum = quads + plane_shuffle_xor(quads, 1u32);
+    let sum = wave_sum8(even, false);
     if row < rows && lane == 0usize {
         output[row] = sum;
     }

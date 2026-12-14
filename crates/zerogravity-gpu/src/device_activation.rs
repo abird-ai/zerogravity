@@ -108,7 +108,7 @@ impl DeviceActivation {
         Self::validate_inputs(layout, input, weight_scales, biases)?;
         if layout.composite_count == 0 {
             return Err(Error::Unsupported(
-                "grouped Q8 requires resident bindings".into(),
+                "direct Q8_0 dot requires resident bindings".into(),
             ));
         }
         crate::quantization::activation_fused::ensure_selected_capability(client)?;

@@ -38,7 +38,7 @@ CubeCL body. This inventory does not revoke or expand earlier bounded evidence.
 | IQ1_S, IQ1_M | 256 / 50, 56 | Portable and AVX2 × Q8_K; block vs lane shifts | None | None | None | Mixed CPU diagnostic |
 | IQ2_XXS, IQ2_XS, IQ2_S | 256 / 66, 74, 82 | Portable and AVX2 × Q8_K | None | None | None | Mixed CPU diagnostic |
 | IQ3_XXS, IQ3_S | 256 / 98, 110 | Portable and AVX2 × Q8_K | None | None | None | Mixed CPU diagnostic |
-| IQ4_NL, IQ4_XS | 32 / 18, 256 / 136 | Portable and AVX2 × Q8_0, Q8_K respectively | None | None | None | CPU diagnostics |
+| IQ4_NL, IQ4_XS | 32 / 18, 256 / 136 | Portable and AVX2 × Q8_0, Q8_K respectively | None | gfx1151 resident GEMV | None | [Separate IQ4_NL and IQ4_XS diagnostics](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#iq4_nl-and-iq4_xs) |
 | TQ1_0, TQ2_0 | 256 / 54, 66 | Portable and AVX2 × Q8_K | None | None | None | CPU diagnostics; free trace diverged |
 | MXFP4 | 32 / 17 | Portable and AVX2 × Q8_0; E8M0 × E2M1 | None | None | None | Mixed CPU diagnostic |
 | Q5_0, Q5_1 | 32 / 22, 24 | Portable and AVX2 × Q8_0, Q8_1 respectively | None | None | None | Mixed CPU diagnostic |

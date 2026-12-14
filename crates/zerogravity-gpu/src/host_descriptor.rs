@@ -400,6 +400,20 @@ mod layout_tests {
         let source = SourceIdentity::for_new_allocation().unwrap();
         for (kind, columns, rows, block_bytes, scale_offset) in [
             (
+                StoredTensorEncoding::Quantized(QuantScheme::Iq4Nl),
+                32,
+                2,
+                18,
+                0,
+            ),
+            (
+                StoredTensorEncoding::Quantized(QuantScheme::Iq4Xs),
+                256,
+                2,
+                136,
+                0,
+            ),
+            (
                 StoredTensorEncoding::Quantized(QuantScheme::Q1_0),
                 128,
                 2,
@@ -522,6 +536,10 @@ mod layout_tests {
                     if columns == 256 { 1 } else { columns / 32 }
                 );
                 assert_eq!(step.layout.signed_scale, columns == 256);
+                assert_eq!(
+                    step.layout.row_status_count(),
+                    if columns == 256 { rows } else { 0 }
+                );
                 assert_eq!(step.layout.with_bias, has_min);
                 let mut invalid = packed.clone();
                 let last = block_bytes + scale_offset + if has_min { 2 } else { 0 };

@@ -7,6 +7,9 @@ Existing shared kernel owners:
 - `Q4_K` and `Q5_K`: [affine_k.rs](../affine_k.rs) × signed Q8_K.
   Eight product lanes; Q4_K reduces four minimum lanes after all
   blocks. Q5_K combines integer corrections before each block FMA.
+- [IQ4_NL and IQ4_XS](../iq4.rs): shared nonlinear lookup, four rows
+  per wave32. NL pairs Q8_0 blocks before adding an odd tail; XS
+  reconstructs signed six-bit subscales for Q8_K.
 
 Q4_0 × dynamic Q8_0 and Q4_1 × dynamic Q8_1 are distinct operations.
 Q4_K scalar decoding cannot select either kernel. Preserve the Q4_0
@@ -20,6 +23,8 @@ complete-eight-row eligibility and the Q4_1 zero-point contribution.
   Fused activation preparation; other devices need separate checks.
 - [x] Linux HIP gfx1151: [Q4_K_M serving](../../../../../.agents/plans/model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md).
   Single-row resident projections only; not affine K embeddings or batch kernels.
+- [x] Linux HIP gfx1151: [IQ4_NL and IQ4_XS](../../../../../.agents/plans/model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#iq4_nl-and-iq4_xs).
+  Resident single-row projections, not embeddings or native batches.
 - [ ] Vulkan: implement missing exact variants or qualify the existing shared
   body independently, including shader arithmetic and binding/grid limits.
 - [ ] For each selected path, test authentic source bytes, adversarial codec

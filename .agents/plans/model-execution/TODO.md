@@ -35,9 +35,13 @@ recurrence and device holds remain in force.
 - [x] [Q1_0/Q2_0 × Q8_0 on X2](evidence/ROCM_AFFINE_K_2026-12-14.md#q1_0-and-q2_0):
   short logits and 42 domains exact; 14 responses and 820 IDs matched
   CPU through Standard. Execution only: poor output, slow prefill.
+- [x] [IQ4_NL/IQ4_XS on X2](evidence/ROCM_AFFINE_K_2026-12-14.md#iq4_nl-and-iq4_xs):
+  short logits and all 42 domains exact. 14 responses and 585 IDs
+  matched CPU through Standard. Same-file llama.cpp HIP faster;
+  all six engineering continuations differ.
 - [ ] [Next ROCm mixes](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  IQ4_NL and IQ4_XS, then ternary. Keep original checkpoints distinct
-  from disposable execution diagnostics.
+  TQ1_0 and TQ2_0. Keep original checkpoints distinct from disposable
+  execution diagnostics.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.
