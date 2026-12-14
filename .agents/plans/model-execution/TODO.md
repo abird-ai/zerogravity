@@ -58,9 +58,13 @@ recurrence and device holds remain in force.
 - [x] [Prompt rows and private KV](evidence/ROCM_GGUF_PROMPT_ROWS_2026-12-14.md):
   ordered RMS, residual, direct RoPE and incremental private writes.
   Both originals exact through the PV boundary, split prompt and replay.
+- [x] [HIP matrix prefill and vector decode](evidence/ROCM_GGUF_MATRIX_2026-12-14.md):
+  share weight fragments across four columns, compact activation records,
+  merged row checks and 16/8-position tiles. Both originals CPU-exact
+  through 32 positions together, split replay and 16+8 tail readout.
 - [ ] [Next](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  tiled matrix prefill and decode selection.
-  TQ1_0/TQ2_0 and other formats stay queued.
+  TQ1_0/TQ2_0 and remaining GPU formats. Check actual device placement
+  of upstream comparisons. Qwen4-35B-A3B remains the next new model.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.

@@ -226,6 +226,8 @@ void zg_f32_rms(const float* input, const float* gamma, float* output,
     __syncthreads();
     if (!tid) {
         double total = 0.0;
+        // Pipeline shared loads without splitting or reassociating the sum.
+        #pragma unroll 16
         for (unsigned i = 0; i < width; ++i) total += double(squares[i]);
         const float mean = float(total / double(width));
         squares[0] = inverse(ordered_add(mean, __uint_as_float(unsigned(info[1]))));

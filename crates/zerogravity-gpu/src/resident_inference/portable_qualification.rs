@@ -902,13 +902,13 @@ fn hip_gguf_state(capacity: usize) -> Result<()> {
         exact_words(&cpu.prefill_transaction(&prompt)?, &read.logits, "prefill")?;
         #[cfg(feature = "hip-source")]
         if capacity == 512 || model.workspace.lock().await.program.has_packed_prefill() {
-            use crate::resident_program::packed_prefill::ROWS;
+            use crate::resident_program::packed_prefill::{MAX_FLIGHT_ROWS, ROWS, TILE_ROWS};
             let workspace = model.workspace.lock().await;
             assert!(workspace.program.has_packed_prefill());
             let extra = workspace.program.budget().owned_bytes()? - base.owned_bytes()?;
             assert!(extra > 0);
             drop(workspace);
-            let tokens: Vec<_> = (0..ROWS * 2).map(|i| (37 * i + 23) as u32).collect();
+            let tokens: Vec<_> = (0..TILE_ROWS * 2).map(|i| (37 * i + 23) as u32).collect();
             let before = session.snapshot();
             let expected = cpu.prefill_transaction(&tokens)?;
             let tiled = session.forward(&tokens, false).await?;
@@ -930,7 +930,7 @@ fn hip_gguf_state(capacity: usize) -> Result<()> {
             }
             session.restore(&before)?;
             let prefix = session
-                .prefill_without_logits(&tokens[..ROWS + 1], false)
+                .prefill_without_logits(&tokens[..TILE_ROWS + 1], false)
                 .await?;
             assert_eq!(
                 (
@@ -938,13 +938,13 @@ fn hip_gguf_state(capacity: usize) -> Result<()> {
                     prefix.logit_steps,
                     prefix.chunk_bytes
                 ),
-                (ROWS + 1, 0, 8)
+                (TILE_ROWS + 1, 0, 8)
             );
-            let tail = session.forward(&tokens[ROWS + 1..], false).await?;
+            let tail = session.forward(&tokens[TILE_ROWS + 1..], false).await?;
             exact_words(&expected, &tail.logits, "split prompt")?;
             assert!(tiled.dispatches < prefix.dispatches + tail.dispatches);
             eprintln!(
-                "HIP_GGUF_TILE_PASS capacity={capacity} arena={extra} rows={ROWS} tokens={} logits={} domains={} dispatches={} split={} bytes={}",
+                "HIP_GGUF_TILE_PASS capacity={capacity} arena={extra} tile_limit={TILE_ROWS} tokens={} logits={} domains={} dispatches={} split={} bytes={}",
                 tokens.len(),
                 expected.len(),
                 domains.len(),
@@ -954,12 +954,14 @@ fn hip_gguf_state(capacity: usize) -> Result<()> {
             );
 
             if capacity == 512 {
-                // Cross the first PV padding boundary inside an eight-row tile.
+                // Cross the first PV padding boundary in an eight-row tail after a full tile.
                 // The decode and replay below check all domains after the switch.
-                let next: Vec<_> = (0..240).map(|i| 71 * i + 19).collect();
-                let (body, last) = next.split_at(next.len() - ROWS);
+                let next: Vec<_> = (0..256 - tokens.len())
+                    .map(|i| 71 * i as u32 + 19)
+                    .collect();
+                let (body, last) = next.split_at(next.len() - TILE_ROWS - ROWS);
                 cpu.prefill_chunk_without_logits(body)?;
-                for chunk in body.chunks(4 * ROWS) {
+                for chunk in body.chunks(MAX_FLIGHT_ROWS) {
                     session.prefill_without_logits(chunk, false).await?;
                 }
                 let expected = cpu.prefill_transaction(last)?;

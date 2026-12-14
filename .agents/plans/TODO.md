@@ -10,7 +10,8 @@ Updated: 14 December 2026.
 **Delivery priority:** qualified shared foundations, UX-11D and
 PS-F1/F2/F3 are accepted. Linux x86-64 ROCm first, CUDA next, Vulkan
 then optional compiled providers. User-selected lane: shared native quantized
-execution, upstream kernels first, then remaining GGML families.
+execution, upstream kernels first. Extend the Q8_0/Q4_K_M foundation
+to remaining GGML families.
 H8g direct export screen accepted for measured opt-in HIP scopes. Independent tier eviction stays open; the separate kernel
 campaign remains parked at `6a0bf4eb`. No default change.
 
@@ -22,7 +23,7 @@ additional desktop feature parity. No new P0 incident or owner assignment.
 
 ## Active
 
-- [~] P1 model-execution — @pvl — **selected now:** tile Q8_0/Q4_K_M matrix products and select decode kernels; TQ and other formats deferred — [TODO](model-execution/TODO.md#quantized-execution--13-dec)
+- [~] P1 model-execution — @pvl — **selected now:** TQ1_0/TQ2_0 after the gfx1151 Q8_0/Q4_K_M foundation; Qwen4-35B-A3B next new model — [TODO](model-execution/TODO.md#quantized-execution--13-dec)
 - [~] P1 serving-and-speculation — @pvl — after H8g: independent tier eviction — [TODO](serving-and-speculation/TODO.md#deferred-prefix-reuse-and-cache-retention)
 - [~] P1 memory-and-streaming — @pvl — physical backing and tier policy consumer; elastic/resident/streamed expansion stays open — [TODO](memory-and-streaming/TODO.md)
 - [~] P1 numerics-and-context — @pvl — exact and declared native source correctness, context/replay/independent-reference prerequisites for affected consumers — [TODO](numerics-and-context/TODO.md)

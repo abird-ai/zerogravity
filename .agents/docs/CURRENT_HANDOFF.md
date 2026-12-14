@@ -1,7 +1,7 @@
 # ZeroGravity — current handoff
 
-Updated: 14 December 2026 (Singapore). [GGUF prompt rows](../plans/model-execution/evidence/ROCM_GGUF_PROMPT_ROWS_2026-12-14.md)
-on X2. Next: matrix prefill and decode selection.
+Updated: 14 December 2026 (Singapore). [Native GGUF matrix prefill and decode](../plans/model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md)
+on X2. Next: TQ1_0/TQ2_0 using the shared packed execution path.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -137,20 +137,19 @@ On Standard, 105 of 113 seconds went to first token.
 [IQ4_NL × Q8_0 and IQ4_XS × Q8_K](../plans/model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#iq4_nl-and-iq4_xs):
 585/585 IDs matched CPU. Standard TTFT still 93–94% of elapsed time.
 [Selected direction](../plans/cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-shared native execution, upstream GPU kernels first. Original Q8_0 and
-Q4_K_M use eight-position packed HIP tiles, not stock MMQ. QK and PV
-read the private KV planes directly. GDN now updates and reads each
-layer in one launch per position. Softmax, gates, convolution and
-coefficients check their own outputs. RMS, residual and rotation do too.
-After initializing both private banks, append only two slabs per position.
-On the [122-token trace](../plans/model-execution/evidence/ROCM_GGUF_PROMPT_ROWS_2026-12-14.md#real-prompt-trace),
-packed projections took 122.03 ms and RMS rose to 50.76 ms summed.
-Start with `hip/packed_rows.hip` and `resident_program/packed_prefill.rs`.
-Preserve the source exponential, ordered normalization,
-two private banks, causal masks and merged completion.
-Verify device placement for same-file llama.cpp HIP
-comparisons. Defer TQ1_0, TQ2_0 and the format tail until the foundation
-is in place.
+shared native execution, upstream GPU kernels first. On gfx1151 the
+initial Q8_0/Q4_K_M foundation uses 16/8-position tiles and scalar
+tails, four-column packed products and one-column decode. On the
+[122-token trace](../plans/model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md#real-prompt-trace)
+projections took 70.06 ms and RMS 38.50 ms summed. Standard still
+spends 81–86% of elapsed time before first text. The first Short after warmup regressed
+against eight-row tiles. Ordinary GGUF admission remains 512.
+
+Next: extend `hip/packed_rows.hip` and the cold selector for TQ1_0/TQ2_0.
+Check GGML Vulkan trit unpacking and x86 Q8_K correction order. Verify
+actual placement before comparing with llama.cpp HIP; stock Q8_1 is not
+ReferenceV1. Keep ordered FP32 producers, direct QK/PV, the GDN update,
+causal masks, two private banks and merged status and completion.
 Qwen4-35B-A3B is the next new model, before Flash-Next. The unrelated
 kernel campaign remains parked.
 

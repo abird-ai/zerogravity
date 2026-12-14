@@ -73,10 +73,12 @@ arithmetic, admitted buffers, queue and completion ownership.
   packed projection launches and compatible elementwise work under
   the same flight. Serial tails, position-ordered recurrence, causal
   attention, final-row head. No arithmetic or context change.
-- [ ] Keep larger tiled matrix prefill open. Share native projection
-  selection with BF16 where contracts allow. GGML MMVQ/MMQ Q8_1
-  rounding and reductions are not ReferenceV1; require explicit
-  arithmetic/state identity and independent qualification before use.
+- [x] [Larger tiled matrix prefill and decode selection](../model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md):
+  one packed dot implementation, four columns for prompt tiles and
+  one for decode. Prefer 16 positions with an eight-position fallback,
+  then scalar tails. Reuse the resident plan, binding, queue and state
+  owners; do not alias BF16 GEMM or GGML MMVQ/MMQ Q8_1 arithmetic.
+  A different profile still requires its own state identity and checks.
 - [x] [Direct ReferenceV1 QK and PV](../model-execution/evidence/ROCM_GGUF_DIRECT_ATTENTION_2026-12-14.md):
   read token-major KV without staging on gfx1151. Retain raw dots,
   masked scores, softmax, certificates and exact PV padding.
@@ -94,7 +96,7 @@ arithmetic, admitted buffers, queue and completion ownership.
   Ordered RMS, residual and RoPE check their own outputs. Exact replay,
   cancellation and completion. Everyday and Standard elapsed fell on
   both originals; RMS itself regressed. Faster llama.cpp outputs differ.
-- [ ] After the foundation, TQ1_0/TQ2_0: reuse GGML Vulkan `types.glsl` and `dequant_funcs.glsl`
+- [ ] Next, TQ1_0/TQ2_0: reuse GGML Vulkan `types.glsl` and `dequant_funcs.glsl`
   unpacking with the x86 Q8_K lane corrections. llama.cpp 1.1.1 HIP
   lacks these matmul cases; check for CPU fallback in comparisons.
 - [ ] Remaining IQ and Q5, MXFP4 and explicitly scaled formats. Prioritize
@@ -109,6 +111,9 @@ arithmetic, admitted buffers, queue and completion ownership.
   and optional MTP weights; 3B active is not the memory footprint.
   Validate original routing, lookup history, logits, state and continuation
   before timing. Deliver ordinary generation before requiring drafts or vision.
+- [ ] Follow up [first-use Short cost and serial RMS](../model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md#reverse-order-and-short-requests).
+  Separate cold shape changes from steady requests. Preserve the
+  ordered sum unless qualifying a distinct numerical profile.
 - [ ] Profile gfx1151 by workload: packed wave reductions for decode,
   tiled matrix instructions and shared-memory reuse for prefill, grouped
   expert projections for batches and verification. Keep routing, sparse

@@ -47,7 +47,7 @@ async fn compare(
     // Odd block stride, independent inputs, partial final wave.
     let (width, stride) = kind.block();
     let l = ActivationLayout::new(kind, 3 * width as usize, 19)?;
-    let inputs = 8;
+    let inputs = 16;
     let mut w = (0..l.weight_count * stride as usize)
         .map(|i| (i * 197 + i / 7) as u8)
         .collect::<Vec<_>>();
@@ -139,7 +139,8 @@ async fn compare(
             codes: &writes[2].handle(),
             block_status: &writes[3].handle(),
         },
-    )?;
+    )?
+    .for_packed_dot();
     let bind = |status: &Handle| {
         PackedRows::prepare(
             client,

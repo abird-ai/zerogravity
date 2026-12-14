@@ -32,10 +32,6 @@ __device__ __forceinline__ unsigned read4(const unsigned char* p) {
     return v;
 }
 
-__device__ __forceinline__ unsigned pack4(const int* q) {
-    return (q[0] & 255u) | ((q[1] & 255u) << 8) | ((q[2] & 255u) << 16) | (unsigned(q[3]) << 24);
-}
-
 __device__ __forceinline__ int dot4(unsigned w, unsigned x, int acc = 0) {
     return __builtin_amdgcn_sudot4(true, w, true, x, acc, false);
 }
@@ -59,26 +55,29 @@ __device__ __forceinline__ void project(
     const float* parameters, const int* codes, float* output, unsigned* status,
     const unsigned long long* info) {
     constexpr unsigned stride = Bits == 8 ? 34 : Bits == 6 ? 210 : Bits == 5 ? 176 : 144;
-    constexpr unsigned width = Bits == 8 ? 32 : 256;
     const unsigned rows = info[0], blocks = info[1];
     const unsigned row = blockIdx.x * (blockDim.x / 8) + threadIdx.x / 8;
     const unsigned lane = threadIdx.x % 8;
     if (row >= rows) return;
-    float acc = 0, correction = 0;
-    unsigned flags = 0;
+    // GGML mmq.cuh tiles independent result columns over the same
+    // packed K fragment. Keep our source lane and block order per column.
+    constexpr unsigned N = ZG_COLUMNS;
+    constexpr unsigned record = Bits == 8 ? 8 : 80;
+    float sums[N] = {}, corrections[N] = {};
+    unsigned flags[N] = {};
     for (unsigned i = 0; i < blocks; ++i) {
         const unsigned id = row * blocks + i;
-        const unsigned input = blockIdx.y * blocks + i;
         const unsigned char* w = weights + id * stride;
-        const int* q = codes + input * width;
-        const float d = parameters[input * 4 + 2];
-        const float scale = ordered_mul(scales[id], d);
-        if (!finite_word(scale)) flags |= 8;
-        int product = 0;
+        const unsigned input = blockIdx.y * N * blocks + i;
+        const int* q = codes + input * record;
+        const signed char* sub = reinterpret_cast<const signed char*>(w + (Bits == 6 ? 192 : 0));
+        int products[N] = {};
         if constexpr (Bits == 8) {
-            product = dot4(read4(w + 2 + lane * 4), pack4(q + lane * 4));
+            const unsigned v = read4(w + 2 + lane * 4);
+            #pragma unroll
+            for (unsigned t = 0; t < N; ++t)
+                products[t] = dot4(v, q[t*blocks*record + lane]);
         } else {
-            const signed char* sub = reinterpret_cast<const signed char*>(w + (Bits == 6 ? 192 : 0));
             const unsigned high5 = Bits == 5 ? read4(w + 16 + lane * 4) : 0;
             #pragma unroll
             for (unsigned g = 0; g < 8; ++g) {
@@ -97,47 +96,56 @@ __device__ __forceinline__ void project(
                     if constexpr (Bits == 5) v |= ((high5 >> g) << 4) & 0x10101010u;
                     s = factor(w + 4, g, false);
                 }
-                product += s * dot4(v, pack4(q + g*32 + lane*4));
-            }
-            int offset = 0;
-            #pragma unroll
-            for (unsigned half = 0; half < 2; ++half) {
-                int sum = 0;
                 #pragma unroll
-                for (unsigned j = 0; j < 16; j += 4)
-                    sum = dot4(0x01010101u, pack4(q + lane*32 + half*16 + j), sum);
-                offset += sum * (Bits == 6 ? int(sub[lane*2 + half]) : factor(w + 4, lane, true));
-            }
-            if constexpr (Bits == 6) {
-                product -= 32 * offset;
-            } else {
-                const float bias = ordered_mul(minima[id], -d);
-                if (!finite_word(bias)) flags |= 8;
-                offset += __shfl_xor(offset, 1, 8);
-                if constexpr (Bits == 5) {
-                    offset += __shfl_xor(offset, 2, 8);
-                    offset += __shfl_xor(offset, 4, 8);
-                }
-                correction = mad(bias, offset, correction);
+                for (unsigned t = 0; t < N; ++t)
+                    products[t] += s * dot4(v, q[t*blocks*record + 8*g + lane]);
             }
         }
-        if constexpr (Bits == 8 || Bits == 6)
-            acc = float(double(scale) * double(product) + double(acc));
-        else
-            acc = mad(scale, product, acc);
+        #pragma unroll
+        for (unsigned t = 0; t < N; ++t) {
+            const float d = parameters[(input + t*blocks)*4 + 2];
+            const float scale = ordered_mul(scales[id], d);
+            if (!finite_word(scale)) flags[t] |= 8;
+            if constexpr (Bits != 8) {
+                const int* sums16 = q + t*blocks*record + 64 + 2*lane;
+                if constexpr (Bits == 6) {
+                    const int offset = sums16[0]*sub[2*lane] + sums16[1]*sub[2*lane+1];
+                    products[t] -= 32 * offset;
+                } else {
+                    int offset = (sums16[0] + sums16[1]) * factor(w + 4, lane, true);
+                    const float bias = ordered_mul(minima[id], -d);
+                    if (!finite_word(bias)) flags[t] |= 8;
+                    offset += __shfl_xor(offset, 1, 8);
+                    if constexpr (Bits == 5) {
+                        offset += __shfl_xor(offset, 2, 8);
+                        offset += __shfl_xor(offset, 4, 8);
+                    }
+                    corrections[t] = mad(bias, offset, corrections[t]);
+                }
+            }
+            if constexpr (Bits == 8 || Bits == 6)
+                sums[t] = float(double(scale) * double(products[t]) + double(sums[t]));
+            else
+                sums[t] = mad(scale, products[t], sums[t]);
+        }
     }
     #pragma unroll
-    for (int mask = 4; mask; mask >>= 1)
-        acc = ordered_add(acc, __shfl_xor(acc, mask, 8));
-    if constexpr (Bits == 4) {
-        correction = ordered_add(correction, __shfl_xor(correction, 4, 8));
-        correction = ordered_add(correction, __shfl_xor(correction, 2, 8));
-    }
-    if constexpr (Bits == 5) correction = ordered_add(correction, 0.0f);
-    if constexpr (Bits == 4 || Bits == 5) acc = ordered_add(acc, correction);
-    if (!lane) {
-        output[blockIdx.y * rows + row] = acc;
-        status[blockIdx.y * rows + row] = flags;
+    for (unsigned t = 0; t < N; ++t) {
+        float acc = sums[t], correction = corrections[t];
+        #pragma unroll
+        for (int mask = 4; mask; mask >>= 1)
+            acc = ordered_add(acc, __shfl_xor(acc, mask, 8));
+        if constexpr (Bits == 4) {
+            correction = ordered_add(correction, __shfl_xor(correction, 4, 8));
+            correction = ordered_add(correction, __shfl_xor(correction, 2, 8));
+        }
+        if constexpr (Bits == 5) correction = ordered_add(correction, 0.0f);
+        if constexpr (Bits == 4 || Bits == 5) acc = ordered_add(acc, correction);
+        if (!lane) {
+            const unsigned at = (blockIdx.y*N + t)*rows + row;
+            output[at] = acc;
+            status[at] = flags[t];
+        }
     }
 }
 

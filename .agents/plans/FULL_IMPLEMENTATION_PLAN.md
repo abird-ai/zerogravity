@@ -179,11 +179,11 @@ on X2. The [mixed Q2_K/Q3_K](model-execution/evidence/ROCM_AFFINE_K_2026-12-14.m
 and [IQ4_NL/IQ4_XS](model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#iq4_nl-and-iq4_xs)
 diagnostics also run there, without a quality claim.
 
-**Now: shared native execution, upstream GPU kernels first.** Select
+**Shared native execution, upstream GPU kernels first.** Select
 projection implementations by source arithmetic, device and phase.
 [Packed rows](model-execution/evidence/ROCM_PACKED_ROWS_2026-12-14.md) cover
 Q8_0 and Q4_K_M on gfx1151. [Causal prefill](model-execution/evidence/ROCM_GGUF_PREFILL_2026-12-14.md)
-now widens projections and compatible operators across eight prompt tokens.
+first widened projections and compatible operations across eight prompt tokens.
 [Direct attention](model-execution/evidence/ROCM_GGUF_DIRECT_ATTENTION_2026-12-14.md)
 reads private FP32 KV without restaging. [Fused recurrence](model-execution/evidence/ROCM_GGUF_GDN_2026-12-14.md)
 keeps FP32 state columns in registers for the update and readout.
@@ -191,8 +191,10 @@ keeps FP32 state columns in registers for the update and readout.
 fuse softmax, gates, convolution, coefficients and checks.
 [Prompt rows](model-execution/evidence/ROCM_GGUF_PROMPT_ROWS_2026-12-14.md)
 add ordered RMS, residual, direct rotation and incremental private KV.
-Next: larger matrix tiles and decode selection, then more
-formats and Qwen4-35B-A3B. No automatic lossy conversion.
+[Matrix prefill and vector decode](model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md)
+complete the initial gfx1151 foundation on those two originals.
+Next: TQ1_0/TQ2_0 and other formats. Qwen4-35B-A3B is the next new
+model; it does not wait on the full format list. No automatic lossy conversion.
 The separate BF16 campaign remains parked.
 [Optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).
 

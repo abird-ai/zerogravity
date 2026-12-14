@@ -95,6 +95,7 @@ pub(crate) struct PreparedBlocks {
     width: usize,
     signed_scale: bool,
     with_bias: bool,
+    packed_dot: bool,
     handles: [Handle; 5],
 }
 
@@ -130,6 +131,7 @@ impl PreparedBlocks {
             width: layout.block_width,
             signed_scale: layout.signed_scale,
             with_bias: layout.with_bias,
+            packed_dot: false,
             handles: [
                 binding.input.clone(),
                 binding.parameters.clone(),
@@ -138,6 +140,15 @@ impl PreparedBlocks {
                 binding.block_status.clone(),
             ],
         })
+    }
+
+    /// Native integer-dot consumers need four codes per word and, for
+    /// signed K blocks, the sixteen subgroup sums. Original admission and
+    /// scratch ownership are unchanged. Never use with a portable consumer.
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    pub(crate) fn for_packed_dot(mut self) -> Self {
+        self.packed_dot = true;
+        self
     }
 
     /// One launch, cached arguments only. Runtime uncertainty is handled by
@@ -160,6 +171,7 @@ impl PreparedBlocks {
                 self.width,
                 self.signed_scale,
                 self.with_bias,
+                self.packed_dot,
             );
         }
         Ok(1)
@@ -167,7 +179,7 @@ impl PreparedBlocks {
 }
 
 fn geometry(layout: &ActivationLayout, batch: usize) -> Result<Geometry> {
-    if ![1, 2, 4, 8].contains(&batch) {
+    if ![1, 2, 4, 8, 16].contains(&batch) {
         return Err(Error::Malformed("fused activation batch size".into()));
     }
     layout.validate()?;
@@ -260,11 +272,12 @@ fn prepare_blocks(
     #[comptime] width: usize,
     #[comptime] signed_scale: bool,
     #[comptime] with_bias: bool,
+    #[comptime] packed_dot: bool,
 ) {
     let block = usize::cast_from(CUBE_POS_X);
     let lane = usize::cast_from(UNIT_POS);
     let mut shared = Shared::<[u32]>::new_slice(3usize);
-    let mut block_codes = Shared::<[i32]>::new_slice(32usize);
+    let mut block_codes = Shared::<[i32]>::new_slice(if packed_dot { width } else { 32usize });
     if lane == 0usize {
         let mut largest = 0u32;
         let mut selected = 0u32;
@@ -320,31 +333,60 @@ fn prepare_blocks(
         let bits = u32::reinterpret(round_source(widen_source(x) * widen_source(inverse), sign));
         let code = crate::quantization::activation::quantized_code_bits(bits);
         scaled[index] = f32::reinterpret(bits);
-        codes[index] = code;
-        if !signed_scale {
+        if !packed_dot {
+            codes[index] = code;
+        }
+        if packed_dot || !signed_scale {
             block_codes[at] = code;
         }
     }
-    if !signed_scale {
+    if packed_dot || !signed_scale {
         sync_cube();
-        if lane == 0usize {
-            let mut sum = 0i32;
-            for at in 0..32usize {
-                sum += block_codes[at];
+    }
+    if packed_dot {
+        // One contiguous 8-word Q8_0 or 80-word Q8_K record per block.
+        let words = width / 4usize;
+        let sums = if signed_scale { 16usize } else { 0usize };
+        let offset = block * (words + sums);
+        let stripes = if signed_scale { 2usize } else { 1usize };
+        for stripe in 0..stripes {
+            let group = stripe * 32usize + lane;
+            if group < words {
+                let mut bits = 0u32;
+                #[unroll]
+                for j in 0..4usize {
+                    bits |= (u32::reinterpret(block_codes[group * 4usize + j]) & 255u32)
+                        << u32::cast_from(j * 8usize);
+                }
+                codes[offset + group] = i32::reinterpret(bits);
             }
-            let a = f32::cast_from(sum);
-            let d_bits = shared[1];
-            let d = f32::reinterpret(d_bits);
-            let sign = (u32::reinterpret(a) ^ d_bits) & 0x80000000u32;
-            let bits = u32::reinterpret(round_source(widen_source(a) * widen_source(d), sign));
-            let half = crate::quantization::activation::half_roundtrip_bits(bits);
-            parameters[block * 4 + 3] = f32::reinterpret(half);
-            let mut flags = shared[2];
-            if with_bias && (half & 0x7fffffffu32) >= 0x7f800000u32 {
-                flags |= crate::quantization::activation::SUM_NONFINITE;
-            }
-            status[block] = flags;
         }
+        if lane < sums {
+            let mut sum = 0i32;
+            #[unroll]
+            for j in 0..16usize {
+                sum += block_codes[lane * 16usize + j];
+            }
+            codes[offset + words + lane] = sum;
+        }
+    }
+    if !signed_scale && lane == 0usize {
+        let mut sum = 0i32;
+        for at in 0..32usize {
+            sum += block_codes[at];
+        }
+        let a = f32::cast_from(sum);
+        let d_bits = shared[1];
+        let d = f32::reinterpret(d_bits);
+        let sign = (u32::reinterpret(a) ^ d_bits) & 0x80000000u32;
+        let bits = u32::reinterpret(round_source(widen_source(a) * widen_source(d), sign));
+        let half = crate::quantization::activation::half_roundtrip_bits(bits);
+        parameters[block * 4 + 3] = f32::reinterpret(half);
+        let mut flags = shared[2];
+        if with_bias && (half & 0x7fffffffu32) >= 0x7f800000u32 {
+            flags |= crate::quantization::activation::SUM_NONFINITE;
+        }
+        status[block] = flags;
     }
 }
 
@@ -398,7 +440,7 @@ mod tests {
             StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q5K),
             StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q6K),
         ] {
-            for batch in [1, 2, 4, 8] {
+            for batch in [1, 2, 4, 8, 16] {
                 let l = ActivationLayout::new(kind, 1024, 8).unwrap();
                 let g = geometry(&l, batch).unwrap();
                 assert_eq!(g.columns, 1024 * batch);

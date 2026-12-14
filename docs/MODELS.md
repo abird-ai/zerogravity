@@ -46,7 +46,8 @@ does not enable the public route. Only text input and output are supported.
   [original Qwen3.5 0.8B][q08] sidecars. File size is not runtime memory.
 - **GPU:** use [`serve` with a 512-token context][serve], including output.
   [ROCm on gfx1151][packed] processes Q4_K_M and Q8_0 prompts in groups
-  of eight tokens, then handles any remainder one token at a time.
+  of 16 or eight tokens when memory permits. Smaller tails and decode
+  run one token at a time.
   Wider GPU contexts are diagnostic only.
   The [Vulkan test][vulkan] on RADV covered one input and one output token.
 - **File mix matters.** Q4_K_M also uses Q5_K, Q6_K and Q8_0. The
@@ -124,7 +125,7 @@ terms, including the Gemma text encoder in SANA-Sprint.
 Update the relevant row when a model, file, task or backend changes. Link
 an end-to-end result before promoting a candidate or adding a star.
 
-[packed]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_PREFILL_2026-12-14.md
+[packed]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md
 [q08]: https://huggingface.co/Qwen/Qwen3.5-0.8B
 [q2]: https://huggingface.co/Qwen/Qwen3.5-2B
 [q27]: https://huggingface.co/Qwen/Qwen3.8-27B

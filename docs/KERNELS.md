@@ -2,12 +2,11 @@
 
 [Models & supported checkpoints](MODELS.md) · [Workload comparisons][baseline]
 
-**Current focus: [GGUF execution on ROCm][position].** Q8_0 and Q4_K_M
-project eight prompt tokens together. Attention reads keys and values
-directly. Each Gated DeltaNet layer updates its state and reads it out
-in one GPU launch per position. Softmax, gates, convolution and
-coefficient generation check their own outputs, as do RMSNorm, residual
-adds and rotary position encoding.
+**Current focus: [GGUF execution on ROCm][matrix].** Q8_0 and Q4_K_M
+project up to 16 consecutive prompt tokens together on gfx1151.
+Four tokens share each decoded weight fragment. Decode uses a
+single vector. Attention reads private KV directly; each Gated
+DeltaNet layer updates and reads its state in one launch per position.
 
 **—** No path · **○** Implemented · **◔** Selected · **◑** Verified ·
 **◕** Measured gain · **●** Repeated gains across shapes or workloads
@@ -23,9 +22,9 @@ format and shape. Verification checks a reference in that scope.
 |---|:---:|:---:|:---:|:---:|
 | [BF16][bf] · multi-token prefill | ◕ | ● | — | — |
 | BF16 · cached decode | ● [★][decode] | ◕ | — | ◑† |
-| [GGUF][prompt] · multi-token prefill | ◕ | — | — | — |
+| [GGUF][matrix] · multi-token prefill | ● | — | — | — |
 | [GGUF][gg] · token-serial prefill | ◕ | ◑ | ◔ | ◑ |
-| GGUF · single-token decode | ◕ | ◑ | ◔ | ◕ |
+| [GGUF][matrix] · single-token decode | ◕ | ◑ | ◔ | ◕ |
 | [FP8][fp] · dynamic W8A8 | — | — | — | ◑† |
 
 Linux results: mainly Radeon 8060S (gfx1151), RTX 3060 Laptop, RADV and
@@ -90,14 +89,15 @@ Q8_1 and Q8_K are activation partners. Q4_K_M is a file mix, not a dot type.
 |---|:---:|:---:|:---:|:---:|
 | Activation scales, codes, sums, composite factors | ◑ | ◑ | ◑ | ◑ |
 | [Fused block preparation][pack] · 1/2/4/8 inputs | ◑ | ◑ | — | — |
+| [GGUF · packed activation bytes and Q8_K subgroup sums, up to 16 inputs][matrix] | ◑ | — | — | — |
 | [Packed integer dots + sibling activation reuse][rows] | ◕ | — | — | — |
 | [SIMD packed dots][simd] · no expanded weight cache | — | — | — | ◕ |
 | Independent input rows per projection | ◑ | ◑ | — | — |
-| [Packed dots across prompt positions][prompt] | ◕ | — | — | — |
-| Tiled GGUF matrix multiplication · MMQ or equivalent | — | — | — | — |
+| [Tiled GGUF matrix multiplication · 16/8 prompt positions][matrix] | ◕ | — | — | — |
 
-Native HIP dot4: Q8_0, Q4_K, Q5_K, Q6_K. The prompt path uses the same
-dot products as decode, not MMQ. CUDA request batches are not prompt tiles.
+Native HIP dot4: Q8_0, Q4_K, Q5_K, Q6_K. Prompt tiles reuse weights
+across columns but keep the same arithmetic as decode, not stock MMQ's
+Q8_1 activation. CUDA request batches are not prompt tiles.
 [Low-bit trials][low] used requantized files; exact execution does not
 establish text quality.
 FP8 projection checks passed, but full-model outputs differ from PyTorch.
@@ -156,6 +156,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | [GGUF batches][batch] · multi-request decode / graph replay | — | ◑ | — | — |
 | [Bound launches][program], aliases, strided views / copies | ◑ | ◑ | ◔ | — |
 | [Finite checks][checks], fused copy checks, merged device status | ◑ | ◑ | ◔ | — |
+| [GGUF · combined row diagnostics and finite checks][matrix] | ◑ | — | — | — |
 | [Queue, leases, completion and fault quarantine][parity] | ◑ | ◑ | ◑ | — |
 
 ## Other pipelines
@@ -169,6 +170,8 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 
 | Compared scope | Before → after | What changed |
 |---|---:|---|
+| [ROCm Q4_K_M][matrix] · 0.8B, 2,042+128 | 13.46 → 10.77 s | Matrix prefill and vector decode, diagnostic capacity |
+| [ROCm Q8_0][matrix] · 0.8B, 2,042+128 | 18.98 → 17.02 s | Same change; first Short after warmup regressed on both files |
 | [ROCm Q4_K_M][position] · 0.8B, 2,042+128 | 17.08 → 13.46 s | RMS, residual, RoPE and KV together, diagnostic capacity |
 | [ROCm Q8_0][position] · 0.8B, 2,042+128 | 23.54 → 18.98 s | Same change; RMS alone took longer in a short trace |
 | [ROCm Q4_K_M][ordered] · 0.8B, 2,042+128 | 26.98 → 17.08 s | Ordered FP32 producers together, diagnostic capacity |
@@ -188,6 +191,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 as throughput. Update the affected row with each kernel or selector change;
 link measurements before raising a rating. Group specializations by operation.
 
+[matrix]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md
 [position]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_PROMPT_ROWS_2026-12-14.md
 [columns]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_GDN_2026-12-14.md
 [ordered]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_ORDERED_F32_2026-12-14.md

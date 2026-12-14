@@ -788,7 +788,15 @@ struct LegacyProgram {
 #[cfg(all(feature = "hip-source", target_os = "linux"))]
 impl LegacyProgram {
     /// Every output and any proposed state are checked at the producer.
-    fn certifies_output(&self, op: &PlanOperation) -> bool {
+    fn certifies_output(&self, index: usize, op: &PlanOperation) -> bool {
+        self.ordered_producer(op)
+            || matches!(
+                self.projections[index].as_deref(),
+                Some(PreparedProjection::Packed { .. })
+            )
+    }
+
+    fn ordered_producer(&self, op: &PlanOperation) -> bool {
         self.gfx1151_wave32
             && match op {
                 PlanOperation::Rms { gamma, .. } => {
@@ -1781,7 +1789,7 @@ impl ResidentProgram {
             let pack = if reuse {
                 None
             } else {
-                Some(PreparedBlocks::prepare(client, &layout, rows, &binding)?)
+                Some(PreparedBlocks::prepare(client, &layout, rows, &binding)?.for_packed_dot())
             };
             let status;
             let row_status = if rows == 1 {
@@ -2397,7 +2405,7 @@ impl ResidentProgram {
             };
             #[cfg(all(feature = "hip-source", target_os = "linux"))]
             if let ResidentProgramBody::Legacy(legacy) = &self.body
-                && legacy.certifies_output(&node.operation)
+                && legacy.certifies_output(index, &node.operation)
             {
                 continue;
             }
@@ -2865,7 +2873,7 @@ impl ResidentProgram {
         };
         let cap = self.plan.prefix_capacity();
         #[cfg(all(feature = "hip-source", target_os = "linux"))]
-        if legacy.certifies_output(&node.operation)
+        if legacy.ordered_producer(&node.operation)
             && !matches!(node.operation, PlanOperation::Recurrent { .. })
         {
             use crate::hip::ordered_f32::Operation;
@@ -3045,7 +3053,12 @@ impl ResidentProgram {
                     let projections = &legacy.projections;
                     #[cfg(all(feature = "hip-source", target_os = "linux"))]
                     let projections = if rows > 1 {
-                        &legacy.prefill.as_ref().expect("prepared tile").projections
+                        &legacy
+                            .prefill
+                            .as_ref()
+                            .expect("prepared tile")
+                            .group(rows)
+                            .projections
                     } else {
                         projections
                     };
@@ -3057,37 +3070,40 @@ impl ResidentProgram {
                         #[cfg(all(feature = "hip-source", target_os = "linux"))]
                         PreparedProjection::Packed { pack, dot } => {
                             let flags = &legacy.node_status[index];
-                            let merge = |handle: &Handle, count| {
-                                crate::resident_bindings::merge_status::launch_unchecked(
-                                    client,
-                                    grid(count),
-                                    threads(),
-                                    arg(handle, count),
-                                    arg(&self.status, 1),
-                                    count,
-                                );
-                            };
                             let mut count = 0;
                             if let Some(pack) = pack {
                                 count += pack.launch(client)?;
-                                merge(
-                                    if rows == 1 {
-                                        flags.block.as_ref().expect("quant block status")
-                                    } else {
-                                        s(3)
-                                    },
-                                    l.blocks * rows,
+                                let blocks = l.blocks * rows;
+                                let block_flags = if rows == 1 {
+                                    flags.block.as_ref().expect("quant block status")
+                                } else {
+                                    s(3)
+                                };
+                                crate::resident_bindings::merge_status::launch_unchecked(
+                                    client,
+                                    grid(blocks),
+                                    threads(),
+                                    arg(block_flags, blocks),
+                                    arg(&self.status, 1),
+                                    blocks,
                                 );
                                 count += 1;
                             }
                             dot.launch(client)?;
-                            merge(
-                                if rows == 1 {
-                                    flags.row.as_ref().expect("packed row status")
-                                } else {
-                                    s(4)
-                                },
-                                l.rows * rows,
+                            let n = l.rows * rows;
+                            let row_flags = if rows == 1 {
+                                flags.row.as_ref().expect("packed row status")
+                            } else {
+                                s(4)
+                            };
+                            crate::resident_bindings::merge_packed_rows::launch_unchecked(
+                                client,
+                                grid(n),
+                                threads(),
+                                arg(row_flags, n),
+                                arg(&output(0).handle, n),
+                                arg(&self.status, 1),
+                                n,
                             );
                             return Ok(count + 2);
                         }
@@ -3440,7 +3456,7 @@ impl ResidentProgram {
                     let m = n * width;
                     let effect = node.state.expect("recurrent effect");
                     #[cfg(all(feature = "hip-source", target_os = "linux"))]
-                    if legacy.certifies_output(&node.operation) {
+                    if legacy.ordered_producer(&node.operation) {
                         crate::hip::gdn::enqueue_f32(
                             client,
                             n / width,

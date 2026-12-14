@@ -4,7 +4,9 @@
 use super::*;
 use crate::hip::packed_rows::Dot;
 
+/// Minimum causal group. Admit twice as many positions when they fit.
 pub(crate) const ROWS: usize = 8;
+pub(crate) const TILE_ROWS: usize = 2 * ROWS;
 // Bound live bindings and queued work to one serving quantum. Larger
 // direct session calls retain their original step completion boundaries.
 pub(crate) const MAX_FLIGHT_ROWS: usize = 4 * ROWS;
@@ -28,6 +30,7 @@ struct Span {
 
 pub(crate) struct Layout {
     plan: Arc<ForwardPlan>,
+    rows: usize,
     spans: Vec<Span>,
     offsets: Vec<Option<usize>>,
     readout: Vec<usize>,
@@ -37,9 +40,14 @@ pub(crate) struct Layout {
 pub(super) struct Tile {
     pub(super) arena: Handle,
     spans: Vec<Span>,
-    wide: Vec<DeviceBuffer>,
     rows: Vec<Vec<DeviceBuffer>>,
     readout: Vec<usize>,
+    full: Group,
+    tail: Option<Group>,
+}
+
+pub(super) struct Group {
+    wide: Vec<DeviceBuffer>,
     pub(super) projections: Vec<Option<Box<PreparedProjection>>>,
 }
 
@@ -63,11 +71,26 @@ impl Layout {
         if !crate::quantization::is_gfx1151(client) {
             return Ok(None);
         }
+        for rows in [TILE_ROWS, ROWS] {
+            if let Some(layout) = Self::for_rows(client, plan, base, available, rows)? {
+                return Ok(Some(layout));
+            }
+        }
+        Ok(None)
+    }
+
+    fn for_rows(
+        client: &Client,
+        plan: &Arc<ForwardPlan>,
+        base: &ResidentPreflight,
+        available: usize,
+        rows: usize,
+    ) -> Result<Option<Self>> {
         let nodes = plan.state_nodes();
         let mut spans: Vec<Span> = Vec::new();
         let mut writes = BTreeMap::new();
         let mut packed = false;
-        let fits = |slot: usize, words: usize| words <= base.scratch[slot] / (4 * ROWS);
+        let fits = |slot: usize, words: usize| words <= base.scratch[slot] / (4 * rows);
         for (i, node) in nodes.iter().enumerate() {
             let input = || plan.values()[node.inputs[0].0 as usize].capacity_elements();
             let wide = match &node.operation {
@@ -169,7 +192,7 @@ impl Layout {
                     if id != v.0 as usize || (!span.wide && last[id] <= index) {
                         continue;
                     }
-                    let n = bytes(plan.values()[id].capacity_elements()?, ROWS)?;
+                    let n = bytes(plan.values()[id].capacity_elements()?, rows)?;
                     let size = bytes(n, 4)?;
                     let slot = slots
                         .iter()
@@ -196,6 +219,7 @@ impl Layout {
             .collect();
         Ok(Some(Self {
             plan: plan.clone(),
+            rows,
             spans,
             offsets,
             readout: readout.into_iter().collect(),
@@ -205,6 +229,15 @@ impl Layout {
 }
 
 impl Tile {
+    pub(super) fn group(&self, rows: usize) -> &Group {
+        if rows == self.rows.len() {
+            &self.full
+        } else {
+            debug_assert_eq!(rows, ROWS);
+            self.tail.as_ref().expect("prepared prompt tail")
+        }
+    }
+
     pub(super) fn prepare(
         program: &ResidentProgram,
         client: &Client,
@@ -230,26 +263,35 @@ impl Tile {
                 })
                 .collect::<Result<Vec<_>>>()
         };
-        let wide = views(0, ROWS)?;
-        let rows = (0..ROWS).map(|r| views(r, 1)).collect::<Result<_>>()?;
-        let projections = program
-            .plan
-            .state_nodes()
-            .iter()
-            .enumerate()
-            .map(|(i, node)| match &node.operation {
-                PlanOperation::Project { tensor } => program
-                    .projection_binding(client, i, tensor, &wide, ROWS)
-                    .map(|p| Some(Box::new(p))),
-                _ => Ok(None),
-            })
-            .collect::<Result<_>>()?;
+        let rows = (0..layout.rows)
+            .map(|r| views(r, 1))
+            .collect::<Result<Vec<_>>>()?;
+        // Full and tail groups borrow the same arena. Only active rows
+        // participate; no padding through state, attention or readout.
+        let group = |count| -> Result<Group> {
+            let wide = views(0, count)?;
+            let projections = program
+                .plan
+                .state_nodes()
+                .iter()
+                .enumerate()
+                .map(|(i, node)| match &node.operation {
+                    PlanOperation::Project { tensor } => program
+                        .projection_binding(client, i, tensor, &wide, count)
+                        .map(|p| Some(Box::new(p))),
+                    _ => Ok(None),
+                })
+                .collect::<Result<_>>()?;
+            Ok(Group { wide, projections })
+        };
+        let full = group(layout.rows)?;
+        let tail = (layout.rows != ROWS).then(|| group(ROWS)).transpose()?;
         Ok(Self {
             arena,
             spans: layout.spans,
-            wide,
+            full,
+            tail,
             rows,
-            projections,
             readout: layout.readout,
         })
     }
@@ -295,19 +337,20 @@ impl ResidentProgram {
         let legacy = self.legacy()?;
         let tile = legacy.prefill.as_ref().expect("prepared prompt");
         let mut count = 0;
-        for chunk in positions.chunks_exact(ROWS) {
+        for chunk in positions.chunks(tile.rows.len()) {
+            let group = tile.group(chunk.len());
             for span in &tile.spans {
-                let rows = if span.wide { 1 } else { ROWS };
+                let rows = if span.wide { 1 } else { chunk.len() };
                 for (row, position) in chunk.iter().take(rows).enumerate() {
                     let values = if span.wide {
-                        &tile.wide
+                        &group.wide
                     } else {
                         &tile.rows[row]
                     };
                     let mut execution = NativeExecution::new(None);
                     execution.tile = Some(Frame {
                         values,
-                        rows: if span.wide { ROWS } else { 1 },
+                        rows: if span.wide { chunk.len() } else { 1 },
                         reuse_kv: position.reuse_kv,
                     });
                     for i in span.nodes.clone() {
@@ -335,7 +378,7 @@ impl ResidentProgram {
                         )?;
                         // The fused producer checked every output and proposal word
                         // before bank reuse. Terminal proposal checks still apply.
-                        if legacy.certifies_output(&node.operation)
+                        if legacy.certifies_output(i, &node.operation)
                             || matches!(node.operation, PlanOperation::AppendKv)
                         {
                             continue;
@@ -375,7 +418,7 @@ impl ResidentProgram {
         }
         if output == ResidentOutput::Logits {
             for &id in &tile.readout {
-                let source = &tile.rows[ROWS - 1][id];
+                let source = &tile.rows[(positions.len() - 1) % tile.rows.len()][id];
                 count += self.copy_dense(
                     client,
                     &source.handle,

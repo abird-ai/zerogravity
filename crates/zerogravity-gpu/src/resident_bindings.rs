@@ -210,6 +210,27 @@ pub(crate) fn merge_status(input: &[u32], status: &[Atomic<u32>], #[comptime] co
     }
 }
 
+/// One pass over the aligned row diagnostics and FP32 output. Keep
+/// quantization failures distinct from nonfinite result words.
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+#[cube(launch_unchecked)]
+pub(crate) fn merge_packed_rows(
+    flags: &[u32],
+    values: &[u32],
+    status: &[Atomic<u32>],
+    #[comptime] count: usize,
+) {
+    let i = ABSOLUTE_POS;
+    if i < count {
+        if flags[i] != 0u32 {
+            status[0].fetch_or(8u32);
+        }
+        if (values[i] & 0x7f800000u32) == 0x7f800000u32 {
+            status[0].fetch_or(crate::program_kernels::NONFINITE_VALUE);
+        }
+    }
+}
+
 #[cube(launch_unchecked)]
 pub(crate) fn certify_interval(
     input: &[u32],

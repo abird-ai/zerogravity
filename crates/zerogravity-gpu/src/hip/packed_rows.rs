@@ -54,8 +54,14 @@ impl Dot {
     }
 }
 
-pub(crate) struct PackedRows {
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+struct Kernel {
     dot: Dot,
+    columns: usize,
+}
+
+pub(crate) struct PackedRows {
+    kernel: Kernel,
     grid: [u32; 2],
     shape: [u64; 2],
     handles: [Handle; 7],
@@ -97,7 +103,10 @@ impl PackedRows {
         };
         let parameters = prefix(parameters, extent(blocks, PARAMETER_WORDS)?)?;
         let codes = prefix(codes, extent(inputs, layout.columns)?)?;
-        let grid = [layout.rows.div_ceil(THREADS as usize / 8), inputs];
+        // Four prompt columns share each decoded weight fragment. Decode
+        // and uneven batches keep one independent vector per workgroup.
+        let columns = if inputs.is_multiple_of(4) { 4 } else { 1 };
+        let grid = [layout.rows.div_ceil(THREADS as usize / 8), inputs / columns];
         let buffers = [
             (
                 packed,
@@ -131,7 +140,7 @@ impl PackedRows {
             }
         }
         Ok(Self {
-            dot,
+            kernel: Kernel { dot, columns },
             grid: grid.map(|n| n as u32),
             shape: [layout.rows as u64, layout.blocks as u64],
             handles: buffers.map(|(h, _, _)| h.clone()),
@@ -154,7 +163,7 @@ impl PackedRows {
             args = args.with_buffer_io(h.clone().binding(), access);
         }
         client.launch(
-            Box::new(self.dot),
+            Box::new(self.kernel),
             CubeCount::Static(self.grid[0], self.grid[1], 1),
             args.with_info(MetadataBindingInfo::custom(self.shape.to_vec())),
         );
@@ -162,7 +171,7 @@ impl PackedRows {
     }
 }
 
-impl KernelMetadata for Dot {
+impl KernelMetadata for Kernel {
     fn id(&self) -> KernelId {
         KernelId::new::<Self>()
             .cube_dim(Dim3::new_1d(THREADS))
@@ -172,7 +181,7 @@ impl KernelMetadata for Dot {
         ElemType::UInt(UIntKind::U32)
     }
 }
-impl CubeKernel for Dot {
+impl CubeKernel for Kernel {
     fn define(&self) -> KernelDefinition {
         let settings = KernelSettings::new(
             Dim3::new_1d(THREADS),
@@ -187,12 +196,12 @@ impl CubeKernel for Dot {
     }
     fn source(&self) -> Option<PrecompiledSource> {
         Some(PrecompiledSource {
-            source: SOURCE.into(),
-            entrypoint_name: match self {
-                Self::Q8 => "zg_q8_0_rows",
-                Self::Q4K => "zg_q4_k_rows",
-                Self::Q5K => "zg_q5_k_rows",
-                Self::Q6K => "zg_q6_k_rows",
+            source: format!("#define ZG_COLUMNS {}\n{SOURCE}", self.columns),
+            entrypoint_name: match self.dot {
+                Dot::Q8 => "zg_q8_0_rows",
+                Dot::Q4K => "zg_q4_k_rows",
+                Dot::Q5K => "zg_q5_k_rows",
+                Dot::Q6K => "zg_q6_k_rows",
             }
             .into(),
             lang: "hip",

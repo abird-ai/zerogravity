@@ -8,6 +8,17 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 ## Resident GGUF on X2
 
+[Matrix prefill and vector decode](../plans/model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md):
+original Qwen3.5 0.8B vs the eight-row build of `8613f504`.
+Primary uncached C1 Standard at diagnostic capacity 2304: Q4_K_M
+13.463 → 10.774 s; Q8_0 18.984 → 17.017 s. Same 128 IDs per file.
+Across both run orders elapsed fell 16.5–20.0% / 10.4–11.9%.
+First text still takes 8.718 / 14.684 s; same-file llama.cpp HIP
+takes 0.911 / 1.121 s **total** with different continuations.
+At ordinary capacity 512 the first Short after a 21-token warmup was
+slower (1.474 → 1.873 / 3.361 → 3.490 s). At 2304 the immediate
+uncached repeat was faster. The admitted tile arena grew by 950,272 bytes.
+
 [Prompt rows and KV append](../plans/model-execution/evidence/ROCM_GGUF_PROMPT_ROWS_2026-12-14.md):
 original 0.8B Q4_K_M / Q8_0, uncached C1 vs `e855bdf4`. Standard at
 diagnostic capacity 2304: 17.077 → 13.463 s and 23.541 → 18.984 s.
