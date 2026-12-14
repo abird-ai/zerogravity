@@ -1,7 +1,7 @@
 # ZeroGravity — current handoff
 
-Updated: 14 December 2026 (Singapore). [Packed HIP rows](../plans/model-execution/evidence/ROCM_PACKED_ROWS_2026-12-14.md)
-on X2. Next: multi-token GGUF prefill on the shared native runtime.
+Updated: 14 December 2026 (Singapore). [Causal GGUF prefill](../plans/model-execution/evidence/ROCM_GGUF_PREFILL_2026-12-14.md)
+on X2. Next: profile attention/KV, GDN and remaining per-position work.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -138,12 +138,12 @@ On Standard, 105 of 113 seconds went to first token.
 585/585 IDs matched CPU. Standard TTFT still 93–94% of elapsed time.
 [Selected direction](../plans/cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
 shared native execution, upstream GPU kernels first. Original Q8_0 and
-Q4_K_M use packed HIP rows and share compatible activation packs. The
-multi-row operator is not multi-token inference. Start at the serial
-resident prefill loop and native BF16 chunk plan; preserve the source
-arithmetic, private state and physical completion boundary. Compare with
+Q4_K_M use eight-position packed HIP tiles, not stock MMQ. Start at
+`resident_program/packed_prefill.rs` and the ordered attention/KV spans.
+Profile the actual tiled path before fusion. Preserve ReferenceV1, the
+two private banks, causal masks and merged completion. Compare with
 same-file llama.cpp HIP and check actual device placement. Defer TQ1_0,
-TQ2_0 and the format tail until this foundation works.
+TQ2_0 and the format tail until the foundation is in place.
 Qwen4-35B-A3B is the next new model, before Flash-Next. The unrelated
 kernel campaign remains parked.
 
@@ -415,7 +415,8 @@ Use this prompt; there is no separate dated next-agent document:
 > plan, live plan queue and baseline. Read the selected format and
 > execution contracts and actual source/tests in section 4.
 > Revalidate live source, weights and physical owners. Continue
-> native GGUF prefill on Q8_0/Q4_K_M, upstream kernels first.
+> native GGUF attention/KV and GDN optimization on Q8_0/Q4_K_M,
+> upstream kernels first.
 > Preserve numerical, semantic and physical contracts and defaults.
 > Keep independent tier eviction open and the unrelated BF16 campaign
 > parked. Verify the affected real paths and assembled gate, retire

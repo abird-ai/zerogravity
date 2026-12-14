@@ -2,9 +2,9 @@
 
 [Models & supported checkpoints](MODELS.md) · [Workload comparisons][baseline]
 
-**Current focus: [GGUF prefill on ROCm][native].** Packed projections share
-activation work, but the model still processes one prompt token at a time.
-On both 2K tests, over 92% of the request elapsed before first text.
+**Current focus: [GGUF prefill on ROCm][prompt].** Q8_0 and Q4_K_M now
+project eight consecutive prompt tokens together. Attention and recurrent
+state updates still run one position at a time.
 
 **—** No path · **○** Implemented · **◔** Selected · **◑** Verified ·
 **◕** Measured gain · **●** Repeated gains across shapes or workloads
@@ -20,6 +20,7 @@ format and shape. Verification checks a reference in that scope.
 |---|:---:|:---:|:---:|:---:|
 | [BF16][bf] · multi-token prefill | ◕ | ● | — | — |
 | BF16 · cached decode | ● [★][decode] | ◕ | — | ◑† |
+| [GGUF][prompt] · multi-token prefill | ◕ | — | — | — |
 | [GGUF][gg] · token-serial prefill | ◕ | ◑ | ◔ | ◑ |
 | GGUF · single-token decode | ◕ | ◑ | ◔ | ◕ |
 | [FP8][fp] · dynamic W8A8 | — | — | — | ◑† |
@@ -87,12 +88,14 @@ Q8_1 and Q8_K are activation partners. Q4_K_M is a file mix, not a dot type.
 | [Fused block preparation][pack] · 1/2/4/8 inputs | ◑ | ◑ | — | — |
 | [Packed integer dots + sibling activation reuse][rows] | ◕ | — | — | — |
 | [SIMD packed dots][simd] · no expanded weight cache | — | — | — | ◕ |
-| Independent input rows per projection | ◑† | ◑ | — | — |
-| Tiled GGUF matrix prefill · MMQ or equivalent | — | — | — | — |
+| Independent input rows per projection | ◑ | ◑ | — | — |
+| [Packed dots across prompt positions][prompt] | ◕ | — | — | — |
+| Tiled GGUF matrix multiplication · MMQ or equivalent | — | — | — | — |
 
-Native HIP dot4: Q8_0, Q4_K, Q5_K, Q6_K. Eight input rows tested **as an
-operator**. CUDA request batches are not prompt tiles. [Low-bit trials][low]
-used requantized files; exact execution does not establish text quality.
+Native HIP dot4: Q8_0, Q4_K, Q5_K, Q6_K. The prompt path uses the same
+dot products as decode, not MMQ. CUDA request batches are not prompt tiles.
+[Low-bit trials][low] used requantized files; exact execution does not
+establish text quality.
 FP8 projection checks passed, but full-model outputs differ from PyTorch.
 
 ## 3 · Attention & recurrence
@@ -155,8 +158,8 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 
 | Compared scope | Before → after | What changed |
 |---|---:|---|
-| [ROCm Q4_K_M][native] · 0.8B, 2,042+128 | 106.97 → 90.74 s | Full request, one pair at diagnostic capacity |
-| [ROCm Q8_0][native] · 0.8B, 2,042+128 | 109.26 → 99.18 s | Full request, one pair at diagnostic capacity |
+| [ROCm Q4_K_M][prompt] · 0.8B, 2,042+128 | 92.77 → 61.84 s | Eight-position prefill, full request at diagnostic capacity |
+| [ROCm Q8_0][prompt] · 0.8B, 2,042+128 | 96.98 → 67.71 s | Same test; both cold warmups were slower |
 | [ROCm Q4_K_M][native] · 1,120 projections | 59.46 → 24.14 ms | Summed GPU time, short state test |
 | [ROCm Q8_0][native] · 1,120 projections | 59.23 → 50.35 ms | Same test; excludes activation work |
 | [CUDA BF16][warploads] · 0.8B, 1,022+3 | 300.55 → 296.53 ms | Time to first token, warp loads |
@@ -166,6 +169,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 as throughput. Update the affected row with each kernel or selector change;
 link measurements before raising a rating. Group specializations by operation.
 
+[prompt]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_PREFILL_2026-12-14.md
 [native]: ../.agents/plans/model-execution/evidence/ROCM_PACKED_ROWS_2026-12-14.md
 [bf]: ../.agents/plans/model-execution/evidence/ROCM_NUMERIC_WORKLOAD_BASELINE_2026-12-11.md
 [gg]: ../.agents/plans/model-execution/evidence/ROCM_RESIDENT_GGUF_2026-12-14.md

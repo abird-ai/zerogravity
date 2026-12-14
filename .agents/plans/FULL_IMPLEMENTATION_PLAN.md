@@ -182,9 +182,11 @@ diagnostics also run there, without a quality claim.
 **Now: shared native execution, upstream GPU kernels first.** Select
 projection implementations by source arithmetic, device and phase.
 [Packed rows](model-execution/evidence/ROCM_PACKED_ROWS_2026-12-14.md) cover
-Q8_0 and Q4_K_M on gfx1151. Next: true multi-token prefill and compatible
-operator fusion, then more formats and Qwen4-35B-A3B. No automatic
-lossy conversion. The separate kernel campaign remains parked.
+Q8_0 and Q4_K_M on gfx1151. [Causal prefill](model-execution/evidence/ROCM_GGUF_PREFILL_2026-12-14.md)
+now widens projections and compatible operators across eight prompt tokens.
+Next: attention/KV and recurrence profiling and fusion, then more formats
+and Qwen4-35B-A3B. No automatic lossy conversion. The separate kernel
+campaign remains parked.
 [Optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).
 
 ### 3a. Prefix and retention lane

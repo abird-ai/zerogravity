@@ -314,6 +314,8 @@ struct SourceSteps<'a, 'o> {
     bf16_text_source: Option<bf16_text_source::TextSourceStep<'a, 'o>>,
 }
 struct StepInput<'a> {
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    prompt: Option<(&'a [u32], &'a [Domain])>,
     token: u32,
     device: Option<&'a ResidentToken>,
     readout: Readout,
@@ -1164,6 +1166,15 @@ impl ResidentModel {
         let service =
             physical.attach_model(ResidentSource::Tensor(model.clone()), owner, provider_cap)?;
         ResidentProgram::ensure_source_capability(service.client(), &plan)?;
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        let tile = crate::resident_program::packed_prefill::Layout::select(
+            service.client(),
+            &plan,
+            &preflight,
+            provider_cap - graph_bytes,
+        )?;
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        let preflight = crate::resident_program::packed_prefill::budget(preflight, tile.as_ref())?;
         let ticket = service.queue().submit(
             service.budget(),
             service.owner().clone(),
@@ -1192,6 +1203,8 @@ impl ResidentModel {
             service.client(),
             model,
             plan,
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            tile,
             |role, bytes, data| {
                 let (role, access) = match role {
                     ResidentBufferRole::Source => {
@@ -1656,6 +1669,8 @@ impl ResidentModel {
             return Err(Error::State("resident source/frontier mismatch".into()));
         }
         let StepInput {
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            prompt,
             token,
             device,
             readout,
@@ -1669,6 +1684,38 @@ impl ResidentModel {
         self.validate_domains(prior, true)?;
         self.validate_domains(&candidate, false)?;
         let bindings = bind_domains(prior, &candidate, position)?;
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        let positions = if let Some((tokens, alternate)) = prompt {
+            use crate::resident_program::packed_prefill::{MAX_FLIGHT_ROWS, Position, ROWS};
+            if device.is_some()
+                || diagnostic
+                || tokens.is_empty()
+                || !tokens.len().is_multiple_of(ROWS)
+                || tokens.len() > MAX_FLIGHT_ROWS
+                || tokens.len() > self.capacity - position
+            {
+                return Err(Error::State("invalid packed prompt submission".into()));
+            }
+            self.validate_domains(alternate, false)?;
+            let mut previous = prior;
+            let mut positions = Vec::with_capacity(tokens.len());
+            for (row, &token) in tokens.iter().enumerate() {
+                let next = if row % 2 == 0 { alternate } else { &candidate };
+                let position = position + row;
+                positions.push(Position {
+                    parameters: RuntimeParameters {
+                        token,
+                        position,
+                        valid_tokens: position + 1,
+                    },
+                    states: bind_domains(previous, next, position)?,
+                });
+                previous = next;
+            }
+            positions
+        } else {
+            Vec::new()
+        };
         let ticket = self.service.queue().submit(
             self.service.budget(),
             ResourceOwner {
@@ -1704,6 +1751,14 @@ impl ResidentModel {
         workspace
             .program
             .validate_runtime(self.service.client(), parameters, &bindings)?;
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        for row in &positions {
+            workspace.program.validate_runtime(
+                self.service.client(),
+                row.parameters,
+                &row.states,
+            )?;
+        }
         let output = if matches!(readout, Readout::None) {
             ResidentOutput::StateOnly
         } else {
@@ -1758,6 +1813,18 @@ impl ResidentModel {
                     .map(|l| (l, DeviceAccess::Read)),
             );
         }
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        if let Some((_, alternate)) = prompt {
+            for domain in alternate {
+                accesses.extend(
+                    domain
+                        .leases
+                        .iter()
+                        .cloned()
+                        .map(|l| (l, DeviceAccess::Write)),
+                );
+            }
+        }
         for domain in &candidate {
             accesses.extend(
                 domain
@@ -1796,6 +1863,14 @@ impl ResidentModel {
                 &bindings,
                 step.observer,
                 step.cancelled,
+            )?);
+        }
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        if !positions.is_empty() {
+            source_submitted = Some(workspace.program.launch_prompt(
+                self.service.client(),
+                &positions,
+                output,
             )?);
         }
         let mut submitted = if let Some(source) = source_submitted {
@@ -2107,6 +2182,9 @@ impl ResidentModel {
             })
             .await?;
         slot.finish()?;
+        let steps = 1;
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        let steps = positions.len().max(steps);
         let mut result = InferenceReadback {
             logits: if matches!(readout, Readout::Logits) {
                 words(&read[statuses])?
@@ -2118,7 +2196,7 @@ impl ResidentModel {
             dispatches: submitted.dispatches,
             bytes: expected_readback_bytes,
             chunk_bytes: expected_readback_bytes,
-            state_only_steps: usize::from(output == ResidentOutput::StateOnly),
+            state_only_steps: steps - usize::from(output == ResidentOutput::Logits),
             logit_steps: usize::from(output == ResidentOutput::Logits),
             ..Default::default()
         };
@@ -3191,23 +3269,51 @@ impl ResidentSession {
         let mut chunk_bytes = 0;
         let mut state_only_steps = 0;
         let mut logit_steps = 0;
-        for (i, token) in tokens.iter().enumerate() {
+        let tiled = 0usize;
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        let tiled = {
+            use crate::resident_program::packed_prefill::{MAX_FLIGHT_ROWS, ROWS};
+            let eligible = !diagnostic && (ROWS..=MAX_FLIGHT_ROWS).contains(&tokens.len());
+            #[cfg(feature = "qwen-source-qualification")]
+            let eligible = eligible && bf16_text_source.is_none();
+            #[cfg(feature = "gemma-bf16-qualification")]
+            let eligible = eligible && bf16_text.is_none();
+            if eligible
+                && self
+                    .model
+                    .workspace
+                    .lock()
+                    .await
+                    .program
+                    .has_packed_prefill()
+            {
+                tokens.len() / ROWS * ROWS
+            } else {
+                tiled
+            }
+        };
+        // Even-length tiles finish in bank 1. A scalar tail starts in bank 0.
+        let mut i = 0;
+        while i < tokens.len() {
+            let end = (i + 1).max(tiled);
             let (next, ready, readback) = self
                 .model
                 .execute_inner(
                     base,
                     base.frontier() as usize + i,
                     &domains,
-                    pool[i % pool.len()].clone(),
+                    pool[(end - 1) % pool.len()].clone(),
                     StepInput {
-                        token: *token,
+                        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                        prompt: (end > i + 1).then(|| (&tokens[i..end], pool[0].as_slice())),
+                        token: tokens[i],
                         device: None,
-                        readout: if i + 1 != tokens.len() {
+                        readout: if end != tokens.len() {
                             Readout::None
                         } else {
                             readout
                         },
-                        diagnostic: diagnostic && i + 1 == tokens.len(),
+                        diagnostic: diagnostic && end == tokens.len(),
                     },
                     #[cfg(all(
                         any(
@@ -3244,6 +3350,7 @@ impl ResidentSession {
             logit_steps += readback.logit_steps;
             domains = next;
             last = Some((ready, readback));
+            i = end;
         }
         let (ready, mut readback) =
             last.ok_or_else(|| Error::State("empty resident transaction".into()))?;
@@ -3581,6 +3688,8 @@ impl ResidentSession {
                 &self.domains,
                 candidate,
                 StepInput {
+                    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                    prompt: None,
                     token: 0,
                     device: Some(token),
                     readout: Readout::Greedy,

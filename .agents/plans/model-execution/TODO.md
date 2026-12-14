@@ -42,10 +42,12 @@ recurrence and device holds remain in force.
 - [x] [Native packed rows](evidence/ROCM_PACKED_ROWS_2026-12-14.md):
   Q8_0, Q4_K, Q5_K, Q6_K with compatible sibling pack reuse. Multi-row
   projection verified separately from token-serial GGUF serving.
-- [ ] [Next: native prefill](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b)
-  on the original Q8_0/Q4_K_M files. Compare all logits and state at
-  chunk boundaries and replay, cancellation and real uncached workloads.
-  Keep TQ1_0/TQ2_0 and other formats queued behind this foundation.
+- [x] [Causal HIP prefill](evidence/ROCM_GGUF_PREFILL_2026-12-14.md):
+  eight consecutive positions, original Q8_0/Q4_K_M, last-row readout.
+  Full logits and 42 state domains exact across tiles and split replay.
+- [ ] [Next: profile and fuse](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b)
+  attention/KV staging, recurrence, gates and checks. Recompare with
+  same-file llama.cpp HIP. Keep TQ1_0/TQ2_0 and other formats queued.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.

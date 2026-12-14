@@ -67,20 +67,16 @@ arithmetic, admitted buffers, queue and completion ownership.
 - [x] [Profile and port native packed projection rows](../model-execution/evidence/ROCM_PACKED_ROWS_2026-12-14.md)
   for original Q8_0/Q4_K_M. Preserve the portable arithmetic oracle and
   select per source, device and geometry. Share compatible sibling packs.
-- [ ] **Next: multi-token GGUF prefill.** Use the same resident owners,
-  chunk planning and compatible BF16 execution primitives. GGUF
-  `LoadedQwenModel::forward_plan` records one `forward_token`;
-  `ResidentSession::prepare_mode_inner` repeats it. Start from the source
-  template in `plan/forward.rs`, preserving original GGUF roles and
-  numerical identity, not a BF16 profile alias. Select decode, few-row
-  and tiled prefill projections at the native text `enqueue_projection`
-  boundary under the original flight. Consecutive positions share one
-  causal history; do not repurpose
-  independent CUDA batch lanes. Keep per-position recurrence, causal masks
-  and last-row readout explicit. Inspect GGML MMVQ/MMQ and vendor GEMM
-  before writing kernels. Stock Q8_1 rounding and reductions
-  are not ReferenceV1; require explicit arithmetic and state identity plus
-  independent qualification for non-equivalent paths. No default change.
+- [x] [Multi-token GGUF prefill](../model-execution/evidence/ROCM_GGUF_PREFILL_2026-12-14.md):
+  transpose the sealed ReferenceV1 step, not BF16 source roles or
+  independent CUDA request lanes. Eight consecutive positions share
+  packed projection launches and compatible elementwise work under
+  the same flight. Serial tails, position-ordered recurrence, causal
+  attention, final-row head. No arithmetic or context change.
+- [ ] Keep larger tiled matrix prefill open. Share native projection
+  selection with BF16 where contracts allow. GGML MMVQ/MMQ Q8_1
+  rounding and reductions are not ReferenceV1; require explicit
+  arithmetic/state identity and independent qualification before use.
 - [ ] Profile attention, KV staging, GDN, gates and checks on real prompts.
   Fuse compatible producers and certificates, not ownership. Preserve
   private state, cancellation and actual completion. Compare warmed

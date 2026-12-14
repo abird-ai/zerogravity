@@ -55,7 +55,9 @@ CubeCL body. This inventory does not revoke or expand earlier bounded evidence.
 [Native HIP packed rows](../model-execution/evidence/ROCM_PACKED_ROWS_2026-12-14.md):
 Q8_0 × Q8_0 and Q4_K/Q5_K/Q6_K × Q8_K on Linux gfx1151.
 Compatible adjacent projections share one activation preparation.
-Independent rows are not a new model prefill or checkpoint contract.
+[Causal prompt tiles](../model-execution/evidence/ROCM_GGUF_PREFILL_2026-12-14.md)
+use eight rows from one history. Same ReferenceV1 and checkpoint contract;
+not GGML MMQ's Q8_1 activation or independent request batching.
 
 [CPU evidence and boundaries](../model-execution/evidence/CPU_PACKED_QWEN_AND_FP8_2026-12-13.md):
 AVX2 additionally requires F16C and FMA. These are original GGUF

@@ -8,11 +8,19 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 ## Resident GGUF on X2
 
-[Packed HIP rows](../plans/model-execution/evidence/ROCM_PACKED_ROWS_2026-12-14.md):
+[Causal eight-position prefill](../plans/model-execution/evidence/ROCM_GGUF_PREFILL_2026-12-14.md):
+Qwen3.5 0.8B vs `b9c0e0b9`, uncached C1, 2304 diagnostic capacity.
+Standard elapsed 92.770 → 61.842 s Q4_K_M, 96.976 → 67.712 s Q8_0;
+first text 86.137 → 55.860 s and 90.013 → 60.765 s. Everyday elapsed
+fell 38.8% / 33.4%. One pair per cell; 646/646 IDs unchanged including
+warmups. Cold warmups cost ~7.5 s more, post-first intervals mixed.
+No new upstream comparison.
+
+[Earlier packed HIP rows](../plans/model-execution/evidence/ROCM_PACKED_ROWS_2026-12-14.md):
 original Qwen3.5 0.8B, uncached C1, 2304 diagnostic capacity, Standard
 2042/128. Versus `2a8ca284`, Q4_K_M elapsed 106.972 → 90.744 s and
 Q8_0 109.263 → 99.180 s. First text still 84.605 / 92.054 s;
-prompt processing is serial. One Standard pair per file. Everyday
+that baseline processed prompts serially. One Standard pair per file. Everyday
 elapsed fell 15.9–16.2% / 12.5% in both run orders. Short through
 Standard including repeats and warmups: 824/824 IDs unchanged.
 Earlier figures below predate this selection.

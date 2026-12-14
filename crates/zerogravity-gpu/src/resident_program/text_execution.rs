@@ -26,6 +26,7 @@ mod kernels;
 pub(crate) use kernels::append_kv;
 mod layout;
 mod math;
+pub(super) use math::subview;
 mod observation;
 mod prepared;
 #[cfg(test)]

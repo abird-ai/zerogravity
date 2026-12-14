@@ -942,7 +942,11 @@ fn view_bytes(handle: &Handle) -> Result<u64> {
         .ok_or_else(|| Error::State("text-execution parent view".into()))
 }
 
-pub(super) fn subview(handle: &Handle, offset: usize, bytes: usize) -> Result<Handle> {
+pub(in crate::resident_program) fn subview(
+    handle: &Handle,
+    offset: usize,
+    bytes: usize,
+) -> Result<Handle> {
     let total = view_bytes(handle)?;
     let end = offset
         .checked_add(bytes)

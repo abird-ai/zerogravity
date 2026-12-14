@@ -96,12 +96,13 @@ impl ResidentProgram {
         client: &Client,
         node: &PlanNode,
         rows: usize,
+        values: &[DeviceBuffer],
     ) -> Result<usize> {
         let PlanOperation::Silu { multiplied } = &node.operation else {
             return Err(Error::State("resident SiLU operation changed".into()));
         };
-        let input = |i: usize| &self.values[node.inputs[i].0 as usize];
-        let output = |i: usize| &self.values[node.outputs[i].0 as usize];
+        let input = |i: usize| &values[node.inputs[i].0 as usize];
+        let output = |i: usize| &values[node.outputs[i].0 as usize];
         let legacy = self.legacy()?;
         let s = |i: usize| &legacy.scratch[i];
         let n = input(0).elements;

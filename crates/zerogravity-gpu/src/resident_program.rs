@@ -63,6 +63,8 @@ pub use physical_layout::{ResidentBufferLayout, ResidentPhysicalType};
 pub(crate) mod cohort_rows;
 
 mod batch;
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+pub(crate) mod packed_prefill;
 pub(crate) use batch::BatchProgram;
 #[cfg(all(feature = "cuda-cublas", target_os = "linux"))]
 pub(crate) mod cuda_forward;
@@ -528,6 +530,10 @@ pub(crate) enum StateBindingMode {
     KvInPlace,
 }
 struct NativeExecution<'a> {
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    prompt: Option<&'a [packed_prefill::Position]>,
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    tile: Option<(&'a [DeviceBuffer], usize)>,
     #[cfg(all(feature = "qwen-source-qualification", target_os = "linux"))]
     bf16_text_source: Option<&'a dyn bf16_text_source::Execution>,
     #[cfg(all(feature = "gemma-bf16-qualification", target_os = "linux"))]
@@ -540,6 +546,10 @@ impl<'a> NativeExecution<'a> {
     fn new(cancelled: Option<&'a std::sync::atomic::AtomicBool>) -> Self {
         Self {
             cancelled,
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            prompt: None,
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            tile: None,
             #[cfg(all(feature = "cuda-native-qualification", target_os = "linux"))]
             phase: None,
             #[cfg(all(feature = "gemma-bf16-qualification", target_os = "linux"))]
@@ -766,6 +776,8 @@ struct LegacyProgram {
     scratch: [Handle; SCRATCH_SLOTS],
     node_status: Vec<NodeStatus>,
     projections: Vec<Option<Box<PreparedProjection>>>,
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    prefill: Option<packed_prefill::Tile>,
     token: Handle,
     exp_tables: Handle,
     trig_tables: Handle,
@@ -1476,10 +1488,15 @@ impl ResidentProgram {
         client: &Client,
         model: Arc<dyn TensorSource>,
         plan: impl Into<Arc<ForwardPlan>>,
+        #[cfg(all(feature = "hip-source", target_os = "linux"))] tile: Option<
+            packed_prefill::Layout,
+        >,
         mut allocate: impl FnMut(ResidentBufferRole, usize, AllocationInit<'_>) -> Result<Handle>,
     ) -> Result<Self> {
         let plan = plan.into();
         let preflight = Self::preflight(model.as_ref(), &plan)?;
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        let preflight = packed_prefill::budget(preflight, tile.as_ref())?;
         Self::ensure_source_capability(client, &plan)?;
         let mut allocation = ProgramAllocator {
             client,
@@ -1639,6 +1656,8 @@ impl ResidentProgram {
                 scratch,
                 node_status,
                 projections: Vec::new(),
+                #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                prefill: None,
                 token: allocation.empty(ResidentBufferRole::Parameter, 4)?,
                 exp_tables: allocation.upload(
                     ResidentBufferRole::Source,
@@ -1663,13 +1682,19 @@ impl ResidentProgram {
                         ) =>
                 {
                     program
-                        .projection_binding(client, index, tensor)
+                        .projection_binding(client, index, tensor, &program.values, 1)
                         .map(|binding| Some(Box::new(binding)))
                 }
                 _ => Ok(None),
             })
             .collect::<Result<Vec<_>>>()?;
         program.legacy_mut()?.projections = projections;
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        if let Some(layout) = tile {
+            let arena = allocation.empty(ResidentBufferRole::Workspace, layout.bytes)?;
+            let prefill = packed_prefill::Tile::prepare(&program, client, arena, layout)?;
+            program.legacy_mut()?.prefill = Some(prefill);
+        }
         #[cfg(feature = "cuda")]
         program.preflight_silu(client, 1)?;
         for handle in program.owned_handles() {
@@ -1686,6 +1711,8 @@ impl ResidentProgram {
         client: &Client,
         index: usize,
         tensor: &SourceTensor,
+        values: &[DeviceBuffer],
+        rows: usize,
     ) -> Result<PreparedProjection> {
         let legacy = self.legacy()?;
         let t = &legacy.tensors[&tensor.name];
@@ -1712,37 +1739,54 @@ impl ResidentProgram {
                     && contract.activation(prev.kind).ok() == Some(activation))
             });
             let binding = BlockBindings {
-                input: &self.values[input.0 as usize].handle,
+                input: &values[input.0 as usize].handle,
                 parameters: &legacy.scratch[0],
                 scaled: &legacy.scratch[1],
                 codes: &legacy.scratch[2],
-                block_status: flags.block.as_ref().expect("quant block status"),
+                block_status: if rows == 1 {
+                    flags.block.as_ref().expect("quant block status")
+                } else {
+                    &legacy.scratch[3]
+                },
             };
             let pack = if reuse {
                 None
             } else {
-                Some(PreparedBlocks::prepare(client, &layout, 1, &binding)?)
+                Some(PreparedBlocks::prepare(client, &layout, rows, &binding)?)
+            };
+            let status;
+            let row_status = if rows == 1 {
+                flags.row.as_ref().expect("packed row status")
+            } else {
+                status =
+                    text_execution::subview(&legacy.scratch[4], 0, bytes(layout.rows, rows * 4)?)?;
+                &status
             };
             let dot = PackedRows::prepare(
                 client,
                 &layout,
-                1,
+                rows,
                 [
                     &t.packed,
                     &t.scales,
                     &t.biases,
                     binding.parameters,
                     binding.codes,
-                    &self.values[node.outputs[0].0 as usize].handle,
-                    flags.row.as_ref().expect("packed row status"),
+                    &values[node.outputs[0].0 as usize].handle,
+                    row_status,
                 ],
             )?;
             return Ok(PreparedProjection::Packed { pack, dot });
         }
+        if rows != 1 {
+            return Err(Error::Unsupported(
+                "packed prefill projection unavailable".into(),
+            ));
+        }
         DeviceActivation::from_bound(
             client,
             &layout,
-            self.values[input.0 as usize].handle.clone(),
+            values[input.0 as usize].handle.clone(),
             t.scales.clone(),
             t.biases.clone(),
             [
@@ -1888,6 +1932,10 @@ impl ResidentProgram {
         }
         handles.extend(legacy.constants.iter().cloned());
         handles.extend(legacy.scratch.iter().cloned());
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        if let Some(tile) = &legacy.prefill {
+            handles.push(tile.arena.clone());
+        }
         // SSA aliases retain the same original handle. The enclosing owner
         // selects each admitted lease once; all alias producers precede it in
         // this same closed prefix, including during state-only prefill.
@@ -2296,7 +2344,16 @@ impl ResidentProgram {
         } else {
             output.nodes(&self.plan)
         };
-        for (index, node) in nodes.iter().enumerate() {
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        let start = if let Some(positions) = execution.prompt {
+            dispatches += self.enqueue_prompt(client, positions, output)?;
+            self.plan.state_nodes().len()
+        } else {
+            0
+        };
+        #[cfg(not(all(feature = "hip-source", target_os = "linux")))]
+        let start = 0;
+        for (index, node) in nodes.iter().enumerate().skip(start) {
             dispatches += match &current {
                 CurrentExecution::Single { parameters, states } => {
                     self.launch_node(client, index, node, *parameters, states, &execution)?
@@ -2339,18 +2396,12 @@ impl ResidentProgram {
                 | PlanOperation::TextWindowQk { geometry, .. } = &node.operation
                     && out_index == 1
                 {
-                    unsafe {
-                        crate::resident_bindings::certify_causal::launch_unchecked(
-                            client,
-                            grid(value.elements),
-                            threads(),
-                            arg(&value.handle, value.elements),
-                            arg(&self.status, 1),
-                            current.single()?.0.valid_tokens as u32,
-                            geometry.query_heads,
-                            self.plan.prefix_capacity(),
-                        );
-                    }
+                    self.certify_causal(
+                        client,
+                        value,
+                        current.single()?.0.valid_tokens,
+                        geometry.query_heads,
+                    );
                     dispatches += 1;
                     continue;
                 }
@@ -2570,6 +2621,21 @@ impl ResidentProgram {
             );
         }
     }
+    fn certify_causal(&self, client: &Client, value: &DeviceBuffer, valid: usize, heads: usize) {
+        // SAFETY: checked attention geometry and bounded runtime prefix.
+        unsafe {
+            crate::resident_bindings::certify_causal::launch_unchecked(
+                client,
+                grid(value.elements),
+                threads(),
+                arg(&value.handle, value.elements),
+                arg(&self.status, 1),
+                valid as u32,
+                heads,
+                self.plan.prefix_capacity(),
+            );
+        }
+    }
     fn certify(&self, client: &Client, source: &Handle, elements: usize) -> usize {
         let mut dispatches = 0;
         for offset in (0..elements).step_by(crate::program_kernels::MAX_WORD_OPS) {
@@ -2732,8 +2798,11 @@ impl ResidentProgram {
         let legacy = self.legacy()?;
         #[cfg(not(all(feature = "cuda-native-qualification", target_os = "linux")))]
         let _ = cancelled;
-        let input = |i: usize| &self.values[node.inputs[i].0 as usize];
-        let output = |i: usize| &self.values[node.outputs[i].0 as usize];
+        let (values, rows) = (self.values.as_slice(), 1usize);
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        let (values, rows) = execution.tile.unwrap_or((values, rows));
+        let input = |i: usize| &values[node.inputs[i].0 as usize];
+        let output = |i: usize| &values[node.outputs[i].0 as usize];
         let s = |i: usize| &legacy.scratch[i];
         let state = |version: StateVersion| -> &StateBuffers {
             let b = bindings
@@ -2835,7 +2904,14 @@ impl ResidentProgram {
                         return Ok(1);
                     }
                     let l = t.layout.expect("quant layout");
-                    let dynamic = match legacy.projections[index]
+                    let projections = &legacy.projections;
+                    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                    let projections = if rows > 1 {
+                        &legacy.prefill.as_ref().expect("prepared tile").projections
+                    } else {
+                        projections
+                    };
+                    let dynamic = match projections[index]
                         .as_deref()
                         .expect("prepared quant projection binding")
                     {
@@ -2856,11 +2932,25 @@ impl ResidentProgram {
                             let mut count = 0;
                             if let Some(pack) = pack {
                                 count += pack.launch(client)?;
-                                merge(flags.block.as_ref().expect("quant block status"), l.blocks);
+                                merge(
+                                    if rows == 1 {
+                                        flags.block.as_ref().expect("quant block status")
+                                    } else {
+                                        s(3)
+                                    },
+                                    l.blocks * rows,
+                                );
                                 count += 1;
                             }
                             dot.launch(client)?;
-                            merge(flags.row.as_ref().expect("packed row status"), l.rows);
+                            merge(
+                                if rows == 1 {
+                                    flags.row.as_ref().expect("packed row status")
+                                } else {
+                                    s(4)
+                                },
+                                l.rows * rows,
+                            );
                             return Ok(count + 2);
                         }
                     };
@@ -3048,6 +3138,7 @@ impl ResidentProgram {
                     Ok(0)
                 }
                 PlanOperation::Rms { gamma, eps, groups } => {
+                    let groups = &(groups * rows);
                     let n = input(0).elements;
                     let width = n / groups;
                     crate::rms_norm::rms_squares::launch_unchecked(
@@ -3088,7 +3179,7 @@ impl ResidentProgram {
                     );
                     Ok(4)
                 }
-                PlanOperation::Silu { .. } => self.launch_silu(client, node, 1),
+                PlanOperation::Silu { .. } => self.launch_silu(client, node, rows, values),
                 PlanOperation::Add => {
                     let n = input(0).elements;
                     crate::elementwise::residual_add::launch_unchecked(

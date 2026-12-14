@@ -862,14 +862,28 @@ fn tiny_source_plan_and_shared_reference_are_closed_without_a_device() -> Result
 #[test]
 #[ignore = "release X2 gfx1151; ZEROGRAVITY_TEST_GGUF with adjacent original config.json"]
 fn physical_hip_gguf_wide_state() -> Result<()> {
+    // A complete KV plane exceeds one bounded copy and finite certificate.
+    hip_gguf_state(4096)
+}
+
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+#[test]
+#[ignore = "release X2 gfx1151; original packed GGUF at ordinary serving capacity"]
+fn physical_hip_gguf_packed_prompt() -> Result<()> {
+    hip_gguf_state(512)
+}
+
+#[cfg(all(test, feature = "hip", target_os = "linux"))]
+fn hip_gguf_state(capacity: usize) -> Result<()> {
     use zerogravity_model_qwen35::{LoadedQwenModel, QwenDenseCpu};
 
     assert!(!cfg!(debug_assertions), "release-only physical comparison");
     let path = std::path::PathBuf::from(std::env::var_os("ZEROGRAVITY_TEST_GGUF").unwrap());
     let source = LoadedQwenModel::open(&path, &path.with_file_name("config.json"))?;
     let mut cpu = QwenDenseCpu::from_shared(source.clone())?;
-    // A complete KV plane exceeds a single bounded copy and finite certificate.
-    let plan = source.forward_plan(4096, true, true)?;
+    let plan = source.forward_plan(capacity, true, true)?;
+    #[cfg(feature = "hip-source")]
+    let base = ResidentProgram::preflight(source.as_ref(), &plan)?;
     futures_lite::future::block_on(async {
         let device = Backend::Hip.device();
         Backend::Hip.validate(&device)?;
@@ -886,9 +900,62 @@ fn physical_hip_gguf_wide_state() -> Result<()> {
         // Exercise per-node diagnostic status; decode uses only the merged word.
         let read = session.forward(&prompt, true).await?;
         exact_words(&cpu.prefill_transaction(&prompt)?, &read.logits, "prefill")?;
+        #[cfg(feature = "hip-source")]
+        if capacity == 512 || model.workspace.lock().await.program.has_packed_prefill() {
+            use crate::resident_program::packed_prefill::ROWS;
+            let workspace = model.workspace.lock().await;
+            assert!(workspace.program.has_packed_prefill());
+            let extra = workspace.program.budget().owned_bytes()? - base.owned_bytes()?;
+            assert!(extra > 0);
+            drop(workspace);
+            let tokens: Vec<_> = (0..ROWS * 2).map(|i| (37 * i + 23) as u32).collect();
+            let before = session.snapshot();
+            let expected = cpu.prefill_transaction(&tokens)?;
+            let tiled = session.forward(&tokens, false).await?;
+            assert_eq!(
+                (tiled.state_only_steps, tiled.logit_steps),
+                (tokens.len() - 1, 1)
+            );
+            assert_eq!(tiled.chunk_bytes, (expected.len() + 1) * 4);
+            exact_words(&expected, &tiled.logits, "tiled prompt")?;
+            let domains = cpu.snapshot().domain_values();
+            let actual = session.snapshot().read_domains().await?;
+            assert_eq!(actual.len(), domains.len());
+            for (slot, words) in &domains {
+                exact_words(
+                    words,
+                    &actual.iter().find(|(id, _)| id == slot).unwrap().1,
+                    "tiled state",
+                )?;
+            }
+            session.restore(&before)?;
+            let prefix = session
+                .prefill_without_logits(&tokens[..ROWS + 1], false)
+                .await?;
+            assert_eq!(
+                (
+                    prefix.state_only_steps,
+                    prefix.logit_steps,
+                    prefix.chunk_bytes
+                ),
+                (ROWS + 1, 0, 8)
+            );
+            let tail = session.forward(&tokens[ROWS + 1..], false).await?;
+            exact_words(&expected, &tail.logits, "split prompt")?;
+            assert!(tiled.dispatches < prefix.dispatches + tail.dispatches);
+            eprintln!(
+                "HIP_GGUF_TILE_PASS capacity={capacity} arena={extra} rows={ROWS} tokens={} logits={} domains={} dispatches={} split={} bytes={}",
+                tokens.len(),
+                expected.len(),
+                domains.len(),
+                tiled.dispatches,
+                prefix.dispatches + tail.dispatches,
+                tiled.chunk_bytes
+            );
+        }
         let saved = session.snapshot();
         queue_cancel(&model)?;
-        let stale = session.prepare(&[17], false).await?;
+        let stale = session.prepare(&[17; 8], false).await?;
         session.restore(&saved)?;
         let restored = session.binding();
         assert!(session.commit(stale).is_err());

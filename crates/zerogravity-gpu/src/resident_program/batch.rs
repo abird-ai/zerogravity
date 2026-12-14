@@ -289,6 +289,8 @@ impl BatchProgram {
                 scratch,
                 node_status,
                 projections: Vec::new(),
+                #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                prefill: None,
                 token: allocator.empty(ResidentBufferRole::Parameter, bytes(rows, 4)?)?,
                 exp_tables: original.legacy()?.exp_tables.clone(),
                 trig_tables: original.legacy()?.trig_tables.clone(),
@@ -1276,7 +1278,10 @@ impl BatchProgram {
                 }
                 // Original source kernels, accumulation order, physical rounding
                 // boundaries and attention padding remain the authority.
-                PlanOperation::Silu { .. } => self.inner.launch_silu(client, node, self.rows),
+                PlanOperation::Silu { .. } => {
+                    self.inner
+                        .launch_silu(client, node, self.rows, &self.inner.values)
+                }
                 _ => self.inner.launch_node(
                     client,
                     index,
