@@ -1,5 +1,8 @@
 # Models
 
+[Text generation](#text-generation) · [Previews](#previews-and-diagnostics) ·
+[Model roadmap](#model-roadmap) · [Audio](#audio) · [Image generation](#image-generation)
+
 **Current focus: [Qwen3.5 0.8B on ROCm][packed].** Q8_0 and Q4_K_M serve
 from packed weights. Prompt processing is still one token at a time.
 
@@ -67,10 +70,52 @@ local requantizations, not published checkpoints.
 | Gemma 4 E2B-it · [speech][api] | CPU | Transcription and translation of synthesized speech via test adapters only. |
 | BERT · [embeddings][api] | CPU | Synthetic fixture only. Trained MiniLM-L6-v2 remains unverified. |
 
-**[Next model][next]:** Qwen4-35B-A3B, before Qwen3.8-Flash-Next.
+## Model roadmap
+
+**Next: [Qwen4-35B-A3B][q4]**, [text first][next]. Start with the [Unsloth GGUFs][q4gg]:
+`UD-Q4_K_XL`, then `UD-Q8_K_XL`. [Qwen3.8-Flash-Next][flash] follows.
+
+These are candidates, **not supported checkpoints**. Links point to upstream
+model cards. The tables below are grouped by task, not delivery order.
+
+### Text, vision and retrieval
+
+| Family | Checkpoints | Task |
+|---|---|---|
+| DeepSeek | [R1-Distill-Qwen-1.5B][r1] · [V4.1-Flash][v4] | Text reasoning; image input on V4.1 |
+| GLM | [4.7-Flash][glm47] · [5.3-Flash][glm53] | Text generation; image input on 5.3 |
+| Inkling | [Inkling 2 Mini][mini] · [Inkling 2 Small][small] | Text and images → text |
+| Inkling | [Original Inkling][inkling] | Text, images and audio → text |
+| Gemma 4 | [26B-A4B-it][g26] · [31B-it][g31] | Mixture-of-experts and dense text generation |
+| Llama & Mistral | [Llama 3.2 1B Instruct][llama] · [Ministral 3 3B Instruct][ministral] | Small instruction models |
+| Retrieval | [MiniLM-L6-v2][minilm] · [Qwen3 Embedding 0.6B][embed] · [Qwen3 Reranker 0.6B][rank] | Embed text and rerank search results |
+
+### Audio
+
+| Task | Checkpoints |
+|---|---|
+| Transcription | [Whisper Tiny][whisper] · [Parakeet TDT 0.6B v3][parakeet] · [Qwen3 ASR 0.6B][asr] |
+| Speech translation | [Whisper Tiny][whisper] · [Canary 1B v2][canary] |
+| Speech synthesis | [Kokoro 82M][kokoro] · [Qwen3 TTS 12Hz 0.6B CustomVoice][tts] |
+
+### Image generation
+
+| Diffusion / flow model | Size | Task |
+|---|---:|---|
+| [DDPM CIFAR-10][ddpm] | 36M | Generate 32×32 images without a text prompt |
+| [SANA-Sprint][sana] | 0.6B | Text to image in 1–4 steps |
+| [Segmind SSD-1B][ssd1] | 1.3B | Text to image with a distilled SDXL model |
+| [Lumina-Image 2.0][lumina] | 2B | Text to image with a flow transformer |
+| [FLUX.2 klein][klein] | 4B | Text to image and multi-reference editing |
+
+Sizes refer to the image model, not the whole pipeline or its memory use.
+All five model cards list Apache 2.0. Other components can have separate
+terms, including the Gemma text encoder in SANA-Sprint.
+
+[Model priorities][priorities] · [Audio and image plan][media]
 
 Update the relevant row when a model, file, task or backend changes. Link
-an end-to-end result before promoting a preview to public support.
+an end-to-end result before moving a candidate or preview into public support.
 
 [packed]: ../.agents/plans/model-execution/evidence/ROCM_PACKED_ROWS_2026-12-14.md
 [q08]: https://huggingface.co/Qwen/Qwen3.5-0.8B
@@ -95,3 +140,33 @@ an end-to-end result before promoting a preview to public support.
 [gemma]: ../.agents/plans/model-execution/TODO.md#225fc5e1a520--shared-family-sources-and-finite-learned-model-diagnostics
 [api]: OPENAI.md#supported-surface
 [next]: ../.agents/plans/cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b
+[q4]: https://huggingface.co/Qwen/Qwen4-35B-A3B
+[q4gg]: https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF
+[flash]: https://huggingface.co/Qwen/Qwen3.8-Flash-Next
+[r1]: https://huggingface.co/deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B
+[v4]: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash
+[glm47]: https://huggingface.co/zai-org/GLM-4.7-Flash
+[glm53]: https://huggingface.co/zai-org/GLM-5.3-Flash
+[mini]: https://huggingface.co/thinkingmachines/Inkling-2-Mini
+[small]: https://huggingface.co/thinkingmachines/Inkling-2-Small
+[inkling]: https://huggingface.co/thinkingmachines/Inkling
+[g26]: https://huggingface.co/google/gemma-4-26B-A4B-it
+[g31]: https://huggingface.co/google/gemma-4-31B-it
+[llama]: https://huggingface.co/meta-llama/Llama-3.2-1B-Instruct
+[ministral]: https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512
+[minilm]: https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2
+[embed]: https://huggingface.co/Qwen/Qwen3-Embedding-0.6B
+[rank]: https://huggingface.co/Qwen/Qwen3-Reranker-0.6B
+[whisper]: https://huggingface.co/openai/whisper-tiny
+[parakeet]: https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
+[asr]: https://huggingface.co/Qwen/Qwen3-ASR-0.6B
+[canary]: https://huggingface.co/nvidia/canary-1b-v2
+[kokoro]: https://huggingface.co/hexgrad/Kokoro-82M
+[tts]: https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice
+[ddpm]: https://huggingface.co/google/ddpm-cifar10-32
+[sana]: https://huggingface.co/Efficient-Large-Model/Sana_Sprint_0.6B_1024px
+[ssd1]: https://huggingface.co/segmind/SSD-1B
+[lumina]: https://huggingface.co/Alpha-VLLM/Lumina-Image-2.0
+[klein]: https://huggingface.co/black-forest-labs/FLUX.2-klein-4B
+[priorities]: ../.agents/plans/FULL_IMPLEMENTATION_PLAN.md#model-and-source-priorities
+[media]: ../.agents/plans/multimodal/TODO.md
