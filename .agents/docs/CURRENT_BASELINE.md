@@ -139,11 +139,13 @@ serving, longer-context or device result.
 320 tensors, 800,881,920 bytes matched the approved Qwen3.5 0.8B Q8_0
 original and upstream merge. A separate synthetic 11.52 GB lookup
 member passed 262/262 reads. Both controls: 32 MiB reader budget,
-zero retained after drop. No scaled family or model execution grant.
+zero retained after drop. Unscaled source controls only.
 
 [Qwen4 lookup](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#source-and-lookup-controls):
 256 exact Transformer diagnostic addresses and a separate synthetic
-two-part Q4_0 gather. [QSA](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#causal-indexer)
+two-part Q4_0 gather. [Scaled PLE](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#scaled-lookup):
+Q4_0 and F8_E4M3 matched 1,280 GGML words with a post-gather scalar.
+[QSA](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#causal-indexer)
 matched 4,623 GGML Haswell score words on projected controls.
 [Residual stack](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#residual-streams-and-experts):
 13 synthetic tokens with attention/GDN substituted. Normalized routing

@@ -26,7 +26,7 @@ mod cache;
 mod gather;
 mod gguf;
 pub use cache::WindowCacheStats;
-pub use gather::GatheredRows;
+pub use gather::{GatheredRows, VerifiedLookup};
 
 #[derive(Clone, Copy, Debug)]
 pub struct WindowOpenLimits {
@@ -89,6 +89,7 @@ struct TensorLocation {
 struct SourceOwner {
     identity: SourceIdentity,
     gguf_architecture: Option<String>,
+    lookup_scale: Option<gguf::LookupScale>,
     gguf_metadata: BTreeMap<String, GgufValue>,
     index_sha256: String,
     bundle_sha256: String,
@@ -341,12 +342,16 @@ impl VerifiedWindowPlan {
         self.limits.max_metadata_bytes
     }
     pub fn open(self) -> Result<VerifiedTensorSource> {
-        self.open_inner(None)
+        self.open_inner(None, None)
     }
     pub fn open_cancellable(self, cancelled: &AtomicBool) -> Result<VerifiedTensorSource> {
-        self.open_inner(Some(cancelled))
+        self.open_inner(Some(cancelled), None)
     }
-    fn open_inner(mut self, cancelled: Option<&AtomicBool>) -> Result<VerifiedTensorSource> {
+    fn open_inner(
+        mut self,
+        cancelled: Option<&AtomicBool>,
+        lookup: Option<&str>,
+    ) -> Result<VerifiedTensorSource> {
         source_not_cancelled(cancelled)?;
         let mut tensors = BTreeMap::new();
         let mut shards = Vec::with_capacity(self.shards.len());
@@ -438,7 +443,7 @@ impl VerifiedWindowPlan {
                 source,
             });
         }
-        let gguf_architecture = match self.directory {
+        let (gguf_architecture, lookup_scale) = match self.directory {
             Directory::Safetensors(index) => {
                 if tensors.len() != index.tensors().len() || payload != index.declared_total_size()
                 {
@@ -446,9 +451,14 @@ impl VerifiedWindowPlan {
                         "verified window tensors do not close original index".into(),
                     ));
                 }
-                None
+                (None, None)
             }
-            Directory::SplitGguf(family) => Some(family.finish(tensors.len())?),
+            Directory::SplitGguf(family) => {
+                let architecture = family.finish(tensors.len())?;
+                source_not_cancelled(cancelled)?;
+                let scale = gguf::bind_lookup_scale(&tensors, &shards, &self.admission, lookup)?;
+                (Some(architecture), scale)
+            }
         };
         source_not_cancelled(cancelled)?;
         let identity = SourceIdentity::for_new_allocation()?;
@@ -466,6 +476,7 @@ impl VerifiedWindowPlan {
         Ok(VerifiedTensorSource(Arc::new(SourceOwner {
             identity,
             gguf_architecture,
+            lookup_scale,
             gguf_metadata,
             index_sha256: self.index_sha256,
             bundle_sha256: self.bundle_sha256,
@@ -757,7 +768,23 @@ impl VerifiedTensorSource {
     pub fn metadata_reserved_bytes(&self) -> u64 {
         self.0.metadata_bytes
     }
+    // A scaled lookup is not a bare matrix or dense parameter, even when
+    // its underlying codec is independently usable (e.g. Q4_0 or F32).
+    fn require_unscaled(&self, name: &str) -> Result<()> {
+        if self
+            .0
+            .lookup_scale
+            .as_ref()
+            .is_some_and(|s| s.contains(name))
+        {
+            return Err(Error::Unsupported(
+                "scaled GGUF lookup requires a gather".into(),
+            ));
+        }
+        Ok(())
+    }
     pub fn parameter(&self, name: &str) -> Result<VerifiedParameter> {
+        self.require_unscaled(name)?;
         let location =
             self.0.tensors.get(name).ok_or_else(|| {
                 Error::Malformed("original parameter window tensor missing".into())
@@ -801,6 +828,7 @@ impl VerifiedTensorSource {
     /// original rank, dtype and source member. No flattened tensor identity,
     /// numerical eligibility or arbitrary byte-range authority.
     pub fn dense_parameter(&self, name: &str, shape: &[u64]) -> Result<VerifiedParameter> {
+        self.require_unscaled(name)?;
         let location = self
             .0
             .tensors
@@ -896,6 +924,10 @@ impl VerifiedTensorSource {
         })
     }
     pub fn matrix(&self, name: &str, axes: MatrixAxes) -> Result<VerifiedMatrix> {
+        self.require_unscaled(name)?;
+        self.matrix_inner(name, axes)
+    }
+    fn matrix_inner(&self, name: &str, axes: MatrixAxes) -> Result<VerifiedMatrix> {
         if axes != self.matrix_axes() {
             return Err(Error::Unsupported(
                 "matrix axes differ from source format".into(),

@@ -38,7 +38,7 @@ not full-model parity. [Ordinary GPU GGUF][serve] uses a 512-token context.
 | Verified tensor windows · slice, stage, reuse | ◑ | ◑ | ◑ | ◑ |
 | [Split GGUF][split] · verify files and read shard-local rows | — | — | — | ◑† |
 | [Qwen4 native text][native-q4] · byte ranks and high-effort framing | — | — | — | ◑† |
-| [Qwen4 per-layer embedding][ple] · integer lookup and grouped reads | — | — | — | ◑† |
+| [Qwen4 per-layer embedding][ple] · integer lookup, grouped reads and [scaling][ple-scale] | — | — | — | ◑† |
 | [Qwen4 PLE][streams] · stream gates and dilated convolution | — | — | — | ◑† |
 | BF16 · gather, widen, pack, transpose | ◑ | ◑ | ○† | ◑† |
 | [GGUF embedding][embed] · Q8_0 / Q6_K row decode | ◑ | ◔ | ◔ | ◑ |
@@ -210,6 +210,7 @@ as throughput. Update the affected row with each kernel or selector change;
 link measurements before raising a rating. Group specializations by operation.
 
 [split]: ../.agents/plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md
+[ple-scale]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#scaled-lookup
 [ple]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#source-and-lookup-controls
 [qsa]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#causal-indexer
 [streams]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#residual-streams-and-experts

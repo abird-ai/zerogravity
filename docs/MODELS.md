@@ -70,7 +70,7 @@ local requantizations, not published checkpoints.
 | Model · task | Tested on | Scope |
 |---|---|---|
 | Qwen3.5 0.8B · [split GGUF][split] | CPU | All 320 tensors matched the original Q8_0 after a local split. File reads only, no split `run` or `serve`. |
-| Qwen4 · [per-layer embedding][ple] | CPU | Integer addresses and a synthetic split-table lookup only. No checkpoint execution. |
+| Qwen4 · [per-layer embedding][ple] | CPU | Integer addresses and [scaled Q4_0 and FP8 lookups][ple-scale] on synthetic split files. No checkpoint execution. |
 | Qwen4 · [sparse indexer][qsa] | CPU | Grouped keys and causal masks on synthetic inputs. Exact ties can differ from PyTorch. |
 | Qwen4 · [text traversal][walk] | CPU | Three synthetic blocks: GDN, sparse attention, [residual streams and experts][streams]. Split and cancelled retries matched. No checkpoint run. |
 | Qwen4 · [native text protocol][native-q4] | CPU | Verified vocabulary, raw text and the published single-user high-effort prompt. No general chat or tools. |
@@ -156,6 +156,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [inputs]: ../.agents/plans/model-execution/evidence/CPU_QWEN_K_BLOCKS_Q8_AND_FP8_2026-12-13.md#inputs
 [low]: ../.agents/plans/model-execution/TODO.md#quantized-execution--13-dec
 [split]: ../.agents/plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md
+[ple-scale]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#scaled-lookup
 [ple]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#source-and-lookup-controls
 [qsa]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#causal-indexer
 [streams]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#residual-streams-and-experts

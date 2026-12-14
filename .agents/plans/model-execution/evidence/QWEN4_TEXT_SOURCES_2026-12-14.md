@@ -39,7 +39,8 @@ Apache-2.0; check auxiliary assets separately.
   `qwen4exp` metadata, trunk and optional draft roles. Check native
   axes, separate vs merged projections, one-based → zero-based PLE,
   U64 hash triples and contiguous head spans against the padded table.
-  No Qwen3.5 plan, scaled lookup, tokenizer or generation grant.
+  No Qwen3.5 alias or generation grant. See [scaled lookup](#scaled-lookup)
+  and [native text](#native-token-protocol) for separate controls.
 - [Integer control](../../../../crates/zerogravity-model-qwen35/src/qwen4/lookup.rs):
   all 256 Transformers 5.20.2 diagnostic indices matched at all 17
   splits, including current, preceding and repeated EOS and 248046.
@@ -59,6 +60,40 @@ Apache-2.0; check auxiliary assets separately.
   bridge and window tests, strict Clippy and formatting passed.
   The earlier 13-phase gate covers split windows only. Defer the
   assembled gate and measurements. No real Qwen4 weights or timings.
+
+## Scaled lookup
+
+15 Dec 2026 · synthetic split GGUF, CPU only.
+
+- llama.cpp 1.1.1 `conversion/qwen4exp.py` preserves FP8 PLE bytes and
+  emits a shared F32 `[1]`; conversion to float folds the scale instead.
+  `src/models/qwen4exp.cpp`: lazy `per_layer_token_embd.weight`,
+  optional `per_layer_token_embd.scale`, `ggml_get_rows` → `ggml_scale`
+  → reshape. F8_E4M3 requires the companion. No dense dot or input scale.
+- `TextSource::open` declares just this lookup to the
+  [split reader](../../../../crates/zerogravity-artifacts/src/source_weights/tensor_window/gguf.rs).
+  After directory closure, read the finite scalar once through the
+  admitted verified extent on its actual shard. A sealed `VerifiedLookup`
+  retains that issuer. Neither operand can issue a bare matrix or
+  parameter. Ordinary opens reject all external scales.
+- Same 20 row IDs as the unscaled control, including repeats. Scalar on
+  the primary, table on the second member. Independent Haswell GGML
+  graphs and Rust each matched the same exact F32 expressions:
+  Q4_0 `(level × 0.75) × 0.7` and F8_E4M3 `(2 × level) × 0.5`,
+  640/640 words each. Folding the Q4_0 multiplier changed 224/640
+  words (a first 0.713 probe did not distinguish the orders).
+- Scaled FP8 reproduced all 272 unscaled Q4_0 synthetic logit words
+  bitwise. Reused [traversal](#transactional-text-traversal) controls:
+  whole vs state-only split vs singles, cancellation, drop, retry,
+  admission failure and release. A selected FP8 NaN and finite-scale
+  overflow left roots unchanged; another row succeeded after the NaN.
+- Missing, orphan, wrong shape/type, nonfinite, input, output and expert
+  scales refused. Foreign history and table handles refused. Gathered
+  values retain their reservation after model drop; final release to zero.
+- Private focused run after fixing test closure lifetimes: 115 artifact
+  tests, six Qwen4 CPU/text and three binding-only tests passed; strict
+  Clippy passed. No NVFP4 lookup, device or real checkpoint claim.
+  Extended checks remain in the combined sweep.
 
 ## Causal indexer
 

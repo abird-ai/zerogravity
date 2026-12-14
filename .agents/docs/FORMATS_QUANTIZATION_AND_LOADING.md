@@ -65,12 +65,18 @@ the pinned files, checks the directories and issues one source identity.
   a file-local extent. GGUF matrices use `[input, output]`, with expert
   planes on the last axis. No synthetic SafeTensors index or concatenation.
 - Use explicit source, metadata and staging budgets. The 4 GiB direct
-  limit is unchanged. Split windows reject external scales; filename
+  limit is unchanged. Ordinary opens reject external scales. Filename
   closure and source access alone do not admit model execution.
 - The primary authenticated header supplies bounded typed metadata.
   [Qwen4](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#source-and-lookup-controls)
   checks the original config separately. Keep PLE U64 arrays exact.
   Group requested rows by authentication chunk, then restore head order.
+- [Scaled lookup](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#scaled-lookup):
+  `TextSource::open` declares one GGUF lookup. Require a finite F32
+  `[1]` companion for F8_E4M3; optional for ordinary table codecs.
+  Decode selected rows, multiply once, then scatter duplicates.
+  Neither operand is available as a bare matrix or parameter. No
+  split dense, input, expert or NVFP4 scale support.
 
 ## 4. Safetensors / HF
 

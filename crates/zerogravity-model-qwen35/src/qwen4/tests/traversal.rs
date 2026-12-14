@@ -84,7 +84,7 @@ pub(super) fn fill(name: &str, data: &mut [u8]) {
     }
 }
 
-pub(super) fn check(model: &TextSource) {
+pub(super) fn check(model: &TextSource) -> Vec<u32> {
     use std::sync::atomic::Ordering;
     let stop = AtomicBool::new(false);
     let ids = [1, 3, 10, 9, 0, 15, 9, 9, 1, 3, 10, 9, 0, 6, 1, 2, 7];
@@ -159,6 +159,7 @@ pub(super) fn check(model: &TextSource) {
         [3.3950672, -0.79792297],
         [3.3901052, -0.6336165],
     ];
+    let mut words = Vec::new();
     let mut singles = model.session(n, &stop).unwrap();
     for (i, id) in ids.iter().enumerate() {
         let step = singles.prepare(&[*id], &stop).unwrap();
@@ -174,6 +175,8 @@ pub(super) fn check(model: &TextSource) {
         if i + 1 == n {
             same_logits(logits);
         }
+        words.extend(logits.iter().map(|v| v.to_bits()));
         step.commit().unwrap();
     }
+    words
 }

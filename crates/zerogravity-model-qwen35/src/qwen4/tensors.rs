@@ -48,8 +48,16 @@ impl Roles<'_> {
     }
 }
 
-pub(super) fn validate(source: &VerifiedTensorSource, c: &TextConfig, draft: usize) -> Result<()> {
-    let mut r = Roles { source, count: 1 }; // PLE table bound separately
+pub(super) fn validate(
+    source: &VerifiedTensorSource,
+    c: &TextConfig,
+    draft: usize,
+    lookup: &super::lookup::Table,
+) -> Result<()> {
+    let mut r = Roles {
+        source,
+        count: lookup.tensor_count(),
+    };
     let h = c.hidden_size;
     let hc = h * c.hc_count;
     let rank = c.hc_lowrank;

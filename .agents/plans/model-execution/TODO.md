@@ -79,7 +79,7 @@ recurrence and device holds remain in force.
   authenticated family and shard-local extents; all 320 tensors match
   the approved Q8_0 original and upstream merge. Synthetic 160,003,584-row
   lookup: 262/262 exact reads, including 4 and 8 GiB crossings.
-  Unscaled sources only. All 13 private workspace phases passed.
+  All 13 private workspace phases passed for this unscaled baseline.
 - [x] [Qwen4 text roles and PLE](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#source-and-lookup-controls):
   typed split metadata and independently digested config; 256 exact
   diagnostic indices and synthetic Q4_0 gathers with rollback.
@@ -93,9 +93,12 @@ recurrence and device holds remain in force.
   GDN, selected KV and residual stack under one session root. Synthetic
   logits and rollback verified. [Native token protocol](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-token-protocol)
   verified on raw text and one high-effort prompt.
+- [x] [Scaled split PLE](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#scaled-lookup):
+  same-family F32 scalar after gather. Q4_0 and F8_E4M3 controls;
+  no bare matrix, parameter or transfer access to the pair.
 - [ ] [Next](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  bind a split lookup's optional post-gather scalar. Verify genuine
-  directories, model state, continuations and admission separately.
+  connect native text to bounded CPU prefill and greedy continuation.
+  Verify genuine directories, model state, continuations and admission separately.
   No new weights without approval.
   Consolidate extended checks and benchmarks at end.
 

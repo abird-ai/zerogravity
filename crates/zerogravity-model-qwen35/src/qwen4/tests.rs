@@ -1,4 +1,4 @@
-//! Small unscaled two-part family, including merged and separate siblings.
+//! Small two-part family, including merged and separate siblings.
 #[cfg(feature = "cpu")]
 mod streams;
 #[cfg(feature = "cpu")]
@@ -37,7 +37,9 @@ fn string(b: &mut Vec<u8>, s: &str) {
     b.extend(s.as_bytes());
 }
 
-fn parts() -> [Vec<u8>; 2] {
+const SCALE: &str = "per_layer_token_embd.scale";
+
+fn parts(table_type: u32, scale: Option<(&str, f32)>) -> [Vec<u8>; 2] {
     let mut directory = Vec::new();
     let mut payload = Vec::new();
     let mut total = 1i32;
@@ -148,6 +150,12 @@ fn parts() -> [Vec<u8>; 2] {
             }
         }
     }
+    if let Some((name, value)) = scale {
+        // Keep the scalar on the primary, the whole table on the other shard.
+        tensor(name, &[1]);
+        let offset = payload.len() - 32;
+        payload[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
     let mut kv = Vec::new();
     let mut count = 0u64;
     let mut field = |name: &str, ty: u32, bytes: &[u8]| {
@@ -250,12 +258,28 @@ fn parts() -> [Vec<u8>; 2] {
     b.extend(2u32.to_le_bytes());
     b.extend(32u64.to_le_bytes());
     b.extend(32u64.to_le_bytes());
-    b.extend(2u32.to_le_bytes()); // Q4_0
+    b.extend(table_type.to_le_bytes());
     b.extend(0u64.to_le_bytes());
     b.resize(b.len().next_multiple_of(32), 0);
     for row in 0..32u8 {
-        b.extend(0x3c00u16.to_le_bytes());
-        b.extend([row; 16]);
+        match table_type {
+            2 => {
+                let d = if scale.is_some() { 0x3a00u16 } else { 0x3c00 }; // 0.75 or 1
+                b.extend(d.to_le_bytes());
+                b.extend([row; 16]);
+            }
+            43 => {
+                // Twice the unscaled Q4_0 values in E4M3FN, -16 through +14.
+                let codes = [
+                    0xd8, 0xd6, 0xd4, 0xd2, 0xd0, 0xcc, 0xc8, 0xc0, 0, 0x40, 0x48, 0x4c, 0x50,
+                    0x52, 0x54, 0x56,
+                ];
+                b.extend([codes[(row & 15) as usize]; 16]);
+                b.extend([codes[(row >> 4) as usize]; 16]);
+            }
+            0 => b.extend([0u8; 32 * 4]),
+            _ => unreachable!(),
+        }
     }
     [a, b]
 }
@@ -330,11 +354,7 @@ fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-fn open(
-    store: &CacheStore,
-    host: &TransferAdmission,
-    parts: &[Vec<u8>; 2],
-) -> VerifiedTensorSource {
+fn plan(store: &CacheStore, host: &TransferAdmission, parts: &[Vec<u8>; 2]) -> VerifiedWindowPlan {
     let files = [
         ("text-00001-of-00002.gguf", parts[0].as_slice()),
         ("text-00002-of-00002.gguf", parts[1].as_slice()),
@@ -373,8 +393,6 @@ fn open(
             host,
         )
         .unwrap()
-        .open()
-        .unwrap()
 }
 
 #[test]
@@ -391,8 +409,9 @@ fn authenticated_text_components_are_ordered_and_transactional() {
         owner: ResourceOwner::new("test", "lookup").unwrap(),
     };
     let reserved = || host.arbiter.snapshot(&host.resource).unwrap().reserved;
-    let mut shards = parts();
-    let source = open(&store, &host, &shards);
+    let mut shards = parts(2, None);
+    let open = |shards: &[Vec<u8>; 2]| plan(&store, &host, shards).open().unwrap();
+    let source = open(&shards);
     let digest = hash(CONFIG);
     assert!(TextSource::bind(source.clone(), CONFIG, &hash(b"other")).is_err());
     let wrong = std::str::from_utf8(CONFIG)
@@ -407,19 +426,20 @@ fn authenticated_text_components_are_ordered_and_transactional() {
     let model = TextSource::bind(source, CONFIG, &digest).unwrap();
     assert_eq!(model.lookup_layer(), 1);
     #[cfg(feature = "cpu")]
-    {
+    let reference = {
         check_indexer(&model);
         let baseline = reserved();
         streams::check(&model);
         assert_eq!(reserved(), baseline);
-        traversal::check(&model);
+        let logits = traversal::check(&model);
         assert_eq!(reserved(), baseline);
-    }
+        logits
+    };
     let initial = model.initial_history();
     let tokens = [1, 3, 10, 9, 0, 15, 9, 9, 1, 3];
     let cancel = AtomicBool::new(false);
     let full = model.lookup(initial, &tokens, &cancel).unwrap();
-    let other = TextSource::bind(open(&store, &host, &shards), CONFIG, &digest).unwrap();
+    let other = TextSource::open(plan(&store, &host, &shards), CONFIG, &digest, &cancel).unwrap();
     assert!(other.lookup(full.next_history(), &[3], &cancel).is_err());
     drop(other);
     let rows = [
@@ -442,8 +462,48 @@ fn authenticated_text_components_are_ordered_and_transactional() {
         assert_eq!(b.next_history(), full.next_history());
     }
     drop(model);
+
+    // Haswell GGML get_rows then scale. Folding 0.7 into the Q4_0 block
+    // scale changes the F32 result for codes one and fifteen.
+    for (tag, factor) in [(2, 0.7), (43, 0.5)] {
+        let pair = parts(tag, Some((SCALE, factor)));
+        assert!(plan(&store, &host, &pair).open().is_err());
+        let model = TextSource::open(plan(&store, &host, &pair), CONFIG, &digest, &cancel).unwrap();
+        let source = model.source();
+        let axes = zerogravity_core::accelerator::program::MatrixAxes::InputOutput;
+        assert!(source.matrix(lookup::WEIGHT, axes).is_err());
+        assert!(source.parameter(SCALE).is_err());
+        assert!(source.dense_parameter(SCALE, &[1]).is_err());
+        assert!(model.lookup(initial, &tokens, &cancel).is_err());
+        let lookup = source.gguf_lookup(lookup::WEIGHT).unwrap();
+        assert!(
+            open(&shards)
+                .gather_lookup(&lookup, 1, [5].into_iter(), &cancel)
+                .is_err()
+        );
+        drop(lookup);
+        let baseline = reserved();
+        let gathered = model
+            .lookup(model.initial_history(), &tokens, &cancel)
+            .unwrap();
+        assert_eq!(gathered.next_history().position(), 10);
+        assert_eq!(gathered.values().len(), full.values().len());
+        for (&value, &x) in gathered.values().iter().zip(full.values()) {
+            let target = if tag == 43 { x } else { (x * 0.75) * factor };
+            assert_eq!(value.to_bits(), target.to_bits());
+        }
+        #[cfg(feature = "cpu")]
+        if tag == 43 {
+            assert_eq!(traversal::check(&model), reference);
+        }
+        drop(model);
+        assert_eq!(reserved(), baseline + size_of_val(gathered.values()) as u64);
+        assert_eq!(gathered.values().len(), 640);
+    }
     assert!(reserved() > 0);
     drop(full);
+    assert_eq!(reserved(), 0);
+    check_scale_refusals(&store, &host);
     assert_eq!(reserved(), 0);
     for key in [
         "qwen4exp.expert_weights_norm",
@@ -464,11 +524,73 @@ fn authenticated_text_components_are_ordered_and_transactional() {
             _ => (pos + 4 + 8, 8), // halve projection rows within the same extent
         };
         let prior = std::mem::replace(&mut b[at], replacement);
-        let source = open(&store, &host, &shards);
+        let source = open(&shards);
         assert!(TextSource::bind(source, CONFIG, &digest).is_err());
         shards[0][at] = prior;
     }
     assert_eq!(reserved(), 0);
     drop(store);
     std::fs::remove_dir_all(path).unwrap();
+}
+
+fn check_scale_refusals(store: &CacheStore, host: &TransferAdmission) {
+    let digest = hash(CONFIG);
+    let stop = AtomicBool::new(false);
+    let bind =
+        |pair: &[Vec<u8>; 2]| TextSource::open(plan(store, host, pair), CONFIG, &digest, &stop);
+    assert!(bind(&parts(43, None)).is_err());
+    for name in [
+        "orphan.scale",
+        "per_layer_token_embd.input_scale",
+        "output.scale",
+        "blk.0.ffn_down_exps.scale",
+    ] {
+        assert!(bind(&parts(2, Some((name, 0.5)))).is_err());
+    }
+    assert!(bind(&parts(43, Some((SCALE, f32::NAN)))).is_err());
+    let mut pair = parts(0, Some((SCALE, 1.0)));
+    let model = bind(&pair).unwrap();
+    // Raw scalar matrices otherwise qualify as complete dense parameters.
+    assert!(
+        model
+            .source()
+            .dense_parameter(lookup::WEIGHT, &[32, 32])
+            .is_err()
+    );
+    drop(model);
+    let offset = pair[0]
+        .windows(SCALE.len())
+        .position(|w| w == SCALE.as_bytes())
+        .unwrap()
+        + SCALE.len();
+    for (at, byte) in [(offset + 4, 2), (offset + 12, 1)] {
+        // F32[2], F16[1]
+        let old = std::mem::replace(&mut pair[0][at], byte);
+        assert!(bind(&pair).is_err());
+        pair[0][at] = old;
+    }
+
+    // Only requested rows are decoded. A failure cannot publish history.
+    for factor in [0.5, f32::MAX] {
+        let mut pair = parts(43, Some((SCALE, factor)));
+        if factor == 0.5 {
+            let first = pair[1].len() - 32 * 32;
+            pair[1][first + 5 * 32] = 0x7f;
+        }
+        let model = bind(&pair).unwrap();
+        let baseline = model.source().workspace_reserved_bytes().unwrap();
+        assert!(model.lookup(model.initial_history(), &[1], &stop).is_err());
+        assert_eq!(model.source().workspace_reserved_bytes().unwrap(), baseline);
+        #[cfg(feature = "cpu")]
+        {
+            let mut session = model.session(2, &stop).unwrap();
+            let root = session.binding();
+            assert!(session.prepare(&[1], &stop).is_err());
+            assert_eq!(session.binding(), root);
+            if factor == 0.5 {
+                session.prepare(&[2], &stop).unwrap().commit().unwrap();
+                assert_eq!(session.binding().frontier(), 1);
+            }
+        }
+    }
 }

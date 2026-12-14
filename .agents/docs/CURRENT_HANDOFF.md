@@ -1,6 +1,6 @@
 # ZeroGravity — current handoff
 
-Updated: 14 December 2026 (Singapore). Current focus: Qwen4 text
+Updated: 15 December 2026 (Singapore). Current focus: Qwen4 text
 execution on authenticated split GGUF sources.
 
 **This is the sole repository-wide continuation guide.** It replaces all
@@ -165,12 +165,12 @@ paths here. No general checkpoint or quality claim.
 use compile-time source hashes, not a per-launch scan.
 [GGML NVFP4 and F8_E4M3](../plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md)
 and optional Q8_0 output scales work in CPU source projections only.
-Bare descriptors and Qwen model routes refuse before execution.
+Bare descriptors and Qwen projection plans refuse these scales.
 [Split GGUF windows](../plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md)
 bind authenticated shard-local extents. All 320 Q8_0 tensors matched
 original and merge. A synthetic table passed reads across 4 and 8 GiB.
-Use `SnapshotDescriptorLease::prepare_split_gguf_windows`
-for unscaled families; no product route or new weight acquisition.
+Use `SnapshotDescriptorLease::prepare_split_gguf_windows`; the ordinary
+plan open refuses all external scales.
 [Qwen4 text roles and lookup](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#source-and-lookup-controls):
 `qwen4::TextSource` checks the original config and split roles.
 Integer history matches 256/256 diagnostic indices. Grouped gathers
@@ -187,9 +187,13 @@ the per-layer attention/GDN operation and returns the gated readout.
 `SessionAuthority`. Commit or drop the complete `TextAttempt`.
 [Native tokenizer](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-token-protocol):
 check all three original files independently. No BOS or compatibility fallback.
-Next: authenticated post-gather scalar for a split PLE table, not a dense
-dot. Keep other unsupported scales closed. Genuine Qwen4 weights still
-require approval; no product route. Finish Qwen4 before Flash-Next.
+[Scaled lookup](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#scaled-lookup):
+`TextSource::open` declares only the PLE table. Synthetic Q4_0 and
+F8_E4M3 match GGML with one F32 multiplier after row selection.
+Next: connect native text to admitted, chunked CPU prefill and greedy
+continuation. Preserve source identity, both stops, raw token bytes and
+rollback. Genuine Qwen4 weights still require approval; no product route.
+Finish Qwen4 before Flash-Next.
 Focused checks per implementation turn; one extended sweep at end.
 The unrelated kernel campaign stays parked.
 

@@ -1,6 +1,32 @@
 //! Bounded, authenticated row gathers in request order.
 use super::*;
 
+/// A sealed GGUF table. The underlying matrix never escapes as a bare
+/// projection, parameter, or transfer window.
+pub struct VerifiedLookup(VerifiedMatrix);
+
+impl VerifiedLookup {
+    pub fn columns(&self) -> usize {
+        self.0.columns()
+    }
+    pub fn rows(&self) -> usize {
+        self.0.rows()
+    }
+    pub fn has_scale(&self) -> bool {
+        self.0.lookup_scale().is_some()
+    }
+}
+
+impl VerifiedMatrix {
+    fn lookup_scale(&self) -> Option<f32> {
+        self.owner
+            .lookup_scale
+            .as_ref()
+            .filter(|s| Arc::ptr_eq(&s.weight, &self.location))
+            .map(|s| s.value)
+    }
+}
+
 /// Decoded rows and their live host reservation.
 pub struct GatheredRows {
     values: Vec<f32>,
@@ -14,6 +40,22 @@ impl GatheredRows {
 }
 
 impl VerifiedTensorSource {
+    /// Bind the original matrix and any declared same-family scalar together.
+    pub fn gguf_lookup(&self, name: &str) -> Result<VerifiedLookup> {
+        self.matrix_inner(name, MatrixAxes::InputOutput)
+            .map(VerifiedLookup)
+    }
+
+    pub fn gather_lookup(
+        &self,
+        table: &VerifiedLookup,
+        count: usize,
+        rows: impl Iterator<Item = usize>,
+        cancelled: &AtomicBool,
+    ) -> Result<GatheredRows> {
+        self.gather_rows(&table.0, count, rows, cancelled)
+    }
+
     /// Sort the private permutation, not the result. Rows starting in one
     /// authentication chunk share a single read including any crossing row.
     pub fn gather_rows(
@@ -27,6 +69,8 @@ impl VerifiedTensorSource {
         source_not_cancelled(Some(cancelled))?;
         let overflow = || Error::Limit("gather buffer size".into());
         let width = matrix.columns;
+        let kind = matrix.tensor().kind;
+        let scale = matrix.lookup_scale();
         let decoded = width.checked_mul(size_of::<f32>()).ok_or_else(overflow)?;
         let output_bytes = count.checked_mul(decoded).ok_or_else(overflow)?;
         let scratch_bytes = count
@@ -60,12 +104,23 @@ impl VerifiedTensorSource {
             for duplicates in group.chunk_by(|a, b| a.0 == b.0) {
                 let start = (duplicates[0].0 - first) * stride;
                 buffer.clear();
-                crate::codecs::decode(
-                    matrix.tensor().kind,
-                    &window.as_slice()[start..start + stride],
-                    width,
-                    &mut buffer,
-                )?;
+                let bytes = &window.as_slice()[start..start + stride];
+                // GGML get_rows then scale, once per unique row. Never fold
+                // the scalar into block factors or activation arithmetic.
+                if let (StoredTensorEncoding::F8E4M3, Some(scale)) = (kind, scale) {
+                    buffer.extend(
+                        bytes
+                            .iter()
+                            .map(|&b| crate::codecs::e4m3fn_to_f32(b) * scale),
+                    );
+                } else {
+                    crate::codecs::decode(kind, bytes, width, &mut buffer)?;
+                    if let Some(scale) = scale {
+                        for v in &mut buffer {
+                            *v *= scale;
+                        }
+                    }
+                }
                 if buffer.iter().any(|v| !v.is_finite()) {
                     return Err(Error::Malformed("nonfinite gathered row".into()));
                 }

@@ -29,8 +29,8 @@ mod tensor_window;
     any(target_os = "linux", target_os = "macos", windows)
 ))]
 pub use tensor_window::{
-    GatheredRows, ParameterWindow, SourceOwnerWitness, TensorWindow, VerifiedMatrix,
-    VerifiedParameter, VerifiedTensorSource, VerifiedWindowPlan, WindowCacheStats,
+    GatheredRows, ParameterWindow, SourceOwnerWitness, TensorWindow, VerifiedLookup,
+    VerifiedMatrix, VerifiedParameter, VerifiedTensorSource, VerifiedWindowPlan, WindowCacheStats,
     WindowOpenLimits, WindowWorkspace,
 };
 

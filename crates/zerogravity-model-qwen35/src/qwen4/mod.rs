@@ -28,7 +28,10 @@ pub use lookup::{Lookup, LookupHistory};
 #[cfg(feature = "cpu")]
 pub use residual::{ResidualAttempt, ResidualStack};
 use sha2::{Digest, Sha256};
-use zerogravity_artifacts::{artifact::GgufValue, source_weights::VerifiedTensorSource};
+use zerogravity_artifacts::{
+    artifact::GgufValue,
+    source_weights::{VerifiedTensorSource, VerifiedWindowPlan},
+};
 
 /// Authenticated trunk layout. The optional draft block is not a trunk layer.
 pub struct TextSource {
@@ -39,6 +42,18 @@ pub struct TextSource {
 }
 
 impl TextSource {
+    /// Open a complete split family. Only the PLE table may carry a
+    /// post-gather scalar. All model roles still have to close.
+    pub fn open(
+        plan: VerifiedWindowPlan,
+        config_json: &[u8],
+        expected_config_sha256: &str,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<Self> {
+        let source = plan.open_with_gguf_lookup(lookup::WEIGHT, cancelled)?;
+        Self::bind(source, config_json, expected_config_sha256)
+    }
+
     /// The caller supplies the independently approved original config digest.
     pub fn bind(
         source: VerifiedTensorSource,
@@ -58,7 +73,7 @@ impl TextSource {
         let header = Header(&source);
         let (config, drafts) = config::bind(&header, config_json)?;
         let lookup = lookup::Table::bind(&header, &config)?;
-        tensors::validate(&source, &config, drafts)?;
+        tensors::validate(&source, &config, drafts, &lookup)?;
         Ok(Self {
             source,
             config_sha256,

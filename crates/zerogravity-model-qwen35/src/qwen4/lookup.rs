@@ -2,11 +2,13 @@
 //! sees its predecessors. Only a *preceding* text EOS breaks history.
 use super::{Error, GgufValue, Header, Result, TextConfig, TextSource};
 use std::sync::atomic::AtomicBool;
-use zerogravity_artifacts::source_weights::{GatheredRows, VerifiedMatrix};
-use zerogravity_core::accelerator::{SourceIdentity, program::MatrixAxes};
+use zerogravity_artifacts::source_weights::{GatheredRows, VerifiedLookup};
+use zerogravity_core::accelerator::SourceIdentity;
+
+pub(super) const WEIGHT: &str = "per_layer_token_embd.weight";
 
 pub(super) struct Table {
-    matrix: VerifiedMatrix,
+    matrix: VerifiedLookup,
     hash: Hash,
 }
 
@@ -16,10 +18,12 @@ struct Hash {
 }
 
 impl Table {
+    pub(super) fn tensor_count(&self) -> usize {
+        1 + usize::from(self.matrix.has_scale())
+    }
+
     pub(super) fn bind(header: &Header<'_>, c: &TextConfig) -> Result<Self> {
-        let matrix = header
-            .0
-            .matrix("per_layer_token_embd.weight", MatrixAxes::InputOutput)?;
+        let matrix = header.0.gguf_lookup(WEIGHT)?;
         let count = c.heads_per_ngram as usize * 2;
         if matrix.columns() != c.ple_embed_dim as usize / count {
             return Err(Error::Malformed("Qwen4 PLE table width".into()));
@@ -178,7 +182,7 @@ impl TextSource {
             .flat_map(|&t| hash.rows(&mut history.previous, t, self.config.eos_token_id));
         let rows = self
             .source
-            .gather_rows(&self.lookup.matrix, count, addresses, cancelled)?;
+            .gather_lookup(&self.lookup.matrix, count, addresses, cancelled)?;
         Ok(Lookup {
             rows,
             next: history,

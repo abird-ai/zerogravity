@@ -201,13 +201,15 @@ and [IQ1/2/3 and MXFP4](model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md).
 [Static HIP source hashes](model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md)
 move host work out of kernel launches without changing device code.
 [Split GGUF windows](model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md)
-authenticate unscaled families without direct materialization.
+authenticate complete families without direct materialization.
 [Qwen4 source and lookup](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#source-and-lookup-controls)
 plus [causal QSA](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#causal-indexer)
 and [residual streams, PLE and MoE](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#residual-streams-and-experts)
 pass diagnostic controls. [Transactional CPU traversal](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#transactional-text-traversal)
 passed synthetic logits and replay; native text controls passed separately.
-Next: split post-gather scaling. Genuine checkpoints still need approval.
+[Scaled PLE](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#scaled-lookup) passed
+synthetic Q4_0 and F8_E4M3 gathers. Next: bounded native-text generation.
+Genuine checkpoints still need approval.
 Do not wait on the full format list. No automatic lossy conversion.
 The separate BF16 campaign remains parked.
 [Optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).

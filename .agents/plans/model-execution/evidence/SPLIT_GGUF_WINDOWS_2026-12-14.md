@@ -88,9 +88,9 @@ gathers before relying on one authenticated miss per head.
   invalidates new reads and reopening, not held immutable bytes.
 - Missing/mixed files, duplicate ordinal/name, inconsistent totals,
   truncation, incorrect metadata type, incomplete merge and external
-  scales refused. Single-file direct limit remains 4 GiB.
+  scales refused on ordinary open. Single-file direct limit remains 4 GiB.
 - Private network: strict Clippy and 135 focused tests (library, cache
   bridge, matrix binding, SSD extents, tensor windows and verified shards).
 - No tokenization, model binding, physical GPU, serving or performance
-  qualification. Actual checkpoint roles, working sets and any scaled
-  lookup still require their own checks.
+  qualification. See later [scaled lookup controls](QWEN4_TEXT_SOURCES_2026-12-14.md#scaled-lookup).
+  Genuine checkpoint roles and working sets still require separate checks.

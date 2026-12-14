@@ -91,9 +91,10 @@ rounding; weight encoding never selects that schedule implicitly.
 
 ### External GGML scales
 
-[CPU source projections](../model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md) only.
-No scaled model admission. The `*.scale` is part of the dot contract,
-not an activation choice or a standalone dequantization rule.
+[CPU source projections](../model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md)
+and [split lookups](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#scaled-lookup) have
+different consumers. No scaled model admission. A `*.scale` is not
+an activation choice or a standalone dequantization rule.
 
 llama.cpp 1.1.1: `ggml_needs_scale`, `llama-model-loader.cpp`,
 `ggml_mul_mat_ext` and CPU `ggml_compute_forward_mul_mat_scale`:
@@ -160,11 +161,13 @@ Synthetic operator control **only**, not ZeroGravity execution.
 - [ ] Carry the pair through model role validation, plan recording,
   slicing, device admission and completion. Qualify checkpoint
   arithmetic and physical consumers separately.
-- [ ] Distinguish scaled gathers. In llama.cpp 1.1.1
+- [x] Distinguish scaled gathers. In llama.cpp 1.1.1
   `src/models/qwen4exp.cpp`, `per_layer_token_embd.weight` is a
   two-dimensional **lookup**, not a projection. Its optional scalar
-  F32 `per_layer_token_embd.scale` follows row selection. Check actual
-  shard encodings; neither presence nor dtype follows from the model name.
+  F32 `per_layer_token_embd.scale` follows row selection. Required for
+  F8_E4M3. Split CPU controls only; no NVFP4 lookup.
+- [ ] Check actual shard encodings; neither scale presence nor dtype
+  follows from the model name.
 
 ## Concrete family homes
 
