@@ -1,8 +1,8 @@
 //! Nonzero merged and separate GDN pairs, two K heads and four tiled V
-//! heads. Two attention query/gate pairs share one KV head.
+//! heads. Two query/gate pairs with shared or independent KV heads.
 use super::*;
 
-pub(super) fn fill(name: &str, data: &mut [u8]) {
+pub(super) fn fill(name: &str, data: &mut [u8], d: usize) {
     let rows = data.len() / 256;
     let mut put = |i: usize, x: f32| data[4 * i..4 * i + 4].copy_from_slice(&x.to_le_bytes());
     let role = name
@@ -56,24 +56,27 @@ pub(super) fn fill(name: &str, data: &mut [u8]) {
         }
         "attn_q" => {
             for h in 0..2 {
-                put(h * 32 * 64, 1.);
-                put((h * 32 + 1) * 64 + 1, 1. + h as f32);
-                put((h * 32 + 16) * 64 + h, 0.5);
-                put((h * 32 + 17) * 64 + 1 - h, -0.25);
+                let base = h * 2 * d;
+                put(base * 64, 1.);
+                put((base + 1) * 64 + 1, 1. + h as f32);
+                put((base + d) * 64 + h, 0.5);
+                put((base + d + 1) * 64 + 1 - h, -0.25);
             }
         }
         "attn_k" | "attn_v" => {
-            put(0, 1.);
-            put(65, 1.);
+            for base in (0..rows).step_by(d) {
+                put(base * 64, 1.);
+                put(base * 64 + 65, 1.);
+            }
         }
         "attn_q_norm" | "attn_k_norm" => {
-            for j in 0..16 {
+            for j in 0..d {
                 put(j, if j == 0 { 0.75 } else { 1. });
             }
         }
         "attn_output" => {
             put(0, 0.25);
-            put(32 + 17, -0.5);
+            put(3 * d + 1, -0.5);
         }
         "output" => {
             for j in 0..16 {
@@ -84,10 +87,12 @@ pub(super) fn fill(name: &str, data: &mut [u8]) {
     }
 }
 
+pub(super) const IDS: [u32; 17] = [1, 3, 10, 9, 0, 15, 9, 9, 1, 3, 10, 9, 0, 6, 1, 2, 7];
+
 pub(super) fn check(model: &TextSource) -> Vec<u32> {
     use std::sync::atomic::Ordering;
     let stop = AtomicBool::new(false);
-    let ids = [1, 3, 10, 9, 0, 15, 9, 9, 1, 3, 10, 9, 0, 6, 1, 2, 7];
+    let ids = IDS;
     let n = ids.len();
     assert!(model.session(0, &stop).is_err());
     assert!(model.session(65, &stop).is_err());

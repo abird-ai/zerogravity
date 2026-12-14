@@ -1,0 +1,110 @@
+//! One physical reservation before allocating a session's private banks.
+//! Standalone components pay only for their own state. Parameters, working
+//! rows, ranking scratch and authenticated transfers remain separate.
+use super::{Error, LayerType, Result, TextSource};
+use std::sync::Arc;
+use zerogravity_artifacts::source_weights::WindowWorkspace;
+
+pub(super) enum Scope {
+    Session(usize),
+    Indexer(usize),
+    Residuals,
+}
+
+pub(super) struct StateReservation {
+    pub capacity: usize,
+    pub attention_layers: usize,
+    pub gdn_words: usize,
+    pub ple_words: usize,
+    _lease: WindowWorkspace,
+}
+
+pub(super) fn extent(n: u128) -> Result<usize> {
+    usize::try_from(n).map_err(|_| Error::Limit("Qwen4 text session size".into()))
+}
+
+impl StateReservation {
+    pub fn admit(model: &TextSource, scope: Scope) -> Result<Arc<Self>> {
+        let c = model.config();
+        let (capacity, attention, indexers, recurrent) = match scope {
+            Scope::Session(n) => {
+                if c.linear_conv_kernel_dim != 4 {
+                    return Err(Error::Unsupported(
+                        "Qwen4 GDN requires four convolution taps".into(),
+                    ));
+                }
+                let full = c
+                    .layer_types
+                    .iter()
+                    .filter(|&&k| k == LayerType::FullAttention)
+                    .count();
+                (n, full, full, c.layer_types.len() - full)
+            }
+            Scope::Indexer(n) => (n, 0, 1, 0),
+            Scope::Residuals => (0, 0, 0, 0),
+        };
+        if !matches!(scope, Scope::Residuals)
+            && (capacity == 0
+                || capacity as u64 > c.max_position_embeddings
+                || capacity - 1 > i32::MAX as usize)
+        {
+            return Err(Error::Limit("Qwen4 session capacity".into()));
+        }
+
+        // Bound dimensions <= 2^20, layers <= 4096, capacity <= 2^31.
+        // Include both Arc counts and the owning slice handle per K/V row.
+        let width = u128::from(c.num_key_value_heads) * u128::from(c.head_dim);
+        let slab = (4 * width).next_multiple_of(align_of::<usize>() as u128)
+            + (2 * size_of::<usize>() + size_of::<Arc<[f32]>>()) as u128;
+        let kv = 2 * attention as u128 * capacity as u128 * slab;
+        let groups = capacity as u128 / u128::from(c.indexer_compress_ratio);
+        let key = indexers as u128 * u128::from(c.indexer_head_dim);
+
+        // One committed and one candidate bank. QSA appends pooled keys
+        // once; only the incomplete group needs two independent sums.
+        let (channels, inner) = c.linear_widths();
+        let gdn = (u128::from(c.linear_conv_kernel_dim) - 1) * u128::from(channels)
+            + u128::from(c.linear_key_head_dim) * u128::from(inner);
+        let ple = if matches!(scope, Scope::Indexer(_)) {
+            0
+        } else {
+            if c.ple_conv_kernel_size != 4 {
+                return Err(Error::Unsupported(
+                    "Qwen4 PLE requires a four-tap convolution".into(),
+                ));
+            }
+            u128::from(c.hidden_size)
+                * u128::from(c.hc_count)
+                * (u128::from(c.ple_conv_kernel_size) - 1)
+                * u128::from(c.ngram_size)
+        };
+        // One shared owner (including Arc counts), never one lease per alias.
+        let owner = (size_of::<Self>() + 2 * size_of::<usize>()) as u128;
+        let lease = model.source().reserve_session_state(
+            extent(kv + 4 * groups * key)?,
+            extent(owner + 2 * 4 * (key + recurrent as u128 * gdn + ple))?,
+        )?;
+        Ok(Arc::new(Self {
+            capacity,
+            attention_layers: attention,
+            gdn_words: extent(gdn)?,
+            ple_words: extent(ple)?,
+            _lease: lease,
+        }))
+    }
+}
+
+/// Reserve large, capacity-derived vectors fallibly before filling them.
+pub(super) fn slots<T>(n: usize) -> Result<Vec<T>> {
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(n)
+        .map_err(|_| Error::Limit("Qwen4 state allocation".into()))?;
+    Ok(values)
+}
+
+pub(super) fn zeros(n: usize) -> Result<Vec<f32>> {
+    let mut values = slots(n)?;
+    values.resize(n, 0.);
+    Ok(values)
+}

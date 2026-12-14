@@ -1326,6 +1326,16 @@ fn sealed_headers_and_same_owner_workspace_retain_metadata_and_refuse_exhaustion
         assert!(source.reserve_workspace(bytes).is_err());
     }
     assert!(source.reserve_operator_buffers(0, 4).is_err());
+    assert!(source.reserve_session_state(0, 0).is_err());
+    assert!(source.reserve_session_state(usize::MAX, 1).is_err());
+    let kv = source.reserve_session_state(4096, 0).unwrap();
+    assert_eq!(kv.bytes(), 4096);
+    assert!(kv.source().same_issuer(&source));
+    assert_eq!(
+        host.arbiter.snapshot(&host.resource).unwrap().per_class[&AllocationClass::KvCache],
+        4096
+    );
+    drop(kv);
     let retained = source.reserve_operator_buffers(4096, 8192).unwrap();
     assert_eq!(retained.bytes(), 12288);
     assert!(retained.source().same_issuer(&source));

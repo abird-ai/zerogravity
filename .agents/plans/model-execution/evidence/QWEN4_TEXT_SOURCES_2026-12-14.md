@@ -184,6 +184,13 @@ Apache-2.0; check auxiliary assets separately.
 
 ## Transactional text traversal
 
+**15 Dec correction pending:** the original Rust control and its eager
+comparison used SiLU on the GDN output gate. The bound config requires
+sigmoid. See llama.cpp 1.1.1 `models/qwen4exp.cpp:714–724` and Transformers
+5.20.2 `Qwen4ExpTextGatedDeltaNet` (`config.output_gate_type`). Retain
+SiLU for the convolution. The numbers below establish replay for the
+tested implementation, not correct Qwen4 logits.
+
 - [TextSource::session](../../../../crates/zerogravity-model-qwen35/src/qwen4/forward.rs)
   uses the verified host owner for private layer banks, capacity-bounded
   KV, scratch, gather buffers and untied readout. No implied admission
@@ -287,6 +294,37 @@ Apache-2.0; check auxiliary assets separately.
 - Synthetic execution only. The published vocabulary and native ID
   comparison above are separate. No original checkpoint continuation,
   general chat, service admission, GPU execution or performance claim.
+
+## Retained state admission
+
+- [State reservation](../../../../crates/zerogravity-model-qwen35/src/qwen4/state.rs):
+  admit the requested capacity on the verified source's host arbiter
+  before allocating banks. One atomic request covers `KvCache` (K/V
+  payloads, handles, reference counts and complete QSA keys) and
+  `RecurrentState` (shared owner and two banks of unfinished QSA sums,
+  GDN and PLE histories). Standalone components pay for their own state.
+  Only reached KV rows and pooled keys are populated. Scores, ranking,
+  selected views and temporary rows remain under the 32 MiB operator
+  limit. Staging still competes for the same host budget.
+- [Authenticated split control](../../../../crates/zerogravity-model-qwen35/src/qwen4/tests/state.rs):
+  112 MiB host limit, two small GDN layers and one full layer with
+  2 × 256 KV and one 128-wide pooled key per four tokens. Synthetic
+  weights, not the original layer count, query geometry or selection budget.
+  On x86-64, **8,192 / 16,387 reserved positions** cost 35,127,296 /
+  70,267,072 bytes of `KvCache`. Recurrent payload: 17,408 bytes at
+  either capacity, plus the owner. Score/order scratch grew 24,576 bytes.
+- Either session fit alone. The second simultaneous reservation failed
+  without changing charges or the first root. Leaving one byte after
+  state admission forced an operator refusal and full rollback. After
+  releasing pressure, **17 tokens executed** at each capacity: whole
+  and 7 + 10 after cancelling a divergent branch gave identical final
+  logit bits. This checks transactions, not long-context accuracy.
+- Standalone indexer: 262,147 reserved positions (32 MiB pooled keys),
+  four rows processed after dropping the model. Last drop released
+  all host charges. Standalone PLE bank charge checked separately.
+- 15 Dec: private focused checks passed (7 CPU/text, 6 CPU, 4 text-only
+  Qwen4 runs, 13 cache bridge and 32 tensor window tests). Targeted
+  rustfmt and strict Clippy passed. Extended sweep deferred.
 
 ## Text semantics and remaining checks
 

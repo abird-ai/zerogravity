@@ -5,11 +5,13 @@ mod experts;
 mod ple;
 
 use super::{
-    Error, Lookup, LookupHistory, Result, TextConfig, TextSource, check_cancelled, rows::Rows,
+    Error, Lookup, LookupHistory, Result, TextConfig, TextSource, check_cancelled,
+    rows::Rows,
+    state::{Scope, StateReservation, zeros},
 };
 use experts::Experts;
 use ple::Ple;
-use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, atomic::AtomicBool};
 use zerogravity_artifacts::source_weights::{GatheredRows, VerifiedMatrix, WindowWorkspace};
 
 pub struct ResidualStack<'m> {
@@ -23,6 +25,7 @@ pub struct ResidualStack<'m> {
     draft: Vec<f32>,
     output: Vec<f32>,
     _workspace: WindowWorkspace,
+    _state: Arc<StateReservation>,
 }
 
 struct Layer<'m> {
@@ -45,19 +48,21 @@ impl TextSource {
     /// convolution stay decoded. Routed weights are read by selected plane.
     pub fn residuals(&self, cancelled: &AtomicBool) -> Result<ResidualStack<'_>> {
         check_cancelled(cancelled)?;
+        self.bind_residuals(StateReservation::admit(self, Scope::Residuals)?, cancelled)
+    }
+
+    pub(super) fn bind_residuals(
+        &self,
+        state: Arc<StateReservation>,
+        cancelled: &AtomicBool,
+    ) -> Result<ResidualStack<'_>> {
         let c = self.config();
-        if c.ple_conv_kernel_size != 4 {
-            return Err(Error::Unsupported(
-                "Qwen4 PLE requires a four-tap convolution".into(),
-            ));
-        }
         let n = c.layer_types.len() as u64;
         let h = c.hidden_size;
         let wide = h * c.hc_count;
-        let history = wide * (c.ple_conv_kernel_size - 1) * c.ngram_size;
         // Bound dimensions were checked by config::bind. Two norms/layer,
-        // head, three PLE norms, taps and two independent delay banks.
-        let resident = (2 * n + 4 + c.ple_conv_kernel_size) * wide + 2 * history;
+        // head, three PLE norms and taps. Delay banks are recurrent state.
+        let resident = (2 * n + 4 + c.ple_conv_kernel_size) * wide;
         // One row at a time: residual, PLE or mixer temporaries, mixed input,
         // block result, activations and routed intermediates (one expert live).
         let intermediate = c
@@ -92,8 +97,9 @@ impl TextSource {
             head,
             ple,
             history: self.initial_history(),
-            committed: vec![0.; history as usize],
-            draft: vec![0.; history as usize],
+            committed: zeros(state.ple_words)?,
+            draft: zeros(state.ple_words)?,
+            _state: state,
             output: vec![0.; h as usize],
             _workspace: workspace,
         })

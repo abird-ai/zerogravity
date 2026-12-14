@@ -1,7 +1,8 @@
 //! Append the current KV row before consuming the mask. Omissions affect this query
 //! only; future queries can recover entire previously omitted groups.
 use super::{
-    Error, IndexAttempt, Result, Rows, TextConfig, VerifiedMatrix, WindowWorkspace, bytes,
+    Error, IndexAttempt, Result, Rows, TextConfig, VerifiedMatrix, WindowWorkspace,
+    state::{StateReservation, extent, slots},
 };
 use crate::accelerator::{
     AttentionQkRegion, AttentionSoftmaxRegion, AttentionValueRegion, RopeKvRegion,
@@ -25,21 +26,19 @@ impl Attention {
         rows: &Rows<'_, '_>,
         c: &TextConfig,
         i: usize,
-        capacity: usize,
+        state: &StateReservation,
     ) -> Result<Self> {
         let d = u128::from(c.head_dim);
         let heads = u128::from(c.num_attention_heads);
-        let kv = u128::from(c.num_key_value_heads) * d;
-        let selected =
-            (capacity as u128).min(u128::from(c.indexer_budget + c.indexer_compress_ratio - 1));
-        // Charge all slabs, Arc counts and handles, the selected views and
-        // transient Q/gate, rotary, score, normalization and projection rows.
+        let selected = (state.capacity as u128)
+            .min(u128::from(c.indexer_budget + c.indexer_compress_ratio - 1));
+        // Selected views and transient Q/gate, rotary, score, normalization
+        // and projection rows. The session already owns the full KV capacity.
         let handle = size_of::<Arc<[f32]>>() as u128;
-        let slab = kv * 4 + handle + 2 * size_of::<usize>() as u128;
         let scratch = 12 * heads * d + 2 * u128::from(c.hidden_size) + (4 * selected + 6) * heads;
-        let workspace = rows.source.reserve_workspace(bytes(
-            2 * capacity as u128 * slab + 2 * selected * handle + 4 * (scratch + 2 * d),
-        )?)?;
+        let workspace = rows
+            .source
+            .reserve_workspace(extent(2 * selected * handle + 4 * (scratch + 2 * d))?)?;
         Ok(Self {
             q: rows.matrix(&format!("blk.{i}.attn_q"))?,
             k: rows.matrix(&format!("blk.{i}.attn_k"))?,
@@ -47,8 +46,8 @@ impl Attention {
             output: rows.matrix(&format!("blk.{i}.attn_output"))?,
             q_norm: rows.parameter(&format!("blk.{i}.attn_q_norm"))?,
             k_norm: rows.parameter(&format!("blk.{i}.attn_k_norm"))?,
-            keys: Vec::with_capacity(capacity),
-            values: Vec::with_capacity(capacity),
+            keys: slots(state.capacity)?,
+            values: slots(state.capacity)?,
             _workspace: workspace,
         })
     }

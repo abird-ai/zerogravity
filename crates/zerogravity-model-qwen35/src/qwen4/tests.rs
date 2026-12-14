@@ -2,6 +2,8 @@
 #[cfg(feature = "text")]
 mod generation;
 #[cfg(feature = "cpu")]
+mod state;
+#[cfg(feature = "cpu")]
 mod streams;
 #[cfg(feature = "cpu")]
 mod traversal;
@@ -42,16 +44,16 @@ fn string(b: &mut Vec<u8>, s: &str) {
 const SCALE: &str = "per_layer_token_embd.scale";
 
 fn parts(table_type: u32, scale: Option<(&str, f32)>) -> [Vec<u8>; 2] {
-    family(table_type, scale, 16, 9, 64)
+    family(table_type, scale, CONFIG)
 }
 
-fn family(
-    table_type: u32,
-    scale: Option<(&str, f32)>,
-    vocab: u64,
-    eos: u32,
-    context: u32,
-) -> [Vec<u8>; 2] {
+fn family(table_type: u32, scale: Option<(&str, f32)>, config: &[u8]) -> [Vec<u8>; 2] {
+    let mut original: serde_json::Value = serde_json::from_slice(config).unwrap();
+    let c: TextConfig = serde_json::from_value(original["text_config"].take()).unwrap();
+    let vocab = c.vocab_size;
+    let q = c.head_dim * c.num_attention_heads;
+    let kv_width = c.head_dim * c.num_key_value_heads;
+    let index = c.indexer_head_dim;
     let mut directory = Vec::new();
     let mut payload = Vec::new();
     let mut total = 1i32;
@@ -80,14 +82,16 @@ fn family(
                 // First Q8_0 block: unit scale and second code = 1.
                 payload[offset..offset + 4].copy_from_slice(&[0, 0x3c, 0, 1]);
             }
-            "blk.2.indexer.q_norm.weight" | "blk.2.indexer.k_norm.weight" => (0..8).for_each(one),
+            "blk.2.indexer.q_norm.weight" | "blk.2.indexer.k_norm.weight" => {
+                (0..index as usize).for_each(one)
+            }
             _ => {}
         }
         #[cfg(feature = "cpu")]
         {
             let data = &mut payload[offset..offset + bytes];
             streams::fill(name, data);
-            traversal::fill(name, data);
+            traversal::fill(name, data, c.head_dim as usize);
             #[cfg(feature = "text")]
             if vocab > 16 {
                 generation::fill(name, data);
@@ -107,16 +111,16 @@ fn family(
         ("blk.1.ple_norm_key", &[128]),
         ("blk.1.ple_norm_query", &[128]),
         ("blk.1.ple_norm_conv", &[128]),
-        ("blk.2.attn_q", &[64, 64]),
-        ("blk.2.attn_k", &[64, 16]),
-        ("blk.2.attn_v", &[64, 16]),
-        ("blk.2.attn_output", &[32, 64]),
-        ("blk.2.attn_q_norm", &[16]),
-        ("blk.2.attn_k_norm", &[16]),
-        ("blk.2.indexer.q_proj", &[64, 16]),
-        ("blk.2.indexer.k_proj", &[64, 8]),
-        ("blk.2.indexer.q_norm", &[8]),
-        ("blk.2.indexer.k_norm", &[8]),
+        ("blk.2.attn_q", &[64, q * 2]),
+        ("blk.2.attn_k", &[64, kv_width]),
+        ("blk.2.attn_v", &[64, kv_width]),
+        ("blk.2.attn_output", &[q, 64]),
+        ("blk.2.attn_q_norm", &[c.head_dim]),
+        ("blk.2.attn_k_norm", &[c.head_dim]),
+        ("blk.2.indexer.q_proj", &[64, index * c.indexer_n_heads]),
+        ("blk.2.indexer.k_proj", &[64, index]),
+        ("blk.2.indexer.q_norm", &[index]),
+        ("blk.2.indexer.k_norm", &[index]),
     ] {
         tensor(&format!("{role}.weight"), dims);
     }
@@ -183,12 +187,12 @@ fn family(
     for (key, n) in [
         ("block_count", 3u32),
         ("embedding_length", 64),
-        ("context_length", context),
+        ("context_length", c.max_position_embeddings as u32),
         ("full_attention_interval", 3),
-        ("attention.head_count", 2),
-        ("attention.head_count_kv", 1),
-        ("attention.key_length", 16),
-        ("attention.value_length", 16),
+        ("attention.head_count", c.num_attention_heads as u32),
+        ("attention.head_count_kv", c.num_key_value_heads as u32),
+        ("attention.key_length", c.head_dim as u32),
+        ("attention.value_length", c.head_dim as u32),
         ("ssm.conv_kernel", 4),
         ("ssm.state_size", 8),
         ("ssm.inner_size", 32),
@@ -196,8 +200,8 @@ fn family(
         ("ssm.time_step_rank", 4),
         ("hyper_connection.count", 2),
         ("hyper_connection.low_rank", 8),
-        ("attention.indexer.head_count", 2),
-        ("attention.indexer.key_length", 8),
+        ("attention.indexer.head_count", c.indexer_n_heads as u32),
+        ("attention.indexer.key_length", index as u32),
         ("attention.indexer.top_k", 8),
         ("expert_count", 4),
         ("expert_used_count", 2),
@@ -206,7 +210,7 @@ fn family(
         ("ple.ngram_size", 3),
         ("ple.heads_per_ngram", 1),
         ("ple.conv_kernel", 4),
-        ("ple.eos_token_id", eos),
+        ("ple.eos_token_id", c.eos_token_id),
         ("embedding_length_per_layer_input", 32),
         ("rope.dimension_count", 8),
     ] {

@@ -133,7 +133,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 |---|:---:|:---:|:---:|:---:|
 | Causal convolution · history, SiLU | ◑ | ◑ | ◔ | ◑ |
 | [GGUF · FP32 convolution and GDN coefficients][ordered] | ◕ | — | — | — |
-| [Qwen4 GDN][walk] · tiled value heads and merged or separate projections | — | — | — | ◑† |
+| [Qwen4 GDN][walk] · output gate correction pending | — | — | — | ○† |
 | Q/K normalization, sigmoid β, softplus, log decay | ◑ | ◑ | ◔ | ◑ |
 | Recurrent dot, residual, fused update, readout | ◑ | ◑ | ◔ | ◑ |
 | [GGUF · fused FP32 recurrence and finite checks][columns] | ● | — | — | — |
@@ -164,6 +164,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | Kernel family / optimization | ROCm | CUDA | Vulkan | CPU |
 |---|:---:|:---:|:---:|:---:|
 | [KV / recurrent state][state] · append, gather, scatter, copy | ◑ | ◑ | ◔ | ◑ |
+| [Qwen4 state][state-q4] · KV, compressed keys and recurrent bank admission | — | — | — | ◑† |
 | Grouped state copies, paged append, private tails | ◑ | ◑ | — | — |
 | [GGUF · incremental append to private prompt KV][position] | ◕ | — | — | — |
 | [Prefix reuse][history] · shared pages, restore, eviction | ● [★][reuse] | ◑ | — | — |
@@ -217,6 +218,7 @@ link measurements before raising a rating. Group specializations by operation.
 [streams]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#residual-streams-and-experts
 [walk]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#transactional-text-traversal
 [native-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-token-protocol
+[state-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-state-admission
 [generate-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-cpu-generation
 [scaled]: ../.agents/plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md
 [hashes]: ../.agents/plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md

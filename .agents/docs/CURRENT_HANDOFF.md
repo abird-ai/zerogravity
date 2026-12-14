@@ -194,9 +194,12 @@ F8_E4M3 match GGML with one F32 multiplier after row selection.
 `NativeTokenizer::greedy` creates its own source-bound session.
 `next_token` commits before returning raw bytes. Distinguish both stops
 from length and PLE history reset. Synthetic split control only.
-Next: separate retained KV, QSA and recurrent state admission from
-operator scratch. One layer's KV payload alone reaches 32 MiB at 8K
-with the original geometry. Keep real host limits and rollback.
+[Retained state](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-state-admission):
+one host reservation for KV, QSA and recurrent banks, separate from
+operator scratch. Synthetic 8,192 and 16,387 capacity; 17 tokens run.
+Next: fix `qwen4/forward/gdn.rs` post-RMS Z gate (sigmoid per config,
+not SiLU). Preserve convolution SiLU. Regenerate the independent
+traversal control before relying on logits; see the traversal note.
 Genuine Qwen4 weights still require approval; no product route.
 Finish Qwen4 before Flash-Next.
 Focused checks per implementation turn; one extended sweep at end.

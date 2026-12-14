@@ -35,7 +35,6 @@ pub(super) fn fill(name: &str, data: &mut [u8]) {
 fn native_text_stays_bound_from_prompt_to_greedy_bytes() {
     let (path, store, host) = fixture("generation", 8 << 30);
     let reserved = || host.arbiter.snapshot(&host.resource).unwrap().reserved;
-    let shards = family(43, Some((SCALE, 0.5)), 265, 259, 128);
     let original = std::str::from_utf8(CONFIG)
         .unwrap()
         .replace("\"vocab_size\":16", "\"vocab_size\":265")
@@ -44,6 +43,7 @@ fn native_text_stays_bound_from_prompt_to_greedy_bytes() {
             "\"max_position_embeddings\":64",
             "\"max_position_embeddings\":128",
         );
+    let shards = family(43, Some((SCALE, 0.5)), original.as_bytes());
     let model = TextSource::open(
         plan(&store, &host, &shards),
         original.as_bytes(),

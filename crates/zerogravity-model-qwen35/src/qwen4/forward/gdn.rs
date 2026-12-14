@@ -1,6 +1,9 @@
 //! GGML Qwen4 GDN. conversion/qwen.py reorders all V-indexed operands
 //! from grouped to tiled heads, including the columns of the output matrix.
-use super::{Error, Result, Rows, TextConfig, VerifiedMatrix, WindowWorkspace, bytes};
+use super::{
+    Error, Result, Rows, TextConfig, VerifiedMatrix, WindowWorkspace,
+    state::{StateReservation, extent, zeros},
+};
 use crate::accelerator::GdnCoefficientRegion;
 use zerogravity_cpu::ops::gdn_conv_step;
 
@@ -49,23 +52,25 @@ pub(super) struct Gdn {
 }
 
 impl Gdn {
-    pub(super) fn bind(rows: &Rows<'_, '_>, c: &TextConfig, i: usize) -> Result<Self> {
+    pub(super) fn bind(
+        rows: &Rows<'_, '_>,
+        c: &TextConfig,
+        i: usize,
+        state: &StateReservation,
+    ) -> Result<Self> {
         let d = u128::from(c.linear_key_head_dim);
         let heads = u128::from(c.linear_num_value_heads);
-        let inner = d * heads;
-        let channels = d * 2 * u128::from(c.linear_num_key_heads) + inner;
-        let state = 3 * channels + d * inner;
-        // Two banks (channel histories then value-major matrices), four
-        // taps, scales, and the largest live projection/recurrence row.
-        let words = 2 * state
-            + 4 * channels
+        let (channels, inner) = c.linear_widths();
+        let (channels, inner) = (u128::from(channels), u128::from(inner));
+        // Four taps, scales and largest live projection/recurrence row.
+        let words = 4 * channels
             + 2 * heads
             + d
             + 5 * channels
             + 5 * inner
             + 12 * heads
             + 2 * u128::from(c.hidden_size);
-        let workspace = rows.source.reserve_workspace(bytes(words * 4)?)?;
+        let workspace = rows.source.reserve_workspace(extent(words * 4)?)?;
         let a = rows.dense(&format!("blk.{i}.ssm_a"))?;
         if a.iter().any(|&x| x >= 0.) {
             return Err(Error::Malformed("Qwen4 SSM requires negative decay".into()));
@@ -88,8 +93,8 @@ impl Gdn {
             a,
             gamma: rows.parameter(&format!("blk.{i}.ssm_norm"))?,
             output: rows.matrix(&format!("blk.{i}.ssm_out"))?,
-            active: vec![0.; state as usize],
-            draft: vec![0.; state as usize],
+            active: zeros(state.gdn_words)?,
+            draft: zeros(state.gdn_words)?,
             _workspace: workspace,
         })
     }

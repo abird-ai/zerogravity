@@ -1,9 +1,12 @@
 //! Causal text QSA, following llama.cpp models/qwen4exp.cpp and GGML's
 //! lightning indexer. A single contiguous, unpadded sequence per layer.
 //! Selected groups restrict this query only; later queries can select them again.
-use super::{Error, LayerType, Result, TextSource, VerifiedTensorSource, check_cancelled};
+use super::{
+    Error, LayerType, Result, TextSource, VerifiedTensorSource, check_cancelled,
+    state::{Scope, StateReservation, extent, slots},
+};
 use std::ops::Range;
-use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, atomic::AtomicBool};
 use zerogravity_artifacts::{
     codecs::dequantize,
     source_weights::{VerifiedMatrix, WindowWorkspace},
@@ -20,8 +23,8 @@ pub struct Indexer {
     groups: Groups,
     position: usize,
     partial: Vec<f32>,
-    capacity: usize,
     workspace: WindowWorkspace,
+    state: Arc<StateReservation>,
 }
 
 pub struct IndexAttempt<'a> {
@@ -92,16 +95,24 @@ impl TextSource {
         cancelled: &AtomicBool,
     ) -> Result<Indexer> {
         check_cancelled(cancelled)?;
-        let c = self.config();
-        if c.layer_types.get(layer) != Some(&LayerType::FullAttention) {
+        if self.config().layer_types.get(layer) != Some(&LayerType::FullAttention) {
             return Err(Error::Unsupported("Qwen4 layer has no text indexer".into()));
         }
-        if capacity == 0
-            || capacity as u64 > c.max_position_embeddings
-            || capacity - 1 > i32::MAX as usize
-        {
-            return Err(Error::Limit("Qwen4 indexer context".into()));
-        }
+        self.bind_indexer(
+            layer,
+            StateReservation::admit(self, Scope::Indexer(capacity))?,
+            cancelled,
+        )
+    }
+
+    pub(super) fn bind_indexer(
+        &self,
+        layer: usize,
+        state: Arc<StateReservation>,
+        cancelled: &AtomicBool,
+    ) -> Result<Indexer> {
+        check_cancelled(cancelled)?;
+        let c = self.config();
         let (rotate, theta_scale) = c.rotary();
         let shape = Geometry {
             width: c.indexer_head_dim as usize,
@@ -116,14 +127,13 @@ impl TextSource {
         let source = self.source();
         let q = source.matrix(&name("q_proj"), MatrixAxes::InputOutput)?;
         let k = source.matrix(&name("k_proj"), MatrixAxes::InputOutput)?;
-        let n = (capacity / shape.ratio) as u64;
-        // Pooled rows, two sums, two gamma vectors, q/k results and a
-        // conservative F32-width allowance for the transient Q8 activation.
-        let words = (n + 5 + c.indexer_n_heads) * c.indexer_head_dim + c.hidden_size;
-        let bytes = words * 4 + n * (4 + size_of::<usize>() as u64);
-        let workspace = source.reserve_workspace(
-            usize::try_from(bytes).map_err(|_| Error::Limit("indexer workspace size".into()))?,
-        )?;
+        // Scores and ranking remain scratch, not compressed history.
+        // Two gammas, Q/K results and F32-width transient activation.
+        let count = state.capacity / shape.ratio;
+        let words = (3 + c.indexer_n_heads) * c.indexer_head_dim + c.hidden_size;
+        let workspace = source.reserve_workspace(extent(
+            u128::from(words) * 4 + count as u128 * (4 + size_of::<usize>() as u128),
+        )?)?;
         let norm = |role: &str| -> Result<Vec<f32>> {
             let gamma = source.parameter(&name(role))?;
             let w = source.read_parameter_cancellable(&gamma, 0..gamma.elements(), cancelled)?;
@@ -134,7 +144,7 @@ impl TextSource {
             Ok(values)
         };
         let partial = vec![0.; shape.width];
-        let groups = Groups::new(shape, capacity, norm("q_norm")?, norm("k_norm")?);
+        let groups = Groups::new(shape, state.capacity, norm("q_norm")?, norm("k_norm")?)?;
         check_cancelled(cancelled)?;
         Ok(Indexer {
             layer,
@@ -143,8 +153,8 @@ impl TextSource {
             groups,
             position: 0,
             partial,
-            capacity,
             workspace,
+            state,
         })
     }
 }
@@ -183,7 +193,7 @@ impl IndexAttempt<'_> {
         self.failed = true;
         check_cancelled(self.cancelled)?;
         let index = &mut *self.index;
-        if self.next >= index.capacity {
+        if self.next >= index.state.capacity {
             return Err(Error::Limit("indexer capacity".into()));
         }
         if hidden.len() != index.k.columns() || hidden.iter().any(|v| !v.is_finite()) {
@@ -246,17 +256,22 @@ impl Geometry {
 }
 
 impl Groups {
-    fn new(shape: Geometry, capacity: usize, query_gamma: Vec<f32>, key_gamma: Vec<f32>) -> Self {
+    fn new(
+        shape: Geometry,
+        capacity: usize,
+        query_gamma: Vec<f32>,
+        key_gamma: Vec<f32>,
+    ) -> Result<Self> {
         let count = capacity / shape.ratio;
-        Self {
+        Ok(Self {
             sum: vec![0.; shape.width],
-            keys: vec![0.; count * shape.width],
+            keys: slots(count * shape.width)?,
             scores: vec![0.; count],
             order: vec![0; count],
             shape,
             query_gamma,
             key_gamma,
-        }
+        })
     }
     fn sparse(&self, visible: usize) -> bool {
         visible / self.shape.ratio > self.shape.limit
@@ -283,11 +298,11 @@ impl Groups {
             }
         }
         if visible.is_multiple_of(g.ratio) {
-            let pool = &mut self.keys[end - g.width..end];
+            // Initialize only reached groups; discard any unpublished suffix.
+            self.keys.truncate(end - g.width);
             let scale = (g.ratio as f32).recip();
-            for (v, &sum) in pool.iter_mut().zip(&self.sum) {
-                *v = sum * scale;
-            }
+            self.keys.extend(self.sum.iter().map(|&sum| sum * scale));
+            let pool = &mut self.keys[end - g.width..end];
             // Average raw projections first. RoPE belongs to the first
             // position of the group, not the token that completed it.
             g.prepare(pool, &self.key_gamma, visible - g.ratio)?;

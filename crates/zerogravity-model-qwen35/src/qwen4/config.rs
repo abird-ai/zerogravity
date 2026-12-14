@@ -80,6 +80,15 @@ fn normalize_topk() -> bool {
 }
 
 impl TextConfig {
+    /// Convolution channels and value width, after dimension validation.
+    pub(super) fn linear_widths(&self) -> (u64, u64) {
+        let inner = self.linear_value_head_dim * self.linear_num_value_heads;
+        (
+            2 * self.linear_key_head_dim * self.linear_num_key_heads + inner,
+            inner,
+        )
+    }
+
     /// Validated text axes use the same position in all three sections.
     #[cfg(feature = "cpu")]
     pub(super) fn rotary(&self) -> (usize, f32) {

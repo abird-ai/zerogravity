@@ -37,7 +37,7 @@ fn complete_groups_and_visible_tail_match_independent_masks() {
             rotate: 64,
             theta_scale: 1e7f32.powf(-2. / 64.),
         };
-        let mut groups = Groups::new(shape, 2060, vec![1.; 128], vec![1.; 128]);
+        let mut groups = Groups::new(shape, 2060, vec![1.; 128], vec![1.; 128]).unwrap();
         for j in 0..2060 {
             let mut k = [0.; 128];
             k[0] = (j % 17) as f32 - 8.;

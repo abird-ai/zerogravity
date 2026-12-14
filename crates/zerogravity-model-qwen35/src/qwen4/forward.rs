@@ -5,22 +5,24 @@ mod gdn;
 
 use super::{
     Error, IndexAttempt, Indexer, LayerType, ResidualAttempt, ResidualStack, Result, TextConfig,
-    TextSource, check_cancelled, rows::Rows,
+    TextSource, check_cancelled,
+    rows::Rows,
+    state::{self, Scope, StateReservation, extent},
 };
 use crate::session_root::{RootAttempt, RootBinding, SessionAuthority};
 use attention::Attention;
 use gdn::Gdn;
-use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, atomic::AtomicBool};
 use zerogravity_artifacts::source_weights::{VerifiedMatrix, WindowWorkspace};
 
 pub struct TextSession<'m> {
     model: &'m TextSource,
     authority: SessionAuthority,
-    capacity: usize,
     residuals: ResidualStack<'m>,
     layers: Vec<Layer>,
     output: VerifiedMatrix,
     _workspace: WindowWorkspace,
+    state: Arc<StateReservation>,
 }
 
 enum Layer {
@@ -44,49 +46,31 @@ pub struct TextAttempt<'a, 'm> {
     cancelled: &'a AtomicBool,
 }
 
-fn bytes(n: u128) -> Result<usize> {
-    usize::try_from(n).map_err(|_| Error::Limit("Qwen4 text session size".into()))
-}
-
 impl TextSource {
     /// Raw IDs only. A session is not a tokenizer, checkpoint or serving grant.
     pub fn session(&self, capacity: usize, cancelled: &AtomicBool) -> Result<TextSession<'_>> {
         check_cancelled(cancelled)?;
         let c = self.config();
-        if capacity == 0
-            || capacity as u64 > c.max_position_embeddings
-            || capacity - 1 > i32::MAX as usize
-        {
-            return Err(Error::Limit("Qwen4 session capacity".into()));
-        }
-        if c.linear_conv_kernel_dim != 4 {
-            return Err(Error::Unsupported(
-                "Qwen4 GDN requires four convolution taps".into(),
-            ));
-        }
+        let state = StateReservation::admit(self, Scope::Session(capacity))?;
         let source = self.source();
         let rows = Rows { source, cancelled };
         let count = c.layer_types.len();
         let workspace = source.reserve_operator_buffers(
-            bytes(4 * u128::from(c.vocab_size))?,
+            extent(4 * u128::from(c.vocab_size))?,
             count * (size_of::<Layer>() + size_of::<Pending>())
-                + c.layer_types
-                    .iter()
-                    .filter(|&&k| k == LayerType::FullAttention)
-                    .count()
-                    * size_of::<Indexer>()
+                + state.attention_layers * size_of::<Indexer>()
                 + 4 * c.hidden_size as usize,
         )?;
         let output = rows.matrix("output")?;
-        let residuals = self.residuals(cancelled)?;
+        let residuals = self.bind_residuals(Arc::clone(&state), cancelled)?;
         let mut layers = Vec::with_capacity(count);
         for (i, kind) in c.layer_types.iter().enumerate() {
             check_cancelled(cancelled)?;
             layers.push(match kind {
-                LayerType::LinearAttention => Layer::Linear(Gdn::bind(&rows, c, i)?),
+                LayerType::LinearAttention => Layer::Linear(Gdn::bind(&rows, c, i, &state)?),
                 LayerType::FullAttention => Layer::Full(
-                    Attention::bind(&rows, c, i, capacity)?,
-                    Box::new(self.indexer(i, capacity, cancelled)?),
+                    Attention::bind(&rows, c, i, &state)?,
+                    Box::new(self.bind_indexer(i, Arc::clone(&state), cancelled)?),
                 ),
             });
         }
@@ -94,7 +78,7 @@ impl TextSource {
         Ok(TextSession {
             model: self,
             authority: SessionAuthority::new(source.source_identity())?,
-            capacity,
+            state,
             residuals,
             layers,
             output,
@@ -134,7 +118,7 @@ impl<'m> TextSession<'m> {
     ) -> Result<TextAttempt<'a, 'm>> {
         check_cancelled(cancelled)?;
         let root = self.authority.begin_advance(tokens.len() as u64)?;
-        if root.frontier() > self.capacity as u64 {
+        if root.frontier() > self.state.capacity as u64 {
             return Err(Error::Limit("Qwen4 context exhausted".into()));
         }
         let base = root.base().frontier();

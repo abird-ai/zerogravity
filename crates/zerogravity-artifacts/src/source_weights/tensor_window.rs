@@ -629,6 +629,36 @@ impl VerifiedTensorSource {
             .snapshot(&self.0.admission.resource)?
             .reserved)
     }
+    /// Reserve retained session storage atomically on the original host.
+    /// Capacity lives with the state, not in the per-operator scratch budget.
+    /// A standalone component may need only one of the two classes.
+    pub fn reserve_session_state(
+        &self,
+        kv_bytes: usize,
+        recurrent_bytes: usize,
+    ) -> Result<WindowWorkspace> {
+        let bytes = kv_bytes
+            .checked_add(recurrent_bytes)
+            .filter(|&n| n > 0 && n <= isize::MAX as usize)
+            .ok_or_else(|| Error::Limit("verified session state extent".into()))?;
+        let requests = [
+            AllocationRequest {
+                kind: AllocationClass::KvCache,
+                bytes: kv_bytes as u64,
+            },
+            AllocationRequest {
+                kind: AllocationClass::RecurrentState,
+                bytes: recurrent_bytes as u64,
+            },
+        ];
+        let charges = match (kv_bytes, recurrent_bytes) {
+            (0, _) => &requests[1..],
+            (_, 0) => &requests[..1],
+            _ => &requests[..],
+        };
+        self.admit_workspace(bytes, charges)
+    }
+
     /// Reserve before allocating private operator buffers. Uses the original
     /// admitted host domain/owner; no alternate pool, GPU event or model permit.
     pub fn reserve_workspace(&self, bytes: usize) -> Result<WindowWorkspace> {

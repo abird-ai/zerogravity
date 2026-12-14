@@ -2,7 +2,7 @@
 
 Author: Project owner
 Owner: @pvl
-Updated: 14 December 2026
+Updated: 15 December 2026
 
 **One execution fabric. Native models first. Mature operators wherever
 possible. Compiled execution where it earns its place.**
@@ -206,11 +206,12 @@ authenticate complete families without direct materialization.
 plus [causal QSA](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#causal-indexer)
 and [residual streams, PLE and MoE](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#residual-streams-and-experts)
 pass diagnostic controls. [Transactional CPU traversal](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#transactional-text-traversal)
-passed synthetic logits and replay; native text controls passed separately.
+passed synthetic replay; native text controls passed separately.
 [Scaled PLE](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#scaled-lookup) passed
 synthetic Q4_0 and F8_E4M3 gathers. [Native greedy generation](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-cpu-generation)
-passed split CPU controls. Next: retained state admission for longer
-contexts. Genuine checkpoints still need approval.
+passed split CPU controls. [Retained state](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-state-admission)
+passed long capacity admission with short replay. Next: correct the GDN
+output gate and recheck logits. Genuine checkpoints still need approval.
 Do not wait on the full format list. No automatic lossy conversion.
 The separate BF16 campaign remains parked.
 [Optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).

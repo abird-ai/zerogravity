@@ -91,8 +91,7 @@ pub(super) fn validate(
             r.weight(&w("ple_conv1d"), &[c.ple_conv_kernel_size, hc])?;
         }
         if c.layer_types.get(i) == Some(&LayerType::LinearAttention) {
-            let inner = c.linear_value_head_dim * c.linear_num_value_heads;
-            let qkv = 2 * c.linear_key_head_dim * c.linear_num_key_heads + inner;
+            let (qkv, inner) = c.linear_widths();
             r.pair(
                 &prefix,
                 ["attn_qkv_gate", "attn_qkv", "attn_gate"],

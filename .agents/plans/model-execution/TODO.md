@@ -91,7 +91,7 @@ recurrence and device holds remain in force.
   expert planes plus shared gate. Synthetic residual path only.
 - [x] [Qwen4 text traversal](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#transactional-text-traversal):
   GDN, selected KV and residual stack under one session root. Synthetic
-  logits and rollback verified. [Native token protocol](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-token-protocol)
+  rollback verified; GDN output gate correction pending. [Native token protocol](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-token-protocol)
   verified on raw text and one high-effort prompt.
 - [x] [Scaled split PLE](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#scaled-lookup):
   same-family F32 scalar after gather. Q4_0 and F8_E4M3 controls;
@@ -99,8 +99,12 @@ recurrence and device holds remain in force.
 - [x] [Bounded CPU generation](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-cpu-generation):
   source-bound native text, state-only chunks and greedy byte feedback.
   Synthetic stops, length, cancellation and refused-allocation retry.
+- [x] [Retained CPU state](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-state-admission):
+  atomic KV/QSA and recurrent admission separate from bounded scratch.
+  Synthetic 8,192 / 16,387 capacity, 17 tokens run, rollback and release.
 - [ ] [Next](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  admit retained KV and recurrent state separately from operator scratch.
+  correct the post-RMS GDN gate to sigmoid and rebuild the independent
+  traversal comparison. Keep SiLU on the convolution.
   Verify genuine directories, model state, continuations and fit separately.
   No new weights without approval.
   Consolidate extended checks and benchmarks at end.

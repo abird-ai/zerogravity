@@ -12,6 +12,8 @@ mod lookup;
 mod residual;
 #[cfg(feature = "cpu")]
 mod rows;
+#[cfg(feature = "cpu")]
+mod state;
 mod tensors;
 #[cfg(feature = "text")]
 mod tokenize;
