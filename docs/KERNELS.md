@@ -1,0 +1,199 @@
+# Kernels & optimization
+
+**Current focus: [GGUF prefill on ROCm][native].** Packed projections share
+activation work, but the model still processes one prompt token at a time.
+On both 2K tests, over 92% of the request elapsed before first text.
+
+**—** No path · **○** Implemented · **◔** Selected · **◑** Verified ·
+**◕** Measured gain · **●** Tuned across multiple shapes or workloads
+
+**†** Diagnostic or retained candidate only. Read each row independently:
+**◔** depends on device, format and shape; **◑** checks a reference in that scope;
+**●** requires repeated gains, not parity with another engine.
+
+| Pipeline · Qwen | ROCm | CUDA | Vulkan | CPU |
+|---|:---:|:---:|:---:|:---:|
+| [BF16][bf] · multi-token prefill | ◕ | ● | — | — |
+| BF16 · cached decode | ● | ◕ | — | ◑† |
+| [GGUF][gg] · token-serial prefill | ◕ | ◑ | ◔ | ◑ |
+| GGUF · single-token decode | ◕ | ◑ | ◔ | ◕ |
+| [FP8][fp] · dynamic W8A8 | — | — | — | ◑† |
+
+Linux results: mainly Radeon 8060S (gfx1151), RTX 3060 Laptop, RADV and
+Ryzen 7 5800H. [Vulkan serving][vk] has a 1-in/1-out smoke test,
+not full-model parity. [Ordinary GPU GGUF][serve] uses a 512-token context.
+
+## 1 · Load & embed
+
+| Kernel family / optimization | ROCm | CUDA | Vulkan | CPU |
+|---|:---:|:---:|:---:|:---:|
+| Verified tensor windows · slice, stage, reuse | ◑ | ◑ | ◑ | ◑ |
+| BF16 · gather, widen, pack, transpose | ◑ | ◑ | ○† | ◑† |
+| [GGUF embedding][embed] · Q8_0 / Q6_K row decode | ◑ | ◔ | ◔ | ◑ |
+| Tied embedding / output weights · reuse backing | ◑ | ◑ | ◔ | ◑ |
+| Streamed BF16 projection weights | ○† | ◑ | — | ○† |
+
+## 2 · Normalize & project
+
+### Dense math
+
+| Kernel family / optimization | ROCm | CUDA | Vulkan | CPU |
+|---|:---:|:---:|:---:|:---:|
+| [Source arithmetic][float] · exact casts, rounding, fused multiply-add | ◑ | ◔ | ◔ | ◑ |
+| RMSNorm · squares, reduction, inverse, weight | ◑ | ◑ | ◔ | ◑ |
+| Residual + RMSNorm · packed projection input | ◕ | ◑ | — | — |
+| F32 · ordered dot / GEMV | ◔ | ◔ | ◔ | ◑ |
+| F32 · small tiles, paired / batched products | ◑ | ○ | — | ○† |
+| [BF16 GEMV][hip] · lane reductions, full-width tiles | ● | ◕ | ○† | ◕† |
+| [BF16 GEMM][cuda] · WMMA / MMA, vector and warp loads | ● | ● | — | — |
+| Vendor GEMM · rocBLAS / cuBLAS | ◑ | ○ | — | — |
+| [Fixed-order CPU dots][fixed] · Haswell F32, Zen Q8_0 × F32 | — | — | — | ○† |
+| Grouped QKV, gate/up · share inputs or pack outputs | ◕ | ◑ | — | — |
+
+### Quantization
+
+[Packed weights][formats] × activation. **24** GGML weight types without external
+scales on [CPU][cpuq] (portable Rust + AVX2/FMA/F16C); **12** on [ROCm][gpuq].
+Q8_1 and Q8_K are activation partners. Q4_K_M is a file mix, not a dot type.
+
+| Weight × activation / optimization | ROCm | CUDA | Vulkan | CPU |
+|---|:---:|:---:|:---:|:---:|
+| Q8_0 × Q8_0 | ◕ | ◔ | ◔ | ◑ |
+| Q4_0 × Q8_0 · signed nibbles | ◑ | ◔ | ◔ | ◑ |
+| Q4_1 × Q8_1 · offset | ◔ | ◔ | ◔ | ◑ |
+| Q5_0 × Q8_0 · Q5_1 × Q8_1 | — | — | — | ◑ |
+| Q1_0, Q2_0 × Q8_0 · grouped dots | ◑ | — | — | ◑ |
+| Q2_K, Q3_K × Q8_K · minima / high plane | ◑ | — | — | ◑ |
+| Q4_K, Q5_K × Q8_K · affine corrections | ◑ | — | — | ◑ |
+| Q6_K × Q8_K · signed subscales | ◑ | ◔ | ◔ | ◑ |
+| IQ4_NL × Q8_0 · IQ4_XS × Q8_K · lookup | ◑ | — | — | ◑ |
+| IQ1_S, IQ1_M × Q8_K | — | — | — | ◑ |
+| IQ2_XXS, IQ2_XS, IQ2_S × Q8_K | — | — | — | ◑ |
+| IQ3_XXS, IQ3_S × Q8_K | — | — | — | ◑ |
+| TQ1_0, TQ2_0 × Q8_K · ternary | — | — | — | ◑ |
+| MXFP4 × Q8_0 | — | — | — | ◑ |
+| GGML NVFP4, F8_E4M3 · external scales | — | — | — | — |
+| SafeTensors E4M3FN · weight-only, 128×128 scales | — | — | — | ◑† |
+| SafeTensors E4M3FN · dynamic W8A8, 128-channel groups | — | — | — | ◕† |
+
+| Projection optimization | ROCm | CUDA | Vulkan | CPU |
+|---|:---:|:---:|:---:|:---:|
+| Activation scales, codes, sums, composite factors | ◑ | ◑ | ◑ | ◑ |
+| [Fused block preparation][pack] · 1/2/4/8 inputs | ◑ | ◑ | — | — |
+| [Packed integer dots + sibling activation reuse][rows] | ◕ | — | — | — |
+| [SIMD packed dots][simd] · no expanded weight cache | — | — | — | ◕ |
+| Independent input rows per projection | ◑† | ◑ | — | — |
+| Tiled GGUF matrix prefill · MMQ or equivalent | — | — | — | — |
+
+Native HIP dot4: Q8_0, Q4_K, Q5_K, Q6_K. Eight input rows tested **as an
+operator**. CUDA request batches are not prompt tiles. [Low-bit trials][low]
+used requantized files; exact execution does not establish text quality.
+FP8 projection checks passed, but full-model outputs differ from PyTorch.
+
+## 3 · Attention & recurrence
+
+| [Attention][attention] | ROCm | CUDA | Vulkan | CPU |
+|---|:---:|:---:|:---:|:---:|
+| RoPE · angles, sin/cos, partial rotation | ◑ | ◑ | ◔ | ◑ |
+| Shared rotary tables / batched positions | ◕ | ◑ | — | — |
+| GQA · QK, scale, causal mask, softmax, PV, gate | ◑ | ◑ | ◔ | ◑ |
+| Grouped heads · compact KV, ordered scores / PV | ◕ | ◑ | — | — |
+| Direct paged attention · no dense history rebuild | ◑ | ◔ | — | — |
+| [FlashAttention 2 / FlashInfer decode][flash] · optional | — | ○ | — | — |
+| Sliding / shared KV, proportional RoPE, value norm | ○† | ○† | ○† | ◑† |
+
+| [Gated DeltaNet][gdn] | ROCm | CUDA | Vulkan | CPU |
+|---|:---:|:---:|:---:|:---:|
+| Causal convolution · history, SiLU | ◑ | ◑ | ◔ | ◑ |
+| Q/K normalization, sigmoid β, softplus, log decay | ◑ | ◑ | ◔ | ◑ |
+| Recurrent dot, residual, fused update, readout | ◑ | ◑ | ◔ | ◑ |
+| Chunk prefill · cumulative decay, Gram, triangular solve, recompute, state | ◕ | ◑ | — | — |
+| Cached batch · private conv / recurrent updates, gated RMS | ◕ | ◕ | — | — |
+
+## 4 · Feed forward & read out
+
+| Feed-forward network | ROCm | CUDA | Vulkan | CPU |
+|---|:---:|:---:|:---:|:---:|
+| Ordered exp, sigmoid, SiLU, gate × up, down projection, residual | ◑ | ◑ | ◔ | ◑ |
+| Compact BF16 FFN · SiLU lookup, multiply, pack | ◕ | ◔ | — | — |
+| [Gemma][gemma] · GELU, layer inputs, scaling, soft cap | ○† | ○† | ○† | ◑† |
+| [MoE][moe] · router, top-k, expert projections, combine | — | — | — | ○† |
+
+| Readout | ROCm | CUDA | Vulkan | CPU |
+|---|:---:|:---:|:---:|:---:|
+| Final RMS, vocabulary projection, full logits | ◑ | ◑ | ◔ | ◑ |
+| [Greedy][greedy] · partial winners, tie reduction, token feedback | ◑ | ◕ | ◔ | ◑ |
+| Batched greedy · independent winners | ◑ | ◑ | — | — |
+
+## 5 · State & scheduling
+
+| Kernel family / optimization | ROCm | CUDA | Vulkan | CPU |
+|---|:---:|:---:|:---:|:---:|
+| [KV / recurrent state][state] · append, gather, scatter, copy | ◑ | ◑ | ◔ | ◑ |
+| Grouped state copies, paged append, private tails | ◑ | ◑ | — | — |
+| [Prefix reuse][history] · shared pages, restore, eviction | ● | ◑ | — | — |
+| [Optional RAM / SSD tiers][tiers] · spill, promote, defer export | ◕ | — | — | — |
+| BF16 · chunked prefill, compatible decode batches | ● | ◕ | — | — |
+| [GGUF batches][batch] · multi-request decode / graph replay | — | ◑ | — | — |
+| [Bound launches][program], aliases, strided views / copies | ◑ | ◑ | ◔ | — |
+| [Finite checks][checks], fused copy checks, merged device status | ◑ | ◑ | ◔ | — |
+| [Queue, leases, completion and fault quarantine][parity] | ◑ | ◑ | ◑ | — |
+
+## Other pipelines
+
+| Kernel family / optimization | ROCm | CUDA | Vulkan | CPU |
+|---|:---:|:---:|:---:|:---:|
+| [Encoder][encoder] · LayerNorm, GELU, bidirectional attention, mean / L2 pool | — | — | — | ○† |
+| [Audio][audio] · FFT magnitude, strided 2D and causal depthwise convolution | — | — | — | ○† |
+
+## Measurements
+
+| Compared scope | Before → after | What changed |
+|---|---:|---|
+| [ROCm Q4_K_M][native] · 0.8B, 2,042+128 | 106.97 → 90.74 s | Full request, one pair at diagnostic capacity |
+| [ROCm Q8_0][native] · 0.8B, 2,042+128 | 109.26 → 99.18 s | Full request, one pair at diagnostic capacity |
+| [ROCm Q4_K_M][native] · 1,120 projections | 59.46 → 24.14 ms | Summed GPU time, short state test |
+| [ROCm Q8_0][native] · 1,120 projections | 59.23 → 50.35 ms | Same test; excludes activation work |
+| [CUDA BF16][warploads] · 0.8B, 1,022+3 | 300.55 → 296.53 ms | Time to first token, warp loads |
+| [CPU Q4_K_M][cpu] · 0.8B | 263.41 → 85.25 ms | Median short forward, SIMD |
+
+[Workload comparisons][baseline] include losses. Do not compare different rows
+as throughput. Update the affected row with each kernel or selector change;
+link measurements before raising a rating. Group specializations by operation.
+
+[native]: ../.agents/plans/model-execution/evidence/ROCM_PACKED_ROWS_2026-12-14.md
+[bf]: ../.agents/plans/model-execution/evidence/ROCM_NUMERIC_WORKLOAD_BASELINE_2026-12-11.md
+[gg]: ../.agents/plans/model-execution/evidence/ROCM_RESIDENT_GGUF_2026-12-14.md
+[fp]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md
+[vk]: ../.agents/plans/platform-and-release/TODO.md#dynamic-musl-vulkan-distributions
+[serve]: OPENAI.md#start-a-local-server
+[embed]: ../crates/zerogravity-gpu/src/embedding.rs
+[float]: ../crates/zerogravity-gpu/src/source_arithmetic.rs
+[fixed]: ../crates/zerogravity-cpu/src/numerics/
+[hip]: ../crates/zerogravity-gpu/src/hip/
+[cuda]: ../crates/zerogravity-gpu/src/cuda/bf16_gemm/
+[formats]: ../.agents/plans/pipeline-composition/FORMATS.md
+[cpuq]: ../crates/zerogravity-cpu/src/source/quantization.rs
+[gpuq]: ../crates/zerogravity-gpu/src/quantization/
+[pack]: ../crates/zerogravity-gpu/src/quantization/activation_fused.rs
+[rows]: ../crates/zerogravity-gpu/src/hip/packed_rows.hip
+[simd]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md
+[low]: ../.agents/plans/model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md
+[attention]: ../crates/zerogravity-gpu/src/source_attention/
+[flash]: ../crates/zerogravity-gpu/src/attention_provider.rs
+[gdn]: ../crates/zerogravity-gpu/src/source_gdn/
+[gemma]: ../crates/zerogravity-model-gemma4/src/text.rs
+[moe]: ../crates/zerogravity-cpu/src/reference_text/moe.rs
+[greedy]: ../crates/zerogravity-gpu/src/resident_greedy.rs
+[batch]: ../crates/zerogravity-gpu/src/resident_program/batch.rs
+[program]: ../crates/zerogravity-gpu/src/resident_program.rs
+[checks]: ../crates/zerogravity-gpu/src/program_kernels.rs
+[state]: ../crates/zerogravity-gpu/src/resident_state_transport.rs
+[history]: ../.agents/plans/model-execution/evidence/PERFORMANCE_HISTORY.md
+[warploads]: ../.agents/plans/model-execution/evidence/PERFORMANCE_HISTORY.md#warp-loads-for-32-row-projection-tiles
+[tiers]: ../.agents/plans/memory-and-streaming/LOCAL_PREFIX_TIERS.md
+[parity]: ../.agents/plans/cpu-gpu-optimization/BACKEND_PARITY.md
+[encoder]: ../crates/zerogravity-cpu/src/ops/encoder.rs
+[audio]: ../crates/zerogravity-cpu/src/ops/audio.rs
+[cpu]: ../.agents/plans/model-execution/evidence/CPU_QWEN_K_BLOCKS_Q8_AND_FP8_2026-12-13.md
+[baseline]: ../.agents/docs/CURRENT_BASELINE.md

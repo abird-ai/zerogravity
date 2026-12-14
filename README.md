@@ -283,6 +283,7 @@ TTS, image and video models.
 Completed refers to the delivered foundational scope, not every future
 capability. Current priority: Linux ROCm, CUDA, then Vulkan.
 
+[Kernels & optimization](docs/KERNELS.md) ·
 [Full plan](.agents/plans/FULL_IMPLEMENTATION_PLAN.md) ·
 [Development](docs/DEVELOPMENT.md)
 

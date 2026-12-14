@@ -21,6 +21,8 @@ path; do not reconstruct a previous working tree from a historical note.
    boundaries change; no compulsory rereading of retired packs.
 4. [Performance baseline](CURRENT_BASELINE.md) — actual measured scopes,
    current comparison method and negative-result navigation.
+   Update the [public kernel tracker](../../docs/KERNELS.md) with changes
+   to kernel availability, selection or measured optimization.
 
 Latest user instructions, live source and actually executed qualification
 outrank dated records. The owner TODO is the only detailed checklist.
