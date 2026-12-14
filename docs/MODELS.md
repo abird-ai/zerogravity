@@ -3,14 +3,12 @@
 [Text generation](#text-generation) · [Previews](#previews-and-diagnostics) ·
 [Model roadmap](#model-roadmap) · [Audio](#audio) · [Image generation](#image-generation)
 
-**Current focus: [Qwen3.5 0.8B on ROCm][packed].** Q8_0 and Q4_K_M serve
-from packed weights. Prompt processing is still one token at a time.
-
 **●** `run` + `serve` · **◑** `serve` only · **○** Smoke test only ·
-**—** No confirmed public route for this model and file
+**—** No confirmed public route
 
-These symbols show command availability, not [kernel maturity](KERNELS.md)
-or [speed](../.agents/docs/CURRENT_BASELINE.md). GPU results below are on Linux.
+**★ Mature (highly optimized)** · Stars link to repeated end-to-end gains
+for that model, format and backend across workloads, not just a faster
+[kernel](KERNELS.md). GPU results are on Linux.
 
 ## Text generation
 
@@ -19,8 +17,12 @@ or [speed](../.agents/docs/CURRENT_BASELINE.md). GPU results below are on Linux.
 | Model | ROCm | CUDA | Vulkan | CPU |
 |---|:---:|:---:|:---:|:---:|
 | [Qwen3.5 0.8B][q08] | ● | ● | — | — |
-| [Qwen3.5 2B][q2] | ● | ● | — | — |
+| [Qwen3.5 2B][q2] | ● [★][native2b] | ● | — | — |
 | [Qwen3.8 27B][q27] | ● | — | — | — |
+
+[Qwen3.5 2B on ROCm][native2b] (`--numerical native`) beat vLLM on throughput
+at 2K and 8K input tokens with one or eight concurrent requests, but trailed
+at 1K.
 
 Use an [approved cached snapshot][sources] with its original tokenizer.
 [ROCm][rocm] was tested on the Radeon 8060S. [CUDA][cuda] requires
@@ -43,7 +45,8 @@ does not enable the public route. Only text input and output are supported.
   The [Unsloth files][files] (Q4_K_M: 533 MB, Q8_0: 812 MB) use the
   [original Qwen3.5 0.8B][q08] sidecars. File size is not runtime memory.
 - **GPU:** use [`serve` with a 512-token context][serve], including output.
-  ROCm results are on gfx1151; wider contexts are diagnostic only.
+  [ROCm on gfx1151][packed] still processes one prompt token at a time.
+  Wider GPU contexts are diagnostic only.
   The [Vulkan test][vulkan] on RADV covered one input and one output token.
 - **File mix matters.** Q4_K_M also uses Q5_K, Q6_K and Q8_0. The
   [CUDA-tested files][batch] use Q4_0 and Q8_0, plus Q4_1 and Q6_K on 2B.
@@ -72,11 +75,13 @@ local requantizations, not published checkpoints.
 
 ## Model roadmap
 
-**Next: [Qwen4-35B-A3B][q4]**, [text first][next]. Start with the [Unsloth GGUFs][q4gg]:
-`UD-Q4_K_XL`, then `UD-Q8_K_XL`. [Qwen3.8-Flash-Next][flash] follows.
+Candidates only, not supported checkpoints. The tables group models by task,
+not delivery order.
 
-These are candidates, **not supported checkpoints**. Links point to upstream
-model cards. The tables below are grouped by task, not delivery order.
+### Next
+
+1. [Qwen4-35B-A3B][q4]
+2. [Qwen3.8-Flash-Next][flash]
 
 ### Text, vision and retrieval
 
@@ -112,10 +117,11 @@ Sizes refer to the image model, not the whole pipeline or its memory use.
 All five model cards list Apache 2.0. Other components can have separate
 terms, including the Gemma text encoder in SANA-Sprint.
 
-[Model priorities][priorities] · [Audio and image plan][media]
+[Model priorities][priorities] · [Qwen4 plan][next] · [Qwen4 GGUFs][q4gg] ·
+[Audio and image plan][media]
 
 Update the relevant row when a model, file, task or backend changes. Link
-an end-to-end result before moving a candidate or preview into public support.
+an end-to-end result before promoting a candidate or adding a star.
 
 [packed]: ../.agents/plans/model-execution/evidence/ROCM_PACKED_ROWS_2026-12-14.md
 [q08]: https://huggingface.co/Qwen/Qwen3.5-0.8B
@@ -123,6 +129,7 @@ an end-to-end result before moving a candidate or preview into public support.
 [q27]: https://huggingface.co/Qwen/Qwen3.8-27B
 [sources]: ../crates/zerogravity/src/qwen35_source/source_inventory.rs
 [rocm]: ../.agents/plans/model-execution/evidence/ROCM_NUMERIC_WORKLOAD_BASELINE_2026-12-11.md#actual-baseline-results
+[native2b]: ../.agents/plans/model-execution/evidence/ROCM_NUMERIC_WORKLOAD_BASELINE_2026-12-11.md#read-the-crossed-axes
 [cuda]: ../.agents/plans/model-execution/evidence/PERFORMANCE_HISTORY.md#qwen35-2b-matched-c8-after-the-cohort-fixes
 [loader]: ../crates/zerogravity/src/loading/qwen_source.rs
 [ssd]: ../.agents/plans/model-execution/evidence/PERFORMANCE_HISTORY.md#zerogravity-27b-streamed-from-ssd

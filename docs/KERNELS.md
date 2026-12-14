@@ -7,16 +7,19 @@ activation work, but the model still processes one prompt token at a time.
 On both 2K tests, over 92% of the request elapsed before first text.
 
 **—** No path · **○** Implemented · **◔** Selected · **◑** Verified ·
-**◕** Measured gain · **●** Tuned across multiple shapes or workloads
+**◕** Measured gain · **●** Repeated gains across shapes or workloads
 
-**†** Diagnostic or retained candidate only. Read each row independently:
-**◔** depends on device, format and shape; **◑** checks a reference in that scope;
-**●** requires repeated gains, not parity with another engine.
+**★ Mature (highly optimized)** · Stars link to gains that also hold in
+end-to-end requests across workloads. A star rates one operation on one
+backend, not the [whole model](MODELS.md). It doesn’t imply engine parity.
+
+**†** Diagnostic or retained candidate only. Selection depends on device,
+format and shape. Verification checks a reference in that scope.
 
 | Pipeline · Qwen | ROCm | CUDA | Vulkan | CPU |
 |---|:---:|:---:|:---:|:---:|
 | [BF16][bf] · multi-token prefill | ◕ | ● | — | — |
-| BF16 · cached decode | ● | ◕ | — | ◑† |
+| BF16 · cached decode | ● [★][decode] | ◕ | — | ◑† |
 | [GGUF][gg] · token-serial prefill | ◕ | ◑ | ◔ | ◑ |
 | GGUF · single-token decode | ◕ | ◑ | ◔ | ◕ |
 | [FP8][fp] · dynamic W8A8 | — | — | — | ◑† |
@@ -47,7 +50,7 @@ not full-model parity. [Ordinary GPU GGUF][serve] uses a 512-token context.
 | F32 · ordered dot / GEMV | ◔ | ◔ | ◔ | ◑ |
 | F32 · small tiles, paired / batched products | ◑ | ○ | — | ○† |
 | [BF16 GEMV][hip] · lane reductions, full-width tiles | ● | ◕ | ○† | ◕† |
-| [BF16 GEMM][cuda] · WMMA / MMA, vector and warp loads | ● | ● | — | — |
+| [BF16 GEMM][cuda] · WMMA / MMA, vector and warp loads | ● [★][tiles] | ● | — | — |
 | Vendor GEMM · rocBLAS / cuBLAS | ◑ | ○ | — | — |
 | [Fixed-order CPU dots][fixed] · Haswell F32, Zen Q8_0 × F32 | — | — | — | ○† |
 | Grouped QKV, gate/up · share inputs or pack outputs | ◕ | ◑ | — | — |
@@ -133,9 +136,9 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 |---|:---:|:---:|:---:|:---:|
 | [KV / recurrent state][state] · append, gather, scatter, copy | ◑ | ◑ | ◔ | ◑ |
 | Grouped state copies, paged append, private tails | ◑ | ◑ | — | — |
-| [Prefix reuse][history] · shared pages, restore, eviction | ● | ◑ | — | — |
+| [Prefix reuse][history] · shared pages, restore, eviction | ● [★][reuse] | ◑ | — | — |
 | [Optional RAM / SSD tiers][tiers] · spill, promote, defer export | ◕ | — | — | — |
-| BF16 · chunked prefill, compatible decode batches | ● | ◕ | — | — |
+| BF16 · chunked prefill, compatible decode batches | ● [★][prefill] | ◕ | — | — |
 | [GGUF batches][batch] · multi-request decode / graph replay | — | ◑ | — | — |
 | [Bound launches][program], aliases, strided views / copies | ◑ | ◑ | ◔ | — |
 | [Finite checks][checks], fused copy checks, merged device status | ◑ | ◑ | ◔ | — |
@@ -192,6 +195,10 @@ link measurements before raising a rating. Group specializations by operation.
 [checks]: ../crates/zerogravity-gpu/src/program_kernels.rs
 [state]: ../crates/zerogravity-gpu/src/resident_state_transport.rs
 [history]: ../.agents/plans/model-execution/evidence/PERFORMANCE_HISTORY.md
+[decode]: ../.agents/plans/model-execution/evidence/PERFORMANCE_HISTORY.md#10-dec--x2-07-automatic-c8-paging-and-batched-direct-decode
+[tiles]: ../.agents/plans/model-execution/evidence/PERFORMANCE_HISTORY.md#7-dec--x2-rocm-vectorized-full-k-projection-tiles
+[prefill]: ../.agents/plans/model-execution/evidence/PERFORMANCE_HISTORY.md#10-dec--x2-07-r512-direct-paged-prefill-and-exact-projection-tails
+[reuse]: ../.agents/docs/CURRENT_BASELINE.md#native-hip-prefix-retention
 [warploads]: ../.agents/plans/model-execution/evidence/PERFORMANCE_HISTORY.md#warp-loads-for-32-row-projection-tiles
 [tiers]: ../.agents/plans/memory-and-streaming/LOCAL_PREFIX_TIERS.md
 [parity]: ../.agents/plans/cpu-gpu-optimization/BACKEND_PARITY.md
