@@ -8,7 +8,7 @@ improve the stack through MCP.
 
 One native runtime. From local models to distributed fleets.
 
-[Quick start](#quick-start) · [Models](docs/MODELS.md) · [Kernels](docs/KERNELS.md) ·
+[Quick start](#quick-start) · [Kernels](docs/KERNELS.md) · [Models](docs/MODELS.md) ·
 [Rust SDK](#sdk-at-a-glance) · [Make it yours](#make-the-stack-yours) ·
 [Live programming](#live-programming) · [Architecture](#architecture) ·
 [Roadmap](#implementation-status-and-roadmap)
@@ -284,8 +284,8 @@ TTS, image and video models.
 Completed refers to the delivered foundational scope, not every future
 capability. Current priority: Linux ROCm, CUDA, then Vulkan.
 
-[Models](docs/MODELS.md) ·
 [Kernels & optimization](docs/KERNELS.md) ·
+[Models](docs/MODELS.md) ·
 [Full plan](.agents/plans/FULL_IMPLEMENTATION_PLAN.md) ·
 [Development](docs/DEVELOPMENT.md)
 
