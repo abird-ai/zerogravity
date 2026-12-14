@@ -4,7 +4,7 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-The ROCm kernel campaign is parked at `6a0bf4eb`. The cancelled
+The separate BF16 kernel campaign remains parked at `6a0bf4eb`. The cancelled
 recurrence and device holds remain in force.
 
 ## Quantized execution — 13 Dec
@@ -39,9 +39,13 @@ recurrence and device holds remain in force.
   short logits and all 42 domains exact. 14 responses and 585 IDs
   matched CPU through Standard. Same-file llama.cpp HIP faster;
   all six engineering continuations differ.
-- [ ] [Next ROCm mixes](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  TQ1_0 and TQ2_0. Keep original checkpoints distinct from disposable
-  execution diagnostics.
+- [x] [Native packed rows](evidence/ROCM_PACKED_ROWS_2026-12-14.md):
+  Q8_0, Q4_K, Q5_K, Q6_K with compatible sibling pack reuse. Multi-row
+  projection verified separately from token-serial GGUF serving.
+- [ ] [Next: native prefill](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b)
+  on the original Q8_0/Q4_K_M files. Compare all logits and state at
+  chunk boundaries and replay, cancellation and real uncached workloads.
+  Keep TQ1_0/TQ2_0 and other formats queued behind this foundation.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.

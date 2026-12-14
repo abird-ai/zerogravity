@@ -875,6 +875,12 @@ fn physical_hip_gguf_wide_state() -> Result<()> {
         Backend::Hip.validate(&device)?;
         let model = ResidentModel::load(device, source, plan, 4 << 30, 6 << 30).await?;
         let key = model.service.physical_key();
+        model
+            .workspace
+            .lock()
+            .await
+            .program
+            .qualify_projection_bindings(model.service.client())?;
         let mut session = model.session().await?;
         let prompt = [1, 7, 11];
         // Exercise per-node diagnostic status; decode uses only the merged word.

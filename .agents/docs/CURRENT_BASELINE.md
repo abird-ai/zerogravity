@@ -8,6 +8,15 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 ## Resident GGUF on X2
 
+[Packed HIP rows](../plans/model-execution/evidence/ROCM_PACKED_ROWS_2026-12-14.md):
+original Qwen3.5 0.8B, uncached C1, 2304 diagnostic capacity, Standard
+2042/128. Versus `2a8ca284`, Q4_K_M elapsed 106.972 → 90.744 s and
+Q8_0 109.263 → 99.180 s. First text still 84.605 / 92.054 s;
+prompt processing is serial. One Standard pair per file. Everyday
+elapsed fell 15.9–16.2% / 12.5% in both run orders. Short through
+Standard including repeats and warmups: 824/824 IDs unchanged.
+Earlier figures below predate this selection.
+
 [Qwen3.5 0.8B, gfx1151](../plans/model-execution/evidence/ROCM_RESIDENT_GGUF_2026-12-14.md):
 uncached C1 after the GDN fix: Short median 10.674 s Q8_0, 9.893 s
 mixed Q4_0. Diagnostic 2304-capacity Everyday/Standard 53.936/108.157 s

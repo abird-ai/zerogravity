@@ -14,6 +14,8 @@ pub(crate) mod gdn;
 pub(crate) mod ordered_attention;
 #[cfg(all(feature = "hip-source", feature = "hip", target_os = "linux"))]
 pub(crate) mod ordered_rows;
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+pub(crate) mod packed_rows;
 #[cfg(all(feature = "hip-source", feature = "hip", target_os = "linux"))]
 mod raw;
 #[cfg(all(feature = "hip-source", feature = "hip", target_os = "linux"))]

@@ -4,8 +4,8 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-The ROCm kernel campaign is parked at `6a0bf4eb` for the selected retention
-lane; do not restart it implicitly. The cancelled recurrence and device holds
+The separate BF16 kernel campaign remains parked at `6a0bf4eb`.
+Quantized execution is active. The cancelled recurrence and device holds
 remain in force.
 
 
@@ -26,7 +26,7 @@ Architecture: [Astra high shared/family/model boundary review](../pipeline-compo
 
 ### Quantized ROCm and Qwen4-35B-A3B
 
-**Pickup after the current quantization checkpoint.** Qwen4-35B-A3B is
+**Shared native quantized execution first.** Qwen4-35B-A3B is
 **the next new model, before Qwen3.8-Flash-Next**. Use existing Qwen3.5
 0.8B/2B for fast feedback and Qwen3.8 27B as a dense control, not new
 prerequisites. This work does not restart the separate parked campaign.
@@ -64,7 +64,29 @@ arithmetic, admitted buffers, queue and completion ownership.
 - [x] [IQ4_NL/XS on X2](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#iq4_nl-and-iq4_xs):
   ported GGML x86 paired Q8_0 and signed Q8_K dots. Stock HIP uses
   Q8_1; faster with different continuations. Prefill still dominates.
-- [ ] TQ1_0/TQ2_0: reuse GGML Vulkan `types.glsl` and `dequant_funcs.glsl`
+- [x] [Profile and port native packed projection rows](../model-execution/evidence/ROCM_PACKED_ROWS_2026-12-14.md)
+  for original Q8_0/Q4_K_M. Preserve the portable arithmetic oracle and
+  select per source, device and geometry. Share compatible sibling packs.
+- [ ] **Next: multi-token GGUF prefill.** Use the same resident owners,
+  chunk planning and compatible BF16 execution primitives. GGUF
+  `LoadedQwenModel::forward_plan` records one `forward_token`;
+  `ResidentSession::prepare_mode_inner` repeats it. Start from the source
+  template in `plan/forward.rs`, preserving original GGUF roles and
+  numerical identity, not a BF16 profile alias. Select decode, few-row
+  and tiled prefill projections at the native text `enqueue_projection`
+  boundary under the original flight. Consecutive positions share one
+  causal history; do not repurpose
+  independent CUDA batch lanes. Keep per-position recurrence, causal masks
+  and last-row readout explicit. Inspect GGML MMVQ/MMQ and vendor GEMM
+  before writing kernels. Stock Q8_1 rounding and reductions
+  are not ReferenceV1; require explicit arithmetic and state identity plus
+  independent qualification for non-equivalent paths. No default change.
+- [ ] Profile attention, KV staging, GDN, gates and checks on real prompts.
+  Fuse compatible producers and certificates, not ownership. Preserve
+  private state, cancellation and actual completion. Compare warmed
+  Everyday/Standard TTFT, decode, memory and actual delivered IDs with
+  the exact route and same-file llama.cpp; report differing continuations.
+- [ ] After the foundation, TQ1_0/TQ2_0: reuse GGML Vulkan `types.glsl` and `dequant_funcs.glsl`
   unpacking with the x86 Q8_K lane corrections. llama.cpp 1.1.1 HIP
   lacks these matmul cases; check for CPU fallback in comparisons.
 - [ ] Remaining IQ and Q5, MXFP4 and explicitly scaled formats. Prioritize

@@ -738,12 +738,34 @@ impl ResidentProgramSource {
         }
     }
 }
+
+// Cold, already boxed per projection. Keep each binding in one allocation.
+#[allow(clippy::large_enum_variant)]
+enum PreparedProjection {
+    Portable(DeviceActivation),
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    Packed {
+        pack: Option<crate::quantization::activation_fused::PreparedBlocks>,
+        dot: crate::hip::packed_rows::PackedRows,
+    },
+}
+
+impl PreparedProjection {
+    fn prepares_input(&self) -> bool {
+        match self {
+            Self::Portable(_) => true,
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            Self::Packed { pack, .. } => pack.is_some(),
+        }
+    }
+}
+
 struct LegacyProgram {
     tensors: BTreeMap<String, ResidentTensor>,
     constants: Vec<Handle>,
     scratch: [Handle; SCRATCH_SLOTS],
     node_status: Vec<NodeStatus>,
-    projections: Vec<Option<Box<DeviceActivation>>>,
+    projections: Vec<Option<Box<PreparedProjection>>>,
     token: Handle,
     exp_tables: Handle,
     trig_tables: Handle,
@@ -1664,14 +1686,59 @@ impl ResidentProgram {
         client: &Client,
         index: usize,
         tensor: &SourceTensor,
-    ) -> Result<DeviceActivation> {
+    ) -> Result<PreparedProjection> {
         let legacy = self.legacy()?;
         let t = &legacy.tensors[&tensor.name];
         let layout = t
             .layout
             .ok_or_else(|| Error::State("resident quant projection layout absent".into()))?;
         let flags = &legacy.node_status[index];
-        let input = self.plan.nodes()[index].inputs[0];
+        let node = &self.plan.nodes()[index];
+        let input = node.inputs[0];
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        if crate::hip::packed_rows::Dot::select(client, layout.kind).is_some() {
+            use crate::hip::packed_rows::{Dot, PackedRows};
+            use crate::quantization::activation_fused::{BlockBindings, PreparedBlocks};
+
+            // Only contiguous siblings: the same SSA input and activation
+            // contract, with no intervening user of the shared scratch.
+            let contract = zerogravity_core::numerics::ProjectionContract::Source;
+            let activation = contract.activation(tensor.kind)?;
+            let reuse = self.plan.nodes()[..index].last().is_some_and(|prior| {
+                matches!(&prior.operation, PlanOperation::Project { tensor: prev }
+                    if prior.inputs == node.inputs
+                    && prev.columns == tensor.columns
+                    && Dot::select(client, prev.kind).is_some()
+                    && contract.activation(prev.kind).ok() == Some(activation))
+            });
+            let binding = BlockBindings {
+                input: &self.values[input.0 as usize].handle,
+                parameters: &legacy.scratch[0],
+                scaled: &legacy.scratch[1],
+                codes: &legacy.scratch[2],
+                block_status: flags.block.as_ref().expect("quant block status"),
+            };
+            let pack = if reuse {
+                None
+            } else {
+                Some(PreparedBlocks::prepare(client, &layout, 1, &binding)?)
+            };
+            let dot = PackedRows::prepare(
+                client,
+                &layout,
+                1,
+                [
+                    &t.packed,
+                    &t.scales,
+                    &t.biases,
+                    binding.parameters,
+                    binding.codes,
+                    &self.values[node.outputs[0].0 as usize].handle,
+                    flags.row.as_ref().expect("packed row status"),
+                ],
+            )?;
+            return Ok(PreparedProjection::Packed { pack, dot });
+        }
         DeviceActivation::from_bound(
             client,
             &layout,
@@ -1693,6 +1760,7 @@ impl ResidentProgram {
                 },
             ],
         )
+        .map(PreparedProjection::Portable)
     }
     /// Only return an actually retained selected region. A semantic node
     /// alone is not evidence that its implementation was separately lowered.
@@ -1852,7 +1920,15 @@ impl ResidentProgram {
             match &node.operation {
                 PlanOperation::Project { tensor } => {
                     if let Some(l) = body.tensors[&tensor.name].layout {
-                        visit(flags.block.as_ref().expect("quant block status"), l.blocks)?;
+                        // One block certificate per distinct pack, one row
+                        // certificate per consumer. Never visit unwritten flags.
+                        if body.projections[i]
+                            .as_ref()
+                            .expect("projection")
+                            .prepares_input()
+                        {
+                            visit(flags.block.as_ref().expect("quant block status"), l.blocks)?;
+                        }
                         if l.composite_count != 0 {
                             visit(flags.row.as_ref().expect("quant row status"), l.rows)?;
                         }
@@ -2759,9 +2835,35 @@ impl ResidentProgram {
                         return Ok(1);
                     }
                     let l = t.layout.expect("quant layout");
-                    let dynamic = legacy.projections[index]
-                        .as_ref()
-                        .expect("prepared quant projection binding");
+                    let dynamic = match legacy.projections[index]
+                        .as_deref()
+                        .expect("prepared quant projection binding")
+                    {
+                        PreparedProjection::Portable(dynamic) => dynamic,
+                        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                        PreparedProjection::Packed { pack, dot } => {
+                            let flags = &legacy.node_status[index];
+                            let merge = |handle: &Handle, count| {
+                                crate::resident_bindings::merge_status::launch_unchecked(
+                                    client,
+                                    grid(count),
+                                    threads(),
+                                    arg(handle, count),
+                                    arg(&self.status, 1),
+                                    count,
+                                );
+                            };
+                            let mut count = 0;
+                            if let Some(pack) = pack {
+                                count += pack.launch(client)?;
+                                merge(flags.block.as_ref().expect("quant block status"), l.blocks);
+                                count += 1;
+                            }
+                            dot.launch(client)?;
+                            merge(flags.row.as_ref().expect("packed row status"), l.rows);
+                            return Ok(count + 2);
+                        }
+                    };
                     let preparation_dispatches = dynamic.launch_prepare(client, &l)?;
                     crate::resident_bindings::merge_status::launch_unchecked(
                         client,

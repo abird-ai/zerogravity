@@ -99,6 +99,11 @@ pub(crate) struct PreparedBlocks {
 }
 
 impl PreparedBlocks {
+    #[cfg(all(feature = "qualification", feature = "hip-source", target_os = "linux"))]
+    pub(crate) fn handles(&self) -> &[Handle; 5] {
+        &self.handles
+    }
+
     /// None selects the staged path. Errors never change the lowering.
     pub(crate) fn for_selected(
         client: &Client,

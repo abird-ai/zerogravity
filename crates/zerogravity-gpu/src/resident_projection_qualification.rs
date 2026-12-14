@@ -57,11 +57,7 @@ fn legacy(
                 .as_ref()
                 .ok_or_else(|| failure("legacy block status"))?
                 .clone(),
-            flags
-                .row
-                .as_ref()
-                .ok_or_else(|| failure("legacy row status"))?
-                .clone(),
+            flags.row.as_ref().unwrap_or(&t.biases).clone(),
         ],
     )
 }
@@ -87,8 +83,7 @@ fn negative_constructors(
         return Err(failure("malformed layout accepted"));
     }
     let mut malformed = layout;
-    malformed.signed_scale = true;
-    malformed.with_bias = true;
+    malformed.signed_scale = !layout.signed_scale;
     if build(&malformed, a.input.clone()).is_ok() {
         return Err(failure("malformed source variant accepted"));
     }
@@ -115,8 +110,8 @@ fn negative_constructors(
 }
 
 impl ResidentProgram {
-    /// Compare all ten cached handle coordinates to H22 and explicit typed-node
-    /// ownership. Timing covers host construction/lookup only, never inference.
+    /// Compare cached views to H22 and explicit typed-node ownership.
+    /// Timing covers host construction/lookup only, never inference.
     pub(crate) fn qualify_projection_bindings(&self, client: &Client) -> Result<()> {
         let bindings = self.legacy()?;
         if bindings.projections.len() != self.plan.nodes().len()
@@ -150,9 +145,6 @@ impl ResidentProgram {
                     continue;
                 }
             };
-            let cached = bindings.projections[index]
-                .as_ref()
-                .ok_or_else(|| failure("quantized operation has no binding"))?;
             let reconstructed = legacy(self, client, index, tensor)?;
             let t = &bindings.tensors[&tensor.name];
             let flags = &bindings.node_status[index];
@@ -170,28 +162,76 @@ impl ResidentProgram {
                     .as_ref()
                     .ok_or_else(|| failure("missing block status"))?
                     .clone(),
-                flags
-                    .row
-                    .as_ref()
-                    .ok_or_else(|| failure("missing row status"))?
-                    .clone(),
+                flags.row.as_ref().unwrap_or(&t.biases).clone(),
             ];
-            for ((cached, legacy), explicit) in cached
-                .handles()
-                .iter()
-                .zip(reconstructed.handles().iter())
-                .zip(&explicit)
-            {
-                if cached.service != client.service_id()
-                    || !same(cached, legacy)?
-                    || !same(cached, explicit)?
-                {
-                    return Err(failure(format!(
-                        "node {index} cached/H22/typed coordinates differ"
-                    )));
+            let check = |actual: &Handle, expected: &Handle| -> Result<()> {
+                if actual.service != client.service_id() || !same(actual, expected)? {
+                    return Err(failure(format!("node {index} binding differs")));
                 }
-                handle_checks += 1;
+                Ok(())
+            };
+            for (old, expected) in reconstructed.handles().iter().zip(&explicit) {
+                check(old, expected)?;
             }
+            let cached = match bindings.projections[index].as_deref() {
+                Some(PreparedProjection::Portable(binding)) => {
+                    for (actual, expected) in binding.handles().iter().zip(&explicit) {
+                        check(actual, expected)?;
+                    }
+                    handle_checks += explicit.len();
+                    binding
+                }
+                #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                Some(PreparedProjection::Packed { pack, dot }) => {
+                    let layout = t.layout.ok_or_else(|| failure("packed layout"))?;
+                    let prefix = |i: usize, words: usize| {
+                        explicit[i]
+                            .clone()
+                            .offset_end(explicit[i].size_in_used() - (words * 4) as u64)
+                    };
+                    let expected = [
+                        &t.packed,
+                        &explicit[1],
+                        &explicit[2],
+                        &prefix(
+                            3,
+                            layout.blocks * crate::quantization::activation::PARAMETER_WORDS,
+                        ),
+                        &prefix(5, layout.columns),
+                        &self.values[node.outputs[0].0 as usize].handle,
+                        &explicit[9],
+                    ];
+                    for (actual, expected) in dot.handles().iter().zip(expected) {
+                        check(actual, expected)?;
+                    }
+                    handle_checks += expected.len();
+                    if let Some(pack) = pack {
+                        for (actual, slot) in pack.handles().iter().zip([0, 3, 4, 5, 8]) {
+                            check(actual, &explicit[slot])?;
+                        }
+                        handle_checks += pack.handles().len();
+                    } else {
+                        let prev = index
+                            .checked_sub(1)
+                            .ok_or_else(|| failure("missing pack"))?;
+                        let prior = &self.plan.nodes()[prev];
+                        if prior.inputs != node.inputs
+                            || !matches!(
+                                bindings.projections[prev].as_deref(),
+                                Some(PreparedProjection::Packed { .. })
+                            )
+                            || !matches!(&prior.operation, PlanOperation::Project { tensor: other }
+                                if bindings.tensors[&other.name].layout.is_some_and(|l|
+                                    l.columns == layout.columns && l.signed_scale == layout.signed_scale))
+                        {
+                            return Err(failure("incompatible shared activation"));
+                        }
+                    }
+                    // The old binding still owns the full H22 constructor checks.
+                    &reconstructed
+                }
+                None => return Err(failure("quantized operation has no binding")),
+            };
             // Shared source metadata stays shared; operation statuses remain
             // distinct even when a source is used by multiple SSA operations.
             if let Some((scales, biases)) = sources.get(tensor.name.as_str()) {
@@ -205,7 +245,16 @@ impl ResidentProgram {
                     (cached.weight_scales.clone(), cached.biases.clone()),
                 );
             }
-            for status in [&cached.block_status, &cached.row_status] {
+            let row = (t
+                .layout
+                .ok_or_else(|| failure("layout"))?
+                .row_status_count()
+                != 0)
+                .then_some(&cached.row_status);
+            if row.is_some() != flags.row.is_some() {
+                return Err(failure("row status presence differs"));
+            }
+            for status in std::iter::once(&cached.block_status).chain(row) {
                 let range = BufferRange::new(status)?;
                 if statuses.iter().any(|prior| prior.overlaps(&range)) {
                     return Err(failure("per-operation statuses overlap"));
@@ -227,15 +276,11 @@ impl ResidentProgram {
             quantized.push((index, tensor));
         }
         let cached_count = bindings.projections.iter().filter(|p| p.is_some()).count();
-        if quantized.is_empty()
-            || cached_count != quantized.len()
-            || statuses.len() != cached_count * 2
-            || handle_checks != cached_count * 10
-        {
+        if quantized.is_empty() || cached_count != quantized.len() {
             return Err(failure("quantized/status/coordinate totals differ"));
         }
         let vector_bytes = std::mem::size_of_val(bindings.projections.as_slice());
-        let binding_bytes = std::mem::size_of::<DeviceActivation>()
+        let binding_bytes = std::mem::size_of::<PreparedProjection>()
             .checked_mul(cached_count)
             .ok_or_else(|| Error::Limit("H23 host cache footprint overflow".into()))?;
         let host_cache_bytes = vector_bytes
@@ -282,7 +327,7 @@ impl ResidentProgram {
             bindings.projections.len(),
             sources.len(),
             statuses.len(),
-            std::mem::size_of::<Option<Box<DeviceActivation>>>(),
+            std::mem::size_of::<Option<Box<PreparedProjection>>>(),
             std::mem::size_of_val(&bindings.projections)
         );
         Ok(())

@@ -52,6 +52,11 @@ CubeCL body. This inventory does not revoke or expand earlier bounded evidence.
 | GGML NVFP4, F8_E4M3 | Require external weight scales; not admitted | None | TODO | TODO | TODO | Not granted |
 | BF16 precision | Existing: exact 16-bit decode | Explicit numerical bodies/windows | Native/shared bodies; qualify selected path | Shared bodies; qualify selected path | Shared bodies; qualify selected path | Adapter/source/profile specific |
 
+[Native HIP packed rows](../model-execution/evidence/ROCM_PACKED_ROWS_2026-12-14.md):
+Q8_0 × Q8_0 and Q4_K/Q5_K/Q6_K × Q8_K on Linux gfx1151.
+Compatible adjacent projections share one activation preparation.
+Independent rows are not a new model prefill or checkpoint contract.
+
 [CPU evidence and boundaries](../model-execution/evidence/CPU_PACKED_QWEN_AND_FP8_2026-12-13.md):
 AVX2 additionally requires F16C and FMA. These are original GGUF
 bytes, not derived weights. For FP8, bind a named `weight` and its

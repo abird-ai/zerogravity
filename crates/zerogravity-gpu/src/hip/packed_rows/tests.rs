@@ -1,0 +1,188 @@
+use super::*;
+use crate::host_descriptor::StaticSource;
+use crate::quantization::activation_fused::{BlockBindings, PreparedBlocks};
+use crate::resident_leases::ResidentService;
+use cubecl::CubeElement;
+use zerogravity_core::accelerator::{MatVecRegion, SourceIdentity};
+use zerogravity_core::device_events::{BufferRole, DeviceAccess};
+use zerogravity_core::resource_arbiter::{
+    AllocationClass, AllocationRequest, ResourceArbiter, ResourceOwner,
+};
+
+#[test]
+#[ignore = "release X2 gfx1151; packed multi-row projection, not model prefill"]
+fn hip_packed_input_rows() -> Result<()> {
+    assert!(!cfg!(debug_assertions), "release only");
+    futures_lite::future::block_on(async {
+        for scheme in [
+            QuantScheme::Q8_0,
+            QuantScheme::Q4K,
+            QuantScheme::Q5K,
+            QuantScheme::Q6K,
+        ] {
+            let service = ResidentService::new(
+                cubecl::Device::Hip(cubecl::device::AmdDevice::new(0)),
+                SourceIdentity::for_new_allocation()?,
+                ResourceOwner::new("packed-rows", "projection")?,
+                64 << 20,
+                6 << 30,
+            )?;
+            let key = service.physical_key();
+            compare(&service, StoredTensorEncoding::Quantized(scheme)).await?;
+            assert_eq!(service.resident_bytes()?, 0);
+            assert_eq!(service.pending_events()?, 0);
+            drop(service);
+            let state = ResourceArbiter::process_shared().snapshot(&key)?;
+            assert_eq!(state.reserved, 0);
+            assert!(!state.fenced);
+        }
+        Ok(())
+    })
+}
+
+async fn compare(
+    service: &std::sync::Arc<ResidentService>,
+    kind: StoredTensorEncoding,
+) -> Result<()> {
+    // Odd block stride, independent inputs, partial final wave.
+    let (width, stride) = kind.block();
+    let l = ActivationLayout::new(kind, 3 * width as usize, 19)?;
+    let inputs = 8;
+    let mut w = (0..l.weight_count * stride as usize)
+        .map(|i| (i * 197 + i / 7) as u8)
+        .collect::<Vec<_>>();
+    let factors = crate::quantization::BlockFactors::new(kind)?;
+    for (i, block) in w.chunks_exact_mut(stride as usize).enumerate() {
+        let f = &mut block[factors.scale_offset..];
+        f[..2].copy_from_slice(&[i as u8, if i % 2 == 0 { 0xb3 } else { 0x3b }]);
+        if l.with_bias {
+            f[2..4].copy_from_slice(&[i as u8, 0x32]);
+        }
+    }
+    let xs = (0..l.columns * inputs)
+        .map(|i| ((i * 37 + i / 9) % 239) as f32 / 87.0 - 1.0)
+        .collect::<Vec<_>>();
+    let matrix = MatVecRegion {
+        source_identity: service.source_identity(),
+        tensor_name: "packed",
+        kind,
+        columns: l.columns,
+        rows: l.rows,
+        packed_weights: &w,
+        activation: &xs[..l.columns],
+    };
+    let (desc, bytes) = StaticSource::from_region(matrix)?;
+    let mut expected = Vec::new();
+    for activation in xs.chunks_exact(l.columns) {
+        expected.extend(zerogravity_cpu::source::source_reference_projection(
+            MatVecRegion {
+                activation,
+                ..matrix
+            },
+        )?);
+    }
+    let biases = if l.with_bias { desc.biases() } else { &[0.0] };
+    let weights = [
+        &bytes[..],
+        f32::as_bytes(desc.weight_scales()),
+        f32::as_bytes(biases),
+        f32::as_bytes(&xs),
+    ];
+    let sizes = [
+        l.blocks * PARAMETER_WORDS,
+        l.columns,
+        l.columns,
+        l.blocks,
+        l.rows,
+        l.rows,
+    ]
+    .map(|n| n * inputs * 4);
+    let mut slot = service
+        .queue()
+        .submit(
+            service.budget(),
+            service.owner().clone(),
+            &[
+                AllocationRequest {
+                    kind: AllocationClass::ImmutableWeights,
+                    bytes: weights.iter().map(|w| w.len() as u64).sum(),
+                },
+                AllocationRequest {
+                    kind: AllocationClass::Scratch,
+                    bytes: sizes.iter().sum::<usize>() as u64,
+                },
+            ],
+            None,
+        )?
+        .wait()
+        .await?;
+    slot.begin_submission()?;
+    let mut init = service.begin_initialization(0)?;
+    let reads = weights
+        .into_iter()
+        .map(|w| init.upload_bytes(w, BufferRole::ImmutableWeights))
+        .collect::<Result<Vec<_>>>()?;
+    let writes = sizes
+        .into_iter()
+        .map(|n| init.allocate_empty(n, BufferRole::Scratch))
+        .collect::<Result<Vec<_>>>()?;
+    drop(init.complete_sync().await?);
+    let client = service.client();
+    let pack = PreparedBlocks::prepare(
+        client,
+        &l,
+        inputs,
+        &BlockBindings {
+            input: &reads[3].handle(),
+            parameters: &writes[0].handle(),
+            scaled: &writes[1].handle(),
+            codes: &writes[2].handle(),
+            block_status: &writes[3].handle(),
+        },
+    )?;
+    let bind = |status: &Handle| {
+        PackedRows::prepare(
+            client,
+            &l,
+            inputs,
+            [
+                &reads[0].handle(),
+                &reads[1].handle(),
+                &reads[2].handle(),
+                &writes[0].handle(),
+                &writes[2].handle(),
+                &writes[4].handle(),
+                status,
+            ],
+        )
+    };
+    assert!(bind(&writes[4].handle()).is_err());
+    let dot = bind(&writes[5].handle())?;
+    let accesses = reads
+        .iter()
+        .map(|l| (l.clone(), DeviceAccess::Read))
+        .chain(writes.iter().map(|l| (l.clone(), DeviceAccess::Write)))
+        .collect::<Vec<_>>();
+    let readbacks = writes[3..]
+        .iter()
+        .map(|l| l.readback(0, l.bytes()))
+        .collect::<Result<Vec<_>>>()?;
+    let flight = service.submit(0, &accesses)?;
+    pack.launch(client)?;
+    dot.launch(client)?;
+    let (_ready, read) = flight
+        .complete_with_readback(&writes, &readbacks, |v| {
+            if v[0].iter().chain(v[2].iter()).any(|x| *x != 0) {
+                return Err(Error::State("packed row status".into()));
+            }
+            Ok(())
+        })
+        .await?;
+    slot.finish()?;
+    assert_eq!(&read[1][..], f32::as_bytes(&expected), "{kind:?}");
+    eprintln!(
+        "PACKED_ROWS_PASS {kind:?} inputs={inputs} outputs={}",
+        expected.len()
+    );
+    Ok(())
+}

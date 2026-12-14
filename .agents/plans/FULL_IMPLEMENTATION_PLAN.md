@@ -21,7 +21,7 @@ work and verification. Use those checklists, not a second copy here.
 | --- | --- | --- |
 | 1. Shared foundations | Accepted bounded native/runtime foundation | Maintain the delivered shared owner and all applicable gates; extend only for real consumers |
 | 2. Product/control | UX-11D and PS-F1/F2/F3 accepted in qualified scope | Keep SDK/CLI/TUI/Web/serving unified; later programmable lanes independently qualified |
-| 3a. Quantized execution | **User-selected**, all GGML quantizations; K/IQ/Q CPU and dynamic FP8 diagnostic | Trained-source and backend-specific correctness and performance |
+| 3a. Quantized execution | **User-selected**, shared native GPU execution on Q8_0/Q4_K_M before remaining formats | Trained-source and backend-specific correctness and performance |
 | 3a. Prefix/retention lane | Independent tier eviction remains open | Practical resident and reference-aware retention accepted; finish measured per-tier policy improvements |
 | 3b. Linux ROCm parity | Resume parked X2 native work after selected retention lane | Match or exceed optimized matched vLLM across feasible real workloads, preserve correctness |
 | 4. Linux CUDA parity | A1 NVIDIA execution; source authoring L5 | Close applicable numeric/state/lifecycle gaps, then matched native performance |
@@ -29,9 +29,9 @@ work and verification. Use those checklists, not a second copy here.
 | 6. Optional compiled providers | MIGraphX, TensorRT, IREE, ONNX Runtime | Independently useful closed regions/models under original physical and semantic owners |
 | Further breadth | Native family/codec/task, memory/topology and product expansion | Independent source/model/backend/quality/operational qualification |
 
-The 11 Dec owner instruction parks kernel optimization at `6a0bf4eb`
-and activates prefix reuse and retention. Do not restart it implicitly
-or infer that completed cache milestones close performance parity.
+The 11 Dec hold at `6a0bf4eb` applies to the separate BF16 kernel
+campaign, not the selected quantized GPU work. Completed cache
+milestones do not close performance parity.
 Backend ordering is delivery priority, not a fabricated implementation
 dependency. Independent authorized work can advance when it has the
 same contracts, explicit owners and available execution/build capacity.
@@ -177,9 +177,15 @@ with independent quality, product eligibility and backend qualification.
 on X2. The [mixed Q2_K/Q3_K](model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#mixed-q2_k-and-q3_k),
 [Q1_0/Q2_0](model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#q1_0-and-q2_0)
 and [IQ4_NL/IQ4_XS](model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#iq4_nl-and-iq4_xs)
-diagnostics also run there, without a quality claim. Follow the [optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b)
-for lower-bit mixes and Qwen4-35B-A3B. No automatic lossy conversion; the
-separate kernel campaign remains parked.
+diagnostics also run there, without a quality claim.
+
+**Now: shared native execution, upstream GPU kernels first.** Select
+projection implementations by source arithmetic, device and phase.
+[Packed rows](model-execution/evidence/ROCM_PACKED_ROWS_2026-12-14.md) cover
+Q8_0 and Q4_K_M on gfx1151. Next: true multi-token prefill and compatible
+operator fusion, then more formats and Qwen4-35B-A3B. No automatic
+lossy conversion. The separate kernel campaign remains parked.
+[Optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).
 
 ### 3a. Prefix and retention lane
 

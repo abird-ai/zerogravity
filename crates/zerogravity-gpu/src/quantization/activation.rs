@@ -33,7 +33,7 @@ pub(crate) const COMPOSITE_NONFINITE: u32 = 8;
 /// caller's existing physical reservation/retention and completion receipts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ActivationLayout {
-    pub(super) kind: StoredTensorEncoding,
+    pub(crate) kind: StoredTensorEncoding,
     pub columns: usize,
     pub rows: usize,
     pub block_width: usize,
