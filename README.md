@@ -8,9 +8,10 @@ improve the stack through MCP.
 
 One native runtime. From local models to distributed fleets.
 
-[Quick start](#quick-start) · [Rust SDK](#sdk-at-a-glance) ·
-[Make it yours](#make-the-stack-yours) · [Live programming](#live-programming) ·
-[Architecture](#architecture) · [Roadmap](#implementation-status-and-roadmap)
+[Quick start](#quick-start) · [Models](docs/MODELS.md) · [Kernels](docs/KERNELS.md) ·
+[Rust SDK](#sdk-at-a-glance) · [Make it yours](#make-the-stack-yours) ·
+[Live programming](#live-programming) · [Architecture](#architecture) ·
+[Roadmap](#implementation-status-and-roadmap)
 
 ## Quick start
 
