@@ -31,6 +31,11 @@ Architecture: [Astra high shared/family/model boundary review](../pipeline-compo
 0.8B/2B for fast feedback and Qwen3.8 27B as a dense control, not new
 prerequisites. This work does not restart the separate parked campaign.
 
+**Kernel reuse:** Check llama.cpp/GGML and vLLM first. Use a compatible
+kernel directly or port it into the shared operator rather than rewriting
+it. Keep upstream attribution and license notices. Preserve the selected
+arithmetic, admitted buffers, queue and completion ownership.
+
 - [x] Reconcile the delivered [CPU/source work](../model-execution/TODO.md#quantized-execution--13-dec)
   and [format matrix](../pipeline-composition/FORMATS.md) first. Reuse
   accepted arithmetic and state evidence. Distinguish stored blocks, mixed
@@ -53,10 +58,14 @@ prerequisites. This work does not restart the separate parked campaign.
   resident packed projections. Everyday matched llama.cpp HIP output,
   but TTFT was 49.12 s vs 0.12 s. Target token-serial prefill, not
   additional text fixtures.
-- [ ] Q1_0/Q2_0: reuse Q8_0 activation groups and the existing
-  [CPU diagnostics](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md).
-  Compare directly to llama.cpp HIP. Extend to IQ, ternary,
-  remaining Q5, MXFP4 and explicitly scaled formats. Prioritize
+- [x] [Q1_0/Q2_0 on X2](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#q1_0-and-q2_0):
+  shared Q8_0 preparation and GGML eight-lane arithmetic. Standard
+  still spent 92–94% of elapsed time reaching the first token.
+- [ ] IQ4_NL/XS: reuse GGML's nibble lookup and existing IQ4 levels.
+  Port the Q8_0 paired blocks/odd tail and Q8_K signed subscales from
+  `ggml-cpu/arch/x86/quants.c`; HIP `vecdotq.cuh` uses Q8_1 instead.
+  Compare directly to llama.cpp HIP. Extend to ternary, remaining IQ
+  and Q5, MXFP4 and explicitly scaled formats. Prioritize
   real consumer mixes; missing variants must refuse before submission.
   Do not make the long tail a prerequisite for Qwen4.
 - [ ] **Qwen4-35B-A3B text first.** Verify [original configuration](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/main/config.json),

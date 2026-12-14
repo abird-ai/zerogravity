@@ -9,7 +9,7 @@ use zerogravity_artifacts::codecs::{f16_to_f32, f32_to_f16_rne};
 use zerogravity_core::Error;
 use zerogravity_core::Result;
 use zerogravity_core::accelerator::MatVecRegion;
-use zerogravity_core::encoding::{QuantScheme, StoredTensorEncoding};
+use zerogravity_core::encoding::StoredTensorEncoding;
 use zerogravity_core::placement::PreparedTensorLayout;
 
 pub struct StaticSource {
@@ -187,14 +187,9 @@ impl StaticSource {
     }
 
     pub fn dynamic(&self, activation: &[f32]) -> Result<DynamicStep> {
-        if matches!(
-            self.kind,
-            StoredTensorEncoding::Quantized(
-                QuantScheme::Q2K | QuantScheme::Q3K | QuantScheme::Q4K | QuantScheme::Q5K
-            )
-        ) {
+        if crate::quantization::resident_only(self.kind) {
             return Err(Error::Unsupported(
-                "packed K projection requires resident device preparation".into(),
+                "packed projection requires resident device preparation".into(),
             ));
         }
         if activation.len() != self.cols || !activation.iter().all(|v| v.is_finite()) {
@@ -405,6 +400,20 @@ mod layout_tests {
         let source = SourceIdentity::for_new_allocation().unwrap();
         for (kind, columns, rows, block_bytes, scale_offset) in [
             (
+                StoredTensorEncoding::Quantized(QuantScheme::Q1_0),
+                128,
+                2,
+                18,
+                0,
+            ),
+            (
+                StoredTensorEncoding::Quantized(QuantScheme::Q2_0),
+                64,
+                2,
+                18,
+                0,
+            ),
+            (
                 StoredTensorEncoding::Quantized(QuantScheme::Q4_0),
                 32,
                 8,
@@ -494,21 +503,25 @@ mod layout_tests {
                 assert_eq!(bytes, packed);
             }
             assert_eq!(descriptor.gpu_bytes, bytes.len());
-            if matches!(
-                kind,
-                StoredTensorEncoding::Quantized(
-                    QuantScheme::Q2K | QuantScheme::Q3K | QuantScheme::Q4K | QuantScheme::Q5K
-                )
-            ) {
-                let has_min = kind != StoredTensorEncoding::Quantized(QuantScheme::Q3K);
+            if crate::quantization::resident_only(kind) {
+                let has_min = matches!(
+                    kind,
+                    StoredTensorEncoding::Quantized(
+                        QuantScheme::Q2K | QuantScheme::Q4K | QuantScheme::Q5K
+                    )
+                );
                 assert_eq!(
                     descriptor.biases(),
                     if has_min { &[0.25, 0.25][..] } else { &[] }
                 );
                 assert!(descriptor.dynamic(&input).is_err());
                 let step = descriptor.dynamic_device(&input).unwrap();
-                assert_eq!(step.layout.blocks, 1);
-                assert!(step.layout.signed_scale);
+                assert_eq!(step.layout.weight_count, rows);
+                assert_eq!(
+                    step.layout.blocks,
+                    if columns == 256 { 1 } else { columns / 32 }
+                );
+                assert_eq!(step.layout.signed_scale, columns == 256);
                 assert_eq!(step.layout.with_bias, has_min);
                 let mut invalid = packed.clone();
                 let last = block_bytes + scale_offset + if has_min { 2 } else { 0 };

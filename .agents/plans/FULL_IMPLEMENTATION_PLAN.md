@@ -174,8 +174,9 @@ runs full CPU diagnostics with BF16 exceptions. Continue
 with independent quality, product eligibility and backend qualification.
 [Resident HIP GGUF](model-execution/evidence/ROCM_RESIDENT_GGUF_2026-12-14.md) serves Qwen3.5
 0.8B Q8_0, mixed Q4_0 and [Q4_K_M](model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md)
-on X2. The [mixed Q2_K/Q3_K diagnostic](model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#mixed-q2_k-and-q3_k)
-also runs there, without a quality claim. Follow the [optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b)
+on X2. The [mixed Q2_K/Q3_K](model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#mixed-q2_k-and-q3_k)
+and [Q1_0/Q2_0](model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#q1_0-and-q2_0)
+diagnostics also run there, without a quality claim. Follow the [optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b)
 for lower-bit mixes and Qwen4-35B-A3B. No automatic lossy conversion; the
 separate kernel campaign remains parked.
 

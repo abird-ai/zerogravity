@@ -33,10 +33,14 @@ pub(crate) const COMPOSITE_NONFINITE: u32 = 8;
 /// caller's existing physical reservation/retention and completion receipts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ActivationLayout {
+    pub(super) kind: StoredTensorEncoding,
     pub columns: usize,
     pub rows: usize,
     pub block_width: usize,
     pub blocks: usize,
+    /// Static scales count weight blocks, not 32-code activation groups.
+    pub weight_count: usize,
+    /// Zero when the dot consumes both sets of scales directly.
     pub composite_count: usize,
     pub signed_scale: bool,
     /// Second composite per block: Q4_1 offset or affine K minimum factor.
@@ -57,30 +61,13 @@ impl ActivationLayout {
                 unreachable!("quantized source implementation checked")
             }
         };
-        let layout = Self::geometry(columns, rows, signed_scale, factors.with_bias)?;
-        // K kernels address the original tensor in bytes, not just block IDs.
-        if signed_scale && layout.composite_count > u32::MAX as usize / kind.block().1 as usize {
-            return Err(Error::Limit(
-                "packed K weights exceed shader index domain".into(),
-            ));
-        }
-        Ok(layout)
-    }
-
-    pub fn validate(&self) -> Result<()> {
-        if *self != Self::geometry(self.columns, self.rows, self.signed_scale, self.with_bias)? {
-            return Err(Error::Malformed(
-                "device activation layout differs from source geometry".into(),
-            ));
-        }
-        Ok(())
-    }
-
-    fn geometry(columns: usize, rows: usize, signed_scale: bool, with_bias: bool) -> Result<Self> {
+        let with_bias = factors.with_bias;
         let block_width = if signed_scale { 256 } else { 32 };
+        let weight_width = kind.block().0 as usize;
         if rows == 0
             || columns == 0
             || !columns.is_multiple_of(block_width)
+            || !columns.is_multiple_of(weight_width)
             || u32::try_from(rows).is_err()
             || u32::try_from(columns).is_err()
         {
@@ -89,35 +76,62 @@ impl ActivationLayout {
             ));
         }
         let blocks = columns / block_width;
-        let composite_count = rows
-            .checked_mul(blocks)
-            .ok_or_else(|| Error::Limit("device composite scale count overflow".into()))?;
-        if u32::try_from(composite_count).is_err() {
+        let weight_count = rows
+            .checked_mul(columns / weight_width)
+            .ok_or_else(|| Error::Limit("device weight count overflow".into()))?;
+        // K and grouped Q8 kernels address original blocks by byte offset.
+        let grouped = weight_width != block_width;
+        let stride = if signed_scale || grouped {
+            kind.block().1 as usize
+        } else {
+            1
+        };
+        if weight_count > u32::MAX as usize / stride {
             return Err(Error::Limit(
-                "device composite buffer exceeds shader index domain".into(),
+                "packed weights exceed shader index domain".into(),
             ));
         }
+        let composite_count = if grouped { 0 } else { weight_count };
         let offset_count = if with_bias { composite_count } else { 1 };
         let words = blocks
             .checked_mul(PARAMETER_WORDS + 1)
             .and_then(|n| columns.checked_mul(2).and_then(|m| n.checked_add(m)))
             .and_then(|n| n.checked_add(composite_count))
             .and_then(|n| n.checked_add(offset_count))
-            .and_then(|n| n.checked_add(rows))
+            .and_then(|n| n.checked_add(if grouped { 0 } else { rows }))
             .ok_or_else(|| Error::Limit("device activation workspace overflow".into()))?;
         let workspace_bytes = words
             .checked_mul(4)
             .ok_or_else(|| Error::Limit("device activation workspace byte overflow".into()))?;
         Ok(Self {
+            kind,
             columns,
             rows,
             block_width,
             blocks,
+            weight_count,
             composite_count,
             signed_scale,
             with_bias,
             workspace_bytes,
         })
+    }
+
+    pub fn row_status_count(&self) -> usize {
+        if self.composite_count == 0 {
+            0
+        } else {
+            self.rows
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if *self != Self::new(self.kind, self.columns, self.rows)? {
+            return Err(Error::Malformed(
+                "device activation layout differs from source geometry".into(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -680,6 +694,8 @@ mod tests {
             .is_err()
         );
         for scheme in [
+            QuantScheme::Q1_0,
+            QuantScheme::Q2_0,
             QuantScheme::Q2K,
             QuantScheme::Q3K,
             QuantScheme::Q4K,
@@ -688,9 +704,11 @@ mod tests {
         ] {
             let kind = StoredTensorEncoding::Quantized(scheme);
             let rows = u32::MAX as usize / kind.block().1 as usize;
-            assert!(ActivationLayout::new(kind, 256, rows).is_ok());
+            let width = kind.block().0 as usize;
+            assert!(ActivationLayout::new(kind, width, rows).is_ok());
+            assert!(ActivationLayout::new(kind, width - 32, 1).is_err());
             assert!(matches!(
-                ActivationLayout::new(kind, 256, rows + 1),
+                ActivationLayout::new(kind, width, rows + 1),
                 Err(Error::Limit(_))
             ));
         }

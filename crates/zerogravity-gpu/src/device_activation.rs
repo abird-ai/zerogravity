@@ -51,7 +51,7 @@ impl DeviceActivation {
         };
         layout
             .columns
-            .checked_add(layout.composite_count)
+            .checked_add(layout.weight_count)
             .and_then(|n| n.checked_add(bias_words))
             .and_then(|n| n.checked_mul(4))
             .ok_or_else(|| Error::Limit("device activation upload byte overflow".into()))
@@ -63,7 +63,7 @@ impl DeviceActivation {
         layout.validate()?;
         layout
             .blocks
-            .checked_add(layout.rows)
+            .checked_add(layout.row_status_count())
             .and_then(|n| n.checked_mul(4))
             .ok_or_else(|| Error::Limit("device activation status byte overflow".into()))
     }
@@ -80,7 +80,7 @@ impl DeviceActivation {
         layout.validate()?;
         if input.len() != layout.columns
             || input.iter().any(|x| !x.is_finite())
-            || weight_scales.len() != layout.composite_count
+            || weight_scales.len() != layout.weight_count
             || biases.len()
                 != if layout.with_bias {
                     layout.composite_count
@@ -106,6 +106,11 @@ impl DeviceActivation {
         biases: &[f32],
     ) -> Result<Self> {
         Self::validate_inputs(layout, input, weight_scales, biases)?;
+        if layout.composite_count == 0 {
+            return Err(Error::Unsupported(
+                "grouped Q8 requires resident bindings".into(),
+            ));
+        }
         crate::quantization::activation_fused::ensure_selected_capability(client)?;
         // Resolve every checked byte calculation before the first allocation.
         Self::admission_bytes(layout)?;
@@ -157,7 +162,7 @@ impl DeviceActivation {
         ] = workspace;
         let expected = [
             (&input, layout.columns * 4),
-            (&weight_scales, layout.composite_count * 4),
+            (&weight_scales, layout.weight_count * 4),
             (
                 &biases,
                 if layout.with_bias {
@@ -179,7 +184,7 @@ impl DeviceActivation {
                 },
             ),
             (&block_status, layout.blocks * 4),
-            (&row_status, layout.rows * 4),
+            (&row_status, layout.row_status_count() * 4),
         ];
         if expected.iter().any(|(handle, bytes)| {
             handle.service != client.service_id() || handle.size_in_used() < *bytes as u64
@@ -238,17 +243,9 @@ impl DeviceActivation {
         ]
     }
 
-    /// Two cold-bound launches when fused; otherwise seven or five stages.
-    /// No error fallback.
+    /// Prepare activation blocks, then composites only for dots that use them.
     pub fn launch_prepare(&self, client: &Client, layout: &ActivationLayout) -> Result<usize> {
-        if layout.columns != self.layout.columns
-            || layout.rows != self.layout.rows
-            || layout.block_width != self.layout.block_width
-            || layout.blocks != self.layout.blocks
-            || layout.composite_count != self.layout.composite_count
-            || layout.workspace_bytes != self.layout.workspace_bytes
-            || layout.signed_scale != self.layout.signed_scale
-            || layout.with_bias != self.layout.with_bias
+        if *layout != self.layout
             || self
                 .handle_refs()
                 .iter()
@@ -337,6 +334,9 @@ impl DeviceActivation {
                     );
                     dispatches += 1;
                 }
+            }
+            if layout.composite_count == 0 {
+                return Ok(dispatches);
             }
             crate::quantization::activation::composites::launch_unchecked(
                 client,

@@ -33,7 +33,7 @@ CubeCL body. This inventory does not revoke or expand earlier bounded evidence.
 
 | Exact format | Metadata/scalar codec | CPU source projection | CUDA | HIP | Vulkan | Complete model support |
 |---|---|---|---|---|---|---|
-| Q1_0, Q2_0 | 128 / 18, 64 / 18 | Portable and AVX2 × Q8_0; four vs two activation groups | None | None | None | CPU diagnostics |
+| Q1_0, Q2_0 | 128 / 18, 64 / 18 | Portable and AVX2 × Q8_0; four vs two activation groups | None | gfx1151 resident GEMV | None | [Separate Q1_0 and Q2_0 diagnostics](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#q1_0-and-q2_0) |
 | Q2_K, Q3_K | 256 / 84, 110 | Portable and AVX2 × Q8_K; minima vs signed subscales | None | gfx1151 resident GEMV | None | [Mixed Q2_K diagnostic](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#mixed-q2_k-and-q3_k) |
 | IQ1_S, IQ1_M | 256 / 50, 56 | Portable and AVX2 × Q8_K; block vs lane shifts | None | None | None | Mixed CPU diagnostic |
 | IQ2_XXS, IQ2_XS, IQ2_S | 256 / 66, 74, 82 | Portable and AVX2 × Q8_K | None | None | None | Mixed CPU diagnostic |

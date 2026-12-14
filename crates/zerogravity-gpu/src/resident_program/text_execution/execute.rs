@@ -451,8 +451,6 @@ impl Cold {
             #[cfg(all(feature = "cuda-native-qualification", target_os = "linux"))]
             cohort_proposals: None,
             status: self.status.handle(),
-            quant_status: Vec::new(),
-            embedding_status: Vec::new(),
             dispatches,
             fused_dispatches: 0,
         })

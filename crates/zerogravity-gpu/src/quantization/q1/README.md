@@ -1,14 +1,15 @@
 # Q1 GPU operators
 
-The shared Q1 source codecs do not provide a GPU kernel.
-Select and qualify each exact format independently.
+[Q1_0 × Q8_0](../grouped_q8.rs): one 128-code weight scale applied
+after accumulating four independently scaled activation groups.
 
 ## TODO
 
 - [ ] CUDA: implement missing exact variants or qualify the existing shared
   body with actual compiler/ABI/source/profile/geometry and device capability.
-- [ ] HIP: implement missing exact variants or qualify the existing shared
-  body independently; preserve the local gfx90c launch hold.
+- [x] Linux HIP gfx1151: [Q1_0 diagnostic](../../../../../.agents/plans/model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#q1_0-and-q2_0).
+  Resident single-row projections only. No IQ1 or other device grant;
+  retain the gfx90c hold.
 - [ ] Vulkan: implement missing exact variants or qualify the existing shared
   body independently, including shader arithmetic and binding/grid limits.
 - [ ] For each selected path, test authentic source bytes, adversarial codec

@@ -821,9 +821,6 @@ pub(crate) struct ResidentSubmission {
     #[cfg(all(feature = "cuda-native-qualification", target_os = "linux"))]
     pub cohort_proposals: Option<Vec<Vec<(StateVersion, StateBuffers)>>>,
     pub status: Handle,
-    /// Every dynamic-quant status pair, in plan order. Zero is success.
-    pub quant_status: Vec<(Handle, usize, Handle, usize)>,
-    pub embedding_status: Vec<(Handle, usize)>,
     pub dispatches: usize,
     /// Conservative subset: actual native multi-row projection launches.
     pub fused_dispatches: usize,
@@ -1193,10 +1190,11 @@ impl ResidentProgram {
                 {
                     let l = ActivationLayout::new(tensor.kind, tensor.columns, tensor.rows)?;
                     if projected.insert(tensor.name.clone()) {
-                        let factors = bytes(l.composite_count, if l.with_bias { 8 } else { 4 })?;
+                        let factors = bytes(l.weight_count, if l.with_bias { 8 } else { 4 })?;
                         source_bytes = checked_sum([source_bytes, factors])?;
                     }
-                    status_bytes = checked_sum([status_bytes, (l.blocks + l.rows) * 4])?;
+                    status_bytes =
+                        checked_sum([status_bytes, (l.blocks + l.row_status_count()) * 4])?;
                     vec![
                         l.blocks * 16,
                         l.columns * 4,
@@ -1406,21 +1404,17 @@ impl ResidentProgram {
     }
 
     pub(crate) fn ensure_source_capability(client: &Client, plan: &ForwardPlan) -> Result<()> {
-        if !crate::quantization::is_gfx1151(client) {
+        let hw = &client.properties().hardware;
+        if !crate::quantization::is_gfx1151(client)
+            || hw.plane_size_min != 32
+            || hw.plane_size_max != 32
+        {
             for node in plan.nodes() {
                 if let PlanOperation::Project { tensor } = &node.operation
-                    && matches!(
-                        tensor.kind,
-                        StoredTensorEncoding::Quantized(
-                            QuantScheme::Q2K
-                                | QuantScheme::Q3K
-                                | QuantScheme::Q4K
-                                | QuantScheme::Q5K
-                        )
-                    )
+                    && crate::quantization::resident_only(tensor.kind)
                 {
                     return Err(Error::Unsupported(
-                        "resident Q2_K through Q5_K projections require Linux HIP gfx1151".into(),
+                        "packed resident projection requires Linux HIP gfx1151 wave32".into(),
                     ));
                 }
             }
@@ -1590,9 +1584,11 @@ impl ResidentProgram {
                                 block: Some(
                                     allocation.empty(ResidentBufferRole::Status, l.blocks * 4)?,
                                 ),
-                                row: Some(
-                                    allocation.empty(ResidentBufferRole::Status, l.rows * 4)?,
-                                ),
+                                row: if l.composite_count == 0 {
+                                    None
+                                } else {
+                                    Some(allocation.empty(ResidentBufferRole::Status, l.rows * 4)?)
+                                },
                             }
                         } else {
                             NodeStatus {
@@ -1689,7 +1685,12 @@ impl ResidentProgram {
                 legacy.scratch[3].clone(),
                 legacy.scratch[4].clone(),
                 flags.block.as_ref().expect("quant block status").clone(),
-                flags.row.as_ref().expect("quant row status").clone(),
+                // Without composites there is no row status; reuse the no-bias dummy.
+                if layout.composite_count == 0 {
+                    t.biases.clone()
+                } else {
+                    flags.row.as_ref().expect("quant row status").clone()
+                },
             ],
         )
     }
@@ -1833,6 +1834,40 @@ impl ResidentProgram {
             handles.extend(s.row.iter().cloned());
         }
         handles
+    }
+
+    /// Per-node flags are already retained by execution_handles and merged
+    /// into the mandatory status word. Only diagnostics read them separately.
+    pub(crate) fn visit_diagnostic_status(
+        &self,
+        output: ResidentOutput,
+        mut visit: impl FnMut(&Handle, usize) -> Result<()>,
+    ) -> Result<()> {
+        #[allow(irrefutable_let_patterns)] // Builds with only the packed body.
+        let ResidentProgramBody::Legacy(body) = &self.body else {
+            return Ok(());
+        };
+        for (i, node) in output.nodes(&self.plan).iter().enumerate() {
+            let flags = &body.node_status[i];
+            match &node.operation {
+                PlanOperation::Project { tensor } => {
+                    if let Some(l) = body.tensors[&tensor.name].layout {
+                        visit(flags.block.as_ref().expect("quant block status"), l.blocks)?;
+                        if l.composite_count != 0 {
+                            visit(flags.row.as_ref().expect("quant row status"), l.rows)?;
+                        }
+                    }
+                }
+                PlanOperation::Embed { tensor, .. } => {
+                    visit(
+                        flags.block.as_ref().expect("embedding status"),
+                        tensor.columns,
+                    )?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     pub fn handles_for_attempt(&self, bindings: &[StateBinding]) -> Vec<Handle> {
@@ -2403,51 +2438,12 @@ impl ResidentProgram {
                 Some(body.proposals()?)
             }
         };
-        let mut quant_status = Vec::new();
-        let mut embedding_status = Vec::new();
-        for (i, node) in nodes.iter().enumerate() {
-            if self.is_source_window_body() {
-                break;
-            }
-            match &node.operation {
-                PlanOperation::Project { tensor } => {
-                    let legacy = self.legacy()?;
-                    if let Some(l) = legacy.tensors[&tensor.name].layout {
-                        quant_status.push((
-                            self.legacy()?.node_status[i]
-                                .block
-                                .as_ref()
-                                .expect("allocated block status")
-                                .clone(),
-                            l.blocks,
-                            self.legacy()?.node_status[i]
-                                .row
-                                .as_ref()
-                                .expect("allocated row status")
-                                .clone(),
-                            l.rows,
-                        ));
-                    }
-                }
-                PlanOperation::Embed { tensor, .. } => embedding_status.push((
-                    self.legacy()?.node_status[i]
-                        .block
-                        .as_ref()
-                        .expect("allocated embedding status")
-                        .clone(),
-                    tensor.columns,
-                )),
-                _ => {}
-            }
-        }
         Ok(ResidentSubmission {
             logits: logits.map(|v| self.values[v.0 as usize].clone()),
             proposals,
             #[cfg(all(feature = "cuda-native-qualification", target_os = "linux"))]
             cohort_proposals,
             status: self.status.clone(),
-            quant_status,
-            embedding_status,
             dispatches,
             fused_dispatches: {
                 #[cfg(all(feature = "cuda-native-qualification", target_os = "linux"))]
@@ -2775,15 +2771,35 @@ impl ResidentProgram {
                         arg(&self.status, 1),
                         l.blocks,
                     );
-                    crate::resident_bindings::merge_status::launch_unchecked(
-                        client,
-                        grid(l.rows),
-                        threads(),
-                        arg(&dynamic.row_status, l.rows),
-                        arg(&self.status, 1),
-                        l.rows,
-                    );
+                    if l.composite_count != 0 {
+                        crate::resident_bindings::merge_status::launch_unchecked(
+                            client,
+                            grid(l.rows),
+                            threads(),
+                            arg(&dynamic.row_status, l.rows),
+                            arg(&self.status, 1),
+                            l.rows,
+                        );
+                    }
                     match tensor.kind {
+                        StoredTensorEncoding::Quantized(
+                            scheme @ (QuantScheme::Q1_0 | QuantScheme::Q2_0),
+                        ) => crate::quantization::grouped_q8::grouped_q8_gemv::launch_unchecked(
+                            client,
+                            grid(tensor.rows * 8),
+                            threads(),
+                            arg(&t.packed, t.elements),
+                            arg(&t.scales, l.weight_count),
+                            arg(
+                                &dynamic.parameters,
+                                l.blocks * crate::quantization::activation::PARAMETER_WORDS,
+                            ),
+                            arg(&dynamic.codes, l.columns),
+                            arg(&out.handle, tensor.rows),
+                            tensor.columns / tensor.kind.block().0 as usize,
+                            tensor.rows,
+                            scheme == QuantScheme::Q1_0,
+                        ),
                         StoredTensorEncoding::Quantized(
                             zerogravity_core::encoding::QuantScheme::Q4_0,
                         ) => crate::quantization::q4_0::source_q4_q8_gemv::launch_unchecked(
@@ -2880,7 +2896,7 @@ impl ResidentProgram {
                             ));
                         }
                     }
-                    Ok(preparation_dispatches + 3)
+                    Ok(preparation_dispatches + 2 + usize::from(l.composite_count != 0))
                 }
                 PlanOperation::View(view) => {
                     self.copy::<true>(

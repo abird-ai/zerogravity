@@ -1985,13 +1985,9 @@ impl ResidentModel {
         };
         add(&mut cohort, &submitted.status, 1)?;
         if diagnostic {
-            for (block, blocks, row, rows) in &submitted.quant_status {
-                add(&mut cohort, block, *blocks)?;
-                add(&mut cohort, row, *rows)?;
-            }
-            for (handle, n) in &submitted.embedding_status {
-                add(&mut cohort, handle, *n)?;
-            }
+            workspace
+                .program
+                .visit_diagnostic_status(output, |handle, n| add(&mut cohort, handle, n))?;
         }
         let statuses = cohort.len();
         let observe_bf16_text_source_logits = false;

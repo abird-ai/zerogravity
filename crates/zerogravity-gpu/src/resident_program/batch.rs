@@ -685,7 +685,6 @@ impl BatchProgram {
     ) -> Result<ResidentSubmission> {
         let mut dispatches = prefix_dispatches + body.dispatches;
         let fused_dispatches = body.fused_dispatches;
-        let count = output.nodes(&self.inner.plan).len();
         dispatches += self.transport_state(client, bindings, true)?;
         let mut proposals = Vec::new();
         for row in bindings {
@@ -699,39 +698,6 @@ impl BatchProgram {
                 proposals.push((*version, binding.candidate.clone()));
             }
         }
-        let mut quant_status = Vec::new();
-        let mut embedding_status = Vec::new();
-        for (index, node) in self.nodes[..count].iter().enumerate() {
-            match &node.operation {
-                PlanOperation::Project { tensor } => {
-                    if let Some(layout) = self.inner.legacy()?.tensors[&tensor.name].layout {
-                        quant_status.push((
-                            self.inner.legacy()?.node_status[index]
-                                .block
-                                .as_ref()
-                                .expect("quant status")
-                                .clone(),
-                            self.rows * layout.blocks,
-                            self.inner.legacy()?.node_status[index]
-                                .row
-                                .as_ref()
-                                .expect("quant row status")
-                                .clone(),
-                            self.rows * layout.rows,
-                        ));
-                    }
-                }
-                PlanOperation::Embed { tensor, .. } => embedding_status.push((
-                    self.inner.legacy()?.node_status[index]
-                        .block
-                        .as_ref()
-                        .expect("embedding status")
-                        .clone(),
-                    self.rows * tensor.columns,
-                )),
-                _ => {}
-            }
-        }
         Ok(ResidentSubmission {
             logits: self
                 .inner
@@ -743,8 +709,6 @@ impl BatchProgram {
             #[cfg(all(feature = "cuda-native-qualification", target_os = "linux"))]
             cohort_proposals: None,
             status: self.inner.status.clone(),
-            quant_status,
-            embedding_status,
             dispatches,
             fused_dispatches,
         })

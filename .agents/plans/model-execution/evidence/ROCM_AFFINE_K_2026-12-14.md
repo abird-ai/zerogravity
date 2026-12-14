@@ -1,4 +1,4 @@
-# Qwen3.5 0.8B K blocks — resident ROCm, 14 Dec 2026
+# Qwen3.5 0.8B packed projections — resident ROCm, 14 Dec 2026
 
 ## Original Q4_K_M
 
@@ -172,3 +172,49 @@ sidecars and X2 setup as above. Not a published checkpoint or a recommended conv
   283,406,336 bytes VRAM, idle, no KFD clients. Focused release tests,
   tied-source preflight and all 13 private workspace phases passed
   after correcting a CubeCL literal/runtime type mismatch.
+
+## Q1_0 and Q2_0
+
+- Same X2 and [disposable Q8_0 requantization procedure](CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md).
+  Separate GGUFs: 186 projections of the named format, tied Q6_K
+  embedding/head and 133 F32 tensors each. Matched file and sidecars
+  across all arms. Neither file is a published checkpoint.
+- [Grouped GEMV](../../../../crates/zerogravity-gpu/src/quantization/grouped_q8.rs)
+  maps the GGML Q8_0 eight-lane dot schedule to four rows per wave32.
+  Q1_0 scales four 32-code partials before applying the weight scale;
+  Q2_0 pairs the scales and alternates blocks between two FMA chains.
+  llama.cpp 1.1.1 HIP MMVQ instead uses Q8_1, rounds ties away from zero
+  and sums a whole 32-code group before scaling. Not interchangeable.
+- One static scale per 18-byte block; no composite or row status pass.
+  Block flags still merge into the mandatory status word. Individual
+  flag readback is diagnostic only. Capacity 512 with logits: Q1_0
+  380,745,624 bytes; Q2_0 466,273,176. Not peak VRAM. Both passed the
+  short logits/state, replay and cancellation checks above with 4096-token
+  buffers, including diagnostic prefill and ordinary decode.
+
+Same uncached C1 prompts, one warmed request each, all 128 outputs.
+Short at ordinary 512; Everyday and Standard at diagnostic 2304.
+Same-file llama.cpp HIP at 2304 throughout; prefix = common initial IDs.
+
+| Format / prompt | Elapsed s | TTFT s | Interval ms | llama.cpp elapsed s | llama.cpp TTFT s | Prefix |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Q1_0 Short | 12.477 | 5.897 | 51.81 | 0.529 | 0.050 | 15 |
+| Q1_0 Everyday | 43.632 | 38.152 | 43.15 | 0.624 | 0.105 | 112 |
+| Q1_0 Standard | 100.508 | 92.327 | 64.41 | 0.785 | 0.216 | 98 |
+| Q2_0 Short | 8.266 | 4.194 | 32.06 | 0.568 | 0.049 | 0 |
+| Q2_0 Everyday | 53.334 | 47.688 | 44.45 | 0.667 | 0.107 | 0 |
+| Q2_0 Standard | 118.680 | 111.956 | 52.95 | 0.815 | 0.212 | 0 |
+
+- ReferenceV1 CPU vs HIP including controls: 14/14 responses, text hashes
+  and 820/820 IDs exact. Zero cache hits or failed GPU quanta. Standard:
+  10,307,291 forward dispatches over 2,169 steps; TTFT still 92–94%.
+- Q1_0 used only two distinct IDs per prompt, mostly newlines. Q2_0
+  was incoherent. llama.cpp Q2_0 Standard streamed 127 IDs for 128
+  predictions; a nonstreaming repeat returned all 128, matching the
+  stream except for the omitted ID at index 125. Timings are streaming.
+  No quality, matched-output speed or wider product context claim.
+- Tiny Q8_0 healthy and unknown completion controls passed as above.
+  All 11 X2 processes retired individually to 283,406,336 bytes VRAM,
+  idle, no KFD clients. Focused release tests and both real-source
+  preflights passed. All 13 private workspace phases passed on retry
+  after rustc lost an incremental working directory.

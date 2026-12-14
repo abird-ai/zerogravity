@@ -32,9 +32,12 @@ recurrence and device holds remain in force.
   11/11 responses and 690 IDs matched CPU. Logits, observed layers
   and all 42 domains exact at 26 Standard histories. Requantized
   diagnostic only: repetitive output, slow prefill.
+- [x] [Q1_0/Q2_0 × Q8_0 on X2](evidence/ROCM_AFFINE_K_2026-12-14.md#q1_0-and-q2_0):
+  short logits and 42 domains exact; 14 responses and 820 IDs matched
+  CPU through Standard. Execution only: poor output, slow prefill.
 - [ ] [Next ROCm mixes](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  Q1_0/Q2_0 × Q8_0, then IQ and ternary. Keep original checkpoints
-  distinct from disposable execution diagnostics.
+  IQ4_NL and IQ4_XS, then ternary. Keep original checkpoints distinct
+  from disposable execution diagnostics.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.

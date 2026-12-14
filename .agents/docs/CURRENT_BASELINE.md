@@ -29,6 +29,11 @@ Short median 10.594 s; diagnostic Everyday/Standard 56.330/112.616 s.
 All hit the 128-token limit with repetitive output. Same-file llama.cpp
 HIP matched Everyday IDs in 0.695/0.716 s; Standard differed immediately.
 
+[Q1_0 and Q2_0 diagnostics](../plans/model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#q1_0-and-q2_0):
+uncached C1 Standard 2042/128 took 100.508/118.680 s, of which
+92.327/111.956 s to first token. Same-file llama.cpp HIP 0.785/0.815 s.
+Different continuations; neither requantization produced useful text.
+
 ## Dynamic FP8 CPU diagnostic
 
 [Qwen3.5 0.8B W8A8](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md):

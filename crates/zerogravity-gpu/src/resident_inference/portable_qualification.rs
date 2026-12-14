@@ -877,7 +877,8 @@ fn physical_hip_gguf_wide_state() -> Result<()> {
         let key = model.service.physical_key();
         let mut session = model.session().await?;
         let prompt = [1, 7, 11];
-        let read = session.forward(&prompt, false).await?;
+        // Exercise per-node diagnostic status; decode uses only the merged word.
+        let read = session.forward(&prompt, true).await?;
         exact_words(&cpu.prefill_transaction(&prompt)?, &read.logits, "prefill")?;
         let saved = session.snapshot();
         queue_cancel(&model)?;
