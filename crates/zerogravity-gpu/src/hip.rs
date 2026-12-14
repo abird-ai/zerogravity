@@ -12,6 +12,16 @@ mod qualification;
 pub(crate) mod gdn;
 #[cfg(all(feature = "hip-source", feature = "hip", target_os = "linux"))]
 pub(crate) mod ordered_attention;
+
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+pub(crate) fn gfx1151_wave32(client: &cubecl::client::Client, threads: u32) -> bool {
+    let hw = &client.properties().hardware;
+    crate::quantization::is_gfx1151(client)
+        && hw.plane_size_min == 32
+        && hw.plane_size_max == 32
+        && hw.max_units_per_cube >= threads
+}
+
 #[cfg(all(feature = "hip-source", feature = "hip", target_os = "linux"))]
 pub(crate) mod ordered_rows;
 #[cfg(all(feature = "hip-source", target_os = "linux"))]

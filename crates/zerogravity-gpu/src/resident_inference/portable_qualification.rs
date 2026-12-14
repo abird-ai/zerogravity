@@ -952,6 +952,21 @@ fn hip_gguf_state(capacity: usize) -> Result<()> {
                 prefix.dispatches + tail.dispatches,
                 tiled.chunk_bytes
             );
+
+            if capacity == 512 {
+                // Cross the first PV padding boundary inside an eight-row tile.
+                // The decode and replay below check all domains after the switch.
+                let next: Vec<_> = (0..240).map(|i| 71 * i + 19).collect();
+                let (body, last) = next.split_at(next.len() - ROWS);
+                cpu.prefill_chunk_without_logits(body)?;
+                for chunk in body.chunks(4 * ROWS) {
+                    session.prefill_without_logits(chunk, false).await?;
+                }
+                let expected = cpu.prefill_transaction(last)?;
+                let read = session.forward(last, false).await?;
+                assert_eq!(session.binding().frontier(), 259);
+                exact_words(&expected, &read.logits, "PV padding boundary")?;
+            }
         }
         let saved = session.snapshot();
         queue_cancel(&model)?;

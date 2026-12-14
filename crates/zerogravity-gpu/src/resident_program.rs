@@ -778,6 +778,8 @@ struct LegacyProgram {
     projections: Vec<Option<Box<PreparedProjection>>>,
     #[cfg(all(feature = "hip-source", target_os = "linux"))]
     prefill: Option<packed_prefill::Tile>,
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    direct_attention: bool,
     token: Handle,
     exp_tables: Handle,
     trig_tables: Handle,
@@ -1658,6 +1660,8 @@ impl ResidentProgram {
                 projections: Vec::new(),
                 #[cfg(all(feature = "hip-source", target_os = "linux"))]
                 prefill: None,
+                #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                direct_attention: crate::hip::gfx1151_wave32(client, 128),
                 token: allocation.empty(ResidentBufferRole::Parameter, 4)?,
                 exp_tables: allocation.upload(
                     ResidentBufferRole::Source,
@@ -3529,6 +3533,23 @@ impl ResidentProgram {
                     ..
                 } => {
                     let (keys, _) = kv(*version);
+                    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                    if legacy.direct_attention && g.width == 256 {
+                        crate::hip::ordered_attention::OrderedAttention::f32_scores(
+                            client,
+                            *g,
+                            cap,
+                            p.valid_tokens,
+                            *scale,
+                            [
+                                &input(0).handle,
+                                &keys.handle,
+                                &output(0).handle,
+                                &output(1).handle,
+                            ],
+                        )?;
+                        return Ok(1);
+                    }
                     let query = g.query_heads * g.width;
                     let key = cap * g.kv_heads * g.width;
                     let columns = g.query_heads * cap;
@@ -3627,6 +3648,17 @@ impl ResidentProgram {
                     ..
                 } => {
                     let (_, values) = kv(*version);
+                    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                    if legacy.direct_attention && g.width == 256 {
+                        crate::hip::ordered_attention::OrderedAttention::f32_values(
+                            client,
+                            *g,
+                            cap,
+                            p.valid_tokens,
+                            [&input(0).handle, &values.handle, &output(0).handle],
+                        )?;
+                        return Ok(1);
+                    }
                     let probabilities = g.query_heads * cap;
                     let value = cap * g.kv_heads * g.width;
                     let columns = g.query_heads * g.width;

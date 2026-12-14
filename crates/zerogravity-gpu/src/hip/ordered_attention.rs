@@ -13,6 +13,7 @@ use cubecl_core::ir::{
 use cubecl_server::kernel::{
     BufferIOAttr, CubeKernel, KernelDefinition, KernelMetadata, PrecompiledSource,
 };
+use zerogravity_core::accelerator::program::AttentionGeometry;
 use zerogravity_core::{Error, Result};
 
 const SOURCE: &str = concat!(
@@ -65,11 +66,15 @@ pub(crate) enum OrderedAttention {
         rows: usize,
         dimensions: usize,
     },
+    F32Scores,
+    F32Values,
 }
 
 impl OrderedAttention {
     fn entry(self) -> Option<&'static str> {
         match self {
+            Self::F32Scores => Some("zg_f32_scores"),
+            Self::F32Values => Some("zg_f32_values"),
             Self::Scores { keys: 1 } => Some("zg_ordered_scores_1"),
             Self::Scores { keys: 2 } => Some("zg_ordered_scores_2"),
             Self::Scores { keys: 4 } => Some("zg_ordered_scores_4"),
@@ -281,6 +286,62 @@ impl OrderedAttention {
             )),
         );
         Ok(())
+    }
+
+    /// The resident flight owns disjoint full views. Keys are the private
+    /// append result, including its cleared suffix. Keep the raw dot output.
+    pub(crate) unsafe fn f32_scores(
+        client: &Client,
+        g: AttentionGeometry,
+        capacity: usize,
+        valid: usize,
+        scale: f32,
+        [query, keys, dots, scores]: [&Handle; 4],
+    ) -> Result<()> {
+        use BufferIOAttr::*;
+        let groups = f32_groups(g, capacity, valid)?;
+        let words = g.query_heads * capacity;
+        Self::F32Scores.enqueue(
+            client,
+            [capacity / 4, g.query_heads],
+            &[
+                (query, g.query_heads * g.width, ReadOnly),
+                (keys, capacity * g.kv_heads * g.width, ReadOnly),
+                (dots, words, WriteOnly),
+                (scores, words, WriteOnly),
+            ],
+            &[
+                capacity,
+                valid,
+                groups,
+                g.kv_heads,
+                scale.to_bits() as usize,
+            ],
+        )
+    }
+
+    /// Same original flight and private append as QK. Softmax has zeroed
+    /// future probabilities; preflight requires 256-token source padding.
+    pub(crate) unsafe fn f32_values(
+        client: &Client,
+        g: AttentionGeometry,
+        capacity: usize,
+        valid: usize,
+        [probabilities, values, output]: [&Handle; 3],
+    ) -> Result<()> {
+        use BufferIOAttr::*;
+        let groups = f32_groups(g, capacity, valid)?;
+        let padded = valid.next_multiple_of(256);
+        Self::F32Values.enqueue(
+            client,
+            [g.width / 32, g.query_heads],
+            &[
+                (probabilities, g.query_heads * capacity, ReadOnly),
+                (values, capacity * g.kv_heads * g.width, ReadOnly),
+                (output, g.query_heads * g.width, WriteOnly),
+            ],
+            &[capacity, padded, groups, g.kv_heads],
+        )
     }
 
     /// Caller has already validated all complete-call views and the qualified
@@ -687,6 +748,20 @@ fn valid(
         && (rows..=zerogravity_core::numerics::HIP_NATIVE_SOURCE_MAX_CONTEXT).contains(&tokens)
 }
 
+fn f32_groups(g: AttentionGeometry, capacity: usize, valid: usize) -> Result<usize> {
+    if g.width != 256
+        || !(1..=64).contains(&g.query_heads)
+        || g.kv_heads == 0
+        || !g.query_heads.is_multiple_of(g.kv_heads)
+        || !capacity.is_multiple_of(256)
+        || capacity > 4096
+        || !(1..=capacity).contains(&valid)
+    {
+        return Err(Error::State("native FP32 attention geometry".into()));
+    }
+    Ok(g.query_heads / g.kv_heads)
+}
+
 impl OrderedAttention {
     fn uses_packed_pv_source(self) -> bool {
         #[cfg(all(feature = "hip-source", target_os = "linux"))]
@@ -710,6 +785,8 @@ impl KernelMetadata for OrderedAttention {
             source_hash(SOURCE),
             if self.uses_packed_pv_source() {
                 source_hash(include_str!("packed_pv.hip"))
+            } else if matches!(self, Self::F32Scores | Self::F32Values) {
+                source_hash(include_str!("f32_attention.hip"))
             } else {
                 0
             },
@@ -736,6 +813,13 @@ impl CubeKernel for OrderedAttention {
                     include_str!("ordered.hip"),
                     include_str!("ordered_attention.hip"),
                     include_str!("packed_pv.hip")
+                )
+                .into()
+            } else if matches!(self, Self::F32Scores | Self::F32Values) {
+                concat!(
+                    include_str!("ordered.hip"),
+                    include_str!("ordered_attention.hip"),
+                    include_str!("f32_attention.hip")
                 )
                 .into()
             } else {

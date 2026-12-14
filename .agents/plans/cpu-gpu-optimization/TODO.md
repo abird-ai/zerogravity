@@ -77,11 +77,18 @@ arithmetic, admitted buffers, queue and completion ownership.
   selection with BF16 where contracts allow. GGML MMVQ/MMQ Q8_1
   rounding and reductions are not ReferenceV1; require explicit
   arithmetic/state identity and independent qualification before use.
-- [ ] Profile attention, KV staging, GDN, gates and checks on real prompts.
-  Fuse compatible producers and certificates, not ownership. Preserve
-  private state, cancellation and actual completion. Compare warmed
+- [x] [Direct ReferenceV1 QK and PV](../model-execution/evidence/ROCM_GGUF_DIRECT_ATTENTION_2026-12-14.md):
+  read token-major KV without staging on gfx1151. Retain raw dots,
+  masked scores, softmax, certificates and exact PV padding.
+- [ ] Fuse GDN, gates and checks on real prompts. Revisit softmax and
+  KV append separately. Preserve private state, cancellation and
+  completion ownership when fusing certificates. Compare warmed
   Everyday/Standard TTFT, decode, memory and actual delivered IDs with
   the exact route and same-file llama.cpp; report differing continuations.
+  Start with GGML `gated_delta_net.cu` register-resident state columns.
+  Keep the 32-lane ReferenceV1 tree and multiply decay **before** the
+  key dot, unlike its scalar-gate path. vLLM FLA `fused_recurrent.py`
+  scales Q early; preserve our final scale and single-rounding update.
 - [ ] After the foundation, TQ1_0/TQ2_0: reuse GGML Vulkan `types.glsl` and `dequant_funcs.glsl`
   unpacking with the x86 Q8_K lane corrections. llama.cpp 1.1.1 HIP
   lacks these matmul cases; check for CPU fallback in comparisons.

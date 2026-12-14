@@ -45,9 +45,12 @@ recurrence and device holds remain in force.
 - [x] [Causal HIP prefill](evidence/ROCM_GGUF_PREFILL_2026-12-14.md):
   eight consecutive positions, original Q8_0/Q4_K_M, last-row readout.
   Full logits and 42 state domains exact across tiles and split replay.
-- [ ] [Next: profile and fuse](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b)
-  attention/KV staging, recurrence, gates and checks. Recompare with
-  same-file llama.cpp HIP. Keep TQ1_0/TQ2_0 and other formats queued.
+- [x] [Direct HIP attention](evidence/ROCM_GGUF_DIRECT_ATTENTION_2026-12-14.md):
+  QK and PV over the private FP32 planes. Exact logits and 42 state
+  domains through the 256-token padding transition on both originals.
+- [ ] [Next: fuse](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b)
+  recurrence, gates and checks. Keep the remaining softmax and KV
+  append costs visible. TQ1_0/TQ2_0 and other formats stay queued.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.

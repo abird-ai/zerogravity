@@ -8,6 +8,16 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 ## Resident GGUF on X2
 
+[Direct QK and PV](../plans/model-execution/evidence/ROCM_GGUF_DIRECT_ATTENTION_2026-12-14.md):
+original Qwen3.5 0.8B vs tiled `fc7b0169`, uncached C1, 2304 diagnostic
+capacity. Standard elapsed 60.639 → 37.928 s Q4_K_M, 68.700 → 38.694 s
+Q8_0. First text 32.568 / 34.303 s. Same-file llama.cpp HIP took
+0.914 / 1.059 s total; both delivered 128 tokens but the continuations
+differed. One Standard pair per file. Everyday elapsed fell 38.7–42.4%
+and 23.8–36.7% across both run orders. At the ordinary 512-token limit,
+warmed Short elapsed fell 13.8% / 7.3%; Q8_0 cold warmup rose 3.9 s.
+All 1,052 generated IDs matched the control, including warmups.
+
 [Causal eight-position prefill](../plans/model-execution/evidence/ROCM_GGUF_PREFILL_2026-12-14.md):
 Qwen3.5 0.8B vs `b9c0e0b9`, uncached C1, 2304 diagnostic capacity.
 Standard elapsed 92.770 → 61.842 s Q4_K_M, 96.976 → 67.712 s Q8_0;

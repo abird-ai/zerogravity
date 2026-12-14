@@ -41,12 +41,7 @@ pub(crate) enum Dot {
 
 impl Dot {
     pub(crate) fn select(client: &Client, kind: StoredTensorEncoding) -> Option<Self> {
-        let hw = &client.properties().hardware;
-        if !crate::quantization::is_gfx1151(client)
-            || hw.plane_size_min != 32
-            || hw.plane_size_max != 32
-            || hw.max_units_per_cube < THREADS
-        {
+        if !super::gfx1151_wave32(client, THREADS) {
             return None;
         }
         match kind {
