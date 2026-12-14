@@ -5,7 +5,7 @@ use super::{
     state::{StateReservation, extent, zeros},
 };
 use crate::accelerator::GdnCoefficientRegion;
-use zerogravity_cpu::ops::gdn_conv_step;
+use zerogravity_cpu::{ops::gdn_conv_step, source::GgufInput};
 
 struct Pair {
     first: VerifiedProjection,
@@ -28,10 +28,10 @@ impl Pair {
         })
     }
 
-    fn project(&self, rows: &Rows<'_, '_>, input: &[f32]) -> Result<(Vec<f32>, Vec<f32>)> {
-        let mut first = rows.project(&self.first, input)?;
+    fn project(&self, input: &mut GgufInput<'_>) -> Result<(Vec<f32>, Vec<f32>)> {
+        let mut first = input.project(&self.first)?;
         let second = match &self.second {
-            Some(weight) => rows.project(weight, input)?,
+            Some(weight) => input.project(weight)?,
             None => first.split_off(self.split),
         };
         Ok((first, second))
@@ -116,7 +116,8 @@ impl Gdn {
         let d = self.gamma.len();
         let keys = c.linear_num_key_heads as usize;
         let heads = self.a.len();
-        let (raw, z) = self.qkv_gate.project(rows, input)?;
+        let mut hidden = rows.input(input);
+        let (raw, z) = self.qkv_gate.project(&mut hidden)?;
         let (history, state) = self.draft.split_at_mut(3 * raw.len());
         let mut mixed = vec![0.; raw.len()];
         gdn_conv_step(&raw, &self.taps, history, &mut mixed)?;
@@ -132,7 +133,8 @@ impl Gdn {
             c.rms_norm_eps / d as f32,
         )?;
         let (q, k) = qk.split_at(d * keys);
-        let (beta, alpha) = self.beta_alpha.project(rows, input)?;
+        let (beta, alpha) = self.beta_alpha.project(&mut hidden)?;
+        drop(hidden);
         // The GGML softplus schedule is explicit here; do not change
         // Qwen3.5 ReferenceV1 or its checkpoint arithmetic.
         let coeff = crate::gdn_coefficients(

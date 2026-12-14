@@ -66,7 +66,8 @@ impl TextSource {
         // head, three PLE norms and taps. Delay banks are recurrent state.
         let resident = (2 * n + 4 + c.ple_conv_kernel_size) * wide;
         // One row at a time: residual, PLE or mixer temporaries, mixed input,
-        // block result, activations and routed intermediates (one expert live).
+        // block result, hidden pack and routed intermediates (one expert
+        // and its down pack live; each pack fits its F32 input allowance).
         let intermediate = c
             .moe_intermediate_size
             .max(c.shared_expert_intermediate_size);
@@ -258,12 +259,14 @@ impl Mixer {
     ) -> Result<(Vec<f32>, Vec<f32>)> {
         let mut x = residual.to_vec();
         normalize(c, &mut x, &self.norm)?;
-        let mut low = rows.project(&self.down, &x)?;
+        let mut input = rows.input(&x);
+        let mut low = input.project(&self.down)?;
         let mut scatter = match &self.inject {
-            Some(matrix) => rows.project(matrix, &x)?,
+            Some(matrix) => input.project(matrix)?,
             // An empty suffix is the final readout, which never scatters.
             None => low.split_off(c.hc_lowrank as usize),
         };
+        drop(input);
         let scale = (c.hc_count as f32).recip();
         for v in &mut low {
             *v = crate::silu(*v * scale);

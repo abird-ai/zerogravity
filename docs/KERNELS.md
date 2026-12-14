@@ -100,6 +100,7 @@ Q8_1 and Q8_K are activation partners. Q4_K_M is a file mix, not a dot type.
 | [Fused block preparation][pack] · 1/2/4/8 inputs | ◑ | ◑ | — | — |
 | [GGUF · packed activation bytes and Q8_K subgroup sums, up to 16 inputs][matrix] | ◑ | — | — | — |
 | [Packed integer dots + sibling activation reuse][rows] | ◕ | — | — | — |
+| [Split GGUF][cpu-input] · reuse input packs across tiles and siblings | — | — | — | ◑† |
 | [SIMD packed dots][simd] · no expanded weight cache | — | — | — | ◕ |
 | Independent input rows per projection | ◑ | ◑ | — | — |
 | [Tiled GGUF matrix multiplication · 16/8 prompt positions][matrix] | ◕ | — | — | — |
@@ -254,6 +255,7 @@ link measurements before raising a rating. Group specializations by operation.
 [gpuq]: ../crates/zerogravity-gpu/src/quantization/
 [pack]: ../crates/zerogravity-gpu/src/quantization/activation_fused.rs
 [rows]: ../crates/zerogravity-gpu/src/hip/packed_rows.hip
+[cpu-input]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gguf-input-reuse
 [simd]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md
 [low]: ../.agents/plans/model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md
 [attention]: ../crates/zerogravity-gpu/src/source_attention/

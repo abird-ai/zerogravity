@@ -85,15 +85,17 @@ impl Experts {
         c: &TextConfig,
         input: &[f32],
     ) -> Result<Vec<f32>> {
+        // Only the gate/up inputs are shared. Each down sees its own SwiGLU.
+        let mut hidden = rows.input(input);
         let selected = route(
-            &rows.project(&self.router, input)?,
+            &hidden.project(&self.router)?,
             c.num_experts_per_tok as usize,
         )?;
         let mut result = vec![0.; input.len()];
         for (expert, weight) in selected {
-            let mut gate = rows.project(&self.gate.select(expert)?, input)?;
+            let mut gate = hidden.project(&self.gate.select(expert)?)?;
             if let Some(up) = &self.up {
-                swiglu(&mut gate, &rows.project(&up.select(expert)?, input)?);
+                swiglu(&mut gate, &hidden.project(&up.select(expert)?)?);
             } else {
                 let width = c.moe_intermediate_size as usize;
                 let (first, second) = gate.split_at_mut(width);
@@ -105,8 +107,9 @@ impl Experts {
                 *dst += v * weight;
             }
         }
-        let mut gate = rows.project(&self.shared_gate, input)?;
-        swiglu(&mut gate, &rows.project(&self.shared_up, input)?);
+        let mut gate = hidden.project(&self.shared_gate)?;
+        swiglu(&mut gate, &hidden.project(&self.shared_up)?);
+        drop(hidden);
         let down = rows.project(&self.shared_down, &gate)?;
         let weight = self.share.project(rows, input)?;
         for (dst, v) in result.iter_mut().zip(down) {

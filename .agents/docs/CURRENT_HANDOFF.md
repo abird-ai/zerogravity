@@ -214,9 +214,12 @@ without counting another token. The raw `greedy` API remains available.
 `NativeTokenizer::from_snapshots` takes a held original lease, split
 weight descriptors, two approved manifest digests and one host budget.
 The existing synthetic generation test covers the full path.
-Next: get quick matched llama.cpp CPU feedback on the approved Qwen3.5
-Q4_K_M and Q8_0 files. Reduce repeated activation preparation and tile
-copies in shared GGUF projections. Reuse existing checks, not new prompts.
+[CPU GGUF input reuse](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gguf-input-reuse):
+split tiles write into the final result. Qwen4 siblings share compatible
+activation packs. Direct Qwen3.5 matched 24/24 greedy IDs but trailed
+llama.cpp and the previous Rust build. Only Log1p matched every logit.
+Next: vectorize the shared CPU source GDN recurrence, preserving the
+portable F32 order. Recheck state, logits and direct Q4_K_M/Q8_0 costs.
 Genuine Qwen4 weights still require approval; no product route.
 Finish Qwen4 before Flash-Next.
 Focused checks per implementation turn; one extended sweep at end.

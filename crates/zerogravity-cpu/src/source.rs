@@ -1,6 +1,16 @@
 //! CPU access and operations over an immutable source owner.
 
 pub mod fp8;
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+mod gguf;
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+pub use gguf::{GgufInput, project_gguf, project_gguf_matrix, project_gguf_window};
 pub mod projection;
 mod quantization;
 #[cfg(test)]
@@ -192,9 +202,6 @@ impl SourceCpu<'_> {
                 "source matrix byte geometry mismatch".into(),
             ));
         }
-        if !input.iter().all(|v| v.is_finite()) {
-            return Err(Error::Malformed("nonfinite GEMV input".into()));
-        }
         let request = MatVecRegion {
             source_identity: self.source_identity(),
             tensor_name: name,
@@ -205,6 +212,10 @@ impl SourceCpu<'_> {
             activation: input,
         };
         if let Some(provider) = provider {
+            // The CPU fallback validates finiteness during activation preparation.
+            if !input.iter().all(|v| v.is_finite()) {
+                return Err(Error::Malformed("nonfinite GEMV input".into()));
+            }
             if scale.is_some() {
                 return Err(Error::Unsupported(
                     "matvec provider cannot bind GGUF scales".into(),
@@ -242,109 +253,6 @@ pub fn source_reference_embedding(r: EmbeddingRegion<'_>) -> Result<Vec<f32>> {
     Ok(values)
 }
 
-/// Project a native matrix or one expert plane without materializing the
-/// weight. The caller admits result and activation; partial tiles and reads
-/// remain charged to this issuer. Preserve the packed row arithmetic.
-#[cfg(all(
-    feature = "cache",
-    any(target_os = "linux", target_os = "macos", windows)
-))]
-pub fn project_gguf_matrix(
-    source: &zerogravity_artifacts::source_weights::VerifiedTensorSource,
-    matrix: &zerogravity_artifacts::source_weights::VerifiedMatrix,
-    input: &[f32],
-    cancelled: &std::sync::atomic::AtomicBool,
-) -> Result<Vec<f32>> {
-    let projection =
-        zerogravity_artifacts::source_weights::VerifiedProjection::unscaled(matrix.clone())?;
-    project_gguf(source, &projection, input, cancelled)
-}
-
-/// Project paired GGUF operands without ever exposing a standalone weight
-/// window. The caller admits result and activation, as for unscaled matrices.
-#[cfg(all(
-    feature = "cache",
-    any(target_os = "linux", target_os = "macos", windows)
-))]
-pub fn project_gguf(
-    source: &zerogravity_artifacts::source_weights::VerifiedTensorSource,
-    projection: &zerogravity_artifacts::source_weights::VerifiedProjection,
-    input: &[f32],
-    cancelled: &std::sync::atomic::AtomicBool,
-) -> Result<Vec<f32>> {
-    let rows = projection.tile_rows(source)?;
-    let count = projection.rows();
-    if projection.columns() != input.len() || count as u64 > MAX_MATRIX_ROWS {
-        return Err(Error::Malformed("GGUF projection geometry".into()));
-    }
-    let tensor = projection.tensor();
-    let tiled = rows < count;
-    let _tile = tiled
-        .then(|| source.reserve_workspace(rows * size_of::<f32>()))
-        .transpose()?;
-    let mut result = if tiled {
-        Vec::with_capacity(count)
-    } else {
-        Vec::new()
-    };
-    let mut previous = None;
-    for start in (0..count).step_by(rows) {
-        let end = (start + rows).min(count);
-        let window = source.read_projection_rows(projection, start..end, cancelled, previous)?;
-        let (packed_weights, scale) = window.operands();
-        let values = project_rows(
-            MatVecRegion {
-                source_identity: source.source_identity(),
-                tensor_name: &tensor.name,
-                kind: tensor.kind,
-                columns: projection.columns(),
-                rows: end - start,
-                packed_weights,
-                activation: input,
-            },
-            ProjectionContract::Source,
-            scale,
-        )?;
-        if cancelled.load(std::sync::atomic::Ordering::Acquire) {
-            return Err(Error::State("GGUF projection cancelled".into()));
-        }
-        if !tiled {
-            return Ok(values);
-        }
-        result.extend(values);
-        previous = Some(window);
-    }
-    Ok(result)
-}
-
-/// Apply the packed source dot directly to the authenticated row span.
-/// The caller admits output and activation scratch. No provider/cache key
-/// is minted for a subrange or an expert plane.
-#[cfg(all(
-    feature = "cache",
-    any(target_os = "linux", target_os = "macos", windows)
-))]
-pub fn project_gguf_window(
-    window: &zerogravity_artifacts::source_weights::TensorWindow,
-    input: &[f32],
-) -> Result<Vec<f32>> {
-    let matrix = window.matrix();
-    if matrix.axes() != crate::accelerator::program::MatrixAxes::InputOutput {
-        return Err(Error::Unsupported(
-            "expected native GGUF matrix axes".into(),
-        ));
-    }
-    source_reference_projection(MatVecRegion {
-        source_identity: matrix.source_identity(),
-        tensor_name: &matrix.tensor().name,
-        kind: matrix.tensor().kind,
-        columns: matrix.columns(),
-        rows: window.row_range().len(),
-        packed_weights: window.as_slice(),
-        activation: input,
-    })
-}
-
 /// Exact Rust CPU interpretation of a standalone immutable GGUF GEMV region.
 ///
 /// Used both by normal CPU execution and opt-in *physical* accelerator
@@ -362,7 +270,33 @@ pub fn source_reference_projection_with_profile(
     project_rows(region, profile, None)
 }
 
-// Only SourceCpu may supply a scale: from the same immutable GGUF as the row.
+// Scales come only from the same immutable GGUF as the rows.
+fn activation_encoding(
+    kind: StoredTensorEncoding,
+    profile: ProjectionContract,
+    scaled: bool,
+) -> Result<ActivationEncoding> {
+    match (scaled, kind) {
+        (true, StoredTensorEncoding::Quantized(QuantScheme::NvFp4)) => {
+            Ok(ActivationEncoding::GgmlQ8_0)
+        }
+        (true, StoredTensorEncoding::F8E4M3) => {
+            Ok(ActivationEncoding::Scalar(ActivationPrecision::F32))
+        }
+        _ => profile.activation(kind),
+    }
+}
+
+fn checked_row_bytes(region: MatVecRegion<'_>) -> Result<usize> {
+    let layout = PreparedTensorLayout::packed_rows(region.kind, region.columns, region.rows)?;
+    if layout.byte_len()? != region.packed_weights.len() {
+        return Err(Error::Malformed(
+            "source reference projection weight size mismatch".into(),
+        ));
+    }
+    Ok(layout.row_bytes())
+}
+
 fn project_rows(
     region: MatVecRegion<'_>,
     profile: ProjectionContract,
@@ -373,7 +307,6 @@ fn project_rows(
         || region.columns == 0
         || region.activation.len() != region.columns
         || region.tensor_name.is_empty()
-        || !region.activation.iter().all(|v| v.is_finite())
     {
         return Err(Error::Malformed(
             "invalid source reference projection region".into(),
@@ -395,27 +328,24 @@ fn project_rows(
             ));
         }
     }
-    let layout = PreparedTensorLayout::packed_rows(region.kind, region.columns, region.rows)?;
-    let row_bytes = layout.row_bytes();
-    if layout.byte_len()? != region.packed_weights.len() {
-        return Err(Error::Malformed(
-            "source reference projection weight size mismatch".into(),
-        ));
-    }
-    // Prepare source GGML Q8 activation once, not a changed dequantized-F32
-    // diagnostic. All dot_row primitives below are shared with CPU Qwen.
-    let encoding = match (scale, region.kind) {
-        (Some(_), StoredTensorEncoding::Quantized(QuantScheme::NvFp4)) => {
-            ActivationEncoding::GgmlQ8_0
-        }
-        (Some(_), StoredTensorEncoding::F8E4M3) => {
-            ActivationEncoding::Scalar(ActivationPrecision::F32)
-        }
-        _ => profile.activation(region.kind)?,
-    };
+    let row_bytes = checked_row_bytes(region)?;
+    let encoding = activation_encoding(region.kind, profile, scale.is_some())?;
     let activation = QuantizedActivation::prepare(encoding, region.activation)?;
-    let dot = quantization::row_dot(region.kind, region.rows, region.activation, &activation);
-    let mut output = vec![0f32; region.rows];
+    let mut output = vec![0.; region.rows];
+    project_into(region, row_bytes, profile, scale, &activation, &mut output)?;
+    Ok(output)
+}
+
+fn project_into(
+    region: MatVecRegion<'_>,
+    row_bytes: usize,
+    profile: ProjectionContract,
+    scale: Option<&[[u8; 4]]>,
+    activation: &QuantizedActivation,
+    output: &mut [f32],
+) -> Result<()> {
+    debug_assert_eq!(output.len(), region.rows);
+    let dot = quantization::row_dot(region.kind, region.rows, region.activation, activation);
     // Bounded Rayon split: <= MAX_MATRIX_ROWS rows, depth <= 20, no nested
     // Rayon and no per-worker deque growth beyond the splitter.
     crate::runtime::record_generic_rayon();
@@ -449,7 +379,7 @@ fn project_rows(
             region.tensor_name
         )));
     }
-    Ok(output)
+    Ok(())
 }
 
 /// Inner GEMV reference with direct byte decoding, avoiding a full f32 expansion

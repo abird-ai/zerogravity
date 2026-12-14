@@ -34,8 +34,10 @@ impl Ple {
         position: u64,
         history: &mut [f32],
     ) -> Result<()> {
-        let mut key = rows.project(&self.key, embedding)?;
-        let value = rows.project(&self.value, embedding)?;
+        let mut input = rows.input(embedding);
+        let mut key = input.project(&self.key)?;
+        let value = input.project(&self.value)?;
+        drop(input);
         let mut query = residual.to_vec();
         normalize(c, &mut key, &self.key_norm)?;
         normalize(c, &mut query, &self.query_norm)?;

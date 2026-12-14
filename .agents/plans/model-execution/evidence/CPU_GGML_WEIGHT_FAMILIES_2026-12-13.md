@@ -49,6 +49,50 @@ checkpoint identity. Log1p computes coefficients on CPU and refuses
 reference-only checkpoints. The original 0.8B/2B release checkpoint
 test passed, including rejection across schedules.
 
+## CPU GGUF input reuse
+
+15 Dec, L5. `GgufInput` borrows one immutable row and issuer. Prepare
+once across authenticated tiles and consecutive siblings with the same
+activation encoding. Drop the previous pack before changing encoding.
+Write each tile into the final output, preserving its original reduction,
+post-dot scales, finite checks and cancellation. No tile result allocation
+or copy. The caller still admits the output and pack. The source admits
+both staging leases.
+
+- [Qwen4](QWEN4_TEXT_SOURCES_2026-12-14.md#transactional-text-traversal):
+  attention, GDN, indexer, stream mixing, PLE and routed/shared gate-up
+  siblings. Each expert down gets its own SwiGLU input. Synthetic replay
+  retained all 272 logit words. One input exercised Q8_0 (60 + 60 + 8
+  rows), scaled NVFP4 and direct F32. No Qwen4 checkpoint or timing.
+- Private focused checks: 10 Qwen4 and 29 CPU source tests passed,
+  including packed and scaled GGML, rollback and release. Strict Clippy
+  and targeted rustfmt passed. Extended sweep deferred.
+
+**Direct Qwen3.5 0.8B**, not the split path. Same two original files,
+four threads per engine, release, raw `The capital of France is` (5 IDs,
+no BOS), 12 free greedy decisions. Median ms over 16 one-token forwards
+including the first, load and sampling excluded. llama.cpp 1.1.1 Haswell
+CPU only, 512 context, F32 KV, no repack or flash attention.
+
+| Original | llama.cpp | ReferenceV1 | Log1p | Exact vectors: ReferenceV1 | Exact vectors: Log1p |
+|---|---:|---:|---:|---:|---:|
+| Q4_K_M | 19.620 | 89.654 | 89.897 | 1/16 | 16/16 |
+| Q8_0 | 28.595 | 103.045 | 105.971 | 12/16 | 16/16 |
+
+Both Rust schedules matched 32/32 top-1 and 24/24 generated IDs.
+Only diagnostic Log1p matched all 7,946,240 logits. No default or
+checkpoint change. Short feedback, not throughput or quality parity.
+
+- Direct ReferenceV1 was slower in both orders. Before → after:
+  Q4_K_M 85.828 → 89.654 ms, Q8_0 98.953 → 103.045 ms. Reverse
+  (after first, shown before → after): 96.959 → 98.969 and
+  102.261 → 109.632 ms. All 7,946,240 before/after logit words exact.
+  The initial llama.cpp medians were 21.720 and 26.683 ms. Recheck
+  the direct loss; no speedup inferred from removed work.
+- Release disassembly shows indirect scalar `fmaf` calls inside both
+  `source_dot_f32` and the recurrent state update. Shared Qwen3.5/Qwen4
+  GDN is a candidate for exact vectorization, not a measured attribution.
+
 ## ReferenceV1 control and speed
 
 Release, four Rayon threads, A/B/B/A portable vs selected Rust.

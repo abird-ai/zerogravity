@@ -5,7 +5,7 @@ use zerogravity_artifacts::{
     codecs::{e4m3fn_to_f32, f16_to_f32, f32_to_f16_rne},
 };
 use zerogravity_core::accelerator::program::MatrixAxes;
-use zerogravity_cpu::source::project_gguf;
+use zerogravity_cpu::source::{GgufInput, project_gguf};
 
 // Shrink a synthetic matrix in place, leaving the next aligned tensor intact.
 fn retag<'a>(part: &'a mut [u8], name: &str, tag: u8) -> &'a mut [u8] {
@@ -284,16 +284,36 @@ fn paired_dots_validate_both_planes_before_publication() {
     let mut block = [0x21; 36];
     block[..4].copy_from_slice(&[0x38, 0x40, 0x44, 0x48]);
     retag(&mut pair[0], name, 40)[..16 * 36].copy_from_slice(&block.repeat(16));
+    // Same activation, three tiles (60 + 60 + 8), then scaled NVFP4.
+    let key = "blk.1.ple_key.weight";
+    let mut q8 = [1; 34];
+    q8[..2].copy_from_slice(&0x3c00u16.to_le_bytes());
+    retag(&mut pair[0], key, 8)[..128 * 68].copy_from_slice(&q8.repeat(256));
     let x: [f32; 64] = std::array::from_fn(|i| [127., 1., 63., 2., 23., 3., 7., 4.][i / 8]);
-    let dot = 1052. + 3260. * f16_to_f32(f32_to_f16_rne(23. / 127.));
+    let d = f16_to_f32(f32_to_f16_rne(23. / 127.));
     let model = bind(&pair).unwrap();
     let source = model.source();
     let p = source.gguf_projection(name).unwrap();
+    let mut input = GgufInput::new(source, &x, &stop);
     assert_eq!(
-        project_gguf(source, &p, &x, &stop).unwrap(),
-        factors.map(|f| dot * f)
+        input
+            .project(&source.gguf_projection(key).unwrap())
+            .unwrap(),
+        [1544. + 1640. * d; 128]
     );
-    drop(p);
+    assert_eq!(
+        input.project(&p).unwrap(),
+        factors.map(|f| (1052. + 3260. * d) * f)
+    );
+    // A direct F32 sibling cannot consume the previous Q8 codes.
+    let dense = source
+        .gguf_projection("blk.0.attn_qkv_gate.weight")
+        .unwrap();
+    assert_eq!(
+        input.project(&dense).unwrap(),
+        project_gguf(source, &dense, &x, &stop).unwrap()
+    );
+    drop((input, dense, p));
     drop(model);
 
     for tag in [40, 43] {

@@ -11,7 +11,7 @@ use zerogravity_artifacts::{
     codecs::dequantize,
     source_weights::{VerifiedProjection, WindowWorkspace},
 };
-use zerogravity_cpu::{ops::top_k_mask, source::project_gguf};
+use zerogravity_cpu::{ops::top_k_mask, source::GgufInput};
 
 /// Compressed keys are append-only. The unfinished group has two sums:
 /// the accepted prefix and the current private attempt.
@@ -198,17 +198,16 @@ impl IndexAttempt<'_> {
         if hidden.len() != index.k.columns() || hidden.iter().any(|v| !v.is_finite()) {
             return Err(Error::Malformed("indexer hidden row".into()));
         }
-        let project = |matrix: &VerifiedProjection| {
-            project_gguf(index.source(), matrix, hidden, self.cancelled)
-        };
-        let key = project(&index.k)?;
+        let mut input = GgufInput::new(index.source(), hidden, self.cancelled);
+        let key = input.project(&index.k)?;
         // No ranking can change a fully visible prefix. Keys are still
         // retained because a future query may be the first sparse one.
         let mut query = if index.groups.sparse(self.next + 1) {
-            project(&index.q)?
+            input.project(&index.q)?
         } else {
             Vec::new()
         };
+        drop(input);
         let selection = index.groups.append(self.next, &key, &mut query)?;
         check_cancelled(self.cancelled)?;
         self.next += 1;

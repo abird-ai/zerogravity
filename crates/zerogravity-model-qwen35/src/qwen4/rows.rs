@@ -2,7 +2,7 @@
 use super::{Error, Result, VerifiedTensorSource};
 use std::sync::atomic::AtomicBool;
 use zerogravity_artifacts::{codecs::dequantize, source_weights::VerifiedProjection};
-use zerogravity_cpu::source::project_gguf;
+use zerogravity_cpu::source::GgufInput;
 
 pub(super) struct Rows<'m, 'a> {
     pub(super) source: &'m VerifiedTensorSource,
@@ -34,7 +34,11 @@ impl Rows<'_, '_> {
         Ok(values)
     }
 
+    pub(super) fn input<'a>(&'a self, values: &'a [f32]) -> GgufInput<'a> {
+        GgufInput::new(self.source, values, self.cancelled)
+    }
+
     pub(super) fn project(&self, matrix: &VerifiedProjection, input: &[f32]) -> Result<Vec<f32>> {
-        project_gguf(self.source, matrix, input, self.cancelled)
+        self.input(input).project(matrix)
     }
 }

@@ -171,6 +171,12 @@ also replayed exactly. Scalar, expert and row-by-expert factors matched
 
 ## Packed GGUF CPU forward
 
+[15 Dec CPU comparison](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gguf-input-reuse):
+Qwen3.5 0.8B ReferenceV1 vs llama.cpp median ms/forward: Q4_K_M
+89.654 vs 19.620, Q8_0 103.045 vs 28.595. All 24 generated IDs
+matched. Direct Rust was slower than the previous build in both orders.
+Split input reuse passed synthetic Qwen4 replay, not timed here.
+
 [External scales](../plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md):
 108,862/108,862 CPU outputs matched GGML on dense NVFP4, F8_E4M3
 and optionally scaled Q8_0. Derived projections, not a scaled model.

@@ -79,8 +79,9 @@ impl Attention {
         let kv_heads = c.num_key_value_heads as usize;
         let head_width = c.head_dim as usize;
         let (rotate, theta_scale) = c.rotary();
+        let mut hidden = rows.input(input);
         let (query, gate) = crate::split_interleaved_query_gate(
-            &rows.project(&self.q, input)?,
+            &hidden.project(&self.q)?,
             query_heads,
             head_width,
         )?;
@@ -90,8 +91,8 @@ impl Attention {
             source_identity,
             operation: "attn_rope",
             query: &norm(&query, &self.q_norm, query_heads)?,
-            key: &norm(&rows.project(&self.k, input)?, &self.k_norm, kv_heads)?,
-            value: &rows.project(&self.v, input)?,
+            key: &norm(&hidden.project(&self.k)?, &self.k_norm, kv_heads)?,
+            value: &hidden.project(&self.v)?,
             query_heads,
             kv_heads,
             head_width,
@@ -99,6 +100,7 @@ impl Attention {
             theta_scale,
             position: self.keys.len(),
         })?;
+        drop(hidden);
         self.keys.push(kv.key.into());
         self.values.push(kv.value.into());
 

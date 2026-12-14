@@ -152,9 +152,12 @@ arithmetic, admitted buffers, queue and completion ownership.
   bounded output, exact raw byte access and independent token counts.
 - [x] [Paired cache snapshots](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#paired-cache-snapshots):
   separate native text and split weight identities through CPU streaming.
-- [ ] Get quick llama.cpp CPU feedback on approved Qwen3.5 originals.
-  Reuse compatible activation preparation across authenticated GGUF tiles
-  and sibling projections; avoid per-tile output allocation and copies.
+- [x] [CPU GGUF input reuse](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gguf-input-reuse):
+  one compatible pack across tiles and siblings. Direct Qwen3.5 is still
+  slower than llama.cpp; no split performance claim.
+- [ ] Vectorize shared CPU source GDN dots and state updates where exact.
+  Preserve the portable reduction and verify logits and private state.
+  Recheck direct Q4_K_M/Q8_0 costs against both prior Rust and llama.cpp.
 - [ ] **Qwen4-35B-A3B text first.**
   Verify actual tensor layouts, token IDs and broader template behavior;
   obtain authorization for new weights. Target [UD-Q4_K_XL, then UD-Q8_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)

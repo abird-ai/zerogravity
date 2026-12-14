@@ -117,9 +117,11 @@ recurrence and device holds remain in force.
 - [x] [Paired cache snapshots](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#paired-cache-snapshots):
   independently approved native files and split GGUF through synthetic
   CPU streaming. No compatibility fallback or product grant.
+- [x] [CPU GGUF input reuse](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gguf-input-reuse):
+  split tiles and Qwen4 siblings share compatible packs. Direct Qwen3.5
+  matched 24/24 greedy IDs but trails llama.cpp and the prior Rust build.
 - [ ] [Next](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  use approved Qwen3.5 files for quick matched llama.cpp CPU feedback.
-  Avoid repeated activation packing and tile output copies in split GEMV.
+  accelerate shared source GDN on CPU without changing F32 state bits.
   Verify genuine directories, model state, continuations and fit separately.
   No new weights without approval.
   Consolidate extended checks and benchmarks at end.
