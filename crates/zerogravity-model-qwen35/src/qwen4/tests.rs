@@ -35,15 +35,37 @@ fn string(b: &mut Vec<u8>, s: &str) {
 
 fn parts() -> [Vec<u8>; 2] {
     let mut directory = Vec::new();
-    let mut offset = 0u64;
+    let mut payload = Vec::new();
     let mut total = 1i32;
     let mut tensor = |name: &str, dims: &[u64]| {
         string(&mut directory, name);
         directory.extend((dims.len() as u32).to_le_bytes());
         directory.extend(dims.iter().flat_map(|n| n.to_le_bytes()));
-        directory.extend(0u32.to_le_bytes());
-        directory.extend(offset.to_le_bytes());
-        offset += (dims.iter().product::<u64>() * 4).next_multiple_of(32);
+        let packed_key = name == "blk.2.indexer.k_proj.weight";
+        directory.extend((if packed_key { 8u32 } else { 0 }).to_le_bytes());
+        let offset = payload.len();
+        directory.extend((offset as u64).to_le_bytes());
+        let elements = dims.iter().product::<u64>() as usize;
+        let bytes = if packed_key {
+            elements / 32 * 34
+        } else {
+            elements * 4
+        };
+        payload.resize(offset + bytes.next_multiple_of(32), 0);
+        // Query reads hidden[0], raw key reads hidden[1]. GGUF gamma is
+        // already shifted, unlike the original zero-centred weights.
+        let mut one = |i: usize| {
+            payload[offset + i * 4..offset + i * 4 + 4].copy_from_slice(&1.0f32.to_le_bytes())
+        };
+        match name {
+            "blk.2.indexer.q_proj.weight" => one(0),
+            "blk.2.indexer.k_proj.weight" => {
+                // First Q8_0 block: unit scale and second code = 1.
+                payload[offset..offset + 4].copy_from_slice(&[0, 0x3c, 0, 1]);
+            }
+            "blk.2.indexer.q_norm.weight" | "blk.2.indexer.k_norm.weight" => (0..8).for_each(one),
+            _ => {}
+        }
         total += 1;
     };
     for (role, dims) in [
@@ -198,7 +220,8 @@ fn parts() -> [Vec<u8>; 2] {
     string(&mut a, "qwen4exp");
     a.extend(kv);
     a.extend(directory);
-    a.resize(a.len().next_multiple_of(32) + offset as usize, 0);
+    a.resize(a.len().next_multiple_of(32), 0);
+    a.extend(payload);
     string(&mut b, "per_layer_token_embd.weight");
     b.extend(2u32.to_le_bytes());
     b.extend(32u64.to_le_bytes());
@@ -211,6 +234,72 @@ fn parts() -> [Vec<u8>; 2] {
         b.extend([row; 16]);
     }
     [a, b]
+}
+
+#[cfg(feature = "cpu")]
+fn check_indexer(model: &TextSource) {
+    use std::sync::atomic::Ordering;
+    let cancel = AtomicBool::new(false);
+    assert!(model.indexer(1, 14, &cancel).is_err());
+    assert!(model.indexer(2, 65, &cancel).is_err());
+    let mut index = model.indexer(2, 14, &cancel).unwrap();
+    assert!(index.source().same_issuer(model.source()));
+    assert_eq!(index.layer(), 2);
+    let mut hidden = [0.; 64];
+    hidden[..2].fill(1.);
+    let mut chunk = index.begin(&cancel);
+    for n in 1..=7 {
+        assert!(chunk.push(&hidden).unwrap().positions().eq(0..n));
+    }
+    chunk.commit().unwrap();
+    let mut bad = hidden;
+    bad[1] = -10.;
+    let mut branch = index.begin(&cancel);
+    for _ in 7..12 {
+        branch.push(&bad).unwrap();
+    }
+    cancel.store(true, Ordering::Release);
+    assert!(branch.commit().is_err());
+    cancel.store(false, Ordering::Release);
+    assert_eq!(index.position(), 7);
+    let mut retry = index.begin(&cancel);
+    retry.push(&bad).unwrap();
+    assert!(retry.push(&[f32::NAN; 64]).is_err());
+    assert!(retry.commit().is_err());
+    assert_eq!(index.position(), 7);
+    let mut retry = index.begin(&cancel);
+    // Three pending +1 keys outweigh this -1. Losing the partial sum
+    // across the split makes group 1 negative and ties the cutoff.
+    let mut last = hidden;
+    last[1] = -1.;
+    assert!(retry.push(&last).unwrap().positions().eq(0..8));
+    for n in 9..=11 {
+        assert!(retry.push(&hidden).unwrap().positions().eq(0..n));
+    }
+    let mask = retry.push(&hidden).unwrap();
+    assert!(mask.positions().eq(0..8));
+    assert!(!mask.cutoff_tied());
+    retry.commit().unwrap();
+    {
+        let mut discarded = index.begin(&cancel);
+        discarded.push(&bad).unwrap();
+    }
+    assert_eq!(index.position(), 12);
+    let mut suffix = index.begin(&cancel);
+    let mask = suffix.push(&hidden).unwrap();
+    assert!(mask.positions().eq((0..8).chain(12..13)));
+    assert!(mask.cutoff_tied());
+    // Group 2 is visible again. Not selected does not mean evicted.
+    assert!(
+        suffix
+            .push(&hidden)
+            .unwrap()
+            .positions()
+            .eq((0..4).chain(8..14))
+    );
+    suffix.commit().unwrap();
+    assert!(index.begin(&cancel).push(&hidden).is_err());
+    assert_eq!(index.position(), 14);
 }
 
 fn hash(bytes: &[u8]) -> String {
@@ -288,6 +377,8 @@ fn authenticated_lookup_is_ordered_and_transactional() {
     assert!(TextSource::bind(source.clone(), wrong.as_bytes(), &hash(wrong.as_bytes())).is_err());
     let model = TextSource::bind(source, CONFIG, &digest).unwrap();
     assert_eq!(model.lookup_layer(), 1);
+    #[cfg(feature = "cpu")]
+    check_indexer(&model);
     let initial = model.initial_history();
     let tokens = [1, 3, 10, 9, 0, 15, 9, 9, 1, 3];
     let cancel = AtomicBool::new(false);

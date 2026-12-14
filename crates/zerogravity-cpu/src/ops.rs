@@ -85,9 +85,35 @@ pub fn top_k(logits: &[f32], k: usize) -> Result<Vec<usize>> {
         "top-k requires finite logits",
     )?;
     let mut rank: Vec<usize> = (0..logits.len()).collect();
-    rank.sort_unstable_by(|&a, &b| logits[b].total_cmp(&logits[a]).then_with(|| a.cmp(&b)));
+    rank.sort_unstable_by(descending(logits));
     rank.truncate(k);
     Ok(rank)
+}
+
+fn descending(logits: &[f32]) -> impl Fn(&usize, &usize) -> std::cmp::Ordering + '_ {
+    |&a, &b| logits[b].total_cmp(&logits[a]).then_with(|| a.cmp(&b))
+}
+
+/// Write the top k indices in original order into `rank[..k]`, using the
+/// same lower-index tiebreak as `top_k`. Report a tie across the cutoff.
+pub fn top_k_mask(logits: &[f32], k: usize, rank: &mut [usize]) -> Result<bool> {
+    check(
+        k > 0 && k <= logits.len() && rank.len() == logits.len(),
+        "top-k mask shape",
+    )?;
+    check(
+        logits.iter().all(|x| x.is_finite()),
+        "nonfinite top-k mask scores",
+    )?;
+    for (i, index) in rank.iter_mut().enumerate() {
+        *index = i;
+    }
+    let (_, last, rest) = rank.select_nth_unstable_by(k - 1, descending(logits));
+    let tied = rest
+        .iter()
+        .any(|&i| logits[i].total_cmp(&logits[*last]).is_eq());
+    rank[..k].sort_unstable();
+    Ok(tied)
 }
 
 pub fn silu(x: f32) -> f32 {

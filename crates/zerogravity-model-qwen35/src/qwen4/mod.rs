@@ -1,6 +1,8 @@
 //! Qwen4 MoE text source and per-layer embedding (PLE), not a generation route.
 //! Keep the original configuration separate from the converted GGUF identity.
 mod config;
+#[cfg(feature = "cpu")]
+mod indexer;
 mod lookup;
 mod tensors;
 #[cfg(test)]
@@ -8,6 +10,8 @@ mod tests;
 
 use crate::{Error, Result};
 pub use config::{LayerType, TextConfig};
+#[cfg(feature = "cpu")]
+pub use indexer::{IndexAttempt, IndexSelection, Indexer};
 pub use lookup::{Lookup, LookupHistory};
 use sha2::{Digest, Sha256};
 use zerogravity_artifacts::{artifact::GgufValue, source_weights::VerifiedTensorSource};

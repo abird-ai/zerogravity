@@ -175,8 +175,12 @@ for unscaled families; no product route or new weight acquisition.
 `qwen4::TextSource` checks the original config and split roles.
 Integer history matches 256/256 diagnostic indices. Grouped gathers
 passed a small Q4_0 family, not genuine weights or staging benchmarks.
-Next: Qwen4-35B-A3B causal indexer before Flash-Next. Check complete
-groups plus visible tail at 2,051/2,052, ties, split and rollback.
+[Causal indexer](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#causal-indexer):
+`TextSource::indexer` stages one contiguous layer. Use
+`IndexSelection::positions` in KV order. Earlier groups win exact
+cutoff ties; PyTorch can differ. No model transaction yet.
+Next: Qwen4-35B-A3B residual streams, PLE convolution and experts
+before Flash-Next. Reuse `project_gguf_window` for native matrix rows.
 Use focused checks per implementation turn; one extended sweep at end.
 A scaled per-layer lookup needs a post-gather multiplier, not a dense
 dot. The unrelated kernel campaign stays parked.

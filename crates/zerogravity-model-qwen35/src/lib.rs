@@ -294,17 +294,7 @@ struct CachedLayer {
 /// higher-precision `math::rms_norm` diagnostic oracle.
 #[cfg(feature = "cpu")]
 pub fn source_rms_normalize(x: &[f32], weight: &[f32], eps: f32) -> Result<Vec<f32>> {
-    if x.len() != weight.len() || x.is_empty() || !eps.is_finite() || eps <= 0.0 {
-        return Err(Error::Malformed(
-            "invalid Qwen RMSNorm source geometry".into(),
-        ));
-    }
-    if !x.iter().all(|v| v.is_finite()) {
-        return Err(Error::Malformed("nonfinite Qwen RMSNorm input".into()));
-    }
-    let sum = x.iter().map(|&v| f64::from(v * v)).sum::<f64>();
-    let mean = (sum / x.len() as f64) as f32;
-    let inv = (mean + eps).sqrt().recip();
+    let inv = source_rms_inverse(x, weight, eps)?;
     let out = x
         .iter()
         .zip(weight)
@@ -315,6 +305,22 @@ pub fn source_rms_normalize(x: &[f32], weight: &[f32], eps: f32) -> Result<Vec<f
     }
     Ok(out)
 }
+
+#[cfg(feature = "cpu")]
+fn source_rms_inverse(x: &[f32], weight: &[f32], eps: f32) -> Result<f32> {
+    if x.len() != weight.len() || x.is_empty() || !eps.is_finite() || eps <= 0.0 {
+        return Err(Error::Malformed(
+            "invalid Qwen RMSNorm source geometry".into(),
+        ));
+    }
+    if !x.iter().all(|v| v.is_finite()) {
+        return Err(Error::Malformed("nonfinite Qwen RMSNorm input".into()));
+    }
+    let sum = x.iter().map(|&v| f64::from(v * v)).sum::<f64>();
+    let mean = (sum / x.len() as f64) as f32;
+    Ok((mean + eps).sqrt().recip())
+}
+
 /// Exact reference for independently rounded RMS-normalized contiguous heads.
 /// This is a repeated source operator, not a new norm reduction that mixes
 /// heads: source numerical order and every head's own FP32 boundaries remain.
@@ -1677,24 +1683,29 @@ pub fn source_rope_kv(region: RopeKvRegion<'_>) -> Result<RopeKvCompleted> {
         key: region.key.to_vec(),
         value: region.value.to_vec(),
     };
-    let half = region.rotate / 2;
     for head in ready
         .query
         .chunks_exact_mut(region.head_width)
         .chain(ready.key.chunks_exact_mut(region.head_width))
     {
-        let mut angle = region.position as f32;
-        for i in 0..half {
-            let (sin, cos) = angle.sin_cos();
-            let a = head[i];
-            let b = head[i + half];
-            head[i] = a.mul_add(cos, -(b * sin));
-            head[i + half] = a.mul_add(sin, b * cos);
-            angle *= region.theta_scale;
-        }
+        source_rope_head(head, region.position, region.rotate, region.theta_scale);
     }
     ready.validate(region)?;
     Ok(ready)
+}
+
+#[cfg(feature = "cpu")]
+fn source_rope_head(head: &mut [f32], position: usize, rotate: usize, theta_scale: f32) {
+    let half = rotate / 2;
+    let mut angle = position as f32;
+    for i in 0..half {
+        let (sin, cos) = angle.sin_cos();
+        let a = head[i];
+        let b = head[i + half];
+        head[i] = a.mul_add(cos, -(b * sin));
+        head[i + half] = a.mul_add(sin, b * cos);
+        angle *= theta_scale;
+    }
 }
 
 /// Plain-text multimodal-RoPE's three axes carry identical token positions.

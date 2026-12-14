@@ -121,6 +121,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | [GGUF · direct FP32 QK and PV][direct] | ● | — | — | — |
 | [GGUF · ordered FP32 softmax and causal masking][ordered] | ◕ | — | — | — |
 | Grouped heads · compact KV, ordered scores / PV | ◕ | ◑ | — | — |
+| [Qwen4 sparse indexer][qsa] · grouped keys and causal selection | — | — | — | ◑† |
 | Direct paged attention · no dense history rebuild | ◑ | ◔ | — | — |
 | [FlashAttention 2 / FlashInfer decode][flash] · optional | — | ○ | — | — |
 | Sliding / shared KV, proportional RoPE, value norm | ○† | ○† | ○† | ◑† |
@@ -204,6 +205,7 @@ link measurements before raising a rating. Group specializations by operation.
 
 [split]: ../.agents/plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md
 [ple]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#source-and-lookup-controls
+[qsa]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#causal-indexer
 [scaled]: ../.agents/plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md
 [hashes]: ../.agents/plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md
 [grids]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md

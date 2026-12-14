@@ -60,6 +60,46 @@ Apache-2.0; check auxiliary assets separately.
   The earlier 13-phase gate covers split windows only. Defer the
   assembled gate and measurements. No real Qwen4 weights or timings.
 
+## Causal indexer
+
+- [Qwen4 QSA](../../../../crates/zerogravity-model-qwen35/src/qwen4/indexer.rs)
+  binds separate GGUF Q/K projections and shifted norm coefficients
+  from the same full-attention trunk layer. One contiguous unpadded
+  text sequence. Average raw K in position order; RMS and rotate at
+  group start. Normalize each Q head and rotate at the current position.
+  Below the first sparse query only K needs projecting.
+- The returned mask lists ascending KV positions, not score order.
+  Every query can revisit any complete group. Always append the visible
+  incomplete group. The private layer reserves pooled keys, partial
+  sums, norms, score/rank buffers and projection scratch before use.
+  Abandoning an attempt keeps the prior frontier and sum. This is
+  not a model-wide commit or a paged KV implementation.
+- [Projected control](../../../../crates/zerogravity-model-qwen35/src/qwen4/indexer/tests.rs):
+  four 128-wide heads, one key head, partial rotary width 64.
+  Installed Transformers 5.20.2 CPU eager indexer with identity QK
+  projection, F32 rows, cached prefix, boolean and additive causal
+  masks. All patterned masks matched from 2,047 through 2,060 visible
+  tokens. At 2,051 keep all 512 groups + 3 tail tokens. At 2,052
+  drop only positions 1,784–1,787; at 2,053 drop 416–419 instead.
+- llama.cpp 1.1.1 GGML Haswell graphs: pooled means, RMS, IMRoPE,
+  lightning indexer and top-k. A separate multiply/add differed by
+  one ULP at 2,053. Haswell uses `vfmadd231ss` after ReLU per head.
+  Matching that schedule gave **4,623/4,623 exact F32 scores** over the
+  nine sparse queries, and identical patterned membership.
+- **Ties differ upstream.** With all-zero Q at 2,052, GGML omitted
+  the group starting at 2,048; PyTorch 2.14 CPU omitted 684. Keep
+  earlier indices on equal scores and expose `cutoff_tied()`. This
+  matched GGML on the nine all-tied controls, not a general tie or
+  model parity claim. vLLM 0.33 AMD `ops/qsa.py` pools across a raw-key
+  ring and divides after summing rectified dots; not the GGML schedule.
+- Synthetic split binding: F32 Q and packed Q8_0 K, private partial
+  and completed groups, cancellation, poisoned and dropped branches,
+  replay and capacity refusal. No published weights, main attention
+  output, general masks, GPU execution or performance result.
+- Private CPU and Qwen library tests: 341 passed, 13 ignored. Four
+  Qwen4 tests reran after strengthening the partial-sum regression.
+  Strict Clippy and formatting passed. Assembled sweep deferred.
+
 ## Text semantics to verify
 
 - [Config][config] and indexed roles agree: width 2,048, four residual

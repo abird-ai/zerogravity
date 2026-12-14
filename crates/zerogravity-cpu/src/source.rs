@@ -242,6 +242,34 @@ pub fn source_reference_embedding(r: EmbeddingRegion<'_>) -> Result<Vec<f32>> {
     Ok(values)
 }
 
+/// Apply the packed source dot directly to the authenticated row span.
+/// The caller admits output and activation scratch. No provider/cache key
+/// is minted for a subrange or an expert plane.
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+pub fn project_gguf_window(
+    window: &zerogravity_artifacts::source_weights::TensorWindow,
+    input: &[f32],
+) -> Result<Vec<f32>> {
+    let matrix = window.matrix();
+    if matrix.axes() != crate::accelerator::program::MatrixAxes::InputOutput {
+        return Err(Error::Unsupported(
+            "expected native GGUF matrix axes".into(),
+        ));
+    }
+    source_reference_projection(MatVecRegion {
+        source_identity: matrix.source_identity(),
+        tensor_name: &matrix.tensor().name,
+        kind: matrix.tensor().kind,
+        columns: matrix.columns(),
+        rows: window.row_range().len(),
+        packed_weights: window.as_slice(),
+        activation: input,
+    })
+}
+
 /// Exact Rust CPU interpretation of a standalone immutable GGUF GEMV region.
 ///
 /// Used both by normal CPU execution and opt-in *physical* accelerator

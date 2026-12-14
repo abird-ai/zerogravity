@@ -72,6 +72,18 @@ pub struct TextConfig {
     mtp_num_hidden_layers: u64,
 }
 
+impl TextConfig {
+    /// Validated text axes use the same position in all three sections.
+    #[cfg(feature = "cpu")]
+    pub(super) fn rotary(&self) -> (usize, f32) {
+        let width = self.rope_parameters.mrope_section.iter().sum::<i32>() as usize * 2;
+        (
+            width,
+            self.rope_parameters.rope_theta.powf(-2.0 / width as f32),
+        )
+    }
+}
+
 pub(super) fn bind(header: &Header<'_>, bytes: &[u8]) -> Result<(TextConfig, usize)> {
     let original: Original = serde_json::from_slice(bytes)
         .map_err(|err| Error::Malformed(format!("Qwen4 original config: {err}")))?;
@@ -210,7 +222,7 @@ pub(super) fn bind(header: &Header<'_>, bytes: &[u8]) -> Result<(TextConfig, usi
         || !rope.rope_theta.is_finite()
         || rope.rope_theta <= 0.0
         || sections.iter().any(|&n| n <= 0)
-        || width > c.head_dim as i64
+        || width > c.head_dim.min(c.indexer_head_dim) as i64
         || c.head_dim as f32 * rope.partial_rotary_factor != width as f32
     {
         return Err(Error::Malformed("Qwen4 rotary geometry".into()));

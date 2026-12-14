@@ -127,7 +127,10 @@ arithmetic, admitted buffers, queue and completion ownership.
   budget. Not a Qwen4 or scaled-source grant.
 - [x] [Qwen4 roles and lookup](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#source-and-lookup-controls):
   typed metadata, integer history and chunk-grouped row gathers on controls.
-- [ ] **Qwen4-35B-A3B text first.** Next: causal grouped indexer.
+- [x] [Causal QSA indexer](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#causal-indexer):
+  CPU grouped keys, causal membership and cutoff ties on controls.
+- [ ] **Qwen4-35B-A3B text first.** Next: residual streams, per-layer
+  convolution and expert routing.
   Verify actual tensor layouts, token IDs and template;
   obtain authorization for new weights. Target [UD-Q4_K_XL, then UD-Q8_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
   for same-file comparisons. Derive geometry, never alias Flash-Next:
