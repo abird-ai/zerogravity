@@ -4,6 +4,8 @@ mod config;
 #[cfg(feature = "cpu")]
 mod indexer;
 mod lookup;
+#[cfg(feature = "cpu")]
+mod residual;
 mod tensors;
 #[cfg(test)]
 mod tests;
@@ -13,6 +15,8 @@ pub use config::{LayerType, TextConfig};
 #[cfg(feature = "cpu")]
 pub use indexer::{IndexAttempt, IndexSelection, Indexer};
 pub use lookup::{Lookup, LookupHistory};
+#[cfg(feature = "cpu")]
+pub use residual::{ResidualAttempt, ResidualStack};
 use sha2::{Digest, Sha256};
 use zerogravity_artifacts::{artifact::GgufValue, source_weights::VerifiedTensorSource};
 
@@ -65,6 +69,15 @@ impl TextSource {
     /// Zero-based, unlike the original config.
     pub fn lookup_layer(&self) -> usize {
         self.config.ple_layer_ids[0] as usize - 1
+    }
+}
+
+#[cfg(feature = "cpu")]
+fn check_cancelled(flag: &std::sync::atomic::AtomicBool) -> Result<()> {
+    if flag.load(std::sync::atomic::Ordering::Acquire) {
+        Err(Error::State("Qwen4 execution cancelled".into()))
+    } else {
+        Ok(())
     }
 }
 

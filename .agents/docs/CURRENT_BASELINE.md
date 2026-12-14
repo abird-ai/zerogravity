@@ -145,7 +145,9 @@ zero retained after drop. No scaled family or model execution grant.
 256 exact Transformer diagnostic addresses and a separate synthetic
 two-part Q4_0 gather. [QSA](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#causal-indexer)
 matched 4,623 GGML Haswell score words on projected controls.
-No Qwen4 checkpoint execution.
+[Residual stack](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#residual-streams-and-experts):
+13 synthetic tokens with attention/GDN substituted. Normalized routing
+matched all eight GGML selected weights separately. No Qwen4 checkpoint execution.
 
 ## Packed GGUF CPU forward
 

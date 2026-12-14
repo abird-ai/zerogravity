@@ -242,6 +242,46 @@ pub fn source_reference_embedding(r: EmbeddingRegion<'_>) -> Result<Vec<f32>> {
     Ok(values)
 }
 
+/// Project a native matrix or one expert plane without materializing the
+/// weight. The caller admits result and activation; partial tiles and reads
+/// remain charged to this issuer. Preserve the packed row arithmetic.
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+pub fn project_gguf_matrix(
+    source: &zerogravity_artifacts::source_weights::VerifiedTensorSource,
+    matrix: &zerogravity_artifacts::source_weights::VerifiedMatrix,
+    input: &[f32],
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<Vec<f32>> {
+    source.require_matrix_binding(matrix)?;
+    if matrix.axes() != crate::accelerator::program::MatrixAxes::InputOutput
+        || matrix.columns() != input.len()
+        || matrix.rows() as u64 > MAX_MATRIX_ROWS
+    {
+        return Err(Error::Malformed("GGUF projection geometry".into()));
+    }
+    // Keep even an unaligned window within the ordinary 32-chunk read cap.
+    let bytes = (16 * source.staging_chunk_bytes()).min(4 << 20);
+    let stride = matrix.tensor().kind.byte_len(matrix.columns() as u64)? as usize;
+    let rows = (bytes / stride).max(1);
+    if rows >= matrix.rows() {
+        let window = source.read_rows_cancellable(matrix, 0..matrix.rows(), cancelled)?;
+        return project_gguf_window(&window, input);
+    }
+    let _tile = source.reserve_workspace(rows * size_of::<f32>())?;
+    let mut result = Vec::with_capacity(matrix.rows());
+    let mut previous = None;
+    for start in (0..matrix.rows()).step_by(rows) {
+        let end = (start + rows).min(matrix.rows());
+        let window = source.read_rows_reusing(matrix, start..end, Some(cancelled), previous)?;
+        result.extend(project_gguf_window(&window, input)?);
+        previous = Some(window);
+    }
+    Ok(result)
+}
+
 /// Apply the packed source dot directly to the authenticated row span.
 /// The caller admits output and activation scratch. No provider/cache key
 /// is minted for a subrange or an expert plane.

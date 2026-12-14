@@ -203,8 +203,9 @@ move host work out of kernel launches without changing device code.
 [Split GGUF windows](model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md)
 authenticate unscaled families without direct materialization.
 [Qwen4 source and lookup](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#source-and-lookup-controls)
-and [causal QSA](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#causal-indexer)
-pass diagnostic controls. Next: residual streams, PLE convolution and MoE.
+plus [causal QSA](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#causal-indexer)
+and [residual streams, PLE and MoE](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#residual-streams-and-experts)
+pass diagnostic controls. Next: text traversal, state and token protocol.
 Do not wait on the full format list. No automatic lossy conversion.
 The separate BF16 campaign remains parked.
 [Optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).

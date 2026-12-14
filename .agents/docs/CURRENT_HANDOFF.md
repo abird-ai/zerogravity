@@ -1,7 +1,7 @@
 # ZeroGravity — current handoff
 
-Updated: 14 December 2026 (Singapore). [HIP launch-time hashing](../plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md)
-removed. Next: explicitly scaled GGML formats.
+Updated: 14 December 2026 (Singapore). Current focus: Qwen4 text
+execution on authenticated split GGUF sources.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -179,8 +179,13 @@ passed a small Q4_0 family, not genuine weights or staging benchmarks.
 `TextSource::indexer` stages one contiguous layer. Use
 `IndexSelection::positions` in KV order. Earlier groups win exact
 cutoff ties; PyTorch can differ. No model transaction yet.
-Next: Qwen4-35B-A3B residual streams, PLE convolution and experts
-before Flash-Next. Reuse `project_gguf_window` for native matrix rows.
+[Residual streams and experts](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#residual-streams-and-experts):
+`TextSource::residuals` binds the trunk. `ResidualAttempt::step` takes
+the per-layer attention/GDN operation and returns the gated readout.
+Next: Qwen4-35B-A3B text traversal and token protocol before Flash-Next.
+Wire private GDN, KV and indexer state to the same attempt as PLE;
+check the whole proposal before advancing any domain. Use
+`project_gguf_matrix` for bounded authenticated rows.
 Use focused checks per implementation turn; one extended sweep at end.
 A scaled per-layer lookup needs a post-gather multiplier, not a dense
 dot. The unrelated kernel campaign stays parked.

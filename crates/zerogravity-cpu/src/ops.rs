@@ -6,7 +6,7 @@
 pub mod audio;
 pub mod encoder;
 mod gdn;
-pub use gdn::gdn_conv_step;
+pub use gdn::{gdn_conv_step, gdn_conv_step as causal_conv4_step};
 
 use crate::{Error, Result};
 
@@ -374,6 +374,32 @@ pub fn ggml_source_exp(x: f32) -> f32 {
     } else {
         s2.mul_add(j, s2) * s1
     }
+}
+
+/// Append exp(row - max) and return its GGML Haswell softmax denominator.
+/// The caller validates the input row. Mask-padded attention completes
+/// the final vector with zeros; an unpadded router has a scalar expf tail.
+pub fn ggml_source_exp_sum<const PADDED: bool>(row: &[f32], out: &mut Vec<f32>) -> f64 {
+    let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let mut sum = 0.0;
+    for block in row.chunks(8) {
+        if !PADDED && block.len() < 8 {
+            for &x in block {
+                let value = (x - max).exp();
+                sum += f64::from(value);
+                out.push(value);
+            }
+            break;
+        }
+        let mut e = [0.0; 8];
+        for (dst, &x) in e.iter_mut().zip(block) {
+            *dst = ggml_source_exp(x - max);
+        }
+        let partial = ((e[0] + e[4]) + (e[2] + e[6])) + ((e[1] + e[5]) + (e[3] + e[7]));
+        sum += f64::from(partial);
+        out.extend_from_slice(&e[..block.len()]);
+    }
+    sum
 }
 
 /// Opt-in, model-recipe-specific source-compatible SiLU on f32. This matches

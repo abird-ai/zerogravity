@@ -1,15 +1,15 @@
 //! Causal text QSA, following llama.cpp models/qwen4exp.cpp and GGML's
 //! lightning indexer. A single contiguous, unpadded sequence per layer.
 //! Selected groups restrict this query only; later queries can select them again.
-use super::{Error, LayerType, Result, TextSource, VerifiedTensorSource};
+use super::{Error, LayerType, Result, TextSource, VerifiedTensorSource, check_cancelled};
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use zerogravity_artifacts::{
     codecs::dequantize,
     source_weights::{VerifiedMatrix, WindowWorkspace},
 };
 use zerogravity_core::accelerator::program::MatrixAxes;
-use zerogravity_cpu::{ops::top_k_mask, source::project_gguf_window};
+use zerogravity_cpu::{ops::top_k_mask, source::project_gguf_matrix};
 
 /// Compressed keys are append-only. The unfinished group has two sums:
 /// the accepted prefix and the current private attempt.
@@ -186,11 +186,7 @@ impl IndexAttempt<'_> {
             return Err(Error::Malformed("indexer hidden row".into()));
         }
         let project = |matrix: &VerifiedMatrix| {
-            let window =
-                index
-                    .source()
-                    .read_rows_cancellable(matrix, 0..matrix.rows(), self.cancelled)?;
-            project_gguf_window(&window, hidden)
+            project_gguf_matrix(index.source(), matrix, hidden, self.cancelled)
         };
         let key = project(&index.k)?;
         // No ranking can change a fully visible prefix. Keys are still
@@ -215,14 +211,6 @@ impl IndexAttempt<'_> {
         }
         self.index.position = self.next;
         std::mem::swap(&mut self.index.partial, &mut self.index.groups.sum);
-        Ok(())
-    }
-}
-
-fn check_cancelled(flag: &AtomicBool) -> Result<()> {
-    if flag.load(Ordering::Acquire) {
-        Err(Error::State("Qwen4 indexer cancelled".into()))
-    } else {
         Ok(())
     }
 }

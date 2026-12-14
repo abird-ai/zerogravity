@@ -18,7 +18,7 @@ use crate::session_root::{RootAttempt, RootBinding, SessionAuthority};
 use zerogravity_artifacts::SourceWeights;
 pub use zerogravity_artifacts::artifact;
 #[cfg(feature = "cpu")]
-use zerogravity_cpu::ops::{gdn_conv_step, ggml_source_exp, ggml_source_silu as silu};
+use zerogravity_cpu::ops::{gdn_conv_step, ggml_source_exp_sum, ggml_source_silu as silu};
 pub mod config;
 #[cfg(all(feature = "source-binding", target_os = "linux"))]
 pub mod plan;
@@ -1450,7 +1450,7 @@ fn softmax_source_padded(scores: &[f32]) -> Result<Vec<f32>> {
     for block in scores.chunks(8) {
         let mut exponentials = [0.0f32; 8];
         for (i, &value) in block.iter().enumerate() {
-            exponentials[i] = ggml_source_exp(value - max);
+            exponentials[i] = zerogravity_cpu::ops::ggml_source_exp(value - max);
         }
         let reduced = [
             exponentials[0] + exponentials[4],
@@ -1488,18 +1488,8 @@ pub fn source_attention_softmax(
         inverse: Vec::with_capacity(r.heads),
     };
     for row in r.scores.chunks_exact(r.width) {
-        let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let mut sum = 0.0f64;
         let begin = ready.exponentials.len();
-        for block in row.chunks(8) {
-            let mut e = [0.0f32; 8];
-            for (i, &x) in block.iter().enumerate() {
-                e[i] = ggml_source_exp(x - max);
-            }
-            let partial = ((e[0] + e[4]) + (e[2] + e[6])) + ((e[1] + e[5]) + (e[3] + e[7]));
-            sum += f64::from(partial);
-            ready.exponentials.extend_from_slice(&e[..block.len()]);
-        }
+        let sum = ggml_source_exp_sum::<true>(row, &mut ready.exponentials);
         let reciprocal = 1.0f64 / sum;
         let inv = reciprocal as f32;
         ready.sums.push(sum);

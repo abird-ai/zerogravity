@@ -1,0 +1,339 @@
+//! Qwen4 text residual path, following llama.cpp models/qwen4exp.cpp.
+//! The attention/GDN operator is supplied by the traversal. This component
+//! advances only its private PLE state, never the session frontier.
+mod experts;
+mod ple;
+
+use super::{
+    Error, Lookup, LookupHistory, Result, TextConfig, TextSource, VerifiedTensorSource,
+    check_cancelled,
+};
+use experts::Experts;
+use ple::Ple;
+use std::sync::atomic::AtomicBool;
+use zerogravity_artifacts::{
+    codecs::dequantize,
+    source_weights::{GatheredRows, VerifiedMatrix, WindowWorkspace},
+};
+use zerogravity_core::accelerator::program::MatrixAxes;
+use zerogravity_cpu::source::project_gguf_matrix;
+
+pub struct ResidualStack<'m> {
+    model: &'m TextSource,
+    embedding: VerifiedMatrix,
+    layers: Vec<Layer<'m>>,
+    head: Mixer,
+    ple: Ple,
+    history: LookupHistory,
+    committed: Vec<f32>,
+    draft: Vec<f32>,
+    output: Vec<f32>,
+    _workspace: WindowWorkspace,
+}
+
+struct Layer<'m> {
+    attention: Mixer,
+    ffn: Mixer,
+    experts: Experts<'m>,
+}
+
+pub struct ResidualAttempt<'a, 'm> {
+    stack: &'a mut ResidualStack<'m>,
+    cancelled: &'a AtomicBool,
+    embeddings: GatheredRows,
+    lookup: Lookup,
+    row: usize,
+    failed: bool,
+}
+
+struct Rows<'m, 'a> {
+    source: &'m VerifiedTensorSource,
+    cancelled: &'a AtomicBool,
+}
+
+impl Rows<'_, '_> {
+    fn matrix(&self, role: &str) -> Result<VerifiedMatrix> {
+        self.source
+            .matrix(&format!("{role}.weight"), MatrixAxes::InputOutput)
+    }
+
+    // Cold, small scalar operands only. Grouped gamma is already 1 + w in GGUF.
+    fn parameter(&self, role: &str) -> Result<Vec<f32>> {
+        let name = format!("{role}.weight");
+        let info = self.source.tensor_info(&name)?;
+        let param = self.source.dense_parameter(&name, &info.shape)?;
+        let window =
+            self.source
+                .read_parameter_cancellable(&param, 0..param.elements(), self.cancelled)?;
+        let values = dequantize(info.kind, window.as_slice(), param.elements())?;
+        finite(&values)?;
+        Ok(values)
+    }
+
+    fn project(&self, matrix: &VerifiedMatrix, input: &[f32]) -> Result<Vec<f32>> {
+        project_gguf_matrix(self.source, matrix, input, self.cancelled)
+    }
+}
+
+impl TextSource {
+    /// Bind a private, single-sequence stack. Only norms and the short
+    /// convolution stay decoded. Routed weights are read by selected plane.
+    pub fn residuals(&self, cancelled: &AtomicBool) -> Result<ResidualStack<'_>> {
+        check_cancelled(cancelled)?;
+        let c = self.config();
+        if c.ple_conv_kernel_size != 4 {
+            return Err(Error::Unsupported(
+                "Qwen4 PLE requires a four-tap convolution".into(),
+            ));
+        }
+        let n = c.layer_types.len() as u64;
+        let h = c.hidden_size;
+        let wide = h * c.hc_count;
+        let history = wide * (c.ple_conv_kernel_size - 1) * c.ngram_size;
+        // Bound dimensions were checked by config::bind. Two norms/layer,
+        // head, three PLE norms, taps and two independent delay banks.
+        let resident = (2 * n + 4 + c.ple_conv_kernel_size) * wide + 2 * history;
+        // One row at a time: residual, PLE or mixer temporaries, mixed input,
+        // block result, activations and routed intermediates (one expert live).
+        let intermediate = c
+            .moe_intermediate_size
+            .max(c.shared_expert_intermediate_size);
+        let scratch = 6 * wide + 4 * h + 2 * c.hc_lowrank + 4 * intermediate + 4 * c.num_experts;
+        let bytes = (resident + scratch) * 4 + n * size_of::<Layer>() as u64;
+        let workspace = self.source.reserve_operator_buffers(
+            h as usize * 4,
+            usize::try_from(bytes).map_err(|_| Error::Limit("Qwen4 residual workspace".into()))?,
+        )?;
+        let rows = Rows {
+            source: self.source(),
+            cancelled,
+        };
+        let embedding = rows.matrix("token_embd")?;
+        let mut layers = Vec::with_capacity(n as usize);
+        for i in 0..n {
+            layers.push(Layer {
+                attention: Mixer::bind(&rows, &format!("blk.{i}.hc_attn"), true)?,
+                ffn: Mixer::bind(&rows, &format!("blk.{i}.hc_ffn"), true)?,
+                experts: Experts::bind(&rows, i)?,
+            });
+        }
+        let head = Mixer::bind(&rows, "output_hc", false)?;
+        let ple = Ple::bind(&rows, self.lookup_layer())?;
+        check_cancelled(cancelled)?;
+        Ok(ResidualStack {
+            model: self,
+            embedding,
+            layers,
+            head,
+            ple,
+            history: self.initial_history(),
+            committed: vec![0.; history as usize],
+            draft: vec![0.; history as usize],
+            output: vec![0.; h as usize],
+            _workspace: workspace,
+        })
+    }
+}
+
+impl<'m> ResidualStack<'m> {
+    pub fn position(&self) -> u64 {
+        self.history.position()
+    }
+
+    /// Gather token and n-gram rows from the same issuer and token sequence.
+    /// Failed or dropped attempts publish neither token nor convolution history.
+    pub fn begin<'a>(
+        &'a mut self,
+        tokens: &[u32],
+        cancelled: &'a AtomicBool,
+    ) -> Result<ResidualAttempt<'a, 'm>> {
+        let lookup = self.model.lookup(self.history, tokens, cancelled)?;
+        let embeddings = self.model.source.gather_rows(
+            &self.embedding,
+            tokens.len(),
+            tokens.iter().map(|&t| t as usize),
+            cancelled,
+        )?;
+        self.draft.copy_from_slice(&self.committed);
+        Ok(ResidualAttempt {
+            stack: self,
+            cancelled,
+            embeddings,
+            lookup,
+            row: 0,
+            failed: false,
+        })
+    }
+}
+
+impl ResidualAttempt<'_, '_> {
+    /// Process the next token. The caller fills one hidden-width attention or
+    /// GDN result per layer and owns that operator's separate private state.
+    /// Returns the gated head input to the untied output projection.
+    pub fn step(
+        &mut self,
+        mut attention: impl FnMut(usize, &[f32], &mut [f32]) -> Result<()>,
+    ) -> Result<&[f32]> {
+        if self.failed {
+            return Err(Error::State("failed Qwen4 residual proposal".into()));
+        }
+        self.failed = true;
+        check_cancelled(self.cancelled)?;
+        let stack = &mut *self.stack;
+        let c = stack.model.config();
+        let width = c.hidden_size as usize;
+        let range = self.row * width..(self.row + 1) * width;
+        let embedding = self
+            .embeddings
+            .values()
+            .get(range.clone())
+            .ok_or_else(|| Error::State("Qwen4 residual row past end".into()))?;
+        let rows = Rows {
+            source: stack.model.source(),
+            cancelled: self.cancelled,
+        };
+        let mut residual = embedding.repeat(c.hc_count as usize);
+        let position = stack.position() + self.row as u64;
+        for (i, layer) in stack.layers.iter().enumerate() {
+            if i == stack.model.lookup_layer() {
+                stack.ple.apply(
+                    &rows,
+                    c,
+                    &mut residual,
+                    &self.lookup.values()[range.clone()],
+                    position,
+                    &mut stack.draft,
+                )?;
+            }
+            let (input, scatter) = layer.attention.mix(&rows, c, &residual)?;
+            stack.output.fill(f32::NAN);
+            attention(i, &input, &mut stack.output)?;
+            check_cancelled(self.cancelled)?;
+            combine(&mut residual, &stack.output, &scatter)?;
+            let (input, scatter) = layer.ffn.mix(&rows, c, &residual)?;
+            let output = layer.experts.run(&rows, c, &input)?;
+            combine(&mut residual, &output, &scatter)?;
+        }
+        let (head, _) = stack.head.mix(&rows, c, &residual)?;
+        stack.output = head;
+        check_cancelled(self.cancelled)?;
+        self.row += 1;
+        self.failed = false;
+        Ok(&stack.output)
+    }
+
+    /// Accept only a complete chunk. This is not StateRoot publication.
+    pub fn commit(self) -> Result<()> {
+        check_cancelled(self.cancelled)?;
+        let next = self.lookup.next_history();
+        let stack = self.stack;
+        if self.failed || stack.position() + self.row as u64 != next.position() {
+            return Err(Error::State("incomplete Qwen4 residual proposal".into()));
+        }
+        stack.history = next;
+        std::mem::swap(&mut stack.committed, &mut stack.draft);
+        Ok(())
+    }
+}
+
+struct Mixer {
+    norm: Vec<f32>,
+    down: VerifiedMatrix,
+    inject: Option<VerifiedMatrix>,
+    up: VerifiedMatrix,
+}
+
+impl Mixer {
+    fn bind(rows: &Rows<'_, '_>, prefix: &str, scatter: bool) -> Result<Self> {
+        let merged = format!("{prefix}_down_inject");
+        let (down, inject) =
+            if scatter && rows.source.tensor_info(&format!("{merged}.weight")).is_ok() {
+                (rows.matrix(&merged)?, None)
+            } else {
+                (
+                    rows.matrix(&format!("{prefix}_down"))?,
+                    scatter
+                        .then(|| rows.matrix(&format!("{prefix}_inject")))
+                        .transpose()?,
+                )
+            };
+        Ok(Self {
+            norm: rows.parameter(&format!("{prefix}_norm"))?,
+            down,
+            inject,
+            up: rows.matrix(&format!("{prefix}_up"))?,
+        })
+    }
+
+    fn mix(
+        &self,
+        rows: &Rows<'_, '_>,
+        c: &TextConfig,
+        residual: &[f32],
+    ) -> Result<(Vec<f32>, Vec<f32>)> {
+        let mut x = residual.to_vec();
+        normalize(c, &mut x, &self.norm)?;
+        let mut low = rows.project(&self.down, &x)?;
+        let mut scatter = match &self.inject {
+            Some(matrix) => rows.project(matrix, &x)?,
+            // An empty suffix is the final readout, which never scatters.
+            None => low.split_off(c.hc_lowrank as usize),
+        };
+        let scale = (c.hc_count as f32).recip();
+        for v in &mut low {
+            *v = crate::silu(*v * scale);
+        }
+        for v in &mut scatter {
+            *v = 2. * crate::sigmoid(*v * scale);
+        }
+        let gate = rows.project(&self.up, &low)?;
+        let width = c.hidden_size as usize;
+        let mut mixed = vec![0.; width];
+        for (stream, weights) in x.chunks_exact(width).zip(gate.chunks_exact(width)) {
+            for ((dst, &v), &w) in mixed.iter_mut().zip(stream).zip(weights) {
+                *dst += v * crate::sigmoid(w);
+            }
+        }
+        for v in &mut mixed {
+            *v *= scale;
+        }
+        finite(&mixed)?;
+        Ok((mixed, scatter))
+    }
+}
+
+fn combine(residual: &mut [f32], output: &[f32], scatter: &[f32]) -> Result<()> {
+    debug_assert_eq!(residual.len(), output.len() * scatter.len());
+    for (stream, &w) in residual.chunks_exact_mut(output.len()).zip(scatter) {
+        for (v, &x) in stream.iter_mut().zip(output) {
+            *v += w * x;
+        }
+    }
+    finite(residual)
+}
+
+fn normalize(c: &TextConfig, values: &mut [f32], gamma: &[f32]) -> Result<()> {
+    let width = c.hidden_size as usize;
+    debug_assert_eq!(values.len(), gamma.len());
+    for (stream, weights) in values
+        .chunks_exact_mut(width)
+        .zip(gamma.chunks_exact(width))
+    {
+        let inv = crate::source_rms_inverse(stream, weights, c.rms_norm_eps)?;
+        if inv == 0. {
+            return Err(Error::Malformed("Qwen4 stream RMS overflow".into()));
+        }
+        for (v, &w) in stream.iter_mut().zip(weights) {
+            *v = (*v * inv) * w;
+        }
+    }
+    finite(values)
+}
+
+fn finite(values: &[f32]) -> Result<()> {
+    if values.iter().all(|x| x.is_finite()) {
+        Ok(())
+    } else {
+        Err(Error::Malformed("nonfinite Qwen4 residual".into()))
+    }
+}

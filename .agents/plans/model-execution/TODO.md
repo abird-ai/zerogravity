@@ -86,10 +86,13 @@ recurrence and device holds remain in force.
 - [x] [Qwen4 causal indexer](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#causal-indexer):
   grouped state and rollback, 2,051/2,052 boundary, 4,623 exact GGML
   scores. Earlier-index tie policy; PyTorch can differ on ties.
+- [x] [Qwen4 residual streams and experts](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#residual-streams-and-experts):
+  grouped RMS, gated injection and readout, dilated PLE and selected
+  expert planes plus shared gate. Synthetic residual path only.
 - [ ] [Next](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  Qwen4 residual streams, PLE convolution and routed/shared experts;
-  then traversal, attention masks and token protocol. Verify genuine
-  directories separately. No new weights without approval.
+  Qwen4 source-bound traversal, GDN, causal selected KV, all-domain
+  transactions and token protocol. Verify genuine directories separately.
+  No new weights without approval.
   Consolidate extended checks and benchmarks at end.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):

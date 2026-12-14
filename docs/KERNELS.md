@@ -38,6 +38,7 @@ not full-model parity. [Ordinary GPU GGUF][serve] uses a 512-token context.
 | Verified tensor windows · slice, stage, reuse | ◑ | ◑ | ◑ | ◑ |
 | [Split GGUF][split] · verify files and read shard-local rows | — | — | — | ◑† |
 | [Qwen4 per-layer embedding][ple] · integer lookup and grouped reads | — | — | — | ◑† |
+| [Qwen4 PLE][streams] · stream gates and dilated convolution | — | — | — | ◑† |
 | BF16 · gather, widen, pack, transpose | ◑ | ◑ | ○† | ◑† |
 | [GGUF embedding][embed] · Q8_0 / Q6_K row decode | ◑ | ◔ | ◔ | ◑ |
 | Tied embedding / output weights · reuse backing | ◑ | ◑ | ◔ | ◑ |
@@ -145,6 +146,8 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | Compact BF16 FFN · SiLU lookup, multiply, pack | ◕ | ◔ | — | — |
 | [Gemma][gemma] · GELU, layer inputs, scaling, soft cap | ○† | ○† | ○† | ◑† |
 | [MoE][moe] · router, top-k, expert projections, combine | — | — | — | ○† |
+| [Qwen4][streams] · residual mixing, injection and readout | — | — | — | ◑† |
+| [Qwen4 MoE][streams] · selected expert planes and gated shared expert | — | — | — | ◑† |
 
 | Readout | ROCm | CUDA | Vulkan | CPU |
 |---|:---:|:---:|:---:|:---:|
@@ -206,6 +209,7 @@ link measurements before raising a rating. Group specializations by operation.
 [split]: ../.agents/plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md
 [ple]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#source-and-lookup-controls
 [qsa]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#causal-indexer
+[streams]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#residual-streams-and-experts
 [scaled]: ../.agents/plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md
 [hashes]: ../.agents/plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md
 [grids]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md

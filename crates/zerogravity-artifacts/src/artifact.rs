@@ -60,6 +60,7 @@ pub enum GgufValue {
     Skipped,
     U32(u32),
     F32(f32),
+    Bool(bool),
     I32Array(Vec<i32>),
     U64Array(Vec<u64>),
     BoolArray(Vec<bool>),
@@ -564,7 +565,10 @@ impl<R: Read + Seek> GgufReader<'_, R> {
             6 if capture => return Ok(Some(GgufValue::F32(f32::from_bits(self.u32()?)))),
             4..=6 => self.skip(4)?,
             7 => {
-                self.boolean()?;
+                let value = self.boolean()?;
+                if capture {
+                    return Ok(Some(GgufValue::Bool(value)));
+                }
             }
             10..=12 => self.skip(8)?,
             8 => self.skip_string()?,

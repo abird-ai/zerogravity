@@ -100,6 +100,53 @@ Apache-2.0; check auxiliary assets separately.
   Qwen4 tests reran after strengthening the partial-sum regression.
   Strict Clippy and formatting passed. Assembled sweep deferred.
 
+## Residual streams and experts
+
+- [CPU stack](../../../../crates/zerogravity-model-qwen35/src/qwen4/residual.rs)
+  repeats each token embedding over streams. Per-stream RMS uses the
+  converted gamma directly. Scale both low-rank down and injection by
+  1 / stream count before activation. Mean the sigmoid-gated normalized
+  streams; inject the block output with twice the sigmoid per stream.
+  The final head mixes without injection. This follows llama.cpp 1.1.1
+  `qwen4exp.cpp`, not an ordinary final RMS.
+- [PLE](../../../../crates/zerogravity-model-qwen35/src/qwen4/residual/ple.rs):
+  before the configured layer, use rounded products and a double sum,
+  signed square root with a 1e-6 magnitude floor (zero stays zero), then
+  sigmoid. Three independent lanes of the shared four-tap convolution
+  retain normalized gated values at lags 9, 6 and 3. Only the hash
+  resets after EOS. The private chunk advances both histories or neither.
+- [MoE](../../../../crates/zerogravity-model-qwen35/src/qwen4/residual/experts.rs):
+  the original config omits `norm_topk_prob`; Transformers defaults
+  true. Require softmax, unit scale and normalized routing. GGML
+  `build_moe_ffn` ranks full probabilities, divides by the selected
+  sum clamped at 2⁻¹⁴, then accumulates weighted down outputs in rank
+  order. Lower ID wins exact ties here. Add the separately sigmoid-gated
+  shared output last. GGML Haswell `argsort_top_k` graph: 8/8 ranked IDs
+  and normalized F32 weights exact at 256 experts, no cutoff tie.
+- [Synthetic control](../../../../crates/zerogravity-model-qwen35/src/qwen4/tests/streams.rs):
+  three blocks, two streams, hidden width 64, top two of four, shared
+  gate vector and matrix, merged and separate siblings. Two-part GGUF,
+  Q4_0 lookup, F32 operands and final block Q8_0 routed gate/up.
+  Installed Transformers 5.20.2 CPU F32 `GatedResidual`, `PLELayer` and
+  `SparseMoeBlock` with the same synthetic table values and software
+  Q8_0 activation rounding on that projection. Attention/GDN replaced
+  by x / 8 on both sides. Thirteen tokens including repeated EOS:
+  26 active final channels within the preselected 1e-5 absolute bound
+  for this comparison only; 806 other values zero. The earlier all-F32
+  projection control also passed. No relaxation of source-bit checks.
+- Five tokens then eight single steps matched all 832 uninterrupted
+  F32 words. Invalid ID, incomplete proposal, missing block output and
+  cancelled commit left the accepted prefix intact. Reservations returned
+  to baseline and final release to zero. Reject disabled normalization
+  or non-unit router scale. Reads use authenticated row tiles and only
+  selected expert planes, not a decoded model cache. Authenticated
+  staging can include adjacent bytes.
+- Private checks: 424 passed, 13 ignored across artifacts, cache bridge,
+  CPU and Qwen libraries; three binding-only Qwen4 tests also passed.
+  Five Qwen4 tests reran after removing a head copy and checking replay
+  bits. Strict Clippy and formatting passed. No model-wide publication,
+  original weight, GPU or performance claim. Extended sweep pending.
+
 ## Text semantics to verify
 
 - [Config][config] and indexed roles agree: width 2,048, four residual

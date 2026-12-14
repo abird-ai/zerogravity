@@ -56,6 +56,9 @@ pub struct TextConfig {
     pub indexer_kv_heads: u64,
     pub indexer_budget: u64,
     pub indexer_compress_ratio: u64,
+    // Absent in the original; Transformers defaults to normalized top-k.
+    #[serde(default = "normalize_topk")]
+    norm_topk_prob: bool,
     pub num_experts: u64,
     pub num_experts_per_tok: u64,
     pub moe_intermediate_size: u64,
@@ -70,6 +73,10 @@ pub struct TextConfig {
     pub make_ngram_vocab_size_divisible_by: u64,
     #[serde(default)]
     mtp_num_hidden_layers: u64,
+}
+
+fn normalize_topk() -> bool {
+    true
 }
 
 impl TextConfig {
@@ -95,6 +102,19 @@ pub(super) fn bind(header: &Header<'_>, bytes: &[u8]) -> Result<(TextConfig, usi
         || c.attention_bias
         || c.hidden_act != "silu"
         || c.output_gate_type != "sigmoid"
+        || !c.norm_topk_prob
+        || !matches!(
+            header.get("expert_weights_scale"),
+            None | Some(GgufValue::F32(1.0))
+        )
+        || !matches!(
+            header.get("expert_gating_func"),
+            None | Some(GgufValue::U32(1))
+        )
+        || !matches!(
+            header.get("expert_weights_norm"),
+            None | Some(GgufValue::Bool(true))
+        )
         || c.ngram_size != 3
         || c.indexer_kv_heads != 1
     {

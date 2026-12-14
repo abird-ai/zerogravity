@@ -1,4 +1,6 @@
 //! Small unscaled two-part family, including merged and separate siblings.
+#[cfg(feature = "cpu")]
+mod streams;
 use super::*;
 use std::sync::{Arc, atomic::AtomicBool};
 use zerogravity_artifacts::{
@@ -41,16 +43,15 @@ fn parts() -> [Vec<u8>; 2] {
         string(&mut directory, name);
         directory.extend((dims.len() as u32).to_le_bytes());
         directory.extend(dims.iter().flat_map(|n| n.to_le_bytes()));
-        let packed_key = name == "blk.2.indexer.k_proj.weight";
-        directory.extend((if packed_key { 8u32 } else { 0 }).to_le_bytes());
+        let q8 = matches!(
+            name,
+            "blk.2.indexer.k_proj.weight" | "blk.2.ffn_gate_up_exps.weight"
+        );
+        directory.extend((if q8 { 8u32 } else { 0 }).to_le_bytes());
         let offset = payload.len();
         directory.extend((offset as u64).to_le_bytes());
         let elements = dims.iter().product::<u64>() as usize;
-        let bytes = if packed_key {
-            elements / 32 * 34
-        } else {
-            elements * 4
-        };
+        let bytes = if q8 { elements / 32 * 34 } else { elements * 4 };
         payload.resize(offset + bytes.next_multiple_of(32), 0);
         // Query reads hidden[0], raw key reads hidden[1]. GGUF gamma is
         // already shifted, unlike the original zero-centred weights.
@@ -66,6 +67,8 @@ fn parts() -> [Vec<u8>; 2] {
             "blk.2.indexer.q_norm.weight" | "blk.2.indexer.k_norm.weight" => (0..8).for_each(one),
             _ => {}
         }
+        #[cfg(feature = "cpu")]
+        streams::fill(name, &mut payload[offset..offset + bytes]);
         total += 1;
     };
     for (role, dims) in [
@@ -103,14 +106,20 @@ fn parts() -> [Vec<u8>; 2] {
             ("hc_ffn_up", &[8, 128]),
             ("hc_ffn_norm", &[64, 2]),
             ("ffn_gate_inp", &[64, 4]),
-            ("ffn_gate_up_exps", &[64, 32, 4]),
             ("ffn_down_exps", &[16, 64, 4]),
-            ("ffn_gate_inp_shexp", &[64, 1]),
             ("ffn_gate_shexp", &[64, 16]),
             ("ffn_up_shexp", &[64, 16]),
             ("ffn_down_shexp", &[16, 64]),
         ] {
             tensor(&format!("blk.{i}.{role}.weight"), dims);
+        }
+        if i == 1 {
+            tensor("blk.1.ffn_gate_exps.weight", &[64, 16, 4]);
+            tensor("blk.1.ffn_up_exps.weight", &[64, 16, 4]);
+            tensor("blk.1.ffn_gate_inp_shexp.weight", &[64]);
+        } else {
+            tensor(&format!("blk.{i}.ffn_gate_up_exps.weight"), &[64, 32, 4]);
+            tensor(&format!("blk.{i}.ffn_gate_inp_shexp.weight"), &[64, 1]);
         }
         if i < 2 {
             for (role, dims) in [
@@ -167,6 +176,8 @@ fn parts() -> [Vec<u8>; 2] {
         field(key, 4, &n.to_le_bytes());
     }
     field("rope.freq_base", 6, &1e7f32.to_le_bytes());
+    field("expert_weights_norm", 7, &[1]);
+    field("expert_weights_scale", 6, &1.0f32.to_le_bytes());
     field(
         "attention.layer_norm_rms_epsilon",
         6,
@@ -354,7 +365,7 @@ fn open(
 }
 
 #[test]
-fn authenticated_lookup_is_ordered_and_transactional() {
+fn authenticated_text_components_are_ordered_and_transactional() {
     let path = std::env::temp_dir().join(format!("zg-qwen4-{}", std::process::id()));
     std::fs::create_dir(&path).unwrap();
     let store = CacheStore::open(CacheOptions::new(Some(path.join("cache")), 8 << 20)).unwrap();
@@ -375,10 +386,20 @@ fn authenticated_lookup_is_ordered_and_transactional() {
         .unwrap()
         .replace("\"ple_layer_ids\":[2]", "\"ple_layer_ids\":[1]");
     assert!(TextSource::bind(source.clone(), wrong.as_bytes(), &hash(wrong.as_bytes())).is_err());
+    let wrong = std::str::from_utf8(CONFIG).unwrap().replace(
+        "\"num_experts\":4",
+        "\"num_experts\":4,\"norm_topk_prob\":false",
+    );
+    assert!(TextSource::bind(source.clone(), wrong.as_bytes(), &hash(wrong.as_bytes())).is_err());
     let model = TextSource::bind(source, CONFIG, &digest).unwrap();
     assert_eq!(model.lookup_layer(), 1);
     #[cfg(feature = "cpu")]
-    check_indexer(&model);
+    {
+        check_indexer(&model);
+        let baseline = reserved();
+        streams::check(&model);
+        assert_eq!(reserved(), baseline);
+    }
     let initial = model.initial_history();
     let tokens = [1, 3, 10, 9, 0, 15, 9, 9, 1, 3];
     let cancel = AtomicBool::new(false);
@@ -410,6 +431,8 @@ fn authenticated_lookup_is_ordered_and_transactional() {
     drop(full);
     assert_eq!(reserved(), 0);
     for key in [
+        "qwen4exp.expert_weights_norm",
+        "qwen4exp.expert_weights_scale",
         "qwen4exp.ple.layer_multipliers",
         "blk.2.indexer.q_proj.weight",
     ] {
@@ -419,10 +442,11 @@ fn authenticated_lookup_is_ordered_and_transactional() {
             .position(|w| w == key.as_bytes())
             .unwrap()
             + key.len();
-        let (at, replacement) = if key.starts_with("qwen4exp") {
-            (pos + 4, 11) // U64 -> I64, same bytes
-        } else {
-            (pos + 4 + 8, 8) // halve projection rows within the same extent
+        let (at, replacement) = match key {
+            "qwen4exp.expert_weights_norm" => (pos + 4, 0),
+            "qwen4exp.expert_weights_scale" => (pos + 4, 1), // one ULP above unit
+            "qwen4exp.ple.layer_multipliers" => (pos + 4, 11), // U64 -> I64, same bytes
+            _ => (pos + 4 + 8, 8), // halve projection rows within the same extent
         };
         let prior = std::mem::replace(&mut b[at], replacement);
         let source = open(&store, &host, &shards);

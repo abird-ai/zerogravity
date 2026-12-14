@@ -129,8 +129,10 @@ arithmetic, admitted buffers, queue and completion ownership.
   typed metadata, integer history and chunk-grouped row gathers on controls.
 - [x] [Causal QSA indexer](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#causal-indexer):
   CPU grouped keys, causal membership and cutoff ties on controls.
-- [ ] **Qwen4-35B-A3B text first.** Next: residual streams, per-layer
-  convolution and expert routing.
+- [x] [Residual streams and experts](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#residual-streams-and-experts):
+  synthetic CPU stack, dilated PLE, shared and packed routed experts.
+- [ ] **Qwen4-35B-A3B text first.** Next: source-bound traversal,
+  private GDN / attention state, atomic advancement and token protocol.
   Verify actual tensor layouts, token IDs and template;
   obtain authorization for new weights. Target [UD-Q4_K_XL, then UD-Q8_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
   for same-file comparisons. Derive geometry, never alias Flash-Next:
