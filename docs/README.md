@@ -7,7 +7,8 @@ implementation, tests and remaining work are tracked in
 
 ## Read according to your purpose
 
-For everyday use, start with the [CLI and local control guide](CLI.md).
+Start with [model support](MODELS.md), the [CLI and local control guide](CLI.md)
+or [kernels and optimization](KERNELS.md).
 For a Rust client connecting to a running Linux host, see the
 [attached model example](../crates/zerogravity/examples/attached_run.rs). With a
 `ModelReference` serialized by the Rust SDK, run:

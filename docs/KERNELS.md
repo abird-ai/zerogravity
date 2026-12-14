@@ -1,5 +1,7 @@
 # Kernels & optimization
 
+[Models & supported checkpoints](MODELS.md) · [Workload comparisons][baseline]
+
 **Current focus: [GGUF prefill on ROCm][native].** Packed projections share
 activation work, but the model still processes one prompt token at a time.
 On both 2K tests, over 92% of the request elapsed before first text.
