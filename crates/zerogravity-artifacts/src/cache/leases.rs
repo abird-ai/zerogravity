@@ -14,6 +14,7 @@ use std::path::Path;
 /// those pins; legacy roots and the Windows cache do not support reclamation.
 #[derive(Debug)]
 pub struct SnapshotLease {
+    pub(crate) manifest_sha256: String,
     pub(crate) manifest: Manifest,
     pub(crate) files: BTreeMap<String, File>,
 }
@@ -32,6 +33,11 @@ pub struct SnapshotDescriptorLease {
 }
 
 impl SnapshotDescriptorLease {
+    /// Canonical digest checked when opening this manifest, not an upstream trust grant.
+    pub fn manifest_sha256(&self) -> &str {
+        &self.manifest_sha256
+    }
+
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
     }
@@ -44,6 +50,11 @@ impl SnapshotDescriptorLease {
 }
 
 impl SnapshotLease {
+    /// Canonical digest checked when opening this manifest, not an upstream trust grant.
+    pub fn manifest_sha256(&self) -> &str {
+        &self.manifest_sha256
+    }
+
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
     }
@@ -54,12 +65,12 @@ impl SnapshotLease {
             .ok_or_else(|| Error::Malformed("file is absent from snapshot".into()))
     }
 
-    fn entry(&self, logical_path: &str) -> Result<&ManifestEntry> {
-        self.manifest
-            .entries()
-            .iter()
-            .find(|entry| entry.path() == logical_path)
-            .ok_or_else(|| Error::Malformed("file is absent from snapshot manifest".into()))
+    pub fn entry(&self, logical_path: &str) -> Result<&ManifestEntry> {
+        let entries = self.manifest.entries();
+        let index = entries
+            .binary_search_by(|entry| entry.path().cmp(logical_path))
+            .map_err(|_| Error::Malformed("file is absent from snapshot manifest".into()))?;
+        Ok(&entries[index])
     }
 
     /// Retain this lease while hashing and reparsing the actual owned source

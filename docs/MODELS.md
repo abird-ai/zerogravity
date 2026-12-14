@@ -77,7 +77,7 @@ local requantizations, not published checkpoints.
 | Qwen4 · [routed expert scales][routed-q4] | CPU | Three GGML layouts matched by expert ID. Synthetic FP8 and Q8_0 experts preserved all 272 logit words. |
 | Qwen4 · [state admission][state-q4] | CPU | Synthetic split model: reserved 8,192 or 16,387 positions, ran 17 tokens. Tested refusal, retry and release. |
 | Qwen4 · [native text protocol][native-q4] | CPU | Verified vocabulary, raw text and the published single-user high-effort prompt. No general chat or tools. |
-| Qwen4 · [greedy generation][generate-q4] | CPU | Synthetic split weights and byte vocabulary: chunked prefill, [UTF-8 streaming][utf8-q4], both stops, cancellation and retry. No checkpoint run. |
+| Qwen4 · [greedy generation][generate-q4] | CPU | [Separate text and split weight snapshots][pair-q4] (synthetic): chunked prefill, [UTF-8 streaming][utf8-q4], both stops, cancellation and retry. No checkpoint run. |
 | Qwen3.5 0.8B · [low-bit GGUF][low] | CPU, ROCm | Q1_0, Q2_0, mixed Q2_K/Q3_K, IQ4_NL and IQ4_XS. Execution only, not a quality check. |
 | Qwen3.5 0.8B · [ternary GGUF][ternary] | CPU, ROCm | TQ1_0 and TQ2_0 projections with a tied Q6_K embedding and output. Execution only. |
 | Qwen3.5 0.8B · [Q5 GGUF][q5] | CPU, ROCm | Q5_0 and Q5_1 projections, tied Q6_K embedding and output. Execution only. |
@@ -169,6 +169,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [walk]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#transactional-text-traversal
 [native-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-token-protocol
 [state-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-state-admission
+[pair-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#paired-cache-snapshots
 [utf8-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-text-streaming
 [generate-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-cpu-generation
 [scaled]: ../.agents/plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md

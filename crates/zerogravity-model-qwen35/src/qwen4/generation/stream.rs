@@ -38,7 +38,7 @@ impl NativeTokenizer<'_> {
         let limit = || Error::Limit("Qwen4 text output buffer".into());
         let bound = Utf8Carry::output_bound(self.max_token_bytes()).ok_or_else(limit)?;
         let workspace = self
-            .model
+            .model()
             .source()
             .reserve_operator_buffers(bound, size_of::<Utf8Carry>())?;
         let mut text = String::new();

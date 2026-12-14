@@ -431,6 +431,24 @@ Apache-2.0; check auxiliary assets separately.
   core tests plus both byte controls after adding the timing regression.
   Extended sweep deferred. No checkpoint, chat expansion or serving grant.
 
+## Paired cache snapshots
+
+- [NativeTokenizer::from_snapshots](../../../../crates/zerogravity-model-qwen35/src/qwen4/tokenize/snapshots.rs)
+  takes two independently approved manifest digests. Each covers its own
+  revision, paths, roles, lengths and file hashes. Cache verification alone
+  is not approval. No changes to acquisition, canonical loading or serving.
+- Recheck held original files with `read_verified`: config and generation
+  JSON (Config), tokenizer config (Tokenizer), tiktoken.model (Auxiliary).
+  Admit copies before allocation on the split plan's host. Release them
+  after parsing; retain the vocabulary, model and original weight issuer.
+- Existing synthetic generation test: after replacing the rank path, then
+  truncating the original inode and dropping both leases, the loaded model
+  still emitted C3 A9 → é, stop 261. Fresh binding refused mutation,
+  truncation, missing/wrong-role assets, oversize, either wrong identity,
+  cancellation and insufficient staging space. Final host reservation zero.
+- Private Qwen4 CPU/text, text-only and cache bridge tests, strict Clippy
+  and formatting passed. No genuine Qwen4 weights or matched model timing.
+
 ## Retained state admission
 
 - [State reservation](../../../../crates/zerogravity-model-qwen35/src/qwen4/state.rs):

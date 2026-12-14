@@ -49,14 +49,7 @@ fn native_text_stays_bound_from_prompt_to_greedy_bytes() {
             "\"max_position_embeddings\":128",
         );
     let shards = family(43, Some((SCALE, 0.5)), original.as_bytes());
-    let model = TextSource::open(
-        plan(&store, &host, &shards),
-        original.as_bytes(),
-        &hash(original.as_bytes()),
-        &AtomicBool::new(false),
-    )
-    .unwrap();
-    let baseline = reserved();
+    let weight_id = weight_snapshot(&store, &host, &shards);
     let mut ranks = String::new();
     for i in 0..=255u8 {
         ranks.push_str(&format!("{} {i}\r\n", STANDARD.encode([i])));
@@ -75,6 +68,113 @@ fn native_text_stays_bound_from_prompt_to_greedy_bytes() {
     })
     .to_string();
     let generation = r#"{"eos_token_id":[261,259],"pad_token_id":259}"#;
+    let files = [
+        ("config.json", FileRole::Config, original.as_bytes()),
+        ("tiktoken.model", FileRole::Auxiliary, ranks.as_bytes()),
+        (
+            "tokenizer_config.json",
+            FileRole::Tokenizer,
+            config.as_bytes(),
+        ),
+        (
+            "generation_config.json",
+            FileRole::Config,
+            generation.as_bytes(),
+        ),
+    ];
+    let original_id = snapshot(&store, &host, &files);
+    let expected = TextSnapshotIds {
+        original: &original_id,
+        weights: &weight_id,
+    };
+    let weights = store.open_snapshot_descriptors(&weight_id).unwrap();
+    let assets = store.open_snapshot(&original_id).unwrap();
+    let cancel = AtomicBool::new(false);
+    let load = |assets: &_, ids: TextSnapshotIds<'_>, flag: &_| {
+        NativeTokenizer::from_snapshots(assets, &weights, ids, limits(), &host, flag)
+    };
+    let wrong = hash(b"another revision");
+    let bad_original = TextSnapshotIds {
+        original: &wrong,
+        ..expected
+    };
+    let bad_weights = TextSnapshotIds {
+        weights: &wrong,
+        ..expected
+    };
+    assert!(load(&assets, bad_original, &cancel).is_err());
+    assert!(load(&assets, bad_weights, &cancel).is_err());
+    assert!(load(&assets, expected, &AtomicBool::new(true)).is_err());
+    let altered = |files: &[_]| {
+        let id = snapshot(&store, &host, files);
+        let lease = store.open_snapshot(&id).unwrap();
+        let ids = TextSnapshotIds {
+            original: &id,
+            ..expected
+        };
+        load(&lease, ids, &cancel)
+    };
+    let mut bad = files;
+    bad[1].1 = FileRole::Tokenizer;
+    assert!(altered(&bad).is_err());
+    bad[1].0 = "tokenizer-compat/tokenizer.json";
+    assert!(altered(&bad).is_err());
+    let oversized = vec![b' '; crate::config::MAX_CONFIG as usize + 1];
+    bad = files;
+    bad[3].2 = &oversized;
+    assert!(matches!(altered(&bad), Err(Error::Limit(_))));
+    assert_eq!(reserved(), 0);
+    // Leave only the directory budget; copying the original files must compete.
+    use zerogravity_core::resource_arbiter::{AllocationClass, AllocationRequest};
+    let hold = host
+        .arbiter
+        .admit(
+            &host.resource,
+            host.owner.clone(),
+            &[AllocationRequest {
+                kind: AllocationClass::Scratch,
+                bytes: (8 << 30) - limits().max_metadata_bytes,
+            }],
+        )
+        .unwrap();
+    assert!(matches!(
+        load(&assets, expected, &cancel),
+        Err(Error::Resource(_))
+    ));
+    drop(hold);
+    assert_eq!(reserved(), 0);
+
+    let object = path.join("cache/blobs/sha256").join(hash(ranks.as_bytes()));
+    let mut changed = ranks.as_bytes().to_vec();
+    changed[0] ^= 1;
+    std::fs::write(&object, changed).unwrap();
+    assert!(matches!(
+        load(&assets, expected, &cancel),
+        Err(Error::Malformed(_))
+    ));
+    assert_eq!(reserved(), 0);
+    std::fs::write(&object, &ranks).unwrap();
+    #[cfg(unix)]
+    {
+        let name = path
+            .join("cache/snapshots")
+            .join(&original_id)
+            .join("files/tiktoken.model");
+        std::fs::rename(&name, path.join("held")).unwrap();
+        std::fs::write(name, b"replacement").unwrap();
+    }
+    let tok = load(&assets, expected, &cancel).unwrap();
+    assert_eq!(tok.snapshot_ids(), Some(expected));
+    assert_eq!(tok.model().config_sha256(), hash(original.as_bytes()));
+    let retained = reserved();
+    std::fs::write(&object, b"short").unwrap();
+    assert!(matches!(
+        load(&assets, expected, &cancel),
+        Err(Error::Malformed(_))
+    ));
+    assert_eq!(reserved(), retained);
+    drop((assets, weights));
+    let model = tok.model();
     let bind = |config: &str, generation: &str, rank_hash: &str| {
         let cfg_sha = format!("{:x}", Sha256::digest(config));
         let gen_sha = format!("{:x}", Sha256::digest(generation));
@@ -111,10 +211,8 @@ fn native_text_stays_bound_from_prompt_to_greedy_bytes() {
         Err(Error::Resource(_))
     ));
     drop(hold);
-    let tok = bind(&config, generation, &sha).unwrap();
     assert_eq!(tok.max_token_bytes(), "<|endoftext|>".len());
-    let retained = reserved();
-    assert!(retained > baseline);
+    assert_eq!(reserved(), retained);
     let hold = exhaust();
     assert!(matches!(tok.encode("a"), Err(Error::Resource(_))));
     drop(hold);
@@ -154,8 +252,6 @@ fn native_text_stays_bound_from_prompt_to_greedy_bytes() {
     }
     assert_eq!(reserved(), retained);
     drop(tok);
-    assert_eq!(reserved(), baseline);
-    drop(model);
     assert_eq!(reserved(), 0);
     drop(store);
     std::fs::remove_dir_all(path).unwrap();
@@ -177,7 +273,7 @@ fn check_generation(tok: &NativeTokenizer<'_>) {
     use zerogravity_core::task::TextInput;
     let raw = |s: &str| TextInput::Raw(s.into());
     let cancel = AtomicBool::new(false);
-    let source = tok.model.source();
+    let source = tok.model().source();
     // A merged 'ab' reduces the 17 ordinary bytes to 16 prompt tokens.
     let prompt = raw("0123456789abcdefx");
     for (input, n, chunk) in [
@@ -263,7 +359,7 @@ fn check_stream(tok: &NativeTokenizer<'_>) {
     use zerogravity_core::task::{TextInput, Utf8Carry};
     let cancel = AtomicBool::new(false);
     let cancelled = AtomicBool::new(true);
-    let source = tok.model.source();
+    let source = tok.model().source();
     let reserved = || source.workspace_reserved_bytes().unwrap();
     let baseline = reserved();
     let raw = |s: &str| TextInput::Raw(s.into());

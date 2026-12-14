@@ -1,16 +1,22 @@
 //! Native rank-file text protocol. No Python, auto_map, Jinja, or implicit BOS.
 //! Ordinary message bytes never pass through a special-token recognizer.
+mod snapshots;
 use super::{Digest, Error, Result, Sha256, TextSource, check_cancelled};
+use crate::config::MAX_CONFIG;
 use crate::tokenize::bounds::{checked_table, split_compiler_scratch};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use fancy_regex::Regex;
 use serde::Deserialize;
+use snapshots::Binding;
+pub use snapshots::TextSnapshotIds;
 use std::{
     cmp::Reverse,
     collections::{BinaryHeap, HashMap},
     sync::{Arc, Mutex, atomic::AtomicBool},
 };
 use zerogravity_artifacts::source_weights::WindowWorkspace;
+
+const MAX_RANK_BYTES: usize = 16 << 20;
 
 /// Original bytes and an independently approved digest, not the GGUF seal.
 pub struct TokenFile<'a> {
@@ -57,7 +63,7 @@ struct Generation {
 /// The verified vocabulary and its admitted model cannot be paired again
 /// with a different source, even if that model has the same geometry.
 pub struct NativeTokenizer<'m> {
-    pub(super) model: &'m TextSource,
+    binding: Binding<'m>,
     // One user of the shared Split cache growth and VM allowance at a time.
     split: Mutex<Regex>,
     ranks: HashMap<Arc<[u8]>, u32>,
@@ -95,12 +101,34 @@ impl TextSource {
         config: TokenFile<'_>,
         generation: TokenFile<'_>,
     ) -> Result<NativeTokenizer<'_>> {
-        let vocab = self.config.vocab_size;
-        let text_eos = self.config.eos_token_id;
-        let max = crate::config::MAX_CONFIG as usize;
-        let config = config.checked(max)?;
-        let generation = generation.checked(max)?;
-        let data = std::str::from_utf8(ranks_file.checked(16 << 20)?).map_err(|_| invalid())?;
+        NativeTokenizer::build(
+            Binding::Borrowed(self),
+            ranks_file.checked(MAX_RANK_BYTES)?,
+            config.checked(MAX_CONFIG as usize)?,
+            generation.checked(MAX_CONFIG as usize)?,
+            &AtomicBool::new(false),
+        )
+    }
+}
+
+impl<'m> NativeTokenizer<'m> {
+    pub fn model(&self) -> &TextSource {
+        self.binding.model()
+    }
+
+    // Both callers authenticate and bound the original bytes before parsing.
+    fn build(
+        binding: Binding<'m>,
+        ranks_file: &[u8],
+        config: &[u8],
+        generation: &[u8],
+        cancelled: &AtomicBool,
+    ) -> Result<Self> {
+        check_cancelled(cancelled)?;
+        let model = binding.model();
+        let vocab = model.config.vocab_size;
+        let text_eos = model.config.eos_token_id;
+        let data = std::str::from_utf8(ranks_file).map_err(|_| invalid())?;
 
         // Each decoded special needs at least its two JSON fields. Allow
         // both maps and growth, string copies, JSON scratch and one base64
@@ -108,7 +136,7 @@ impl TextSource {
         let build =
             split_compiler_scratch()? + 16 * (config.len() + generation.len()) as u64 + 4096;
         let reserve = |bytes| {
-            self.source.reserve_backend_workspace(
+            model.source.reserve_backend_workspace(
                 usize::try_from(bytes)
                     .map_err(|_| Error::Limit("Qwen4 tokenizer workspace".into()))?,
             )
@@ -141,7 +169,10 @@ impl TextSource {
         let workspace = reserve(retained)?;
         let mut tokens = Vec::with_capacity(count);
         let mut ranks = HashMap::with_capacity(text_eos as usize);
-        for line in data.lines() {
+        for (index, line) in data.lines().enumerate() {
+            if index.is_multiple_of(4096) {
+                check_cancelled(cancelled)?;
+            }
             let (b64, id) = line.split_once(' ').ok_or_else(invalid)?;
             let id: u32 = id.parse().map_err(|_| invalid())?;
             if id as usize != tokens.len() || id >= text_eos || b64.is_empty() || b64.len() > 4096 {
@@ -159,7 +190,10 @@ impl TextSource {
             return Err(invalid());
         }
         let mut specials = HashMap::with_capacity(c.added_tokens_decoder.len());
-        for _ in 0..c.added_tokens_decoder.len() {
+        for index in 0..c.added_tokens_decoder.len() {
+            if index.is_multiple_of(4096) {
+                check_cancelled(cancelled)?;
+            }
             let id = tokens.len() as u32;
             let token = c.added_tokens_decoder.get(&id).ok_or_else(invalid)?;
             if token.content.is_empty() || specials.insert(token.content.as_str(), id).is_some() {
@@ -181,9 +215,11 @@ impl TextSource {
         {
             return Err(invalid());
         }
-        Ok(NativeTokenizer {
-            model: self,
-            split: Mutex::new(Regex::new(&c.pretokenize_regex).map_err(|_| invalid())?),
+        let split = Mutex::new(Regex::new(&c.pretokenize_regex).map_err(|_| invalid())?);
+        check_cancelled(cancelled)?;
+        Ok(Self {
+            binding,
+            split,
             ranks,
             max_token_bytes: tokens.iter().map(|t| t.len()).max().ok_or_else(invalid)?,
             tokens,
@@ -232,7 +268,7 @@ impl NativeTokenizer<'_> {
             } else {
                 0
             };
-        let source = self.model.source();
+        let source = self.model().source();
         let (output, _) = source.reserve_operator_buffers_split(n.max(1) * size_of::<u32>(), 0)?;
         let mut ids = Vec::with_capacity(n);
         let split = self

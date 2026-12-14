@@ -150,8 +150,12 @@ arithmetic, admitted buffers, queue and completion ownership.
   split CPU tiles indexed by original expert ID. No router reweighting.
 - [x] [Native UTF-8 streaming](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-text-streaming):
   bounded output, exact raw byte access and independent token counts.
-- [ ] **Qwen4-35B-A3B text first.** Next: pair an original config and
-  native tokenizer snapshot with a distinct split GGUF family.
+- [x] [Paired cache snapshots](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#paired-cache-snapshots):
+  separate native text and split weight identities through CPU streaming.
+- [ ] Get quick llama.cpp CPU feedback on approved Qwen3.5 originals.
+  Reuse compatible activation preparation across authenticated GGUF tiles
+  and sibling projections; avoid per-tile output allocation and copies.
+- [ ] **Qwen4-35B-A3B text first.**
   Verify actual tensor layouts, token IDs and broader template behavior;
   obtain authorization for new weights. Target [UD-Q4_K_XL, then UD-Q8_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
   for same-file comparisons. Derive geometry, never alias Flash-Next:

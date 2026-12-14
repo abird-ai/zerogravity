@@ -114,10 +114,12 @@ recurrence and device holds remain in force.
 - [x] [Native text streaming](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-text-streaming):
   one admitted buffer, at most three pending bytes. Synthetic split
   generation retained raw IDs, both stop rules, length and retry.
+- [x] [Paired cache snapshots](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#paired-cache-snapshots):
+  independently approved native files and split GGUF through synthetic
+  CPU streaming. No compatibility fallback or product grant.
 - [ ] [Next](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  load the original config and native token files from a separately
-  authenticated cache snapshot alongside the split weights. Exercise
-  both identities through synthetic generation without a product grant.
+  use approved Qwen3.5 files for quick matched llama.cpp CPU feedback.
+  Avoid repeated activation packing and tile output copies in split GEMV.
   Verify genuine directories, model state, continuations and fit separately.
   No new weights without approval.
   Consolidate extended checks and benchmarks at end.

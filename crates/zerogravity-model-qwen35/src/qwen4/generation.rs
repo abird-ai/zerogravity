@@ -57,7 +57,7 @@ impl NativeTokenizer<'_> {
         let capacity = prompt_tokens
             .checked_add(max_tokens)
             .ok_or_else(|| Error::Limit("Qwen4 generation context".into()))?;
-        let mut session = self.model.session(capacity, cancelled)?;
+        let mut session = self.model().session(capacity, cancelled)?;
         let mut start = 0;
         while prompt_tokens - start > prefill_chunk {
             let end = start + prefill_chunk;

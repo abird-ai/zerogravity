@@ -18,7 +18,7 @@ mod tensors;
 #[cfg(feature = "text")]
 mod tokenize;
 #[cfg(feature = "text")]
-pub use tokenize::{EncodedPrompt, NativeTokenizer, TokenFile};
+pub use tokenize::{EncodedPrompt, NativeTokenizer, TextSnapshotIds, TokenFile};
 #[cfg(test)]
 mod tests;
 

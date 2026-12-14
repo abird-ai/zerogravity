@@ -407,17 +407,17 @@ fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-fn plan(store: &CacheStore, host: &TransferAdmission, parts: &[Vec<u8>; 2]) -> VerifiedWindowPlan {
-    let files = [
-        ("text-00001-of-00002.gguf", parts[0].as_slice()),
-        ("text-00002-of-00002.gguf", parts[1].as_slice()),
-    ];
+fn snapshot(
+    store: &CacheStore,
+    host: &TransferAdmission,
+    files: &[(&str, FileRole, &[u8])],
+) -> String {
     let manifest = Manifest::new(
         ManifestSource::new("local", "qwen4-test", "synthetic").unwrap(),
         files
             .iter()
-            .map(|(path, b)| {
-                ManifestEntry::new(*path, hash(b), b.len() as u64, FileRole::Weights).unwrap()
+            .map(|&(path, role, b)| {
+                ManifestEntry::new(path, hash(b), b.len() as u64, role).unwrap()
             })
             .collect(),
         &Default::default(),
@@ -427,24 +427,40 @@ fn plan(store: &CacheStore, host: &TransferAdmission, parts: &[Vec<u8>; 2]) -> V
     let mut tx = store
         .begin(manifest, host, Arc::new(AtomicBool::new(false)))
         .unwrap();
-    for (path, mut bytes) in files {
+    for &(path, _, mut bytes) in files {
         tx.import_object(path, &mut bytes).unwrap();
     }
     assert!(matches!(
         tx.commit(None).unwrap(),
         CommitOutcome::Durable(_)
     ));
+    id
+}
+
+fn weight_snapshot(store: &CacheStore, host: &TransferAdmission, parts: &[Vec<u8>; 2]) -> String {
+    snapshot(
+        store,
+        host,
+        &[
+            ("text-00001-of-00002.gguf", FileRole::Weights, &parts[0]),
+            ("text-00002-of-00002.gguf", FileRole::Weights, &parts[1]),
+        ],
+    )
+}
+
+fn limits() -> WindowOpenLimits {
+    WindowOpenLimits {
+        max_metadata_bytes: 16 << 20,
+        scan_chunk_bytes: 256, // multiple groups and crossing Q4_0 rows
+        ..Default::default()
+    }
+}
+
+fn plan(store: &CacheStore, host: &TransferAdmission, parts: &[Vec<u8>; 2]) -> VerifiedWindowPlan {
     store
-        .open_snapshot_descriptors(&id)
+        .open_snapshot_descriptors(&weight_snapshot(store, host, parts))
         .unwrap()
-        .prepare_split_gguf_windows(
-            WindowOpenLimits {
-                max_metadata_bytes: 16 << 20,
-                scan_chunk_bytes: 256, // multiple groups and crossing Q4_0 rows
-                ..Default::default()
-            },
-            host,
-        )
+        .prepare_split_gguf_windows(limits(), host)
         .unwrap()
 }
 

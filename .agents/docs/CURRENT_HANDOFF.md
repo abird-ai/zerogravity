@@ -210,10 +210,13 @@ matched GGML. Dense-only opening still rejects routed scales.
 `NativeTokenizer::greedy_text` returns one `TextStep` per decision.
 A step can have a token but no complete text or flush text at a stop
 without counting another token. The raw `greedy` API remains available.
-Next: load the original config, tiktoken ranks, tokenizer config and
-generation config from a separately authenticated cache snapshot. Pair
-with the split GGUF plan under the same host budget. Preserve independent
-identities and test synthetic generation without compatibility fallback.
+[Paired snapshots](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#paired-cache-snapshots):
+`NativeTokenizer::from_snapshots` takes a held original lease, split
+weight descriptors, two approved manifest digests and one host budget.
+The existing synthetic generation test covers the full path.
+Next: get quick matched llama.cpp CPU feedback on the approved Qwen3.5
+Q4_K_M and Q8_0 files. Reduce repeated activation preparation and tile
+copies in shared GGUF projections. Reuse existing checks, not new prompts.
 Genuine Qwen4 weights still require approval; no product route.
 Finish Qwen4 before Flash-Next.
 Focused checks per implementation turn; one extended sweep at end.

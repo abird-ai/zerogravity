@@ -69,7 +69,10 @@ the pinned files, checks the directories and issues one source identity.
   closure and source access alone do not admit model execution.
 - The primary authenticated header supplies bounded typed metadata.
   [Qwen4](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#source-and-lookup-controls)
-  checks the original config separately. Keep PLE U64 arrays exact.
+  checks the original config separately. [Native text binding](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#paired-cache-snapshots)
+  requires distinct approved manifest digests for original assets and
+  split weights. Use held descriptors and one host budget; never infer a
+  native tokenizer from compatibility JSON. Keep PLE U64 arrays exact.
   Group requested rows by authentication chunk, then restore head order.
 - [Scaled lookup](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#scaled-lookup):
   `TextSource::open` declares one GGUF lookup. Require a finite F32
