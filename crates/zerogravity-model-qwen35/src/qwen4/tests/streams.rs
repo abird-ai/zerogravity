@@ -5,13 +5,15 @@ use super::*;
 pub(super) fn fill(name: &str, bytes: &mut [u8]) {
     if name == "blk.2.ffn_gate_up_exps.weight" {
         // Q8_0: two blocks per row; exact gate/up weights at scale 1/16.
-        for (i, plane) in bytes.chunks_exact_mut(32 * 2 * 34).enumerate() {
+        let stride = bytes.len() / 4;
+        for (i, plane) in bytes.chunks_exact_mut(stride).enumerate() {
             plane[..3].copy_from_slice(&[0, 0x2c, i as u8 + 1]);
-            let up = 16 * 2 * 34;
+            let up = stride / 2;
             plane[up..up + 3].copy_from_slice(&[0, 0x2c, 4]);
         }
         return;
     }
+    let plane = bytes.len() / (4 * 4);
     let mut put = |i: usize, x: f32| bytes[4 * i..4 * i + 4].copy_from_slice(&x.to_le_bytes());
     let role = name
         .strip_suffix(".weight")
@@ -76,18 +78,13 @@ pub(super) fn fill(name: &str, bytes: &mut [u8]) {
         }
         "ffn_gate_exps" | "ffn_up_exps" | "ffn_gate_up_exps" => {
             for i in 0..4 {
-                let stride = 16 * 64;
-                let start = if role == "ffn_gate_up_exps" {
-                    i * stride * 2
-                } else {
-                    i * stride
-                };
+                let start = i * plane;
                 if role != "ffn_up_exps" {
                     put(start, 0.0625 * (i + 1) as f32);
                 }
                 if role != "ffn_gate_exps" {
                     put(
-                        start + usize::from(role == "ffn_gate_up_exps") * stride,
+                        start + usize::from(role == "ffn_gate_up_exps") * (plane / 2),
                         0.25,
                     );
                 }
@@ -95,8 +92,8 @@ pub(super) fn fill(name: &str, bytes: &mut [u8]) {
         }
         "ffn_down_exps" => {
             for i in 0..4 {
-                put(i * 64 * 16, 0.0625 * (i + 1) as f32);
-                put(i * 64 * 16 + 16, -0.125);
+                put(i * plane, 0.0625 * (i + 1) as f32);
+                put(i * plane + plane / 64, -0.125);
             }
         }
         "ffn_gate_inp_shexp" => put(0, 0.125),

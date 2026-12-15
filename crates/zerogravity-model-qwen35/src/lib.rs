@@ -281,7 +281,7 @@ pub enum GgufArithmetic {
 impl GgufArithmetic {
     fn batch(self, offset: usize, total: usize) -> (GgmlBatch, usize) {
         // llama.cpp's logical ubatch, not the physical CPU projection slab.
-        const UBATCH: usize = 512;
+        const UBATCH: usize = GgmlBatch::MICROBATCH_ROWS;
         let within = offset % UBATCH;
         let rows = (total - (offset - within)).min(UBATCH);
         let batch = match self {

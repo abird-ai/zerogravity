@@ -12,7 +12,7 @@ use zerogravity_artifacts::{
     codecs::dequantize,
     source_weights::{VerifiedProjection, WindowWorkspace},
 };
-use zerogravity_cpu::ops::{source_dot_f32, top_k_mask};
+use zerogravity_cpu::ops::{GgmlBatch, source_dot_f32, top_k_mask};
 
 /// Compressed keys are append-only. The unfinished group has two sums:
 /// the accepted prefix and the current private attempt.
@@ -197,12 +197,12 @@ impl IndexAttempt<'_> {
             self.failed = true;
             return Err(Error::Malformed("indexer hidden row".into()));
         }
-        let mut projected = self.project(hidden)?;
+        let mut projected = self.project(hidden, GgmlBatch::Vector)?;
         self.append(&mut projected, 0)
     }
 
     // Only a suffix may need query scores. Do not read Q for a dense prefix.
-    pub(super) fn project(&mut self, hidden: &[f32]) -> Result<Projected> {
+    pub(super) fn project(&mut self, hidden: &[f32], batch: GgmlBatch) -> Result<Projected> {
         if self.failed {
             return Err(Error::State("failed indexer proposal".into()));
         }
@@ -220,6 +220,7 @@ impl IndexAttempt<'_> {
         let rows = Rows {
             source: index.source(),
             cancelled: self.cancelled,
+            batch,
         };
         let (keys, queries) = rows.with_input(hidden, width, |input| {
             let keys = input.project(&index.k)?;

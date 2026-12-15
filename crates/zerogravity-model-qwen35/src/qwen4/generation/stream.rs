@@ -1,6 +1,7 @@
 //! Incremental presentation of the same committed greedy decisions.
 use super::{
-    AtomicBool, Error, FinishReason, Greedy, NativeTokenizer, Result, TextInput, check_cancelled,
+    AtomicBool, Error, FinishReason, Greedy, NativeTokenizer, Prefill, Result, TextInput,
+    check_cancelled,
 };
 use zerogravity_artifacts::source_weights::WindowWorkspace;
 use zerogravity_core::task::Utf8Carry;
@@ -31,7 +32,7 @@ impl NativeTokenizer<'_> {
         &self,
         input: &TextInput,
         max_tokens: usize,
-        prefill_chunk: usize,
+        prefill: impl Into<Prefill>,
         cancelled: &AtomicBool,
     ) -> Result<TextStream<'_>> {
         check_cancelled(cancelled)?;
@@ -44,7 +45,7 @@ impl NativeTokenizer<'_> {
         let mut text = String::new();
         text.try_reserve_exact(bound).map_err(|_| limit())?;
         Ok(TextStream {
-            run: self.greedy(input, max_tokens, prefill_chunk, cancelled)?,
+            run: self.greedy(input, max_tokens, prefill, cancelled)?,
             carry: Utf8Carry::default(),
             text,
             _workspace: workspace,

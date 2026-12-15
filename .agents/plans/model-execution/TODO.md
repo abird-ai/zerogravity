@@ -165,6 +165,13 @@ recurrence and device holds remain in force.
   llama.cpp on 432/432 decisions including stops and every logit.
   Use logical prompt extent for PV and K dots. Explicit ReferenceV1
   retains vector arithmetic, provider checks and checkpoint identity.
+- [x] [Qwen4 logical GGML prefill](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#logical-ggml-prefill):
+  split dense and expert reductions, masked KV lanes, single-output
+  crop and 512 + 1 greedy streaming. Synthetic and operator controls only.
+- [ ] [Qwen4 acquisition](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#q4-acquisition-preflight):
+  verify selection of the original native sidecars as one supplier for
+  split weights without a compatibility tokenizer. No download needed
+  for resolver coverage. Existing L5 cache lacks room for Q4.
 - [ ] [Next model](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
   verify genuine Qwen4 directories, state, continuations and fit after approval.
 

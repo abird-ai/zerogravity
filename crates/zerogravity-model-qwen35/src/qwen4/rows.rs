@@ -2,11 +2,13 @@
 use super::{Error, Result, VerifiedTensorSource};
 use std::sync::atomic::AtomicBool;
 use zerogravity_artifacts::{codecs::dequantize, source_weights::VerifiedProjection};
-use zerogravity_cpu::source::GgufInput;
+use zerogravity_cpu::{ops::GgmlBatch, source::GgufInput};
 
+#[derive(Clone, Copy)]
 pub(super) struct Rows<'m, 'a> {
     pub(super) source: &'m VerifiedTensorSource,
     pub(super) cancelled: &'a AtomicBool,
+    pub(super) batch: GgmlBatch,
 }
 
 impl Rows<'_, '_> {
@@ -40,11 +42,16 @@ impl Rows<'_, '_> {
         width: usize,
         f: impl FnOnce(&mut GgufInput<'_>) -> Result<T>,
     ) -> Result<T> {
-        if values.len() == width {
+        if values.len() == width && self.batch == GgmlBatch::Vector {
             return f(&mut GgufInput::new(self.source, values, self.cancelled));
         }
         let inputs: Vec<_> = values.chunks(width).collect();
-        f(&mut GgufInput::batch(self.source, &inputs, self.cancelled))
+        f(&mut GgufInput::batch_with(
+            self.source,
+            &inputs,
+            self.batch,
+            self.cancelled,
+        ))
     }
 
     pub(super) fn project(&self, matrix: &VerifiedProjection, input: &[f32]) -> Result<Vec<f32>> {

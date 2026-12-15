@@ -203,6 +203,9 @@ arithmetic, admitted buffers, queue and completion ownership.
   logical batches select PV and K-block arithmetic. Explicit vector
   controls retained. All four original comparisons matched bitwise.
   Defer wider tuning until the foundations are complete.
+- [x] [Qwen4 logical GGML prefill](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#logical-ggml-prefill):
+  CPU K reductions by actual expert count, absolute sparse mask lanes.
+  Split replay verified synthetically. No end-model comparison yet.
 - [ ] **Next new model: Qwen4-35B-A3B text.**
   Verify actual tensor layouts, token IDs and broader template behavior;
   obtain authorization for new weights. Target [UD-Q4_K_XL, then UD-Q8_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)

@@ -1,11 +1,11 @@
 //! GGML build_moe_ffn: full softmax before selection, normalized selected
 //! weights, SwiGLU then down projection, ranked accumulation. The shared
 //! expert has a separate sigmoid gate, never a slot in the routed top-k.
-use super::{Error, Result, Rows, TextConfig, VerifiedProjection, finite};
+use super::{Error, Mixer, Result, Rows, TextConfig, VerifiedProjection, combine, finite};
 use zerogravity_artifacts::source_weights::{VerifiedExperts, VerifiedParameter};
 use zerogravity_core::accelerator::MatVecRegion;
 use zerogravity_cpu::{
-    ops::{ggml_source_exp_sum, ggml_source_silu_in_place, grouped_experts, top_k},
+    ops::{GgmlBatch, ggml_source_exp_sum, ggml_source_silu_in_place, grouped_experts, top_k},
     source::{GgufInput, source_reference_projection},
 };
 
@@ -19,6 +19,11 @@ pub(super) struct Experts {
     shared_gate: VerifiedProjection,
     shared_up: VerifiedProjection,
     shared_down: VerifiedProjection,
+}
+
+struct Routes<'a> {
+    choices: &'a [(usize, f32)],
+    counts: &'a [usize],
 }
 
 enum SharedGate {
@@ -88,35 +93,102 @@ impl Experts {
         })
     }
 
-    pub(super) fn run(
+    pub(super) fn apply(
+        &self,
+        rows: &Rows<'_, '_>,
+        c: &TextConfig,
+        mixer: &Mixer,
+        residual: &mut [f32],
+        tile: usize,
+    ) -> Result<()> {
+        let width = c.hidden_size as usize;
+        let streams = c.hc_count as usize;
+        let wide = width * streams;
+        let tokens = residual.len() / wide;
+        if tokens <= tile {
+            let (input, scatter) = mixer.mix(rows, c, residual)?;
+            let output = self.run(rows, c, &input, None)?;
+            return combine(residual, &output, &scatter, width);
+        }
+
+        // GGML mul_mat_id chooses the reduction by the number of rows
+        // routed to this expert in the *whole* logical operation.
+        let k = c.num_experts_per_tok as usize;
+        let mut inputs = Vec::with_capacity(tokens * width);
+        let mut gates = Vec::with_capacity(tokens * streams);
+        let mut choices = Vec::with_capacity(tokens * k);
+        let mut counts = vec![0; c.num_experts as usize];
+        for part in residual.chunks(tile * wide) {
+            let (input, scatter) = mixer.mix(rows, c, part)?;
+            for logits in rows
+                .project(&self.router, &input)?
+                .chunks_exact(counts.len())
+            {
+                for (id, weight) in route(logits, k)? {
+                    counts[id] += 1;
+                    choices.push((id, weight));
+                }
+            }
+            inputs.extend_from_slice(&input);
+            gates.extend_from_slice(&scatter);
+        }
+        for (((part, input), scatter), choices) in residual
+            .chunks_mut(tile * wide)
+            .zip(inputs.chunks(tile * width))
+            .zip(gates.chunks(tile * streams))
+            .zip(choices.chunks(tile * k))
+        {
+            let plan = Routes {
+                choices,
+                counts: &counts,
+            };
+            let output = self.run(rows, c, input, Some(plan))?;
+            combine(part, &output, scatter, width)?;
+        }
+        Ok(())
+    }
+
+    fn run(
         &self,
         rows: &Rows<'_, '_>,
         c: &TextConfig,
         input: &[f32],
+        plan: Option<Routes<'_>>,
     ) -> Result<Vec<f32>> {
         let width = c.hidden_size as usize;
         let k = c.num_experts_per_tok as usize;
         let (mut result, mut gate, up, shared) = rows.with_input(input, width, |hidden| {
-            let logits = hidden.project(&self.router)?;
-            let result = if input.len() == width {
-                // Decode reuses the same packed row across selected planes.
-                let mut result = vec![0.; width];
-                for (expert, weight) in route(&logits, k)? {
-                    let down = self.expert(rows, c, hidden, expert)?;
-                    accumulate(&mut result, &down, weight);
-                }
-                result
+            let project = |id: usize, selected: &[&[f32]]| {
+                let count = plan.as_ref().map_or(selected.len(), |p| p.counts[id]);
+                let batch = if rows.batch == GgmlBatch::Vector {
+                    GgmlBatch::Vector
+                } else {
+                    GgmlBatch::for_rows(count)
+                };
+                let expert = Rows { batch, ..*rows };
+                let mut inputs =
+                    GgufInput::batch_with(rows.source, selected, batch, rows.cancelled);
+                self.expert(&expert, c, &mut inputs, id)
+            };
+            let result = if let Some(plan) = &plan {
+                let routes = plan.choices.chunks_exact(k).map(|r| Ok(r.iter().copied()));
+                grouped_experts(input, k, routes, project)?
             } else {
-                let routes = logits
-                    .chunks_exact(c.num_experts as usize)
-                    .map(|x| route(x, k));
-                grouped_experts(input, k, routes, |expert, selected| {
-                    let mut batch = match selected {
-                        [one] => GgufInput::new(rows.source, one, rows.cancelled),
-                        many => GgufInput::batch(rows.source, many, rows.cancelled),
-                    };
-                    self.expert(rows, c, &mut batch, expert)
-                })?
+                let logits = hidden.project(&self.router)?;
+                if input.len() == width {
+                    // Decode reuses the same packed row across selected planes.
+                    let mut result = vec![0.; width];
+                    for (expert, weight) in route(&logits, k)? {
+                        let down = self.expert(rows, c, hidden, expert)?;
+                        accumulate(&mut result, &down, weight);
+                    }
+                    result
+                } else {
+                    let routes = logits
+                        .chunks_exact(c.num_experts as usize)
+                        .map(|x| route(x, k));
+                    grouped_experts(input, k, routes, project)?
+                }
             };
             Ok((
                 result,

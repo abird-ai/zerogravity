@@ -65,6 +65,7 @@ fn split(
     let q = c.head_dim * c.num_attention_heads;
     let kv_width = c.head_dim * c.num_key_value_heads;
     let index = c.indexer_head_dim;
+    let moe = c.moe_intermediate_size;
     let mut directory = Vec::new();
     let mut payload = Vec::new();
     let mut total = 1i32;
@@ -145,7 +146,7 @@ fn split(
             ("hc_ffn_up", &[8, 128]),
             ("hc_ffn_norm", &[64, 2]),
             ("ffn_gate_inp", &[64, 4]),
-            ("ffn_down_exps", &[16, 64, 4]),
+            ("ffn_down_exps", &[moe, 64, 4]),
             ("ffn_gate_shexp", &[64, 16]),
             ("ffn_up_shexp", &[64, 16]),
             ("ffn_down_shexp", &[16, 64]),
@@ -153,11 +154,14 @@ fn split(
             tensor(&format!("blk.{i}.{role}.weight"), dims);
         }
         if i == 1 {
-            tensor("blk.1.ffn_gate_exps.weight", &[64, 16, 4]);
-            tensor("blk.1.ffn_up_exps.weight", &[64, 16, 4]);
+            tensor("blk.1.ffn_gate_exps.weight", &[64, moe, 4]);
+            tensor("blk.1.ffn_up_exps.weight", &[64, moe, 4]);
             tensor("blk.1.ffn_gate_inp_shexp.weight", &[64]);
         } else {
-            tensor(&format!("blk.{i}.ffn_gate_up_exps.weight"), &[64, 32, 4]);
+            tensor(
+                &format!("blk.{i}.ffn_gate_up_exps.weight"),
+                &[64, 2 * moe, 4],
+            );
             tensor(&format!("blk.{i}.ffn_gate_inp_shexp.weight"), &[64, 1]);
         }
         if i < 2 {
@@ -216,7 +220,7 @@ fn split(
         ("attention.indexer.top_k", 8),
         ("expert_count", 4),
         ("expert_used_count", 2),
-        ("expert_feed_forward_length", 16),
+        ("expert_feed_forward_length", moe as u32),
         ("expert_shared_feed_forward_length", 16),
         ("ple.ngram_size", 3),
         ("ple.heads_per_ngram", 1),

@@ -46,7 +46,7 @@ fn native_text_stays_bound_from_prompt_to_greedy_bytes() {
         .replace("\"eos_token_id\":9", "\"eos_token_id\":259")
         .replace(
             "\"max_position_embeddings\":64",
-            "\"max_position_embeddings\":128",
+            "\"max_position_embeddings\":1024",
         );
     let shards = family(43, Some((SCALE, 0.5)), original.as_bytes());
     let weight_id = weight_snapshot(&store, &host, &shards);
@@ -312,6 +312,23 @@ fn check_generation(tok: &NativeTokenizer<'_>) {
         assert_eq!(run.binding(), end);
     }
 
+    // Publish a complete logical microbatch, not each 32-row projection.
+    let mut stream = tok
+        .greedy_text(&raw(&"x".repeat(513)), 4, Prefill::Ggml, &cancel)
+        .unwrap();
+    assert_eq!(stream.generation().binding().frontier(), 512);
+    assert_eq!(stream.generation().binding().root(), 1);
+    assert_eq!(
+        stream.next_step(&cancel).unwrap().unwrap().token.unwrap().0,
+        0xc3
+    );
+    assert_eq!(stream.next_step(&cancel).unwrap().unwrap().text, "é");
+    assert_eq!(
+        stream.next_step(&cancel).unwrap().unwrap().finish_reason,
+        Some(FinishReason::Stop(261))
+    );
+    drop(stream);
+
     // Dropping a run with pending feedback releases the entire session.
     // Presented bytes borrow the vocabulary, not a private session buffer.
     let baseline = source.workspace_reserved_bytes().unwrap();
@@ -344,7 +361,7 @@ fn check_generation(tok: &NativeTokenizer<'_>) {
     assert!(tok.greedy(&raw(""), 1, 1, &cancel).is_err());
     assert!(tok.greedy(&prompt, 0, 1, &cancel).is_err());
     assert!(tok.greedy(&prompt, 1, 0, &cancel).is_err());
-    assert!(tok.greedy(&prompt, 113, 8, &cancel).is_err());
+    assert!(tok.greedy(&prompt, 1009, 8, &cancel).is_err());
     assert!(tok.greedy(&prompt, usize::MAX, 1, &cancel).is_err());
     assert!(
         tok.greedy(&TextInput::Conversation(vec![]), 1, 1, &cancel)

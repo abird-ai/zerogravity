@@ -14,10 +14,14 @@ use attention::Attention;
 use gdn::Gdn;
 use std::sync::{Arc, atomic::AtomicBool};
 use zerogravity_artifacts::source_weights::{VerifiedProjection, WindowWorkspace};
+use zerogravity_cpu::ops::GgmlBatch;
 
 pub struct TextSession<'m> {
     model: &'m TextSource,
     authority: SessionAuthority,
+    ggml: bool,
+    #[cfg(test)]
+    pub(super) tile_limit: usize,
     residuals: ResidualStack<'m>,
     layers: Vec<Layer>,
     output: VerifiedProjection,
@@ -50,8 +54,8 @@ pub struct TextAttempt<'a, 'm> {
 impl TextSource {
     // One temporary tile for the entire traversal. The session already
     // admits the scalar recurrence, attention scores, and output row.
-    fn prompt_tile(&self, limit: usize) -> Result<(usize, Option<WindowWorkspace>)> {
-        if limit <= 1 {
+    fn prompt_tile(&self, limit: usize, grouped: bool) -> Result<(usize, Option<WindowWorkspace>)> {
+        if limit <= 1 && !grouped {
             return Ok((1, None));
         }
         let c = self.config();
@@ -71,8 +75,13 @@ impl TextSource {
             .max(256);
         let width = extent(width.into())?;
         let span = limit.min(zerogravity_cpu::source::projection_batch_rows(width));
-        if span < 2 {
+        if span < 2 && !grouped {
             return Ok((1, None));
+        }
+        // Even a single physical row of a larger routed batch uses the
+        // grouped dispatch buffers, not the decode-only workspace.
+        if span == 0 {
+            return Err(Error::Limit("Qwen4 projection tile width".into()));
         }
         // At most 12 live planes (residual, mixer or trunk, packs and
         // row metadata) plus four planes for ranked MoE. Each <= 2 MiB.
@@ -80,13 +89,33 @@ impl TextSource {
         Ok((span, Some(self.source().reserve_workspace(bytes)?)))
     }
 
-    /// Raw IDs only. A session is not a tokenizer, checkpoint or serving grant.
+    /// Raw IDs, fixed vector reductions. Retains the serial replay control.
     pub fn session(&self, capacity: usize, cancelled: &AtomicBool) -> Result<TextSession<'_>> {
+        self.bind_session(capacity, false, cancelled)
+    }
+
+    /// Logical GGML reductions for ordinary single-output generation.
+    /// Each call supplies complete microbatches: expert counts are not
+    /// known until routing the entire microbatch at each layer.
+    pub fn ggml_session(&self, capacity: usize, cancelled: &AtomicBool) -> Result<TextSession<'_>> {
+        self.bind_session(capacity, true, cancelled)
+    }
+
+    fn bind_session(
+        &self,
+        capacity: usize,
+        ggml: bool,
+        cancelled: &AtomicBool,
+    ) -> Result<TextSession<'_>> {
         check_cancelled(cancelled)?;
         let c = self.config();
         let state = StateReservation::admit(self, Scope::Session(capacity))?;
         let source = self.source();
-        let rows = Rows { source, cancelled };
+        let rows = Rows {
+            source,
+            cancelled,
+            batch: GgmlBatch::Vector,
+        };
         let count = c.layer_types.len();
         let workspace = source.reserve_operator_buffers(
             extent(4 * u128::from(c.vocab_size))?,
@@ -102,7 +131,7 @@ impl TextSource {
             layers.push(match kind {
                 LayerType::LinearAttention => Layer::Linear(Gdn::bind(&rows, c, i, &state)?),
                 LayerType::FullAttention => Layer::Full(
-                    Attention::bind(&rows, c, i, &state)?,
+                    Attention::bind(&rows, c, i, &state, ggml)?,
                     Box::new(self.bind_indexer(i, Arc::clone(&state), cancelled)?),
                 ),
             });
@@ -111,6 +140,9 @@ impl TextSource {
         Ok(TextSession {
             model: self,
             authority: SessionAuthority::new(source.source_identity())?,
+            ggml,
+            #[cfg(test)]
+            tile_limit: usize::MAX,
             state,
             residuals,
             layers,
@@ -164,9 +196,18 @@ impl<'m> TextSession<'m> {
         if self.residuals.position() != base {
             return Err(Error::State("Qwen4 residual frontier".into()));
         }
-        let limit = tokens.len().min(self.residuals.gather_span);
-        let mut residuals = self.residuals.begin(tokens, cancelled)?;
-        let (span, scratch) = self.model.prompt_tile(limit)?;
+        let gather = if self.ggml {
+            tokens.len().min(GgmlBatch::MICROBATCH_ROWS)
+        } else {
+            self.residuals.gather_span
+        };
+        let mut residuals = self.residuals.begin_windowed(tokens, gather, cancelled)?;
+        let limit = tokens.len().min(gather);
+        #[cfg(test)]
+        let limit = limit.min(self.tile_limit);
+        let (span, scratch) = self
+            .model
+            .prompt_tile(limit, self.ggml && tokens.len() > 1)?;
         let mut layers = Vec::with_capacity(self.layers.len());
         for layer in &mut self.layers {
             check_cancelled(cancelled)?;
@@ -184,16 +225,24 @@ impl<'m> TextSession<'m> {
                 }
             });
         }
-        let rows = Rows {
-            source: self.model.source(),
-            cancelled,
-        };
         let c = self.model.config();
         let mut remaining = tokens.len();
         let hidden = loop {
-            let (count, last) = residuals.step_rows(span, |i, input| match &mut layers[i] {
-                Pending::Linear(gdn) => gdn.step(&rows, c, input),
-                Pending::Full(attention, index) => attention.step(&rows, c, index, input),
+            let logical = if self.ggml {
+                remaining.min(gather)
+            } else {
+                span
+            };
+            let batch = if self.ggml {
+                GgmlBatch::for_rows(logical)
+            } else {
+                GgmlBatch::Vector
+            };
+            let (count, last) = residuals.step_rows(logical, span, batch, |i, rows, input| {
+                match &mut layers[i] {
+                    Pending::Linear(gdn) => gdn.step(rows, c, input),
+                    Pending::Full(attention, index) => attention.step(rows, c, index, input),
+                }
             })?;
             remaining -= count;
             if remaining == 0 {
@@ -201,6 +250,11 @@ impl<'m> TextSession<'m> {
             }
         };
         drop(scratch);
+        let rows = Rows {
+            source: self.model.source(),
+            cancelled,
+            batch: GgmlBatch::Vector,
+        };
         let logits = readout
             .then(|| rows.project(&self.output, hidden))
             .transpose()?;

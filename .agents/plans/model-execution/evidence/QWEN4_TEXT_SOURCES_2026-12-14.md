@@ -36,6 +36,34 @@ Only the Qwen3.5 comparisons used original model weights.
   complete family and bind each tensor to its own file. Do not infer
   table location, dtype or optional scale from file size.
 
+### Q4 acquisition preflight
+
+15 Dec 2026 · L5, read-only. Recheck at acquisition; no policy change.
+
+- `doctor`: seven snapshots, 75,803,447,296 bytes charged, zero
+  reserved, 96 GiB persistent limit. **25.40 GiB** left vs **33.75 GiB**
+  for Q4 alone, before original files and publication overhead. The
+  [store](../../../../crates/zerogravity-artifacts/src/cache/store.rs)
+  refuses a different limit on an existing root. Prefer an explicitly
+  approved separate 40 GiB cache under the product's XDG cache directory.
+  About 87 GiB free on disk, 15–18 GiB available RAM during checks.
+  Neither is a reservation. No managed blob matched any listed part
+  length; no local HF Hub directory. Do not acquire both families together.
+- The [component resolver](../../../../crates/zerogravity-artifacts/src/acquisition/components.rs)
+  expects separate config and `tokenizer.json` suppliers for missing
+  sidecars. The [native pair](#paired-cache-snapshots) uses **one**
+  original snapshot with config, generation config, tokenizer config
+  and ranks, not a compatibility JSON. Verify this acquisition path
+  independently of weight access. An opaque bundle assigns Auxiliary
+  roles and cannot supply a weight manifest.
+- Set `WindowOpenLimits::max_source_bytes` explicitly to the approved
+  split sum, not the 4 GiB default. No direct materialization. From the
+  published geometry, [state](#retained-state-admission) at 2,048 slots
+  on x86-64 needs 87,818,240 KV and pooled-key bytes plus 132,327,424
+  recurrent bytes and the owner. Metadata, vocabulary, authenticated
+  staging and [operator workspaces](#logical-ggml-prefill) are extra.
+  No actual directory, host fit or full-reference co-residency claim.
+
 ## Source and lookup controls
 
 - [Qwen4 adapter](../../../../crates/zerogravity-model-qwen35/src/qwen4/mod.rs):
@@ -535,6 +563,46 @@ Only the Qwen3.5 comparisons used original model weights.
   Not an SSD measurement, checkpoint timing or product grant.
 - Isolated rustfmt, strict Clippy and 42 focused release tests passed:
   10 synthetic Qwen4, 30 CPU and two real Qwen3.5 prefill controls.
+
+## Logical GGML prefill
+
+15 Dec 2026 · L5 CPU, synthetic split files. No Qwen4 weights acquired.
+
+- [`TextSource::ggml_session`](../../../../crates/zerogravity-model-qwen35/src/qwen4/forward.rs)
+  takes complete logical operations, split internally at 512. Use
+  `Prefill::Ggml` with `greedy` or `greedy_text` to publish at those
+  boundaries. Do not split one logical batch into smaller transactions:
+  later routes affect the reduction of earlier rows. `session` and
+  integer chunk arguments retain the original vector control.
+- llama.cpp 1.1.1 `ggml-cpu/tiled/tiled.cpp`: `mul_mat` selects by
+  operation width in tokens, `mul_mat_id` by rows routed to **that
+  expert**. For Q4_K/Q5_K/Q6_K use the shared block dot from eight
+  rows, including physical one-row tails. Keep per-token rank order.
+  `models/qwen4exp.cpp`: crop after final attention before FFN for
+  ordinary single-output generation. No MTP or all-logit profile.
+- Without flash attention, QSA masks the original KV axis. Borrow only
+  selected slabs but use their absolute positions for softmax groups
+  and PV lanes (eight for matrix, 32 for vector). No dense mask storage.
+  vLLM's Qwen4Exp sparse MoE path is not a matching GGUF CPU control.
+- [Operator checks](../../../../crates/zerogravity-cpu/src/ops/attention.rs)
+  against the installed Haswell library: one selected probability and
+  first/last PV channels matched bitwise with 21 of 64 cells visible
+  for one and two queries. [Split Q4_K](../../../../crates/zerogravity-model-qwen35/src/qwen4/tests/scales.rs)
+  matched column 7 of `mul_mat_id` bitwise at seven
+  and eight routed rows. Same 17-token final logits bitwise for one
+  physical tile, 8 + 8 + 1 and single rows; cancellation, retry and
+  release passed. Synthetic 513-ID greedy stream published 512 first,
+  emitted C3 A9 (é), then stopped at 261.
+- Calculated for the listed geometry on x86-64: 21,047,296 bytes of
+  residual, FFN and routing storage at 512 tokens plus 20,979,712 bytes
+  for one 32-row tile. Separate charges on the same host, each within
+  the 32 MiB operator cap. Not peak RSS or proof of checkpoint fit.
+- Focused private release: 9 CPU controls, 11 Qwen4 and one Qwen3.5
+  logical batch test passed. Strict Clippy passed. All 11 Qwen4 tests
+  reran after adding single-row grouped workspace coverage.
+- All 13 private `scripts/check.sh` phases passed on the assembled
+  changes, including CPU product, serving and portable release.
+  No physical GPU execution or Qwen4 product qualification.
 
 ## Text semantics and remaining checks
 

@@ -263,6 +263,90 @@ fn selected_planes_match_ggml_mul_mat_id_ext() {
 }
 
 #[test]
+fn logical_expert_batches_survive_physical_tails() {
+    use zerogravity_cpu::ops::GgmlBatch;
+
+    let (path, store, host) = fixture("logical", 128 << 20);
+    let cancel = AtomicBool::new(false);
+    let json = std::str::from_utf8(CONFIG).unwrap().replace(
+        "\"moe_intermediate_size\":16",
+        "\"moe_intermediate_size\":256",
+    );
+    let config = json.as_bytes();
+    let mut shards = family(2, None, config);
+    // Populate the whole intermediate row, not just one dot lane.
+    let gate = retag(&mut shards[0], "blk.0.ffn_gate_up_exps.weight", 0);
+    for (i, row) in gate.chunks_exact_mut(64 * 4).enumerate() {
+        row[..4].copy_from_slice(&(((i * 37 % 113) as f32 - 56.) / 1024.).to_le_bytes());
+    }
+    let name = "blk.0.ffn_down_exps.weight";
+    let down = retag(&mut shards[0], name, 12);
+    for (row, block) in down[..4 * 64 * 144].chunks_exact_mut(144).enumerate() {
+        block[..4].copy_from_slice(&[0xad, 0x26, 0x91, 0x15]);
+        for (j, v) in block.iter_mut().enumerate().skip(4) {
+            *v = (31 * j + 7 + row % 64) as u8;
+        }
+    }
+    let model =
+        TextSource::open(plan(&store, &host, &shards), config, &hash(config), &cancel).unwrap();
+    let source = model.source();
+    let experts = source.gguf_experts(name).unwrap();
+    // GGML Haswell mul_mat_id, 15 identical inputs routed 7/8.
+    // Both physical slices are a single row of their respective expert.
+    let x: [f32; 256] = std::array::from_fn(|i| ((i * 37 % 113) as f32 - 56.) / 57.);
+    for (id, n, expected) in [(0, 7, 0xc2265f3a), (1, 8, 0xc2265f39)] {
+        let y = GgufInput::batch_with(source, &[&x], GgmlBatch::for_rows(n), &cancel)
+            .project(&experts.select(id).unwrap())
+            .unwrap();
+        assert_eq!(y[7].to_bits(), expected);
+    }
+    drop(experts);
+    let ready = source.workspace_reserved_bytes().unwrap();
+    let mut session = model.ggml_session(64, &cancel).unwrap();
+    let baseline = source.workspace_reserved_bytes().unwrap();
+    let initial = session.binding();
+    let ids = traversal::IDS;
+    let full = session.prepare(&ids, &cancel).unwrap();
+    let logits: Vec<_> = full.logits().unwrap().iter().map(|x| x.to_bits()).collect();
+    drop(full);
+    // The same operation in 8+8+1: selected experts cross the threshold
+    // over the full batch, not independently in the final tile.
+    session.tile_limit = 8;
+    let split = session.prepare(&ids, &cancel).unwrap();
+    assert!(
+        split
+            .logits()
+            .unwrap()
+            .iter()
+            .map(|x| x.to_bits())
+            .eq(logits.iter().copied())
+    );
+    cancel.store(true, std::sync::atomic::Ordering::Release);
+    assert!(split.commit().is_err());
+    assert_eq!(session.binding(), initial);
+    assert_eq!(source.workspace_reserved_bytes().unwrap(), baseline);
+    cancel.store(false, std::sync::atomic::Ordering::Release);
+    session.tile_limit = 1;
+    let retry = session.prepare(&ids, &cancel).unwrap();
+    assert!(
+        retry
+            .logits()
+            .unwrap()
+            .iter()
+            .map(|x| x.to_bits())
+            .eq(logits)
+    );
+    let prefix = retry.commit().unwrap();
+    assert_eq!((prefix.root(), prefix.frontier()), (1, 17));
+    drop(session);
+    assert_eq!(source.workspace_reserved_bytes().unwrap(), ready);
+    drop(model);
+    assert_eq!(host.arbiter.snapshot(&host.resource).unwrap().reserved, 0);
+    drop(store);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn paired_dots_validate_both_planes_before_publication() {
     let (path, store, host) = fixture("paired", 128 << 20);
     let stop = AtomicBool::new(false);

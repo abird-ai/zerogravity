@@ -15,6 +15,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 use zerogravity_artifacts::source_weights::{
     GatheredRows, VerifiedMatrix, VerifiedProjection, WindowWorkspace,
 };
+use zerogravity_cpu::ops::GgmlBatch;
 
 pub struct ResidualStack<'m> {
     model: &'m TextSource,
@@ -83,6 +84,7 @@ impl TextSource {
         let rows = Rows {
             source: self.source(),
             cancelled,
+            batch: GgmlBatch::Vector,
         };
         let embedding = rows.source.matrix(
             "token_embd.weight",
@@ -134,15 +136,29 @@ impl<'m> ResidualStack<'m> {
         tokens: &'a [u32],
         cancelled: &'a AtomicBool,
     ) -> Result<ResidualAttempt<'a, 'm>> {
+        self.begin_windowed(tokens, self.gather_span, cancelled)
+    }
+
+    pub(super) fn begin_windowed<'a>(
+        &'a mut self,
+        tokens: &'a [u32],
+        gather: usize,
+        cancelled: &'a AtomicBool,
+    ) -> Result<ResidualAttempt<'a, 'm>> {
         check_cancelled(cancelled)?;
+        if gather > self.gather_span {
+            return Err(Error::Limit(
+                "Qwen4 logical batch exceeds gather capacity".into(),
+            ));
+        }
         // A single window is already validated in lookup. Reject an invalid
         // suffix of a longer proposal before gathering even its first row.
-        if tokens.is_empty() || tokens.len() > self.gather_span {
+        if tokens.is_empty() || tokens.len() > gather {
             self.model.lookup_end(self.history, tokens)?;
         }
         self.draft.copy_from_slice(&self.committed);
         let mut attempt = ResidualAttempt {
-            chunks: tokens.chunks(self.gather_span),
+            chunks: tokens.chunks(gather),
             history: self.history,
             stack: self,
             cancelled,
@@ -185,7 +201,7 @@ impl ResidualAttempt<'_, '_> {
         &mut self,
         mut attention: impl FnMut(usize, &[f32], &mut [f32]) -> Result<()>,
     ) -> Result<&[f32]> {
-        self.step_rows(1, |i, input| {
+        self.step_rows(1, 1, GgmlBatch::Vector, |i, _, input| {
             let mut output = vec![f32::NAN; input.len()];
             attention(i, input, &mut output)?;
             Ok(output)
@@ -193,12 +209,14 @@ impl ResidualAttempt<'_, '_> {
         .map(|(_, hidden)| hidden)
     }
 
-    /// One layer-major tile, never crossing a gathered window. Only the
-    /// last head row is consumed by the session's untied readout.
+    /// One logical batch. Only the residual streams, FFN inputs and
+    /// routing plan cross tile boundaries; every projection stays bounded.
     pub(super) fn step_rows(
         &mut self,
         limit: usize,
-        mut attention: impl FnMut(usize, &[f32]) -> Result<Vec<f32>>,
+        tile: usize,
+        batch: GgmlBatch,
+        mut attention: impl FnMut(usize, &Rows<'_, '_>, &[f32]) -> Result<Vec<f32>>,
     ) -> Result<(usize, &[f32])> {
         if self.failed {
             return Err(Error::State("failed Qwen4 residual proposal".into()));
@@ -218,6 +236,23 @@ impl ResidualAttempt<'_, '_> {
         let rows = Rows {
             source: stack.model.source(),
             cancelled: self.cancelled,
+            batch,
+        };
+        let streams = c.hc_count as usize;
+        let wide = width * streams;
+        // Above one physical tile, retain the residual and a layer's
+        // mixed FFN rows, scatter gates, ranked choices and counts.
+        let _carry = if count > tile {
+            let bytes = count as u128
+                * (4 * (wide + width + streams) as u128
+                    + c.num_experts_per_tok as u128 * size_of::<(usize, f32)>() as u128)
+                + c.num_experts as u128 * size_of::<usize>() as u128;
+            Some(
+                rows.source
+                    .reserve_workspace(super::state::extent(bytes)?)?,
+            )
+        } else {
+            None
         };
         let mut residual = Vec::with_capacity(embedding.len() * c.hc_count as usize);
         for token in embedding.chunks_exact(width) {
@@ -227,26 +262,42 @@ impl ResidualAttempt<'_, '_> {
         }
         let position = self.history.position() + self.row as u64;
         for (i, layer) in stack.layers.iter().enumerate() {
-            if i == stack.model.lookup_layer() {
-                stack.ple.apply(
-                    &rows,
-                    c,
-                    &mut residual,
-                    &lookup.values()[range.clone()],
-                    position,
-                    &mut stack.draft,
-                )?;
+            for (t, part) in residual.chunks_mut(tile * wide).enumerate() {
+                if i == stack.model.lookup_layer() {
+                    let start = range.start + t * tile * width;
+                    stack.ple.apply(
+                        &rows,
+                        c,
+                        part,
+                        &lookup.values()[start..start + part.len() / streams],
+                        position + (t * tile) as u64,
+                        &mut stack.draft,
+                    )?;
+                }
+                let (input, scatter) = layer.attention.mix(&rows, c, part)?;
+                let block = attention(i, &rows, &input)?;
+                check_cancelled(self.cancelled)?;
+                combine(part, &block, &scatter, width)?;
             }
-            let (input, scatter) = layer.attention.mix(&rows, c, &residual)?;
-            let block = attention(i, &input)?;
-            check_cancelled(self.cancelled)?;
-            combine(&mut residual, &block, &scatter, width)?;
-            drop((input, scatter, block));
-            let (input, scatter) = layer.ffn.mix(&rows, c, &residual)?;
-            let output = layer.experts.run(&rows, c, &input)?;
-            combine(&mut residual, &output, &scatter, width)?;
+            // Ordinary GGML generation crops after the last attention.
+            // All recurrent and KV updates above still see every token.
+            let mut ffn = rows;
+            let active = if batch != GgmlBatch::Vector && i + 1 == stack.layers.len() {
+                ffn.batch = GgmlBatch::Vector;
+                let start = residual.len() - wide;
+                &mut residual[start..]
+            } else {
+                &mut residual[..]
+            };
+            layer.experts.apply(&ffn, c, &layer.ffn, active, tile)?;
         }
-        let (head, _) = stack.head.mix(&rows, c, &residual)?;
+        let head_rows = Rows {
+            batch: GgmlBatch::Vector,
+            ..rows
+        };
+        let (head, _) = stack
+            .head
+            .mix(&head_rows, c, &residual[residual.len() - wide..])?;
         stack.output.copy_from_slice(&head[head.len() - width..]);
         check_cancelled(self.cancelled)?;
         if position + count as u64 == lookup.next_history().position() {

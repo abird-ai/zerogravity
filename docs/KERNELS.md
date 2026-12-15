@@ -140,7 +140,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | [GGUF · ordered FP32 softmax and causal masking][ordered] | ◕ | — | — | [◑][cpu-mv] |
 | Grouped heads · compact KV, ordered scores / PV | ◕ | ◑ | — | [◕][cpu-grouped] |
 | [Qwen4 sparse indexer][qsa] · grouped keys and causal selection | — | — | — | ◑† |
-| [Qwen4 attention][walk] · selected KV, grouped heads and sigmoid gate | — | — | — | ◑† |
+| [Qwen4 attention][walk] · selected KV, [absolute mask lanes][logical-q4], grouped heads and sigmoid gate | — | — | — | ◑† |
 | Direct paged attention · no dense history rebuild | ◑ | ◔ | — | — |
 | [FlashAttention 2 / FlashInfer decode][flash] · optional | — | ○ | — | — |
 | Sliding / shared KV, proportional RoPE, value norm | ○† | ○† | ○† | ◑† |
@@ -169,7 +169,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | [Gemma][gemma] · GELU, layer inputs, scaling, soft cap | ○† | ○† | ○† | ◑† |
 | [MoE][moe] · router, top-k, expert projections, combine | — | — | — | ○† |
 | [Qwen4][streams] · residual mixing, injection and readout | — | — | — | ◑† |
-| [Qwen4 MoE][streams] · [grouped dispatch][prompt-q4], ranked accumulation and gated shared expert | — | — | — | ◑† |
+| [Qwen4 MoE][streams] · [grouped dispatch][prompt-q4], [per-expert K reductions][logical-q4], ranked accumulation and gated shared expert | — | — | — | ◑† |
 
 | Readout | ROCm | CUDA | Vulkan | CPU |
 |---|:---:|:---:|:---:|:---:|
@@ -237,6 +237,7 @@ link measurements before raising a rating. Group specializations by operation.
 
 [split]: ../.agents/plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md
 [prompt-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-prompt-batches
+[logical-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#logical-ggml-prefill
 [routed-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#routed-expert-scales
 [dense-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-dense-projections
 [gathers-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-prompt-gathers

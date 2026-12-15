@@ -1,8 +1,8 @@
 # ZeroGravity — current handoff
 
-Updated: 15 December 2026 (Singapore). **Qwen3.5 CPU GGUF greedy divergence
-resolved** on the four reported cases. [Next: Qwen4-35B-A3B text](#next-qwen4-35b-a3b-text).
-Genuine weights require explicit approval.
+Updated: 15 December 2026 (Singapore). **Qwen4 logical GGML prefill**
+passed synthetic CPU replay. [Next: Qwen4-35B-A3B text](#next-qwen4-35b-a3b-text).
+Genuine weights and a cache destination require explicit approval.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -475,16 +475,24 @@ a relevant change.
 1. Start with the [model TODO](../plans/model-execution/TODO.md#quantized-execution--13-dec),
    [source choices](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#inputs-and-ownership)
    and [remaining checks](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#text-semantics-and-remaining-checks).
-   Metadata, reconstructed vocabulary and synthetic split CPU traversal
-   are available. Genuine checkpoint execution is not. Keep `run` and
-   `serve` disabled.
-2. **Ask before downloading weights.** First choice: Unsloth `UD-Q4_K_XL`
+   [Logical GGML prefill](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#logical-ggml-prefill)
+   uses `TextSource::ggml_session` or `Prefill::Ggml`. Expert counts span
+   physical tiles. Keep complete logical batches together; numeric chunk
+   arguments still use vector arithmetic. Only synthetic split CPU replay
+   and operator controls, not a checkpoint. Keep `run` and `serve` disabled.
+2. Independent of downloads: exercise the component resolver with one
+   original native sidecar snapshot supplying both missing roles. Keep
+   split closure, source pins and strict ordinary pulls. Do not substitute
+   a compatibility tokenizer or an all-Auxiliary bundle.
+3. **Ask before downloading weights.** First choice: Unsloth `UD-Q4_K_XL`
    (two parts, 36,239,364,384 bytes); `UD-Q8_K_XL` is a separate later
-   choice. Check disk, cache and host admission first. Bind original
-   config/tokenizer and split weights independently through
-   `qwen4::NativeTokenizer::from_snapshots`. Keep the authenticated
-   window reader, 4 GiB direct limit and 32 MiB operator limit.
-3. After approval, verify the actual tensor directories, scales and
+   choice. [L5 preflight](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#q4-acquisition-preflight):
+   25.40 GiB free under the existing quota vs 33.75 GiB of weights.
+   Recheck disk and admission. Do not prune or change the existing cache.
+   Bind the two approved manifests via
+   `qwen4::NativeTokenizer::from_snapshots`. Set the window source limit
+   to the approved family size; keep the 4 GiB direct and 32 MiB operator limits.
+4. After approval, verify the actual tensor directories, scales and
    native token IDs before exercising `TextSession` and `greedy_text`.
    Compare lookup history, expert routing, sparse selection, recurrent/KV
    state, logits and free continuations with an independent matched
@@ -589,8 +597,8 @@ Use this prompt; there is no separate dated next-agent document:
 > Take over p/abird/zerogravity at
 > `/home/pvl/spaces/abird/src/zerogravity` on `pvl-l5`. Read AGENTS.md,
 > this handoff, the full plan, queue, baseline and owning TODO. Inspect
-> live Git status, index, jobs, source and tests. The Qwen3.5 CPU fix is
-> signed; continue section 4's Qwen4 text work, not a new tuning sweep.
+> live Git status, index, jobs, source and tests. Continue section 4's
+> Qwen4 text work from logical GGML prefill, not a new tuning sweep.
 > Ask for acquisition approval before any new weights. Use shared native
 > execution and upstream kernels first. No subagents or physical device
 > runs without explicit permission. Preserve unrelated work, including

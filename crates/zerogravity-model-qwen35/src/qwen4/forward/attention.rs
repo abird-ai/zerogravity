@@ -10,6 +10,7 @@ use crate::accelerator::{
 use std::sync::Arc;
 
 pub(super) struct Attention {
+    preserve_mask_lanes: bool,
     q: VerifiedProjection,
     k: VerifiedProjection,
     v: VerifiedProjection,
@@ -27,6 +28,7 @@ impl Attention {
         c: &TextConfig,
         i: usize,
         state: &StateReservation,
+        preserve_mask_lanes: bool,
     ) -> Result<Self> {
         let d = u128::from(c.head_dim);
         let heads = u128::from(c.num_attention_heads);
@@ -36,10 +38,16 @@ impl Attention {
         // and projection rows. The session already owns the full KV capacity.
         let handle = size_of::<Arc<[f32]>>() as u128;
         let scratch = 12 * heads * d + 2 * u128::from(c.hidden_size) + (4 * selected + 6) * heads;
-        let workspace = rows
-            .source
-            .reserve_workspace(extent(2 * selected * handle + 4 * (scratch + 2 * d))?)?;
+        let positions = if preserve_mask_lanes {
+            selected * size_of::<usize>() as u128
+        } else {
+            0
+        };
+        let workspace = rows.source.reserve_workspace(extent(
+            2 * selected * handle + positions + 4 * (scratch + 2 * d),
+        )?)?;
         Ok(Self {
+            preserve_mask_lanes,
             q: rows.matrix(&format!("blk.{i}.attn_q"))?,
             k: rows.matrix(&format!("blk.{i}.attn_k"))?,
             v: rows.matrix(&format!("blk.{i}.attn_v"))?,
@@ -78,7 +86,7 @@ impl Attention {
         let kv_heads = c.num_key_value_heads as usize;
         let head_width = c.head_dim as usize;
         let (rotate, theta_scale) = c.rotary();
-        let mut projected = index.project(input)?;
+        let mut projected = index.project(input, rows.batch)?;
         let (q, k, v) = rows.with_input(input, c.hidden_size as usize, |hidden| {
             Ok((
                 hidden.project(&self.q)?,
@@ -118,12 +126,19 @@ impl Attention {
             let width = selection.len();
             let mut keys = Vec::new();
             let mut values = Vec::new();
+            let mut positions = Vec::new();
             let (keys, values) = if width == self.keys.len() {
                 (&self.keys, &self.values)
             } else {
                 keys.reserve_exact(width);
                 values.reserve_exact(width);
+                if self.preserve_mask_lanes {
+                    positions.reserve_exact(width);
+                }
                 for p in selection.positions() {
+                    if self.preserve_mask_lanes {
+                        positions.push(p);
+                    }
                     keys.push(Arc::clone(&self.keys[p]));
                     values.push(Arc::clone(&self.values[p]));
                 }
@@ -140,24 +155,36 @@ impl Attention {
                 scale: (head_width as f32).sqrt().recip(),
             })?
             .scores;
-            let probabilities = crate::source_attention_softmax(AttentionSoftmaxRegion {
+            let softmax = AttentionSoftmaxRegion {
                 source_identity,
                 operation: "attn_softmax",
                 scores: &scores,
                 heads: query_heads,
                 width,
-            })?
-            .probabilities;
-            let mut output = crate::source_attention_value(AttentionValueRegion {
+            };
+            let (weights, extent) = if positions.is_empty() {
+                (crate::source_attention_softmax(softmax)?, width)
+            } else {
+                (
+                    zerogravity_cpu::ops::source_attention_softmax_at(softmax, &positions)?,
+                    self.keys.len(),
+                )
+            };
+            let pv = AttentionValueRegion {
                 source_identity,
                 operation: "attn_value",
-                probabilities: &probabilities,
+                probabilities: &weights.probabilities,
                 values,
                 head_width,
                 query_heads,
                 kv_heads,
-                padded_tokens: width.next_multiple_of(32),
-            })?;
+                padded_tokens: extent.next_multiple_of(32),
+            };
+            let mut output = if positions.is_empty() {
+                rows.batch.attention_value(pv)?
+            } else {
+                rows.batch.attention_value_at(pv, &positions)?
+            };
             for (x, g) in output.iter_mut().zip(gate) {
                 *x *= crate::sigmoid(g);
             }

@@ -6,12 +6,28 @@ pub use stream::{TextStep, TextStream};
 use super::{EncodedPrompt, Error, NativeTokenizer, Result, TextSession, check_cancelled};
 use std::sync::atomic::AtomicBool;
 use zerogravity_core::{numerics::greedy_finite, session_root::RootBinding, task::TextInput};
+use zerogravity_cpu::ops::GgmlBatch;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FinishReason {
     /// Selected but neither presented nor fed back.
     Stop(u32),
     Length,
+}
+
+/// Logical prefill policy, independent of CPU execution tiles.
+#[derive(Clone, Copy, Debug)]
+pub enum Prefill {
+    /// Whole GGML microbatches, including per-expert routing decisions.
+    Ggml,
+    /// Fixed vector reductions; publish every requested chunk.
+    Vector { chunk: usize },
+}
+
+impl From<usize> for Prefill {
+    fn from(chunk: usize) -> Self {
+        Self::Vector { chunk }
+    }
 }
 
 enum Input {
@@ -34,15 +50,21 @@ pub struct Greedy<'a> {
 impl NativeTokenizer<'_> {
     /// Raw text or the published high-effort single-user frame. Reserve
     /// the full requested context, not just an optimistic early EOS span.
-    /// Only the last prompt chunk needs a readout.
+    /// Only the last prompt chunk needs a readout. Use [`Prefill::Ggml`]
+    /// for a matched batch comparison; a bare chunk size retains vector math.
     pub fn greedy(
         &self,
         input: &TextInput,
         max_tokens: usize,
-        prefill_chunk: usize,
+        prefill: impl Into<Prefill>,
         cancelled: &AtomicBool,
     ) -> Result<Greedy<'_>> {
         check_cancelled(cancelled)?;
+        let prefill = prefill.into();
+        let prefill_chunk = match prefill {
+            Prefill::Ggml => GgmlBatch::MICROBATCH_ROWS,
+            Prefill::Vector { chunk } => chunk,
+        };
         if max_tokens == 0 || prefill_chunk == 0 {
             return Err(Error::Limit("Qwen4 output or prefill span".into()));
         }
@@ -57,7 +79,10 @@ impl NativeTokenizer<'_> {
         let capacity = prompt_tokens
             .checked_add(max_tokens)
             .ok_or_else(|| Error::Limit("Qwen4 generation context".into()))?;
-        let mut session = self.model().session(capacity, cancelled)?;
+        let mut session = match prefill {
+            Prefill::Ggml => self.model().ggml_session(capacity, cancelled)?,
+            Prefill::Vector { .. } => self.model().session(capacity, cancelled)?,
+        };
         let mut start = 0;
         while prompt_tokens - start > prefill_chunk {
             let end = start + prefill_chunk;
