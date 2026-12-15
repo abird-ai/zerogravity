@@ -21,7 +21,35 @@ pub enum ComponentKind {
     Weights,
     Config,
     Tokenizer,
+    /// One pinned source for both configuration and native tiktoken assets.
+    TiktokenText,
     Auxiliary,
+}
+
+const TIKTOKEN_TEXT: [(&str, FileRole); 4] = [
+    ("config.json", FileRole::Config),
+    ("generation_config.json", FileRole::Config),
+    ("tokenizer_config.json", FileRole::Tokenizer),
+    ("tiktoken.model", FileRole::Auxiliary),
+];
+
+fn is_commit(revision: &str) -> bool {
+    revision.len() == 40 && revision.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn pinned_tiktoken_text(request: &PullRequest) -> bool {
+    let Selection::Files {
+        paths,
+        subfolder: None,
+    } = &request.selection
+    else {
+        return false;
+    };
+    is_commit(&request.revision)
+        && paths.len() == TIKTOKEN_TEXT.len()
+        && TIKTOKEN_TEXT
+            .iter()
+            .all(|(name, _)| paths.iter().any(|p| p == name))
 }
 
 #[derive(Clone, Debug)]
@@ -76,7 +104,7 @@ impl ComponentPullRequest {
         &self.components
     }
 
-    fn validate(&self, limits: &PullLimits) -> Result<()> {
+    fn validate(&self, limits: &PullLimits) -> Result<ExternalSidecars> {
         limits.validate()?;
         if self.components.is_empty() || self.components.len() > MAX_COMPONENTS {
             return Err(Error::Limit("component count exceeds bounds".into()));
@@ -90,10 +118,23 @@ impl ComponentPullRequest {
             if !labels.insert(component.label()) {
                 return Err(Error::Malformed("duplicate component label".into()));
             }
-            if component.kind != ComponentKind::Auxiliary && !suppliers.insert(component.kind) {
+            let request = component.request();
+            let roles: &[ComponentKind] = match component.kind {
+                ComponentKind::Auxiliary => &[],
+                ComponentKind::TiktokenText => {
+                    if !pinned_tiktoken_text(request) {
+                        return Err(Error::Malformed(
+                            "tiktoken text requires a pinned commit and four explicit root files"
+                                .into(),
+                        ));
+                    }
+                    &[ComponentKind::Config, ComponentKind::Tokenizer]
+                }
+                _ => std::slice::from_ref(&component.kind),
+            };
+            if roles.iter().any(|&role| !suppliers.insert(role)) {
                 return Err(Error::Malformed("duplicate component role supplier".into()));
             }
-            let request = component.request();
             let path_bytes = match &request.selection {
                 Selection::Files { paths, subfolder } => {
                     files = files.checked_add(paths.len()).ok_or_else(limit)?;
@@ -121,19 +162,10 @@ impl ComponentPullRequest {
         if !suppliers.contains(&ComponentKind::Weights) {
             return Err(Error::Malformed("one weights component is required".into()));
         }
-        Ok(())
-    }
-    fn sidecars(&self) -> ExternalSidecars {
-        ExternalSidecars {
-            config: self
-                .components
-                .iter()
-                .any(|c| c.kind == ComponentKind::Config),
-            tokenizer: self
-                .components
-                .iter()
-                .any(|c| c.kind == ComponentKind::Tokenizer),
-        }
+        Ok(ExternalSidecars {
+            config: suppliers.contains(&ComponentKind::Config),
+            tokenizer: suppliers.contains(&ComponentKind::Tokenizer),
+        })
     }
 }
 
@@ -338,7 +370,7 @@ pub fn resolve_components(
     admission: &TransferAdmission,
     cancel: &AtomicBool,
 ) -> Result<ResolvedComponentPlan> {
-    request.validate(limits)?;
+    let sidecars = request.validate(limits)?;
     check_cancel(cancel)?;
     let memory = (limits.max_metadata_bytes as u64)
         .checked_mul(8)
@@ -356,7 +388,6 @@ pub fn resolve_components(
         bytes: limits.max_metadata_bytes,
         requests: limits.max_pages,
     }));
-    let sidecars = request.sidecars();
     let mut file_pins = BTreeMap::<(&'static str, String, String), String>::new();
     let mut release_pins =
         BTreeMap::<(&'static str, String, String), super::github::ReleasePin>::new();
@@ -438,7 +469,9 @@ pub fn resolve_components(
         all_exact &= plan.total_bytes().is_some();
         validate_role(
             component.kind,
-            plan.files().iter().map(|file| (file.path(), file.role())),
+            plan.files()
+                .iter()
+                .map(|file| (file.path(), file.role(), file.bytes())),
         )?;
         if component.kind == ComponentKind::Weights {
             validate_sidecars(
@@ -492,25 +525,35 @@ impl Totals {
 }
 fn validate_role<'a>(
     kind: ComponentKind,
-    entries: impl Iterator<Item = (&'a str, FileRole)>,
+    entries: impl Iterator<Item = (&'a str, FileRole, Option<u64>)>,
 ) -> Result<()> {
     let entries: Vec<_> = entries.collect();
     let has = |leaf, role| {
         entries
             .iter()
-            .any(|(path, actual)| path.rsplit('/').next() == Some(leaf) && *actual == role)
+            .any(|(path, actual, _)| path.rsplit('/').next() == Some(leaf) && *actual == role)
     };
     let valid = match kind {
-        ComponentKind::Weights => entries.iter().any(|(_, role)| *role == FileRole::Weights),
+        ComponentKind::Weights => entries
+            .iter()
+            .any(|(_, role, _)| *role == FileRole::Weights),
         ComponentKind::Config => has("config.json", FileRole::Config),
         ComponentKind::Tokenizer => has("tokenizer.json", FileRole::Tokenizer),
+        ComponentKind::TiktokenText => {
+            // The rank file retains its provider role, but as a required
+            // sidecar it must have an exact length, not an auxiliary cap.
+            entries.len() == TIKTOKEN_TEXT.len()
+                && entries.iter().all(|&(path, role, bytes)| {
+                    TIKTOKEN_TEXT.contains(&(path, role)) && matches!(bytes, Some(1..))
+                })
+        }
         ComponentKind::Auxiliary => true,
     };
     if !valid
         || kind != ComponentKind::Weights
             && entries
                 .iter()
-                .any(|(_, role)| matches!(role, FileRole::Weights | FileRole::Index))
+                .any(|(_, role, _)| matches!(role, FileRole::Weights | FileRole::Index))
     {
         return Err(Error::Unsupported(
             "selected files do not satisfy declared component role".into(),
@@ -623,10 +666,7 @@ pub(super) fn validate_cached_file_source(
             "cached reference has a different or unpinned locator kind".into(),
         ));
     }
-    if revision.len() == 40
-        && revision.bytes().all(|b| b.is_ascii_hexdigit())
-        && !source.revision().eq_ignore_ascii_case(revision)
-    {
+    if is_commit(revision) && !source.revision().eq_ignore_ascii_case(revision) {
         return Err(Error::Malformed(
             "cached reference has a different pinned revision".into(),
         ));
@@ -705,7 +745,7 @@ pub fn open_components(
     bindings: &[(String, String)],
     limits: &PullLimits,
 ) -> Result<VerifiedComponentSet> {
-    request.validate(limits)?;
+    let sidecars = request.validate(limits)?;
     if bindings.len() != request.components.len() {
         return Err(Error::Malformed(
             "each component requires one cached binding".into(),
@@ -775,7 +815,7 @@ pub fn open_components(
                 .manifest()
                 .entries()
                 .iter()
-                .map(|entry| (entry.path(), entry.role())),
+                .map(|entry| (entry.path(), entry.role(), Some(entry.bytes()))),
         )?;
         if component.kind == ComponentKind::Weights {
             validate_sidecars(
@@ -784,7 +824,7 @@ pub fn open_components(
                     .entries()
                     .iter()
                     .map(|entry| (entry.path(), entry.role())),
-                request.sidecars(),
+                sidecars,
             )?;
             let entries: BTreeMap<_, _> = lease
                 .manifest()
@@ -797,7 +837,7 @@ pub fn open_components(
                 &entries,
                 &mut selected,
                 limits,
-                request.sidecars(),
+                sidecars,
                 &mut |path| {
                     let ordinal = lease
                         .manifest()

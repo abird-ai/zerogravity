@@ -14,6 +14,15 @@ Contracts: [A2/A3 specification](../MODEL_ACQUISITION_IMPLEMENTATION_SPEC.md),
 
 ## Committed
 
+### Native text supplier
+
+- [x] [Explicit components](README.md#explicit-components): one pinned
+  `tiktoken_text` supplies config and tokenizer for split weights.
+  Scripted resolution, managed publication and offline reopening passed.
+  X2 metadata-only dry-run matched both revisions and all six files.
+  All 13 isolated workspace phases passed. Ordinary pulls retain
+  same-source closure. No model readiness grant.
+
 ### `a3716fd0de50` — cached locator and authenticated source access
 
 Related source commits: `77c48b315fee` (artifacts-verified-access).

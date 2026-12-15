@@ -262,6 +262,27 @@ fn component_documents_preserve_strict_schema_bounds_and_offline_bindings() {
             .len(),
         1
     );
+    let mut paired = doc.clone();
+    paired["components"].as_array_mut().unwrap().push(serde_json::json!({
+        "label":"original", "role":"tiktoken_text", "provider":"huggingface",
+        "repository":"author/original", "revision":PIN,
+        "files":["tiktoken.model","config.json","generation_config.json","tokenizer_config.json"]
+    }));
+    assert_eq!(
+        parse(&paired)
+            .unwrap()
+            .online_request()
+            .unwrap()
+            .components()
+            .len(),
+        2
+    );
+    paired["components"][1]["revision"] = serde_json::json!("main");
+    assert!(parse(&paired).is_err());
+    paired["components"][1]["revision"] = serde_json::json!(PIN);
+    paired["components"][1]["files"][0] = serde_json::json!("tokenizer.json");
+    assert!(parse(&paired).is_err());
+
     doc["components"][0]["snapshot"] = serde_json::json!("a".repeat(64));
     let cached = parse(&doc).unwrap();
     assert_eq!(cached.bindings().len(), 1);

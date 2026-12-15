@@ -66,6 +66,7 @@ impl ComponentDocument {
                 "weights" => ComponentKind::Weights,
                 "config" => ComponentKind::Config,
                 "tokenizer" => ComponentKind::Tokenizer,
+                "tiktoken_text" => ComponentKind::TiktokenText,
                 "auxiliary" => ComponentKind::Auxiliary,
                 _ => return Err(invalid()),
             };

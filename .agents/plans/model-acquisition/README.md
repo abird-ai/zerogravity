@@ -427,7 +427,7 @@ private tiny caches; no live user cache is deleted or migrated by this work.
 
 `pull components PLAN.json` accepts the fixed `zerogravity.pull.components.v1`
 schema, bounded to 1 MiB and 16 components. Each component declares a unique label,
-role (`weights`, `config`, `tokenizer`, `auxiliary`), provider (`huggingface` or
+role (`weights`, `config`, `tokenizer`, `tiktoken_text`, `auxiliary`), provider (`huggingface` or
 `github`), repository and either revision/files/optional subfolder or release/asset.
 Unknown/duplicate fields, URL/token fields and conflicting selectors refuse.
 For example, independently authorized original files can be selected with:
@@ -464,6 +464,15 @@ a renamed, missing or replaced asset, and identity/digest checks apply to the
 actually selected object. This does not establish a cross-asset atomic snapshot.
 Only an explicitly declared config/tokenizer supplier relaxes the corresponding
 missing weight-repository sidecar; shard/index/split closure remains strict.
+
+Instead of separate `config` and `tokenizer` components, `tiktoken_text`
+supplies both from **one** full commit (40 hex digits). List exactly four
+root files: `config.json`, `generation_config.json` (Config),
+`tokenizer_config.json` (Tokenizer), `tiktoken.model` (Auxiliary). All
+must have exact nonzero lengths, including the ranks even with an auxiliary
+cap. No wildcard, subfolder, release, substitute `tokenizer.json` or second
+supplier for either role. Online and offline validate the file roles;
+the model owns parsing and compatibility. Snapshot approval is external.
 
 Actual metadata bytes and requests share aggregate budgets across the set, as do
 resolved file counts, payload bytes and plan metadata. The caller's existing

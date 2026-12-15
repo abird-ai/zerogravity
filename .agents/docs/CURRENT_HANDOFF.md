@@ -485,10 +485,10 @@ a relevant change.
    physical tiles. Keep complete logical batches together; numeric chunk
    arguments still use vector arithmetic. Only synthetic split CPU replay
    and operator controls, not a checkpoint. Keep `run` and `serve` disabled.
-2. Independent of downloads: exercise the component resolver with one
-   original native sidecar snapshot supplying both missing roles. Keep
-   split closure, source pins and strict ordinary pulls. Do not substitute
-   a compatibility tokenizer or an all-Auxiliary bundle.
+2. [Component acquisition](../plans/model-acquisition/README.md#explicit-components)
+   accepts one pinned `tiktoken_text` supplier for both roles. Scripted
+   split resolution and offline reopening passed. Never substitute a
+   compatibility tokenizer or an all-Auxiliary bundle.
 3. **Store other models exclusively on pvl-x2.** After correcting
    reproducible failures, acquire only the approved Unsloth `UD-Q4_K_XL`
    (two parts, 36,239,364,384 bytes) and original Qwen4 text assets
@@ -607,7 +607,7 @@ Use this prompt; there is no separate dated next-agent document:
 > `/home/pvl/spaces/abird/src/zerogravity` on `pvl-l5`. Read AGENTS.md,
 > this handoff, the full plan, queue, baseline and owning TODO. Inspect
 > live Git status, index, jobs, source and tests. Continue section 4's
-> Qwen4 text work from native sidecar selection, not a new tuning sweep.
+> Qwen4 text work from X2 acquisition, not a new tuning sweep.
 > Only the Q4 pair and original text assets are approved, on X2. Use shared native
 > execution and upstream kernels first. No subagents or physical device
 > runs without explicit permission. Preserve unrelated work, including

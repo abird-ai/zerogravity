@@ -91,7 +91,7 @@ local requantizations, not published checkpoints.
 | Qwen4 · [split dense projections][dense-q4] | CPU | Synthetic FP8 trunk and readout, scaled Q8_0 indexer and PLE: 272/272 logit words unchanged. [Dense and routed F32 controls][dots-q4] matched Haswell separately. NVFP4 dot tested separately. |
 | Qwen4 · [routed expert scales][routed-q4] | CPU | Three GGML layouts matched by expert ID. Synthetic FP8 and Q8_0 experts preserved all 272 logit words. |
 | Qwen4 · [state admission][state-q4] | CPU | Synthetic split model: reserved 8,192 or 16,387 positions, ran 17 tokens. Tested refusal, retry and release. |
-| Qwen4 · [native text protocol][native-q4] | CPU | Verified vocabulary, raw text and the published single-user high-effort prompt. No general chat or tools. |
+| Qwen4 · [native text protocol][native-q4] | CPU | Verified vocabulary, raw text and the published single-user high-effort prompt. [Pinned text supplier](../.agents/plans/model-acquisition/README.md#explicit-components) for split weights. No general chat or tools. |
 | Qwen4 · [greedy generation][generate-q4] | CPU | [Separate text and split weight snapshots][pair-q4] (synthetic): chunked prefill, [UTF-8 streaming][utf8-q4], both stops, cancellation and retry. No checkpoint run. |
 | Qwen3.5 0.8B · [low-bit GGUF][low] | CPU, ROCm | Q1_0, Q2_0, mixed Q2_K/Q3_K, IQ4_NL and IQ4_XS. Execution only, not a quality check. |
 | Qwen3.5 0.8B · [ternary GGUF][ternary] | CPU, ROCm | TQ1_0 and TQ2_0 projections with a tied Q6_K embedding and output. Execution only. |

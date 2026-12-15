@@ -913,11 +913,13 @@ OPTIONS:
     --timeout-seconds N        Per HTTP operation total deadline (1..86400, default120)
 
 Component PLAN.json: schema=zerogravity.pull.components.v1, components array
-(up to16) of label, role(weights/config/tokenizer/auxiliary), provider
+(up to 16) of label, role (weights/config/tokenizer/tiktoken_text/auxiliary), provider
 (huggingface/github), repository and revision/files (optional subfolder), or
 release/asset. Offline additionally requires snapshot per component. No tokens
 or URLs in plans. Original component snapshots remain independent; no atomic
-cross-source ref/model-readiness claim.
+cross-source ref/model-readiness claim. Instead of config + tokenizer,
+tiktoken_text requires a full commit and exactly these root files:
+config.json, generation_config.json, tokenizer_config.json, tiktoken.model.
 
 Credentials: HF_TOKEN or GITHUB_TOKEN environment only; no token command-line option.
 HF --file supports bounded component-local * and ? filters, including offline.

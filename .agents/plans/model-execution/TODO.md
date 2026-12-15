@@ -171,11 +171,11 @@ recurrence and device holds remain in force.
 - [x] [GGML projection corrections](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#ggml-projection-corrections):
   Haswell dense vs routed floats, no-repack Q4_0, all 13 tiled K/IQ
   reductions. Explicit vector reference and provider controls retained.
+- [x] [Native text supplier](../model-acquisition/README.md#explicit-components):
+  one pinned quartet for both roles. Split resolution, managed publication
+  and offline reopening passed on synthetic data.
 - [ ] [Qwen4 acquisition](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#q4-acquisition-preflight):
-  verify selection of the original native sidecars as one supplier for
-  split weights without a compatibility tokenizer. No download needed
-  for resolver coverage. After correctness fixes, use X2 exclusively:
-  approved Q4 pair + native assets, separate 40 GiB managed cache.
+  approved Q4 pair + native assets on X2 only, separate 40 GiB managed cache.
 - [ ] [Next model](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
   verify genuine Qwen4 directories, state, continuations and CPU fit on X2.
 

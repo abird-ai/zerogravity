@@ -52,13 +52,15 @@ on **pvl-x2** only. Recheck at acquisition; no policy change or Q8.
   under exclusive locks. Managed reclamation retained five shared
   blobs. All six remaining snapshots verified. Charge fell 70.60 →
   17.84 GiB, no quota change. Do not refill L5 with other models.
-- The [component resolver](../../../../crates/zerogravity-artifacts/src/acquisition/components.rs)
-  expects separate config and `tokenizer.json` suppliers for missing
-  sidecars. The [native pair](#paired-cache-snapshots) uses **one**
-  original snapshot with config, generation config, tokenizer config
-  and ranks, not a compatibility JSON. Verify this acquisition path
-  independently of weight access. An opaque bundle assigns Auxiliary
-  roles and cannot supply a weight manifest.
+- [Component resolution](../../model-acquisition/README.md#explicit-components):
+  `pull components` with one `tiktoken_text` original and one `weights`
+  family. The [native pair](#paired-cache-snapshots) keeps the four
+  root files in one independently pinned manifest. No compatibility
+  JSON, opaque bundle or relaxation of ordinary pulls. Scripted split
+  resolution, managed publication and offline reopening, existing strict
+  closure controls and SDK checks passed (14 + 8 + 5). On X2 the
+  release CLI dry-run selected exactly the six approved files,
+  36,244,203,208 bytes. No credentials or implicit companions.
 - Set `WindowOpenLimits::max_source_bytes` explicitly to the approved
   split sum, not the 4 GiB default. No direct materialization. From the
   published geometry, [state](#retained-state-admission) at 2,048 slots

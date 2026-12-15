@@ -278,6 +278,106 @@ fn explicit_sources_pin_once_keep_separate_snapshots_and_open_offline() {
 }
 
 #[test]
+fn pinned_text_supplies_both_roles_for_split_weights_online_and_offline() {
+    let limits = PullLimits::default();
+    let parts = [
+        ("q4/model-00001-of-00002.gguf", WEIGHTS),
+        ("q4/model-00002-of-00002.gguf", b"second shard"),
+    ];
+    let text = [
+        ("config.json", CONFIG),
+        ("generation_config.json", b"{}"),
+        ("tiktoken.model", b"YQ== 0\n"),
+        ("tokenizer_config.json", TOKENIZER),
+    ];
+    let mut members = Vec::new();
+    let mut listing = Vec::new();
+    let mut downloads = Vec::new();
+    for (label, kind, repo, digit, files, selected) in [
+        (
+            "weights",
+            ComponentKind::Weights,
+            "converted/weights",
+            '1',
+            &parts[..],
+            1,
+        ),
+        (
+            "original",
+            ComponentKind::TiktokenText,
+            "author/original",
+            '2',
+            &text[..],
+            4,
+        ),
+    ] {
+        let req = PullRequest {
+            provider: Provider::HuggingFace,
+            repository: repo.into(),
+            revision: pin(digit),
+            selection: Selection::Files {
+                paths: files[..selected]
+                    .iter()
+                    .map(|(path, _)| path.to_string())
+                    .collect(),
+                subfolder: None,
+            },
+        };
+        members.push(ComponentRequest::new(label, kind, req).unwrap());
+        let mut entries = Vec::new();
+        for &(path, bytes) in files {
+            entries.push(hf_entry(path, bytes));
+            downloads.push(Row {
+                label,
+                url: format!("/{repo}/resolve/{}/{path}", pin(digit)),
+                body: bytes.to_vec(),
+            });
+        }
+        // A compatibility tokenizer is neither required nor requested.
+        entries.push(hf_entry("tokenizer.json", TOKENIZER));
+        listing.extend(hf_rows(label, repo, &pin(digit), digit, json!(entries)));
+    }
+    let request = ComponentPullRequest::new(members, &limits).unwrap();
+    for supplier in &components(Provider::HuggingFace, &limits).components()[1..] {
+        let mut duplicate = request.components().to_vec();
+        duplicate.push(supplier.clone());
+        assert!(ComponentPullRequest::new(duplicate, &limits).is_err());
+    }
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let memory = admission(128 * 1024 * 1024);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let metadata = Script::new(listing);
+    let plan = resolve_components(&request, &metadata, &limits, &memory, &cancel).unwrap();
+    metadata.finished();
+    let data = Script::new(downloads);
+    let receipt = execute_components(&store, &plan, &data, &memory, &cancel).unwrap();
+    data.finished();
+    let bindings: Vec<_> = receipt
+        .verified_set()
+        .components()
+        .iter()
+        .map(|c| (c.label().to_owned(), c.lease().manifest().digest().unwrap()))
+        .collect();
+    drop(receipt);
+    let set = open_components(&fixture.open(), &request, &bindings, &limits).unwrap();
+    let weights = set.component("weights").unwrap().lease();
+    assert_eq!(weights.manifest().entries().len(), 2);
+    assert_eq!(weights.entry(parts[1].0).unwrap().role(), FileRole::Weights);
+    let original = set.component("original").unwrap().lease();
+    assert_eq!(original.manifest().entries().len(), 4);
+    assert_eq!(
+        original.entry("tiktoken.model").unwrap().role(),
+        FileRole::Auxiliary
+    );
+    assert_eq!(
+        file_bytes(original.file("tiktoken.model").unwrap()),
+        text[2].1
+    );
+    assert_no_host_reservation(&memory);
+}
+
+#[test]
 fn later_component_failure_preserves_refs_and_reports_no_complete_set() {
     let fixture = Fixture::new();
     let store = fixture.open();
