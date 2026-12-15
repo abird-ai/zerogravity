@@ -6,7 +6,8 @@ declare Apache-2.0; check auxiliary assets separately.
 
 The [CPU foundation sweep](CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-foundation-sweep) reran all ten
 Qwen4 CPU/text tests, including cross-window replay and rollback.
-Only the Qwen3.5 comparisons used original model weights.
+Only Qwen3.5 used original weights in that sweep. See the subsequent
+[real Q4 CPU comparison](#corrected-short-cpu-traces).
 
 ## Inputs and ownership
 
@@ -103,7 +104,7 @@ the two manifest SHA-256 values, not by alias or guessed path:
   ` Paris. The` (length). Host reservation returned to zero. Measured
   max RSS 197,228 KiB for the Rust process, not system page-cache
   usage, throughput or a long-context fit result.
-- **External logits differ.** Unmodified llama.cpp 1.1.1 Haswell CPU,
+- **Original failure.** Unmodified llama.cpp 1.1.1 Haswell CPU,
   four threads, mmap, lazy lookup, no repack or flash, F32 KV, context
   2,048, batch/ubatch 512. One five-ID batch then independent greedy
   feedback, final row only. Reference ran separately (13,385,004 KiB
@@ -111,13 +112,48 @@ the two manifest SHA-256 values, not by alias or guessed path:
   matched, but only **1 of 744,960** finite FP32 words was bit-identical.
   Max absolute gaps 1.348974, 0.705189 and 0.822009. First readout,
   logit 135885: −0.3747053 vs +0.9742689. Winning ID 11751: 17.31984 vs
-  17.37612. No evidence yet assigning the discrepancy to a specific op.
-- **Next:** compare the first divergent intermediate on this exact input,
-  starting with embeddings, block 0 mixer/GDN and expert selection,
-  then PLE in block 1. Compare operands before blaming reductions. This
-  short case does not exercise the 2,052-token sparse cutoff. Prove
-  lookup history, routing, recurrent/KV state and longer continuations
-  before claiming model parity or enabling product routes.
+  17.37612. Matching greedy IDs alone missed two arithmetic errors.
+
+#### Corrected short CPU traces
+
+15 Dec · same snapshots, Haswell library and CPU settings. Compared
+GGML eval callbacks with a temporary L5-built diagnostic on X2;
+checked the final logits again with uninstrumented Rust release
+libraries and GGML callbacks disabled.
+
+- Embeddings, PLE lookup and block 0 matched. Block 1 PLE query
+  normalization matched, but 28,681/40,960 key × query products and
+  4/20 gates differed. The first different expert appeared in block 2.
+  [BF16 dense dispatch](#ggml-projection-corrections) restored all 40
+  prompt layer outputs, 1,568 ranked routes and the first two readouts.
+  The third still differed by up to 1.166033.
+- Extended raw prompt: `The capital of France is Paris. The capital of Italy is Rome. The capital of Japan is` (19 IDs).
+  PLE gates, gated values and normalized convolution inputs matched.
+  At token seven the third nonzero tap entered the dilated window.
+  GGML uses im2col + one-output F16 × F32 matmul, **not** the GDN
+  convolution. Summing the same rounded products in FP32 differed at
+  19,083/155,648 pre-SiLU values; the FP64 tail sum matched all.
+  [Select the wide sum](../../../../crates/zerogravity-model-qwen35/src/qwen4/residual/ple.rs)
+  only for F16 taps in GGML mode. Preserve GDN and reference order.
+- **After both fixes:** two independent three-decision continuations,
+  11751 13 561 (` Paris. The`) and 25358 13 561 (` Tokyo. The`).
+  Both native prompts, all six greedy IDs and **1,489,920/1,489,920**
+  finite FP32 logits matched bitwise. Discard/retry preserved the frontier
+  and first logits for each; fresh byte streams matched and host charges
+  returned to zero (201,536 KiB peak Rust RSS for both cases together).
+- **State (19 + 1 + 1).** Separate instrumented replay preserved the
+  same logits. Matched all 40 layer outputs and 6,576 ranked expert IDs,
+  all 30 GDN matrices at each evaluation (47,185,920 FP32 words), GDN
+  and PLE input histories at frontiers 0/19/20, PLE lookups and activated
+  convolutions. Reordered the three delay banks chronologically for
+  comparison. All ten attention layers matched K/V appends (107,520
+  words each), raw index keys and five completed pools per layer.
+  Excluded GGML's incomplete padded pool, not a selected group.
+- Isolated source phase and strict owner Clippy passed. Release library
+  tests: 143 CPU + 237 model passed, 13 ignored (external fixtures).
+  The earlier full workspace gate predates these corrections. Neither
+  prompt crosses the 2,052-position sparse cutoff. Longer continuation
+  and product admission remain open.
 
 ## Source and lookup controls
 

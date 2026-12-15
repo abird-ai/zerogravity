@@ -1,7 +1,10 @@
 //! PLE gates a shared value separately for each stream. Convolution history
 //! contains normalized gated values, not the raw embeddings or GDN inputs.
 use super::{Error, Result, Rows, TextConfig, VerifiedProjection, finite, normalize};
-use zerogravity_cpu::ops::{causal_conv4_step, ggml_source_silu_in_place};
+use zerogravity_core::encoding::{ScalarDType, StoredTensorEncoding};
+use zerogravity_cpu::ops::{
+    GgmlBatch, causal_conv4_step, ggml_f16_conv4_step, ggml_source_silu_in_place,
+};
 
 pub(super) struct Ple {
     key: VerifiedProjection,
@@ -10,18 +13,22 @@ pub(super) struct Ple {
     query_norm: Vec<f32>,
     conv_norm: Vec<f32>,
     taps: Vec<f32>,
+    f16_taps: bool,
 }
 
 impl Ple {
     pub(super) fn bind(rows: &Rows<'_, '_>, layer: usize) -> Result<Self> {
         let role = |name: &str| format!("blk.{layer}.ple_{name}");
+        let taps = format!("{}.weight", role("conv1d"));
         Ok(Self {
             key: rows.matrix(&role("key"))?,
             value: rows.matrix(&role("value"))?,
             key_norm: rows.parameter(&role("norm_key"))?,
             query_norm: rows.parameter(&role("norm_query"))?,
             conv_norm: rows.parameter(&role("norm_conv"))?,
-            taps: rows.parameter(&role("conv1d"))?,
+            taps: rows.dense(&taps)?,
+            f16_taps: rows.source.tensor_info(&taps)?.kind
+                == StoredTensorEncoding::Scalar(ScalarDType::F16),
         })
     }
 
@@ -36,6 +43,11 @@ impl Ple {
     ) -> Result<()> {
         let width = c.hidden_size as usize;
         let wide = self.key_norm.len();
+        let convolve = if self.f16_taps && rows.batch != GgmlBatch::Reference {
+            ggml_f16_conv4_step
+        } else {
+            causal_conv4_step
+        };
         let (mut key, value) = rows.with_input(embedding, width, |input| {
             Ok((input.project(&self.key)?, input.project(&self.value)?))
         })?;
@@ -81,7 +93,7 @@ impl Ple {
             let stride = history.len() / c.ngram_size as usize;
             let start = ((position + i as u64) % c.ngram_size) as usize * stride;
             let conv = &mut query;
-            causal_conv4_step(
+            convolve(
                 &normalized,
                 &self.taps,
                 &mut history[start..start + stride],

@@ -1,8 +1,8 @@
 # ZeroGravity — current handoff
 
-Updated: 15 December 2026 (Singapore). **Qwen4-35B-A3B Q4** produced
-[three matching CPU decisions](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-text-composition)
-but **logits differ** from llama.cpp.
+Updated: 15 December 2026 (Singapore). **Qwen4-35B-A3B Q4** matched
+[all logits on two short CPU prompts](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#corrected-short-cpu-traces)
+and the checked recurrent, lookup and KV state against llama.cpp.
 [Next: Qwen4-35B-A3B text](#next-qwen4-35b-a3b-text).
 Q4 and native text assets verified on **X2 only** for CPU qualification.
 Q8 remains deferred.
@@ -501,12 +501,15 @@ a relevant change.
    Bind the two approved manifests via
    `qwen4::NativeTokenizer::from_snapshots`. Set the window source limit
    to the approved family size; keep the 4 GiB direct and 32 MiB operator limits.
-4. **First fix the Q4 logit mismatch.** On X2, raw `The capital of France is`
-   gave native IDs 760 6511 314 9338 369 and both engines generated
-   11751 13 561. Max absolute difference 1.348974 on the first readout.
-   Compare the earliest differing intermediate against the matched
-   Haswell control, then verify lookup history, routing, sparse selection,
-   recurrent/KV state and longer continuations. Not a timing campaign.
+4. **Next: sparse selection and longer continuation.** Short X2 checks
+   matched 1,489,920 FP32 logits after fixing dense BF16 dispatch and
+   F16 PLE accumulation. Reuse that evidence. Compare multiple logical
+   batches through 2,051 → 2,052 visible positions (513 complete groups)
+   and feedback beyond the cutoff. Admit a context large enough for
+   both; the earlier 2,048-slot comparison cannot exercise it. Match
+   Haswell, F32 KV, no flash or repack, four threads, batch/ubatch 512.
+   Check actual group choices and ties before attributing any new drift.
+   Finish the assembled gate before final acceptance. No tuning sweep.
 
 ### Other open work
 
@@ -609,7 +612,7 @@ Use this prompt; there is no separate dated next-agent document:
 > `/home/pvl/spaces/abird/src/zerogravity` on `pvl-l5`. Read AGENTS.md,
 > this handoff, the full plan, queue, baseline and owning TODO. Inspect
 > live Git status, index, jobs, source and tests. Continue section 4's
-> Qwen4 logit mismatch on the verified X2 Q4 pair, not a tuning sweep.
+> Qwen4 sparse and continuation checks on the verified X2 Q4 pair.
 > Only the Q4 pair and original text assets are approved, on X2. Use shared native
 > execution and upstream kernels first. No subagents or physical device
 > runs without explicit permission. Preserve unrelated work, including

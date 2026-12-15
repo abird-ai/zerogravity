@@ -46,7 +46,7 @@ not full-model parity. [Ordinary GPU GGUF][serve] uses a 512-token context.
 | [Split GGUF][split] · verify files and read shard-local rows | — | — | — | ◑† |
 | [Qwen4 native text][native-q4] · [paired snapshots][pair-q4], byte ranks and high-effort framing | — | — | — | ◑† |
 | [Qwen4 per-layer embedding][ple] · integer lookup, [bounded grouped reads][gathers-q4] and [scaling][ple-scale] | — | — | — | ◑† |
-| [Qwen4 PLE][streams] · stream gates and dilated convolution | — | — | — | ◑† |
+| [Qwen4 PLE][streams] · stream gates and [dilated F16 convolution][ple-dot] | — | — | — | ◑† |
 | BF16 · gather, widen, pack, transpose | ◑ | ◑ | ○† | ◑† |
 | [GGUF embedding][embed] · Q8_0 / Q6_K row decode | ◑ | ◔ | ◔ | ◑ |
 | Tied embedding / output weights · reuse backing | ◑ | ◑ | ◔ | ◑ |
@@ -238,6 +238,7 @@ link measurements before raising a rating. Group specializations by operation.
 
 [split]: ../.agents/plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md
 [prompt-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-prompt-batches
+[ple-dot]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#corrected-short-cpu-traces
 [dots-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#ggml-projection-corrections
 [logical-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#logical-ggml-prefill
 [routed-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#routed-expert-scales

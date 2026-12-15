@@ -177,11 +177,13 @@ recurrence and device holds remain in force.
 - [x] [Qwen4 acquisition](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-snapshots):
   verified both Q4 parts and all four native assets on X2 only, separate
   40 GiB managed cache. Q8 deferred.
-- [~] [Qwen4 CPU composition](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-text-composition):
-  912 tensors, native prompt, rollback/retry and streaming verified.
-  Three greedy IDs matched llama.cpp but logits differed (max 1.348974).
-  Isolate the first divergent activation before wider state, sparse and
-  continuation qualification. Keep product paths disabled.
+- [x] [Short Qwen4 CPU composition](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#corrected-short-cpu-traces):
+  912 tensors, native prompts, retry and streaming. Corrected BF16 dense
+  and F16 PLE arithmetic. Exact Haswell logits, routes, recurrent state,
+  lookup history and KV append values on the checked scope.
+- [ ] Qwen4 CPU: cross the first sparse cutoff at 2,052 visible tokens
+  on X2, check group choices, mask lanes, history and longer continuation
+  across logical batches. Keep product paths disabled.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.

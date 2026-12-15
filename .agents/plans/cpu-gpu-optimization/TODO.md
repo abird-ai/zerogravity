@@ -207,9 +207,10 @@ arithmetic, admitted buffers, queue and completion ownership.
   CPU K reductions by actual expert count, absolute sparse mask lanes.
   Split replay verified synthetically. See genuine Q4 comparison below.
 - [ ] **Next new model: Qwen4-35B-A3B text.**
-  [First Q4 comparison](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-text-composition):
-  3/3 greedy IDs matched but logits differ. Localize before optimization;
-  reuse [UD-Q4_K_XL and the original text assets](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-snapshots)
+  [Short Q4 comparison](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#corrected-short-cpu-traces):
+  exact logits and checked state after BF16 and F16 corrections.
+  Verify sparse selection and longer continuation before optimization.
+  Reuse [UD-Q4_K_XL and the original text assets](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-snapshots)
   on X2 only (CPU, separate 40 GiB cache).
   Defer Q8. Derive geometry, never alias Flash-Next:
   40 layers (30 GDN, 10 sparse attention), 256 routed experts, top 8 plus

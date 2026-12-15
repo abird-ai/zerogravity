@@ -181,9 +181,11 @@ scaled FP8 trunk and readout, Q8_0 indexer and scaled PLE matched
 also replayed exactly. Scalar, expert and row-by-expert factors matched
 576/576 GGML CPU words.
 [Qwen4 UD-Q4_K_XL on X2](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-text-composition):
-912 tensors, native text binding, all 248,320 first logits bit-exact
-after rollback. Three greedy IDs matched llama.cpp; logits did not
-(max absolute gap 1.348974). Not product admission.
+912 tensors, native text binding, rollback and streaming. After BF16
+and F16 corrections, 5- and 19-ID prompts matched six greedy decisions
+and all 1,489,920 FP32 logits against llama.cpp Haswell. Longer case:
+GDN matrices, convolution history, routed IDs, K/V appends and complete
+pooled keys matched. No sparse-cutoff or product admission.
 
 ## Packed GGUF CPU forward
 

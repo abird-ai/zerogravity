@@ -16,6 +16,31 @@ pub fn gdn_conv_step(
     history: &mut [f32],
     raw_output: &mut [f32],
 ) -> Result<()> {
+    conv4_step(activation, weights, history, raw_output, |p| {
+        p[0] + p[1] + p[2] + p[3]
+    })
+}
+
+/// GGML im2col + single-output MUL_MAT with widened F16 taps.
+/// The four scalar products round to F32 before the F64 tail sum.
+pub fn ggml_f16_conv4_step(
+    activation: &[f32],
+    weights: &[f32],
+    history: &mut [f32],
+    raw_output: &mut [f32],
+) -> Result<()> {
+    conv4_step(activation, weights, history, raw_output, |p| {
+        p.into_iter().map(f64::from).sum::<f64>() as f32
+    })
+}
+
+fn conv4_step(
+    activation: &[f32],
+    weights: &[f32],
+    history: &mut [f32],
+    raw_output: &mut [f32],
+    sum: impl Fn([f32; 4]) -> f32,
+) -> Result<()> {
     let channels = activation.len();
     if channels == 0
         || channels.checked_mul(3) != Some(history.len())
@@ -35,7 +60,7 @@ pub fn gdn_conv_step(
         .zip(history.as_chunks_mut::<3>().0)
         .zip(raw_output.iter_mut())
     {
-        *out = c[0] * w[0] + c[1] * w[1] + c[2] * w[2] + x * w[3];
+        *out = sum([c[0] * w[0], c[1] * w[1], c[2] * w[2], x * w[3]]);
         *c = [c[1], c[2], x];
     }
     if !all_finite_f32(raw_output) {
@@ -287,6 +312,17 @@ mod tests {
             .unwrap();
         assert_eq!(state, [2., -2., 6., -4.]);
         assert_eq!(output, [2., -4., 6., -8.]);
+    }
+
+    #[test]
+    fn half_tap_matmul_retains_the_third_delayed_term() {
+        let mut history = [0., 16_777_216., 1.];
+        let mut out = [0.];
+        ggml_f16_conv4_step(&[-16_777_216.], &[1.; 4], &mut history, &mut out).unwrap();
+        assert_eq!(out, [1.]);
+        assert_eq!(history, [16_777_216., 1., -16_777_216.]);
+        gdn_conv_step(&[0.], &[1.; 4], &mut history, &mut out).unwrap();
+        assert_eq!(out, [0.]);
     }
 
     #[test]
