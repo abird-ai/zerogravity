@@ -494,22 +494,20 @@ impl GeneratedText {
                 "invalid token ID, clock or bounded token observation",
             )));
         }
-        let token = (self.token_metrics.is_some() && id != self.tokenizer.eos()).then_some(
-            TokenObservation {
-                index: self.generated.len(),
-                id,
-                commit_observed_at,
-                gpu,
-            },
-        );
+        let stop = self.tokenizer.is_stop(id);
+        let mut token = (self.token_metrics.is_some() && !stop).then_some(TokenObservation {
+            index: self.generated.len(),
+            id,
+            commit_observed_at,
+            gpu,
+        });
         self.last_commit_observed = Some(commit_observed_at);
-        let reason = if id == self.tokenizer.eos() {
+        let reason = if stop {
             Some("stop")
         } else {
             self.generated.push(id);
             (self.generated.len() >= self.max_tokens).then_some("length")
         };
-        let mut token = token;
         if self.stream || reason.is_some() {
             let decoded = match self.tokenizer.decode(&self.generated, true) {
                 Ok(decoded) => decoded,
@@ -2173,6 +2171,9 @@ mod tests {
         fn eos(&self) -> u32 {
             1
         }
+        fn is_stop(&self, id: u32) -> bool {
+            id == self.eos() || id == 6
+        }
         fn decode(&self, tokens: &[u32], _: bool) -> crate::Result<String> {
             let mut bytes = Vec::new();
             for token in tokens {
@@ -2614,6 +2615,31 @@ mod tests {
         assert_eq!(output.resume().unwrap(), Presentation::Finished);
         done(receiver.recv().unwrap(), "é", 2, "length");
         assert_eq!(output.resume().unwrap(), Presentation::Finished);
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn alternate_stop_flushes_partial_text_without_an_observation_or_feedback() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let mut output = GeneratedText::new(output_tokenizer(true), sender, true, 2, 7).observed(
+            Some(TokenMetricsRequest {
+                started: Instant::now(),
+                wire_request_id: None,
+            }),
+            7,
+        );
+        assert_eq!(output.present(4).unwrap(), Presentation::Ready);
+        // The first observation occupies the only slot. Retry the flush,
+        // not the decision, and prefer stop to the pending length limit.
+        assert_eq!(output.present(6).unwrap(), Presentation::Blocked);
+        assert_eq!(output.generated_tokens(), &[4]);
+        assert!(matches!(
+            receiver.recv().unwrap(),
+            ResponseEvent::TokenText { text, token } if text.is_empty() && token.id == 4
+        ));
+        assert_eq!(output.resume().unwrap(), Presentation::Finished);
+        assert_eq!(text(receiver.recv().unwrap()), "�");
+        done(receiver.recv().unwrap(), "�", 1, "stop");
         assert!(receiver.try_recv().is_err());
     }
 

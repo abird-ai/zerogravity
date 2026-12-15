@@ -17,7 +17,12 @@ pub struct PromptBounds {
 
 /// Tokenizer handles must retain the source's original inventory admission.
 pub trait TextTokenizer: Send + Sync {
+    /// Primary EOS. Use `is_stop` for generation, not equality with this ID.
     fn eos(&self) -> u32;
+    /// A selected stop is never decoded, counted, observed or fed back.
+    fn is_stop(&self, id: u32) -> bool {
+        id == self.eos()
+    }
     fn decode(&self, tokens: &[u32], skip_special: bool) -> Result<String>;
     fn prompt_tokens(&self, input: &str, chat: bool) -> Result<Vec<u32>>;
     fn prompt_token_bound(&self, input_bytes: usize, chat: bool) -> usize;
