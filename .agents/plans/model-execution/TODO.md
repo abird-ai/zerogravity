@@ -205,11 +205,12 @@ recurrence and device holds remain in force.
   runtime limits before cache IO, active cancellation, retry, shutdown
   and delivery from the retained result on X2.
 - [x] [Framed natural stop](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#framed-natural-stop):
-  X2 CPU, 27 prompt IDs, 101 visible, 454 bytes. Answer, stop exclusion,
-  usage and release passed through the private SDK.
-- [ ] Compare the same native frame with callback-free llama.cpp Haswell
-  through stop: free greedy IDs, full logits and bytes. No new fixtures
-  or public `run` or `serve`.
+  X2 CPU, 27 prompt IDs, 101 visible, 454 bytes. SDK usage and release
+  passed. Independent Rust and Haswell runs matched all 102 decisions
+  including 248046 and all 25,328,640 FP32 logits.
+- [ ] Isolate repeated reads in shared authenticated CPU windows during
+  decode. Measure any bounded change on the same frame; preserve source
+  checks, admission, exact readouts and release. No public `run` or `serve`.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.

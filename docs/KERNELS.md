@@ -177,7 +177,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | Final RMS, vocabulary projection, full logits | ◑ | ◑ | ◔ | ◑ |
 | [Greedy][greedy] · partial winners, tie reduction, token feedback | ◑ | ◕ | ◔ | ◑ |
 | Batched greedy · independent winners | ◑ | ◑ | — | — |
-| [Qwen4 greedy][generate-q4] · [resumable prefill][resume-q4], [owned sessions][worker-q4], [private scheduling][scheduled-q4], [SDK tasks][sdk-q4], native feedback and [natural stop][stop-q4] | — | — | — | ◑† |
+| [Qwen4 greedy][generate-q4] · [resumable prefill][resume-q4], [owned sessions][worker-q4], [private scheduling][scheduled-q4], [SDK tasks][sdk-q4], native feedback and [bit-exact Haswell replay through stop][stop-q4] | — | — | — | ◑† |
 | [Qwen4 text streaming][utf8-q4] · incremental UTF-8 and terminal flush | — | — | — | ◑† |
 
 ## 5 · State & scheduling

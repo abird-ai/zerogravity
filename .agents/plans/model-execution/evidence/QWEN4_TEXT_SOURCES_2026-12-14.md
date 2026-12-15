@@ -8,7 +8,7 @@ The [CPU foundation sweep](CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-foundation
 Qwen4 CPU/text tests, including cross-window replay and rollback.
 Only Qwen3.5 used original weights in that sweep. See the subsequent
 [short Q4 traces](#corrected-short-cpu-traces), [sparse continuation](#multi-batch-sparse-continuation)
-and [framed stream](#framed-release-stream).
+and [framed answer through stop](#framed-natural-stop).
 
 ## Inputs and ownership
 
@@ -738,8 +738,28 @@ comparison on this run.
   feedback of the stop. EOF, shutdown delivery and release to the shared
   thread baseline passed. The stream does not identify which stop won.
 - Strict SDK Clippy, three engine stop controls and all 13 isolated
-  phases passed. No independent logit comparison for this continuation,
-  general chat qualification or product route.
+  phases passed. No general chat qualification or product route.
+
+**Independent replay · 16 Dec.** Same X2 Q4 pair and frame, four CPU
+threads, 2,048 slots, 512-token cap. Callback-free llama.cpp 1.1.1
+Haswell (mmap, lazy lookup, no repack or flash, F32 KV, batch/ubatch
+512) tokenized the explicit frame without BOS. Rust release used
+`high_effort_prompt` and `ggml_session` with 256 KiB authenticated chunks.
+Each fed back its own greedy winners, never the stop.
+
+- All 27 prompt IDs, **102/102 decisions**, **25,328,640/25,328,640**
+  finite FP32 logits (248,320 per decision, bitwise) and all 454 output
+  bytes matched. Both selected `<|im_end|>` (248046) at frontier 128.
+  Rust committed 102 roots on one source/session, released the source
+  and returned the 3 GiB host ledger to zero.
+- Diagnostic only, Haswell then Rust. From prompt evaluation to first
+  selection: 5.29 vs 12.07 s; through stop: 30.81 vs 262.25 s. Excludes
+  setup, includes intervening logit writes. Different source access and
+  uncontrolled page cache; not a serving benchmark or matched vLLM run.
+- Between samples at 5 and 85 completed Rust readouts, process `rchar`
+  rose 279.8 GB and `read_bytes` 220.6 GB. Samples include in-flight
+  work. Investigate repeated reads; the counters alone do not explain
+  the latency gap.
 
 ## Paired cache snapshots
 

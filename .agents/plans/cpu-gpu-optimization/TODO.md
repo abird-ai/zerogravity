@@ -210,8 +210,10 @@ arithmetic, admitted buffers, queue and completion ownership.
   [Short Q4 comparison](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#corrected-short-cpu-traces):
   exact logits and checked state after BF16 and F16 corrections.
   [Sparse Q4 decode](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation):
-  exact through 2,066 after matching ranked expert ties. Reuse these
-  checks; keep wider tuning deferred until the foundations are complete.
+  exact through 2,066 after matching ranked expert ties; fresh prefill
+  matched through 2,090. [Framed answer](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#framed-natural-stop)
+  matched Haswell through stop. Investigate repeated reads during CPU
+  feedback on this case; defer wider tuning.
   Reuse [UD-Q4_K_XL and the original text assets](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-snapshots)
   on X2 only (CPU, separate 40 GiB cache).
   Defer Q8. Derive geometry, never alias Flash-Next:

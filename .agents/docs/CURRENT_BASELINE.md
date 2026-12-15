@@ -196,10 +196,13 @@ orders. Prefill improved; feedback was slightly slower.
 [Private CPU preparation](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-cpu-preparation)
 bound both approved snapshots on the scheduler host. [SDK tasks](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-sdk-task-lifecycle)
 verified cancellation after first output, fresh retry and delivery after
-shutdown. The [native framed answer](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#framed-natural-stop)
-reached natural stop after 101 visible IDs. Stream and final output
-matched on all 454 bytes. Host reservations returned to the shared
-thread baseline. No product admission.
+shutdown. Host reservations returned to the shared thread baseline.
+The [native framed answer](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#framed-natural-stop)
+reached natural stop after 101 visible IDs.
+Independent replay matched Haswell on 102 decisions
+including 248046, all 25,328,640 FP32 logits and 454 bytes. Single
+diagnostic through stop excluding setup: Rust 262.25 s vs Haswell
+30.81 s. No product admission.
 
 ## Packed GGUF CPU forward
 
