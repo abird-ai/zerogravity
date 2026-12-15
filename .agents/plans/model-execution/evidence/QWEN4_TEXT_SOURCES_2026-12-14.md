@@ -724,6 +724,23 @@ comparison on this run.
 - Strict SDK Clippy, 54 focused engine release tests and all 13 isolated
   phases passed. Reused the accepted raw decisions; no new logit comparison.
 
+### Framed natural stop
+
+- X2 Q4 CPU release, same [private SDK test](../../../../crates/zerogravity/src/builtins/text/qwen4.rs)
+  and input `The capital of France is`, now with native single-user
+  high-effort framing. Independently counted 27 prompt IDs from the
+  approved ranks and delimiters. No cached prefix.
+- The answer after `</think>` included Paris. Finish reason `stop` at
+  101 visible IDs, below the 512-token cap. All 454 streamed bytes
+  matched the terminal output and decoding those IDs without filtering.
+  Ordered observations and usage excluded both configured stop IDs.
+- 102 committed roots and 128 consumed IDs: one final selection, no
+  feedback of the stop. EOF, shutdown delivery and release to the shared
+  thread baseline passed. The stream does not identify which stop won.
+- Strict SDK Clippy, three engine stop controls and all 13 isolated
+  phases passed. No independent logit comparison for this continuation,
+  general chat qualification or product route.
+
 ## Paired cache snapshots
 
 - [NativeTokenizer::from_snapshots](../../../../crates/zerogravity-model-qwen35/src/qwen4/tokenize/snapshots.rs)

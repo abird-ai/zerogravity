@@ -526,11 +526,14 @@ a relevant change.
    `builtins::text::qwen4::load` prepares inside the engine load slot.
    X2 verified active cancellation, fresh retry and shutdown with an
    outstanding result. Reuse `Runtime::submit_task`, not a second driver.
-7. **Next: a bounded framed answer through natural stop on X2 CPU.**
-   Genuine runs so far ended at length caps; both stops were exercised
-   on the split fixture. Reuse a short input with native single-user
-   framing. Check visible IDs, bytes, usage, finish reason and release.
-   Keep an explicit cap and report a length finish as such. No public route.
+7. [Framed natural stop](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#framed-natural-stop):
+   the private SDK answered the same France input on X2 CPU. Native
+   high-effort frame: 27 prompt IDs, 101 visible IDs, 454 bytes, then
+   stop before the 512-token cap. Usage, feedback and release passed.
+8. **Next: compare that answer through stop with callback-free llama.cpp
+   Haswell.** Reuse the approved pair, same frame and CPU settings.
+   Compare free greedy IDs including the stop, full readouts and output
+   bytes. No new prompt set or public route.
 
 ### Other open work
 
@@ -633,8 +636,9 @@ Use this prompt; there is no separate dated next-agent document:
 > `/home/pvl/spaces/abird/src/zerogravity` on `pvl-l5`. Read AGENTS.md,
 > this handoff, the full plan, queue, baseline and owning TODO. Inspect
 > live Git status, index, jobs, source and tests. Continue section 4's
-> Qwen4 text work with a bounded native framed answer through natural stop.
-> Reuse the verified X2 pair and private CPU SDK; keep public routes disabled.
+> Qwen4 text work by comparing the same framed France answer through
+> natural stop with callback-free llama.cpp Haswell. Reuse the verified
+> X2 pair and native CPU path; keep public routes disabled.
 > Only the Q4 pair and original text assets are approved, on X2. Use shared native
 > execution and upstream kernels first. No subagents or physical device
 > runs without explicit permission. Preserve unrelated work, including

@@ -333,7 +333,7 @@ fn scheduled_native_generation() -> std::result::Result<(), Box<dyn std::error::
     let config = TextConfig {
         host_mib: 3072,
         max_context: 2048,
-        max_output: 3,
+        max_output: 512,
         ..Default::default()
     };
     let alias = "native-q4";
@@ -430,6 +430,65 @@ fn scheduled_native_generation() -> std::result::Result<(), Box<dyn std::error::
     assert_eq!(after.model_tokens - before.model_tokens, 7);
     assert_eq!(after.committed_roots - before.committed_roots, 3);
     assert_eq!(after.cancelled, 1);
+
+    // Same input, native high-effort frame. The stop commits one readout
+    // but is neither observed nor counted nor fed back.
+    let tokenizer = runtime.models().resolve(alias)?.prepared().tokenizer();
+    let mut framed = runtime.submit_task(TextTask {
+        controls: TextControls {
+            chat: true,
+            max_output: config.max_output.try_into()?,
+            ..task.controls
+        },
+        ..task
+    })?;
+    let mut visible = Vec::new();
+    let mut text = String::new();
+    loop {
+        match framed.next()?.expect("missing framed terminal") {
+            ResponseEvent::TokenText { text: delta, token } => {
+                assert_eq!(token.index, visible.len());
+                assert!(!tokenizer.is_stop(token.id));
+                visible.push(token.id);
+                text.push_str(&delta);
+            }
+            ResponseEvent::Text(delta) => text.push_str(&delta),
+            ResponseEvent::Error(error) => return Err(error.into()),
+            ResponseEvent::Done {
+                output,
+                prompt_tokens,
+                cached_prompt_tokens,
+                completion_tokens,
+                finish_reason,
+            } => {
+                eprintln!(
+                    "Framed: {prompt_tokens} prompt, {completion_tokens} visible, {} bytes, {finish_reason}",
+                    output.len()
+                );
+                assert_eq!(finish_reason, "stop");
+                assert_eq!((prompt_tokens, cached_prompt_tokens), (27, 0));
+                assert_eq!(completion_tokens, visible.len());
+                assert!(output == text && output == tokenizer.decode(&visible, false)?);
+                assert!(
+                    output
+                        .rsplit_once("</think>")
+                        .is_some_and(|(_, answer)| answer.contains("Paris"))
+                );
+                let counters = runtime.scheduler_snapshot()?.unwrap().counters;
+                assert_eq!(
+                    counters.committed_roots - after.committed_roots,
+                    completion_tokens as u64 + 1
+                );
+                assert_eq!(
+                    counters.model_tokens - after.model_tokens,
+                    (prompt_tokens + completion_tokens) as u64
+                );
+                break;
+            }
+        }
+    }
+    assert!(framed.next()?.is_none());
+    drop((framed, tokenizer));
 
     // Shutdown drains admitted work. The original receipt and its host
     // credit outlive the model, not the other way around.
