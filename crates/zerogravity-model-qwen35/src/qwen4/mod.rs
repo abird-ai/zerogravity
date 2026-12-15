@@ -27,7 +27,7 @@ pub use config::{LayerType, TextConfig};
 #[cfg(feature = "cpu")]
 pub use forward::{TextAttempt, TextSession};
 #[cfg(all(feature = "cpu", feature = "text"))]
-pub use generation::{FinishReason, Greedy, Prefill, TextStep, TextStream};
+pub use generation::{FinishReason, Greedy, OwnedGreedy, Prefill, TextStep, TextStream};
 #[cfg(feature = "cpu")]
 pub use indexer::{IndexAttempt, IndexSelection, Indexer};
 pub use lookup::{Lookup, LookupHistory};
@@ -45,6 +45,34 @@ pub struct TextSource {
     config_sha256: String,
     config: TextConfig,
     lookup: lookup::Table,
+}
+
+// A cached session retains the original metadata charge and verified source.
+// Direct component callers still borrow their caller-owned source.
+#[cfg(any(feature = "cpu", feature = "text"))]
+#[derive(Clone)]
+enum Binding<'m> {
+    Borrowed(&'m TextSource),
+    #[cfg(feature = "text")]
+    Cached(std::sync::Arc<Cached>),
+}
+
+#[cfg(feature = "text")]
+struct Cached {
+    model: TextSource,
+    original_sha256: String,
+    _metadata: zerogravity_artifacts::source_weights::WindowWorkspace,
+}
+
+#[cfg(any(feature = "cpu", feature = "text"))]
+impl Binding<'_> {
+    fn model(&self) -> &TextSource {
+        match self {
+            Self::Borrowed(model) => model,
+            #[cfg(feature = "text")]
+            Self::Cached(cached) => &cached.model,
+        }
+    }
 }
 
 impl TextSource {

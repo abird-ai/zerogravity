@@ -187,10 +187,14 @@ recurrence and device holds remain in force.
 - [x] [Qwen4 sparse CPU continuation](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation):
   X2, 512 × 4 + 3 then feedback. Tied expert order, all 20 readouts
   and all sparse masks matched through 2,066. No general tie claim.
-- [ ] Qwen4 ordinary text: preserve both model-owned stop IDs through
-  shared presentation and accounting. Retain native assets and session
-  admission across worker yields; keep logical routing batches intact.
-  No public `run` or `serve` route.
+- [x] [Owned Qwen4 generation](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#generation-across-worker-yields):
+  retain the original admitted assets and private root across yields.
+  Shared presentation separately honors model-defined stop decisions.
+- [ ] Compose Qwen4 with the existing scheduler privately. Encode and
+  charge once, keep complete logical batches, validate the selected ID
+  before publication, preserve native feedback and both stop IDs. Check
+  observation, usage, cancellation, backpressure and release. No public
+  `run` or `serve` route.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.

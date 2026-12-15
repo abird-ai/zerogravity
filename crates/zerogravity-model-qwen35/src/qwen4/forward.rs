@@ -4,8 +4,8 @@ mod attention;
 mod gdn;
 
 use super::{
-    Error, IndexAttempt, Indexer, LayerType, LookupHistory, ResidualStack, Result, TextConfig,
-    TextSource, check_cancelled,
+    Binding, Error, IndexAttempt, Indexer, LayerType, LookupHistory, ResidualStack, Result,
+    TextConfig, TextSource, check_cancelled,
     rows::Rows,
     state::{self, Scope, StateReservation, extent},
 };
@@ -17,7 +17,7 @@ use zerogravity_artifacts::source_weights::{VerifiedProjection, WindowWorkspace}
 use zerogravity_cpu::ops::GgmlBatch;
 
 pub struct TextSession<'m> {
-    model: &'m TextSource,
+    binding: Binding<'m>,
     authority: SessionAuthority,
     ggml: bool,
     #[cfg(test)]
@@ -91,26 +91,29 @@ impl TextSource {
 
     /// Raw IDs, fixed vector reductions. Retains the serial replay control.
     pub fn session(&self, capacity: usize, cancelled: &AtomicBool) -> Result<TextSession<'_>> {
-        self.bind_session(capacity, false, cancelled)
+        Binding::Borrowed(self).bind_session(capacity, false, cancelled)
     }
 
     /// Logical GGML reductions for ordinary single-output generation.
     /// Each call supplies complete microbatches: expert counts are not
     /// known until routing the entire microbatch at each layer.
     pub fn ggml_session(&self, capacity: usize, cancelled: &AtomicBool) -> Result<TextSession<'_>> {
-        self.bind_session(capacity, true, cancelled)
+        Binding::Borrowed(self).bind_session(capacity, true, cancelled)
     }
+}
 
-    fn bind_session(
+impl<'m> Binding<'m> {
+    pub(super) fn bind_session(
         &self,
         capacity: usize,
         ggml: bool,
         cancelled: &AtomicBool,
-    ) -> Result<TextSession<'_>> {
+    ) -> Result<TextSession<'m>> {
         check_cancelled(cancelled)?;
-        let c = self.config();
-        let state = StateReservation::admit(self, Scope::Session(capacity))?;
-        let source = self.source();
+        let model = self.model();
+        let c = model.config();
+        let state = StateReservation::admit(model, Scope::Session(capacity))?;
+        let source = model.source();
         let rows = Rows {
             source,
             cancelled,
@@ -132,13 +135,13 @@ impl TextSource {
                 LayerType::LinearAttention => Layer::Linear(Gdn::bind(&rows, c, i, &state)?),
                 LayerType::FullAttention => Layer::Full(
                     Attention::bind(&rows, c, i, &state, ggml)?,
-                    Box::new(self.bind_indexer(i, Arc::clone(&state), cancelled)?),
+                    Box::new(model.bind_indexer(i, Arc::clone(&state), cancelled)?),
                 ),
             });
         }
         check_cancelled(cancelled)?;
         Ok(TextSession {
-            model: self,
+            binding: self.clone(),
             authority: SessionAuthority::new(source.source_identity())?,
             ggml,
             #[cfg(test)]
@@ -205,9 +208,8 @@ impl<'m> TextSession<'m> {
         let limit = tokens.len().min(gather);
         #[cfg(test)]
         let limit = limit.min(self.tile_limit);
-        let (span, scratch) = self
-            .model
-            .prompt_tile(limit, self.ggml && tokens.len() > 1)?;
+        let model = self.binding.model();
+        let (span, scratch) = model.prompt_tile(limit, self.ggml && tokens.len() > 1)?;
         let mut layers = Vec::with_capacity(self.layers.len());
         for layer in &mut self.layers {
             check_cancelled(cancelled)?;
@@ -225,7 +227,7 @@ impl<'m> TextSession<'m> {
                 }
             });
         }
-        let c = self.model.config();
+        let c = model.config();
         let mut remaining = tokens.len();
         let hidden = loop {
             let logical = if self.ggml {
@@ -251,7 +253,7 @@ impl<'m> TextSession<'m> {
         };
         drop(scratch);
         let rows = Rows {
-            source: self.model.source(),
+            source: model.source(),
             cancelled,
             batch: if self.ggml {
                 GgmlBatch::Vector

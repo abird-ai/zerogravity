@@ -251,10 +251,52 @@ fn native_text_stays_bound_from_prompt_to_greedy_bytes() {
         check_stream(&tok);
     }
     assert_eq!(reserved(), retained);
+    #[cfg(feature = "cpu")]
+    check_worker_handoff(tok);
+    #[cfg(not(feature = "cpu"))]
     drop(tok);
     assert_eq!(reserved(), 0);
     drop(store);
     std::fs::remove_dir_all(path).unwrap();
+}
+
+#[cfg(feature = "cpu")]
+fn check_worker_handoff(tok: NativeTokenizer<'static>) {
+    use zerogravity_core::task::TextInput;
+    let tok = Arc::new(tok);
+    let vocab = Arc::downgrade(&tok);
+    let source = tok.model().source().weak_owner();
+    let cancel = AtomicBool::new(false);
+    let start = |s| {
+        tok.begin_owned_greedy(&TextInput::Raw(s), 3, Prefill::Ggml, &cancel)
+            .unwrap()
+    };
+    let mut run = start("x".repeat(513));
+    let mut other = start("p".into());
+    drop(tok);
+    let prefix = run.prefill_step(&cancel).unwrap().unwrap();
+    assert_eq!(prefix.frontier(), 512);
+    assert_eq!(prefix.source(), other.binding().source());
+    assert_ne!(prefix.session(), other.binding().session());
+    assert_eq!(other.next_token(&cancel).unwrap(), None);
+    assert_eq!(other.finish_reason(), Some(FinishReason::Stop(259)));
+    drop(other);
+    assert!(source.retained() && vocab.upgrade().is_some());
+
+    std::thread::spawn(move || {
+        assert!(run.next_token(&AtomicBool::new(true)).is_err());
+        assert_eq!(run.binding(), prefix);
+        assert_eq!(run.next_token(&cancel).unwrap(), Some((0xc3, &[0xc3][..])));
+        assert_eq!(run.next_token(&cancel).unwrap(), Some((0xa9, &[0xa9][..])));
+        assert_eq!(run.next_token(&cancel).unwrap(), None);
+        assert_eq!(run.finish_reason(), Some(FinishReason::Stop(261)));
+        assert_eq!(run.completion_tokens(), 2);
+        assert_eq!(run.binding().session(), prefix.session());
+        assert_eq!(run.binding().frontier(), 515);
+    })
+    .join()
+    .unwrap();
+    assert!(!source.retained() && vocab.upgrade().is_none());
 }
 
 fn exhaust_host(

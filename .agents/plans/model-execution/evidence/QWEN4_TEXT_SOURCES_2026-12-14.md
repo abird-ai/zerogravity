@@ -545,7 +545,7 @@ callbacks) produced identical logits at all 20 readouts.
 
 - [NativeTokenizer::greedy](../../../../crates/zerogravity-model-qwen35/src/qwen4/generation.rs)
   accepts raw text or the single-user high-effort frame. The tokenizer
-  borrows the exact model that checked all three token files. No second
+  retains or borrows the model that checked all three token files. No second
   model, caller-supplied IDs or compatibility fallback. One private
   session for the checked prompt plus maximum output span.
 - Charge construction, vocabulary, serialized Split regex and VM, BPE
@@ -574,9 +574,9 @@ callbacks) produced identical logits at all 20 readouts.
   import: six CPU/text, four text-only and three binding-only Qwen4
   tests plus 23 shared tokenizer tests passed. Strict Clippy with
   and without CPU and targeted rustfmt passed.
-- Synthetic execution only. The published vocabulary and native ID
-  comparison above are separate. No original checkpoint continuation,
-  general chat, service admission, GPU execution or performance claim.
+- The initial split control used synthetic weights. See [subsequent
+  checkpoint continuation](#multi-batch-sparse-continuation). No general
+  chat, service admission, GPU execution or performance claim.
 
 ### Resumable prompt ingestion
 
@@ -594,6 +594,23 @@ callbacks) produced identical logits at all 20 readouts.
   row and two feedback steps produced C3 A9 (é), then stop 261.
   All 11 private Qwen4 release tests, formatting and strict model
   Clippy passed.
+
+### Generation across worker yields
+
+- [`begin_owned_greedy`](../../../../crates/zerogravity-model-qwen35/src/qwen4/generation.rs)
+  retains the admitted snapshot tokenizer and source. Each run keeps
+  its own root and feedback. The split fixture interleaved two sessions
+  and exercised both stops. No second publisher or scheduler registration.
+- X2 CPU, [same 542-ID frame](#framed-release-stream): dropped caller
+  handles, retried host refusal, moved the run at 512, cancelled and
+  retried. Same session, four IDs and 17 bytes. Source and vocabulary
+  released; host reservation returned to zero.
+- [Shared presentation](../../../../crates/zerogravity-engine/src/router/dispatch.rs)
+  separately honors `TextTokenizer::is_stop`. An alternate stop behind
+  a full queue flushed partial UTF-8 once without a stop observation
+  or usage increment.
+- Strict Clippy and 63 focused release tests passed. All 13 isolated
+  workspace phases passed (last five resumed after interruption).
 
 ## Native text streaming
 

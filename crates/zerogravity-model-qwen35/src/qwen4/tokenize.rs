@@ -1,13 +1,12 @@
 //! Native rank-file text protocol. No Python, auto_map, Jinja, or implicit BOS.
 //! Ordinary message bytes never pass through a special-token recognizer.
 mod snapshots;
-use super::{Digest, Error, Result, Sha256, TextSource, check_cancelled};
+use super::{Binding, Digest, Error, Result, Sha256, TextSource, check_cancelled};
 use crate::config::MAX_CONFIG;
 use crate::tokenize::bounds::{checked_table, split_compiler_scratch};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use fancy_regex::Regex;
 use serde::Deserialize;
-use snapshots::Binding;
 pub use snapshots::TextSnapshotIds;
 use std::{
     cmp::Reverse,
@@ -63,7 +62,7 @@ struct Generation {
 /// The verified vocabulary and its admitted model cannot be paired again
 /// with a different source, even if that model has the same geometry.
 pub struct NativeTokenizer<'m> {
-    binding: Binding<'m>,
+    pub(super) binding: Binding<'m>,
     // One user of the shared Split cache growth and VM allowance at a time.
     split: Mutex<Regex>,
     ranks: HashMap<Arc<[u8]>, u32>,

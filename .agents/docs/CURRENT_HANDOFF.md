@@ -237,6 +237,9 @@ from length and PLE history reset.
 [Resumable prefill](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#resumable-prompt-ingestion):
 `begin_greedy` and `begin_greedy_text` admit without advancing.
 Drive `prefill_step` until `None`; retry on the same committed root.
+[`begin_owned_greedy`](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#generation-across-worker-yields)
+keeps the admitted source and tokenizer across worker yields. Token
+bytes borrow the run. The original borrowed API remains available.
 [Retained state](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-state-admission):
 one host reservation for KV, QSA and recurrent banks, separate from
 operator scratch. Synthetic 8,192 and 16,387 capacity; 17 tokens run.
@@ -507,14 +510,16 @@ a relevant change.
    Bind the two approved manifests via
    `qwen4::NativeTokenizer::from_snapshots`. Set the window source limit
    to the approved family size; keep the 4 GiB direct and 32 MiB operator limits.
-4. **Next: ordinary text at the scheduler boundary.** The native
-   tokenizer stops on 248046 and 248044; only 248044 resets PLE.
-   `zerogravity-engine`'s `TextTokenizer::eos` and
-   `router/dispatch.rs` currently assume a single ID. Preserve the
-   model's stop decision in presentation, usage and token observations.
-   Keep existing single-EOS behavior. Retain source, tokenizer and
-   session admission across worker yields without another publisher.
-   No product enablement.
+4. **Next: private scheduler composition.** Shared presentation
+   checks `TextTokenizer::is_stop`; the native tokenizer stops on
+   248046 and 248044, but only 248044 resets PLE. These are separate
+   checks, not a registered adapter. Reuse `Router::with_executor`
+   and `ServingHost::from_process_admission` for one host budget.
+   Encode once, keep logical batches intact and retain native feedback.
+   `router/host.rs` chooses from already-published logits. Qwen4 must
+   reject an unmapped winner **before** publication. Check cancellation,
+   backpressure, release and usage for both stops. Keep `run` and
+   `serve` disabled.
 5. Reuse the X2 checks. The 2,051-ID case crossed the cutoff in
    **decode**, not a fresh sparse prompt. Haswell, F32 KV, no flash
    or repack, four threads, batch/ubatch 512. Preserve GGML expert

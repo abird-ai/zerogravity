@@ -5,7 +5,7 @@ mod experts;
 mod ple;
 
 use super::{
-    Error, Lookup, LookupHistory, Result, TextConfig, TextSource, check_cancelled,
+    Binding, Error, Lookup, LookupHistory, Result, TextConfig, TextSource, check_cancelled,
     rows::Rows,
     state::{Scope, StateReservation, zeros},
 };
@@ -18,7 +18,7 @@ use zerogravity_artifacts::source_weights::{
 use zerogravity_cpu::ops::GgmlBatch;
 
 pub struct ResidualStack<'m> {
-    model: &'m TextSource,
+    binding: Binding<'m>,
     embedding: VerifiedMatrix,
     pub(super) gather_span: usize,
     layers: Vec<Layer>,
@@ -53,15 +53,19 @@ impl TextSource {
     /// convolution stay decoded. Routed weights are read by selected plane.
     pub fn residuals(&self, cancelled: &AtomicBool) -> Result<ResidualStack<'_>> {
         check_cancelled(cancelled)?;
-        self.bind_residuals(StateReservation::admit(self, Scope::Residuals)?, cancelled)
+        Binding::Borrowed(self)
+            .bind_residuals(StateReservation::admit(self, Scope::Residuals)?, cancelled)
     }
+}
 
+impl<'m> Binding<'m> {
     pub(super) fn bind_residuals(
         &self,
         state: Arc<StateReservation>,
         cancelled: &AtomicBool,
-    ) -> Result<ResidualStack<'_>> {
-        let c = self.config();
+    ) -> Result<ResidualStack<'m>> {
+        let model = self.model();
+        let c = model.config();
         let n = c.layer_types.len() as u64;
         let h = c.hidden_size;
         let wide = h * c.hc_count;
@@ -77,12 +81,12 @@ impl TextSource {
             .max(c.shared_expert_intermediate_size);
         let scratch = 6 * wide + 4 * h + 2 * c.hc_lowrank + 4 * intermediate + 4 * c.num_experts;
         let bytes = (resident + scratch) * 4 + n * size_of::<Layer>() as u64;
-        let workspace = self.source.reserve_operator_buffers(
+        let workspace = model.source.reserve_operator_buffers(
             h as usize * 4,
             usize::try_from(bytes).map_err(|_| Error::Limit("Qwen4 residual workspace".into()))?,
         )?;
         let rows = Rows {
-            source: self.source(),
+            source: model.source(),
             cancelled,
             batch: GgmlBatch::Vector,
         };
@@ -92,7 +96,7 @@ impl TextSource {
         )?;
         let gather_span = embedding
             .max_gather_rows()
-            .min(self.lookup.max_gather_tokens());
+            .min(model.lookup.max_gather_tokens());
         if gather_span == 0 {
             return Err(Error::Limit("Qwen4 prompt gather width".into()));
         }
@@ -105,16 +109,16 @@ impl TextSource {
             });
         }
         let head = Mixer::bind(&rows, "output_hc", false)?;
-        let ple = Ple::bind(&rows, self.lookup_layer())?;
+        let ple = Ple::bind(&rows, model.lookup_layer())?;
         check_cancelled(cancelled)?;
         Ok(ResidualStack {
-            model: self,
+            binding: self.clone(),
             embedding,
             gather_span,
             layers,
             head,
             ple,
-            history: self.initial_history(),
+            history: model.initial_history(),
             committed: zeros(state.ple_words)?,
             draft: zeros(state.ple_words)?,
             _state: state,
@@ -154,7 +158,7 @@ impl<'m> ResidualStack<'m> {
         // A single window is already validated in lookup. Reject an invalid
         // suffix of a longer proposal before gathering even its first row.
         if tokens.is_empty() || tokens.len() > gather {
-            self.model.lookup_end(self.history, tokens)?;
+            self.binding.model().lookup_end(self.history, tokens)?;
         }
         self.draft.copy_from_slice(&self.committed);
         let mut attempt = ResidualAttempt {
@@ -182,7 +186,7 @@ impl ResidualAttempt<'_, '_> {
             .chunks
             .next()
             .ok_or_else(|| Error::State("Qwen4 residual row past end".into()))?;
-        let model = self.stack.model;
+        let model = self.stack.binding.model();
         let lookup = model.lookup(self.history, tokens, self.cancelled)?;
         let embeddings = model.source.gather_rows(
             &self.stack.embedding,
@@ -228,13 +232,14 @@ impl ResidualAttempt<'_, '_> {
         }
         let (embeddings, lookup) = self.window.as_ref().expect("gathered window");
         let stack = &mut *self.stack;
-        let c = stack.model.config();
+        let model = stack.binding.model();
+        let c = model.config();
         let width = c.hidden_size as usize;
         let count = limit.min(embeddings.values().len() / width - self.row);
         let range = self.row * width..(self.row + count) * width;
         let embedding = &embeddings.values()[range.clone()];
         let rows = Rows {
-            source: stack.model.source(),
+            source: model.source(),
             cancelled: self.cancelled,
             batch,
         };
@@ -263,7 +268,7 @@ impl ResidualAttempt<'_, '_> {
         let position = self.history.position() + self.row as u64;
         for (i, layer) in stack.layers.iter().enumerate() {
             for (t, part) in residual.chunks_mut(tile * wide).enumerate() {
-                if i == stack.model.lookup_layer() {
+                if i == model.lookup_layer() {
                     let start = range.start + t * tile * width;
                     stack.ple.apply(
                         &rows,

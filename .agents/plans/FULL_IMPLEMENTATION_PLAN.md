@@ -246,9 +246,10 @@ Qualify the [verified Qwen4 UD-Q4_K_XL and original text snapshots](model-execut
 on X2 only (separate 40 GiB managed cache, CPU).
 [Short Q4 logits and state](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#corrected-short-cpu-traces)
 matched Haswell. [Sparse decode through 2,066](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation)
-matched after correcting tied expert ordering. Next: preserve native
-stop semantics and admitted ownership across the scheduler boundary
-without enabling product routes. Q8 remains deferred.
+matched after correcting tied expert ordering. [Owned generation](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#generation-across-worker-yields)
+and shared stop handling are separate foundations. Next: private
+scheduler composition with one publisher, not product enablement.
+Q8 remains deferred.
 Do not wait on the full format list. No automatic lossy conversion.
 The separate BF16 campaign remains parked.
 [Optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).

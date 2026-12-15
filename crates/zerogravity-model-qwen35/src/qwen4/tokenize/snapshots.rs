@@ -1,8 +1,10 @@
 //! Pair original text files with one independently approved split weight family.
+use super::super::Cached;
 use super::{
-    AtomicBool, Error, MAX_CONFIG, MAX_RANK_BYTES, NativeTokenizer, Result, TextSource,
-    WindowWorkspace, check_cancelled,
+    AtomicBool, Binding, Error, MAX_CONFIG, MAX_RANK_BYTES, NativeTokenizer, Result, TextSource,
+    check_cancelled,
 };
+use std::sync::Arc;
 use zerogravity_artifacts::{
     cache::{FileRole, SnapshotDescriptorLease, SnapshotLease, TransferAdmission},
     source_weights::WindowOpenLimits,
@@ -15,26 +17,6 @@ use zerogravity_core::resource_arbiter::{AllocationClass, AllocationRequest};
 pub struct TextSnapshotIds<'a> {
     pub original: &'a str,
     pub weights: &'a str,
-}
-
-pub(super) enum Binding<'m> {
-    Borrowed(&'m TextSource),
-    Cached(Box<Cached>),
-}
-
-pub(super) struct Cached {
-    model: TextSource,
-    original_sha256: String,
-    _metadata: WindowWorkspace,
-}
-
-impl Binding<'_> {
-    pub(super) fn model(&self) -> &TextSource {
-        match self {
-            Self::Borrowed(model) => model,
-            Self::Cached(cached) => &cached.model,
-        }
-    }
 }
 
 impl NativeTokenizer<'_> {
@@ -113,11 +95,12 @@ impl NativeTokenizer<'static> {
         // two original digests and one (offset, size) per lookup head.
         let metadata = model.source().reserve_workspace(
             size_of::<Cached>()
+                + 2 * size_of::<usize>()
                 + json.len()
                 + 2 * 64
                 + 2 * model.config().heads_per_ngram as usize * size_of::<(u64, u64)>(),
         )?;
-        let binding = Binding::Cached(Box::new(Cached {
+        let binding = Binding::Cached(Arc::new(Cached {
             model,
             original_sha256: expected.original.to_owned(),
             _metadata: metadata,
