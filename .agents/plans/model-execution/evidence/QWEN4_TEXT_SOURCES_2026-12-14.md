@@ -1,9 +1,8 @@
 # Qwen4-35B-A3B text sources · 14 Dec 2026
 
-Public metadata, locally verified tokenizer bytes and synthetic weights.
-No weight download, remote code execution,
-published GGUF header inspection or model qualification. Both listings declare
-Apache-2.0; check auxiliary assets separately.
+[X2 Q4 snapshots](#x2-q4-snapshots) supersede the earlier metadata-only
+preflight. No Q8, remote code execution or product grant. Both listings
+declare Apache-2.0; check auxiliary assets separately.
 
 The [CPU foundation sweep](CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-foundation-sweep) reran all ten
 Qwen4 CPU/text tests, including cross-window replay and rollback.
@@ -40,7 +39,7 @@ Only the Qwen3.5 comparisons used original model weights.
 
 15 Dec 2026 · User approved both Q4 parts and original
 text assets **after correctness fixes**, separate 40 GiB managed cache
-on **pvl-x2** only. Recheck at acquisition; no policy change or Q8.
+on **pvl-x2** only. Preflight below predates [acquisition](#x2-q4-snapshots).
 
 - X2: 1.2 TiB free on /home, 30 GiB RAM (10–14 GiB available),
   existing 96 GiB root, no separate Q4 root yet. Use bounded CPU
@@ -68,6 +67,57 @@ on **pvl-x2** only. Recheck at acquisition; no policy change or Q8.
   recurrent bytes and the owner. Metadata, vocabulary, authenticated
   staging and [operator workspaces](#logical-ggml-prefill) are extra.
   No actual directory, host fit or full-reference co-residency claim.
+
+### X2 Q4 snapshots
+
+15 Dec 2026 · `pvl-x2` only, separate 40 GiB cache
+`$XDG_CACHE_HOME/abird/zerogravity/models-qwen4-q4` (default base
+`$HOME/.cache`). Keep the existing 96 GiB root unchanged. Reopen by
+the two manifest SHA-256 values, not by alias or guessed path:
+
+- `original` [Qwen][hf]: `56e00ea50c18cb0bc3040d9d097bb0813b8a569aadfd22e96480127f91350f69`.
+  The three JSON Git objects match the pinned tree. The rank file
+  matches its LFS SHA-256 and all 248,044 ranks are contiguous.
+  Stop IDs 248046 and 248044. No compatibility tokenizer.
+- `weights` [Unsloth][gguf]: `2d74ff0e4c5eb76e6f93d5b239129abc0db17bc0b52cacaf734d4bfbfcc39d44`.
+  Only `UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-0000{1,2}-of-00002.gguf`;
+  both LFS SHA-256 values and lengths matched. Use
+  `WindowOpenLimits::max_source_bytes = 36_239_364_384`.
+
+### X2 Q4 text composition
+
+- `NativeTokenizer::from_snapshots` authenticated all 36,239,364,384
+  weight bytes and bound 912 tensors (911 + 1). F32 335, F16 1, BF16 24,
+  Q8_0 412, Q4_K 48, Q5_K 65, Q6_K 25, IQ4_NL 2; no external scales.
+  Part 2 holds only `per_layer_token_embd.weight`: **IQ4_NL**, not
+  Q4_0. GGUF axes [128, 160003584], offset 0 in the data section.
+- Raw `The capital of France is` → 760 6511 314 9338 369. Exact native
+  word ranks, round-trip bytes and no BOS. 3 GiB host limit, default
+  4 MiB authenticated chunks and 8 MiB window cache. With the 2,048-slot
+  session bound, the arbiter reported 2,716,789,653 bytes reserved;
+  this includes the tokenizer and is not peak RSS.
+- Dropped the input leases. Discarded the first complete proposal:
+  frontier unchanged and all 248,320 FP32 logits bitwise equal on
+  retry. Committed, then decoded two feedback steps. A fresh
+  `greedy_text` stream (`Prefill::Ggml`) reproduced 11751 13 561 →
+  ` Paris. The` (length). Host reservation returned to zero. Measured
+  max RSS 197,228 KiB for the Rust process, not system page-cache
+  usage, throughput or a long-context fit result.
+- **External logits differ.** Unmodified llama.cpp 1.1.1 Haswell CPU,
+  four threads, mmap, lazy lookup, no repack or flash, F32 KV, context
+  2,048, batch/ubatch 512. One five-ID batch then independent greedy
+  feedback, final row only. Reference ran separately (13,385,004 KiB
+  max RSS including mapped pages). All prompt and three generated IDs
+  matched, but only **1 of 744,960** finite FP32 words was bit-identical.
+  Max absolute gaps 1.348974, 0.705189 and 0.822009. First readout,
+  logit 135885: −0.3747053 vs +0.9742689. Winning ID 11751: 17.31984 vs
+  17.37612. No evidence yet assigning the discrepancy to a specific op.
+- **Next:** compare the first divergent intermediate on this exact input,
+  starting with embeddings, block 0 mixer/GDN and expert selection,
+  then PLE in block 1. Compare operands before blaming reductions. This
+  short case does not exercise the 2,052-token sparse cutoff. Prove
+  lookup history, routing, recurrent/KV state and longer continuations
+  before claiming model parity or enabling product routes.
 
 ## Source and lookup controls
 

@@ -174,10 +174,14 @@ recurrence and device holds remain in force.
 - [x] [Native text supplier](../model-acquisition/README.md#explicit-components):
   one pinned quartet for both roles. Split resolution, managed publication
   and offline reopening passed on synthetic data.
-- [ ] [Qwen4 acquisition](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#q4-acquisition-preflight):
-  approved Q4 pair + native assets on X2 only, separate 40 GiB managed cache.
-- [ ] [Next model](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  verify genuine Qwen4 directories, state, continuations and CPU fit on X2.
+- [x] [Qwen4 acquisition](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-snapshots):
+  verified both Q4 parts and all four native assets on X2 only, separate
+  40 GiB managed cache. Q8 deferred.
+- [~] [Qwen4 CPU composition](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-text-composition):
+  912 tensors, native prompt, rollback/retry and streaming verified.
+  Three greedy IDs matched llama.cpp but logits differed (max 1.348974).
+  Isolate the first divergent activation before wider state, sparse and
+  continuation qualification. Keep product paths disabled.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.

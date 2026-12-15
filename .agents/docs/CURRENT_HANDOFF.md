@@ -1,9 +1,11 @@
 # ZeroGravity — current handoff
 
-Updated: 15 December 2026 (Singapore). **Qwen4 logical GGML prefill**
-passed synthetic CPU replay. [Next: Qwen4-35B-A3B text](#next-qwen4-35b-a3b-text).
-Q4 and native text assets approved for CPU qualification on **X2 only**
-after correctness checks. Q8 remains deferred.
+Updated: 15 December 2026 (Singapore). **Qwen4-35B-A3B Q4** produced
+[three matching CPU decisions](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-text-composition)
+but **logits differ** from llama.cpp.
+[Next: Qwen4-35B-A3B text](#next-qwen4-35b-a3b-text).
+Q4 and native text assets verified on **X2 only** for CPU qualification.
+Q8 remains deferred.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -483,28 +485,28 @@ a relevant change.
    [Logical GGML prefill](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#logical-ggml-prefill)
    uses `TextSource::ggml_session` or `Prefill::Ggml`. Expert counts span
    physical tiles. Keep complete logical batches together; numeric chunk
-   arguments still use vector arithmetic. Only synthetic split CPU replay
-   and operator controls, not a checkpoint. Keep `run` and `serve` disabled.
+   arguments still use vector arithmetic. Short genuine CPU replay passed
+   rollback and streaming. Keep `run` and `serve` disabled.
 2. [Component acquisition](../plans/model-acquisition/README.md#explicit-components)
    accepts one pinned `tiktoken_text` supplier for both roles. Scripted
    split resolution and offline reopening passed. Never substitute a
    compatibility tokenizer or an all-Auxiliary bundle.
-3. **Store other models exclusively on pvl-x2.** After correcting
-   reproducible failures, acquire only the approved Unsloth `UD-Q4_K_XL`
-   (two parts, 36,239,364,384 bytes) and original Qwen4 text assets
-   in a separate 40 GiB managed cache on X2. Recheck disk, policy and
-   CPU admission; [preflight](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#q4-acquisition-preflight)
-   is not a reservation. No Q8 or physical GPU runs. Do not alter
-   existing quotas. Qwen3.8-27B is on X2; its approved L5 copy and
-   interrupted pull were removed. All six retained L5 snapshots verified.
+3. **Store other models exclusively on pvl-x2.** Reuse the
+   [two verified snapshots](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-snapshots)
+   in X2's separate 40 GiB `models-qwen4-q4` cache: Unsloth
+   `UD-Q4_K_XL` (36,239,364,384 bytes) and four original Qwen files.
+   Check CPU admission each time. No Q8, GPU runs or quota changes.
+   Qwen3.8-27B remains on X2; its approved L5 copy and interrupted
+   pull were removed. All six retained L5 snapshots verified.
    Bind the two approved manifests via
    `qwen4::NativeTokenizer::from_snapshots`. Set the window source limit
    to the approved family size; keep the 4 GiB direct and 32 MiB operator limits.
-4. Verify the actual tensor directories, scales and
-   native token IDs before exercising `TextSession` and `greedy_text`.
-   Compare lookup history, expert routing, sparse selection, recurrent/KV
-   state, logits and free continuations with an independent matched
-   reference. Verify rollback and actual fit before product admission.
+4. **First fix the Q4 logit mismatch.** On X2, raw `The capital of France is`
+   gave native IDs 760 6511 314 9338 369 and both engines generated
+   11751 13 561. Max absolute difference 1.348974 on the first readout.
+   Compare the earliest differing intermediate against the matched
+   Haswell control, then verify lookup history, routing, sparse selection,
+   recurrent/KV state and longer continuations. Not a timing campaign.
 
 ### Other open work
 
@@ -607,7 +609,7 @@ Use this prompt; there is no separate dated next-agent document:
 > `/home/pvl/spaces/abird/src/zerogravity` on `pvl-l5`. Read AGENTS.md,
 > this handoff, the full plan, queue, baseline and owning TODO. Inspect
 > live Git status, index, jobs, source and tests. Continue section 4's
-> Qwen4 text work from X2 acquisition, not a new tuning sweep.
+> Qwen4 logit mismatch on the verified X2 Q4 pair, not a tuning sweep.
 > Only the Q4 pair and original text assets are approved, on X2. Use shared native
 > execution and upstream kernels first. No subagents or physical device
 > runs without explicit permission. Preserve unrelated work, including

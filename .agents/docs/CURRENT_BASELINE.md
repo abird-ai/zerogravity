@@ -179,7 +179,11 @@ replayed synthetic generation after both input leases were dropped.
 scaled FP8 trunk and readout, Q8_0 indexer and scaled PLE matched
 272/272 synthetic logit words. [Routed experts](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#routed-expert-scales)
 also replayed exactly. Scalar, expert and row-by-expert factors matched
-576/576 GGML CPU words. No Qwen4 checkpoint execution.
+576/576 GGML CPU words.
+[Qwen4 UD-Q4_K_XL on X2](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-text-composition):
+912 tensors, native text binding, all 248,320 first logits bit-exact
+after rollback. Three greedy IDs matched llama.cpp; logits did not
+(max absolute gap 1.348974). Not product admission.
 
 ## Packed GGUF CPU forward
 

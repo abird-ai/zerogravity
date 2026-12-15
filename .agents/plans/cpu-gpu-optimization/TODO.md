@@ -205,11 +205,12 @@ arithmetic, admitted buffers, queue and completion ownership.
   Defer wider tuning until the foundations are complete.
 - [x] [Qwen4 logical GGML prefill](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#logical-ggml-prefill):
   CPU K reductions by actual expert count, absolute sparse mask lanes.
-  Split replay verified synthetically. No end-model comparison yet.
+  Split replay verified synthetically. See genuine Q4 comparison below.
 - [ ] **Next new model: Qwen4-35B-A3B text.**
-  Verify actual tensor layouts, token IDs and broader template behavior;
-  after correctness checks, use the approved [UD-Q4_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
-  and original text assets on X2 only (CPU, separate 40 GiB cache).
+  [First Q4 comparison](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-text-composition):
+  3/3 greedy IDs matched but logits differ. Localize before optimization;
+  reuse [UD-Q4_K_XL and the original text assets](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-snapshots)
+  on X2 only (CPU, separate 40 GiB cache).
   Defer Q8. Derive geometry, never alias Flash-Next:
   40 layers (30 GDN, 10 sparse attention), 256 routed experts, top 8 plus
   shared expert. Account separately for the learned bigram/trigram table
