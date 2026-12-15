@@ -1,5 +1,98 @@
 //! Group sparse work by expert without changing the router's reduction order.
+use super::{GgmlBatch, check, descending};
 use crate::{Error, Result};
+
+impl GgmlBatch {
+    /// GGML CPU argsort_top_k ranks the full row before taking k. A tie
+    /// *inside* the prefix also affects ranked floating-point accumulation.
+    pub fn argsort_top_k(self, scores: &[f32], k: usize) -> Result<Vec<usize>> {
+        check(k > 0 && k <= scores.len(), "top-k size")?;
+        check(
+            scores.iter().all(|x| x.is_finite()),
+            "top-k requires finite logits",
+        )?;
+        let mut rank: Vec<usize> = (0..scores.len()).collect();
+        if self == Self::Reference {
+            rank.sort_unstable_by(descending(scores));
+        } else {
+            sort_prefix(&mut rank, scores, k, 2 * scores.len().ilog2());
+        }
+        rank.truncate(k);
+        Ok(rank)
+    }
+}
+
+// GGML 1.1.1 ggml-cpu/ops.cpp uses std::sort with a score-only
+// comparator. Reproduce the Haswell build's libstdc++ 16 partition
+// order, not an ID tiebreak. Disjoint partitions past k need no work.
+fn sort_prefix(ids: &mut [usize], scores: &[f32], k: usize, depth: u32) {
+    let cmp = |a: &usize, b: &usize| scores[*b].partial_cmp(&scores[*a]).expect("finite");
+    if ids.len() <= 16 {
+        ids.sort_by(cmp);
+        return;
+    }
+    if depth == 0 {
+        heap_rank(ids, scores);
+        return;
+    }
+
+    // Median of three, in preference order for equal candidates.
+    let mut candidates = [ids.len() - 1, ids.len() / 2, 1];
+    candidates.sort_by(|&a, &b| cmp(&ids[a], &ids[b]));
+    ids.swap(0, candidates[1]);
+    let pivot = scores[ids[0]];
+    let (mut left, mut right) = (1, ids.len() - 1);
+    while left <= right {
+        if scores[ids[left]] > pivot {
+            left += 1;
+        } else if scores[ids[right]] < pivot {
+            right -= 1;
+        } else if left == right {
+            break;
+        } else {
+            ids.swap(left, right);
+            left += 1;
+            right -= 1;
+        }
+    }
+    let (high, low) = ids.split_at_mut(left);
+    sort_prefix(high, scores, k.min(left), depth - 1);
+    if k > left {
+        sort_prefix(low, scores, k - left, depth - 1);
+    }
+}
+
+// Introsort depth guard: extract a min-heap, preferring the right
+// child on ties. Promote the path to a leaf before inserting the key.
+fn heap_rank(ids: &mut [usize], scores: &[f32]) {
+    let sift = |heap: &mut [usize], start: usize| {
+        let id = heap[start];
+        let mut pos = start;
+        while 2 * pos + 1 < heap.len() {
+            let left = 2 * pos + 1;
+            let right = left + 1;
+            let child = if right < heap.len() && scores[heap[right]] <= scores[heap[left]] {
+                right
+            } else {
+                left
+            };
+            heap[pos] = heap[child];
+            pos = child;
+        }
+        while pos > start && scores[id] < scores[heap[(pos - 1) / 2]] {
+            heap[pos] = heap[(pos - 1) / 2];
+            pos = (pos - 1) / 2;
+        }
+        heap[pos] = id;
+    };
+    for start in (0..ids.len() / 2).rev() {
+        sift(ids, start);
+    }
+    for end in (1..ids.len()).rev() {
+        ids.swap(0, end);
+        sift(&mut ids[..end], 0);
+    }
+}
 
 /// One set of `k` distinct (expert ID, weight) pairs per input row, in
 /// accumulation order. Project each expert once over its borrowed input
@@ -87,6 +180,20 @@ pub fn grouped_experts<I: ExactSizeIterator<Item = (usize, f32)>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expert_ties_follow_the_selected_reduction() {
+        // ggml_argsort_top_k, Haswell (GCC 16). Ties span the cutoff.
+        let scores: Vec<_> = (0..256).map(|i| ((i * 47 + 3) % 13) as f32).collect();
+        assert_eq!(
+            GgmlBatch::Tiled.argsort_top_k(&scores, 8).unwrap(),
+            [201, 45, 58, 32, 240, 71, 84, 97]
+        );
+        assert_eq!(
+            GgmlBatch::Reference.argsort_top_k(&scores, 2).unwrap(),
+            [6, 19]
+        );
+    }
 
     #[test]
     fn grouped_dispatch_preserves_per_token_rank_order() {

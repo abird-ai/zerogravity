@@ -131,15 +131,7 @@ pub fn softmax(values: &[f32]) -> Result<Vec<f32>> {
 /// Router top-k selection is separated from model-specific scoring,
 /// renormalization, and shared-expert accumulation rules.
 pub fn top_k(logits: &[f32], k: usize) -> Result<Vec<usize>> {
-    check(k > 0 && k <= logits.len(), "top-k size")?;
-    check(
-        logits.iter().all(|x| x.is_finite()),
-        "top-k requires finite logits",
-    )?;
-    let mut rank: Vec<usize> = (0..logits.len()).collect();
-    rank.sort_unstable_by(descending(logits));
-    rank.truncate(k);
-    Ok(rank)
+    GgmlBatch::Reference.argsort_top_k(logits, k)
 }
 
 fn descending(logits: &[f32]) -> impl Fn(&usize, &usize) -> std::cmp::Ordering + '_ {
