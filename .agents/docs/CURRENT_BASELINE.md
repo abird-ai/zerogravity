@@ -180,7 +180,13 @@ reduced 131-token prefill from 3.60–3.62 to 2.26–2.27 s on Q4_K_M
 and 4.55 to 3.41–3.42 s on Q8_0 with exact final logits and state.
 [Four-column AVX2](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#native-cpu-matrix-prefill)
 reduced prefill time by 9–16% / 27–31% versus batched dots in a separate
-131-token comparison. The longer comparison below predates both changes.
+131-token comparison.
+
+[Matrix–vector decode](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-matrix-vector-decode):
+short four-thread Qwen3.5 0.8B forwards, median ms in both orders.
+Q4_K_M 37.47–40.12 → 29.79–30.65 vs llama.cpp 20.01; Q8_0
+45.98–46.01 → 35.55–36.39 vs 26.66. Exact Rust logits and state.
+The longer comparison below predates the prefill and decode changes.
 
 [Matched CPU sweep](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-foundation-sweep):
 at 2,053 input IDs, Qwen3.5 0.8B Q4_K_M / Q8_0 took 84.07 / 105.36 s

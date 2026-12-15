@@ -137,9 +137,12 @@ recurrence and device holds remain in force.
 - [x] [Native quantized matrix prefill](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#native-cpu-matrix-prefill):
   four positions share packed blocks across eight x86 codecs.
   Original Q4_K_M and Q8_0 prefill matched the batched row dots bitwise.
+- [x] [CPU matrix–vector decode](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-matrix-vector-decode):
+  packed Q8 activations, K-block scale shuffles and vector gates.
+  Both originals retained exact Rust logits and state in short forwards.
 - [ ] [Next](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  optimize CPU matrix–vector decode. Verify genuine Qwen4 directories, state,
-  continuations and fit separately after approval.
+  matched 1K/2K CPU comparison and complete isolated gate. Verify genuine
+  Qwen4 directories, state, continuations and fit separately after approval.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.

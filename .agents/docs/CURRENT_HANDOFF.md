@@ -235,8 +235,12 @@ shares packed blocks across four positions on AVX2/FMA/F16C for eight
 codecs. Short original Q4_K_M / Q8_0 prefill improved against batched
 dots with exact state and logits. Split projections share the primitive;
 Qwen4 traversal remains token-serial.
-Next: optimize matrix–vector decode. Compare both originals at 1K/2K,
-then run the complete isolated workspace sweep.
+[CPU matrix–vector decode](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-matrix-vector-decode):
+short single-token forwards improved in both orders on both originals
+with exact Rust state and logits. llama.cpp remains faster.
+Next: compare tuned prefill and decode at 1K/2K, including the serial
+arithmetic control. Run extended CPU checks and the complete isolated
+workspace gate last. The earlier gate predates these optimizations.
 Genuine Qwen4 weights still require approval; no product route.
 Finish Qwen4 before Flash-Next.
 The unrelated kernel campaign stays parked.

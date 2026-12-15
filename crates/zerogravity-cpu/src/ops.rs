@@ -347,7 +347,13 @@ mod long_context_reference_tests {
 /// branch. For other finite ranges, follow the original SIMD scaling branches;
 /// NaN/Inf values are rejected by the model state boundary before this stage.
 pub fn ggml_source_exp(x: f32) -> f32 {
-    if !x.is_finite() {
+    source_exp::<false>(x)
+}
+
+// Same GGML polynomial for the scalar oracle and the normal-range SIMD lanes.
+#[inline(always)]
+fn source_exp<const NORMAL: bool>(x: f32) -> f32 {
+    if !NORMAL && !x.is_finite() {
         return x.exp();
     }
     let r = f32::from_bits(0x4b40_0000);
@@ -367,7 +373,7 @@ pub fn ggml_source_exp(x: f32) -> f32 {
             f32::from_bits(0x3e2a_af33).mul_add(b, f32::from_bits(0x3eff_fedb)),
         )
         .mul_add(u, f32::from_bits(0x3f7f_fff6) * b);
-    if n.abs() <= 126.0 {
+    if NORMAL || n.abs() <= 126.0 {
         return j.mul_add(k, k);
     }
     let g = if n <= 0.0 { 0x8200_0000u32 } else { 0 };
@@ -386,6 +392,8 @@ pub fn ggml_source_exp(x: f32) -> f32 {
 pub fn ggml_source_exp_sum<const PADDED: bool>(row: &[f32], out: &mut Vec<f32>) -> f64 {
     let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let mut sum = 0.0;
+    #[cfg(target_arch = "x86_64")]
+    let vector = source_f32::avx2_available();
     for block in row.chunks(8) {
         if !PADDED && block.len() < 8 {
             for &x in block {
@@ -395,10 +403,22 @@ pub fn ggml_source_exp_sum<const PADDED: bool>(row: &[f32], out: &mut Vec<f32>) 
             }
             break;
         }
-        let mut e = [0.0; 8];
-        for (dst, &x) in e.iter_mut().zip(block) {
-            *dst = ggml_source_exp(x - max);
-        }
+        let scalar = || {
+            let mut e = [0.; 8];
+            for (dst, &x) in e.iter_mut().zip(block) {
+                *dst = ggml_source_exp(x - max);
+            }
+            e
+        };
+        #[cfg(target_arch = "x86_64")]
+        let e = if vector && let Some(values) = block.first_chunk::<8>() {
+            // SAFETY: checked AVX2/FMA and the source FP environment once per row.
+            unsafe { source_f32::exp8(values.map(|v| v - max)) }
+        } else {
+            scalar()
+        };
+        #[cfg(not(target_arch = "x86_64"))]
+        let e = scalar();
         let partial = ((e[0] + e[4]) + (e[2] + e[6])) + ((e[1] + e[5]) + (e[3] + e[7]));
         sum += f64::from(partial);
         out.extend_from_slice(&e[..block.len()]);
@@ -410,6 +430,22 @@ pub fn ggml_source_exp_sum<const PADDED: bool>(row: &[f32], out: &mut Vec<f32>) 
 /// GGML's vector approximation, rather than silently redefining generic SiLU.
 pub fn ggml_source_silu(x: f32) -> f32 {
     x / (1.0 + ggml_source_exp(0.0 - x))
+}
+
+/// GGML source SiLU over independent channels, including an exact scalar tail.
+pub fn ggml_source_silu_in_place(values: &mut [f32]) {
+    #[cfg(target_arch = "x86_64")]
+    let values = if values.len() >= 8 && source_f32::avx2_available() {
+        let (blocks, tail) = values.as_chunks_mut::<8>();
+        // SAFETY: AVX2/FMA and source FP controls checked on this thread.
+        unsafe { source_f32::silu_avx2(blocks) };
+        tail
+    } else {
+        values
+    };
+    for x in values {
+        *x = ggml_source_silu(*x);
+    }
 }
 
 #[cfg(test)]
@@ -427,5 +463,13 @@ mod ggml_source_silu_tests {
             );
         }
         assert_eq!(ggml_source_silu(0.0), 0.0);
+        // Normal vector, exceptional scaling branches, signed zero and tail.
+        let mut x = [
+            -0., 0., 0.5, -0.5, 1., 2., 7., -9., -100., 91., 135., -140., 80., -81., 87., -87.,
+            -0.375,
+        ];
+        let expected = x.map(ggml_source_silu).map(f32::to_bits);
+        ggml_source_silu_in_place(&mut x);
+        assert_eq!(x.map(f32::to_bits), expected);
     }
 }

@@ -1,6 +1,6 @@
-//! GGML Haswell FP32 dot shared by GDN, attention and sparse selection.
-//! Schedule adapted from llama.cpp 1.1.1, ggml/src/ggml-cpu/{vec.cpp,
-//! simd-mappings.h} and ops.cpp (gated delta net in gdn.rs).
+//! GGML Haswell FP32 dots and activation lanes. Adapted from llama.cpp
+//! 1.1.1, ggml/src/ggml-cpu/{vec.cpp,vec.h,simd-mappings.h} and ops.cpp
+//! (gated delta net in gdn.rs).
 /*
 MIT License
 
@@ -33,6 +33,35 @@ pub(super) fn avx2_available() -> bool {
     is_x86_feature_detected!("avx2")
         && is_x86_feature_detected!("fma")
         && zerogravity_core::numerics::source_f32_environment()
+}
+
+// GGML ggml_v_expf. |x| <= 80 guarantees |round(x * log2(e))| < 126.
+// A mixed block with extreme values uses the scalar scaling branches.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2,fma")]
+pub(super) fn exp8(mut x: [f32; 8]) -> [f32; 8] {
+    if x.iter().fold(true, |ok, v| ok & (v.abs() <= 80.)) {
+        // Keep the polynomial inside the FMA-enabled function. Array::map
+        // can outline it into a baseline function with scalar fmaf calls.
+        for v in &mut x {
+            *v = super::source_exp::<true>(*v);
+        }
+        x
+    } else {
+        x.map(super::ggml_source_exp)
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+pub(super) fn silu_avx2(blocks: &mut [[f32; 8]]) {
+    for x in blocks {
+        let e = exp8(x.map(|v| 0. - v));
+        for i in 0..8 {
+            x[i] /= 1. + e[i];
+        }
+    }
 }
 
 /// Source-order dot. Callers validate finiteness at the operator boundary.

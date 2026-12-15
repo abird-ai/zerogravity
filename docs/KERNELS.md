@@ -29,7 +29,7 @@ format and shape. Verification checks a reference in that scope.
 | BF16 · cached decode | ● [★][decode] | ◕ | — | ◑† |
 | [GGUF][matrix] · multi-token prefill | ● | — | — | [◕][cpu-batch] |
 | [GGUF][gg] · token-serial prefill | ◕ | ◑ | ◔ | ◑ |
-| [GGUF][matrix] · single-token decode | ◕ | ◑ | ◔ | ◕ |
+| [GGUF][matrix] · single-token decode | ◕ | ◑ | ◔ | [◕][cpu-mv] |
 | [FP8][fp] · dynamic W8A8 | — | — | — | ◑† |
 
 Linux results: mainly Radeon 8060S (gfx1151), RTX 3060 Laptop, RADV and
@@ -107,6 +107,7 @@ Q8_1 and Q8_K are activation partners. Q4_K_M is a file mix, not a dot type.
 | [Packed integer dots + sibling activation reuse][rows] | ◕ | — | — | — |
 | [Split GGUF][cpu-input] · reuse input packs across tiles and siblings | — | — | — | ◑† |
 | [SIMD packed dots][simd] · no expanded weight cache | — | — | — | ◕ |
+| [AVX2 · Q8 activation packing, signed Q8 dots and K-block scale shuffles][cpu-mv] | — | — | — | ◑ |
 | Independent input rows per projection | ◑ | ◑ | — | [◑][cpu-batch] |
 | [Split GGUF][cpu-batch] · share authenticated windows across inputs | — | — | — | ◑† |
 | Tiled GGUF matrix multiplication | [◕ · 16/8 tokens][matrix] | — | — | [◕ · 4 tokens][cpu-mm] |
@@ -131,7 +132,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | GQA · QK, scale, causal mask, softmax, PV, gate | ◑ | ◑ | ◔ | ◑ |
 | [GGUF · direct FP32 QK and PV][direct] | ● | — | — | — |
 | [GGUF · AVX2/FMA value reduction over KV slabs][cpu-pv] | — | — | — | ◕ |
-| [GGUF · ordered FP32 softmax and causal masking][ordered] | ◕ | — | — | — |
+| [GGUF · ordered FP32 softmax and causal masking][ordered] | ◕ | — | — | [◑][cpu-mv] |
 | Grouped heads · compact KV, ordered scores / PV | ◕ | ◑ | — | — |
 | [Qwen4 sparse indexer][qsa] · grouped keys and causal selection | — | — | — | ◑† |
 | [Qwen4 attention][walk] · selected KV, grouped heads and sigmoid gate | — | — | — | ◑† |
@@ -157,6 +158,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 |---|:---:|:---:|:---:|:---:|
 | Ordered exp, sigmoid, SiLU, gate × up, down projection, residual | ◑ | ◑ | ◔ | ◑ |
 | [GGUF · fused SiLU and sigmoid gates with finite checks][ordered] | ◕ | — | — | — |
+| [GGUF · eight-lane AVX2/FMA SiLU][cpu-mv] | — | — | — | ◑ |
 | Compact BF16 FFN · SiLU lookup, multiply, pack | ◕ | ◔ | — | — |
 | [Gemma][gemma] · GELU, layer inputs, scaling, soft cap | ○† | ○† | ○† | ◑† |
 | [MoE][moe] · router, top-k, expert projections, combine | — | — | — | ○† |
@@ -268,6 +270,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-source-gdn
 [cpu-batch]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-prompt-batches
 [cpu-mm]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#native-cpu-matrix-prefill
+[cpu-mv]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-matrix-vector-decode
 [cpu-input]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gguf-input-reuse
 [simd]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md
 [low]: ../.agents/plans/model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md

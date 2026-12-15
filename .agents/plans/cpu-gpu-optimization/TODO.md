@@ -176,8 +176,11 @@ arithmetic, admitted buffers, queue and completion ownership.
 - [x] [Native CPU matrix prefill](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#native-cpu-matrix-prefill):
   four-column AVX2, eight codecs. Versus batched dots at 131 tokens:
   9–16% / 27–31% less time on Q4_K_M / Q8_0, exact state and logits.
-- [ ] Optimize matrix–vector decode. Recheck both original GGUFs against
-  llama.cpp; retain the serial arithmetic control.
+- [x] [CPU matrix–vector decode](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-matrix-vector-decode):
+  18–26% / 21–23% lower median single-token time on Q4_K_M / Q8_0
+  in a short direct comparison. Combined change; llama.cpp still faster.
+- [ ] Recheck tuned prefill and decode at 1K/2K against llama.cpp;
+  retain the serial arithmetic control. Full isolated workspace gate last.
 - [ ] **Next new model: Qwen4-35B-A3B text.**
   Verify actual tensor layouts, token IDs and broader template behavior;
   obtain authorization for new weights. Target [UD-Q4_K_XL, then UD-Q8_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)

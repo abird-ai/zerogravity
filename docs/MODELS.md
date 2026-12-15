@@ -44,11 +44,12 @@ does not enable the public route. Only text input and output are supported.
 - **CPU:** put the matching `config.json` and `tokenizer.json` beside the file.
   The [Unsloth files][files] (Q4_K_M: 533 MB, Q8_0: 812 MB) use the
   [original Qwen3.5 0.8B][q08] sidecars. File size is not runtime memory.
-  [AVX2/FMA recurrence][cpu-gdn] and [attention][cpu-pv] reduced median
-  forward time on both files in short four-thread comparisons. llama.cpp
-  was still faster. On that short prompt the greedy IDs matched but
-  default logits differed. On [1K and 2K prompts][cpu-medium], the
-  default greedy outputs also differed on both files.
+  After [recurrence][cpu-gdn] and [attention][cpu-pv] improvements,
+  [CPU decode tuning][cpu-mv] cut median one-token forward time by
+  18–26% on Q4_K_M and 21–23% on Q8_0 in a short four-thread test.
+  llama.cpp was still faster. Greedy IDs matched but default logits
+  differed. On [earlier 1K and 2K prompts][cpu-medium], default greedy
+  outputs also differed on both files.
   On a separate 131-token prompt, [batching][cpu-batch] cut prefill
   time by 37% for Q4_K_M and 25% for Q8_0 versus serial CPU execution.
   [Four-token tiles][cpu-mm] cut time by 9–16% and 27–31% respectively
@@ -165,6 +166,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [mixed]: ../.agents/plans/model-execution/evidence/CPU_PACKED_QWEN_AND_FP8_2026-12-13.md#available-originals-and-scope
 [cpu-batch]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-prompt-batches
 [cpu-mm]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#native-cpu-matrix-prefill
+[cpu-mv]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-matrix-vector-decode
 [cpu-medium]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-foundation-sweep
 [cpu-pv]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-values
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-source-gdn

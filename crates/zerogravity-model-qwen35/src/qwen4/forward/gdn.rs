@@ -5,7 +5,10 @@ use super::{
     state::{StateReservation, extent, zeros},
 };
 use crate::accelerator::GdnCoefficientRegion;
-use zerogravity_cpu::{ops::gdn_conv_step, source::GgufInput};
+use zerogravity_cpu::{
+    ops::{gdn_conv_step, ggml_source_silu_in_place},
+    source::GgufInput,
+};
 
 struct Pair {
     first: VerifiedProjection,
@@ -121,9 +124,7 @@ impl Gdn {
         let (history, state) = self.draft.split_at_mut(3 * raw.len());
         let mut mixed = vec![0.; raw.len()];
         gdn_conv_step(&raw, &self.taps, history, &mut mixed)?;
-        for x in &mut mixed {
-            *x = crate::silu(*x);
-        }
+        ggml_source_silu_in_place(&mut mixed);
         let (qk, v) = mixed.split_at(2 * d * keys);
         let scale = (d as f32).sqrt().recip();
         let qk = crate::source_grouped_rms_normalize(

@@ -260,6 +260,47 @@ CPU source and pool ownership, synthetic split scales with a four-input
 tile plus tail, real 0.8B/2B prefill, trace, symbolic and rollback
 controls. No GPU, real Qwen4 or new full-workspace claim.
 
+## CPU matrix-vector decode
+
+15 Dec, L5. Profiling the two original Qwen3.5 0.8B files found 187
+projections per step, including 36 small 16×1,024 Q8_0 matrices.
+With an instrumented provider after five inputs, projections averaged
+24.65 of 40.68 ms on Q4_K_M and 32.66 of 47.82 ms on Q8_0 before
+tuning. A Q4_K_M cycle sample also exposed scalar SiLU and FMA calls.
+
+- [Shared packed dots](../../../../crates/zerogravity-cpu/src/source/quantization/avx2.rs):
+  GGML x86 nearest-even Q8 byte packing, K-block scale shuffles, signed
+  Q8_0 products with the −128 fallback above. Keep the original signed
+  maximum, half scales, subgroup sums and reduction order. Packed matrices
+  up to 32 KiB skip Rayon; larger ones split by weight bytes.
+- [SiLU and softmax](../../../../crates/zerogravity-cpu/src/ops/source_f32.rs):
+  eight independent lanes of the existing GGML polynomial. Release
+  disassembly showed scalar calls with array mapping; the direct loop
+  emits packed FMAs. Scalar extremes, padding and tail rules unchanged.
+  Immediate Qwen3.5 forward validates state at publication, not twice;
+  separately returned proposals still validate before return.
+
+[Short direct protocol](#cpu-gguf-input-reuse), four threads, 16 one-token
+forwards. Median ms, ReferenceV1 vs `7b7c53a3`, both orders. Earlier
+experiments saw competing host load. These are combined changes, not
+isolated kernel gains, endpoint timings or an updated 1K/2K comparison.
+
+| Original | Before → after | After → before | Less time | llama.cpp |
+|---|---:|---:|---:|---:|
+| Q4_K_M | 40.116 → 29.793 | 30.648 → 37.469 | 18–26% | 20.009 |
+| Q8_0 | 45.979 → 36.393 | 35.550 → 46.013 | 21–23% | 26.657 |
+
+Per original and schedule, all 3,973,120 Rust logit words and 42 final
+state domains matched before/after. Both schedules matched llama.cpp
+on 32/32 top-1 and 24/24 generated IDs. ReferenceV1 matched 1/16 and
+12/16 complete logit vectors; only diagnostic Log1p matched all 32.
+No checkpoint arithmetic change or independent state comparison.
+
+Isolated formatting, strict Clippy and 62 focused tests passed: 43 CPU
+operator, source and pool controls, ten synthetic Qwen4 tests and nine
+real Qwen3.5 GEMV, prefill, trace, replay and rollback controls.
+No GPU, genuine Qwen4 or full-workspace qualification in this run.
+
 ## ReferenceV1 control and speed
 
 Release, four Rayon threads, A/B/B/A portable vs selected Rust.

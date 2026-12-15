@@ -1,7 +1,7 @@
 //! PLE gates a shared value separately for each stream. Convolution history
 //! contains normalized gated values, not the raw embeddings or GDN inputs.
 use super::{Error, Result, Rows, TextConfig, VerifiedProjection, finite, normalize};
-use zerogravity_cpu::ops::causal_conv4_step;
+use zerogravity_cpu::ops::{causal_conv4_step, ggml_source_silu_in_place};
 
 pub(super) struct Ple {
     key: VerifiedProjection,
@@ -79,8 +79,9 @@ impl Ple {
             &mut history[start..start + stride],
             &mut conv,
         )?;
+        ggml_source_silu_in_place(&mut conv);
         for ((x, v), y) in residual.iter_mut().zip(gated).zip(conv) {
-            *x += v + crate::silu(y);
+            *x += v + y;
         }
         finite(residual)
     }

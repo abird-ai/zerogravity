@@ -19,7 +19,7 @@ use zerogravity_artifacts::SourceWeights;
 pub use zerogravity_artifacts::artifact;
 #[cfg(feature = "cpu")]
 use zerogravity_cpu::ops::{
-    gdn_conv_step, ggml_source_exp_sum, ggml_source_silu as silu, source_dot_f32,
+    gdn_conv_step, ggml_source_exp_sum, ggml_source_silu_in_place, source_dot_f32,
 };
 #[cfg(feature = "cpu")]
 pub use zerogravity_cpu::ops::{source_attention_value, source_gdn_recurrent_step};
@@ -386,15 +386,14 @@ pub fn source_grouped_rms_normalize(
 #[cfg(feature = "cpu")]
 pub fn source_silu(region: SiluRegion<'_>) -> Result<Vec<f32>> {
     region.validate()?;
-    Ok(region
-        .input
-        .iter()
-        .enumerate()
-        .map(|(i, &x)| {
-            let y = silu(x);
-            region.multiplier.map_or(y, |m| m[i] * y)
-        })
-        .collect())
+    let mut values = region.input.to_vec();
+    ggml_source_silu_in_place(&mut values);
+    if let Some(m) = region.multiplier {
+        for (y, &factor) in values.iter_mut().zip(m) {
+            *y *= factor;
+        }
+    }
+    Ok(values)
 }
 
 #[cfg(feature = "cpu")]
@@ -1218,13 +1217,20 @@ impl QwenDenseCpu {
 
     /// A candidate has no visible effect until commit succeeds.
     pub fn next_logits(&self, token: u32) -> Result<(Vec<f32>, QwenState)> {
+        let (logits, draft) = self.draft_token(token)?;
+        self.validate_state(&draft)?;
+        Ok((logits, draft))
+    }
+
+    // Validate the state at its first boundary: return to the caller above
+    // or publication in commit, not twice during an immediate forward.
+    fn draft_token(&self, token: u32) -> Result<(Vec<f32>, QwenState)> {
         self.check_admission(1)?;
         let attempt = self.authority.begin_advance(1)?;
         let mut draft = self.state.clone();
         draft.attempt = Some(attempt);
         let logits = self.forward_token(token, &mut draft, true, None)?;
-        self.validate_state(&draft)?;
-        if !logits.iter().all(|v| v.is_finite()) {
+        if !all_finite_f32(&logits) {
             return Err(Error::Malformed("decoder produced nonfinite logits".into()));
         }
         Ok((logits, draft))
@@ -1420,7 +1426,7 @@ impl QwenDenseCpu {
     }
 
     pub fn forward(&mut self, token: u32) -> Result<Vec<f32>> {
-        let (logits, state) = self.next_logits(token)?;
+        let (logits, state) = self.draft_token(token)?;
         self.commit(state)?;
         Ok(logits)
     }

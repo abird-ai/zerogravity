@@ -302,8 +302,9 @@ impl Mixer {
         drop(input);
         let scale = (c.hc_count as f32).recip();
         for v in &mut low {
-            *v = crate::silu(*v * scale);
+            *v *= scale;
         }
+        zerogravity_cpu::ops::ggml_source_silu_in_place(&mut low);
         for v in &mut scatter {
             *v = 2. * crate::sigmoid(*v * scale);
         }

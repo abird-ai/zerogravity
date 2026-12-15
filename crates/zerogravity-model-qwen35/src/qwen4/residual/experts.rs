@@ -5,7 +5,7 @@ use super::{Error, Result, Rows, TextConfig, VerifiedProjection, finite};
 use zerogravity_artifacts::source_weights::{VerifiedExperts, VerifiedParameter};
 use zerogravity_core::accelerator::MatVecRegion;
 use zerogravity_cpu::{
-    ops::{ggml_source_exp_sum, top_k},
+    ops::{ggml_source_exp_sum, ggml_source_silu_in_place, top_k},
     source::source_reference_projection,
 };
 
@@ -141,8 +141,9 @@ fn route(logits: &[f32], k: usize) -> Result<impl Iterator<Item = (usize, f32)> 
 
 fn swiglu(gate: &mut [f32], up: &[f32]) {
     debug_assert_eq!(gate.len(), up.len());
+    ggml_source_silu_in_place(gate);
     for (x, &v) in gate.iter_mut().zip(up) {
-        *x = crate::silu(*x) * v;
+        *x *= v;
     }
 }
 
