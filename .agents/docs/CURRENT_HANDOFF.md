@@ -522,11 +522,15 @@ a relevant change.
 5. [Cross-tile expert dispatch](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#cross-tile-expert-dispatch)
    groups before projection. Keep logical counts across dispatch windows
    and rank order within each token. No change to scratch admission.
-6. **Next: private SDK task and lifecycle qualification.** Use the
-   existing `Runtime::configure_text` load slot around preparation and
-   worker startup. Check runtime limits before source IO. Reuse the
-   accepted requests through SDK task submission; verify cancellation,
-   retry and shutdown release. No public load variant, CLI or server route.
+6. [Private SDK tasks](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-sdk-task-lifecycle):
+   `builtins::text::qwen4::load` prepares inside the engine load slot.
+   X2 verified active cancellation, fresh retry and shutdown with an
+   outstanding result. Reuse `Runtime::submit_task`, not a second driver.
+7. **Next: a bounded framed answer through natural stop on X2 CPU.**
+   Genuine runs so far ended at length caps; both stops were exercised
+   on the split fixture. Reuse a short input with native single-user
+   framing. Check visible IDs, bytes, usage, finish reason and release.
+   Keep an explicit cap and report a length finish as such. No public route.
 
 ### Other open work
 
@@ -629,8 +633,8 @@ Use this prompt; there is no separate dated next-agent document:
 > `/home/pvl/spaces/abird/src/zerogravity` on `pvl-l5`. Read AGENTS.md,
 > this handoff, the full plan, queue, baseline and owning TODO. Inspect
 > live Git status, index, jobs, source and tests. Continue section 4's
-> Qwen4 text work with private SDK task and lifecycle qualification.
-> Reuse the verified X2 pair and CPU preparation; keep public routes disabled.
+> Qwen4 text work with a bounded native framed answer through natural stop.
+> Reuse the verified X2 pair and private CPU SDK; keep public routes disabled.
 > Only the Q4 pair and original text assets are approved, on X2. Use shared native
 > execution and upstream kernels first. No subagents or physical device
 > runs without explicit permission. Preserve unrelated work, including

@@ -150,12 +150,7 @@ pub(crate) fn load_text(
             profile.load(declared)
         }
         ModelLoadRequest::CpuText { declared, config } => {
-            validate_limits(
-                config.workers,
-                config.active_per_worker,
-                config.max_pending,
-                limits,
-            )?;
+            config.validate_limits(limits)?;
             #[cfg(all(feature = "cpu", feature = "text", feature = "cache"))]
             {
                 super::text::load_router_declared(
@@ -254,6 +249,17 @@ fn load_qwen_source(
         _operational,
         prefix_ssd,
     )
+}
+
+impl crate::runtime::TextConfig {
+    pub(super) fn validate_limits(self, limits: SchedulerLimits) -> Result<(), ServiceError> {
+        validate_limits(
+            self.workers,
+            self.active_per_worker,
+            self.max_pending,
+            limits,
+        )
+    }
 }
 
 fn validate_limits(
@@ -458,12 +464,7 @@ pub(crate) fn load_declared_text(
     zerogravity_engine::router::validate_aliases(models.iter().map(|m| m.id.as_str()))?;
     match policy {
         TextLoadPolicy::Cpu(config) => {
-            validate_limits(
-                config.workers,
-                config.active_per_worker,
-                config.max_pending,
-                limits,
-            )?;
+            config.validate_limits(limits)?;
             #[cfg(all(feature = "cpu", feature = "text", feature = "cache"))]
             {
                 super::text::load_router_declared(

@@ -1,6 +1,10 @@
 //! Private CPU composition. Only the model publishes state and selects feedback.
 use super::arc_owner_bytes;
-use crate::{cache::CacheStore, runtime::TextConfig};
+use crate::{
+    Runtime,
+    cache::{CacheOptions, CacheStore},
+    runtime::TextConfig,
+};
 use std::{
     collections::BTreeMap,
     sync::{
@@ -186,7 +190,7 @@ impl Executor for NativeText {
 }
 
 /// An admitted source and scheduler configuration. No workers or session roots.
-pub(crate) struct Prepared {
+struct Prepared {
     host: ServingHost,
     alias: String,
     model: Arc<Model>,
@@ -204,12 +208,29 @@ fn check_cancelled(cancelled: &AtomicBool) -> Service<()> {
     Ok(())
 }
 
-// Only private qualification starts this adapter until product routing is approved.
+/// The runtime owns the load slot through source IO, worker startup and
+/// publication. No public load variant or fallback to another adapter.
 #[cfg_attr(not(test), expect(dead_code, reason = "no public Qwen4 route"))]
+pub(crate) fn load(
+    runtime: &Runtime,
+    alias: &str,
+    cache: CacheOptions,
+    approved: TextSnapshotIds<'_>,
+    scan_chunk_bytes: usize,
+    config: TextConfig,
+    cancelled: &AtomicBool,
+) -> Service<()> {
+    runtime.engine.configure_text(|| {
+        config.validate_limits(runtime.engine.limits())?;
+        Prepared::from_cache(alias, cache, approved, scan_chunk_bytes, config, cancelled)?
+            .into_router(cancelled)
+    })
+}
+
 impl Prepared {
-    pub(crate) fn from_cache(
+    fn from_cache(
         alias: &str,
-        store: &CacheStore,
+        cache: CacheOptions,
         approved: TextSnapshotIds<'_>,
         scan_chunk_bytes: usize,
         config: TextConfig,
@@ -235,7 +256,7 @@ impl Prepared {
         let host = ServingHost::new(config.host_mib)?;
         let admission = host.transfer_admission(alias, "native-text")?;
         let native = crate::prepare::qwen4_from_cache(
-            store,
+            &CacheStore::open_existing(cache)?,
             approved,
             scan_chunk_bytes,
             &admission,
@@ -255,7 +276,6 @@ impl Prepared {
         source.detached_host_workspace_bytes(&lease, source.workspace_limit_bytes()?)?;
         crate::cpu::runtime::admit_global_rayon(&host.transfer_admission(alias, "global-rayon")?)?;
         native.model().check_session_capacity(config.max_context)?;
-        check_cancelled(cancelled)?;
         let tokens = Arc::new(Tokens {
             native: Arc::new(native),
             _lease: lease,
@@ -271,7 +291,7 @@ impl Prepared {
         })
     }
 
-    pub(crate) fn into_router(self, cancelled: &AtomicBool) -> Service<Router> {
+    fn into_router(self, cancelled: &AtomicBool) -> Service<Router> {
         check_cancelled(cancelled)?;
         let context = self.config.max_context;
         let active = self.config.active_per_worker;
@@ -308,8 +328,7 @@ impl Prepared {
 #[test]
 #[ignore = "requires the approved Qwen4 Q4 and original text snapshots"]
 fn scheduled_native_generation() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    use zerogravity_artifacts::cache::CacheOptions;
-    use zerogravity_engine::router::{Request, ResponseEvent, TokenMetricsRequest};
+    use crate::run::{ResponseEvent, TaskTarget, TextControls, TextTask};
 
     let config = TextConfig {
         host_mib: 3072,
@@ -324,67 +343,112 @@ fn scheduled_native_generation() -> std::result::Result<(), Box<dyn std::error::
     let reserved = || host.budget_snapshot().unwrap().reserved_bytes;
     let baseline = reserved();
     let root = std::env::var("ZEROGRAVITY_QWEN4_CACHE")?;
-    let store = CacheStore::open_existing(CacheOptions::new(Some(root.into()), 40 << 30))?;
+    let cache = CacheOptions::new(Some(root.into()), 40 << 30);
+    let runtime = Runtime::builder().build()?;
     let ids = TextSnapshotIds {
         original: "56e00ea50c18cb0bc3040d9d097bb0813b8a569aadfd22e96480127f91350f69",
         weights: "2d74ff0e4c5eb76e6f93d5b239129abc0db17bc0b52cacaf734d4bfbfcc39d44",
     };
     let cancel = AtomicBool::new(true);
-    let prepare = || Prepared::from_cache(alias, &store, ids, 256 << 10, config, &cancel);
-    assert!(matches!(prepare(), Err(e) if e.status == 499));
+    let configure = |config| {
+        load(
+            &runtime,
+            alias,
+            cache.clone(),
+            ids,
+            256 << 10,
+            config,
+            &cancel,
+        )
+    };
+    let unbounded = TextConfig {
+        max_pending: None,
+        ..config
+    };
+    assert_eq!(configure(unbounded).unwrap_err().code, "invalid_config");
+    assert_eq!(configure(config).unwrap_err().status, 499);
     assert_eq!(reserved(), baseline);
     cancel.store(false, Ordering::Release);
-    let prepared = prepare()?;
-    drop(store);
-    let native = &prepared.model.tokens.native;
-    assert_eq!(native.snapshot_ids(), Some(ids));
-    let source = native.model().source().weak_owner();
-    let identity = prepared.model.source();
-    let mut router = prepared.into_router(&cancel)?;
-    assert_eq!(router.model(alias).unwrap().source(), identity);
-    assert_eq!(
-        router.model(alias).unwrap().prepared().max_context(),
-        config.max_context
+    configure(config)?;
+    assert_eq!(configure(config).unwrap_err().code, "runtime_configured");
+    let model = runtime.models().resolve(alias)?;
+    assert_eq!(model.prepared().max_context(), config.max_context);
+    let owner = Arc::downgrade(model.prepared());
+    let task = TextTask {
+        target: TaskTarget::Model(alias),
+        input: "The capital of France is",
+        controls: TextControls {
+            observe_tokens: true,
+            ..TextControls::new(3.try_into()?)
+        },
+    };
+
+    // Cancel an active decode, not just a pending ticket. Previously queued
+    // deltas may still precede the terminal cancellation.
+    let mut interrupted = runtime.submit_task(task)?;
+    assert!(
+        matches!(interrupted.next()?, Some(ResponseEvent::TokenText { token, .. })
+        if token.index == 0 && token.id == 11751)
     );
-    let request = router.request(Request {
-        model: alias.into(),
-        input: "The capital of France is".into(),
-        chat: false,
-        max_tokens: 3,
-        stream: true,
-        token_metrics: Some(TokenMetricsRequest {
-            started: Instant::now(),
-            wire_request_id: None,
-        }),
-    })?;
+    interrupted.cancel()?;
+    loop {
+        match interrupted.next()? {
+            Some(ResponseEvent::TokenText { .. }) => continue,
+            Some(ResponseEvent::Error(error))
+                if error.status == 499 && error.code == "cancelled" =>
+            {
+                break;
+            }
+            _ => panic!("expected terminal cancellation"),
+        }
+    }
+    assert!(interrupted.next()?.is_none());
+    drop(interrupted);
+    assert!(model.shares_source(&runtime.models().resolve(alias)?));
+    drop(model);
+
+    let before = runtime.scheduler_snapshot()?.unwrap().counters;
+    let mut retry = runtime.submit_task(task)?;
     let mut streamed = String::new();
     for (index, id) in [11751, 13, 561].into_iter().enumerate() {
-        match request.events.recv()? {
-            ResponseEvent::TokenText { text, token } => {
+        match retry.next()? {
+            Some(ResponseEvent::TokenText { text, token }) => {
                 assert_eq!((token.index, token.id), (index, id));
                 streamed.push_str(&text);
             }
-            ResponseEvent::Error(error) => return Err(error.into()),
+            Some(ResponseEvent::Error(error)) => return Err(error.into()),
             _ => panic!("expected a committed token"),
         }
     }
     assert_eq!(streamed, " Paris. The");
-    assert!(matches!(request.events.recv()?, ResponseEvent::Done {
+    assert!(matches!(retry.next()?, Some(ResponseEvent::Done {
         output, prompt_tokens: 5, cached_prompt_tokens: 0, completion_tokens: 3, finish_reason: "length"
-    } if output == streamed));
-    drop(request);
-    router.shutdown()?;
-    let counters = router.scheduler_snapshot().counters;
-    assert_eq!(
-        (
-            counters.model_tokens,
-            counters.committed_roots,
-            counters.output_tokens
-        ),
-        (7, 3, 3)
-    );
-    drop(router);
-    assert!(!source.retained());
+    }) if output == streamed));
+    assert!(retry.next()?.is_none());
+    drop(retry);
+    let after = runtime.scheduler_snapshot()?.unwrap().counters;
+    assert_eq!(after.model_tokens - before.model_tokens, 7);
+    assert_eq!(after.committed_roots - before.committed_roots, 3);
+    assert_eq!(after.cancelled, 1);
+
+    // Shutdown drains admitted work. The original receipt and its host
+    // credit outlive the model, not the other way around.
+    let mut last = runtime.submit_task(TextTask {
+        controls: TextControls {
+            stream: false,
+            ..TextControls::new(1.try_into()?)
+        },
+        ..task
+    })?;
+    runtime.shutdown()?;
+    assert!(owner.upgrade().is_none());
+    assert!(matches!(runtime.submit_task(task), Err(e) if e.code == "runtime_closed"));
+    assert!(reserved() > baseline);
+    assert!(matches!(last.next()?, Some(ResponseEvent::Done {
+        output, prompt_tokens: 5, completion_tokens: 1, finish_reason: "length", ..
+    }) if output == " Paris"));
+    assert!(last.next()?.is_none());
+    drop(last);
     assert_eq!(reserved(), baseline);
     Ok(())
 }

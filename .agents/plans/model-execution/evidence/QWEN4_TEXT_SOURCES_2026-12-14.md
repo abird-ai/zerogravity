@@ -704,6 +704,26 @@ comparison on this run.
   Normal CPU SDK builds compile the adapter; only private qualification
   starts it. No public model registration, `run` or `serve`.
 
+### Private SDK task lifecycle
+
+- [Private load](../../../../crates/zerogravity/src/builtins/text/qwen4.rs)
+  uses the engine's `configure_text` slot for cache open, preparation and
+  worker startup. Reuse the [runtime count limits](../../../../crates/zerogravity/src/builtins/registration.rs)
+  for direct and declared CPU text loads.
+  No new public model variant or task driver.
+- X2 Q4 CPU release, same five-ID input. Unbounded pending work was
+  refused before source IO. A pre-cancelled load left the slot reusable;
+  a second load after publication returned `runtime_configured`.
+- `Runtime::submit_task`: cancelled after ID 11751, drained a single
+  499 terminal. Fresh retry on the same model streamed ` Paris. The`
+  (11751, 13, 561), no cached prefix, seven consumed IDs and three roots.
+- Shutdown drained an admitted nonstreaming request, released the model
+  and rejected new work. The caller still received ` Paris` once. Dropping
+  the stream returned host reservations to the shared thread baseline.
+  Both successful requests finished by length, not natural stop.
+- Strict SDK Clippy, 54 focused engine release tests and all 13 isolated
+  phases passed. Reused the accepted raw decisions; no new logit comparison.
+
 ## Paired cache snapshots
 
 - [NativeTokenizer::from_snapshots](../../../../crates/zerogravity-model-qwen35/src/qwen4/tokenize/snapshots.rs)

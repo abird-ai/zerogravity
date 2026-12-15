@@ -201,9 +201,12 @@ recurrence and device holds remain in force.
 - [x] [Private CPU preparation](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-cpu-preparation):
   verified the approved pair, bounded context and shared host admission
   through to scheduled output and release on X2.
-- [ ] Qualify private SDK task submission and lifecycle. Prepare inside
-  the engine load slot, enforce runtime limits before IO and check
-  cancellation, retry and shutdown. No public `run` or `serve`.
+- [x] [Private SDK task lifecycle](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-sdk-task-lifecycle):
+  runtime limits before cache IO, active cancellation, retry, shutdown
+  and delivery from the retained result on X2.
+- [ ] Check a bounded native single-user answer through natural stop on
+  X2 CPU. Reuse a short input, verify text, stop exclusion, usage and
+  release. Distinguish length completion. No public `run` or `serve`.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.
