@@ -96,9 +96,8 @@ def output_path(value, label, source_real, manifest_path, tool_real):
     require(not real.is_relative_to(tool_real), 'no output inside the tracked tool tree: '+label)
     if real.is_relative_to(source_real):
         rel = real.relative_to(source_real)
-        require(len(rel.parts) >= 4 and rel.parts[0] == '.agents'
-                and rel.parts[1] == 'runs',
-                'source-root output only under a fresh .agents/runs run: '+label)
+        require(len(rel.parts) >= 4 and rel.parts[:2] == ('.cache', 'runs'),
+                'source-root output only under a fresh .cache/runs run: '+label)
     return path, real
 
 
