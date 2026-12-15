@@ -27,7 +27,9 @@ pub use config::{LayerType, TextConfig};
 #[cfg(feature = "cpu")]
 pub use forward::{TextAttempt, TextSession};
 #[cfg(all(feature = "cpu", feature = "text"))]
-pub use generation::{FinishReason, Greedy, OwnedGreedy, Prefill, TextStep, TextStream};
+pub use generation::{
+    FinishReason, Greedy, GreedySession, OwnedGreedy, Prefill, TextStep, TextStream,
+};
 #[cfg(feature = "cpu")]
 pub use indexer::{IndexAttempt, IndexSelection, Indexer};
 pub use lookup::{Lookup, LookupHistory};

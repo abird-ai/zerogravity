@@ -272,14 +272,23 @@ fn check_worker_handoff(tok: NativeTokenizer<'static>) {
             .unwrap()
     };
     let mut run = start("x".repeat(513));
-    let mut other = start("p".into());
+    let mut other = tok.greedy_session(1, &cancel).unwrap();
     drop(tok);
     let prefix = run.prefill_step(&cancel).unwrap().unwrap();
     assert_eq!(prefix.frontier(), 512);
     assert_eq!(prefix.source(), other.binding().source());
     assert_ne!(prefix.session(), other.binding().session());
-    assert_eq!(other.next_token(&cancel).unwrap(), None);
-    assert_eq!(other.finish_reason(), Some(FinishReason::Stop(259)));
+    // The scheduler supplies the prompt, never the next feedback ID.
+    let base = other.binding();
+    assert!(matches!(
+        other.advance(&[b'?' as u32], &cancel),
+        Err(Error::Malformed(_))
+    ));
+    assert_eq!((other.binding(), other.selected()), (base, None));
+    other.advance(&[b'p' as u32], &cancel).unwrap();
+    assert_eq!(other.selected(), Some(259));
+    assert!(other.advance(&[], &cancel).is_err());
+    assert_eq!(other.binding().frontier(), 1);
     drop(other);
     assert!(source.retained() && vocab.upgrade().is_some());
 

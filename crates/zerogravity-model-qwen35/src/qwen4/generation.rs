@@ -32,7 +32,7 @@ impl From<usize> for Prefill {
 
 enum Input {
     Prompt { prompt: EncodedPrompt, chunk: usize },
-    Feedback(u32),
+    Feedback,
     Finished(FinishReason),
 }
 
@@ -48,8 +48,20 @@ pub struct Generation<'a, T> {
     tokenizer: T,
 }
 
-struct Decode<'a> {
+/// A scheduler supplies the original prompt by reference on each turn.
+/// The last published selection is private feedback, never a caller input.
+pub struct GreedySession {
+    cursor: Cursor<'static>,
+    tokenizer: Arc<NativeTokenizer<'static>>,
+}
+
+struct Cursor<'a> {
     session: TextSession<'a>,
+    selected: Option<u32>,
+}
+
+struct Decode<'a> {
+    cursor: Cursor<'a>,
     prompt_tokens: usize,
     max_tokens: usize,
     completion_tokens: usize,
@@ -57,6 +69,22 @@ struct Decode<'a> {
 }
 
 impl NativeTokenizer<'static> {
+    /// GGML execution over a caller-owned prompt. Capacity counts consumed
+    /// inputs, not the final unconsumed prediction.
+    pub fn greedy_session(
+        self: &Arc<Self>,
+        capacity: usize,
+        cancelled: &AtomicBool,
+    ) -> Result<GreedySession> {
+        Ok(GreedySession {
+            cursor: Cursor {
+                session: self.binding.bind_session(capacity, true, cancelled)?,
+                selected: None,
+            },
+            tokenizer: self.clone(),
+        })
+    }
+
     /// Start a resumable generation without borrowing the caller's handle.
     pub fn begin_owned_greedy(
         self: &Arc<Self>,
@@ -135,7 +163,10 @@ impl<'m> NativeTokenizer<'m> {
                 .bind_session(capacity, matches!(prefill, Prefill::Ggml), cancelled)?;
         check_cancelled(cancelled)?;
         Ok(Decode {
-            session,
+            cursor: Cursor {
+                session,
+                selected: None,
+            },
             prompt_tokens,
             max_tokens,
             completion_tokens: 0,
@@ -158,7 +189,7 @@ impl<T> Generation<'_, T> {
     }
 
     pub fn binding(&self) -> RootBinding {
-        self.state.session.binding()
+        self.state.cursor.session.binding()
     }
 
     pub fn finish_reason(&self) -> Option<FinishReason> {
@@ -175,13 +206,7 @@ impl<T> Generation<'_, T> {
             return Ok(None);
         };
         let pending = &prompt.ids()[self.binding().frontier() as usize..];
-        if pending.len() <= *chunk {
-            return Ok(None);
-        }
-        self.state
-            .session
-            .prefill_without_logits(&pending[..*chunk], cancelled)
-            .map(Some)
+        self.state.cursor.prefill(pending, *chunk, cancelled)
     }
 
     fn prefill_all(&mut self, cancelled: &AtomicBool) -> Result<()> {
@@ -213,26 +238,17 @@ impl Decode<'_> {
     ) -> Result<Option<(u32, &'v [u8])>> {
         let ids = match &self.input {
             Input::Prompt { prompt, chunk } => {
-                let pending = &prompt.ids()[self.session.binding().frontier() as usize..];
+                let pending = &prompt.ids()[self.cursor.session.binding().frontier() as usize..];
                 if pending.len() > *chunk {
                     return Err(Error::State("Qwen4 prefill incomplete".into()));
                 }
                 pending
             }
-            Input::Feedback(id) => std::slice::from_ref(id),
+            Input::Feedback => &[],
             Input::Finished(_) => return Ok(None),
         };
-        let attempt = self.session.prepare(ids, cancelled)?;
-        let logits = attempt
-            .logits()
-            .ok_or_else(|| Error::State("missing Qwen4 readout".into()))?;
-        let (id, _) = greedy_finite(logits)?;
-        // A padded vocabulary row is not a decodable token. Refuse before
-        // changing the root rather than picking a different maximum.
-        let bytes = tokenizer.token_bytes(id)?;
-        let stop = tokenizer.is_stop(id);
-        attempt.commit()?;
-        if stop {
+        let (id, bytes) = self.cursor.readout(tokenizer, ids, cancelled)?;
+        if tokenizer.is_stop(id) {
             self.input = Input::Finished(FinishReason::Stop(id));
             return Ok(None);
         }
@@ -240,8 +256,84 @@ impl Decode<'_> {
         self.input = if self.completion_tokens == self.max_tokens {
             Input::Finished(FinishReason::Length)
         } else {
-            Input::Feedback(id)
+            Input::Feedback
         };
         Ok(Some((id, bytes)))
+    }
+}
+
+impl Cursor<'_> {
+    fn prefill(
+        &mut self,
+        pending: &[u32],
+        chunk: usize,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<RootBinding>> {
+        if pending.len() <= chunk {
+            return Ok(None);
+        }
+        self.session
+            .prefill_without_logits(&pending[..chunk], cancelled)
+            .map(Some)
+    }
+
+    fn readout<'v>(
+        &mut self,
+        tokenizer: &'v NativeTokenizer<'_>,
+        tail: &[u32],
+        cancelled: &AtomicBool,
+    ) -> Result<(u32, &'v [u8])> {
+        let ids = match &self.selected {
+            Some(id) if tokenizer.is_stop(*id) => {
+                return Err(Error::State("Qwen4 generation stopped".into()));
+            }
+            Some(id) => std::slice::from_ref(id),
+            None => tail,
+        };
+        let attempt = self.session.prepare(ids, cancelled)?;
+        let logits = attempt
+            .logits()
+            .ok_or_else(|| Error::State("missing Qwen4 readout".into()))?;
+        let (id, _) = greedy_finite(logits)?;
+        // Refuse padded rows before changing the root or feedback.
+        let bytes = tokenizer.token_bytes(id)?;
+        attempt.commit()?;
+        self.selected = Some(id);
+        Ok((id, bytes))
+    }
+}
+
+impl GreedySession {
+    pub fn binding(&self) -> RootBinding {
+        self.cursor.session.binding()
+    }
+
+    /// Includes the actual stop ID. Presentation must not count or decode it.
+    pub fn selected(&self) -> Option<u32> {
+        self.cursor.selected
+    }
+
+    /// Consume one complete logical prompt batch, then one private feedback
+    /// token per turn. The caller retains the same prompt until readout.
+    pub fn advance(&mut self, prompt: &[u32], cancelled: &AtomicBool) -> Result<()> {
+        let tail = if self.selected().is_none() {
+            let start = self.binding().frontier() as usize;
+            let pending = prompt
+                .get(start..)
+                .filter(|ids| !ids.is_empty())
+                .ok_or_else(|| Error::State("Qwen4 prompt exhausted".into()))?;
+            if self
+                .cursor
+                .prefill(pending, GgmlBatch::MICROBATCH_ROWS, cancelled)?
+                .is_some()
+            {
+                return Ok(());
+            }
+            pending
+        } else {
+            &[]
+        };
+        self.cursor.readout(&self.tokenizer, tail, cancelled)?;
+        Ok(())
     }
 }

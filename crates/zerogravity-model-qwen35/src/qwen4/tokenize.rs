@@ -233,7 +233,16 @@ impl<'m> NativeTokenizer<'m> {
 
 type Pair = Reverse<(u32, usize, usize, usize)>;
 
+const SYSTEM: &str = "system\nReasoning effort is set to high.";
+const USER: &str = "user\n";
+const ASSISTANT: &str = "assistant\n";
+
 impl NativeTokenizer<'_> {
+    /// The primary end-of-message token. Both configured IDs stop generation.
+    pub fn eos(&self) -> u32 {
+        self.end
+    }
+
     pub fn is_stop(&self, id: u32) -> bool {
         id == self.end || id == self.text_eos
     }
@@ -253,23 +262,47 @@ impl NativeTokenizer<'_> {
         chat: bool,
         cancelled: &AtomicBool,
     ) -> Result<EncodedPrompt> {
-        const SYSTEM: &str = "system\nReasoning effort is set to high.";
-        const USER: &str = "user\n";
-        const ASSISTANT: &str = "assistant\n";
         check_cancelled(cancelled)?;
-        if text.len() > 1 << 20 {
+        let n = Self::prompt_token_bound(text.len(), chat)?;
+        let (output, _) = self
+            .model()
+            .source()
+            .reserve_operator_buffers_split(n.max(1) * size_of::<u32>(), 0)?;
+        let mut ids = Vec::with_capacity(n);
+        self.prompt_into(text, chat, &mut ids, cancelled)?;
+        Ok(EncodedPrompt {
+            ids,
+            _workspace: output,
+        })
+    }
+
+    /// At most one ordinary ID per byte, six protocol IDs and two LF.
+    pub fn prompt_token_bound(bytes: usize, chat: bool) -> Result<usize> {
+        if bytes > 1 << 20 {
             return Err(Error::Limit("Qwen4 tokenizer input".into()));
         }
-        // At most one ordinary ID per byte, six protocol IDs and two LF.
-        let n = text.len()
+        Ok(bytes
             + if chat {
                 SYSTEM.len() + USER.len() + ASSISTANT.len() + 8
             } else {
                 0
-            };
-        let source = self.model().source();
-        let (output, _) = source.reserve_operator_buffers_split(n.max(1) * size_of::<u32>(), 0)?;
-        let mut ids = Vec::with_capacity(n);
+            })
+    }
+
+    /// Encode into caller-admitted prompt storage, without growing it.
+    /// Scratch stays with the source. Discard partial IDs on error.
+    pub fn prompt_into(
+        &self,
+        text: &str,
+        chat: bool,
+        ids: &mut Vec<u32>,
+        cancelled: &AtomicBool,
+    ) -> Result<()> {
+        check_cancelled(cancelled)?;
+        let n = Self::prompt_token_bound(text.len(), chat)?;
+        if !ids.is_empty() || ids.capacity() < n {
+            return Err(Error::Limit("Qwen4 prompt buffer".into()));
+        }
         let split = self
             .split
             .lock()
@@ -278,7 +311,7 @@ impl NativeTokenizer<'_> {
         // one and inserts at most two. Preallocate so growth never overlaps.
         // Allow the Vec collection floor for short predecessor/successor lists.
         let scratch = (2 * n.max(4) + 1) * size_of::<usize>() + 2 * n * size_of::<Pair>();
-        let _scratch = source.reserve_backend_workspace(scratch)?;
+        let _scratch = self.model().source().reserve_backend_workspace(scratch)?;
         let ordinary = |s: &str, ids: &mut Vec<u32>| -> Result<()> {
             let mut offset = 0;
             for part in split.find_iter(s) {
@@ -297,25 +330,21 @@ impl NativeTokenizer<'_> {
         };
         if chat {
             ids.push(self.start);
-            ordinary(SYSTEM, &mut ids)?;
+            ordinary(SYSTEM, ids)?;
             ids.push(self.end);
-            ordinary("\n", &mut ids)?;
+            ordinary("\n", ids)?;
             ids.push(self.start);
-            ordinary(USER, &mut ids)?;
+            ordinary(USER, ids)?;
         }
-        ordinary(text, &mut ids)?;
+        ordinary(text, ids)?;
         if chat {
             ids.push(self.end);
-            ordinary("\n", &mut ids)?;
+            ordinary("\n", ids)?;
             ids.push(self.start);
-            ordinary(ASSISTANT, &mut ids)?;
+            ordinary(ASSISTANT, ids)?;
             ids.push(self.think);
         }
-        check_cancelled(cancelled)?;
-        Ok(EncodedPrompt {
-            ids,
-            _workspace: output,
-        })
+        check_cancelled(cancelled)
     }
 
     // Merge the lowest-ranked adjacent byte pair, leftmost on ties.
