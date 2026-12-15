@@ -5,7 +5,7 @@ use super::{Error, Mixer, Result, Rows, TextConfig, VerifiedProjection, combine,
 use zerogravity_artifacts::source_weights::{VerifiedExperts, VerifiedParameter};
 use zerogravity_core::accelerator::MatVecRegion;
 use zerogravity_cpu::{
-    ops::{GgmlBatch, ggml_source_exp_sum, ggml_source_silu_in_place, grouped_experts, top_k},
+    ops::{GgmlBatch, ggml_source_exp_sum, ggml_source_silu_in_place, grouped_experts},
     source::GgufInput,
 };
 
@@ -124,7 +124,7 @@ impl Experts {
                 .project(&self.router, &input)?
                 .chunks_exact(counts.len())
             {
-                for (id, weight) in route(logits, k)? {
+                for (id, weight) in route(rows.batch, logits, k)? {
                     counts[id] += 1;
                     choices.push((id, weight));
                 }
@@ -178,7 +178,7 @@ impl Experts {
                 if input.len() == width {
                     // Decode reuses the same packed row across selected planes.
                     let mut result = vec![0.; width];
-                    for (expert, weight) in route(&logits, k)? {
+                    for (expert, weight) in route(rows.batch, &logits, k)? {
                         let down = self.expert(rows, c, hidden, expert)?;
                         accumulate(&mut result, &down, weight);
                     }
@@ -186,7 +186,7 @@ impl Experts {
                 } else {
                     let routes = logits
                         .chunks_exact(c.num_experts as usize)
-                        .map(|x| route(x, k));
+                        .map(|x| route(rows.batch, x, k));
                     grouped_experts(input, k, routes, project)?
                 }
             };
@@ -239,14 +239,18 @@ fn accumulate(dst: &mut [f32], values: &[f32], weight: f32) {
     }
 }
 
-fn route(logits: &[f32], k: usize) -> Result<impl ExactSizeIterator<Item = (usize, f32)> + use<>> {
+fn route(
+    batch: GgmlBatch,
+    logits: &[f32],
+    k: usize,
+) -> Result<impl ExactSizeIterator<Item = (usize, f32)> + use<>> {
     let mut prob = Vec::with_capacity(logits.len());
     let sum = ggml_source_exp_sum::<false>(logits, &mut prob);
     let inv = sum.recip() as f32;
     for p in &mut prob {
         *p *= inv;
     }
-    let selected = top_k(&prob, k)?;
+    let selected = batch.argsort_top_k(&prob, k)?;
     let mass = selected.iter().map(|&i| f64::from(prob[i])).sum::<f64>() as f32;
     if !mass.is_finite() || mass <= 0. {
         return Err(Error::Malformed("Qwen4 router mass".into()));
@@ -268,7 +272,7 @@ fn swiglu(gate: &mut [f32], up: &[f32]) {
 
 #[cfg(test)]
 mod tests {
-    use super::route;
+    use super::{GgmlBatch, route};
 
     #[test]
     fn ranked_weights_match_ggml_haswell() {
@@ -276,7 +280,9 @@ mod tests {
         let logits: Vec<_> = (0..256)
             .map(|i| (((i * 59 + 7) % 257) - 128) as f32 / 32.)
             .collect();
-        let actual = route(&logits, 8).unwrap().map(|(i, w)| (i, w.to_bits()));
+        let actual = route(GgmlBatch::Vector, &logits, 8)
+            .unwrap()
+            .map(|(i, w)| (i, w.to_bits()));
         assert!(actual.eq([
             (26, 0x3e0e6dcf),
             (222, 0x3e0a0bff),
@@ -287,6 +293,16 @@ mod tests {
             (174, 0x3dec27cb),
             (113, 0x3de4e3c4)
         ]));
-        assert!(route(&[0.; 4], 2).unwrap().eq([(0, 0.5), (1, 0.5)]));
+        assert!(
+            route(GgmlBatch::Reference, &[0.; 4], 2)
+                .unwrap()
+                .eq([(0, 0.5), (1, 0.5)])
+        );
+        assert!(
+            route(GgmlBatch::Tiled, &[0.; 256], 8)
+                .unwrap()
+                .map(|(id, _)| id)
+                .eq([176, 161, 162, 163, 164, 165, 166, 167])
+        );
     }
 }

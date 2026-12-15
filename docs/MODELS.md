@@ -85,15 +85,15 @@ local requantizations, not published checkpoints.
 | Model · task | Tested on | Scope |
 |---|---|---|
 | Qwen3.5 0.8B · [split GGUF][split] | CPU | All 320 tensors matched the original Q8_0 after a local split. File reads only, no split `run` or `serve`. |
-| Qwen4 · [per-layer embedding][ple] | CPU | Integer addresses and [scaled Q4_0 and FP8 lookups][ple-scale]. [Bounded gathers][gathers-q4] replayed across windows on synthetic split files only. |
-| Qwen4 · [sparse indexer][qsa] | CPU | Grouped keys and causal masks on synthetic inputs. Exact ties can differ from PyTorch. |
-| Qwen4 · [text traversal][walk] | CPU | Three synthetic blocks: GDN, sparse attention, [residual streams and experts][streams]. All 272 logits within 1e-5 of the independent control. [Vector prefill][prompt-q4] matched serial final logits. [Logical GGML prefill][logical-q4] matched across physical tiles, not a checkpoint comparison. |
+| Qwen4 · [per-layer embedding][ple] | CPU | Integer addresses and [scaled Q4_0 and FP8 lookups][ple-scale]. [Bounded gathers][gathers-q4] on synthetic splits; IQ4_NL lookup in [Q4 execution][sparse-q4]. |
+| Qwen4 · [sparse indexer][qsa] | CPU | Grouped keys and causal masks on synthetic and [Q4 decode][sparse-q4] inputs. Exact ties can differ from PyTorch. |
+| Qwen4 · [text traversal][walk] | CPU | Three synthetic blocks: GDN, sparse attention, [residual streams and experts][streams]. All 272 logits within 1e-5 of the independent control. [Vector prefill][prompt-q4] matched serial final logits. [Logical GGML prefill][logical-q4] matched across physical tiles. Genuine Q4 results below. |
 | Qwen4 · [split dense projections][dense-q4] | CPU | Synthetic FP8 trunk and readout, scaled Q8_0 indexer and PLE: 272/272 logit words unchanged. [Dense and routed F32 controls][dots-q4] matched Haswell separately. NVFP4 dot tested separately. |
 | Qwen4 · [routed expert scales][routed-q4] | CPU | Three GGML layouts matched by expert ID. Synthetic FP8 and Q8_0 experts preserved all 272 logit words. |
 | Qwen4 · [state admission][state-q4] | CPU | Synthetic split model: reserved 8,192 or 16,387 positions, ran 17 tokens. Tested refusal, retry and release. |
 | Qwen4 · [native text protocol][native-q4] | CPU | Verified vocabulary, raw text and the published single-user high-effort prompt. [Pinned text supplier](../.agents/plans/model-acquisition/README.md#explicit-components) for split weights. No general chat or tools. |
-| Qwen4 · [greedy generation][generate-q4] | CPU | [Separate text and split weight snapshots][pair-q4] (synthetic): [resumable prefill][resume-q4], [UTF-8 streaming][utf8-q4], both stops, cancellation and retry. |
-| Qwen4-35B-A3B · [UD-Q4_K_XL](../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-text-composition) | CPU | 5- and 19-ID prompts: exact rollback/retry, six greedy IDs and all 1,489,920 FP32 logits matched llama.cpp Haswell. Recurrent state, routes and KV appends matched on the longer case. No sparse-cutoff or product grant. |
+| Qwen4 · [greedy generation][generate-q4] | CPU | [Separate text and split weight snapshots][pair-q4] (synthetic): [resumable prefill][resume-q4], [UTF-8 streaming][utf8-q4], both stops, cancellation and retry. [Framed Q4 release](../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#framed-release-stream): 542 prompt IDs, four selections and 17 output bytes matched. |
+| Qwen4-35B-A3B · [UD-Q4_K_XL](../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-text-composition) | CPU | 5- and 19-ID prompts: exact rollback/retry, six greedy IDs and all 1,489,920 FP32 logits matched llama.cpp Haswell. Checked recurrent state and KV appends on the 19-ID case. [Multi-batch continuation][sparse-q4]: 16 greedy IDs, 4,966,400 logits and all sparse masks matched through 2,066. No product grant. |
 | Qwen3.5 0.8B · [low-bit GGUF][low] | CPU, ROCm | Q1_0, Q2_0, mixed Q2_K/Q3_K, IQ4_NL and IQ4_XS. Execution only, not a quality check. |
 | Qwen3.5 0.8B · [ternary GGUF][ternary] | CPU, ROCm | TQ1_0 and TQ2_0 projections with a tied Q6_K embedding and output. Execution only. |
 | Qwen3.5 0.8B · [Q5 GGUF][q5] | CPU, ROCm | Q5_0 and Q5_1 projections, tied Q6_K embedding and output. Execution only. |
@@ -200,6 +200,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [utf8-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-text-streaming
 [generate-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-cpu-generation
 [resume-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#resumable-prompt-ingestion
+[sparse-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation
 [scaled]: ../.agents/plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md
 [grids]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md
 [q5]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_Q5_2026-12-14.md

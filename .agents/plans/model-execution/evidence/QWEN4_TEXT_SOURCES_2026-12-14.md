@@ -7,7 +7,8 @@ declare Apache-2.0; check auxiliary assets separately.
 The [CPU foundation sweep](CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-foundation-sweep) reran all ten
 Qwen4 CPU/text tests, including cross-window replay and rollback.
 Only Qwen3.5 used original weights in that sweep. See the subsequent
-[real Q4 CPU comparison](#corrected-short-cpu-traces).
+[short Q4 traces](#corrected-short-cpu-traces), [sparse continuation](#multi-batch-sparse-continuation)
+and [framed stream](#framed-release-stream).
 
 ## Inputs and ownership
 
@@ -151,9 +152,69 @@ libraries and GGML callbacks disabled.
   Excluded GGML's incomplete padded pool, not a selected group.
 - Isolated source phase and strict owner Clippy passed. Release library
   tests: 143 CPU + 237 model passed, 13 ignored (external fixtures).
-  The earlier full workspace gate predates these corrections. Neither
-  prompt crosses the 2,052-position sparse cutoff. Longer continuation
-  and product admission remain open.
+  Neither prompt crosses the 2,052-position sparse cutoff.
+
+#### Multi-batch sparse continuation
+
+15 Dec · X2 CPU, same Q4 pair and native ranks. Four threads, F32 KV,
+no flash or repack, 2,304 slots, 3 GiB Rust host budget. First 2,051
+IDs of a raw shipping journal, split 512 × 4 + 3. Read the last row of
+each batch, then feed back 15 independently selected IDs for 16 greedy
+decisions through 2,066. Both Haswell runs (with and without evaluation
+callbacks) produced identical logits at all 20 readouts.
+
+- **Initial failure.** All prompt and greedy IDs matched but only
+  the first three full vocabularies were exact. Maximum absolute logit
+  error 1.162784. Of 150 sparse queries, 56 had different scores and
+  two different masks (2,059, layer 39; 2,066, layer 35). The first
+  divergence preceded sparse selection.
+- **Expert ordering.** Fourth batch, zero-based row 425 (position
+  1,961), layer 10: experts 174 and 175 had identical router logits
+  (`c090d768`) and probabilities (`3c06886e`). Haswell placed 175
+  before 174 at ranks four and five. Ordering by ID changed three
+  sampled residual words in that layer. The first change of expert
+  membership was at layer 28, position 2,036.
+- `llama-graph.cpp` ranks the full softmax with `ggml_argsort_top_k`,
+  not the indexer's `ggml_top_k`. GGML CPU uses score-only `std::sort`.
+  [Shared Rust ranking](../../../../crates/zerogravity-cpu/src/ops/experts.rs)
+  follows the Haswell build's libstdc++ 16 partition order for GGML
+  batches, including equal scores inside the selected prefix. Reference
+  routing and QSA keep their lower-index tiebreak. Direct GGML controls:
+  a tied cutoff and an all-equal 256-way row. No general cross-library
+  tie-order guarantee.
+- **Corrected replay.** Same schedule, instrumented Rust release on
+  X2 with 256 KiB instead of 4 MiB authenticated chunks. Layer 10's
+  fourth batch matched all 131,072 router logits and 131,072 softmax
+  probabilities, including the tie. Across all readouts: **644,752**
+  ranked IDs and **2,579,008** sampled residual words (eight channels
+  per stream, final layer cropped) matched. All **4,966,400** finite
+  FP32 logits were bit-identical to both Haswell runs. All 16 greedy
+  decisions matched. No full long-context state or speed claim.
+- **Selection.** At 2,051 visible tokens every indexer retained 512
+  complete groups and three tail positions. At 2,052, layers 3, 7,
+  …, 39 excluded groups 117, 123, 105, 6, 6, 7, 57, 28, 129, 132
+  respectively (zero-based). All 77,160 sparse scores and 329,360
+  visible mask cells across 2,051–2,066 matched, including incomplete
+  tails. No cutoff ties; smallest gap 0.00025487. This is sparse
+  **decode**, not a fresh multi-row sparse prompt.
+- Both Rust sessions reserved 2,727,816,001 bytes at binding and
+  released to zero. Corrected peak RSS 296,024 KiB, excluding system
+  page cache. Strict owner Clippy, three focused CPU and eleven
+  Qwen4 release tests passed. All 13 private-network workspace phases
+  passed after the correction. No physical GPU execution.
+
+#### Framed release stream
+
+- X2, same pair, 256 KiB authenticated chunks, uninstrumented release
+  before and after the expert tie correction. `begin_greedy_text` with the high-effort
+  single-user frame (21 journal entries and a question). All 542 prompt
+  IDs matched independent tokenization of the explicit frame. Refused
+  early readout and exhausted host admission left the initial root
+  intact; retry committed 512. Cancelling the first readout preserved
+  that root. The remaining 30 IDs and feedback matched Haswell on
+  760 3296 25 2500 and all 17 streamed bytes, then length. Reserved
+  2,647,898,412 bytes at start; zero after drop. Not a complete answer,
+  logit comparison or general chat qualification.
 
 ## Source and lookup controls
 
@@ -358,8 +419,9 @@ libraries and GGML callbacks disabled.
   true. Require softmax, unit scale and normalized routing. GGML
   `build_moe_ffn` ranks full probabilities, divides by the selected
   sum clamped at 2⁻¹⁴, then accumulates weighted down outputs in rank
-  order. Lower ID wins exact ties here. Add the separately sigmoid-gated
-  shared output last. GGML Haswell `argsort_top_k` graph: 8/8 ranked IDs
+  order. [GGML tie order](#multi-batch-sparse-continuation) differs
+  from the lower-ID reference. Add the separately sigmoid-gated shared
+  output last. GGML Haswell `argsort_top_k` graph: 8/8 ranked IDs
   and normalized F32 weights exact at 256 experts, no cutoff tie.
 - [Synthetic control](../../../../crates/zerogravity-model-qwen35/src/qwen4/tests/streams.rs):
   three blocks, two streams, hidden width 64, top two of four, shared
@@ -764,8 +826,8 @@ GGML on the individual arithmetic paths.
   block or use the configured 1,048,576 positions as an admission grant.
 - Indexer: four query heads, one key head × 128. Transformers' eager
   reference selects up to 512 complete four-token groups plus the visible
-  tail. Test 2,051 vs 2,052 visible tokens: the latter first drops a
-  complete group. Check causal masks, selection ties and split history.
+  tail. [First sparse decode](#multi-batch-sparse-continuation) checked
+  at 2,052 visible tokens. Keep [tie limits](#causal-indexer) explicit.
 - Per-layer embedding (PLE): `ple_layer_ids: [2]` is **one-based**.
   The index places all PLE tensors at `layers.1`. The 128 lookup shards
   numbered 0–127 span 11 files. Use numeric shard order, not filename

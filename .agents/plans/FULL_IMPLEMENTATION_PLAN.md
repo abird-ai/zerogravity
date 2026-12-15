@@ -245,8 +245,10 @@ uses per-expert route counts across tiles and absolute sparse KV lanes.
 Qualify the [verified Qwen4 UD-Q4_K_XL and original text snapshots](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-snapshots)
 on X2 only (separate 40 GiB managed cache, CPU).
 [Short Q4 logits and state](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#corrected-short-cpu-traces)
-matched Haswell. Next: first sparse cutoff and longer multi-batch
-continuation. Q8 remains deferred.
+matched Haswell. [Sparse decode through 2,066](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation)
+matched after correcting tied expert ordering. Next: preserve native
+stop semantics and admitted ownership across the scheduler boundary
+without enabling product routes. Q8 remains deferred.
 Do not wait on the full format list. No automatic lossy conversion.
 The separate BF16 campaign remains parked.
 [Optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).

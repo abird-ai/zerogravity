@@ -1,8 +1,10 @@
 # ZeroGravity — current handoff
 
 Updated: 15 December 2026 (Singapore). **Qwen4-35B-A3B Q4** matched
-[all logits on two short CPU prompts](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#corrected-short-cpu-traces)
-and the checked recurrent, lookup and KV state against llama.cpp.
+[all 20 readouts and sparse masks through 2,066](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation)
+against llama.cpp Haswell after matching the order of tied experts.
+[Short traces](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#corrected-short-cpu-traces)
+also matched the checked recurrent, lookup and KV state.
 [Next: Qwen4-35B-A3B text](#next-qwen4-35b-a3b-text).
 Q4 and native text assets verified on **X2 only** for CPU qualification.
 Q8 remains deferred.
@@ -231,7 +233,10 @@ F8_E4M3 match GGML with one F32 multiplier after row selection.
 [Bounded CPU generation](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-cpu-generation):
 `NativeTokenizer::greedy` creates its own source-bound session.
 `next_token` commits before returning raw bytes. Distinguish both stops
-from length and PLE history reset. Synthetic split control only.
+from length and PLE history reset.
+[Resumable prefill](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#resumable-prompt-ingestion):
+`begin_greedy` and `begin_greedy_text` admit without advancing.
+Drive `prefill_step` until `None`; retry on the same committed root.
 [Retained state](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-state-admission):
 one host reservation for KV, QSA and recurrent banks, separate from
 operator scratch. Synthetic 8,192 and 16,387 capacity; 17 tokens run.
@@ -251,7 +256,8 @@ without counting another token. The raw `greedy` API remains available.
 [Paired snapshots](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#paired-cache-snapshots):
 `NativeTokenizer::from_snapshots` takes a held original lease, split
 weight descriptors, two approved manifest digests and one host budget.
-The existing synthetic generation test covers the full path.
+The [framed X2 check](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#framed-release-stream)
+covered native IDs, refusal, staged prefill, cancellation and output.
 [CPU GGUF input reuse](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gguf-input-reuse):
 split tiles write into the final result. Qwen4 siblings share compatible
 activation packs. [CPU source GDN](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-source-gdn)
@@ -501,15 +507,19 @@ a relevant change.
    Bind the two approved manifests via
    `qwen4::NativeTokenizer::from_snapshots`. Set the window source limit
    to the approved family size; keep the 4 GiB direct and 32 MiB operator limits.
-4. **Next: sparse selection and longer continuation.** Short X2 checks
-   matched 1,489,920 FP32 logits after fixing dense BF16 dispatch and
-   F16 PLE accumulation. Reuse that evidence. Compare multiple logical
-   batches through 2,051 → 2,052 visible positions (513 complete groups)
-   and feedback beyond the cutoff. Admit a context large enough for
-   both; the earlier 2,048-slot comparison cannot exercise it. Match
-   Haswell, F32 KV, no flash or repack, four threads, batch/ubatch 512.
-   Check actual group choices and ties before attributing any new drift.
-   Finish the assembled gate before final acceptance. No tuning sweep.
+4. **Next: ordinary text at the scheduler boundary.** The native
+   tokenizer stops on 248046 and 248044; only 248044 resets PLE.
+   `zerogravity-engine`'s `TextTokenizer::eos` and
+   `router/dispatch.rs` currently assume a single ID. Preserve the
+   model's stop decision in presentation, usage and token observations.
+   Keep existing single-EOS behavior. Retain source, tokenizer and
+   session admission across worker yields without another publisher.
+   No product enablement.
+5. Reuse the X2 checks. The 2,051-ID case crossed the cutoff in
+   **decode**, not a fresh sparse prompt. Haswell, F32 KV, no flash
+   or repack, four threads, batch/ubatch 512. Preserve GGML expert
+   ranking even on interior ties; QSA ranks only complete groups
+   and retains the visible tail. No general tie equivalence or tuning sweep.
 
 ### Other open work
 
@@ -612,7 +622,8 @@ Use this prompt; there is no separate dated next-agent document:
 > `/home/pvl/spaces/abird/src/zerogravity` on `pvl-l5`. Read AGENTS.md,
 > this handoff, the full plan, queue, baseline and owning TODO. Inspect
 > live Git status, index, jobs, source and tests. Continue section 4's
-> Qwen4 sparse and continuation checks on the verified X2 Q4 pair.
+> Qwen4 ordinary text work at the scheduler boundary. Reuse the
+> verified X2 sparse continuation; keep public routes disabled.
 > Only the Q4 pair and original text assets are approved, on X2. Use shared native
 > execution and upstream kernels first. No subagents or physical device
 > runs without explicit permission. Preserve unrelated work, including

@@ -209,7 +209,9 @@ arithmetic, admitted buffers, queue and completion ownership.
 - [ ] **Next new model: Qwen4-35B-A3B text.**
   [Short Q4 comparison](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#corrected-short-cpu-traces):
   exact logits and checked state after BF16 and F16 corrections.
-  Verify sparse selection and longer continuation before optimization.
+  [Sparse Q4 decode](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation):
+  exact through 2,066 after matching ranked expert ties. Reuse these
+  checks; keep wider tuning deferred until the foundations are complete.
   Reuse [UD-Q4_K_XL and the original text assets](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-snapshots)
   on X2 only (CPU, separate 40 GiB cache).
   Defer Q8. Derive geometry, never alias Flash-Next:

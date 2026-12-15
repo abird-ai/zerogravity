@@ -140,7 +140,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | [GGML · eight-lane prompt PV and 32-lane vector PV][cpu-ggml] | — | — | — | ◑ |
 | [GGUF · ordered FP32 softmax and causal masking][ordered] | ◕ | — | — | [◑][cpu-mv] |
 | Grouped heads · compact KV, ordered scores / PV | ◕ | ◑ | — | [◕][cpu-grouped] |
-| [Qwen4 sparse indexer][qsa] · grouped keys and causal selection | — | — | — | ◑† |
+| [Qwen4 sparse indexer][qsa] · grouped keys and [causal selection][sparse-q4] | — | — | — | ◑† |
 | [Qwen4 attention][walk] · selected KV, [absolute mask lanes][logical-q4], grouped heads and sigmoid gate | — | — | — | ◑† |
 | Direct paged attention · no dense history rebuild | ◑ | ◔ | — | — |
 | [FlashAttention 2 / FlashInfer decode][flash] · optional | — | ○ | — | — |
@@ -170,7 +170,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | [Gemma][gemma] · GELU, layer inputs, scaling, soft cap | ○† | ○† | ○† | ◑† |
 | [MoE][moe] · router, top-k, expert projections, combine | — | — | — | ○† |
 | [Qwen4][streams] · residual mixing, injection and readout | — | — | — | ◑† |
-| [Qwen4 MoE][streams] · [grouped dispatch][prompt-q4], [per-expert K reductions][logical-q4], ranked accumulation and gated shared expert | — | — | — | ◑† |
+| [Qwen4 MoE][streams] · [grouped dispatch][prompt-q4], [per-expert K reductions][logical-q4], [ranked accumulation on ties][sparse-q4] and gated shared expert | — | — | — | ◑† |
 
 | Readout | ROCm | CUDA | Vulkan | CPU |
 |---|:---:|:---:|:---:|:---:|
@@ -255,6 +255,7 @@ link measurements before raising a rating. Group specializations by operation.
 [utf8-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-text-streaming
 [generate-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-cpu-generation
 [resume-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#resumable-prompt-ingestion
+[sparse-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation
 [scaled]: ../.agents/plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md
 [hashes]: ../.agents/plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md
 [grids]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md

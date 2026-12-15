@@ -184,9 +184,13 @@ recurrence and device holds remain in force.
   912 tensors, native prompts, retry and streaming. Corrected BF16 dense
   and F16 PLE arithmetic. Exact Haswell logits, routes, recurrent state,
   lookup history and KV append values on the checked scope.
-- [ ] Qwen4 CPU: cross the first sparse cutoff at 2,052 visible tokens
-  on X2, check group choices, mask lanes, history and longer continuation
-  across logical batches. Keep product paths disabled.
+- [x] [Qwen4 sparse CPU continuation](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation):
+  X2, 512 × 4 + 3 then feedback. Tied expert order, all 20 readouts
+  and all sparse masks matched through 2,066. No general tie claim.
+- [ ] Qwen4 ordinary text: preserve both model-owned stop IDs through
+  shared presentation and accounting. Retain native assets and session
+  admission across worker yields; keep logical routing batches intact.
+  No public `run` or `serve` route.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.

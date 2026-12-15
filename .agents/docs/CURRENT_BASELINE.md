@@ -185,7 +185,10 @@ also replayed exactly. Scalar, expert and row-by-expert factors matched
 and F16 corrections, 5- and 19-ID prompts matched six greedy decisions
 and all 1,489,920 FP32 logits against llama.cpp Haswell. Longer case:
 GDN matrices, convolution history, routed IDs, K/V appends and complete
-pooled keys matched. No sparse-cutoff or product admission.
+pooled keys matched. [Multi-batch Q4](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation):
+corrected equal-probability expert ordering. All 20 readouts, 16
+greedy decisions and 150 sparse selections matched through 2,066.
+CPU qualification only; no product admission.
 
 ## Packed GGUF CPU forward
 
