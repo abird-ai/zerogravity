@@ -4,9 +4,13 @@ use zerogravity_core::resource_arbiter::{PhysicalDeviceKey, ResourceArbiter, Res
 struct Temp(PathBuf);
 impl Temp {
     fn new() -> Self {
+        // Parallel tests can observe the same clock tick.
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
         let p = std::env::temp_dir().join(format!(
-            "zg-gemma-tokenizer-{}-{}",
+            "zg-gemma-tokenizer-{}-{}-{}",
             std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
