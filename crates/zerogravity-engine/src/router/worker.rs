@@ -114,7 +114,13 @@ impl<A: Executor> Active<A> {
         let prefix_sharing = lease.prefix_sharing;
         let tokenizer = model.model().tokenizer();
         let prompt = if let Some(admission) = &prompt_admission {
-            admission.tokenize(host, &request.model, tokenizer.as_ref(), &request.input)?
+            admission.tokenize(
+                host,
+                &request.model,
+                tokenizer.as_ref(),
+                &request.input,
+                &cancelled,
+            )?
         } else {
             // The existing direct diagnostic Scheduled fixtures own their
             // storage outside router admission.

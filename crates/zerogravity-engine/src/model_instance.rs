@@ -54,6 +54,15 @@ pub trait TextTokenizer: Send + Sync {
         })?;
         self.prompt_tokens(text, chat)
     }
+
+    /// Worker-side encoding may also poll the request's cancellation flag.
+    fn encode_request(
+        &self,
+        input: &zerogravity_core::task::TextInput,
+        _cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<Vec<u32>> {
+        self.semantic_prompt_tokens(input)
+    }
 }
 
 /// Successful calls return only after the original session's publication.

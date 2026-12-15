@@ -635,6 +635,7 @@ impl PromptAdmission {
         alias: &str,
         tokenizer: &dyn TextTokenizer,
         input: &TextInput,
+        cancelled: &AtomicBool,
     ) -> Result<Vec<u32>, ServiceError> {
         let _scratch = host.charge(
             alias,
@@ -642,9 +643,11 @@ impl PromptAdmission {
             AllocationClass::Scratch,
             self.bounds.scratch_bytes,
         )?;
-        let prompt = tokenizer
-            .semantic_prompt_tokens(input)
-            .map_err(ServiceError::inference)?;
+        let prompt = tokenizer.encode_request(input, cancelled);
+        if cancelled.load(Ordering::Acquire) {
+            return Err(cancelled_error());
+        }
+        let prompt = prompt.map_err(ServiceError::inference)?;
         if prompt.capacity() > self.bounds.tokens {
             return Err(ServiceError::new(
                 500,
@@ -2107,10 +2110,11 @@ mod tests {
         };
         let tokenizer = output_tokenizer(false);
         let input = TextInput::Raw("abc".into());
+        let cancelled = AtomicBool::new(false);
         let before = host.snapshot().unwrap();
         assert_eq!(
             admission
-                .tokenize(&host, "mock", tokenizer.as_ref(), &input)
+                .tokenize(&host, "mock", tokenizer.as_ref(), &input, &cancelled)
                 .unwrap(),
             vec![2; 3]
         );
@@ -2121,11 +2125,16 @@ mod tests {
             .unwrap();
         let constrained = host.snapshot().unwrap();
         let error = admission
-            .tokenize(&host, "mock", tokenizer.as_ref(), &input)
+            .tokenize(&host, "mock", tokenizer.as_ref(), &input, &cancelled)
             .unwrap_err();
         assert_eq!((error.status, error.code), (503, "host_budget"));
         assert_eq!(host.snapshot().unwrap(), constrained);
         drop(pressure);
+        cancelled.store(true, Ordering::Release);
+        let error = admission
+            .tokenize(&host, "mock", tokenizer.as_ref(), &input, &cancelled)
+            .unwrap_err();
+        assert_eq!((error.status, error.code), (499, "cancelled"));
         assert_eq!(host.snapshot().unwrap(), before);
         drop(admission);
         assert_eq!(host.serving_bytes(), 0);
