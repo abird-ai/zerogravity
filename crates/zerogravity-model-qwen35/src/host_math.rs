@@ -1,9 +1,7 @@
 //! CPU/optional-region adapter for the single generic forward schedule.
 //! The existing QwenState remains private and unchanged in representation.
 
-use super::{
-    LayerObservation, LayerState, QwenDenseCpu, QwenState, observe, source_gdn_recurrent_step,
-};
+use super::{LayerObservation, LayerState, QwenDenseCpu, QwenState, observe};
 use crate::accelerator::program::{
     ActivationPrecision, AttentionGeometry, CoefficientValues, ConvDomain, EmbeddingContract,
     KvDomain, MathematicalBackend, NumericalProfile, ProjectionContract, QkValues, RecurrentDomain,
@@ -964,6 +962,7 @@ impl MathematicalBackend for HostMath<'_, '_, '_> {
         let v = v.as_slice()?;
         let packed = coefficients.as_slice()?;
         if width == 0
+            || q.len() != v.len()
             || !q.len().is_multiple_of(width)
             || (q.len() / width).checked_mul(3) != Some(packed.len())
         {
@@ -994,26 +993,25 @@ impl MathematicalBackend for HostMath<'_, '_, '_> {
             coefficients: &coefficients,
             state: recurrent,
         })?;
-        let mut output = vec![0.0; q.len()];
         match result {
             GdnRecurrentExecution::Completed(ready) => {
-                output.copy_from_slice(&ready.output);
                 recurrent.copy_from_slice(&ready.state);
+                Ok(HostValue::new(ready.output))
             }
             GdnRecurrentExecution::Unsupported => {
-                for (h, &coeff) in coefficients.iter().enumerate() {
-                    source_gdn_recurrent_step(
-                        &mut recurrent[h * width * width..(h + 1) * width * width],
-                        &q[h * width..(h + 1) * width],
-                        &k[h * width..(h + 1) * width],
-                        &v[h * width..(h + 1) * width],
-                        coeff,
-                        &mut output[h * width..(h + 1) * width],
-                    )?;
-                }
+                let heads = zerogravity_cpu::ops::GdnRecurrentHeads::new(
+                    width,
+                    q,
+                    k,
+                    v,
+                    &coefficients,
+                    recurrent,
+                )?;
+                let mut output = vec![0.0; q.len()];
+                heads.step(&mut output)?;
+                Ok(HostValue::new(output))
             }
         }
-        Ok(HostValue::new(output))
     }
     fn validate_kv_prefix(&mut self, domain: KvDomain, position: usize) -> Result<()> {
         self.legacy_precision(&[])?;

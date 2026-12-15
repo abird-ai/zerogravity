@@ -17,12 +17,18 @@ use crate::config::{Family, LayerKind, ModelGeometry};
 use crate::session_root::{RootAttempt, RootBinding, SessionAuthority};
 use zerogravity_artifacts::SourceWeights;
 pub use zerogravity_artifacts::artifact;
+#[cfg(all(
+    feature = "cpu",
+    feature = "source-binding",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+use zerogravity_cpu::ops::source_rms_inverse;
 #[cfg(feature = "cpu")]
 use zerogravity_cpu::ops::{gdn_conv_step, ggml_source_silu_in_place};
 #[cfg(feature = "cpu")]
 pub use zerogravity_cpu::ops::{
     source_attention_qk, source_attention_softmax, source_attention_value,
-    source_gdn_recurrent_step,
+    source_gdn_recurrent_step, source_grouped_rms_normalize, source_rms_normalize,
 };
 pub mod config;
 #[cfg(all(feature = "source-binding", target_os = "linux"))]
@@ -324,63 +330,6 @@ pub fn split_interleaved_query_gate(
         gate.extend_from_slice(&head[head_dim..]);
     }
     Ok((query, gate))
-}
-
-/// Qwen's source GGUF CPU RMSNorm execution semantics: the input square
-/// is rounded to f32 BEFORE ggml's f64 accumulation, then mean and inverse
-/// square root are each rounded to f32; each subsequent multiply is f32.
-/// This differs at quantization decision boundaries from the mathematically
-/// higher-precision `math::rms_norm` diagnostic oracle.
-#[cfg(feature = "cpu")]
-pub fn source_rms_normalize(x: &[f32], weight: &[f32], eps: f32) -> Result<Vec<f32>> {
-    let inv = source_rms_inverse(x, weight, eps)?;
-    let out = x
-        .iter()
-        .zip(weight)
-        .map(|(&v, &w)| (v * inv) * w)
-        .collect::<Vec<_>>();
-    if !out.iter().all(|v| v.is_finite()) {
-        return Err(Error::Malformed("nonfinite Qwen RMSNorm output".into()));
-    }
-    Ok(out)
-}
-
-#[cfg(feature = "cpu")]
-fn source_rms_inverse(x: &[f32], weight: &[f32], eps: f32) -> Result<f32> {
-    if x.len() != weight.len() || x.is_empty() || !eps.is_finite() || eps <= 0.0 {
-        return Err(Error::Malformed(
-            "invalid Qwen RMSNorm source geometry".into(),
-        ));
-    }
-    if !x.iter().all(|v| v.is_finite()) {
-        return Err(Error::Malformed("nonfinite Qwen RMSNorm input".into()));
-    }
-    let sum = x.iter().map(|&v| f64::from(v * v)).sum::<f64>();
-    let mean = (sum / x.len() as f64) as f32;
-    Ok((mean + eps).sqrt().recip())
-}
-
-/// Exact reference for independently rounded RMS-normalized contiguous heads.
-/// This is a repeated source operator, not a new norm reduction that mixes
-/// heads: source numerical order and every head's own FP32 boundaries remain.
-#[cfg(feature = "cpu")]
-pub fn source_grouped_rms_normalize(
-    input: &[f32],
-    weights: &[f32],
-    groups: usize,
-    eps: f32,
-) -> Result<Vec<f32>> {
-    let width = weights.len();
-    if width == 0 || groups == 0 || width.checked_mul(groups) != Some(input.len()) {
-        return Err(Error::Malformed(
-            "invalid grouped source RMS normalization dimensions".into(),
-        ));
-    }
-    let mut output = Vec::with_capacity(input.len());
-    for group in input.chunks_exact(width) {
-        output.extend(source_rms_normalize(group, weights, eps)?);
-    }
-    Ok(output)
 }
 
 /// Shared GGUF SiLU fallback, preserving source rounding and multiply order.
@@ -1082,11 +1031,12 @@ impl QwenDenseCpu {
         &self,
         region: GdnRecurrentRegion<'_>,
     ) -> Result<GdnRecurrentExecution> {
-        region.validate()?;
-        let result = match &self.kernel {
-            Some(kernel) => kernel.try_gdn_recurrent(region)?,
-            None => GdnRecurrentExecution::Unsupported,
+        let Some(kernel) = &self.kernel else {
+            // Local heads validate the whole bank before mutation.
+            return Ok(GdnRecurrentExecution::Unsupported);
         };
+        region.validate()?;
+        let result = kernel.try_gdn_recurrent(region)?;
         if let GdnRecurrentExecution::Completed(ref ready) = result
             && (ready.output.len() != region.q.len()
                 || ready.state.len() != region.state.len()

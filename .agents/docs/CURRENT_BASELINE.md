@@ -211,6 +211,11 @@ showed 3.5–4.1% less time on Q8_0 and 0.2–1.2% less on Q4_K_M.
 Q4_K_M regressed in the intervening contended run. Identical Rust
 logits and state throughout; no new cross-engine comparison.
 
+[CPU GDN heads](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads):
+one local recurrent input scan, grouped RMS and four-tap convolution.
+Keep serial head order by default. No speedup claim from the contended
+scheduling comparison.
+
 [CPU attention values](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-values):
 Qwen3.5 0.8B, four threads, 16 one-token forwards. After competing CPU
 load ended, ReferenceV1 medians fell 18.5–23.4% on Q4_K_M and

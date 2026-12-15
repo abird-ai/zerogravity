@@ -150,6 +150,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | Recurrent dot, residual, fused update, readout | ◑ | ◑ | ◔ | ◑ |
 | [GGUF · fused FP32 recurrence and finite checks][columns] | ● | — | — | — |
 | [GGUF · AVX2/FMA recurrence, QK dots and state checks][cpu-gdn] | — | — | — | ◕ |
+| [GDN heads · shared input validation, tiled Q/K and grouped RMS][cpu-heads] | — | — | — | ◑ |
 | Chunk prefill · cumulative decay, Gram, triangular solve, recompute, state | ◕ | ◑ | — | — |
 | Cached batch · private conv / recurrent updates, gated RMS | ◕ | ◕ | — | — |
 
@@ -277,6 +278,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-stripes]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#packed-cpu-projections
 [cpu-medium]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#tuned-cpu-comparison
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-source-gdn
+[cpu-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads
 [cpu-batch]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-prompt-batches
 [cpu-mm]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#native-cpu-matrix-prefill
 [cpu-mv]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-matrix-vector-decode

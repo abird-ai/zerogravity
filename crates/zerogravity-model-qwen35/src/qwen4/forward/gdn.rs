@@ -6,7 +6,7 @@ use super::{
 };
 use crate::accelerator::GdnCoefficientRegion;
 use zerogravity_cpu::{
-    ops::{gdn_conv_step, ggml_source_silu_in_place},
+    ops::{GdnRecurrentHeads, gdn_conv_step, ggml_source_silu_in_place},
     source::GgufInput,
 };
 
@@ -159,18 +159,7 @@ impl Gdn {
                 },
                 crate::log1p_softplus,
             )?;
-            for (h, matrix) in state.chunks_exact_mut(d * d).enumerate() {
-                let key = h % keys * d;
-                let value = h * d;
-                crate::source_gdn_recurrent_step(
-                    matrix,
-                    &q[key..key + d],
-                    &k[key..key + d],
-                    &v[value..value + d],
-                    coeff.coefficients[h],
-                    &mut core[value..value + d],
-                )?;
-            }
+            GdnRecurrentHeads::new(d, q, k, v, &coeff.coefficients, state)?.step(&mut core)?;
             let output =
                 crate::source_grouped_rms_normalize(&core, &self.gamma, heads, c.rms_norm_eps)?;
             // Reuse Z for the gated row. SiLU belongs to the convolution.

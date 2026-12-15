@@ -256,9 +256,13 @@ workers split output rows and reuse weight stripes. AVX2 prepares Q8
 scales and codes with the first signed maximum for Q8_K. At 2K,
 Q8_0 took 3.5–4.1% less time outside a contended run; Q4_K_M was
 close. All Rust logits and state matched bitwise.
-Next: reduce serial CPU GDN work. The direct fallback checks the whole
-recurrent state before repeating input checks per head. Keep full
-validation before mutation and at external provider boundaries.
+[CPU GDN heads](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads):
+the direct CPU path validates the whole recurrent bank once before
+mutation. External providers still return fully checked proposals.
+Next: review the final 1K/2K GDN comparisons against `e90331f0`;
+the host was heavily contended. Sweep the assembled CPU changes:
+extended controls, both originals against llama.cpp at 1K/2K, then
+the full isolated workspace gate. Keep Log1p separate from ReferenceV1.
 Genuine Qwen4 weights still require approval; no product route.
 Finish Qwen4 before Flash-Next.
 The unrelated kernel campaign stays parked.

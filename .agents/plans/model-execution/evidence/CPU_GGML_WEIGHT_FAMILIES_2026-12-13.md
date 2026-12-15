@@ -418,6 +418,34 @@ logits, not serving latency.
   checkpoint controls. No fresh llama.cpp, decode timing, serving,
   GPU or full workspace run.
 
+## CPU GDN heads
+
+15 Dec, L5. Same [four-thread prefill](#cpu-grouped-attention)
+against `e90331f0` on both original Qwen3.5 0.8B GGUFs. All 1K
+scheduling variants matched prompt IDs, 248,320 logits and 42 state
+domains bitwise. Final 1K/2K comparisons pending review.
+
+- [CPU GDN](../../../../crates/zerogravity-cpu/src/ops/gdn.rs) borrows
+  the private state exclusively. Validate all heads before the first
+  write, not again inside each head. Keep finite checks on the proposed
+  state and readout. Provider regions still require one Q/K pair per
+  value head and complete, finite returns for both output and state.
+- Preserve GGML's tiled Q/K order for Qwen4; the original HF path still
+  expands adjacent heads before recurrence. Four-tap convolution uses
+  fixed history and weight slices with vectorizable finite checks.
+  Shared CPU RMS uses one output allocation and independent, ordered
+  FP64 sums of rounded FP32 squares. No new state or admission.
+- Keep `par_step` opt-in. Dispatching heads through Rayon on every token
+  did not show a reliable advantage under competing builds. At 1K,
+  serial vs parallel was 22.06 vs 47.38 s on Q4_K_M and 13.53 vs
+  17.97 s on Q8_0. Load varied sharply; these are not isolated
+  scheduling costs. The model paths use serial head order.
+- Isolated rustfmt, strict Clippy and 53 focused release tests passed:
+  invalid last-head input, provider refusals and malformed completions,
+  the 32,768-step FP64 oracle, synthetic Qwen4, original BF16 controls,
+  real 0.8B/2B prefill, rollback, traces and checkpoints. No new decode
+  timing, llama.cpp comparison, serving, GPU or workspace sweep here.
+
 ## ReferenceV1 control and speed
 
 Release, four Rayon threads, A/B/B/A portable vs selected Rust.

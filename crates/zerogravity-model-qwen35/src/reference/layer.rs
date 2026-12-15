@@ -22,6 +22,7 @@ use crate::reference::trace::TraceRecorder;
 use crate::source::safetensors::GdnOutputGate;
 use crate::{Error, Result};
 use std::sync::Arc;
+use zerogravity_core::numerics::all_finite_f32;
 
 /// Model/layer-labelled immutable tentative GDN state. Only a bound
 /// LayerMath can mint the initial source-specific state; no
@@ -760,10 +761,8 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             .is_none_or(|bytes| bytes > 64 * 1024 * 1024)
             || previous_conv.len() != expected_conv
             || previous_recurrent.len() != expected_recurrent
-            || previous_conv
-                .iter()
-                .chain(previous_recurrent)
-                .any(|x| !x.is_finite())
+            || !all_finite_f32(previous_conv)
+            || !all_finite_f32(previous_recurrent)
         {
             return Err(Error::Malformed(
                 "GDN private proposed state geometry".into(),
@@ -831,18 +830,15 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         }
         let mut next_state = previous_recurrent.to_vec();
         let mut core = vec![0.0; vtotal];
-        for h in 0..nv {
-            let off = h * kd * vd;
-            let start = h * vd;
-            crate::source_gdn_recurrent_step(
-                &mut next_state[off..off + kd * vd],
-                &q[h * kd..(h + 1) * kd],
-                &key[h * kd..(h + 1) * kd],
-                &v[start..start + vd],
-                ready.coefficients[h],
-                &mut core[start..start + vd],
-            )?;
-        }
+        zerogravity_cpu::ops::GdnRecurrentHeads::new(
+            kd,
+            &q,
+            &key,
+            v,
+            &ready.coefficients,
+            &mut next_state,
+        )?
+        .step(&mut core)?;
         // FLA recurrent accumulator remains FP32; only its core output
         // returns in the original query dtype. GDN gated RMS then casts
         // norm before raw learned weight, applies SiLU(gate.float()),

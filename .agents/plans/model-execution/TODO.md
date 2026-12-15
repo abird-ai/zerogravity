@@ -154,6 +154,11 @@ recurrence and device holds remain in force.
 - [x] [Packed CPU projections](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#packed-cpu-projections):
   share weight stripes and Q8 preparation across direct and windowed
   paths. Preserve first-maximum ties, signed extremes and tile tails.
+- [x] [CPU GDN heads](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads):
+  validate the complete private bank once on the direct path. Preserve
+  tiled Q/K order, convolution history and per-head RMS rounding.
+- [ ] Rerun extended CPU controls and the matched 1K/2K llama.cpp
+  comparison on the assembled changes, then the workspace gate.
 - [ ] [Next model](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
   verify genuine Qwen4 directories, state, continuations and fit after approval.
 
