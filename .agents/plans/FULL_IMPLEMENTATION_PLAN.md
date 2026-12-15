@@ -248,8 +248,9 @@ on X2 only (separate 40 GiB managed cache, CPU).
 matched Haswell. [Sparse decode through 2,066](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation)
 matched after correcting tied expert ordering. [Owned generation](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#generation-across-worker-yields)
 and the [private scheduler](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-scheduler-composition)
-share prefill, checked readout and native feedback. Next: fresh
-multi-row sparse prefill, not product enablement.
+share prefill, checked readout and native feedback. Fresh sparse prefill
+matched through 2,090. Next: reduce repeated expert reads across prompt
+tiles, not product enablement.
 Q8 remains deferred.
 Do not wait on the full format list. No automatic lossy conversion.
 The separate BF16 campaign remains parked.

@@ -141,7 +141,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | [GGUF · ordered FP32 softmax and causal masking][ordered] | ◕ | — | — | [◑][cpu-mv] |
 | Grouped heads · compact KV, ordered scores / PV | ◕ | ◑ | — | [◕][cpu-grouped] |
 | [Qwen4 sparse indexer][qsa] · grouped keys and [causal selection][sparse-q4] | — | — | — | ◑† |
-| [Qwen4 attention][walk] · selected KV, [absolute mask lanes][logical-q4], grouped heads and sigmoid gate | — | — | — | ◑† |
+| [Qwen4 attention][walk] · selected KV, [absolute mask lanes][logical-q4], [sparse prefill and decode][sparse-q4], grouped heads and sigmoid gate | — | — | — | ◑† |
 | Direct paged attention · no dense history rebuild | ◑ | ◔ | — | — |
 | [FlashAttention 2 / FlashInfer decode][flash] · optional | — | ○ | — | — |
 | Sliding / shared KV, proportional RoPE, value norm | ○† | ○† | ○† | ◑† |

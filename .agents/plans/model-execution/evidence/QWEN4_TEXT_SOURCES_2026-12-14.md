@@ -203,6 +203,16 @@ callbacks) produced identical logits at all 20 readouts.
   Qwen4 release tests passed. All 13 private-network workspace phases
   passed after the correction. No physical GPU execution.
 
+**Fresh sparse prefill.** Same journal and X2 CPU settings, first
+2,083 IDs (512 × 4 + 35). The final batch crossed the cutoff with 32
+sparse queries per attention layer, spanning two physical tiles. Native
+prompt IDs matched llama.cpp. Uninstrumented Rust release and callback-free
+Haswell matched all **1,986,560** finite FP32 logits at the last prompt
+row and seven independent feedback steps through 2,090. Both selected
+`25 bicycles to Zurich. The return` (eight IDs). Rust released the source
+and returned host reservations to zero. No intermediate mask or state
+comparison on this run.
+
 #### Framed release stream
 
 - X2, same pair, 256 KiB authenticated chunks, uninstrumented release
@@ -868,7 +878,8 @@ GGML on the individual arithmetic paths.
 - Indexer: four query heads, one key head × 128. Transformers' eager
   reference selects up to 512 complete four-token groups plus the visible
   tail. [First sparse decode](#multi-batch-sparse-continuation) checked
-  at 2,052 visible tokens. Keep [tie limits](#causal-indexer) explicit.
+  at 2,052 visible tokens; fresh prefill crossed the same cutoff.
+  Keep [tie limits](#causal-indexer) explicit.
 - Per-layer embedding (PLE): `ple_layer_ids: [2]` is **one-based**.
   The index places all PLE tensors at `layers.1`. The 128 lookup shards
   numbered 0–127 span 11 files. Use numeric shard order, not filename

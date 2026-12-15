@@ -2,7 +2,8 @@
 
 Updated: 15 December 2026 (Singapore). **Qwen4-35B-A3B Q4** matched
 [all 20 readouts and sparse masks through 2,066](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation)
-against llama.cpp Haswell after matching the order of tied experts.
+against llama.cpp Haswell after correcting tied expert order.
+Fresh sparse prefill and continuation also matched through 2,090.
 [Short traces](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#corrected-short-cpu-traces)
 also matched the checked recurrent, lookup and KV state.
 [Next: Qwen4-35B-A3B text](#next-qwen4-35b-a3b-text).
@@ -516,13 +517,12 @@ a relevant change.
    `GreedySession` validates the selected ID **before** publication
    and retains feedback. Both 248046 and 248044 stop; only 248044
    resets PLE. Keep `run` and `serve` disabled.
-5. **Next: fresh multi-row sparse prefill.** The 2,051-ID case
-   crossed the cutoff only in **decode**. Extend the same input so
-   multiple queries in the final logical batch see ≥2,052 tokens.
-   Compare the final readout and continuation to Haswell with F32 KV,
-   no flash or repack, four threads, batch/ubatch 512. Preserve expert
-   rank on ties and the visible QSA tail. Reuse existing evidence;
-   investigate intermediate values only on mismatch.
+5. **Next: group expert work across prompt tiles.** Routing counts
+   already span a logical batch, but each 32-row tile rereads selected
+   expert planes. Reuse `grouped_experts` and bounded projection batches.
+   Preserve per-expert reductions, ranked accumulation and host limits.
+   Compare reads and end-to-end time on the same 2,083-ID journal;
+   require unchanged logits and continuation. No wider tuning campaign.
 
 ### Other open work
 
@@ -625,8 +625,8 @@ Use this prompt; there is no separate dated next-agent document:
 > `/home/pvl/spaces/abird/src/zerogravity` on `pvl-l5`. Read AGENTS.md,
 > this handoff, the full plan, queue, baseline and owning TODO. Inspect
 > live Git status, index, jobs, source and tests. Continue section 4's
-> Qwen4 text work with fresh sparse prefill. Reuse the verified X2
-> continuation and private scheduler; keep public routes disabled.
+> Qwen4 text work with cross-tile expert grouping. Reuse the verified
+> X2 sparse prompt and private scheduler; keep public routes disabled.
 > Only the Q4 pair and original text assets are approved, on X2. Use shared native
 > execution and upstream kernels first. No subagents or physical device
 > runs without explicit permission. Preserve unrelated work, including
