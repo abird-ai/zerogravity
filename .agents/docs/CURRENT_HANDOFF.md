@@ -517,12 +517,14 @@ a relevant change.
    `GreedySession` validates the selected ID **before** publication
    and retains feedback. Both 248046 and 248044 stop; only 248044
    resets PLE. Keep `run` and `serve` disabled.
-5. **Next: group expert work across prompt tiles.** Routing counts
-   already span a logical batch, but each 32-row tile rereads selected
-   expert planes. Reuse `grouped_experts` and bounded projection batches.
-   Preserve per-expert reductions, ranked accumulation and host limits.
-   Compare reads and end-to-end time on the same 2,083-ID journal;
-   require unchanged logits and continuation. No wider tuning campaign.
+5. [Cross-tile expert dispatch](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#cross-tile-expert-dispatch)
+   groups before projection. Keep logical counts across dispatch windows
+   and rank order within each token. No change to scratch admission.
+6. **Next: ordinary CPU preparation from paired snapshots.** The private
+   scheduler still gets an already-open tokenizer from test setup.
+   Trace the SDK's prepared-model path and connect source approval,
+   context limits and host admission without hardcoded snapshot IDs,
+   a second executor or a public route. Reuse the existing comparisons.
 
 ### Other open work
 
@@ -625,8 +627,8 @@ Use this prompt; there is no separate dated next-agent document:
 > `/home/pvl/spaces/abird/src/zerogravity` on `pvl-l5`. Read AGENTS.md,
 > this handoff, the full plan, queue, baseline and owning TODO. Inspect
 > live Git status, index, jobs, source and tests. Continue section 4's
-> Qwen4 text work with cross-tile expert grouping. Reuse the verified
-> X2 sparse prompt and private scheduler; keep public routes disabled.
+> Qwen4 text work with paired-source CPU preparation. Reuse the verified
+> X2 inputs and private scheduler; keep public routes disabled.
 > Only the Q4 pair and original text assets are approved, on X2. Use shared native
 > execution and upstream kernels first. No subagents or physical device
 > runs without explicit permission. Preserve unrelated work, including

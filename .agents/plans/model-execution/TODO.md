@@ -195,9 +195,12 @@ recurrence and device holds remain in force.
   feedback. Both stops, usage, backpressure, cancellation and release.
 - [x] [Fresh sparse prefill](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation):
   2,083 journal IDs, final readout and seven feedback steps exact on X2.
-- [ ] Reduce repeated expert reads across prefill tiles. Group routed
-  rows before bounded projection, preserving logical counts, rank order
-  and admission. Compare on the same journal. No public `run` or `serve`.
+- [x] [Cross-tile CPU expert dispatch](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#cross-tile-expert-dispatch):
+  group routed rows before bounded projection. Preserve logical counts,
+  rank order and admission.
+- [ ] Prepare the private CPU executor from approved paired snapshots
+  through the SDK. Keep fixture identities and limits out of runtime;
+  share host admission with the scheduler. No public `run` or `serve`.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.

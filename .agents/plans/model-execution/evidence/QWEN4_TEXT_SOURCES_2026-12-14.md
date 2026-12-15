@@ -785,6 +785,35 @@ comparison on this run.
 - Isolated rustfmt, strict Clippy and 42 focused release tests passed:
   10 synthetic Qwen4, 30 CPU and two real Qwen3.5 prefill controls.
 
+## Cross-tile expert dispatch
+
+15 Dec · X2 CPU, same [2,083-ID journal](#multi-batch-sparse-continuation),
+four threads, 256 KiB authenticated chunks. Compared per-tile and grouped
+release builds in both orders, one process at a time.
+No cache flush. No matched vLLM GGUF path.
+
+- GGML `mul_mat_id` groups before projecting. vLLM aligns token slots
+  to expert blocks; its GPU kernel is not a CPU substitute.
+  [Shared Rust dispatch](../../../../crates/zerogravity-cpu/src/ops/experts.rs)
+  borrows selected rows across tiles, then bounds each expert projection.
+  Scatter by original slot and sum in token rank order.
+- [Qwen4](../../../../crates/zerogravity-model-qwen35/src/qwen4/residual/experts.rs)
+  keeps reduction counts across all 512 rows. Here 160 rows share
+  dispatch; projections stay at 32. Reuse idle trunk scratch, accounting
+  separately for projection and reduction peaks. The reverse run adds
+  the reduction cap for narrow top-k; both select the same geometry here.
+- Session setup through first readout: **446.1–448.4 → 263.8–264.6 s**.
+  Logical reads (`rchar`) fell from 628.2 to 294.6 GB. Physical reads
+  (`read_bytes`) varied with cache state: 54.8 → 54.2 GB in the first
+  pair, 37.6 → 50.9 GB comparing control to grouped in the reverse pair.
+- Full request including source authentication, all eight selections
+  and drop: **484.8–485.9 → 302.8–303.2 s**. The gain was in prefill;
+  the seven feedback steps took 12.18–12.30 → 12.65–12.99 s.
+- Both pairs matched native IDs and all 1,986,560 FP32 words bitwise
+  against the Rust control. Same binding charge, zero after drop.
+  Strict Clippy, 13 focused release tests and all 13 isolated workspace
+  phases passed; rechecked source, GPU boundaries and CPU after the cap.
+
 ## Logical GGML prefill
 
 15 Dec 2026 · L5 CPU, synthetic split files. No Qwen4 weights acquired.

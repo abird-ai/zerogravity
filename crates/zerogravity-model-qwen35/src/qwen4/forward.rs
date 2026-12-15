@@ -6,6 +6,7 @@ mod gdn;
 use super::{
     Binding, Error, IndexAttempt, Indexer, LayerType, LookupHistory, ResidualStack, Result,
     TextConfig, TextSource, check_cancelled,
+    residual::PromptTiles,
     rows::Rows,
     state::{self, Scope, StateReservation, extent},
 };
@@ -54,9 +55,13 @@ pub struct TextAttempt<'a, 'm> {
 impl TextSource {
     // One temporary tile for the entire traversal. The session already
     // admits the scalar recurrence, attention scores, and output row.
-    fn prompt_tile(&self, limit: usize, grouped: bool) -> Result<(usize, Option<WindowWorkspace>)> {
+    fn prompt_tiles(
+        &self,
+        limit: usize,
+        grouped: bool,
+    ) -> Result<(PromptTiles, Option<WindowWorkspace>)> {
         if limit <= 1 && !grouped {
-            return Ok((1, None));
+            return Ok((PromptTiles::SINGLE, None));
         }
         let c = self.config();
         let (channels, inner) = c.linear_widths();
@@ -76,7 +81,7 @@ impl TextSource {
         let width = extent(width.into())?;
         let span = limit.min(zerogravity_cpu::source::projection_batch_rows(width));
         if span < 2 && !grouped {
-            return Ok((1, None));
+            return Ok((PromptTiles::SINGLE, None));
         }
         // Even a single physical row of a larger routed batch uses the
         // grouped dispatch buffers, not the decode-only workspace.
@@ -85,8 +90,19 @@ impl TextSource {
         }
         // At most 12 live planes (residual, mixer or trunk, packs and
         // row metadata) plus four planes for ranked MoE. Each <= 2 MiB.
-        let bytes = span * 4 * (12 * width + routes as usize);
-        Ok((span, Some(self.source().reserve_workspace(bytes)?)))
+        let routes = routes as usize;
+        let words = 12 * width + routes;
+        let bytes = span * 4 * words;
+        // Reuse idle trunk scratch for whole tiles of ranked rows. Leave
+        // six planes for expert packs and projections. During reduction,
+        // ranked rows instead coexist with the entire dispatch output.
+        let projecting = (words - 6 * width) / routes;
+        let reducing = words / (routes + h as usize);
+        let tiles = PromptTiles {
+            projection: span,
+            dispatch: span * projecting.min(reducing),
+        };
+        Ok((tiles, Some(self.source().reserve_workspace(bytes)?)))
     }
 
     /// Raw IDs, fixed vector reductions. Retains the serial replay control.
@@ -209,7 +225,7 @@ impl<'m> TextSession<'m> {
         #[cfg(test)]
         let limit = limit.min(self.tile_limit);
         let model = self.binding.model();
-        let (span, scratch) = model.prompt_tile(limit, self.ggml && tokens.len() > 1)?;
+        let (tiles, scratch) = model.prompt_tiles(limit, self.ggml && tokens.len() > 1)?;
         let mut layers = Vec::with_capacity(self.layers.len());
         for layer in &mut self.layers {
             check_cancelled(cancelled)?;
@@ -233,14 +249,14 @@ impl<'m> TextSession<'m> {
             let logical = if self.ggml {
                 remaining.min(gather)
             } else {
-                span
+                tiles.projection
             };
             let batch = if self.ggml {
                 GgmlBatch::for_rows(logical)
             } else {
                 GgmlBatch::Reference
             };
-            let (count, last) = residuals.step_rows(logical, span, batch, |i, rows, input| {
+            let (count, last) = residuals.step_rows(logical, tiles, batch, |i, rows, input| {
                 match &mut layers[i] {
                     Pending::Linear(gdn) => gdn.step(rows, c, input),
                     Pending::Full(attention, index) => attention.step(rows, c, index, input),

@@ -17,6 +17,19 @@ use zerogravity_artifacts::source_weights::{
 };
 use zerogravity_cpu::ops::GgmlBatch;
 
+#[derive(Clone, Copy)]
+pub(super) struct PromptTiles {
+    pub projection: usize,
+    pub dispatch: usize,
+}
+
+impl PromptTiles {
+    pub const SINGLE: Self = Self {
+        projection: 1,
+        dispatch: 1,
+    };
+}
+
 pub struct ResidualStack<'m> {
     binding: Binding<'m>,
     embedding: VerifiedMatrix,
@@ -205,11 +218,16 @@ impl ResidualAttempt<'_, '_> {
         &mut self,
         mut attention: impl FnMut(usize, &[f32], &mut [f32]) -> Result<()>,
     ) -> Result<&[f32]> {
-        self.step_rows(1, 1, GgmlBatch::Reference, |i, _, input| {
-            let mut output = vec![f32::NAN; input.len()];
-            attention(i, input, &mut output)?;
-            Ok(output)
-        })
+        self.step_rows(
+            1,
+            PromptTiles::SINGLE,
+            GgmlBatch::Reference,
+            |i, _, input| {
+                let mut output = vec![f32::NAN; input.len()];
+                attention(i, input, &mut output)?;
+                Ok(output)
+            },
+        )
         .map(|(_, hidden)| hidden)
     }
 
@@ -218,7 +236,7 @@ impl ResidualAttempt<'_, '_> {
     pub(super) fn step_rows(
         &mut self,
         limit: usize,
-        tile: usize,
+        tiles: PromptTiles,
         batch: GgmlBatch,
         mut attention: impl FnMut(usize, &Rows<'_, '_>, &[f32]) -> Result<Vec<f32>>,
     ) -> Result<(usize, &[f32])> {
@@ -247,6 +265,7 @@ impl ResidualAttempt<'_, '_> {
         let wide = width * streams;
         // Above one physical tile, retain the residual and a layer's
         // mixed FFN rows, scatter gates, ranked choices and counts.
+        let tile = tiles.projection;
         let _carry = if count > tile {
             let bytes = count as u128
                 * (4 * (wide + width + streams) as u128
@@ -294,7 +313,7 @@ impl ResidualAttempt<'_, '_> {
             } else {
                 &mut residual[..]
             };
-            layer.experts.apply(&ffn, c, &layer.ffn, active, tile)?;
+            layer.experts.apply(&ffn, c, &layer.ffn, active, tiles)?;
         }
         let head_rows = Rows {
             batch: batch.single(),

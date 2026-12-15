@@ -189,7 +189,11 @@ pooled keys matched. [Multi-batch Q4](../plans/model-execution/evidence/QWEN4_TE
 corrected equal-probability expert ordering. All 20 readouts, 16
 greedy decisions and 150 sparse selections matched through 2,066.
 Fresh 2,083-ID prefill crossed the sparse cutoff within a batch;
-all eight readouts matched through 2,090. CPU only; no product admission.
+all eight readouts matched through 2,090.
+[Cross-tile expert dispatch](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#cross-tile-expert-dispatch)
+cut the full X2 request from 484.8–485.9 to 302.8–303.2 s in both
+orders. Prefill improved; feedback was slightly slower. CPU only;
+no product admission.
 
 ## Packed GGUF CPU forward
 
@@ -259,7 +263,7 @@ Qwen3.5 0.8B, four threads, 16 one-token forwards. ReferenceV1 median
 ms before → after: Q4_K_M 92.902 → 45.067, Q8_0 97.950 → 55.205.
 Gains repeated in reverse order with identical Rust logits and final
 state. llama.cpp: 18.736 / 26.921 ms. All 24 generated IDs matched,
-not all ReferenceV1 logits. No split Qwen4 timing.
+not all ReferenceV1 logits.
 
 [External scales](../plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md):
 108,862/108,862 CPU outputs matched GGML on dense NVFP4, F8_E4M3

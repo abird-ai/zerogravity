@@ -1,11 +1,16 @@
 //! GGML build_moe_ffn: full softmax before selection, normalized selected
 //! weights, SwiGLU then down projection, ranked accumulation. The shared
 //! expert has a separate sigmoid gate, never a slot in the routed top-k.
-use super::{Error, Mixer, Result, Rows, TextConfig, VerifiedProjection, combine, finite};
+use super::{
+    Error, Mixer, PromptTiles, Result, Rows, TextConfig, VerifiedProjection, combine, finite,
+};
 use zerogravity_artifacts::source_weights::{VerifiedExperts, VerifiedParameter};
 use zerogravity_core::accelerator::MatVecRegion;
 use zerogravity_cpu::{
-    ops::{GgmlBatch, ggml_source_exp_sum, ggml_source_silu_in_place, grouped_experts},
+    ops::{
+        GgmlBatch, ggml_source_exp_sum, ggml_source_silu_in_place, grouped_experts,
+        grouped_experts_tiled,
+    },
     source::GgufInput,
 };
 
@@ -19,11 +24,6 @@ pub(super) struct Experts {
     shared_gate: VerifiedProjection,
     shared_up: VerifiedProjection,
     shared_down: VerifiedProjection,
-}
-
-struct Routes<'a> {
-    choices: &'a [(usize, f32)],
-    counts: &'a [usize],
 }
 
 enum SharedGate {
@@ -99,21 +99,42 @@ impl Experts {
         c: &TextConfig,
         mixer: &Mixer,
         residual: &mut [f32],
-        tile: usize,
+        tiles: PromptTiles,
     ) -> Result<()> {
         let width = c.hidden_size as usize;
         let streams = c.hc_count as usize;
         let wide = width * streams;
         let tokens = residual.len() / wide;
+        let tile = tiles.projection;
+        let k = c.num_experts_per_tok as usize;
         if tokens <= tile {
             let (input, scatter) = mixer.mix(rows, c, residual)?;
-            let output = self.run(rows, c, &input, None)?;
+            let output = rows.with_input(&input, width, |hidden| {
+                let logits = hidden.project(&self.router)?;
+                let mut result = if tokens == 1 {
+                    // Decode reuses the same packed row across selected planes.
+                    let mut result = vec![0.; width];
+                    for (expert, weight) in route(rows.batch, &logits, k)? {
+                        let down = self.expert(rows, c, hidden, expert)?;
+                        accumulate(&mut result, &down, weight);
+                    }
+                    result
+                } else {
+                    let routes = logits
+                        .chunks_exact(c.num_experts as usize)
+                        .map(|x| route(rows.batch, x, k));
+                    grouped_experts(&input, k, routes, |id, selected| {
+                        self.project_group(rows, c, id, selected, selected.len())
+                    })?
+                };
+                self.add_shared(rows, &input, hidden, &mut result)?;
+                Ok(result)
+            })?;
             return combine(residual, &output, &scatter, width);
         }
 
         // GGML mul_mat_id chooses the reduction by the number of rows
         // routed to this expert in the *whole* logical operation.
-        let k = c.num_experts_per_tok as usize;
         let mut inputs = Vec::with_capacity(tokens * width);
         let mut gates = Vec::with_capacity(tokens * streams);
         let mut choices = Vec::with_capacity(tokens * k);
@@ -132,71 +153,60 @@ impl Experts {
             inputs.extend_from_slice(&input);
             gates.extend_from_slice(&scatter);
         }
+
+        // Gather by expert across input tiles. Only projections, including
+        // the shared expert, must fit the smaller physical tile.
+        let span = tiles.dispatch.min(tokens);
         for (((part, input), scatter), choices) in residual
-            .chunks_mut(tile * wide)
-            .zip(inputs.chunks(tile * width))
-            .zip(gates.chunks(tile * streams))
-            .zip(choices.chunks(tile * k))
+            .chunks_mut(span * wide)
+            .zip(inputs.chunks(span * width))
+            .zip(gates.chunks(span * streams))
+            .zip(choices.chunks(span * k))
         {
-            let plan = Routes {
-                choices,
-                counts: &counts,
-            };
-            let output = self.run(rows, c, input, Some(plan))?;
+            let routes = choices.chunks_exact(k).map(|r| Ok(r.iter().copied()));
+            let mut output = grouped_experts_tiled(input, k, routes, tile, |id, selected| {
+                self.project_group(rows, c, id, selected, counts[id])
+            })?;
+            for (x, y) in input
+                .chunks(tile * width)
+                .zip(output.chunks_mut(tile * width))
+            {
+                rows.with_input(x, width, |hidden| self.add_shared(rows, x, hidden, y))?;
+            }
             combine(part, &output, scatter, width)?;
         }
         Ok(())
     }
 
-    fn run(
+    fn project_group(
         &self,
         rows: &Rows<'_, '_>,
         c: &TextConfig,
-        input: &[f32],
-        plan: Option<Routes<'_>>,
+        id: usize,
+        selected: &[&[f32]],
+        count: usize,
     ) -> Result<Vec<f32>> {
-        let width = c.hidden_size as usize;
-        let k = c.num_experts_per_tok as usize;
-        let (mut result, mut gate, up, shared) = rows.with_input(input, width, |hidden| {
-            let project = |id: usize, selected: &[&[f32]]| {
-                let count = plan.as_ref().map_or(selected.len(), |p| p.counts[id]);
-                let batch = if rows.batch.is_vector() {
-                    rows.batch
-                } else {
-                    GgmlBatch::for_rows(count)
-                };
-                let expert = Rows { batch, ..*rows };
-                let mut inputs =
-                    GgufInput::batch_with(rows.source, selected, batch, rows.cancelled);
-                self.expert(&expert, c, &mut inputs, id)
-            };
-            let result = if let Some(plan) = &plan {
-                let routes = plan.choices.chunks_exact(k).map(|r| Ok(r.iter().copied()));
-                grouped_experts(input, k, routes, project)?
-            } else {
-                let logits = hidden.project(&self.router)?;
-                if input.len() == width {
-                    // Decode reuses the same packed row across selected planes.
-                    let mut result = vec![0.; width];
-                    for (expert, weight) in route(rows.batch, &logits, k)? {
-                        let down = self.expert(rows, c, hidden, expert)?;
-                        accumulate(&mut result, &down, weight);
-                    }
-                    result
-                } else {
-                    let routes = logits
-                        .chunks_exact(c.num_experts as usize)
-                        .map(|x| route(rows.batch, x, k));
-                    grouped_experts(input, k, routes, project)?
-                }
-            };
-            Ok((
-                result,
-                hidden.project(&self.shared_gate)?,
-                hidden.project(&self.shared_up)?,
-                self.share.project(rows, input, hidden)?,
-            ))
-        })?;
+        let batch = if rows.batch.is_vector() {
+            rows.batch
+        } else {
+            GgmlBatch::for_rows(count)
+        };
+        let expert = Rows { batch, ..*rows };
+        let mut inputs = GgufInput::batch_with(rows.source, selected, batch, rows.cancelled);
+        self.expert(&expert, c, &mut inputs, id)
+    }
+
+    fn add_shared(
+        &self,
+        rows: &Rows<'_, '_>,
+        input: &[f32],
+        hidden: &mut GgufInput<'_>,
+        result: &mut [f32],
+    ) -> Result<()> {
+        let width = self.shared_gate.columns();
+        let mut gate = hidden.project(&self.shared_gate)?;
+        let up = hidden.project(&self.shared_up)?;
+        let shared = self.share.project(rows, input, hidden)?;
         swiglu(&mut gate, &up);
         drop(up);
         let down = rows.project(&self.shared_down, &gate)?;
@@ -207,8 +217,7 @@ impl Experts {
         {
             accumulate(dst, v, crate::sigmoid(w));
         }
-        finite(&result)?;
-        Ok(result)
+        finite(result)
     }
 
     fn expert(
