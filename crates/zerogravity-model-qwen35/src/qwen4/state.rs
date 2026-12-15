@@ -23,6 +23,14 @@ pub(super) fn extent(n: u128) -> Result<usize> {
     usize::try_from(n).map_err(|_| Error::Limit("Qwen4 text session size".into()))
 }
 
+impl TextSource {
+    /// Probe one session's state on the source host without allocating banks
+    /// or creating a root. Opening a session still needs its own live admission.
+    pub fn check_session_capacity(&self, capacity: usize) -> Result<()> {
+        StateReservation::admit(self, Scope::Session(capacity)).map(drop)
+    }
+}
+
 impl StateReservation {
     pub fn admit(model: &TextSource, scope: Scope) -> Result<Arc<Self>> {
         let c = model.config();

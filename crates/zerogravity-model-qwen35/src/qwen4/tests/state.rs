@@ -53,6 +53,12 @@ fn long_capacity_charges_one_complete_state_and_releases_on_drop() {
     let owner =
         (size_of::<super::super::state::StateReservation>() + 2 * size_of::<usize>()) as u64;
     let recurrent = owner + 2 * 4 * (gdn + ple + 128);
+    model.check_session_capacity(8192).unwrap();
+    assert!(matches!(
+        model.check_session_capacity(262_148),
+        Err(Error::Limit(_))
+    ));
+    assert_eq!(snapshot().per_class, baseline.per_class);
     let mut first = model.session(8192, &cancel).unwrap();
     let small = snapshot();
     assert_eq!(small.per_class[&KvCache], kv(8192));
@@ -63,6 +69,10 @@ fn long_capacity_charges_one_complete_state_and_releases_on_drop() {
     let initial = first.binding();
     let long = 16_387;
     let required = kv(long) + recurrent;
+    assert!(matches!(
+        model.check_session_capacity(long as usize),
+        Err(Error::Resource(r)) if r.requested == required && r.available == small.remaining
+    ));
     assert!(matches!(
         model.session(long as usize, &cancel),
         Err(Error::Resource(r)) if r.requested == required && r.available == small.remaining
