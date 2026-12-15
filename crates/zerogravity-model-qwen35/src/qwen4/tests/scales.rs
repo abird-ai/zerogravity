@@ -78,8 +78,14 @@ fn scaled_readout_and_trunk_replay_across_tiles() {
             block[1] = 0x30; // Q8_0 block scale 1/16 -> 1/8
         }
     }
+    // Reimporting the fixture creates staging links and changes ctime.
+    // Keep the newest descriptor stamps for retained reads.
+    let other = bind(&pair).unwrap();
     let model = bind(&pair).unwrap();
     let source = model.source();
+    let p = source.gguf_projection(merged).unwrap();
+    assert!(project_gguf(other.source(), &p, &[1.; 64], &stop).is_err());
+    drop(other);
     let baseline = reserved();
     assert_eq!(traversal::check(&model), reference);
     assert_eq!(reserved(), baseline);
@@ -90,12 +96,8 @@ fn scaled_readout_and_trunk_replay_across_tiles() {
     }
     assert!(source.parameter("output.scale").is_err());
     assert!(source.dense_parameter("output.scale", &[16]).is_err());
-    let p = source.gguf_projection(merged).unwrap();
     let read = |r| source.read_projection_rows(&p, r, &stop, None);
     assert!(read(95..97).is_err());
-    let other = bind(&pair).unwrap();
-    assert!(project_gguf(other.source(), &p, &[1.; 64], &stop).is_err());
-    drop(other);
     assert!(project_gguf(source, &p, &[1.; 64], &AtomicBool::new(true)).is_err());
     // Leave enough for the weight but one byte short of the pair.
     let probe = read(63..66).unwrap();
@@ -111,6 +113,36 @@ fn scaled_readout_and_trunk_replay_across_tiles() {
     assert_eq!(reserved(), baseline);
     let slice = read(63..66).unwrap();
     let witness = source.weak_owner();
+    #[cfg(unix)]
+    {
+        let before = reserved();
+        let hold = source
+            .reserve_backend_workspace(
+                (source.workspace_limit_bytes().unwrap() - before - 1) as usize,
+            )
+            .unwrap();
+        let refusal = model.retain_readout(&stop).unwrap_err();
+        assert!(matches!(refusal, Error::Resource(_)), "{refusal}");
+        drop(hold);
+        assert!(model.retain_readout(&AtomicBool::new(true)).is_err());
+        assert_eq!(reserved(), before);
+        model.retain_readout(&stop).unwrap();
+        let retained = reserved();
+        assert!(retained > before);
+        model.retain_readout(&stop).unwrap();
+        assert_eq!(traversal::check(&model), reference);
+        assert_eq!(reserved(), retained);
+
+        // Only the companion shard changes. Already issued bytes remain
+        // readable, but the retained readout cannot authorize a new result.
+        let object = path.join("cache/blobs/sha256").join(hash(&pair[1]));
+        *pair[1].last_mut().unwrap() ^= 1;
+        std::fs::write(object, &pair[1]).unwrap();
+        assert!(matches!(
+            project_gguf(source, &model.output, &[1.; 64], &stop),
+            Err(Error::Malformed(_))
+        ));
+    }
     drop(p);
     drop(model);
     assert!(witness.retained());

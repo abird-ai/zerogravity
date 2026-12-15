@@ -758,8 +758,54 @@ Each fed back its own greedy winners, never the stop.
   uncontrolled page cache; not a serving benchmark or matched vLLM run.
 - Between samples at 5 and 85 completed Rust readouts, process `rchar`
   rose 279.8 GB and `read_bytes` 220.6 GB. Samples include in-flight
-  work. Investigate repeated reads; the counters alone do not explain
-  the latency gap.
+  work. The counters alone do not explain the latency gap.
+
+### Retained CPU readout
+
+- Same X2 Q4 frame and release settings as [independent replay](#framed-natural-stop).
+  The streamed control had 11 hits and 190,778 misses in the 8 MiB
+  window cache over 101 feedback steps. Each step projected all 417,177,600
+  packed bytes of `output.weight` in 100 tiles. PLE gathers rows, not the
+  entire 11.52 GB table.
+- [VerifiedProjection::retain_tiles](../../../../crates/zerogravity-artifacts/src/source_weights/tensor_window/projection.rs)
+  admits the directory and retains the actual paired windows and their
+  leases. Check the original weight and any separate scale shard before
+  and after reuse. No new trust after a stamp change. Stream by default;
+  retention requires a platform with revalidatable descriptor stamps.
+- [TextSource::retain_readout](../../../../crates/zerogravity-model-qwen35/src/qwen4/forward.rs)
+  opts in once per model, not per session. Candidate reservation with one
+  session: 2,716,800,565 → 3,160,164,365 bytes under the same 3 GiB cap
+  (+443,363,800 for retention including rounded extents and metadata).
+  Original streamed build: 2,716,789,917 bytes. Not peak RSS or a fit
+  guarantee for concurrent requests.
+
+Serial runs in both orders. Seconds from evaluation start, including
+retention and intervening logit writes, excluding common setup. Feedback
+excludes the first selection. Process I/O through stop in decimal GB.
+
+| Order | Readout | First | Feedback | Through stop | Logical (`rchar`) | Physical (`read_bytes`) |
+|---|---|---:|---:|---:|---:|---:|
+| 1 | Streamed | 11.87 | 199.27 | 211.14 | 360.49 | 32.69 |
+| 2 | Retained | 11.79 | 172.95 | 184.74 | 318.37 | 39.76 |
+| 3 | Retained | 9.74 | 167.69 | 177.44 | 318.37 | 29.43 |
+| 4 | Streamed | 9.55 | 176.43 | 185.98 | 360.49 | 21.21 |
+
+- Retention took 0.24–0.27 s. First selection was mixed. Feedback
+  took 5.0–13.2% less time; through stop, 4.6–12.5% less. Feedback
+  `rchar` fell from 350.65 to 308.50 GB (12.0%) in both orders.
+  **Physical reads rose in both pairs.** Page cache was uncontrolled;
+  no storage speedup, SDK timing or matched vLLM claim.
+- All four runs matched the streamed control on 27 prompt IDs, 102
+  independent greedy decisions ending in 248046, all 25,328,640 finite
+  FP32 words bit-for-bit and 454 bytes. Each committed 102 roots on
+  one source/session through frontier 128, released the source and
+  returned the host ledger to zero. No new llama.cpp run.
+- The split-scale test covers cancellation, tight admission, retry,
+  reuse across sessions, companion mutation and release. Fixture
+  reimport changes ctime via staging links; bind the retained reader
+  last rather than relaxing the source check.
+- Strict Clippy for the three affected crates, 128 focused release tests
+  and all 13 isolated workspace phases passed.
 
 ## Paired cache snapshots
 

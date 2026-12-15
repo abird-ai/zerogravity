@@ -25,7 +25,6 @@ pub struct TextSession<'m> {
     pub(super) tile_limit: usize,
     residuals: ResidualStack<'m>,
     layers: Vec<Layer>,
-    output: VerifiedProjection,
     _workspace: WindowWorkspace,
     state: Arc<StateReservation>,
 }
@@ -53,6 +52,12 @@ pub struct TextAttempt<'a, 'm> {
 }
 
 impl TextSource {
+    /// Opt in before serving repeated readouts. All sessions share the
+    /// admitted packed output tiles until the source model is dropped.
+    pub fn retain_readout(&self, cancelled: &AtomicBool) -> Result<()> {
+        self.output.retain_tiles(self.source(), cancelled)
+    }
+
     // One temporary tile for the entire traversal. The session already
     // admits the scalar recurrence, attention scores, and output row.
     fn prompt_tiles(
@@ -142,7 +147,6 @@ impl<'m> Binding<'m> {
                 + state.attention_layers * size_of::<Indexer>()
                 + 4 * c.hidden_size as usize,
         )?;
-        let output = rows.matrix("output")?;
         let residuals = self.bind_residuals(Arc::clone(&state), cancelled)?;
         let mut layers = Vec::with_capacity(count);
         for (i, kind) in c.layer_types.iter().enumerate() {
@@ -165,7 +169,6 @@ impl<'m> Binding<'m> {
             state,
             residuals,
             layers,
-            output,
             _workspace: workspace,
         })
     }
@@ -278,7 +281,7 @@ impl<'m> TextSession<'m> {
             },
         };
         let logits = readout
-            .then(|| rows.project(&self.output, hidden))
+            .then(|| rows.project(&model.output, hidden))
             .transpose()?;
         let history = residuals.validate()?;
         drop(residuals);

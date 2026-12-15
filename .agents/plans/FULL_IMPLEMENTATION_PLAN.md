@@ -255,8 +255,9 @@ binds the approved pair and checks state fit on the scheduler host.
 [Private SDK tasks](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-sdk-task-lifecycle)
 verified active cancellation, retry and shutdown on X2. The [framed answer](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#framed-natural-stop)
 matched Haswell through natural stop on all 102 decisions and all logits.
-Next: address repeated authenticated reads in CPU decode. No broad
-tuning, product enablement or Q8 acquisition.
+[Retained output tiles](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-cpu-readout)
+avoid rereading the packed head. Next: check fit and release in the
+private SDK. No broad tuning, product enablement or Q8 acquisition.
 Do not wait on the full format list. No automatic lossy conversion.
 The separate BF16 campaign remains parked.
 [Optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).

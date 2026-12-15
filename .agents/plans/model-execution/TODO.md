@@ -208,9 +208,11 @@ recurrence and device holds remain in force.
   X2 CPU, 27 prompt IDs, 101 visible, 454 bytes. SDK usage and release
   passed. Independent Rust and Haswell runs matched all 102 decisions
   including 248046 and all 25,328,640 FP32 logits.
-- [ ] Isolate repeated reads in shared authenticated CPU windows during
-  decode. Measure any bounded change on the same frame; preserve source
-  checks, admission, exact readouts and release. No public `run` or `serve`.
+- [x] [Retained CPU readout](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-cpu-readout):
+  shared authenticated projection tiles, opt-in on Qwen4. Matched all
+  streamed logits through stop and reduced logical feedback reads by 12%.
+- [ ] Check opt-in retention with the private SDK host, worker and live
+  request charges. Keep streaming by default. No public `run` or `serve`.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.

@@ -47,6 +47,8 @@ pub struct TextSource {
     config_sha256: String,
     config: TextConfig,
     lookup: lookup::Table,
+    #[cfg(feature = "cpu")]
+    output: zerogravity_artifacts::source_weights::VerifiedProjection,
 }
 
 // A cached session retains the original metadata charge and verified source.
@@ -111,6 +113,8 @@ impl TextSource {
         let lookup = lookup::Table::bind(&header, &config)?;
         tensors::validate(&source, &config, drafts, &lookup)?;
         Ok(Self {
+            #[cfg(feature = "cpu")]
+            output: source.gguf_projection("output.weight")?,
             source,
             config_sha256,
             config,

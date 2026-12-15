@@ -227,6 +227,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | [ROCm Q8_0][native] · 1,120 projections | 59.23 → 50.35 ms | Same test; excludes activation work |
 | [CUDA BF16][warploads] · 0.8B, 1,022+3 | 300.55 → 296.53 ms | Time to first token, warp loads |
 | [CPU UD-Q4_K_XL][dispatch-q4] · Qwen4-35B-A3B, 2,083 inputs | 446.1–448.4 → 263.8–264.6 s | Cross-tile expert dispatch, session setup to first readout in both orders; exact Rust logits |
+| [CPU UD-Q4_K_XL][retained-q4] · Qwen4-35B-A3B, 27 inputs through stop | 4.6–12.5% less time | Opt-in packed readout, both orders; exact logits, +443 MB reserved, higher physical reads |
 | [CPU Q4_K_M][cpu] · 0.8B | 263.41 → 85.25 ms | Median short forward, SIMD |
 | [CPU Q4_K_M][cpu-grouped] · 0.8B, 2,053 inputs | 38.97–43.95 → 24.71–24.96 s | Grouped attention and validation, direct prefill in both orders |
 | [CPU Q8_0][cpu-grouped] · 0.8B, 2,053 inputs | 43.71–44.81 → 28.79–29.49 s | Same comparison; exact Rust logits and state on both files |
@@ -237,6 +238,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 as throughput. Update the affected row with each kernel or selector change;
 link measurements before raising a rating. Group specializations by operation.
 
+[retained-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-cpu-readout
 [dispatch-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#cross-tile-expert-dispatch
 [split]: ../.agents/plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md
 [prompt-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-prompt-batches

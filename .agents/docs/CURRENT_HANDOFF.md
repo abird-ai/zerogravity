@@ -530,11 +530,14 @@ a relevant change.
    the private SDK delivered 101 visible IDs and 454 bytes. Independent
    X2 Rust and llama.cpp Haswell runs matched all 27 prompt IDs, 102
    greedy decisions including 248046 and 25,328,640 FP32 logits.
-8. **Next: address repeated authenticated CPU reads during decode.**
-   On the same frame Rust took 250.18 s after first selection vs 25.52 s
-   for Haswell. Locate avoidable reads before changing shared windows.
-   Reuse the same case; preserve authentication, admission, exact logits
-   and release. No broad tuning, new fixtures or public route.
+8. [Retained CPU readout](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-cpu-readout):
+   `TextSource::retain_readout` shares admitted packed tiles across
+   sessions. Streaming remains the default. The standalone 3 GiB run
+   left only 61 MB after retention, before transient work.
+9. **Next: check retained readout in private SDK preparation.** Reuse
+   the existing X2 France task. Verify fit with the scheduler, Rayon and
+   live session scratch, refusal under pressure and release on shutdown.
+   No broad tuning, new fixtures, default change or public route.
 
 ### Other open work
 
@@ -637,8 +640,8 @@ Use this prompt; there is no separate dated next-agent document:
 > `/home/pvl/spaces/abird/src/zerogravity` on `pvl-l5`. Read AGENTS.md,
 > this handoff, the full plan, queue, baseline and owning TODO. Inspect
 > live Git status, index, jobs, source and tests. Continue section 4's
-> Qwen4 text work on repeated authenticated CPU reads during decode.
-> Reuse the verified X2 pair and the matched framed France answer.
+> Qwen4 text work on opt-in readout retention in private CPU preparation.
+> Reuse the verified X2 pair and the existing framed France SDK test.
 > Preserve the native numerical and ownership contracts; no public route.
 > Only the Q4 pair and original text assets are approved, on X2. Use shared native
 > execution and upstream kernels first. No subagents or physical device

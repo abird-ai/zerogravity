@@ -212,8 +212,9 @@ arithmetic, admitted buffers, queue and completion ownership.
   [Sparse Q4 decode](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation):
   exact through 2,066 after matching ranked expert ties; fresh prefill
   matched through 2,090. [Framed answer](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#framed-natural-stop)
-  matched Haswell through stop. Investigate repeated reads during CPU
-  feedback on this case; defer wider tuning.
+  matched Haswell through stop. [Retained output tiles](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-cpu-readout)
+  saved 12% of logical feedback reads. Check private SDK admission
+  before using them there; defer wider tuning.
   Reuse [UD-Q4_K_XL and the original text assets](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-snapshots)
   on X2 only (CPU, separate 40 GiB cache).
   Defer Q8. Derive geometry, never alias Flash-Next:
