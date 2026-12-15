@@ -7,8 +7,7 @@ Fresh sparse prefill and continuation also matched through 2,090.
 [Short traces](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#corrected-short-cpu-traces)
 also matched the checked recurrent, lookup and KV state.
 [Next: Qwen4-35B-A3B text](#next-qwen4-35b-a3b-text).
-Q4 and native text assets verified on **X2 only** for CPU qualification.
-Q8 needs separate acquisition approval.
+Q4, Q8 and the original text assets verified on **X2 only** for CPU qualification.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -501,11 +500,12 @@ a relevant change.
    accepts one pinned `tiktoken_text` supplier for both roles. Scripted
    split resolution and offline reopening passed. Never substitute a
    compatibility tokenizer or an all-Auxiliary bundle.
-3. **Store other models exclusively on pvl-x2.** Reuse the
-   [two verified snapshots](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-snapshots)
-   in X2's separate 40 GiB `models-qwen4-q4` cache: Unsloth
-   `UD-Q4_K_XL` (36,239,364,384 bytes) and four original Qwen files.
-   Check CPU admission each time. No Q8, GPU runs or quota changes.
+3. **Store other models exclusively on pvl-x2.** Each cache pairs one
+   Unsloth split family with the same four original Qwen files:
+   [Q4](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-snapshots)
+   in `models-qwen4-q4` (40 GiB), [Q8](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-snapshots)
+   in `models-qwen4-q8` (64 GiB). Check CPU admission each time.
+   No other weights, GPU runs or quota changes.
    Qwen3.8-27B remains on X2; its approved L5 copy and interrupted
    pull were removed. All six retained L5 snapshots verified.
    Bind the two approved manifests via
@@ -537,11 +537,14 @@ a relevant change.
    and shutdown. [Full-batch prefill](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#full-batch-retained-prefill)
    yielded at 512, then matched the four IDs and 17 bytes on the 542-ID
    frame. Only 2.66 MiB remained at the largest sampled reservation.
-9. **Next: [UD-Q8_K_XL](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#q8-acquisition-preflight) needs approval.**
-   The Q4 private CPU path is qualified for the checked greedy cases.
-   Preserve both existing caches. If authorized, check the Q8 pair on
-   X2 with streamed weights and the same native input against Haswell.
-   Do not infer formats, output IDs or fit from Q4.
+9. [UD-Q8_K_XL](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-text-composition)
+   matched Haswell through stop on all 119 decisions and 29,550,080 FP32
+   logits. Use **512 KiB** authentication chunks. Q4's 256 KiB setting exceeds
+   the per-file extent manifest cap on Q8 part 1. Keep the 16 MiB cap.
+10. **Next: reject oversized extent manifests before reading the shards.**
+    Use the known file lengths and explicit chunk size in the shared
+    reader. Preserve accepted geometry and manifest identities. Reuse
+    the Q8 refusal and successful opening; no new weights or fixtures.
 
 ### Other open work
 
@@ -644,9 +647,9 @@ Use this prompt; there is no separate dated next-agent document:
 > `/home/pvl/spaces/abird/src/zerogravity` on `pvl-l5`. Read AGENTS.md,
 > this handoff, the full plan, queue, baseline and owning TODO. Inspect
 > live Git status, index, jobs, source and tests. Continue section 4's
-> Qwen4 text work. Q4 retained prefill passed in the private SDK.
-> Only the Q4 pair and original text assets are approved, on X2. Check
-> for explicit approval before any Q8 acquisition or new cache.
+> Qwen4 work with the shared extent reader. At 256 KiB the first Q8
+> shard exceeded the manifest byte cap only after a full scan; reject
+> invalid geometry early. Only Q4, Q8 and original text are approved on X2.
 > Preserve numerical and ownership contracts; no public route.
 > Use shared native execution and upstream kernels first. No subagents
 > or physical device runs without explicit permission. Preserve unrelated work, including

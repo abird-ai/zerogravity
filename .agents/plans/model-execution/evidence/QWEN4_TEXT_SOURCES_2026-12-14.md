@@ -1,8 +1,8 @@
 # Qwen4-35B-A3B text sources · 14 Dec 2026
 
-[X2 Q4 snapshots](#x2-q4-snapshots) supersede the earlier metadata-only
-preflight. No Q8, remote code execution or product grant. Both listings
-declare Apache-2.0; check auxiliary assets separately.
+[X2 Q4 snapshots](#x2-q4-snapshots) and [Q8 snapshots](#x2-q8-snapshots)
+are approved for CPU qualification only. No remote code execution or
+product grant. Both listings declare Apache-2.0; check auxiliary assets separately.
 
 The [CPU foundation sweep](CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-foundation-sweep) reran all ten
 Qwen4 CPU/text tests, including cross-window replay and rollback.
@@ -24,8 +24,8 @@ and [framed answer through stop](#framed-natural-stop).
 
 | Family | Part 1 bytes | Part 2 bytes | Total bytes |
 |---|---:|---:|---:|
-| UD-Q4_K_XL first | 24,719,106,144 | 11,520,258,240 | 36,239,364,384 |
-| UD-Q8_K_XL later | 40,530,169,952 | 21,760,487,616 | 62,290,657,568 |
+| UD-Q4_K_XL | 24,719,106,144 | 11,520,258,240 | 36,239,364,384 |
+| UD-Q8_K_XL | 40,530,169,952 | 21,760,487,616 | 62,290,657,568 |
 
 - [Acquisition](../../../../crates/zerogravity-artifacts/src/acquisition/executor.rs)
   checks selected split filenames, not their internal directories.
@@ -70,20 +70,6 @@ on **pvl-x2** only. Preflight below predates [acquisition](#x2-q4-snapshots).
   staging and [operator workspaces](#logical-ggml-prefill) are extra.
   No actual directory, host fit or full-reference co-residency claim.
 
-### Q8 acquisition preflight
-
-16 Dec · Proposal only. No new cache or acquisition authorized.
-
-- X2: 1.2 TiB free, 14 GiB RAM available. Both Q8 parts and the same
-  four original text files total 62,295,496,392 bytes (58.02 GiB).
-  Propose a separate 64 GiB `models-qwen4-q8` root on X2. Preserve
-  the 40 GiB Q4 and 96 GiB ordinary caches.
-- Start with streaming. At 256 KiB the parts need 154,611 and 83,010
-  chunks, each below the 200,000 per-file limit. The 128 MiB metadata
-  budget leaves under 4 MiB after the base and chunk charges. Check
-  actual directories, tensor types and host admission before execution.
-  Neither fit nor numerical parity follows from the Q4 run.
-
 ### X2 Q4 snapshots
 
 15 Dec 2026 · `pvl-x2` only, separate 40 GiB cache
@@ -99,6 +85,46 @@ the two manifest SHA-256 values, not by alias or guessed path:
   Only `UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-0000{1,2}-of-00002.gguf`;
   both LFS SHA-256 values and lengths matched. Use
   `WindowOpenLimits::max_source_bytes = 36_239_364_384`.
+
+### X2 Q8 snapshots
+
+16 Dec 2026 · `pvl-x2` only, separate 64 GiB `models-qwen4-q8`
+under the same XDG base. Preflight: 1.2 TiB free, 14 GiB RAM available.
+The managed dry-run and pull selected exactly six files, 62,295,496,392
+bytes. Verified two published manifests, empty staging and unchanged
+40 GiB Q4 and 96 GiB ordinary policies.
+
+- `original`: identical to [Q4](#x2-q4-snapshots), including all four file digests.
+- `weights` [Unsloth][gguf]: `d7b2af17fffc6b2a2052118d33fcea7fcdb088bd0db72acc992c9dfefc8ba604`.
+  Only `UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-0000{1,2}-of-00002.gguf`.
+  The manifest matched both pinned LFS lengths and SHA-256 values.
+  Set `WindowOpenLimits::max_source_bytes = 62_290_657_568` and use
+  **512 KiB** scan chunks.
+- Applying Q4’s 256 KiB setting to Q8 failed before inference and released
+  all host reservations. Part 1 fits the 200,000-chunk limit (154,611), but its
+  [extent manifest](../../../../crates/zerogravity-artifacts/src/ssd_extent.rs)
+  needs 17,583,414 bytes, over 16 MiB. At 512 KiB the same index needs
+  8,791,836 bytes (77,306 chunks). No limit or trust change.
+
+### X2 Q8 text composition
+
+- 912 tensors: 335 F32, one F16, 341 BF16 and 235 Q8_0. The PLE table
+  is Q8_0 `[128, 160003584]` (21,760,487,424 bytes). The input and
+  untied output matrices are Q8_0, 540,344,320 bytes each.
+- Authenticated streamed Rust CPU, 2,048 slots, 3 GiB host limit.
+  The model, prompt and session reserved 2,716,800,565 bytes before
+  evaluation. No retained readout. Source released and reservations
+  returned to zero.
+- Same [France frame](#framed-natural-stop), four threads, independent
+  greedy feedback. Callback-free llama.cpp 1.1.1 Haswell and Rust matched
+  all 27 prompt IDs, 119 decisions including stop 248046, all 29,550,080
+  finite FP32 logits bitwise and all 534 bytes (118 visible IDs). Paris
+  after `</think>`. Rust kept the same source and session across 119
+  commits, reaching frontier 145 without feeding back the stop.
+- Single diagnostic through stop: Haswell 64.85 s, Rust 385.54 s.
+  Setup excluded, intervening logit writes included; different source
+  access and uncontrolled page cache. No matched serving or vLLM claim.
+  No Q8 sparse, internal state parity, SDK or product claim.
 
 ### X2 Q4 text composition
 

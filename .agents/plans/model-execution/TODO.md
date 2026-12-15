@@ -179,7 +179,7 @@ recurrence and device holds remain in force.
   and offline reopening passed on synthetic data.
 - [x] [Qwen4 acquisition](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-snapshots):
   verified both Q4 parts and all four native assets on X2 only, separate
-  40 GiB managed cache. Q8 deferred.
+  40 GiB managed cache.
 - [x] [Short Qwen4 CPU composition](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#corrected-short-cpu-traces):
   912 tensors, native prompts, retry and streaming. Corrected BF16 dense
   and F16 PLE arithmetic. Exact Haswell logits, routes, recurrent state,
@@ -215,9 +215,10 @@ recurrence and device holds remain in force.
   3 GiB, live session refusal under pressure, retry and release.
 - [x] [Full-batch retained prefill](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#full-batch-retained-prefill):
   512 + 30 prompt IDs, four matching selections, 17 bytes and release.
-- [ ] [Qwen4 UD-Q8_K_XL](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#q8-acquisition-preflight):
-  acquire only with explicit approval. Check streamed CPU generation
-  against Haswell on X2. No public `run` or `serve`.
+- [x] [Qwen4 UD-Q8_K_XL](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-text-composition):
+  paired snapshots, 512 KiB scans and streamed CPU generation on X2.
+- [ ] Reject oversized extent manifests from scan geometry before
+  hashing large shards. Preserve existing valid inputs, digests and caps.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.

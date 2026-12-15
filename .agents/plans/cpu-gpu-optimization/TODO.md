@@ -218,7 +218,9 @@ arithmetic, admitted buffers, queue and completion ownership.
   Tight fit at 3 GiB; keep streaming by default and defer wider tuning.
   Reuse [UD-Q4_K_XL and the original text assets](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-snapshots)
   on X2 only (CPU, separate 40 GiB cache).
-  Q8 needs separate approval. Derive geometry, never alias Flash-Next:
+  [Q8 streamed CPU](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-text-composition)
+  uses its own 64 GiB cache and 512 KiB chunk setting.
+  Derive geometry, never alias Flash-Next:
   40 layers (30 GDN, 10 sparse attention), 256 routed experts, top 8 plus
   shared expert. Account separately for the learned bigram/trigram table
   and optional MTP weights; 3B active is not the memory footprint.

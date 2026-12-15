@@ -259,8 +259,9 @@ matched Haswell through natural stop on all 102 decisions and all logits.
 avoid rereading the packed head. [Private SDK admission](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-sdk-readout-admission)
 verified refusal under pressure and retry. [Full-batch prefill](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#full-batch-retained-prefill)
 with retention passed at 3 GiB. Streaming remains the default. No
-product enablement. [Q8 qualification](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#q8-acquisition-preflight)
-requires separate acquisition approval.
+product enablement. [Q8 streamed CPU](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-text-composition)
+used the same engine with 512 KiB authentication chunks. Next: check extent
+manifest fit before scanning large shards.
 Do not wait on the full format list. No automatic lossy conversion.
 The separate BF16 campaign remains parked.
 [Optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).
