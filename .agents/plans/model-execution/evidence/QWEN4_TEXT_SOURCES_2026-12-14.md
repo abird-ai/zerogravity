@@ -612,6 +612,30 @@ callbacks) produced identical logits at all 20 readouts.
 - Strict Clippy and 63 focused release tests passed. All 13 isolated
   workspace phases passed (last five resumed after interruption).
 
+### Private scheduler composition
+
+- [Private CPU adapter](../../../../crates/zerogravity/src/builtins/text/qwen4.rs)
+  (SDK tests only): `Router::with_executor`, one process host domain.
+  Encode once into scheduler storage. The model admits scratch, advances
+  whole GGML batches and validates each greedy ID before committing.
+  Presentation never supplies feedback.
+- Reused the split family with two active requests. One parked after
+  17 decisions. Its peers completed a 513-ID prompt (C3 A9 → é, then
+  261) and a one-ID prompt (immediate 259). Neither stop produced an
+  observation or usage. Delivery resumed in order; cancellation and
+  an unmapped winner released their sessions. Host usage returned to
+  the measured process thread-control baseline.
+- X2 Q4 CPU release, 3 GiB host limit: the five-ID raw request
+  streamed ` Paris. The` (3 observations, 7 consumed IDs, 3 roots).
+  Replaying the [542-ID frame](#framed-release-stream) through the
+  same adapter yielded at 512, then matched the four IDs and 17 bytes
+  (545 consumed, 5 roots). Both finished by length and released to
+  baseline. These checks reuse the reference decisions, not new logit
+  comparisons. No public route.
+- Strict Clippy and 63 focused release tests passed. All 13 isolated
+  workspace phases passed, resuming at CPU after fixing a Gemma test
+  directory collision.
+
 ## Native text streaming
 
 15 Dec 2026 · synthetic CPU generation and independent byte controls.

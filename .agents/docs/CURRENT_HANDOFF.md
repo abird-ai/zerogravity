@@ -510,21 +510,19 @@ a relevant change.
    Bind the two approved manifests via
    `qwen4::NativeTokenizer::from_snapshots`. Set the window source limit
    to the approved family size; keep the 4 GiB direct and 32 MiB operator limits.
-4. **Next: private scheduler composition.** Shared presentation
-   checks `TextTokenizer::is_stop`; the native tokenizer stops on
-   248046 and 248044, but only 248044 resets PLE. These are separate
-   checks, not a registered adapter. Reuse `Router::with_executor`
-   and `ServingHost::from_process_admission` for one host budget.
-   Encode once, keep logical batches intact and retain native feedback.
-   `router/host.rs` chooses from already-published logits. Qwen4 must
-   reject an unmapped winner **before** publication. Check cancellation,
-   backpressure, release and usage for both stops. Keep `run` and
-   `serve` disabled.
-5. Reuse the X2 checks. The 2,051-ID case crossed the cutoff in
-   **decode**, not a fresh sparse prompt. Haswell, F32 KV, no flash
-   or repack, four threads, batch/ubatch 512. Preserve GGML expert
-   ranking even on interior ties; QSA ranks only complete groups
-   and retains the visible tail. No general tie equivalence or tuning sweep.
+4. [Private scheduler](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-scheduler-composition)
+   (SDK tests only): `Router::with_executor` and source windows share
+   one host budget. `prompt_into` fills admitted storage once.
+   `GreedySession` validates the selected ID **before** publication
+   and retains feedback. Both 248046 and 248044 stop; only 248044
+   resets PLE. Keep `run` and `serve` disabled.
+5. **Next: fresh multi-row sparse prefill.** The 2,051-ID case
+   crossed the cutoff only in **decode**. Extend the same input so
+   multiple queries in the final logical batch see ≥2,052 tokens.
+   Compare the final readout and continuation to Haswell with F32 KV,
+   no flash or repack, four threads, batch/ubatch 512. Preserve expert
+   rank on ties and the visible QSA tail. Reuse existing evidence;
+   investigate intermediate values only on mismatch.
 
 ### Other open work
 
@@ -627,8 +625,8 @@ Use this prompt; there is no separate dated next-agent document:
 > `/home/pvl/spaces/abird/src/zerogravity` on `pvl-l5`. Read AGENTS.md,
 > this handoff, the full plan, queue, baseline and owning TODO. Inspect
 > live Git status, index, jobs, source and tests. Continue section 4's
-> Qwen4 ordinary text work at the scheduler boundary. Reuse the
-> verified X2 sparse continuation; keep public routes disabled.
+> Qwen4 text work with fresh sparse prefill. Reuse the verified X2
+> continuation and private scheduler; keep public routes disabled.
 > Only the Q4 pair and original text assets are approved, on X2. Use shared native
 > execution and upstream kernels first. No subagents or physical device
 > runs without explicit permission. Preserve unrelated work, including

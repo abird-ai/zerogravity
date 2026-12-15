@@ -190,11 +190,11 @@ recurrence and device holds remain in force.
 - [x] [Owned Qwen4 generation](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#generation-across-worker-yields):
   retain the original admitted assets and private root across yields.
   Shared presentation separately honors model-defined stop decisions.
-- [ ] Compose Qwen4 with the existing scheduler privately. Encode and
-  charge once, keep complete logical batches, validate the selected ID
-  before publication, preserve native feedback and both stop IDs. Check
-  observation, usage, cancellation, backpressure and release. No public
-  `run` or `serve` route.
+- [x] [Private Qwen4 CPU scheduler](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-scheduler-composition):
+  one admitted prompt, complete logical batches and checked native
+  feedback. Both stops, usage, backpressure, cancellation and release.
+- [ ] Check fresh multi-row sparse prefill on X2, then continuation.
+  Reuse the journal and Haswell comparison. No public `run` or `serve`.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.

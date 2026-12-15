@@ -177,7 +177,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | Final RMS, vocabulary projection, full logits | ◑ | ◑ | ◔ | ◑ |
 | [Greedy][greedy] · partial winners, tie reduction, token feedback | ◑ | ◕ | ◔ | ◑ |
 | Batched greedy · independent winners | ◑ | ◑ | — | — |
-| [Qwen4 greedy][generate-q4] · [resumable prefill][resume-q4], [owned sessions][worker-q4], byte feedback and both stops | — | — | — | ◑† |
+| [Qwen4 greedy][generate-q4] · [resumable prefill][resume-q4], [owned sessions][worker-q4], [private scheduling][scheduled-q4], native feedback and both stops | — | — | — | ◑† |
 | [Qwen4 text streaming][utf8-q4] · incremental UTF-8 and terminal flush | — | — | — | ◑† |
 
 ## 5 · State & scheduling
@@ -255,6 +255,7 @@ link measurements before raising a rating. Group specializations by operation.
 [utf8-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-text-streaming
 [generate-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-cpu-generation
 [worker-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#generation-across-worker-yields
+[scheduled-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-scheduler-composition
 [resume-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#resumable-prompt-ingestion
 [sparse-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation
 [scaled]: ../.agents/plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md

@@ -118,6 +118,9 @@ pub use cpu::load_router;
 #[cfg(all(feature = "cpu", feature = "cache"))]
 pub(crate) use cpu::{load_router_declared, prepare_addition};
 
+// Private scheduler qualification only. No run/serve registration.
+#[cfg(all(test, feature = "cpu", feature = "model-qwen35"))]
+mod qwen4;
 #[cfg(all(test, feature = "cpu", feature = "cache"))]
 mod tests;
 #[cfg(test)]
