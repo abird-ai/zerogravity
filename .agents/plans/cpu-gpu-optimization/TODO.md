@@ -163,11 +163,12 @@ arithmetic, admitted buffers, queue and completion ownership.
   AVX2/FMA across 16 channels, with scalar tails and the original padded
   reduction. Both 32- and 256-token padding preserve source zero signs.
   Short Q4_K_M / Q8_0 forwards fell to 37 / 46 ms after contention ended.
-- [ ] Bound authenticated prompt gathers within a Qwen4 attempt. At the
-  published dimensions, 4,096 tokens exceed the 32 MiB operator limit
-  for both token embeddings and PLE. Derive spans from bound geometry;
-  release consumed windows, keep private history and commit only once.
-  Do not raise the limit or bypass host admission.
+- [x] [Bounded prompt gathers](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-prompt-gathers):
+  derive window spans from both matrices and the PLE head count.
+  Retain one private history and one commit under the same 32 MiB
+  per-operator bound. Synthetic replay and late rollback passed.
+- [ ] Consolidate extended validation and matched comparisons on
+  approved inputs. Run the assembled workspace gate last.
 - [ ] **Qwen4-35B-A3B text first.**
   Verify actual tensor layouts, token IDs and broader template behavior;
   obtain authorization for new weights. Target [UD-Q4_K_XL, then UD-Q8_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)

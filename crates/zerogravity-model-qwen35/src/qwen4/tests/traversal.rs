@@ -116,11 +116,13 @@ pub(super) fn check(model: &TextSource) -> Vec<u32> {
     assert_eq!(whole.binding(), binding);
 
     let mut split = model.session(n, &stop).unwrap();
+    // Cross EOS, QSA group and convolution boundaries inside each proposal.
+    split.limit_gather_span(3);
     let prefix = split.prefill_without_logits(&ids[..7], &stop).unwrap();
     assert_ne!(prefix.session(), binding.session());
     assert_eq!((prefix.root(), prefix.frontier()), (1, 7));
     assert!(split.prepare(&[], &stop).is_err());
-    assert!(split.prepare(&[1, 16], &stop).is_err());
+    assert!(split.prepare(&[1, 2, 3, 16], &stop).is_err());
     let other = [2, 7, 0, 5, 9, 10, 1];
     drop(split.prepare(&other, &stop).unwrap());
     let cancelled = split.prepare(&other, &stop).unwrap();

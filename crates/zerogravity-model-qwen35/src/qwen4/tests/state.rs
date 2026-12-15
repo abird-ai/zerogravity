@@ -26,6 +26,22 @@ fn long_capacity_charges_one_complete_state_and_releases_on_drop() {
     )
     .unwrap();
     let baseline = snapshot();
+    // Exercise the actual gather limit with repeated IDs, not a long forward.
+    let span = model.lookup.max_gather_tokens();
+    let ids = vec![9; span + 1];
+    assert!(matches!(
+        model.lookup(model.initial_history(), &ids, &cancel),
+        Err(Error::Limit(_))
+    ));
+    let mut stack = model.residuals(&cancel).unwrap();
+    let ready = snapshot().reserved;
+    let attempt = stack.begin(&ids, &cancel).unwrap();
+    // Only the first window's two decoded outputs survive staging.
+    assert_eq!(snapshot().reserved - ready, (2 * span * 64 * 4) as u64);
+    drop(attempt);
+    assert_eq!(stack.position(), 0);
+    drop(stack);
+    assert_eq!(snapshot().per_class, baseline.per_class);
     // One K and V slab per visible position, one QSA key per complete group.
     let kv = |n: u64| {
         let handle_and_counts = size_of::<Arc<[f32]>>() + 2 * size_of::<usize>();

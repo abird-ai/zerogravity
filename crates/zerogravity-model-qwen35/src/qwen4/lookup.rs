@@ -18,6 +18,11 @@ struct Hash {
 }
 
 impl Table {
+    #[cfg(feature = "cpu")]
+    pub(super) fn max_gather_tokens(&self) -> usize {
+        self.matrix.max_gather_rows() / self.hash.heads.len()
+    }
+
     pub(super) fn tensor_count(&self) -> usize {
         1 + usize::from(self.matrix.has_scale())
     }
@@ -151,12 +156,7 @@ impl TextSource {
         }
     }
 
-    pub fn lookup(
-        &self,
-        mut history: LookupHistory,
-        tokens: &[u32],
-        cancelled: &AtomicBool,
-    ) -> Result<Lookup> {
+    pub(super) fn lookup_end(&self, history: LookupHistory, tokens: &[u32]) -> Result<u64> {
         if history.source != self.source.source_identity() {
             return Err(Error::State("Qwen4 lookup issuer".into()));
         }
@@ -167,11 +167,20 @@ impl TextSource {
         {
             return Err(Error::Malformed("Qwen4 lookup token domain".into()));
         }
-        history.position = history
+        history
             .position
             .checked_add(tokens.len() as u64)
             .filter(|&n| n <= self.config.max_position_embeddings)
-            .ok_or_else(|| Error::Limit("Qwen4 lookup context".into()))?;
+            .ok_or_else(|| Error::Limit("Qwen4 lookup context".into()))
+    }
+
+    pub fn lookup(
+        &self,
+        mut history: LookupHistory,
+        tokens: &[u32],
+        cancelled: &AtomicBool,
+    ) -> Result<Lookup> {
+        history.position = self.lookup_end(history, tokens)?;
         let hash = &self.lookup.hash;
         let count = tokens
             .len()

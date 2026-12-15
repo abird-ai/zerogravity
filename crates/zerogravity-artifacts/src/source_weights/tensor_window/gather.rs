@@ -1,6 +1,8 @@
 //! Bounded, authenticated row gathers in request order.
 use super::*;
 
+type RowIndex = (usize, usize); // source row, destination row
+
 /// A sealed GGUF table. The underlying matrix never escapes as a bare
 /// projection, parameter, or transfer window.
 pub struct VerifiedLookup(VerifiedMatrix);
@@ -12,12 +14,23 @@ impl VerifiedLookup {
     pub fn rows(&self) -> usize {
         self.0.rows()
     }
+    pub fn max_gather_rows(&self) -> usize {
+        self.0.max_gather_rows()
+    }
     pub fn has_scale(&self) -> bool {
         self.0.lookup_scale().is_some()
     }
 }
 
 impl VerifiedMatrix {
+    /// Request rows (including duplicates) fitting the operator envelope.
+    /// Live host capacity and authenticated staging are still checked at use.
+    pub fn max_gather_rows(&self) -> usize {
+        let decoded = self.columns.saturating_mul(size_of::<f32>());
+        // One reusable decode row, then output and permutation per request.
+        MAX_OPERATOR_BYTES.saturating_sub(decoded) / decoded.saturating_add(size_of::<RowIndex>())
+    }
+
     fn lookup_scale(&self) -> Option<f32> {
         self.owner
             .scales
@@ -78,12 +91,12 @@ impl VerifiedTensorSource {
         let decoded = width.checked_mul(size_of::<f32>()).ok_or_else(overflow)?;
         let output_bytes = count.checked_mul(decoded).ok_or_else(overflow)?;
         let scratch_bytes = count
-            .checked_mul(size_of::<(usize, usize)>())
+            .checked_mul(size_of::<RowIndex>())
             .and_then(|n| n.checked_add(decoded))
             .ok_or_else(overflow)?;
         let (output, _scratch) =
             self.reserve_operator_buffers_split(output_bytes, scratch_bytes)?;
-        let mut order = Vec::with_capacity(count);
+        let mut order = Vec::<RowIndex>::with_capacity(count);
         for row in rows {
             if row >= matrix.rows || order.len() == count {
                 return Err(Error::Malformed("gather row or count".into()));

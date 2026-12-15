@@ -125,12 +125,13 @@ recurrence and device holds remain in force.
 - [x] [CPU attention values](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-values):
   dense and selected slabs share a grouped FP32 reduction without
   transposing the history. The caller still specifies the padded span.
+- [x] [Bounded prompt gathers](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-prompt-gathers):
+  one private proposal across authenticated embedding and PLE windows.
+  Synthetic replay, late failure, retry and release passed.
 - [ ] [Next](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  bound prompt embedding and PLE gathers independently of the Qwen4
-  transaction length. Preserve the single publication frontier.
-  Verify genuine directories, model state, continuations and fit separately.
-  No new weights without approval.
-  Consolidate extended checks and benchmarks at end.
+  consolidated foundation checks and matched benchmarks on approved
+  inputs; run the assembled workspace gate last. Verify genuine Qwen4
+  directories, state, continuations and fit separately after approval.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.

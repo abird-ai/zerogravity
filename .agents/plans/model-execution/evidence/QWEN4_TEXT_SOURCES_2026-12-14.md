@@ -480,6 +480,35 @@ Apache-2.0; check auxiliary assets separately.
   Qwen4 runs, 13 cache bridge and 32 tensor window tests). Targeted
   rustfmt and strict Clippy passed. Extended sweep deferred.
 
+## Bounded prompt gathers
+
+- [Gather](../../../../crates/zerogravity-artifacts/src/source_weights/tensor_window/gather.rs):
+  the 32 MiB operator limit covers one decode row plus a decoded row
+  and two indices per request, including duplicates. Use the smaller
+  of the embedding row limit and the PLE row limit divided by the
+  bound head count. Both outputs and authenticated staging still
+  compete for host admission.
+- Published geometry on x86-64, **calculated**: 4,096 tokens would need
+  33,628,160 bytes for embeddings and 34,603,520 for PLE. The limits
+  are 4,087 tokens and 63,549 head rows (3,971 tokens), respectively.
+  Use 3,971 + 125 inside one proposal. Not a 4K checkpoint run.
+- [Residual stack](../../../../crates/zerogravity-model-qwen35/src/qwen4/residual.rs):
+  validate the entire ID range and context before the first gather.
+  Carry private predecessor IDs across windows as in GGML
+  `qwen4exp.cpp` and vLLM `common/ops/ple.py`. Release both outputs
+  before refilling or projecting final logits. A window is not a
+  convolution reset, a generation chunk or a publication boundary.
+- Synthetic width 64, two PLE heads: direct lookup refused 116,509
+  repeated IDs. The stack staged 116,508 (59,652,096 output bytes),
+  then dropped the attempt without executing the trunk. In the
+  17-token replay, three-token windows within 7 + 10 matched whole
+  and single-step final logits bitwise. A bad FP8 row in window two
+  preserved the root and charges; retry committed once. An invalid
+  suffix ID failed before decoding a bad first row.
+- Private checks: 10 CPU/text and 4 text-only Qwen4 tests, 32 tensor
+  window tests, strict Clippy and targeted rustfmt passed. No genuine
+  Qwen4 weights, timing or product grant.
+
 ## Text semantics and remaining checks
 
 - [Config][config] and indexed roles agree: width 2,048, four residual

@@ -145,6 +145,10 @@ zero retained after drop. Unscaled source controls only.
 256 exact Transformer diagnostic addresses and a separate synthetic
 two-part Q4_0 gather. [Scaled PLE](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#scaled-lookup):
 Q4_0 and F8_E4M3 matched 1,280 GGML words with a post-gather scalar.
+[Bounded prompt gathers](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-prompt-gathers):
+synthetic 17-token replay matched across three-token windows; a late
+bad row rolled back. The 3,971-token span at published widths is
+calculated, not a checkpoint run.
 [QSA](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#causal-indexer)
 matched 4,623 GGML Haswell score words on projected controls.
 [Residual stack](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#residual-streams-and-experts):

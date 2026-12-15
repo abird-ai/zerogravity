@@ -221,13 +221,14 @@ cut direct Qwen3.5 forward times with exact Rust logits and state.
 llama.cpp still leads; only diagnostic Log1p matched every logit.
 [CPU attention values](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-values)
 read dense and selected KV directly with the original padding and signs.
-Next: bound Qwen4 prompt embedding and PLE gathers within one private
-attempt. A 4,096-token gather at published widths exceeds the 32 MiB
-operator limit even with room for the retained state. Preserve that
-limit and the caller's single commit or rollback.
+[Bounded prompt gathers](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-prompt-gathers):
+the residual stack borrows prompt IDs and stages token and PLE rows
+within one transaction. No extra publication or readout. Cross-window
+replay and rollback passed on synthetic data.
+Next: consolidate extended checks and matched benchmarks on approved
+inputs. Run the complete isolated workspace gate last.
 Genuine Qwen4 weights still require approval; no product route.
 Finish Qwen4 before Flash-Next.
-Focused checks per implementation turn; one extended sweep at end.
 The unrelated kernel campaign stays parked.
 
 [GGML CPU coverage](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):

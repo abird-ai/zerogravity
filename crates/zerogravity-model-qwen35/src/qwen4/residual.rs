@@ -19,6 +19,7 @@ use zerogravity_artifacts::source_weights::{
 pub struct ResidualStack<'m> {
     model: &'m TextSource,
     embedding: VerifiedMatrix,
+    pub(super) gather_span: usize,
     layers: Vec<Layer>,
     head: Mixer,
     ple: Ple,
@@ -39,8 +40,9 @@ struct Layer {
 pub struct ResidualAttempt<'a, 'm> {
     stack: &'a mut ResidualStack<'m>,
     cancelled: &'a AtomicBool,
-    embeddings: GatheredRows,
-    lookup: Lookup,
+    chunks: std::slice::Chunks<'a, u32>,
+    window: Option<(GatheredRows, Lookup)>,
+    history: LookupHistory,
     row: usize,
     failed: bool,
 }
@@ -85,6 +87,12 @@ impl TextSource {
             "token_embd.weight",
             zerogravity_core::accelerator::program::MatrixAxes::InputOutput,
         )?;
+        let gather_span = embedding
+            .max_gather_rows()
+            .min(self.lookup.max_gather_tokens());
+        if gather_span == 0 {
+            return Err(Error::Limit("Qwen4 prompt gather width".into()));
+        }
         let mut layers = Vec::with_capacity(n as usize);
         for i in 0..n {
             layers.push(Layer {
@@ -99,6 +107,7 @@ impl TextSource {
         Ok(ResidualStack {
             model: self,
             embedding,
+            gather_span,
             layers,
             head,
             ple,
@@ -121,29 +130,53 @@ impl<'m> ResidualStack<'m> {
     /// Failed or dropped attempts publish neither token nor convolution history.
     pub fn begin<'a>(
         &'a mut self,
-        tokens: &[u32],
+        tokens: &'a [u32],
         cancelled: &'a AtomicBool,
     ) -> Result<ResidualAttempt<'a, 'm>> {
-        let lookup = self.model.lookup(self.history, tokens, cancelled)?;
-        let embeddings = self.model.source.gather_rows(
-            &self.embedding,
-            tokens.len(),
-            tokens.iter().map(|&t| t as usize),
-            cancelled,
-        )?;
+        check_cancelled(cancelled)?;
+        // A single window is already validated in lookup. Reject an invalid
+        // suffix of a longer proposal before gathering even its first row.
+        if tokens.is_empty() || tokens.len() > self.gather_span {
+            self.model.lookup_end(self.history, tokens)?;
+        }
         self.draft.copy_from_slice(&self.committed);
-        Ok(ResidualAttempt {
+        let mut attempt = ResidualAttempt {
+            chunks: tokens.chunks(self.gather_span),
+            history: self.history,
             stack: self,
             cancelled,
-            embeddings,
-            lookup,
+            window: None,
             row: 0,
             failed: false,
-        })
+        };
+        attempt.gather()?;
+        Ok(attempt)
+    }
+
+    pub(super) fn publish(&mut self, history: LookupHistory) {
+        self.history = history;
+        std::mem::swap(&mut self.committed, &mut self.draft);
     }
 }
 
 impl ResidualAttempt<'_, '_> {
+    fn gather(&mut self) -> Result<()> {
+        let tokens = self
+            .chunks
+            .next()
+            .ok_or_else(|| Error::State("Qwen4 residual row past end".into()))?;
+        let model = self.stack.model;
+        let lookup = model.lookup(self.history, tokens, self.cancelled)?;
+        let embeddings = model.source.gather_rows(
+            &self.stack.embedding,
+            tokens.len(),
+            tokens.iter().map(|&t| t as usize),
+            self.cancelled,
+        )?;
+        self.window = Some((embeddings, lookup));
+        Ok(())
+    }
+
     /// Process the next token. The caller fills one hidden-width attention or
     /// GDN result per layer and owns that operator's separate private state.
     /// Returns the gated head input to the untied output projection.
@@ -156,28 +189,28 @@ impl ResidualAttempt<'_, '_> {
         }
         self.failed = true;
         check_cancelled(self.cancelled)?;
+        if self.window.is_none() {
+            self.gather()?;
+        }
+        let (embeddings, lookup) = self.window.as_ref().expect("gathered window");
         let stack = &mut *self.stack;
         let c = stack.model.config();
         let width = c.hidden_size as usize;
         let range = self.row * width..(self.row + 1) * width;
-        let embedding = self
-            .embeddings
-            .values()
-            .get(range.clone())
-            .ok_or_else(|| Error::State("Qwen4 residual row past end".into()))?;
+        let embedding = &embeddings.values()[range.clone()];
         let rows = Rows {
             source: stack.model.source(),
             cancelled: self.cancelled,
         };
         let mut residual = embedding.repeat(c.hc_count as usize);
-        let position = stack.position() + self.row as u64;
+        let position = self.history.position() + self.row as u64;
         for (i, layer) in stack.layers.iter().enumerate() {
             if i == stack.model.lookup_layer() {
                 stack.ple.apply(
                     &rows,
                     c,
                     &mut residual,
-                    &self.lookup.values()[range.clone()],
+                    &lookup.values()[range.clone()],
                     position,
                     &mut stack.draft,
                 )?;
@@ -194,31 +227,31 @@ impl ResidualAttempt<'_, '_> {
         let (head, _) = stack.head.mix(&rows, c, &residual)?;
         stack.output = head;
         check_cancelled(self.cancelled)?;
-        self.row += 1;
+        if position + 1 == lookup.next_history().position() {
+            // Release both output leases before the next gather or readout.
+            self.history = lookup.next_history();
+            self.window = None;
+            self.row = 0;
+        } else {
+            self.row += 1;
+        }
         self.failed = false;
         Ok(&stack.output)
     }
 
     /// Accept only a complete chunk. This is not StateRoot publication.
     pub fn commit(self) -> Result<()> {
-        self.validate()?;
-        self.publish();
+        let history = self.validate()?;
+        self.stack.publish(history);
         Ok(())
     }
 
-    pub(super) fn validate(&self) -> Result<u64> {
+    pub(super) fn validate(&self) -> Result<LookupHistory> {
         check_cancelled(self.cancelled)?;
-        let next = self.lookup.next_history().position();
-        if self.failed || self.stack.position() + self.row as u64 != next {
+        if self.failed || self.window.is_some() || self.chunks.len() != 0 {
             return Err(Error::State("incomplete Qwen4 residual proposal".into()));
         }
-        Ok(next)
-    }
-
-    pub(super) fn publish(self) {
-        let stack = self.stack;
-        stack.history = self.lookup.next_history();
-        std::mem::swap(&mut stack.committed, &mut stack.draft);
+        Ok(self.history)
     }
 }
 

@@ -164,9 +164,10 @@ pub(super) fn check(model: &TextSource) {
     let mut stack = model.residuals(&flag).unwrap();
     let mut split = chunk(&mut stack, &ids[..5]);
     assert!(stack.begin(&[16], &flag).is_err());
+    stack.gather_span = 1;
     let mut proposal = stack.begin(&[4, 7], &flag).unwrap();
     proposal.step(block).unwrap();
-    assert!(proposal.commit().is_err()); // incomplete
+    assert!(proposal.commit().is_err()); // complete window, incomplete proposal
     let mut proposal = stack.begin(&[2], &flag).unwrap();
     assert!(
         proposal

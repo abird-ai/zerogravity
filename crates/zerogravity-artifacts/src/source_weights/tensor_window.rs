@@ -21,6 +21,7 @@ use zerogravity_core::resource_arbiter::{AllocationClass, AllocationRequest, Glo
 
 const METADATA_BASE: u64 = 8 * 1024 * 1024;
 const MAX_METADATA: u64 = 128 * 1024 * 1024;
+const MAX_OPERATOR_BYTES: usize = 32 * 1024 * 1024;
 mod backend_workspace;
 mod cache;
 mod gather;
@@ -706,7 +707,7 @@ impl VerifiedTensorSource {
     ) -> Result<WindowWorkspace> {
         let bytes = output_bytes
             .checked_add(scratch_bytes)
-            .filter(|n| *n > 0 && *n <= 32 * 1024 * 1024)
+            .filter(|n| *n > 0 && *n <= MAX_OPERATOR_BYTES)
             .ok_or_else(|| Error::Limit("verified source operator buffer bound".into()))?;
         if output_bytes == 0 || scratch_bytes == 0 {
             return Err(Error::Limit(
@@ -737,7 +738,7 @@ impl VerifiedTensorSource {
     ) -> Result<(WindowWorkspace, Option<WindowWorkspace>)> {
         output_bytes
             .checked_add(scratch_bytes)
-            .filter(|n| output_bytes > 0 && *n <= 32 * 1024 * 1024)
+            .filter(|n| output_bytes > 0 && *n <= MAX_OPERATOR_BYTES)
             .ok_or_else(|| Error::Limit("verified split operator buffer bound".into()))?;
         let output = self.admit_workspace(
             output_bytes,

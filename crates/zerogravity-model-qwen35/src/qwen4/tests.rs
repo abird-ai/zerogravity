@@ -702,13 +702,30 @@ fn check_scale_refusals(store: &CacheStore, host: &TransferAdmission) {
         assert_eq!(model.source().workspace_reserved_bytes().unwrap(), baseline);
         #[cfg(feature = "cpu")]
         {
-            let mut session = model.session(2, &stop).unwrap();
+            let mut session = model.session(3, &stop).unwrap();
             let root = session.binding();
             assert!(session.prepare(&[1], &stop).is_err());
             assert_eq!(session.binding(), root);
             if factor == 0.5 {
-                session.prepare(&[2], &stop).unwrap().commit().unwrap();
-                assert_eq!(session.binding().frontier(), 1);
+                // Row 5 is bad. After EOS, token 1 needs it in the second
+                // window, after two complete private trunk steps.
+                session.limit_gather_span(2);
+                let ready = model.source().workspace_reserved_bytes().unwrap();
+                // A bad suffix ID must fail before reading even the first row.
+                assert!(matches!(
+                    session.prepare(&[1, 9, 16], &stop),
+                    Err(Error::Malformed(msg)) if msg == "Qwen4 lookup token domain"
+                ));
+                assert!(matches!(
+                    session.prepare(&[2, 9, 1], &stop),
+                    Err(Error::Malformed(msg)) if msg == "nonfinite gathered row"
+                ));
+                assert_eq!(session.binding(), root);
+                assert_eq!(model.source().workspace_reserved_bytes().unwrap(), ready);
+                let retry = session.prepare(&[2, 9, 2], &stop).unwrap();
+                assert_eq!(model.source().workspace_reserved_bytes().unwrap(), ready);
+                let binding = retry.commit().unwrap();
+                assert_eq!((binding.root(), binding.frontier()), (1, 3));
             }
         }
     }

@@ -4,7 +4,7 @@ mod attention;
 mod gdn;
 
 use super::{
-    Error, IndexAttempt, Indexer, LayerType, ResidualAttempt, ResidualStack, Result, TextConfig,
+    Error, IndexAttempt, Indexer, LayerType, LookupHistory, ResidualStack, Result, TextConfig,
     TextSource, check_cancelled,
     rows::Rows,
     state::{self, Scope, StateReservation, extent},
@@ -40,7 +40,8 @@ enum Pending<'a> {
 pub struct TextAttempt<'a, 'm> {
     authority: &'a mut SessionAuthority,
     root: RootAttempt,
-    residuals: ResidualAttempt<'a, 'm>,
+    residuals: &'a mut ResidualStack<'m>,
+    history: LookupHistory,
     layers: Vec<Pending<'a>>,
     logits: Option<Vec<f32>>,
     cancelled: &'a AtomicBool,
@@ -88,6 +89,12 @@ impl TextSource {
 }
 
 impl<'m> TextSession<'m> {
+    #[cfg(test)]
+    pub(super) fn limit_gather_span(&mut self, tokens: usize) {
+        assert!((1..=self.residuals.gather_span).contains(&tokens));
+        self.residuals.gather_span = tokens;
+    }
+
     pub fn binding(&self) -> RootBinding {
         self.authority.binding()
     }
@@ -163,11 +170,13 @@ impl<'m> TextSession<'m> {
                 logits = Some(rows.project(&self.output, hidden)?);
             }
         }
-        check_cancelled(cancelled)?;
+        let history = residuals.validate()?;
+        drop(residuals);
         Ok(TextAttempt {
             authority: &mut self.authority,
             root,
-            residuals,
+            residuals: &mut self.residuals,
+            history,
             layers,
             logits,
             cancelled,
@@ -182,7 +191,7 @@ impl TextAttempt<'_, '_> {
 
     pub fn commit(self) -> Result<RootBinding> {
         let end = self.root.frontier();
-        if self.residuals.validate()? != end {
+        if self.history.position() != end {
             return Err(Error::State("Qwen4 incomplete residual stack".into()));
         }
         for layer in &self.layers {
@@ -195,7 +204,7 @@ impl TextAttempt<'_, '_> {
         check_cancelled(self.cancelled)?;
         let transition = self.authority.prepare_publish(self.root)?;
         // No more checks, allocation, cancellation points or failure paths.
-        self.residuals.publish();
+        self.residuals.publish(self.history);
         for layer in self.layers {
             match layer {
                 Pending::Linear(gdn) => gdn.publish(),
