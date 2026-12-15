@@ -199,6 +199,36 @@ Different continuations can require different amounts of work.
   ReferenceV1 still diverged at 1 / 19. No default or checkpoint change,
   cross-engine state comparison or batch-invariance claim.
 
+## CPU prompt batches
+
+15 Dec, L5. The [Qwen schedule](../../../../crates/zerogravity-model-qwen35/src/forward.rs)
+runs up to 32 positions layer by layer. Independent projections share
+a [CPU batch](../../../../crates/zerogravity-cpu/src/source/batch.rs).
+Each worker reuses hot packed rows with the existing per-token dots,
+not a new matrix kernel. Each live F32 plane is bounded to 2 MiB within
+the existing session scratch allowance. Convolution, recurrence, RoPE and
+private KV still advance in token order. One publication per caller
+transaction; read out only its last row when requested. Traced calls,
+injected providers and one-token inputs keep the single-row schedule.
+
+- Original Qwen3.5 0.8B, four threads, five-token warmup then a fresh
+  session. First 131 raw token IDs from the [engineering text](../../../../tools/serve-workloads/engineering.md),
+  ReferenceV1, prefill through first logits, no HTTP. Serial → batch in
+  both orders: Q4_K_M 3.622 → 2.275 / 3.596 → 2.259 s; Q8_0
+  4.552 → 3.410 / 4.550 → 3.420 s. Both files matched all 248,320
+  logits and 42 final state domains bitwise. Short scheduling check,
+  not an update to the [1K/2K comparison](#cpu-foundation-sweep).
+- [Windowed batches](../../../../crates/zerogravity-cpu/src/source/gguf.rs)
+  stage each paired weight/scale window once across input rows. Synthetic
+  split Q8_0 (60 + 60 + 8 rows), scaled NVFP4 and F32 matched individual
+  projections bitwise. Qwen4 traversal still requests single-row dots.
+  The shared complete-parameter reader serves Qwen4, reference text and
+  Gemma audio without assigning numerical policy to the reader.
+- Isolated checks: strict Clippy, parameter/CPU tests, synthetic Qwen4
+  and real 0.8B/2B SDK pipeline, state-only, multi-tile replay, trace,
+  symbolic schedule and provider rollback passed. Gemma audio compiled;
+  no new Gemma model or GPU run. Full workspace sweep after CPU tuning.
+
 ## ReferenceV1 control and speed
 
 Release, four Rayon threads, A/B/B/A portable vs selected Rust.

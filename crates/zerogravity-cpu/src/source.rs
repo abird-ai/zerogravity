@@ -1,5 +1,7 @@
 //! CPU access and operations over an immutable source owner.
 
+mod batch;
+pub use batch::{matmul_with_source, projection_batch_rows};
 pub mod fp8;
 #[cfg(all(
     feature = "cache",
@@ -10,7 +12,9 @@ mod gguf;
     feature = "cache",
     any(target_os = "linux", target_os = "macos", windows)
 ))]
-pub use gguf::{GgufInput, project_gguf, project_gguf_matrix, project_gguf_window};
+pub use gguf::{
+    GgufInput, project_gguf, project_gguf_batch, project_gguf_matrix, project_gguf_window,
+};
 pub mod projection;
 mod quantization;
 #[cfg(test)]
@@ -174,10 +178,37 @@ impl SourceCpu<'_> {
         input: &[f32],
         provider: Option<&dyn MatVecKernel>,
     ) -> Result<Vec<f32>> {
-        let t = self.tensor(name)?;
         let scale = self.gguf_projection_scale(name);
-        if t.kind == StoredTensorEncoding::I64 || (t.kind.requires_ggml_scale() && scale.is_none())
-        {
+        let request = self.projection(name, input, scale.is_some())?;
+        if let Some(provider) = provider {
+            // The CPU fallback validates finiteness during activation preparation.
+            if !input.iter().all(|v| v.is_finite()) {
+                return Err(Error::Malformed("nonfinite GEMV input".into()));
+            }
+            if scale.is_some() {
+                return Err(Error::Unsupported(
+                    "matvec provider cannot bind GGUF scales".into(),
+                ));
+            }
+            match provider.try_execute(request)? {
+                RegionExecution::Unsupported => {}
+                RegionExecution::Completed(values) => {
+                    validate_completed(request, &values)?;
+                    return Ok(values);
+                }
+            }
+        }
+        project_rows(request, ProjectionContract::Source, scale)
+    }
+
+    fn projection<'a>(
+        &'a self,
+        name: &'a str,
+        input: &'a [f32],
+        scaled: bool,
+    ) -> Result<MatVecRegion<'a>> {
+        let t = self.tensor(name)?;
+        if t.kind == StoredTensorEncoding::I64 || (t.kind.requires_ggml_scale() && !scaled) {
             return Err(Error::Unsupported(
                 "source buffer is not a standalone projection weight".into(),
             ));
@@ -202,7 +233,7 @@ impl SourceCpu<'_> {
                 "source matrix byte geometry mismatch".into(),
             ));
         }
-        let request = MatVecRegion {
+        Ok(MatVecRegion {
             source_identity: self.source_identity(),
             tensor_name: name,
             kind: t.kind,
@@ -210,26 +241,7 @@ impl SourceCpu<'_> {
             rows,
             packed_weights: source,
             activation: input,
-        };
-        if let Some(provider) = provider {
-            // The CPU fallback validates finiteness during activation preparation.
-            if !input.iter().all(|v| v.is_finite()) {
-                return Err(Error::Malformed("nonfinite GEMV input".into()));
-            }
-            if scale.is_some() {
-                return Err(Error::Unsupported(
-                    "matvec provider cannot bind GGUF scales".into(),
-                ));
-            }
-            match provider.try_execute(request)? {
-                RegionExecution::Unsupported => {}
-                RegionExecution::Completed(values) => {
-                    validate_completed(request, &values)?;
-                    return Ok(values);
-                }
-            }
-        }
-        project_rows(request, ProjectionContract::Source, scale)
+        })
     }
 }
 
@@ -359,6 +371,10 @@ fn project_into(
                 dot(row)
             };
         });
+    finish_projection(region.tensor_name, scale, output)
+}
+
+fn finish_projection(name: &str, scale: Option<&[[u8; 4]]>, output: &mut [f32]) -> Result<()> {
     // GGML mul_mat_ext broadcasts after reduction, not into the codes or activations.
     if let Some(scale) = scale {
         if let [scalar] = scale {
@@ -375,8 +391,7 @@ fn project_into(
     }
     if !output.iter().all(|v| v.is_finite()) {
         return Err(Error::Malformed(format!(
-            "nonfinite result from matrix '{}'",
-            region.tensor_name
+            "nonfinite result from matrix '{name}'"
         )));
     }
     Ok(())

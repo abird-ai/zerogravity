@@ -49,6 +49,9 @@ does not enable the public route. Only text input and output are supported.
   was still faster. On that short prompt the greedy IDs matched but
   default logits differed. On [1K and 2K prompts][cpu-medium], the
   default greedy outputs also differed on both files.
+  On a separate 131-token prompt, [batching][cpu-batch] cut prefill
+  time by 37% for Q4_K_M and 25% for Q8_0. Final logits and state
+  matched serial CPU execution bit for bit.
 - **GPU:** use [`serve` with a 512-token context][serve], including output.
   [ROCm on gfx1151][packed] processes Q4_K_M and Q8_0 prompts in groups
   of 16 or eight tokens when memory permits. Smaller tails and decode
@@ -158,6 +161,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [affine]: ../.agents/plans/model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md
 [resident]: ../.agents/plans/model-execution/evidence/ROCM_RESIDENT_GGUF_2026-12-14.md
 [mixed]: ../.agents/plans/model-execution/evidence/CPU_PACKED_QWEN_AND_FP8_2026-12-13.md#available-originals-and-scope
+[cpu-batch]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-prompt-batches
 [cpu-medium]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-foundation-sweep
 [cpu-pv]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-values
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-source-gdn

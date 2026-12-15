@@ -131,8 +131,11 @@ recurrence and device holds remain in force.
 - [x] [CPU foundation sweep](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-foundation-sweep):
   328 selected tests and 13 isolated workspace phases passed. Original
   0.8B Q4_K_M and Q8_0 lag llama.cpp at 1K and 2K; greedy outputs differ.
+- [x] [CPU prompt batches](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-prompt-batches):
+  layer-major Qwen3.5 prefill, causal private state, one publication.
+  Direct and windowed projections share the same CPU implementation.
 - [ ] [Next](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  shared CPU prompt batching, quantized matrix–matrix prefill, then
+  native quantized matrix–matrix prefill, then
   matrix–vector decode. Verify genuine Qwen4 directories, state,
   continuations and fit separately after approval.
 

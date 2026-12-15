@@ -1178,6 +1178,81 @@ impl MathematicalBackend for HostMath<'_, '_, '_> {
         Ok(())
     }
     fn advance_frontier(&mut self) -> Result<()> {
+        self.advance_by(1)
+    }
+}
+
+pub(super) struct Prompt<'a> {
+    pub position: usize,
+    pub tokens: &'a [u32],
+}
+
+impl super::forward::ForwardRows<HostMath<'_, '_, '_>> for Prompt<'_> {
+    type Values = Vec<HostValue>;
+
+    fn map(
+        &self,
+        mut f: impl FnMut(usize, crate::accelerator::program::ForwardInputs<usize>) -> Result<HostValue>,
+    ) -> Result<Self::Values> {
+        self.tokens
+            .iter()
+            .enumerate()
+            .map(|(r, &token)| {
+                // Full proposal extent is checked before the first tile.
+                let position = self.position + r;
+                f(
+                    r,
+                    crate::accelerator::program::ForwardInputs {
+                        token: token as usize,
+                        position,
+                        valid_tokens: position + 1,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn project(
+        &self,
+        model: &super::LoadedQwenModel,
+        math: &mut HostMath<'_, '_, '_>,
+        role: crate::source::binding::QwenMatrixRole,
+        input: &Self::Values,
+    ) -> Result<Self::Values> {
+        if math.region_kernel.is_some() || model.projection_contract() != ProjectionContract::Source
+        {
+            return Err(Error::Unsupported(
+                "batched CPU projection requires direct GGUF".into(),
+            ));
+        }
+        let tensor = model.matrix_descriptor(role)?;
+        math.tensor(&tensor)?;
+        let inputs = input
+            .iter()
+            .map(|x| {
+                math.legacy_precision(&[x])?;
+                x.as_slice()
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let result =
+            zerogravity_cpu::source::matmul_with_source(&model.weights, &tensor.name, &inputs)?;
+        let slab = HostValue::new(result);
+        (0..input.len())
+            .map(|r| math.view(&slab, TensorView::vector(r * tensor.rows, tensor.rows)))
+            .collect()
+    }
+
+    fn advance(&self, math: &mut HostMath<'_, '_, '_>) -> Result<()> {
+        math.advance_by(self.tokens.len())
+    }
+
+    fn last(&self) -> usize {
+        self.tokens.len() - 1
+    }
+}
+
+impl HostMath<'_, '_, '_> {
+    fn advance_by(&mut self, count: usize) -> Result<()> {
         if self.state()?.position != self.position {
             return Err(Error::State(
                 "duplicate host proposed frontier advance".into(),
@@ -1186,7 +1261,7 @@ impl MathematicalBackend for HostMath<'_, '_, '_> {
         let next = self
             .state()?
             .position
-            .checked_add(1)
+            .checked_add(count)
             .ok_or_else(|| Error::Limit("host proposed position overflow".into()))?;
         self.state_mut()?.position = next;
         Ok(())

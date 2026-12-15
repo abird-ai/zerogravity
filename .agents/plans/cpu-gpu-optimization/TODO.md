@@ -170,8 +170,10 @@ arithmetic, admitted buffers, queue and completion ownership.
 - [x] [CPU foundation sweep](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-foundation-sweep):
   328 tests, 13 workspace phases. Matched 1K/2K direct CPU samples:
   llama.cpp prefilled 10–13× faster and decoded 2.5–4.4× faster.
-- [ ] Batch CPU prompts with causal state and one publication.
-- [ ] Reuse packed weights across tokens in quantized matrix–matrix prefill.
+- [x] [Batch CPU prompts](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-prompt-batches):
+  up to 32 positions, existing dots, 131-token prefill down 37% / 25%
+  on Q4_K_M / Q8_0. Exact final logits and state.
+- [ ] Share weight unpacking across tokens in native quantized matrix–matrix prefill.
 - [ ] Optimize matrix–vector decode. Recheck both original GGUFs against
   llama.cpp; retain the serial arithmetic control.
 - [ ] **Next new model: Qwen4-35B-A3B text.**

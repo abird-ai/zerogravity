@@ -1305,6 +1305,22 @@ impl QwenDenseCpu {
         self.prefill_transaction_inner(tokens, true, true)
     }
 
+    // Bound simultaneous residual, attention and FFN planes in the existing
+    // scratch envelope. The vocabulary readout is always a single row.
+    fn prompt_span(&self) -> usize {
+        let query_gate = (self.geometry.num_attention_heads as usize)
+            .saturating_mul(self.geometry.head_dim as usize)
+            .saturating_mul(2);
+        let width = self.layers.iter().fold(
+            query_gate.max(self.geometry.hidden_size as usize),
+            |width, layer| {
+                let qkv = layer.conv_kernel.as_ref().map_or(0, |k| k.len() / 4);
+                width.max(layer.ffn_dim).max(qkv)
+            },
+        );
+        zerogravity_cpu::source::projection_batch_rows(width).max(1)
+    }
+
     fn prefill_transaction_inner(
         &mut self,
         tokens: &[u32],
@@ -1330,14 +1346,31 @@ impl QwenDenseCpu {
         prepared.attempt = Some(attempt.clone());
         let mut logits = Vec::new();
         let mut observations = Vec::new();
-        for (i, &token) in tokens.iter().enumerate() {
-            let is_last = i + 1 == tokens.len();
-            let trace = if is_last && last_token_trace {
-                Some(&mut observations)
+        // Preserve the exact order of provider calls and trace observations.
+        let span = if self.kernel.is_some() || last_token_trace || tokens.len() == 1 {
+            1
+        } else {
+            self.prompt_span()
+        };
+        let mut tiles = tokens.chunks(span);
+        while let Some(tile) = tiles.next() {
+            let last = tiles.len() == 0;
+            let readout = last && compute_logits;
+            if let &[token] = tile {
+                let trace = (last && last_token_trace).then_some(&mut observations);
+                logits = self.forward_token(token, &mut prepared, readout, trace)?;
             } else {
-                None
-            };
-            logits = self.forward_token(token, &mut prepared, is_last && compute_logits, trace)?;
+                let rows = host_math::Prompt {
+                    position: prepared.position,
+                    tokens: tile,
+                };
+                let mut math = host_math::HostMath::new(self, &mut prepared, None);
+                if let Some(output) =
+                    forward::forward_rows(self.model.as_ref(), &mut math, rows, readout)?
+                {
+                    logits = output.into_vec()?;
+                }
+            }
         }
         if compute_logits && (logits.is_empty() || !logits.iter().all(|x| x.is_finite())) {
             return Err(Error::Malformed(

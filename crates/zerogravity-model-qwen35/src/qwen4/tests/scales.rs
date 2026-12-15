@@ -313,6 +313,17 @@ fn paired_dots_validate_both_planes_before_publication() {
         input.project(&dense).unwrap(),
         project_gguf(source, &dense, &x, &stop).unwrap()
     );
+    // One packed batch, including a short final window and signed scales.
+    let neg = x.map(|v| -v);
+    for matrix in [&source.gguf_projection(key).unwrap(), &p, &dense] {
+        let rows: [&[f32]; 3] = [&x, &neg, &x];
+        let batch =
+            zerogravity_cpu::source::project_gguf_batch(source, matrix, &rows, &stop).unwrap();
+        for (row, values) in batch.chunks_exact(matrix.rows()).zip(rows) {
+            let one = project_gguf(source, matrix, values, &stop).unwrap();
+            assert!(row.iter().zip(one).all(|(a, b)| a.to_bits() == b.to_bits()));
+        }
+    }
     drop((input, dense, p));
     drop(model);
 

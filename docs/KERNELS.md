@@ -2,7 +2,11 @@
 
 [Models & supported checkpoints](MODELS.md) · [Workload comparisons][baseline]
 
-**Current focus: [GGUF execution on ROCm][matrix].** Q8_0 and Q4_K_M
+**[CPU GGUF prefill][cpu-batch]** runs up to 32 prompt tokens per layer.
+It reuses packed weights with the same dot products as decode.
+Convolution, recurrence and attention still run in causal order.
+
+**[ROCm GGUF prefill][matrix].** Q8_0 and Q4_K_M
 project up to 16 consecutive prompt tokens together on gfx1151.
 Four tokens share each decoded weight fragment. Decode uses a
 single vector. Attention reads private KV directly; each Gated
@@ -22,7 +26,7 @@ format and shape. Verification checks a reference in that scope.
 |---|:---:|:---:|:---:|:---:|
 | [BF16][bf] · multi-token prefill | ◕ | ● | — | — |
 | BF16 · cached decode | ● [★][decode] | ◕ | — | ◑† |
-| [GGUF][matrix] · multi-token prefill | ● | — | — | — |
+| [GGUF][matrix] · multi-token prefill | ● | — | — | [◕][cpu-batch] |
 | [GGUF][gg] · token-serial prefill | ◕ | ◑ | ◔ | ◑ |
 | [GGUF][matrix] · single-token decode | ◕ | ◑ | ◔ | ◕ |
 | [FP8][fp] · dynamic W8A8 | — | — | — | ◑† |
@@ -102,7 +106,8 @@ Q8_1 and Q8_K are activation partners. Q4_K_M is a file mix, not a dot type.
 | [Packed integer dots + sibling activation reuse][rows] | ◕ | — | — | — |
 | [Split GGUF][cpu-input] · reuse input packs across tiles and siblings | — | — | — | ◑† |
 | [SIMD packed dots][simd] · no expanded weight cache | — | — | — | ◕ |
-| Independent input rows per projection | ◑ | ◑ | — | — |
+| Independent input rows per projection | ◑ | ◑ | — | [◑][cpu-batch] |
+| [Split GGUF][cpu-batch] · share authenticated windows across inputs | — | — | — | ◑† |
 | [Tiled GGUF matrix multiplication · 16/8 prompt positions][matrix] | ◕ | — | — | — |
 
 Native HIP dot4 covers **16** formats: Q5_0, Q5_1, Q8_0, Q4_K, Q5_K,
@@ -260,6 +265,7 @@ link measurements before raising a rating. Group specializations by operation.
 [rows]: ../crates/zerogravity-gpu/src/hip/packed_rows.hip
 [cpu-pv]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-values
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-source-gdn
+[cpu-batch]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-prompt-batches
 [cpu-input]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gguf-input-reuse
 [simd]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md
 [low]: ../.agents/plans/model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md

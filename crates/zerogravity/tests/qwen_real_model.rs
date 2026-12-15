@@ -353,6 +353,25 @@ fn actual_qwen_prefill_chunking_transaction_parity_both_models() {
         assert_eq!(block.root_id(), 1);
         assert_eq!(segmented.root_id(), 2);
         assert_eq!(sequential.root_id(), tokens.len() as u64);
+        // Nonempty prefix, multiple internal tiles, one publication. The
+        // trace forces the ordered one-token schedule over the same suffix.
+        let mut suffix = tokens.repeat(4);
+        suffix.extend_from_slice(&tokens[..3]);
+        let (expected, _) = sequential
+            .prefill_transaction_with_layer_trace(&suffix)
+            .unwrap();
+        let actual = segmented.prefill_transaction(&suffix).unwrap();
+        assert_eq!(segmented.root_id(), 3);
+        assert!(
+            actual
+                .iter()
+                .map(|x| x.to_bits())
+                .eq(expected.iter().map(|x| x.to_bits()))
+        );
+        assert_eq!(
+            sequential.state_fingerprint(),
+            segmented.state_fingerprint()
+        );
         let before_fail = block.snapshot();
         let (out, stale_draft) = block.next_logits(271).unwrap();
         assert!(block.prefill_transaction(&[11, u32::MAX]).is_err());

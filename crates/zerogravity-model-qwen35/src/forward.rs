@@ -454,69 +454,172 @@ fn expect_elements<B: MathematicalBackend>(
     Ok(())
 }
 
+// Keep the one-row plan/decoder allocation-free at the batch boundary.
+// Only independent projections cross rows; stateful math stays chronological.
+pub(super) trait ForwardRows<B: MathematicalBackend> {
+    type Values: std::ops::Index<usize, Output = B::Value>;
+    fn map(
+        &self,
+        f: impl FnMut(usize, ForwardInputs<B::Index>) -> Result<B::Value>,
+    ) -> Result<Self::Values>;
+    fn project(
+        &self,
+        model: &LoadedQwenModel,
+        math: &mut B,
+        role: QwenMatrixRole,
+        input: &Self::Values,
+    ) -> Result<Self::Values>;
+    fn advance(&self, math: &mut B) -> Result<()>;
+    fn last(&self) -> usize;
+}
+
+impl<B: MathematicalBackend> ForwardRows<B> for ForwardInputs<B::Index> {
+    type Values = [B::Value; 1];
+    fn map(
+        &self,
+        mut f: impl FnMut(usize, ForwardInputs<B::Index>) -> Result<B::Value>,
+    ) -> Result<Self::Values> {
+        Ok([f(0, *self)?])
+    }
+    fn project(
+        &self,
+        model: &LoadedQwenModel,
+        math: &mut B,
+        role: QwenMatrixRole,
+        input: &Self::Values,
+    ) -> Result<Self::Values> {
+        Ok([project(model, math, role, &input[0])?])
+    }
+    fn advance(&self, math: &mut B) -> Result<()> {
+        math.advance_frontier()
+    }
+    fn last(&self) -> usize {
+        0
+    }
+}
+
 pub(super) fn forward_token<'a, B: MathematicalBackend>(
     model: impl Into<crate::QwenModelMetadata<'a>>,
     math: &mut B,
     input: ForwardInputs<B::Index>,
     need_logits: bool,
 ) -> Result<Option<B::Value>> {
+    forward_rows(model, math, input, need_logits)
+}
+
+pub(super) fn forward_rows<'a, B: MathematicalBackend>(
+    model: impl Into<crate::QwenModelMetadata<'a>>,
+    math: &mut B,
+    rows: impl ForwardRows<B>,
+    need_logits: bool,
+) -> Result<Option<B::Value>> {
     let source = model.into();
     source.require_execution_profile()?;
-    // Legacy learned-cache/packed-source math remains the unchanged GGUF route.
-    // Verified windows never fabricate this interface or select a CPU fallback.
     let model = source.legacy_loaded()?;
-    let x = math.embed_profiled(
-        model.matrix_descriptor(QwenMatrixRole::Embedding)?,
-        input.token,
-        model.embedding_contract(),
-    )?;
-    math.observe(usize::MAX, "embedding", &x)?;
-    let x = run_layer_sequence(&source.geometry().layers, x, |i, kind, mut x| {
+    let x = rows.map(|_, input| {
+        let x = math.embed_profiled(
+            model.matrix_descriptor(QwenMatrixRole::Embedding)?,
+            input.token,
+            model.embedding_contract(),
+        )?;
+        math.observe(usize::MAX, "embedding", &x)?;
+        Ok(x)
+    })?;
+    let x = run_layer_sequence(&source.geometry().layers, x, |i, kind, x| {
         let layer = &model.layers[i];
         let name = layer_tensor(i, "attn_norm.weight");
-        let normal = math.rms(&name, &x, vector(model, &name, &layer.attn_norm), model.eps)?;
-        math.observe(i, "attention_input_norm", &normal)?;
+        let normal = rows.map(|r, _| {
+            let normal = math.rms(
+                &name,
+                &x[r],
+                vector(model, &name, &layer.attn_norm),
+                model.eps,
+            )?;
+            math.observe(i, "attention_input_norm", &normal)?;
+            Ok(normal)
+        })?;
+        let mut project_input = |role| rows.project(model, math, role, &normal);
         let attn = match kind {
-            LayerKind::LinearAttention => gdn_layer(model, math, i, &normal, layer)?,
-            LayerKind::FullAttention => attention_layer(model, math, i, &normal, layer, input)?,
+            LayerKind::LinearAttention => {
+                let qkv = project_input(QwenMatrixRole::GdnQkv(i))?;
+                let z = project_input(QwenMatrixRole::GdnGate(i))?;
+                let alpha = project_input(QwenMatrixRole::GdnAlpha(i))?;
+                let beta = project_input(QwenMatrixRole::GdnBeta(i))?;
+                let gated = rows.map(|r, _| {
+                    gdn_layer(model, math, i, [&qkv[r], &z[r], &alpha[r], &beta[r]], layer)
+                })?;
+                rows.project(model, math, QwenMatrixRole::GdnOutput(i), &gated)?
+            }
+            LayerKind::FullAttention => {
+                let q = project_input(QwenMatrixRole::Query(i))?;
+                let k = project_input(QwenMatrixRole::Key(i))?;
+                let v = project_input(QwenMatrixRole::Value(i))?;
+                let gated = rows.map(|r, input| {
+                    attention_layer(model, math, i, [&q[r], &k[r], &v[r]], layer, input)
+                })?;
+                rows.project(model, math, QwenMatrixRole::AttentionOutput(i), &gated)?
+            }
             LayerKind::SlidingAttention => {
                 return Err(Error::Unsupported(
                     "Qwen dense forward has no sliding layer".into(),
                 ));
             }
         };
-        expect_elements(
-            math,
-            &attn,
-            math.elements(&x),
-            "attention output hidden width",
-        )?;
-        math.observe(i, "attention_output", &attn)?;
-        x = math.add(&layer_tensor(i, "attn_residual"), &x, &attn)?;
-        math.observe(i, "post_attention_residual", &x)?;
+        drop(normal);
+        let residual = rows.map(|r, _| {
+            expect_elements(
+                math,
+                &attn[r],
+                math.elements(&x[r]),
+                "attention output hidden width",
+            )?;
+            math.observe(i, "attention_output", &attn[r])?;
+            let x = math.add(&layer_tensor(i, "attn_residual"), &x[r], &attn[r])?;
+            math.observe(i, "post_attention_residual", &x)?;
+            Ok(x)
+        })?;
+        drop((x, attn));
         let name = layer_tensor(i, "post_attention_norm.weight");
-        let norm = math.rms(&name, &x, vector(model, &name, &layer.ffn_norm), model.eps)?;
-        math.observe(i, "ffn_input_norm", &norm)?;
-        let gate = project(model, math, QwenMatrixRole::FfnGate(i), &norm)?;
-        let up = project(model, math, QwenMatrixRole::FfnUp(i), &norm)?;
-        expect_elements(math, &gate, layer.ffn_dim, "FFN projection mismatch")?;
-        expect_elements(math, &up, layer.ffn_dim, "FFN projection mismatch")?;
-        let fused = math.silu(&layer_tensor(i, "ffn_silu"), &gate, Some(&up))?;
-        let ff = project(model, math, QwenMatrixRole::FfnDown(i), &fused)?;
-        math.observe(i, "ffn_output", &ff)?;
-        x = math.add(&layer_tensor(i, "ffn_residual"), &x, &ff)?;
-        math.assert_finite(i, &x)?;
-        math.observe(i, "post_ffn_residual", &x)?;
-        Ok(x)
+        let norm = rows.map(|r, _| {
+            let norm = math.rms(
+                &name,
+                &residual[r],
+                vector(model, &name, &layer.ffn_norm),
+                model.eps,
+            )?;
+            math.observe(i, "ffn_input_norm", &norm)?;
+            Ok(norm)
+        })?;
+        let gate = rows.project(model, math, QwenMatrixRole::FfnGate(i), &norm)?;
+        let up = rows.project(model, math, QwenMatrixRole::FfnUp(i), &norm)?;
+        drop(norm);
+        let fused = rows.map(|r, _| {
+            expect_elements(math, &gate[r], layer.ffn_dim, "FFN projection mismatch")?;
+            expect_elements(math, &up[r], layer.ffn_dim, "FFN projection mismatch")?;
+            math.silu(&layer_tensor(i, "ffn_silu"), &gate[r], Some(&up[r]))
+        })?;
+        drop((gate, up));
+        let ff = rows.project(model, math, QwenMatrixRole::FfnDown(i), &fused)?;
+        drop(fused);
+        rows.map(|r, _| {
+            math.observe(i, "ffn_output", &ff[r])?;
+            let x = math.add(&layer_tensor(i, "ffn_residual"), &residual[r], &ff[r])?;
+            math.assert_finite(i, &x)?;
+            math.observe(i, "post_ffn_residual", &x)?;
+            Ok(x)
+        })
     })?;
-    // Private proposed metadata advances at the same point as the old CPU
-    // schedule. Later final norm/vocabulary failures still abort the draft.
-    math.advance_frontier()?;
+    rows.advance(math)?;
     if !need_logits {
         return Ok(None);
     }
     let name = "output_norm.weight";
-    let norm = math.rms(name, &x, vector(model, name, &model.final_norm), model.eps)?;
+    let norm = math.rms(
+        name,
+        &x[rows.last()],
+        vector(model, name, &model.final_norm),
+        model.eps,
+    )?;
     math.observe(usize::MAX, "final_norm", &norm)?;
     Ok(Some(project(model, math, QwenMatrixRole::Output, &norm)?))
 }
@@ -525,30 +628,26 @@ fn gdn_layer<B: MathematicalBackend>(
     model: &LoadedQwenModel,
     math: &mut B,
     i: usize,
-    x: &B::Value,
+    [qkv, z, alpha, beta]: [&B::Value; 4],
     layer: &CachedLayer,
 ) -> Result<B::Value> {
     let heads = model.geometry.recurrent_value_heads.unwrap() as usize;
     let d = layer.ssm_norm.as_ref().unwrap().len();
     let width = heads * d;
-    let qkv = project(model, math, QwenMatrixRole::GdnQkv(i), x)?;
-    let z = project(model, math, QwenMatrixRole::GdnGate(i), x)?;
-    let alpha = project(model, math, QwenMatrixRole::GdnAlpha(i), x)?;
-    let beta = project(model, math, QwenMatrixRole::GdnBeta(i), x)?;
-    expect_elements(math, &qkv, width * 3, "GDN projected dimensions mismatch")?;
-    expect_elements(math, &z, width, "GDN projected dimensions mismatch")?;
-    expect_elements(math, &alpha, heads, "GDN projected dimensions mismatch")?;
-    expect_elements(math, &beta, heads, "GDN projected dimensions mismatch")?;
+    expect_elements(math, qkv, width * 3, "GDN projected dimensions mismatch")?;
+    expect_elements(math, z, width, "GDN projected dimensions mismatch")?;
+    expect_elements(math, alpha, heads, "GDN projected dimensions mismatch")?;
+    expect_elements(math, beta, heads, "GDN projected dimensions mismatch")?;
     #[cfg(feature = "diagnostic-gdn-trace")]
     {
-        math.observe(i, "gdn_qkv_raw", &qkv)?;
-        math.observe(i, "gdn_z_raw", &z)?;
+        math.observe(i, "gdn_qkv_raw", qkv)?;
+        math.observe(i, "gdn_z_raw", z)?;
     }
     let name = layer_tensor(i, "ssm_conv1d.weight");
     let raw = math.conv_step(
         &name,
         ConvDomain(i),
-        &qkv,
+        qkv,
         vector(model, &name, layer.conv_kernel.as_ref().unwrap()),
     )?;
     let mixed = math.silu(&layer_tensor(i, "gdn_conv_silu"), &raw, None)?;
@@ -561,8 +660,8 @@ fn gdn_layer<B: MathematicalBackend>(
     let a_name = layer_tensor(i, "ssm_a");
     let coefficients = math.coefficients(
         &layer_tensor(i, "gdn_coefficients"),
-        &alpha,
-        &beta,
+        alpha,
+        beta,
         vector(model, &dt_name, layer.dt.as_ref().unwrap()),
         vector(model, &a_name, layer.a.as_ref().unwrap()),
         1.0 / (d as f32).sqrt(),
@@ -597,7 +696,7 @@ fn gdn_layer<B: MathematicalBackend>(
         heads,
         model.eps,
     )?;
-    let output = math.silu(&layer_tensor(i, "gdn_output_gate"), &z, Some(&normalized))?;
+    let output = math.silu(&layer_tensor(i, "gdn_output_gate"), z, Some(&normalized))?;
     #[cfg(feature = "diagnostic-gdn-trace")]
     {
         if i == 0 {
@@ -606,7 +705,7 @@ fn gdn_layer<B: MathematicalBackend>(
         math.observe(i, "gdn_q_norm", &q)?;
         math.observe(i, "gdn_k_norm", &k)?;
         math.observe(i, "gdn_v", &v)?;
-        math.observe(i, "gdn_alpha", &alpha)?;
+        math.observe(i, "gdn_alpha", alpha)?;
         math.observe(i, "gdn_alpha_softplus", &coefficients.softplus)?;
         math.observe(i, "gdn_gate_raw", &coefficients.gate_raw)?;
         let gain = math.view(
@@ -634,37 +733,34 @@ fn gdn_layer<B: MathematicalBackend>(
         math.observe(i, "gdn_core_output", &core)?;
         math.observe(i, "gdn_gated_output", &output)?;
     }
-    project(model, math, QwenMatrixRole::GdnOutput(i), &output)
+    Ok(output)
 }
 
 fn attention_layer<B: MathematicalBackend>(
     model: &LoadedQwenModel,
     math: &mut B,
     i: usize,
-    x: &B::Value,
+    [q_proj, k_proj, v_proj]: [&B::Value; 3],
     layer: &CachedLayer,
     input: ForwardInputs<B::Index>,
 ) -> Result<B::Value> {
     let n_q = model.geometry.num_attention_heads as usize;
     let n_kv = model.geometry.num_key_value_heads as usize;
     let d = model.geometry.head_dim as usize;
-    let q_proj = project(model, math, QwenMatrixRole::Query(i), x)?;
-    let k_proj = project(model, math, QwenMatrixRole::Key(i), x)?;
-    let v_proj = project(model, math, QwenMatrixRole::Value(i), x)?;
     #[cfg(feature = "diagnostic-gdn-trace")]
     {
-        math.observe(i, "full_qg_raw", &q_proj)?;
-        math.observe(i, "full_k_raw", &k_proj)?;
-        math.observe(i, "full_v_raw", &v_proj)?;
+        math.observe(i, "full_qg_raw", q_proj)?;
+        math.observe(i, "full_k_raw", k_proj)?;
+        math.observe(i, "full_v_raw", v_proj)?;
     }
     if n_kv == 0 || !n_q.is_multiple_of(n_kv) {
         return Err(Error::Malformed("GQA tensor head count mismatch".into()));
     }
-    expect_elements(math, &q_proj, n_q * d * 2, "GQA tensor head count mismatch")?;
-    expect_elements(math, &k_proj, n_kv * d, "GQA tensor head count mismatch")?;
-    expect_elements(math, &v_proj, n_kv * d, "GQA tensor head count mismatch")?;
+    expect_elements(math, q_proj, n_q * d * 2, "GQA tensor head count mismatch")?;
+    expect_elements(math, k_proj, n_kv * d, "GQA tensor head count mismatch")?;
+    expect_elements(math, v_proj, n_kv * d, "GQA tensor head count mismatch")?;
     let q_view = math.view(
-        &q_proj,
+        q_proj,
         TensorView {
             offset: 0,
             rows: n_q,
@@ -674,7 +770,7 @@ fn attention_layer<B: MathematicalBackend>(
     )?;
     let raw_q = math.contiguous(&q_view)?;
     let g_view = math.view(
-        &q_proj,
+        q_proj,
         TensorView {
             offset: d,
             rows: n_q,
@@ -694,7 +790,7 @@ fn attention_layer<B: MathematicalBackend>(
     let name = layer_tensor(i, "attn_k_norm.weight");
     let norm_k = math.grouped_rms(
         &name,
-        &k_proj,
+        k_proj,
         vector(model, &name, layer.k_norm.as_ref().unwrap()),
         n_kv,
         model.eps,
@@ -709,7 +805,7 @@ fn attention_layer<B: MathematicalBackend>(
         &layer_tensor(i, "attn_rope_kv"),
         &norm_q,
         &norm_k,
-        &v_proj,
+        v_proj,
         input.position,
         RopeGeometry {
             attention: geometry,
@@ -757,7 +853,7 @@ fn attention_layer<B: MathematicalBackend>(
     let gated = math.sigmoid_mul(&layer_tensor(i, "attn_gate"), &result, &gates)?;
     #[cfg(feature = "diagnostic-gdn-trace")]
     math.observe(i, "full_gated", &gated)?;
-    project(model, math, QwenMatrixRole::AttentionOutput(i), &gated)
+    Ok(gated)
 }
 
 impl zerogravity_core::model::ModelDefinition for LoadedQwenModel {

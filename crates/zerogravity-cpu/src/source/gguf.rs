@@ -54,33 +54,85 @@ impl<'a> GgufInput<'a> {
             }
         };
         let mut result = vec![0.; count];
-        let mut previous = None;
-        for (i, output) in result.chunks_mut(rows).enumerate() {
-            let start = i * rows;
-            let window = self.source.read_projection_rows(
-                projection,
-                start..start + output.len(),
-                self.cancelled,
-                previous,
-            )?;
-            let (packed_weights, scale) = window.operands();
-            // Keep the source reduction selected for this exact row span.
-            let region = MatVecRegion {
-                source_identity: self.source.source_identity(),
-                tensor_name: &tensor.name,
-                kind: tensor.kind,
-                columns: projection.columns(),
-                rows: output.len(),
-                packed_weights,
-                activation: self.input,
-            };
-            let row_bytes = checked_row_bytes(region)?;
-            project_into(region, row_bytes, profile, scale, activation, output)?;
-            check_cancelled(self.cancelled)?;
-            previous = Some(window);
-        }
+        visit_windows(
+            self.source,
+            projection,
+            self.input,
+            rows,
+            self.cancelled,
+            |matrix, scale, start| {
+                let row_bytes = checked_row_bytes(matrix)?;
+                project_into(
+                    matrix,
+                    row_bytes,
+                    profile,
+                    scale,
+                    activation,
+                    &mut result[start..start + matrix.rows],
+                )
+            },
+        )?;
         Ok(result)
     }
+}
+
+/// Stage each authenticated weight/scale window once for the entire batch.
+/// As for project_gguf, the caller admits all result and activation storage.
+pub fn project_gguf_batch(
+    source: &VerifiedTensorSource,
+    projection: &VerifiedProjection,
+    inputs: &[&[f32]],
+    cancelled: &AtomicBool,
+) -> Result<Vec<f32>> {
+    let rows = projection.tile_rows(source)?;
+    check_cancelled(cancelled)?;
+    let batch = super::batch::PackedBatch::prepare(
+        inputs,
+        projection.tensor().kind,
+        projection.columns(),
+        projection.rows(),
+        projection.has_scale(),
+    )?;
+    let mut result = vec![0.; inputs.len() * projection.rows()];
+    visit_windows(
+        source,
+        projection,
+        inputs[0],
+        rows,
+        cancelled,
+        |matrix, scale, start| batch.project_into(matrix, scale, &mut result[start..]),
+    )?;
+    Ok(result)
+}
+
+fn visit_windows(
+    source: &VerifiedTensorSource,
+    projection: &VerifiedProjection,
+    input: &[f32],
+    rows: usize,
+    cancelled: &AtomicBool,
+    mut project: impl FnMut(MatVecRegion<'_>, Option<&[[u8; 4]]>, usize) -> Result<()>,
+) -> Result<()> {
+    let tensor = projection.tensor();
+    let mut previous = None;
+    for start in (0..projection.rows()).step_by(rows) {
+        let end = (start + rows).min(projection.rows());
+        let window = source.read_projection_rows(projection, start..end, cancelled, previous)?;
+        let (packed_weights, scale) = window.operands();
+        let matrix = MatVecRegion {
+            source_identity: source.source_identity(),
+            tensor_name: &tensor.name,
+            kind: tensor.kind,
+            columns: projection.columns(),
+            rows: end - start,
+            packed_weights,
+            activation: input,
+        };
+        project(matrix, scale, start)?;
+        check_cancelled(cancelled)?;
+        previous = Some(window);
+    }
+    Ok(())
 }
 
 fn check_cancelled(cancelled: &AtomicBool) -> Result<()> {

@@ -657,8 +657,11 @@ mod production_tests {
         }
         let root = fixture("projection");
         let source = source::CpuWeights::open(&root.join("w.gguf")).unwrap();
-        // The real generic source projection runs FIRST, before any admission.
-        let out = source::matvec_with_source(&source, "w", &input(), None).unwrap();
+        // Querying batch parallelism must not initialize an untracked pool.
+        let row = input();
+        let batch = source::matmul_with_source(&source, "w", &[&row, &row]).unwrap();
+        assert_eq!(batch, expected().repeat(2));
+        let out = source::matvec_with_source(&source, "w", &row, None).unwrap();
         assert_eq!(out, expected());
         {
             let record = GLOBAL_RAYON.lock().unwrap();

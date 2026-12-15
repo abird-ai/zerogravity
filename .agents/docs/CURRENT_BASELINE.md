@@ -175,6 +175,11 @@ also replayed exactly. Scalar, expert and row-by-expert factors matched
 
 ## Packed GGUF CPU forward
 
+[CPU prompt batching](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-prompt-batches)
+reduced 131-token prefill from 3.60–3.62 to 2.26–2.27 s on Q4_K_M
+and 4.55 to 3.41–3.42 s on Q8_0 with exact final logits and state.
+The longer comparison below predates batching.
+
 [Matched CPU sweep](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-foundation-sweep):
 at 2,053 input IDs, Qwen3.5 0.8B Q4_K_M / Q8_0 took 84.07 / 105.36 s
 to prefill vs 6.36 / 8.57 s in llama.cpp with batched prefill.
