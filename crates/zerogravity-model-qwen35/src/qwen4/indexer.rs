@@ -328,7 +328,7 @@ impl Groups {
             // rescale of the final sum (or separate mul and add).
             *score = 0.;
             for head in query.chunks_exact(g.width) {
-                let dot = crate::source_dot_f32(head, k);
+                let dot = crate::source_dot_f32(head, k)?;
                 if !dot.is_finite() {
                     return Err(Error::Malformed("nonfinite QSA dot".into()));
                 }

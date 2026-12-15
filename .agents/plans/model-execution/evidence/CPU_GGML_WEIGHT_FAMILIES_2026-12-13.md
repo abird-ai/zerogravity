@@ -87,11 +87,35 @@ checkpoint change. Short feedback, not throughput or quality parity.
   Q4_K_M 85.828 → 89.654 ms, Q8_0 98.953 → 103.045 ms. Reverse
   (after first, shown before → after): 96.959 → 98.969 and
   102.261 → 109.632 ms. All 7,946,240 before/after logit words exact.
-  The initial llama.cpp medians were 21.720 and 26.683 ms. Recheck
-  the direct loss; no speedup inferred from removed work.
-- Release disassembly shows indirect scalar `fmaf` calls inside both
-  `source_dot_f32` and the recurrent state update. Shared Qwen3.5/Qwen4
-  GDN is a candidate for exact vectorization, not a measured attribution.
+  The initial llama.cpp medians were 21.720 and 26.683 ms. The direct
+  comparison does not measure split packing or explain the slowdown.
+
+## CPU source GDN
+
+15 Dec, L5. Same [direct four-thread comparison](#cpu-gguf-input-reuse),
+fresh sessions. ReferenceV1 before → after in both execution orders;
+median ms per one-token forward. Baseline includes split input reuse.
+
+| Original | Before first | After first | llama.cpp | After, Log1p |
+|---|---:|---:|---:|---:|
+| Q4_K_M | 92.902 → 45.067 | 92.640 → 45.098 | 18.736 | 46.191 |
+| Q8_0 | 97.950 → 55.205 | 98.409 → 54.740 | 26.921 | 58.850 |
+
+- Shared GGML-order FP32 dot for GDN, QK and sparse selection. Runtime
+  x86-64 AVX2/FMA under source FP controls, portable otherwise. Four
+  eight-lane accumulators, same reduction and FP64 sum of FP32 tail
+  products. Separate decay, subtract then beta, one FMA per state update,
+  scale after readout. Dense finite checks now vectorize too.
+- Each schedule preserved all 3,973,120 logits and 42 final domains
+  per file bit for bit. Both matched llama.cpp on 32/32 top-1
+  and 24/24 generated IDs. Only diagnostic Log1p matched every logit;
+  ReferenceV1 matched 1/16 and 12/16 full vectors. No cross-engine state
+  claim. The combined change more than recovered the earlier direct loss,
+  not an isolated GDN timing or a split Qwen4 performance result.
+- Focused checks passed: fused rounding, tail, invalid inputs, 32,768-step
+  recurrence, synthetic Qwen4 replay, BF16 controls, checkpoint bytes,
+  import and rewind. Strict Clippy and targeted rustfmt passed.
+  The release attention value loop still calls scalar `fmaf`.
 
 ## ReferenceV1 control and speed
 

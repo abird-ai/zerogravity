@@ -1,0 +1,114 @@
+//! GGML Haswell FP32 dot shared by GDN, attention and sparse selection.
+//! Schedule adapted from llama.cpp 1.1.1, ggml/src/ggml-cpu/{vec.cpp,
+//! simd-mappings.h} and ops.cpp (gated delta net in gdn.rs).
+/*
+MIT License
+
+Copyright (c) 2023-2026 The ggml authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+
+use crate::{Error, Result};
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(super) fn avx2_available() -> bool {
+    is_x86_feature_detected!("avx2")
+        && is_x86_feature_detected!("fma")
+        && zerogravity_core::numerics::source_f32_environment()
+}
+
+/// Source-order dot. Callers validate finiteness at the operator boundary.
+pub fn source_dot_f32(a: &[f32], b: &[f32]) -> Result<f32> {
+    if a.len() != b.len() {
+        return Err(Error::Malformed("source dot width mismatch".into()));
+    }
+    #[cfg(target_arch = "x86_64")]
+    if a.len() >= 32 && avx2_available() {
+        // SAFETY: checked AVX2 and FMA on this host.
+        return Ok(unsafe { dot_avx2(a, b) });
+    }
+    Ok(dot(a, b))
+}
+
+// Keep GGML's four contiguous registers explicit. Auto-vectorization of
+// the standalone dot otherwise shuffles even/odd lanes and spills sums.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2,fma")]
+pub(super) fn dot_avx2(a: &[f32], b: &[f32]) -> f32 {
+    use std::arch::x86_64::*;
+    let (a, a_tail) = a.as_chunks::<32>();
+    let (b, b_tail) = b.as_chunks::<32>();
+    let mut sums = [_mm256_setzero_ps(); 4];
+    for (x, y) in a.iter().zip(b) {
+        for (i, sum) in sums.iter_mut().enumerate() {
+            // SAFETY: each 32-word chunk contains four unaligned vectors.
+            let (a, b) = unsafe {
+                (
+                    _mm256_loadu_ps(x.as_ptr().add(i * 8)),
+                    _mm256_loadu_ps(y.as_ptr().add(i * 8)),
+                )
+            };
+            *sum = _mm256_fmadd_ps(a, b, *sum);
+        }
+    }
+    let lanes = _mm256_add_ps(
+        _mm256_add_ps(sums[0], sums[2]),
+        _mm256_add_ps(sums[1], sums[3]),
+    );
+    let halves = _mm_add_ps(
+        _mm256_castps256_ps128(lanes),
+        _mm256_extractf128_ps::<1>(lanes),
+    );
+    let pairs = _mm_hadd_ps(halves, halves);
+    finish(_mm_cvtss_f32(_mm_hadd_ps(pairs, pairs)), a_tail, b_tail)
+}
+
+pub(super) fn dot(a: &[f32], b: &[f32]) -> f32 {
+    debug_assert_eq!(a.len(), b.len());
+    let (a, a_tail) = a.as_chunks::<32>();
+    let (b, b_tail) = b.as_chunks::<32>();
+    let mut sums = [0.0f32; 32];
+    for (x, y) in a.iter().zip(b) {
+        for i in 0..32 {
+            sums[i] = x[i].mul_add(y[i], sums[i]);
+        }
+    }
+    // Fold opposite accumulators, then opposite halves of the last eight lanes.
+    for offset in [16, 8, 4] {
+        for i in 0..offset {
+            sums[i] += sums[i + offset];
+        }
+    }
+    let reduced = (sums[0] + sums[1]) + (sums[2] + sums[3]);
+    finish(reduced, a_tail, b_tail)
+}
+
+// Accumulate rounded FP32 products separately in FP64, even below 32.
+#[inline]
+fn finish(reduced: f32, a_tail: &[f32], b_tail: &[f32]) -> f32 {
+    let tail = a_tail
+        .iter()
+        .zip(b_tail)
+        .map(|(&x, &y)| f64::from(x * y))
+        .sum::<f64>();
+    (f64::from(reduced) + tail) as f32
+}

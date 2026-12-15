@@ -18,7 +18,11 @@ use crate::session_root::{RootAttempt, RootBinding, SessionAuthority};
 use zerogravity_artifacts::SourceWeights;
 pub use zerogravity_artifacts::artifact;
 #[cfg(feature = "cpu")]
-use zerogravity_cpu::ops::{gdn_conv_step, ggml_source_exp_sum, ggml_source_silu as silu};
+pub use zerogravity_cpu::ops::source_gdn_recurrent_step;
+#[cfg(feature = "cpu")]
+use zerogravity_cpu::ops::{
+    gdn_conv_step, ggml_source_exp_sum, ggml_source_silu as silu, source_dot_f32,
+};
 pub mod config;
 #[cfg(all(feature = "source-binding", target_os = "linux"))]
 pub mod plan;
@@ -34,6 +38,8 @@ pub mod qwen4;
 ))]
 pub mod reference;
 pub mod source;
+#[cfg(any(feature = "cpu", feature = "diagnostic-cpu-checkpoint"))]
+use zerogravity_core::numerics::all_finite_f32;
 pub use zerogravity_core::{Error, Result, accelerator, session_root};
 pub mod model_catalog;
 /// Actual text semantic task support, independent of source encoding/backend.
@@ -711,7 +717,8 @@ impl LoadedQwenModel {
                     let dim = self.layers[i].ssm_norm.as_ref().unwrap().len();
                     if conv.len() != heads * dim * 9
                         || state.len() != heads * dim * dim
-                        || !conv.iter().chain(state.iter()).all(|x| x.is_finite())
+                        || !all_finite_f32(conv)
+                        || !all_finite_f32(state)
                     {
                         return Err(Error::State(format!("invalid recurrent layer domain {i}")));
                     }
@@ -722,7 +729,7 @@ impl LoadedQwenModel {
                         || !keys
                             .iter()
                             .chain(values)
-                            .all(|v| v.len() == kv && v.iter().all(|x| x.is_finite()))
+                            .all(|v| v.len() == kv && all_finite_f32(v))
                     {
                         return Err(Error::State(format!("invalid attention KV domain {i}")));
                     }
@@ -1096,11 +1103,8 @@ impl QwenDenseCpu {
         if let GdnRecurrentExecution::Completed(ref ready) = result
             && (ready.output.len() != region.q.len()
                 || ready.state.len() != region.state.len()
-                || !ready
-                    .output
-                    .iter()
-                    .chain(&ready.state)
-                    .all(|v| v.is_finite()))
+                || !all_finite_f32(&ready.output)
+                || !all_finite_f32(&ready.state))
         {
             return Err(Error::State(format!(
                 "incomplete/nonfinite GDN recurrent proposal for {}",
@@ -1539,42 +1543,6 @@ pub fn source_attention_softmax(
     Ok(ready)
 }
 
-/// GGML Haswell x86 AVX2/FMA numerical dot with the same four-accumulator
-/// block schedule as the source CPU implementation. The scalar fallback
-/// below 32 elements uses the source's f64 accumulation of f32 products.
-/// This is a portable implementation of a qualified *numerical schedule*.
-#[cfg(feature = "cpu")]
-fn source_dot_f32(a: &[f32], b: &[f32]) -> f32 {
-    debug_assert_eq!(a.len(), b.len());
-    let np = a.len() & !31usize;
-    let mut sums = [[0.0f32; 8]; 4];
-    for index in (0..np).step_by(32) {
-        for (i, lanes) in sums.iter_mut().enumerate() {
-            for (lane, sum) in lanes.iter_mut().enumerate() {
-                let at = index + i * 8 + lane;
-                *sum = a[at].mul_add(b[at], *sum);
-            }
-        }
-    }
-    let mut combined = [0.0f32; 8];
-    for i in 0..8 {
-        combined[i] = (sums[0][i] + sums[2][i]) + (sums[1][i] + sums[3][i]);
-    }
-    let halves = [
-        combined[0] + combined[4],
-        combined[1] + combined[5],
-        combined[2] + combined[6],
-        combined[3] + combined[7],
-    ];
-    let reduced = (halves[0] + halves[1]) + (halves[2] + halves[3]);
-    let tail = a[np..]
-        .iter()
-        .zip(&b[np..])
-        .map(|(&x, &y)| f64::from(x * y))
-        .sum::<f64>();
-    (f64::from(reduced) + tail) as f32
-}
-
 /// Original source attention dot tree and separately rounded source scale.
 #[cfg(feature = "cpu")]
 pub fn source_attention_qk(region: AttentionQkRegion<'_>) -> Result<AttentionQkCompleted> {
@@ -1584,71 +1552,13 @@ pub fn source_attention_qk(region: AttentionQkRegion<'_>) -> Result<AttentionQkC
     for (h, q) in region.query.chunks_exact(region.head_width).enumerate() {
         let start = (h / group) * region.head_width;
         for key in region.keys {
-            dots.push(source_dot_f32(q, &key[start..start + region.head_width]));
+            dots.push(source_dot_f32(q, &key[start..start + region.head_width])?);
         }
     }
     let scores = dots.iter().map(|dot| dot * region.scale).collect();
     let ready = AttentionQkCompleted { dots, scores };
     ready.validate(region)?;
     Ok(ready)
-}
-
-/// Original single-token source schedule; state is value-major with a
-/// contiguous key vector per column. The caller owns this private proposal.
-#[cfg(feature = "cpu")]
-pub fn source_gdn_recurrent_step(
-    state: &mut [f32],
-    q: &[f32],
-    k: &[f32],
-    v: &[f32],
-    coeff: GdnCoefficients,
-    output: &mut [f32],
-) -> Result<()> {
-    let GdnCoefficients { gain, beta, scale } = coeff;
-    let d = q.len();
-    if d == 0
-        || k.len() != d
-        || v.len() != d
-        || output.len() != d
-        || d.checked_mul(d) != Some(state.len())
-        || !gain.is_finite()
-        || !beta.is_finite()
-        || !scale.is_finite()
-        || !q
-            .iter()
-            .chain(k)
-            .chain(v)
-            .chain(state.iter())
-            .all(|x| x.is_finite())
-    {
-        return Err(Error::Malformed(
-            "invalid scalar GDN recurrence geometry".into(),
-        ));
-    }
-    // Fused, single-token GGML Gated DeltaNet AR kernel:
-    // decay current physical state, obtain residual via an F32 SIMD/FMA
-    // dot, update state with a vector FMA, read with another SIMD/FMA dot,
-    // then apply the 1/sqrt(head-width) scale *after* the dot. This is
-    // equivalent algebraically to the unfused graph but the floating-point
-    // operation order is part of the chosen source-execution specialization.
-    for j in 0..d {
-        let col = &mut state[j * d..(j + 1) * d];
-        for v in col.iter_mut() {
-            *v *= gain;
-        }
-        let prev = source_dot_f32(col, k);
-        let delta = (v[j] - prev) * beta;
-        for (s, &ki) in col.iter_mut().zip(k) {
-            *s = ki.mul_add(delta, *s);
-        }
-        output[j] = source_dot_f32(col, q) * scale;
-    }
-    if !state.iter().all(|x| x.is_finite()) || !output.iter().all(|x| x.is_finite()) {
-        return Err(Error::Malformed(
-            "nonfinite Gated DeltaNet recurrence".into(),
-        ));
-    }
-    Ok(())
 }
 
 /// Qwen Gated DeltaNet Q/K L2 normalization uses two GGML source ops:

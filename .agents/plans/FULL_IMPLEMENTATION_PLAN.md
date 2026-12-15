@@ -218,8 +218,10 @@ all three GGML layouts by expert ID. [Native text streaming](model-execution/evi
 passed split byte, stop and retry controls with [separately authenticated
 text and weight snapshots](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#paired-cache-snapshots).
 [Shared CPU GGUF inputs](model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gguf-input-reuse)
-reuse compatible packs across split tiles and siblings. Genuine
-checkpoints still need approval.
+reuse compatible packs across split tiles and siblings.
+[CPU source GDN](model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-source-gdn)
+preserves state bits with shared AVX2/FMA dots and a portable fallback.
+Genuine Qwen4 checkpoints still need approval.
 Do not wait on the full format list. No automatic lossy conversion.
 The separate BF16 campaign remains parked.
 [Optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).

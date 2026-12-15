@@ -44,8 +44,9 @@ does not enable the public route. Only text input and output are supported.
 - **CPU:** put the matching `config.json` and `tokenizer.json` beside the file.
   The [Unsloth files][files] (Q4_K_M: 533 MB, Q8_0: 812 MB) use the
   [original Qwen3.5 0.8B][q08] sidecars. File size is not runtime memory.
-  In a [short four-thread comparison][cpu-input], llama.cpp was faster on
-  both files. Greedy IDs matched, but default logits differed.
+  In a [short four-thread comparison][cpu-gdn], AVX2/FMA reduced median
+  forward time on both files. llama.cpp was still faster. Greedy IDs
+  matched, but default logits differed.
 - **GPU:** use [`serve` with a 512-token context][serve], including output.
   [ROCm on gfx1151][packed] processes Q4_K_M and Q8_0 prompts in groups
   of 16 or eight tokens when memory permits. Smaller tails and decode
@@ -155,7 +156,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [affine]: ../.agents/plans/model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md
 [resident]: ../.agents/plans/model-execution/evidence/ROCM_RESIDENT_GGUF_2026-12-14.md
 [mixed]: ../.agents/plans/model-execution/evidence/CPU_PACKED_QWEN_AND_FP8_2026-12-13.md#available-originals-and-scope
-[cpu-input]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gguf-input-reuse
+[cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-source-gdn
 [files]: https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/tree/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0
 [serve]: OPENAI.md#start-a-local-server
 [vulkan]: ../.agents/plans/platform-and-release/TODO.md#dynamic-musl-vulkan-distributions

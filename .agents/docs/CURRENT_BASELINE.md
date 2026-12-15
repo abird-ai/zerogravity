@@ -1,6 +1,6 @@
 # Current performance baseline
 
-Reconciled 14 December 2026. Native HIP prefix baseline: H8g
+Reconciled 15 December 2026. Native HIP prefix baseline: H8g
 direct export screen vs H8f `9c8046eb`.
 This is the measured-result entrance, not a second handoff or priority
 queue. See the [current handoff](CURRENT_HANDOFF.md) and
@@ -171,11 +171,12 @@ also replayed exactly. Scalar, expert and row-by-expert factors matched
 
 ## Packed GGUF CPU forward
 
-[15 Dec CPU comparison](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gguf-input-reuse):
-Qwen3.5 0.8B ReferenceV1 vs llama.cpp median ms/forward: Q4_K_M
-89.654 vs 19.620, Q8_0 103.045 vs 28.595. All 24 generated IDs
-matched. Direct Rust was slower than the previous build in both orders.
-Split input reuse passed synthetic Qwen4 replay, not timed here.
+[CPU source GDN](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-source-gdn):
+Qwen3.5 0.8B, four threads, 16 one-token forwards. ReferenceV1 median
+ms before → after: Q4_K_M 92.902 → 45.067, Q8_0 97.950 → 55.205.
+Gains repeated in reverse order with identical Rust logits and final
+state. llama.cpp: 18.736 / 26.921 ms. All 24 generated IDs matched,
+not all default logits. No split Qwen4 timing.
 
 [External scales](../plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md):
 108,862/108,862 CPU outputs matched GGML on dense NVFP4, F8_E4M3

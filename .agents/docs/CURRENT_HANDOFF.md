@@ -216,10 +216,12 @@ weight descriptors, two approved manifest digests and one host budget.
 The existing synthetic generation test covers the full path.
 [CPU GGUF input reuse](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gguf-input-reuse):
 split tiles write into the final result. Qwen4 siblings share compatible
-activation packs. Direct Qwen3.5 matched 24/24 greedy IDs but trailed
-llama.cpp and the previous Rust build. Only Log1p matched every logit.
-Next: vectorize the shared CPU source GDN recurrence, preserving the
-portable F32 order. Recheck state, logits and direct Q4_K_M/Q8_0 costs.
+activation packs. [CPU source GDN](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-source-gdn)
+cut direct Qwen3.5 forward times with exact Rust logits and state.
+llama.cpp still leads; only diagnostic Log1p matched every logit.
+Next: share and vectorize the CPU attention value reduction for dense
+and selected KV. Preserve signed zeros and caller-specific padding.
+Recheck both originals against previous Rust and llama.cpp.
 Genuine Qwen4 weights still require approval; no product route.
 Finish Qwen4 before Flash-Next.
 Focused checks per implementation turn; one extended sweep at end.

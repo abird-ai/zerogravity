@@ -6,7 +6,9 @@
 pub mod audio;
 pub mod encoder;
 mod gdn;
-pub use gdn::{gdn_conv_step, gdn_conv_step as causal_conv4_step};
+mod source_f32;
+pub use gdn::{gdn_conv_step, gdn_conv_step as causal_conv4_step, source_gdn_recurrent_step};
+pub use source_f32::source_dot_f32;
 
 use crate::{Error, Result};
 

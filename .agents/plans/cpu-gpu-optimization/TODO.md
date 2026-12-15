@@ -155,9 +155,14 @@ arithmetic, admitted buffers, queue and completion ownership.
 - [x] [CPU GGUF input reuse](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gguf-input-reuse):
   one compatible pack across tiles and siblings. Direct Qwen3.5 is still
   slower than llama.cpp; no split performance claim.
-- [ ] Vectorize shared CPU source GDN dots and state updates where exact.
-  Preserve the portable reduction and verify logits and private state.
-  Recheck direct Q4_K_M/Q8_0 costs against both prior Rust and llama.cpp.
+- [x] [CPU source GDN](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-source-gdn):
+  AVX2/FMA dots, state updates and vectorizable checks. Q4_K_M / Q8_0
+  short forwards fell to 45 / 55 ms with exact logits and state.
+  llama.cpp still leads at 19 / 27 ms.
+- [ ] Share ordered CPU attention value reduction across dense and selected
+  KV. Vectorize independent channels without transposing the history or
+  changing the 32-lane tree, padded FMAs or signed zeros. Check both
+  padding frontiers and repeat the short matched comparison.
 - [ ] **Qwen4-35B-A3B text first.**
   Verify actual tensor layouts, token IDs and broader template behavior;
   obtain authorization for new weights. Target [UD-Q4_K_XL, then UD-Q8_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)

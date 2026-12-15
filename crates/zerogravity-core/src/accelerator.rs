@@ -11,6 +11,7 @@
 //! errors and invalid output must fail the entire prepared state.
 
 use crate::encoding::StoredTensorEncoding;
+use crate::numerics::all_finite_f32;
 use crate::{Error, Result};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -614,13 +615,10 @@ impl GdnRecurrentRegion<'_> {
             || values != Some(self.k.len())
             || values != Some(self.v.len())
             || state != Some(self.state.len())
-            || !self
-                .q
-                .iter()
-                .chain(self.k)
-                .chain(self.v)
-                .chain(self.state)
-                .all(|x| x.is_finite())
+            || !all_finite_f32(self.q)
+            || !all_finite_f32(self.k)
+            || !all_finite_f32(self.v)
+            || !all_finite_f32(self.state)
             || !self
                 .coefficients
                 .iter()

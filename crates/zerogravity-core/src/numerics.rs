@@ -4,6 +4,13 @@ pub use crate::accelerator::program::StandaloneExpProfile;
 use crate::encoding::{QuantScheme, ScalarDType, StoredTensorEncoding};
 use crate::{Error, Result};
 
+/// Full finite check for dense FP32 slices. No short circuit inside a
+/// slice: the bitwise fold lets the compiler vectorize long state scans.
+#[inline]
+pub fn all_finite_f32(values: &[f32]) -> bool {
+    values.iter().fold(true, |ok, x| ok & x.is_finite())
+}
+
 /// This thread has masked exceptions, nearest-even rounding and gradual underflow.
 /// Only x86-64 MXCSR is verified. Ignore sticky arithmetic flags; never set controls.
 pub fn source_f32_environment() -> bool {

@@ -140,6 +140,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | Q/K normalization, sigmoid β, softplus, log decay | ◑ | ◑ | ◔ | ◑ |
 | Recurrent dot, residual, fused update, readout | ◑ | ◑ | ◔ | ◑ |
 | [GGUF · fused FP32 recurrence and finite checks][columns] | ● | — | — | — |
+| [GGUF · AVX2/FMA recurrence, QK dots and state checks][cpu-gdn] | — | — | — | ◕ |
 | Chunk prefill · cumulative decay, Gram, triangular solve, recompute, state | ◕ | ◑ | — | — |
 | Cached batch · private conv / recurrent updates, gated RMS | ◕ | ◕ | — | — |
 
@@ -255,6 +256,7 @@ link measurements before raising a rating. Group specializations by operation.
 [gpuq]: ../crates/zerogravity-gpu/src/quantization/
 [pack]: ../crates/zerogravity-gpu/src/quantization/activation_fused.rs
 [rows]: ../crates/zerogravity-gpu/src/hip/packed_rows.hip
+[cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-source-gdn
 [cpu-input]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gguf-input-reuse
 [simd]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md
 [low]: ../.agents/plans/model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md
