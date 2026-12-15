@@ -31,6 +31,7 @@ use crate::accelerator::{
 use crate::artifact::TensorInfo;
 use crate::codecs::{AffineKBlock, dequantize, f16_to_f32, iq, low_bit};
 use crate::numerics::torch_cpu::projection::dot_bf16_cpu_avx2;
+use crate::ops::GgmlBatch;
 use crate::{Error, Result};
 use quantization::QuantizedActivation;
 use rayon::prelude::*;
@@ -180,9 +181,31 @@ impl SourceCpu<'_> {
         input: &[f32],
         provider: Option<&dyn MatVecKernel>,
     ) -> Result<Vec<f32>> {
+        self.matvec_for(name, input, provider, GgmlBatch::Reference)
+    }
+
+    fn matvec_for(
+        &self,
+        name: &str,
+        input: &[f32],
+        provider: Option<&dyn MatVecKernel>,
+        batch: GgmlBatch,
+    ) -> Result<Vec<f32>> {
         let scale = self.gguf_projection_scale(name);
         let request = self.projection(name, input, scale.is_some())?;
-        if let Some(provider) = provider {
+        // Optional providers implement the fixed source dot, not the
+        // no-repack Q4_0, half-precision or fused F32 tail reductions.
+        use zerogravity_core::encoding::ScalarDType::{Bf16, F16, F32};
+        let compatible = batch == GgmlBatch::Reference
+            || match request.kind {
+                StoredTensorEncoding::Quantized(QuantScheme::Q4_0) => {
+                    !request.rows.is_multiple_of(8)
+                }
+                StoredTensorEncoding::Scalar(F16 | Bf16) => false,
+                StoredTensorEncoding::Scalar(F32) => input.len().is_multiple_of(4),
+                _ => true,
+            };
+        if let Some(provider) = provider.filter(|_| compatible) {
             // The CPU fallback validates finiteness during activation preparation.
             if !input.iter().all(|v| v.is_finite()) {
                 return Err(Error::Malformed("nonfinite GEMV input".into()));
@@ -200,7 +223,7 @@ impl SourceCpu<'_> {
                 }
             }
         }
-        project_rows(request, ProjectionContract::Source, scale)
+        project_rows(request, ProjectionContract::Source, batch, scale)
     }
 
     fn projection<'a>(
@@ -256,6 +279,24 @@ pub fn matvec_with_source(
     SourceCpu::new(source).matvec_with(name, input, provider)
 }
 
+impl GgmlBatch {
+    /// A single output row of activations, including a cropped readout.
+    pub fn matvec_with_source(
+        self,
+        source: &SourceWeights,
+        name: &str,
+        input: &[f32],
+        provider: Option<&dyn MatVecKernel>,
+    ) -> Result<Vec<f32>> {
+        SourceCpu::new(source).matvec_for(name, input, provider, self.single())
+    }
+
+    /// Standalone GEMV, including a rank-one weight with one output.
+    pub fn project_vector(self, region: MatVecRegion<'_>) -> Result<Vec<f32>> {
+        project_rows(region, ProjectionContract::Source, self.single(), None)
+    }
+}
+
 /// Source row dequantization shared by CPU embedding and physical qualification.
 pub fn source_reference_embedding(r: EmbeddingRegion<'_>) -> Result<Vec<f32>> {
     r.validate()?;
@@ -281,7 +322,7 @@ pub fn source_reference_projection_with_profile(
     region: MatVecRegion<'_>,
     profile: ProjectionContract,
 ) -> Result<Vec<f32>> {
-    project_rows(region, profile, None)
+    project_rows(region, profile, GgmlBatch::Reference, None)
 }
 
 // Scales come only from the same immutable GGUF as the rows.
@@ -314,6 +355,7 @@ fn checked_row_bytes(region: MatVecRegion<'_>) -> Result<usize> {
 fn project_rows(
     region: MatVecRegion<'_>,
     profile: ProjectionContract,
+    batch: GgmlBatch,
     scale: Option<&[[u8; 4]]>,
 ) -> Result<Vec<f32>> {
     if region.rows == 0
@@ -346,7 +388,15 @@ fn project_rows(
     let encoding = activation_encoding(region.kind, profile, scale.is_some())?;
     let activation = QuantizedActivation::prepare(encoding, region.activation)?;
     let mut output = vec![0.; region.rows];
-    project_into(region, row_bytes, profile, scale, &activation, &mut output)?;
+    project_into(
+        region,
+        row_bytes,
+        profile,
+        batch,
+        scale,
+        &activation,
+        &mut output,
+    )?;
     Ok(output)
 }
 
@@ -354,6 +404,7 @@ fn project_into(
     region: MatVecRegion<'_>,
     row_bytes: usize,
     profile: ProjectionContract,
+    batch: GgmlBatch,
     scale: Option<&[[u8; 4]]>,
     activation: &QuantizedActivation,
     output: &mut [f32],
@@ -364,7 +415,7 @@ fn project_into(
         region.rows,
         region.activation,
         activation,
-        false,
+        batch,
     );
     // Bounded Rayon split: <= MAX_MATRIX_ROWS rows, depth <= 20, no nested
     // Rayon and no per-worker deque growth beyond the splitter.

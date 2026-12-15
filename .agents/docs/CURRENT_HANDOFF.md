@@ -121,6 +121,10 @@ the old checkpoint narratives here.
   for multi-row operations and integer block sums for Q4_K/Q5_K/Q6_K
   from eight rows. The final FFN follows the single output crop. Decode
   keeps vector reductions.
+- [Further Haswell controls](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#ggml-projection-corrections):
+  use full output width for dense F32/F16, vector arithmetic for
+  routed floats, and per-expert eight-row thresholds for all tiled K/IQ
+  types. Do not repack Q4_0 in GGML mode.
 - The engine, CPU/planned sessions and diagnostics pass the logical
   prompt offset and total to `prefill_prompt_chunk`. Use it when splitting
   one prompt. Logical microbatches of up to 512 tokens select arithmetic,

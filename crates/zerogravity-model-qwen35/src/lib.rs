@@ -271,7 +271,7 @@ pub enum GgufSoftplus {
 #[cfg(feature = "cpu")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GgufArithmetic {
-    /// Log1p GDN and logical microbatch reductions for attention and K dots.
+    /// Log1p GDN and logical GGML reductions without weight repacking.
     Ggml,
     /// Fixed vector reductions, including the ReferenceV1 checkpoint profile.
     Vector(GgufSoftplus),
@@ -286,7 +286,7 @@ impl GgufArithmetic {
         let rows = (total - (offset - within)).min(UBATCH);
         let batch = match self {
             Self::Ggml => GgmlBatch::for_rows(rows),
-            Self::Vector(_) => GgmlBatch::Vector,
+            Self::Vector(_) => GgmlBatch::Reference,
         };
         (batch, rows - within)
     }
@@ -810,12 +810,11 @@ impl QwenDenseCpu {
     }
 
     fn project(&self, name: &str, input: &[f32]) -> Result<Vec<f32>> {
-        zerogravity_cpu::source::matvec_with_source(
-            &self.weights,
-            name,
-            input,
-            self.kernel.as_deref(),
-        )
+        let batch = match self.arithmetic {
+            GgufArithmetic::Ggml => GgmlBatch::Vector,
+            GgufArithmetic::Vector(_) => GgmlBatch::Reference,
+        };
+        batch.matvec_with_source(&self.weights, name, input, self.kernel.as_deref())
     }
 
     /// Source-typed optional norm region. Unsupported is the ONLY legal CPU
@@ -919,7 +918,7 @@ impl QwenDenseCpu {
         r: AttentionValueRegion<'_>,
         batch: GgmlBatch,
     ) -> Result<Vec<f32>> {
-        if batch == GgmlBatch::Vector
+        if batch.is_vector()
             && let Some(kernel) = &self.kernel
         {
             r.validate()?;
@@ -1392,7 +1391,7 @@ impl QwenDenseCpu {
             let last = done == tokens.len();
             let readout = last && compute_logits;
             let trace = (last && last_token_trace).then_some(&mut observations);
-            if batch == GgmlBatch::Vector
+            if batch.is_vector()
                 && let &[token] = tile
             {
                 logits = self.forward_token(token, &mut prepared, readout, trace)?;

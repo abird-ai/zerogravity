@@ -236,7 +236,7 @@ impl<'m> TextSession<'m> {
             let batch = if self.ggml {
                 GgmlBatch::for_rows(logical)
             } else {
-                GgmlBatch::Vector
+                GgmlBatch::Reference
             };
             let (count, last) = residuals.step_rows(logical, span, batch, |i, rows, input| {
                 match &mut layers[i] {
@@ -253,7 +253,11 @@ impl<'m> TextSession<'m> {
         let rows = Rows {
             source: self.model.source(),
             cancelled,
-            batch: GgmlBatch::Vector,
+            batch: if self.ggml {
+                GgmlBatch::Vector
+            } else {
+                GgmlBatch::Reference
+            },
         };
         let logits = readout
             .then(|| rows.project(&self.output, hidden))

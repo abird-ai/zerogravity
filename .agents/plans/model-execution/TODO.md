@@ -168,6 +168,9 @@ recurrence and device holds remain in force.
 - [x] [Qwen4 logical GGML prefill](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#logical-ggml-prefill):
   split dense and expert reductions, masked KV lanes, single-output
   crop and 512 + 1 greedy streaming. Synthetic and operator controls only.
+- [x] [GGML projection corrections](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#ggml-projection-corrections):
+  Haswell dense vs routed floats, no-repack Q4_0, all 13 tiled K/IQ
+  reductions. Explicit vector reference and provider controls retained.
 - [ ] [Qwen4 acquisition](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#q4-acquisition-preflight):
   verify selection of the original native sidecars as one supplier for
   split weights without a compatibility tokenizer. No download needed

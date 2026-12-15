@@ -27,6 +27,9 @@ use crate::{Error, Result};
 /// token tiles, projection windows and worker partitions do not select it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GgmlBatch {
+    /// Fixed source/provider arithmetic, including the legacy Q4_0 span rule.
+    Reference,
+    /// GGML without weight repacking.
     Vector,
     Matrix,
     Tiled,
@@ -35,6 +38,19 @@ pub enum GgmlBatch {
 impl GgmlBatch {
     /// Default logical extent used by llama.cpp, not a worker tile size.
     pub const MICROBATCH_ROWS: usize = 512;
+
+    pub fn is_vector(self) -> bool {
+        matches!(self, Self::Reference | Self::Vector)
+    }
+
+    /// Crop a logical operation to its sole requested output.
+    pub fn single(self) -> Self {
+        if self == Self::Reference {
+            self
+        } else {
+            Self::Vector
+        }
+    }
 
     pub fn for_rows(rows: usize) -> Self {
         match rows {

@@ -111,7 +111,8 @@ Q8_1 and Q8_K are activation partners. Q4_K_M is a file mix, not a dot type.
 | [SIMD packed dots][simd] · no expanded weight cache | — | — | — | ◕ |
 | [AVX2 · Q8 activation packing, signed Q8 dots and K-block scale shuffles][cpu-mv] | — | — | — | ◑ |
 | [GGUF · weight stripes across prompt rows and AVX2 activation maxima][cpu-stripes] | — | — | — | ◕ |
-| [GGML · Q4_K/Q5_K/Q6_K integer block reduction from eight inputs][cpu-ggml] | — | — | — | ◑ |
+| [GGML · 13 K/IQ types, integer block reduction from eight inputs][dots-q4] | — | — | — | ◑ |
+| [GGML · dense and routed F32, F16 and BF16 reductions][dots-q4] | — | — | — | ◑† |
 | Independent input rows per projection | ◑ | ◑ | — | [◑][cpu-batch] |
 | [Split GGUF][cpu-batch] · share authenticated windows across [prompt rows][prompt-q4] | — | — | — | ◑† |
 | Tiled GGUF matrix multiplication | [◕ · 16/8 tokens][matrix] | — | — | [◕ · 4 tokens][cpu-mm] |
@@ -237,6 +238,7 @@ link measurements before raising a rating. Group specializations by operation.
 
 [split]: ../.agents/plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md
 [prompt-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-prompt-batches
+[dots-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#ggml-projection-corrections
 [logical-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#logical-ggml-prefill
 [routed-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#routed-expert-scales
 [dense-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-dense-projections

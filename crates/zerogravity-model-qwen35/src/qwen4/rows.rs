@@ -42,8 +42,17 @@ impl Rows<'_, '_> {
         width: usize,
         f: impl FnOnce(&mut GgufInput<'_>) -> Result<T>,
     ) -> Result<T> {
-        if values.len() == width && self.batch == GgmlBatch::Vector {
-            return f(&mut GgufInput::new(self.source, values, self.cancelled));
+        if values.len() == width {
+            return if self.batch == GgmlBatch::Reference {
+                f(&mut GgufInput::new(self.source, values, self.cancelled))
+            } else {
+                f(&mut GgufInput::batch_with(
+                    self.source,
+                    &[values],
+                    self.batch,
+                    self.cancelled,
+                ))
+            };
         }
         let inputs: Vec<_> = values.chunks(width).collect();
         f(&mut GgufInput::batch_with(

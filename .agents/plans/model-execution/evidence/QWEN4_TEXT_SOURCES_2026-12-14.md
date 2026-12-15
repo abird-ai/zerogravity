@@ -607,6 +607,37 @@ on **pvl-x2** only. Recheck at acquisition; no policy change or Q8.
   changes, including CPU product, serving and portable release.
   No physical GPU execution or Qwen4 product qualification.
 
+### GGML projection corrections
+
+15 Dec 2026 · L5, llama.cpp 1.1.1 Haswell, two CPU threads,
+`ggml_mul_mat` / `ggml_mul_mat_id` on synthetic bytes without repacking.
+The earlier split replay established tile invariance, not agreement with
+GGML on the individual arithmetic paths.
+
+- [Dense vs routed](../../../../crates/zerogravity-cpu/src/source/batch.rs):
+  dense F32 and F16 use eight FMA lanes for two or more logical inputs
+  when the **full** output width is divisible by four. Do not use the
+  current authenticated window width. Routed and single-output dots use
+  the vector tree. In the split fixture, output 1 of the same 64-wide
+  F32 bytes gave `bfb9c893` dense vs `bfb9c895` routed.
+- [Scalar weights](../../../../crates/zerogravity-cpu/src/source/quantization/float.rs):
+  F16 keeps F32 input. BF16 rounds the input to nearest even and uses
+  its own tree. Controls at widths 2,048 and 35 matched selected words
+  bitwise, including the initially failing F32 tail (last one to three
+  products contracted in the installed build).
+- [Packed dots](../../../../crates/zerogravity-cpu/src/source/quantization.rs):
+  the eight-row threshold also applies to Q2_K, Q3_K, IQ4_XS and the
+  seven IQ1/2/3 grids. Fold IQ1 shifts into each integer block. The
+  same 11-block inputs matched native dense and routed controls for
+  all 13 tiled types. Q4_0 retains lanes even on eight-row windows
+  without repacking. The old span rule and serial half arithmetic stay
+  in the explicit reference path, including provider controls.
+- 10 CPU and 12 Qwen focused release checks, strict Clippy and all 13
+  isolated workspace phases passed. No physical GPU qualification.
+  The earlier 0.8B Q4_K_M/Q8_0 comparison used none of the newly
+  corrected projection types. Not a rerun, tie-order guarantee, or
+  genuine Qwen4 result. Verify actual source roles before further claims.
+
 ## Text semantics and remaining checks
 
 - [Config][config] and indexed roles agree: width 2,048, four residual

@@ -21,7 +21,11 @@ pub struct GgufInput<'a> {
 }
 
 enum InputRows<'a> {
-    One(&'a [f32], Option<(ActivationEncoding, QuantizedActivation)>),
+    One(
+        &'a [f32],
+        GgmlBatch,
+        Option<(ActivationEncoding, QuantizedActivation)>,
+    ),
     Many(
         &'a [&'a [f32]],
         GgmlBatch,
@@ -38,7 +42,7 @@ impl<'a> GgufInput<'a> {
         Self {
             source,
             cancelled,
-            rows: InputRows::One(input, None),
+            rows: InputRows::One(input, GgmlBatch::Reference, None),
         }
     }
 
@@ -48,7 +52,7 @@ impl<'a> GgufInput<'a> {
         inputs: &'a [&'a [f32]],
         cancelled: &'a AtomicBool,
     ) -> Self {
-        Self::batch_with(source, inputs, GgmlBatch::Vector, cancelled)
+        Self::batch_with(source, inputs, GgmlBatch::Reference, cancelled)
     }
 
     /// A physical slice of one logical matmul. Even a one-row tail
@@ -62,7 +66,10 @@ impl<'a> GgufInput<'a> {
         Self {
             source,
             cancelled,
-            rows: InputRows::Many(inputs, reduction, None),
+            rows: match inputs {
+                [input] if reduction == GgmlBatch::Vector => InputRows::One(input, reduction, None),
+                _ => InputRows::Many(inputs, reduction, None),
+            },
         }
     }
 
@@ -80,7 +87,7 @@ impl<'a> GgufInput<'a> {
         let source = self.source;
         let cancelled = self.cancelled;
         match &mut self.rows {
-            InputRows::One(input, slot) => {
+            InputRows::One(input, reduction, slot) => {
                 if width != input.len() {
                     return Err(Error::Malformed("GGUF projection geometry".into()));
                 }
@@ -99,6 +106,7 @@ impl<'a> GgufInput<'a> {
                             matrix,
                             checked_row_bytes(matrix)?,
                             profile,
+                            *reduction,
                             scale,
                             activation,
                             &mut result[start..start + matrix.rows],
@@ -108,6 +116,8 @@ impl<'a> GgufInput<'a> {
                 Ok(result)
             }
             InputRows::Many(inputs, reduction, slot) => {
+                let routed = projection.tensor().shape.len() == 3;
+                let reduction = reduction.projection(kind, count, routed);
                 let batch = PackedBatch::prepare(inputs, encoding, width, count, slot)?;
                 let mut result = vec![0.; inputs.len() * count];
                 visit_windows(
@@ -117,7 +127,7 @@ impl<'a> GgufInput<'a> {
                     rows,
                     cancelled,
                     |matrix, scale, start| {
-                        batch.project_into(matrix, scale, &mut result[start..], *reduction)
+                        batch.project_into(matrix, scale, &mut result[start..], reduction)
                     },
                 )?;
                 Ok(result)

@@ -161,7 +161,10 @@ control; final logits bitwise equal after rollback and retry.
 34 synthetic tokens matched serial final logits with fewer window visits.
 [Logical GGML prefill](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#logical-ggml-prefill):
 17-token synthetic Q4_K expert replay matched across tile widths.
-Selected masked PV and 7/8-row expert controls matched Haswell. No timing.
+Selected masked PV and 7/8-row expert controls matched Haswell.
+[Projection corrections](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#ggml-projection-corrections):
+dense vs routed floats, Q4_0 without repack and 13 tiled K/IQ types
+matched operator controls. No timing.
 Native rank file matched the published digest and high-effort prompt.
 [Bounded CPU generation](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-cpu-generation):
 synthetic raw and framed prompts produced the same two byte tokens

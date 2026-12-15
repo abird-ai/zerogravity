@@ -1,8 +1,8 @@
 //! Bounded, token-major CPU projections over original GGUF bytes.
 use super::{
     ActivationEncoding, Error, MatVecRegion, ProjectionContract, QuantizedActivation, Result,
-    SourceCpu, SourceWeights, activation_encoding, checked_row_bytes, finish_projection,
-    quantization,
+    SourceCpu, SourceWeights, StoredTensorEncoding, activation_encoding, checked_row_bytes,
+    finish_projection, quantization,
 };
 use crate::ops::GgmlBatch;
 use rayon::prelude::*;
@@ -24,17 +24,55 @@ pub fn matmul_with_source(
     name: &str,
     inputs: &[&[f32]],
 ) -> Result<Vec<f32>> {
-    GgmlBatch::Vector.matmul_with_source(source, name, inputs)
+    GgmlBatch::Reference.matmul_with_source(source, name, inputs)
 }
 
 impl GgmlBatch {
-    /// A vector-only provider cannot substitute its lane reduction here.
-    pub fn uses_block_dot(self, kind: super::StoredTensorEncoding) -> bool {
-        use super::{
-            QuantScheme::{Q4K, Q5K, Q6K},
-            StoredTensorEncoding::Quantized,
-        };
-        self == Self::Tiled && matches!(kind, Quantized(Q4K | Q5K | Q6K))
+    /// GGML tiled matmul is selected per dense operation or per expert.
+    pub fn uses_block_dot(self, kind: StoredTensorEncoding) -> bool {
+        use super::{QuantScheme::*, StoredTensorEncoding::Quantized};
+        self == Self::Tiled
+            && matches!(
+                kind,
+                Quantized(
+                    Q2K | Q3K
+                        | Q4K
+                        | Q5K
+                        | Q6K
+                        | Iq4Xs
+                        | Iq2Xxs
+                        | Iq2Xs
+                        | Iq2S
+                        | Iq3Xxs
+                        | Iq3S
+                        | Iq1S
+                        | Iq1M
+                )
+            )
+    }
+
+    /// Haswell tinyBLAS accepts dense float matrices in multiples of
+    /// four outputs. MUL_MAT_ID never dispatches to tinyBLAS.
+    pub fn uses_matrix_dot(self, kind: StoredTensorEncoding, outputs: usize) -> bool {
+        use zerogravity_core::encoding::ScalarDType::{F16, F32};
+        !self.is_vector()
+            && outputs.is_multiple_of(4)
+            && matches!(kind, StoredTensorEncoding::Scalar(F16 | F32))
+    }
+
+    pub(super) fn projection(
+        self,
+        kind: StoredTensorEncoding,
+        outputs: usize,
+        routed: bool,
+    ) -> Self {
+        if self.uses_block_dot(kind) {
+            Self::Tiled
+        } else if !routed && self.uses_matrix_dot(kind, outputs) {
+            Self::Matrix
+        } else {
+            self.single()
+        }
     }
 
     /// Execute a bounded slice with the reduction of the full operation.
@@ -56,7 +94,8 @@ impl GgmlBatch {
         let batch =
             PackedBatch::prepare(inputs, encoding, matrix.columns, matrix.rows, &mut packs)?;
         let mut output = vec![0.; matrix.rows * inputs.len()];
-        batch.project_into(matrix, scale, &mut output, self)?;
+        let reduction = self.projection(matrix.kind, matrix.rows, false);
+        batch.project_into(matrix, scale, &mut output, reduction)?;
         Ok(output)
     }
 }
@@ -113,7 +152,7 @@ impl<'a> PackedBatch<'a> {
     }
 
     // The caller offsets the destination by the first row in this weight window.
-    // Preserve the exact row-dot selection for this span, including Q4_0 tails.
+    // Only the legacy Q4_0 reference depends on the physical window.
     pub(super) fn project_into(
         &self,
         matrix: MatVecRegion<'_>,
@@ -121,7 +160,6 @@ impl<'a> PackedBatch<'a> {
         output: &mut [f32],
         batch: GgmlBatch,
     ) -> Result<()> {
-        let tiled_k = batch.uses_block_dot(matrix.kind);
         let row_bytes = checked_row_bytes(matrix)?;
         // Select once per window. Any short tail or unsupported activation
         // (including a signed Q8 extreme) retains its ordered row dots.
@@ -131,7 +169,7 @@ impl<'a> PackedBatch<'a> {
             std::array::from_fn(|_| {
                 groups
                     .next()
-                    .and_then(|p| quantization::four_dot(matrix.kind, matrix.rows, p, tiled_k))
+                    .and_then(|p| quantization::four_dot(matrix.kind, matrix.rows, p, batch))
             })
         };
         #[cfg(target_arch = "x86_64")]
@@ -141,7 +179,7 @@ impl<'a> PackedBatch<'a> {
         let singles: Vec<_> = self.inputs[tiled..]
             .iter()
             .zip(&self.packs[tiled..])
-            .map(|(x, pack)| quantization::row_dot(matrix.kind, matrix.rows, x, pack, tiled_k))
+            .map(|(x, pack)| quantization::row_dot(matrix.kind, matrix.rows, x, pack, batch))
             .collect();
 
         // Split disjoint output rows across workers, not the prompt.

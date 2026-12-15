@@ -6,7 +6,7 @@ use zerogravity_artifacts::source_weights::{VerifiedExperts, VerifiedParameter};
 use zerogravity_core::accelerator::MatVecRegion;
 use zerogravity_cpu::{
     ops::{GgmlBatch, ggml_source_exp_sum, ggml_source_silu_in_place, grouped_experts, top_k},
-    source::{GgufInput, source_reference_projection},
+    source::GgufInput,
 };
 
 pub(super) struct Experts {
@@ -47,7 +47,7 @@ impl SharedGate {
                 input
                     .chunks_exact(p.elements())
                     .map(|activation| {
-                        Ok(source_reference_projection(MatVecRegion {
+                        Ok(rows.batch.project_vector(MatVecRegion {
                             source_identity: p.source_identity(),
                             tensor_name: &p.tensor().name,
                             kind: p.tensor().kind,
@@ -160,8 +160,8 @@ impl Experts {
         let (mut result, mut gate, up, shared) = rows.with_input(input, width, |hidden| {
             let project = |id: usize, selected: &[&[f32]]| {
                 let count = plan.as_ref().map_or(selected.len(), |p| p.counts[id]);
-                let batch = if rows.batch == GgmlBatch::Vector {
-                    GgmlBatch::Vector
+                let batch = if rows.batch.is_vector() {
+                    rows.batch
                 } else {
                     GgmlBatch::for_rows(count)
                 };

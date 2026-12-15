@@ -150,7 +150,7 @@ impl super::GgmlBatch {
         positions: Option<&[usize]>,
     ) -> Result<Vec<f32>> {
         match self {
-            Self::Vector => attention_value::<32>(region, positions),
+            Self::Reference | Self::Vector => attention_value::<32>(region, positions),
             Self::Matrix | Self::Tiled => attention_value::<8>(region, positions),
         }
     }

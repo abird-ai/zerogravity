@@ -279,6 +279,17 @@ fn logical_expert_batches_survive_physical_tails() {
     for (i, row) in gate.chunks_exact_mut(64 * 4).enumerate() {
         row[..4].copy_from_slice(&(((i * 37 % 113) as f32 - 56.) / 1024.).to_le_bytes());
     }
+    // One 64-wide F32 row per authenticated window. Dense uses the
+    // full output width (4); an expert with the same bytes uses vec_dot.
+    let router = "blk.0.ffn_gate_inp.weight";
+    for name in [router, "blk.0.ffn_gate_up_exps.weight"] {
+        for (i, word) in retag(&mut shards[0], name, 0)[..64 * 4 * 4]
+            .chunks_exact_mut(4)
+            .enumerate()
+        {
+            word.copy_from_slice(&((((i * 31 + 7) % 127) as f32 - 63.) / 41.).to_le_bytes());
+        }
+    }
     let name = "blk.0.ffn_down_exps.weight";
     let down = retag(&mut shards[0], name, 12);
     for (row, block) in down[..4 * 64 * 144].chunks_exact_mut(144).enumerate() {
@@ -294,6 +305,18 @@ fn logical_expert_batches_survive_physical_tails() {
     // GGML Haswell mul_mat_id, 15 identical inputs routed 7/8.
     // Both physical slices are a single row of their respective expert.
     let x: [f32; 256] = std::array::from_fn(|i| ((i * 37 % 113) as f32 - 56.) / 57.);
+    let gate = source
+        .gguf_experts("blk.0.ffn_gate_up_exps.weight")
+        .unwrap();
+    let xs = [&x[..64]];
+    let mut input = GgufInput::batch_with(source, &xs, GgmlBatch::Tiled, &cancel);
+    let dense = input
+        .project(&source.gguf_projection(router).unwrap())
+        .unwrap();
+    let routed = input.project(&gate.select(0).unwrap()).unwrap();
+    assert_eq!(dense[1].to_bits(), 0xbfb9c893);
+    assert_eq!(routed[1].to_bits(), 0xbfb9c895);
+    drop(gate);
     for (id, n, expected) in [(0, 7, 0xc2265f3a), (1, 8, 0xc2265f39)] {
         let y = GgufInput::batch_with(source, &[&x], GgmlBatch::for_rows(n), &cancel)
             .project(&experts.select(id).unwrap())

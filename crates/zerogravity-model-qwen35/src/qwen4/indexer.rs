@@ -197,7 +197,7 @@ impl IndexAttempt<'_> {
             self.failed = true;
             return Err(Error::Malformed("indexer hidden row".into()));
         }
-        let mut projected = self.project(hidden, GgmlBatch::Vector)?;
+        let mut projected = self.project(hidden, GgmlBatch::Reference)?;
         self.append(&mut projected, 0)
     }
 

@@ -1,7 +1,7 @@
 //! Direct GGUF blocks. Same integer groups and floating reduction as the
 //! portable source dots; no repack, widened weight cache or activation change.
 use super::{
-    AffineKBlock, LowKBlock, LowKExtra, Q8KBlock, Q8SmallBlock, QuantizedActivation,
+    AffineKBlock, GgmlBatch, LowKBlock, LowKExtra, Q8KBlock, Q8SmallBlock, QuantizedActivation,
     iq::{self, Correction, Grid},
     low_bit,
 };
@@ -188,8 +188,9 @@ pub(in crate::source) fn four_dot<'a>(
     kind: StoredTensorEncoding,
     rows: usize,
     packs: &'a [QuantizedActivation],
-    tiled_k: bool,
+    batch: GgmlBatch,
 ) -> Option<impl Fn(&[u8]) -> [f32; 4] + 'a> {
+    let tiled_k = batch == GgmlBatch::Tiled;
     use QuantizedActivation::{Big, Small};
     enum Columns<'a> {
         Short([&'a [Q8SmallBlock]; 4]),
@@ -213,7 +214,7 @@ pub(in crate::source) fn four_dot<'a>(
     {
         return None;
     }
-    let repacked = rows.is_multiple_of(8);
+    let repacked = batch == GgmlBatch::Reference && rows.is_multiple_of(8);
     // SAFETY: checked all three features before handing out the closure.
     Some(move |row: &[u8]| unsafe {
         match columns {
@@ -389,18 +390,26 @@ pub(super) fn dot_k(
     tiled: bool,
 ) -> f32 {
     match kind {
-        Quantized(Iq2Xxs) => grid(iq::Iq2Xxs, row, blocks),
-        Quantized(Iq2Xs) => grid(iq::Iq2Xs, row, blocks),
-        Quantized(Iq3Xxs) => grid(iq::Iq3Xxs, row, blocks),
-        Quantized(Iq1S) => grid(iq::Iq1S, row, blocks),
-        Quantized(Iq3S) => grid(iq::Iq3S, row, blocks),
-        Quantized(Iq2S) => grid(iq::Iq2S, row, blocks),
-        Quantized(Iq1M) => grid(iq::Iq1M, row, blocks),
-        Quantized(Iq4Xs) => iq4_xs(row, blocks),
+        Quantized(Iq2Xxs) => grid(iq::Iq2Xxs, row, blocks, tiled),
+        Quantized(Iq2Xs) => grid(iq::Iq2Xs, row, blocks, tiled),
+        Quantized(Iq3Xxs) => grid(iq::Iq3Xxs, row, blocks, tiled),
+        Quantized(Iq1S) => grid(iq::Iq1S, row, blocks, tiled),
+        Quantized(Iq3S) => grid(iq::Iq3S, row, blocks, tiled),
+        Quantized(Iq2S) => grid(iq::Iq2S, row, blocks, tiled),
+        Quantized(Iq1M) => grid(iq::Iq1M, row, blocks, tiled),
+        Quantized(Iq4Xs) => iq4_xs(row, blocks, tiled),
         Quantized(Tq1_0) => ternary::<54>(row, blocks),
         Quantized(Tq2_0) => ternary::<66>(row, blocks),
-        Quantized(Q2K) => low_k(row.as_chunks::<84>().0.iter().map(LowKBlock::q2), blocks),
-        Quantized(Q3K) => low_k(row.as_chunks::<110>().0.iter().map(LowKBlock::q3), blocks),
+        Quantized(Q2K) => low_k(
+            row.as_chunks::<84>().0.iter().map(LowKBlock::q2),
+            blocks,
+            tiled,
+        ),
+        Quantized(Q3K) => low_k(
+            row.as_chunks::<110>().0.iter().map(LowKBlock::q3),
+            blocks,
+            tiled,
+        ),
         Quantized(Q4K | Q5K | Q6K) => k_tile(kind, row, [blocks], tiled)[0],
         _ => unreachable!("validated Q8_K activation"),
     }
@@ -447,6 +456,16 @@ fn lookup_pairs<const GROUP16: bool>(qs: &[u8; 16], x: &[i8; 32], levels: &[i8; 
     let w = _mm256_shuffle_epi8(_mm256_broadcastsi128_si256(table), codes);
     // Put the sign on the weight (never -128). Pairs fit i16.
     _mm256_maddubs_epi16(_mm256_abs_epi8(input), _mm256_sign_epi8(w, input))
+}
+
+#[target_feature(enable = "avx2,fma,f16c")]
+pub(super) fn float_dot(
+    kind: zerogravity_core::encoding::ScalarDType,
+    row: &[u8],
+    input: &[f32],
+    batch: GgmlBatch,
+) -> f32 {
+    super::float::dot(kind, row, input, batch)
 }
 
 #[target_feature(enable = "avx2,fma,f16c")]
@@ -501,7 +520,8 @@ fn lookup4<const N: usize>(row: &[u8], blocks: &[Q8SmallBlock], levels: &[i8; 16
 }
 
 #[target_feature(enable = "avx2,fma,f16c")]
-fn iq4_xs(row: &[u8], blocks: &[Q8KBlock]) -> f32 {
+fn iq4_xs(row: &[u8], blocks: &[Q8KBlock], tiled: bool) -> f32 {
+    let mut out = 0.;
     let mut lanes = _mm256_setzero_ps();
     for (w, a) in row.as_chunks::<136>().0.iter().zip(blocks) {
         let mut dot = _mm256_setzero_si256();
@@ -521,14 +541,18 @@ fn iq4_xs(row: &[u8], blocks: &[Q8KBlock]) -> f32 {
                 ),
             );
         }
-        let scale = a.d * half(u16::from_le_bytes([w[0], w[1]]));
-        lanes = _mm256_fmadd_ps(_mm256_set1_ps(scale), _mm256_cvtepi32_ps(dot), lanes);
+        let d = half(u16::from_le_bytes([w[0], w[1]]));
+        if tiled {
+            out = (d * sum_i32(dot) as f32).mul_add(a.d, out);
+        } else {
+            lanes = _mm256_fmadd_ps(_mm256_set1_ps(a.d * d), _mm256_cvtepi32_ps(dot), lanes);
+        }
     }
-    sum8(lanes)
+    if tiled { out } else { sum8(lanes) }
 }
 
 #[target_feature(enable = "avx2,fma,f16c")]
-fn grid<const N: usize, G: Grid<N>>(_: G, row: &[u8], blocks: &[Q8KBlock]) -> f32 {
+fn grid<const N: usize, G: Grid<N>>(_: G, row: &[u8], blocks: &[Q8KBlock], tiled: bool) -> f32 {
     let mut lanes = _mm256_setzero_ps();
     let mut delta = _mm256_setzero_ps();
     let mut scalar = 0.;
@@ -569,7 +593,13 @@ fn grid<const N: usize, G: Grid<N>>(_: G, row: &[u8], blocks: &[Q8KBlock]) -> f3
                 }
             }
         }
-        let d = a.d * half(G::scale(w));
+        let scale = half(G::scale(w));
+        if tiled {
+            let block = super::grid_block::<N, G>(scale, sum_i32(dot), shift + sum_i32(shifts));
+            scalar = block.mul_add(a.d, scalar);
+            continue;
+        }
+        let d = a.d * scale;
         lanes = _mm256_fmadd_ps(_mm256_set1_ps(d), _mm256_cvtepi32_ps(dot), lanes);
         match G::CORRECTION {
             Correction::None => {}
@@ -578,6 +608,9 @@ fn grid<const N: usize, G: Grid<N>>(_: G, row: &[u8], blocks: &[Q8KBlock]) -> f3
                 delta = _mm256_fmadd_ps(_mm256_set1_ps(d), _mm256_cvtepi32_ps(shifts), delta)
             }
         }
+    }
+    if tiled {
+        return scalar;
     }
     match G::CORRECTION {
         Correction::None => sum8(lanes) * G::FACTOR,
@@ -651,19 +684,29 @@ fn ternary<const N: usize>(row: &[u8], blocks: &[Q8KBlock]) -> f32 {
 }
 
 #[target_feature(enable = "avx2,fma,f16c")]
-fn low_k<'a>(weights: impl Iterator<Item = LowKBlock<'a>>, blocks: &[Q8KBlock]) -> f32 {
+fn low_k<'a>(
+    weights: impl Iterator<Item = LowKBlock<'a>>,
+    blocks: &[Q8KBlock],
+    tiled: bool,
+) -> f32 {
+    let mut out = 0.;
     let mut lanes = _mm256_setzero_ps();
     for (w, a) in weights.zip(blocks) {
+        let mut minimum = None;
         let mut high = match w.extra {
             LowKExtra::Minima { d, mins } => {
                 // SAFETY: sixteen one-byte minimum factors, unaligned.
                 let m = unsafe { _mm_loadu_si128(mins.as_ptr().cast()) };
                 let offsets = _mm256_madd_epi16(sums(a), _mm256_cvtepu8_epi16(m));
-                lanes = _mm256_fmadd_ps(
-                    _mm256_set1_ps(-a.d * half(d)),
-                    _mm256_cvtepi32_ps(offsets),
-                    lanes,
-                );
+                if tiled {
+                    minimum = Some((half(d), sum_i32(offsets)));
+                } else {
+                    lanes = _mm256_fmadd_ps(
+                        _mm256_set1_ps(-a.d * half(d)),
+                        _mm256_cvtepi32_ps(offsets),
+                        lanes,
+                    );
+                }
                 None
             }
             LowKExtra::High(bits) => Some(load(bits)),
@@ -693,13 +736,18 @@ fn low_k<'a>(weights: impl Iterator<Item = LowKBlock<'a>>, blocks: &[Q8KBlock]) 
                 dot = _mm256_add_epi32(dot, _mm256_madd_epi16(pairs, factors));
             }
         }
-        lanes = _mm256_fmadd_ps(
-            _mm256_set1_ps(a.d * half(w.d)),
-            _mm256_cvtepi32_ps(dot),
-            lanes,
-        );
+        let d = half(w.d);
+        if tiled {
+            let mut block = d * sum_i32(dot) as f32;
+            if let Some((dm, offsets)) = minimum {
+                block = (-dm).mul_add(offsets as f32, block);
+            }
+            out = block.mul_add(a.d, out);
+        } else {
+            lanes = _mm256_fmadd_ps(_mm256_set1_ps(a.d * d), _mm256_cvtepi32_ps(dot), lanes);
+        }
     }
-    sum8(lanes)
+    if tiled { out } else { sum8(lanes) }
 }
 
 #[target_feature(enable = "avx2,fma,f16c")]

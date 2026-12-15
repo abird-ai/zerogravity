@@ -201,7 +201,7 @@ impl ResidualAttempt<'_, '_> {
         &mut self,
         mut attention: impl FnMut(usize, &[f32], &mut [f32]) -> Result<()>,
     ) -> Result<&[f32]> {
-        self.step_rows(1, 1, GgmlBatch::Vector, |i, _, input| {
+        self.step_rows(1, 1, GgmlBatch::Reference, |i, _, input| {
             let mut output = vec![f32::NAN; input.len()];
             attention(i, input, &mut output)?;
             Ok(output)
@@ -282,8 +282,8 @@ impl ResidualAttempt<'_, '_> {
             // Ordinary GGML generation crops after the last attention.
             // All recurrent and KV updates above still see every token.
             let mut ffn = rows;
-            let active = if batch != GgmlBatch::Vector && i + 1 == stack.layers.len() {
-                ffn.batch = GgmlBatch::Vector;
+            let active = if !batch.is_vector() && i + 1 == stack.layers.len() {
+                ffn.batch = batch.single();
                 let start = residual.len() - wide;
                 &mut residual[start..]
             } else {
@@ -292,7 +292,7 @@ impl ResidualAttempt<'_, '_> {
             layer.experts.apply(&ffn, c, &layer.ffn, active, tile)?;
         }
         let head_rows = Rows {
-            batch: GgmlBatch::Vector,
+            batch: batch.single(),
             ..rows
         };
         let (head, _) = stack

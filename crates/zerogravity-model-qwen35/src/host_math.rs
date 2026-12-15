@@ -1232,12 +1232,15 @@ impl super::forward::ForwardRows<HostMath<'_, '_, '_>> for Prompt<'_> {
         // GGML gathers the single requested output before the last FFN.
         // Earlier positions still contribute to all attention and GDN state.
         let batch = match role {
-            FfnGate(i) | FfnUp(i) | FfnDown(i) if i + 1 == model.layers.len() => GgmlBatch::Vector,
+            FfnGate(i) | FfnUp(i) | FfnDown(i) if i + 1 == model.layers.len() => {
+                math.batch.single()
+            }
             _ => math.batch,
         };
         let tensor = model.matrix_descriptor(role)?;
         if let [x] = input.as_slice()
             && !batch.uses_block_dot(tensor.kind)
+            && !batch.uses_matrix_dot(tensor.kind, tensor.rows)
         {
             return Ok(vec![math.project(tensor, x)?]);
         }
