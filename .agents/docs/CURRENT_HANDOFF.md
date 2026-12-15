@@ -2,7 +2,8 @@
 
 Updated: 15 December 2026 (Singapore). **Qwen4 logical GGML prefill**
 passed synthetic CPU replay. [Next: Qwen4-35B-A3B text](#next-qwen4-35b-a3b-text).
-Genuine weights and a cache destination require explicit approval.
+Q4 and native text assets approved for CPU qualification on **X2 only**
+after correctness checks. Q8 remains deferred.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -484,15 +485,18 @@ a relevant change.
    original native sidecar snapshot supplying both missing roles. Keep
    split closure, source pins and strict ordinary pulls. Do not substitute
    a compatibility tokenizer or an all-Auxiliary bundle.
-3. **Ask before downloading weights.** First choice: Unsloth `UD-Q4_K_XL`
-   (two parts, 36,239,364,384 bytes); `UD-Q8_K_XL` is a separate later
-   choice. [L5 preflight](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#q4-acquisition-preflight):
-   25.40 GiB free under the existing quota vs 33.75 GiB of weights.
-   Recheck disk and admission. Do not prune or change the existing cache.
+3. **Store other models exclusively on pvl-x2.** After correcting
+   reproducible failures, acquire only the approved Unsloth `UD-Q4_K_XL`
+   (two parts, 36,239,364,384 bytes) and original Qwen4 text assets
+   in a separate 40 GiB managed cache on X2. Recheck disk, policy and
+   CPU admission; [preflight](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#q4-acquisition-preflight)
+   is not a reservation. No Q8 or physical GPU runs. Do not alter
+   existing quotas. Qwen3.8-27B is on X2; its approved L5 copy and
+   interrupted pull were removed. All six retained L5 snapshots verified.
    Bind the two approved manifests via
    `qwen4::NativeTokenizer::from_snapshots`. Set the window source limit
    to the approved family size; keep the 4 GiB direct and 32 MiB operator limits.
-4. After approval, verify the actual tensor directories, scales and
+4. Verify the actual tensor directories, scales and
    native token IDs before exercising `TextSession` and `greedy_text`.
    Compare lookup history, expert routing, sparse selection, recurrent/KV
    state, logits and free continuations with an independent matched
@@ -559,12 +563,13 @@ kernel candidates.
 
 Canonical checkout: `/home/pvl/spaces/abird/src/zerogravity`.
 L5 alone authors source, docs, tests, runners and execution overlays.
-X2 AMD/ROCm only and A1 NVIDIA only execute/validate. Existing main
+X2 stores additional models and validates CPU or authorized AMD/ROCm
+work; A1 validates NVIDIA only. Existing main
 checkouts only; signed commits, explicit owned paths. Protect the
 user-authored root README, unrelated work/index, source inputs and
 other owners. No reset/clean/stash/history rewrite, new branches/
 worktrees, unauthorized push/deploy/tag, trust/privilege/host changes,
-new model downloads or other spend. Ordinary declared build dependency
+unapproved model downloads or other spend. Ordinary declared build dependency
 acquisition follows AGENTS.md, with standard configured trust.
 Transfer exact L5-authored bundles or owned overlays to execution hosts,
 not source edits or upstream push as transport.
@@ -598,8 +603,8 @@ Use this prompt; there is no separate dated next-agent document:
 > `/home/pvl/spaces/abird/src/zerogravity` on `pvl-l5`. Read AGENTS.md,
 > this handoff, the full plan, queue, baseline and owning TODO. Inspect
 > live Git status, index, jobs, source and tests. Continue section 4's
-> Qwen4 text work from logical GGML prefill, not a new tuning sweep.
-> Ask for acquisition approval before any new weights. Use shared native
+> Qwen4 text work from native sidecar selection, not a new tuning sweep.
+> Only the Q4 pair and original text assets are approved, on X2. Use shared native
 > execution and upstream kernels first. No subagents or physical device
 > runs without explicit permission. Preserve unrelated work, including
 > any pending `.gitignore` and HIP qualification `prepare.py` edits.

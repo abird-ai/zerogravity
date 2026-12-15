@@ -208,8 +208,9 @@ arithmetic, admitted buffers, queue and completion ownership.
   Split replay verified synthetically. No end-model comparison yet.
 - [ ] **Next new model: Qwen4-35B-A3B text.**
   Verify actual tensor layouts, token IDs and broader template behavior;
-  obtain authorization for new weights. Target [UD-Q4_K_XL, then UD-Q8_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
-  for same-file comparisons. Derive geometry, never alias Flash-Next:
+  after correctness checks, use the approved [UD-Q4_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
+  and original text assets on X2 only (CPU, separate 40 GiB cache).
+  Defer Q8. Derive geometry, never alias Flash-Next:
   40 layers (30 GDN, 10 sparse attention), 256 routed experts, top 8 plus
   shared expert. Account separately for the learned bigram/trigram table
   and optional MTP weights; 3B active is not the memory footprint.

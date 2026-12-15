@@ -171,9 +171,10 @@ recurrence and device holds remain in force.
 - [ ] [Qwen4 acquisition](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#q4-acquisition-preflight):
   verify selection of the original native sidecars as one supplier for
   split weights without a compatibility tokenizer. No download needed
-  for resolver coverage. Existing L5 cache lacks room for Q4.
+  for resolver coverage. After correctness fixes, use X2 exclusively:
+  approved Q4 pair + native assets, separate 40 GiB managed cache.
 - [ ] [Next model](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  verify genuine Qwen4 directories, state, continuations and fit after approval.
+  verify genuine Qwen4 directories, state, continuations and CPU fit on X2.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.

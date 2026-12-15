@@ -38,17 +38,20 @@ Only the Qwen3.5 comparisons used original model weights.
 
 ### Q4 acquisition preflight
 
-15 Dec 2026 · L5, read-only. Recheck at acquisition; no policy change.
+15 Dec 2026 · User approved both Q4 parts and original
+text assets **after correctness fixes**, separate 40 GiB managed cache
+on **pvl-x2** only. Recheck at acquisition; no policy change or Q8.
 
-- `doctor`: seven snapshots, 75,803,447,296 bytes charged, zero
-  reserved, 96 GiB persistent limit. **25.40 GiB** left vs **33.75 GiB**
-  for Q4 alone, before original files and publication overhead. The
-  [store](../../../../crates/zerogravity-artifacts/src/cache/store.rs)
-  refuses a different limit on an existing root. Prefer an explicitly
-  approved separate 40 GiB cache under the product's XDG cache directory.
-  About 87 GiB free on disk, 15–18 GiB available RAM during checks.
-  Neither is a reservation. No managed blob matched any listed part
-  length; no local HF Hub directory. Do not acquire both families together.
+- X2: 1.2 TiB free on /home, 30 GiB RAM (10–14 GiB available),
+  existing 96 GiB root, no separate Q4 root yet. Use bounded CPU
+  windows, not simultaneous full-model loads. X2 stores other models;
+  L5 authors the code and retains smaller local controls.
+- L5: Qwen3.8-27B exceeded host RAM. Verified the X2 manifest and
+  all 31 payloads by SHA-256 before the user-approved L5 cleanup.
+  Released the exact reference and discarded its interrupted pull
+  under exclusive locks. Managed reclamation retained five shared
+  blobs. All six remaining snapshots verified. Charge fell 70.60 →
+  17.84 GiB, no quota change. Do not refill L5 with other models.
 - The [component resolver](../../../../crates/zerogravity-artifacts/src/acquisition/components.rs)
   expects separate config and `tokenizer.json` suppliers for missing
   sidecars. The [native pair](#paired-cache-snapshots) uses **one**

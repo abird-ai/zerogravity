@@ -242,7 +242,9 @@ keep one Qwen4 transaction across authenticated lookup windows.
 reuse projection windows and group expert work within that transaction.
 [Logical GGML prefill](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#logical-ggml-prefill)
 uses per-expert route counts across tiles and absolute sparse KV lanes.
-Genuine Qwen4 checkpoints still need approval.
+After numerical fixes and native supplier checks, qualify the approved
+Qwen4 UD-Q4_K_XL and original text assets on X2 only (separate 40 GiB
+managed cache, CPU). Q8 remains deferred.
 Do not wait on the full format list. No automatic lossy conversion.
 The separate BF16 campaign remains parked.
 [Optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).
