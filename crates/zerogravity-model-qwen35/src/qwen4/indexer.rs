@@ -12,7 +12,7 @@ use zerogravity_artifacts::{
     codecs::dequantize,
     source_weights::{VerifiedProjection, WindowWorkspace},
 };
-use zerogravity_cpu::ops::top_k_mask;
+use zerogravity_cpu::ops::{source_dot_f32, top_k_mask};
 
 /// Compressed keys are append-only. The unfinished group has two sums:
 /// the accepted prefix and the current private attempt.
@@ -376,7 +376,7 @@ impl Groups {
             // rescale of the final sum (or separate mul and add).
             *score = 0.;
             for head in query.chunks_exact(g.width) {
-                let dot = crate::source_dot_f32(head, k)?;
+                let dot = source_dot_f32(head, k)?;
                 if !dot.is_finite() {
                     return Err(Error::Malformed("nonfinite QSA dot".into()));
                 }

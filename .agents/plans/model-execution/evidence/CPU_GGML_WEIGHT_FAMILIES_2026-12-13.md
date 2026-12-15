@@ -341,6 +341,43 @@ visible IDs, tuned / llama.cpp.
   `scripts/check.sh` rerun passed all 13 phases. No new physical GPU
   or hosted CI qualification.
 
+## CPU grouped attention
+
+15 Dec, L5. Same [engineering prompts](#tuned-cpu-comparison), original
+Qwen3.5 0.8B GGUFs and four CPU threads. ReferenceV1 vs `2b09ef42`,
+fresh sessions after a separate five-token warmup. Seconds for one
+prefill transaction through first logits; load, tokenization, snapshot
+and serialization outside the timer. Two runs per build and cell.
+
+| Input IDs | Original | Before → after | After → before | Less time |
+|---:|---|---:|---:|---:|
+| 1,029 | Q4_K_M | 14.664 → 9.948 | 10.047 → 13.653 | 26–32% |
+| 1,029 | Q8_0 | 16.139 → 12.308 | 12.459 → 16.086 | 23–24% |
+| 2,053 | Q4_K_M | 43.950 → 24.705 | 24.959 → 38.975 | 36–44% |
+| 2,053 | Q8_0 | 44.814 → 28.793 | 29.492 → 43.707 | 33–36% |
+
+- All prompt IDs, 248,320 final F32 logits and all 42 state domains
+  (11,372,544 / 17,664,000 words) matched bitwise per cell in both
+  orders. Combined change, not individual kernel timings. No new
+  llama.cpp, decode, serving or GPU run; prior default divergence stands.
+- Separate process-wide `cycles:u` samples: QK validation alone was
+  8.83% on 1K Q8_0 and 20.15% on 2K Q4_K_M. The default path checked
+  immutable keys three times and values twice. Local QK and PV now
+  validate each input once and check outputs separately. External
+  completions still check both. Finite checks use vectorizable folds.
+- [Shared CPU attention](../../../../crates/zerogravity-cpu/src/ops/attention.rs)
+  reuses blocks of 16 keys across grouped queries with one SIMD dispatch
+  per QK region. PV processes up to 64 adjacent channels per slab
+  (8 KiB of sums). Same Haswell dot tree, separate scale, ordered
+  softmax, 32-lane PV reduction and caller padding. No KV transpose.
+- Afterward on 2K Q4_K_M, packed K projections accounted for 54.11%
+  of sampled cycles, PV 8.21%, GDN step 7.11% and QK dots 4.71%.
+  CPU cycle shares across threads are not wall-time fractions.
+- Isolated rustfmt, strict Clippy and 124 focused release tests passed,
+  including scalar tails and signed zeros, synthetic Qwen4, real
+  prefill chunking, provider fault rollback and replay. The last full
+  workspace sweep predates this change.
+
 ## ReferenceV1 control and speed
 
 Release, four Rayon threads, A/B/B/A portable vs selected Rust.

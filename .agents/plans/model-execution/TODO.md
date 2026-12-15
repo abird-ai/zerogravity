@@ -148,6 +148,9 @@ recurrence and device holds remain in force.
   Qwen4 reuses authenticated windows across positions and groups
   selected experts. Synthetic 32 + 2 replay matched serial logits;
   bad-plane rollback and retry passed.
+- [x] [Grouped CPU attention](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-grouped-attention):
+  both originals took 23–44% less time to prefill at 1K/2K, with
+  bit-identical final logits and all 42 state domains in both orders.
 - [ ] [Next model](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
   verify genuine Qwen4 directories, state, continuations and fit after approval.
 

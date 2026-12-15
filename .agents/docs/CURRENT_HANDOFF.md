@@ -247,8 +247,12 @@ than earlier Rust samples but still 3.76–5.11× as long as llama.cpp.
 Default outputs differed on both files. At 1K, diagnostic Log1p matched
 serial llama.cpp on all 176 decisions and full logit vectors.
 All 13 isolated workspace phases passed on `64cb899d`.
-Next: profile 1K/2K prefill on the original Qwen3.5 GGUFs and target
-the measured CPU bottleneck. Check causal attention and KV traffic.
+[Grouped CPU attention](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-grouped-attention):
+single-pass KV validation and tiled QK/PV reduced 1K/2K prefill
+time by 23–44% vs `2b09ef42` in both orders. Rust logits and state
+matched bitwise. No new llama.cpp or decode comparison.
+Next: target packed CPU projections on the original GGUFs. K tiles
+used 54% of sampled CPU cycles at 2K on Q4_K_M; check wall time.
 Genuine Qwen4 weights still require approval; no product route.
 Finish Qwen4 before Flash-Next.
 The unrelated kernel campaign stays parked.

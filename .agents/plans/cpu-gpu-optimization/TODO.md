@@ -186,8 +186,11 @@ arithmetic, admitted buffers, queue and completion ownership.
 - [x] [Split prompt batches](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-prompt-batches):
   grouped CPU dispatch by selected expert with ranked accumulation.
   Fewer window visits on synthetic replay, not a latency claim.
-- [ ] Profile remaining 1K/2K CPU prefill cost on both originals.
-  Target measured hot paths, including causal attention and KV reads.
+- [x] [Grouped CPU attention](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-grouped-attention):
+  scan each immutable KV input once per local call, share QK blocks
+  across heads and widen PV. Both orders faster on both original GGUFs.
+- [ ] Target packed CPU projection cost at 1K/2K. K tiles accounted
+  for 54% of sampled CPU cycles on 2K Q4_K_M, not 54% of wall time.
 - [ ] **Next new model: Qwen4-35B-A3B text.**
   Verify actual tensor layouts, token IDs and broader template behavior;
   obtain authorization for new weights. Target [UD-Q4_K_XL, then UD-Q8_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)

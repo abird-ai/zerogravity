@@ -133,7 +133,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | [GGUF · direct FP32 QK and PV][direct] | ● | — | — | — |
 | [GGUF · AVX2/FMA value reduction over KV slabs][cpu-pv] | — | — | — | ◕ |
 | [GGUF · ordered FP32 softmax and causal masking][ordered] | ◕ | — | — | [◑][cpu-mv] |
-| Grouped heads · compact KV, ordered scores / PV | ◕ | ◑ | — | — |
+| Grouped heads · compact KV, ordered scores / PV | ◕ | ◑ | — | [◕][cpu-grouped] |
 | [Qwen4 sparse indexer][qsa] · grouped keys and causal selection | — | — | — | ◑† |
 | [Qwen4 attention][walk] · selected KV, grouped heads and sigmoid gate | — | — | — | ◑† |
 | Direct paged attention · no dense history rebuild | ◑ | ◔ | — | — |
@@ -220,7 +220,9 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | [ROCm Q8_0][native] · 1,120 projections | 59.23 → 50.35 ms | Same test; excludes activation work |
 | [CUDA BF16][warploads] · 0.8B, 1,022+3 | 300.55 → 296.53 ms | Time to first token, warp loads |
 | [CPU Q4_K_M][cpu] · 0.8B | 263.41 → 85.25 ms | Median short forward, SIMD |
-| [CPU Q4_K_M][cpu-medium] · 0.8B, 2,053 inputs | 84.07 → 35.98 s | Direct prefill through first logits, separate runs; llama.cpp 7.05 s |
+| [CPU Q4_K_M][cpu-grouped] · 0.8B, 2,053 inputs | 38.97–43.95 → 24.71–24.96 s | Grouped attention and validation, direct prefill in both orders |
+| [CPU Q8_0][cpu-grouped] · 0.8B, 2,053 inputs | 43.71–44.81 → 28.79–29.49 s | Same comparison; exact Rust logits and state on both files |
+| [CPU Q4_K_M][cpu-medium] · 0.8B, 2,053 inputs | 84.07 → 35.98 s | Earlier direct prefill through first logits, separate runs; llama.cpp 7.05 s |
 | [CPU Q8_0][cpu-medium] · 0.8B, 2,053 inputs | 105.36 → 40.75 s | Same protocol; llama.cpp 8.65 s. Default outputs differed on both files |
 
 [Workload comparisons][baseline] include losses. Do not compare different rows
@@ -270,6 +272,7 @@ link measurements before raising a rating. Group specializations by operation.
 [pack]: ../crates/zerogravity-gpu/src/quantization/activation_fused.rs
 [rows]: ../crates/zerogravity-gpu/src/hip/packed_rows.hip
 [cpu-pv]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-values
+[cpu-grouped]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-grouped-attention
 [cpu-medium]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#tuned-cpu-comparison
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-source-gdn
 [cpu-batch]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-prompt-batches

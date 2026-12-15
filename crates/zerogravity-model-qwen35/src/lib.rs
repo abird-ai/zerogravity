@@ -18,11 +18,12 @@ use crate::session_root::{RootAttempt, RootBinding, SessionAuthority};
 use zerogravity_artifacts::SourceWeights;
 pub use zerogravity_artifacts::artifact;
 #[cfg(feature = "cpu")]
-use zerogravity_cpu::ops::{
-    gdn_conv_step, ggml_source_exp_sum, ggml_source_silu_in_place, source_dot_f32,
-};
+use zerogravity_cpu::ops::{gdn_conv_step, ggml_source_silu_in_place};
 #[cfg(feature = "cpu")]
-pub use zerogravity_cpu::ops::{source_attention_value, source_gdn_recurrent_step};
+pub use zerogravity_cpu::ops::{
+    source_attention_qk, source_attention_softmax, source_attention_value,
+    source_gdn_recurrent_step,
+};
 pub mod config;
 #[cfg(all(feature = "source-binding", target_os = "linux"))]
 pub mod plan;
@@ -911,8 +912,8 @@ impl QwenDenseCpu {
     }
 
     fn binary_region(&self, r: BinaryRegion<'_>) -> Result<Vec<f32>> {
-        r.validate()?;
         if let Some(kernel) = &self.kernel {
+            r.validate()?;
             match kernel.try_binary(r)? {
                 RegionExecution::Completed(values) => {
                     r.validate_completed(&values)?;
@@ -939,33 +940,25 @@ impl QwenDenseCpu {
         &self,
         r: AttentionSoftmaxRegion<'_>,
     ) -> Result<AttentionSoftmaxCompleted> {
-        r.validate()?;
-        let outcome = match &self.kernel {
-            Some(k) => k.try_attention_softmax(r)?,
-            None => AttentionSoftmaxExecution::Unsupported,
-        };
-        match outcome {
-            AttentionSoftmaxExecution::Unsupported => source_attention_softmax(r),
-            AttentionSoftmaxExecution::Completed(ready) => {
+        if let Some(kernel) = &self.kernel {
+            r.validate()?;
+            if let AttentionSoftmaxExecution::Completed(ready) = kernel.try_attention_softmax(r)? {
                 ready.validate(r)?;
-                Ok(ready)
+                return Ok(ready);
             }
         }
+        source_attention_softmax(r)
     }
 
     fn attention_qk_region(&self, region: AttentionQkRegion<'_>) -> Result<AttentionQkCompleted> {
-        region.validate()?;
-        let ready = match &self.kernel {
-            Some(k) => k.try_attention_qk(region)?,
-            None => AttentionQkExecution::Unsupported,
-        };
-        match ready {
-            AttentionQkExecution::Unsupported => source_attention_qk(region),
-            AttentionQkExecution::Completed(values) => {
-                values.validate(region)?;
-                Ok(values)
+        if let Some(kernel) = &self.kernel {
+            region.validate()?;
+            if let AttentionQkExecution::Completed(ready) = kernel.try_attention_qk(region)? {
+                ready.validate(region)?;
+                return Ok(ready);
             }
         }
+        source_attention_qk(region)
     }
 
     fn rope_kv_region(&self, region: RopeKvRegion<'_>) -> Result<RopeKvCompleted> {
@@ -1026,8 +1019,8 @@ impl QwenDenseCpu {
             input,
             multiplier,
         };
-        region.validate()?;
         if let Some(kernel) = &self.kernel {
+            region.validate()?;
             match kernel.try_silu(region)? {
                 RegionExecution::Completed(values) => {
                     if values.len() != input.len() || !values.iter().all(|v| v.is_finite()) {
@@ -1512,53 +1505,6 @@ fn softmax_source_padded(scores: &[f32]) -> Result<Vec<f32>> {
         *value *= inv;
     }
     Ok(result)
-}
-
-/// Original source padded softmax, returning complete auditable intermediates.
-#[cfg(feature = "cpu")]
-pub fn source_attention_softmax(
-    r: AttentionSoftmaxRegion<'_>,
-) -> Result<AttentionSoftmaxCompleted> {
-    r.validate()?;
-    let mut ready = AttentionSoftmaxCompleted {
-        exponentials: Vec::with_capacity(r.scores.len()),
-        probabilities: Vec::with_capacity(r.scores.len()),
-        sums: Vec::with_capacity(r.heads),
-        reciprocals: Vec::with_capacity(r.heads),
-        inverse: Vec::with_capacity(r.heads),
-    };
-    for row in r.scores.chunks_exact(r.width) {
-        let begin = ready.exponentials.len();
-        let sum = ggml_source_exp_sum::<true>(row, &mut ready.exponentials);
-        let reciprocal = 1.0f64 / sum;
-        let inv = reciprocal as f32;
-        ready.sums.push(sum);
-        ready.reciprocals.push(reciprocal);
-        ready.inverse.push(inv);
-        ready
-            .probabilities
-            .extend(ready.exponentials[begin..].iter().map(|e| e * inv));
-    }
-    ready.validate(r)?;
-    Ok(ready)
-}
-
-/// Original source attention dot tree and separately rounded source scale.
-#[cfg(feature = "cpu")]
-pub fn source_attention_qk(region: AttentionQkRegion<'_>) -> Result<AttentionQkCompleted> {
-    region.validate()?;
-    let mut dots = Vec::with_capacity(region.query_heads * region.keys.len());
-    let group = region.query_heads / region.kv_heads;
-    for (h, q) in region.query.chunks_exact(region.head_width).enumerate() {
-        let start = (h / group) * region.head_width;
-        for key in region.keys {
-            dots.push(source_dot_f32(q, &key[start..start + region.head_width])?);
-        }
-    }
-    let scores = dots.iter().map(|dot| dot * region.scale).collect();
-    let ready = AttentionQkCompleted { dots, scores };
-    ready.validate(region)?;
-    Ok(ready)
 }
 
 /// Qwen Gated DeltaNet Q/K L2 normalization uses two GGML source ops:
