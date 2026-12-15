@@ -5,6 +5,7 @@ use super::{
     batch::{PackedBatch, compatible},
     checked_row_bytes, project_into, source_reference_projection,
 };
+use crate::ops::GgmlBatch;
 use std::sync::atomic::{AtomicBool, Ordering};
 use zerogravity_artifacts::source_weights::{
     TensorWindow, VerifiedMatrix, VerifiedProjection, VerifiedTensorSource,
@@ -23,6 +24,7 @@ enum InputRows<'a> {
     One(&'a [f32], Option<(ActivationEncoding, QuantizedActivation)>),
     Many(
         &'a [&'a [f32]],
+        GgmlBatch,
         Option<(ActivationEncoding, Vec<QuantizedActivation>)>,
     ),
 }
@@ -46,10 +48,21 @@ impl<'a> GgufInput<'a> {
         inputs: &'a [&'a [f32]],
         cancelled: &'a AtomicBool,
     ) -> Self {
+        Self::batch_with(source, inputs, GgmlBatch::Vector, cancelled)
+    }
+
+    /// A physical slice of one logical matmul. Even a one-row tail
+    /// can require the block reduction of the complete operation.
+    pub fn batch_with(
+        source: &'a VerifiedTensorSource,
+        inputs: &'a [&'a [f32]],
+        reduction: GgmlBatch,
+        cancelled: &'a AtomicBool,
+    ) -> Self {
         Self {
             source,
             cancelled,
-            rows: InputRows::Many(inputs, None),
+            rows: InputRows::Many(inputs, reduction, None),
         }
     }
 
@@ -94,7 +107,7 @@ impl<'a> GgufInput<'a> {
                 )?;
                 Ok(result)
             }
-            InputRows::Many(inputs, slot) => {
+            InputRows::Many(inputs, reduction, slot) => {
                 let batch = PackedBatch::prepare(inputs, encoding, width, count, slot)?;
                 let mut result = vec![0.; inputs.len() * count];
                 visit_windows(
@@ -104,12 +117,7 @@ impl<'a> GgufInput<'a> {
                     rows,
                     cancelled,
                     |matrix, scale, start| {
-                        batch.project_into(
-                            matrix,
-                            scale,
-                            &mut result[start..],
-                            crate::ops::GgmlBatch::Vector,
-                        )
+                        batch.project_into(matrix, scale, &mut result[start..], *reduction)
                     },
                 )?;
                 Ok(result)

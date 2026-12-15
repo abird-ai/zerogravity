@@ -9,7 +9,10 @@ pub mod encoder;
 mod experts;
 mod gdn;
 mod source_f32;
-pub use attention::{source_attention_qk, source_attention_softmax, source_attention_value};
+pub use attention::{
+    source_attention_qk, source_attention_softmax, source_attention_softmax_at,
+    source_attention_value,
+};
 pub use experts::grouped_experts;
 pub use gdn::{
     GdnRecurrentHeads, gdn_conv_step, gdn_conv_step as causal_conv4_step, source_gdn_recurrent_step,
@@ -30,6 +33,9 @@ pub enum GgmlBatch {
 }
 
 impl GgmlBatch {
+    /// Default logical extent used by llama.cpp, not a worker tile size.
+    pub const MICROBATCH_ROWS: usize = 512;
+
     pub fn for_rows(rows: usize) -> Self {
         match rows {
             0 | 1 => Self::Vector,
@@ -411,6 +417,10 @@ fn source_exp<const NORMAL: bool>(x: f32) -> f32 {
     }
 }
 
+fn exp_sum8(e: [f32; 8]) -> f64 {
+    f64::from(((e[0] + e[4]) + (e[2] + e[6])) + ((e[1] + e[5]) + (e[3] + e[7])))
+}
+
 /// Append exp(row - max) and return its GGML Haswell softmax denominator.
 /// The caller validates the input row. Mask-padded attention completes
 /// the final vector with zeros; an unpadded router has a scalar expf tail.
@@ -444,8 +454,7 @@ pub fn ggml_source_exp_sum<const PADDED: bool>(row: &[f32], out: &mut Vec<f32>) 
         };
         #[cfg(not(target_arch = "x86_64"))]
         let e = scalar();
-        let partial = ((e[0] + e[4]) + (e[2] + e[6])) + ((e[1] + e[5]) + (e[3] + e[7]));
-        sum += f64::from(partial);
+        sum += exp_sum8(e);
         out.extend_from_slice(&e[..block.len()]);
     }
     sum

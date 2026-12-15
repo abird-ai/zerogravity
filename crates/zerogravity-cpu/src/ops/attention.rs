@@ -55,6 +55,45 @@ fn qk(r: AttentionQkRegion<'_>, dot: impl Fn(&[f32], &[f32]) -> f32) -> Attentio
 pub fn source_attention_softmax(
     r: AttentionSoftmaxRegion<'_>,
 ) -> Result<AttentionSoftmaxCompleted> {
+    softmax(r, super::ggml_source_exp_sum::<true>)
+}
+
+/// Missing scores contribute zero in their original eight-lane group.
+/// Do not shift later scores or allocate for the full history.
+pub fn source_attention_softmax_at(
+    r: AttentionSoftmaxRegion<'_>,
+    positions: &[usize],
+) -> Result<AttentionSoftmaxCompleted> {
+    check_positions(positions, r.width)?;
+    softmax(r, |row, out| {
+        let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let mut sum = 0.;
+        let mut scores = row.iter();
+        for group in positions.chunk_by(|a, b| a / 8 == b / 8) {
+            let mut lanes = [0.; 8];
+            for &p in group {
+                let e =
+                    super::ggml_source_exp(*scores.next().expect("validated score count") - max);
+                lanes[p % 8] = e;
+                out.push(e);
+            }
+            sum += super::exp_sum8(lanes);
+        }
+        sum
+    })
+}
+
+fn check_positions(positions: &[usize], width: usize) -> Result<()> {
+    super::check(
+        positions.len() == width && positions.windows(2).all(|p| p[0] < p[1]),
+        "attention positions must be strictly increasing and match selected columns",
+    )
+}
+
+fn softmax(
+    r: AttentionSoftmaxRegion<'_>,
+    exp_sum: impl Fn(&[f32], &mut Vec<f32>) -> f64,
+) -> Result<AttentionSoftmaxCompleted> {
     r.validate()?;
     let mut ready = AttentionSoftmaxCompleted {
         exponentials: Vec::with_capacity(r.scores.len()),
@@ -65,7 +104,7 @@ pub fn source_attention_softmax(
     };
     for row in r.scores.chunks_exact(r.width) {
         let begin = ready.exponentials.len();
-        let sum = super::ggml_source_exp_sum::<true>(row, &mut ready.exponentials);
+        let sum = exp_sum(row, &mut ready.exponentials);
         let reciprocal = 1.0f64 / sum;
         let inv = reciprocal as f32;
         ready.sums.push(sum);
@@ -88,14 +127,39 @@ pub fn source_attention_value(region: AttentionValueRegion<'_>) -> Result<Vec<f3
 impl super::GgmlBatch {
     /// llamafile SGEMM uses one FMA register per result; vec_dot uses four.
     pub fn attention_value(self, region: AttentionValueRegion<'_>) -> Result<Vec<f32>> {
+        self.values(region, None)
+    }
+
+    /// Preserve dense-mask lanes while borrowing only selected KV slabs.
+    pub fn attention_value_at(
+        self,
+        region: AttentionValueRegion<'_>,
+        positions: &[usize],
+    ) -> Result<Vec<f32>> {
+        check_positions(positions, region.values.len())?;
+        super::check(
+            positions.last().is_some_and(|&p| p < region.padded_tokens),
+            "selected KV outside attention extent",
+        )?;
+        self.values(region, Some(positions))
+    }
+
+    fn values(
+        self,
+        region: AttentionValueRegion<'_>,
+        positions: Option<&[usize]>,
+    ) -> Result<Vec<f32>> {
         match self {
-            Self::Vector => attention_value::<32>(region),
-            Self::Matrix | Self::Tiled => attention_value::<8>(region),
+            Self::Vector => attention_value::<32>(region, positions),
+            Self::Matrix | Self::Tiled => attention_value::<8>(region, positions),
         }
     }
 }
 
-fn attention_value<const LANES: usize>(region: AttentionValueRegion<'_>) -> Result<Vec<f32>> {
+fn attention_value<const LANES: usize>(
+    region: AttentionValueRegion<'_>,
+    positions: Option<&[usize]>,
+) -> Result<Vec<f32>> {
     region.compute(|r| {
         #[cfg(target_arch = "x86_64")]
         if r.head_width >= 16 && source_f32::avx2_available() {
@@ -103,13 +167,13 @@ fn attention_value<const LANES: usize>(region: AttentionValueRegion<'_>) -> Resu
             // Read more of each slab per visit, keeping the sums in L1.
             return unsafe {
                 if r.head_width >= 64 && r.head_width % 64 < 16 {
-                    values_avx2::<64, LANES>(r)
+                    values_avx2::<64, LANES>(r, positions)
                 } else {
-                    values_avx2::<16, LANES>(r)
+                    values_avx2::<16, LANES>(r, positions)
                 }
             };
         }
-        values::<1, LANES>(r, scalar)
+        values::<1, LANES>(r, positions, scalar)
     })
 }
 
@@ -120,9 +184,12 @@ fn scalar(sum: &mut [f32; 1], value: &[f32; 1], probability: f32) {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
-fn values_avx2<const C: usize, const LANES: usize>(region: AttentionValueRegion<'_>) -> Vec<f32> {
+fn values_avx2<const C: usize, const LANES: usize>(
+    region: AttentionValueRegion<'_>,
+    positions: Option<&[usize]>,
+) -> Vec<f32> {
     use std::arch::x86_64::*;
-    values::<C, LANES>(region, |sums, row, probability| {
+    values::<C, LANES>(region, positions, |sums, row, probability| {
         let weight = _mm256_set1_ps(probability);
         for (sum, x) in sums
             .as_chunks_mut::<8>()
@@ -144,6 +211,7 @@ fn values_avx2<const C: usize, const LANES: usize>(region: AttentionValueRegion<
 #[inline(always)]
 fn values<const C: usize, const LANES: usize>(
     r: AttentionValueRegion<'_>,
+    positions: Option<&[usize]>,
     update: impl Fn(&mut [f32; C], &[f32; C], f32),
 ) -> Vec<f32> {
     let mut output = vec![0.0; r.query_heads * r.head_width];
@@ -157,11 +225,11 @@ fn values<const C: usize, const LANES: usize>(
         let mut start = (h / group) * r.head_width;
         let (tiles, tail) = out.as_chunks_mut::<C>();
         for tile in tiles {
-            *tile = value_tile::<C, LANES>(r, probabilities, start, &update);
+            *tile = value_tile::<C, LANES>(r, positions, probabilities, start, &update);
             start += C;
         }
         for value in tail {
-            *value = value_tile::<1, LANES>(r, probabilities, start, scalar)[0];
+            *value = value_tile::<1, LANES>(r, positions, probabilities, start, scalar)[0];
             start += 1;
         }
     }
@@ -172,6 +240,7 @@ fn values<const C: usize, const LANES: usize>(
 #[inline(always)]
 fn value_tile<const C: usize, const LANES: usize>(
     r: AttentionValueRegion<'_>,
+    positions: Option<&[usize]>,
     probabilities: &[f32],
     start: usize,
     update: impl Fn(&mut [f32; C], &[f32; C], f32),
@@ -179,10 +248,12 @@ fn value_tile<const C: usize, const LANES: usize>(
     let mut sums = [[0.0; C]; LANES];
     for (p, (slab, &probability)) in r.values.iter().zip(probabilities).enumerate() {
         let row = slab[start..].first_chunk::<C>().expect("validated KV slab");
-        update(&mut sums[p % LANES], row, probability);
+        let lane = positions.map_or(p, |indices| indices[p]) % LANES;
+        update(&mut sums[lane], row, probability);
     }
-    // Canonical +0 × +0 changes a -0 accumulator. Padding is not stored KV.
-    for p in r.values.len()..r.padded_tokens {
+    // Canonical +0 × +0 changes a -0 accumulator. One round suffices.
+    let end = positions.map_or(r.values.len(), |p| p[p.len() - 1] + 1);
+    for p in end..r.padded_tokens.min(end.saturating_add(LANES)) {
         update(&mut sums[p % LANES], &[0.0; C], 0.0);
     }
     source_f32::reduce(&mut sums)
@@ -193,6 +264,65 @@ mod tests {
     use super::*;
     use crate::accelerator::SourceIdentity;
     use std::sync::Arc;
+
+    #[test]
+    fn selected_attention_retains_masked_ggml_lanes() {
+        use crate::ops::GgmlBatch;
+        // GGML Haswell soft_max_ext and mul_mat on 64 cells, all other
+        // cells masked with -inf. One query vs two identical queries.
+        let positions: Vec<usize> = (0..4).chain(8..16).chain(36..45).collect();
+        let scores: Vec<_> = positions
+            .iter()
+            .map(|&p| ((p * 31 % 43) as f32 - 21.) / 17.)
+            .collect();
+        let values: Vec<Arc<[f32]>> = positions
+            .iter()
+            .map(|&p| {
+                (0..16)
+                    .map(|j| ((p * 17 + j * 27) % 113) as f32 - 56.)
+                    .map(|x| x / 57.)
+                    .collect()
+            })
+            .collect();
+        let softmax = AttentionSoftmaxRegion {
+            source_identity: SourceIdentity::unbound(),
+            operation: "masked scores",
+            scores: &scores,
+            heads: 1,
+            width: scores.len(),
+        };
+        let weights = source_attention_softmax_at(softmax, &positions).unwrap();
+        assert_eq!(weights.probabilities[0].to_bits(), 0x3c2f0e97);
+        let pv = AttentionValueRegion {
+            source_identity: softmax.source_identity,
+            operation: "masked PV",
+            probabilities: &weights.probabilities,
+            values: &values,
+            head_width: 16,
+            query_heads: 1,
+            kv_heads: 1,
+            padded_tokens: 64,
+        };
+        for (batch, first, last) in [
+            (GgmlBatch::Vector, 0xbe2e4c91, 0xbd6fc574),
+            (GgmlBatch::Matrix, 0xbe2e4c90, 0xbd6fc573),
+        ] {
+            let y = batch.attention_value_at(pv, &positions).unwrap();
+            assert_eq!((y[0].to_bits(), y[15].to_bits()), (first, last));
+        }
+        assert!(source_attention_softmax_at(softmax, &positions[1..]).is_err());
+        assert!(
+            GgmlBatch::Vector
+                .attention_value_at(
+                    AttentionValueRegion {
+                        padded_tokens: 32,
+                        ..pv
+                    },
+                    &positions
+                )
+                .is_err()
+        );
+    }
 
     #[test]
     fn grouped_attention_matches_scalar_across_block_and_padding_tails() {
@@ -241,7 +371,7 @@ mod tests {
                 padded_tokens: padded,
             };
             let actual = source_attention_value(r).unwrap();
-            let expected = values::<1, 32>(r, scalar);
+            let expected = values::<1, 32>(r, None, scalar);
             assert!(
                 actual
                     .iter()
@@ -249,7 +379,7 @@ mod tests {
                     .all(|(a, b)| a.to_bits() == b.to_bits())
             );
             let matrix = crate::ops::GgmlBatch::Matrix.attention_value(r).unwrap();
-            assert_eq!(matrix, values::<1, 8>(r, scalar));
+            assert_eq!(matrix, values::<1, 8>(r, None, scalar));
             assert_ne!(matrix, actual);
             if tokens == 32 {
                 assert_eq!(
