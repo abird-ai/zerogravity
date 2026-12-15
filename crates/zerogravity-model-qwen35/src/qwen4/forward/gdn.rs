@@ -32,12 +32,7 @@ impl Pair {
     }
 
     fn project(&self, input: &mut GgufInput<'_>) -> Result<(Vec<f32>, Vec<f32>)> {
-        let mut first = input.project(&self.first)?;
-        let second = match &self.second {
-            Some(weight) => input.project(weight)?,
-            None => first.split_off(self.split),
-        };
-        Ok((first, second))
+        input.project_pair(&self.first, self.second.as_ref(), self.split)
     }
 }
 
@@ -119,56 +114,70 @@ impl Gdn {
         let d = self.gamma.len();
         let keys = c.linear_num_key_heads as usize;
         let heads = self.a.len();
-        let mut hidden = rows.input(input);
-        let (raw, z) = self.qkv_gate.project(&mut hidden)?;
-        let (history, state) = self.draft.split_at_mut(3 * raw.len());
-        let mut mixed = vec![0.; raw.len()];
-        gdn_conv_step(&raw, &self.taps, history, &mut mixed)?;
-        ggml_source_silu_in_place(&mut mixed);
-        let (qk, v) = mixed.split_at(2 * d * keys);
+        let ((raw, mut z), (beta, alpha)) =
+            rows.with_input(input, c.hidden_size as usize, |hidden| {
+                Ok((
+                    self.qkv_gate.project(hidden)?,
+                    self.beta_alpha.project(hidden)?,
+                ))
+            })?;
+        let (channels, inner) = c.linear_widths();
+        let channels = channels as usize;
+        let (history, state) = self.draft.split_at_mut(3 * channels);
+        let mut mixed = vec![0.; channels];
         let scale = (d as f32).sqrt().recip();
-        let qk = crate::source_grouped_rms_normalize(
-            qk,
-            &vec![scale; d],
-            keys * 2,
-            c.rms_norm_eps / d as f32,
-        )?;
-        let (q, k) = qk.split_at(d * keys);
-        let (beta, alpha) = self.beta_alpha.project(&mut hidden)?;
-        drop(hidden);
-        // The GGML softplus schedule is explicit here; do not change
-        // Qwen3.5 ReferenceV1 or its checkpoint arithmetic.
-        let coeff = crate::gdn_coefficients(
-            GdnCoefficientRegion {
-                source_identity: rows.source.source_identity(),
-                operation: "gdn_coefficients",
-                alpha: &alpha,
-                beta: &beta,
-                dt: &self.dt,
-                a: &self.a,
-                scale,
-            },
-            crate::log1p_softplus,
-        )?;
-        let mut core = vec![0.; v.len()];
-        for (h, matrix) in state.chunks_exact_mut(d * d).enumerate() {
-            let key = h % keys * d;
-            let value = h * d;
-            crate::source_gdn_recurrent_step(
-                matrix,
-                &q[key..key + d],
-                &k[key..key + d],
-                &v[value..value + d],
-                coeff.coefficients[h],
-                &mut core[value..value + d],
+        let qk_gamma = vec![scale; d];
+        let mut core = vec![0.; inner as usize];
+        for (((raw, gate), beta), alpha) in raw
+            .chunks_exact(channels)
+            .zip(z.chunks_exact_mut(inner as usize))
+            .zip(beta.chunks_exact(heads))
+            .zip(alpha.chunks_exact(heads))
+        {
+            super::check_cancelled(rows.cancelled)?;
+            gdn_conv_step(raw, &self.taps, history, &mut mixed)?;
+            ggml_source_silu_in_place(&mut mixed);
+            let (qk, v) = mixed.split_at(2 * d * keys);
+            let qk = crate::source_grouped_rms_normalize(
+                qk,
+                &qk_gamma,
+                keys * 2,
+                c.rms_norm_eps / d as f32,
             )?;
+            let (q, k) = qk.split_at(d * keys);
+            // The GGML softplus schedule is explicit here; do not change
+            // Qwen3.5 ReferenceV1 or its checkpoint arithmetic.
+            let coeff = crate::gdn_coefficients(
+                GdnCoefficientRegion {
+                    source_identity: rows.source.source_identity(),
+                    operation: "gdn_coefficients",
+                    alpha,
+                    beta,
+                    dt: &self.dt,
+                    a: &self.a,
+                    scale,
+                },
+                crate::log1p_softplus,
+            )?;
+            for (h, matrix) in state.chunks_exact_mut(d * d).enumerate() {
+                let key = h % keys * d;
+                let value = h * d;
+                crate::source_gdn_recurrent_step(
+                    matrix,
+                    &q[key..key + d],
+                    &k[key..key + d],
+                    &v[value..value + d],
+                    coeff.coefficients[h],
+                    &mut core[value..value + d],
+                )?;
+            }
+            let output =
+                crate::source_grouped_rms_normalize(&core, &self.gamma, heads, c.rms_norm_eps)?;
+            // Reuse Z for the gated row. SiLU belongs to the convolution.
+            for (g, y) in gate.iter_mut().zip(output) {
+                *g = y * crate::sigmoid(*g);
+            }
         }
-        let mut output =
-            crate::source_grouped_rms_normalize(&core, &self.gamma, heads, c.rms_norm_eps)?;
-        // Qwen4 uses sigmoid after RMS; SiLU belongs to the convolution.
-        for (y, gate) in output.iter_mut().zip(z) {
-            *y *= crate::sigmoid(gate);
-        }
-        rows.project(&self.output, &output)
+        rows.project(&self.output, &z)
     }
 }

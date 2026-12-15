@@ -228,6 +228,8 @@ preserves state bits with shared AVX2/FMA dots and a portable fallback.
 use the same reduction order on dense and selected KV slabs.
 [Bounded prompt gathers](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-prompt-gathers)
 keep one Qwen4 transaction across authenticated lookup windows.
+[Split prompt batches](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-prompt-batches)
+reuse projection windows and group expert work within that transaction.
 Genuine Qwen4 checkpoints still need approval.
 Do not wait on the full format list. No automatic lossy conversion.
 The separate BF16 campaign remains parked.

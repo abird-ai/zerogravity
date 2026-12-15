@@ -48,6 +48,38 @@ pub struct TextAttempt<'a, 'm> {
 }
 
 impl TextSource {
+    // One temporary tile for the entire traversal. The session already
+    // admits the scalar recurrence, attention scores, and output row.
+    fn prompt_tile(&self, limit: usize) -> Result<(usize, Option<WindowWorkspace>)> {
+        if limit <= 1 {
+            return Ok((1, None));
+        }
+        let c = self.config();
+        let (channels, inner) = c.linear_widths();
+        let h = c.hidden_size;
+        // Ranked outputs plus a dispatch record (two indices and a weight).
+        let routes = c.num_experts_per_tok * (h + 8);
+        let width = (h * c.hc_count)
+            .max(c.hc_lowrank + c.hc_count)
+            .max(channels + inner)
+            .max(2 * c.num_attention_heads * c.head_dim)
+            .max(c.indexer_n_heads * c.indexer_head_dim)
+            .max(c.num_experts)
+            .max(2 * c.moe_intermediate_size)
+            .max(c.shared_expert_intermediate_size)
+            .max(routes.div_ceil(4))
+            .max(256);
+        let width = extent(width.into())?;
+        let span = limit.min(zerogravity_cpu::source::projection_batch_rows(width));
+        if span < 2 {
+            return Ok((1, None));
+        }
+        // At most 12 live planes (residual, mixer or trunk, packs and
+        // row metadata) plus four planes for ranked MoE. Each <= 2 MiB.
+        let bytes = span * 4 * (12 * width + routes as usize);
+        Ok((span, Some(self.source().reserve_workspace(bytes)?)))
+    }
+
     /// Raw IDs only. A session is not a tokenizer, checkpoint or serving grant.
     pub fn session(&self, capacity: usize, cancelled: &AtomicBool) -> Result<TextSession<'_>> {
         check_cancelled(cancelled)?;
@@ -132,7 +164,9 @@ impl<'m> TextSession<'m> {
         if self.residuals.position() != base {
             return Err(Error::State("Qwen4 residual frontier".into()));
         }
+        let limit = tokens.len().min(self.residuals.gather_span);
         let mut residuals = self.residuals.begin(tokens, cancelled)?;
+        let (span, scratch) = self.model.prompt_tile(limit)?;
         let mut layers = Vec::with_capacity(self.layers.len());
         for layer in &mut self.layers {
             check_cancelled(cancelled)?;
@@ -155,21 +189,21 @@ impl<'m> TextSession<'m> {
             cancelled,
         };
         let c = self.model.config();
-        let mut logits = None;
-        // Only a successful step has visited every trunk layer exactly once.
-        for position in base..root.frontier() {
-            let hidden = residuals.step(|i, input, output| {
-                let result = match &mut layers[i] {
-                    Pending::Linear(gdn) => gdn.step(&rows, c, input)?,
-                    Pending::Full(attention, index) => attention.step(&rows, c, index, input)?,
-                };
-                output.copy_from_slice(&result);
-                Ok(())
+        let mut remaining = tokens.len();
+        let hidden = loop {
+            let (count, last) = residuals.step_rows(span, |i, input| match &mut layers[i] {
+                Pending::Linear(gdn) => gdn.step(&rows, c, input),
+                Pending::Full(attention, index) => attention.step(&rows, c, index, input),
             })?;
-            if readout && position + 1 == root.frontier() {
-                logits = Some(rows.project(&self.output, hidden)?);
+            remaining -= count;
+            if remaining == 0 {
+                break last;
             }
-        }
+        };
+        drop(scratch);
+        let logits = readout
+            .then(|| rows.project(&self.output, hidden))
+            .transpose()?;
         let history = residuals.validate()?;
         drop(residuals);
         Ok(TextAttempt {

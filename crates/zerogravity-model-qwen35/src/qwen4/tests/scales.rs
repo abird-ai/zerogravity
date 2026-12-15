@@ -244,15 +244,16 @@ fn selected_planes_match_ggml_mul_mat_id_ext() {
         Err(Error::Malformed(msg)) if msg.contains("nonfinite result"))
     );
     assert!(project_gguf(source, &good, &[1.; 64], &stop).is_ok());
-    let mut session = model.session(1, &stop).unwrap();
+    let mut session = model.session(2, &stop).unwrap();
     let before = session.binding();
     let baseline = source.workspace_reserved_bytes().unwrap();
+    // Only the second token selects the bad plane. Drop all grouped work.
     assert!(
-        matches!(session.prepare(&[1], &stop), Err(Error::Malformed(msg)) if msg.contains(name))
+        matches!(session.prepare(&[0, 1], &stop), Err(Error::Malformed(msg)) if msg.contains(name))
     );
     assert_eq!(session.binding(), before);
     assert_eq!(source.workspace_reserved_bytes().unwrap(), baseline);
-    session.prefill_without_logits(&[0], &stop).unwrap();
+    session.prefill_without_logits(&[0, 0], &stop).unwrap();
     assert_ne!(session.binding(), before);
     drop((session, good, stack));
     drop(model);
@@ -315,16 +316,16 @@ fn paired_dots_validate_both_planes_before_publication() {
     );
     // One packed batch, including a short final window and signed scales.
     let neg = x.map(|v| -v);
+    let rows: [&[f32]; 5] = [&x, &neg, &neg, &x, &neg];
+    let mut siblings = GgufInput::batch(source, &rows, &stop);
     for matrix in [&source.gguf_projection(key).unwrap(), &p, &dense] {
-        let rows: [&[f32]; 5] = [&x, &neg, &neg, &x, &neg];
-        let batch =
-            zerogravity_cpu::source::project_gguf_batch(source, matrix, &rows, &stop).unwrap();
+        let batch = siblings.project(matrix).unwrap();
         for (row, values) in batch.chunks_exact(matrix.rows()).zip(rows) {
             let one = project_gguf(source, matrix, values, &stop).unwrap();
             assert!(row.iter().zip(one).all(|(a, b)| a.to_bits() == b.to_bits()));
         }
     }
-    drop((input, dense, p));
+    drop((siblings, input, dense, p));
     drop(model);
 
     for tag in [40, 43] {

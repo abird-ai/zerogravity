@@ -512,6 +512,32 @@ fn authenticated_text_components_are_ordered_and_transactional() {
         streams::check(&model);
         assert_eq!(reserved(), baseline);
         let logits = traversal::check(&model);
+        {
+            // Cross two tiles in one gather, then replay one row per gather.
+            let twice = traversal::IDS.repeat(2);
+            let stop = AtomicBool::new(false);
+            let mut longer = model.session(twice.len(), &stop).unwrap();
+            let visits = || {
+                let stats = model.source().window_cache_stats().unwrap();
+                stats.hits + stats.misses
+            };
+            let before = visits();
+            let full = longer.prepare(&twice, &stop).unwrap();
+            let last = full.logits().unwrap().to_vec();
+            drop(full);
+            let mid = visits();
+            longer.limit_gather_span(1);
+            let serial = longer.prepare(&twice, &stop).unwrap();
+            assert!(mid - before < visits() - mid);
+            assert!(
+                serial
+                    .logits()
+                    .unwrap()
+                    .iter()
+                    .map(|x| x.to_bits())
+                    .eq(last.into_iter().map(f32::to_bits))
+            );
+        }
         assert_eq!(reserved(), baseline);
         logits
     };

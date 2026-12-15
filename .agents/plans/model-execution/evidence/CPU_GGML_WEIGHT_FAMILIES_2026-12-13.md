@@ -222,7 +222,8 @@ inputs keep the single-row schedule.
 - [Windowed batches](../../../../crates/zerogravity-cpu/src/source/gguf.rs)
   stage each paired weight/scale window once across input rows. Synthetic
   split Q8_0 (60 + 60 + 8 rows), scaled NVFP4 and F32 matched individual
-  projections bitwise. Qwen4 traversal still requests single-row dots.
+  projections bitwise. [Qwen4 prompt traversal](QWEN4_TEXT_SOURCES_2026-12-14.md#split-prompt-batches)
+  now uses the same authenticated batches.
   The shared complete-parameter reader serves Qwen4, reference text and
   Gemma audio without assigning numerical policy to the reader.
 - Isolated checks: strict Clippy, parameter/CPU tests, synthetic Qwen4

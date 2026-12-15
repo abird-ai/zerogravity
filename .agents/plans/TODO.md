@@ -23,7 +23,7 @@ additional desktop feature parity. No new P0 incident or owner assignment.
 
 ## Active
 
-- [~] P1 model-execution — @pvl — **selected now:** connect shared batched projections to split-weight prompt execution. Qwen4 text remains synthetic pending weight approval — [TODO](model-execution/TODO.md#quantized-execution--13-dec)
+- [~] P1 model-execution — @pvl — **selected now:** narrow the remaining CPU prefill gap on original Qwen3.5 GGUFs with shared primitives. Qwen4 split batches verified synthetically; genuine weights need approval — [TODO](model-execution/TODO.md#quantized-execution--13-dec)
 - [~] P1 serving-and-speculation — @pvl — after H8g: independent tier eviction — [TODO](serving-and-speculation/TODO.md#deferred-prefix-reuse-and-cache-retention)
 - [~] P1 memory-and-streaming — @pvl — physical backing and tier policy consumer; elastic/resident/streamed expansion stays open — [TODO](memory-and-streaming/TODO.md)
 - [~] P1 numerics-and-context — @pvl — exact and declared native source correctness, context/replay/independent-reference prerequisites for affected consumers — [TODO](numerics-and-context/TODO.md)

@@ -34,54 +34,63 @@ impl Ple {
         position: u64,
         history: &mut [f32],
     ) -> Result<()> {
-        let mut input = rows.input(embedding);
-        let mut key = input.project(&self.key)?;
-        let value = input.project(&self.value)?;
-        drop(input);
-        let mut query = residual.to_vec();
-        normalize(c, &mut key, &self.key_norm)?;
-        normalize(c, &mut query, &self.query_norm)?;
-        let width = value.len();
+        let width = c.hidden_size as usize;
+        let wide = self.key_norm.len();
+        let (mut key, value) = rows.with_input(embedding, width, |input| {
+            Ok((input.project(&self.key)?, input.project(&self.value)?))
+        })?;
         let scale = (width as f32).sqrt().recip();
-        for (k, q) in key.chunks_exact_mut(width).zip(query.chunks_exact(width)) {
-            // GGML mul then sum_rows: rounded products, double accumulator.
-            let score = k
-                .iter()
-                .zip(q)
-                .map(|(&x, &y)| f64::from(x * y))
-                .sum::<f64>() as f32
-                * scale;
-            if !score.is_finite() {
-                return Err(Error::Malformed("Qwen4 PLE gate overflow".into()));
+        let mut query = vec![0.; wide];
+        let mut normalized = vec![0.; wide];
+        for (i, ((residual, gated), value)) in residual
+            .chunks_exact_mut(wide)
+            .zip(key.chunks_exact_mut(wide))
+            .zip(value.chunks_exact(width))
+            .enumerate()
+        {
+            super::check_cancelled(rows.cancelled)?;
+            query.copy_from_slice(residual);
+            normalize(c, gated, &self.key_norm)?;
+            normalize(c, &mut query, &self.query_norm)?;
+            for (k, q) in gated.chunks_exact_mut(width).zip(query.chunks_exact(width)) {
+                // GGML mul then sum_rows: rounded products, double accumulator.
+                let score = k
+                    .iter()
+                    .zip(q)
+                    .map(|(&x, &y)| f64::from(x * y))
+                    .sum::<f64>() as f32
+                    * scale;
+                if !score.is_finite() {
+                    return Err(Error::Malformed("Qwen4 PLE gate overflow".into()));
+                }
+                // sign(0) is zero here, unlike Rust's signum.
+                let signed = if score == 0. {
+                    0.
+                } else {
+                    score.abs().max(1e-6).sqrt().copysign(score)
+                };
+                let gate = crate::sigmoid(signed);
+                for (v, &x) in k.iter_mut().zip(value) {
+                    *v = gate * x;
+                }
             }
-            // sign(0) is zero here, unlike Rust's signum.
-            let signed = if score == 0. {
-                0.
-            } else {
-                score.abs().max(1e-6).sqrt().copysign(score)
-            };
-            let gate = crate::sigmoid(signed);
-            for (v, &x) in k.iter_mut().zip(&value) {
-                *v = gate * x;
+            normalized.copy_from_slice(gated);
+            normalize(c, &mut normalized, &self.conv_norm)?;
+            // Independent causal lanes implement dilation without shifting all
+            // history each step. EOS affects the ID hash, not the delay banks.
+            let stride = history.len() / c.ngram_size as usize;
+            let start = ((position + i as u64) % c.ngram_size) as usize * stride;
+            let conv = &mut query;
+            causal_conv4_step(
+                &normalized,
+                &self.taps,
+                &mut history[start..start + stride],
+                conv,
+            )?;
+            ggml_source_silu_in_place(conv);
+            for ((x, &v), &y) in residual.iter_mut().zip(gated.iter()).zip(conv.iter()) {
+                *x += v + y;
             }
-        }
-        let gated = key;
-        let mut normalized = gated.clone();
-        normalize(c, &mut normalized, &self.conv_norm)?;
-        // Independent causal lanes implement dilation without shifting all
-        // history each step. EOS affects the ID hash, not the delay banks.
-        let stride = history.len() / c.ngram_size as usize;
-        let start = (position % c.ngram_size) as usize * stride;
-        let mut conv = query;
-        causal_conv4_step(
-            &normalized,
-            &self.taps,
-            &mut history[start..start + stride],
-            &mut conv,
-        )?;
-        ggml_source_silu_in_place(&mut conv);
-        for ((x, v), y) in residual.iter_mut().zip(gated).zip(conv) {
-            *x += v + y;
         }
         finite(residual)
     }

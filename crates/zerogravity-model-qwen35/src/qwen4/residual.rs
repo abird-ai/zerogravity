@@ -67,7 +67,8 @@ impl TextSource {
         // Bound dimensions were checked by config::bind. Two norms/layer,
         // head, three PLE norms and taps. Delay banks are recurrent state.
         let resident = (2 * n + 4 + c.ple_conv_kernel_size) * wide;
-        // One row at a time: residual, PLE or mixer temporaries, mixed input,
+        // Single-row floor (prompt tiles reserve separately): residual,
+        // PLE or mixer temporaries, mixed input,
         // block result, hidden pack and routed intermediates (one expert
         // and its down pack live; each pack fits its F32 input allowance).
         let intermediate = c
@@ -184,6 +185,21 @@ impl ResidualAttempt<'_, '_> {
         &mut self,
         mut attention: impl FnMut(usize, &[f32], &mut [f32]) -> Result<()>,
     ) -> Result<&[f32]> {
+        self.step_rows(1, |i, input| {
+            let mut output = vec![f32::NAN; input.len()];
+            attention(i, input, &mut output)?;
+            Ok(output)
+        })
+        .map(|(_, hidden)| hidden)
+    }
+
+    /// One layer-major tile, never crossing a gathered window. Only the
+    /// last head row is consumed by the session's untied readout.
+    pub(super) fn step_rows(
+        &mut self,
+        limit: usize,
+        mut attention: impl FnMut(usize, &[f32]) -> Result<Vec<f32>>,
+    ) -> Result<(usize, &[f32])> {
         if self.failed {
             return Err(Error::State("failed Qwen4 residual proposal".into()));
         }
@@ -196,13 +212,19 @@ impl ResidualAttempt<'_, '_> {
         let stack = &mut *self.stack;
         let c = stack.model.config();
         let width = c.hidden_size as usize;
-        let range = self.row * width..(self.row + 1) * width;
+        let count = limit.min(embeddings.values().len() / width - self.row);
+        let range = self.row * width..(self.row + count) * width;
         let embedding = &embeddings.values()[range.clone()];
         let rows = Rows {
             source: stack.model.source(),
             cancelled: self.cancelled,
         };
-        let mut residual = embedding.repeat(c.hc_count as usize);
+        let mut residual = Vec::with_capacity(embedding.len() * c.hc_count as usize);
+        for token in embedding.chunks_exact(width) {
+            for _ in 0..c.hc_count {
+                residual.extend_from_slice(token);
+            }
+        }
         let position = self.history.position() + self.row as u64;
         for (i, layer) in stack.layers.iter().enumerate() {
             if i == stack.model.lookup_layer() {
@@ -216,27 +238,27 @@ impl ResidualAttempt<'_, '_> {
                 )?;
             }
             let (input, scatter) = layer.attention.mix(&rows, c, &residual)?;
-            stack.output.fill(f32::NAN);
-            attention(i, &input, &mut stack.output)?;
+            let block = attention(i, &input)?;
             check_cancelled(self.cancelled)?;
-            combine(&mut residual, &stack.output, &scatter)?;
+            combine(&mut residual, &block, &scatter, width)?;
+            drop((input, scatter, block));
             let (input, scatter) = layer.ffn.mix(&rows, c, &residual)?;
             let output = layer.experts.run(&rows, c, &input)?;
-            combine(&mut residual, &output, &scatter)?;
+            combine(&mut residual, &output, &scatter, width)?;
         }
         let (head, _) = stack.head.mix(&rows, c, &residual)?;
-        stack.output = head;
+        stack.output.copy_from_slice(&head[head.len() - width..]);
         check_cancelled(self.cancelled)?;
-        if position + 1 == lookup.next_history().position() {
+        if position + count as u64 == lookup.next_history().position() {
             // Release both output leases before the next gather or readout.
             self.history = lookup.next_history();
             self.window = None;
             self.row = 0;
         } else {
-            self.row += 1;
+            self.row += count;
         }
         self.failed = false;
-        Ok(&stack.output)
+        Ok((count, &stack.output))
     }
 
     /// Accept only a complete chunk. This is not StateRoot publication.
@@ -292,14 +314,9 @@ impl Mixer {
     ) -> Result<(Vec<f32>, Vec<f32>)> {
         let mut x = residual.to_vec();
         normalize(c, &mut x, &self.norm)?;
-        let mut input = rows.input(&x);
-        let mut low = input.project(&self.down)?;
-        let mut scatter = match &self.inject {
-            Some(matrix) => input.project(matrix)?,
-            // An empty suffix is the final readout, which never scatters.
-            None => low.split_off(c.hc_lowrank as usize),
-        };
-        drop(input);
+        let (mut low, mut scatter) = rows.with_input(&x, self.down.columns(), |input| {
+            input.project_pair(&self.down, self.inject.as_ref(), c.hc_lowrank as usize)
+        })?;
         let scale = (c.hc_count as f32).recip();
         for v in &mut low {
             *v *= scale;
@@ -310,10 +327,17 @@ impl Mixer {
         }
         let gate = rows.project(&self.up, &low)?;
         let width = c.hidden_size as usize;
-        let mut mixed = vec![0.; width];
-        for (stream, weights) in x.chunks_exact(width).zip(gate.chunks_exact(width)) {
-            for ((dst, &v), &w) in mixed.iter_mut().zip(stream).zip(weights) {
-                *dst += v * crate::sigmoid(w);
+        let wide = self.norm.len();
+        let mut mixed = vec![0.; x.len() / wide * width];
+        for ((out, token), gates) in mixed
+            .chunks_exact_mut(width)
+            .zip(x.chunks_exact(wide))
+            .zip(gate.chunks_exact(wide))
+        {
+            for (stream, weights) in token.chunks_exact(width).zip(gates.chunks_exact(width)) {
+                for ((dst, &v), &w) in out.iter_mut().zip(stream).zip(weights) {
+                    *dst += v * crate::sigmoid(w);
+                }
             }
         }
         for v in &mut mixed {
@@ -324,11 +348,18 @@ impl Mixer {
     }
 }
 
-fn combine(residual: &mut [f32], output: &[f32], scatter: &[f32]) -> Result<()> {
-    debug_assert_eq!(residual.len(), output.len() * scatter.len());
-    for (stream, &w) in residual.chunks_exact_mut(output.len()).zip(scatter) {
-        for (v, &x) in stream.iter_mut().zip(output) {
-            *v += w * x;
+fn combine(residual: &mut [f32], output: &[f32], scatter: &[f32], width: usize) -> Result<()> {
+    debug_assert_eq!(residual.len(), width * scatter.len());
+    let streams = residual.len() / output.len();
+    for ((token, out), weights) in residual
+        .chunks_exact_mut(width * streams)
+        .zip(output.chunks_exact(width))
+        .zip(scatter.chunks_exact(streams))
+    {
+        for (stream, &w) in token.chunks_exact_mut(width).zip(weights) {
+            for (v, &x) in stream.iter_mut().zip(out) {
+                *v += w * x;
+            }
         }
     }
     finite(residual)
@@ -336,10 +367,10 @@ fn combine(residual: &mut [f32], output: &[f32], scatter: &[f32]) -> Result<()> 
 
 fn normalize(c: &TextConfig, values: &mut [f32], gamma: &[f32]) -> Result<()> {
     let width = c.hidden_size as usize;
-    debug_assert_eq!(values.len(), gamma.len());
+    debug_assert!(values.len().is_multiple_of(gamma.len()));
     for (stream, weights) in values
         .chunks_exact_mut(width)
-        .zip(gamma.chunks_exact(width))
+        .zip(gamma.chunks_exact(width).cycle())
     {
         let inv = crate::source_rms_inverse(stream, weights, c.rms_norm_eps)?;
         if inv == 0. {

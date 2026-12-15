@@ -512,6 +512,30 @@ Only the Qwen3.5 comparisons used original model weights.
   window tests, strict Clippy and targeted rustfmt passed. No genuine
   Qwen4 weights, timing or product grant.
 
+## Split prompt batches
+
+- [CPU traversal](../../../../crates/zerogravity-model-qwen35/src/qwen4/forward.rs):
+  one temporary reservation on the same host, up to 32 positions
+  inside a gather. The widest projection sets the 2 MiB plane limit;
+  ranked expert rows and dispatch slots count toward the unchanged
+  32 MiB workspace limit. Single-token calls need no batch reservation.
+- [GGUF inputs](../../../../crates/zerogravity-cpu/src/source/gguf.rs)
+  share each authenticated weight/scale window across selected rows and
+  compatible activation packs across sibling projections. Split merged
+  outputs per token. No expanded weights or new source authority.
+- [Grouped experts](../../../../crates/zerogravity-cpu/src/ops/experts.rs):
+  dispatch by original expert ID as in GGML `mul_mat_id`, then accumulate
+  in each token's router order. Qwen4 owns selection, normalization,
+  SwiGLU and the separate shared gate. PLE, GDN, QSA and KV advance
+  chronologically. Only the final row needs vocabulary logits.
+- Synthetic split replay: 34 tokens (32 + 2) matched single-row final
+  logits bitwise with fewer window-cache visits, including gathers.
+  The 7 + 10 replay, cancellation and retry passed. A bad expert
+  selected only by token two left the root and reservations unchanged.
+  Not an SSD measurement, checkpoint timing or product grant.
+- Isolated rustfmt, strict Clippy and 42 focused release tests passed:
+  10 synthetic Qwen4, 30 CPU and two real Qwen3.5 prefill controls.
+
 ## Text semantics and remaining checks
 
 - [Config][config] and indexed roles agree: width 2,048, four residual

@@ -144,6 +144,10 @@ recurrence and device holds remain in force.
   328 extended checks passed. At 1K/2K both originals still lag
   llama.cpp. Diagnostic Log1p matched serial llama.cpp at 1K.
   All 13 isolated workspace phases passed on the assembled CPU changes.
+- [x] [Split prompt batches](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-prompt-batches):
+  Qwen4 reuses authenticated windows across positions and groups
+  selected experts. Synthetic 32 + 2 replay matched serial logits;
+  bad-plane rollback and retry passed.
 - [ ] [Next model](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
   verify genuine Qwen4 directories, state, continuations and fit after approval.
 

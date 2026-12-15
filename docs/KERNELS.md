@@ -109,7 +109,7 @@ Q8_1 and Q8_K are activation partners. Q4_K_M is a file mix, not a dot type.
 | [SIMD packed dots][simd] · no expanded weight cache | — | — | — | ◕ |
 | [AVX2 · Q8 activation packing, signed Q8 dots and K-block scale shuffles][cpu-mv] | — | — | — | ◑ |
 | Independent input rows per projection | ◑ | ◑ | — | [◑][cpu-batch] |
-| [Split GGUF][cpu-batch] · share authenticated windows across inputs | — | — | — | ◑† |
+| [Split GGUF][cpu-batch] · share authenticated windows across [prompt rows][prompt-q4] | — | — | — | ◑† |
 | Tiled GGUF matrix multiplication | [◕ · 16/8 tokens][matrix] | — | — | [◕ · 4 tokens][cpu-mm] |
 
 Native HIP dot4 covers **16** formats: Q5_0, Q5_1, Q8_0, Q4_K, Q5_K,
@@ -163,7 +163,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | [Gemma][gemma] · GELU, layer inputs, scaling, soft cap | ○† | ○† | ○† | ◑† |
 | [MoE][moe] · router, top-k, expert projections, combine | — | — | — | ○† |
 | [Qwen4][streams] · residual mixing, injection and readout | — | — | — | ◑† |
-| [Qwen4 MoE][streams] · selected expert planes and gated shared expert | — | — | — | ◑† |
+| [Qwen4 MoE][streams] · [grouped dispatch][prompt-q4], ranked accumulation and gated shared expert | — | — | — | ◑† |
 
 | Readout | ROCm | CUDA | Vulkan | CPU |
 |---|:---:|:---:|:---:|:---:|
@@ -228,6 +228,7 @@ as throughput. Update the affected row with each kernel or selector change;
 link measurements before raising a rating. Group specializations by operation.
 
 [split]: ../.agents/plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md
+[prompt-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-prompt-batches
 [routed-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#routed-expert-scales
 [dense-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-dense-projections
 [gathers-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-prompt-gathers

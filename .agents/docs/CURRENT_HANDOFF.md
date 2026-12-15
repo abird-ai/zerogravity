@@ -233,8 +233,11 @@ At 1K/2K, llama.cpp was faster and default greedy outputs differed.
 Qwen3.5 uses up to 32 positions. [Native CPU matrix prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#native-cpu-matrix-prefill)
 shares packed blocks across four positions on AVX2/FMA/F16C for eight
 codecs. Short original Q4_K_M / Q8_0 prefill improved against batched
-dots with exact state and logits. Split projections share the primitive;
-Qwen4 traversal remains token-serial.
+dots with exact state and logits.
+[Split prompt batches](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-prompt-batches):
+Qwen4 uses the same projection kernels and dispatches selected rows
+by expert. Synthetic 32 + 2 matched serial final logits bitwise.
+Causal state and ranked accumulation stay ordered.
 [CPU matrix–vector decode](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-matrix-vector-decode):
 short single-token forwards improved in both orders on both originals
 with exact Rust state and logits. llama.cpp remains faster.
@@ -244,7 +247,8 @@ than earlier Rust samples but still 3.76–5.11× as long as llama.cpp.
 Default outputs differed on both files. At 1K, diagnostic Log1p matched
 serial llama.cpp on all 176 decisions and full logit vectors.
 All 13 isolated workspace phases passed on `64cb899d`.
-Next: batch authenticated split projections in Qwen4 prompt traversal.
+Next: profile 1K/2K prefill on the original Qwen3.5 GGUFs and target
+the measured CPU bottleneck. Check causal attention and KV traffic.
 Genuine Qwen4 weights still require approval; no product route.
 Finish Qwen4 before Flash-Next.
 The unrelated kernel campaign stays parked.

@@ -3,6 +3,7 @@
 //! Selected groups restrict this query only; later queries can select them again.
 use super::{
     Error, LayerType, Result, TextSource, VerifiedTensorSource, check_cancelled,
+    rows::Rows,
     state::{Scope, StateReservation, extent, slots},
 };
 use std::ops::Range;
@@ -11,7 +12,7 @@ use zerogravity_artifacts::{
     codecs::dequantize,
     source_weights::{VerifiedProjection, WindowWorkspace},
 };
-use zerogravity_cpu::{ops::top_k_mask, source::GgufInput};
+use zerogravity_cpu::ops::top_k_mask;
 
 /// Compressed keys are append-only. The unfinished group has two sums:
 /// the accepted prefix and the current private attempt.
@@ -182,33 +183,80 @@ impl Indexer {
     }
 }
 
+pub(super) struct Projected {
+    keys: Vec<f32>,
+    queries: Vec<f32>,
+    dense: usize,
+}
+
 impl IndexAttempt<'_> {
     /// Consume the same mixed hidden row used by the main Q/K/V projections.
     /// A failed row invalidates the entire proposal, including earlier rows.
     pub fn push(&mut self, hidden: &[f32]) -> Result<IndexSelection<'_>> {
+        if hidden.len() != self.index.k.columns() || hidden.iter().any(|x| !x.is_finite()) {
+            self.failed = true;
+            return Err(Error::Malformed("indexer hidden row".into()));
+        }
+        let mut projected = self.project(hidden)?;
+        self.append(&mut projected, 0)
+    }
+
+    // Only a suffix may need query scores. Do not read Q for a dense prefix.
+    pub(super) fn project(&mut self, hidden: &[f32]) -> Result<Projected> {
         if self.failed {
             return Err(Error::State("failed indexer proposal".into()));
         }
         self.failed = true;
         check_cancelled(self.cancelled)?;
-        let index = &mut *self.index;
-        if self.next >= index.state.capacity {
+        let index = &*self.index;
+        let width = index.k.columns();
+        let count = hidden.len() / width;
+        if count > index.state.capacity - self.next {
             return Err(Error::Limit("indexer capacity".into()));
         }
-        if hidden.len() != index.k.columns() || hidden.iter().any(|v| !v.is_finite()) {
-            return Err(Error::Malformed("indexer hidden row".into()));
-        }
-        let mut input = GgufInput::new(index.source(), hidden, self.cancelled);
-        let key = input.project(&index.k)?;
-        // No ranking can change a fully visible prefix. Keys are still
-        // retained because a future query may be the first sparse one.
-        let mut query = if index.groups.sparse(self.next + 1) {
-            input.project(&index.q)?
-        } else {
-            Vec::new()
+        let dense = (0..count)
+            .take_while(|&i| !index.groups.sparse(self.next + i + 1))
+            .count();
+        let rows = Rows {
+            source: index.source(),
+            cancelled: self.cancelled,
         };
-        drop(input);
-        let selection = index.groups.append(self.next, &key, &mut query)?;
+        let (keys, queries) = rows.with_input(hidden, width, |input| {
+            let keys = input.project(&index.k)?;
+            let queries = if dense == count {
+                Vec::new()
+            } else if dense == 0 {
+                input.project(&index.q)?
+            } else {
+                rows.project(&index.q, &hidden[dense * width..])?
+            };
+            Ok((keys, queries))
+        })?;
+        self.failed = false;
+        Ok(Projected {
+            keys,
+            queries,
+            dense,
+        })
+    }
+
+    pub(super) fn append(
+        &mut self,
+        projected: &mut Projected,
+        row: usize,
+    ) -> Result<IndexSelection<'_>> {
+        self.failed = true;
+        check_cancelled(self.cancelled)?;
+        let index = &mut *self.index;
+        let k = index.k.rows();
+        let q = index.q.rows();
+        let key = &projected.keys[row * k..][..k];
+        let query = if row < projected.dense {
+            &mut [][..]
+        } else {
+            &mut projected.queries[(row - projected.dense) * q..][..q]
+        };
+        let selection = index.groups.append(self.next, key, query)?;
         check_cancelled(self.cancelled)?;
         self.next += 1;
         self.failed = false;

@@ -5,8 +5,8 @@ use super::{Error, Result, Rows, TextConfig, VerifiedProjection, finite};
 use zerogravity_artifacts::source_weights::{VerifiedExperts, VerifiedParameter};
 use zerogravity_core::accelerator::MatVecRegion;
 use zerogravity_cpu::{
-    ops::{ggml_source_exp_sum, ggml_source_silu_in_place, top_k},
-    source::source_reference_projection,
+    ops::{ggml_source_exp_sum, ggml_source_silu_in_place, grouped_experts, top_k},
+    source::{GgufInput, source_reference_projection},
 };
 
 pub(super) struct Experts {
@@ -27,25 +27,34 @@ enum SharedGate {
 }
 
 impl SharedGate {
-    fn project(&self, rows: &Rows<'_, '_>, input: &[f32]) -> Result<f32> {
-        let y = match self {
-            Self::Matrix(matrix) => rows.project(matrix, input)?,
+    fn project(
+        &self,
+        rows: &Rows<'_, '_>,
+        input: &[f32],
+        hidden: &mut GgufInput<'_>,
+    ) -> Result<Vec<f32>> {
+        match self {
+            Self::Matrix(matrix) => hidden.project(matrix),
             Self::Vector(p) => {
                 let window = rows
                     .source
                     .read_complete_parameter(p, Some(rows.cancelled))?;
-                source_reference_projection(MatVecRegion {
-                    source_identity: p.source_identity(),
-                    tensor_name: &p.tensor().name,
-                    kind: p.tensor().kind,
-                    columns: p.elements(),
-                    rows: 1,
-                    packed_weights: window.as_slice(),
-                    activation: input,
-                })?
+                input
+                    .chunks_exact(p.elements())
+                    .map(|activation| {
+                        Ok(source_reference_projection(MatVecRegion {
+                            source_identity: p.source_identity(),
+                            tensor_name: &p.tensor().name,
+                            kind: p.tensor().kind,
+                            columns: p.elements(),
+                            rows: 1,
+                            packed_weights: window.as_slice(),
+                            activation,
+                        })?[0])
+                    })
+                    .collect()
             }
-        };
-        Ok(crate::sigmoid(y[0]))
+        }
     }
 }
 
@@ -85,42 +94,80 @@ impl Experts {
         c: &TextConfig,
         input: &[f32],
     ) -> Result<Vec<f32>> {
-        // Only the gate/up inputs are shared. Each down sees its own SwiGLU.
-        let mut hidden = rows.input(input);
-        let selected = route(
-            &hidden.project(&self.router)?,
-            c.num_experts_per_tok as usize,
-        )?;
-        let mut result = vec![0.; input.len()];
-        for (expert, weight) in selected {
-            let mut gate = hidden.project(&self.gate.select(expert)?)?;
-            if let Some(up) = &self.up {
-                swiglu(&mut gate, &hidden.project(&up.select(expert)?)?);
+        let width = c.hidden_size as usize;
+        let k = c.num_experts_per_tok as usize;
+        let (mut result, mut gate, up, shared) = rows.with_input(input, width, |hidden| {
+            let logits = hidden.project(&self.router)?;
+            let result = if input.len() == width {
+                // Decode reuses the same packed row across selected planes.
+                let mut result = vec![0.; width];
+                for (expert, weight) in route(&logits, k)? {
+                    let down = self.expert(rows, c, hidden, expert)?;
+                    accumulate(&mut result, &down, weight);
+                }
+                result
             } else {
-                let width = c.moe_intermediate_size as usize;
-                let (first, second) = gate.split_at_mut(width);
-                swiglu(first, second);
-                gate.truncate(width);
-            }
-            let down = rows.project(&self.down.select(expert)?, &gate)?;
-            for (dst, v) in result.iter_mut().zip(down) {
-                *dst += v * weight;
-            }
-        }
-        let mut gate = hidden.project(&self.shared_gate)?;
-        swiglu(&mut gate, &hidden.project(&self.shared_up)?);
-        drop(hidden);
+                let routes = logits
+                    .chunks_exact(c.num_experts as usize)
+                    .map(|x| route(x, k));
+                grouped_experts(input, k, routes, |expert, selected| {
+                    let mut batch = match selected {
+                        [one] => GgufInput::new(rows.source, one, rows.cancelled),
+                        many => GgufInput::batch(rows.source, many, rows.cancelled),
+                    };
+                    self.expert(rows, c, &mut batch, expert)
+                })?
+            };
+            Ok((
+                result,
+                hidden.project(&self.shared_gate)?,
+                hidden.project(&self.shared_up)?,
+                self.share.project(rows, input, hidden)?,
+            ))
+        })?;
+        swiglu(&mut gate, &up);
+        drop(up);
         let down = rows.project(&self.shared_down, &gate)?;
-        let weight = self.share.project(rows, input)?;
-        for (dst, v) in result.iter_mut().zip(down) {
-            *dst += v * weight;
+        for ((dst, v), w) in result
+            .chunks_exact_mut(width)
+            .zip(down.chunks_exact(width))
+            .zip(shared)
+        {
+            accumulate(dst, v, crate::sigmoid(w));
         }
         finite(&result)?;
         Ok(result)
     }
+
+    fn expert(
+        &self,
+        rows: &Rows<'_, '_>,
+        c: &TextConfig,
+        hidden: &mut GgufInput<'_>,
+        expert: usize,
+    ) -> Result<Vec<f32>> {
+        let (mut gate, up) = hidden.project_pair(
+            &self.gate.select(expert)?,
+            self.up
+                .as_ref()
+                .map(|up| up.select(expert))
+                .transpose()?
+                .as_ref(),
+            c.moe_intermediate_size as usize,
+        )?;
+        swiglu(&mut gate, &up);
+        drop(up);
+        rows.project(&self.down.select(expert)?, &gate)
+    }
 }
 
-fn route(logits: &[f32], k: usize) -> Result<impl Iterator<Item = (usize, f32)> + use<>> {
+fn accumulate(dst: &mut [f32], values: &[f32], weight: f32) {
+    for (sum, &v) in dst.iter_mut().zip(values) {
+        *sum += v * weight;
+    }
+}
+
+fn route(logits: &[f32], k: usize) -> Result<impl ExactSizeIterator<Item = (usize, f32)> + use<>> {
     let mut prob = Vec::with_capacity(logits.len());
     let sum = ggml_source_exp_sum::<false>(logits, &mut prob);
     let inv = sum.recip() as f32;

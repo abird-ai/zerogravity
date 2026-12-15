@@ -1,4 +1,4 @@
-//! Cold role binding and authenticated single-row operations shared by the trunk.
+//! Cold role binding and authenticated token-major projections shared by the trunk.
 use super::{Error, Result, VerifiedTensorSource};
 use std::sync::atomic::AtomicBool;
 use zerogravity_artifacts::{codecs::dequantize, source_weights::VerifiedProjection};
@@ -34,11 +34,20 @@ impl Rows<'_, '_> {
         Ok(values)
     }
 
-    pub(super) fn input<'a>(&'a self, values: &'a [f32]) -> GgufInput<'a> {
-        GgufInput::new(self.source, values, self.cancelled)
+    pub(super) fn with_input<T>(
+        &self,
+        values: &[f32],
+        width: usize,
+        f: impl FnOnce(&mut GgufInput<'_>) -> Result<T>,
+    ) -> Result<T> {
+        if values.len() == width {
+            return f(&mut GgufInput::new(self.source, values, self.cancelled));
+        }
+        let inputs: Vec<_> = values.chunks(width).collect();
+        f(&mut GgufInput::batch(self.source, &inputs, self.cancelled))
     }
 
     pub(super) fn project(&self, matrix: &VerifiedProjection, input: &[f32]) -> Result<Vec<f32>> {
-        self.input(input).project(matrix)
+        self.with_input(input, matrix.columns(), |x| x.project(matrix))
     }
 }

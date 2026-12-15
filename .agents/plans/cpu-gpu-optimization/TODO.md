@@ -183,6 +183,11 @@ arithmetic, admitted buffers, queue and completion ownership.
   at 1K/2K, prefill took 3.76–5.11× as long as batched llama.cpp,
   decode 1.96–2.76×. At 2K, prefill used 81–86% of Rust forward time.
   Default greedy IDs differ. Batched Log1p matched serial llama.cpp at 1K.
+- [x] [Split prompt batches](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-prompt-batches):
+  grouped CPU dispatch by selected expert with ranked accumulation.
+  Fewer window visits on synthetic replay, not a latency claim.
+- [ ] Profile remaining 1K/2K CPU prefill cost on both originals.
+  Target measured hot paths, including causal attention and KV reads.
 - [ ] **Next new model: Qwen4-35B-A3B text.**
   Verify actual tensor layouts, token IDs and broader template behavior;
   obtain authorization for new weights. Target [UD-Q4_K_XL, then UD-Q8_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)

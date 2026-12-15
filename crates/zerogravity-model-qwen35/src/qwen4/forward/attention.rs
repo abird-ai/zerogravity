@@ -73,84 +73,96 @@ impl Attention {
         index: &mut IndexAttempt<'_>,
         input: &[f32],
     ) -> Result<Vec<f32>> {
-        let selection = index.push(input)?;
         let source_identity = rows.source.source_identity();
         let query_heads = c.num_attention_heads as usize;
         let kv_heads = c.num_key_value_heads as usize;
         let head_width = c.head_dim as usize;
         let (rotate, theta_scale) = c.rotary();
-        let mut hidden = rows.input(input);
-        let (query, gate) = crate::split_interleaved_query_gate(
-            &hidden.project(&self.q)?,
-            query_heads,
-            head_width,
-        )?;
-        let norm =
-            |x: &[f32], w: &[f32], n| crate::source_grouped_rms_normalize(x, w, n, c.rms_norm_eps);
-        let kv = crate::source_rope_kv(RopeKvRegion {
-            source_identity,
-            operation: "attn_rope",
-            query: &norm(&query, &self.q_norm, query_heads)?,
-            key: &norm(&hidden.project(&self.k)?, &self.k_norm, kv_heads)?,
-            value: &hidden.project(&self.v)?,
-            query_heads,
-            kv_heads,
-            head_width,
-            rotate,
-            theta_scale,
-            position: self.keys.len(),
+        let mut projected = index.project(input)?;
+        let (q, k, v) = rows.with_input(input, c.hidden_size as usize, |hidden| {
+            Ok((
+                hidden.project(&self.q)?,
+                hidden.project(&self.k)?,
+                hidden.project(&self.v)?,
+            ))
         })?;
-        drop(hidden);
-        self.keys.push(kv.key.into());
-        self.values.push(kv.value.into());
+        let mut attended = Vec::with_capacity(q.len() / 2);
+        for (i, ((q, k), v)) in q
+            .chunks_exact(self.q.rows())
+            .zip(k.chunks_exact(self.k.rows()))
+            .zip(v.chunks_exact(self.v.rows()))
+            .enumerate()
+        {
+            let selection = index.append(&mut projected, i)?;
+            let (query, gate) = crate::split_interleaved_query_gate(q, query_heads, head_width)?;
+            let norm = |x: &[f32], w: &[f32], n| {
+                crate::source_grouped_rms_normalize(x, w, n, c.rms_norm_eps)
+            };
+            let kv = crate::source_rope_kv(RopeKvRegion {
+                source_identity,
+                operation: "attn_rope",
+                query: &norm(&query, &self.q_norm, query_heads)?,
+                key: &norm(k, &self.k_norm, kv_heads)?,
+                value: v,
+                query_heads,
+                kv_heads,
+                head_width,
+                rotate,
+                theta_scale,
+                position: self.keys.len(),
+            })?;
+            self.keys.push(kv.key.into());
+            self.values.push(kv.value.into());
 
-        // Dense prefixes borrow the original slabs without a second list.
-        let width = selection.len();
-        let mut keys = Vec::new();
-        let mut values = Vec::new();
-        let (keys, values) = if width == self.keys.len() {
-            (&self.keys, &self.values)
-        } else {
-            keys.reserve_exact(width);
-            values.reserve_exact(width);
-            for p in selection.positions() {
-                keys.push(Arc::clone(&self.keys[p]));
-                values.push(Arc::clone(&self.values[p]));
+            // Dense prefixes borrow the original slabs without a second list.
+            let width = selection.len();
+            let mut keys = Vec::new();
+            let mut values = Vec::new();
+            let (keys, values) = if width == self.keys.len() {
+                (&self.keys, &self.values)
+            } else {
+                keys.reserve_exact(width);
+                values.reserve_exact(width);
+                for p in selection.positions() {
+                    keys.push(Arc::clone(&self.keys[p]));
+                    values.push(Arc::clone(&self.values[p]));
+                }
+                (&keys, &values)
+            };
+            let scores = crate::source_attention_qk(AttentionQkRegion {
+                source_identity,
+                operation: "attn_qk",
+                query: &kv.query,
+                keys,
+                head_width,
+                query_heads,
+                kv_heads,
+                scale: (head_width as f32).sqrt().recip(),
+            })?
+            .scores;
+            let probabilities = crate::source_attention_softmax(AttentionSoftmaxRegion {
+                source_identity,
+                operation: "attn_softmax",
+                scores: &scores,
+                heads: query_heads,
+                width,
+            })?
+            .probabilities;
+            let mut output = crate::source_attention_value(AttentionValueRegion {
+                source_identity,
+                operation: "attn_value",
+                probabilities: &probabilities,
+                values,
+                head_width,
+                query_heads,
+                kv_heads,
+                padded_tokens: width.next_multiple_of(32),
+            })?;
+            for (x, g) in output.iter_mut().zip(gate) {
+                *x *= crate::sigmoid(g);
             }
-            (&keys, &values)
-        };
-        let scores = crate::source_attention_qk(AttentionQkRegion {
-            source_identity,
-            operation: "attn_qk",
-            query: &kv.query,
-            keys,
-            head_width,
-            query_heads,
-            kv_heads,
-            scale: (head_width as f32).sqrt().recip(),
-        })?
-        .scores;
-        let probabilities = crate::source_attention_softmax(AttentionSoftmaxRegion {
-            source_identity,
-            operation: "attn_softmax",
-            scores: &scores,
-            heads: query_heads,
-            width,
-        })?
-        .probabilities;
-        let mut output = crate::source_attention_value(AttentionValueRegion {
-            source_identity,
-            operation: "attn_value",
-            probabilities: &probabilities,
-            values,
-            head_width,
-            query_heads,
-            kv_heads,
-            padded_tokens: width.next_multiple_of(32),
-        })?;
-        for (x, g) in output.iter_mut().zip(gate) {
-            *x *= crate::sigmoid(g);
+            attended.extend_from_slice(&output);
         }
-        rows.project(&self.output, &output)
+        rows.project(&self.output, &attended)
     }
 }
