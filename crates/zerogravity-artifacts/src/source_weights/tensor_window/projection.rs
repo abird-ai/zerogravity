@@ -17,6 +17,12 @@ pub(super) struct Scale {
 pub struct VerifiedProjection {
     matrix: VerifiedMatrix,
     scale: Option<Scale>,
+    retained: std::sync::OnceLock<Box<Retained>>,
+}
+
+struct Retained {
+    tiles: Vec<ProjectionWindow>,
+    _metadata: WindowWorkspace,
 }
 
 /// One authenticated stack, not one binding or read per possible route.
@@ -35,6 +41,7 @@ impl VerifiedExperts {
         Ok(VerifiedProjection {
             matrix: self.matrix.clone().at_expert(expert, self.count)?,
             scale: self.scale.clone(),
+            retained: Default::default(),
         })
     }
 }
@@ -66,7 +73,11 @@ impl VerifiedTensorSource {
     pub fn gguf_projection(&self, name: &str) -> Result<VerifiedProjection> {
         let scale = self.projection_scale(name)?;
         let matrix = self.matrix_inner(name, MatrixAxes::InputOutput)?;
-        Ok(VerifiedProjection { matrix, scale })
+        Ok(VerifiedProjection {
+            matrix,
+            scale,
+            retained: Default::default(),
+        })
     }
 
     pub fn gguf_experts(&self, name: &str) -> Result<VerifiedExperts> {
@@ -133,6 +144,7 @@ impl VerifiedProjection {
         Ok(Self {
             matrix,
             scale: None,
+            retained: Default::default(),
         })
     }
 
@@ -148,10 +160,96 @@ impl VerifiedProjection {
     pub fn columns(&self) -> usize {
         self.matrix.columns()
     }
+    /// Reject a foreign source before allocating activation or output buffers.
+    pub fn require_binding(&self, source: &VerifiedTensorSource) -> Result<()> {
+        source.require_matrix_binding(&self.matrix)
+    }
+
+    /// Opt in at cold preparation. Keep the actual paired windows and their
+    /// original leases, never a digest-only permission to reuse file bytes.
+    pub fn retain_tiles(
+        &self,
+        source: &VerifiedTensorSource,
+        cancelled: &AtomicBool,
+    ) -> Result<()> {
+        source_not_cancelled(Some(cancelled))?;
+        self.require_current(source)?;
+        if self.retained.get().is_some() {
+            return Ok(());
+        }
+        let rows = self.rows_per_tile(source);
+        let count = self.rows().div_ceil(rows);
+        let bytes = count
+            .checked_mul(size_of::<ProjectionWindow>())
+            .and_then(|n| n.checked_add(size_of::<Retained>()))
+            .ok_or_else(|| Error::Limit("projection tile directory".into()))?;
+        let metadata = source.reserve_workspace(bytes)?;
+        let mut tiles = Vec::with_capacity(count);
+        for start in (0..self.rows()).step_by(rows) {
+            let end = (start + rows).min(self.rows());
+            tiles.push(source.read_projection_rows(self, start..end, cancelled, None)?);
+        }
+        self.require_current(source)?;
+        source_not_cancelled(Some(cancelled))?;
+        // A racing preparation can only publish the same sealed operands.
+        let _ = self.retained.set(Box::new(Retained {
+            tiles,
+            _metadata: metadata,
+        }));
+        Ok(())
+    }
+
+    fn require_current(&self, source: &VerifiedTensorSource) -> Result<()> {
+        source.require_current_matrix(&self.matrix)?;
+        if let Some(scale) = &self.scale
+            && scale.companion.shard != self.matrix.location.shard
+            && !source.0.shards[scale.companion.shard]
+                .source
+                .cache_stamp_unchanged()?
+        {
+            return Err(Error::Malformed(
+                "cached projection scale source changed".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Same bounded tile order for streamed and explicitly retained operands.
+    pub fn visit_tiles(
+        &self,
+        source: &VerifiedTensorSource,
+        cancelled: &AtomicBool,
+        mut visit: impl FnMut(Range<usize>, &ProjectionWindow) -> Result<()>,
+    ) -> Result<()> {
+        source_not_cancelled(Some(cancelled))?;
+        if let Some(retained) = self.retained.get() {
+            self.require_current(source)?;
+            for tile in &retained.tiles {
+                visit(tile.weights.row_range(), tile)?;
+                source_not_cancelled(Some(cancelled))?;
+            }
+            return self.require_current(source);
+        }
+        let rows = self.tile_rows(source)?;
+        let mut previous = None;
+        for start in (0..self.rows()).step_by(rows) {
+            let end = (start + rows).min(self.rows());
+            let tile = source.read_projection_rows(self, start..end, cancelled, previous)?;
+            visit(start..end, &tile)?;
+            source_not_cancelled(Some(cancelled))?;
+            previous = Some(tile);
+        }
+        Ok(())
+    }
+
     /// Bound both the packed rows and a possible F32 factor per row.
     pub fn tile_rows(&self, source: &VerifiedTensorSource) -> Result<usize> {
-        source.require_matrix_binding(&self.matrix)?;
+        self.require_binding(source)?;
+        Ok(self.rows_per_tile(source))
+    }
+
+    fn rows_per_tile(&self, source: &VerifiedTensorSource) -> usize {
         let stride = self.matrix.row_bytes.max(size_of::<f32>());
-        Ok((tile_bytes(source.staging_chunk_bytes()) / stride).max(1))
+        (tile_bytes(source.staging_chunk_bytes()) / stride).max(1)
     }
 }

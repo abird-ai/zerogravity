@@ -74,7 +74,7 @@ impl<'a> GgufInput<'a> {
     }
 
     pub fn project(&mut self, projection: &VerifiedProjection) -> Result<Vec<f32>> {
-        let rows = projection.tile_rows(self.source)?;
+        projection.require_binding(self.source)?;
         let count = projection.rows();
         let width = projection.columns();
         if count == 0 || count as u64 > MAX_MATRIX_ROWS {
@@ -99,7 +99,6 @@ impl<'a> GgufInput<'a> {
                     source,
                     projection,
                     input,
-                    rows,
                     cancelled,
                     |matrix, scale, start| {
                         project_into(
@@ -124,7 +123,6 @@ impl<'a> GgufInput<'a> {
                     source,
                     projection,
                     inputs[0],
-                    rows,
                     cancelled,
                     |matrix, scale, start| {
                         batch.project_into(matrix, scale, &mut result[start..], reduction)
@@ -186,30 +184,23 @@ fn visit_windows(
     source: &VerifiedTensorSource,
     projection: &VerifiedProjection,
     input: &[f32],
-    rows: usize,
     cancelled: &AtomicBool,
     mut project: impl FnMut(MatVecRegion<'_>, Option<&[[u8; 4]]>, usize) -> Result<()>,
 ) -> Result<()> {
     let tensor = projection.tensor();
-    let mut previous = None;
-    for start in (0..projection.rows()).step_by(rows) {
-        let end = (start + rows).min(projection.rows());
-        let window = source.read_projection_rows(projection, start..end, cancelled, previous)?;
+    projection.visit_tiles(source, cancelled, |rows, window| {
         let (packed_weights, scale) = window.operands();
         let matrix = MatVecRegion {
             source_identity: source.source_identity(),
             tensor_name: &tensor.name,
             kind: tensor.kind,
             columns: projection.columns(),
-            rows: end - start,
+            rows: rows.len(),
             packed_weights,
             activation: input,
         };
-        project(matrix, scale, start)?;
-        check_cancelled(cancelled)?;
-        previous = Some(window);
-    }
-    Ok(())
+        project(matrix, scale, rows.start)
+    })
 }
 
 fn check_cancelled(cancelled: &AtomicBool) -> Result<()> {
