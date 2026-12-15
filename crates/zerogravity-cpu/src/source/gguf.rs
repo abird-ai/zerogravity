@@ -103,7 +103,14 @@ impl<'a> GgufInput<'a> {
                     inputs[0],
                     rows,
                     cancelled,
-                    |matrix, scale, start| batch.project_into(matrix, scale, &mut result[start..]),
+                    |matrix, scale, start| {
+                        batch.project_into(
+                            matrix,
+                            scale,
+                            &mut result[start..],
+                            crate::ops::GgmlBatch::Vector,
+                        )
+                    },
                 )?;
                 Ok(result)
             }

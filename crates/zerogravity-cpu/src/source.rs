@@ -359,7 +359,13 @@ fn project_into(
     output: &mut [f32],
 ) -> Result<()> {
     debug_assert_eq!(output.len(), region.rows);
-    let dot = quantization::row_dot(region.kind, region.rows, region.activation, activation);
+    let dot = quantization::row_dot(
+        region.kind,
+        region.rows,
+        region.activation,
+        activation,
+        false,
+    );
     // Bounded Rayon split: <= MAX_MATRIX_ROWS rows, depth <= 20, no nested
     // Rayon and no per-worker deque growth beyond the splitter.
     // A cache-sized packed matrix costs less than a pool round trip.

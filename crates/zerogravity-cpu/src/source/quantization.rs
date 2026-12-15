@@ -2,7 +2,8 @@
 //! Source validation and the dequantized diagnostic stay at the boundary.
 
 // NVFP4, F8_E4M3, AVX2 activation packing and dots: llama.cpp 1.1.1,
-// ggml/src/ggml-cpu/{arch/x86/quants.c,arch/x86/repack.cpp,quants.c}.
+// ggml/src/ggml-cpu/{arch/x86/quants.c,arch/x86/repack.cpp,quants.c,
+// tiled/tiled.cpp,tiled/tiled-kernel.cpp}.
 /*
 MIT License
 
@@ -154,6 +155,7 @@ pub(super) fn row_dot<'a>(
     rows: usize,
     input: &'a [f32],
     activation: &'a QuantizedActivation,
+    tiled_k: bool,
 ) -> impl Fn(&[u8]) -> f32 + 'a {
     let repacked = rows.is_multiple_of(8);
     #[cfg(target_arch = "x86_64")]
@@ -173,7 +175,7 @@ pub(super) fn row_dot<'a>(
                     QuantizedActivation::Small(blocks) => {
                         avx2::dot(kind, repacked, row, blocks, sign_q8)
                     }
-                    QuantizedActivation::Big(blocks) => avx2::dot_k(kind, row, blocks),
+                    QuantizedActivation::Big(blocks) => avx2::dot_k(kind, row, blocks, tiled_k),
                     QuantizedActivation::Direct => avx2::f8_e4m3(row, input),
                 }
             };
@@ -185,7 +187,7 @@ pub(super) fn row_dot<'a>(
         {
             return dot_q4_0_repacked_8x8_source_row(row, blocks);
         }
-        dot_row_with_activation(kind, row, input, activation)
+        portable_dot(kind, row, input, activation, tiled_k)
     }
 }
 
@@ -221,11 +223,22 @@ pub(super) fn dot_q4_0_repacked_8x8_source_row(row: &[u8], blocks: &[Q8SmallBloc
 /// and never calls a foreign inference or quantization library. Keeping it
 /// separate from pure dequantized FP32 matvec allows explicit source semantics
 /// versus idealized FP32 diagnostic reference comparisons.
+#[cfg(test)]
 pub(super) fn dot_row_with_activation(
     kind: StoredTensorEncoding,
     row: &[u8],
     original: &[f32],
     activation: &QuantizedActivation,
+) -> f32 {
+    portable_dot(kind, row, original, activation, false)
+}
+
+fn portable_dot(
+    kind: StoredTensorEncoding,
+    row: &[u8],
+    original: &[f32],
+    activation: &QuantizedActivation,
+    tiled_k: bool,
 ) -> f32 {
     use zerogravity_core::encoding::{QuantScheme::*, StoredTensorEncoding::Quantized};
     match (kind, activation) {
@@ -341,11 +354,10 @@ pub(super) fn dot_row_with_activation(
             // accumulator per 32 consecutive activation positions (8 lanes
             // per 256-value superblock), then FMA each lane with its f32
             // dynamic Q8_K × f16 Q6_K scale and horizontally reduce once.
-            // Summing 256 weighted integer products into one f32 partial
-            // before accumulation produces different numerical semantics.
+            // The tiled kernel instead completes each integer block first.
             let mut lanes = [0.0f32; 8];
             for (weight, quant) in row.chunks_exact(210).zip(blocks) {
-                let scale = quant.d * f16_to_f32(u16::from_le_bytes([weight[208], weight[209]]));
+                let d = f16_to_f32(u16::from_le_bytes([weight[208], weight[209]]));
                 let mut int_acc = [0i32; 8];
                 for half in 0..2 {
                     let low = &weight[half * 64..half * 64 + 64];
@@ -383,19 +395,27 @@ pub(super) fn dot_row_with_activation(
                     }
                     *acc -= 32 * offset;
                 }
+                if tiled_k {
+                    let block = d * int_acc.iter().sum::<i32>() as f32;
+                    lanes[0] = block.mul_add(quant.d, lanes[0]);
+                    continue;
+                }
+                let scale = quant.d * d;
                 for (acc, &code) in lanes.iter_mut().zip(&int_acc) {
                     *acc = (code as f32).mul_add(scale, *acc);
                 }
             }
-            sum8(lanes)
+            if tiled_k { lanes[0] } else { sum8(lanes) }
         }
         (Quantized(Q4K), QuantizedActivation::Big(blocks)) => dot_affine_k(
             row.as_chunks::<144>().0.iter().map(AffineKBlock::q4),
             blocks,
+            tiled_k,
         ),
         (Quantized(Q5K), QuantizedActivation::Big(blocks)) => dot_affine_k(
             row.as_chunks::<176>().0.iter().map(AffineKBlock::q5),
             blocks,
+            tiled_k,
         ),
         (
             StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::F32)
@@ -673,7 +693,11 @@ fn dot_low_k<'a>(weights: impl Iterator<Item = LowKBlock<'a>>, blocks: &[Q8KBloc
     sum8(lanes)
 }
 
-fn dot_affine_k<'a>(weights: impl Iterator<Item = AffineKBlock<'a>>, blocks: &[Q8KBlock]) -> f32 {
+fn dot_affine_k<'a>(
+    weights: impl Iterator<Item = AffineKBlock<'a>>,
+    blocks: &[Q8KBlock],
+    tiled_k: bool,
+) -> f32 {
     let mut lanes = [0f32; 8];
     let mut mins = [0f32; 4];
     for (w, a) in weights.zip(blocks) {
@@ -689,6 +713,12 @@ fn dot_affine_k<'a>(weights: impl Iterator<Item = AffineKBlock<'a>>, blocks: &[Q
                     * i32::from(a.qs[32 * group + i]);
             }
         }
+        if tiled_k {
+            let scaled = d * products.iter().sum::<i32>() as f32;
+            let block = (-dm).mul_add(offsets.iter().sum::<i32>() as f32, scaled);
+            lanes[0] = block.mul_add(a.d, lanes[0]);
+            continue;
+        }
         for (lane, value) in lanes.iter_mut().zip(products) {
             *lane = (a.d * d).mul_add(value as f32, *lane);
         }
@@ -701,6 +731,9 @@ fn dot_affine_k<'a>(weights: impl Iterator<Item = AffineKBlock<'a>>, blocks: &[Q
                 *lane = (-a.d * dm).mul_add(value as f32, *lane);
             }
         }
+    }
+    if tiled_k {
+        return lanes[0];
     }
     sum8(lanes) + ((mins[0] + mins[2]) + (mins[1] + mins[3]))
 }
@@ -752,7 +785,7 @@ mod tests {
             };
             for (rows, reference) in [(7, expected), (8, single)] {
                 assert_eq!(
-                    row_dot(kind, rows, &[], &activation)(&row).to_bits(),
+                    row_dot(kind, rows, &[], &activation, false)(&row).to_bits(),
                     reference.to_bits(),
                     "{scheme:?}/{rows}"
                 );
@@ -761,7 +794,7 @@ mod tests {
                     let packs = std::array::from_fn::<_, 4, _>(|_| {
                         QuantizedActivation::Small(blocks.clone())
                     });
-                    let tile = four_dot(kind, rows, &packs);
+                    let tile = four_dot(kind, rows, &packs, false);
                     if scheme == QuantScheme::Q8_0 {
                         // Signing a -128 activation in a byte would overflow.
                         assert!(tile.is_none());
@@ -848,9 +881,14 @@ mod tests {
                 }
             }
             let portable = dot_row_with_activation(kind, &row, &input, &activation);
-            let selected = row_dot(kind, 1, &input, &activation)(&row);
+            let selected = row_dot(kind, 1, &input, &activation, false)(&row);
             assert_eq!(portable.to_bits(), expected, "portable {scheme:?}");
             assert_eq!(selected.to_bits(), expected, "selected {scheme:?}");
+            if crate::ops::GgmlBatch::Tiled.uses_block_dot(kind) {
+                let block = portable_dot(kind, &row, &input, &activation, true).to_bits();
+                let tail = row_dot(kind, 1, &input, &activation, true)(&row);
+                assert_eq!(tail.to_bits(), block, "block {scheme:?}");
+            }
             #[cfg(target_arch = "x86_64")]
             if avx2::available()
                 && matches!(
@@ -869,10 +907,19 @@ mod tests {
                     QuantizedActivation::prepare(encoding, &input).unwrap()
                 });
                 assert_eq!(
-                    four_dot(kind, 1, &packs).unwrap()(&row).map(f32::to_bits),
+                    four_dot(kind, 1, &packs, false).unwrap()(&row).map(f32::to_bits),
                     [expected; 4],
                     "tile {scheme:?}"
                 );
+                if crate::ops::GgmlBatch::Tiled.uses_block_dot(kind) {
+                    let block = portable_dot(kind, &row, &input, &activation, true).to_bits();
+                    let tile = four_dot(kind, 1, &packs, true).unwrap();
+                    assert_eq!(
+                        tile(&row).map(f32::to_bits),
+                        [block; 4],
+                        "block tile {scheme:?}"
+                    );
+                }
             }
         }
     }

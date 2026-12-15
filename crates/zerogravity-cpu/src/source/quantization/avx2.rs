@@ -188,6 +188,7 @@ pub(in crate::source) fn four_dot<'a>(
     kind: StoredTensorEncoding,
     rows: usize,
     packs: &'a [QuantizedActivation],
+    tiled_k: bool,
 ) -> Option<impl Fn(&[u8]) -> [f32; 4] + 'a> {
     use QuantizedActivation::{Big, Small};
     enum Columns<'a> {
@@ -217,7 +218,7 @@ pub(in crate::source) fn four_dot<'a>(
     Some(move |row: &[u8]| unsafe {
         match columns {
             Columns::Short(xs) => small_columns(kind, repacked, row, xs),
-            Columns::Long(xs) => k_tile(kind, row, xs),
+            Columns::Long(xs) => k_tile(kind, row, xs, tiled_k),
         }
     })
 }
@@ -245,11 +246,29 @@ fn k_tile<const N: usize>(
     kind: StoredTensorEncoding,
     row: &[u8],
     xs: [&[Q8KBlock]; N],
+    tiled: bool,
+) -> [f32; N] {
+    if tiled {
+        k_columns::<N, true>(kind, row, xs)
+    } else {
+        k_columns::<N, false>(kind, row, xs)
+    }
+}
+
+#[target_feature(enable = "avx2,fma,f16c")]
+fn k_columns<const N: usize, const TILED: bool>(
+    kind: StoredTensorEncoding,
+    row: &[u8],
+    xs: [&[Q8KBlock]; N],
 ) -> [f32; N] {
     match kind {
-        Quantized(Q4K) => affine_k(row.as_chunks::<144>().0.iter().map(AffineKBlock::q4), xs),
-        Quantized(Q5K) => affine_k(row.as_chunks::<176>().0.iter().map(AffineKBlock::q5), xs),
-        Quantized(Q6K) => q6_k(row, xs),
+        Quantized(Q4K) => {
+            affine_k::<N, TILED>(row.as_chunks::<144>().0.iter().map(AffineKBlock::q4), xs)
+        }
+        Quantized(Q5K) => {
+            affine_k::<N, TILED>(row.as_chunks::<176>().0.iter().map(AffineKBlock::q5), xs)
+        }
+        Quantized(Q6K) => q6_k::<N, TILED>(row, xs),
         _ => unreachable!("validated K-block columns"),
     }
 }
@@ -363,7 +382,12 @@ fn sum4(lanes: __m128) -> f32 {
 }
 
 #[target_feature(enable = "avx2,fma,f16c")]
-pub(super) fn dot_k(kind: StoredTensorEncoding, row: &[u8], blocks: &[Q8KBlock]) -> f32 {
+pub(super) fn dot_k(
+    kind: StoredTensorEncoding,
+    row: &[u8],
+    blocks: &[Q8KBlock],
+    tiled: bool,
+) -> f32 {
     match kind {
         Quantized(Iq2Xxs) => grid(iq::Iq2Xxs, row, blocks),
         Quantized(Iq2Xs) => grid(iq::Iq2Xs, row, blocks),
@@ -377,7 +401,7 @@ pub(super) fn dot_k(kind: StoredTensorEncoding, row: &[u8], blocks: &[Q8KBlock])
         Quantized(Tq2_0) => ternary::<66>(row, blocks),
         Quantized(Q2K) => low_k(row.as_chunks::<84>().0.iter().map(LowKBlock::q2), blocks),
         Quantized(Q3K) => low_k(row.as_chunks::<110>().0.iter().map(LowKBlock::q3), blocks),
-        Quantized(Q4K | Q5K | Q6K) => k_tile(kind, row, [blocks])[0],
+        Quantized(Q4K | Q5K | Q6K) => k_tile(kind, row, [blocks], tiled)[0],
         _ => unreachable!("validated Q8_K activation"),
     }
 }
@@ -679,12 +703,13 @@ fn low_k<'a>(weights: impl Iterator<Item = LowKBlock<'a>>, blocks: &[Q8KBlock]) 
 }
 
 #[target_feature(enable = "avx2,fma,f16c")]
-fn affine_k<'a, const N: usize>(
+fn affine_k<'a, const N: usize, const TILED: bool>(
     weights: impl Iterator<Item = AffineKBlock<'a>>,
     blocks: [&[Q8KBlock]; N],
 ) -> [f32; N] {
     let mut lanes = [_mm256_setzero_ps(); N];
     let mut mins = [_mm_setzero_ps(); N];
+    let mut out = [0.; N];
     let mask = _mm256_set1_epi8(15);
     for (b, w) in weights.enumerate() {
         let inputs = blocks.map(|column| &column[b]);
@@ -714,31 +739,58 @@ fn affine_k<'a, const N: usize>(
         let m = _mm_cvtepu8_epi16(_mm_cvtsi64_si128(i64::from_le_bytes(w.mins)));
         for j in 0..N {
             let a = inputs[j];
-            let d = a.d * _mm_cvtss_f32(bases);
-            lanes[j] = _mm256_fmadd_ps(_mm256_set1_ps(d), _mm256_cvtepi32_ps(dot[j]), lanes[j]);
-            let dm = -a.d * _mm_cvtss_f32(_mm_shuffle_ps::<0x55>(bases, bases));
+            let d = _mm_cvtss_f32(bases);
+            let dm = _mm_cvtss_f32(_mm_shuffle_ps::<0x55>(bases, bases));
             let s = sums(a);
             let sums32 =
                 _mm_hadd_epi16(_mm256_castsi256_si128(s), _mm256_extracti128_si256::<1>(s));
             let correction = _mm_madd_epi16(sums32, m);
+            if TILED {
+                let scaled = d * sum_i32(dot[j]) as f32;
+                let block = (-dm).mul_add(sum_i32x4(correction) as f32, scaled);
+                out[j] = block.mul_add(a.d, out[j]);
+                continue;
+            }
+            lanes[j] = _mm256_fmadd_ps(
+                _mm256_set1_ps(a.d * d),
+                _mm256_cvtepi32_ps(dot[j]),
+                lanes[j],
+            );
+            let dm = -a.d * dm;
             if w.high.is_some() {
-                let pairs = _mm_add_epi32(correction, _mm_srli_si128::<8>(correction));
-                let total = _mm_add_epi32(pairs, _mm_srli_si128::<4>(pairs));
+                let total = _mm_cvtsi32_si128(sum_i32x4(correction));
                 mins[j] = _mm_fmadd_ss(_mm_set_ss(dm), _mm_cvtepi32_ps(total), mins[j]);
             } else {
                 mins[j] = _mm_fmadd_ps(_mm_set1_ps(dm), _mm_cvtepi32_ps(correction), mins[j]);
             }
         }
     }
-    let mut out = [0.; N];
+    if TILED {
+        return out;
+    }
     for j in 0..N {
         out[j] = sum8(lanes[j]) + sum4(mins[j]);
     }
     out
 }
 
+#[target_feature(enable = "avx2")]
+fn sum_i32x4(x: __m128i) -> i32 {
+    let pairs = _mm_add_epi32(x, _mm_srli_si128::<8>(x));
+    _mm_cvtsi128_si32(_mm_add_epi32(pairs, _mm_srli_si128::<4>(pairs)))
+}
+
+#[target_feature(enable = "avx2")]
+fn sum_i32(x: __m256i) -> i32 {
+    sum_i32x4(_mm_add_epi32(
+        _mm256_castsi256_si128(x),
+        _mm256_extracti128_si256::<1>(x),
+    ))
+}
+
 #[target_feature(enable = "avx2,fma,f16c")]
-fn q6_k<const N: usize>(row: &[u8], blocks: [&[Q8KBlock]; N]) -> [f32; N] {
+fn q6_k<const N: usize, const TILED: bool>(row: &[u8], blocks: [&[Q8KBlock]; N]) -> [f32; N] {
+    let mut out = [0.; N];
     let mut lanes = [_mm256_setzero_ps(); N];
     for (b, w) in row.as_chunks::<210>().0.iter().enumerate() {
         let inputs = blocks.map(|column| &column[b]);
@@ -777,6 +829,11 @@ fn q6_k<const N: usize>(row: &[u8], blocks: [&[Q8KBlock]; N]) -> [f32; N] {
         for j in 0..N {
             let offsets = _mm256_madd_epi16(sums(inputs[j]), sub16);
             let corrected = _mm256_sub_epi32(dot[j], _mm256_slli_epi32::<5>(offsets));
+            if TILED {
+                let block = d * sum_i32(corrected) as f32;
+                out[j] = block.mul_add(inputs[j].d, out[j]);
+                continue;
+            }
             lanes[j] = _mm256_fmadd_ps(
                 _mm256_set1_ps(inputs[j].d * d),
                 _mm256_cvtepi32_ps(corrected),
@@ -784,7 +841,9 @@ fn q6_k<const N: usize>(row: &[u8], blocks: [&[Q8KBlock]; N]) -> [f32; N] {
             );
         }
     }
-    let mut out = [0.; N];
+    if TILED {
+        return out;
+    }
     for j in 0..N {
         out[j] = sum8(lanes[j]);
     }

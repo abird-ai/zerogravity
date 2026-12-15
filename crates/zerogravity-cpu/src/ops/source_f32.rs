@@ -1,10 +1,11 @@
 //! GGML FP32 normalization, Haswell dots and activation lanes. Adapted from llama.cpp
-//! 1.1.1, ggml/src/ggml-cpu/{vec.cpp,vec.h,simd-mappings.h} and ops.cpp
-//! (gated delta net in gdn.rs).
+//! 1.1.1, ggml/src/ggml-cpu/{vec.cpp,vec.h,simd-mappings.h,llamafile/sgemm.cpp}
+//! and ops.cpp (gated delta net in gdn.rs).
 /*
 MIT License
 
 Copyright (c) 2023-2026 The ggml authors
+Copyright 2024 Mozilla Foundation
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -171,14 +172,23 @@ pub(super) fn dot(a: &[f32], b: &[f32]) -> f32 {
 
 // Same GGML tree for a single dot or C independent output channels.
 #[inline(always)]
-pub(super) fn reduce<const C: usize>(sums: &mut [[f32; C]; 32]) -> [f32; C] {
+pub(super) fn reduce<const C: usize, const LANES: usize>(sums: &mut [[f32; C]; LANES]) -> [f32; C] {
+    const { assert!(LANES == 8 || LANES == 32) };
     for offset in [16, 8, 4] {
+        if offset >= LANES {
+            continue;
+        }
         let (low, high) = sums.split_at_mut(offset);
         for (a, b) in low.as_flattened_mut().iter_mut().zip(high.as_flattened()) {
             *a += *b;
         }
     }
-    std::array::from_fn(|j| (sums[0][j] + sums[1][j]) + (sums[2][j] + sums[3][j]))
+    if LANES == 8 {
+        // llamafile hsum: movehl, then movehdup (not two hadds).
+        std::array::from_fn(|j| (sums[0][j] + sums[2][j]) + (sums[1][j] + sums[3][j]))
+    } else {
+        std::array::from_fn(|j| (sums[0][j] + sums[1][j]) + (sums[2][j] + sums[3][j]))
+    }
 }
 
 // Accumulate rounded FP32 products separately in FP64, even below 32.

@@ -20,6 +20,25 @@ pub use source_f32::{
 
 use crate::{Error, Result};
 
+/// Haswell GGML reduction schedule for one logical operation. Physical
+/// token tiles, projection windows and worker partitions do not select it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GgmlBatch {
+    Vector,
+    Matrix,
+    Tiled,
+}
+
+impl GgmlBatch {
+    pub fn for_rows(rows: usize) -> Self {
+        match rows {
+            0 | 1 => Self::Vector,
+            2..=7 => Self::Matrix,
+            _ => Self::Tiled,
+        }
+    }
+}
+
 fn check(condition: bool, message: &str) -> Result<()> {
     if condition {
         Ok(())

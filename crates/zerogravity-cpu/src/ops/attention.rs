@@ -82,20 +82,34 @@ pub fn source_attention_softmax(
 /// Multiply each query head's probabilities by its grouped value head.
 /// Slabs and probabilities must be in the same order, dense or selected.
 pub fn source_attention_value(region: AttentionValueRegion<'_>) -> Result<Vec<f32>> {
+    super::GgmlBatch::Vector.attention_value(region)
+}
+
+impl super::GgmlBatch {
+    /// llamafile SGEMM uses one FMA register per result; vec_dot uses four.
+    pub fn attention_value(self, region: AttentionValueRegion<'_>) -> Result<Vec<f32>> {
+        match self {
+            Self::Vector => attention_value::<32>(region),
+            Self::Matrix | Self::Tiled => attention_value::<8>(region),
+        }
+    }
+}
+
+fn attention_value<const LANES: usize>(region: AttentionValueRegion<'_>) -> Result<Vec<f32>> {
     region.compute(|r| {
         #[cfg(target_arch = "x86_64")]
         if r.head_width >= 16 && source_f32::avx2_available() {
             // SAFETY: checked AVX2, FMA and the thread's FP controls.
-            // Read more of each slab per visit, keeping the 32 sums in L1.
+            // Read more of each slab per visit, keeping the sums in L1.
             return unsafe {
                 if r.head_width >= 64 && r.head_width % 64 < 16 {
-                    values_avx2::<64>(r)
+                    values_avx2::<64, LANES>(r)
                 } else {
-                    values_avx2::<16>(r)
+                    values_avx2::<16, LANES>(r)
                 }
             };
         }
-        values(r, scalar)
+        values::<1, LANES>(r, scalar)
     })
 }
 
@@ -106,9 +120,9 @@ fn scalar(sum: &mut [f32; 1], value: &[f32; 1], probability: f32) {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
-fn values_avx2<const C: usize>(region: AttentionValueRegion<'_>) -> Vec<f32> {
+fn values_avx2<const C: usize, const LANES: usize>(region: AttentionValueRegion<'_>) -> Vec<f32> {
     use std::arch::x86_64::*;
-    values::<C>(region, |sums, row, probability| {
+    values::<C, LANES>(region, |sums, row, probability| {
         let weight = _mm256_set1_ps(probability);
         for (sum, x) in sums
             .as_chunks_mut::<8>()
@@ -128,7 +142,7 @@ fn values_avx2<const C: usize>(region: AttentionValueRegion<'_>) -> Vec<f32> {
 }
 
 #[inline(always)]
-fn values<const C: usize>(
+fn values<const C: usize, const LANES: usize>(
     r: AttentionValueRegion<'_>,
     update: impl Fn(&mut [f32; C], &[f32; C], f32),
 ) -> Vec<f32> {
@@ -143,11 +157,11 @@ fn values<const C: usize>(
         let mut start = (h / group) * r.head_width;
         let (tiles, tail) = out.as_chunks_mut::<C>();
         for tile in tiles {
-            *tile = value_tile(r, probabilities, start, &update);
+            *tile = value_tile::<C, LANES>(r, probabilities, start, &update);
             start += C;
         }
         for value in tail {
-            *value = value_tile(r, probabilities, start, scalar)[0];
+            *value = value_tile::<1, LANES>(r, probabilities, start, scalar)[0];
             start += 1;
         }
     }
@@ -156,20 +170,20 @@ fn values<const C: usize>(
 
 // Vectorize across contiguous channels, not across the token reduction.
 #[inline(always)]
-fn value_tile<const C: usize>(
+fn value_tile<const C: usize, const LANES: usize>(
     r: AttentionValueRegion<'_>,
     probabilities: &[f32],
     start: usize,
     update: impl Fn(&mut [f32; C], &[f32; C], f32),
 ) -> [f32; C] {
-    let mut sums = [[0.0; C]; 32];
+    let mut sums = [[0.0; C]; LANES];
     for (p, (slab, &probability)) in r.values.iter().zip(probabilities).enumerate() {
         let row = slab[start..].first_chunk::<C>().expect("validated KV slab");
-        update(&mut sums[p % 32], row, probability);
+        update(&mut sums[p % LANES], row, probability);
     }
     // Canonical +0 × +0 changes a -0 accumulator. Padding is not stored KV.
     for p in r.values.len()..r.padded_tokens {
-        update(&mut sums[p % 32], &[0.0; C], 0.0);
+        update(&mut sums[p % LANES], &[0.0; C], 0.0);
     }
     source_f32::reduce(&mut sums)
 }
@@ -227,13 +241,16 @@ mod tests {
                 padded_tokens: padded,
             };
             let actual = source_attention_value(r).unwrap();
-            let expected = values(r, scalar);
+            let expected = values::<1, 32>(r, scalar);
             assert!(
                 actual
                     .iter()
                     .zip(expected)
                     .all(|(a, b)| a.to_bits() == b.to_bits())
             );
+            let matrix = crate::ops::GgmlBatch::Matrix.attention_value(r).unwrap();
+            assert_eq!(matrix, values::<1, 8>(r, scalar));
+            assert_ne!(matrix, actual);
             if tokens == 32 {
                 assert_eq!(
                     actual[0].to_bits(),
