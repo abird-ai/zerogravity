@@ -214,10 +214,11 @@ arithmetic, admitted buffers, queue and completion ownership.
   matched through 2,090. [Framed answer](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#framed-natural-stop)
   matched Haswell through stop. [Retained output tiles](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-cpu-readout)
   saved 12% of logical feedback reads. [Private SDK admission](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-sdk-readout-admission)
-  passed on the short frame. Check full-batch fit before wider tuning.
+  passed on the short frame and [512 + 30 prompt IDs](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#full-batch-retained-prefill).
+  Tight fit at 3 GiB; keep streaming by default and defer wider tuning.
   Reuse [UD-Q4_K_XL and the original text assets](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-snapshots)
   on X2 only (CPU, separate 40 GiB cache).
-  Defer Q8. Derive geometry, never alias Flash-Next:
+  Q8 needs separate approval. Derive geometry, never alias Flash-Next:
   40 layers (30 GDN, 10 sparse attention), 256 routed experts, top 8 plus
   shared expert. Account separately for the learned bigram/trigram table
   and optional MTP weights; 3B active is not the memory footprint.

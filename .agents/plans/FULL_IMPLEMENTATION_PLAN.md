@@ -2,7 +2,7 @@
 
 Author: Project owner
 Owner: @pvl
-Updated: 15 December 2026
+Updated: 16 December 2026
 
 **One execution fabric. Native models first. Mature operators wherever
 possible. Compiled execution where it earns its place.**
@@ -257,9 +257,10 @@ verified active cancellation, retry and shutdown on X2. The [framed answer](mode
 matched Haswell through natural stop on all 102 decisions and all logits.
 [Retained output tiles](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-cpu-readout)
 avoid rereading the packed head. [Private SDK admission](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-sdk-readout-admission)
-verified refusal under pressure and retry on the short frame. Next:
-check a full prefill batch with retention. No product enablement or Q8
-acquisition.
+verified refusal under pressure and retry. [Full-batch prefill](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#full-batch-retained-prefill)
+with retention passed at 3 GiB. Streaming remains the default. No
+product enablement. [Q8 qualification](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#q8-acquisition-preflight)
+requires separate acquisition approval.
 Do not wait on the full format list. No automatic lossy conversion.
 The separate BF16 campaign remains parked.
 [Optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).

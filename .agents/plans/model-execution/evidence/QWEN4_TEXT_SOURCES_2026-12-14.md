@@ -70,6 +70,20 @@ on **pvl-x2** only. Preflight below predates [acquisition](#x2-q4-snapshots).
   staging and [operator workspaces](#logical-ggml-prefill) are extra.
   No actual directory, host fit or full-reference co-residency claim.
 
+### Q8 acquisition preflight
+
+16 Dec · Proposal only. No new cache or acquisition authorized.
+
+- X2: 1.2 TiB free, 14 GiB RAM available. Both Q8 parts and the same
+  four original text files total 62,295,496,392 bytes (58.02 GiB).
+  Propose a separate 64 GiB `models-qwen4-q8` root on X2. Preserve
+  the 40 GiB Q4 and 96 GiB ordinary caches.
+- Start with streaming. At 256 KiB the parts need 154,611 and 83,010
+  chunks, each below the 200,000 per-file limit. The 128 MiB metadata
+  budget leaves under 4 MiB after the base and chunk charges. Check
+  actual directories, tensor types and host admission before execution.
+  Neither fit nor numerical parity follows from the Q4 run.
+
 ### X2 Q4 snapshots
 
 15 Dec 2026 · `pvl-x2` only, separate 40 GiB cache
@@ -827,6 +841,23 @@ excludes the first selection. Process I/O through stop in decimal GB.
   No matched SDK timing or new logit comparison.
 - Strict SDK Clippy, 54 focused engine release tests and all 13 isolated
   workspace phases passed.
+
+#### Full-batch retained prefill
+
+- X2 CPU, same 3 GiB cap and 2,048 slots. Temporarily used the existing
+  [542-ID frame](#framed-release-stream) in the ignored SDK release test.
+  The scheduler committed one root at 512 consumed IDs without output.
+  After the remaining 30 IDs the first selection was 760, followed by
+  3296, 25 and 2500. All 17 bytes (`The question: How`) matched. Length
+  finish, zero cached prompt IDs, five roots and 545 consumed IDs. No
+  new logit comparison.
+- Largest host reservation sampled with a 500 ms output poll timeout:
+  3,218,439,268 bytes, leaving 2,786,204 bytes (2.66 MiB). Not a peak
+  measurement or a concurrency guarantee. Pressure refusal, cancel/retry
+  and shutdown delivery passed; final receipt drop restored 59,615 bytes.
+- Restored the original test and rebuilt on L5: 10 SDK text tests passed,
+  six external cases ignored. No runtime change; reused the workspace
+  gate above.
 
 ## Paired cache snapshots
 

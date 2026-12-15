@@ -8,7 +8,7 @@ Fresh sparse prefill and continuation also matched through 2,090.
 also matched the checked recurrent, lookup and KV state.
 [Next: Qwen4-35B-A3B text](#next-qwen4-35b-a3b-text).
 Q4 and native text assets verified on **X2 only** for CPU qualification.
-Q8 remains deferred.
+Q8 needs separate acquisition approval.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -534,11 +534,14 @@ a relevant change.
    `TextSource::retain_readout` shares admitted packed tiles across
    sessions. Streaming remains the default. [Private SDK admission](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-sdk-readout-admission)
    passed at 3 GiB, including live pressure refusal, retry, natural stop
-   and shutdown. About 55 MB remained at first framed output, not a peak.
-9. **Next: check retained readout across a full prefill batch.** Reuse
-   the [542-ID frame](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#framed-release-stream)
-   on X2 through the same private SDK at 3 GiB. Verify the yield at 512,
-   continuation and release. No new fixture, default change or public route.
+   and shutdown. [Full-batch prefill](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#full-batch-retained-prefill)
+   yielded at 512, then matched the four IDs and 17 bytes on the 542-ID
+   frame. Only 2.66 MiB remained at the largest sampled reservation.
+9. **Next: [UD-Q8_K_XL](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#q8-acquisition-preflight) needs approval.**
+   The Q4 private CPU path is qualified for the checked greedy cases.
+   Preserve both existing caches. If authorized, check the Q8 pair on
+   X2 with streamed weights and the same native input against Haswell.
+   Do not infer formats, output IDs or fit from Q4.
 
 ### Other open work
 
@@ -641,12 +644,12 @@ Use this prompt; there is no separate dated next-agent document:
 > `/home/pvl/spaces/abird/src/zerogravity` on `pvl-l5`. Read AGENTS.md,
 > this handoff, the full plan, queue, baseline and owning TODO. Inspect
 > live Git status, index, jobs, source and tests. Continue section 4's
-> Qwen4 text work on multi-batch prefill with opt-in readout retention.
-> Reuse the verified X2 pair and the existing 542-ID frame in the private SDK.
-> Preserve the native numerical and ownership contracts; no public route.
-> Only the Q4 pair and original text assets are approved, on X2. Use shared native
-> execution and upstream kernels first. No subagents or physical device
-> runs without explicit permission. Preserve unrelated work, including
+> Qwen4 text work. Q4 retained prefill passed in the private SDK.
+> Only the Q4 pair and original text assets are approved, on X2. Check
+> for explicit approval before any Q8 acquisition or new cache.
+> Preserve numerical and ownership contracts; no public route.
+> Use shared native execution and upstream kernels first. No subagents
+> or physical device runs without explicit permission. Preserve unrelated work, including
 > any pending `.gitignore` and HIP qualification `prepare.py` edits.
 > Do not sync, rebase, push, tag or deploy. Verify and sign only owned
 > paths. Summarize one coherent phase per turn.

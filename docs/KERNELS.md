@@ -185,7 +185,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | Kernel family / optimization | ROCm | CUDA | Vulkan | CPU |
 |---|:---:|:---:|:---:|:---:|
 | [KV / recurrent state][state] · append, gather, scatter, copy | ◑ | ◑ | ◔ | ◑ |
-| [Qwen4 state][state-q4] · [cold fit check][prepare-q4], KV, compressed keys and recurrent bank admission | — | — | — | ◑† |
+| [Qwen4 state][state-q4] · [cold fit check][prepare-q4], [full-batch prefill with retained readout][batch-q4], KV, compressed keys and recurrent bank admission | — | — | — | ◑† |
 | Grouped state copies, paged append, private tails | ◑ | ◑ | — | — |
 | [GGUF · incremental append to private prompt KV][position] | ◕ | — | — | — |
 | [Prefix reuse][history] · shared pages, restore, eviction | ● [★][reuse] | ◑ | — | — |
@@ -261,6 +261,7 @@ link measurements before raising a rating. Group specializations by operation.
 [worker-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#generation-across-worker-yields
 [prepare-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-cpu-preparation
 [sdk-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-sdk-task-lifecycle
+[batch-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#full-batch-retained-prefill
 [stop-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#framed-natural-stop
 [scheduled-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-scheduler-composition
 [resume-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#resumable-prompt-ingestion

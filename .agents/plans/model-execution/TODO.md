@@ -213,8 +213,11 @@ recurrence and device holds remain in force.
   streamed logits through stop and reduced logical feedback reads by 12%.
 - [x] [Private SDK readout admission](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-sdk-readout-admission):
   3 GiB, live session refusal under pressure, retry and release.
-- [ ] Verify retained readout across a 512-row prefill yield using the
-  existing 542-ID frame. Keep streaming by default. No public `run` or `serve`.
+- [x] [Full-batch retained prefill](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#full-batch-retained-prefill):
+  512 + 30 prompt IDs, four matching selections, 17 bytes and release.
+- [ ] [Qwen4 UD-Q8_K_XL](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#q8-acquisition-preflight):
+  acquire only with explicit approval. Check streamed CPU generation
+  against Haswell on X2. No public `run` or `serve`.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.

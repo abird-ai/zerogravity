@@ -205,7 +205,9 @@ diagnostic through stop excluding setup: Rust 262.25 s vs Haswell
 30.81 s. [Opt-in readout retention](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-cpu-readout)
 saved 42.15 GB of logical feedback reads for 443 MB more host reservation
 on this case. [Private SDK retention](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-sdk-readout-admission)
-passed live pressure refusal, retry and shutdown at 3 GiB. No product admission.
+passed pressure refusal, retry and shutdown at 3 GiB. [Full-batch prefill](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#full-batch-retained-prefill)
+matched the 542-ID frame continuation with 2.66 MiB left at the largest
+sampled reservation. No product admission.
 
 ## Packed GGUF CPU forward
 
