@@ -171,6 +171,13 @@ also replayed exactly. Scalar, expert and row-by-expert factors matched
 
 ## Packed GGUF CPU forward
 
+[CPU attention values](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-values):
+Qwen3.5 0.8B, four threads, 16 one-token forwards. After competing CPU
+load ended, ReferenceV1 medians fell 18.5–23.4% on Q4_K_M and
+16.4–17.1% on Q8_0. About 37 / 46 ms vs llama.cpp 19 / 27 ms.
+Identical Rust logits and final state. Synthetic 2,048-row value
+reduction alone: 24.28–25.06 → 1.48–1.56 ms, 4,096 words exact.
+
 [CPU source GDN](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-source-gdn):
 Qwen3.5 0.8B, four threads, 16 one-token forwards. ReferenceV1 median
 ms before → after: Q4_K_M 92.902 → 45.067, Q8_0 97.950 → 55.205.

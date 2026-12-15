@@ -221,6 +221,8 @@ text and weight snapshots](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-1
 reuse compatible packs across split tiles and siblings.
 [CPU source GDN](model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-source-gdn)
 preserves state bits with shared AVX2/FMA dots and a portable fallback.
+[CPU attention values](model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-values)
+use the same reduction order on dense and selected KV slabs.
 Genuine Qwen4 checkpoints still need approval.
 Do not wait on the full format list. No automatic lossy conversion.
 The separate BF16 campaign remains parked.

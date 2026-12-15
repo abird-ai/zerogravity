@@ -124,6 +124,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | Shared rotary tables / batched positions | ◕ | ◑ | — | — |
 | GQA · QK, scale, causal mask, softmax, PV, gate | ◑ | ◑ | ◔ | ◑ |
 | [GGUF · direct FP32 QK and PV][direct] | ● | — | — | — |
+| [GGUF · AVX2/FMA value reduction over KV slabs][cpu-pv] | — | — | — | ◕ |
 | [GGUF · ordered FP32 softmax and causal masking][ordered] | ◕ | — | — | — |
 | Grouped heads · compact KV, ordered scores / PV | ◕ | ◑ | — | — |
 | [Qwen4 sparse indexer][qsa] · grouped keys and causal selection | — | — | — | ◑† |
@@ -256,6 +257,7 @@ link measurements before raising a rating. Group specializations by operation.
 [gpuq]: ../crates/zerogravity-gpu/src/quantization/
 [pack]: ../crates/zerogravity-gpu/src/quantization/activation_fused.rs
 [rows]: ../crates/zerogravity-gpu/src/hip/packed_rows.hip
+[cpu-pv]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-values
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-source-gdn
 [cpu-input]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gguf-input-reuse
 [simd]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md

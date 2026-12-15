@@ -115,7 +115,41 @@ median ms per one-token forward. Baseline includes split input reuse.
 - Focused checks passed: fused rounding, tail, invalid inputs, 32,768-step
   recurrence, synthetic Qwen4 replay, BF16 controls, checkpoint bytes,
   import and rewind. Strict Clippy and targeted rustfmt passed.
-  The release attention value loop still calls scalar `fmaf`.
+  At this point the attention value loop still called scalar `fmaf`.
+
+## CPU attention values
+
+15 Dec, L5. [Source PV](../../../../crates/zerogravity-cpu/src/ops/attention.rs)
+applies the GGML Haswell F32 tree to 16 adjacent channels at once.
+The release loop uses two packed FMAs per tile per slab. Dense and
+selected KV stay in token order; no transpose. Each tile uses 2 KiB of
+sums. Both 32- and 256-token padding retain the +0 × +0
+updates that turn a negative zero positive. Scalar tails and fallback
+share the tree. CPU-only dispatch avoids one redundant validation pass.
+
+- Active-data check: 2,048 synthetic slabs without padding, 16 query /
+  2 KV heads × 256. All 4,096 words matched the prior scalar loop.
+  24.28–25.06 → 1.48–1.56 ms with the same region checks. Two samples
+  each, one operator only, not a Qwen4 request.
+- [Same four-thread comparison](#cpu-gguf-input-reuse) vs the
+  [vectorized GDN baseline](#cpu-source-gdn). Each schedule preserved
+  3,973,120 logit words and all 42 final state domains per original.
+  Both matched llama.cpp on 32/32 top-1 and 24/24 generated IDs.
+  Default ReferenceV1 matched 1/16 and 12/16 full vectors; diagnostic
+  Log1p matched all 32. No change to checkpoint arithmetic.
+- Heavy CPU contention inflated the first run (even the prior Q8_0
+  build took 119–145 ms). Repeated with the same binaries once the
+  competing load ended. Median ms per one-token forward, ReferenceV1
+  before → after in both execution orders:
+
+  | Original | Before first | After first | llama.cpp | After, Log1p |
+  |---|---:|---:|---:|---:|
+  | Q4_K_M | 48.116 → 36.873 | 45.387 → 36.992 | 19.251 | 37.851 |
+  | Q8_0 | 54.608 → 45.632 | 55.207 → 45.791 | 26.662 | 46.610 |
+
+- Private checks: grouped tails and signed zeros, Qwen4 synthetic replay,
+  BF16, private KV and real 0.8B/2B provider fault rollback passed,
+  as did strict Clippy and targeted rustfmt.
 
 ## ReferenceV1 control and speed
 

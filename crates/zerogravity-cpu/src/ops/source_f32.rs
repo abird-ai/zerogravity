@@ -86,20 +86,25 @@ pub(super) fn dot(a: &[f32], b: &[f32]) -> f32 {
     debug_assert_eq!(a.len(), b.len());
     let (a, a_tail) = a.as_chunks::<32>();
     let (b, b_tail) = b.as_chunks::<32>();
-    let mut sums = [0.0f32; 32];
+    let mut sums = [[0.0f32; 1]; 32];
     for (x, y) in a.iter().zip(b) {
         for i in 0..32 {
-            sums[i] = x[i].mul_add(y[i], sums[i]);
+            sums[i][0] = x[i].mul_add(y[i], sums[i][0]);
         }
     }
-    // Fold opposite accumulators, then opposite halves of the last eight lanes.
+    finish(reduce(&mut sums)[0], a_tail, b_tail)
+}
+
+// Same GGML tree for a single dot or C independent output channels.
+#[inline(always)]
+pub(super) fn reduce<const C: usize>(sums: &mut [[f32; C]; 32]) -> [f32; C] {
     for offset in [16, 8, 4] {
-        for i in 0..offset {
-            sums[i] += sums[i + offset];
+        let (low, high) = sums.split_at_mut(offset);
+        for (a, b) in low.as_flattened_mut().iter_mut().zip(high.as_flattened()) {
+            *a += *b;
         }
     }
-    let reduced = (sums[0] + sums[1]) + (sums[2] + sums[3]);
-    finish(reduced, a_tail, b_tail)
+    std::array::from_fn(|j| (sums[0][j] + sums[1][j]) + (sums[2][j] + sums[3][j]))
 }
 
 // Accumulate rounded FP32 products separately in FP64, even below 32.

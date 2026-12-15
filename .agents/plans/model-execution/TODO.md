@@ -122,8 +122,12 @@ recurrence and device holds remain in force.
 - [x] [CPU source GDN](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-source-gdn):
   shared AVX2/FMA recurrence and dots. Both Qwen3.5 originals retained
   all logits and final state; synthetic Qwen4 replay passed.
+- [x] [CPU attention values](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-values):
+  dense and selected slabs share a grouped FP32 reduction without
+  transposing the history. The caller still specifies the padded span.
 - [ ] [Next](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  share and vectorize CPU attention value reduction, including padding.
+  bound prompt embedding and PLE gathers independently of the Qwen4
+  transaction length. Preserve the single publication frontier.
   Verify genuine directories, model state, continuations and fit separately.
   No new weights without approval.
   Consolidate extended checks and benchmarks at end.

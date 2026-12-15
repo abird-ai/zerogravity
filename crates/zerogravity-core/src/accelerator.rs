@@ -491,8 +491,7 @@ impl AttentionValueRegion<'_> {
                 .iter()
                 .any(|x| !x.is_finite() || x.is_sign_negative() || *x > 1.0)
             || self.values.iter().any(|v| {
-                self.kv_heads.checked_mul(self.head_width) != Some(v.len())
-                    || v.iter().any(|x| !x.is_finite())
+                self.kv_heads.checked_mul(self.head_width) != Some(v.len()) || !all_finite_f32(v)
             })
         {
             return Err(Error::Malformed(
@@ -503,9 +502,7 @@ impl AttentionValueRegion<'_> {
     }
     pub fn validate_completed(self, values: &[f32]) -> Result<()> {
         self.validate()?;
-        if values.len() != self.query_heads * self.head_width
-            || values.iter().any(|x| !x.is_finite())
-        {
+        if values.len() != self.query_heads * self.head_width || !all_finite_f32(values) {
             return Err(Error::State(
                 "incomplete/nonfinite source attention value proposal".into(),
             ));

@@ -18,11 +18,11 @@ use crate::session_root::{RootAttempt, RootBinding, SessionAuthority};
 use zerogravity_artifacts::SourceWeights;
 pub use zerogravity_artifacts::artifact;
 #[cfg(feature = "cpu")]
-pub use zerogravity_cpu::ops::source_gdn_recurrent_step;
-#[cfg(feature = "cpu")]
 use zerogravity_cpu::ops::{
     gdn_conv_step, ggml_source_exp_sum, ggml_source_silu as silu, source_dot_f32,
 };
+#[cfg(feature = "cpu")]
+pub use zerogravity_cpu::ops::{source_attention_value, source_gdn_recurrent_step};
 pub mod config;
 #[cfg(all(feature = "source-binding", target_os = "linux"))]
 pub mod plan;
@@ -926,19 +926,14 @@ impl QwenDenseCpu {
     }
 
     fn attention_value_region(&self, r: AttentionValueRegion<'_>) -> Result<Vec<f32>> {
-        r.validate()?;
-        match self
-            .kernel
-            .as_ref()
-            .map(|k| k.try_attention_value(r))
-            .transpose()?
-        {
-            Some(RegionExecution::Completed(values)) => {
+        if let Some(kernel) = &self.kernel {
+            r.validate()?;
+            if let RegionExecution::Completed(values) = kernel.try_attention_value(r)? {
                 r.validate_completed(&values)?;
-                Ok(values)
+                return Ok(values);
             }
-            _ => source_attention_value(r),
         }
+        source_attention_value(r)
     }
 
     fn attention_softmax_region(
@@ -1435,40 +1430,6 @@ pub fn source_binary(r: BinaryRegion<'_>) -> Result<Vec<f32>> {
         .collect();
     r.validate_completed(&values)?;
     Ok(values)
-}
-
-/// Source four-by-eight FMA value matmul. Canonical padding executes +0*+0
-/// rather than skipping the FMA: this matters when an accumulated lane is -0.
-#[cfg(feature = "cpu")]
-pub fn source_attention_value(r: AttentionValueRegion<'_>) -> Result<Vec<f32>> {
-    r.validate()?;
-    let mut output = vec![0.0; r.query_heads * r.head_width];
-    for h in 0..r.query_heads {
-        let kv = h / (r.query_heads / r.kv_heads);
-        for j in 0..r.head_width {
-            let mut sums = [[0f32; 8]; 4];
-            for p in 0..r.padded_tokens {
-                let (value, probability) = if p < r.values.len() {
-                    (
-                        r.values[p][kv * r.head_width + j],
-                        r.probabilities[h * r.values.len() + p],
-                    )
-                } else {
-                    (0.0, 0.0)
-                };
-                let lane = p % 32;
-                let acc = &mut sums[lane / 8][lane % 8];
-                *acc = value.mul_add(probability, *acc);
-            }
-            let reduced = std::array::from_fn::<f32, 8, _>(|lane| {
-                (sums[0][lane] + sums[2][lane]) + (sums[1][lane] + sums[3][lane])
-            });
-            let tmp = std::array::from_fn::<f32, 4, _>(|lane| reduced[lane] + reduced[lane + 4]);
-            output[h * r.head_width + j] = (tmp[0] + tmp[1]) + (tmp[2] + tmp[3]);
-        }
-    }
-    r.validate_completed(&output)?;
-    Ok(output)
 }
 
 /// Source-equivalent GGML Haswell softmax of a causal attention score row.

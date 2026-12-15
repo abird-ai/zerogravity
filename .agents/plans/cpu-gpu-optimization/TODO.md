@@ -159,10 +159,15 @@ arithmetic, admitted buffers, queue and completion ownership.
   AVX2/FMA dots, state updates and vectorizable checks. Q4_K_M / Q8_0
   short forwards fell to 45 / 55 ms with exact logits and state.
   llama.cpp still leads at 19 / 27 ms.
-- [ ] Share ordered CPU attention value reduction across dense and selected
-  KV. Vectorize independent channels without transposing the history or
-  changing the 32-lane tree, padded FMAs or signed zeros. Check both
-  padding frontiers and repeat the short matched comparison.
+- [x] [CPU attention values](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-values):
+  AVX2/FMA across 16 channels, with scalar tails and the original padded
+  reduction. Both 32- and 256-token padding preserve source zero signs.
+  Short Q4_K_M / Q8_0 forwards fell to 37 / 46 ms after contention ended.
+- [ ] Bound authenticated prompt gathers within a Qwen4 attempt. At the
+  published dimensions, 4,096 tokens exceed the 32 MiB operator limit
+  for both token embeddings and PLE. Derive spans from bound geometry;
+  release consumed windows, keep private history and commit only once.
+  Do not raise the limit or bypass host admission.
 - [ ] **Qwen4-35B-A3B text first.**
   Verify actual tensor layouts, token IDs and broader template behavior;
   obtain authorization for new weights. Target [UD-Q4_K_XL, then UD-Q8_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
