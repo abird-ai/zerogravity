@@ -31,7 +31,7 @@ impl From<usize> for Prefill {
 }
 
 enum Input {
-    Prompt(EncodedPrompt, usize),
+    Prompt { prompt: EncodedPrompt, chunk: usize },
     Feedback(u32),
     Finished(FinishReason),
 }
@@ -59,6 +59,20 @@ impl NativeTokenizer<'_> {
         prefill: impl Into<Prefill>,
         cancelled: &AtomicBool,
     ) -> Result<Greedy<'_>> {
+        let mut run = self.begin_greedy(input, max_tokens, prefill, cancelled)?;
+        run.prefill_all(cancelled)?;
+        Ok(run)
+    }
+
+    /// Admit and encode without advancing the root. Drive
+    /// [`Greedy::prefill_step`] until it returns `None` before reading tokens.
+    pub fn begin_greedy(
+        &self,
+        input: &TextInput,
+        max_tokens: usize,
+        prefill: impl Into<Prefill>,
+        cancelled: &AtomicBool,
+    ) -> Result<Greedy<'_>> {
         check_cancelled(cancelled)?;
         let prefill = prefill.into();
         let prefill_chunk = match prefill {
@@ -79,16 +93,10 @@ impl NativeTokenizer<'_> {
         let capacity = prompt_tokens
             .checked_add(max_tokens)
             .ok_or_else(|| Error::Limit("Qwen4 generation context".into()))?;
-        let mut session = match prefill {
+        let session = match prefill {
             Prefill::Ggml => self.model().ggml_session(capacity, cancelled)?,
             Prefill::Vector { .. } => self.model().session(capacity, cancelled)?,
         };
-        let mut start = 0;
-        while prompt_tokens - start > prefill_chunk {
-            let end = start + prefill_chunk;
-            session.prefill_without_logits(&prompt.ids()[start..end], cancelled)?;
-            start = end;
-        }
         check_cancelled(cancelled)?;
         Ok(Greedy {
             tokenizer: self,
@@ -96,7 +104,10 @@ impl NativeTokenizer<'_> {
             prompt_tokens,
             max_tokens,
             completion_tokens: 0,
-            input: Input::Prompt(prompt, start),
+            input: Input::Prompt {
+                prompt,
+                chunk: prefill_chunk,
+            },
         })
     }
 }
@@ -122,11 +133,37 @@ impl<'a> Greedy<'a> {
         }
     }
 
+    /// Commit at most one state-only chunk. The published frontier is also
+    /// the retry cursor. `None` leaves the final chunk for the first readout.
+    pub fn prefill_step(&mut self, cancelled: &AtomicBool) -> Result<Option<RootBinding>> {
+        let Input::Prompt { prompt, chunk } = &self.input else {
+            return Ok(None);
+        };
+        let pending = &prompt.ids()[self.binding().frontier() as usize..];
+        if pending.len() <= *chunk {
+            return Ok(None);
+        }
+        self.session
+            .prefill_without_logits(&pending[..*chunk], cancelled)
+            .map(Some)
+    }
+
+    fn prefill_all(&mut self, cancelled: &AtomicBool) -> Result<()> {
+        while self.prefill_step(cancelled)?.is_some() {}
+        check_cancelled(cancelled)
+    }
+
     /// Consume the final prompt chunk or previous token. Errors leave the
     /// same input pending. Return raw bytes: a token need not be UTF-8.
     pub fn next_token(&mut self, cancelled: &AtomicBool) -> Result<Option<(u32, &'a [u8])>> {
         let ids = match &self.input {
-            Input::Prompt(prompt, start) => &prompt.ids()[*start..],
+            Input::Prompt { prompt, chunk } => {
+                let pending = &prompt.ids()[self.binding().frontier() as usize..];
+                if pending.len() > *chunk {
+                    return Err(Error::State("Qwen4 prefill incomplete".into()));
+                }
+                pending
+            }
             Input::Feedback(id) => std::slice::from_ref(id),
             Input::Finished(_) => return Ok(None),
         };

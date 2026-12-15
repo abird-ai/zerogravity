@@ -114,6 +114,9 @@ recurrence and device holds remain in force.
 - [x] [Native text streaming](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-text-streaming):
   one admitted buffer, at most three pending bytes. Synthetic split
   generation retained raw IDs, both stop rules, length and retry.
+- [x] [Resumable prompt ingestion](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#resumable-prompt-ingestion):
+  yield between logical batches. Cancellation or refused admission
+  preserves the committed prefix for retry on the same stream.
 - [x] [Paired cache snapshots](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#paired-cache-snapshots):
   independently approved native files and split GGUF through synthetic
   CPU streaming. No compatibility fallback or product grant.

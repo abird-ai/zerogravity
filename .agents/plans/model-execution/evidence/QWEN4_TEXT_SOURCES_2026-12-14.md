@@ -516,6 +516,23 @@ libraries and GGML callbacks disabled.
   comparison above are separate. No original checkpoint continuation,
   general chat, service admission, GPU execution or performance claim.
 
+### Resumable prompt ingestion
+
+- `begin_greedy` and `begin_greedy_text` encode and admit at frontier
+  zero. Call `prefill_step` until `None`, then `next_token` or
+  `next_step`. Each successful prefix step returns the new root;
+  the final chunk stays pending for the first readout. The existing
+  eager constructors drive the same loop.
+- Retry uses the committed frontier, not a separate offset. A caller
+  can yield between logical batches without replaying a prefix or
+  exposing partially routed rows. No cross-session reuse.
+- [Synthetic split test](../../../../crates/zerogravity-model-qwen35/src/qwen4/tests/generation.rs):
+  1,025 prompt IDs. An early readout, cancellation and host refusal
+  preserved root 1 at 512. Retry published root 2 at 1,024. The last
+  row and two feedback steps produced C3 A9 (é), then stop 261.
+  All 11 private Qwen4 release tests, formatting and strict model
+  Clippy passed.
+
 ## Native text streaming
 
 15 Dec 2026 · synthetic CPU generation and independent byte controls.

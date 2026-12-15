@@ -4,7 +4,7 @@ use super::{
     check_cancelled,
 };
 use zerogravity_artifacts::source_weights::WindowWorkspace;
-use zerogravity_core::task::Utf8Carry;
+use zerogravity_core::{session_root::RootBinding, task::Utf8Carry};
 
 /// One decision. A visible ID can produce no text yet; a stop can flush
 /// text without a visible ID. Length closes on the last visible ID.
@@ -35,6 +35,20 @@ impl NativeTokenizer<'_> {
         prefill: impl Into<Prefill>,
         cancelled: &AtomicBool,
     ) -> Result<TextStream<'_>> {
+        let mut stream = self.begin_greedy_text(input, max_tokens, prefill, cancelled)?;
+        stream.run.prefill_all(cancelled)?;
+        Ok(stream)
+    }
+
+    /// Like [`Self::begin_greedy`], including admission for UTF-8 output.
+    /// Call [`TextStream::prefill_step`] until `None`, then read text steps.
+    pub fn begin_greedy_text(
+        &self,
+        input: &TextInput,
+        max_tokens: usize,
+        prefill: impl Into<Prefill>,
+        cancelled: &AtomicBool,
+    ) -> Result<TextStream<'_>> {
         check_cancelled(cancelled)?;
         let limit = || Error::Limit("Qwen4 text output buffer".into());
         let bound = Utf8Carry::output_bound(self.max_token_bytes()).ok_or_else(limit)?;
@@ -45,7 +59,7 @@ impl NativeTokenizer<'_> {
         let mut text = String::new();
         text.try_reserve_exact(bound).map_err(|_| limit())?;
         Ok(TextStream {
-            run: self.greedy(input, max_tokens, prefill, cancelled)?,
+            run: self.begin_greedy(input, max_tokens, prefill, cancelled)?,
             carry: Utf8Carry::default(),
             text,
             _workspace: workspace,
@@ -57,6 +71,11 @@ impl<'a> TextStream<'a> {
     /// Inspect the root, token counts and finish reason without skipping bytes.
     pub fn generation(&self) -> &Greedy<'a> {
         &self.run
+    }
+
+    /// [`Greedy::prefill_step`] without touching the text decoder.
+    pub fn prefill_step(&mut self, cancelled: &AtomicBool) -> Result<Option<RootBinding>> {
+        self.run.prefill_step(cancelled)
     }
 
     /// Return the terminal step once, then `None`. An error advances neither

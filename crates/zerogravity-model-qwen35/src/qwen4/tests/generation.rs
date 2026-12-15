@@ -46,7 +46,7 @@ fn native_text_stays_bound_from_prompt_to_greedy_bytes() {
         .replace("\"eos_token_id\":9", "\"eos_token_id\":259")
         .replace(
             "\"max_position_embeddings\":64",
-            "\"max_position_embeddings\":1024",
+            "\"max_position_embeddings\":1029",
         );
     let shards = family(43, Some((SCALE, 0.5)), original.as_bytes());
     let weight_id = weight_snapshot(&store, &host, &shards);
@@ -312,16 +312,34 @@ fn check_generation(tok: &NativeTokenizer<'_>) {
         assert_eq!(run.binding(), end);
     }
 
-    // Publish a complete logical microbatch, not each 32-row projection.
+    // Resume at the last logical boundary, not a 32-row projection or
+    // the start of the prompt. The final row belongs to the first readout.
     let mut stream = tok
-        .greedy_text(&raw(&"x".repeat(513)), 4, Prefill::Ggml, &cancel)
+        .begin_greedy_text(&raw(&"x".repeat(1025)), 4, Prefill::Ggml, &cancel)
         .unwrap();
-    assert_eq!(stream.generation().binding().frontier(), 512);
-    assert_eq!(stream.generation().binding().root(), 1);
+    assert_eq!(stream.generation().binding().frontier(), 0);
+    let first = stream.prefill_step(&cancel).unwrap().unwrap();
+    assert_eq!((first.frontier(), first.root()), (512, 1));
+    assert!(matches!(stream.next_step(&cancel), Err(Error::State(_))));
+    assert!(stream.prefill_step(&AtomicBool::new(true)).is_err());
+    let hold = exhaust_host(source);
+    assert!(matches!(
+        stream.prefill_step(&cancel),
+        Err(Error::Resource(_))
+    ));
+    drop(hold);
+    assert_eq!(stream.generation().binding(), first);
+    assert_eq!(stream.generation().completion_tokens(), 0);
+    let second = stream.prefill_step(&cancel).unwrap().unwrap();
+    assert_eq!((second.frontier(), second.root()), (1024, 2));
+    assert_eq!(stream.prefill_step(&cancel).unwrap(), None);
+    assert_eq!(stream.generation().binding(), second);
     assert_eq!(
         stream.next_step(&cancel).unwrap().unwrap().token.unwrap().0,
         0xc3
     );
+    assert_eq!(stream.generation().binding().frontier(), 1025);
+    assert_eq!(stream.prefill_step(&cancel).unwrap(), None);
     assert_eq!(stream.next_step(&cancel).unwrap().unwrap().text, "é");
     assert_eq!(
         stream.next_step(&cancel).unwrap().unwrap().finish_reason,
@@ -361,7 +379,7 @@ fn check_generation(tok: &NativeTokenizer<'_>) {
     assert!(tok.greedy(&raw(""), 1, 1, &cancel).is_err());
     assert!(tok.greedy(&prompt, 0, 1, &cancel).is_err());
     assert!(tok.greedy(&prompt, 1, 0, &cancel).is_err());
-    assert!(tok.greedy(&prompt, 1009, 8, &cancel).is_err());
+    assert!(tok.greedy(&prompt, 1014, 8, &cancel).is_err());
     assert!(tok.greedy(&prompt, usize::MAX, 1, &cancel).is_err());
     assert!(
         tok.greedy(&TextInput::Conversation(vec![]), 1, 1, &cancel)
