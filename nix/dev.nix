@@ -5,7 +5,9 @@
   runtime ? null,
 }: let
   inherit (native) pkgs;
+  worktree = import ./worktree {inherit pkgs;};
   commonPackages = [
+    worktree
     pkgs.alejandra
     pkgs.shellcheck
     pkgs.actionlint
@@ -48,8 +50,9 @@
         hash = "sha256-VOR0Wn/rbIyQDcR6sXE0BrvSK6dKP0oEY3vOEuv4v2c=";
       };
   commonShell = {
-    checks = {inherit (native) tests clippy;};
-    packages = commonPackages;
+    # Keep package checks in nix/checks.nix; shell entry needs no Cargo sources.
+    packages = commonPackages ++ [pkgs.rsync pkgs.zstd];
+    shellHook = worktree.shellHook;
     RUST_BACKTRACE = "1";
   };
 in {
@@ -59,8 +62,8 @@ in {
   # runtime closure, without pulling optional benchmark source trees.
   shell = native.craneLib.devShell (commonShell
     // pkgs.lib.optionalAttrs (runtime != null) {
-      packages = commonPackages ++ runtime.packages;
-      inherit (runtime) shellHook;
+      packages = commonShell.packages ++ runtime.packages;
+      shellHook = worktree.shellHook + runtime.shellHook;
     });
 
   gpu =
@@ -72,6 +75,7 @@ in {
         packages = commonPackages ++ gpuPackages;
         RUST_BACKTRACE = "1";
         shellHook = ''
+          ${worktree.shellHook}
           ${runtime.shellHook}
           export LD_LIBRARY_PATH="${gpuPkgs.lib.makeLibraryPath [gpuPkgs.rocmPackages.hipblas gpuPkgs.rocmPackages.hipblaslt]}:$LD_LIBRARY_PATH"
           export ZEROGRAVITY_FLASH_ATTN_SRC="${flashAttentionSrc}"
