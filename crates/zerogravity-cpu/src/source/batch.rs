@@ -1,7 +1,8 @@
 //! Bounded, token-major CPU projections over original GGUF bytes.
 use super::{
-    Error, MatVecRegion, ProjectionContract, QuantizedActivation, Result, SourceCpu, SourceWeights,
-    StoredTensorEncoding, activation_encoding, checked_row_bytes, finish_projection, quantization,
+    ActivationEncoding, Error, MatVecRegion, ProjectionContract, QuantizedActivation, Result,
+    SourceCpu, SourceWeights, activation_encoding, checked_row_bytes, finish_projection,
+    quantization,
 };
 use rayon::prelude::*;
 
@@ -26,31 +27,42 @@ pub fn matmul_with_source(
     let cpu = SourceCpu::new(source);
     let scale = cpu.gguf_projection_scale(name);
     let matrix = cpu.projection(name, first, scale.is_some())?;
-    let batch = PackedBatch::prepare(
-        inputs,
-        matrix.kind,
-        matrix.columns,
-        matrix.rows,
-        scale.is_some(),
-    )?;
+    let encoding = activation_encoding(matrix.kind, ProjectionContract::Source, scale.is_some())?;
+    let mut packs = None;
+    let batch = PackedBatch::prepare(inputs, encoding, matrix.columns, matrix.rows, &mut packs)?;
     let mut output = vec![0.; matrix.rows * inputs.len()];
     batch.project_into(matrix, scale, &mut output)?;
     Ok(output)
 }
 
+pub(super) fn compatible<T>(
+    slot: &mut Option<(ActivationEncoding, T)>,
+    encoding: ActivationEncoding,
+    prepare: impl FnOnce() -> Result<T>,
+) -> Result<&T> {
+    // Release before allocating a different codec, even on error.
+    if slot.as_ref().is_some_and(|(have, _)| *have != encoding) {
+        *slot = None;
+    }
+    match slot {
+        Some((_, pack)) => Ok(pack),
+        None => Ok(&slot.insert((encoding, prepare()?)).1),
+    }
+}
+
 pub(super) struct PackedBatch<'a> {
     inputs: &'a [&'a [f32]],
-    packs: Vec<QuantizedActivation>,
+    packs: &'a [QuantizedActivation],
     stride: usize,
 }
 
 impl<'a> PackedBatch<'a> {
     pub(super) fn prepare(
         inputs: &'a [&'a [f32]],
-        kind: StoredTensorEncoding,
+        encoding: ActivationEncoding,
         columns: usize,
         rows: usize,
-        scaled: bool,
+        cache: &'a mut Option<(ActivationEncoding, Vec<QuantizedActivation>)>,
     ) -> Result<Self> {
         if inputs.is_empty() || rows == 0 || columns == 0 {
             return Err(Error::Malformed("GGUF projection batch geometry".into()));
@@ -61,11 +73,12 @@ impl<'a> PackedBatch<'a> {
         if inputs.iter().any(|x| x.len() != columns) {
             return Err(Error::Malformed("GGUF projection batch width".into()));
         }
-        let encoding = activation_encoding(kind, ProjectionContract::Source, scaled)?;
-        let packs = inputs
-            .iter()
-            .map(|input| QuantizedActivation::prepare(encoding, input))
-            .collect::<Result<_>>()?;
+        let packs = compatible(cache, encoding, || {
+            inputs
+                .iter()
+                .map(|input| QuantizedActivation::prepare(encoding, input))
+                .collect::<Result<_>>()
+        })?;
         Ok(Self {
             inputs,
             packs,

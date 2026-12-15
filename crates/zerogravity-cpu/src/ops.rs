@@ -6,9 +6,11 @@
 mod attention;
 pub mod audio;
 pub mod encoder;
+mod experts;
 mod gdn;
 mod source_f32;
 pub use attention::source_attention_value;
+pub use experts::grouped_experts;
 pub use gdn::{gdn_conv_step, gdn_conv_step as causal_conv4_step, source_gdn_recurrent_step};
 pub use source_f32::source_dot_f32;
 

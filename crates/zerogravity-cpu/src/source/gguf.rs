@@ -1,22 +1,30 @@
 //! Source-bound GGUF projections over authenticated windows.
 use super::{
     ActivationEncoding, Error, MAX_MATRIX_ROWS, MatVecRegion, ProjectionContract,
-    QuantizedActivation, Result, activation_encoding, checked_row_bytes, project_into,
-    source_reference_projection,
+    QuantizedActivation, Result, activation_encoding,
+    batch::{PackedBatch, compatible},
+    checked_row_bytes, project_into, source_reference_projection,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use zerogravity_artifacts::source_weights::{
     TensorWindow, VerifiedMatrix, VerifiedProjection, VerifiedTensorSource,
 };
 
-/// One immutable row for sibling projections, including routed expert
-/// planes. The caller admits each result and one live activation pack.
-/// No borrowed window or scale survives a projection.
+/// Immutable rows for sibling projections, including expert planes. Reuse
+/// compatible packs, never weight windows or scales. The caller admits the
+/// outputs and one live pack per input row.
 pub struct GgufInput<'a> {
     source: &'a VerifiedTensorSource,
-    input: &'a [f32],
     cancelled: &'a AtomicBool,
-    packed: Option<(ActivationEncoding, QuantizedActivation)>,
+    rows: InputRows<'a>,
+}
+
+enum InputRows<'a> {
+    One(&'a [f32], Option<(ActivationEncoding, QuantizedActivation)>),
+    Many(
+        &'a [&'a [f32]],
+        Option<(ActivationEncoding, Vec<QuantizedActivation>)>,
+    ),
 }
 
 impl<'a> GgufInput<'a> {
@@ -27,52 +35,114 @@ impl<'a> GgufInput<'a> {
     ) -> Self {
         Self {
             source,
-            input,
             cancelled,
-            packed: None,
+            rows: InputRows::One(input, None),
+        }
+    }
+
+    /// Bounded batch, including noncontiguous rows selected by a router.
+    pub fn batch(
+        source: &'a VerifiedTensorSource,
+        inputs: &'a [&'a [f32]],
+        cancelled: &'a AtomicBool,
+    ) -> Self {
+        Self {
+            source,
+            cancelled,
+            rows: InputRows::Many(inputs, None),
         }
     }
 
     pub fn project(&mut self, projection: &VerifiedProjection) -> Result<Vec<f32>> {
         let rows = projection.tile_rows(self.source)?;
         let count = projection.rows();
-        if projection.columns() != self.input.len() || count == 0 || count as u64 > MAX_MATRIX_ROWS
-        {
+        let width = projection.columns();
+        if count == 0 || count as u64 > MAX_MATRIX_ROWS {
             return Err(Error::Malformed("GGUF projection geometry".into()));
         }
         check_cancelled(self.cancelled)?;
-        let tensor = projection.tensor();
+        let kind = projection.tensor().kind;
         let profile = ProjectionContract::Source;
-        let encoding = activation_encoding(tensor.kind, profile, projection.has_scale())?;
-        let activation = match &mut self.packed {
-            Some((have, pack)) if *have == encoding => pack,
-            slot => {
-                // Release before allocating a different codec, even on error.
-                *slot = None;
-                let pack = QuantizedActivation::prepare(encoding, self.input)?;
-                &mut slot.insert((encoding, pack)).1
+        let encoding = activation_encoding(kind, profile, projection.has_scale())?;
+        let source = self.source;
+        let cancelled = self.cancelled;
+        match &mut self.rows {
+            InputRows::One(input, slot) => {
+                if width != input.len() {
+                    return Err(Error::Malformed("GGUF projection geometry".into()));
+                }
+                let activation = compatible(slot, encoding, || {
+                    QuantizedActivation::prepare(encoding, input)
+                })?;
+                let mut result = vec![0.; count];
+                visit_windows(
+                    source,
+                    projection,
+                    input,
+                    rows,
+                    cancelled,
+                    |matrix, scale, start| {
+                        project_into(
+                            matrix,
+                            checked_row_bytes(matrix)?,
+                            profile,
+                            scale,
+                            activation,
+                            &mut result[start..start + matrix.rows],
+                        )
+                    },
+                )?;
+                Ok(result)
             }
-        };
-        let mut result = vec![0.; count];
-        visit_windows(
-            self.source,
-            projection,
-            self.input,
-            rows,
-            self.cancelled,
-            |matrix, scale, start| {
-                let row_bytes = checked_row_bytes(matrix)?;
-                project_into(
-                    matrix,
-                    row_bytes,
-                    profile,
-                    scale,
-                    activation,
-                    &mut result[start..start + matrix.rows],
-                )
-            },
-        )?;
-        Ok(result)
+            InputRows::Many(inputs, slot) => {
+                let batch = PackedBatch::prepare(inputs, encoding, width, count, slot)?;
+                let mut result = vec![0.; inputs.len() * count];
+                visit_windows(
+                    source,
+                    projection,
+                    inputs[0],
+                    rows,
+                    cancelled,
+                    |matrix, scale, start| batch.project_into(matrix, scale, &mut result[start..]),
+                )?;
+                Ok(result)
+            }
+        }
+    }
+
+    /// Project two siblings or split a merged matrix into token-major planes.
+    /// `split` is the first output width. Admit both results and, for a
+    /// merged matrix, the extra suffix while the first plane compacts.
+    pub fn project_pair(
+        &mut self,
+        first: &VerifiedProjection,
+        second: Option<&VerifiedProjection>,
+        split: usize,
+    ) -> Result<(Vec<f32>, Vec<f32>)> {
+        let stride = first.rows();
+        if split == 0 || split > stride || (second.is_some() && stride != split) {
+            return Err(Error::Malformed("GGUF projection split".into()));
+        }
+        let mut a = self.project(first)?;
+        if let Some(second) = second {
+            return Ok((a, self.project(second)?));
+        }
+        if split == stride {
+            return Ok((a, Vec::new()));
+        }
+        if a.len() == stride {
+            let b = a.split_off(split);
+            return Ok((a, b));
+        }
+        let n = a.len() / stride;
+        let mut b = Vec::with_capacity(n * (stride - split));
+        for row in 0..n {
+            let start = row * stride;
+            b.extend_from_slice(&a[start + split..start + stride]);
+            a.copy_within(start..start + split, row * split);
+        }
+        a.truncate(n * split);
+        Ok((a, b))
     }
 }
 
@@ -84,25 +154,7 @@ pub fn project_gguf_batch(
     inputs: &[&[f32]],
     cancelled: &AtomicBool,
 ) -> Result<Vec<f32>> {
-    let rows = projection.tile_rows(source)?;
-    check_cancelled(cancelled)?;
-    let batch = super::batch::PackedBatch::prepare(
-        inputs,
-        projection.tensor().kind,
-        projection.columns(),
-        projection.rows(),
-        projection.has_scale(),
-    )?;
-    let mut result = vec![0.; inputs.len() * projection.rows()];
-    visit_windows(
-        source,
-        projection,
-        inputs[0],
-        rows,
-        cancelled,
-        |matrix, scale, start| batch.project_into(matrix, scale, &mut result[start..]),
-    )?;
-    Ok(result)
+    GgufInput::batch(source, inputs, cancelled).project(projection)
 }
 
 fn visit_windows(
