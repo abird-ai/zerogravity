@@ -26,8 +26,8 @@ Architecture: [Astra high shared/family/model boundary review](../pipeline-compo
 
 ### Quantized ROCm and Qwen4-35B-A3B
 
-**Shared native quantized execution first.** Qwen4-35B-A3B is
-**the next new model, before Qwen3.8-Flash-Next**. Use existing Qwen3.5
+**Shared native quantized execution first.** Qwen4-35B-A3B passed the
+greedy CPU checks. Flash-Next remains deferred. Use existing Qwen3.5
 0.8B/2B for fast feedback and Qwen3.8 27B as a dense control, not new
 prerequisites. This work does not restart the separate parked campaign.
 
@@ -206,7 +206,7 @@ arithmetic, admitted buffers, queue and completion ownership.
 - [x] [Qwen4 logical GGML prefill](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#logical-ggml-prefill):
   CPU K reductions by actual expert count, absolute sparse mask lanes.
   Split replay verified synthetically. See genuine Q4 comparison below.
-- [ ] **Next new model: Qwen4-35B-A3B text.**
+- [x] **Qwen4-35B-A3B ordinary greedy CPU generation.**
   [Short Q4 comparison](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#corrected-short-cpu-traces):
   exact logits and checked state after BF16 and F16 corrections.
   [Sparse Q4 decode](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation):
@@ -219,7 +219,9 @@ arithmetic, admitted buffers, queue and completion ownership.
   Reuse [UD-Q4_K_XL and the original text assets](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-snapshots)
   on X2 only (CPU, separate 40 GiB cache).
   [Q8 streamed CPU](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-text-composition)
-  uses its own 64 GiB cache and 512 KiB chunk setting.
+  uses its own 64 GiB cache and 512 KiB chunk setting. The
+  [private SDK](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-private-sdk) passed through stop.
+- [ ] **Qwen4 performance and physical execution.**
   Derive geometry, never alias Flash-Next:
   40 layers (30 GDN, 10 sparse attention), 256 routed experts, top 8 plus
   shared expert. Account separately for the learned bigram/trigram table
@@ -227,7 +229,7 @@ arithmetic, admitted buffers, queue and completion ownership.
   Compare resident or grouped lookup against [per-head read amplification](../model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md#lookup-staging-cost)
   under actual admission. Smaller authentication chunks cost index space.
   Validate original routing, lookup history, logits, state and continuation
-  before timing. Deliver ordinary generation before requiring drafts or vision.
+  before timing. Qualify GPU execution separately when authorized.
 - [ ] Follow up [first-use Short cost and serial RMS](../model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md#reverse-order-and-short-requests).
   Separate cold shape changes from steady requests. Preserve the
   ordered sum unless qualifying a distinct numerical profile.

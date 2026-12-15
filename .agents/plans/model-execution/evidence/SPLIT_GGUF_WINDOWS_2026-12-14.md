@@ -79,6 +79,24 @@ for the 8 MiB base and chunk records alone, before directories and
 labels. No new default. Compare resident or batched, page-grouped
 gathers before relying on one authenticated miss per head.
 
+## Extent manifest preflight
+
+16 Dec · [Window admission](../../../../crates/zerogravity-artifacts/src/source_weights/tensor_window.rs)
+checks every shard before reserving metadata or starting scan workers,
+for both split GGUF and indexed SafeTensors. [Scan geometry](../../../../crates/zerogravity-artifacts/src/ssd_extent.rs)
+counts compact v1 JSON bytes from fixed fields, decimal offsets and the
+actual tail length. No index allocation or chunk walk at preflight.
+The scan still verifies source stamps and SHA-256, serializes the same
+manifest and checks the 16 MiB cap before hashing it.
+
+- Same 158,730 chunks: nine-byte tail fits exactly, ten exceeds by one byte.
+- [Q8 part 1](QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-snapshots) exceeds the byte cap
+  at 256 KiB despite fitting the chunk count. The X2 SDK refused it
+  before reading weights (4,848,403 process `rchar` bytes including
+  native assets). Explicit 512 KiB retry opened both shards.
+- Private isolation: strict Clippy, 136 focused tests and all 13 workspace
+  phases passed. Restored SDK text tests: 10 passed, six external cases ignored.
+
 ## Regression scope
 
 - [Cache bridge](../../../../crates/zerogravity-artifacts/tests/cache_source_bridge.rs):

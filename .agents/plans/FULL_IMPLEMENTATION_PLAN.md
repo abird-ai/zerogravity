@@ -242,8 +242,8 @@ keep one Qwen4 transaction across authenticated lookup windows.
 reuse projection windows and group expert work within that transaction.
 [Logical GGML prefill](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#logical-ggml-prefill)
 uses per-expert route counts across tiles and absolute sparse KV lanes.
-Qualify the [verified Qwen4 UD-Q4_K_XL and original text snapshots](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-snapshots)
-on X2 only (separate 40 GiB managed cache, CPU).
+[Qwen4 UD-Q4_K_XL and original text snapshots](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-snapshots)
+are verified on X2 only (separate 40 GiB managed cache, CPU).
 [Short Q4 logits and state](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#corrected-short-cpu-traces)
 matched Haswell. [Sparse decode through 2,066](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation)
 matched after correcting tied expert ordering. [Owned generation](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#generation-across-worker-yields)
@@ -260,8 +260,10 @@ avoid rereading the packed head. [Private SDK admission](model-execution/evidenc
 verified refusal under pressure and retry. [Full-batch prefill](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#full-batch-retained-prefill)
 with retention passed at 3 GiB. Streaming remains the default. No
 product enablement. [Q8 streamed CPU](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-text-composition)
-used the same engine with 512 KiB authentication chunks. Next: check extent
-manifest fit before scanning large shards.
+used the same engine. [Window plans](model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md#extent-manifest-preflight)
+refuse oversized indexes before reading weights. The [private Q8 SDK](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-private-sdk)
+passed at 512 KiB through stop and shutdown. Continue the distinct
+[dynamic FP8 CPU](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-comparison) correctness work on the existing source.
 Do not wait on the full format list. No automatic lossy conversion.
 The separate BF16 campaign remains parked.
 [Optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).

@@ -217,8 +217,12 @@ recurrence and device holds remain in force.
   512 + 30 prompt IDs, four matching selections, 17 bytes and release.
 - [x] [Qwen4 UD-Q8_K_XL](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-text-composition):
   paired snapshots, 512 KiB scans and streamed CPU generation on X2.
-- [ ] Reject oversized extent manifests from scan geometry before
-  hashing large shards. Preserve existing valid inputs, digests and caps.
+- [x] [Extent manifest preflight](evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md#extent-manifest-preflight):
+  reject oversized indexes before scanning any shard. X2 Q8 refused
+  256 KiB and accepted 512 KiB with unchanged caps and authentication.
+- [x] [Q8 private CPU SDK](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-private-sdk):
+  same-runtime retry, live pressure refusal, cancellation, framed stop,
+  shutdown delivery and release at 3 GiB. Streaming, not retention.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.

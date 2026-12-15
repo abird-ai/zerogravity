@@ -6,7 +6,8 @@ against llama.cpp Haswell after correcting tied expert order.
 Fresh sparse prefill and continuation also matched through 2,090.
 [Short traces](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#corrected-short-cpu-traces)
 also matched the checked recurrent, lookup and KV state.
-[Next: Qwen4-35B-A3B text](#next-qwen4-35b-a3b-text).
+[Q4 and Q8 ordinary greedy CPU](#qwen4-35b-a3b-text) passed through stop.
+[Next: dynamic FP8 CPU](#next-dynamic-fp8-cpu).
 Q4, Q8 and the original text assets verified on **X2 only** for CPU qualification.
 
 **This is the sole repository-wide continuation guide.** It replaces all
@@ -481,9 +482,10 @@ Accepted native HIP original BF16 Qwen3.5 0.8B/2B scopes:
   faster B and F1, two extra F uploads in LRU, earlier pool growth,
   same peak and work. No throughput claim. Pressure still demotes.
 
-### Next: Qwen4-35B-A3B text
+### Qwen4-35B-A3B text
 
-Finish ordinary text generation before Flash-Next, drafts or vision.
+Ordinary greedy CPU generation is qualified on the checked inputs,
+not general chat, product routing, drafts, vision or a physical GPU.
 Keep performance work deferred until the foundations are complete,
 except for obvious large wins. Do not repeat the Qwen3.5 sweep without
 a relevant change.
@@ -541,10 +543,25 @@ a relevant change.
    matched Haswell through stop on all 119 decisions and 29,550,080 FP32
    logits. Use **512 KiB** authentication chunks. Q4's 256 KiB setting exceeds
    the per-file extent manifest cap on Q8 part 1. Keep the 16 MiB cap.
-10. **Next: reject oversized extent manifests before reading the shards.**
-    Use the known file lengths and explicit chunk size in the shared
-    reader. Preserve accepted geometry and manifest identities. Reuse
-    the Q8 refusal and successful opening; no new weights or fixtures.
+10. [Shared window preflight](../plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md#extent-manifest-preflight)
+    now rejects that geometry before hashing weights. The [Q8 private SDK](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-private-sdk)
+    retried at 512 KiB on the same runtime and passed pressure refusal,
+    cancellation, framed stop and shutdown. No Q8 retention or sparse claim.
+
+### Next: dynamic FP8 CPU
+
+Use the existing [Surogate 0.8B control](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-comparison)
+on L5. This SafeTensors Base derivative is not the GGUF chat checkpoint.
+Start at `CpuSource::bind_dynamic_fp8`, `LayerMath::dynamic_fp8_diagnostic`
+and the ignored `qwen_original_owned` test. Use the single-file digest,
+never a fabricated index.
+
+Layer 1 MLP down explains the first bmm discrepancy. For the ordered
+PyTorch control, check BF16 rounding of sigmoid before multiplying
+attention values and of the RoPE factors and products. Rust rounds after
+FP32 gating and rotation. These differences do not yet explain the
+38/39 result. Preserve GGUF arithmetic. Check cancellation and restore
+on the original state owner; broader quality and context remain open.
 
 ### Other open work
 
@@ -563,15 +580,6 @@ activation partners, not missing GGML CPU weight dots. Reuse the
 existing trace and model checks. Get matched vLLM feedback as soon
 as the same weights and profile run; no generic Qwen GGUF loader
 in the installed L5 vLLM. Qualify physical paths separately.
-
-The SafeTensors FP8 source is a Base derivative
-with dynamic activation coding, not the GGUF chat checkpoint.
-Start at `CpuSource::bind_dynamic_fp8`, `LayerMath::dynamic_fp8_diagnostic`
-and the ignored `qwen_original_owned` test. Use the single-file digest,
-never a fabricated index. Layer 1 MLP down reduction explains the first
-bmm control discrepancy; trace remaining BF16/GDN and attention drift
-against the ordered control. Extend quality, context and session coverage
-before product routing. Keep GGUF and ROCm/CUDA qualification separate.
 
 Afterwards, independent tier eviction remains open. H8g does not
 fix the 8192-token X restore. Account for the extra F uploads and
@@ -647,9 +655,9 @@ Use this prompt; there is no separate dated next-agent document:
 > `/home/pvl/spaces/abird/src/zerogravity` on `pvl-l5`. Read AGENTS.md,
 > this handoff, the full plan, queue, baseline and owning TODO. Inspect
 > live Git status, index, jobs, source and tests. Continue section 4's
-> Qwen4 work with the shared extent reader. At 256 KiB the first Q8
-> shard exceeded the manifest byte cap only after a full scan; reject
-> invalid geometry early. Only Q4, Q8 and original text are approved on X2.
+> dynamic FP8 CPU work on L5. Reuse the managed Surogate snapshot
+> and existing controls. Qwen4 greedy CPU passed on X2. No other
+> weight acquisition, cache changes or physical GPU execution.
 > Preserve numerical and ownership contracts; no public route.
 > Use shared native execution and upstream kernels first. No subagents
 > or physical device runs without explicit permission. Preserve unrelated work, including

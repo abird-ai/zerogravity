@@ -211,8 +211,9 @@ impl WindowOpenLimits {
             source_bytes = source_bytes
                 .checked_add(bytes)
                 .ok_or_else(|| Error::Limit("window source byte sum overflow".into()))?;
+            let (chunks, _) = ExtentSource::scan_geometry(bytes, self.scan_chunk_bytes)?;
             chunk_count = chunk_count
-                .checked_add(ExtentSource::scan_chunk_count(bytes, self.scan_chunk_bytes)? as u64)
+                .checked_add(chunks as u64)
                 .ok_or_else(|| Error::Limit("window source chunk sum overflow".into()))?;
         }
         // The retained admission clone and its ledger owner/key labels are

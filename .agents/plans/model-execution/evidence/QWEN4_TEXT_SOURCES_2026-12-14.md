@@ -124,7 +124,24 @@ bytes. Verified two published manifests, empty staging and unchanged
 - Single diagnostic through stop: Haswell 64.85 s, Rust 385.54 s.
   Setup excluded, intervening logit writes included; different source
   access and uncontrolled page cache. No matched serving or vLLM claim.
-  No Q8 sparse, internal state parity, SDK or product claim.
+  No Q8 sparse, internal state parity or product claim.
+
+### X2 Q8 private SDK
+
+- X2, 3 GiB host, 2,048 slots, streamed readout. Temporary Q8 variant
+  of the [Q4 lifecycle check](#private-sdk-task-lifecycle), same input.
+  [Preflight](SPLIT_GGUF_WINDOWS_2026-12-14.md#extent-manifest-preflight) refused 256 KiB chunks
+  before reading weights. Retried at 512 KiB in the same runtime.
+- Loaded: 2,472,267,036 bytes reserved. A 512 MiB hold left 211,945,705
+  bytes for a 220,145,800-byte state request: 503, EOF and zero commits.
+  After release, active cancellation returned 499. Raw retry streamed
+  ` Paris. The` (11751, 13, 561).
+- Native frame: 27 prompt IDs, none cached, 118 visible, 534 bytes;
+  streamed, decoded and terminal text agreed, with Paris after `</think>`.
+  Natural stop, 119 roots, 145 consumed IDs. Shutdown drained the final
+  admitted request; receipt drop restored the 59,615-byte baseline.
+- Reused the independent replay above. No new logit comparison, retained
+  Q8 readout, general chat or public registration.
 
 ### X2 Q4 text composition
 

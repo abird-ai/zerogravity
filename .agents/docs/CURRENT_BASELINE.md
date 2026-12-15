@@ -209,7 +209,9 @@ passed pressure refusal, retry and shutdown at 3 GiB. [Full-batch prefill](../pl
 matched the 542-ID frame continuation with 2.66 MiB left at the largest
 sampled reservation. [Q8 streamed CPU](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-text-composition)
 matched Haswell on the same frame through stop: 119 decisions, 29,550,080
-FP32 logits and 534 bytes. No product admission.
+FP32 logits and 534 bytes. [Q8 private SDK](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-private-sdk)
+rejected an oversized extent index before scanning, then passed streamed
+generation and release at 3 GiB with 512 KiB chunks. No product admission.
 
 ## Packed GGUF CPU forward
 

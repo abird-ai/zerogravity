@@ -128,7 +128,8 @@ impl StagedSlice {
 }
 
 impl ExtentSource {
-    pub(crate) fn scan_chunk_count(file_bytes: u64, chunk_bytes: usize) -> Result<usize> {
+    /// Chunk count and exact compact JSON length, before admitting any shard.
+    pub(crate) fn scan_geometry(file_bytes: u64, chunk_bytes: usize) -> Result<(usize, usize)> {
         if file_bytes == 0 || file_bytes > MAX_FILE || chunk_bytes == 0 || chunk_bytes > MAX_CHUNK {
             return Err(Error::Limit("verified source scan geometry".into()));
         }
@@ -136,7 +137,30 @@ impl ExtentSource {
         if count > MAX_CHUNKS as u64 {
             return Err(Error::Limit("verified source scan chunk count".into()));
         }
-        Ok(count as usize)
+        // V1 has fixed-width hex digests and unescaped ASCII. Start with
+        // one digit per number, then add the extra decimal places.
+        const HEADER: usize = r#"{"schema":"","file_bytes":0,"whole_sha256":"","chunks":[]}"#.len()
+            + SCHEMA.len()
+            + 64;
+        const ROW: usize = r#"{"offset":0,"bytes":0,"sha256":""}"#.len() + 64;
+        let count = count as usize;
+        let stride = chunk_bytes as u64;
+        let tail = (file_bytes - 1) % stride + 1;
+        let mut bytes = HEADER + file_bytes.ilog10() as usize
+            + count * ROW
+            + (count - 1) * (1 + chunk_bytes.ilog10() as usize) // commas and full chunks
+            + tail.ilog10() as usize;
+        // Every offset at or above each power of ten needs one more digit.
+        // MAX_FILE bounds the powers; MAX_CHUNKS bounds the byte sum.
+        let mut power = 10u64;
+        while power < file_bytes {
+            bytes += count - power.div_ceil(stride) as usize;
+            power *= 10;
+        }
+        if bytes > MAX_MANIFEST {
+            return Err(Error::Limit("verified extent manifest byte cap".into()));
+        }
+        Ok((count, bytes))
     }
 
     /// Authenticate independent held shards in bounded, admitted batches.
@@ -227,7 +251,7 @@ impl ExtentSource {
         chunk_bytes: usize,
         cancelled: Option<&AtomicBool>,
     ) -> Result<Self> {
-        let count = Self::scan_chunk_count(expected_bytes, chunk_bytes)?;
+        let (count, manifest_bytes) = Self::scan_geometry(expected_bytes, chunk_bytes)?;
         let original_stamp = regular_file_stamp(&file)?;
         if !digest_ok(expected_sha256) || original_stamp.bytes != expected_bytes {
             return Err(Error::Malformed(
@@ -267,8 +291,10 @@ impl ExtentSource {
             whole_sha256: expected_sha256.into(),
             chunks,
         };
-        let manifest_json = serde_json::to_vec(&manifest)
+        let mut manifest_json = Vec::with_capacity(manifest_bytes);
+        serde_json::to_writer(&mut manifest_json, &manifest)
             .map_err(|_| Error::State("verified extent manifest serialization".into()))?;
+        debug_assert_eq!(manifest_json.len(), manifest_bytes);
         if manifest_json.len() > MAX_MANIFEST {
             return Err(Error::Limit("verified extent manifest byte cap".into()));
         }
@@ -739,4 +765,23 @@ pub(crate) fn source_not_cancelled(cancelled: Option<&AtomicBool>) -> Result<()>
         return Err(Error::State("source window operation cancelled".into()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_rejects_one_byte_over_the_manifest_cap_without_a_new_chunk() {
+        // A nine-byte tail fills the index exactly. Ten adds one JSON digit.
+        let bytes = 158_729 * 23 + 9;
+        assert_eq!(
+            ExtentSource::scan_geometry(bytes, 23).unwrap(),
+            (158_730, MAX_MANIFEST)
+        );
+        assert!(matches!(
+            ExtentSource::scan_geometry(bytes + 1, 23),
+            Err(Error::Limit(reason)) if reason == "verified extent manifest byte cap"
+        ));
+    }
 }
