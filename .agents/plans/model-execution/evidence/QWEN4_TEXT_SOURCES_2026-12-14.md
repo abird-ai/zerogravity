@@ -807,6 +807,27 @@ excludes the first selection. Process I/O through stop in decimal GB.
 - Strict Clippy for the three affected crates, 128 focused release tests
   and all 13 isolated workspace phases passed.
 
+### Private SDK readout admission
+
+- [Private load](../../../../crates/zerogravity/src/builtins/text/qwen4.rs)
+  takes `LoadOptions::retain_readout` (default false). Retain after
+  Rayon admission and before the state fit probe, in the same host
+  domain. No silent fallback or public configuration change.
+- X2 CPU release, 3 GiB, 2,048 slots, one active request. Loaded:
+  2,915,630,836 bytes reserved. A 128 MiB host hold left 171,235,089
+  bytes for a 220,145,800-byte state request. The worker returned
+  `503 resource_exhausted`, EOF and zero committed roots.
+- After dropping the hold, the [same SDK task](#private-sdk-task-lifecycle)
+  passed active cancellation, raw retry and shutdown delivery. The
+  [framed answer](#framed-natural-stop) reached stop after 101 visible
+  IDs and 454 bytes, 102 roots and 128 consumed IDs. At first framed
+  output the host had 3,166,523,989 bytes reserved (not a peak).
+  Dropping the last receipt restored the 59,615-byte process baseline.
+- 281.60 s for the entire test, including loading and pressure checks.
+  No matched SDK timing or new logit comparison.
+- Strict SDK Clippy, 54 focused engine release tests and all 13 isolated
+  workspace phases passed.
+
 ## Paired cache snapshots
 
 - [NativeTokenizer::from_snapshots](../../../../crates/zerogravity-model-qwen35/src/qwen4/tokenize/snapshots.rs)

@@ -1,6 +1,6 @@
 # ZeroGravity — current handoff
 
-Updated: 15 December 2026 (Singapore). **Qwen4-35B-A3B Q4** matched
+Updated: 16 December 2026 (Singapore). **Qwen4-35B-A3B Q4** matched
 [all 20 readouts and sparse masks through 2,066](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation)
 against llama.cpp Haswell after correcting tied expert order.
 Fresh sparse prefill and continuation also matched through 2,090.
@@ -532,12 +532,13 @@ a relevant change.
    greedy decisions including 248046 and 25,328,640 FP32 logits.
 8. [Retained CPU readout](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-cpu-readout):
    `TextSource::retain_readout` shares admitted packed tiles across
-   sessions. Streaming remains the default. The standalone 3 GiB run
-   left only 61 MB after retention, before transient work.
-9. **Next: check retained readout in private SDK preparation.** Reuse
-   the existing X2 France task. Verify fit with the scheduler, Rayon and
-   live session scratch, refusal under pressure and release on shutdown.
-   No broad tuning, new fixtures, default change or public route.
+   sessions. Streaming remains the default. [Private SDK admission](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-sdk-readout-admission)
+   passed at 3 GiB, including live pressure refusal, retry, natural stop
+   and shutdown. About 55 MB remained at first framed output, not a peak.
+9. **Next: check retained readout across a full prefill batch.** Reuse
+   the [542-ID frame](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#framed-release-stream)
+   on X2 through the same private SDK at 3 GiB. Verify the yield at 512,
+   continuation and release. No new fixture, default change or public route.
 
 ### Other open work
 
@@ -640,8 +641,8 @@ Use this prompt; there is no separate dated next-agent document:
 > `/home/pvl/spaces/abird/src/zerogravity` on `pvl-l5`. Read AGENTS.md,
 > this handoff, the full plan, queue, baseline and owning TODO. Inspect
 > live Git status, index, jobs, source and tests. Continue section 4's
-> Qwen4 text work on opt-in readout retention in private CPU preparation.
-> Reuse the verified X2 pair and the existing framed France SDK test.
+> Qwen4 text work on multi-batch prefill with opt-in readout retention.
+> Reuse the verified X2 pair and the existing 542-ID frame in the private SDK.
 > Preserve the native numerical and ownership contracts; no public route.
 > Only the Q4 pair and original text assets are approved, on X2. Use shared native
 > execution and upstream kernels first. No subagents or physical device

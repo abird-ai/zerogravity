@@ -208,6 +208,13 @@ fn check_cancelled(cancelled: &AtomicBool) -> Service<()> {
     Ok(())
 }
 
+/// Streaming weights remain the default. Retention is a model-wide charge.
+#[derive(Default)]
+pub(crate) struct LoadOptions {
+    pub text: TextConfig,
+    pub retain_readout: bool,
+}
+
 /// The runtime owns the load slot through source IO, worker startup and
 /// publication. No public load variant or fallback to another adapter.
 #[cfg_attr(not(test), expect(dead_code, reason = "no public Qwen4 route"))]
@@ -217,12 +224,12 @@ pub(crate) fn load(
     cache: CacheOptions,
     approved: TextSnapshotIds<'_>,
     scan_chunk_bytes: usize,
-    config: TextConfig,
+    options: LoadOptions,
     cancelled: &AtomicBool,
 ) -> Service<()> {
     runtime.engine.configure_text(|| {
-        config.validate_limits(runtime.engine.limits())?;
-        Prepared::from_cache(alias, cache, approved, scan_chunk_bytes, config, cancelled)?
+        options.text.validate_limits(runtime.engine.limits())?;
+        Prepared::from_cache(alias, cache, approved, scan_chunk_bytes, options, cancelled)?
             .into_router(cancelled)
     })
 }
@@ -233,9 +240,10 @@ impl Prepared {
         cache: CacheOptions,
         approved: TextSnapshotIds<'_>,
         scan_chunk_bytes: usize,
-        config: TextConfig,
+        options: LoadOptions,
         cancelled: &AtomicBool,
     ) -> Service<Self> {
+        let config = options.text;
         validate_alias(alias)?;
         validate_config(
             1,
@@ -275,6 +283,13 @@ impl Prepared {
         let source = native.model().source();
         source.detached_host_workspace_bytes(&lease, source.workspace_limit_bytes()?)?;
         crate::cpu::runtime::admit_global_rayon(&host.transfer_admission(alias, "global-rayon")?)?;
+        // Check state fit with all requested model storage still charged.
+        if options.retain_readout {
+            native
+                .model()
+                .retain_readout(cancelled)
+                .map_err(|e| execution_error(e, cancelled))?;
+        }
         native.model().check_session_capacity(config.max_context)?;
         let tokens = Arc::new(Tokens {
             native: Arc::new(native),
@@ -357,7 +372,10 @@ fn scheduled_native_generation() -> std::result::Result<(), Box<dyn std::error::
             cache.clone(),
             ids,
             256 << 10,
-            config,
+            LoadOptions {
+                text: config,
+                retain_readout: true,
+            },
             &cancel,
         )
     };
@@ -382,6 +400,34 @@ fn scheduled_native_generation() -> std::result::Result<(), Box<dyn std::error::
             ..TextControls::new(3.try_into()?)
         },
     };
+
+    // The cold state probe does not grant a live session under pressure.
+    // Leave room for ingress but not a full state alongside the readout.
+    let loaded = reserved();
+    let pressure = host.admit(
+        alias,
+        "session-pressure",
+        AllocationClass::Scratch,
+        128 << 20,
+    )?;
+    let mut refused = runtime.submit_task(task)?;
+    let Some(ResponseEvent::Error(error)) = refused.next()? else {
+        panic!("expected session admission refusal");
+    };
+    assert_eq!((error.status, error.code), (503, "resource_exhausted"));
+    let details = error.details();
+    assert!(details.requested_bytes.unwrap() > details.available_bytes.unwrap());
+    eprintln!("Host bytes: baseline {baseline}, loaded {loaded}; pressure: {details:?}");
+    assert!(refused.next()?.is_none());
+    assert_eq!(
+        runtime
+            .scheduler_snapshot()?
+            .unwrap()
+            .counters
+            .committed_roots,
+        0
+    );
+    drop((refused, pressure));
 
     // Cancel an active decode, not just a pending ticket. Previously queued
     // deltas may still precede the terminal cancellation.
@@ -447,6 +493,9 @@ fn scheduled_native_generation() -> std::result::Result<(), Box<dyn std::error::
     loop {
         match framed.next()?.expect("missing framed terminal") {
             ResponseEvent::TokenText { text: delta, token } => {
+                if visible.is_empty() {
+                    eprintln!("Host bytes at first framed token: {}", reserved());
+                }
                 assert_eq!(token.index, visible.len());
                 assert!(!tokenizer.is_stop(token.id));
                 visible.push(token.id);
@@ -467,6 +516,7 @@ fn scheduled_native_generation() -> std::result::Result<(), Box<dyn std::error::
                 );
                 assert_eq!(finish_reason, "stop");
                 assert_eq!((prompt_tokens, cached_prompt_tokens), (27, 0));
+                assert_eq!((completion_tokens, output.len()), (101, 454));
                 assert_eq!(completion_tokens, visible.len());
                 assert!(output == text && output == tokenizer.decode(&visible, false)?);
                 assert!(

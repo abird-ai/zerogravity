@@ -211,8 +211,10 @@ recurrence and device holds remain in force.
 - [x] [Retained CPU readout](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-cpu-readout):
   shared authenticated projection tiles, opt-in on Qwen4. Matched all
   streamed logits through stop and reduced logical feedback reads by 12%.
-- [ ] Check opt-in retention with the private SDK host, worker and live
-  request charges. Keep streaming by default. No public `run` or `serve`.
+- [x] [Private SDK readout admission](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-sdk-readout-admission):
+  3 GiB, live session refusal under pressure, retry and release.
+- [ ] Verify retained readout across a 512-row prefill yield using the
+  existing 542-ID frame. Keep streaming by default. No public `run` or `serve`.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.

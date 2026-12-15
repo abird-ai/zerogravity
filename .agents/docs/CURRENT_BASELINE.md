@@ -204,7 +204,8 @@ including 248046, all 25,328,640 FP32 logits and 454 bytes. Single
 diagnostic through stop excluding setup: Rust 262.25 s vs Haswell
 30.81 s. [Opt-in readout retention](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-cpu-readout)
 saved 42.15 GB of logical feedback reads for 443 MB more host reservation
-on this case. No product admission.
+on this case. [Private SDK retention](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-sdk-readout-admission)
+passed live pressure refusal, retry and shutdown at 3 GiB. No product admission.
 
 ## Packed GGUF CPU forward
 
