@@ -17,12 +17,47 @@ pub(super) fn available() -> bool {
         && is_x86_feature_detected!("f16c")
 }
 
+// GGML quantize_row_q8_0: the two saturating packs operate independently
+// in each 128-bit half. Restore the original groups of four signed bytes.
+#[target_feature(enable = "avx2")]
+pub(super) fn pack_q8<const N: usize>(input: &[f32; N], inv: f32) -> [i8; N] {
+    const {
+        assert!(N.is_multiple_of(32));
+    }
+    let mut out = [0; N];
+    let scale = _mm256_set1_ps(inv);
+    let order = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
+    for (src, dst) in input
+        .as_chunks::<32>()
+        .0
+        .iter()
+        .zip(out.as_chunks_mut::<32>().0)
+    {
+        let [a, b, c, d] = std::array::from_fn(|i| {
+            // SAFETY: four consecutive eight-float loads from this block.
+            let x = unsafe { _mm256_loadu_ps(src.as_ptr().add(i * 8)) };
+            _mm256_cvtps_epi32(_mm256_mul_ps(x, scale))
+        });
+        let bytes = _mm256_packs_epi16(_mm256_packs_epi32(a, b), _mm256_packs_epi32(c, d));
+        let bytes = _mm256_permutevar8x32_epi32(bytes, order);
+        // SAFETY: exactly 32 output bytes, no alignment requirement.
+        unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), bytes) };
+    }
+    out
+}
+
+// PSIGNB cannot negate -128. Check once per activation, never per weight row.
+pub(super) fn can_sign(blocks: &[Q8SmallBlock]) -> bool {
+    !blocks.iter().any(|b| b.qs.contains(&i8::MIN))
+}
+
 #[target_feature(enable = "avx2,fma,f16c")]
 pub(super) fn dot(
     kind: StoredTensorEncoding,
     repacked: bool,
     row: &[u8],
     blocks: &[Q8SmallBlock],
+    sign_q8: bool,
 ) -> f32 {
     match kind {
         Quantized(Iq4Nl) => lookup4::<18>(row, blocks, &low_bit::IQ4_LEVELS),
@@ -30,6 +65,7 @@ pub(super) fn dot(
         Quantized(NvFp4) => nvfp4(row, blocks),
         Quantized(Q1_0) => q1_0(row, blocks),
         Quantized(Q2_0) => q2_0(row, blocks),
+        Quantized(Q8_0) if !sign_q8 => small_tile::<34, false, false, 1>(row, [blocks])[0],
         Quantized(Q4_0 | Q4_1 | Q5_0 | Q5_1 | Q8_0) => {
             small_columns(kind, repacked, row, [blocks])[0]
         }
@@ -136,11 +172,9 @@ pub(in crate::source) fn four_dot<'a>(
     if !available() {
         return None;
     }
-    // GGML signs the activation, which cannot negate -128 in a byte.
-    // Retain the two-part signed dot for this exceptional input.
     if let Columns::Short(xs) = columns
         && kind == Quantized(Q8_0)
-        && xs.iter().any(|x| x.iter().any(|b| b.qs.contains(&i8::MIN)))
+        && !xs.iter().all(|x| can_sign(x))
     {
         return None;
     }
@@ -162,12 +196,12 @@ fn small_columns<const N: usize>(
     xs: [&[Q8SmallBlock]; N],
 ) -> [f32; N] {
     match kind {
-        Quantized(Q5_0) => small_tile::<22, false, N>(row, xs),
-        Quantized(Q5_1) => small_tile::<24, false, N>(row, xs),
-        Quantized(Q4_0) if repacked => small_tile::<18, true, N>(row, xs),
-        Quantized(Q4_0) => small_tile::<18, false, N>(row, xs),
-        Quantized(Q4_1) => small_tile::<20, false, N>(row, xs),
-        Quantized(Q8_0) => small_tile::<34, false, N>(row, xs),
+        Quantized(Q5_0) => small_tile::<22, false, false, N>(row, xs),
+        Quantized(Q5_1) => small_tile::<24, false, false, N>(row, xs),
+        Quantized(Q4_0) if repacked => small_tile::<18, true, false, N>(row, xs),
+        Quantized(Q4_0) => small_tile::<18, false, false, N>(row, xs),
+        Quantized(Q4_1) => small_tile::<20, false, false, N>(row, xs),
+        Quantized(Q8_0) => small_tile::<34, false, true, N>(row, xs),
         _ => unreachable!("validated small-block columns"),
     }
 }
@@ -188,7 +222,7 @@ fn k_tile<const N: usize>(
 
 // One weight block, N independent columns. The N=1 specialization is GEMV.
 #[target_feature(enable = "avx2,fma,f16c")]
-fn small_tile<const BYTES: usize, const SINGLE: bool, const N: usize>(
+fn small_tile<const BYTES: usize, const SINGLE: bool, const SIGN_Q8: bool, const N: usize>(
     row: &[u8],
     blocks: [&[Q8SmallBlock]; N],
 ) -> [f32; N] {
@@ -204,7 +238,7 @@ fn small_tile<const BYTES: usize, const SINGLE: bool, const N: usize>(
             i32::from(u16::from_le_bytes([w[0], w[1]]))
         };
         let scales = _mm_cvtph_ps(_mm_cvtsi32_si128(header));
-        let (codes, bias) = if BYTES == 34 && N > 1 {
+        let (codes, bias) = if SIGN_Q8 {
             let w = load(w.last_chunk::<32>().unwrap());
             (_mm256_abs_epi8(w), w)
         } else if BYTES == 34 {
@@ -241,8 +275,8 @@ fn small_tile<const BYTES: usize, const SINGLE: bool, const N: usize>(
             }
             // SAFETY: exactly 32 activation bytes; loads tolerate any alignment.
             let x = unsafe { _mm256_loadu_si256(a.qs.as_ptr().cast()) };
-            let dot = if BYTES == 34 && N > 1 {
-                // Four-column selection excluded -128 activations. Even
+            let dot = if SIGN_Q8 {
+                // Selection excluded -128 activations. Even
                 // two weights of magnitude 128 give at most 2*128*127.
                 let signed = _mm256_sign_epi8(x, bias);
                 _mm256_madd_epi16(_mm256_maddubs_epi16(codes, signed), ones)
@@ -622,6 +656,7 @@ fn affine_k<'a, const N: usize>(
         let inputs = blocks.map(|column| &column[b]);
         let mut dot = [_mm256_setzero_si256(); N];
         let mut high = w.high.map_or(_mm256_setzero_si256(), |h| load(h));
+        let scales = _mm256_set1_epi64x(i64::from_le_bytes(w.scales));
         for (pair, bytes) in w.low.as_chunks::<32>().0.iter().enumerate() {
             let v = load(bytes);
             for (half, bits) in [v, _mm256_srli_epi16::<4>(v)].into_iter().enumerate() {
@@ -632,7 +667,9 @@ fn affine_k<'a, const N: usize>(
                     codes = _mm256_or_si256(codes, _mm256_slli_epi16::<4>(bit));
                     high = _mm256_srli_epi16::<1>(high);
                 }
-                let scale = _mm256_set1_epi16(i16::from(w.scales[group]));
+                // GGML K4 shuffle: select the scale in each low byte,
+                // zero the high byte to widen without a scalar broadcast.
+                let scale = _mm256_shuffle_epi8(scales, _mm256_set1_epi16(i16::MIN | group as i16));
                 for j in 0..N {
                     let x = &inputs[j].qs.as_chunks::<32>().0[group];
                     dot[j] = _mm256_add_epi32(dot[j], products(codes, x, scale));
@@ -677,7 +714,7 @@ fn q6_k<const N: usize>(row: &[u8], blocks: [&[Q8KBlock]; N]) -> [f32; N] {
         // SAFETY: sixteen signed subscales. Correction pairs contiguous
         // groups of 16; products use four consecutive codes per lane.
         let sub = unsafe { _mm_loadu_si128(scales.as_ptr().cast()) };
-        let sub = _mm256_cvtepi8_epi16(sub);
+        let sub16 = _mm256_cvtepi8_epi16(sub);
         let mut dot = [_mm256_setzero_si256(); N];
         let planes = w.as_chunks::<32>().0;
         for half in 0..2 {
@@ -693,10 +730,10 @@ fn q6_k<const N: usize>(row: &[u8], blocks: [&[Q8KBlock]; N]) -> [f32; N] {
                 high = _mm256_srli_epi16::<2>(high);
                 let codes = _mm256_or_si256(lo, _mm256_slli_epi16::<4>(hi));
                 let g = 4 * half + j;
-                let subscales = _mm256_set_m128i(
-                    _mm_set1_epi16(i16::from(scales[2 * g + 1] as i8)),
-                    _mm_set1_epi16(i16::from(scales[2 * g] as i8)),
-                );
+                // Two signed scales per 32 codes, eight i16 products each.
+                let repeat = |i| i64::from_le_bytes([i; 8]);
+                let index = _mm_set_epi64x(repeat((2 * g + 1) as u8), repeat((2 * g) as u8));
+                let subscales = _mm256_cvtepi8_epi16(_mm_shuffle_epi8(sub, index));
                 for col in 0..N {
                     let x = &inputs[col].qs.as_chunks::<32>().0[g];
                     dot[col] = _mm256_add_epi32(dot[col], products(codes, x, subscales));
@@ -704,7 +741,7 @@ fn q6_k<const N: usize>(row: &[u8], blocks: [&[Q8KBlock]; N]) -> [f32; N] {
             }
         }
         for j in 0..N {
-            let offsets = _mm256_madd_epi16(sums(inputs[j]), sub);
+            let offsets = _mm256_madd_epi16(sums(inputs[j]), sub16);
             let corrected = _mm256_sub_epi32(dot[j], _mm256_slli_epi32::<5>(offsets));
             lanes[j] = _mm256_fmadd_ps(
                 _mm256_set1_ps(inputs[j].d * d),

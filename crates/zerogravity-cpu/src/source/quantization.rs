@@ -1,7 +1,7 @@
 //! Source-exact GGUF activation coding and integer-dot reduction schedules.
 //! Source validation and the dequantized diagnostic stay at the boundary.
 
-// NVFP4, F8_E4M3 and AVX2 column tiles: adapted from llama.cpp 1.1.1,
+// NVFP4, F8_E4M3, AVX2 activation packing and dots: llama.cpp 1.1.1,
 // ggml/src/ggml-cpu/{arch/x86/quants.c,arch/x86/repack.cpp,quants.c}.
 /*
 MIT License
@@ -64,9 +64,24 @@ pub(super) enum QuantizedActivation {
     Big(Vec<Q8KBlock>),
 }
 
+// Dynamic Q8_0/Q8_1 and Q8_K share rounding and byte packing, not scales.
+fn q8_packer<const N: usize>() -> impl Fn(&[f32; N], f32) -> [i8; N] {
+    #[cfg(target_arch = "x86_64")]
+    let simd = avx2::available() && zerogravity_core::numerics::source_f32_environment();
+    move |input, inv| {
+        #[cfg(target_arch = "x86_64")]
+        if simd && inv.is_finite() {
+            // SAFETY: AVX2 and nearest-even checked once for this input.
+            return unsafe { avx2::pack_q8(input, inv) };
+        }
+        // A subnormal maximum can overflow the inverse; preserve scalar casts.
+        std::array::from_fn(|i| (input[i] * inv).round_ties_even().clamp(-128.0, 127.0) as i8)
+    }
+}
+
 impl QuantizedActivation {
     pub(super) fn prepare(encoding: ActivationEncoding, input: &[f32]) -> Result<Self> {
-        if !input.iter().all(|v| v.is_finite()) {
+        if !zerogravity_core::numerics::all_finite_f32(input) {
             return Err(Error::Malformed("nonfinite GEMV input".into()));
         }
         match encoding {
@@ -74,18 +89,14 @@ impl QuantizedActivation {
                 if !input.len().is_multiple_of(32) {
                     return Err(Error::Malformed("Q8 activation width misaligned".into()));
                 }
+                let pack_q8 = q8_packer();
                 let mut out = Vec::with_capacity(input.len() / 32);
-                for block in input.chunks_exact(32) {
+                for block in input.as_chunks::<32>().0 {
                     let amax = block.iter().map(|x| x.abs()).fold(0f32, f32::max);
                     let d = amax / 127.0;
                     let inv = if amax == 0.0 { 0.0 } else { 127.0 / amax };
-                    let mut qs = [0i8; 32];
-                    let mut sum = 0i32;
-                    for (i, &x) in block.iter().enumerate() {
-                        let value = (x * inv).round_ties_even().clamp(-128.0, 127.0) as i8;
-                        qs[i] = value;
-                        sum += i32::from(value);
-                    }
+                    let qs = pack_q8(block, inv);
+                    let sum = qs.iter().map(|&v| i32::from(v)).sum::<i32>();
                     let d_half = f16_to_f32(f32_to_f16_rne(d));
                     let s_half = f16_to_f32(f32_to_f16_rne(sum as f32 * d));
                     out.push(Q8SmallBlock {
@@ -100,8 +111,9 @@ impl QuantizedActivation {
                 if !input.len().is_multiple_of(256) {
                     return Err(Error::Malformed("Q8_K activation width misaligned".into()));
                 }
+                let pack_q8 = q8_packer();
                 let mut out = Vec::with_capacity(input.len() / 256);
-                for block in input.chunks_exact(256) {
+                for block in input.as_chunks::<256>().0 {
                     // GGUF Q8_K chooses the *signed* input value with largest
                     // absolute magnitude and uses iscale = -127 / signed_max.
                     let mut max_signed = 0.0f32;
@@ -118,10 +130,7 @@ impl QuantizedActivation {
                         -127.0 / max_signed
                     };
                     let d = if amax == 0.0 { 0.0 } else { 1.0 / inv };
-                    let mut qs = [0i8; 256];
-                    for (i, &x) in block.iter().enumerate() {
-                        qs[i] = (x * inv).round_ties_even().clamp(-128.0, 127.0) as i8;
-                    }
+                    let qs = pack_q8(block, inv);
                     let mut sums = [0; 16];
                     for (sum, group) in sums.iter_mut().zip(qs.chunks_exact(16)) {
                         *sum = group.iter().map(|&q| i16::from(q)).sum();
@@ -147,13 +156,19 @@ pub(super) fn row_dot<'a>(
     let simd = (!matches!(activation, QuantizedActivation::Direct)
         || kind == StoredTensorEncoding::F8E4M3)
         && avx2::available();
+    #[cfg(target_arch = "x86_64")]
+    let sign_q8 = simd
+        && kind == StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q8_0)
+        && matches!(activation, QuantizedActivation::Small(xs) if avx2::can_sign(xs));
     move |row| {
         #[cfg(target_arch = "x86_64")]
         if simd {
             // SAFETY: the matrix dispatch checked every required feature.
             return unsafe {
                 match activation {
-                    QuantizedActivation::Small(blocks) => avx2::dot(kind, repacked, row, blocks),
+                    QuantizedActivation::Small(blocks) => {
+                        avx2::dot(kind, repacked, row, blocks, sign_q8)
+                    }
                     QuantizedActivation::Big(blocks) => avx2::dot_k(kind, row, blocks),
                     QuantizedActivation::Direct => avx2::f8_e4m3(row, input),
                 }
@@ -909,6 +924,13 @@ mod tests {
 
     #[test]
     fn q8_k_keeps_first_signed_maximum_and_zero() {
+        // Check byte order across both 128-bit halves and every 32-code pack.
+        let input = std::array::from_fn::<_, 256, _>(|i| i as f32 - 127.5);
+        let inv = 127. / 127.5;
+        assert_eq!(
+            q8_packer()(&input, inv),
+            input.map(|x| (x * inv).round_ties_even() as i8)
+        );
         let kind = StoredTensorEncoding::Quantized(QuantScheme::Q6K);
         for (first, scale, code) in [(127.0, -1.0f32, -2), (-127.0, 1.0, 2)] {
             let mut input = [0.0; 256];

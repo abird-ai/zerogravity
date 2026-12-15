@@ -37,7 +37,9 @@ use rayon::prelude::*;
 use std::path::Path;
 use zerogravity_artifacts::SourceWeights;
 use zerogravity_core::encoding::{QuantScheme, StoredTensorEncoding};
-use zerogravity_core::numerics::{ActivationEncoding, ActivationPrecision, ProjectionContract};
+use zerogravity_core::numerics::{
+    ActivationEncoding, ActivationPrecision, ProjectionContract, all_finite_f32,
+};
 use zerogravity_core::placement::PreparedTensorLayout;
 pub(crate) const MAX_MATRIX_ROWS: u64 = 1_000_000;
 
@@ -360,17 +362,34 @@ fn project_into(
     let dot = quantization::row_dot(region.kind, region.rows, region.activation, activation);
     // Bounded Rayon split: <= MAX_MATRIX_ROWS rows, depth <= 20, no nested
     // Rayon and no per-worker deque growth beyond the splitter.
-    crate::runtime::record_generic_rayon();
-    output
-        .par_iter_mut()
-        .zip(region.packed_weights.par_chunks_exact(row_bytes))
-        .for_each(|(dst, row)| {
-            *dst = if profile == ProjectionContract::TorchCpuBf16Avx2 {
-                dot_bf16_cpu_avx2(row, region.activation)
+    // A cache-sized packed matrix costs less than a pool round trip.
+    const GRAIN_BYTES: usize = 32 * 1024;
+    let packed = !matches!(activation, QuantizedActivation::Direct);
+    if packed && region.packed_weights.len() <= GRAIN_BYTES {
+        for (dst, row) in output
+            .iter_mut()
+            .zip(region.packed_weights.chunks_exact(row_bytes))
+        {
+            *dst = dot(row);
+        }
+    } else {
+        crate::runtime::record_generic_rayon();
+        output
+            .par_iter_mut()
+            .zip(region.packed_weights.par_chunks_exact(row_bytes))
+            .with_min_len(if packed {
+                (GRAIN_BYTES / row_bytes).max(1)
             } else {
-                dot(row)
-            };
-        });
+                1
+            })
+            .for_each(|(dst, row)| {
+                *dst = if profile == ProjectionContract::TorchCpuBf16Avx2 {
+                    dot_bf16_cpu_avx2(row, region.activation)
+                } else {
+                    dot(row)
+                };
+            });
+    }
     finish_projection(region.tensor_name, scale, output)
 }
 
@@ -389,7 +408,7 @@ fn finish_projection(name: &str, scale: Option<&[[u8; 4]]>, output: &mut [f32]) 
             }
         }
     }
-    if !output.iter().all(|v| v.is_finite()) {
+    if !all_finite_f32(output) {
         return Err(Error::Malformed(format!(
             "nonfinite result from matrix '{name}'"
         )));
