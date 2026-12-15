@@ -213,8 +213,15 @@ logits and state throughout; no new cross-engine comparison.
 
 [CPU GDN heads](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads):
 one local recurrent input scan, grouped RMS and four-tap convolution.
-Keep serial head order by default. No speedup claim from the contended
-scheduling comparison.
+Keep serial head order by default. At 1K/2K, both originals matched
+all final Rust logits and 42 state domains vs `e90331f0`. Competing
+builds confounded timing; 2K Q8_0 was slower.
+
+[Assembled CPU correctness](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#assembled-cpu-correctness):
+at `c271ae43`, the same four default greedy failures recurred on
+identical prompt IDs. At 1K, Log1p matched serial llama.cpp on all
+176 decisions and full vectors, but not its batched prefill. No new
+timing conclusion under changing host load.
 
 [CPU attention values](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-values):
 Qwen3.5 0.8B, four threads, 16 one-token forwards. After competing CPU

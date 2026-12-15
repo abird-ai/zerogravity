@@ -196,8 +196,12 @@ arithmetic, admitted buffers, queue and completion ownership.
 - [x] [CPU GDN heads](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads):
   one local read-set scan, vectorizable convolution checks and grouped
   RMS without per-head allocation. Keep per-token Rayon dispatch opt-in.
-- [ ] Sweep the assembled CPU changes against llama.cpp at 1K/2K and
-  verify the workspace after the extended CPU checks.
+- [x] [Assembled comparison](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#assembled-cpu-correctness):
+  reproduced default divergence on Q4_K_M and Q8_0. Host contention
+  precludes timing conclusions.
+- [ ] Prioritize GGUF arithmetic over tuning. Match the upstream
+  logical batch, not the internal CPU tile size. Keep the serial
+  control and avoid changing the existing source-order kernels.
 - [ ] **Next new model: Qwen4-35B-A3B text.**
   Verify actual tensor layouts, token IDs and broader template behavior;
   obtain authorization for new weights. Target [UD-Q4_K_XL, then UD-Q8_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)

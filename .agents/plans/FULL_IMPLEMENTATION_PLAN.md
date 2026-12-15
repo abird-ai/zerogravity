@@ -174,6 +174,10 @@ then reduced Rust prefill time by 23–44% with bit-identical logits and state.
 reuse weight stripes across prompt rows without changing the dot trees.
 [CPU GDN heads](model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads)
 share one local input check and keep independent state and reductions.
+[Assembled CPU correctness](model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#assembled-cpu-correctness)
+comes first. Resolve GDN rounding, attention and K-block reductions
+on identical histories. Preserve the existing checkpoint contract.
+Defer collective tuning until the execution foundations are complete.
 [Packed CPU families](model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md) cover the 24 GGML weight dots
 without external scales. [NVFP4 and GGML FP8](model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md)
 bind explicit output scales on CPU. Operator only; model plans refuse

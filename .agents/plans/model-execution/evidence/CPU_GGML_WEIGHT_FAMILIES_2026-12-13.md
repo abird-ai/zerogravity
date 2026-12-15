@@ -421,9 +421,13 @@ logits, not serving latency.
 ## CPU GDN heads
 
 15 Dec, L5. Same [four-thread prefill](#cpu-grouped-attention)
-against `e90331f0` on both original Qwen3.5 0.8B GGUFs. All 1K
-scheduling variants matched prompt IDs, 248,320 logits and 42 state
-domains bitwise. Final 1K/2K comparisons pending review.
+against `e90331f0` on both original Qwen3.5 0.8B GGUFs. At
+`c271ae43`, all four comparisons matched prompt IDs, 248,320 final
+logits and all 42 state domains bitwise. The 1K scheduling variants
+also matched. Competing builds changed load sharply. Seconds before
+→ after: Q4_K_M 78.80 → 69.55 (1K), 36.80 → 28.57 (2K); Q8_0
+63.63 → 13.42 (1K), **57.85 → 134.70 (2K)**. Treat the apparent
+gains and the 2K regression as inconclusive.
 
 - [CPU GDN](../../../../crates/zerogravity-cpu/src/ops/gdn.rs) borrows
   the private state exclusively. Validate all heads before the first
@@ -445,6 +449,65 @@ domains bitwise. Final 1K/2K comparisons pending review.
   the 32,768-step FP64 oracle, synthetic Qwen4, original BF16 controls,
   real 0.8B/2B prefill, rollback, traces and checkpoints. No new decode
   timing, llama.cpp comparison, serving, GPU or workspace sweep here.
+
+## Assembled CPU correctness
+
+15 Dec, L5, `c271ae43`. Repeated the [four-thread comparison](#tuned-cpu-comparison)
+after grouped attention, packed projections and checked GDN heads.
+Both engines produced identical prompt IDs. **Default greedy parity
+failed in all four cases.** Each reproduced the earlier first difference,
+mutual ranks and [KL](#cpu-foundation-sweep) at the last shared history.
+No complete logit vector matched through divergence. No comparison of
+distributions after histories split.
+
+| Input IDs | Original | Decision | llama.cpp → ReferenceV1 ID | Visible IDs (llama.cpp / Rust) |
+|---:|---|---:|---:|---:|
+| 1,029 | Q4_K_M | 1 | 760 → 332 | 128 / 128 |
+| 1,029 | Q8_0 | 19 | 5028 → 15756 | 79 / 128 |
+| 2,053 | Q4_K_M | 76 | 58901 → 1349 | 95 / 94 |
+| 2,053 | Q8_0 | 28 | 13185 → 264 | 128 / 128 |
+
+- At 1,029 IDs, ReferenceV1 also diverged from **serial** llama.cpp
+  at 1 / 19. Changing only GDN softplus to Log1p matched serial on
+  96 + 80 decisions including stops and all **43,704,320** logit words.
+  That did **not** fix the batched comparison: llama.cpp itself changed
+  winners at 5 (7077 → 421) / 70 (31265 → 23185) with batched prefill.
+- Host load varied sharply (one-minute averages 6.7–28.5 at launch).
+  Direct prefill seconds and mean subsequent ms, Rust / batched llama.cpp:
+  Q4_K_M 10.43 / 4.80 and 39.2 / 25.1 at 1K; 52.53 / 30.49 and
+  48.6 / 430.3 at 2K. Q8_0 11.94 / 4.63 and 48.5 / 30.1 at 1K;
+  30.11 / 9.70 and 61.4 / 29.7 at 2K. No speedup inference.
+- Isolated release controls: 330 passed (239 Qwen, three owned,
+  27 original CPU, 18 real-model, 43 CPU operators and sources).
+  Includes actual 0.8B/2B replay, checkpoint and rollback tests,
+  the independent FP64 recurrence control and synthetic split Qwen4.
+  All 13 isolated `scripts/check.sh` phases passed. No cross-engine
+  state, physical device or endpoint qualification.
+
+### Isolating batched prefill
+
+One CPU thread, same 1,029 IDs, first six decisions. A diagnostic
+llama.cpp callback recomputed attention probabilities × values (PV)
+from the actual operands. On both originals, all 12,644,352 batched PV
+words per run matched the Haswell eight-lane `llamafile_sgemm` tree;
+over seven million differed from the 32-lane `ggml_vec_dot_f32` tree.
+Substitute only the latter before downstream operations; leave decode
+alone. Compare to Rust Log1p:
+
+- Q8_0: exact complete logit vectors rose from 0/6 to 6/6. The first
+  six IDs matched either way; this does not test decision 70.
+- Q4_K_M: changing PV alone or disabling GGML's tiled K matmul alone
+  still diverged at decision 5 (421 vs 7077), with 0/5 exact vectors
+  through that point. Doing both recovered 6/6 vectors and IDs.
+  GGML 1.1.1 `ggml-cpu/tiled/{tiled,tiled-kernel}.cpp` selects the
+  tiled K path from eight input rows. It sums integer products within
+  each 256-element block before applying the weight scales, minimum
+  correction and activation factor. This is not the vector dot order.
+- These interventions isolate arithmetic, **not** a parity pass.
+  Validate the Rust path against **unmodified** batched llama.cpp.
+  Select by logical microbatch, not a physical tile or test length.
+  Preserve serial math, including single-token decode, and never
+  import a ReferenceV1 checkpoint under a different schedule.
 
 ## ReferenceV1 control and speed
 

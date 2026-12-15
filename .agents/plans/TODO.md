@@ -10,8 +10,9 @@ Updated: 15 December 2026.
 **Delivery priority:** qualified shared foundations, UX-11D and
 PS-F1/F2/F3 are accepted. Linux x86-64 ROCm first, CUDA next, Vulkan
 then optional compiled providers. User-selected lane: shared native quantized
-execution, upstream kernels first. Extend the Q8_0/Q4_K_M foundation
-to remaining GGML families.
+execution, upstream kernels first. Resolve correctness and complete
+execution foundations before collective tuning. Take only obvious,
+high-impact performance opportunities in the meantime.
 H8g direct export screen accepted for measured opt-in HIP scopes. Independent tier eviction stays open; the separate kernel
 campaign remains parked at `6a0bf4eb`. No default change.
 
@@ -23,11 +24,11 @@ additional desktop feature parity. No new P0 incident or owner assignment.
 
 ## Active
 
-- [~] P1 model-execution — @pvl — **selected now:** run the assembled CPU sweep on original Qwen3.5 GGUFs against llama.cpp. Qwen4 split batches verified synthetically; genuine weights need approval — [TODO](model-execution/TODO.md#quantized-execution--13-dec)
+- [~] P1 model-execution — @pvl — **selected now:** resolve default Qwen3.5 GGUF greedy differences against llama.cpp, separating serial and batched arithmetic. Qwen4 split batches verified synthetically; genuine weights need approval — [TODO](model-execution/TODO.md#quantized-execution--13-dec)
 - [~] P1 serving-and-speculation — @pvl — after H8g: independent tier eviction — [TODO](serving-and-speculation/TODO.md#deferred-prefix-reuse-and-cache-retention)
 - [~] P1 memory-and-streaming — @pvl — physical backing and tier policy consumer; elastic/resident/streamed expansion stays open — [TODO](memory-and-streaming/TODO.md)
 - [~] P1 numerics-and-context — @pvl — exact and declared native source correctness, context/replay/independent-reference prerequisites for affected consumers — [TODO](numerics-and-context/TODO.md)
-- [~] P1 cpu-gpu-optimization — @pvl — extend native tiled prefill and decode to more formats — [TODO](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b)
+- [~] P1 cpu-gpu-optimization — @pvl — support source-correct execution; defer wider tuning — [TODO](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b)
 - [~] P1 pipeline-composition — @pvl — accepted shared foundations; close concrete region/assembly/provider and task consumers — [TODO](pipeline-composition/TODO.md)
 - [ ] P1 programmable-service — @pvl — PS foundations accepted; independent SDK/MCP/attachment/authoring/continuation extensions — [TODO](programmable-service/TODO.md)
 - [~] P1 cli-device-routing — @pvl — maintain native product/control/source/device boundaries; remaining UX and route scopes — [TODO](cli-device-routing/TODO.md)

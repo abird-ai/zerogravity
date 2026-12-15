@@ -157,8 +157,14 @@ recurrence and device holds remain in force.
 - [x] [CPU GDN heads](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads):
   validate the complete private bank once on the direct path. Preserve
   tiled Q/K order, convolution history and per-head RMS rounding.
-- [ ] Rerun extended CPU controls and the matched 1K/2K llama.cpp
-  comparison on the assembled changes, then the workspace gate.
+- [x] [Assembled CPU comparison](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#assembled-cpu-correctness):
+  330 extended controls and all 13 isolated workspace phases passed.
+  Default greedy parity failed on both originals at both lengths.
+- [ ] Resolve default Qwen3.5 CPU GGUF parity against unmodified
+  llama.cpp. Separate GDN softplus, attention value reduction and
+  K-block arithmetic. Compare full logits at matching histories and
+  free decisions including stops. Preserve explicit ReferenceV1,
+  checkpoint compatibility, private replay and rollback.
 - [ ] [Next model](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
   verify genuine Qwen4 directories, state, continuations and fit after approval.
 

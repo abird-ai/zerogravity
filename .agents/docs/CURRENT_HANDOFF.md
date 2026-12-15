@@ -259,10 +259,18 @@ close. All Rust logits and state matched bitwise.
 [CPU GDN heads](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads):
 the direct CPU path validates the whole recurrent bank once before
 mutation. External providers still return fully checked proposals.
-Next: review the final 1K/2K GDN comparisons against `e90331f0`;
-the host was heavily contended. Sweep the assembled CPU changes:
-extended controls, both originals against llama.cpp at 1K/2K, then
-the full isolated workspace gate. Keep Log1p separate from ReferenceV1.
+Both originals matched `e90331f0` bitwise at 1K/2K. Competing builds
+make the timing inconclusive, including a slower 2K Q8_0 sample.
+[Assembled CPU correctness](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#assembled-cpu-correctness):
+330 extended controls and all 13 isolated workspace phases passed.
+Default greedy parity failed in all four 1K/2K cases. At 1K, Log1p matched serial
+llama.cpp bitwise but not batched llama.cpp.
+[Controlled substitutions](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#isolating-batched-prefill)
+isolated two more differences: attention PV and tiled K-block reduction.
+**Next: resolve default GGUF correctness** against unmodified llama.cpp.
+Use the logical microbatch for both choices; keep ReferenceV1 and
+checkpoint identity distinct. Finish foundations before a collective
+performance pass; take only obvious large wins meanwhile.
 Genuine Qwen4 weights still require approval; no product route.
 Finish Qwen4 before Flash-Next.
 The unrelated kernel campaign stays parked.
