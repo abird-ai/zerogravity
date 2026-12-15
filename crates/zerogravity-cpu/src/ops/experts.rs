@@ -102,10 +102,23 @@ pub fn grouped_experts<I: ExactSizeIterator<Item = (usize, f32)>>(
     input: &[f32],
     k: usize,
     routes: impl ExactSizeIterator<Item = Result<I>>,
+    project: impl FnMut(usize, &[&[f32]]) -> Result<Vec<f32>>,
+) -> Result<Vec<f32>> {
+    grouped_experts_tiled(input, k, routes, usize::MAX, project)
+}
+
+/// Group before tiling so rows from different input tiles share a projection.
+/// The projection limit does not change dispatch size or accumulation order.
+pub fn grouped_experts_tiled<I: ExactSizeIterator<Item = (usize, f32)>>(
+    input: &[f32],
+    k: usize,
+    routes: impl ExactSizeIterator<Item = Result<I>>,
+    tile: usize,
     mut project: impl FnMut(usize, &[&[f32]]) -> Result<Vec<f32>>,
 ) -> Result<Vec<f32>> {
     let tokens = routes.len();
-    if tokens == 0 || k == 0 || input.is_empty() || !input.len().is_multiple_of(tokens) {
+    if tile == 0 || tokens == 0 || k == 0 || input.is_empty() || !input.len().is_multiple_of(tokens)
+    {
         return Err(Error::Malformed("expert batch geometry".into()));
     }
     let width = input.len() / tokens;
@@ -138,25 +151,25 @@ pub fn grouped_experts<I: ExactSizeIterator<Item = (usize, f32)>>(
         .try_reserve_exact(words)
         .map_err(|_| Error::Limit("ranked expert rows".into()))?;
     ranked.resize(words, 0.);
-    let mut selected = Vec::with_capacity(tokens);
+    let mut selected = Vec::with_capacity(tokens.min(tile));
     for group in dispatch.chunk_by(|a, b| a.0 == b.0) {
-        selected.clear();
-        let mut previous = None;
-        for &(_, slot, _) in group {
-            let token = slot / k;
-            if previous == Some(token) {
-                return Err(Error::Malformed("duplicate expert choice".into()));
+        if group.windows(2).any(|pair| pair[0].1 / k == pair[1].1 / k) {
+            return Err(Error::Malformed("duplicate expert choice".into()));
+        }
+        for part in group.chunks(tile) {
+            selected.clear();
+            selected.extend(
+                part.iter()
+                    .map(|&(_, slot, _)| &input[slot / k * width..][..width]),
+            );
+            let output = project(group[0].0, &selected)?;
+            if output.len() != part.len() * width {
+                return Err(Error::Malformed("expert output geometry".into()));
             }
-            previous = Some(token);
-            selected.push(&input[token * width..][..width]);
-        }
-        let output = project(group[0].0, &selected)?;
-        if output.len() != group.len() * width {
-            return Err(Error::Malformed("expert output geometry".into()));
-        }
-        for (&(_, slot, weight), row) in group.iter().zip(output.chunks_exact(width)) {
-            for (dst, &x) in ranked[slot * width..][..width].iter_mut().zip(row) {
-                *dst = x * weight;
+            for (&(_, slot, weight), row) in part.iter().zip(output.chunks_exact(width)) {
+                for (dst, &x) in ranked[slot * width..][..width].iter_mut().zip(row) {
+                    *dst = x * weight;
+                }
             }
         }
     }
@@ -207,5 +220,18 @@ mod tests {
         })
         .unwrap();
         assert_eq!(result, [1., 0.]);
+
+        // Rows 0 and 2 share an expert despite falling in different input tiles.
+        let routes = [0, 1, 0, 0]
+            .into_iter()
+            .map(|id| Ok(std::iter::once((id, 1.))));
+        let mut sizes = Vec::new();
+        let result = grouped_experts_tiled(&[1., 2., 3., 4.], 1, routes, 2, |id, rows| {
+            sizes.push((id, rows.len()));
+            Ok(rows.iter().map(|row| row[0]).collect())
+        })
+        .unwrap();
+        assert_eq!(sizes, [(0, 2), (0, 1), (1, 1)]);
+        assert_eq!(result, [1., 2., 3., 4.]);
     }
 }
