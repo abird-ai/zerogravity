@@ -195,7 +195,7 @@ at 2,053 input IDs, tuned Qwen3.5 0.8B Q4_K_M / Q8_0 took
 Mean decode was 60.0 / 73.6 ms vs 21.7 / 29.2 ms. Across 1K and
 2K, prefill took 57–66% less time than the earlier Rust samples,
 decode 12–35% less. Direct calls, one sample each, varying host load.
-Default outputs differed in all four cases. At 1,029 IDs only
+ReferenceV1 outputs differed in all four cases. At 1,029 IDs only
 diagnostic Log1p matched serial llama.cpp on all 176 decisions
 and full logit vectors.
 
@@ -218,7 +218,7 @@ all final Rust logits and 42 state domains vs `e90331f0`. Competing
 builds confounded timing; 2K Q8_0 was slower.
 
 [Assembled CPU correctness](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#assembled-cpu-correctness):
-at `c271ae43`, the same four default greedy failures recurred on
+at `c271ae43`, the same four ReferenceV1 greedy failures recurred on
 identical prompt IDs. At 1K, Log1p matched serial llama.cpp on all
 176 decisions and full vectors, but not its batched prefill. No new
 timing conclusion under changing host load.
@@ -227,6 +227,7 @@ timing conclusion under changing host load.
 Log1p GDN, matrix PV and integer K-block reductions restored all
 432 decisions including stops and 107,274,240 logits on both original
 files at 1K/2K vs unmodified batched llama.cpp 1.1.1 Haswell.
+Whole prompts and 31-token slices both matched bitwise.
 ReferenceV1 checkpoints and GPU controls stay on vector math.
 No endpoint, cross-engine state or general parity claim.
 
@@ -242,7 +243,7 @@ Qwen3.5 0.8B, four threads, 16 one-token forwards. ReferenceV1 median
 ms before → after: Q4_K_M 92.902 → 45.067, Q8_0 97.950 → 55.205.
 Gains repeated in reverse order with identical Rust logits and final
 state. llama.cpp: 18.736 / 26.921 ms. All 24 generated IDs matched,
-not all default logits. No split Qwen4 timing.
+not all ReferenceV1 logits. No split Qwen4 timing.
 
 [External scales](../plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md):
 108,862/108,862 CPU outputs matched GGML on dense NVFP4, F8_E4M3
@@ -263,8 +264,8 @@ not an isolated kernel gain, quality or vendor speed comparison.
 Ryzen 7 5800H, four Rayon threads, 16 aligned forwards per pass,
 A/B/B/A. Portable → selected median ms: Q4_K_M 263.406→85.250,
 Q8_0 222.520→97.039. Logits and 42 final domains identical to
-portable. Same-activation GGML rows exact; independent llama.cpp
-full logits differ. Not a server or GPU benchmark.
+portable. Same-activation GGML rows exact; ReferenceV1 full logits
+differed from llama.cpp. Not a server or GPU benchmark.
 
 [13 Dec comparison](../plans/model-execution/evidence/CPU_PACKED_QWEN_AND_FP8_2026-12-13.md):
 Ryzen 7 5800H, four Rayon threads, mixed Qwen3.5 GGUFs. A/B/B/A

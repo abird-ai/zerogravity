@@ -539,6 +539,11 @@ comparison. Exact prompt IDs, greedy decisions and every FP32 logit.
   `prefill_prompt_chunk`. Physical slabs (at most 32 rows), four-input
   groups, single-row tails and traces retain the logical reduction.
   Independent submissions can differ, as in GGML.
+- After scheduler integration (`7f606cd2`), repeated the four comparisons
+  through the model API in 31-token slices crossing 512-token boundaries.
+  Same exact result as whole prompts, not additional independent cases.
+  A 36-token Q4_K_M prefix (31 + 5) also matched all 248,320 logits and
+  stopped immediately at 248046. No subsequent decode on that prefix.
 - `new_reference_session()` / `open_reference()` retain ReferenceV1
   vector math, external provider controls and checkpoint identity.
   The GGML default and explicit vector Log1p support local snapshots,
@@ -547,6 +552,9 @@ comparison. Exact prompt IDs, greedy decisions and every FP32 logit.
   Includes both real 0.8B/2B models: whole vs split and traced 33-token
   prompts, invalid suffix rollback and replay, provider fault handling,
   portable and committed checkpoint continuation and profile refusal.
+- All 13 isolated `scripts/check.sh` phases passed on `7f606cd2`,
+  including CPU product, serving and portable release. Local workspace
+  checks only; no hosted CI or physical GPU qualification.
 
 ## ReferenceV1 control and speed
 

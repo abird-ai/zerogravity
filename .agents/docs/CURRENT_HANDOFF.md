@@ -1,7 +1,8 @@
 # ZeroGravity — current handoff
 
-Updated: 15 December 2026 (Singapore). Current focus: shared quantized CPU
-prefill and decode.
+Updated: 15 December 2026 (Singapore). **Qwen3.5 CPU GGUF greedy divergence
+resolved** on the four reported cases. [Next: Qwen4-35B-A3B text](#next-qwen4-35b-a3b-text).
+Genuine weights require explicit approval.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -112,6 +113,36 @@ the old checkpoint narratives here.
 
 ## 4. Active work — quantized execution
 
+### Qwen3.5 CPU GGUF — resolved
+
+- `4b7628c5` adds the shared `GgmlBatch` reductions. `7f606cd2` selects
+  `GgufArithmetic::Ggml` by default: Log1p GDN, eight-lane attention PV
+  for multi-row operations and integer block sums for Q4_K/Q5_K/Q6_K
+  from eight rows. The final FFN follows the single output crop. Decode
+  keeps vector reductions.
+- The engine, CPU/planned sessions and diagnostics pass the logical
+  prompt offset and total to `prefill_prompt_chunk`. Use it when splitting
+  one prompt. Logical microbatches of up to 512 tokens select arithmetic,
+  not the scheduler quantum or 32-row memory tile. Separate
+  `prefill_transaction` calls can legitimately round differently.
+- `new_reference_session()` / `open_reference()` retain ReferenceV1 for
+  checkpoint I/O and GPU comparison controls. The default and explicit
+  vector Log1p support local snapshots, not ReferenceV1 checkpoints.
+  Do not migrate state implicitly or infer GPU parity with the new default.
+- [Direct comparison](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#ggml-cpu-default):
+  original Unsloth 0.8B Q4_K_M and Q8_0, 1,029 and 2,053 prompt IDs,
+  unmodified batched llama.cpp 1.1.1 Haswell, F32 KV, no flash attention
+  or weight repacking. Whole prompts and the repeat with 31-token slices
+  each matched all **432 decisions including both stops** and **107,274,240
+  FP32 logits** bit for bit. This resolves the four reported failures.
+  Other inputs, endpoint parity and cross-engine state remain unverified.
+- Strict CPU/model Clippy and 332 selected release tests passed, including
+  real 0.8B/2B state replay, rollback, tracing and checkpoint rejection.
+  All 13 phases of the isolated `scripts/check.sh` passed on `7f606cd2`.
+  No pending checks for this CPU fix. No hosted CI or physical GPU run.
+
+### Earlier quantized execution results
+
 [Resident HIP GGUF](../plans/model-execution/evidence/ROCM_RESIDENT_GGUF_2026-12-14.md): X2 gfx1151
 Qwen3.5 0.8B Q8_0 and mixed Q4_0, uncached greedy `serve` through
 Everyday and Standard. Fused activation preparation, not a new matmul.
@@ -218,7 +249,7 @@ The existing synthetic generation test covers the full path.
 split tiles write into the final result. Qwen4 siblings share compatible
 activation packs. [CPU source GDN](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-source-gdn)
 cut direct Qwen3.5 forward times with exact Rust logits and state.
-llama.cpp still leads; only diagnostic Log1p matched every logit.
+In that short comparison only diagnostic Log1p matched every logit.
 [CPU attention values](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-values)
 read dense and selected KV directly with the original padding and signs.
 [Bounded prompt gathers](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-prompt-gathers):
@@ -228,7 +259,7 @@ replay and rollback passed on synthetic data.
 
 [CPU foundation sweep](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-foundation-sweep):
 328 selected tests and all 13 isolated workspace phases passed.
-At 1K/2K, llama.cpp was faster and default greedy outputs differed.
+At 1K/2K, llama.cpp was faster and ReferenceV1 greedy outputs differed.
 [CPU prompt batches](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-prompt-batches):
 Qwen3.5 uses up to 32 positions. [Native CPU matrix prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#native-cpu-matrix-prefill)
 shares packed blocks across four positions on AVX2/FMA/F16C for eight
@@ -244,7 +275,7 @@ with exact Rust state and logits. llama.cpp remains faster.
 [Tuned CPU comparison](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#tuned-cpu-comparison):
 328 extended checks passed. At 1K/2K, prefill took 57–66% less time
 than earlier Rust samples but still 3.76–5.11× as long as llama.cpp.
-Default outputs differed on both files. At 1K, diagnostic Log1p matched
+ReferenceV1 outputs differed on both files. At 1K, diagnostic Log1p matched
 serial llama.cpp on all 176 decisions and full logit vectors.
 All 13 isolated workspace phases passed on `64cb899d`.
 [Grouped CPU attention](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-grouped-attention):
@@ -261,27 +292,20 @@ the direct CPU path validates the whole recurrent bank once before
 mutation. External providers still return fully checked proposals.
 Both originals matched `e90331f0` bitwise at 1K/2K. Competing builds
 make the timing inconclusive, including a slower 2K Q8_0 sample.
-[Assembled CPU correctness](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#assembled-cpu-correctness):
-330 extended controls and all 13 isolated workspace phases passed.
-Default greedy parity failed in all four 1K/2K cases. At 1K, Log1p matched serial
-llama.cpp bitwise but not batched llama.cpp.
+[Pre-fix comparison](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#assembled-cpu-correctness):
+`c271ae43` passed 330 selected tests and the workspace gate but missed
+all four greedy comparisons. Log1p alone matched serial llama.cpp at 1K.
 [Controlled substitutions](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#isolating-batched-prefill)
-isolated two more differences: attention PV and tiled K-block reduction.
-**Next: resolve default GGUF correctness** against unmodified llama.cpp.
-Use the logical microbatch for both choices; keep ReferenceV1 and
-checkpoint identity distinct. Finish foundations before a collective
-performance pass; take only obvious large wins meanwhile.
-Genuine Qwen4 weights still require approval; no product route.
-Finish Qwen4 before Flash-Next.
-The unrelated kernel campaign stays parked.
+isolated the two batched reductions. These diagnostics were not the
+acceptance reference.
 
 [GGML CPU coverage](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
 24 packed weight types, including all current K and IQ weight dots,
 Q1_0/Q2_0, Q5_0/Q5_1, ternary and MXFP4. Eight disposable Qwen
 diagnostics and both published GGUF controls matched all 16 full
 logit vectors and 12 generated IDs per file with the Rust session
-option `GgufSoftplus::Log1p`. Existing ReferenceV1 and CLI defaults
-unchanged; Q2_K and ternary diverge from v1.1.1 on those defaults.
+option `GgufSoftplus::Log1p`. Q2_K and ternary diverged from v1.1.1
+under ReferenceV1. The new batched default was not qualified on those files.
 Derived diagnostics are not recommended conversions.
 
 [Current sources and results](../plans/model-execution/evidence/CPU_QWEN_K_BLOCKS_Q8_AND_FP8_2026-12-13.md)
@@ -441,7 +465,32 @@ Accepted native HIP original BF16 Qwen3.5 0.8B/2B scopes:
   faster B and F1, two extra F uploads in LRU, earlier pool growth,
   same peak and work. No throughput claim. Pressure still demotes.
 
-### Immediate next coherent unit — quantized inference
+### Next: Qwen4-35B-A3B text
+
+Finish ordinary text generation before Flash-Next, drafts or vision.
+Keep performance work deferred until the foundations are complete,
+except for obvious large wins. Do not repeat the Qwen3.5 sweep without
+a relevant change.
+
+1. Start with the [model TODO](../plans/model-execution/TODO.md#quantized-execution--13-dec),
+   [source choices](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#inputs-and-ownership)
+   and [remaining checks](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#text-semantics-and-remaining-checks).
+   Metadata, reconstructed vocabulary and synthetic split CPU traversal
+   are available. Genuine checkpoint execution is not. Keep `run` and
+   `serve` disabled.
+2. **Ask before downloading weights.** First choice: Unsloth `UD-Q4_K_XL`
+   (two parts, 36,239,364,384 bytes); `UD-Q8_K_XL` is a separate later
+   choice. Check disk, cache and host admission first. Bind original
+   config/tokenizer and split weights independently through
+   `qwen4::NativeTokenizer::from_snapshots`. Keep the authenticated
+   window reader, 4 GiB direct limit and 32 MiB operator limit.
+3. After approval, verify the actual tensor directories, scales and
+   native token IDs before exercising `TextSession` and `greedy_text`.
+   Compare lookup history, expert routing, sparse selection, recurrent/KV
+   state, logits and free continuations with an independent matched
+   reference. Verify rollback and actual fit before product admission.
+
+### Other open work
 
 Target all GGML quantizations via the existing
 [format owner](../plans/pipeline-composition/FORMATS.md) and
@@ -487,9 +536,8 @@ Source-real fixed-identity replay, independent reference/model quality,
 HTTP usage and physical lifecycle are distinct gates. No broad
 cached-vLLM, 27B retention, CUDA/Vulkan or 64K+ parity claim from H3–H8.
 
-After the selected retention lane, return to Linux ROCm kernel and
-matched serving parity, CUDA, Vulkan, then optional compiled providers;
-independent ready lanes follow the queue and actual shared ownership.
+After the execution foundations, follow the live queue for Linux ROCm
+and matched serving parity, CUDA, Vulkan, then optional compiled providers.
 Keep the incomplete model, numerical, elasticity, residency, provider,
 SDK/MCP, transport and platform requirements in their owners.
 Retain actual failed/missing cases, not stale "next" instructions.
@@ -522,10 +570,12 @@ jobs, X2 idle at 283406336B VRAM, busy 0, empty KFD and no retained
 extent. A1 read-only inventory succeeded on the configured route
 after a bound-interface timeout; no NVIDIA execution.
 
-Use normal warmed main target, actual Nix environment when required,
-and private-network harness per AGENTS.md. Reuse valid exact-source
-evidence; batch changes and finish relevant real model/physical/
-failure/serving checks and complete assembled gate before acceptance.
+On L5 use `nix develop -f dev.nix default`, the warm main `target/`,
+`PYTHONDONTWRITEBYTECODE=1`, four Cargo jobs for ordinary builds under
+memory pressure and `python3 -B scripts/native-gpu.py --require-private-network --`
+for isolated execution. Reuse valid evidence. Batch changes and finish
+the relevant real model, physical, failure and serving checks plus the
+complete assembled gate before acceptance.
 Record exact changed paths, results, blockers and scopes in the
 owning plan; update this handoff only when the continuation boundary
 changes. Aim for a coherent signed checkpoint within ~30 minutes,
@@ -537,19 +587,16 @@ unchanged model/GPU qualification.
 Use this prompt; there is no separate dated next-agent document:
 
 > Take over p/abird/zerogravity at
-> `/home/pvl/spaces/abird/src/zerogravity`. Use dotlink---l5 alone
-> for all authoring; X2 is AMD/ROCm execution and validation only;
-> A1 is NVIDIA execution and validation only. Read AGENTS.md and
-> this CURRENT_HANDOFF.md completely, then the full implementation
-> plan, live plan queue and baseline. Read the selected format and
-> execution contracts and actual source/tests in section 4.
-> Revalidate live source, weights and physical owners. Continue
-> the selected GGUF work in section 4, upstream kernels first.
-> Preserve numerical, semantic and physical contracts and defaults.
-> Keep independent tier eviction open and the unrelated BF16 campaign
-> parked. Verify the affected real paths and assembled gate, retire
-> owned jobs and sign only owned paths at a coherent boundary.
-> No push or other unauthorized changes.
+> `/home/pvl/spaces/abird/src/zerogravity` on `pvl-l5`. Read AGENTS.md,
+> this handoff, the full plan, queue, baseline and owning TODO. Inspect
+> live Git status, index, jobs, source and tests. The Qwen3.5 CPU fix is
+> signed; continue section 4's Qwen4 text work, not a new tuning sweep.
+> Ask for acquisition approval before any new weights. Use shared native
+> execution and upstream kernels first. No subagents or physical device
+> runs without explicit permission. Preserve unrelated work, including
+> any pending `.gitignore` and HIP qualification `prepare.py` edits.
+> Do not sync, rebase, push, tag or deploy. Verify and sign only owned
+> paths. Summarize one coherent phase per turn.
 
 This handoff is a compact continuation, not a new grant of authority.
 Original pre-rewrite history already had documented missing records;
