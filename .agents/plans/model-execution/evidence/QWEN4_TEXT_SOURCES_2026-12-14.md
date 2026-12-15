@@ -667,16 +667,17 @@ The earlier split replay established tile invariance, not agreement with
 GGML on the individual arithmetic paths.
 
 - [Dense vs routed](../../../../crates/zerogravity-cpu/src/source/batch.rs):
-  dense F32 and F16 use eight FMA lanes for two or more logical inputs
+  dense F32, F16 and BF16 use eight FMA lanes for at least two logical inputs
   when the **full** output width is divisible by four. Do not use the
   current authenticated window width. Routed and single-output dots use
   the vector tree. In the split fixture, output 1 of the same 64-wide
   F32 bytes gave `bfb9c893` dense vs `bfb9c895` routed.
 - [Scalar weights](../../../../crates/zerogravity-cpu/src/source/quantization/float.rs):
-  F16 keeps F32 input. BF16 rounds the input to nearest even and uses
-  its own tree. Controls at widths 2,048 and 35 matched selected words
-  bitwise, including the initially failing F32 tail (last one to three
-  products contracted in the installed build).
+  F16 keeps F32 input. BF16 rounds the input to nearest even.
+  Controls at widths 2,048 and 35 matched selected words bitwise,
+  including the initially failing F32 tail (last one to three products
+  contracted in the installed build). Those BF16 words did **not**
+  distinguish dense from vector arithmetic.
 - [Packed dots](../../../../crates/zerogravity-cpu/src/source/quantization.rs):
   the eight-row threshold also applies to Q2_K, Q3_K, IQ4_XS and the
   seven IQ1/2/3 grids. Fold IQ1 shifts into each integer block. The
@@ -688,7 +689,16 @@ GGML on the individual arithmetic paths.
   isolated workspace phases passed. No physical GPU qualification.
   The earlier 0.8B Q4_K_M/Q8_0 comparison used none of the newly
   corrected projection types. Not a rerun, tie-order guarantee, or
-  genuine Qwen4 result. Verify actual source roles before further claims.
+  genuine Qwen4 result.
+- **BF16 follow-up (15 Dec).** Haswell retries tinyBLAS after converting
+  the activation to BF16 (`ggml-cpu.c` → `llamafile/sgemm.cpp`). With
+  unit weights and inputs 2²⁴, −2²⁴, 1.001, 1.001 at offsets 0/8/16/24
+  of a zeroed 32-wide row, native GGML gave 2 for four outputs and
+  2–5 inputs, 1 for one input or one output. Preserve the four-register
+  vector tree for routed and single-output projections. The regression
+  also checks dense dispatch at the eight-input boundary.
+  On X2, this change alone fixed block 1 PLE gates and all 40 prompt
+  layer outputs on the five-ID case. The third readout still differed.
 
 ## Text semantics and remaining checks
 

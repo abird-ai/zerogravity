@@ -33,7 +33,7 @@ pub(super) fn dot(kind: ScalarDType, row: &[u8], input: &[f32], batch: GgmlBatch
             let words = row.as_chunks::<4>().0;
             let weight = |i: usize| f32::from_le_bytes(words[i]);
             if batch == GgmlBatch::Matrix {
-                matrix(input, weight)
+                matrix(input.iter().copied(), weight)
             } else {
                 // The Haswell build contracts only the final 0–3 scalar
                 // products. Complete four-word tails round before adding.
@@ -49,24 +49,28 @@ pub(super) fn dot(kind: ScalarDType, row: &[u8], input: &[f32], batch: GgmlBatch
             let words = row.as_chunks::<2>().0;
             let weight = |i: usize| f16_to_f32(u16::from_le_bytes(words[i]));
             if batch == GgmlBatch::Matrix {
-                matrix(input, weight)
+                matrix(input.iter().copied(), weight)
             } else {
                 half_vector::<false>(input, weight)
             }
         }
         ScalarDType::Bf16 => {
             let words = row.as_chunks::<2>().0;
-            half_vector::<true>(input, |i| {
-                f32::from_bits(u32::from(u16::from_le_bytes(words[i])) << 16)
-            })
+            let weight = |i: usize| f32::from_bits(u32::from(u16::from_le_bytes(words[i])) << 16);
+            // GGML retries tinyBLAS after packing the F32 input to BF16.
+            if batch == GgmlBatch::Matrix {
+                matrix(input.iter().copied().map(bf16), weight)
+            } else {
+                half_vector::<true>(input, weight)
+            }
         }
     }
 }
 
 #[inline(always)]
-fn matrix(input: &[f32], weight: impl Fn(usize) -> f32) -> f32 {
+fn matrix(input: impl Iterator<Item = f32>, weight: impl Fn(usize) -> f32) -> f32 {
     let mut sums = [0.; 8];
-    for (i, &x) in input.iter().enumerate() {
+    for (i, x) in input.enumerate() {
         sums[i % 8] = weight(i).mul_add(x, sums[i % 8]);
     }
     sum8(sums)

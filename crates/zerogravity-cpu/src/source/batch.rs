@@ -54,10 +54,10 @@ impl GgmlBatch {
     /// Haswell tinyBLAS accepts dense float matrices in multiples of
     /// four outputs. MUL_MAT_ID never dispatches to tinyBLAS.
     pub fn uses_matrix_dot(self, kind: StoredTensorEncoding, outputs: usize) -> bool {
-        use zerogravity_core::encoding::ScalarDType::{F16, F32};
+        use zerogravity_core::encoding::ScalarDType::{Bf16, F16, F32};
         !self.is_vector()
             && outputs.is_multiple_of(4)
-            && matches!(kind, StoredTensorEncoding::Scalar(F16 | F32))
+            && matches!(kind, StoredTensorEncoding::Scalar(Bf16 | F16 | F32))
     }
 
     pub(super) fn projection(

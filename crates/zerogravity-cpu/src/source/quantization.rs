@@ -929,6 +929,30 @@ mod tests {
     }
 
     #[test]
+    fn bf16_dense_retries_matrix_after_activation_rounding() {
+        use zerogravity_core::encoding::ScalarDType::Bf16;
+        // Haswell MUL_MAT: one vector register vs four, with 1.001 rounded to 1.
+        let kind = StoredTensorEncoding::Scalar(Bf16);
+        let row = [0x80, 0x3f].repeat(32);
+        let mut x = [0.; 32];
+        x[0] = 16_777_216.;
+        x[8] = -x[0];
+        x[16] = 1.001;
+        x[24] = 1.001;
+        for (n, outputs, routed, expected) in [
+            (1, 4, false, 1.),
+            (2, 4, false, 2.),
+            (8, 4, false, 2.),
+            (5, 1, false, 1.),
+            (5, 4, true, 1.),
+        ] {
+            let batch = GgmlBatch::for_rows(n).projection(kind, outputs, routed);
+            let dot = row_dot(kind, 1, &x, &QuantizedActivation::Direct, batch);
+            assert_eq!(dot(&row), expected);
+        }
+    }
+
+    #[test]
     fn packed_rows_match_ggml_haswell() {
         // llama.cpp v1.1.1 quantize_row_q8_* + ggml_vec_dot_*.
         // Nonuniform scales, high planes and cancellation across 11 blocks.
