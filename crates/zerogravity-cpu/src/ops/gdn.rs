@@ -1,6 +1,10 @@
 //! Source-order FP32 GDN; the caller owns tentative state.
 use super::source_f32;
-use crate::{Error, Result, accelerator::GdnCoefficients};
+use crate::{
+    Error, Result,
+    accelerator::{GdnCoefficients, validate_gdn_recurrent_heads},
+};
+use rayon::prelude::*;
 use zerogravity_core::numerics::all_finite_f32;
 
 /// Four-tap causal convolution and three-frame history update.
@@ -17,27 +21,24 @@ pub fn gdn_conv_step(
         || channels.checked_mul(3) != Some(history.len())
         || channels.checked_mul(4) != Some(weights.len())
         || raw_output.len() != channels
-        || !activation
-            .iter()
-            .chain(weights)
-            .chain(history.iter())
-            .all(|v| v.is_finite())
+        || !all_finite_f32(activation)
+        || !all_finite_f32(weights)
+        || !all_finite_f32(history)
     {
         return Err(Error::Malformed(
             "GDN causal convolution source geometry/nonfinite input".into(),
         ));
     }
-    for channel in 0..channels {
-        let c = &mut history[channel * 3..channel * 3 + 3];
-        let w = &weights[channel * 4..channel * 4 + 4];
-        // Preserve original scalar FP32 multiplication and sum order.
-        let raw = c[0] * w[0] + c[1] * w[1] + c[2] * w[2] + activation[channel] * w[3];
-        raw_output[channel] = raw;
-        c[0] = c[1];
-        c[1] = c[2];
-        c[2] = activation[channel];
+    for (((&x, w), c), out) in activation
+        .iter()
+        .zip(weights.as_chunks::<4>().0)
+        .zip(history.as_chunks_mut::<3>().0)
+        .zip(raw_output.iter_mut())
+    {
+        *out = c[0] * w[0] + c[1] * w[1] + c[2] * w[2] + x * w[3];
+        *c = [c[1], c[2], x];
     }
-    if !raw_output.iter().all(|v| v.is_finite()) {
+    if !all_finite_f32(raw_output) {
         return Err(Error::Malformed(
             "nonfinite GDN convolution source output".into(),
         ));
@@ -56,28 +57,105 @@ pub fn source_gdn_recurrent_step(
     coeff: GdnCoefficients,
     output: &mut [f32],
 ) -> Result<()> {
-    let d = q.len();
-    if d == 0
-        || k.len() != d
-        || v.len() != d
-        || output.len() != d
-        || d.checked_mul(d) != Some(state.len())
-        || !coeff.gain.is_finite()
-        || !coeff.beta.is_finite()
-        || !coeff.scale.is_finite()
-        || !all_finite_f32(q)
-        || !all_finite_f32(k)
-        || !all_finite_f32(v)
-        || !all_finite_f32(state)
-    {
-        return Err(Error::Malformed(
-            "invalid scalar GDN recurrence geometry".into(),
-        ));
+    GdnRecurrentHeads::new(q.len(), q, k, v, &[coeff], state)?.step(output)
+}
+
+/// One token's independent value heads over a private state bank. The
+/// exclusive borrow keeps the validated read set intact until execution.
+pub struct GdnRecurrentHeads<'a> {
+    width: usize,
+    q: &'a [f32],
+    k: &'a [f32],
+    v: &'a [f32],
+    coefficients: &'a [GdnCoefficients],
+    state: &'a mut [f32],
+}
+
+impl<'a> GdnRecurrentHeads<'a> {
+    /// Value head h uses Q/K head h modulo the number of Q/K heads.
+    pub fn new(
+        width: usize,
+        q: &'a [f32],
+        k: &'a [f32],
+        v: &'a [f32],
+        coefficients: &'a [GdnCoefficients],
+        state: &'a mut [f32],
+    ) -> Result<Self> {
+        validate_gdn_recurrent_heads(width, q, k, v, coefficients, state)?;
+        Ok(Self {
+            width,
+            q,
+            k,
+            v,
+            coefficients,
+            state,
+        })
     }
 
+    /// Update in head order. Discard the private proposal on arithmetic failure.
+    pub fn step(self, output: &mut [f32]) -> Result<()> {
+        self.run::<false>(output)
+    }
+
+    /// Split independent matrices across Rayon workers. Opt in only when
+    /// per-token scheduling pays off. The same discard rule applies as for step.
+    pub fn par_step(self, output: &mut [f32]) -> Result<()> {
+        self.run::<true>(output)
+    }
+
+    fn run<const PARALLEL: bool>(self, output: &mut [f32]) -> Result<()> {
+        let Self {
+            width,
+            q,
+            k,
+            v,
+            coefficients,
+            state,
+        } = self;
+        if output.len() != v.len() {
+            return Err(Error::Malformed("GDN recurrent output geometry".into()));
+        }
+        let head = |(h, (matrix, out)): (usize, (&mut [f32], &mut [f32]))| {
+            let value = h * width;
+            let key = value % q.len();
+            step_head(
+                matrix,
+                &q[key..key + width],
+                &k[key..key + width],
+                &v[value..value + width],
+                coefficients[h],
+                out,
+            )
+        };
+        let plane = width * width;
+        if PARALLEL && coefficients.len() > 1 {
+            crate::runtime::record_generic_rayon();
+            state
+                .par_chunks_exact_mut(plane)
+                .zip(output.par_chunks_exact_mut(width))
+                .enumerate()
+                .try_for_each(head)
+        } else {
+            state
+                .chunks_exact_mut(plane)
+                .zip(output.chunks_exact_mut(width))
+                .enumerate()
+                .try_for_each(head)
+        }
+    }
+}
+
+fn step_head(
+    state: &mut [f32],
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    coeff: GdnCoefficients,
+    output: &mut [f32],
+) -> Result<()> {
     #[cfg(target_arch = "x86_64")]
-    if d >= 32 && source_f32::avx2_available() {
-        // SAFETY: AVX2 and FMA checked once for the whole head.
+    if q.len() >= 32 && source_f32::avx2_available() {
+        // SAFETY: AVX2, FMA and FP controls checked on the executing thread.
         return unsafe { step_avx2(state, q, k, v, coeff, output) };
     }
     step(state, q, k, v, coeff, output, source_f32::dot)
@@ -184,6 +262,31 @@ mod tests {
             source_f32::source_dot_f32(&state[D..2 * D], &q).unwrap(),
             1.
         );
+    }
+
+    #[test]
+    fn tiled_heads_validate_the_last_matrix_before_writing_the_first() {
+        let q = [1., 2.];
+        let k = [2., -1.];
+        let v = [1., 2., 3., 4.];
+        let coefficients = [GdnCoefficients {
+            gain: 1.,
+            beta: 1.,
+            scale: 1.,
+        }; 4];
+        let mut state = [0., 0., 0., f32::INFINITY];
+        let prior = state;
+        assert!(GdnRecurrentHeads::new(1, &q, &k, &v, &coefficients, &mut state).is_err());
+        assert_eq!(state, prior);
+
+        state[3] = 0.;
+        let mut output = [0.; 4];
+        GdnRecurrentHeads::new(1, &q, &k, &v, &coefficients, &mut state)
+            .unwrap()
+            .par_step(&mut output)
+            .unwrap();
+        assert_eq!(state, [2., -2., 6., -4.]);
+        assert_eq!(output, [2., -4., 6., -8.]);
     }
 
     #[test]

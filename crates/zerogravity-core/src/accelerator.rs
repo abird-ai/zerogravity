@@ -632,30 +632,52 @@ pub struct GdnRecurrentRegion<'a> {
 impl GdnRecurrentRegion<'_> {
     /// Validate the entire read set before allocation, submission or mutation.
     pub fn validate(self) -> Result<()> {
-        let heads = self.coefficients.len();
-        let values = heads.checked_mul(self.width);
-        let state = values.and_then(|n| n.checked_mul(self.width));
-        if self.width == 0
-            || heads == 0
-            || values != Some(self.q.len())
-            || values != Some(self.k.len())
-            || values != Some(self.v.len())
-            || state != Some(self.state.len())
-            || !all_finite_f32(self.q)
-            || !all_finite_f32(self.k)
-            || !all_finite_f32(self.v)
-            || !all_finite_f32(self.state)
-            || !self
-                .coefficients
-                .iter()
-                .all(|c| c.gain.is_finite() && c.beta.is_finite() && c.scale.is_finite())
-        {
-            return Err(Error::Malformed(
-                "invalid source GDN recurrent geometry or FP32 inputs".into(),
-            ));
+        // A provider region always supplies one Q/K pair per value head.
+        if self.q.len() != self.v.len() {
+            return Err(Error::Malformed("GDN provider head count mismatch".into()));
         }
-        Ok(())
+        validate_gdn_recurrent_heads(
+            self.width,
+            self.q,
+            self.k,
+            self.v,
+            self.coefficients,
+            self.state,
+        )
     }
+}
+
+/// Complete read set for one source GDN step. Q/K heads may repeat as
+/// whole tiles, but state and coefficients are distinct per value head.
+pub fn validate_gdn_recurrent_heads(
+    width: usize,
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    coefficients: &[GdnCoefficients],
+    state: &[f32],
+) -> Result<()> {
+    if width == 0
+        || q.is_empty()
+        || q.len() != k.len()
+        || !q.len().is_multiple_of(width)
+        || coefficients.is_empty()
+        || coefficients.len().checked_mul(width) != Some(v.len())
+        || !v.len().is_multiple_of(q.len())
+        || v.len().checked_mul(width) != Some(state.len())
+        || !all_finite_f32(q)
+        || !all_finite_f32(k)
+        || !all_finite_f32(v)
+        || !all_finite_f32(state)
+        || !coefficients
+            .iter()
+            .all(|c| c.gain.is_finite() && c.beta.is_finite() && c.scale.is_finite())
+    {
+        return Err(Error::Malformed(
+            "invalid source GDN recurrent geometry or FP32 inputs".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -858,6 +880,13 @@ mod tests {
             },
             GdnRecurrentRegion {
                 coefficients: &[],
+                ..region
+            },
+            // Tiled Q/K is a CPU layout, not a provider capability.
+            GdnRecurrentRegion {
+                v: &[0.1; 4],
+                coefficients: &[coefficients[0]; 2],
+                state: &[0.0; 8],
                 ..region
             },
             GdnRecurrentRegion {

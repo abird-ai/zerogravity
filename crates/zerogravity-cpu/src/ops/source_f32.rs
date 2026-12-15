@@ -1,4 +1,4 @@
-//! GGML Haswell FP32 dots and activation lanes. Adapted from llama.cpp
+//! GGML FP32 normalization, Haswell dots and activation lanes. Adapted from llama.cpp
 //! 1.1.1, ggml/src/ggml-cpu/{vec.cpp,vec.h,simd-mappings.h} and ops.cpp
 //! (gated delta net in gdn.rs).
 /*
@@ -26,6 +26,51 @@ SOFTWARE.
 */
 
 use crate::{Error, Result};
+use zerogravity_core::numerics::all_finite_f32;
+
+/// RMS inverse with rounded FP32 squares, an ordered FP64 sum, then
+/// FP32 mean, epsilon, square root and reciprocal. The weights specify
+/// the head width; the caller applies them and checks the final values.
+pub fn source_rms_inverse(x: &[f32], weight: &[f32], eps: f32) -> Result<f32> {
+    if x.len() != weight.len() || x.is_empty() || !eps.is_finite() || eps <= 0.0 {
+        return Err(Error::Malformed("invalid source RMSNorm geometry".into()));
+    }
+    if !all_finite_f32(x) {
+        return Err(Error::Malformed("nonfinite source RMSNorm input".into()));
+    }
+    let sum = x.iter().map(|&v| f64::from(v * v)).sum::<f64>();
+    let mean = (sum / x.len() as f64) as f32;
+    Ok((mean + eps).sqrt().recip())
+}
+
+/// Source RMSNorm with separately rounded inverse and weight products.
+pub fn source_rms_normalize(x: &[f32], weight: &[f32], eps: f32) -> Result<Vec<f32>> {
+    source_grouped_rms_normalize(x, weight, 1, eps)
+}
+
+/// Independent head reductions, shared weights and one output allocation.
+pub fn source_grouped_rms_normalize(
+    input: &[f32],
+    weights: &[f32],
+    groups: usize,
+    eps: f32,
+) -> Result<Vec<f32>> {
+    let width = weights.len();
+    if width == 0 || groups == 0 || width.checked_mul(groups) != Some(input.len()) {
+        return Err(Error::Malformed(
+            "invalid grouped source RMS normalization dimensions".into(),
+        ));
+    }
+    let mut output = Vec::with_capacity(input.len());
+    for group in input.chunks_exact(width) {
+        let inv = source_rms_inverse(group, weights, eps)?;
+        output.extend(group.iter().zip(weights).map(|(&v, &w)| (v * inv) * w));
+    }
+    if !all_finite_f32(&output) {
+        return Err(Error::Malformed("nonfinite source RMSNorm output".into()));
+    }
+    Ok(output)
+}
 
 #[cfg(target_arch = "x86_64")]
 #[inline]
