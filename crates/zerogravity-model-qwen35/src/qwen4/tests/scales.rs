@@ -316,7 +316,7 @@ fn paired_dots_validate_both_planes_before_publication() {
     );
     // One packed batch, including a short final window and signed scales.
     let neg = x.map(|v| -v);
-    let rows: [&[f32]; 5] = [&x, &neg, &neg, &x, &neg];
+    let rows: [&[f32]; 9] = [&x, &neg, &neg, &x, &neg, &x, &x, &neg, &x];
     let mut siblings = GgufInput::batch(source, &rows, &stop);
     for matrix in [&source.gguf_projection(key).unwrap(), &p, &dense] {
         let batch = siblings.project(matrix).unwrap();

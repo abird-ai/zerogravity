@@ -170,6 +170,8 @@ share packed kernels across direct and windowed projections. The two
 originals still trail llama.cpp at 1K/2K; default continuations differ.
 [Grouped CPU attention](model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-grouped-attention)
 then reduced Rust prefill time by 23–44% with bit-identical logits and state.
+[Packed CPU projections](model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#packed-cpu-projections)
+reuse weight stripes across prompt rows without changing the dot trees.
 [Packed CPU families](model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md) cover the 24 GGML weight dots
 without external scales. [NVFP4 and GGML FP8](model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md)
 bind explicit output scales on CPU. Operator only; model plans refuse

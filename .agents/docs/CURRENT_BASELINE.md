@@ -204,6 +204,13 @@ later 2,053-ID Rust prefill took 24.71–24.96 s on Q4_K_M and
 28.79–29.49 s on Q8_0, down 36–44% / 33–36% vs `2b09ef42`.
 Both orders matched final Rust logits and state bitwise.
 
+[Packed CPU projections](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#packed-cpu-projections):
+on the same inputs vs `434d5da5`, differences at 1K were under 1%.
+At 2K the first comparison and a repeat after desktop contention
+showed 3.5–4.1% less time on Q8_0 and 0.2–1.2% less on Q4_K_M.
+Q4_K_M regressed in the intervening contended run. Identical Rust
+logits and state throughout; no new cross-engine comparison.
+
 [CPU attention values](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-values):
 Qwen3.5 0.8B, four threads, 16 one-token forwards. After competing CPU
 load ended, ReferenceV1 medians fell 18.5–23.4% on Q4_K_M and

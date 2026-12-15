@@ -17,12 +17,46 @@ pub(super) fn available() -> bool {
         && is_x86_feature_detected!("f16c")
 }
 
+// GGML quantize_row_q8_0, extended to preserve Q8_K's first-sign rule.
+// Inputs are finite. Find the first matching lane only for signed scales.
+#[target_feature(enable = "avx2")]
+#[inline]
+fn peak<const N: usize, const SIGNED: bool>(input: &[f32; N]) -> f32 {
+    let chunks = input.as_chunks::<8>().0;
+    let abs = |x: &[f32; 8]| {
+        // SAFETY: one complete unaligned vector.
+        _mm256_andnot_ps(_mm256_set1_ps(-0.), unsafe { _mm256_loadu_ps(x.as_ptr()) })
+    };
+    let mut max = _mm256_setzero_ps();
+    for chunk in chunks {
+        max = _mm256_max_ps(max, abs(chunk));
+    }
+    let halves = _mm_max_ps(_mm256_castps256_ps128(max), _mm256_extractf128_ps::<1>(max));
+    let pairs = _mm_max_ps(halves, _mm_movehl_ps(halves, halves));
+    let peak = _mm_cvtss_f32(_mm_max_ss(pairs, _mm_movehdup_ps(pairs)));
+    if SIGNED && peak != 0. {
+        let target = _mm256_set1_ps(peak);
+        for chunk in chunks {
+            let mask = _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_EQ_OQ>(abs(chunk), target));
+            if mask != 0 {
+                return chunk[mask.trailing_zeros() as usize];
+            }
+        }
+    }
+    peak
+}
+
 // GGML quantize_row_q8_0: the two saturating packs operate independently
 // in each 128-bit half. Restore the original groups of four signed bytes.
 #[target_feature(enable = "avx2")]
-pub(super) fn pack_q8<const N: usize>(input: &[f32; N], inv: f32) -> [i8; N] {
+pub(super) fn pack_q8<const N: usize, const K: bool>(input: &[f32; N]) -> (f32, [i8; N]) {
     const {
         assert!(N.is_multiple_of(32));
+    }
+    let (d, inv) = super::q8_scales::<K>(peak::<N, K>(input));
+    if !inv.is_finite() {
+        // A subnormal maximum can overflow the inverse. Preserve scalar casts.
+        return (d, super::q8_codes(input, inv));
     }
     let mut out = [0; N];
     let scale = _mm256_set1_ps(inv);
@@ -43,7 +77,7 @@ pub(super) fn pack_q8<const N: usize>(input: &[f32; N], inv: f32) -> [i8; N] {
         // SAFETY: exactly 32 output bytes, no alignment requirement.
         unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), bytes) };
     }
-    out
+    (d, out)
 }
 
 // PSIGNB cannot negate -128. Check once per activation, never per weight row.

@@ -108,6 +108,7 @@ Q8_1 and Q8_K are activation partners. Q4_K_M is a file mix, not a dot type.
 | [Split GGUF][cpu-input] · reuse input packs across tiles and siblings | — | — | — | ◑† |
 | [SIMD packed dots][simd] · no expanded weight cache | — | — | — | ◕ |
 | [AVX2 · Q8 activation packing, signed Q8 dots and K-block scale shuffles][cpu-mv] | — | — | — | ◑ |
+| [GGUF · weight stripes across prompt rows and AVX2 activation maxima][cpu-stripes] | — | — | — | ◕ |
 | Independent input rows per projection | ◑ | ◑ | — | [◑][cpu-batch] |
 | [Split GGUF][cpu-batch] · share authenticated windows across [prompt rows][prompt-q4] | — | — | — | ◑† |
 | Tiled GGUF matrix multiplication | [◕ · 16/8 tokens][matrix] | — | — | [◕ · 4 tokens][cpu-mm] |
@@ -273,6 +274,7 @@ link measurements before raising a rating. Group specializations by operation.
 [rows]: ../crates/zerogravity-gpu/src/hip/packed_rows.hip
 [cpu-pv]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-values
 [cpu-grouped]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-grouped-attention
+[cpu-stripes]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#packed-cpu-projections
 [cpu-medium]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#tuned-cpu-comparison
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-source-gdn
 [cpu-batch]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-prompt-batches

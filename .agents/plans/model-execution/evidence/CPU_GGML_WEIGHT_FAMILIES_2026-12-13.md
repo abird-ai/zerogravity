@@ -378,6 +378,46 @@ and serialization outside the timer. Two runs per build and cell.
   prefill chunking, provider fault rollback and replay. The last full
   workspace sweep predates this change.
 
+## Packed CPU projections
+
+15 Dec, L5. Same [prefill protocol](#cpu-grouped-attention) against
+`434d5da5`. The first baseline preceded the experiments; the reverse
+run paired each candidate with the original binary. Seconds to first
+logits, not serving latency.
+
+| Input IDs | Original | Before → after | After → before |
+|---:|---|---:|---:|
+| 1,029 | Q4_K_M | 9.921 → 9.829 | 10.443 → 10.411 |
+| 1,029 | Q8_0 | 12.466 → 12.357 | 12.320 → 12.359 |
+| 2,053 | Q4_K_M | 24.700 → 24.648 | 28.737 → 25.868 |
+| 2,053 | Q8_0 | 30.136 → 29.090 | 31.203 → 36.454 |
+
+- All prompt IDs, 248,320 final logits and 42 state domains matched
+  bitwise. Differences at 1K were under 1%. Desktop load changed
+  during the reverse 2K run. Q4_K_M regressed there; do not attribute
+  the large Q8_0 difference to the kernel.
+- Repeated just the 2K pairs after that load subsided, candidate first:
+  Q4_K_M 23.797 vs 24.082 s, Q8_0 28.460 vs 29.675 s, again bitwise
+  exact. Against the initial and repeated controls, Q8_0 took 3.5–4.1%
+  less time. Q4_K_M was close (0.2–1.2% less). Keep the shared path
+  for the Q8_0 gain; no general speedup claim.
+- [Batch projection](../../../../crates/zerogravity-cpu/src/source/batch.rs)
+  splits disjoint output rows among workers. Within a partition, reuse
+  roughly 32 KiB of packed weights (8–128 rows, clipped to the window)
+  across the prompt. Keep the full output stride, window-local Q4_0
+  rule, ordered row dots for tails and post-dot scales. No weight cache.
+- AVX2 activation preparation uses GGML's Q8_0 maximum reduction.
+  For Q8_K, scan matching lanes in source order to recover the sign of
+  the first maximum. Keep separate scale formulas, scalar casts when
+  the inverse overflows and the signed-dot fallback for −128.
+- Hoisting block bounds and finer prompt-side splits did not improve
+  the 1K screen. Neither change was selected.
+- Isolated rustfmt, strict Clippy and 47 focused release tests passed:
+  CPU source and Rayon ownership, synthetic Qwen4 including two tiles
+  plus a tail, and real 0.8B/2B projection, prefill, rollback and
+  checkpoint controls. No fresh llama.cpp, decode timing, serving,
+  GPU or full workspace run.
+
 ## ReferenceV1 control and speed
 
 Release, four Rayon threads, A/B/B/A portable vs selected Rust.

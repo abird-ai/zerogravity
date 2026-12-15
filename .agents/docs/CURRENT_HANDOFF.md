@@ -251,8 +251,14 @@ All 13 isolated workspace phases passed on `64cb899d`.
 single-pass KV validation and tiled QK/PV reduced 1K/2K prefill
 time by 23–44% vs `2b09ef42` in both orders. Rust logits and state
 matched bitwise. No new llama.cpp or decode comparison.
-Next: target packed CPU projections on the original GGUFs. K tiles
-used 54% of sampled CPU cycles at 2K on Q4_K_M; check wall time.
+[Packed CPU projections](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#packed-cpu-projections):
+workers split output rows and reuse weight stripes. AVX2 prepares Q8
+scales and codes with the first signed maximum for Q8_K. At 2K,
+Q8_0 took 3.5–4.1% less time outside a contended run; Q4_K_M was
+close. All Rust logits and state matched bitwise.
+Next: reduce serial CPU GDN work. The direct fallback checks the whole
+recurrent state before repeating input checks per head. Keep full
+validation before mutation and at external provider boundaries.
 Genuine Qwen4 weights still require approval; no product route.
 Finish Qwen4 before Flash-Next.
 The unrelated kernel campaign stays parked.

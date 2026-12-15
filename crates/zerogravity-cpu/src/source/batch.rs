@@ -6,12 +6,14 @@ use super::{
 };
 use rayon::prelude::*;
 
+const MAX_ROWS: usize = 32;
+
 /// Up to 2 MiB per live F32 plane. Wider matrices can still use GEMV.
 pub fn projection_batch_rows(max_width: usize) -> usize {
     (512 * 1024usize)
         .checked_div(max_width)
         .unwrap_or(0)
-        .min(32)
+        .min(MAX_ROWS)
 }
 
 /// Project a bounded set of independent rows through one immutable matrix.
@@ -95,67 +97,73 @@ impl<'a> PackedBatch<'a> {
         output: &mut [f32],
     ) -> Result<()> {
         let row_bytes = checked_row_bytes(matrix)?;
-        // Establish project ownership before querying Rayon's global pool.
-        crate::runtime::record_generic_rayon();
-        let workers = rayon::current_num_threads();
-        let group = (self.packs.len() / workers).clamp(1, 8);
+        // Select once per window. Any short tail or unsupported activation
+        // (including a signed Q8 extreme) retains its ordered row dots.
         #[cfg(target_arch = "x86_64")]
-        let group = if self.packs.len() >= 4
-            && quantization::four_dot(matrix.kind, matrix.rows, &self.packs[..4]).is_some()
-        {
-            4
-        } else {
-            group
-        };
-        output
-            .par_chunks_mut(self.stride * group)
-            .zip(self.packs.par_chunks(group))
-            .zip(self.inputs.par_chunks(group))
-            .try_for_each(|((tile, packs), inputs)| {
-                self.project_group(matrix, row_bytes, packs, inputs, tile);
-                for row in tile.chunks_mut(self.stride) {
-                    finish_projection(matrix.tensor_name, scale, &mut row[..matrix.rows])?;
-                }
-                Ok(())
+        let tiles: [_; MAX_ROWS / 4] = {
+            let mut groups = self.packs.chunks_exact(4);
+            std::array::from_fn(|_| {
+                groups
+                    .next()
+                    .and_then(|p| quantization::four_dot(matrix.kind, matrix.rows, p))
             })
-    }
-
-    fn project_group(
-        &self,
-        matrix: MatVecRegion<'_>,
-        row_bytes: usize,
-        packs: &[QuantizedActivation],
-        inputs: &[&[f32]],
-        tile: &mut [f32],
-    ) {
+        };
         #[cfg(target_arch = "x86_64")]
-        if let Some(dot) = quantization::four_dot(matrix.kind, matrix.rows, packs) {
-            let mut columns = tile.chunks_mut(self.stride);
-            let [a, b, c, d] = std::array::from_fn(|_| &mut columns.next().unwrap()[..matrix.rows]);
-            // Split over output rows too when there are fewer tiles than workers.
-            let stripes = rayon::current_num_threads().div_ceil(self.packs.len().div_ceil(4));
-            (
-                a,
-                b,
-                c,
-                d,
-                matrix.packed_weights.par_chunks_exact(row_bytes),
-            )
-                .into_par_iter()
-                .with_min_len((matrix.rows / stripes).max(32))
-                .for_each(|(a, b, c, d, w)| [*a, *b, *c, *d] = dot(w));
-            return;
-        }
-        // Short tail or another encoding: use the original ordered row dots.
-        let dots: Vec<_> = inputs
+        let tiled = tiles.iter().take_while(|d| d.is_some()).count() * 4;
+        #[cfg(not(target_arch = "x86_64"))]
+        let tiled = 0;
+        let singles: Vec<_> = self.inputs[tiled..]
             .iter()
-            .zip(packs)
+            .zip(&self.packs[tiled..])
             .map(|(x, pack)| quantization::row_dot(matrix.kind, matrix.rows, x, pack))
             .collect();
-        for (r, weight) in matrix.packed_weights.chunks_exact(row_bytes).enumerate() {
-            for (col, dot) in dots.iter().enumerate() {
-                tile[col * self.stride + r] = dot(weight);
+
+        // Split disjoint output rows across workers, not the prompt.
+        // All columns reuse the worker's packed weights before moving on.
+        let mut columns = output.chunks_mut(self.stride);
+        let columns: [_; MAX_ROWS] = std::array::from_fn(|_| {
+            columns
+                .next()
+                .map(|c| &mut c[..matrix.rows])
+                .unwrap_or_default()
+        });
+        let stripe = (32 * 1024 / row_bytes).clamp(8, 128).min(matrix.rows);
+        crate::runtime::record_generic_rayon();
+        rayon::iter::split((columns, matrix.packed_weights), |(mut cols, weights)| {
+            let mid = cols[0].len() / 2;
+            if mid < stripe {
+                return ((cols, weights), None);
             }
-        }
+            let (a, b) = weights.split_at(mid * row_bytes);
+            // Unused column slots are empty in both children.
+            let right = cols
+                .each_mut()
+                .map(|c| c.split_off_mut(mid..).unwrap_or_default());
+            ((cols, a), Some((right, b)))
+        })
+        .for_each(|(mut cols, weights)| {
+            for (band, rows) in weights.chunks(stripe * row_bytes).enumerate() {
+                let start = band * stripe;
+                #[cfg(target_arch = "x86_64")]
+                for (dot, [a, b, c, d]) in tiles
+                    .iter()
+                    .map_while(Option::as_ref)
+                    .zip(cols.as_chunks_mut::<4>().0)
+                {
+                    for (i, row) in rows.chunks_exact(row_bytes).enumerate() {
+                        let r = start + i;
+                        [a[r], b[r], c[r], d[r]] = dot(row);
+                    }
+                }
+                for (dot, col) in singles.iter().zip(&mut cols[tiled..]) {
+                    for (out, row) in col[start..].iter_mut().zip(rows.chunks_exact(row_bytes)) {
+                        *out = dot(row);
+                    }
+                }
+            }
+        });
+        output.chunks_mut(self.stride).try_for_each(|col| {
+            finish_projection(matrix.tensor_name, scale, &mut col[..matrix.rows])
+        })
     }
 }

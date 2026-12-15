@@ -151,6 +151,9 @@ recurrence and device holds remain in force.
 - [x] [Grouped CPU attention](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-grouped-attention):
   both originals took 23–44% less time to prefill at 1K/2K, with
   bit-identical final logits and all 42 state domains in both orders.
+- [x] [Packed CPU projections](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#packed-cpu-projections):
+  share weight stripes and Q8 preparation across direct and windowed
+  paths. Preserve first-maximum ties, signed extremes and tile tails.
 - [ ] [Next model](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
   verify genuine Qwen4 directories, state, continuations and fit after approval.
 
