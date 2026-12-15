@@ -250,9 +250,10 @@ matched after correcting tied expert ordering. [Owned generation](model-executio
 and the [private scheduler](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-scheduler-composition)
 share prefill, checked readout and native feedback. Fresh sparse prefill
 matched through 2,090. [Cross-tile expert dispatch](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#cross-tile-expert-dispatch)
-reduces repeated reads within the same workspace. Next: paired-source
-CPU preparation, not product enablement.
-Q8 remains deferred.
+reduces repeated reads within the same workspace. [Private CPU preparation](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-cpu-preparation)
+binds the approved pair and checks state fit on the scheduler host.
+Next: private SDK task and lifecycle qualification. No product enablement
+or Q8 acquisition.
 Do not wait on the full format list. No automatic lossy conversion.
 The separate BF16 campaign remains parked.
 [Optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).

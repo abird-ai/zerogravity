@@ -512,19 +512,21 @@ a relevant change.
    `qwen4::NativeTokenizer::from_snapshots`. Set the window source limit
    to the approved family size; keep the 4 GiB direct and 32 MiB operator limits.
 4. [Private scheduler](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-scheduler-composition)
-   (SDK tests only): `Router::with_executor` and source windows share
-   one host budget. `prompt_into` fills admitted storage once.
+   and [CPU preparation](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-cpu-preparation):
+   `Prepared::from_cache` derives the split limit from approved weights.
+   Source, Rayon and scheduler share one host budget. Probe one session's
+   state before startup; admit again on open. `prompt_into` encodes once.
    `GreedySession` validates the selected ID **before** publication
    and retains feedback. Both 248046 and 248044 stop; only 248044
    resets PLE. Keep `run` and `serve` disabled.
 5. [Cross-tile expert dispatch](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#cross-tile-expert-dispatch)
    groups before projection. Keep logical counts across dispatch windows
    and rank order within each token. No change to scratch admission.
-6. **Next: ordinary CPU preparation from paired snapshots.** The private
-   scheduler still gets an already-open tokenizer from test setup.
-   Trace the SDK's prepared-model path and connect source approval,
-   context limits and host admission without hardcoded snapshot IDs,
-   a second executor or a public route. Reuse the existing comparisons.
+6. **Next: private SDK task and lifecycle qualification.** Use the
+   existing `Runtime::configure_text` load slot around preparation and
+   worker startup. Check runtime limits before source IO. Reuse the
+   accepted requests through SDK task submission; verify cancellation,
+   retry and shutdown release. No public load variant, CLI or server route.
 
 ### Other open work
 
@@ -627,8 +629,8 @@ Use this prompt; there is no separate dated next-agent document:
 > `/home/pvl/spaces/abird/src/zerogravity` on `pvl-l5`. Read AGENTS.md,
 > this handoff, the full plan, queue, baseline and owning TODO. Inspect
 > live Git status, index, jobs, source and tests. Continue section 4's
-> Qwen4 text work with paired-source CPU preparation. Reuse the verified
-> X2 inputs and private scheduler; keep public routes disabled.
+> Qwen4 text work with private SDK task and lifecycle qualification.
+> Reuse the verified X2 pair and CPU preparation; keep public routes disabled.
 > Only the Q4 pair and original text assets are approved, on X2. Use shared native
 > execution and upstream kernels first. No subagents or physical device
 > runs without explicit permission. Preserve unrelated work, including

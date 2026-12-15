@@ -333,6 +333,54 @@ impl PreparedQwen {
     }
 }
 
+/// The caller approves both manifests, never a mutable cache reference.
+/// Only the window reader authenticates the split weights; do not hash them twice.
+#[cfg(all(
+    feature = "cpu",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+pub(crate) fn qwen4_from_cache(
+    store: &crate::cache::CacheStore,
+    approved: crate::qwen35::qwen4::TextSnapshotIds<'_>,
+    scan_chunk_bytes: usize,
+    admission: &crate::cache::TransferAdmission,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<crate::qwen35::qwen4::NativeTokenizer<'static>> {
+    use crate::cache::{FileRole, paths::validate_digest};
+    use zerogravity_artifacts::source_weights::WindowOpenLimits;
+
+    validate_digest(approved.original)?;
+    validate_digest(approved.weights)?;
+    if approved.original == approved.weights {
+        return Err(Error::Malformed("expected distinct Qwen4 snapshots".into()));
+    }
+    let weights = store.open_snapshot_descriptors_cancellable(approved.weights, cancelled)?;
+    // A subset of the checked manifest total. Sidecars never raise the ceiling.
+    let max_source_bytes = weights
+        .manifest()
+        .entries()
+        .iter()
+        .filter(|entry| entry.role() == FileRole::Weights)
+        .map(|entry| entry.bytes())
+        .sum();
+    if max_source_bytes == 0 {
+        return Err(Error::Malformed("missing Qwen4 split weights".into()));
+    }
+    let original = store.open_snapshot_cancellable(approved.original, cancelled)?;
+    crate::qwen35::qwen4::NativeTokenizer::from_snapshots(
+        &original,
+        &weights,
+        approved,
+        WindowOpenLimits {
+            max_source_bytes,
+            scan_chunk_bytes,
+            ..Default::default()
+        },
+        admission,
+        cancelled,
+    )
+}
+
 // Cold target inspection needs the reader even without an execution backend.
 #[cfg_attr(
     not(any(feature = "cpu", feature = "cuda", feature = "hip", feature = "vulkan")),

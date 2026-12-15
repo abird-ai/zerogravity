@@ -1,5 +1,6 @@
 //! Private CPU composition. Only the model publishes state and selects feedback.
 use super::arc_owner_bytes;
+use crate::{cache::CacheStore, runtime::TextConfig};
 use std::{
     collections::BTreeMap,
     sync::{
@@ -11,7 +12,7 @@ use std::{
 use zerogravity_core::{
     Error, Result,
     identity::SourceIdentity,
-    resource_arbiter::{AllocationClass, GlobalResourceLease, TransferAdmission},
+    resource_arbiter::{AllocationClass, GlobalResourceLease},
     task::{TextInput, Utf8Carry},
 };
 use zerogravity_cpu::ops::GgmlBatch;
@@ -20,11 +21,12 @@ use zerogravity_engine::{
     router::{
         Router, ServiceError,
         pending::ServingHost,
+        validate_alias, validate_config,
         waves::ROW_SCRATCH_CREDIT,
         worker::{Active, SchedulerSnapshot},
     },
 };
-use zerogravity_model_qwen35::qwen4::{GreedySession, NativeTokenizer};
+use zerogravity_model_qwen35::qwen4::{GreedySession, NativeTokenizer, TextSnapshotIds};
 
 type Native = NativeTokenizer<'static>;
 type Service<T> = std::result::Result<T, ServiceError>;
@@ -96,7 +98,7 @@ impl PreparedModel for Model {
         self.tokens.clone()
     }
     fn max_context(&self) -> usize {
-        self.tokens.native.model().config().max_position_embeddings as usize
+        self.context
     }
     fn max_token_bytes(&self) -> usize {
         // Each invalid byte can expand into a replacement character.
@@ -183,98 +185,169 @@ impl Executor for NativeText {
     }
 }
 
-fn router(
-    native: Native,
+/// An admitted source and scheduler configuration. No workers or session roots.
+pub(crate) struct Prepared {
     host: ServingHost,
-    context: usize,
-    output: usize,
-    active: usize,
-) -> Service<Router> {
-    let alias = "qwen4";
-    let lease = host.admit(
-        alias,
-        "text-adapter",
-        AllocationClass::ImmutableWeights,
-        arc_owner_bytes::<Model>()? + arc_owner_bytes::<Tokens>()? + arc_owner_bytes::<Native>()?,
-    )?;
-    let source = native.model().source();
-    source.detached_host_workspace_bytes(&lease, source.workspace_limit_bytes()?)?;
-    let tokens = Arc::new(Tokens {
-        native: Arc::new(native),
-        _lease: lease,
-    });
-    let model = Arc::new(Model { tokens, context });
-    let quantum = context.min(GgmlBatch::MICROBATCH_ROWS);
-    Router::with_executor::<NativeText>(
-        BTreeMap::from([(alias.to_owned(), model)]),
-        host,
-        WorkerConfig {
-            workers: 1,
-            active,
-            context,
-            output,
-            max_pending: Some(active),
-            policy: WorkPolicy::Waves(WavePolicy {
-                initial_fill: None,
-                max_members: 1,
-                max_tokens: quantum,
-                max_scratch: ROW_SCRATCH_CREDIT,
-                fairness: Fairness {
-                    round_tokens: quantum.saturating_add(active),
-                    prefill_age_rounds: 2,
-                },
-                prefill_quantum: quantum,
-                unequal_prefill: false,
-                unequal_decode: false,
-                cohorts: Cohorts::None,
-                cohort_width: 0,
+    alias: String,
+    model: Arc<Model>,
+    config: TextConfig,
+}
+
+fn check_cancelled(cancelled: &AtomicBool) -> Service<()> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err(ServiceError::new(
+            499,
+            "cancelled",
+            "CPU preparation cancelled",
+        ));
+    }
+    Ok(())
+}
+
+// Only private qualification starts this adapter until product routing is approved.
+#[cfg_attr(not(test), expect(dead_code, reason = "no public Qwen4 route"))]
+impl Prepared {
+    pub(crate) fn from_cache(
+        alias: &str,
+        store: &CacheStore,
+        approved: TextSnapshotIds<'_>,
+        scan_chunk_bytes: usize,
+        config: TextConfig,
+        cancelled: &AtomicBool,
+    ) -> Service<Self> {
+        validate_alias(alias)?;
+        validate_config(
+            1,
+            config.workers,
+            config.active_per_worker,
+            config.max_context,
+            config.max_output,
+            config.max_pending,
+        )?;
+        if config.workers != 1 {
+            return Err(ServiceError::new(
+                400,
+                "invalid_config",
+                "CPU waves require one worker",
+            ));
+        }
+        check_cancelled(cancelled)?;
+        let host = ServingHost::new(config.host_mib)?;
+        let admission = host.transfer_admission(alias, "native-text")?;
+        let native = crate::prepare::qwen4_from_cache(
+            store,
+            approved,
+            scan_chunk_bytes,
+            &admission,
+            cancelled,
+        )
+        .map_err(|e| execution_error(e, cancelled))?;
+        check_cancelled(cancelled)?;
+        let lease = host.admit(
+            alias,
+            "text-adapter",
+            AllocationClass::ImmutableWeights,
+            arc_owner_bytes::<Model>()?
+                + arc_owner_bytes::<Tokens>()?
+                + arc_owner_bytes::<Native>()?,
+        )?;
+        let source = native.model().source();
+        source.detached_host_workspace_bytes(&lease, source.workspace_limit_bytes()?)?;
+        crate::cpu::runtime::admit_global_rayon(&host.transfer_admission(alias, "global-rayon")?)?;
+        native.model().check_session_capacity(config.max_context)?;
+        check_cancelled(cancelled)?;
+        let tokens = Arc::new(Tokens {
+            native: Arc::new(native),
+            _lease: lease,
+        });
+        Ok(Self {
+            host,
+            alias: alias.to_owned(),
+            model: Arc::new(Model {
+                tokens,
+                context: config.max_context,
             }),
-        },
-    )
+            config,
+        })
+    }
+
+    pub(crate) fn into_router(self, cancelled: &AtomicBool) -> Service<Router> {
+        check_cancelled(cancelled)?;
+        let context = self.config.max_context;
+        let active = self.config.active_per_worker;
+        let quantum = context.min(GgmlBatch::MICROBATCH_ROWS);
+        Router::with_executor::<NativeText>(
+            BTreeMap::from([(self.alias, self.model)]),
+            self.host,
+            WorkerConfig {
+                workers: self.config.workers,
+                active,
+                context,
+                output: self.config.max_output,
+                max_pending: self.config.max_pending,
+                policy: WorkPolicy::Waves(WavePolicy {
+                    initial_fill: None,
+                    max_members: 1,
+                    max_tokens: quantum,
+                    max_scratch: ROW_SCRATCH_CREDIT,
+                    fairness: Fairness {
+                        round_tokens: quantum.saturating_add(active),
+                        prefill_age_rounds: 2,
+                    },
+                    prefill_quantum: quantum,
+                    unequal_prefill: false,
+                    unequal_decode: false,
+                    cohorts: Cohorts::None,
+                    cohort_width: 0,
+                }),
+            },
+        )
+    }
 }
 
 #[test]
 #[ignore = "requires the approved Qwen4 Q4 and original text snapshots"]
 fn scheduled_native_generation() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    use zerogravity_artifacts::{
-        cache::{CacheOptions, CacheStore},
-        source_weights::WindowOpenLimits,
-    };
-    use zerogravity_core::resource_arbiter::{PhysicalDeviceKey, ResourceArbiter, ResourceOwner};
+    use zerogravity_artifacts::cache::CacheOptions;
     use zerogravity_engine::router::{Request, ResponseEvent, TokenMetricsRequest};
-    use zerogravity_model_qwen35::qwen4::TextSnapshotIds;
 
-    let host = TransferAdmission {
-        arbiter: ResourceArbiter::process_shared(),
-        resource: PhysicalDeviceKey::new("host", "system-ram")?,
-        owner: ResourceOwner::new("qwen4", "cpu")?,
+    let config = TextConfig {
+        host_mib: 3072,
+        max_context: 2048,
+        max_output: 3,
+        ..Default::default()
     };
-    host.arbiter.register(host.resource.clone(), 3 << 30)?;
-    let serving = ServingHost::from_process_admission(&host)?;
-    // The process-wide thread-control root outlives all routers.
-    let baseline = host.arbiter.snapshot(&host.resource)?.reserved;
+    let alias = "native-q4";
+    let host = ServingHost::new(config.host_mib)?;
+    // Both thread control and the shared Rayon pool outlive this model.
+    crate::cpu::runtime::admit_global_rayon(&host.transfer_admission(alias, "global-rayon")?)?;
+    let reserved = || host.budget_snapshot().unwrap().reserved_bytes;
+    let baseline = reserved();
     let root = std::env::var("ZEROGRAVITY_QWEN4_CACHE")?;
     let store = CacheStore::open_existing(CacheOptions::new(Some(root.into()), 40 << 30))?;
     let ids = TextSnapshotIds {
         original: "56e00ea50c18cb0bc3040d9d097bb0813b8a569aadfd22e96480127f91350f69",
         weights: "2d74ff0e4c5eb76e6f93d5b239129abc0db17bc0b52cacaf734d4bfbfcc39d44",
     };
-    let native = Native::from_snapshots(
-        &store.open_snapshot(ids.original)?,
-        &store.open_snapshot_descriptors(ids.weights)?,
-        ids,
-        WindowOpenLimits {
-            max_source_bytes: 36_239_364_384,
-            scan_chunk_bytes: 256 << 10,
-            ..Default::default()
-        },
-        &host,
-        &AtomicBool::new(false),
-    )?;
+    let cancel = AtomicBool::new(true);
+    let prepare = || Prepared::from_cache(alias, &store, ids, 256 << 10, config, &cancel);
+    assert!(matches!(prepare(), Err(e) if e.status == 499));
+    assert_eq!(reserved(), baseline);
+    cancel.store(false, Ordering::Release);
+    let prepared = prepare()?;
+    drop(store);
+    let native = &prepared.model.tokens.native;
+    assert_eq!(native.snapshot_ids(), Some(ids));
     let source = native.model().source().weak_owner();
-    let mut router = router(native, serving, 2048, 3, 1)?;
+    let identity = prepared.model.source();
+    let mut router = prepared.into_router(&cancel)?;
+    assert_eq!(router.model(alias).unwrap().source(), identity);
+    assert_eq!(
+        router.model(alias).unwrap().prepared().max_context(),
+        config.max_context
+    );
     let request = router.request(Request {
-        model: "qwen4".into(),
+        model: alias.into(),
         input: "The capital of France is".into(),
         chat: false,
         max_tokens: 3,
@@ -312,6 +385,6 @@ fn scheduled_native_generation() -> std::result::Result<(), Box<dyn std::error::
     );
     drop(router);
     assert!(!source.retained());
-    assert_eq!(host.arbiter.snapshot(&host.resource)?.reserved, baseline);
+    assert_eq!(reserved(), baseline);
     Ok(())
 }

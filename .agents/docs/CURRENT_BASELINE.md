@@ -192,8 +192,10 @@ Fresh 2,083-ID prefill crossed the sparse cutoff within a batch;
 all eight readouts matched through 2,090.
 [Cross-tile expert dispatch](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#cross-tile-expert-dispatch)
 cut the full X2 request from 484.8–485.9 to 302.8–303.2 s in both
-orders. Prefill improved; feedback was slightly slower. CPU only;
-no product admission.
+orders. Prefill improved; feedback was slightly slower.
+[Private CPU preparation](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-cpu-preparation)
+bound both approved snapshots on the scheduler host. Raw generation
+matched and released to the shared thread baseline. No product admission.
 
 ## Packed GGUF CPU forward
 

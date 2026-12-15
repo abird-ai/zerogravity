@@ -625,7 +625,7 @@ comparison on this run.
 ### Private scheduler composition
 
 - [Private CPU adapter](../../../../crates/zerogravity/src/builtins/text/qwen4.rs)
-  (SDK tests only): `Router::with_executor`, one process host domain.
+  (initially test-only): `Router::with_executor`, one process host domain.
   Encode once into scheduler storage. The model admits scratch, advances
   whole GGML batches and validates each greedy ID before committing.
   Presentation never supplies feedback.
@@ -682,6 +682,27 @@ comparison on this run.
   strict Clippy and targeted rustfmt passed. Rechecked affected CPU and
   core tests plus both byte controls after adding the timing regression.
   No checkpoint, chat expansion or serving grant.
+
+## Private CPU preparation
+
+- [SDK preparation](../../../../crates/zerogravity/src/prepare.rs) takes two
+  approved manifest digests and a scan chunk size. Sum only weight entries
+  for the window ceiling. Open cancellable original and descriptor leases;
+  the split reader authenticates the weights once. No direct load or ref lookup.
+- [Private adapter](../../../../crates/zerogravity/src/builtins/text/qwen4.rs):
+  `Prepared::from_cache` uses the SDK text limits and one serving host for
+  the source, adapter, global Rayon pool and scheduler. Probe one session's
+  state using the actual reservation, then release it without creating a
+  root. Each open still needs live state and scratch admission. The split
+  state test covered over-context refusal, host pressure and release.
+- X2 release, 3 GiB host, 2,048 slots, 256 KiB scans: pre-cancel returned
+  499. Retry retained both identities after dropping the store. The same
+  five-ID request streamed ` Paris. The` (11751, 13, 561), length finish,
+  seven consumed IDs and three roots. Source released; host returned to
+  the measured thread-control and Rayon baseline. No new logit comparison.
+- Strict Clippy, 11 model release tests and all 13 isolated phases passed.
+  Normal CPU SDK builds compile the adapter; only private qualification
+  starts it. No public model registration, `run` or `serve`.
 
 ## Paired cache snapshots
 
