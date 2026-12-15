@@ -25,12 +25,6 @@ impl VerifiedTensorSource {
         cancelled: Option<&AtomicBool>,
     ) -> Result<ParameterWindow> {
         let parameter = self.bind_declared_parameter(descriptor)?;
-        let range = 0..parameter.elements();
-        let window = match cancelled {
-            Some(flag) => self.read_parameter_cancellable(&parameter, range, flag)?,
-            None => self.read_parameter(&parameter, range)?,
-        };
-        window.require_complete(&parameter)?;
-        Ok(window)
+        self.read_complete_parameter(&parameter, cancelled)
     }
 }

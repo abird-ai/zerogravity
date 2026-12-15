@@ -74,18 +74,7 @@ impl WindowReferenceTextSource {
         }
         let admission: TextAdmission =
             Arc::new(self.source.reserve_workspace(parameter.elements() * 4)?);
-        let raw = match cancelled {
-            Some(flag) => {
-                self.source
-                    .read_parameter_cancellable(&parameter, 0..parameter.elements(), flag)?
-            }
-            None => self
-                .source
-                .read_parameter(&parameter, 0..parameter.elements())?,
-        };
-        if !raw.is_complete() {
-            return Err(Error::State("whole original text parameter window".into()));
-        }
+        let raw = self.source.read_complete_parameter(&parameter, cancelled)?;
         let values = decode(parameter.tensor().kind, raw.as_slice())?;
         if values.len() != parameter.elements() {
             return Err(Error::State(

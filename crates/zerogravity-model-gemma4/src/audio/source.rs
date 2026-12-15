@@ -41,13 +41,7 @@ fn parameter(
     cancelled: Option<&AtomicBool>,
 ) -> Result<ParameterWindow> {
     let p = source.dense_parameter(&t.name, &t.shape)?;
-    let range = 0..p.elements();
-    let window = match cancelled {
-        Some(flag) => source.read_parameter_cancellable(&p, range, flag)?,
-        None => source.read_parameter(&p, range)?,
-    };
-    window.require_complete(&p)?;
-    Ok(window)
+    source.read_complete_parameter(&p, cancelled)
 }
 fn tile_rows(columns: usize) -> usize {
     (1024 * 1024 / (columns * 2)).clamp(1, 512)

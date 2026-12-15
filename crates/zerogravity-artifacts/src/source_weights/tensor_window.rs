@@ -903,6 +903,18 @@ impl VerifiedTensorSource {
         })
     }
 
+    /// Read the entire bound operand from its original shard. The caller
+    /// retains the staging lease and chooses the numerical interpretation.
+    pub fn read_complete_parameter(
+        &self,
+        parameter: &VerifiedParameter,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<ParameterWindow> {
+        let window = self.read_parameter_inner(parameter, 0..parameter.elements(), cancelled)?;
+        window.require_complete(parameter)?;
+        Ok(window)
+    }
+
     /// Original parameter elements are contiguous; arbitrary strides have no API.
     pub fn read_parameter(
         &self,

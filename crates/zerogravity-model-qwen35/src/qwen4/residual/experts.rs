@@ -31,9 +31,9 @@ impl SharedGate {
         let y = match self {
             Self::Matrix(matrix) => rows.project(matrix, input)?,
             Self::Vector(p) => {
-                let window =
-                    rows.source
-                        .read_parameter_cancellable(p, 0..p.elements(), rows.cancelled)?;
+                let window = rows
+                    .source
+                    .read_complete_parameter(p, Some(rows.cancelled))?;
                 source_reference_projection(MatVecRegion {
                     source_identity: p.source_identity(),
                     tensor_name: &p.tensor().name,

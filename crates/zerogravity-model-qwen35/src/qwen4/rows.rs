@@ -22,9 +22,9 @@ impl Rows<'_, '_> {
     pub(super) fn dense(&self, name: &str) -> Result<Vec<f32>> {
         let info = self.source.tensor_info(name)?;
         let param = self.source.dense_parameter(name, &info.shape)?;
-        let window =
-            self.source
-                .read_parameter_cancellable(&param, 0..param.elements(), self.cancelled)?;
+        let window = self
+            .source
+            .read_complete_parameter(&param, Some(self.cancelled))?;
         let values = dequantize(info.kind, window.as_slice(), param.elements())?;
         if values.iter().any(|v| !v.is_finite()) {
             return Err(Error::Malformed(format!(

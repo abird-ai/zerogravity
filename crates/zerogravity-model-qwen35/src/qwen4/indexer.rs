@@ -135,7 +135,7 @@ impl TextSource {
         )?)?;
         let norm = |role: &str| -> Result<Vec<f32>> {
             let gamma = source.parameter(&name(role))?;
-            let w = source.read_parameter_cancellable(&gamma, 0..gamma.elements(), cancelled)?;
+            let w = source.read_complete_parameter(&gamma, Some(cancelled))?;
             let values = dequantize(gamma.tensor().kind, w.as_slice(), gamma.elements())?;
             if values.iter().any(|v| !v.is_finite()) {
                 return Err(Error::Malformed("nonfinite QSA norm".into()));
