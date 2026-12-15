@@ -173,7 +173,9 @@ arithmetic, admitted buffers, queue and completion ownership.
 - [x] [Batch CPU prompts](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-prompt-batches):
   up to 32 positions, existing dots, 131-token prefill down 37% / 25%
   on Q4_K_M / Q8_0. Exact final logits and state.
-- [ ] Share weight unpacking across tokens in native quantized matrix–matrix prefill.
+- [x] [Native CPU matrix prefill](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#native-cpu-matrix-prefill):
+  four-column AVX2, eight codecs. Versus batched dots at 131 tokens:
+  9–16% / 27–31% less time on Q4_K_M / Q8_0, exact state and logits.
 - [ ] Optimize matrix–vector decode. Recheck both original GGUFs against
   llama.cpp; retain the serial arithmetic control.
 - [ ] **Next new model: Qwen4-35B-A3B text.**

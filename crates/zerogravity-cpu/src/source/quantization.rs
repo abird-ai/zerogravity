@@ -1,8 +1,8 @@
 //! Source-exact GGUF activation coding and integer-dot reduction schedules.
 //! Source validation and the dequantized diagnostic stay at the boundary.
 
-// NVFP4 and F8_E4M3: adapted from llama.cpp 1.1.1, ggml/src/ggml-cpu/
-// {arch/x86/quants.c,quants.c}. Applies to the AVX2 implementations too.
+// NVFP4, F8_E4M3 and AVX2 column tiles: adapted from llama.cpp 1.1.1,
+// ggml/src/ggml-cpu/{arch/x86/quants.c,arch/x86/repack.cpp,quants.c}.
 /*
 MIT License
 
@@ -29,6 +29,8 @@ SOFTWARE.
 
 #[cfg(target_arch = "x86_64")]
 mod avx2;
+#[cfg(target_arch = "x86_64")]
+pub(super) use avx2::four_dot;
 
 use super::dot_row;
 use crate::codecs::{
@@ -735,6 +737,22 @@ mod tests {
                     reference.to_bits(),
                     "{scheme:?}/{rows}"
                 );
+                #[cfg(target_arch = "x86_64")]
+                if avx2::available() {
+                    let packs = std::array::from_fn::<_, 4, _>(|_| {
+                        QuantizedActivation::Small(blocks.clone())
+                    });
+                    let tile = four_dot(kind, rows, &packs);
+                    if scheme == QuantScheme::Q8_0 {
+                        // Signing a -128 activation in a byte would overflow.
+                        assert!(tile.is_none());
+                    } else {
+                        assert_eq!(
+                            tile.unwrap()(&row).map(f32::to_bits),
+                            [reference.to_bits(); 4]
+                        );
+                    }
+                }
             }
         }
     }
@@ -814,6 +832,29 @@ mod tests {
             let selected = row_dot(kind, 1, &input, &activation)(&row);
             assert_eq!(portable.to_bits(), expected, "portable {scheme:?}");
             assert_eq!(selected.to_bits(), expected, "selected {scheme:?}");
+            #[cfg(target_arch = "x86_64")]
+            if avx2::available()
+                && matches!(
+                    scheme,
+                    QuantScheme::Q4K
+                        | QuantScheme::Q5K
+                        | QuantScheme::Q6K
+                        | QuantScheme::Q5_0
+                        | QuantScheme::Q5_1
+                )
+            {
+                let encoding = zerogravity_core::numerics::ProjectionContract::Source
+                    .activation(kind)
+                    .unwrap();
+                let packs = std::array::from_fn::<_, 4, _>(|_| {
+                    QuantizedActivation::prepare(encoding, &input).unwrap()
+                });
+                assert_eq!(
+                    four_dot(kind, 1, &packs).unwrap()(&row).map(f32::to_bits),
+                    [expected; 4],
+                    "tile {scheme:?}"
+                );
+            }
         }
     }
 

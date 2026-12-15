@@ -230,11 +230,13 @@ replay and rollback passed on synthetic data.
 328 selected tests and all 13 isolated workspace phases passed.
 At 1K/2K, llama.cpp was faster and default greedy outputs differed.
 [CPU prompt batches](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-prompt-batches):
-Qwen3.5 uses up to 32 positions and the original dots. Short original
-Q4_K_M / Q8_0 prefill improved with exact state and logits. Split
-projections share the primitive; Qwen4 traversal remains token-serial.
-Next: share weight unpacking in native quantized matrix–matrix prefill,
-then optimize matrix–vector decode. Compare both originals at 1K/2K.
+Qwen3.5 uses up to 32 positions. [Native CPU matrix prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#native-cpu-matrix-prefill)
+shares packed blocks across four positions on AVX2/FMA/F16C for eight
+codecs. Short original Q4_K_M / Q8_0 prefill improved against batched
+dots with exact state and logits. Split projections share the primitive;
+Qwen4 traversal remains token-serial.
+Next: optimize matrix–vector decode. Compare both originals at 1K/2K,
+then run the complete isolated workspace sweep.
 Genuine Qwen4 weights still require approval; no product route.
 Finish Qwen4 before Flash-Next.
 The unrelated kernel campaign stays parked.

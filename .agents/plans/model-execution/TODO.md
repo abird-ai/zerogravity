@@ -134,9 +134,11 @@ recurrence and device holds remain in force.
 - [x] [CPU prompt batches](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-prompt-batches):
   layer-major Qwen3.5 prefill, causal private state, one publication.
   Direct and windowed projections share the same CPU implementation.
+- [x] [Native quantized matrix prefill](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#native-cpu-matrix-prefill):
+  four positions share packed blocks across eight x86 codecs.
+  Original Q4_K_M and Q8_0 prefill matched the batched row dots bitwise.
 - [ ] [Next](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  native quantized matrix–matrix prefill, then
-  matrix–vector decode. Verify genuine Qwen4 directories, state,
+  optimize CPU matrix–vector decode. Verify genuine Qwen4 directories, state,
   continuations and fit separately after approval.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):

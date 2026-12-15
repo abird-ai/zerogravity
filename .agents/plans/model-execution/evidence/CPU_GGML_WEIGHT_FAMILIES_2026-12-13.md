@@ -204,12 +204,13 @@ Different continuations can require different amounts of work.
 15 Dec, L5. The [Qwen schedule](../../../../crates/zerogravity-model-qwen35/src/forward.rs)
 runs up to 32 positions layer by layer. Independent projections share
 a [CPU batch](../../../../crates/zerogravity-cpu/src/source/batch.rs).
-Each worker reuses hot packed rows with the existing per-token dots,
-not a new matrix kernel. Each live F32 plane is bounded to 2 MiB within
-the existing session scratch allowance. Convolution, recurrence, RoPE and
-private KV still advance in token order. One publication per caller
-transaction; read out only its last row when requested. Traced calls,
-injected providers and one-token inputs keep the single-row schedule.
+The first comparison below uses hot weight rows with per-token dots;
+the second shares unpacking across tokens. Each live F32 plane is
+bounded to 2 MiB within the existing session scratch allowance.
+Convolution, recurrence, RoPE and private KV still advance in token
+order. One publication per caller transaction; read out only its last
+row when requested. Traced calls, injected providers and one-token
+inputs keep the single-row schedule.
 
 - Original Qwen3.5 0.8B, four threads, five-token warmup then a fresh
   session. First 131 raw token IDs from the [engineering text](../../../../tools/serve-workloads/engineering.md),
@@ -228,6 +229,36 @@ injected providers and one-token inputs keep the single-row schedule.
   and real 0.8B/2B SDK pipeline, state-only, multi-tile replay, trace,
   symbolic schedule and provider rollback passed. Gemma audio compiled;
   no new Gemma model or GPU run. Full workspace sweep after CPU tuning.
+
+### Native CPU matrix prefill
+
+[AVX2/FMA/F16C tiles](../../../../crates/zerogravity-cpu/src/source/quantization/avx2.rs)
+share each packed block across four positions for Q4_0, Q4_1, Q5_0,
+Q5_1, Q8_0, Q4_K, Q5_K and Q6_K. Same kernel family for one column.
+Use llama.cpp 1.1.1 GGML x86 products with the original reduction per
+column, not a repacked matrix layout. Q4_0 still selects block vs
+lane accumulation by the weight window's row count. Q8_0 signs the
+activation like GGML unless a code is −128; use the full signed dot
+then. Short tails, other formats and unsupported CPUs keep row dots.
+Scale only after reduction. No expanded weights or higher scratch limit.
+
+Same direct 131-token protocol as above, comparing **already batched**
+row dots to four-column math, in both orders. Each file matched all
+131 IDs, 248,320 final logit words and 42 state domains bit for bit.
+
+| Original | Dots → tile (s) | Tile → dots (s) | Less prefill time |
+|---|---:|---:|---:|
+| Q4_K_M | 2.323 → 2.117 | 2.157 → 2.556 | 9–16% |
+| Q8_0 | 3.508 → 2.432 | 2.589 → 3.526 | 27–31% |
+
+Tried pairs to reduce AVX2 register pressure on K blocks; Q4_K_M
+improved in only one order. Keep four. Short samples only; the matched
+llama.cpp comparison above predates both changes.
+
+Isolated formatting, strict Clippy and 40 focused tests passed:
+CPU source and pool ownership, synthetic split scales with a four-input
+tile plus tail, real 0.8B/2B prefill, trace, symbolic and rollback
+controls. No GPU, real Qwen4 or new full-workspace claim.
 
 ## ReferenceV1 control and speed
 
