@@ -66,7 +66,7 @@ both staging leases.
   rows), scaled NVFP4 and direct F32. No Qwen4 checkpoint or timing.
 - Private focused checks: 10 Qwen4 and 29 CPU source tests passed,
   including packed and scaled GGML, rollback and release. Strict Clippy
-  and targeted rustfmt passed. Extended sweep deferred.
+  and targeted rustfmt passed.
 
 **Direct Qwen3.5 0.8B**, not the split path. Same two original files,
 four threads per engine, release, raw `The capital of France is` (5 IDs,
@@ -150,6 +150,54 @@ share the tree. CPU-only dispatch avoids one redundant validation pass.
 - Private checks: grouped tails and signed zeros, Qwen4 synthetic replay,
   BF16, private KV and real 0.8B/2B provider fault rollback passed,
   as did strict Clippy and targeted rustfmt.
+
+## CPU foundation sweep
+
+15 Dec, L5, `fcef7103`. The isolated release sweep passed 328 tests:
+Qwen and owned sources (239 + 3), CPU source fixtures (27), real
+0.8B/2B GGUF state, fault and checkpoint controls (18), and CPU
+operators and sources (41). Includes managed Surogate dynamic FP8
+and synthetic Qwen4, not genuine Qwen4 or physical GPU execution.
+The subsequent unfiltered `scripts/check.sh` passed all 13 phases
+under mandatory user/network isolation. Ignored hardware and local
+asset tests are not covered by that gate.
+
+Original Unsloth Qwen3.5 0.8B, four threads per engine. One request per
+[Medium](../../../../tools/serve-workloads/README.md)
+profile (`1024:128`, `2048:128`), original template without thinking.
+ZeroGravity and llama.cpp tokenized the same rendered prompts to identical
+IDs. Five-token warmup, then fresh state. Greedy, natural stop or 128
+decisions. ZeroGravity processed the prompt one token at a time in
+one transaction, projecting logits only at the end. llama.cpp 1.1.1
+Haswell CPU: F32 KV, no repack or flash, 3,072 context, microbatch
+limit 512.
+
+**ZeroGravity (ReferenceV1) / llama.cpp (batched prefill).**
+Single samples; unrelated compilation overlapped parts of the run.
+Direct model calls only; excludes loading, tokenization, sampling
+and HTTP. Prefill includes first logits; decode averages subsequent
+calls, including any terminal decision. Output counts exclude stops.
+Different continuations can require different amounts of work.
+
+| Input tokens | GGUF | Prefill s | Decode ms | Output tokens | First mismatch | KL at mismatch |
+|---:|---|---:|---:|---:|---:|---:|
+| 1,029 | Q4_K_M | 35.67 / 3.19 | 64.0 / 21.0 | 128 / 128 | 1 | 0.061985 |
+| 1,029 | Q8_0 | 41.84 / 4.04 | 67.7 / 27.2 | 128 / 79 | 19 | 0.001403 |
+| 2,053 | Q4_K_M | 84.07 / 6.36 | 92.0 / 20.7 | 94 / 95 | 76 | 0.115730 |
+| 2,053 | Q8_0 | 105.36 / 8.57 | 83.6 / 31.7 | 128 / 128 | 28 | 0.005904 |
+
+- Prefill accounts for most of the gap. No full logit vector matched
+  through the first differing decision. At that decision each engine
+  ranked the other's winner second, or third for Q4_K_M at 2,053 tokens.
+  [KL](../../../../tools/model-correctness/accuracy.py) is llama.cpp → Rust
+  over all 248,320 logits at that last shared history, not a threshold.
+- **Serial control, 1,029 IDs only.** Feeding llama.cpp one token at a
+  time raised prefill to 13.52 / 20.15 s (Q4_K_M / Q8_0) and changed
+  its own greedy sequence at decisions 5 / 70.
+  Diagnostic Log1p matched serial on all 96 / 80 decisions,
+  including both stops, and **43,704,320/43,704,320 F32 logit words**.
+  ReferenceV1 still diverged at 1 / 19. No default or checkpoint change,
+  cross-engine state comparison or batch-invariance claim.
 
 ## ReferenceV1 control and speed
 

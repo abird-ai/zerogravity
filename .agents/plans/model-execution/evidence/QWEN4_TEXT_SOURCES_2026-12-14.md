@@ -5,6 +5,10 @@ No weight download, remote code execution,
 published GGUF header inspection or model qualification. Both listings declare
 Apache-2.0; check auxiliary assets separately.
 
+The [CPU foundation sweep](CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-foundation-sweep) reran all ten
+Qwen4 CPU/text tests, including cross-window replay and rollback.
+Only the Qwen3.5 comparisons used original model weights.
+
 ## Inputs and ownership
 
 - [Qwen original][hf]: `Qwen4MoeForConditionalGeneration`, `qwen4_moe`,
@@ -94,7 +98,6 @@ Apache-2.0; check auxiliary assets separately.
 - Private focused run after fixing test closure lifetimes: 115 artifact
   tests, six Qwen4 CPU/text and three binding-only tests passed; strict
   Clippy passed. No NVFP4 lookup, device or real checkpoint claim.
-  Extended checks remain in the combined sweep.
 
 ## Split dense projections
 
@@ -134,7 +137,7 @@ Apache-2.0; check auxiliary assets separately.
   for malformed cases by varying only the small companion shard. No
   limit change. Private checks: 115 artifact, one CPU scaled-dot, nine
   Qwen4 CPU/text and three binding-only tests, strict Clippy and targeted
-  rustfmt passed. Extended sweep deferred. No genuine weights, GPU or product grant.
+  rustfmt passed. No genuine weights, GPU or product grant.
 
 ## Routed expert scales
 
@@ -174,7 +177,7 @@ Apache-2.0; check auxiliary assets separately.
 - Private focused checks: 115 artifact, one CPU scaled-dot, ten Qwen4
   CPU/text and three binding-only tests passed. Rechecked all ten CPU/text
   tests after strengthening refusal and retry. Strict Clippy and targeted
-  rustfmt passed. Extended sweep deferred; no actual checkpoint or GPU claim.
+  rustfmt passed. No actual checkpoint or GPU claim.
 
 ## Causal indexer
 
@@ -214,7 +217,7 @@ Apache-2.0; check auxiliary assets separately.
   output, general masks, GPU execution or performance result.
 - Private CPU and Qwen library tests: 341 passed, 13 ignored. Four
   Qwen4 tests reran after strengthening the partial-sum regression.
-  Strict Clippy and formatting passed. Assembled sweep deferred.
+  Strict Clippy and formatting passed.
 
 ## Residual streams and experts
 
@@ -261,7 +264,7 @@ Apache-2.0; check auxiliary assets separately.
   CPU and Qwen libraries; three binding-only Qwen4 tests also passed.
   Five Qwen4 tests reran after removing a head copy and checking replay
   bits. Strict Clippy and formatting passed. No model-wide publication,
-  original weight, GPU or performance claim. Extended sweep pending.
+  original weight, GPU or performance claim.
 
 ## Transactional text traversal
 
@@ -330,7 +333,7 @@ Apache-2.0; check auxiliary assets separately.
   evidence only, not a checkpoint accuracy threshold.
 - Private focused checks: 7 CPU/text, 6 CPU and 4 text-only Qwen4
   test runs passed, plus strict Clippy with and without CPU and
-  targeted rustfmt. Extended gate deferred.
+  targeted rustfmt.
 
 ## Native token protocol
 
@@ -389,7 +392,7 @@ Apache-2.0; check auxiliary assets separately.
 - 15 Dec, private focused checks after fixing a missing AtomicBool
   import: six CPU/text, four text-only and three binding-only Qwen4
   tests plus 23 shared tokenizer tests passed. Strict Clippy with
-  and without CPU and targeted rustfmt passed. Extended sweep deferred.
+  and without CPU and targeted rustfmt passed.
 - Synthetic execution only. The published vocabulary and native ID
   comparison above are separate. No original checkpoint continuation,
   general chat, service admission, GPU execution or performance claim.
@@ -429,7 +432,7 @@ Apache-2.0; check auxiliary assets separately.
   task, ten Qwen4 CPU/text, four text-only and 23 shared tokenizer tests,
   strict Clippy and targeted rustfmt passed. Rechecked affected CPU and
   core tests plus both byte controls after adding the timing regression.
-  Extended sweep deferred. No checkpoint, chat expansion or serving grant.
+  No checkpoint, chat expansion or serving grant.
 
 ## Paired cache snapshots
 
@@ -478,7 +481,7 @@ Apache-2.0; check auxiliary assets separately.
   all host charges. Standalone PLE bank charge checked separately.
 - 15 Dec: private focused checks passed (7 CPU/text, 6 CPU, 4 text-only
   Qwen4 runs, 13 cache bridge and 32 tensor window tests). Targeted
-  rustfmt and strict Clippy passed. Extended sweep deferred.
+  rustfmt and strict Clippy passed.
 
 ## Bounded prompt gathers
 

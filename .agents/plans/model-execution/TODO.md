@@ -128,10 +128,13 @@ recurrence and device holds remain in force.
 - [x] [Bounded prompt gathers](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-prompt-gathers):
   one private proposal across authenticated embedding and PLE windows.
   Synthetic replay, late failure, retry and release passed.
+- [x] [CPU foundation sweep](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-foundation-sweep):
+  328 selected tests and 13 isolated workspace phases passed. Original
+  0.8B Q4_K_M and Q8_0 lag llama.cpp at 1K and 2K; greedy outputs differ.
 - [ ] [Next](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  consolidated foundation checks and matched benchmarks on approved
-  inputs; run the assembled workspace gate last. Verify genuine Qwen4
-  directories, state, continuations and fit separately after approval.
+  shared CPU prompt batching, quantized matrix–matrix prefill, then
+  matrix–vector decode. Verify genuine Qwen4 directories, state,
+  continuations and fit separately after approval.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.

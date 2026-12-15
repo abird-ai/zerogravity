@@ -1,7 +1,7 @@
 # ZeroGravity — current handoff
 
-Updated: 15 December 2026 (Singapore). Current focus: Qwen4 text
-execution on authenticated split GGUF sources.
+Updated: 15 December 2026 (Singapore). Current focus: shared quantized CPU
+prefill and decode.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -225,8 +225,13 @@ read dense and selected KV directly with the original padding and signs.
 the residual stack borrows prompt IDs and stages token and PLE rows
 within one transaction. No extra publication or readout. Cross-window
 replay and rollback passed on synthetic data.
-Next: consolidate extended checks and matched benchmarks on approved
-inputs. Run the complete isolated workspace gate last.
+
+[CPU foundation sweep](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-foundation-sweep):
+328 selected tests and all 13 isolated workspace phases passed.
+At 1K/2K, llama.cpp was faster and default greedy outputs differed.
+Next: batch CPU prompts, reuse packed weights in matrix–matrix prefill,
+then optimize matrix–vector decode. Keep CPU math shared across direct
+and authenticated window consumers; model crates own causal schedules.
 Genuine Qwen4 weights still require approval; no product route.
 Finish Qwen4 before Flash-Next.
 The unrelated kernel campaign stays parked.

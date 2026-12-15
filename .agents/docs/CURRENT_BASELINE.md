@@ -175,6 +175,14 @@ also replayed exactly. Scalar, expert and row-by-expert factors matched
 
 ## Packed GGUF CPU forward
 
+[Matched CPU sweep](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-foundation-sweep):
+at 2,053 input IDs, Qwen3.5 0.8B Q4_K_M / Q8_0 took 84.07 / 105.36 s
+to prefill vs 6.36 / 8.57 s in llama.cpp with batched prefill.
+Direct calls, one sample each with intermittent host contention.
+Default outputs differed on both prompts and both files.
+At 1,029 IDs only diagnostic Log1p matched serial llama.cpp on all
+176 decisions and full logit vectors.
+
 [CPU attention values](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-values):
 Qwen3.5 0.8B, four threads, 16 one-token forwards. After competing CPU
 load ended, ReferenceV1 medians fell 18.5–23.4% on Q4_K_M and

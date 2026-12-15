@@ -167,9 +167,14 @@ arithmetic, admitted buffers, queue and completion ownership.
   derive window spans from both matrices and the PLE head count.
   Retain one private history and one commit under the same 32 MiB
   per-operator bound. Synthetic replay and late rollback passed.
-- [ ] Consolidate extended validation and matched comparisons on
-  approved inputs. Run the assembled workspace gate last.
-- [ ] **Qwen4-35B-A3B text first.**
+- [x] [CPU foundation sweep](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-foundation-sweep):
+  328 tests, 13 workspace phases. Matched 1K/2K direct CPU samples:
+  llama.cpp prefilled 10–13× faster and decoded 2.5–4.4× faster.
+- [ ] Batch CPU prompts with causal state and one publication.
+- [ ] Reuse packed weights across tokens in quantized matrix–matrix prefill.
+- [ ] Optimize matrix–vector decode. Recheck both original GGUFs against
+  llama.cpp; retain the serial arithmetic control.
+- [ ] **Next new model: Qwen4-35B-A3B text.**
   Verify actual tensor layouts, token IDs and broader template behavior;
   obtain authorization for new weights. Target [UD-Q4_K_XL, then UD-Q8_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
   for same-file comparisons. Derive geometry, never alias Flash-Next:
