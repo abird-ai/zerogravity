@@ -186,15 +186,16 @@ reduced prefill time by 9–16% / 27–31% versus batched dots in a separate
 short four-thread Qwen3.5 0.8B forwards, median ms in both orders.
 Q4_K_M 37.47–40.12 → 29.79–30.65 vs llama.cpp 20.01; Q8_0
 45.98–46.01 → 35.55–36.39 vs 26.66. Exact Rust logits and state.
-The longer comparison below predates the prefill and decode changes.
 
-[Matched CPU sweep](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-foundation-sweep):
-at 2,053 input IDs, Qwen3.5 0.8B Q4_K_M / Q8_0 took 84.07 / 105.36 s
-to prefill vs 6.36 / 8.57 s in llama.cpp with batched prefill.
-Direct calls, one sample each with intermittent host contention.
-Default outputs differed on both prompts and both files.
-At 1,029 IDs only diagnostic Log1p matched serial llama.cpp on all
-176 decisions and full logit vectors.
+[Matched CPU sweep](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#tuned-cpu-comparison):
+at 2,053 input IDs, tuned Qwen3.5 0.8B Q4_K_M / Q8_0 took
+35.98 / 40.75 s to prefill vs 7.05 / 8.65 s in llama.cpp.
+Mean decode was 60.0 / 73.6 ms vs 21.7 / 29.2 ms. Across 1K and
+2K, prefill took 57–66% less time than the earlier Rust samples,
+decode 12–35% less. Direct calls, one sample each, varying host load.
+Default outputs differed in all four cases. At 1,029 IDs only
+diagnostic Log1p matched serial llama.cpp on all 176 decisions
+and full logit vectors.
 
 [CPU attention values](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-values):
 Qwen3.5 0.8B, four threads, 16 one-token forwards. After competing CPU

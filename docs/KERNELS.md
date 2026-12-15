@@ -220,6 +220,8 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | [ROCm Q8_0][native] · 1,120 projections | 59.23 → 50.35 ms | Same test; excludes activation work |
 | [CUDA BF16][warploads] · 0.8B, 1,022+3 | 300.55 → 296.53 ms | Time to first token, warp loads |
 | [CPU Q4_K_M][cpu] · 0.8B | 263.41 → 85.25 ms | Median short forward, SIMD |
+| [CPU Q4_K_M][cpu-medium] · 0.8B, 2,053 inputs | 84.07 → 35.98 s | Direct prefill through first logits, separate runs; llama.cpp 7.05 s |
+| [CPU Q8_0][cpu-medium] · 0.8B, 2,053 inputs | 105.36 → 40.75 s | Same protocol; llama.cpp 8.65 s. Default outputs differed on both files |
 
 [Workload comparisons][baseline] include losses. Do not compare different rows
 as throughput. Update the affected row with each kernel or selector change;
@@ -267,6 +269,7 @@ link measurements before raising a rating. Group specializations by operation.
 [pack]: ../crates/zerogravity-gpu/src/quantization/activation_fused.rs
 [rows]: ../crates/zerogravity-gpu/src/hip/packed_rows.hip
 [cpu-pv]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-values
+[cpu-medium]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#tuned-cpu-comparison
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-source-gdn
 [cpu-batch]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-prompt-batches
 [cpu-mm]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#native-cpu-matrix-prefill

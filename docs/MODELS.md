@@ -47,9 +47,10 @@ does not enable the public route. Only text input and output are supported.
   After [recurrence][cpu-gdn] and [attention][cpu-pv] improvements,
   [CPU decode tuning][cpu-mv] cut median one-token forward time by
   18–26% on Q4_K_M and 21–23% on Q8_0 in a short four-thread test.
-  llama.cpp was still faster. Greedy IDs matched but default logits
-  differed. On [earlier 1K and 2K prompts][cpu-medium], default greedy
-  outputs also differed on both files.
+  Greedy IDs matched on that short prompt, but default logits differed.
+  On [1K and 2K prompts][cpu-medium], tuned prefill took 3.8–5.1× as
+  long as batched llama.cpp and decode took 2.0–2.8× as long per step.
+  Default greedy outputs differed on both files at both lengths.
   On a separate 131-token prompt, [batching][cpu-batch] cut prefill
   time by 37% for Q4_K_M and 25% for Q8_0 versus serial CPU execution.
   [Four-token tiles][cpu-mm] cut time by 9–16% and 27–31% respectively
@@ -167,7 +168,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [cpu-batch]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-prompt-batches
 [cpu-mm]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#native-cpu-matrix-prefill
 [cpu-mv]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-matrix-vector-decode
-[cpu-medium]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-foundation-sweep
+[cpu-medium]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#tuned-cpu-comparison
 [cpu-pv]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-values
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-source-gdn
 [files]: https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/tree/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0

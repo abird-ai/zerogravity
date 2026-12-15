@@ -140,9 +140,12 @@ recurrence and device holds remain in force.
 - [x] [CPU matrix–vector decode](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-matrix-vector-decode):
   packed Q8 activations, K-block scale shuffles and vector gates.
   Both originals retained exact Rust logits and state in short forwards.
-- [ ] [Next](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
-  matched 1K/2K CPU comparison and complete isolated gate. Verify genuine
-  Qwen4 directories, state, continuations and fit separately after approval.
+- [x] [Tuned CPU comparison](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#tuned-cpu-comparison):
+  328 extended checks passed. At 1K/2K both originals still lag
+  llama.cpp. Diagnostic Log1p matched serial llama.cpp at 1K.
+  All 13 isolated workspace phases passed on the assembled CPU changes.
+- [ ] [Next model](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
+  verify genuine Qwen4 directories, state, continuations and fit after approval.
 
 - [x] [Packed GGML CPU weight families](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   all 24 without external scales, including K, IQ and TQ.

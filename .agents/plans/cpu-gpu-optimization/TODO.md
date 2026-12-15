@@ -179,8 +179,10 @@ arithmetic, admitted buffers, queue and completion ownership.
 - [x] [CPU matrix–vector decode](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-matrix-vector-decode):
   18–26% / 21–23% lower median single-token time on Q4_K_M / Q8_0
   in a short direct comparison. Combined change; llama.cpp still faster.
-- [ ] Recheck tuned prefill and decode at 1K/2K against llama.cpp;
-  retain the serial arithmetic control. Full isolated workspace gate last.
+- [x] [Tuned CPU comparison](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#tuned-cpu-comparison):
+  at 1K/2K, prefill took 3.76–5.11× as long as batched llama.cpp,
+  decode 1.96–2.76×. At 2K, prefill used 81–86% of Rust forward time.
+  Default greedy IDs differ. Batched Log1p matched serial llama.cpp at 1K.
 - [ ] **Next new model: Qwen4-35B-A3B text.**
   Verify actual tensor layouts, token IDs and broader template behavior;
   obtain authorization for new weights. Target [UD-Q4_K_XL, then UD-Q8_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)

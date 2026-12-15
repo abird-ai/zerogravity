@@ -301,6 +301,45 @@ operator, source and pool controls, ten synthetic Qwen4 tests and nine
 real Qwen3.5 GEMV, prefill, trace, replay and rollback controls.
 No GPU, genuine Qwen4 or full-workspace qualification in this run.
 
+## Tuned CPU comparison
+
+15 Dec, L5, `64cb899d`. Same original files, prompt bytes and
+[four-thread direct protocol](#cpu-foundation-sweep). ZeroGravity now
+processes up to 32 positions per layer with four-input packed dots.
+One sample per cell. **Earlier → tuned ZeroGravity (ReferenceV1) /
+batched llama.cpp 1.1.1**. Not endpoint times. Decode is the mean
+per subsequent call, including any stop decision. Output counts are
+visible IDs, tuned / llama.cpp.
+
+| Input IDs | Original | Prefill incl. first logits (s) | Decode (ms) | Output IDs |
+|---:|---|---:|---:|---:|
+| 1,029 | Q4_K_M | 35.67 → 12.29 / 3.00 | 64.0 → 44.4 / 22.7 | 128 / 128 |
+| 1,029 | Q8_0 | 41.84 → 14.97 / 3.98 | 67.7 → 55.6 / 27.9 | 128 / 79 |
+| 2,053 | Q4_K_M | 84.07 → 35.98 / 7.05 | 92.0 → 60.0 / 21.7 | 94 / 95 |
+| 2,053 | Q8_0 | 105.36 → 40.75 / 8.65 | 83.6 → 73.6 / 29.2 | 128 / 128 |
+
+- Prefill took 57–66% less time and decode 12–35% less than the
+  earlier Rust samples. Different host load, not an interleaved A/B.
+  Tuned prefill still took 3.76–5.11× as long as llama.cpp, decode
+  1.96–2.76×. Prefill consumed 81–86% of Rust forward time at 2K.
+- Identical prompt IDs across engines. Default greedy continuations
+  differed in all four cells. First mismatch, mutual ranks and KL at
+  that last shared history reproduced the earlier table (decisions
+  1, 19, 76, 28; KL to six decimals). No exact complete logit vectors
+  through divergence. No distribution comparison after it.
+- At 1,029 IDs, **batched Rust with diagnostic Log1p** matched serial
+  llama.cpp on 96 + 80 decisions including stops and all 43,704,320
+  logit words. Prefill 12.57 / 16.49 s vs serial 13.92 / 25.36 s.
+  Serial and batched llama.cpp still differed at 5 / 70. No new
+  default, cross-engine state or general batch-invariance claim.
+- The isolated extended release sweep passed the same 328 selected
+  checks, including real replay and rollback, synthetic Qwen4, FP8
+  and independent operator controls. A tokenizer-only retry on one
+  CPU resolved a PyTorch clock assertion. Neither engine was pinned.
+- After an interruption during CPU compilation, the complete isolated
+  `scripts/check.sh` rerun passed all 13 phases. No new physical GPU
+  or hosted CI qualification.
+
 ## ReferenceV1 control and speed
 
 Release, four Rayon threads, A/B/B/A portable vs selected Rust.

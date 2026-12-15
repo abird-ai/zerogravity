@@ -238,9 +238,13 @@ Qwen4 traversal remains token-serial.
 [CPU matrix–vector decode](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-matrix-vector-decode):
 short single-token forwards improved in both orders on both originals
 with exact Rust state and logits. llama.cpp remains faster.
-Next: compare tuned prefill and decode at 1K/2K, including the serial
-arithmetic control. Run extended CPU checks and the complete isolated
-workspace gate last. The earlier gate predates these optimizations.
+[Tuned CPU comparison](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#tuned-cpu-comparison):
+328 extended checks passed. At 1K/2K, prefill took 57–66% less time
+than earlier Rust samples but still 3.76–5.11× as long as llama.cpp.
+Default outputs differed on both files. At 1K, diagnostic Log1p matched
+serial llama.cpp on all 176 decisions and full logit vectors.
+All 13 isolated workspace phases passed on `64cb899d`.
+Next: batch authenticated split projections in Qwen4 prompt traversal.
 Genuine Qwen4 weights still require approval; no product route.
 Finish Qwen4 before Flash-Next.
 The unrelated kernel campaign stays parked.

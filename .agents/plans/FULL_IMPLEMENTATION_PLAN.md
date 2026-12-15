@@ -165,6 +165,9 @@ Keep public support bounded by actual implementation, grants and tests.
 
 [CPU GGUF and real FP8 inputs](model-execution/evidence/CPU_QWEN_K_BLOCKS_Q8_AND_FP8_2026-12-13.md):
 Qwen3.5 Q4_K_M and dedicated Q8_0 run on CPU.
+[Batched prefill and vector decode](model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#tuned-cpu-comparison)
+share packed kernels across direct and windowed projections. The two
+originals still trail llama.cpp at 1K/2K; default continuations differ.
 [Packed CPU families](model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md) cover the 24 GGML weight dots
 without external scales. [NVFP4 and GGML FP8](model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md)
 bind explicit output scales on CPU. Operator only; model plans refuse
