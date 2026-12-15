@@ -47,12 +47,13 @@ does not enable the public route. Only text input and output are supported.
   After [recurrence][cpu-gdn] and [attention][cpu-pv] improvements,
   [CPU decode tuning][cpu-mv] cut median one-token forward time by
   18–26% on Q4_K_M and 21–23% on Q8_0 in a short four-thread test.
-  Greedy IDs matched on that short prompt, but default logits differed.
+  That short test used the earlier ReferenceV1 arithmetic.
   [Grouped attention][cpu-grouped] cut Rust prefill time by 23–44%
   at 1K and 2K with identical final Rust logits and state.
-  **[Default greedy outputs differed from batched llama.cpp][cpu-medium]**
-  on both files at both lengths. At 1K, diagnostic Log1p matched every
-  logit from serial llama.cpp, but not from batched llama.cpp.
+  **[The CPU default matched batched llama.cpp bit for bit][cpu-medium]**
+  on both files at both lengths: 432 greedy decisions including stops,
+  and all 107,274,240 logits. This was a direct comparison with llama.cpp
+  1.1.1 Haswell, F32 KV, no flash attention or weight repacking.
   On a separate 131-token prompt, [batching][cpu-batch] cut prefill
   time by 37% for Q4_K_M and 25% for Q8_0 versus serial CPU execution.
   [Four-token tiles][cpu-mm] cut time by 9–16% and 27–31% respectively
@@ -171,7 +172,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [cpu-mm]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#native-cpu-matrix-prefill
 [cpu-mv]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-matrix-vector-decode
 [cpu-grouped]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-grouped-attention
-[cpu-medium]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#assembled-cpu-correctness
+[cpu-medium]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#ggml-cpu-default
 [cpu-pv]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-values
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-source-gdn
 [files]: https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/tree/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0

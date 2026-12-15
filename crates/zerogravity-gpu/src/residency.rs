@@ -432,7 +432,7 @@ mod tests {
             let model_path = directory.join("model.gguf");
             let config = directory.join("config.json");
             let tokens = [11u32, 353, 1007];
-            let mut cpu = QwenDenseCpu::open(&model_path, &config).unwrap();
+            let mut cpu = QwenDenseCpu::open_reference(&model_path, &config).unwrap();
             let expected = cpu.prefill_transaction(&tokens).unwrap();
             let shared = Arc::new(ModeledCachedSource {
                 cache: Mutex::new(ResidentCache::new(32 * 1024 * 1024).unwrap()),

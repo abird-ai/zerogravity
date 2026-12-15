@@ -6,6 +6,8 @@
 On AVX2/FMA/F16C, [four tokens share each unpacked weight block][cpu-mm]
 for Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q4_K, Q5_K and Q6_K.
 Convolution, recurrence and attention still run in causal order.
+[Qwen3.5 CPU rounding][cpu-ggml] follows logical microbatches of up to
+512 tokens, independent of the physical tile and scheduler chunk.
 
 **[ROCm GGUF prefill][matrix].** Q8_0 and Q4_K_M
 project up to 16 consecutive prompt tokens together on gfx1151.
@@ -109,6 +111,7 @@ Q8_1 and Q8_K are activation partners. Q4_K_M is a file mix, not a dot type.
 | [SIMD packed dots][simd] · no expanded weight cache | — | — | — | ◕ |
 | [AVX2 · Q8 activation packing, signed Q8 dots and K-block scale shuffles][cpu-mv] | — | — | — | ◑ |
 | [GGUF · weight stripes across prompt rows and AVX2 activation maxima][cpu-stripes] | — | — | — | ◕ |
+| [GGML · Q4_K/Q5_K/Q6_K integer block reduction from eight inputs][cpu-ggml] | — | — | — | ◑ |
 | Independent input rows per projection | ◑ | ◑ | — | [◑][cpu-batch] |
 | [Split GGUF][cpu-batch] · share authenticated windows across [prompt rows][prompt-q4] | — | — | — | ◑† |
 | Tiled GGUF matrix multiplication | [◕ · 16/8 tokens][matrix] | — | — | [◕ · 4 tokens][cpu-mm] |
@@ -133,6 +136,7 @@ FP8 projection checks passed, but full-model outputs differ from PyTorch.
 | GQA · QK, scale, causal mask, softmax, PV, gate | ◑ | ◑ | ◔ | ◑ |
 | [GGUF · direct FP32 QK and PV][direct] | ● | — | — | — |
 | [GGUF · AVX2/FMA value reduction over KV slabs][cpu-pv] | — | — | — | ◕ |
+| [GGML · eight-lane prompt PV and 32-lane vector PV][cpu-ggml] | — | — | — | ◑ |
 | [GGUF · ordered FP32 softmax and causal masking][ordered] | ◕ | — | — | [◑][cpu-mv] |
 | Grouped heads · compact KV, ordered scores / PV | ◕ | ◑ | — | [◕][cpu-grouped] |
 | [Qwen4 sparse indexer][qsa] · grouped keys and causal selection | — | — | — | ◑† |
@@ -274,6 +278,7 @@ link measurements before raising a rating. Group specializations by operation.
 [pack]: ../crates/zerogravity-gpu/src/quantization/activation_fused.rs
 [rows]: ../crates/zerogravity-gpu/src/hip/packed_rows.hip
 [cpu-pv]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-values
+[cpu-ggml]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#ggml-cpu-default
 [cpu-grouped]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-grouped-attention
 [cpu-stripes]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#packed-cpu-projections
 [cpu-medium]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#tuned-cpu-comparison

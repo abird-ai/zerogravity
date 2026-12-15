@@ -29,7 +29,7 @@ async fn hydrated(
     source: &Arc<LoadedQwenModel>,
     checkpoint: &QwenCheckpoint,
 ) -> Result<Lane> {
-    let mut cpu = QwenDenseCpu::from_shared(Arc::clone(source))?;
+    let mut cpu = source.new_reference_session()?;
     cpu.restore_checkpoint(checkpoint)?;
     let expected = cpu.snapshot().domain_values();
     assert_eq!(expected.len(), 42);
@@ -396,7 +396,7 @@ async fn qualify(name: &str) -> Result<()> {
     assert_eq!(source.geometry().vocab_size, 248_320);
     let mut checkpoints = Vec::with_capacity(8);
     for (row, position) in POSITIONS.into_iter().enumerate() {
-        let mut cpu = QwenDenseCpu::from_shared(Arc::clone(&source))?;
+        let mut cpu = source.new_reference_session()?;
         let stream = (0..position)
             .map(|at| SEEDS[(at + row * 3) % SEEDS.len()])
             .collect::<Vec<_>>();
@@ -405,10 +405,10 @@ async fn qualify(name: &str) -> Result<()> {
         }
         checkpoints.push(cpu.checkpoint()?);
     }
-    let mut fresh = QwenDenseCpu::from_shared(Arc::clone(&source))?;
+    let mut fresh = source.new_reference_session()?;
     fresh.prefill_chunk_without_logits(&SEEDS[..3])?;
     let refill = fresh.checkpoint()?;
-    let empty = QwenDenseCpu::from_shared(Arc::clone(&source))?.checkpoint()?;
+    let empty = source.new_reference_session()?.checkpoint()?;
     let model = load_qualified(
         Device::Cuda(cubecl::device::CudaDevice::new(0)),
         Arc::clone(&source),

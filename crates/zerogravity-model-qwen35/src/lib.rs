@@ -24,7 +24,7 @@ pub use zerogravity_artifacts::artifact;
 ))]
 use zerogravity_cpu::ops::source_rms_inverse;
 #[cfg(feature = "cpu")]
-use zerogravity_cpu::ops::{gdn_conv_step, ggml_source_silu_in_place};
+use zerogravity_cpu::ops::{GgmlBatch, gdn_conv_step, ggml_source_silu_in_place};
 #[cfg(feature = "cpu")]
 pub use zerogravity_cpu::ops::{
     source_attention_qk, source_attention_softmax, source_attention_value,
@@ -267,13 +267,38 @@ pub enum GgufSoftplus {
     Log1p,
 }
 
+/// Session arithmetic, independent of the immutable source and of host tiling.
+#[cfg(feature = "cpu")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GgufArithmetic {
+    /// Log1p GDN and logical microbatch reductions for attention and K dots.
+    Ggml,
+    /// Fixed vector reductions, including the ReferenceV1 checkpoint profile.
+    Vector(GgufSoftplus),
+}
+
+#[cfg(feature = "cpu")]
+impl GgufArithmetic {
+    fn batch(self, offset: usize, total: usize) -> (GgmlBatch, usize) {
+        // llama.cpp's logical ubatch, not the physical CPU projection slab.
+        const UBATCH: usize = 512;
+        let within = offset % UBATCH;
+        let rows = (total - (offset - within)).min(UBATCH);
+        let batch = match self {
+            Self::Ggml => GgmlBatch::for_rows(rows),
+            Self::Vector(_) => GgmlBatch::Vector,
+        };
+        (batch, rows - within)
+    }
+}
+
 /// Only the mutable per-request/session frontier and an optional device region
 /// specializer. Cloning an Arc<LoadedQwenModel> never clones GGUF bytes.
 #[cfg(feature = "cpu")]
 pub struct QwenDenseCpu {
     model: Arc<LoadedQwenModel>,
     kernel: Option<Arc<dyn MatVecKernel>>,
-    softplus: GgufSoftplus,
+    arithmetic: GgufArithmetic,
     state: QwenState,
     authority: SessionAuthority,
 }
@@ -596,20 +621,27 @@ impl LoadedQwenModel {
 
     /// Start an independent session without disk I/O, tensor decoding or
     /// copying immutable weights. Recurrent zero-state Arcs are copy-on-write
-    /// and full-attention KV slabs begin empty for every session.
+    /// and full-attention KV slabs begin empty for every session. Uses GGML
+    /// prompt reductions and Log1p GDN; v1 checkpoints require new_reference_session.
     #[cfg(feature = "cpu")]
     pub fn new_session(self: &Arc<Self>) -> Result<QwenDenseCpu> {
         QwenDenseCpu::from_shared(self.clone())
     }
 
-    /// Select GGUF GDN arithmetic before creating any proposals. Log1p
-    /// sessions support local snapshots, not reference-only checkpoint I/O.
+    /// Explicit vector reductions and ReferenceV1 GDN for providers and v1 checkpoints.
+    #[cfg(feature = "cpu")]
+    pub fn new_reference_session(self: &Arc<Self>) -> Result<QwenDenseCpu> {
+        self.new_session_with_softplus(GgufSoftplus::ReferenceV1)
+    }
+
+    /// Vector reductions with the chosen GDN arithmetic. Log1p sessions
+    /// support local snapshots, not reference-only checkpoint I/O.
     #[cfg(feature = "cpu")]
     pub fn new_session_with_softplus(
         self: &Arc<Self>,
         softplus: GgufSoftplus,
     ) -> Result<QwenDenseCpu> {
-        QwenDenseCpu::from_shared_with_softplus(self.clone(), softplus)
+        QwenDenseCpu::with_arithmetic(self.clone(), GgufArithmetic::Vector(softplus))
     }
 
     pub fn source_identity(&self) -> crate::accelerator::SourceIdentity {
@@ -721,13 +753,15 @@ impl QwenDenseCpu {
     /// Binds only the mutable session frontier. No original GGUF or cached
     /// source-layer bytes are copied when this method is called.
     pub fn from_shared(model: Arc<LoadedQwenModel>) -> Result<Self> {
-        Self::from_shared_with_softplus(model, GgufSoftplus::ReferenceV1)
+        Self::with_arithmetic(model, GgufArithmetic::Ggml)
     }
 
-    fn from_shared_with_softplus(
-        model: Arc<LoadedQwenModel>,
-        softplus: GgufSoftplus,
-    ) -> Result<Self> {
+    /// Load the vector reference for external providers and v1 checkpoints.
+    pub fn open_reference(gguf: &Path, config_json: &Path) -> Result<Self> {
+        LoadedQwenModel::open(gguf, config_json)?.new_reference_session()
+    }
+
+    fn with_arithmetic(model: Arc<LoadedQwenModel>, arithmetic: GgufArithmetic) -> Result<Self> {
         model.require_execution_profile()?;
         let authority = SessionAuthority::new(model.source_identity())?;
         let binding = authority.binding();
@@ -735,7 +769,7 @@ impl QwenDenseCpu {
         Ok(Self {
             model,
             kernel: None,
-            softplus,
+            arithmetic,
             state: QwenState {
                 layers,
                 position: 0,
@@ -752,12 +786,18 @@ impl QwenDenseCpu {
         &self.model
     }
 
+    /// Session-specific rounding, distinct from the shared source/plan profile.
+    pub fn arithmetic(&self) -> GgufArithmetic {
+        self.arithmetic
+    }
+
+    /// Keep the current arithmetic. Only compatible regions go to the provider.
     pub fn with_kernel(mut self, kernel: Arc<dyn MatVecKernel>) -> Self {
         self.kernel = Some(kernel);
         self
     }
 
-    /// Opt-in externally owned accelerator for closed tensor regions.
+    /// ReferenceV1 session with an external accelerator for closed tensor regions.
     /// The same Rust StateRoot remains authoritative; unsupported regions
     /// fall back to the source-verified CPU math, while device errors abort
     /// preparation. No GPU availability is implied by this constructor.
@@ -766,7 +806,7 @@ impl QwenDenseCpu {
         config_json: &Path,
         kernel: Arc<dyn MatVecKernel>,
     ) -> Result<Self> {
-        Ok(Self::open(gguf, config_json)?.with_kernel(kernel))
+        Ok(Self::open_reference(gguf, config_json)?.with_kernel(kernel))
     }
 
     fn project(&self, name: &str, input: &[f32]) -> Result<Vec<f32>> {
@@ -874,15 +914,21 @@ impl QwenDenseCpu {
         source_binary(r)
     }
 
-    fn attention_value_region(&self, r: AttentionValueRegion<'_>) -> Result<Vec<f32>> {
-        if let Some(kernel) = &self.kernel {
+    fn attention_value_region(
+        &self,
+        r: AttentionValueRegion<'_>,
+        batch: GgmlBatch,
+    ) -> Result<Vec<f32>> {
+        if batch == GgmlBatch::Vector
+            && let Some(kernel) = &self.kernel
+        {
             r.validate()?;
             if let RegionExecution::Completed(values) = kernel.try_attention_value(r)? {
                 r.validate_completed(&values)?;
                 return Ok(values);
             }
         }
-        source_attention_value(r)
+        batch.attention_value(r)
     }
 
     fn attention_softmax_region(
@@ -930,7 +976,7 @@ impl QwenDenseCpu {
         region: GdnCoefficientRegion<'_>,
     ) -> Result<GdnCoefficientCompleted> {
         // External coefficient providers have the reference-v1 contract.
-        if self.softplus == GgufSoftplus::Log1p {
+        if self.arithmetic != GgufArithmetic::Vector(GgufSoftplus::ReferenceV1) {
             return gdn_coefficients(region, log1p_softplus);
         }
         region.validate()?;
@@ -1227,8 +1273,12 @@ impl QwenDenseCpu {
     /// layer succeeds. Prefill doesn't calculate/output logits except for
     /// the final position. This preserves trained model math while avoiding
     /// unnecessary 248K-vocabulary projections at intermediate positions.
+    /// Each call describes a logical batch. When splitting one prompt for
+    /// scheduling, use [Self::prefill_prompt_chunk] to preserve its arithmetic.
     pub fn prefill_transaction(&mut self, tokens: &[u32]) -> Result<Vec<f32>> {
-        Ok(self.prefill_transaction_inner(tokens, false, true)?.0)
+        Ok(self
+            .prefill_transaction_inner(tokens, 0..tokens.len(), false, true)?
+            .0)
     }
 
     /// Source-equivalent transactional prefill for intermediate chunks.
@@ -1238,7 +1288,7 @@ impl QwenDenseCpu {
     /// This is a normal runtime primitive, not a diagnostic-only shortcut:
     /// state publication, source tensor math and rollback checks are identical.
     pub fn prefill_chunk_without_logits(&mut self, tokens: &[u32]) -> Result<()> {
-        self.prefill_transaction_inner(tokens, false, false)
+        self.prefill_transaction_inner(tokens, 0..tokens.len(), false, false)
             .map(|_| ())
     }
 
@@ -1251,7 +1301,34 @@ impl QwenDenseCpu {
         &mut self,
         tokens: &[u32],
     ) -> Result<(Vec<f32>, Vec<LayerObservation>)> {
-        self.prefill_transaction_inner(tokens, true, true)
+        self.prefill_prompt_tail_with_layer_trace(tokens, 0)
+    }
+
+    /// Trace the final scheduler slice with the original prompt's reduction.
+    pub fn prefill_prompt_tail_with_layer_trace(
+        &mut self,
+        tokens: &[u32],
+        offset: usize,
+    ) -> Result<(Vec<f32>, Vec<LayerObservation>)> {
+        let total = offset
+            .checked_add(tokens.len())
+            .ok_or_else(|| Error::Limit("prompt length overflow".into()))?;
+        self.prefill_transaction_inner(tokens, offset..total, true, true)
+    }
+
+    /// Publish a scheduler slice of one logical prompt. Offset is relative
+    /// to that prompt, not the session. Only the final slice returns logits.
+    pub fn prefill_prompt_chunk(
+        &mut self,
+        tokens: &[u32],
+        offset: usize,
+        total: usize,
+    ) -> Result<Vec<f32>> {
+        let remaining = offset..total;
+        let last = tokens.len() == remaining.len();
+        Ok(self
+            .prefill_transaction_inner(tokens, remaining, false, last)?
+            .0)
     }
 
     // Bound simultaneous residual, attention and FFN planes in the existing
@@ -1273,10 +1350,15 @@ impl QwenDenseCpu {
     fn prefill_transaction_inner(
         &mut self,
         tokens: &[u32],
+        remaining: std::ops::Range<usize>,
         last_token_trace: bool,
         compute_logits: bool,
     ) -> Result<(Vec<f32>, Vec<LayerObservation>)> {
-        self.check_admission(tokens.len())?;
+        if tokens.is_empty() || remaining.start > self.position() || tokens.len() > remaining.len()
+        {
+            return Err(Error::Malformed("invalid prefill prompt extent".into()));
+        }
+        self.check_admission(remaining.len())?;
         let attempt = self.authority.begin_advance(
             u64::try_from(tokens.len())
                 .map_err(|_| Error::Limit("prefill length overflow".into()))?,
@@ -1301,19 +1383,26 @@ impl QwenDenseCpu {
         } else {
             self.prompt_span()
         };
-        let mut tiles = tokens.chunks(span);
-        while let Some(tile) = tiles.next() {
-            let last = tiles.len() == 0;
+        let mut done = 0;
+        while done < tokens.len() {
+            let (batch, available) = self.arithmetic.batch(remaining.start + done, remaining.end);
+            let count = span.min(available).min(tokens.len() - done);
+            let tile = &tokens[done..done + count];
+            done += count;
+            let last = done == tokens.len();
             let readout = last && compute_logits;
-            if let &[token] = tile {
-                let trace = (last && last_token_trace).then_some(&mut observations);
+            let trace = (last && last_token_trace).then_some(&mut observations);
+            if batch == GgmlBatch::Vector
+                && let &[token] = tile
+            {
                 logits = self.forward_token(token, &mut prepared, readout, trace)?;
             } else {
                 let rows = host_math::Prompt {
                     position: prepared.position,
                     tokens: tile,
                 };
-                let mut math = host_math::HostMath::new(self, &mut prepared, None);
+                let mut math = host_math::HostMath::new(self, &mut prepared, trace);
+                math.batch = batch;
                 if let Some(output) =
                     forward::forward_rows(self.model.as_ref(), &mut math, rows, readout)?
                 {
@@ -1574,6 +1663,17 @@ fn rope_text(v: &mut [f32], pos: usize, rotate: usize, theta: f32) -> Result<()>
 
 #[cfg(all(test, feature = "cpu"))]
 mod tests {
+    #[test]
+    fn ggml_batch_uses_the_logical_microbatch_even_on_a_single_row_tail() {
+        use super::{GgmlBatch::*, GgufArithmetic::Ggml};
+        assert_eq!(Ggml.batch(32, 33), (Tiled, 1));
+        assert_eq!(Ggml.batch(511, 513), (Tiled, 1));
+        assert_eq!(Ggml.batch(512, 513), (Vector, 1));
+        assert_eq!(Ggml.batch(513, 514), (Matrix, 1));
+        assert_eq!(Ggml.batch(512, 519), (Matrix, 7));
+        assert_eq!(Ggml.batch(512, 520), (Tiled, 8));
+    }
+
     #[test]
     fn diagnostic_state_domains_preserve_native_layout_and_zero_signs() {
         use super::*;

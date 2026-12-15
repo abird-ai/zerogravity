@@ -10,7 +10,7 @@ use std::{
 };
 use zerogravity_core::{accelerator::program::StateSlot, resource_arbiter::ResourceArbiter};
 use zerogravity_gpu::{Device, ResidentModel, ResidentSession};
-use zerogravity_model_qwen35::{LoadedQwenModel, QwenDenseCpu, tokenize::QwenTokenizer};
+use zerogravity_model_qwen35::{LoadedQwenModel, tokenize::QwenTokenizer};
 
 const PROVIDER: usize = 4 * 1024 * 1024 * 1024;
 const DEVICE_CAP: u64 = 5 * 1024 * 1024 * 1024;
@@ -88,7 +88,8 @@ async fn run(root: &Path, width: usize, check_b1: bool) {
 
     // Keep only one zero-state snapshot. Wider temporal qualification must not
     // retain B8 copies of every full state domain in host memory.
-    let initial = QwenDenseCpu::from_shared(source.clone())
+    let initial = source
+        .new_reference_session()
         .unwrap()
         .snapshot()
         .domain_values();
@@ -214,7 +215,7 @@ async fn run(root: &Path, width: usize, check_b1: bool) {
         assert_eq!(native[row].binding().root(), before[row].root() + 1);
         assert_eq!(native[row].binding().frontier(), before[row].frontier() + 4);
 
-        let mut cpu = QwenDenseCpu::from_shared(source.clone()).unwrap();
+        let mut cpu = source.new_reference_session().unwrap();
         let mut b1 = if check_b1 {
             Some(model.session().await.unwrap())
         } else {
@@ -272,7 +273,7 @@ async fn run(root: &Path, width: usize, check_b1: bool) {
         assert!(reads[row].logits.is_empty());
         let packet = reads[row].device_token.as_ref().unwrap();
 
-        let mut cpu = QwenDenseCpu::from_shared(source.clone()).unwrap();
+        let mut cpu = source.new_reference_session().unwrap();
         for &id in &first[row] {
             cpu.forward(id).unwrap();
         }
@@ -399,7 +400,7 @@ fn main() {
         let prompt = " a".repeat(10);
         let tokens = tokenizer.prompt_tokens(&prompt, false).unwrap();
         assert_eq!(tokens.len(), 10);
-        let mut cpu = QwenDenseCpu::from_shared(source).unwrap();
+        let mut cpu = source.new_reference_session().unwrap();
         let logits = cpu.prefill_transaction(&tokens).unwrap();
         let (id, max_bits) = best(&logits);
         let text = tokenizer.decode(&[id], true).unwrap();

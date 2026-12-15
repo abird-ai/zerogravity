@@ -100,9 +100,12 @@ For example, the tested Unsloth 0.8B Q4_K_M also uses Q5_K, Q6_K
 and Q8_0. Weight support does not guarantee text quality. GGML
 NVFP4 and F8_E4M3 with external scales are not supported.
 
-The CLI retains ReferenceV1 rounding. For matching llama.cpp v1.1.1
-GDN softplus in Rust, use `model.new_session_with_softplus(GgufSoftplus::Log1p)`.
-That session supports local snapshots, not ReferenceV1 checkpoints.
+Qwen3.5 CPU GGUF now uses [GGML prompt arithmetic](MODELS.md#quantized--gguf)
+and Log1p GDN. Scheduler chunks preserve the same logical prompt.
+In Rust, use `prefill_prompt_chunk` when splitting a prompt; separate
+`prefill_transaction` calls can round differently. The default supports
+local snapshots. For existing ReferenceV1 checkpoints, create a session
+with `model.new_reference_session()` or `QwenDenseCpu::open_reference`.
 
 If the GGUF lacks adjacent sidecars, pass the matching original
 model configuration and tokenizer explicitly:

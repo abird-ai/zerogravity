@@ -223,6 +223,13 @@ identical prompt IDs. At 1K, Log1p matched serial llama.cpp on all
 176 decisions and full vectors, but not its batched prefill. No new
 timing conclusion under changing host load.
 
+[GGML CPU default](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#ggml-cpu-default):
+Log1p GDN, matrix PV and integer K-block reductions restored all
+432 decisions including stops and 107,274,240 logits on both original
+files at 1K/2K vs unmodified batched llama.cpp 1.1.1 Haswell.
+ReferenceV1 checkpoints and GPU controls stay on vector math.
+No endpoint, cross-engine state or general parity claim.
+
 [CPU attention values](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-values):
 Qwen3.5 0.8B, four threads, 16 one-token forwards. After competing CPU
 load ended, ReferenceV1 medians fell 18.5–23.4% on Q4_K_M and

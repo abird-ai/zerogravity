@@ -337,7 +337,7 @@ mod tests {
             let gguf = directory.join("model.gguf");
             let config = directory.join("config.json");
             let ids = [11u32, 353u32, 1007u32];
-            let mut cpu = QwenDenseCpu::open(&gguf, &config).unwrap();
+            let mut cpu = QwenDenseCpu::open_reference(&gguf, &config).unwrap();
             let expected = cpu.prefill_transaction(&ids).unwrap();
 
             let hook = Arc::new(CompleteSourceTestKernel(AtomicUsize::new(0)));

@@ -160,11 +160,11 @@ recurrence and device holds remain in force.
 - [x] [Assembled CPU comparison](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#assembled-cpu-correctness):
   330 extended controls and all 13 isolated workspace phases passed.
   Default greedy parity failed on both originals at both lengths.
-- [ ] Resolve default Qwen3.5 CPU GGUF parity against unmodified
-  llama.cpp. Separate GDN softplus, attention value reduction and
-  K-block arithmetic. Compare full logits at matching histories and
-  free decisions including stops. Preserve explicit ReferenceV1,
-  checkpoint compatibility, private replay and rollback.
+- [x] [GGML CPU default](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#ggml-cpu-default):
+  Qwen3.5 0.8B Q4_K_M and Q8_0 at 1K/2K matched unmodified batched
+  llama.cpp on 432/432 decisions including stops and every logit.
+  Use logical prompt extent for PV and K dots. Explicit ReferenceV1
+  retains vector arithmetic, provider checks and checkpoint identity.
 - [ ] [Next model](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b):
   verify genuine Qwen4 directories, state, continuations and fit after approval.
 
@@ -172,10 +172,10 @@ recurrence and device holds remain in force.
   all 24 without external scales, including K, IQ and TQ.
   Eight derived Qwen diagnostics: same-input projections exact,
   faster full forwards, portable/selected logits and state identical.
-  Not a quality grant. Default Q2_K and TQ free tokens differ from llama.cpp.
+  Not a quality grant. ReferenceV1 Q2_K and TQ free tokens differed from llama.cpp.
 - [x] Isolate short-trace GGUF drift: GDN softplus rounding. Opt-in
   `GgufSoftplus::Log1p` matched every logit and greedy ID on the eight
-  diagnostics and both published GGUFs. Default and checkpoints remain
+  diagnostics and both published GGUFs. Checkpoints still require
   ReferenceV1. See the same [comparison](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md).
 - [x] [Dense external scales](evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md):
   NVFP4 × Q8_0, F8_E4M3 × F32 and optional Q8_0 scaling. CPU source

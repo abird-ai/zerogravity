@@ -37,6 +37,14 @@ impl TextSession for Session {
     fn prefill_transaction(&mut self, tokens: &[u32]) -> crate::Result<Vec<f32>> {
         self.session.prefill_transaction(tokens)
     }
+    fn prefill_prompt_chunk(
+        &mut self,
+        tokens: &[u32],
+        offset: usize,
+        total: usize,
+    ) -> crate::Result<Vec<f32>> {
+        self.session.prefill_prompt_chunk(tokens, offset, total)
+    }
     fn forward(&mut self, token: u32) -> crate::Result<Vec<f32>> {
         self.session.forward(token)
     }

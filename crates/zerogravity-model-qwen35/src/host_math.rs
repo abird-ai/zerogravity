@@ -17,6 +17,7 @@ use crate::{Error, Result};
 use std::sync::Arc;
 #[cfg(all(feature = "source-binding", target_os = "linux"))]
 use zerogravity_artifacts::source_weights::WindowWorkspace;
+use zerogravity_cpu::ops::GgmlBatch;
 
 struct HostStorage {
     values: Vec<f32>,
@@ -192,6 +193,7 @@ pub(super) struct HostMath<'engine, 'state, 'trace> {
     region_kernel: Option<&'engine dyn crate::accelerator::MatVecKernel>,
     trace: Option<&'trace mut Vec<LayerObservation>>,
     position: usize,
+    pub(super) batch: GgmlBatch,
     #[cfg(all(feature = "source-binding", target_os = "linux"))]
     pub(crate) initial_core_tape:
         Option<Arc<std::sync::Mutex<crate::source::binding::InitialCoreTape>>>,
@@ -220,6 +222,7 @@ impl<'engine, 'state, 'trace> HostMath<'engine, 'state, 'trace> {
             region_kernel: engine.kernel.as_deref(),
             trace,
             position,
+            batch: GgmlBatch::Vector,
             #[cfg(all(feature = "source-binding", target_os = "linux"))]
             cancelled: None,
             #[cfg(all(feature = "source-binding", target_os = "linux"))]
@@ -245,6 +248,7 @@ impl<'engine, 'state, 'trace> HostMath<'engine, 'state, 'trace> {
             region_kernel: kernel,
             trace: None,
             position: 0,
+            batch: GgmlBatch::Vector,
             #[cfg(all(feature = "source-binding", target_os = "linux"))]
             cancelled: None,
             #[cfg(all(feature = "source-binding", target_os = "linux"))]
@@ -272,6 +276,7 @@ impl<'engine, 'state, 'trace> HostMath<'engine, 'state, 'trace> {
             region_kernel: kernel,
             trace: None,
             position: 0,
+            batch: GgmlBatch::Vector,
             cancelled,
             initial_core_tape: None,
         }
@@ -1123,6 +1128,7 @@ impl MathematicalBackend for HostMath<'_, '_, '_> {
                 kv_heads: geometry.kv_heads,
                 padded_tokens: valid_tokens.div_ceil(256) * 256,
             },
+            self.batch,
         )?))
     }
     fn assert_finite(&mut self, layer: usize, value: &HostValue) -> Result<()> {
@@ -1217,13 +1223,24 @@ impl super::forward::ForwardRows<HostMath<'_, '_, '_>> for Prompt<'_> {
         role: crate::source::binding::QwenMatrixRole,
         input: &Self::Values,
     ) -> Result<Self::Values> {
-        if math.region_kernel.is_some() || model.projection_contract() != ProjectionContract::Source
-        {
+        use crate::source::binding::QwenMatrixRole::{FfnDown, FfnGate, FfnUp};
+        if model.projection_contract() != ProjectionContract::Source {
             return Err(Error::Unsupported(
                 "batched CPU projection requires direct GGUF".into(),
             ));
         }
+        // GGML gathers the single requested output before the last FFN.
+        // Earlier positions still contribute to all attention and GDN state.
+        let batch = match role {
+            FfnGate(i) | FfnUp(i) | FfnDown(i) if i + 1 == model.layers.len() => GgmlBatch::Vector,
+            _ => math.batch,
+        };
         let tensor = model.matrix_descriptor(role)?;
+        if let [x] = input.as_slice()
+            && !batch.uses_block_dot(tensor.kind)
+        {
+            return Ok(vec![math.project(tensor, x)?]);
+        }
         math.tensor(&tensor)?;
         let inputs = input
             .iter()
@@ -1232,8 +1249,7 @@ impl super::forward::ForwardRows<HostMath<'_, '_, '_>> for Prompt<'_> {
                 x.as_slice()
             })
             .collect::<Result<Vec<_>>>()?;
-        let result =
-            zerogravity_cpu::source::matmul_with_source(&model.weights, &tensor.name, &inputs)?;
+        let result = batch.matmul_with_source(&model.weights, &tensor.name, &inputs)?;
         let slab = HostValue::new(result);
         (0..input.len())
             .map(|r| math.view(&slab, TensorView::vector(r * tensor.rows, tensor.rows)))

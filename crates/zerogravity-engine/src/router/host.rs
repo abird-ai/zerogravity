@@ -116,18 +116,11 @@ impl Executor for HostLogits {
         let (consumed, readout) = if row.cursor < row.prompt.len() {
             let end = row.cursor + row.prefill_count();
             let tokens = &row.prompt[row.cursor..end];
-            if end < row.prompt.len() {
-                row.state
-                    .session
-                    .prefill_chunk_without_logits(tokens)
-                    .map_err(ServiceError::inference)?;
-            } else {
-                row.state.logits = row
-                    .state
-                    .session
-                    .prefill_transaction(tokens)
-                    .map_err(ServiceError::inference)?;
-            }
+            row.state.logits = row
+                .state
+                .session
+                .prefill_prompt_chunk(tokens, row.cursor, row.prompt.len())
+                .map_err(ServiceError::inference)?;
             (end - row.cursor, end == row.prompt.len())
         } else {
             let id = row.state.selected.take().ok_or_else(|| {

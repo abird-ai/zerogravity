@@ -198,7 +198,8 @@ fn generate_inner(
     for chunk in tokens.chunks(prefill_chunk) {
         let final_chunk = done + chunk.len() == tokens.len();
         if final_chunk && let Some(writer) = layer_writer.as_mut() {
-            let (result, observations) = engine.prefill_transaction_with_layer_trace(chunk)?;
+            let (result, observations) =
+                engine.prefill_prompt_tail_with_layer_trace(chunk, done)?;
             logits = result;
             // One numeric stage vector per JSONL record, at the final prefill
             // token; no 248K-vocabulary vector or entire KV cache is emitted.
@@ -208,13 +209,8 @@ fn generate_inner(
                 writer.write_all(b"\n")?;
             }
             writer.flush()?;
-        } else if final_chunk {
-            logits = engine.prefill_transaction(chunk)?;
         } else {
-            // Intermediate chunk outputs are never sampled. Preserve the
-            // complete atomic StateRoot update, but avoid a redundant full
-            // 248K-vocabulary projection and allocation at each boundary.
-            engine.prefill_chunk_without_logits(chunk)?;
+            logits = engine.prefill_prompt_chunk(chunk, done, tokens.len())?;
         }
         done += chunk.len();
         if done.is_multiple_of(128) || done == tokens.len() {

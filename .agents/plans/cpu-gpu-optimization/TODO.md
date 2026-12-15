@@ -182,7 +182,7 @@ arithmetic, admitted buffers, queue and completion ownership.
 - [x] [Tuned CPU comparison](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#tuned-cpu-comparison):
   at 1K/2K, prefill took 3.76–5.11× as long as batched llama.cpp,
   decode 1.96–2.76×. At 2K, prefill used 81–86% of Rust forward time.
-  Default greedy IDs differ. Batched Log1p matched serial llama.cpp at 1K.
+  ReferenceV1 greedy IDs differed. Vector Log1p matched serial llama.cpp at 1K.
 - [x] [Split prompt batches](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-prompt-batches):
   grouped CPU dispatch by selected expert with ranked accumulation.
   Fewer window visits on synthetic replay, not a latency claim.
@@ -199,9 +199,10 @@ arithmetic, admitted buffers, queue and completion ownership.
 - [x] [Assembled comparison](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#assembled-cpu-correctness):
   reproduced default divergence on Q4_K_M and Q8_0. Host contention
   precludes timing conclusions.
-- [ ] Prioritize GGUF arithmetic over tuning. Match the upstream
-  logical batch, not the internal CPU tile size. Keep the serial
-  control and avoid changing the existing source-order kernels.
+- [x] [GGML CPU default](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#ggml-cpu-default):
+  logical batches select PV and K-block arithmetic. Explicit vector
+  controls retained. All four original comparisons matched bitwise.
+  Defer wider tuning until the foundations are complete.
 - [ ] **Next new model: Qwen4-35B-A3B text.**
   Verify actual tensor layouts, token IDs and broader template behavior;
   obtain authorization for new weights. Target [UD-Q4_K_XL, then UD-Q8_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)

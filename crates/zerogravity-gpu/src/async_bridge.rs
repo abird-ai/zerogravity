@@ -426,7 +426,7 @@ mod tests {
             let gguf = dir.join("model.gguf");
             let config = dir.join("config.json");
             let tokens = [11u32, 353u32];
-            let mut cpu = QwenDenseCpu::open(&gguf, &config).unwrap();
+            let mut cpu = QwenDenseCpu::open_reference(&gguf, &config).unwrap();
             let reference = cpu.prefill_transaction(&tokens).unwrap();
 
             let backend = Arc::new(TestEventBackend::new(false));

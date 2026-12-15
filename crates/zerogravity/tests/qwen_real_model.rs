@@ -278,13 +278,16 @@ fn actual_qwen_two_chunk_cpu_prefill_skips_intermediate_logits_without_state_dri
         let mut no_intermediate_logits = make();
         let ids = [11u32, 353, 1044];
         let expected = monolithic.prefill_transaction(&ids).unwrap();
-        no_intermediate_logits
-            .prefill_chunk_without_logits(&ids[..2])
-            .unwrap();
+        assert!(
+            no_intermediate_logits
+                .prefill_prompt_chunk(&ids[..2], 0, ids.len())
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(no_intermediate_logits.position(), 2);
         assert_eq!(no_intermediate_logits.root_id(), 1);
         let actual = no_intermediate_logits
-            .prefill_transaction(&ids[2..])
+            .prefill_prompt_chunk(&ids[2..], 2, ids.len())
             .unwrap();
         assert_eq!(
             actual, expected,
@@ -314,8 +317,11 @@ fn actual_qwen_prefill_chunking_transaction_parity_both_models() {
     let tokens = [11u32, 353, 1044, 264, 220, 17, 15, 1007];
     for root in ["qwen35-0.8b", "qwen35-2b"] {
         let dir = common::workspace_path("target/models").join(root);
-        let make =
-            || QwenDenseCpu::open(&dir.join("model.gguf"), &dir.join("config.json")).unwrap();
+        let make = || {
+            QwenDenseCpu::open_reference(&dir.join("model.gguf"), &dir.join("config.json")).unwrap()
+        };
+        // Serial decode and independent prompt submissions are invariant
+        // under the explicit vector contract, not under GGML matrix math.
         let mut sequential = make();
         let mut block = make();
         let mut segmented = make();
@@ -395,6 +401,52 @@ fn actual_qwen_prefill_chunking_transaction_parity_both_models() {
         assert!(block.prefill_transaction(&[]).is_err());
         assert!(block.prefill_transaction(&vec![11; 262145]).is_err());
         assert_eq!(block.position(), 0);
+
+        // Same logical GGML prompt, including a single-row physical tail.
+        let model = block.loaded_model();
+        let mut whole = model.new_session().unwrap();
+        let mut sliced = model.new_session().unwrap();
+        let ids = &suffix[..33];
+        let expected = whole.prefill_transaction(ids).unwrap();
+        assert!(
+            sliced
+                .prefill_prompt_chunk(&ids[..3], 0, ids.len())
+                .unwrap()
+                .is_empty()
+        );
+        let prefix = sliced.snapshot();
+        assert!(
+            sliced
+                .prefill_prompt_chunk(&[11, u32::MAX], 3, ids.len())
+                .is_err()
+        );
+        assert!(
+            sliced
+                .prefill_prompt_chunk(&ids[3..], 4, ids.len())
+                .is_err()
+        );
+        assert_eq!(sliced.root_id(), 1);
+        assert_eq!(sliced.state_fingerprint(), prefix.fingerprint());
+        let (actual, trace) = sliced
+            .prefill_prompt_tail_with_layer_trace(&ids[3..], 3)
+            .unwrap();
+        assert!(trace.iter().all(|r| r.position == 32) && !trace.is_empty());
+        assert!(
+            actual
+                .iter()
+                .zip(&expected)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+        assert_eq!(sliced.state_fingerprint(), whole.state_fingerprint());
+        assert_eq!(sliced.root_id(), 2);
+        sliced.restore(&prefix).unwrap();
+        assert_eq!(
+            sliced
+                .prefill_prompt_chunk(&ids[3..], 3, ids.len())
+                .unwrap(),
+            expected
+        );
+        assert_eq!(sliced.state_fingerprint(), whole.state_fingerprint());
     }
 }
 
@@ -551,7 +603,7 @@ fn cpu_checkpoint_resumed_vs_monolithic_both_real_models_and_rejection() {
     for model in ["qwen35-0.8b", "qwen35-2b"] {
         let folder = common::workspace_path("target/models").join(model);
         let mk = || {
-            QwenDenseCpu::open(&folder.join("model.gguf"), &folder.join("config.json"))
+            QwenDenseCpu::open_reference(&folder.join("model.gguf"), &folder.join("config.json"))
                 .expect("pinned Qwen3.5 source model")
         };
         let mut mono = mk();
@@ -680,7 +732,7 @@ fn qwen_source_matvec_specialization_fallback_and_device_failure_are_atomic() {
         );
         assert_eq!(fallback.0.load(Ordering::Relaxed), 1);
 
-        let mut cpu = QwenDenseCpu::open(&gguf, &config).unwrap();
+        let mut cpu = QwenDenseCpu::open_reference(&gguf, &config).unwrap();
         let mut substituted = QwenDenseCpu::open_with_kernel(&gguf, &config, requested).unwrap();
         let prompts = [11, 353, 1007];
         let cpu_logits = cpu.prefill_transaction(&prompts).unwrap();
@@ -796,18 +848,18 @@ fn recurrent_proposals_validate_both_outputs_and_preserve_nonzero_root() {
         let dir = common::workspace_path("target/models").join(name);
         let model =
             LoadedQwenModel::open(&dir.join("model.gguf"), &dir.join("config.json")).unwrap();
-        let mut reference = model.new_session().unwrap();
+        let mut reference = model.new_reference_session().unwrap();
         reference.prefill_transaction(&[11]).unwrap();
         let expected = reference.prefill_transaction(&[353, 17]).unwrap();
         for failure in 0..=5 {
-            let mut session = model.new_session().unwrap();
+            let mut session = model.new_reference_session().unwrap();
             session.prefill_transaction(&[11]).unwrap();
             let before = (
                 session.root_id(),
                 session.position(),
                 session.state_fingerprint(),
             );
-            let sibling = model.new_session().unwrap();
+            let sibling = model.new_reference_session().unwrap();
             let sibling_before = sibling.state_fingerprint();
             let kernel = Arc::new(Proposal {
                 failure,
@@ -904,18 +956,18 @@ fn grouped_gdn_l2_completion_failure_preserves_nonzero_root() {
         let dir = common::workspace_path("target/models").join(name);
         let model =
             LoadedQwenModel::open(&dir.join("model.gguf"), &dir.join("config.json")).unwrap();
-        let mut reference = model.new_session().unwrap();
+        let mut reference = model.new_reference_session().unwrap();
         reference.prefill_transaction(&[11]).unwrap();
         let expected = reference.prefill_transaction(&[353, 17]).unwrap();
         for fault in 0..=3 {
-            let mut session = model.new_session().unwrap();
+            let mut session = model.new_reference_session().unwrap();
             session.prefill_transaction(&[11]).unwrap();
             let before = (
                 session.root_id(),
                 session.position(),
                 session.state_fingerprint(),
             );
-            let sibling = model.new_session().unwrap();
+            let sibling = model.new_reference_session().unwrap();
             let sibling_before = sibling.state_fingerprint();
             let kernel = Arc::new(L2Completion {
                 fault,
@@ -1005,21 +1057,21 @@ fn gdn_silu_completion_failure_preserves_nonzero_root() {
         let dir = common::workspace_path("target/models").join(name);
         let model =
             LoadedQwenModel::open(&dir.join("model.gguf"), &dir.join("config.json")).unwrap();
-        let mut reference = model.new_session().unwrap();
+        let mut reference = model.new_reference_session().unwrap();
         reference.prefill_transaction(&[11]).unwrap();
         let expected = reference.prefill_transaction(&[353, 17]).unwrap();
         for (role, fault) in [".gdn_conv_silu", ".gdn_output_gate"]
             .into_iter()
             .flat_map(|role| (0..=3).map(move |fault| (role, fault)))
         {
-            let mut session = model.new_session().unwrap();
+            let mut session = model.new_reference_session().unwrap();
             session.prefill_transaction(&[11]).unwrap();
             let before = (
                 session.root_id(),
                 session.position(),
                 session.state_fingerprint(),
             );
-            let sibling = model.new_session().unwrap();
+            let sibling = model.new_reference_session().unwrap();
             let sibling_before = sibling.state_fingerprint();
             let kernel = Arc::new(SiluCompletion {
                 fault,
@@ -1126,18 +1178,18 @@ fn gdn_coefficients_completion_failure_preserves_nonzero_root() {
         let dir = common::workspace_path("target/models").join(name);
         let model =
             LoadedQwenModel::open(&dir.join("model.gguf"), &dir.join("config.json")).unwrap();
-        let mut reference = model.new_session().unwrap();
+        let mut reference = model.new_reference_session().unwrap();
         reference.prefill_transaction(&[11]).unwrap();
         let expected = reference.prefill_transaction(&[353, 17]).unwrap();
         for fault in 0..=8 {
-            let mut session = model.new_session().unwrap();
+            let mut session = model.new_reference_session().unwrap();
             session.prefill_transaction(&[11]).unwrap();
             let before = (
                 session.root_id(),
                 session.position(),
                 session.state_fingerprint(),
             );
-            let sibling = model.new_session().unwrap();
+            let sibling = model.new_reference_session().unwrap();
             let sibling_before = sibling.state_fingerprint();
             let kernel = Arc::new(CoefficientCompletion {
                 fault,
@@ -1236,18 +1288,18 @@ fn rope_kv_proposal_failures_preserve_committed_nonzero_prefix() {
         let dir = common::workspace_path("target/models").join(name);
         let model =
             LoadedQwenModel::open(&dir.join("model.gguf"), &dir.join("config.json")).unwrap();
-        let mut reference = model.new_session().unwrap();
+        let mut reference = model.new_reference_session().unwrap();
         reference.prefill_transaction(&[11]).unwrap();
         let expected = reference.prefill_transaction(&[353, 17]).unwrap();
         for fault in 0..=8 {
-            let mut session = model.new_session().unwrap();
+            let mut session = model.new_reference_session().unwrap();
             session.prefill_transaction(&[11]).unwrap();
             let before = (
                 session.root_id(),
                 session.position(),
                 session.state_fingerprint(),
             );
-            let sibling = model.new_session().unwrap();
+            let sibling = model.new_reference_session().unwrap();
             let sibling_before = sibling.state_fingerprint();
             let kernel = Arc::new(Proposal {
                 fault,
@@ -1340,18 +1392,18 @@ fn attention_qk_failures_preserve_committed_prefix_after_tentative_token() {
         let dir = common::workspace_path("target/models").join(name);
         let model =
             LoadedQwenModel::open(&dir.join("model.gguf"), &dir.join("config.json")).unwrap();
-        let mut reference = model.new_session().unwrap();
+        let mut reference = model.new_reference_session().unwrap();
         reference.prefill_transaction(&[11]).unwrap();
         let expected = reference.prefill_transaction(&[353, 17]).unwrap();
         for fault in 0..=6 {
-            let mut session = model.new_session().unwrap();
+            let mut session = model.new_reference_session().unwrap();
             session.prefill_transaction(&[11]).unwrap();
             let before = (
                 session.root_id(),
                 session.position(),
                 session.state_fingerprint(),
             );
-            let sibling = model.new_session().unwrap();
+            let sibling = model.new_reference_session().unwrap();
             let sibling_before = sibling.state_fingerprint();
             let kernel = Arc::new(Proposal {
                 fault,
@@ -1461,18 +1513,18 @@ fn attention_softmax_failures_preserve_nonzero_root_after_tentative_token() {
         let dir = common::workspace_path("target/models").join(name);
         let model =
             LoadedQwenModel::open(&dir.join("model.gguf"), &dir.join("config.json")).unwrap();
-        let mut reference = model.new_session().unwrap();
+        let mut reference = model.new_reference_session().unwrap();
         reference.prefill_transaction(&[11]).unwrap();
         let expected = reference.prefill_transaction(&[353, 17]).unwrap();
         for fault in 0..=11 {
-            let mut session = model.new_session().unwrap();
+            let mut session = model.new_reference_session().unwrap();
             session.prefill_transaction(&[11]).unwrap();
             let before = (
                 session.root_id(),
                 session.position(),
                 session.state_fingerprint(),
             );
-            let sibling = model.new_session().unwrap();
+            let sibling = model.new_reference_session().unwrap();
             let sibling_before = sibling.state_fingerprint();
             let kernel = Arc::new(Proposal {
                 fault,
@@ -1559,18 +1611,18 @@ fn attention_value_failures_preserve_nonzero_root_after_tentative_token() {
         let dir = common::workspace_path("target/models").join(name);
         let model =
             LoadedQwenModel::open(&dir.join("model.gguf"), &dir.join("config.json")).unwrap();
-        let mut reference = model.new_session().unwrap();
+        let mut reference = model.new_reference_session().unwrap();
         reference.prefill_transaction(&[11]).unwrap();
         let expected = reference.prefill_transaction(&[353, 17]).unwrap();
         for fault in 0..=5 {
-            let mut session = model.new_session().unwrap();
+            let mut session = model.new_reference_session().unwrap();
             session.prefill_transaction(&[11]).unwrap();
             let before = (
                 session.root_id(),
                 session.position(),
                 session.state_fingerprint(),
             );
-            let sibling = model.new_session().unwrap();
+            let sibling = model.new_reference_session().unwrap();
             let sibling_before = sibling.state_fingerprint();
             let kernel = Arc::new(Proposal {
                 fault,
@@ -1682,19 +1734,19 @@ fn remaining_operator_proposals_preserve_nonzero_root_on_failure() {
         let dir = common::workspace_path("target/models").join(name);
         let model =
             LoadedQwenModel::open(&dir.join("model.gguf"), &dir.join("config.json")).unwrap();
-        let mut reference = model.new_session().unwrap();
+        let mut reference = model.new_reference_session().unwrap();
         reference.prefill_transaction(&[11]).unwrap();
         let expected = reference.prefill_transaction(&[353, 17]).unwrap();
         for kind in 0..4 {
             for fault in 0..4 {
-                let mut session = model.new_session().unwrap();
+                let mut session = model.new_reference_session().unwrap();
                 session.prefill_transaction(&[11]).unwrap();
                 let before = (
                     session.root_id(),
                     session.position(),
                     session.state_fingerprint(),
                 );
-                let sibling = model.new_session().unwrap();
+                let sibling = model.new_reference_session().unwrap();
                 let sibling_before = sibling.state_fingerprint();
                 let kernel = Arc::new(Proposal {
                     kind,

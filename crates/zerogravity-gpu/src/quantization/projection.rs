@@ -541,7 +541,7 @@ mod tests {
         let gguf = source.join("model.gguf");
         let config = source.join("config.json");
         let tokens = [11u32];
-        let mut cpu = QwenDenseCpu::open(&gguf, &config).unwrap();
+        let mut cpu = QwenDenseCpu::open_reference(&gguf, &config).unwrap();
         let baseline = cpu.prefill_transaction(&tokens).unwrap();
         let expected_root = cpu.state_fingerprint();
         for name in [

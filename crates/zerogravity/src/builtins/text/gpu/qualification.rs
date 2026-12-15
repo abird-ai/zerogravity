@@ -377,7 +377,7 @@ struct Reference {
 impl Reference {
     fn new(fixture: &Fixture, lane: &Row) -> Self {
         assert_eq!(lane.cursor, lane.prompt.len());
-        let mut cpu = QwenDenseCpu::from_shared(Arc::clone(&fixture.source)).unwrap();
+        let mut cpu = fixture.source.new_reference_session().unwrap();
         let selected = best(&cpu.prefill_transaction(&lane.prompt).unwrap());
         let mut gpu = block_on(fixture.model.resident().unwrap().session()).unwrap();
         let read = block_on(gpu.forward_greedy(&lane.prompt)).unwrap();
@@ -705,7 +705,7 @@ fn find_source_eos(fixture: &Fixture) -> Option<String> {
     ];
     for input in prefixes {
         let tokens = fixture.model.tokenizer.prompt_tokens(input, false).unwrap();
-        let mut cpu = QwenDenseCpu::from_shared(Arc::clone(&fixture.source)).unwrap();
+        let mut cpu = fixture.source.new_reference_session().unwrap();
         let mut logits = cpu.prefill_transaction(&tokens).unwrap();
         for _ in 0..8 {
             let id = best(&logits).0;

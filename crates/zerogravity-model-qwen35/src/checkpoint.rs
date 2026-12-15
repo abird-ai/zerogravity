@@ -23,7 +23,7 @@ pub use committed::{CommittedCheckpointCompatibility, CommittedCheckpointMetadat
 #[cfg(feature = "cpu")]
 impl QwenDenseCpu {
     fn require_checkpoint_arithmetic(&self) -> Result<()> {
-        if self.softplus != GgufSoftplus::ReferenceV1 {
+        if self.arithmetic != GgufArithmetic::Vector(GgufSoftplus::ReferenceV1) {
             return Err(Error::Unsupported(
                 "checkpoint requires reference-v1 GDN arithmetic".into(),
             ));
@@ -588,9 +588,16 @@ mod tests {
             let model =
                 LoadedQwenModel::open(&folder.join("model.gguf"), &folder.join("config.json"))
                     .unwrap();
-            let mut original = model.new_session().unwrap();
+            let mut original = model.new_reference_session().unwrap();
             original.prefill_chunk_without_logits(&[11, 353]).unwrap();
             let checkpoint = original.checkpoint().unwrap();
+            let mut default = model.new_session().unwrap();
+            assert!(matches!(
+                default.restore_checkpoint(&checkpoint),
+                Err(Error::Unsupported(_))
+            ));
+            assert!(matches!(default.checkpoint(), Err(Error::Unsupported(_))));
+            assert_eq!(default.position(), 0);
             let mut log1p = model
                 .new_session_with_softplus(GgufSoftplus::Log1p)
                 .unwrap();
@@ -625,7 +632,7 @@ mod tests {
             let loaded = model
                 .load_checkpoint(&path, [0x32; 32], [0x58; 32])
                 .unwrap();
-            let mut sibling = model.new_session().unwrap();
+            let mut sibling = model.new_reference_session().unwrap();
             let (_, stale) = sibling.next_logits(17).unwrap();
             sibling.restore_checkpoint(&loaded).unwrap();
             assert!(sibling.commit(stale).is_err());

@@ -44,10 +44,10 @@ and **120/120** free greedy IDs identical. Same-input GGML rows exact
 across all ten. Rust replay/rollback/restore passed, including all 42
 final domains. No cross-engine state or longer-context claim.
 
-No change to `new_session()`, CLI defaults, external GDN kernels or
-checkpoint identity. Log1p computes coefficients on CPU and refuses
-reference-only checkpoints. The original 0.8B/2B release checkpoint
-test passed, including rejection across schedules.
+This initial experiment left defaults unchanged. See the later
+[CPU default](#ggml-cpu-default). Vector Log1p computes coefficients
+on CPU and refuses reference-only checkpoints. The original 0.8B/2B
+release checkpoint test passed, including rejection across schedules.
 
 ## CPU GGUF input reuse
 
@@ -508,6 +508,45 @@ alone. Compare to Rust Log1p:
   Select by logical microbatch, not a physical tile or test length.
   Preserve serial math, including single-token decode, and never
   import a ReferenceV1 checkpoint under a different schedule.
+
+## GGML CPU default
+
+15 Dec, L5. Same [four-thread direct protocol](#cpu-foundation-sweep),
+original Unsloth Qwen3.5 0.8B files and prompt bytes. Fresh
+`LoadedQwenModel::new_session()` vs unmodified llama.cpp 1.1.1 Haswell:
+F32 KV, no flash attention or weight repacking, default tiled dispatch,
+512-token microbatches. No callback, forced IDs or post-divergence
+comparison. Exact prompt IDs, greedy decisions and every FP32 logit.
+
+| Input IDs | Original | Exact vectors / decisions | Visible IDs | Stop |
+|---:|---|---:|---:|---|
+| 1,029 | Q4_K_M | 128/128 | 128 | length |
+| 1,029 | Q8_0 | 80/80 | 79 | 248046 |
+| 2,053 | Q4_K_M | 96/96 | 95 | 248046 |
+| 2,053 | Q8_0 | 128/128 | 128 | length |
+
+- **432/432 decisions, 107,274,240/107,274,240 logit words**.
+  This supersedes the [four failures](#assembled-cpu-correctness)
+  for these inputs only. No cross-engine state, serving, device,
+  other-format, quality or performance parity claim.
+- `GgufArithmetic::Ggml`: Log1p GDN. `GgmlBatch` selects eight FMA
+  lanes for multi-row PV (32 for vector), and from eight rows,
+  integer sums per 256 weights for Q4_K/Q5_K/Q6_K. Round weight
+  scaling, fuse minimum correction where present, then FMA the
+  activation scale in block order. Last-layer FFN follows the
+  single output crop. Readout and single-token decode stay vector.
+- Scheduler slices carry prompt offset and total through
+  `prefill_prompt_chunk`. Physical slabs (at most 32 rows), four-input
+  groups, single-row tails and traces retain the logical reduction.
+  Independent submissions can differ, as in GGML.
+- `new_reference_session()` / `open_reference()` retain ReferenceV1
+  vector math, external provider controls and checkpoint identity.
+  The GGML default and explicit vector Log1p support local snapshots,
+  not reference checkpoint I/O. No persisted state migration.
+- Strict CPU/model Clippy and 332 selected release tests passed.
+  Includes both real 0.8B/2B models: whole vs split and traced 33-token
+  prompts, invalid suffix rollback and replay, provider fault handling,
+  portable and committed checkpoint continuation and profile refusal.
 
 ## ReferenceV1 control and speed
 

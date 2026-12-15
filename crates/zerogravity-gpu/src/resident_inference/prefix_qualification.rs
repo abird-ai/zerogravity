@@ -107,7 +107,7 @@ async fn qualify_prefix(name: &str, count: usize) -> Result<()> {
     let mut single = Vec::new();
     let mut cpu = Vec::new();
     for row in 0..count {
-        let mut reference = QwenDenseCpu::from_shared(Arc::clone(&source))?;
+        let mut reference = source.new_reference_session()?;
         let mut b1 = model.session().await?;
         let mut native = model.session().await?;
         // Real independent GPU prefixes, including unequal frontiers; no import.
@@ -353,7 +353,7 @@ async fn qualify_prefix_pressure(name: &str) -> Result<()> {
     for _ in 0..8 {
         sessions.push(model.session().await?);
         single.push(model.session().await?);
-        cpu.push(QwenDenseCpu::from_shared(Arc::clone(&source))?);
+        cpu.push(source.new_reference_session()?);
     }
     let (need4, need8) = {
         let workspace = model.workspace.lock().await;
@@ -453,7 +453,7 @@ async fn qualify_prefix_abort(name: &str) -> Result<()> {
     let (source, model, _) = load(name).await?;
     let mut sessions = Vec::new();
     for history in [[11, 353], [17, 42]] {
-        let mut cpu = QwenDenseCpu::from_shared(Arc::clone(&source))?;
+        let mut cpu = source.new_reference_session()?;
         let mut session = model.session().await?;
         exact(
             &cpu.prefill_transaction(&history)?,

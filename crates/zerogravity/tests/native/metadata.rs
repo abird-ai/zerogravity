@@ -107,7 +107,7 @@ async fn rich_host_minimal_reader() -> Result<(), Box<dyn std::error::Error>> {
         resource,
         owner: ResourceOwner::new("native-metadata", "checkpoint")?,
     };
-    let mut session = gguf.new_session()?;
+    let mut session = gguf.new_reference_session()?;
     session.prefill_chunk_without_logits(&[11, 353])?;
     let path = fixture.root.join("committed.zg");
     session.save_committed_checkpoint(&path, &admission)?;

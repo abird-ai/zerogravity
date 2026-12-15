@@ -56,6 +56,30 @@ pub trait TextTokenizer: Send + Sync {
 pub trait TextSession: Send {
     fn prefill_chunk_without_logits(&mut self, tokens: &[u32]) -> Result<()>;
     fn prefill_transaction(&mut self, tokens: &[u32]) -> Result<Vec<f32>>;
+    /// One scheduling quantum, with the logical prompt extent for models
+    /// whose reduction depends on its shape. Only the last returns logits.
+    fn prefill_prompt_chunk(
+        &mut self,
+        tokens: &[u32],
+        offset: usize,
+        total: usize,
+    ) -> Result<Vec<f32>> {
+        if tokens.is_empty()
+            || offset
+                .checked_add(tokens.len())
+                .is_none_or(|end| end > total)
+        {
+            return Err(crate::Error::Malformed(
+                "invalid prefill prompt extent".into(),
+            ));
+        }
+        if offset + tokens.len() == total {
+            self.prefill_transaction(tokens)
+        } else {
+            self.prefill_chunk_without_logits(tokens)?;
+            Ok(Vec::new())
+        }
+    }
     fn forward(&mut self, token: u32) -> Result<Vec<f32>>;
 }
 

@@ -10,7 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use zerogravity::qwen35::{LoadedQwenModel, QwenDenseCpu};
+use zerogravity::qwen35::LoadedQwenModel;
 use zerogravity::tokenize::QwenTokenizer;
 
 type Proof<T> = Result<T, String>;
@@ -415,7 +415,7 @@ impl Oracle {
         let tokens = tokenizer
             .prompt_tokens(prompt, false)
             .map_err(|e| e.to_string())?;
-        let mut cpu = QwenDenseCpu::from_shared(Arc::clone(source)).map_err(|e| e.to_string())?;
+        let mut cpu = source.new_reference_session().map_err(|e| e.to_string())?;
         let mut logits = cpu
             .prefill_transaction(&tokens)
             .map_err(|e| e.to_string())?;

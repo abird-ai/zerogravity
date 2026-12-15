@@ -373,7 +373,7 @@ async fn qualify(name: &str) -> Result<()> {
         selected: Vec::with_capacity(8),
     };
     for input in SEEDS {
-        let mut cpu = QwenDenseCpu::from_shared(Arc::clone(&source))?;
+        let mut cpu = source.new_reference_session()?;
         let logits = cpu.prefill_transaction(&[input])?;
         let expected = selected(&logits);
         let mut single = model.session().await?;

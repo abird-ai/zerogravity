@@ -139,7 +139,7 @@ fn step(args: &[String]) -> Result<()> {
             "final CPU context result already exists; step must not overwrite it".into(),
         ));
     }
-    let mut model_runner = QwenDenseCpu::open(&model, &config)?;
+    let mut model_runner = QwenDenseCpu::open_reference(&model, &config)?;
     if snapshot.exists() {
         model_runner.restore_cpu_checkpoint(&snapshot, model_digest, ids_digest)?;
     }
@@ -200,7 +200,7 @@ fn trace(args: &[String]) -> Result<()> {
         ));
     }
     let ids = tokens_from_file(Path::new(&args[4]))?;
-    let mut model = QwenDenseCpu::open(Path::new(&args[2]), Path::new(&args[3]))?;
+    let mut model = QwenDenseCpu::open_reference(Path::new(&args[2]), Path::new(&args[3]))?;
     model.restore_cpu_checkpoint(Path::new(&args[5]), digest(&args[7])?, digest(&args[8])?)?;
     let position = model.position();
     if position >= ids.len() {

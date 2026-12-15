@@ -875,12 +875,12 @@ fn physical_hip_gguf_packed_prompt() -> Result<()> {
 
 #[cfg(all(test, feature = "hip", target_os = "linux"))]
 fn hip_gguf_state(capacity: usize) -> Result<()> {
-    use zerogravity_model_qwen35::{LoadedQwenModel, QwenDenseCpu};
+    use zerogravity_model_qwen35::LoadedQwenModel;
 
     assert!(!cfg!(debug_assertions), "release-only physical comparison");
     let path = std::path::PathBuf::from(std::env::var_os("ZEROGRAVITY_TEST_GGUF").unwrap());
     let source = LoadedQwenModel::open(&path, &path.with_file_name("config.json"))?;
-    let mut cpu = QwenDenseCpu::from_shared(source.clone())?;
+    let mut cpu = source.new_reference_session()?;
     let plan = source.forward_plan(capacity, true, true)?;
     #[cfg(feature = "hip-source")]
     let base = ResidentProgram::preflight(source.as_ref(), &plan)?;

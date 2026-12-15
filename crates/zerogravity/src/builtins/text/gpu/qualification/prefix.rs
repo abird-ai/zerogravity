@@ -10,7 +10,7 @@ struct PrefixOracle {
 impl PrefixOracle {
     fn new(fixture: &Fixture) -> Self {
         Self {
-            cpu: QwenDenseCpu::from_shared(Arc::clone(&fixture.source)).unwrap(),
+            cpu: fixture.source.new_reference_session().unwrap(),
             gpu: block_on(fixture.model.resident().unwrap().session()).unwrap(),
             consumed: 0,
             packet: None,
@@ -282,7 +282,7 @@ fn cancel_after_prefix_ready(fixture: &Fixture) {
     );
     assert_eq!(survivor.cursor, 1);
     assert_eq!(left_root.frontier(), 0);
-    let empty = QwenDenseCpu::from_shared(Arc::clone(&fixture.source)).unwrap();
+    let empty = fixture.source.new_reference_session().unwrap();
     same_domains(
         &empty.snapshot().domain_values(),
         &block_on(left_saved.read_domains()).unwrap(),

@@ -74,7 +74,7 @@ fn committed_cpu_checkpoint_restores_exact_continuation_and_retains_import_charg
     };
     for name in ["qwen35-0.8b", "qwen35-2b"] {
         let source = open(name);
-        let mut original = source.new_session().unwrap();
+        let mut original = source.new_reference_session().unwrap();
         original.prefill_chunk_without_logits(&[11, 353]).unwrap();
         let committed = original.state_fingerprint();
         // This uncommitted candidate must not enter the persisted state.
@@ -84,7 +84,14 @@ fn committed_cpu_checkpoint_restores_exact_continuation_and_retains_import_charg
         assert_eq!(original.state_fingerprint(), committed);
         let reloaded = open(name);
         assert_ne!(source.source_identity(), reloaded.source_identity());
-        let mut receiving = reloaded.new_session().unwrap();
+        let mut default = reloaded.new_session().unwrap();
+        assert!(matches!(
+            default.restore_committed_checkpoint(&path, &host),
+            Err(Error::Unsupported(_))
+        ));
+        assert_eq!(default.position(), 0);
+        assert_eq!(reserved(&host), 0);
+        let mut receiving = reloaded.new_reference_session().unwrap();
         let (_, stale) = receiving.next_logits(17).unwrap();
         let before = receiving.state_fingerprint();
         // Retained source-envelope/integrity facts carry no numerical restore grant.
@@ -236,7 +243,7 @@ fn committed_cpu_checkpoint_restores_exact_continuation_and_retains_import_charg
             );
             assert!(checkpoints.import_cpu(&foreign, &path, &host).is_err());
             assert_eq!(checkpoints.list().unwrap().len(), 1);
-            let mut other = foreign.new_session().unwrap();
+            let mut other = foreign.new_reference_session().unwrap();
             assert!(matches!(
                 other.restore_committed_checkpoint(&path, &host),
                 Err(Error::State(_))
