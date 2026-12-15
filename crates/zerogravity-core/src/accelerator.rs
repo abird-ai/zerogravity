@@ -330,15 +330,13 @@ impl AttentionQkRegion<'_> {
             || self.kv_heads == 0
             || !self.query_heads.is_multiple_of(self.kv_heads)
             || self.query_heads.checked_mul(self.head_width) != Some(self.query.len())
-            || self.kv_heads.checked_mul(self.head_width).is_none()
             || self.keys.is_empty()
             || self.query_heads.checked_mul(self.keys.len()).is_none()
             || !self.scale.is_finite()
             || self.scale <= 0.0
-            || !self.query.iter().all(|x| x.is_finite())
+            || !all_finite_f32(self.query)
             || self.keys.iter().any(|k| {
-                self.kv_heads.checked_mul(self.head_width) != Some(k.len())
-                    || !k.iter().all(|x| x.is_finite())
+                self.kv_heads.checked_mul(self.head_width) != Some(k.len()) || !all_finite_f32(k)
             })
         {
             return Err(Error::Malformed(
@@ -346,6 +344,19 @@ impl AttentionQkRegion<'_> {
             ));
         }
         Ok(())
+    }
+
+    /// Synchronous computation over one immutable read set. Validate every
+    /// slab before use, then just the proposal; external completions still
+    /// validate both via `AttentionQkCompleted::validate`.
+    pub fn compute(
+        self,
+        f: impl FnOnce(Self) -> AttentionQkCompleted,
+    ) -> Result<AttentionQkCompleted> {
+        self.validate()?;
+        let ready = f(self);
+        ready.validate_output(self)?;
+        Ok(ready)
     }
 }
 #[derive(Debug)]
@@ -357,6 +368,10 @@ pub struct AttentionQkCompleted {
 impl AttentionQkCompleted {
     pub fn validate(&self, region: AttentionQkRegion<'_>) -> Result<()> {
         region.validate()?;
+        self.validate_output(region)
+    }
+
+    fn validate_output(&self, region: AttentionQkRegion<'_>) -> Result<()> {
         let n = region.query_heads * region.keys.len();
         if self.dots.len() != n
             || self.scores.len() != n
@@ -393,7 +408,7 @@ impl AttentionSoftmaxRegion<'_> {
         if self.heads == 0
             || self.width == 0
             || self.heads.checked_mul(self.width) != Some(self.scores.len())
-            || !self.scores.iter().all(|x| x.is_finite())
+            || !all_finite_f32(self.scores)
         {
             return Err(Error::Malformed(
                 "invalid source attention softmax region".into(),
@@ -500,8 +515,21 @@ impl AttentionValueRegion<'_> {
         }
         Ok(())
     }
+
+    /// As for QK, immutable value slabs need only one scan per local call.
+    pub fn compute(self, f: impl FnOnce(Self) -> Vec<f32>) -> Result<Vec<f32>> {
+        self.validate()?;
+        let output = f(self);
+        self.validate_output(&output)?;
+        Ok(output)
+    }
+
     pub fn validate_completed(self, values: &[f32]) -> Result<()> {
         self.validate()?;
+        self.validate_output(values)
+    }
+
+    fn validate_output(self, values: &[f32]) -> Result<()> {
         if values.len() != self.query_heads * self.head_width || !all_finite_f32(values) {
             return Err(Error::State(
                 "incomplete/nonfinite source attention value proposal".into(),
@@ -530,7 +558,8 @@ impl BinaryRegion<'_> {
     pub fn validate(self) -> Result<()> {
         if self.left.is_empty()
             || self.left.len() != self.right.len()
-            || self.left.iter().chain(self.right).any(|x| !x.is_finite())
+            || !all_finite_f32(self.left)
+            || !all_finite_f32(self.right)
         {
             return Err(Error::Malformed("invalid source binary region".into()));
         }
@@ -538,7 +567,7 @@ impl BinaryRegion<'_> {
     }
     pub fn validate_completed(self, values: &[f32]) -> Result<()> {
         self.validate()?;
-        if values.len() != self.left.len() || values.iter().any(|x| !x.is_finite()) {
+        if values.len() != self.left.len() || !all_finite_f32(values) {
             return Err(Error::State(
                 "incomplete/nonfinite source binary proposal".into(),
             ));
@@ -654,10 +683,10 @@ pub struct SiluRegion<'a> {
 impl SiluRegion<'_> {
     pub fn validate(self) -> Result<()> {
         if self.input.is_empty()
-            || !self.input.iter().all(|x| x.is_finite())
+            || !all_finite_f32(self.input)
             || self
                 .multiplier
-                .is_some_and(|m| m.len() != self.input.len() || !m.iter().all(|x| x.is_finite()))
+                .is_some_and(|m| m.len() != self.input.len() || !all_finite_f32(m))
         {
             return Err(Error::Malformed("invalid source SiLU inputs".into()));
         }
@@ -1021,7 +1050,14 @@ mod attention_tests {
             scale: 0.5,
         };
         r.validate().unwrap();
+        let mut invalid = keys[0].to_vec();
+        invalid[31] = f32::INFINITY;
+        let invalid = [Arc::clone(&keys[0]), invalid.into()];
         for bad in [
+            AttentionQkRegion {
+                keys: &invalid,
+                ..r
+            },
             AttentionQkRegion { keys: &[], ..r },
             AttentionQkRegion {
                 head_width: usize::MAX,
@@ -1033,7 +1069,7 @@ mod attention_tests {
                 ..r
             },
         ] {
-            assert!(bad.validate().is_err());
+            assert!(bad.compute(|_| unreachable!()).is_err());
         }
         let mut ready = AttentionQkCompleted {
             dots: vec![-0.0, 2.0],
@@ -1048,5 +1084,6 @@ mod attention_tests {
         ready.scores[1] = 1.0;
         ready.dots.pop();
         assert!(ready.validate(r).is_err());
+        assert!(r.compute(|_| ready).is_err());
     }
 }

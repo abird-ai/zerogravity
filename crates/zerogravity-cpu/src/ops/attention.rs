@@ -1,18 +1,102 @@
-//! GGML-order FP32 attention on immutable value slabs (provenance in source_f32).
+//! GGML-order FP32 attention on immutable KV slabs (provenance in source_f32).
 
 use super::source_f32;
-use crate::{Result, accelerator::AttentionValueRegion};
+use crate::{
+    Result,
+    accelerator::{
+        AttentionQkCompleted, AttentionQkRegion, AttentionSoftmaxCompleted, AttentionSoftmaxRegion,
+        AttentionValueRegion,
+    },
+};
+
+/// Source dot tree and separately rounded scale, in head-major order.
+pub fn source_attention_qk(region: AttentionQkRegion<'_>) -> Result<AttentionQkCompleted> {
+    region.compute(|r| {
+        #[cfg(target_arch = "x86_64")]
+        if r.head_width >= 32 && source_f32::avx2_available() {
+            // SAFETY: checked AVX2, FMA and this thread's FP controls once.
+            return unsafe { qk_avx2(r) };
+        }
+        qk(r, source_f32::dot)
+    })
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn qk_avx2(r: AttentionQkRegion<'_>) -> AttentionQkCompleted {
+    qk(r, |q, k| source_f32::dot_avx2(q, k))
+}
+
+#[inline(always)]
+fn qk(r: AttentionQkRegion<'_>, dot: impl Fn(&[f32], &[f32]) -> f32) -> AttentionQkCompleted {
+    let mut dots = vec![0.; r.query_heads * r.keys.len()];
+    let group = r.query_heads / r.kv_heads;
+    // Like GGML mul_mat: reuse a short block of weight rows across columns.
+    // Here the rows are the visible keys, the columns their sibling queries.
+    for (head, queries) in r.query.chunks_exact(group * r.head_width).enumerate() {
+        let start = head * r.head_width;
+        let output = &mut dots[head * group * r.keys.len()..];
+        for (block, keys) in r.keys.chunks(16).enumerate() {
+            for (q, out) in queries
+                .chunks_exact(r.head_width)
+                .zip(output.chunks_exact_mut(r.keys.len()))
+            {
+                for (dst, key) in out[block * 16..].iter_mut().zip(keys) {
+                    *dst = dot(q, &key[start..start + r.head_width]);
+                }
+            }
+        }
+    }
+    let scores = dots.iter().map(|x| x * r.scale).collect();
+    AttentionQkCompleted { dots, scores }
+}
+
+/// Original source padded softmax, returning complete auditable intermediates.
+pub fn source_attention_softmax(
+    r: AttentionSoftmaxRegion<'_>,
+) -> Result<AttentionSoftmaxCompleted> {
+    r.validate()?;
+    let mut ready = AttentionSoftmaxCompleted {
+        exponentials: Vec::with_capacity(r.scores.len()),
+        probabilities: Vec::with_capacity(r.scores.len()),
+        sums: Vec::with_capacity(r.heads),
+        reciprocals: Vec::with_capacity(r.heads),
+        inverse: Vec::with_capacity(r.heads),
+    };
+    for row in r.scores.chunks_exact(r.width) {
+        let begin = ready.exponentials.len();
+        let sum = super::ggml_source_exp_sum::<true>(row, &mut ready.exponentials);
+        let reciprocal = 1.0f64 / sum;
+        let inv = reciprocal as f32;
+        ready.sums.push(sum);
+        ready.reciprocals.push(reciprocal);
+        ready.inverse.push(inv);
+        ready
+            .probabilities
+            .extend(ready.exponentials[begin..].iter().map(|e| e * inv));
+    }
+    ready.validate(r)?;
+    Ok(ready)
+}
 
 /// Multiply each query head's probabilities by its grouped value head.
 /// Slabs and probabilities must be in the same order, dense or selected.
 pub fn source_attention_value(region: AttentionValueRegion<'_>) -> Result<Vec<f32>> {
-    region.validate()?;
-    #[cfg(target_arch = "x86_64")]
-    if region.head_width >= 16 && source_f32::avx2_available() {
-        // SAFETY: checked AVX2, FMA and the thread's FP controls.
-        return unsafe { values_avx2(region) };
-    }
-    values(region, scalar)
+    region.compute(|r| {
+        #[cfg(target_arch = "x86_64")]
+        if r.head_width >= 16 && source_f32::avx2_available() {
+            // SAFETY: checked AVX2, FMA and the thread's FP controls.
+            // Read more of each slab per visit, keeping the 32 sums in L1.
+            return unsafe {
+                if r.head_width >= 64 && r.head_width % 64 < 16 {
+                    values_avx2::<64>(r)
+                } else {
+                    values_avx2::<16>(r)
+                }
+            };
+        }
+        values(r, scalar)
+    })
 }
 
 #[inline]
@@ -22,16 +106,20 @@ fn scalar(sum: &mut [f32; 1], value: &[f32; 1], probability: f32) {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
-fn values_avx2(region: AttentionValueRegion<'_>) -> Result<Vec<f32>> {
+fn values_avx2<const C: usize>(region: AttentionValueRegion<'_>) -> Vec<f32> {
     use std::arch::x86_64::*;
-    // Two contiguous vectors per slab. LLVM otherwise emits scalar FMAs.
-    values::<16>(region, |sums, row, probability| {
+    values::<C>(region, |sums, row, probability| {
         let weight = _mm256_set1_ps(probability);
-        for i in [0, 8] {
-            // SAFETY: both arrays contain 16 words and the loads/stores are unaligned.
+        for (sum, x) in sums
+            .as_chunks_mut::<8>()
+            .0
+            .iter_mut()
+            .zip(row.as_chunks::<8>().0)
+        {
+            // SAFETY: both chunks contain 8 words; loads/stores are unaligned.
             unsafe {
-                let dst = sums.as_mut_ptr().add(i);
-                let x = _mm256_loadu_ps(row.as_ptr().add(i));
+                let dst = sum.as_mut_ptr();
+                let x = _mm256_loadu_ps(x.as_ptr());
                 let y = _mm256_fmadd_ps(x, weight, _mm256_loadu_ps(dst));
                 _mm256_storeu_ps(dst, y);
             }
@@ -43,7 +131,7 @@ fn values_avx2(region: AttentionValueRegion<'_>) -> Result<Vec<f32>> {
 fn values<const C: usize>(
     r: AttentionValueRegion<'_>,
     update: impl Fn(&mut [f32; C], &[f32; C], f32),
-) -> Result<Vec<f32>> {
+) -> Vec<f32> {
     let mut output = vec![0.0; r.query_heads * r.head_width];
     let group = r.query_heads / r.kv_heads;
     let weights = r.probabilities.chunks_exact(r.values.len());
@@ -63,8 +151,7 @@ fn values<const C: usize>(
             start += 1;
         }
     }
-    r.validate_completed(&output)?;
-    Ok(output)
+    output
 }
 
 // Vectorize across contiguous channels, not across the token reduction.
@@ -94,7 +181,7 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn grouped_values_match_scalar_across_channel_and_padding_tails() {
+    fn grouped_attention_matches_scalar_across_block_and_padding_tails() {
         // Two KV heads, two queries each. Include a scalar channel after 256.
         const WIDTH: usize = 257;
         let slabs: Vec<Arc<[f32]>> = (0..257)
@@ -106,6 +193,25 @@ mod tests {
                 row.into()
             })
             .collect();
+        let query = [slabs[0].as_ref(), slabs[1].as_ref()].concat();
+        let qk = source_attention_qk(AttentionQkRegion {
+            source_identity: SourceIdentity::unbound(),
+            operation: "grouped QK",
+            query: &query,
+            keys: &slabs,
+            head_width: WIDTH,
+            query_heads: 4,
+            kv_heads: 2,
+            scale: 0.125,
+        })
+        .unwrap();
+        for (h, q) in query.chunks_exact(WIDTH).enumerate() {
+            let start = h / 2 * WIDTH;
+            for (t, key) in slabs.iter().enumerate() {
+                let expected = source_f32::dot(q, &key[start..start + WIDTH]);
+                assert_eq!(qk.dots[h * slabs.len() + t].to_bits(), expected.to_bits());
+            }
+        }
         for (tokens, padded) in [(32, 32), (32, 256), (257, 288)] {
             let probabilities: Vec<_> = (0..4 * tokens)
                 .map(|i| (1 + i % 11) as f32 / (tokens * 6) as f32)
@@ -121,7 +227,7 @@ mod tests {
                 padded_tokens: padded,
             };
             let actual = source_attention_value(r).unwrap();
-            let expected = values(r, scalar).unwrap();
+            let expected = values(r, scalar);
             assert!(
                 actual
                     .iter()
