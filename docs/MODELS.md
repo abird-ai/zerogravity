@@ -1,6 +1,7 @@
 # Models
 
 [Text generation](#text-generation) · [Previews](#previews-and-diagnostics) ·
+[Qwen4](#qwen4-35b-a3b) · [Dynamic FP8](#dynamic-fp8) ·
 [Model roadmap](#model-roadmap) · [Audio](#audio) · [Image generation](#image-generation)
 
 **●** `run` + `serve` · **◑** `serve` only · **○** Smoke test only ·
@@ -45,22 +46,11 @@ does not enable the public route. Only text input and output are supported.
 - **CPU:** put the matching `config.json` and `tokenizer.json` beside the file.
   The [Unsloth files][files] (Q4_K_M: 533 MB, Q8_0: 812 MB) use the
   [original Qwen3.5 0.8B][q08] sidecars. File size is not runtime memory.
-  After [recurrence][cpu-gdn] and [attention][cpu-pv] improvements,
-  [CPU decode tuning][cpu-mv] cut median one-token forward time by
-  18–26% on Q4_K_M and 21–23% on Q8_0 in a short four-thread test.
-  That short test used the earlier ReferenceV1 arithmetic.
-  [Grouped attention][cpu-grouped] cut ReferenceV1 prefill time by
-  23–44% at 1K and 2K with identical final Rust logits and state.
-  **[The CPU default matched batched llama.cpp bit for bit][cpu-medium]**
-  on both files at both lengths: 432 greedy decisions including stops,
-  and all 107,274,240 logits. This was a direct comparison with llama.cpp
-  1.1.1 Haswell, F32 KV, no flash attention or weight repacking.
-  It checked correctness, not throughput parity.
-  On a separate 131-token prompt, [batching][cpu-batch] cut prefill
-  time by 37% for Q4_K_M and 25% for Q8_0 versus serial CPU execution.
-  [Four-token tiles][cpu-mm] cut time by 9–16% and 27–31% respectively
-  versus batched dots in a second comparison. Both preserved final
-  logits and state bit for bit.
+  [The CPU default matched batched llama.cpp bit for bit][cpu-medium]
+  on both files at 1K and 2K, with whole prompts and 31-token scheduler
+  slices: **432 greedy decisions including stops and 107,274,240 logits**.
+  Reference: llama.cpp 1.1.1 Haswell, F32 KV, no flash attention or
+  weight repacking. This checked correctness, not throughput parity.
 - **GPU:** use [`serve` with a 512-token context][serve], including output.
   [ROCm on gfx1151][packed] processes Q4_K_M and Q8_0 prompts in groups
   of 16 or eight tokens when memory permits. Smaller tails and decode
@@ -80,49 +70,131 @@ zerogravity run ./Qwen3.5-0.8B-Q4_K_M.gguf "Explain Rust ownership." --backend c
 [CPU options](CLI.md#start-and-run) · [ROCm example][serve] ·
 [Exact files and sizes][inputs]
 
+#### CPU performance on Qwen3.5 0.8B
+
+These comparisons used the earlier ReferenceV1 arithmetic. Each row
+compares two Rust implementations, not Rust against llama.cpp.
+
+| Change | Work measured | Q4_K_M time saved | Q8_0 time saved |
+|---|---|---:|---:|
+| [Grouped attention][cpu-grouped] | 1K / 2K prefill | 26–32% / 36–44% | 23–24% / 33–36% |
+| [Batching][cpu-batch] vs serial | 131-token prefill | 37% | 25% |
+| [Four-token tiles][cpu-mm] vs batched dots | 131-token prefill | 9–16% | 27–31% |
+| [Decode tuning][cpu-mv] after [recurrence][cpu-gdn] and [attention][cpu-pv] changes | Short four-thread forward, median | 18–26% | 21–23% |
+
+The changes preserved final Rust logits and state in their respective
+checks. The [earlier cross-engine timings][cpu-timing] still favored
+llama.cpp. See [kernel measurements](KERNELS.md#measurements) for
+timing boundaries and baselines.
+
 ## Previews and diagnostics
 
-These tests cover specific files or tasks, not public `run` or `serve`
-routes. Qwen4 used a private CPU integration. Its Q4 sparse and state
-checks do not cover Q8. Low-bit GGUF trials used local requantizations,
-not published checkpoints.
+The following results **do not enable public `run` or `serve`**.
+A matching output checks a specific model, input and arithmetic profile,
+not general answer quality or serving speed.
+
+### Qwen4-35B-A3B
+
+**Private CPU generation.** Each two-file [GGUF checkpoint][q4gg] used
+the [original text configuration and tokenizer][native-q4] from a
+[separately verified source][supplier]. Rust and llama.cpp 1.1.1 Haswell
+each generated a greedy continuation from the same 27-token, single-user
+high-effort prompt. Both stopped at `<|im_end|>` (248046). For each file
+pair, the two engines matched on every decision, every finite FP32 logit
+and every output byte. Q4 and Q8 produced different continuations.
+
+| Split GGUF | Decisions including stop | Matching logits | Visible tokens | Output bytes |
+|---|---:|---:|---:|---:|
+| [UD-Q4_K_XL][stop-q4] | 102 | 25,328,640 | 101 | 454 |
+| [UD-Q8_K_XL][stop-q8] | 119 | 29,550,080 | 118 | 534 |
+
+- **Q4:** [short prompts][short-q4] also checked rollback, recurrent
+  state and KV appends. The [per-layer embedding][source-q4] uses IQ4_NL,
+  not Q4_K. [Sparse decoding][sparse-q4] matched through
+  2,066 consumed tokens. A fresh 2,083-token prefill and continuation
+  matched all eight readouts through 2,090, including with
+  [grouped expert dispatch][dispatch-q4].
+- **Q8:** the per-layer embedding uses Q8_0. The streamed path used
+  [512 KiB authentication chunks][extent].
+  The Q4 tests do not establish Q8 sparse execution, internal state
+  equivalence or retained output weights.
+- **Private SDK:** [Q4 with retained output weights][retain-q4] and
+  [streamed Q8][sdk-q8] both passed pressure refusal, cancellation,
+  retry, shutdown and release under a 3 GiB host budget. The
+  [542-token Q4 prompt][batch-q4] left only 2.66 MiB at the largest
+  sampled reservation. This is not peak memory or a concurrency guarantee.
+
+No general chat, tools, vision, speculative decoding or GPU result.
+
+### Dynamic FP8
+
+**Qwen3.5 0.8B Base · [Surogate SafeTensors][fp8].** This CPU diagnostic
+quantizes activations at runtime for the checkpoint's FP8 weight matrices
+(W8A8). It is not a GGUF chat checkpoint. Rust and the [ordered PyTorch
+reference][fp8-long] chose their own next tokens. The final selection
+counts as a decision but is not fed back as an input.
+
+| Prompt tokens | Greedy decisions | Tokens consumed | Matching FP32 logits |
+|---:|---:|---:|---:|
+| 132 | 54 including EOS | 185 | 45,939,200 |
+| 1,029 | 128 at limit | 1,156 | 287,057,920 |
+
+All **332,997,120 logits** matched bit for bit, as did all 42 state
+components in each of 22 samples across the two runs. Cancellation,
+rewind and retry passed. On separate short inputs, Rust matched the
+[ordered reference][fp8-order] on 39 of 39 top choices and four-thread
+PyTorch `bmm` on 37 of 39. The latter sums products in a different order.
+
+The state size check would allow 4,639 tokens under the 128 MiB payload
+limit. Only 1,156 were exercised. The check does not reserve physical
+memory for live state, drafts or snapshots.
+
+### Other diagnostics
+
+Low-bit GGUF trials below used local requantizations, not published
+checkpoints.
 
 | Model · task | Tested on | Scope |
 |---|---|---|
-| Qwen3.5 0.8B · [split GGUF][split] | CPU | All 320 tensors matched the original Q8_0 after a local split. File reads only, no split `run` or `serve`. |
-| Qwen4 · [per-layer embedding][ple] | CPU | Integer addresses and [scaled Q4_0 and FP8 lookups][ple-scale]. [Bounded gathers][gathers-q4] on synthetic splits; IQ4_NL lookup in [Q4 execution][sparse-q4]. |
-| Qwen4 · [sparse indexer][qsa] | CPU | Grouped keys and causal masks on synthetic and [Q4 decode][sparse-q4] inputs. Exact ties can differ from PyTorch. |
-| Qwen4 · [text traversal][walk] | CPU | Three synthetic blocks: GDN, sparse attention, [residual streams and experts][streams]. All 272 logits within 1e-5 of the independent control. [Vector prefill][prompt-q4] matched serial final logits. [Logical GGML prefill][logical-q4] matched across physical tiles. Genuine Q4 results below. |
-| Qwen4 · [split dense projections][dense-q4] | CPU | Synthetic FP8 trunk and readout, scaled Q8_0 indexer and PLE: 272/272 logit words unchanged. [Dense and routed F32 controls][dots-q4] matched Haswell separately. NVFP4 dot tested separately. |
-| Qwen4 · [routed expert scales][routed-q4] | CPU | Three GGML layouts matched by expert ID. Synthetic FP8 and Q8_0 experts preserved all 272 logit words. |
-| Qwen4 · [state admission][state-q4] | CPU | Synthetic split model: reserved 8,192 or 16,387 positions, ran 17 tokens. Tested refusal, retry and release. |
-| Qwen4 · [native text protocol][native-q4] | CPU | Verified vocabulary, raw text and the published single-user high-effort prompt. [Pinned text supplier](../.agents/plans/model-acquisition/README.md#explicit-components) for split weights. No general chat or tools. |
-| Qwen4 · [greedy generation][generate-q4] | CPU | [Separate text and split weight snapshots][pair-q4] (synthetic): [resumable prefill][resume-q4], [worker handoff][worker-q4], [UTF-8 streaming][utf8-q4], both stops, cancellation and retry. [Framed Q4 release](../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#framed-release-stream): 542 prompt IDs, four selections and 17 output bytes matched. |
-| Qwen4 · [private scheduler](../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-scheduler-composition) | CPU | [Private SDK tasks](../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-sdk-task-lifecycle) verified with paired snapshots, cancellation, retry and shutdown. Raw and framed output matched direct generation at length caps. The [native framed answer](../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#framed-natural-stop) matched Haswell in independent replay: 102 greedy decisions through stop, all 25,328,640 FP32 logits and 454 bytes. Both stop IDs and backpressure checked on the split fixture. [Opt-in retained readout](../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-sdk-readout-admission) passed at 3 GiB, including pressure refusal, retry and [512 + 30 prompt IDs](../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#full-batch-retained-prefill). No public route. |
-| Qwen4-35B-A3B · [UD-Q4_K_XL](../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-text-composition) | CPU | 5- and 19-ID prompts: exact rollback/retry, six greedy IDs and all 1,489,920 FP32 logits matched llama.cpp Haswell. Checked recurrent state and KV appends on the 19-ID case. [Sparse decode][sparse-q4]: all logits and masks matched through 2,066. Fresh 2,083-ID prefill: all eight readouts matched through 2,090, including with [cross-tile expert grouping](../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#cross-tile-expert-dispatch). No product grant. |
-| Qwen4-35B-A3B · [UD-Q8_K_XL](../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-text-composition) | CPU | Streamed 27-ID native frame: all 119 decisions through stop, 29,550,080 finite FP32 logits and 534 bytes matched llama.cpp Haswell. [Private SDK](../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-private-sdk) passed retry, cancellation and shutdown at 3 GiB. No public route. |
+| Qwen3.5 0.8B · [split GGUF][split] | CPU | All 320 tensors matched the original Q8_0 after a local split. File reads only. |
 | Qwen3.5 0.8B · [low-bit GGUF][low] | CPU, ROCm | Q1_0, Q2_0, mixed Q2_K/Q3_K, IQ4_NL and IQ4_XS. Execution only, not a quality check. |
 | Qwen3.5 0.8B · [ternary GGUF][ternary] | CPU, ROCm | TQ1_0 and TQ2_0 projections with a tied Q6_K embedding and output. Execution only. |
 | Qwen3.5 0.8B · [Q5 GGUF][q5] | CPU, ROCm | Q5_0 and Q5_1 projections, tied Q6_K embedding and output. Execution only. |
 | Qwen3.5 0.8B · [IQ grids and MXFP4][grids] | CPU, ROCm | One FFN up projection per new format in a Q8_0 file. Execution only. |
 | Qwen3.5 0.8B · [GGUF output scales][scaled] | CPU | Layer 0 FFN projections only: NVFP4, F8_E4M3 and Q8_0. No scaled model route. |
 | Qwen3.5 0.8B · [mixed GGUF][cpu] | CPU | Q5, IQ and MXFP4 projections in one file. |
-| Qwen3.5 0.8B Base · [Surogate FP8][fp8] | CPU | Dynamic W8A8 diagnostic. Ordered PyTorch logits and sampled state matched through 1,156 consumed IDs. Separate short `bmm`: 37/39 top-1. State size checked, physical state admission still open. |
 | Gemma 4 E2B-it · [plain text][gemma] | CPU, ROCm | Bounded generation tests with the original weights. No public chat route. |
 | Gemma 4 E2B-it · [speech][api] | CPU | Transcription and translation of synthesized speech via test adapters only. |
 | BERT · [embeddings][api] | CPU | Synthetic fixture only. Trained MiniLM-L6-v2 remains unverified. |
 
-## Model roadmap
+#### Qwen4 component checks
 
-Candidates only, not supported checkpoints. The tables group models by task,
-not delivery order.
+These smaller controls complement the real checkpoint tests above.
+
+| CPU control | What it checked |
+|---|---|
+| [Per-layer embeddings][ple] and [sparse indexer][qsa] | Integer addresses, [bounded gathers][gathers-q4], [scaled lookups][ple-scale] and causal masks. Exact indexer ties can differ from PyTorch. |
+| [Three-block traversal][walk] | GDN, sparse attention, [residual streams and experts][streams]. All 272 synthetic logits within 1e-5 of the independent control. [Vector][prompt-q4] and [logical GGML][logical-q4] prefill checked separately. |
+| [Dense][dense-q4] and [routed scales][routed-q4] | Synthetic scaled projections preserved all 272 logit words. Three expert scale layouts checked by ID. [Floating-point reductions][dots-q4] also checked against Haswell. |
+| [State admission][state-q4] | Synthetic reservations for 8,192 or 16,387 positions, with 17 tokens executed. Refusal, retry and release. |
+| [Greedy generation][generate-q4] | [Paired snapshots][pair-q4], [resumable prefill][resume-q4], [worker handoff][worker-q4], [UTF-8 streaming][utf8-q4], both stops and backpressure. |
+
+## Model roadmap
 
 ### Next
 
-1. [Qwen4-35B-A3B][q4] — broader text qualification and product eligibility;
-   GPU execution remains unverified.
-2. [Qwen3.8-Flash-Next][flash] — deferred, with its own source and
-   architecture checks.
+1. [Dynamic FP8](#dynamic-fp8): reserve host memory for the current
+   state, competing updates, snapshots and temporary work before
+   extending runtime integration.
+2. GGUF: check externally scaled checkpoints, longer contexts and
+   cancellation on real models. Qualify GPU paths independently.
+3. [Qwen4-35B-A3B][q4]: extend text and tokenizer checks, assess
+   concurrent memory use and public eligibility. GPU execution remains
+   unverified. [Qwen3.8-Flash-Next][flash] is a separate, later target.
+
+See the [execution checklist][execution] for the remaining checks.
+The tables below group candidates by task, not delivery order.
+They do not imply current support.
 
 ### Text, vision and retrieval
 
@@ -164,6 +236,20 @@ terms, including the Gemma text encoder in SANA-Sprint.
 Update the relevant row when a model, file, task or backend changes. Link
 an end-to-end result before promoting a candidate or adding a star.
 
+[execution]: ../.agents/plans/model-execution/TODO.md#execution-foundations
+[cpu-timing]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#tuned-cpu-comparison
+[supplier]: ../.agents/plans/model-acquisition/README.md#explicit-components
+[source-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-text-composition
+[short-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#corrected-short-cpu-traces
+[stop-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#framed-natural-stop
+[stop-q8]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-text-composition
+[dispatch-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#cross-tile-expert-dispatch
+[retain-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-sdk-readout-admission
+[batch-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#full-batch-retained-prefill
+[sdk-q8]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-private-sdk
+[extent]: ../.agents/plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md#extent-manifest-preflight
+[fp8-order]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-replay-and-recovery--16-dec
+[fp8-long]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec
 [hashes]: ../.agents/plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md
 [packed]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md
 [q08]: https://huggingface.co/Qwen/Qwen3.5-0.8B

@@ -255,34 +255,50 @@ live-programming API examples above remain previews.
 
 ### Model support and early benchmarks
 
+[Public text generation](docs/MODELS.md#text-generation) covers original
+BF16 Qwen3.5 0.8B and 2B on ROCm and CUDA, and Qwen3.8 27B on ROCm.
+Selected Qwen3.5 GGUF files support CPU `run` and `serve`. GPU GGUF is
+`serve` only on the listed ROCm and CUDA paths, with a 512-token context.
+Vulkan has a smoke test.
+
 ![Model support and early output throughput at one and eight concurrent requests](docs/model-benchmarks.svg)
 
 Original BF16, 47 input + 16 output tokens (¹ 27B: 3 output tokens).
 ROCm 0.8B/2B: pooled rates, 8 Dec 2026; CUDA and 27B: earlier median rates.
-No comparable CPU/Vulkan rates yet. [Benchmark details and vLLM comparisons](.agents/docs/CURRENT_BASELINE.md).
+These short requests measure early throughput, not performance at longer
+contexts. No comparable CPU or Vulkan rates yet.
 
-**Next models:** Gemma 4 dense/MoE, Qwen Flash/Next and family expansion,
-Llama, DeepSeek, Mistral, GLM, BERT/MiniLM embeddings, Whisper, Parakeet,
-TTS, image and video models.
+On [longer prompts](.agents/docs/CURRENT_BASELINE.md#where-performance-stands),
+Qwen3.5 2B BF16 on native ROCm delivered more output tokens per second
+than vLLM at 2K and 8K input tokens and fewer at 1K. This held with one
+and eight concurrent requests. Quantized ROCm prefill still trails
+llama.cpp HIP on the tested Qwen3.5 files.
+
+[CPU previews](docs/MODELS.md#previews-and-diagnostics) include Qwen4-35B-A3B
+Q4 and Q8 generation through natural stop and Qwen3.5 0.8B Base dynamic
+FP8 replay. Neither has a public `run` or `serve` route.
 
 ### Roadmap
 
-| Phase | Status |
-| --- | --- |
-| Core architecture and execution foundations | Completed |
-| CLI, TUI, Web and inference API | Completed |
-| Programmable Service, Rust SDK and MCP foundations | Completed |
-| Cross-platform build foundations | Completed |
-| ROCm performance parity | In progress |
-| CUDA performance parity | In progress |
-| Vulkan execution and performance | In progress |
-| Model and multimodal expansion | In progress |
-| Advanced live programming and composition | Planned |
-| Elastic memory and distributed inference | Planned |
-| Optional compiled providers | Planned |
+**Current focus: native quantized execution.** The next step is to
+enforce the host memory budget for dynamic FP8 state, including competing
+updates and retained snapshots. Broader checkpoint, context and device
+coverage comes before the next round of performance tuning.
 
-Completed refers to the delivered foundational scope, not every future
-capability. Current priority: Linux ROCm, CUDA, then Vulkan.
+| Area | Status |
+| --- | --- |
+| Shared Rust engine, state and scheduling | Foundations complete |
+| CLI, TUI, Web, inference API, SDK and MCP | Foundations complete |
+| Cross-platform builds | Foundations complete; wider packaging and release checks remain |
+| Native quantized execution | **In progress** · [CPU and GPU coverage](docs/KERNELS.md#quantization) |
+| Prefix reuse and memory | Resident reuse and opt-in RAM/SSD tiers tested on ROCm; independent tier eviction and elastic residency remain open |
+| Linux ROCm | First performance target; some throughput wins, prefill gaps remain |
+| Linux CUDA | Working text paths; extend numerical and state checks before tuning |
+| Linux Vulkan | Early execution; full-model validation and performance work remain |
+| [Models and modalities](docs/MODELS.md#model-roadmap) | Qwen4 text before Flash-Next; broader Gemma 4, retrieval, speech, image and video support planned |
+| Serving and live programming | Extend continuous batching, multi-model residency and composition; add speculative decoding |
+| Optional compiled providers | Later, where measurements justify them |
+| Distributed inference | Deferred |
 
 [Kernels & optimization](docs/KERNELS.md) ·
 [Models](docs/MODELS.md) ·

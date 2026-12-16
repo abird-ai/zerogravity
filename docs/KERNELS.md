@@ -1,13 +1,20 @@
 # Kernels & optimization
 
-[Models & supported checkpoints](MODELS.md) · [Workload comparisons][baseline]
+[Models & supported checkpoints](MODELS.md) · [Quantization](#quantization) ·
+[Measurements](#measurements) · [Workload comparisons][baseline] ·
+[Roadmap](../README.md#roadmap)
 
-**[CPU GGUF prefill][cpu-batch]** runs up to 32 prompt tokens per layer.
-On AVX2/FMA/F16C, [four tokens share each unpacked weight block][cpu-mm]
+**[CPU GGUF prefill][cpu-batch].** Projection tiles hold up to 32 prompt
+tokens. On AVX2/FMA/F16C, [four tokens share each unpacked block][cpu-mm]
 for Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q4_K, Q5_K and Q6_K.
 Convolution, recurrence and attention still run in causal order.
-[Qwen3.5 CPU rounding][cpu-ggml] follows logical microbatches of up to
-512 tokens, independent of the physical tile and scheduler chunk.
+
+The tile size does not determine how products are summed.
+[Qwen3.5][cpu-ggml] and [Qwen4][logical-q4] use logical GGML batches
+of up to 512 tokens. For Qwen4, each expert's reduction depends on its
+total routes in that batch, not just the rows in the current tile.
+[Cross-tile dispatch][dispatch-q4] grouped up to 160 rows on the tested
+Q4 model without changing the 32-row projections or expert rank order.
 
 **[ROCm GGUF prefill][matrix].** Q8_0 and Q4_K_M
 project up to 16 consecutive prompt tokens together on gfx1151.
@@ -32,7 +39,8 @@ format and shape. Verification checks a reference in that scope.
 | [GGUF][matrix] · multi-token prefill | ● | — | — | [◕][cpu-batch] |
 | [GGUF][gg] · token-serial prefill | ◕ | ◑ | ◔ | ◑ |
 | [GGUF][matrix] · single-token decode | ◕ | ◑ | ◔ | [◕][cpu-mv] |
-| [FP8][fp] · dynamic W8A8 | — | — | — | ◑† |
+| [Qwen4 split GGUF](MODELS.md#qwen4-35b-a3b) · greedy prefill and decode | — | — | — | ◑† |
+| [Qwen3.5 Base FP8](MODELS.md#dynamic-fp8) · dynamic W8A8 | — | — | — | ◑† |
 
 Linux results: mainly Radeon 8060S (gfx1151), RTX 3060 Laptop, RADV and
 Ryzen 7 5800H. [Vulkan serving][vk] has a 1-in/1-out smoke test,
@@ -43,7 +51,7 @@ not full-model parity. [Ordinary GPU GGUF][serve] uses a 512-token context.
 | Kernel family / optimization | ROCm | CUDA | Vulkan | CPU |
 |---|:---:|:---:|:---:|:---:|
 | Verified tensor windows · slice, stage, reuse | ◑ | ◑ | ◑ | ◑ |
-| [Split GGUF][split] · verify files and read shard-local rows | — | — | — | ◑† |
+| [Split GGUF][split] · authenticated shard-local reads and [extent index size checks][extent] before scanning weights | — | — | — | ◑† |
 | [Qwen4 native text][native-q4] · [paired snapshots][pair-q4], byte ranks and high-effort framing | — | — | — | ◑† |
 | [Qwen4 per-layer embedding][ple] · integer lookup, [bounded grouped reads][gathers-q4] and [scaling][ple-scale] | — | — | — | ◑† |
 | [Qwen4 PLE][streams] · stream gates and [dilated F16 convolution][ple-dot] | — | — | — | ◑† |
@@ -60,6 +68,7 @@ not full-model parity. [Ordinary GPU GGUF][serve] uses a 512-token context.
 |---|:---:|:---:|:---:|:---:|
 | [Source arithmetic][float] · exact casts, rounding, fused multiply-add | ◑ | ◔ | ◔ | ◑ |
 | RMSNorm · squares, reduction, inverse, weight | ◑ | ◑ | ◔ | ◑ |
+| [Torch CPU arithmetic][fp-order] · zero-centered RMSNorm with BF16 rounding | — | — | — | ◑† |
 | [GGUF · ordered RMSNorm and residual adds with finite checks][position] | ◑ | — | — | — |
 | Residual + RMSNorm · packed projection input | ◕ | ◑ | — | — |
 | F32 · ordered dot / GEMV | ◔ | ◔ | ◔ | ◑ |
@@ -99,7 +108,7 @@ Q8_1 and Q8_K are activation partners. Q4_K_M is a file mix, not a dot type.
 | [Qwen4 split GGUF][dense-q4] · scalar and per-row scales after dense dots | — | — | — | ◑† |
 | [Qwen4 routed projections][routed-q4] · scalar, per-expert and per-row-per-expert scales | — | — | — | ◑† |
 | SafeTensors E4M3FN · weight-only, 128×128 scales | — | — | — | ◑† |
-| SafeTensors E4M3FN · dynamic W8A8, 128-channel groups | — | — | — | ◕† |
+| [SafeTensors E4M3FN][fp] · dynamic W8A8, 128-channel activation groups | — | — | — | ◕† |
 
 | Projection optimization | ROCm | CUDA | Vulkan | CPU |
 |---|:---:|:---:|:---:|:---:|
@@ -125,10 +134,18 @@ as decode, not stock MMQ rounding. Only Q5_1 here uses Q8_1.
 CUDA request batches are not prompt tiles.
 [Low-bit trials][low] used requantized files; exact execution does not
 establish text quality.
-[Dynamic FP8][fp] matched ordered PyTorch on CPU through 1,156 consumed
-IDs: all logits and all sampled state domains. The separate short
-`bmm` reduction differed. Projection timings predate the ordered
-full-model correction. State sizing is not physical admission.
+
+**[Dynamic FP8][fp].** For each token, the CPU computes a scale per
+128-channel activation group and rounds to E4M3FN. It reduces products
+in eight ordered FP32 lanes, multiplies by the activation scale and then
+the source scale for that 128×128 weight block, adds groups in order and
+rounds to BF16. The tied embedding and output weights stay BF16. This
+differs from weight-only dequantization and GGML output scaling.
+
+The Rust kernels follow the [ordered PyTorch CPU reference][fp-order]
+without requiring PyTorch at runtime. [Replay through 1,156 tokens][fp-state]
+matched every logit and all sampled state. The separate short `bmm`
+control differed. Projection timings predate the rounding fixes.
 
 ## 3 · Attention & recurrence
 
@@ -138,6 +155,7 @@ full-model correction. State sizing is not physical admission.
 | [GGUF · direct partial RoPE over Q/K][position] | ◕ | — | — | — |
 | Shared rotary tables / batched positions | ◕ | ◑ | — | — |
 | GQA · QK, scale, causal mask, softmax, PV, gate | ◑ | ◑ | ◔ | ◑ |
+| [Torch CPU attention][fp-order] · BF16 rotary products and sigmoid gate, causal QK/softmax/PV over immutable KV rows | — | — | — | ◑† |
 | [GGUF · direct FP32 QK and PV][direct] | ● | — | — | — |
 | [GGUF · AVX2/FMA value reduction over KV slabs][cpu-pv] | — | — | — | ◕ |
 | [GGML · eight-lane prompt PV and 32-lane vector PV][cpu-ggml] | — | — | — | ◑ |
@@ -154,6 +172,7 @@ full-model correction. State sizing is not physical admission.
 | Causal convolution · history, SiLU | ◑ | ◑ | ◔ | ◑ |
 | [GGUF · FP32 convolution and GDN coefficients][ordered] | ◕ | — | — | — |
 | [Qwen4 GDN][walk] · tiled value heads, SiLU convolution and sigmoid output gate | — | — | — | ◑† |
+| [Torch CPU GDN][fp-order] · padded first-token chunk and cached recurrence | — | — | — | ◑† |
 | Q/K normalization, sigmoid β, softplus, log decay | ◑ | ◑ | ◔ | ◑ |
 | Recurrent dot, residual, fused update, readout | ◑ | ◑ | ◔ | ◑ |
 | [GGUF · fused FP32 recurrence and finite checks][columns] | ● | — | — | — |
@@ -173,14 +192,16 @@ full-model correction. State sizing is not physical admission.
 | [Gemma][gemma] · GELU, layer inputs, scaling, soft cap | ○† | ○† | ○† | ◑† |
 | [MoE][moe] · router, top-k, expert projections, combine | — | — | — | ○† |
 | [Qwen4][streams] · residual mixing, injection and readout | — | — | — | ◑† |
-| [Qwen4 MoE][streams] · [cross-tile dispatch][dispatch-q4], [per-expert K reductions][logical-q4], [ranked accumulation on ties][sparse-q4] and gated shared expert | — | — | — | ◑† |
+| [Qwen4 MoE][streams] · [per-expert reductions][logical-q4], [tie ordering][sparse-q4] and gated shared expert | — | — | — | ◑† |
+| [Qwen4 Q4 · grouped expert dispatch across tiles][dispatch-q4] | — | — | — | ◕† |
 
 | Readout | ROCm | CUDA | Vulkan | CPU |
 |---|:---:|:---:|:---:|:---:|
 | Final RMS, vocabulary projection, full logits | ◑ | ◑ | ◔ | ◑ |
 | [Greedy][greedy] · partial winners, tie reduction, token feedback | ◑ | ◕ | ◔ | ◑ |
 | Batched greedy · independent winners | ◑ | ◑ | — | — |
-| [Qwen4 greedy][generate-q4] · [resumable prefill][resume-q4], [owned sessions][worker-q4], [private scheduling][scheduled-q4], SDK tasks ([Q4][sdk-q4], [Q8][sdk-q8]), native feedback and bit-exact Haswell replay through stop ([Q4][stop-q4], [Q8][stop-q8]) | — | — | — | ◑† |
+| [Qwen4 greedy][generate-q4] · native feedback through stop, bit-exact Haswell replay on [Q4][stop-q4] and [Q8][stop-q8] | — | — | — | ◑† |
+| [Qwen4 Q4 · retain packed output tiles across readouts][retained-q4] | — | — | — | ◕† |
 | [Qwen4 text streaming][utf8-q4] · incremental UTF-8 and terminal flush | — | — | — | ◑† |
 
 ## 5 · State & scheduling
@@ -189,6 +210,8 @@ full-model correction. State sizing is not physical admission.
 |---|:---:|:---:|:---:|:---:|
 | [KV / recurrent state][state] · append, gather, scatter, copy | ◑ | ◑ | ◔ | ◑ |
 | [Qwen4 state][state-q4] · [cold fit check][prepare-q4], [full-batch prefill with retained readout][batch-q4], KV, compressed keys and recurrent bank admission | — | — | — | ◑† |
+| [Qwen4 private scheduler][scheduled-q4] · [resumable prefill][resume-q4], [owned sessions][worker-q4], SDK lifecycle on [Q4][sdk-q4] and [Q8][sdk-q8] | — | — | — | ◑† |
+| [Dynamic FP8 CPU][fp-state] · state size preflight, cancellation before publication, same-session rewind and replay | — | — | — | ◑† |
 | Grouped state copies, paged append, private tails | ◑ | ◑ | — | — |
 | [GGUF · incremental append to private prompt KV][position] | ◕ | — | — | — |
 | [Prefix reuse][history] · shared pages, restore, eviction | ● [★][reuse] | ◑ | — | — |
@@ -201,6 +224,19 @@ full-model correction. State sizing is not physical admission.
 | [GGUF · combined row diagnostics and finite checks][matrix] | ◑ | — | — | — |
 | [Queue, leases, completion and fault quarantine][parity] | ◑ | ◑ | ◑ | — |
 
+**State and memory limits.** The [Qwen4 CPU checks](MODELS.md#qwen4-35b-a3b)
+reserved session state under a host budget. They streamed output weights
+by default. Retaining the Q4 output tiles cut logical reads at the cost
+of extra memory and higher physical reads. The separate [FP8 replay][fp-state]
+checked the next state's size but did not reserve its memory. Snapshots
+share committed bytes. Restoring a snapshot invalidates stale proposals
+without retracting output. [Next: reserve FP8 state memory until the last
+reference is released][execution].
+
+[ROCm prefix reuse][reuse] covers the tested 0.8B and 2B BF16 paths.
+Optional RAM and SSD placement does not imply independent eviction
+policies for GPU, RAM and SSD.
+
 ## Other pipelines
 
 | Kernel family / optimization | ROCm | CUDA | Vulkan | CPU |
@@ -209,6 +245,12 @@ full-model correction. State sizing is not physical admission.
 | [Audio][audio] · FFT magnitude, strided 2D and causal depthwise convolution | — | — | — | ○† |
 
 ## Measurements
+
+These are comparisons against earlier ZeroGravity implementations unless
+noted otherwise. Read the timing boundary for each row: for example,
+Qwen4's first readout excludes source authentication, while the full
+request includes it. The [cross-engine results][baseline] still show
+large prefill gaps against llama.cpp HIP on quantized Qwen3.5.
 
 | Compared scope | Before → after | What changed |
 |---|---:|---|
@@ -241,6 +283,10 @@ full-model correction. State sizing is not physical admission.
 as throughput. Update the affected row with each kernel or selector change;
 link measurements before raising a rating. Group specializations by operation.
 
+[execution]: ../.agents/plans/model-execution/TODO.md#execution-foundations
+[extent]: ../.agents/plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md#extent-manifest-preflight
+[fp-order]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-replay-and-recovery--16-dec
+[fp-state]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec
 [retained-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-cpu-readout
 [dispatch-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#cross-tile-expert-dispatch
 [split]: ../.agents/plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md
