@@ -556,6 +556,44 @@ comparison. Exact prompt IDs, greedy decisions and every FP32 logit.
   including CPU product, serving and portable release. Local workspace
   checks only; no hosted CI or physical GPU qualification.
 
+## 8K CPU GGUF and cancellation — 16 Dec
+
+The direct and planned host adapters pass the worker's request flag to
+`QwenDenseCpu`. Prefill polls between numerical tiles and fences the
+root swap after state validation. An interrupted slice publishes neither
+state nor logits; earlier slices remain committed. No change to GGML
+microbatch arithmetic, session owner, context limits or device routing.
+
+- The existing provider rollback test set cancellation at the vocabulary
+  projection on real 0.8B and 2B ReferenceV1 sessions. The nonempty root,
+  position and every domain stayed intact; retry matched control logits
+  and state. Strict all-target facade Clippy (`serve`) and 22 host-worker
+  regressions passed under private-network isolation.
+- Existing `tools/serve-workloads.py` `8192:256`, request 1: 8,188 input
+  IDs from the original Qwen 0.8B tokenizer/template, matched by the GGUF
+  tokenizer. Same cached Unsloth Q4_K_M and Q8_0 as the earlier Haswell
+  checks. llama.cpp 1.1.1 Haswell, F32 KV, no flash attention or repack,
+  logical microbatches of 512; Rust used 31-token scheduler slices.
+
+| File | Decisions | Stop | Exact FP32 logits | Consumed IDs |
+|---|---:|---|---:|---:|
+| Q4_K_M | 256 | limit | 63,569,920 | 8,443 |
+| Q8_0 | 135 | 248046 | 33,523,200 | 8,322 |
+
+- All **391 decisions and 97,093,120 logits** matched under free greedy
+  feedback. Checked cancellation before the final slice on both files,
+  unchanged root and all 42 domains, stale draft refusal after rewind,
+  and exact terminal/first-feedback replay. Whole Q4_K_M prefill also
+  matched the split terminal logits and all 42 Rust domains. No independent
+  state oracle, 2B long-context result or endpoint benchmark in this check.
+- The first reference link used an older host glibc and failed. Rerunning
+  with the installed llama.cpp runtime closed both controls. All 13
+  `scripts/check.sh` phases passed on the assembled batch from `5634d049`
+  (17:14–17:30 Singapore); the GPU phase was compile-only.
+- Parity is not quality: Q4_K_M contradicted the no-output rule in its own
+  summary and hit the token cap. No matched Qwen GGUF path in L5 vLLM
+  0.33.0. No speed, physical GPU or context-policy claim.
+
 ## ReferenceV1 control and speed
 
 Release, four Rayon threads, A/B/B/A portable vs selected Rust.

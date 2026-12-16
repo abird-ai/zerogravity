@@ -110,6 +110,16 @@ impl TextSession for Session {
     ) -> crate::Result<Vec<f32>> {
         self.session.prefill_prompt_chunk(tokens, offset, total)
     }
+    fn prefill_prompt_chunk_cancellable(
+        &mut self,
+        tokens: &[u32],
+        offset: usize,
+        total: usize,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> crate::Result<Vec<f32>> {
+        self.session
+            .prefill_prompt_chunk_cancellable(tokens, offset, total, Some(cancelled))
+    }
     fn forward(&mut self, token: u32) -> crate::Result<Vec<f32>> {
         self.session.forward(token)
     }

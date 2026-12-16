@@ -6,7 +6,10 @@ use crate::model_instance::{LogitModel, TextSession, execution::*};
 use std::result::Result;
 use std::{
     collections::BTreeMap,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Instant,
 };
 use zerogravity_core::resource_arbiter::{AllocationClass, GlobalResourceLease};
@@ -116,11 +119,16 @@ impl Executor for HostLogits {
         let (consumed, readout) = if row.cursor < row.prompt.len() {
             let end = row.cursor + row.prefill_count();
             let tokens = &row.prompt[row.cursor..end];
-            row.state.logits = row
-                .state
-                .session
-                .prefill_prompt_chunk(tokens, row.cursor, row.prompt.len())
-                .map_err(ServiceError::inference)?;
+            let logits = row.state.session.prefill_prompt_chunk_cancellable(
+                tokens,
+                row.cursor,
+                row.prompt.len(),
+                &row.cancelled,
+            );
+            if row.cancelled.load(Ordering::Acquire) {
+                return Err(super::dispatch::cancelled_error());
+            }
+            row.state.logits = logits.map_err(ServiceError::inference)?;
             (end - row.cursor, end == row.prompt.len())
         } else {
             let id = row.state.selected.take().ok_or_else(|| {

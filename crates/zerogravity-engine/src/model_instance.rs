@@ -94,6 +94,17 @@ pub trait TextSession: Send {
             Ok(Vec::new())
         }
     }
+    /// Synchronous hosts may fence publication on cancellation inside the
+    /// quantum. The worker always checks again before reporting progress.
+    fn prefill_prompt_chunk_cancellable(
+        &mut self,
+        tokens: &[u32],
+        offset: usize,
+        total: usize,
+        _cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<Vec<f32>> {
+        self.prefill_prompt_chunk(tokens, offset, total)
+    }
     fn forward(&mut self, token: u32) -> Result<Vec<f32>>;
 }
 

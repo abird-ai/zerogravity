@@ -33,11 +33,18 @@ recurrence and device holds remain in force.
   quality, longer/concurrent fit, product eligibility and device execution
   remain separate. Keep Base tokenization, ordered W8A8 and BF16 exceptions.
   No automatic conversion, weight-only fallback or public route.
-- [ ] **Next ready — GGUF coverage.** Extend real-source quality, context,
-  cancellation and recovery checks. Keep ordinary **GPU** GGUF at 512 tokens
-  including output pending upper-bound prompts, more sources and independent
-  quality checks. HIP diagnostic buffers up to 4,096 are not prompt coverage.
-  Qualify optimized ROCm and CUDA paths separately under actual admission.
+- [x] [8K CPU GGUF and cancellation](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#8k-cpu-gguf-and-cancellation--16-dec).
+  Unsloth 0.8B Q4_K_M and Q8_0 matched Haswell on an 8,188-ID prompt
+  through all 391 decisions. Host prefill fences cancelled slices before
+  publication; retry, stale refusal and exact state replay passed.
+- [ ] **Next ready — broader GGUF coverage.** Check the cached original
+  2B at 8K against the matched modern Haswell control; keep the historical
+  [independent GDN gate](../numerics-and-context/TODO.md#remaining-qualification)
+  distinct. Extend source, quality and context coverage. Keep ordinary
+  **GPU** GGUF at 512 tokens including output pending upper-bound prompts,
+  more sources and independent quality checks. HIP diagnostic buffers up
+  to 4,096 are not prompt coverage. Qualify ROCm and CUDA separately under
+  actual admission.
 - [ ] **Qwen4 beyond private CPU generation.** Assess product eligibility:
   framing and tokenizer coverage, output quality, context and concurrent
   fit, cancellation and delivery. Q4 sparse checks do not cover Q8 sparse

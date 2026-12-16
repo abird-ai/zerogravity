@@ -755,7 +755,7 @@ fn cpu_checkpoint_resumed_vs_monolithic_both_real_models_and_rejection() {
 #[ignore = "requires both locally SHA-pinned Qwen3.5 0.8B and 2B models"]
 fn qwen_source_matvec_specialization_fallback_and_device_failure_are_atomic() {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use zerogravity::accelerator::{MatVecKernel, MatVecRegion, RegionExecution};
     use zerogravity::qwen35::QwenDenseCpu;
     use zerogravity::{Error, Result};
@@ -783,6 +783,16 @@ fn qwen_source_matvec_specialization_fallback_and_device_failure_are_atomic() {
     impl MatVecKernel for DeviceFailure {
         fn try_execute(&self, _: MatVecRegion<'_>) -> Result<RegionExecution> {
             Err(Error::State("test device readback failure".into()))
+        }
+    }
+    #[derive(Default)]
+    struct CancelAtReadout(AtomicBool);
+    impl MatVecKernel for CancelAtReadout {
+        fn try_execute(&self, region: MatVecRegion<'_>) -> Result<RegionExecution> {
+            if matches!(region.tensor_name, "output.weight" | "token_embd.weight") {
+                self.0.store(true, Ordering::Release);
+            }
+            Ok(RegionExecution::Unsupported)
         }
     }
 
@@ -816,6 +826,29 @@ fn qwen_source_matvec_specialization_fallback_and_device_failure_are_atomic() {
         assert_eq!(cpu.state_fingerprint(), substituted.state_fingerprint());
         assert_eq!(cpu.root_id(), substituted.root_id());
         assert!(fallback.0.load(Ordering::Relaxed) > 10);
+
+        let cancel = Arc::new(CancelAtReadout::default());
+        let mut paused = cpu
+            .loaded_model()
+            .new_reference_session()
+            .unwrap()
+            .with_kernel(cancel.clone());
+        paused
+            .prefill_prompt_chunk(&prompts[..1], 0, prompts.len())
+            .unwrap();
+        let prefix = paused.snapshot();
+        let before = (paused.root_id(), paused.position());
+        let reason = paused
+            .prefill_prompt_chunk_cancellable(&prompts[1..], 1, prompts.len(), Some(&cancel.0))
+            .unwrap_err();
+        assert!(reason.to_string().contains("prefill cancelled"));
+        assert_eq!((paused.root_id(), paused.position()), before);
+        assert_eq!(paused.snapshot().domain_values(), prefix.domain_values());
+        let retry = paused
+            .prefill_prompt_chunk(&prompts[1..], 1, prompts.len())
+            .unwrap();
+        assert_eq!(retry, cpu_logits);
+        assert_eq!(paused.state_fingerprint(), cpu.state_fingerprint());
 
         for kernel in [
             Arc::new(IncompleteOutput) as Arc<dyn MatVecKernel>,

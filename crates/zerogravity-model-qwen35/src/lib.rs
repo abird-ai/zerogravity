@@ -58,6 +58,8 @@ pub mod tokenize;
 use std::ops::Deref;
 use std::path::Path;
 use std::sync::Arc;
+#[cfg(feature = "cpu")]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(any(
     feature = "diagnostic-cpu-checkpoint",
@@ -1180,9 +1182,17 @@ impl QwenDenseCpu {
         self.publish_state(candidate, attempt)
     }
 
-    /// Complete payload validation precedes the exclusive publication guard.
-    /// No fallible operation or await occurs after replacing the visible state.
-    fn publish_state(&mut self, mut state: QwenState, attempt: RootAttempt) -> Result<()> {
+    fn publish_state(&mut self, state: QwenState, attempt: RootAttempt) -> Result<()> {
+        self.publish_state_cancellable(state, attempt, None)
+    }
+
+    /// Complete validation and the cancellation fence precede the root swap.
+    fn publish_state_cancellable(
+        &mut self,
+        mut state: QwenState,
+        attempt: RootAttempt,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<()> {
         let current = self.authority.binding();
         if state.binding.source() != current.source()
             || state.binding.session() != current.session()
@@ -1194,6 +1204,7 @@ impl QwenDenseCpu {
         state.binding = attempt.base();
         state.attempt = Some(attempt.clone());
         self.validate_state(&state)?;
+        Self::check_cancelled(cancelled)?;
         let transition = self.authority.prepare_publish(attempt)?;
         state.attempt = None;
         self.state = state;
@@ -1249,6 +1260,13 @@ impl QwenDenseCpu {
 
     const MAX_CPU_SESSION_BYTES: usize = MAX_QWEN_STATE_BYTES;
 
+    fn check_cancelled(cancelled: Option<&AtomicBool>) -> Result<()> {
+        if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return Err(Error::State("Qwen CPU prefill cancelled".into()));
+        }
+        Ok(())
+    }
+
     /// Small-model CPU logical admission, before any candidate memory is
     /// allocated. This does not replace the physical ResourceArbiter.
     fn check_admission(&self, tokens: usize) -> Result<()> {
@@ -1302,7 +1320,7 @@ impl QwenDenseCpu {
     /// scheduling, use [Self::prefill_prompt_chunk] to preserve its arithmetic.
     pub fn prefill_transaction(&mut self, tokens: &[u32]) -> Result<Vec<f32>> {
         Ok(self
-            .prefill_transaction_inner(tokens, 0..tokens.len(), false, true)?
+            .prefill_transaction_inner(tokens, 0..tokens.len(), false, true, None)?
             .0)
     }
 
@@ -1313,7 +1331,7 @@ impl QwenDenseCpu {
     /// This is a normal runtime primitive, not a diagnostic-only shortcut:
     /// state publication, source tensor math and rollback checks are identical.
     pub fn prefill_chunk_without_logits(&mut self, tokens: &[u32]) -> Result<()> {
-        self.prefill_transaction_inner(tokens, 0..tokens.len(), false, false)
+        self.prefill_transaction_inner(tokens, 0..tokens.len(), false, false, None)
             .map(|_| ())
     }
 
@@ -1338,7 +1356,7 @@ impl QwenDenseCpu {
         let total = offset
             .checked_add(tokens.len())
             .ok_or_else(|| Error::Limit("prompt length overflow".into()))?;
-        self.prefill_transaction_inner(tokens, offset..total, true, true)
+        self.prefill_transaction_inner(tokens, offset..total, true, true, None)
     }
 
     /// Publish a scheduler slice of one logical prompt. Offset is relative
@@ -1349,10 +1367,22 @@ impl QwenDenseCpu {
         offset: usize,
         total: usize,
     ) -> Result<Vec<f32>> {
+        self.prefill_prompt_chunk_cancellable(tokens, offset, total, None)
+    }
+
+    /// Poll a one-way request flag between CPU tiles and before publication.
+    /// Cancellation discards the entire current slice, not earlier commits.
+    pub fn prefill_prompt_chunk_cancellable(
+        &mut self,
+        tokens: &[u32],
+        offset: usize,
+        total: usize,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<Vec<f32>> {
         let remaining = offset..total;
         let last = tokens.len() == remaining.len();
         Ok(self
-            .prefill_transaction_inner(tokens, remaining, false, last)?
+            .prefill_transaction_inner(tokens, remaining, false, last, cancelled)?
             .0)
     }
 
@@ -1378,7 +1408,9 @@ impl QwenDenseCpu {
         remaining: std::ops::Range<usize>,
         last_token_trace: bool,
         compute_logits: bool,
+        cancelled: Option<&AtomicBool>,
     ) -> Result<(Vec<f32>, Vec<LayerObservation>)> {
+        Self::check_cancelled(cancelled)?;
         if tokens.is_empty() || remaining.start > self.position() || tokens.len() > remaining.len()
         {
             return Err(Error::Malformed("invalid prefill prompt extent".into()));
@@ -1410,6 +1442,7 @@ impl QwenDenseCpu {
         };
         let mut done = 0;
         while done < tokens.len() {
+            Self::check_cancelled(cancelled)?;
             let (batch, available) = self.arithmetic.batch(remaining.start + done, remaining.end);
             let count = span.min(available).min(tokens.len() - done);
             let tile = &tokens[done..done + count];
@@ -1440,7 +1473,7 @@ impl QwenDenseCpu {
                 "prefill did not produce valid final logits".into(),
             ));
         }
-        self.publish_state(prepared, attempt)?;
+        self.publish_state_cancellable(prepared, attempt, cancelled)?;
         Ok((logits, observations))
     }
 

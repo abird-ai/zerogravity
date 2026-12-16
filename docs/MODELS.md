@@ -49,8 +49,11 @@ does not enable the public route. Only text input and output are supported.
   [The CPU default matched batched llama.cpp bit for bit][cpu-medium]
   on both files at 1K and 2K, with whole prompts and 31-token scheduler
   slices: **432 greedy decisions including stops and 107,274,240 logits**.
-  Reference: llama.cpp 1.1.1 Haswell, F32 KV, no flash attention or
-  weight repacking. This checked correctness, not throughput parity.
+  [At 8,188 input tokens][cpu-8k], both files also matched all **391 decisions
+  and 97,093,120 logits**. Cancelled prefill slices did not advance committed
+  state; retry and replay matched. Reference: llama.cpp 1.1.1 Haswell, F32 KV,
+  no flash attention or weight repacking. These direct CPU checks do not
+  establish answer quality, throughput parity or GPU context coverage.
 - **GPU:** use [`serve` with a 512-token context][serve], including output.
   [ROCm on gfx1151][packed] processes Q4_K_M and Q8_0 prompts in groups
   of 16 or eight tokens when memory permits. Smaller tails and decode
@@ -190,8 +193,8 @@ These smaller controls complement the real checkpoint tests above.
 
 ### Next
 
-1. GGUF: qualify genuine scaled checkpoints, longer contexts and
-   cancellation. Qualify GPU paths independently.
+1. GGUF: qualify genuine scaled checkpoints, more sources and longer
+   contexts. Qualify GPU execution and cancellation independently.
 2. [Dynamic FP8](#dynamic-fp8): independently check Standard and longer
    contexts, output quality and product eligibility.
 3. [Qwen4-35B-A3B][q4]: extend text and tokenizer checks, assess
@@ -277,6 +280,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [cpu-mv]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-matrix-vector-decode
 [cpu-grouped]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-grouped-attention
 [cpu-medium]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#ggml-cpu-default
+[cpu-8k]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#8k-cpu-gguf-and-cancellation--16-dec
 [cpu-pv]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-values
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-source-gdn
 [files]: https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/tree/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0
