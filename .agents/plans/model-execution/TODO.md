@@ -15,16 +15,21 @@ recurrence and device holds remain in force.
   drafts, rewind, exact retry and final slice release passed. Growing
   KV admission checked through 1,156 on one layer. The 4,639-position
   payload ceiling is not admitted or tested context.
-- [ ] **Next — scaled GGUF.** Carry the [verified weight and scale](../pipeline-composition/FORMATS.md#external-ggml-scales)
-  through plan recording and CPU model execution. Preserve explicit
-  refusal for unsupported roles, providers and device paths. Qualify
-  actual device admission and completion separately. Check genuine
-  checkpoint roles, logits and state; a bare descriptor or synthetic
-  projection cannot qualify the model.
-- [ ] **FP8 integration.** Qualify broader context, independent quality,
-  runtime lifecycle and product eligibility separately. Preserve Base
-  tokenization, ordered W8A8 reductions and BF16 exceptions. No automatic
-  conversion, weight-only fallback or public route.
+- [x] [Scaled GGUF CPU model plans](evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#direct-qwen35-cpu-plan-and-execution).
+  Preserve the authenticated weight/scale pair in recording, prefill and
+  decode. Derived Q8_0 prefill/decode matched Haswell; scheduler split,
+  unchanged root on refusal and rewind/replay matched all Rust state domains.
+  Unqualified roles, product routing and providers remain closed.
+- [ ] **Scaled GGUF qualification.** Check genuine checkpoint roles, logits
+  and state once a suitable source is approved. Qualify device admission
+  and completion separately. Derived scales and projections do not qualify
+  a genuine checkpoint or the formats outside their measured scope.
+- [ ] **Next ready — FP8 integration.** Exercise private prompt ingestion
+  without unused readouts, then decode through the same task authority.
+  Use the existing Surogate source and ordered controls at Standard context
+  under host admission. Independent quality and product eligibility remain
+  separate. Preserve Base tokenization, ordered W8A8 and BF16 exceptions.
+  No automatic conversion, weight-only fallback or public route.
 - [ ] **GGUF coverage.** Extend real-source quality, context, cancellation
   and recovery checks. Keep ordinary **GPU** GGUF at 512 tokens including
   output pending upper-bound prompts, more sources and independent quality

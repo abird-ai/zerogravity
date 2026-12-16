@@ -454,14 +454,18 @@ impl LoadedQwenModel {
     ) -> Result<()> {
         Self::validate_direct_geometry(geometry)?;
         SourceWeights::validate_gguf_info(info)?;
-        if info
-            .tensors
-            .iter()
-            .any(artifact::TensorInfo::uses_gguf_scaling)
-        {
-            return Err(Error::Unsupported(
-                "Qwen GGUF plans do not bind external scales".into(),
-            ));
+        for tensor in info.tensors.iter().filter(|t| t.uses_gguf_scaling()) {
+            if tensor.name.ends_with(".input_scale") {
+                return Err(Error::Unsupported("GGUF input scaling".into()));
+            }
+            let weight = tensor
+                .name
+                .strip_suffix(".scale")
+                .map(|stem| format!("{stem}.weight"));
+            source::binding::QwenMatrixRole::validate_scaled_gguf_role(
+                &geometry.layers,
+                weight.as_deref().unwrap_or(&tensor.name),
+            )?;
         }
         if info.architecture.as_deref() != Some("qwen35") {
             return Err(Error::Unsupported(
@@ -492,10 +496,12 @@ impl LoadedQwenModel {
     }
 
     fn from_checked_source(weights: SourceWeights, g: ModelGeometry) -> Result<Arc<Self>> {
-        if weights.has_gguf_scales() {
-            return Err(Error::Unsupported(
-                "Qwen GGUF plans do not bind external scales".into(),
-            ));
+        for name in weights.gguf_scaled_weights() {
+            source::binding::QwenMatrixRole::validate_scaled_gguf_role(&g.layers, name)?;
+            let kind = weights.tensor(name)?.kind;
+            if !kind.requires_ggml_scale() {
+                crate::accelerator::program::ProjectionContract::Source.activation(kind)?;
+            }
         }
         if weights.architecture() != "qwen35" {
             return Err(Error::Unsupported(
@@ -617,6 +623,17 @@ impl LoadedQwenModel {
             initial_layers: std::sync::OnceLock::new(),
             eps: 1e-6,
         }))
+    }
+
+    /// External GGUF scales are restricted to direct CPU execution until the
+    /// caller's product or provider path qualifies the paired operation.
+    pub fn require_unscaled_gguf(&self) -> Result<()> {
+        if self.weights.has_gguf_scales() {
+            return Err(Error::Unsupported(
+                "scaled GGUF requires direct CPU execution".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Start an independent session without disk I/O, tensor decoding or
@@ -806,15 +823,21 @@ impl QwenDenseCpu {
         config_json: &Path,
         kernel: Arc<dyn MatVecKernel>,
     ) -> Result<Self> {
-        Ok(Self::open_reference(gguf, config_json)?.with_kernel(kernel))
+        let model = LoadedQwenModel::open(gguf, config_json)?;
+        model.require_unscaled_gguf()?;
+        Ok(model.new_reference_session()?.with_kernel(kernel))
+    }
+
+    fn gemv_batch(&self) -> GgmlBatch {
+        match self.arithmetic {
+            GgufArithmetic::Ggml => GgmlBatch::Vector,
+            GgufArithmetic::Vector(_) => GgmlBatch::Reference,
+        }
     }
 
     fn project(&self, name: &str, input: &[f32]) -> Result<Vec<f32>> {
-        let batch = match self.arithmetic {
-            GgufArithmetic::Ggml => GgmlBatch::Vector,
-            GgufArithmetic::Vector(_) => GgmlBatch::Reference,
-        };
-        batch.matvec_with_source(&self.weights, name, input, self.kernel.as_deref())
+        self.gemv_batch()
+            .matvec_with_source(&self.weights, name, input, self.kernel.as_deref())
     }
 
     /// Source-typed optional norm region. Unsupported is the ONLY legal CPU
@@ -1229,6 +1252,9 @@ impl QwenDenseCpu {
     /// Small-model CPU logical admission, before any candidate memory is
     /// allocated. This does not replace the physical ResourceArbiter.
     fn check_admission(&self, tokens: usize) -> Result<()> {
+        if self.kernel.is_some() {
+            self.model.require_unscaled_gguf()?;
+        }
         if tokens == 0 {
             return Err(Error::Malformed(
                 "prefill must contain at least one token".into(),
@@ -2243,6 +2269,12 @@ impl zerogravity_core::source::TensorSource for LoadedQwenModel {
     }
     fn tensor(&self, name: &str) -> Result<zerogravity_core::source::SourceTensorRef<'_>> {
         zerogravity_core::source::TensorSource::tensor(&self.weights, name)
+    }
+    fn gguf_scaled_projection(
+        &self,
+        name: &str,
+    ) -> Result<Option<zerogravity_core::source::GgufScaledProjectionRef<'_>>> {
+        zerogravity_core::source::TensorSource::gguf_scaled_projection(&self.weights, name)
     }
 }
 impl LoadedQwenModel {

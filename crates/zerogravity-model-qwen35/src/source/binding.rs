@@ -40,6 +40,48 @@ pub enum QwenMatrixRole {
     AttentionOutput(usize),
 }
 impl QwenMatrixRole {
+    /// Only roles consumed by the direct dense forward. In particular its
+    /// tied readout does not consume `output.weight` or a scaled embedding.
+    pub(crate) fn validate_scaled_gguf_role(
+        layers: &[crate::config::LayerKind],
+        name: &str,
+    ) -> Result<()> {
+        use crate::config::LayerKind;
+        let allowed = name
+            .strip_prefix("blk.")
+            .and_then(|rest| rest.split_once('.'))
+            .and_then(|(index, _)| index.parse::<usize>().ok())
+            .and_then(|i| layers.get(i).map(|kind| (i, kind)))
+            .is_some_and(|(i, kind)| {
+                let attention: &[Self] = match kind {
+                    LayerKind::LinearAttention => &[
+                        Self::GdnQkv(i),
+                        Self::GdnGate(i),
+                        Self::GdnAlpha(i),
+                        Self::GdnBeta(i),
+                        Self::GdnOutput(i),
+                    ],
+                    LayerKind::FullAttention => &[
+                        Self::Query(i),
+                        Self::Key(i),
+                        Self::Value(i),
+                        Self::AttentionOutput(i),
+                    ],
+                    LayerKind::SlidingAttention => &[],
+                };
+                [Self::FfnGate(i), Self::FfnUp(i), Self::FfnDown(i)]
+                    .iter()
+                    .chain(attention)
+                    .any(|role| role.gguf_name() == name)
+            });
+        if !allowed {
+            return Err(Error::Unsupported(format!(
+                "unconsumed Qwen GGUF scale for '{name}'"
+            )));
+        }
+        Ok(())
+    }
+
     pub(crate) fn gguf_name(self) -> String {
         let (layer, suffix) = match self {
             Self::Embedding | Self::Output => return "token_embd.weight".into(),
@@ -378,6 +420,19 @@ impl crate::LoadedQwenModel {
         }
         SourceTensor::from_source(self, &role.gguf_name(), MatrixAxes::InputOutput)
     }
+    pub(crate) fn scaled_projection_descriptor(
+        &self,
+        role: QwenMatrixRole,
+    ) -> Result<Option<crate::accelerator::program::GgufScaledProjection>> {
+        if !self.weights.has_gguf_scales() {
+            return Ok(None);
+        }
+        crate::accelerator::program::GgufScaledProjection::from_source(
+            &self.weights,
+            &role.gguf_name(),
+        )
+    }
+
     pub fn parameter_descriptor(&self, role: QwenParameterRole) -> Result<QwenParameterDescriptor> {
         #[cfg(all(feature = "source-binding", target_os = "linux"))]
         if let Some(original) = &self.original {

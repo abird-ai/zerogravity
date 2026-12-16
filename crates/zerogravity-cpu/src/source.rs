@@ -192,6 +192,11 @@ impl SourceCpu<'_> {
         batch: GgmlBatch,
     ) -> Result<Vec<f32>> {
         let scale = self.gguf_projection_scale(name);
+        if scale.is_some() && provider.is_some() {
+            return Err(Error::Unsupported(
+                "matvec provider cannot bind GGUF scales".into(),
+            ));
+        }
         let request = self.projection(name, input, scale.is_some())?;
         // Optional providers implement the fixed source dot, not the
         // no-repack Q4_0, half-precision or fused F32 tail reductions.
@@ -209,11 +214,6 @@ impl SourceCpu<'_> {
             // The CPU fallback validates finiteness during activation preparation.
             if !input.iter().all(|v| v.is_finite()) {
                 return Err(Error::Malformed("nonfinite GEMV input".into()));
-            }
-            if scale.is_some() {
-                return Err(Error::Unsupported(
-                    "matvec provider cannot bind GGUF scales".into(),
-                ));
             }
             match provider.try_execute(request)? {
                 RegionExecution::Unsupported => {}
@@ -291,10 +291,50 @@ impl GgmlBatch {
         SourceCpu::new(source).matvec_for(name, input, provider, self.single())
     }
 
+    /// Execute a recorded GGML weight/scale pair without a provider fallback.
+    pub fn matvec_gguf_scaled(
+        self,
+        source: &SourceWeights,
+        projection: &zerogravity_core::accelerator::program::GgufScaledProjection,
+        input: &[f32],
+    ) -> Result<Vec<f32>> {
+        let (region, scale) = scaled_projection_region(source, projection, input)?;
+        project_rows(
+            region,
+            ProjectionContract::Source,
+            self.single(),
+            Some(scale),
+        )
+    }
+
     /// Standalone GEMV, including a rank-one weight with one output.
     pub fn project_vector(self, region: MatVecRegion<'_>) -> Result<Vec<f32>> {
         project_rows(region, ProjectionContract::Source, self.single(), None)
     }
+}
+
+fn scaled_projection_region<'a>(
+    source: &'a SourceWeights,
+    projection: &'a zerogravity_core::accelerator::program::GgufScaledProjection,
+    input: &'a [f32],
+) -> Result<(MatVecRegion<'a>, &'a [[u8; 4]])> {
+    let pair = projection.bind_source(source)?;
+    let weight = projection.weight();
+    if weight.columns != input.len() || weight.rows as u64 > MAX_MATRIX_ROWS {
+        return Err(Error::Malformed("scaled GGUF projection geometry".into()));
+    }
+    Ok((
+        MatVecRegion {
+            source_identity: weight.source,
+            tensor_name: &weight.name,
+            kind: weight.kind,
+            columns: weight.columns,
+            rows: weight.rows,
+            packed_weights: pair.weight.packed_bytes,
+            activation: input,
+        },
+        pair.scale,
+    ))
 }
 
 /// Source row dequantization shared by CPU embedding and physical qualification.

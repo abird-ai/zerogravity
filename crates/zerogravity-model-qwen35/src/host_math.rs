@@ -4,9 +4,9 @@
 use super::{LayerObservation, LayerState, QwenDenseCpu, QwenState, observe};
 use crate::accelerator::program::{
     ActivationPrecision, AttentionGeometry, CoefficientValues, ConvDomain, EmbeddingContract,
-    KvDomain, MathematicalBackend, NumericalProfile, ProjectionContract, QkValues, RecurrentDomain,
-    RopeGeometry, RopeValues, SourceParameter, SourceTensor, SourceVector, StateSlot, TensorView,
-    ZeroCenteredRmsContract,
+    GgufScaledProjection, KvDomain, MathematicalBackend, NumericalProfile, ProjectionContract,
+    QkValues, RecurrentDomain, RopeGeometry, RopeValues, SourceParameter, SourceTensor,
+    SourceVector, StateSlot, TensorView, ZeroCenteredRmsContract,
 };
 use crate::accelerator::{
     AttentionQkRegion, AttentionSoftmaxRegion, AttentionValueRegion, BinaryOperation, BinaryRegion,
@@ -712,6 +712,19 @@ impl MathematicalBackend for HostMath<'_, '_, '_> {
             self.engine()?.project(&tensor.name, input.as_slice()?)?,
         ))
     }
+    fn project_gguf_scaled(
+        &mut self,
+        projection: GgufScaledProjection,
+        input: &HostValue,
+    ) -> Result<HostValue> {
+        self.legacy_precision(&[input])?;
+        let engine = self.engine()?;
+        Ok(HostValue::new(engine.gemv_batch().matvec_gguf_scaled(
+            &engine.weights,
+            &projection,
+            input.as_slice()?,
+        )?))
+    }
     fn view(&mut self, input: &HostValue, view: TensorView) -> Result<HostValue> {
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         if input.data.bulk.is_some() {
@@ -1237,25 +1250,45 @@ impl super::forward::ForwardRows<HostMath<'_, '_, '_>> for Prompt<'_> {
             }
             _ => math.batch,
         };
-        let tensor = model.matrix_descriptor(role)?;
-        if let [x] = input.as_slice()
-            && !batch.uses_block_dot(tensor.kind)
-            && !batch.uses_matrix_dot(tensor.kind, tensor.rows)
-        {
-            return Ok(vec![math.project(tensor, x)?]);
-        }
-        math.tensor(&tensor)?;
-        let inputs = input
-            .iter()
-            .map(|x| {
-                math.legacy_precision(&[x])?;
-                x.as_slice()
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let result = batch.matmul_with_source(&model.weights, &tensor.name, &inputs)?;
+        let is_gemv = |tensor: &SourceTensor| {
+            !batch.uses_block_dot(tensor.kind) && !batch.uses_matrix_dot(tensor.kind, tensor.rows)
+        };
+        let inputs = || {
+            input
+                .iter()
+                .map(|x| {
+                    math.legacy_precision(&[x])?;
+                    x.as_slice()
+                })
+                .collect::<Result<Vec<_>>>()
+        };
+        let (result, rows) = if let Some(projection) = model.scaled_projection_descriptor(role)? {
+            let weight = projection.weight();
+            if let [x] = input.as_slice()
+                && is_gemv(weight)
+            {
+                return Ok(vec![math.project_gguf_scaled(projection, x)?]);
+            }
+            (
+                batch.matmul_gguf_scaled(&model.weights, &projection, &inputs()?)?,
+                weight.rows,
+            )
+        } else {
+            let tensor = model.matrix_descriptor(role)?;
+            if let [x] = input.as_slice()
+                && is_gemv(&tensor)
+            {
+                return Ok(vec![math.project(tensor, x)?]);
+            }
+            math.tensor(&tensor)?;
+            (
+                batch.matmul_with_source(&model.weights, &tensor.name, &inputs()?)?,
+                tensor.rows,
+            )
+        };
         let slab = HostValue::new(result);
         (0..input.len())
-            .map(|r| math.view(&slab, TensorView::vector(r * tensor.rows, tensor.rows)))
+            .map(|r| math.view(&slab, TensorView::vector(r * rows, rows)))
             .collect()
     }
 

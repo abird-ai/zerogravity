@@ -1,6 +1,7 @@
 # Dense GGUF output scales · 14 Dec 2026
 
-CPU projection only. No scaled checkpoint, model accuracy, speed or GPU claim.
+CPU projection and direct Qwen3.5 composition on derived scales. No genuine
+scaled checkpoint, model quality, speed or GPU claim.
 
 ## Contract
 
@@ -82,3 +83,23 @@ F32 words bitwise equal to GGML; second Rust execution repeated the outputs.
   rerun; its prior qualification remains separate.
 - After the GPU refusal fix, all 13 private-network `scripts/check.sh`
   phases passed, including the portable release and installer fixtures.
+
+## Direct Qwen3.5 CPU plan and execution
+
+- `GgufScaledProject` carries the original matrix and its same-source
+  scalar or row scale. Single-row and prompt paths reuse the shared
+  dot followed by F32 multiplication; bare tensor binding stays closed.
+  Only consumed dense layer projections are eligible. Embedding, untied
+  readout, input scaling, provider substitution and product routes are
+  not part of this path.
+- L5 release, approved 0.8B Q8_0 and a disposable copy with non-unit row
+  scales on `blk.0.ffn_gate` and a scalar on `blk.3.attn_q`. Original
+  packed tensor bytes unchanged. Nine input IDs and one feedback step:
+  **496,640/496,640** logits per file bitwise equal to unmodified
+  llama.cpp 1.1.1 Haswell, four threads, FP32 KV. The scales changed logits
+  on both engines; the same top IDs won. No performance conclusion.
+- `scaled_gguf_plan_and_cpu_replay`: whole prompt vs logical 8+1 slices,
+  all 42 state domains, rejected ID before publication, and snapshot
+  rewind/retry through decode passed. The existing operator test also
+  checked both execution shapes on NVFP4, F8_E4M3 and Q8_0. No new weights
+  downloaded, genuine scaled file or physical device run.

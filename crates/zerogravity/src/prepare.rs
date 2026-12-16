@@ -54,6 +54,15 @@ impl PreparedQwen {
         context: usize,
     ) -> Result<u64> {
         LoadedQwenModel::validate_gguf_info(info, g)?;
+        if info
+            .tensors
+            .iter()
+            .any(crate::artifact::TensorInfo::uses_gguf_scaling)
+        {
+            return Err(crate::Error::Unsupported(
+                "scaled GGUF is not qualified for product routing".into(),
+            ));
+        }
         let add = |a: u64, b: u64| {
             a.checked_add(b)
                 .ok_or_else(|| Error::Limit("source-shaped CPU planning overflow".into()))
@@ -128,6 +137,7 @@ impl PreparedQwen {
     pub fn from_paths(model: &Path, config: &Path, tokenizer: &Path) -> Result<Self> {
         let tokenizer = QwenTokenizer::from_file(tokenizer)?;
         let model = LoadedQwenModel::open(model, config)?;
+        model.require_unscaled_gguf()?;
         Ok(Self { model, tokenizer })
     }
 
@@ -143,6 +153,7 @@ impl PreparedQwen {
         LoadedQwenModel::validate_direct_geometry(&geometry)?;
         let tokenizer = QwenTokenizer::from_bytes(tokenizer)?;
         let model = LoadedQwenModel::from_inspected_gguf(artifact, geometry)?;
+        model.require_unscaled_gguf()?;
         Ok(Self { model, tokenizer })
     }
 
@@ -327,6 +338,7 @@ impl PreparedQwen {
             }
         }
         let model = LoadedQwenModel::from_source(weights, &config_bytes)?;
+        model.require_unscaled_gguf()?;
         drop(config_bytes);
         drop(sidecar_memory);
         Ok(Self { model, tokenizer })

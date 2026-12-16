@@ -6,7 +6,7 @@
 
 use super::SourceIdentity;
 use crate::encoding::StoredTensorEncoding;
-use crate::source::{SourceTensorRef, TensorSource};
+use crate::source::{GgufScaledProjectionRef, SourceTensorRef, TensorSource};
 use crate::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -153,12 +153,15 @@ impl SourceTensor {
     /// Bind actual source metadata/bytes without copying or changing raw axes.
     /// This descriptor grants no operator or trained-model eligibility.
     pub fn from_source(source: &dyn TensorSource, name: &str, axes: MatrixAxes) -> Result<Self> {
-        let identity = source.source_identity();
-        if !identity.is_bound() || name.is_empty() {
-            return Err(Error::State("unbound forward source tensor".into()));
-        }
-        let actual = source.tensor(name)?;
-        actual.validate()?;
+        Self::from_ref(source.source_identity(), name, axes, source.tensor(name)?)
+    }
+
+    fn from_ref(
+        identity: SourceIdentity,
+        name: &str,
+        axes: MatrixAxes,
+        actual: SourceTensorRef<'_>,
+    ) -> Result<Self> {
         let [first, second] = actual.shape else {
             return Err(Error::Malformed("forward source is not a matrix".into()));
         };
@@ -222,6 +225,62 @@ impl SourceTensor {
         self.bind_source(source).map(|_| ())
     }
 }
+
+/// Dense GGML projection with its same-source `*.scale` companion.
+/// Scale the completed F32 dot, never the encoded weights or input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GgufScaledProjection {
+    weight: SourceTensor,
+    scale_count: usize,
+}
+impl GgufScaledProjection {
+    pub fn from_source(source: &dyn TensorSource, name: &str) -> Result<Option<Self>> {
+        let Some(pair) = source.gguf_scaled_projection(name)? else {
+            return Ok(None);
+        };
+        let weight = SourceTensor::from_ref(
+            source.source_identity(),
+            name,
+            MatrixAxes::InputOutput,
+            pair.weight,
+        )?;
+        let scale_count = pair.scale.len();
+        if scale_count != 1 && scale_count != weight.rows {
+            return Err(Error::Malformed("GGUF projection scale extent".into()));
+        }
+        Ok(Some(Self {
+            weight,
+            scale_count,
+        }))
+    }
+
+    pub fn weight(&self) -> &SourceTensor {
+        &self.weight
+    }
+
+    pub fn scale_count(&self) -> usize {
+        self.scale_count
+    }
+
+    pub fn bind_source<'a>(
+        &self,
+        source: &'a dyn TensorSource,
+    ) -> Result<GgufScaledProjectionRef<'a>> {
+        let identity = source.source_identity();
+        if identity != self.weight.source {
+            return Err(Error::State("GGUF projection source mismatch".into()));
+        }
+        let pair = source
+            .gguf_scaled_projection(&self.weight.name)?
+            .ok_or_else(|| Error::State("GGUF projection scale is missing".into()))?;
+        self.weight.validate_ref(identity, pair.weight)?;
+        if self.scale_count != pair.scale.len() {
+            return Err(Error::State("GGUF projection scale changed extent".into()));
+        }
+        Ok(pair)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct SourceVector<'a> {
     pub source: SourceIdentity,
@@ -487,6 +546,15 @@ pub trait MathematicalBackend {
     }
     fn embed(&mut self, tensor: SourceTensor, token: Self::Index) -> Result<Self::Value>;
     fn project(&mut self, tensor: SourceTensor, input: &Self::Value) -> Result<Self::Value>;
+    fn project_gguf_scaled(
+        &mut self,
+        _projection: GgufScaledProjection,
+        _input: &Self::Value,
+    ) -> Result<Self::Value> {
+        Err(Error::Unsupported(
+            "backend has no scaled GGUF projection".into(),
+        ))
+    }
     fn view(&mut self, input: &Self::Value, view: TensorView) -> Result<Self::Value>;
     fn contiguous(&mut self, input: &Self::Value) -> Result<Self::Value>;
     fn rms(
@@ -730,6 +798,9 @@ pub enum PlanOperation {
     },
     Project {
         tensor: SourceTensor,
+    },
+    GgufScaledProject {
+        projection: GgufScaledProjection,
     },
     View(TensorView),
     Contiguous,
@@ -1747,6 +1818,31 @@ impl MathematicalBackend for PlanBuilder {
         self.one(
             &name,
             PlanOperation::Project { tensor },
+            &[*input],
+            ValueShape::Vector(rows),
+            None,
+        )
+    }
+    fn project_gguf_scaled(
+        &mut self,
+        projection: GgufScaledProjection,
+        input: &PlanValue,
+    ) -> Result<PlanValue> {
+        let weight = projection.weight();
+        self.source_tensor(weight)?;
+        if self.profile != NumericalProfile::GgufReferenceV1
+            || input.elements != weight.columns
+            || !input.contiguous
+        {
+            return Err(Error::Unsupported(
+                "scaled GGUF plan profile/input geometry".into(),
+            ));
+        }
+        let rows = weight.rows;
+        let name = weight.name.clone();
+        self.one(
+            &name,
+            PlanOperation::GgufScaledProject { projection },
             &[*input],
             ValueShape::Vector(rows),
             None,

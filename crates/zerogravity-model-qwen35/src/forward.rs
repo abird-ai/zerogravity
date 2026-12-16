@@ -45,6 +45,9 @@ fn project<B: MathematicalBackend>(
     role: QwenMatrixRole,
     input: &B::Value,
 ) -> Result<B::Value> {
+    if let Some(projection) = model.scaled_projection_descriptor(role)? {
+        return math.project_gguf_scaled(projection, input);
+    }
     math.project_profiled(
         model.matrix_descriptor(role)?,
         input,

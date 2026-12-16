@@ -1,7 +1,7 @@
 use super::*;
 use crate::codecs::f32_to_f16_rne;
 use std::io::Write;
-use zerogravity_core::source::TensorSource;
+use zerogravity_core::{accelerator::program::GgufScaledProjection, source::TensorSource};
 
 // Two dense rows, optionally preceded by a scale in the same GGUF.
 fn open(tag: u32, weights: &[u8], companion: &str, scales: &[f32]) -> Result<CpuWeights> {
@@ -84,6 +84,24 @@ fn scaled_dots_match_ggml_haswell_and_refuse_bare_execution() {
         );
         let scalar = open(tag, &row.repeat(2), "w.scale", &[0.1]).unwrap();
         assert_eq!(scalar.matvec(name, &x).unwrap(), [expected * 0.1; 2]);
+        let projection = GgufScaledProjection::from_source(&*weights, name)
+            .unwrap()
+            .unwrap();
+        let output = [expected * 1.1, expected * 0.2];
+        let negative = x.map(|v| -v);
+        assert_eq!(
+            GgmlBatch::Vector
+                .matvec_gguf_scaled(&weights, &projection, &x)
+                .unwrap(),
+            output
+        );
+        assert_eq!(
+            GgmlBatch::Tiled
+                .matmul_gguf_scaled(&weights, &projection, &[&x, &negative])
+                .unwrap(),
+            [output, output.map(|v| -v)].concat()
+        );
+        assert!(projection.bind_source(&*scalar).is_err());
         assert!(weights.matvec_fp32_reference(name, &x).is_err());
         assert!(
             weights

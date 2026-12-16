@@ -2,7 +2,7 @@
 use super::{
     ActivationEncoding, Error, MatVecRegion, ProjectionContract, QuantizedActivation, Result,
     SourceCpu, SourceWeights, StoredTensorEncoding, activation_encoding, checked_row_bytes,
-    finish_projection, quantization,
+    finish_projection, quantization, scaled_projection_region,
 };
 use crate::ops::GgmlBatch;
 use rayon::prelude::*;
@@ -88,6 +88,28 @@ impl GgmlBatch {
         let cpu = SourceCpu::new(source);
         let scale = cpu.gguf_projection_scale(name);
         let matrix = cpu.projection(name, first, scale.is_some())?;
+        self.matmul_region(matrix, scale, inputs)
+    }
+
+    pub fn matmul_gguf_scaled(
+        self,
+        source: &SourceWeights,
+        projection: &zerogravity_core::accelerator::program::GgufScaledProjection,
+        inputs: &[&[f32]],
+    ) -> Result<Vec<f32>> {
+        let first = inputs
+            .first()
+            .ok_or_else(|| Error::Malformed("empty projection batch".into()))?;
+        let (matrix, scale) = scaled_projection_region(source, projection, first)?;
+        self.matmul_region(matrix, Some(scale), inputs)
+    }
+
+    fn matmul_region(
+        self,
+        matrix: MatVecRegion<'_>,
+        scale: Option<&[[u8; 4]]>,
+        inputs: &[&[f32]],
+    ) -> Result<Vec<f32>> {
         let encoding =
             activation_encoding(matrix.kind, ProjectionContract::Source, scale.is_some())?;
         let mut packs = None;

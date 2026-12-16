@@ -94,7 +94,8 @@ checkpoints and GPU controls. The weight type alone selects neither.
 
 [CPU source projections](../model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md)
 and [split lookups](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#scaled-lookup) have
-different consumers. No scaled model admission. A `*.scale` is not
+different consumers. Direct Qwen3.5 CPU plans support dense layer pairs;
+no genuine scaled checkpoint or product admission. A `*.scale` is not
 an activation choice or a standalone dequantization rule.
 
 llama.cpp 1.1.1: `ggml_needs_scale`, `llama-model-loader.cpp`,
@@ -165,8 +166,10 @@ Synthetic operator control **only**, not ZeroGravity execution.
 - [x] [Split routed CPU roles](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#routed-expert-scales):
   `ggml_mul_mat_id_ext` selects scalar, per-expert or per-row-per-expert
   factors by original ID. Keep dense-only opens closed to routed pairs.
-- [ ] Carry the pair through plan recording, device admission and
-  completion. Qualify checkpoint arithmetic and physical consumers separately.
+- [x] [Direct CPU plan and execution](../model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#direct-qwen35-cpu-plan-and-execution):
+  one source-bound projection/scale pair in recording, prefill and decode.
+- [ ] Qualify device admission and completion on an actual consumer.
+  No automatic bare projection or fallback.
 - [x] Distinguish scaled gathers. In llama.cpp 1.1.1
   `src/models/qwen4exp.cpp`, `per_layer_token_embd.weight` is a
   two-dimensional **lookup**, not a projection. Its optional scalar

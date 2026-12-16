@@ -420,6 +420,9 @@ pub(super) fn load(
             LoadedQwenModel::from_source(weights, &config).map_err(ServiceError::inference)?
         }
     };
+    model
+        .require_unscaled_gguf()
+        .map_err(ServiceError::inference)?;
     drop(config);
     let cache_snapshot = match source {
         GgufSource::Local(_) => None,

@@ -8,9 +8,20 @@ pub struct SourceTensorRef<'a> {
     pub packed_bytes: &'a [u8],
 }
 
+/// Immutable same-source operands for a dense GGML dot followed by output scaling.
+#[derive(Clone, Copy, Debug)]
+pub struct GgufScaledProjectionRef<'a> {
+    pub weight: SourceTensorRef<'a>,
+    pub scale: &'a [[u8; 4]],
+}
+
 pub trait TensorSource: Send + Sync {
     fn source_identity(&self) -> SourceIdentity;
     fn tensor(&self, name: &str) -> Result<SourceTensorRef<'_>>;
+    /// Paired access only. A scaled weight must not be returned by `tensor`.
+    fn gguf_scaled_projection(&self, _name: &str) -> Result<Option<GgufScaledProjectionRef<'_>>> {
+        Ok(None)
+    }
 }
 
 /// Retained source binding for cold preparation. No byte-access, allocation or

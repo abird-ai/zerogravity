@@ -558,6 +558,20 @@ impl SourceWeights {
         }
     }
 
+    pub fn gguf_scaled_weights(&self) -> impl Iterator<Item = &str> {
+        let scales = match &self.source {
+            SourceStorage::Gguf { scales, .. } => Some(scales),
+            #[cfg(all(
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
+            _ => None,
+        };
+        scales
+            .into_iter()
+            .flat_map(|scales| scales.keys().map(String::as_str))
+    }
+
     fn require_unscaled(&self, name: &str) -> Result<()> {
         if self.gguf_projection_scale(name).is_some() {
             return Err(Error::Unsupported(format!(
@@ -693,10 +707,29 @@ impl zerogravity_core::source::TensorSource for SourceWeights {
         let tensor = zerogravity_core::source::SourceTensorRef {
             kind: info.kind,
             shape: &info.shape,
-            packed_bytes: self.tensor_bytes(name)?,
+            packed_bytes: self.bytes(info)?,
         };
         tensor.validate()?;
         Ok(tensor)
+    }
+
+    fn gguf_scaled_projection(
+        &self,
+        name: &str,
+    ) -> Result<Option<zerogravity_core::source::GgufScaledProjectionRef<'_>>> {
+        use zerogravity_core::source::{GgufScaledProjectionRef, SourceTensorRef};
+        let Some(scale) = self.gguf_projection_scale(name) else {
+            return Ok(None);
+        };
+        let info = self.tensor(name)?;
+        Ok(Some(GgufScaledProjectionRef {
+            weight: SourceTensorRef {
+                kind: info.kind,
+                shape: &info.shape,
+                packed_bytes: self.bytes(info)?,
+            },
+            scale,
+        }))
     }
 }
 

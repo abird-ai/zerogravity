@@ -84,9 +84,10 @@ not full-model parity. [Ordinary GPU GGUF][serve] uses a 512-token context.
 [Packed weights][formats] × activation. All **24** GGML weight types without
 external scales have projection implementations on [CPU][cpuq] (portable
 Rust + AVX2/FMA/F16C) and [ROCm][gpuq] (Linux gfx1151).
-An [external output scale][scaled] changes the dot even for Q8_0.
-CPU source projections consume it. Qwen3.5 model loading rejects it.
-Q8_1 and Q8_K are activation partners. Q4_K_M is a file mix, not a dot type.
+An [external output scale][scaled] multiplies the completed dot even for
+Q8_0. Direct Qwen3.5 CPU layers preserve the pair in plans and execution;
+product and device paths remain closed. Q8_1 and Q8_K are activation
+partners. Q4_K_M is a file mix, not a dot type.
 
 | Weight × activation / optimization | ROCm | CUDA | Vulkan | CPU |
 |---|:---:|:---:|:---:|:---:|

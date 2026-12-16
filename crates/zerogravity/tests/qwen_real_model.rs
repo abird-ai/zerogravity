@@ -11,6 +11,78 @@
 mod common;
 
 #[test]
+#[ignore = "requires a local GGUF and a disposable copy with non-unit projection scales"]
+fn scaled_gguf_plan_and_cpu_replay() {
+    use zerogravity::accelerator::program::PlanOperation;
+    use zerogravity::qwen35::LoadedQwenModel;
+
+    let source = std::path::PathBuf::from(std::env::var_os("ZG_UNSCALED_GGUF").unwrap());
+    let derivative = std::path::PathBuf::from(std::env::var_os("ZG_SCALED_GGUF").unwrap());
+    let config = common::workspace_path("target/models/qwen35-0.8b/config.json");
+    let tokens = [760, 10708, 513, 760, 10708, 513, 760, 10708, 513];
+    let original = LoadedQwenModel::open(&source, &config).unwrap();
+    let control = original
+        .new_session()
+        .unwrap()
+        .prefill_transaction(&tokens)
+        .unwrap();
+    drop(original);
+
+    let scaled = LoadedQwenModel::open(&derivative, &config).unwrap();
+    assert!(scaled.require_unscaled_gguf().is_err());
+    let plan = scaled.forward_plan(32, true, false).unwrap();
+    let mut pairs = 0;
+    for node in plan.nodes() {
+        if let PlanOperation::GgufScaledProject { projection } = &node.operation {
+            let operands = projection.bind_source(scaled.as_ref()).unwrap();
+            assert!(
+                projection
+                    .weight()
+                    .validate_source(scaled.as_ref())
+                    .is_err()
+            );
+            assert_eq!(projection.scale_count(), operands.scale.len());
+            pairs += 1;
+        }
+    }
+    assert!(pairs > 0);
+
+    let mut whole = scaled.new_session().unwrap();
+    let expected = whole.prefill_transaction(&tokens).unwrap();
+    assert_ne!(control, expected);
+    let mut split = scaled.new_session().unwrap();
+    assert!(
+        split
+            .prefill_prompt_chunk(&tokens[..8], 0, tokens.len())
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        split
+            .prefill_prompt_chunk(&tokens[8..], 8, tokens.len())
+            .unwrap(),
+        expected
+    );
+    assert_eq!(
+        split.snapshot().domain_values(),
+        whole.snapshot().domain_values()
+    );
+
+    let snapshot = split.snapshot();
+    let root = split.root_id();
+    assert!(split.forward(u32::MAX).is_err());
+    assert_eq!(split.root_id(), root);
+    let decoded = split.forward(760).unwrap();
+    assert_eq!(decoded, whole.forward(760).unwrap());
+    split.restore(&snapshot).unwrap();
+    assert_eq!(split.forward(760).unwrap(), decoded);
+    assert_eq!(
+        split.snapshot().domain_values(),
+        whole.snapshot().domain_values()
+    );
+}
+
+#[test]
 #[ignore = "requires both locally pinned Qwen models; records the one native schedule"]
 fn actual_qwen_symbolic_forward_covers_source_ops_and_private_domains() {
     use zerogravity::accelerator::program::{ParameterSlot, PlanOperation, ValueShape};

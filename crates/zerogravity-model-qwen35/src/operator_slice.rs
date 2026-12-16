@@ -15,6 +15,12 @@ pub(crate) trait OperatorSliceSource {
         &self,
         role: QwenMatrixRole,
     ) -> Result<crate::accelerator::program::SourceTensor>;
+    fn scaled_projection_descriptor(
+        &self,
+        _role: QwenMatrixRole,
+    ) -> Result<Option<crate::accelerator::program::GgufScaledProjection>> {
+        Ok(None)
+    }
     fn parameter_descriptor(
         &self,
         role: crate::source::binding::QwenParameterRole,
@@ -40,6 +46,12 @@ impl OperatorSliceSource for LoadedQwenModel {
         role: QwenMatrixRole,
     ) -> Result<crate::accelerator::program::SourceTensor> {
         LoadedQwenModel::matrix_descriptor(self, role)
+    }
+    fn scaled_projection_descriptor(
+        &self,
+        role: QwenMatrixRole,
+    ) -> Result<Option<crate::accelerator::program::GgufScaledProjection>> {
+        LoadedQwenModel::scaled_projection_descriptor(self, role)
     }
     fn parameter_descriptor(
         &self,

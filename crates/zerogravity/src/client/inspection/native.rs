@@ -217,6 +217,7 @@ fn operation(plan: &ForwardPlan, node: &PlanNode) -> ProgramOperation {
         TypedZeroCenteredRms { .. } => (ProgramOperationKind::TypedZeroCenteredRms, None),
         Embed { .. } => (ProgramOperationKind::Embed, None),
         Project { .. } => (ProgramOperationKind::Project, None),
+        GgufScaledProject { .. } => (ProgramOperationKind::GgufScaledProject, None),
         View(_) => (ProgramOperationKind::View, None),
         Contiguous => (ProgramOperationKind::Contiguous, None),
         Rms { .. } => (ProgramOperationKind::Rms, None),

@@ -126,6 +126,7 @@ pub enum ProgramOperationKind {
     TypedZeroCenteredRms,
     Embed,
     Project,
+    GgufScaledProject,
     View,
     Contiguous,
     Rms,

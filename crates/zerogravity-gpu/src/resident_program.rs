@@ -1014,7 +1014,8 @@ impl ResidentProgram {
             || plan.nodes().iter().any(|node| {
                 matches!(
                     node.operation,
-                    PlanOperation::TextMoe { .. }
+                    PlanOperation::GgufScaledProject { .. }
+                        | PlanOperation::TextMoe { .. }
                         | PlanOperation::TextElementwise(_)
                         | PlanOperation::TextRotary { .. }
                         | PlanOperation::TextWindowQk { .. }
@@ -2986,7 +2987,8 @@ impl ResidentProgram {
         // bound every offset/count. Parent retains the complete original cohort.
         unsafe {
             match &node.operation {
-                PlanOperation::TypedSourceStateRead { .. }
+                PlanOperation::GgufScaledProject { .. }
+                | PlanOperation::TypedSourceStateRead { .. }
                 | PlanOperation::TypedSourceStateWrite { .. }
                 | PlanOperation::TypedTorchGdn { .. }
                 | PlanOperation::TypedTorchFullConvolution
