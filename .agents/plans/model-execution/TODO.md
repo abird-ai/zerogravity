@@ -40,12 +40,17 @@ recurrence and device holds remain in force.
 - [x] [Original 2B Q4_0 at 8K](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#original-2b-q4_0-at-8k--16-dec).
   Matched modern Haswell through EOG on the same 8,188 IDs: 118 decisions,
   29,301,760 exact logits. Cancellation, stale refusal and replay passed.
-- [ ] **Broader GGUF coverage.** Recover the pinned control and exact teacher
-  prefixes for the [independent GDN gate](../numerics-and-context/TODO.md#remaining-qualification).
-  Extend source, quality and context coverage. Keep ordinary **GPU** GGUF at
-  512 tokens including output pending upper-bound prompts, more sources and
-  independent quality checks. HIP diagnostic buffers up to 4,096 are not
-  prompt coverage. Qualify ROCm and CUDA separately under actual admission.
+- [x] [Pinned bulk comparison](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#pinned-bulk-control-on-the-recovered-8k-corpus--16-dec).
+  Restored `d812350` and the separate 8,192-ID October corpus. Both original
+  models matched the top token, not the terminal logit bits. The 2B maximum
+  shared top-20 logprob gap was 0.632. Original failing IDs remain missing.
+- [ ] **Broader GGUF coverage.** Localize the pinned bulk difference against
+  current Rust on identical IDs before changing arithmetic. Keep the
+  [historical GDN gate](../numerics-and-context/TODO.md#remaining-qualification)
+  and AR1 separate. Extend source, quality and context coverage. Keep ordinary
+  **GPU** GGUF at 512 tokens including output pending upper-bound prompts,
+  more sources and independent quality checks. HIP diagnostic buffers up to
+  4,096 are not prompt coverage. Qualify ROCm and CUDA separately.
 - [ ] **Qwen4 beyond private CPU generation.** Assess product eligibility:
   framing and tokenizer coverage, output quality, context and concurrent
   fit, cancellation and delivery. Q4 sparse checks do not cover Q8 sparse

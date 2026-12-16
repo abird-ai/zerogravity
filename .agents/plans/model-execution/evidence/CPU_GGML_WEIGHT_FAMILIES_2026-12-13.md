@@ -611,6 +611,30 @@ microbatch arithmetic, session owner, context limits or device routing.
   teacher-forced GDN gate, a ReferenceV1 result, a quality claim or a speed
   comparison. No implementation changes beyond the already tested checkpoint.
 
+## Pinned bulk control on the recovered 8K corpus — 16 Dec
+
+Restored llama.cpp `d812350` build 11429 from the original Nix store
+identity and verified its library, Haswell CPU module and headers against
+archived digests. Recovered the separate October mixed/Unicode 8,192-ID
+corpus from the archived JSON array and verified its raw-ID digest. This is
+not the unrecovered original failing stream.
+
+Both original Qwen3.5 GGUFs, CPU only, F32 KV, no flash attention. Native
+Haswell + original BLAS, batch/ubatch 2048/512, eight threads and context
+8,448 effective. Rust CPU default from `cf504ef9`, 31-ID slices. Compared all
+248,320 terminal logits per model under private-network isolation.
+
+| Model | Native/Rust top-1 | Exact logits | Shared top-20 | Max shared logprob gap | Native top-1 probability gap |
+|---|---:|---:|---:|---:|---:|
+| 0.8B | 18 / 18 | 0 | 19 | 0.166683 | 1.93e-7 |
+| 2B | 18 / 18 | 0 | 20 | 0.631726 | 1.81e-6 |
+
+The 2B gap exceeds the historical 0.45 shared-top20 limit on this separate
+corpus. Matching top-1 does not establish bulk parity. Accepted older AR1
+state/stage results have a different schedule; this comparison did not
+capture state or identify the first differing stage. Preserve both input
+and arithmetic distinctions; no tolerance, implementation or routing change.
+
 ## ReferenceV1 control and speed
 
 Release, four Rayon threads, A/B/B/A portable vs selected Rust.
