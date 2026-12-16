@@ -137,22 +137,20 @@ quantizes activations at runtime for the checkpoint's FP8 weight matrices
 reference][fp8-long] chose their own next tokens. The final selection
 counts as a decision but is not fed back as an input.
 
-| Prompt tokens | Greedy decisions | Tokens consumed | Matching FP32 logits |
-|---:|---:|---:|---:|
-| 132 | 54 including EOS | 185 | 45,939,200 |
-| 1,029 | 128 at limit | 1,156 | 287,057,920 |
+|         Prompt tokens |  Greedy decisions | Tokens consumed | Matching FP32 logits |
+| --------------------: | ----------------: | --------------: | -------------------: |
+|                   132 |  54 including EOS |             185 |           45,939,200 |
+|                 1,029 |      128 at limit |           1,156 |          287,057,920 |
+| [2,053][fp8-standard] | 232 including EOS |           2,284 |           57,610,240 |
 
-All **332,997,120 logits** matched bit for bit, as did all 42 state
-components in each of 22 samples across the two runs. Cancellation,
-rewind and retry passed. On separate short inputs, Rust matched the
-[ordered reference][fp8-order] on 39 of 39 top choices and four-thread
-PyTorch `bmm` on 37 of 39. The latter sums products in a different order.
+All 42 state domains matched at every sampled frontier (27 samples across three
+runs). [Private Standard prefill][fp8-prefill] skipped intermediate readouts and
+also matched the Rust control that computed logits at every step. Cancellation,
+rewind and retry passed in separate checks.
 
-[Private Standard prefill and decode][fp8-prefill] skipped intermediate
-readouts on a 2,053-token prompt. Through EOS, all 232 delivered
-vocabularies and every compared state domain matched the Rust control
-that computed logits at every step. The independent PyTorch comparison
-above covers only up to 1,156 consumed tokens.
+On separate short inputs, Rust matched the [ordered reference][fp8-order] on 39
+of 39 top choices and four-thread PyTorch `bmm` on 37 of 39. The latter sums
+products in a different order.
 
 The 128 MiB state limit would allow 4,639 tokens by size alone; 2,284
 were executed. [Host admission][fp8-host] covers live state, competing
@@ -261,6 +259,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [fp8-host]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#host-admission--16-dec
 [fp8-prefill]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#state-only-prefill-and-decode--16-dec
 [fp8-long]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec
+[fp8-standard]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-standard-replay--16-dec
 [hashes]: ../.agents/plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md
 [packed]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md
 [q08]: https://huggingface.co/Qwen/Qwen3.5-0.8B

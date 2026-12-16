@@ -254,10 +254,28 @@ a repeat of the longer PyTorch comparison or a new context limit.
   The assembled batch on `2cd9c8fd` passed all 13 private-network
   `scripts/check.sh` phases (16:34–17:03 Singapore), including GPU compile
   coverage only. No physical GPU run.
-- This is an execution comparison, not independent PyTorch Standard parity,
-  quality, serving or a timing result. Existing independent ordered PyTorch
-  coverage reaches 1,156 consumed IDs. No matched vLLM CPU W8A8 on L5
-  (no AMX-FP8); W8A16 is not a substitute.
+- The all-readout comparison is internal to Rust. See the separate independent
+  check below.
+
+## Independent Standard replay — 16 Dec
+
+On L5, the private Rust state-only path above and the one-thread ordered PyTorch
+CPU control used the same 2,053 Base-tokenized IDs. Each chose and fed back its
+own greedy IDs. Both stopped at source EOS 248044 after 232 choices (2,284
+consumed IDs, 76,333,056 final state bytes). All **57,610,240 logits** matched
+bitwise. All **42 domains** matched at each of frontiers 1,024, 2,052, 2,053,
+2,054 and 2,284. Rust released the state and source reservations. Both arms ran
+in private network isolation.
+
+The interrupted PyTorch run left 124 complete vocabularies. Resumed from its own
+KV, recurrent and convolution cache at frontier 2,054, reconstructing the fourth
+convolution tap from its preceding sample. All 122 overlapping vocabularies
+matched the original PyTorch run before checking the 108 new ones. No Rust state
+or decisions seeded PyTorch.
+
+Numerical diagnostic only: no quality, longer or concurrent fit, product
+registration, device execution or performance claim. No matched vLLM CPU W8A8 on
+L5 (no AMX-FP8); W8A16 is not a substitute.
 
 ## Release measurements and checks — 13 Dec
 

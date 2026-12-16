@@ -29,10 +29,14 @@ recurrence and device holds remain in force.
   source EOS on the 2,053-ID Standard prompt. All 232 delivered vocabularies
   and 42 state domains at each sampled frontier matched the ordered Rust
   all-readout control. Refusal, unchanged root, retry and release passed.
-- [ ] **FP8 beyond private execution.** Independent Standard replay and
-  quality, longer/concurrent fit, product eligibility and device execution
-  remain separate. Keep Base tokenization, ordered W8A8 and BF16 exceptions.
-  No automatic conversion, weight-only fallback or public route.
+- [x] [Independent FP8 Standard parity](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-standard-replay--16-dec).
+  Rust state-only prefill and ordered PyTorch matched all 232 vocabularies
+  through source EOS, and all 42 domains at five frontiers. Rust admission
+  released state and source charges.
+- [ ] **FP8 beyond private execution.** Quality, longer/concurrent fit,
+  product eligibility and device execution remain separate. Keep Base
+  tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,
+  weight-only fallback or public route.
 - [x] [8K CPU GGUF and cancellation](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#8k-cpu-gguf-and-cancellation--16-dec).
   Unsloth 0.8B Q4_K_M and Q8_0 matched Haswell on an 8,188-ID prompt
   through all 391 decisions. Host prefill fences cancelled slices before
