@@ -183,7 +183,8 @@ without external scales. [NVFP4 and GGML FP8](model-execution/evidence/CPU_GGML_
 bind explicit output scales on CPU. Operator only; model plans refuse
 external scales. Activation layouts are not extra weight types.
 [Dynamic FP8](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md)
-runs full CPU diagnostics with BF16 exceptions. Continue
+matched ordered PyTorch logits and all state domains on two short CPU
+traces. The separate `bmm` reduction still differs. Continue
 [model execution](model-execution/TODO.md#quantized-execution--13-dec)
 with independent quality, product eligibility and backend qualification.
 [Resident HIP GGUF](model-execution/evidence/ROCM_RESIDENT_GGUF_2026-12-14.md) serves Qwen3.5
@@ -262,8 +263,9 @@ with retention passed at 3 GiB. Streaming remains the default. No
 product enablement. [Q8 streamed CPU](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-text-composition)
 used the same engine. [Window plans](model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md#extent-manifest-preflight)
 refuse oversized indexes before reading weights. The [private Q8 SDK](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-private-sdk)
-passed at 512 KiB through stop and shutdown. Continue the distinct
-[dynamic FP8 CPU](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-comparison) correctness work on the existing source.
+passed at 512 KiB through stop and shutdown. Extend
+[dynamic FP8 CPU](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-replay-and-recovery--16-dec)
+context and state-fit checks on the existing source.
 Do not wait on the full format list. No automatic lossy conversion.
 The separate BF16 campaign remains parked.
 [Optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).

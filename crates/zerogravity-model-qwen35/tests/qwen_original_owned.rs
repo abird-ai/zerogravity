@@ -503,26 +503,46 @@ fn dynamic_fp8_single_file_proposes_and_commits_all_text_domains() {
         draft(&sibling).publish(&mut sibling).unwrap();
         assert_eq!(owner.root().domains, sibling.root().domains);
 
+        // Cancellation after preparation must still fence the sole publisher.
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let flag = AtomicBool::new(false);
+        let request = StateBridge::new(&math).with_cancellation(&flag);
+        let pending = request.prepare_diagnostic_token_bf16(&owner, 6511).unwrap();
+        flag.store(true, Ordering::Release);
+        assert!(pending.publish(&mut owner).is_err());
+        assert!(request.prepare_diagnostic_token_bf16(&owner, 6511).is_err());
+        assert_eq!(owner.root(), &first);
+
         // Continue "The capital of France is" on independent roots.
-        for id in [6511, 314, 9338, 369] {
+        for id in [6511, 314, 9338] {
             let step = bridge.prepare_diagnostic_token_bf16(&owner, id).unwrap();
-            assert_eq!(step.required_domains(), 42);
             let other = bridge.prepare_diagnostic_token_bf16(&sibling, id).unwrap();
             assert_eq!(step.logits(), other.logits());
-            if id == 369 {
-                assert_eq!(step.logits().len(), 248320);
-                let best = step
-                    .logits()
-                    .iter()
-                    .enumerate()
-                    .max_by(|a, b| a.1.total_cmp(b.1))
-                    .unwrap();
-                assert_eq!(best.0, 11751); // " Paris"
-            }
             step.publish(&mut owner).unwrap();
             other.publish(&mut sibling).unwrap();
         }
-        assert_eq!(first.frontier, 1);
+        let resume = owner.snapshot();
+        assert!(sibling.restore(&resume).is_err());
+        let last = |c: &zerogravity_core::state::TaskCoordinator| {
+            bridge.prepare_diagnostic_token_bf16(c, 369).unwrap()
+        };
+        let step = last(&owner);
+        assert_eq!(step.required_domains(), 42);
+        assert_eq!(step.logits().len(), 248320);
+        // Ordered PyTorch ties " the" and " Paris"; argmax takes the first.
+        let best = zerogravity_core::numerics::greedy_finite(step.logits()).unwrap();
+        assert_eq!(best, (279, 14.6875));
+        assert_eq!(step.logits()[11751], best.1);
+        let expected = step.publish(&mut owner).unwrap();
+        last(&sibling).publish(&mut sibling).unwrap();
+        assert_eq!(owner.root().domains, sibling.root().domains);
+        let stale = draft(&owner);
+        owner.restore(&resume).unwrap();
+        assert!(stale.publish(&mut owner).is_err());
+        assert_eq!(owner.root().frontier, 4);
+        let replay = last(&owner).publish(&mut owner).unwrap();
+        assert_eq!(replay.payload, expected.payload);
+        assert_eq!((replay.epoch, replay.sequence), (2, 6));
         assert_eq!(owner.root().frontier, 5);
         assert_eq!(owner.root().domains, sibling.root().domains);
     }

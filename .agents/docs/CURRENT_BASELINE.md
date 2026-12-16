@@ -130,8 +130,10 @@ Ryzen 7 5800H, four Rayon threads, A/B/B/A. All 150 projections
 portable → AVX2+F16C median 93.267→26.668 ms. Separately, with
 selected FP8 fixed, shared BF16 fast path cut short full-token
 median 248.489→114.006 ms; exact logits and 42 final domains vs
-unoptimized BF16. Full-model PyTorch differences remain. No CLI,
-serving, longer-context or device result.
+unoptimized BF16. These timings predate the [Torch CPU correction](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-replay-and-recovery--16-dec).
+Both short runs matched every ordered PyTorch logit and all 42 free-run
+state domains. Separate `bmm` top-1 37/39. No CLI, serving,
+longer-context or device result.
 
 ## Split GGUF source access
 

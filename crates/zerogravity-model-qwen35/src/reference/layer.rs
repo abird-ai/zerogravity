@@ -23,6 +23,7 @@ use crate::source::safetensors::GdnOutputGate;
 use crate::{Error, Result};
 use std::sync::Arc;
 use zerogravity_core::numerics::all_finite_f32;
+use zerogravity_cpu::numerics::torch_cpu::attention;
 
 /// Model/layer-labelled immutable tentative GDN state. Only a bound
 /// LayerMath can mint the initial source-specific state; no
@@ -222,6 +223,16 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
                 "dynamic FP8 requires a bound W8A8 source".into(),
             ));
         }
+        // The shared Torch RMS and recurrent operators use these exact source parameters.
+        let cfg = cpu.binding().config();
+        if cfg.rms_norm_eps() as f32 != 1e-6
+            || cfg.linear_key_head_dim() != 128
+            || cfg.linear_value_head_dim() != 128
+        {
+            return Err(Error::Unsupported(
+                "dynamic FP8 Torch CPU norm/GDN geometry".into(),
+            ));
+        }
         Ok(Self {
             cpu,
             dtype: Precision::DynamicFp8Diagnostic,
@@ -301,10 +312,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
     /// source-typed GEMV kernels. This is NOT a trained BF16 reference.
     pub fn final_logits(&self, residual: &[f32]) -> Result<Vec<f32>> {
         self.hidden(residual)?;
-        let normalized = self.zero_centered_norm(
-            residual,
-            &self.cpu.vector("model.language_model.norm.weight")?,
-        )?;
+        let normalized = self.source_norm(residual, "model.language_model.norm.weight", 1)?;
         let head = if self.cpu.binding().config().tie_word_embeddings() {
             "model.language_model.embed_tokens.weight"
         } else {
@@ -359,12 +367,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
     fn residual_norm(&self, i: usize, kind: LayerKind, x: &[f32]) -> Result<Vec<f32>> {
         self.hidden(x)?;
         let prefix = self.layer(i, kind)?;
-        self.zero_centered_norm(
-            x,
-            &self
-                .cpu
-                .vector(&format!("{prefix}.input_layernorm.weight"))?,
-        )
+        self.source_norm(x, &format!("{prefix}.input_layernorm.weight"), 1)
     }
     /// Norm and ordinary SwiGLU FFN of one original layer. This is a
     /// single-layer FP32 diagnostic proposal, NOT a multi-layer forward.
@@ -384,11 +387,10 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
                 "Qwen FFN layer index outside source".into(),
             ));
         }
-        let norm = self.zero_centered_norm(
+        let norm = self.source_norm(
             post_attention_residual,
-            &self
-                .cpu
-                .vector(&format!("{prefix}.post_attention_layernorm.weight"))?,
+            &format!("{prefix}.post_attention_layernorm.weight"),
+            1,
         )?;
         let gate = self.project(&format!("{prefix}.mlp.gate_proj.weight"), &norm)?;
         let up = self.project(&format!("{prefix}.mlp.up_proj.weight"), &norm)?;
@@ -505,10 +507,8 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         };
         let key = self.project(&format!("{p}.k_proj.weight"), &normalized)?;
         let value = self.project(&format!("{p}.v_proj.weight"), &normalized)?;
-        let norm_query =
-            self.zero_centered_head_norm(&query, &format!("{p}.q_norm.weight"), qheads)?;
-        let norm_key =
-            self.zero_centered_head_norm(&key, &format!("{p}.k_norm.weight"), kvheads)?;
+        let norm_query = self.source_norm(&query, &format!("{p}.q_norm.weight"), qheads)?;
+        let norm_key = self.source_norm(&key, &format!("{p}.k_norm.weight"), kvheads)?;
         if let Some(t) = trace.as_deref_mut() {
             t.observe(layer, "attention_q_norm", &norm_query)?;
             t.observe(layer, "attention_k_norm", &norm_key)?;
@@ -517,6 +517,51 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         let rotary = cfg.rotary_dimensions() as usize;
         if !theta.is_finite() || theta <= 0.0 {
             return Err(Error::Malformed("Qwen original RoPE theta".into()));
+        }
+        let finish = |keys, values, gated: &[f32], gates| {
+            let output = self.project(&format!("{p}.o_proj.weight"), gated)?;
+            if output.len() != input.len() || output.iter().any(|x| !x.is_finite()) {
+                return Err(Error::Malformed(
+                    "Qwen full-attention projected output".into(),
+                ));
+            }
+            Ok(AttentionProposal {
+                output,
+                prefix: AttentionPrefix {
+                    source: self.source_identity(),
+                    layer,
+                    keys,
+                    values,
+                },
+                gates,
+                position,
+                source: self.source_identity(),
+            })
+        };
+        if self.dtype == Precision::DynamicFp8Diagnostic {
+            let rotate = |x: &[f32]| attention::rotary_bf16(x, d, rotary, theta, position, None);
+            let query = rotate(&norm_query)?;
+            let mut keys = previous.keys.clone();
+            let mut values = previous.values.clone();
+            keys.push(Arc::from(rotate(&norm_key)?));
+            values.push(Arc::from(value));
+            let done = attention::rows::causal_bf16_slabs(
+                attention::rows::Inputs {
+                    source: self.source_identity(),
+                    query: &query,
+                    keys: &keys,
+                    values: &values,
+                    rows: 1,
+                    prior_tokens: position,
+                    query_heads: qheads,
+                    kv_heads: kvheads,
+                    width: d,
+                },
+                None,
+            )?;
+            let gated =
+                attention::sigmoid_gate_bf16(self.source_identity(), &done.context, &gates)?;
+            return finish(keys, values, &gated, gates);
         }
         let rotated = crate::source_rope_kv(RopeKvRegion {
             source_identity: self.source_identity(),
@@ -612,28 +657,33 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         } else {
             attended
         };
-        let output = self.project(&format!("{p}.o_proj.weight"), &gated)?;
-        if output.len() != input.len() || output.iter().any(|x| !x.is_finite()) {
-            return Err(Error::Malformed(
-                "Qwen full-attention projected output".into(),
-            ));
-        }
-        Ok(AttentionProposal {
-            output,
-            prefix: AttentionPrefix {
-                source: self.source_identity(),
-                layer,
-                keys,
-                values,
-            },
-            gates,
-            position,
-            source: self.source_identity(),
-        })
+        finish(keys, values, &gated, gates)
     }
-    fn zero_centered_head_norm(&self, data: &[f32], name: &str, heads: usize) -> Result<Vec<f32>> {
-        self.dtype
-            .zero_centered_head_rms(data, &self.cpu.vector(name)?, heads, self.eps()?)
+
+    fn source_norm(&self, input: &[f32], name: &str, heads: usize) -> Result<Vec<f32>> {
+        if self.dtype == Precision::DynamicFp8Diagnostic {
+            let weight = self.cpu.binding().text_tensor(name)?;
+            let width = input
+                .len()
+                .checked_div(heads)
+                .ok_or_else(|| Error::Malformed("Qwen norm head count".into()))?;
+            return Ok(
+                zerogravity_cpu::numerics::torch_cpu::norm::zero_centered_rms(
+                    self.source_identity(),
+                    weight,
+                    input,
+                    width,
+                )?
+                .into_output_bf16(),
+            );
+        }
+        let gamma = self.cpu.vector(name)?;
+        if heads == 1 {
+            self.zero_centered_norm(input, &gamma)
+        } else {
+            self.dtype
+                .zero_centered_head_rms(input, &gamma, heads, self.eps()?)
+        }
     }
     /// Mint an isolated zero-initialized original GDN proposal for one
     /// specific bound model source/layer; NEVER a committed SessionRoot.
@@ -785,6 +835,60 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
                 "GDN original source projection width".into(),
             ));
         }
+        let finish = |fused: &[f32], next_conv, next_state| {
+            let output = self.project(&format!("{p}.out_proj.weight"), fused)?;
+            if output.len() != input.len() || output.iter().any(|x| !x.is_finite()) {
+                return Err(Error::Malformed(
+                    "invalid Qwen original GDN projection output".into(),
+                ));
+            }
+            Ok(GdnProposal {
+                output,
+                next: GdnPrefix {
+                    source: self.source_identity(),
+                    layer,
+                    position: previous.position + 1,
+                    convolution: Arc::new(next_conv),
+                    recurrent: Arc::new(next_state),
+                },
+                key_heads: nk,
+                value_heads: nv,
+            })
+        };
+        if self.dtype == Precision::DynamicFp8Diagnostic {
+            use zerogravity_core::accelerator::program::{StandaloneExpProfile, TorchCpuGdnPhase};
+            use zerogravity_cpu::numerics::torch_cpu::gdn::{self, GdnInputs, GdnParameters};
+            let name = format!("{p}.conv1d.weight");
+            let source = self.cpu.binding();
+            let done = gdn::step_observed_with_exp_profile(
+                GdnInputs {
+                    source: self.source_identity(),
+                    key_heads: nk,
+                    value_heads: nv,
+                    qkv: &raw,
+                    gate: &z,
+                    alpha: &alpha,
+                    beta: &beta,
+                    history: previous_conv,
+                    state: previous_recurrent,
+                    phase: if previous.position == 0 {
+                        TorchCpuGdnPhase::InitialOne
+                    } else {
+                        TorchCpuGdnPhase::CachedOne
+                    },
+                },
+                GdnParameters {
+                    convolution: source.text_tensor(&name)?,
+                    convolution_name: &name,
+                    a_log: source.text_tensor(&format!("{p}.A_log"))?,
+                    dt_bias: source.text_tensor(&format!("{p}.dt_bias"))?,
+                    norm: source.text_tensor(&format!("{p}.norm.weight"))?,
+                },
+                StandaloneExpProfile::MklExHaSse2HaFtzOffNormalV1,
+                None,
+            )?;
+            return finish(&done.gated, done.history, done.state);
+        }
         let weights = self
             .cpu
             .binding()
@@ -856,23 +960,6 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         let fused =
             self.dtype
                 .gated_rms(self.source_identity(), &core, &z, &weights, nv, self.eps()?)?;
-        let output = self.project(&format!("{p}.out_proj.weight"), &fused)?;
-        if output.len() != input.len() || output.iter().any(|x| !x.is_finite()) {
-            return Err(Error::Malformed(
-                "invalid Qwen original GDN projection output".into(),
-            ));
-        }
-        Ok(GdnProposal {
-            output,
-            next: GdnPrefix {
-                source: self.source_identity(),
-                layer,
-                position: previous.position + 1,
-                convolution: Arc::new(next_conv),
-                recurrent: Arc::new(next_state),
-            },
-            key_heads: nk,
-            value_heads: nv,
-        })
+        finish(&fused, next_conv, next_state)
     }
 }

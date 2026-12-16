@@ -10,6 +10,7 @@ use crate::reference::precision::Precision;
 use crate::reference::trace::{MODEL_LAYER, Trace, TraceBinding, TraceRecorder};
 use crate::{Error, Result};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use zerogravity_core::session_root::RootAttempt;
 use zerogravity_core::state::{CommittedOutput, PreparedDomain, StateRoot, TaskCoordinator};
 
@@ -26,7 +27,8 @@ fn named(slot: StateSlot, dtype: Precision) -> (String, u64) {
         Precision::F32 => 0,
         Precision::Bf16Diagnostic => 0x10,
         Precision::Bf16CpuAvx2Diagnostic => 0x20,
-        Precision::DynamicFp8Diagnostic => 0x30,
+        // 0x30 used scalar recurrence and late-rounded rotary/gating.
+        Precision::DynamicFp8Diagnostic => 0x40,
     };
     let (name, schema) = match slot {
         StateSlot::Kv(KvDomain(i)) => (format!("qwen.original.kv.{i}"), KV_V1),
@@ -82,6 +84,7 @@ fn decode(raw: &[u8], count: usize) -> Result<Vec<f32>> {
 pub struct PreparedLayer<'m, 'b, 's> {
     math: &'m LayerMath<'b, 's>,
     attempt: RootAttempt,
+    cancelled: Option<&'m AtomicBool>,
     domains: Vec<PreparedDomain>,
     output: Vec<f32>,
 }
@@ -100,11 +103,12 @@ impl PreparedLayer<'_, '_, '_> {
     }
     pub fn publish(self, coordinator: &mut TaskCoordinator) -> Result<CommittedOutput> {
         let payload = encode(&self.output)?; // all errors before publication
-        coordinator.publish_source_bound(
+        coordinator.publish_source_bound_cancellable(
             self.math.source_identity(),
             self.attempt,
             self.domains,
             payload,
+            self.cancelled,
         )
     }
 }
@@ -145,11 +149,32 @@ impl PreparedToken<'_, '_, '_> {
 /// implement a separate source/session execution scheduler.
 pub struct StateBridge<'m, 'b, 's> {
     math: &'m LayerMath<'b, 's>,
+    cancelled: Option<&'m AtomicBool>,
 }
 impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
     pub fn new(math: &'m LayerMath<'b, 's>) -> Self {
-        Self { math }
+        Self {
+            math,
+            cancelled: None,
+        }
     }
+
+    /// Use a request-scoped, one-way cancellation flag through publication.
+    pub fn with_cancellation(mut self, cancelled: &'m AtomicBool) -> Self {
+        self.cancelled = Some(cancelled);
+        self
+    }
+
+    fn check_cancelled(&self) -> Result<()> {
+        if self
+            .cancelled
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+        {
+            return Err(Error::State("original Qwen computation cancelled".into()));
+        }
+        Ok(())
+    }
+
     pub fn typed_domains(&self, layer: usize) -> Result<Vec<StateSlot>> {
         match self.math.geometry().layers.get(layer) {
             Some(LayerKind::FullAttention) => Ok(vec![StateSlot::Kv(KvDomain(layer))]),
@@ -310,6 +335,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         token: u32,
         selected_gdn_state: Option<Option<usize>>,
     ) -> Result<PreparedToken<'m, 'b, 's>> {
+        self.check_cancelled()?;
         self.validate_model_owner(coordinator)?;
         let trace_index = selected_gdn_state
             .map(|_| {
@@ -371,7 +397,9 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                 Ok(result)
             },
         )?;
+        self.check_cancelled()?;
         let logits = self.math.final_logits(&last)?;
+        self.check_cancelled()?;
         if let Some(t) = recorder.as_mut() {
             t.observe(MODEL_LAYER, "final_logits", &logits)?;
         }
@@ -421,6 +449,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             trace,
             step: PreparedLayer {
                 math: self.math,
+                cancelled: self.cancelled,
                 attempt,
                 domains,
                 output: logits,
@@ -485,6 +514,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         next_frontier: u64,
         mut trace: Option<&mut TraceRecorder>,
     ) -> Result<(Vec<f32>, Vec<PreparedDomain>)> {
+        self.check_cancelled()?;
         let (output, domains) = match self.math.geometry().layers[layer] {
             LayerKind::FullAttention => {
                 // Preflight the next complete source KV slab BEFORE
@@ -630,6 +660,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                 "Qwen layer output width or finite mismatch".into(),
             ));
         }
+        self.check_cancelled()?;
         Ok((output, domains))
     }
 
@@ -646,6 +677,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             self.prepare_layer(layer, root, hidden, attempt.frontier(), None)?;
         Ok(PreparedLayer {
             math: self.math,
+            cancelled: self.cancelled,
             attempt,
             domains,
             output,

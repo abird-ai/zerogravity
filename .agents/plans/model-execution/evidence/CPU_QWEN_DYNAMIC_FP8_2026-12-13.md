@@ -39,6 +39,9 @@ L5, after `a1440fe5`. Complete **diagnostic** text forward, not a
 
 ## Independent comparison
 
+Initial 13 Dec result; [ordered replay and recovery](#ordered-replay-and-recovery--16-dec)
+below supersedes the matched-order discrepancies.
+
 Offline CPU PyTorch 2.14.0+cu130, Transformers 5.20.2
 `Qwen3_5TextModel`, eager attention, original tokenizer/config, strict
 assignment of unconverted parameters, tied BF16 head. Replaced only
@@ -79,10 +82,58 @@ FP8 kernel, implicit dequantization fallback or alternate checkpoint.
   vs 0.361328125. Substituting just that projection's bmm result in
   a side calculation restores the entire next QKV input and output.
   The unmodified replay preserved every first-token Rust logit.
-  This explains one early divergence, not all drift. Trace non-FP8
-  arithmetic with matched reductions before product enablement.
+  This explains one early divergence, not all drift.
 
-## Release measurements and checks
+## Ordered replay and recovery — 16 Dec
+
+L5, same approved file, tokenizer, config and two prompts. Reproduced
+both old misses before changing Rust. Same ordered PyTorch FP8 dots,
+not a new tolerance or a switch to the four-thread `bmm` reduction.
+
+- First token: the first differing projection **input** was layer 1
+  GDN out (3/2,048); those differences did not change its FP8 output.
+  Initial PyTorch uses padded chunk QK, not a cached recurrence on zeros.
+  With identical layer 3 V and gate, FP32 sigmoid followed by one final
+  BF16 cast reproduced all old Rust values. Casting sigmoid before the
+  product reproduced PyTorch instead (601/2,048 values changed).
+- Dynamic FP8 now composes the shared Torch CPU initial/cached GDN
+  (normal-range MKL exp profile), eager BF16 rotary factors, products
+  and gate, and causal QK/softmax/PV over immutable KV slabs. This
+  recovered every aligned logit. Shared zero-centered RMS also removed
+  remaining projection-boundary differences on both aligned traces.
+  Same W8A8 dots and BF16 exceptions. State schema offset 0x40, not
+  the prior scalar 0x30. Other diagnostic and GGUF profiles unchanged.
+- On the original `bmm` histories, Rust vs ordered PyTorch: **39/39**
+  top-1 and **9,684,480/9,684,480** finite FP32 logit words bit-exact.
+  In a separate run feeding back each implementation's own choices,
+  both 12-ID continuations and all 39 complete vocabularies again
+  matched bitwise. France position 4 ties IDs 279 and 11751 at
+  14.6875. Lower ID wins: ` the capital of the country.` then a
+  newline and the prompt again. Fibonacci ends in ` return fibonacci`.
+  Numerical agreement is not answer quality.
+- Independent free replay: every published domain at all 39 steps
+  matched the PyTorch cache bitwise (12,939,264 channel-major last-three
+  convolution words, 184,025,088 FP32 recurrent words and 2,531,328
+  time-major KV words, including prior rows). 42 domains per root.
+- Different arithmetic: vs four-thread `bmm`, **37/39** aligned top-1,
+  missing France 4 and Fibonacci 21. France/Fibonacci mean KL
+  0.004819/0.004584, max abs 1.021484375/1.234375, mean ΔNLL
+  +0.016075/+0.034434. Free IDs 0/12 and 10/12 equal. No matched
+  vLLM comparison: its CPU block W8A8 kernel requires native AMX-FP8,
+  unavailable on this Ryzen. W8A16 is not a substitute.
+- Request cancellation before execution, during the fifth token and
+  after preparation refused without publication. Mid-token interruption
+  retained the exact binding and root at frontier 4; retry matched.
+  `TaskCoordinator` restores only a sealed same-session snapshot. Rewind
+  5 → 4 invalidated stale proposals; replay matched all logits and
+  domains at epoch 2, output sequence 6. No portable import or new
+  publisher. Source reservation 1,210,453,448 bytes → 0.
+- Private isolation: formatting, strict all-target Clippy, core/CPU/Qwen
+  release libraries (552 passed, 13 ignored) and `qwen_original_owned`
+  (3 passed including the managed source). Full workspace sweep pending.
+  Earlier timings below predate this change. No speed claim.
+
+## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;
 do not multiply the speedups.
@@ -110,5 +161,5 @@ do not multiply the speedups.
   passed 21:14:30–21:33:27 Singapore. Initial test closure borrow
   fixed before these gates. Auxiliary PyTorch reduction probe aborted
   at import on a non-monotonic clock; rerun pinned to one CPU passed.
-- Open: broader quality/context, mid-execution cancellation, session
-  rewind/restore, product admission, GPU consumers and matched serving.
+- Still open: broader quality/context, product admission, GPU consumers
+  and matched serving.

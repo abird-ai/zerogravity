@@ -257,10 +257,14 @@ recurrence and device holds remain in force.
   Authenticated single file, 150 ordered projections exact on real
   inputs. Faster BF16 tied head and packed dynamic rows. Independent
   roots, stale/foreign refusal and source release checked.
-- [ ] Resolve remaining full-logit differences with matched reductions;
-  both PyTorch controls matched 38/39 top-1 but missed different IDs.
-  Extend FP8 quality, context, cancellation and rewind/restore before
-  product routing. No automatic BF16 conversion or weight-only fallback.
+- [x] [Ordered FP8 CPU replay and recovery](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-replay-and-recovery--16-dec).
+  Both aligned and independent greedy runs matched 39/39 complete
+  vocabularies. All 42 state domains exact on each free step.
+  Mid-token cancellation, retry, rewind and stale refusal passed.
+  The separate PyTorch `bmm` reduction matched 37/39 top-1.
+- [ ] Check FP8 context beyond 64 positions and state fit on an existing
+  workload. Broader quality and product admission remain open. No
+  automatic BF16 conversion or weight-only fallback.
 
 
 ## Current direction — signed shared composition; resident HIP comparison

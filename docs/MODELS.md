@@ -102,7 +102,7 @@ local requantizations, not published checkpoints.
 | Qwen3.5 0.8B · [IQ grids and MXFP4][grids] | CPU, ROCm | One FFN up projection per new format in a Q8_0 file. Execution only. |
 | Qwen3.5 0.8B · [GGUF output scales][scaled] | CPU | Layer 0 FFN projections only: NVFP4, F8_E4M3 and Q8_0. No scaled model route. |
 | Qwen3.5 0.8B · [mixed GGUF][cpu] | CPU | Q5, IQ and MXFP4 projections in one file. |
-| Qwen3.5 0.8B Base · [Surogate FP8][fp8] | CPU | Dynamic W8A8 projections passed; predictions differed from PyTorch. No `run` or `serve`. |
+| Qwen3.5 0.8B Base · [Surogate FP8][fp8] | CPU | Two short runs matched ordered PyTorch logits and state. Different `bmm` reduction: 37/39 top-1. No `run` or `serve`. |
 | Gemma 4 E2B-it · [plain text][gemma] | CPU, ROCm | Bounded generation tests with the original weights. No public chat route. |
 | Gemma 4 E2B-it · [speech][api] | CPU | Transcription and translation of synthesized speech via test adapters only. |
 | BERT · [embeddings][api] | CPU | Synthetic fixture only. Trained MiniLM-L6-v2 remains unverified. |

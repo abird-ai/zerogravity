@@ -7,7 +7,8 @@ Fresh sparse prefill and continuation also matched through 2,090.
 [Short traces](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#corrected-short-cpu-traces)
 also matched the checked recurrent, lookup and KV state.
 [Q4 and Q8 ordinary greedy CPU](#qwen4-35b-a3b-text) passed through stop.
-[Next: dynamic FP8 CPU](#next-dynamic-fp8-cpu).
+[Dynamic FP8 CPU](#dynamic-fp8-cpu) matched ordered PyTorch logits and
+state on L5. Next: check longer context and state fit.
 Q4, Q8 and the original text assets verified on **X2 only** for CPU qualification.
 
 **This is the sole repository-wide continuation guide.** It replaces all
@@ -332,10 +333,10 @@ and Q8_0. Both new GGUFs run on CPU; use the explicit original Qwen
 sidecars. Packed Q4_K, Q5_K and Q6_K join Q4_0/Q4_1/Q8_0 on
 AVX2+FMA+F16C. Same-input GGML rows exact; independent llama.cpp
 top-1 matched the short trace, not every logit with ReferenceV1.
-[Surogate 0.8B dynamic FP8](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md)
-executes full diagnostic CPU forwards. First-token FP8 rows exact
-on matched PyTorch inputs; full-model top-1 38/39 vs each of
-two controls, different misses. Not enabled in `run` or `serve`.
+[Surogate 0.8B dynamic FP8](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-replay-and-recovery--16-dec)
+matched ordered PyTorch on every aligned and free logit and all 42
+free-run state domains. The separate `bmm` control matched 37/39 top-1.
+Not enabled in `run` or `serve`.
 
 ### Prefix reuse and retention — previous selected lane
 
@@ -548,20 +549,20 @@ a relevant change.
     retried at 512 KiB on the same runtime and passed pressure refusal,
     cancellation, framed stop and shutdown. No Q8 retention or sparse claim.
 
-### Next: dynamic FP8 CPU
+### Dynamic FP8 CPU
 
-Use the existing [Surogate 0.8B control](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-comparison)
-on L5. This SafeTensors Base derivative is not the GGUF chat checkpoint.
-Start at `CpuSource::bind_dynamic_fp8`, `LayerMath::dynamic_fp8_diagnostic`
-and the ignored `qwen_original_owned` test. Use the single-file digest,
-never a fabricated index.
+The [Surogate control](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-replay-and-recovery--16-dec)
+uses the existing L5 SafeTensors Base derivative, not GGUF chat.
+`CpuSource::bind_dynamic_fp8` binds the actual single-file digest.
+`LayerMath::dynamic_fp8_diagnostic` composes shared Torch CPU operators;
+`StateBridge` checks cancellation through publication. Rewind and replay
+passed with the original `TaskCoordinator`. Preserve GGUF arithmetic.
 
-Layer 1 MLP down explains the first bmm discrepancy. For the ordered
-PyTorch control, check BF16 rounding of sigmoid before multiplying
-attention values and of the RoPE factors and products. Rust rounds after
-FP32 gating and rotation. These differences do not yet explain the
-38/39 result. Preserve GGUF arithmetic. Check cancellation and restore
-on the original state owner; broader quality and context remain open.
+Next: extend the same diagnostic past 64 positions with an existing
+workload. Check genuine context, state fit and retry; distinguish
+diagnostic bounds from physical admission. Retain ordered FP8 dots;
+do not tune toward the separate `bmm` trajectory. Reuse the short
+comparison unless a change affects it. Full assembled gate still due.
 
 ### Other open work
 
@@ -655,8 +656,8 @@ Use this prompt; there is no separate dated next-agent document:
 > `/home/pvl/spaces/abird/src/zerogravity` on `pvl-l5`. Read AGENTS.md,
 > this handoff, the full plan, queue, baseline and owning TODO. Inspect
 > live Git status, index, jobs, source and tests. Continue section 4's
-> dynamic FP8 CPU work on L5. Reuse the managed Surogate snapshot
-> and existing controls. Qwen4 greedy CPU passed on X2. No other
+> dynamic FP8 CPU context and state-fit work on L5. Reuse Surogate and
+> the existing workloads. Qwen4 greedy CPU passed on X2. No other
 > weight acquisition, cache changes or physical GPU execution.
 > Preserve numerical and ownership contracts; no public route.
 > Use shared native execution and upstream kernels first. No subagents
