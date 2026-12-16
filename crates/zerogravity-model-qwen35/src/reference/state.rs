@@ -126,6 +126,20 @@ impl PreparedLayer<'_, '_, '_> {
             self.cancelled,
         )
     }
+
+    fn commit_state(self, coordinator: &mut TaskCoordinator) -> Result<()> {
+        if !self.output.is_empty() {
+            return Err(Error::State(
+                "prefill draft has an unexpected readout".into(),
+            ));
+        }
+        coordinator.commit_source_bound_state(
+            self.math.source_identity(),
+            self.draft,
+            self.domains,
+            self.cancelled,
+        )
+    }
 }
 
 /// Complete analytical token candidate: all source-bound original
@@ -156,6 +170,19 @@ impl PreparedToken<'_, '_, '_> {
     }
     pub fn publish(self, coordinator: &mut TaskCoordinator) -> Result<CommittedOutput> {
         self.step.publish(coordinator)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TokenReadout {
+    StateOnly,
+    Logits,
+    Trace(Option<usize>),
+}
+
+impl TokenReadout {
+    fn has_logits(self) -> bool {
+        !matches!(self, Self::StateOnly)
     }
 }
 
@@ -271,6 +298,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         attempt: RootAttempt,
         sizes: QwenTextStateBytes,
         whole_model: bool,
+        output_width: u64,
     ) -> Result<(TaskDraft, Option<GlobalResourceLease>)> {
         let Some(host) = self.math.host() else {
             return Ok((attempt.into(), None));
@@ -278,15 +306,10 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         let cfg = self.math.config();
         let g = cfg.geometry();
         let hidden = u128::from(g.hidden_size);
-        let width = if whole_model {
-            g.vocab_size
-        } else {
-            g.hidden_size
-        };
         let extent = |bytes: u128| {
             u64::try_from(bytes).map_err(|_| Error::Limit("Qwen diagnostic host extent".into()))
         };
-        let output = extent(4 * u128::from(width))?;
+        let output = extent(4 * u128::from(output_width))?;
         let frontier = attempt.frontier();
         let mut peak = 0;
         if sizes.recurrent != 0 {
@@ -379,6 +402,44 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         Ok(())
     }
 
+    /// Ingest intermediate prompt IDs without evaluating the readout. Each
+    /// completed token commits all of its domains; on pressure or cancellation,
+    /// resume at the committed frontier. Use the normal token readout for the
+    /// final prompt ID and each subsequent feedback token.
+    pub fn prefill_dynamic_fp8(
+        &self,
+        coordinator: &mut TaskCoordinator,
+        tokens: &[u32],
+    ) -> Result<()> {
+        if self.math.dtype() != Precision::DynamicFp8Diagnostic {
+            return Err(Error::Unsupported(
+                "FP8 prefill requires bound W8A8 math".into(),
+            ));
+        }
+        self.check_cancelled()?;
+        self.validate_model_owner(coordinator)?;
+        if tokens.is_empty() {
+            return Ok(());
+        }
+        let frontier = u64::try_from(tokens.len())
+            .ok()
+            .and_then(|n| coordinator.root().frontier.checked_add(n))
+            .ok_or_else(|| Error::Limit("FP8 prompt extent".into()))?;
+        self.state_sizes(frontier, None)?;
+        let vocab = self.math.geometry().vocab_size;
+        if tokens.iter().any(|&token| u64::from(token) >= vocab) {
+            return Err(Error::Malformed(
+                "FP8 prompt token outside source vocabulary".into(),
+            ));
+        }
+        for &token in tokens {
+            self.prepare_token_with_dtype(coordinator, token, TokenReadout::StateOnly)?
+                .step
+                .commit_state(coordinator)?;
+        }
+        Ok(())
+    }
+
     /// Analytical FP32-only full-token DIAGNOSTIC. The source math shares
     /// Qwen's single monomorphized layer traversal but is NOT trained BF16
     /// mathematical-backend parity; it cannot enable public run/serve.
@@ -394,7 +455,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                 "FP32 Qwen root requires FP32 source math".into(),
             ));
         }
-        self.prepare_token_with_dtype(coordinator, token, None)
+        self.prepare_token_with_dtype(coordinator, token, TokenReadout::Logits)
     }
     /// BF16 source dtype-boundary experiment, NOT trained-HF parity.
     pub fn prepare_diagnostic_token_bf16(
@@ -407,7 +468,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                 "BF16 diagnostic requires BF16-bound math".into(),
             ));
         }
-        self.prepare_token_with_dtype(coordinator, token, None)
+        self.prepare_token_with_dtype(coordinator, token, TokenReadout::Logits)
     }
     /// Same mathematical/state path as normal diagnostics; exact layer
     /// observations are captured privately and bounded (not streamed).
@@ -421,7 +482,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                 "BF16 trace requires BF16 source math".into(),
             ));
         }
-        self.prepare_token_with_dtype(coordinator, token, Some(Some(0)))
+        self.prepare_token_with_dtype(coordinator, token, TokenReadout::Trace(Some(0)))
     }
     pub fn prepare_diagnostic_token_f32_with_trace(
         &self,
@@ -433,7 +494,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                 "FP32 trace requires FP32 source math".into(),
             ));
         }
-        self.prepare_token_with_dtype(coordinator, token, Some(Some(0)))
+        self.prepare_token_with_dtype(coordinator, token, TokenReadout::Trace(Some(0)))
     }
     /// Capture all bounded operator stages but only the selected GDN
     /// FP32 recurrent state. None omits those large state tensors.
@@ -457,16 +518,20 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                 "trace-selected GDN layer is not recurrent".into(),
             ));
         }
-        self.prepare_token_with_dtype(coordinator, token, Some(gdn_state_layer))
+        self.prepare_token_with_dtype(coordinator, token, TokenReadout::Trace(gdn_state_layer))
     }
     fn prepare_token_with_dtype(
         &self,
         coordinator: &TaskCoordinator,
         token: u32,
-        selected_gdn_state: Option<Option<usize>>,
+        readout: TokenReadout,
     ) -> Result<PreparedToken<'m, 'b, 's>> {
         self.check_cancelled()?;
         self.validate_model_owner(coordinator)?;
+        let selected_gdn_state = match readout {
+            TokenReadout::Trace(layer) => Some(layer),
+            _ => None,
+        };
         let trace_index = selected_gdn_state
             .map(|_| {
                 self.math.index_sha256().ok_or_else(|| {
@@ -481,7 +546,13 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         let next_frontier = attempt.frontier();
         let sizes = self.state_sizes(next_frontier, None)?;
         let mut remaining = sizes.total()?;
-        let (draft, _workspace) = self.admit(coordinator, attempt, sizes, true)?;
+        let geometry = self.math.geometry();
+        let output_width = if readout.has_logits() {
+            geometry.vocab_size
+        } else {
+            0
+        };
+        let (draft, _workspace) = self.admit(coordinator, attempt, sizes, true, output_width)?;
         let attempt = draft.attempt();
         // Model-source token index/embedding validation occurs before
         // registering a single tentative state change.
@@ -496,10 +567,8 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             t.observe(MODEL_LAYER, "embedding", &embedded)?;
         }
         let mut domains = Vec::with_capacity(root.domains.len());
-        let last = crate::run_layer_sequence(
-            &self.math.geometry().layers,
-            embedded,
-            |layer, _kind, residual| {
+        let last =
+            crate::run_layer_sequence(&geometry.layers, embedded, |layer, _kind, residual| {
                 let (attention, mut proposed) =
                     self.prepare_layer(layer, root, &residual, next_frontier, recorder.as_mut())?;
                 if let Some(t) = recorder.as_mut() {
@@ -514,6 +583,10 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                             })?;
                 }
                 domains.append(&mut proposed);
+                // The last layer's FFN feeds only the readout, not state.
+                if !readout.has_logits() && layer + 1 == geometry.layers.len() {
+                    return Ok(residual);
+                }
                 let after_attention = self.math.residual_add(&residual, &attention)?;
                 if let Some(t) = recorder.as_mut() {
                     t.observe(layer, "post_attention_residual", &after_attention)?;
@@ -525,26 +598,28 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                     t.observe(layer, "post_ffn_residual", &result)?;
                 }
                 Ok(result)
-            },
-        )?;
+            })?;
         if domains.len() != root.domains.len() || remaining != 0 {
             return Err(Error::State(
                 "incomplete original Qwen full-model state proposal".into(),
             ));
         }
         self.check_cancelled()?;
-        let logits = self.math.final_logits(&last)?;
-        self.check_cancelled()?;
-        if let Some(t) = recorder.as_mut() {
-            t.observe(MODEL_LAYER, "final_logits", &logits)?;
-        }
-        let vocab = usize::try_from(self.math.geometry().vocab_size)
-            .map_err(|_| Error::Limit("original Qwen trained vocabulary width".into()))?;
-        if logits.len() != vocab {
-            return Err(Error::State(
-                "original Qwen model output head mismatch".into(),
-            ));
-        }
+        let logits = if readout.has_logits() {
+            let logits = self.math.final_logits(&last)?;
+            self.check_cancelled()?;
+            if let Some(t) = recorder.as_mut() {
+                t.observe(MODEL_LAYER, "final_logits", &logits)?;
+            }
+            if logits.len() as u64 != output_width {
+                return Err(Error::State(
+                    "original Qwen model output head mismatch".into(),
+                ));
+            }
+            logits
+        } else {
+            Vec::new()
+        };
         let trace = recorder
             .zip(trace_index)
             .map(|(t, index)| {
@@ -790,7 +865,8 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         self.check_cancelled()?;
         let frontier = attempt.frontier();
         let sizes = self.state_sizes(frontier, Some(self.math.geometry().layers[layer]))?;
-        let (draft, _workspace) = self.admit(coordinator, attempt, sizes, false)?;
+        let width = self.math.geometry().hidden_size;
+        let (draft, _workspace) = self.admit(coordinator, attempt, sizes, false, width)?;
         let (output, domains) =
             self.prepare_layer(layer, coordinator.root(), hidden, frontier, None)?;
         Ok(PreparedLayer {

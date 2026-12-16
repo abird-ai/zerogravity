@@ -563,19 +563,30 @@ fn dynamic_fp8_single_file_proposes_and_commits_all_text_domains() {
         flag.store(true, Ordering::Release);
         assert!(pending.publish(&mut owner).is_err());
         assert!(request.prepare_diagnostic_token_bf16(&owner, 6511).is_err());
+        assert!(request.prefill_dynamic_fp8(&mut owner, &[6511]).is_err());
         assert_eq!(owner.root(), &first);
         assert_eq!(owner.binding(), binding);
         assert_eq!(reserved(), live);
         drop(first);
 
-        // Continue "The capital of France is" on independent roots.
-        for id in [6511, 314, 9338] {
-            let step = bridge.prepare_diagnostic_token_bf16(&owner, id).unwrap();
-            let other = bridge.prepare_diagnostic_token_bf16(&sibling, id).unwrap();
-            assert_eq!(step.logits(), other.logits());
-            step.publish(&mut owner).unwrap();
-            other.publish(&mut sibling).unwrap();
+        // Continue "The capital of France is" with and without readouts.
+        let prompt = [6511, 314, 9338];
+        assert!(
+            bridge
+                .prefill_dynamic_fp8(&mut sibling, &[6511, 248320])
+                .is_err()
+        );
+        assert_eq!(sibling.root().domains, owner.root().domains);
+        assert_eq!(sibling.root().frontier, 1);
+        bridge.prefill_dynamic_fp8(&mut sibling, &prompt).unwrap();
+        for id in prompt {
+            bridge
+                .prepare_diagnostic_token_bf16(&owner, id)
+                .unwrap()
+                .publish(&mut owner)
+                .unwrap();
         }
+        assert_eq!(owner.root().domains, sibling.root().domains);
         let resume = owner.snapshot();
         assert!(sibling.restore(&resume).is_err());
         assert_eq!(reserved(), source + 2 * state(4));
@@ -590,7 +601,10 @@ fn dynamic_fp8_single_file_proposes_and_commits_all_text_domains() {
         assert_eq!(best, (279, 14.6875));
         assert_eq!(step.logits()[11751], best.1);
         let expected = step.publish(&mut owner).unwrap();
-        last(&sibling).publish(&mut sibling).unwrap();
+        let terminal = last(&sibling).publish(&mut sibling).unwrap();
+        assert_eq!(terminal.sequence, 2);
+        assert_eq!(terminal.payload, expected.payload);
+        drop(terminal);
         assert_eq!(owner.root().domains, sibling.root().domains);
         // Only the sealed snapshot keeps the first four-token root live.
         let both = source + state(4) + 2 * state(5) + output;
@@ -609,6 +623,16 @@ fn dynamic_fp8_single_file_proposes_and_commits_all_text_domains() {
         assert_eq!(owner.root().frontier, 5);
         assert_eq!(owner.root().domains, sibling.root().domains);
         assert_eq!(reserved(), source + 2 * (state(5) + output));
+
+        if let Some(path) = std::env::var_os("ZG_QWEN_FP8_STANDARD_IDS") {
+            let ids: Vec<u32> = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            let eos = serde_json::from_slice::<Value>(&cfg).unwrap()["text_config"]["eos_token_id"]
+                .as_u64()
+                .unwrap() as u32;
+            let before = reserved();
+            compare_fp8_standard(&bridge, &host, &ids, eos);
+            assert_eq!(reserved(), before);
+        }
         // A byte slice alone must keep its original backing charged, even
         // after every root, snapshot, source and output object has dropped.
         let bytes = owner
@@ -626,4 +650,92 @@ fn dynamic_fp8_single_file_proposes_and_commits_all_text_domains() {
     assert_eq!(reserved(), state_bytes);
     drop(alias);
     assert_eq!(reserved(), 0);
+}
+
+#[cfg(feature = "cpu")]
+fn compare_fp8_standard(
+    bridge: &zerogravity_model_qwen35::reference::state::StateBridge<'_, '_, '_>,
+    host: &TransferAdmission,
+    ids: &[u32],
+    eos: u32,
+) {
+    use zerogravity_core::resource_arbiter::{AllocationClass, AllocationRequest};
+    let (&terminal, prefix) = ids.split_last().unwrap();
+    let mut token = terminal;
+    assert!((1984..=2112).contains(&ids.len()));
+    let (first, rest) = prefix.split_at(1024);
+    let mut prefill = bridge.coordinator_for_model(1).unwrap();
+    let mut control = bridge.coordinator_for_model(1).unwrap();
+    bridge.prefill_dynamic_fp8(&mut prefill, first).unwrap();
+
+    let ledger = || host.arbiter.snapshot(&host.resource).unwrap();
+    let root = prefill.root().clone();
+    let binding = prefill.binding();
+    let state = bridge.diagnostic_state_bytes(root.frontier + 1).unwrap();
+    let pressure = host
+        .arbiter
+        .admit(
+            &host.resource,
+            ResourceOwner::new("peer", "standard-pressure").unwrap(),
+            &[AllocationRequest {
+                kind: AllocationClass::Other,
+                bytes: ledger().remaining - state,
+            }],
+        )
+        .unwrap();
+    let occupied = ledger().reserved;
+    assert!(matches!(bridge.prefill_dynamic_fp8(&mut prefill, rest),
+        Err(zerogravity_core::Error::Resource(r)) if r.available == state && r.requested > state));
+    assert_eq!(prefill.binding(), binding);
+    assert_eq!(prefill.root(), &root);
+    assert_eq!(ledger().reserved, occupied);
+    drop(pressure);
+    drop(root);
+
+    bridge.prefill_dynamic_fp8(&mut prefill, rest).unwrap();
+    assert!(
+        !ledger()
+            .per_class
+            .contains_key(&AllocationClass::Activations)
+    );
+    assert_eq!(
+        (
+            prefill.root().frontier as usize,
+            prefill.root().domains.len()
+        ),
+        (prefix.len(), 42)
+    );
+    eprintln!("FP8 Standard state-only prefix: {} IDs", prefix.len());
+    for &id in prefix {
+        bridge
+            .prepare_diagnostic_token_bf16(&control, id)
+            .unwrap()
+            .publish(&mut control)
+            .unwrap();
+    }
+    assert_eq!(prefill.root().domains, control.root().domains);
+
+    for decision in 1..=256 {
+        let step = bridge
+            .prepare_diagnostic_token_bf16(&prefill, token)
+            .unwrap();
+        let expected = bridge
+            .prepare_diagnostic_token_bf16(&control, token)
+            .unwrap();
+        let (next, _) = zerogravity_core::numerics::greedy_finite(step.logits()).unwrap();
+        let output = step.publish(&mut prefill).unwrap();
+        let expected = expected.publish(&mut control).unwrap();
+        assert_eq!(output.sequence, decision);
+        assert_eq!(output.payload, expected.payload);
+        assert_eq!(prefill.root().domains, control.root().domains);
+        token = next;
+        if token == eos || decision == 256 {
+            eprintln!(
+                "FP8 Standard: {} prompt IDs, {decision} decisions, frontier {}, final token {token}",
+                ids.len(),
+                prefill.root().frontier
+            );
+            break;
+        }
+    }
 }

@@ -224,6 +224,41 @@ a repeat of the longer PyTorch comparison or a new context limit.
   undersized publication refusals). Initial Clippy exposed two
   array comparisons needing explicit byte slices; fixed before tests.
 
+## State-only prefill and decode — 16 Dec
+
+- Same managed Surogate source, W8A8 order, BF16 exceptions and schemas.
+  `StateBridge::prefill_dynamic_fp8` prechecks prompt IDs and extent, then
+  commits complete token roots through `TaskCoordinator`. Omits the final
+  FFN, normalization and vocabulary projection on intermediate prompt
+  tokens. No readout allocation or output sequence for those commits.
+  State and scratch remain admitted with live roots. Refusal or cancellation
+  leaves the last complete token root; resume from its frontier.
+- Existing `tools/serve-workloads.py` Standard `2048:256`, request 1, using
+  the original tokenizer/template without extra special tokens. Set
+  `ZG_QWEN_FP8_STANDARD_IDS` to the resulting JSON ID array for release
+  `qwen_original_owned -- --include-ignored --nocapture` with
+  `cpu,source-binding`. The 2,053-ID prompt used a 1,024 + 1,028 state-only
+  split and one terminal readout. Through source EOS (248044): 232
+  decisions, 2,284 consumed IDs, 76,333,056 final state bytes.
+- Ordered Rust all-readout control on the same admitted source: bit-exact
+  **57,610,240 logits**, and all **42 domains** after the prefix and after
+  every delivered vocabulary. Delivery sequences 1–232. A peer refused the
+  first continuation draft after 1,024 with only its next root bytes free.
+  Root, binding and ledger unchanged; retry completed and release passed.
+  Core test also fenced cancelled state-only publication and checked no
+  readout charges. Short real-source invalid suffix, terminal parity and
+  cancellation passed alongside the existing snapshot/retry regressions.
+- Isolated strict core/Qwen Clippy, core state tests and all three managed
+  release integration tests passed. Initial workload generation missed the
+  cached Python module path; setting it inside the dev shell fixed the input.
+  The assembled batch on `2cd9c8fd` passed all 13 private-network
+  `scripts/check.sh` phases (16:34–17:03 Singapore), including GPU compile
+  coverage only. No physical GPU run.
+- This is an execution comparison, not independent PyTorch Standard parity,
+  quality, serving or a timing result. Existing independent ordered PyTorch
+  coverage reaches 1,156 consumed IDs. No matched vLLM CPU W8A8 on L5
+  (no AMX-FP8); W8A16 is not a substitute.
+
 ## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;

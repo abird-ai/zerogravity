@@ -24,16 +24,19 @@ recurrence and device holds remain in force.
   and state once a suitable source is approved. Qualify device admission
   and completion separately. Derived scales and projections do not qualify
   a genuine checkpoint or the formats outside their measured scope.
-- [ ] **Next ready — FP8 integration.** Exercise private prompt ingestion
-  without unused readouts, then decode through the same task authority.
-  Use the existing Surogate source and ordered controls at Standard context
-  under host admission. Independent quality and product eligibility remain
-  separate. Preserve Base tokenization, ordered W8A8 and BF16 exceptions.
+- [x] [Private FP8 prefill and decode](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#state-only-prefill-and-decode--16-dec).
+  Admitted 2,052 state-only advances, terminal readout and decode through
+  source EOS on the 2,053-ID Standard prompt. All 232 delivered vocabularies
+  and 42 state domains at each sampled frontier matched the ordered Rust
+  all-readout control. Refusal, unchanged root, retry and release passed.
+- [ ] **FP8 beyond private execution.** Independent Standard replay and
+  quality, longer/concurrent fit, product eligibility and device execution
+  remain separate. Keep Base tokenization, ordered W8A8 and BF16 exceptions.
   No automatic conversion, weight-only fallback or public route.
-- [ ] **GGUF coverage.** Extend real-source quality, context, cancellation
-  and recovery checks. Keep ordinary **GPU** GGUF at 512 tokens including
-  output pending upper-bound prompts, more sources and independent quality
-  checks. HIP diagnostic buffers up to 4,096 are not prompt coverage.
+- [ ] **Next ready — GGUF coverage.** Extend real-source quality, context,
+  cancellation and recovery checks. Keep ordinary **GPU** GGUF at 512 tokens
+  including output pending upper-bound prompts, more sources and independent
+  quality checks. HIP diagnostic buffers up to 4,096 are not prompt coverage.
   Qualify optimized ROCm and CUDA paths separately under actual admission.
 - [ ] **Qwen4 beyond private CPU generation.** Assess product eligibility:
   framing and tokenizer coverage, output quality, context and concurrent

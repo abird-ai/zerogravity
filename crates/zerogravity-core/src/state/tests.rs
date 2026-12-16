@@ -361,6 +361,29 @@ fn host_bound_publication_rejects_raw_foreign_and_undersized_drafts() {
     );
     assert_unchanged(&c, &before);
     assert_eq!(arbiter.snapshot(&key).unwrap().reserved, 8);
+
+    for cancel in [true, false] {
+        let attempt = c.begin_advance(1).unwrap();
+        let (draft, scratch) = c.admit_host_draft(&host, attempt, 2, 2, 0, 16).unwrap();
+        let classes = arbiter.snapshot(&key).unwrap().per_class;
+        assert!(!classes.contains_key(&AllocationClass::Activations));
+        assert!(!classes.contains_key(&AllocationClass::Output));
+        drop(scratch);
+        if cancel {
+            let flag = AtomicBool::new(true);
+            assert!(
+                c.commit_source_bound_state(source, draft, prepared(1), Some(&flag))
+                    .is_err()
+            );
+            assert_unchanged(&c, &before);
+            assert_eq!(arbiter.snapshot(&key).unwrap().reserved, 8);
+        } else {
+            c.commit_source_bound_state(source, draft, prepared(1), None)
+                .unwrap();
+            assert_eq!((c.root().frontier, c.output_sequence), (1, 0));
+            assert_eq!(arbiter.snapshot(&key).unwrap().reserved, 12);
+        }
+    }
 }
 
 #[test]

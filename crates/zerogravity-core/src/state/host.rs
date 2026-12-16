@@ -26,11 +26,15 @@ impl From<RootAttempt> for TaskDraft {
 
 pub(super) struct DraftMemory {
     state: Arc<GlobalResourceLease>,
-    output: GlobalResourceLease,
-    // Private numerical readout overlaps its serialized output at publication.
-    _readout: GlobalResourceLease,
+    readout: Option<Readout>,
     state_bytes: u64,
-    output_bytes: u64,
+}
+
+struct Readout {
+    output: GlobalResourceLease,
+    // Numerical readout overlaps its serialized output at publication.
+    _activations: GlobalResourceLease,
+    bytes: u64,
 }
 
 struct Backing<L> {
@@ -58,17 +62,22 @@ impl DraftMemory {
         }))
     }
 
-    pub(super) fn output(self, data: Vec<u8>) -> Result<Bytes> {
-        if self.state_bytes != 0
-            || data.len() != data.capacity()
-            || self.output_bytes != data.len() as u64
-        {
-            return Err(Error::State("incomplete admitted task payload".into()));
+    pub(super) fn finish(self, data: Option<Vec<u8>>) -> Result<Option<Bytes>> {
+        if self.state_bytes != 0 {
+            return Err(Error::State("incomplete admitted task state".into()));
         }
-        Ok(Bytes::from_owner(Backing {
-            data,
-            _lease: self.output,
-        }))
+        match (self.readout, data) {
+            (None, None) => Ok(None),
+            (Some(readout), Some(data))
+                if data.len() == data.capacity() && readout.bytes == data.len() as u64 =>
+            {
+                Ok(Some(Bytes::from_owner(Backing {
+                    data,
+                    _lease: readout.output,
+                })))
+            }
+            _ => Err(Error::State("incomplete admitted task output".into())),
+        }
     }
 }
 
@@ -87,6 +96,7 @@ impl TaskCoordinator {
 
     /// One all-or-nothing fit alongside the live root and every other reader
     /// or proposal. Split lifetimes without releasing and re-admitting bytes.
+    /// Zero `output_bytes` admits a state-only publication.
     pub fn admit_host_draft(
         &self,
         source_host: &HostAdmission,
@@ -107,11 +117,12 @@ impl TaskCoordinator {
             .ok_or_else(|| Error::Limit("task state extent".into()))?;
         let host = &source_host.0;
         let request = |kind, bytes| AllocationRequest { kind, bytes };
-        let mut requests = vec![
-            request(AllocationClass::Scratch, scratch),
-            request(AllocationClass::Activations, output_bytes),
-            request(AllocationClass::Output, output_bytes),
-        ];
+        let mut requests = Vec::with_capacity(5);
+        requests.push(request(AllocationClass::Scratch, scratch));
+        if output_bytes != 0 {
+            requests.push(request(AllocationClass::Activations, output_bytes));
+            requests.push(request(AllocationClass::Output, output_bytes));
+        }
         if kv != 0 {
             requests.push(request(AllocationClass::KvCache, kv));
         }
@@ -122,14 +133,19 @@ impl TaskCoordinator {
             .arbiter
             .admit(&host.resource, host.owner.clone(), &requests)?;
         let scratch = state.partition_reserved(host.owner.clone(), &requests[..1])?;
-        let readout = state.partition_reserved(host.owner.clone(), &requests[1..2])?;
-        let output = state.partition_reserved(host.owner.clone(), &requests[2..3])?;
+        let readout = if output_bytes == 0 {
+            None
+        } else {
+            Some(Readout {
+                _activations: state.partition_reserved(host.owner.clone(), &requests[1..2])?,
+                output: state.partition_reserved(host.owner.clone(), &requests[2..3])?,
+                bytes: output_bytes,
+            })
+        };
         let memory = DraftMemory {
             state: Arc::new(state),
-            output,
-            _readout: readout,
+            readout,
             state_bytes,
-            output_bytes,
         };
         Ok((
             TaskDraft {

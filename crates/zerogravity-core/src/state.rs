@@ -188,10 +188,29 @@ impl TaskCoordinator {
         payload: Vec<u8>,
         cancelled: Option<&AtomicBool>,
     ) -> Result<CommittedOutput> {
+        self.require_source(source)?;
+        self.publish_prepared(attempt.into(), prepared, Some(payload), cancelled)
+            .map(|output| output.expect("publication with readout"))
+    }
+
+    /// Advance a source-bound root without a delivered output or sequence.
+    pub fn commit_source_bound_state(
+        &mut self,
+        source: SourceIdentity,
+        attempt: impl Into<TaskDraft>,
+        prepared: Vec<PreparedDomain>,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<()> {
+        self.require_source(source)?;
+        self.publish_prepared(attempt.into(), prepared, None, cancelled)
+            .map(|_| ())
+    }
+
+    fn require_source(&self, source: SourceIdentity) -> Result<()> {
         if !source.is_bound() || self.source_identity() != Some(source) {
             return Err(Error::State("task publication changed model source".into()));
         }
-        self.publish_prepared(attempt.into(), prepared, payload, cancelled)
+        Ok(())
     }
 
     /// Source-less reference publication only, including the numeric-root
@@ -220,7 +239,8 @@ impl TaskCoordinator {
             .filter(|units| *units > 0)
             .ok_or_else(|| Error::State("frontier did not advance".into()))?;
         let attempt = self.begin_advance(units)?;
-        self.publish_prepared(attempt.into(), prepared, payload, None)
+        self.publish_prepared(attempt.into(), prepared, Some(payload), None)
+            .map(|output| output.expect("publication with readout"))
     }
 
     fn publish_prepared(
@@ -230,9 +250,9 @@ impl TaskCoordinator {
             mut memory,
         }: TaskDraft,
         prepared: Vec<PreparedDomain>,
-        payload: Vec<u8>,
+        payload: Option<Vec<u8>>,
         cancelled: Option<&AtomicBool>,
-    ) -> Result<CommittedOutput> {
+    ) -> Result<Option<CommittedOutput>> {
         if self.host.is_some() != memory.is_some() {
             return Err(Error::State(
                 "task publication requires matching host admission".into(),
@@ -273,24 +293,27 @@ impl TaskCoordinator {
             );
         }
         let payload = match memory {
-            Some(memory) => memory.output(payload)?,
-            None => payload.into(),
+            Some(memory) => memory.finish(payload)?,
+            None => payload.map(Bytes::from),
         };
-        let sequence = self
-            .output_sequence
-            .checked_add(1)
-            .ok_or_else(|| Error::State("output sequence exhausted".into()))?;
+        let sequence = if payload.is_some() {
+            self.output_sequence
+                .checked_add(1)
+                .ok_or_else(|| Error::State("output sequence exhausted".into()))?
+        } else {
+            self.output_sequence
+        };
         if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
             return Err(Error::State("task publication cancelled".into()));
         }
         let committed = self.install(attempt, new_domains)?;
         self.output_sequence = sequence;
-        Ok(CommittedOutput {
+        Ok(payload.map(|payload| CommittedOutput {
             root_id: committed.root(),
             epoch: committed.session_epoch(),
             sequence,
             payload,
-        })
+        }))
     }
 
     fn install(
