@@ -301,8 +301,21 @@ the existing 2 GiB host budget.
   isolated rerun passed after correcting the assertion; engine unchanged.
 
 This checks two live requests with overlapping terminal preparation, not
-continuous batching, independent 4K numerical parity, quality or performance.
-The 4,639-position payload ceiling was not executed.
+continuous batching, quality or performance. The 4,639-position payload
+ceiling was not executed. The independent check below ran one request.
+
+## Independent 4K replay — 17 Dec
+
+Same 4,231-ID request and managed Surogate source as the host fit check.
+Private Rust CPU used state-only prefill in 512-ID slices before terminal
+readout. The one-thread ordered PyTorch CPU oracle used one cached token
+per call. Both used their own greedy feedback and reached source EOS 248044
+at decision 193, frontier 4,423. All **47,925,760 FP32 logits** matched
+bitwise, as did all **42 domains** at frontiers 2,048, 4,230, 4,231, 4,232
+and 4,423. Rust released the final 128,901,120-byte root and source charge.
+Both arms and the comparison completed in private-network isolation.
+
+No arithmetic change, additional fixture, wider context or device claim.
 
 ## BF16 quality comparison — 17 Dec
 

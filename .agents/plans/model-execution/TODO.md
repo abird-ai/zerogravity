@@ -41,10 +41,14 @@ recurrence and device holds remain in force.
   Compared to the cached official BF16 control on 512 aligned prose targets:
   perplexity +1.06%, mean KL 0.012709, and 473/512 top choices equal. This is
   one excerpt, not a model-quality or product acceptance gate.
-- [ ] **FP8 beyond private execution.** Broader quality, independent 4K parity,
-  broader concurrent fit, product eligibility and device execution remain
-  open. Keep Base tokenization, ordered W8A8 and BF16 exceptions. No
-  automatic conversion, weight-only fallback or public route.
+- [x] [Independent FP8 4K parity](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-4k-replay--17-dec).
+  The same 4,231-ID request matched ordered PyTorch through all 193 greedy
+  decisions and all 42 domains at five frontiers. Rust released state and
+  source charges. Separate from the concurrent fit check.
+- [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
+  product eligibility and device execution remain open. Keep Base
+  tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,
+  weight-only fallback or public route.
 - [x] [8K CPU GGUF and cancellation](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#8k-cpu-gguf-and-cancellation--16-dec).
   Unsloth 0.8B Q4_K_M and Q8_0 matched Haswell on an 8,188-ID prompt
   through all 391 decisions. Host prefill fences cancelled slices before

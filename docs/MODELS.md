@@ -144,8 +144,9 @@ counts as a decision but is not fed back as an input.
 |                   132 |  54 including EOS |             185 |           45,939,200 |
 |                 1,029 |      128 at limit |           1,156 |          287,057,920 |
 | [2,053][fp8-standard] | 232 including EOS |           2,284 |           57,610,240 |
+|       [4,231][fp8-4k] | 193 including EOS |           4,423 |           47,925,760 |
 
-All 42 state domains matched at every sampled frontier (27 samples across three
+All 42 state domains matched at every sampled frontier (32 samples across four
 runs). [Private Standard prefill][fp8-prefill] skipped intermediate readouts and
 also matched the Rust control that computed logits at every step. Cancellation,
 rewind and retry passed in separate checks.
@@ -157,8 +158,8 @@ products in a different order.
 A separate [host fit check][fp8-fit] ran 4,423 tokens through EOS with
 an independent Standard root still live. Both terminal drafts fit under
 one budget; pressure refusal, cancellation, retry and release passed.
-This was not an independent numerical comparison at 4K. The 128 MiB
-state limit allows 4,639 tokens by size alone; that ceiling was not run.
+The 128 MiB state limit allows 4,639 tokens by size alone; that ceiling
+was not run.
 [Host admission][fp8-host] keeps snapshots charged until the last reference
 is released.
 
@@ -270,6 +271,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [fp8-prefill]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#state-only-prefill-and-decode--16-dec
 [fp8-long]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec
 [fp8-standard]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-standard-replay--16-dec
+[fp8-4k]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-4k-replay--17-dec
 [fp8-fit]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-prompt-and-concurrent-host-fit--16-dec
 [fp8-quality]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#bf16-quality-comparison--17-dec
 [hashes]: ../.agents/plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md
