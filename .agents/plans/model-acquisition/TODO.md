@@ -19,9 +19,13 @@ Contracts: [A2/A3 specification](../MODEL_ACQUISITION_IMPLEMENTATION_SPEC.md),
 - [x] [Explicit components](README.md#explicit-components): one pinned
   `tiktoken_text` supplies config and tokenizer for split weights.
   Scripted resolution, managed publication and offline reopening passed.
-  X2 metadata-only dry-run matched both revisions and all six files.
-  All 13 isolated workspace phases passed. Ordinary pulls retain
-  same-source closure. No model readiness grant.
+  X2 dry-run matched both revisions and all six files. All 13 isolated
+  workspace phases passed. Ordinary pulls retain same-source closure.
+- [x] Qwen4 managed pulls on X2: [Q4](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-snapshots)
+  and [Q8](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-snapshots)
+  each verified two shards and the same four native text files. Keep the
+  separate 40/64 GiB roots and ordinary 96 GiB policy. CPU qualification
+  only; no further acquisition or product grant.
 
 ### `a3716fd0de50` — cached locator and authenticated source access
 

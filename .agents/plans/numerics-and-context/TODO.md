@@ -11,14 +11,29 @@ Scope: P02/P11/P22, independently of optimization.
 Contracts: [numerical/source profile](../../docs/NUMERICS_QUALITY_AND_BENCHMARKS.md),
 [independent reference runbook](../../../tests/reference/llama_cpp/README.md).
 
-Correctness-first continuation (20 Oct): [correctness fixes, arithmetic contracts,
-three-model parity and subsequent vLLM performance plan](CORRECTNESS_FIRST_VLLM_PLAN_2026-10-20.md).
-Owner resumed implementation: fix the lowest arithmetic, qualify each consumer,
-then advance. The design alone closes no numerical or performance gate.
-22 Oct owner directive: complete whole Initial47 end to end; then cached/current-root
-feedback and worker/HTTP parity together, followed by short-context benchmarks,
-long contexts and Qwen27B. Bindings/readers/helpers are internal steps, with focused
-checks and one complete gate per larger unit; isolate only concrete failures.
+## Quantized execution controls
+
+Apply the [correctness policy](CORRECTNESS_POLICY.md) to the
+[execution foundations](../model-execution/TODO.md#execution-foundations).
+Reuse existing reference inputs. Investigate new or changed numerical
+domains and concrete mismatches, not a fresh corpus per helper.
+
+- [Qwen3.5 GGUF](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#ggml-cpu-default):
+  compare logical batches against Haswell; preserve the distinct vector
+  ReferenceV1 checkpoint and GPU control.
+- Qwen4 [Q4](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#framed-natural-stop)
+  and [Q8](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-text-composition):
+  complete framed logits and independent greedy feedback matched through
+  stop. Only Q4 has sparse and internal state checks.
+- [Surogate W8A8](../model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-replay-and-recovery--16-dec):
+  ordered PyTorch is the CPU target. Keep four-thread `bmm` (37/39 short
+  top-1) as a separate reduction control. Preserve BF16 boundaries,
+  cancellation and exact replay during physical admission work.
+
+These checks do not establish answer quality or parity for other
+providers. The [October plan](CORRECTNESS_FIRST_VLLM_PLAN_2026-10-20.md)
+records earlier correctness and comparison requirements.
+
 ## Committed
 
 ### `e2559b6` — original-source native chunk GDN

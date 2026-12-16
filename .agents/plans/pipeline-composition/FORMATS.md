@@ -85,9 +85,10 @@ activation coding does not add source-storage variants.
 24 packed CPU weight types not requiring external scales. Q8_1 and
 Q8_K lack weight dots. Removed/interleaved layouts are not valid
 on-disk alternatives. Model file labels (e.g. IQ2_M) are not type IDs.
-GPU support does not follow from shared metadata. Qwen GGUF CPU
-sessions can explicitly select `GgufSoftplus::Log1p` for v1.1.1 GDN
-rounding; weight encoding never selects that schedule implicitly.
+GPU support does not follow from shared metadata. The [Qwen3.5 CPU
+default](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#ggml-cpu-default)
+uses GGML logical batches and Log1p GDN. Keep vector ReferenceV1 for
+checkpoints and GPU controls. The weight type alone selects neither.
 
 ### External GGML scales
 
@@ -171,8 +172,11 @@ Synthetic operator control **only**, not ZeroGravity execution.
   two-dimensional **lookup**, not a projection. Its optional scalar
   F32 `per_layer_token_embd.scale` follows row selection. Required for
   F8_E4M3. Split CPU controls only; no NVFP4 lookup.
-- [ ] Check actual shard encodings; neither scale presence nor dtype
-  follows from the model name.
+- [x] Verified actual Qwen4 [Q4](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-text-composition)
+  and [Q8](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-text-composition)
+  PLE tables: IQ4_NL and Q8_0 respectively. Neither is a scaled example.
+- [ ] Verify a genuine externally scaled checkpoint from its actual shard
+  encodings. Neither scale presence nor dtype follows from a file label.
 
 ## Concrete family homes
 

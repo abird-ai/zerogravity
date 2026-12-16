@@ -1,15 +1,21 @@
 # ZeroGravity — current handoff
 
-Updated: 16 December 2026 (Singapore). **Qwen4-35B-A3B Q4** matched
-[all 20 readouts and sparse masks through 2,066](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation)
-against llama.cpp Haswell after correcting tied expert order.
-Fresh sparse prefill and continuation also matched through 2,090.
-[Short traces](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#corrected-short-cpu-traces)
-also matched the checked recurrent, lookup and KV state.
-[Q4 and Q8 ordinary greedy CPU](#qwen4-35b-a3b-text) passed through stop.
-[Dynamic FP8 CPU](#dynamic-fp8-cpu) matched ordered PyTorch through
-1,156 consumed IDs on L5. Next: physical host admission for state.
-Q4, Q8 and the original text assets verified on **X2 only** for CPU qualification.
+Updated: 16 December 2026 (Singapore). **Stage 3a — native quantized
+execution. Next: [physical host admission for dynamic FP8 state](#dynamic-fp8-cpu)
+on L5.** The shared engine and product/service foundations are accepted
+in scope; execution foundations are not finished. Use the
+[model checklist](../plans/model-execution/TODO.md#execution-foundations)
+before further tuning or family expansion.
+
+- [Public support](../../docs/MODELS.md#text-generation): specific Qwen
+  BF16 and GGUF file/backend pairs only. Preserve the corrected Qwen3.5
+  CPU GGUF default and the separate ReferenceV1 controls.
+- [Private CPU results](#qwen4-35b-a3b-text): Qwen4 Q4 and Q8 passed
+  ordinary greedy generation and SDK lifecycle checks on X2. Surogate
+  FP8 is a numerical diagnostic, not a product route.
+- **Parked:** independent tier eviction after H8g and the separate BF16
+  campaign. [Measured gains and losses](CURRENT_BASELINE.md) do not
+  establish general parity.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -107,7 +113,8 @@ no foreign inference engine hidden behind native APIs.
 | Nov 24–28 | Shared closed-region/native provider, prepared physical bindings, state and completion foundations; UX-11D CLI/TUI/Web/serving exit accepted on qualified paths. Populated HIP, source and CUDA scopes remain separately bounded. |
 | Nov 29–Dec 3 | PS-F1/F2/F3 common programmable-service foundation accepted. SDK/native attachment, retained operations, authenticated CPU-region and checkpoint contracts; independent later MCP/transport/authoring/composition lanes. Desktop packaging/portability foundational checks delivered; defer further Windows/macOS parity. |
 | Dec 5–11 | Linux ROCm first: native rocBLAS/packed GDN, resident source upload, workspace, compact feedback, paged state, wider prefill/decode, ordered attention and measured scheduling/ownership improvements. Keep negative experiments and reusable dormant primitives. Actual matched workload baselines, 64K/80K positional fit and limited sustained generation; not complete model/context/concurrency parity. |
-| Dec 11–13 | User parked kernel optimization at `6a0bf4eb` and selected practical prefix reuse and retention. Resident stages 1–3 qualified in measured scope, then explicit RAM/SSD placements and conservative restore selection. H4 feasible SSD placement, H5–H7 resident replay-value policies and H8a nearby RAM restore and H8b survivor-aware and H8c reuse-aware placement accepted in measured scopes. |
+| Dec 11–13 | Practical HIP prefix reuse, reference-aware eviction and opt-in GPU/RAM/SSD placement and restore through H8g on the two small originals. No independent tier eviction or default change. |
+| Dec 13–16 | Shared quantized CPU and ROCm execution, authenticated split windows, genuine Qwen4 CPU generation and ordered dynamic FP8 replay. Numerical and physical coverage differ by path. |
 
 Read the [Fabric transition acceptance](../plans/fabric-vnext-transition/TODO.md),
 [programmable-service TODO](../plans/programmable-service/TODO.md),
@@ -327,7 +334,7 @@ under ReferenceV1. The new batched default was not qualified on those files.
 Derived diagnostics are not recommended conversions.
 
 [Current sources and results](../plans/model-execution/evidence/CPU_QWEN_K_BLOCKS_Q8_AND_FP8_2026-12-13.md)
-and [open model work](../plans/model-execution/TODO.md#quantized-execution--13-dec).
+and [open model work](../plans/model-execution/TODO.md#execution-foundations).
 L5 has the original mixed GGUFs plus Unsloth Qwen3.5 0.8B Q4_K_M
 and Q8_0. Both new GGUFs run on CPU; use the explicit original Qwen
 sidecars. Packed Q4_K, Q5_K and Q6_K join Q4_0/Q4_1/Q8_0 on
@@ -487,11 +494,14 @@ Accepted native HIP original BF16 Qwen3.5 0.8B/2B scopes:
 
 Ordinary greedy CPU generation is qualified on the checked inputs,
 not general chat, product routing, drafts, vision or a physical GPU.
-Keep performance work deferred until the foundations are complete,
-except for obvious large wins. Do not repeat the Qwen3.5 sweep without
-a relevant change.
+[Short Q4 traces](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#corrected-short-cpu-traces)
+matched Haswell on the checked recurrent, lookup and KV state. After
+the tied-expert ordering fix, [all 20 readouts and sparse masks through 2,066](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation)
+matched as well. Fresh sparse prefill and continuation also
+matched through 2,090. Do not transfer those results to Q8 or Flash-Next.
+Do not repeat the Qwen3.5 sweep without a relevant change.
 
-1. Start with the [model TODO](../plans/model-execution/TODO.md#quantized-execution--13-dec),
+1. Start with the [model TODO](../plans/model-execution/TODO.md#execution-foundations),
    [source choices](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#inputs-and-ownership)
    and [remaining checks](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#text-semantics-and-remaining-checks).
    [Logical GGML prefill](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#logical-ggml-prefill)
@@ -539,7 +549,9 @@ a relevant change.
    passed at 3 GiB, including live pressure refusal, retry, natural stop
    and shutdown. [Full-batch prefill](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#full-batch-retained-prefill)
    yielded at 512, then matched the four IDs and 17 bytes on the 542-ID
-   frame. Only 2.66 MiB remained at the largest sampled reservation.
+   frame. Only 2.66 MiB remained at the largest sample, not a peak or
+   concurrency guarantee. Retention reduced logical reads but increased
+   physical reads in both orders.
 9. [UD-Q8_K_XL](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-text-composition)
    matched Haswell through stop on all 119 decisions and 29,550,080 FP32
    logits. Use **512 KiB** authentication chunks. Q4's 256 KiB setting exceeds
@@ -547,7 +559,8 @@ a relevant change.
 10. [Shared window preflight](../plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md#extent-manifest-preflight)
     now rejects that geometry before hashing weights. The [Q8 private SDK](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-private-sdk)
     retried at 512 KiB on the same runtime and passed pressure refusal,
-    cancellation, framed stop and shutdown. No Q8 retention or sparse claim.
+    cancellation, framed stop and shutdown. No Q8 retention, sparse
+    execution or internal state parity claim.
 
 ### Dynamic FP8 CPU
 
@@ -559,17 +572,19 @@ uses the existing L5 SafeTensors Base derivative, not GGUF chat.
 passed with the original `TaskCoordinator`. Preserve GGUF arithmetic.
 
 [Longer replay](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec):
-132 and 1,029 prompt IDs, 185 and 1,156 consumed. Every logit and
-all 924 sampled domains matched. Cancellation, rewind and retry passed.
-`StateBridge::diagnostic_state_bytes` predicts the encoded payload, not
-a reservation. This source fits 4,639 positions under the aggregate cap;
-only 1,156 executed. No limit changes.
+132 and 1,029 prompt IDs, 185 and 1,156 consumed. All 332,997,120
+logits and 924 sampled domains matched. Cancellation, rewind and retry
+passed. `StateBridge::diagnostic_state_bytes` predicts the encoded
+payload. The 128 MiB aggregate fits 4,639 positions on paper; only
+1,156 executed. The 1,210,453,448-byte source reservation excludes
+state and temporary workspace. Do not raise the limits.
 
-Next: charge live state and private drafts on the original source host.
-Keep the physical lease through snapshot/alias lifetimes; check pressure
-refusal before mutation, retry and final release. Account for temporary
-workspace separately. Reuse these controls and the sole coordinator;
-keep ordered FP8 dots distinct from `bmm`. No public registration.
+**Next:** follow the [host admission checklist](../plans/model-execution/TODO.md#execution-foundations).
+Start at `StateBridge`, `TaskCoordinator` and the actual `SourceWeights`
+host. Reuse the shared arbiter and existing Surogate test. A lease held
+only by the coordinator cannot cover escaped domain bytes, competing
+drafts or sealed snapshots. Preserve ordered FP8 dots, the separate
+`bmm` control and the sole publisher. No public registration.
 
 ### Other open work
 
@@ -589,12 +604,11 @@ existing trace and model checks. Get matched vLLM feedback as soon
 as the same weights and profile run; no generic Qwen GGUF loader
 in the installed L5 vLLM. Qualify physical paths separately.
 
-Afterwards, independent tier eviction remains open. H8g does not
-fix the 8192-token X restore. Account for the extra F uploads and
-earlier backing growth; preserve logical order, actual fit, Ready,
-reader safety and quotas. No live SSD or new defaults. Evidence:
-`tmp/zg-direct-value-20261213/` on L5/X2 and H8f controls in
-`tmp/zg-spill-value-20261213/`.
+Independent tier eviction stays parked. When resumed, measure the
+remaining 8,192-token X restore, extra F uploads and earlier backing
+growth against [H8g](../plans/memory-and-streaming/evidence/ROCM_DIRECT_EXPORT_VALUE_2026-12-13.md).
+Preserve logical order, actual fit, Ready, reader safety and quotas.
+No live SSD or new defaults.
 
 ## 5. Performance, correctness and remaining work
 
@@ -634,18 +648,17 @@ acquisition follows AGENTS.md, with standard configured trust.
 Transfer exact L5-authored bundles or owned overlays to execution hosts,
 not source edits or upstream push as transport.
 
-H8g, 13 Dec: L5 started at `9c8046eb`. X2 executed the
-cumulative L5 overlay and returned to its clean `7f194b14` base.
-Do not assume X2 has the L5 commits. Check
-live HEADs, ancestry, worktrees, index, job ownership, available
-RAM/disk and VRAM before execution. After qualification: no owned
-jobs, X2 idle at 283406336B VRAM, busy 0, empty KFD and no retained
-extent. A1 read-only inventory succeeded on the configured route
-after a bound-interface timeout; no NVIDIA execution.
+Do not assume X2 has L5 commits. Check live HEADs, ancestry,
+worktrees, index, job ownership and available RAM/disk. Serialize
+full-model runs on X2. Any separately authorized AMD run needs a
+fresh VRAM/KFD baseline and verified release, not an old idle sample.
 
-On L5 use `nix develop -f dev.nix default`, the warm main `target/`,
-`PYTHONDONTWRITEBYTECODE=1`, four Cargo jobs for ordinary builds under
-memory pressure and `python3 -B scripts/native-gpu.py --require-private-network --`
+The [assembled FP8 batch](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec)
+passed all 13 private-network workspace phases on 16 Dec. No physical
+GPU run. On L5 use `nix develop -f dev.nix default`, the warm main
+`target/`, `PYTHONDONTWRITEBYTECODE=1`, four Cargo jobs and four Rayon
+threads for ordinary checks. Use
+`python3 -B scripts/native-gpu.py --require-private-network --`
 for isolated execution. Reuse valid evidence. Batch changes and finish
 the relevant real model, physical, failure and serving checks plus the
 complete assembled gate before acceptance.
@@ -670,7 +683,7 @@ Use this prompt; there is no separate dated next-agent document:
 > Use shared native execution and upstream kernels first. No subagents
 > or physical device runs without explicit permission. Preserve unrelated work, including
 > any pending `.gitignore` and HIP qualification `prepare.py` edits.
-> Do not sync, rebase, push, tag or deploy. Verify and sign only owned
+> Do not sync, merge, rebase, push, tag or deploy. Verify and sign only owned
 > paths. Summarize one coherent phase per turn.
 
 This handoff is a compact continuation, not a new grant of authority.

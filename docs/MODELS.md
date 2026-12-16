@@ -20,9 +20,10 @@ for that model, format and backend across workloads, not just a faster
 | [Qwen3.5 2B][q2] | ● [★][native2b] | ● | — | — |
 | [Qwen3.8 27B][q27] | ● | — | — | — |
 
-[Qwen3.5 2B on ROCm][native2b] (`--numerical native`) beat vLLM on throughput
-at 2K and 8K input tokens with one or eight concurrent requests, but trailed
-at 1K.
+[Qwen3.5 2B on ROCm][native2b] (`--numerical native`) beat vLLM on raw
+throughput at 2K and 8K inputs but trailed at 1K. This held for one and
+eight concurrent requests with 128- and 256-token output caps, without
+prefix reuse. It does not extend to every latency measure or to 0.8B.
 
 Use an [approved cached snapshot][sources] with its original tokenizer.
 [ROCm][rocm] was tested on the Radeon 8060S. [CUDA][cuda] requires
@@ -48,12 +49,13 @@ does not enable the public route. Only text input and output are supported.
   [CPU decode tuning][cpu-mv] cut median one-token forward time by
   18–26% on Q4_K_M and 21–23% on Q8_0 in a short four-thread test.
   That short test used the earlier ReferenceV1 arithmetic.
-  [Grouped attention][cpu-grouped] cut Rust prefill time by 23–44%
-  at 1K and 2K with identical final Rust logits and state.
+  [Grouped attention][cpu-grouped] cut ReferenceV1 prefill time by
+  23–44% at 1K and 2K with identical final Rust logits and state.
   **[The CPU default matched batched llama.cpp bit for bit][cpu-medium]**
   on both files at both lengths: 432 greedy decisions including stops,
   and all 107,274,240 logits. This was a direct comparison with llama.cpp
   1.1.1 Haswell, F32 KV, no flash attention or weight repacking.
+  It checked correctness, not throughput parity.
   On a separate 131-token prompt, [batching][cpu-batch] cut prefill
   time by 37% for Q4_K_M and 25% for Q8_0 versus serial CPU execution.
   [Four-token tiles][cpu-mm] cut time by 9–16% and 27–31% respectively
@@ -63,8 +65,9 @@ does not enable the public route. Only text input and output are supported.
   [ROCm on gfx1151][packed] processes Q4_K_M and Q8_0 prompts in groups
   of 16 or eight tokens when memory permits. Smaller tails and decode
   run one token at a time.
-  Wider GPU contexts are diagnostic only, including the 2K requests
-  in the [ROCm serving measurements][hashes].
+  Wider GPU contexts are diagnostic only. Even after [prefill
+  improvements][hashes], 2K requests were substantially slower than
+  [llama.cpp HIP][packed] on the same files; continuations differed.
   The [Vulkan test][vulkan] on RADV covered one input and one output token.
 - **File mix matters.** Q4_K_M also uses Q5_K, Q6_K and Q8_0. The
   [CUDA-tested files][batch] use Q4_0 and Q8_0, plus Q4_1 and Q6_K on 2B.
@@ -79,8 +82,10 @@ zerogravity run ./Qwen3.5-0.8B-Q4_K_M.gguf "Explain Rust ownership." --backend c
 
 ## Previews and diagnostics
 
-These tests cover specific files or tasks. The low-bit GGUF trials used
-local requantizations, not published checkpoints.
+These tests cover specific files or tasks, not public `run` or `serve`
+routes. Qwen4 used a private CPU integration. Its Q4 sparse and state
+checks do not cover Q8. Low-bit GGUF trials used local requantizations,
+not published checkpoints.
 
 | Model · task | Tested on | Scope |
 |---|---|---|
@@ -102,7 +107,7 @@ local requantizations, not published checkpoints.
 | Qwen3.5 0.8B · [IQ grids and MXFP4][grids] | CPU, ROCm | One FFN up projection per new format in a Q8_0 file. Execution only. |
 | Qwen3.5 0.8B · [GGUF output scales][scaled] | CPU | Layer 0 FFN projections only: NVFP4, F8_E4M3 and Q8_0. No scaled model route. |
 | Qwen3.5 0.8B · [mixed GGUF][cpu] | CPU | Q5, IQ and MXFP4 projections in one file. |
-| Qwen3.5 0.8B Base · [Surogate FP8][fp8] | CPU | Matched ordered PyTorch logits and sampled state through 1,156 consumed IDs. Separate short `bmm`: 37/39 top-1. No `run` or `serve`. |
+| Qwen3.5 0.8B Base · [Surogate FP8][fp8] | CPU | Dynamic W8A8 diagnostic. Ordered PyTorch logits and sampled state matched through 1,156 consumed IDs. Separate short `bmm`: 37/39 top-1. State size checked, physical state admission still open. |
 | Gemma 4 E2B-it · [plain text][gemma] | CPU, ROCm | Bounded generation tests with the original weights. No public chat route. |
 | Gemma 4 E2B-it · [speech][api] | CPU | Transcription and translation of synthesized speech via test adapters only. |
 | BERT · [embeddings][api] | CPU | Synthetic fixture only. Trained MiniLM-L6-v2 remains unverified. |
@@ -114,8 +119,10 @@ not delivery order.
 
 ### Next
 
-1. [Qwen4-35B-A3B][q4]
-2. [Qwen3.8-Flash-Next][flash]
+1. [Qwen4-35B-A3B][q4] — broader text qualification and product eligibility;
+   GPU execution remains unverified.
+2. [Qwen3.8-Flash-Next][flash] — deferred, with its own source and
+   architecture checks.
 
 ### Text, vision and retrieval
 

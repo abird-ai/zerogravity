@@ -4,11 +4,17 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-The separate BF16 kernel campaign remains parked at `6a0bf4eb`.
-Quantized execution is active. The cancelled recurrence and device holds
-remain in force.
 
+**Stage 3a:** support [native quantized execution](../model-execution/TODO.md#execution-foundations).
+Take obvious substantial wins and compare ready paths early. Collective
+tuning waits for the execution foundations. The separate BF16 campaign
+remains parked at `6a0bf4eb`; device holds remain in force. Do not restart
+the cancelled recurrence.
 
+When selected, follow the [backend order](../FULL_IMPLEMENTATION_PLAN.md#delivery-order):
+ROCm workload gaps first, CUDA numerical/state closure then performance,
+Vulkan real-model execution then performance. Compiled providers follow
+only where measured benefit justifies integration.
 
 Provenance commit: `6d74f76`.
 Scope: P01/P06/P07/P20/P22; follow acquisition and measure before selecting complexity.
@@ -18,7 +24,8 @@ Contracts: [fleet optimization](research/INITIAL_HARDWARE_TARGETS_AND_OPTIMIZATI
 [derived quant contract](../../docs/DERIVED_QUANTIZATION_CONTRACT_2026-10-15.md).
 Research: [independent engine mechanism comparison](../fabric-vnext/PRIOR_ART_AND_REVALIDATION.md)
 (416 overlapping source-scoped entries; research is not runtime qualification).
-Current measurements: [short-HF results and profile limits](SHORT_HF_RESULTS.md).
+Current measurements: [workload baseline](../../docs/CURRENT_BASELINE.md).
+Earlier [short-HF results and profile limits](SHORT_HF_RESULTS.md).
 Shared allocation/boundary direction: [reconciled pool, layout and transfer APIs](SHARED_MEMORY_AND_BOUNDARIES.md).
 Architecture: [Astra high shared/family/model boundary review](../pipeline-composition/SHARED_EXECUTION_ARCHITECTURE.md).
 
@@ -212,17 +219,22 @@ arithmetic, admitted buffers, queue and completion ownership.
   [Sparse Q4 decode](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation):
   exact through 2,066 after matching ranked expert ties; fresh prefill
   matched through 2,090. [Framed answer](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#framed-natural-stop)
-  matched Haswell through stop. [Retained output tiles](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-cpu-readout)
-  saved 12% of logical feedback reads. [Private SDK admission](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-sdk-readout-admission)
+  matched Haswell through stop. [Cross-tile dispatch](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#cross-tile-expert-dispatch)
+  cut full-request time by about 38% on the 2,083-ID input; feedback
+  was slightly slower. [Retained output tiles](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-cpu-readout)
+  saved 12% of logical feedback reads through stop but increased physical
+  reads. [Private SDK admission](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-sdk-readout-admission)
   passed on the short frame and [512 + 30 prompt IDs](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#full-batch-retained-prefill).
-  Tight fit at 3 GiB; keep streaming by default and defer wider tuning.
+  Only 2.66 MiB remained at the largest sample under the 3 GiB limit.
+  No concurrency guarantee. Keep streaming by default and defer wider tuning.
   Reuse [UD-Q4_K_XL and the original text assets](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-snapshots)
   on X2 only (CPU, separate 40 GiB cache).
   [Q8 streamed CPU](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-text-composition)
   uses its own 64 GiB cache and 512 KiB chunk setting. The
   [private SDK](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-private-sdk) passed through stop.
-- [ ] **Qwen4 performance and physical execution.**
-  Derive geometry, never alias Flash-Next:
+- [ ] **Qwen4 performance and device execution.** Reuse the checked CPU
+  scopes above; Q8 sparse, internal state parity and readout retention
+  remain unqualified. Derive geometry, never alias Flash-Next:
   40 layers (30 GDN, 10 sparse attention), 256 routed experts, top 8 plus
   shared expert. Account separately for the learned bigram/trigram table
   and optional MTP weights; 3B active is not the memory footprint.
@@ -244,8 +256,9 @@ arithmetic, admitted buffers, queue and completion ownership.
   depth to accepted work and cost; fall back to ordinary decode when slower.
   Preserve target sampling, accepted-prefix rollback and independent session
   roots. Measure cold prompts, agent follow-ups and concurrent sessions.
-- [ ] **Only then add Flash-Next**, reusing the qualified sparse attention,
-  MoE, GDN, lookup and verification primitives with its own model semantics.
+- [ ] **Deferred: Flash-Next.** Follow Qwen4 ordinary text; reuse
+  qualified sparse attention, MoE, GDN, lookup and verification primitives
+  with its own model semantics.
   Extend to CUDA and other devices by measured regime. Keep derived layouts
   and cooperative XDNA2 prefill optional, separately qualified and safe.
 

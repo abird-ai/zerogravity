@@ -17,26 +17,30 @@ work and verification. Use those checklists, not a second copy here.
 
 ## Delivery order
 
-| Stage | Direction | Exit |
+Stages 1 and 2 established one Rust engine and its product interfaces.
+**Stage 3a is current.** Finish native quantized execution before tuning
+the implementations together. Numerical agreement, physical ownership,
+product eligibility and competitive performance are separate decisions.
+
+| Stage | Status | Remaining work |
 | --- | --- | --- |
-| 1. Shared foundations | Accepted bounded native/runtime foundation | Maintain the delivered shared owner and all applicable gates; extend only for real consumers |
-| 2. Product/control | UX-11D and PS-F1/F2/F3 accepted in qualified scope | Keep SDK/CLI/TUI/Web/serving unified; later programmable lanes independently qualified |
-| 3a. Quantized execution | **User-selected**, shared native GPU execution on Q8_0/Q4_K_M before remaining formats | Trained-source and backend-specific correctness and performance |
-| 3a. Prefix/retention lane | Independent tier eviction remains open | Practical resident and reference-aware retention accepted; finish measured per-tier policy improvements |
-| 3b. Linux ROCm parity | Resume parked X2 native work after selected retention lane | Match or exceed optimized matched vLLM across feasible real workloads, preserve correctness |
-| 4. Linux CUDA parity | A1 NVIDIA execution; source authoring L5 | Close applicable numeric/state/lifecycle gaps, then matched native performance |
-| 5. Linux Vulkan parity | Actual model and native backend acceptance | Correct real-model execution, competitive matched Vulkan performance |
-| 6. Optional compiled providers | MIGraphX, TensorRT, IREE, ONNX Runtime | Independently useful closed regions/models under original physical and semantic owners |
-| Further breadth | Native family/codec/task, memory/topology and product expansion | Independent source/model/backend/quality/operational qualification |
+| 1. Shared foundations | Accepted in scope | Extend the existing source, operator, state, scheduler and physical owners for real consumers |
+| 2. Product/control | UX-11D and PS-F1/F2/F3 accepted in scope | Maintain unified SDK/CLI/TUI/Web/serving; qualify later programming and lifecycle features separately |
+| 3a. Native quantized execution | **Active** | [Admit FP8 state on the source host](model-execution/TODO.md#execution-foundations), then close model, context and backend gaps |
+| 3a. Prefix reuse and retention | Parked after H8g | Independent GPU/RAM/SSD eviction, broader reuse and elastic fit |
+| 3b. Linux ROCm parity | Partial results; BF16 tuning parked | Close prefill and serving gaps on real workloads against matched providers |
+| 4. Linux CUDA parity | Working paths; incomplete | Close numerical, state and lifecycle gaps before matched optimization on A1 |
+| 5. Linux Vulkan parity | Early execution | Qualify real-model state and generation, then competitive native performance |
+| 6. Optional compiled providers | Later | Adopt MIGraphX, TensorRT, IREE or ONNX Runtime only for measured benefit under the same owners |
+| Model and task breadth | Partial foundations | Qualify each source, task, modality and backend independently |
+| Distributed execution | Deferred | Prove placement, transport, state ownership and cost before expansion |
 
 The 11 Dec hold at `6a0bf4eb` applies to the separate BF16 kernel
-campaign, not the selected quantized GPU work. Completed cache
-milestones do not close performance parity.
-Backend ordering is delivery priority, not a fabricated implementation
-dependency. Independent authorized work can advance when it has the
-same contracts, explicit owners and available execution/build capacity.
-No task may overwrite another lane's work. Current priorities and holds
-are resolved by [TODO.md](TODO.md); this table is the dependency roadmap.
+campaign. During Stage 3a, take obvious substantial wins and obtain early
+matched comparisons; neither requires reopening the wider campaign.
+Backend order sets priority, not a dependency between implementations.
+Independent authorized work can proceed with explicit owners and
+available capacity. [TODO.md](TODO.md) resolves priorities and holds.
 Windows/macOS foundational builds, dependency/link isolation, installers
 and already accepted native smoke checks remain maintained; defer
 desktop feature expansion. Gemma 4 remains the later model expansion
@@ -53,15 +57,19 @@ regressions, no silent conversion or loss of their verified support.
 ONNX and compiled imports are optional interoperability and acceleration,
 not dependencies of native execution.
 
-First performance family: original Qwen3.5 0.8B/2B and Qwen3.8 27B.
-Small originals for feedback, large model for residency/throughput;
-qualify genuine Qwen expansion, dense/hybrid/MoE, Flash/Next and other
-model families (Gemma4 E2B/26B-A4B/31B, DeepSeek, GLM, Llama, Mistral,
-etc.) through shared contracts, source/reference first and actual
-hardware thereafter. Extend embedding/rerank/decision, ASR/TTS,
-image/video and coupled media according to the separately owned task
-and model roadmap. Format recognition, an acquired checkpoint or a
-mock task never implies trained model support.
+Original Qwen3.5 0.8B/2B and Qwen3.8 27B remain the first performance
+family. Use the small models for feedback and the large model for
+residency and throughput. Qwen4-35B-A3B ordinary text precedes
+Qwen3.8-Flash-Next, drafts, MTP and vision. A working private CPU
+path does not qualify those extensions or public serving.
+
+For [model breadth](../../docs/MODELS.md#model-roadmap), build on
+Gemma 4 E2B's bounded text and audio diagnostics and the synthetic
+BERT embedding path. Gemma 4 26B-A4B/31B, DeepSeek, GLM, Llama,
+Mistral and other families need their own trained-source checks.
+Compose shared primitives from actual roles, geometry and state layout;
+do not create per-size engines. A recognized format, downloaded file or
+mock task never implies model support.
 
 ## 1. Foundations
 
@@ -157,119 +165,36 @@ Owners: [CLI/device routing](cli-device-routing/TODO.md),
 [composition/adaptive execution](programmable-service/COMPOSITION_AND_ADAPTIVE_EXECUTION.md),
 [API/protocols](programmable-service/API_AND_PROTOCOLS.md),
 [OpenAI serving](serving-and-speculation/NEXT_ITERATION_OPENAI_COMPATIBLE_SERVING.md).
-Keep public support bounded by actual implementation, grants and tests.
+[Public text routes](../../docs/MODELS.md#text-generation) include
+original BF16 Qwen3.5 0.8B/2B on ROCm and CUDA, and Qwen3.8 27B on
+ROCm only. Selected GGUF files have CPU `run` and `serve` or GPU
+`serve` support. The Vulkan smoke test is not a public route.
 
-## 3. Linux ROCm — AMD parity
+## 3. Native execution and Linux ROCm parity
 
 ### 3a. Quantized execution
 
-[CPU GGUF and real FP8 inputs](model-execution/evidence/CPU_QWEN_K_BLOCKS_Q8_AND_FP8_2026-12-13.md):
-Qwen3.5 Q4_K_M and dedicated Q8_0 run on CPU.
-[Batched prefill and vector decode](model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#tuned-cpu-comparison)
-share packed kernels across direct and windowed projections. The two
-originals trailed llama.cpp at 1K/2K; ReferenceV1 continuations differed.
-[Grouped CPU attention](model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-grouped-attention)
-then reduced Rust prefill time by 23–44% with bit-identical logits and state.
-[Packed CPU projections](model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#packed-cpu-projections)
-reuse weight stripes across prompt rows without changing the dot trees.
-[CPU GDN heads](model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads)
-share one local input check and keep independent state and reductions.
-[GGML CPU default](model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#ggml-cpu-default)
-matched every logit and greedy decision on both originals at 1K/2K.
-ReferenceV1 remains explicit for checkpoint and provider compatibility.
-Defer collective tuning until the execution foundations are complete.
-[Packed CPU families](model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md) cover the 24 GGML weight dots
-without external scales. [NVFP4 and GGML FP8](model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md)
-bind explicit output scales on CPU. Operator only; model plans refuse
-external scales. Activation layouts are not extra weight types.
-[Dynamic FP8](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md)
-matched ordered PyTorch logits and sampled state through 1,156 consumed
-IDs on CPU. The separate short `bmm` reduction still differs. Continue
-[model execution](model-execution/TODO.md#quantized-execution--13-dec)
-with independent quality, product eligibility and backend qualification.
-[Resident HIP GGUF](model-execution/evidence/ROCM_RESIDENT_GGUF_2026-12-14.md) serves Qwen3.5
-0.8B Q8_0, mixed Q4_0 and [Q4_K_M](model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md)
-on X2. The [mixed Q2_K/Q3_K](model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#mixed-q2_k-and-q3_k),
-[Q1_0/Q2_0](model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#q1_0-and-q2_0)
-and [IQ4_NL/IQ4_XS](model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#iq4_nl-and-iq4_xs)
-diagnostics also run there, without a quality claim.
+**Next: physical host admission for dynamic FP8 CPU state.** The
+[execution checklist](model-execution/TODO.md#execution-foundations)
+owns acceptance criteria and remaining work. A verified
+[kernel](../../docs/KERNELS.md) does not qualify a checkpoint.
 
-**Shared native execution, upstream GPU kernels first.** Select
-projection implementations by source arithmetic, device and phase.
-[Packed rows](model-execution/evidence/ROCM_PACKED_ROWS_2026-12-14.md) cover
-Q8_0 and Q4_K_M on gfx1151. [Causal prefill](model-execution/evidence/ROCM_GGUF_PREFILL_2026-12-14.md)
-first widened projections and compatible operations across eight prompt tokens.
-[Direct attention](model-execution/evidence/ROCM_GGUF_DIRECT_ATTENTION_2026-12-14.md)
-reads private FP32 KV without restaging. [Fused recurrence](model-execution/evidence/ROCM_GGUF_GDN_2026-12-14.md)
-keeps FP32 state columns in registers for the update and readout.
-[Ordered FP32 producers](model-execution/evidence/ROCM_GGUF_ORDERED_F32_2026-12-14.md)
-fuse softmax, gates, convolution, coefficients and checks.
-[Prompt rows](model-execution/evidence/ROCM_GGUF_PROMPT_ROWS_2026-12-14.md)
-add ordered RMS, residual, direct rotation and incremental private KV.
-[Matrix prefill and vector decode](model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md)
-complete the initial gfx1151 foundation on those two originals.
-[TQ1_0/TQ2_0](model-execution/evidence/ROCM_GGUF_TERNARY_2026-12-14.md) use the
-same path on requantized diagnostics, as do
-[Q5_0/Q5_1](model-execution/evidence/ROCM_GGUF_Q5_2026-12-14.md)
-and [IQ1/2/3 and MXFP4](model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md).
-[Static HIP source hashes](model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md)
-move host work out of kernel launches without changing device code.
-[Split GGUF windows](model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md)
-authenticate complete families without direct materialization.
-[Qwen4 source and lookup](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#source-and-lookup-controls)
-plus [causal QSA](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#causal-indexer)
-and [residual streams, PLE and MoE](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#residual-streams-and-experts)
-pass diagnostic controls. [Transactional CPU traversal](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#transactional-text-traversal)
-passed synthetic replay; native text controls passed separately.
-[Scaled PLE](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#scaled-lookup) passed
-synthetic Q4_0 and F8_E4M3 gathers. [Native greedy generation](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-cpu-generation)
-passed split CPU controls. [Retained state](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-state-admission)
-passed long capacity admission with short replay. The corrected GDN
-sigmoid gate passed independent synthetic controls. [Scaled dense
-projections](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-dense-projections) matched split CPU replay.
-[Routed scales](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#routed-expert-scales) matched
-all three GGML layouts by expert ID. [Native text streaming](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-text-streaming)
-passed split byte, stop and retry controls with [separately authenticated
-text and weight snapshots](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#paired-cache-snapshots).
-[Shared CPU GGUF inputs](model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gguf-input-reuse)
-reuse compatible packs across split tiles and siblings.
-[CPU source GDN](model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-source-gdn)
-preserves state bits with shared AVX2/FMA dots and a portable fallback.
-[CPU attention values](model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-values)
-use the same reduction order on dense and selected KV slabs.
-[Bounded prompt gathers](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#bounded-prompt-gathers)
-keep one Qwen4 transaction across authenticated lookup windows.
-[Split prompt batches](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-prompt-batches)
-reuse projection windows and group expert work within that transaction.
-[Logical GGML prefill](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#logical-ggml-prefill)
-uses per-expert route counts across tiles and absolute sparse KV lanes.
-[Qwen4 UD-Q4_K_XL and original text snapshots](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-snapshots)
-are verified on X2 only (separate 40 GiB managed cache, CPU).
-[Short Q4 logits and state](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#corrected-short-cpu-traces)
-matched Haswell. [Sparse decode through 2,066](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation)
-matched after correcting tied expert ordering. [Owned generation](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#generation-across-worker-yields)
-and the [private scheduler](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-scheduler-composition)
-share prefill, checked readout and native feedback. Fresh sparse prefill
-matched through 2,090. [Cross-tile expert dispatch](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#cross-tile-expert-dispatch)
-reduces repeated reads within the same workspace. [Private CPU preparation](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-cpu-preparation)
-binds the approved pair and checks state fit on the scheduler host.
-[Private SDK tasks](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-sdk-task-lifecycle)
-verified active cancellation, retry and shutdown on X2. The [framed answer](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#framed-natural-stop)
-matched Haswell through natural stop on all 102 decisions and all logits.
-[Retained output tiles](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-cpu-readout)
-avoid rereading the packed head. [Private SDK admission](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-sdk-readout-admission)
-verified refusal under pressure and retry. [Full-batch prefill](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#full-batch-retained-prefill)
-with retention passed at 3 GiB. Streaming remains the default. No
-product enablement. [Q8 streamed CPU](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-text-composition)
-used the same engine. [Window plans](model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md#extent-manifest-preflight)
-refuse oversized indexes before reading weights. The [private Q8 SDK](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-private-sdk)
-passed at 512 KiB through stop and shutdown.
-[Dynamic FP8 CPU](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec)
-passed longer replay and diagnostic state preflight. Next: physical
-host admission for private and retained state on the existing source.
-Do not wait on the full format list. No automatic lossy conversion.
-The separate BF16 campaign remains parked.
-[Optimization plan](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).
+| Path | Qualified result | Boundary |
+| --- | --- | --- |
+| [Qwen3.5 CPU GGUF](model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#ggml-cpu-default) | 0.8B Q4_K_M and Q8_0 matched batched llama.cpp on every logit and decision at 1K/2K | Keep ReferenceV1 for checkpoint and GPU controls. Earlier speed tests trailed llama.cpp. |
+| [Qwen3.5 GPU GGUF](model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md) | Resident packed ROCm prefill and decode on 0.8B Q4_K_M and Q8_0; selected mixed Q4_0 files also serve on GPU | Public GPU GGUF context is 512 including output. Wider diagnostics and requantized trials do not establish quality or parity. |
+| [Qwen4 Q4](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation) and [Q8](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-text-composition) | X2 CPU: both matched Haswell through natural stop. Private SDK passed with opt-in retained Q4 and streamed Q8 at 3 GiB. | Sparse prefill and decode through 2,090 checked on Q4 only. No general chat, public route or GPU qualification. |
+| [Surogate dynamic FP8](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec) | L5 CPU: ordered PyTorch logits and sampled state matched through 1,156 consumed IDs | Diagnostic payload sizing is not a lease. Separate short `bmm` differs. No product route. |
+| [GGML formats](pipeline-composition/FORMATS.md) | CPU dots for 24 weight types without external scales; separate scaled projection and lookup controls | NVFP4 and F8_E4M3 need actual scaled checkpoints and device consumers. Q8_1/Q8_K are activation partners. |
+
+Use shared native operators. Inspect llama.cpp/GGML and vLLM first;
+reuse or port compatible kernels with attribution, preserving arithmetic,
+admission and completion. Do not silently convert weights. Extend
+real-source coverage and qualify ROCm and CUDA independently. Reuse
+the [existing checks](model-execution/TODO.md#quantized-execution--13-dec);
+do not wait for all formats or unrelated backends to compare a ready path.
+See the [optimization owner](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b)
+and [measured wins and gaps](../docs/CURRENT_BASELINE.md).
 
 ### 3a. Prefix and retention lane
 
@@ -326,8 +251,7 @@ oversized exports on smaller misses under logical pressure if the
 first append fits. Faster short misses, extra LRU uploads and
 earlier allocation. No general throughput claim.
 
-Current priority: all GGML quantizations under the
-[format contracts](pipeline-composition/FORMATS.md). Retention queue:
+This lane is parked. When selected again, follow the retention queue:
 
 1. Independent tier eviction. Measure later hits, the remaining X
    upload and transient backing. Preserve survivor, fit, ownership
@@ -341,16 +265,17 @@ Current priority: all GGML quantizations under the
    Full authoritative parked continuations, secure persistence and
    cross-device/remote tiers are separate later boundaries.
 
-Owner queue remains authoritative for further subphase order. Default
-production is not changed by a diagnostic win. Preserve physical fit,
-authorization, actual completion, cancellation, root/reader safety and
-recompute equivalence. Revisit rejected candidates only with a new
-measured regime or changed economics. The current checkpoint and next bounded experiment are in
-[current handoff](../docs/CURRENT_HANDOFF.md).
+A diagnostic win does not change production defaults. Preserve physical
+fit, authorization, actual completion, cancellation, root and reader
+safety and recompute equivalence. Revisit rejected candidates only
+when the workload or cost changes.
 
 ### 3b. Parked kernel campaign — resume when selected
 
 X2 gfx1151 first, other AMD only when qualified and authorized.
+The [uncached BF16 comparison](../docs/CURRENT_BASELINE.md#where-performance-stands)
+shows why workload matters: 2B led vLLM in throughput at 2K/8K and
+trailed at 1K. The 0.8B prefill deficit and quantized HIP gap remain.
 Preserve existing packed GDN, exact/reference vs native projections,
 compact device feedback, resident source/workspace reuse, direct
 compact paged attention/append, guarded aligned prefill, cohort
@@ -449,8 +374,9 @@ Owners: [composition/region contracts](pipeline-composition/REGIONS_AND_PROFILES
   admitted source binding, registered native family/task/codec
   execution, no silent lower precision. Dense/hybrid/MoE, Gemma4,
   sparse/indexer/recurrent/lookup/expert tiers, derived codecs with
-  distinct quality contract. ASR/TTS, image/video, embeddings,
-  decisions and adapter support. [Model execution](model-execution/TODO.md),
+  distinct quality contract. Embeddings, reranking, classification,
+  vision, audio, ASR/TTS, image/video and adapters.
+  [Model execution](model-execution/TODO.md),
   [acquisition](model-acquisition/TODO.md),
   [multimodal](multimodal/TODO.md).
 - Shared memory and topology: elastic physical fit, bounded async SSD
@@ -461,9 +387,10 @@ Owners: [composition/region contracts](pipeline-composition/REGIONS_AND_PROFILES
   only after actual state/transport/cost proof.
   [Memory](memory-and-streaming/TODO.md),
   [distributed execution](distributed-execution/TODO.md).
-- Serving and task/control expansion: target-authoritative MTP/draft,
-  RNG/grammar/reasoning/tool/sampling compatibility, multi-model
-  residency/replicas/hot reload/QoS, embeddings/structured outputs,
+- Serving and task/control expansion: broader continuous batching,
+  fairness and cancellation, target-authoritative speculation (MTP,
+  drafts and lookup), RNG/grammar/reasoning/tool/sampling compatibility,
+  multi-model residency/replicas/hot reload/QoS, structured outputs,
   realtime media and application pipeline support. No tool privileges
   from generated data. [Serving](serving-and-speculation/TODO.md),
   [programmable service](programmable-service/TODO.md).
@@ -482,9 +409,11 @@ settings. [Workload policy](../../tools/serve-workloads/README.md)
 owns current numeric matrix; Micro/Short diagnostics, Medium/Long/
 Extended primary. Natural EOS, actual tokens/time, TTFT, decode/ITL,
 tail latency/goodput/fairness, memory/fit and failures. Raw results
-and equal-output estimate separate. Early qualified matched feedback
-before exhaustive campaign, not a universal parity claim. Software
-policy refusal is not a performance result.
+and equal-output estimates separate. Compare to optimized matched vLLM
+as soon as a qualified path is comparable, without waiting for continuous
+batching or unrelated models. Report losses and missing comparisons.
+A software refusal, diagnostic replay or lifecycle test is not a
+performance result.
 
 Preserve source/reference/explicit native arithmetic, full-logit/all-state
 and independent quality checks in their proper scopes, admission,

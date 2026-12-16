@@ -4,9 +4,18 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-After H8g: independent tier eviction remains open behind the
-user's quantized inference request. Kernel campaign remains parked.
 
+**Stage 3a:** maintain existing scheduling, backpressure and release.
+[Qwen4 CPU](../model-execution/TODO.md#quantized-execution--13-dec)
+used the same scheduler for private Q4 and streamed Q8 SDK checks.
+These do not enable public serving, establish concurrent fit or qualify
+speculation. [FP8 state admission](../model-execution/TODO.md#execution-foundations)
+precedes runtime integration.
+
+**Parked after H8g:** independent tier eviction. Broader prefix reuse and
+continuous batching, multi-model residency, hot reload and target-verified
+speculation remain open. They do not block matched comparisons on
+already qualified paths.
 
 <a id="current-priority--correctness-and-hardware-native-throughput"></a>
 ## Historical throughput priority — before the retention lane
@@ -96,9 +105,9 @@ Contracts: [joint serving/goodput](../../docs/JOINT_CONCURRENT_SERVING_OPTIMIZAT
 
 ### Deferred prefix reuse and cache retention
 
-**Activated 11 Dec by explicit user direction; kernel optimization parked at `6a0bf4eb`.**
-11 Dec direction: deliver a useful, simple resident cache and eviction
-policy first, then progressively improve prefix reuse and eviction.
+**Parked after H8g.** The 11 Dec direction was to deliver a useful,
+simple resident cache and eviction policy first, then progressively
+improve prefix reuse and retention.
 [Authoritative design and acceptance](PREFIX_REUSE_AND_RETENTION.md);
 [physical ownership and tiers](../memory-and-streaming/ELASTIC_CONTEXT_AND_RESIDENCY.md).
 These are ordered end-to-end milestones, not separate gates for helpers.
@@ -1030,18 +1039,21 @@ Retain the original failing generated-history comparison and
   skip oversized direct exports for smaller cold misses under logical
   pressure if the first append fits. Faster B/F1 but two extra LRU
   uploads. Same work and peak; 166 exact pairs, all 13 gates.
-- [ ] Independent tier eviction and evidence-driven admission.
+- [ ] Independent GPU/RAM/SSD eviction and evidence-driven admission.
+  Measure later hits, the remaining 8K X restore, extra LRU uploads
+  and transient backing. Preserve real fit and reader/completion safety;
+  do not grant credit for a prospective eviction.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.
-Current kernel optimization and all its open parity work stay intact.
+The separate BF16 campaign stays parked; parity work remains open.
 
 ### Elastic context / direct paged execution — 28 Nov
 
 [Shared memory contract](../memory-and-streaming/ELASTIC_CONTEXT_AND_RESIDENCY.md)
 extends the existing [paged-state design](BATCHING_AND_PAGED_STATE.md).
-Follow PS-F1 → F2 → F3, then one common accounting/pool/scheduler
-integration owner. HIP/X2 and CUDA/L5 consumers qualify independently;
+Build on PS-F1/F2/F3 with one common accounting/pool/scheduler
+integration owner. HIP/X2 and CUDA/A1 consumers qualify independently;
 integrated elasticity needs the common core plus its ready backend,
 not all backends or MCP. Optional tiering follows the resident path.
 
@@ -2732,11 +2744,11 @@ or a change to the active correctness/benchmark/27B order.
   admission, TaskCoordinator execution, generation/hot reload and
   authenticated OpenAI/SSE/WebSocket/WebRTC transport, then enable
   pipeline run/serve only after source/physical tests.
-- [ ] Distinguish model-trained MTP weights and Qwen Flash-Next
-  learned n-gram embedding bank from runtime n-gram/suffix
-  speculative decoding (no extra source required). Verify
-  accept/reject and complete rollback/grammar RNG across
-  QSA/GDN/MoE before any speed claim.
+- [ ] Keep Qwen4 PLE and Flash-Next learned n-gram embeddings distinct
+  from speculative prompt lookup, which needs no additional weights.
+  Qualify trained MTP, compatible DFlash2 and lookup independently
+  against ordinary target decoding. Check accept/reject, KV/QSA/GDN
+  and lookup history rollback, grammar and RNG before any speed claim.
 
 - [ ] Implement canonical TaskRequest/coordinator workers and CLI/SDK/API integration, model routing/residency lifecycle, explicit supported OpenAI/Anthropic interfaces, streaming/tools/reasoning/schema/sampling and truthful capabilities.
 - [ ] Enforce separate API/tenant payload, queued-prefill/residency and physical active-step admission; bounded overload, cancellation, disconnect, stale epochs and output backpressure.

@@ -7,14 +7,15 @@ Updated: 16 December 2026.
 [Full implementation plan](FULL_IMPLEMENTATION_PLAN.md#delivery-order) ·
 [Plan conventions](README.md).
 
-**Delivery priority:** qualified shared foundations, UX-11D and
-PS-F1/F2/F3 are accepted. Linux x86-64 ROCm first, CUDA next, Vulkan
-then optional compiled providers. User-selected lane: shared native quantized
-execution, upstream kernels first. Resolve correctness and complete
-execution foundations before collective tuning. Take only obvious,
-high-impact performance opportunities in the meantime.
-H8g direct export screen accepted for measured opt-in HIP scopes. Independent tier eviction stays open; the separate kernel
-campaign remains parked at `6a0bf4eb`. No default change.
+**Stage 3a — native quantized execution.** Shared foundations, UX-11D
+and PS-F1/F2/F3 are accepted within scope. **Next: admit dynamic FP8
+state on the original CPU host.** Reuse qualified primitives and controls.
+Finish execution foundations before collective tuning; take obvious
+substantial wins and compare completed paths early where matched.
+
+Independent GPU/RAM/SSD eviction is parked after H8g. No default change.
+The separate BF16 campaign remains parked at `6a0bf4eb`. Later parity
+work: Linux x86-64 ROCm, CUDA, Vulkan, then optional compiled providers.
 
 Active entries are in delivery order within their priority; correctness
 and common-authority prerequisites apply to the affected consumer.
@@ -24,11 +25,11 @@ additional desktop feature parity. No new P0 incident or owner assignment.
 
 ## Active
 
-- [~] P1 model-execution — @pvl — Qwen3.5 CPU GGUF default matched llama.cpp in all four original cases. Qwen4-35B-A3B Q4 matched fresh sparse prefill and decode through 2,090 on X2 CPU. Q4 and Q8 matched Haswell through stop on the native frame. Private SDK: retained Q4 and streamed Q8 passed at 3 GiB. Surogate FP8 matched ordered CPU logits and sampled state through 1,156 consumed IDs. **Next:** FP8 host state admission — [TODO](model-execution/TODO.md#quantized-execution--13-dec)
-- [~] P1 serving-and-speculation — @pvl — after H8g: independent tier eviction — [TODO](serving-and-speculation/TODO.md#deferred-prefix-reuse-and-cache-retention)
-- [~] P1 memory-and-streaming — @pvl — physical backing and tier policy consumer; elastic/resident/streamed expansion stays open — [TODO](memory-and-streaming/TODO.md)
-- [~] P1 numerics-and-context — @pvl — exact and declared native source correctness, context/replay/independent-reference prerequisites for affected consumers — [TODO](numerics-and-context/TODO.md)
-- [~] P1 cpu-gpu-optimization — @pvl — support source-correct execution; defer wider tuning — [TODO](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b)
+- [~] P1 model-execution — @pvl — FP8 state admission, scaled GGUF, context and backend coverage; Qwen4 Q4/Q8 greedy CPU and private SDK checked, public eligibility open — [TODO](model-execution/TODO.md#execution-foundations)
+- [~] P1 memory-and-streaming — @pvl — physical leases for roots, drafts, snapshots and scratch; elastic residency and streaming remain open — [TODO](memory-and-streaming/TODO.md)
+- [~] P1 numerics-and-context — @pvl — preserve qualified GGUF and ordered FP8 controls; independent quality, context and replay where coverage changes — [TODO](numerics-and-context/TODO.md)
+- [~] P1 cpu-gpu-optimization — @pvl — shared upstream kernels first; matched feedback now, wider tuning later — [TODO](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b)
+- [~] P1 serving-and-speculation — @pvl — maintain qualified scheduling and reuse; broader batching, tier policy, speculation and multi-model lifecycle later — [TODO](serving-and-speculation/TODO.md)
 - [~] P1 pipeline-composition — @pvl — accepted shared foundations; close concrete region/assembly/provider and task consumers — [TODO](pipeline-composition/TODO.md)
 - [ ] P1 programmable-service — @pvl — PS foundations accepted; independent SDK/MCP/attachment/authoring/continuation extensions — [TODO](programmable-service/TODO.md)
 - [~] P1 cli-device-routing — @pvl — maintain native product/control/source/device boundaries; remaining UX and route scopes — [TODO](cli-device-routing/TODO.md)

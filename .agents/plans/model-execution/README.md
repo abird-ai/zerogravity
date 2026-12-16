@@ -3,25 +3,26 @@ Co-authors: GPT-6
 
 # Zerogravity: source-real model execution (CPU-first)
 
-**24 Nov delivery order:** the [full implementation plan](../FULL_IMPLEMENTATION_PLAN.md)
-sets phase priority. Shared foundations (including optional compiled-provider
-scaffolding), CLI/TUI/Web and serving, ROCm, CUDA, Vulkan, then concrete
-compiled providers. Native Hugging Face/Safetensors and GGUF are primary.
-Older ordering below is context; valid owner constraints remain authoritative.
+Use the [plan queue](../TODO.md) for delivery order and the
+[execution checklist](TODO.md#execution-foundations) for open work.
+The [model matrix](../../../docs/MODELS.md) distinguishes public
+routes from private and diagnostic results. Older checkpoints below
+describe their original scopes, not current product limits.
 
-## Active order
+## Model composition
 
-1. **Qwen3.5 2B**, with 0.8B as the exact trained regression canary:
-   preserve existing resident GGUF CPU/GPU StateRoot and complete logits,
-   then optimize measured end-to-end prefill/decode on qualified hardware.
-2. **Qwen3.8 27B:** original pinned source, immutable large shards, actual
-   model tensor/head/axis binding and tokenizer, complete trained CPU
-   logits/StateRoot parity, then GPU specialization and SSD streaming.
-3. **Gemma4 E2B → 26B-A4B → 31B:** original learned PLE/MoE/dense
-   geometry; source-accurate CPU/quant math first, then GPU physical gates.
-4. **Qwen3.8 Flash-Next:** original GDN/QSA/MoE/Engram/MTP as actually
-   source-qualified, real Q2/~3.5-bpw/Q4 quants; speculative suffix/n-gram
-   decoding is a distinct algorithm from learned n-gram embeddings.
+- Qwen3.5 0.8B/2B and Qwen3.8 27B: preserve trained regression
+  controls, resident and streamed ownership, full logits and StateRoots.
+  GGUF, original BF16 and dynamic FP8 have distinct numerical contracts.
+- Qwen4-35B-A3B: pair split GGUF weights with the original text supplier.
+  Derive PLE, sparse attention, recurrent, residual and expert geometry
+  from this source. Reuse [shared operators](../pipeline-composition/FORMATS.md),
+  not a separate execution engine.
+- Qwen3.8 Flash-Next: qualify its own GDN/QSA/MoE, learned n-gram
+  embeddings, MTP and actual Q2/~3.5-bpw/Q4 sources. Speculative
+  suffix/n-gram decoding is a separate runtime algorithm.
+- Gemma4 E2B → 26B-A4B → 31B: original learned PLE/MoE/dense
+  geometry; source-accurate CPU/quant math before GPU physical gates.
 
 YAML single-process/multi-model pipeline scaffolds are already complete.
 Live routing, audio/image/video, context providers, trained decisions
@@ -76,6 +77,11 @@ admission. Neither synthetic 5GiB refusal nor two tiny shard loads
 qualifies *real* 27B trained inference or SSD performance.
 
 ## Remaining execution gates
+
+These are the requirements of the original sharded-source checkpoint.
+For subsequent coverage, including public 27B ROCm execution and bounded
+SSD tests, see the [model matrix](../../../docs/MODELS.md#original-bf16--safetensors)
+and [memory owner](../memory-and-streaming/TODO.md).
 
 - Actual authenticated model/index/tokenizer sources on an admitted
   capable host, original Qwen3.8 head/permutation/numerical binding,

@@ -7,6 +7,46 @@ all unfinished requirements and actual qualification limits.
 The separate BF16 kernel campaign remains parked at `6a0bf4eb`. The cancelled
 recurrence and device holds remain in force.
 
+## Execution foundations
+
+- [ ] **Next — dynamic FP8 CPU host admission.** Use the original source's
+  physical host and shared ResourceArbiter. Admit each private proposal
+  before allocation, including competing proposals alongside the live
+  root. Charge temporary workspace separately. Shared immutable bytes
+  retain one charge through publication, snapshots, restore and the last
+  alias. Keep the existing TaskCoordinator as sole publisher.
+  Reuse the [Surogate replay](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec)
+  on L5: pressure refusal and cancellation leave the binding and root
+  unchanged; retry reproduces the ordered result. Check losing drafts,
+  rewind and final release against the host ledger. The 4,639-position
+  payload ceiling is neither tested context nor physical capacity.
+- [ ] **FP8 integration.** Qualify broader context, independent quality,
+  runtime lifecycle and product eligibility separately. Preserve Base
+  tokenization, ordered W8A8 reductions and BF16 exceptions. No automatic
+  conversion, weight-only fallback or public route.
+- [ ] **Scaled GGUF.** Carry the [verified weight and scale](../pipeline-composition/FORMATS.md#external-ggml-scales)
+  through plan recording, model execution, device admission and completion.
+  Check genuine checkpoint roles, logits and state; a bare descriptor or
+  synthetic projection cannot qualify the model.
+- [ ] **GGUF coverage.** Extend real-source quality, context, cancellation
+  and recovery checks. Keep ordinary **GPU** GGUF at 512 tokens including
+  output pending upper-bound prompts, more sources and independent quality
+  checks. HIP diagnostic buffers up to 4,096 are not prompt coverage.
+  Qualify optimized ROCm and CUDA paths separately under actual admission.
+- [ ] **Qwen4 beyond private CPU generation.** Assess product eligibility:
+  framing and tokenizer coverage, output quality, context and concurrent
+  fit, cancellation and delivery. Q4 sparse checks do not cover Q8 sparse
+  execution, internal state equivalence or readout retention. Qualify GPU
+  execution separately when authorized. Keep public `run` and `serve` off.
+  Defer Flash-Next; derive its own roles and geometry rather than aliasing
+  Qwen4. See [device and model follow-ups](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).
+
+Reuse accepted operators, controls and real inputs. Compare qualified
+paths to vLLM as soon as the same source, arithmetic and workload run;
+do not wait for other models or continuous batching. L5 vLLM 0.33.0 has
+no matching Qwen GGUF route and the CPU lacks AMX-FP8 for W8A8.
+Use GGML for GGUF math; do not infer parity across formats.
+
 ## Quantized execution — 13 Dec
 
 - [x] [X2 resident Q8_0 and mixed Q4_0](evidence/ROCM_RESIDENT_GGUF_2026-12-14.md):
@@ -19,9 +59,6 @@ recurrence and device holds remain in force.
   both original sources and healthy/unknown retirement checks passed.
   Same-input llama.cpp CPU: ReferenceV1 62/64 Standard decisions;
   diagnostic Log1p matched all 66 complete vocabularies bit for bit.
-- [ ] Wider product contexts: keep ordinary GGUF at 512 pending full
-  upper-bound prompts, more sources and independent quality checks.
-  Qualification-only HIP buffers reach 4096; this is not prompt coverage.
 - [x] [Q4_K_M on X2](evidence/ROCM_AFFINE_K_2026-12-14.md): original 0.8B
   Q4_K/Q5_K projections × signed Q8_K, existing Q6_K/Q8_0.
   Both factors charged. Short, Everyday and Standard: 11 responses,
@@ -132,8 +169,8 @@ recurrence and device holds remain in force.
   one private proposal across authenticated embedding and PLE windows.
   Synthetic replay, late failure, retry and release passed.
 - [x] [CPU foundation sweep](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-foundation-sweep):
-  328 selected tests and 13 isolated workspace phases passed. Original
-  0.8B Q4_K_M and Q8_0 lag llama.cpp at 1K and 2K; greedy outputs differ.
+  328 selected tests and 13 isolated workspace phases passed. The earlier
+  ReferenceV1 path trailed llama.cpp at 1K/2K and greedy outputs differed.
 - [x] [CPU prompt batches](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-prompt-batches):
   layer-major Qwen3.5 prefill, causal private state, one publication.
   Direct and windowed projections share the same CPU implementation.
@@ -162,10 +199,11 @@ recurrence and device holds remain in force.
   tiled Q/K order, convolution history and per-head RMS rounding.
 - [x] [Assembled CPU comparison](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#assembled-cpu-correctness):
   330 extended controls and all 13 isolated workspace phases passed.
-  Default greedy parity failed on both originals at both lengths.
+  The former default diverged on both originals at both lengths.
 - [x] [GGML CPU default](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#ggml-cpu-default):
   Qwen3.5 0.8B Q4_K_M and Q8_0 at 1K/2K matched unmodified batched
-  llama.cpp on 432/432 decisions including stops and every logit.
+  llama.cpp on all 432 decisions including stops and 107,274,240 logits,
+  with whole prompts and 31-token scheduler slices.
   Use logical prompt extent for PV and K dots. Explicit ReferenceV1
   retains vector arithmetic, provider checks and checkpoint identity.
 - [x] [Qwen4 logical GGML prefill](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#logical-ggml-prefill):
@@ -217,6 +255,8 @@ recurrence and device holds remain in force.
   512 + 30 prompt IDs, four matching selections, 17 bytes and release.
 - [x] [Qwen4 UD-Q8_K_XL](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-text-composition):
   paired snapshots, 512 KiB scans and streamed CPU generation on X2.
+  Haswell matched all 119 decisions through stop, 29,550,080 FP32
+  logits and 534 output bytes on the same 27-ID frame.
 - [x] [Extent manifest preflight](evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md#extent-manifest-preflight):
   reject oversized indexes before scanning any shard. X2 Q8 refused
   256 KiB and accepted 512 KiB with unchanged caps and authentication.
@@ -236,11 +276,6 @@ recurrence and device holds remain in force.
 - [x] [Dense external scales](evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md):
   NVFP4 × Q8_0, F8_E4M3 × F32 and optional Q8_0 scaling. CPU source
   projections only. Q8_1/Q8_K remain activation-only.
-- [ ] Qualify scaled checkpoint roles, model/state and device paths.
-  Do not let a bare descriptor bypass scale identity or arithmetic.
-- [ ] Compare completed paths to vLLM as soon as a matched load and
-  arithmetic profile exist. Use GGML directly for GGUF source math.
-  No generic Qwen GGUF route in L5's installed vLLM 0.33.0.
 
 - [x] [Q4_0/Q4_1/Q8_0 CPU and scaled FP8 operator](evidence/CPU_PACKED_QWEN_AND_FP8_2026-12-13.md).
   Real mixed Qwen3.5 0.8B/2B: all logits and final 42 domains exact
@@ -249,10 +284,8 @@ recurrence and device holds remain in force.
 - [x] [Q4_K_M and Q8_0 CPU execution; real FP8 weight-only check](evidence/CPU_QWEN_K_BLOCKS_Q8_AND_FP8_2026-12-13.md).
   All 187 quantized matrices per GGUF checked against GGML during
   forward. Portable/selected full logits and 42 final domains exact.
-  Independent llama.cpp short-trace top-1 matched; logits not exact.
+  Independent short-trace top-1 matched; ReferenceV1 logits differed.
   CPU CLI also completed the 1033/2063-token engineering prompts.
-- [ ] Extend GGUF quality, context and cancellation coverage. Qualify
-  optimized ROCm/CUDA consumers separately under physical admission.
 - [x] [Surogate W8A8 CPU forward and BF16 exceptions](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md).
   Authenticated single file, 150 ordered projections exact on real
   inputs. Faster BF16 tied head and packed dynamic rows. Independent
@@ -263,17 +296,13 @@ recurrence and device holds remain in force.
   Mid-token cancellation, retry, rewind and stale refusal passed.
   The separate PyTorch `bmm` reduction matched 37/39 top-1.
 - [x] [Longer FP8 CPU replay and state fit](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec).
-  132/1,029 prompt IDs → 185/1,156 consumed. Exact ordered logits,
-  924 sampled domains, cancellation, rewind and retry. Preflight
-  rejects 4,640 positions before embedding; not a physical reservation.
-- [ ] Admit FP8 state and competing proposals on the source host.
-  Retain charges through snapshots and aliases. Check pressure refusal,
-  retry and release; distinguish scratch from retained state. Broader
-  quality and product admission remain open. No automatic BF16
-  conversion or weight-only fallback.
+  132/1,029 prompt IDs → 185/1,156 consumed. Exact ordered comparison:
+  332,997,120 logits and 924 sampled domains. Cancellation, rewind and
+  retry passed. Preflight rejects 4,640 positions before embedding.
+  All 13 isolated workspace phases passed on the assembled changes;
+  no physical GPU run. The source reservation excludes state and scratch.
 
-
-## Current direction — signed shared composition; resident HIP comparison
+## Shared execution terminology and earlier HIP comparisons
 
 Current source-backed Qwen execution terminology is `forward`: model semantics are
 `QwenForward*`, authenticated source authority is `ForwardSourceSeal`, and CUDA mechanics
@@ -287,10 +316,11 @@ vocabulary coverage `full vocabulary`; none encode current Qwen dimensions. Hist
 milestone text below retains the names that were current when those checkpoints were written. Fixed 47-token qualification uses `prefill47`
 in identifiers and **prefill 47** in prose; decode continuation is named by explicit bases/frontiers.
 Fixed-prompt benchmark lifecycle uses the explicit **eight-session benchmark profile** /
-`EightSessionBenchmark` (with `TwoSession` for the smaller lifecycle); production temporal
-prefill uses **4-token equal-frontier prefill chunks**.
+`EightSessionBenchmark` (with `TwoSession` for the smaller lifecycle).
+The four-token equal-frontier prefill chunks below describe a specific
+schedule, not a general CPU or GPU batch size.
 
-The current implementation baseline is ../../docs/CURRENT_BASELINE.md.
+See the [current performance baseline](../../docs/CURRENT_BASELINE.md).
 It supersedes older timing/evidence chronology for performance decisions. Preserve
 accepted source/operator/state/lifetime contracts and reusable primitives, but do not
 repeat old benchmark/evidence administration.

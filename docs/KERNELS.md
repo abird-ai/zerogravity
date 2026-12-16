@@ -127,7 +127,8 @@ CUDA request batches are not prompt tiles.
 establish text quality.
 [Dynamic FP8][fp] matched ordered PyTorch on CPU through 1,156 consumed
 IDs: all logits and all sampled state domains. The separate short
-`bmm` reduction differed.
+`bmm` reduction differed. Projection timings predate the ordered
+full-model correction. State sizing is not physical admission.
 
 ## 3 · Attention & recurrence
 
@@ -228,13 +229,13 @@ IDs: all logits and all sampled state domains. The separate short
 | [ROCm Q4_K_M][native] · 1,120 projections | 59.46 → 24.14 ms | Summed GPU time, short state test |
 | [ROCm Q8_0][native] · 1,120 projections | 59.23 → 50.35 ms | Same test; excludes activation work |
 | [CUDA BF16][warploads] · 0.8B, 1,022+3 | 300.55 → 296.53 ms | Time to first token, warp loads |
-| [CPU UD-Q4_K_XL][dispatch-q4] · Qwen4-35B-A3B, 2,083 inputs | 446.1–448.4 → 263.8–264.6 s | Cross-tile expert dispatch, session setup to first readout in both orders; exact Rust logits |
-| [CPU UD-Q4_K_XL][retained-q4] · Qwen4-35B-A3B, 27 inputs through stop | 4.6–12.5% less time | Standalone opt-in readout, both orders; exact logits, +443 MB reserved, higher physical reads |
+| [CPU UD-Q4_K_XL][dispatch-q4] · Qwen4-35B-A3B, 2,083 inputs | 446.1–448.4 → 263.8–264.6 s | Cross-tile expert dispatch, session setup to first readout. Full-request time down about 38% in both orders; feedback slightly slower |
+| [CPU UD-Q4_K_XL][retained-q4] · Qwen4-35B-A3B, 27 inputs through stop | 4.6–12.5% less time | Standalone opt-in readout, exact logits; 12% fewer logical feedback reads, +443 MB reserved, higher physical reads |
 | [CPU Q4_K_M][cpu] · 0.8B | 263.41 → 85.25 ms | Median short forward, SIMD |
 | [CPU Q4_K_M][cpu-grouped] · 0.8B, 2,053 inputs | 38.97–43.95 → 24.71–24.96 s | Grouped attention and validation, direct prefill in both orders |
 | [CPU Q8_0][cpu-grouped] · 0.8B, 2,053 inputs | 43.71–44.81 → 28.79–29.49 s | Same comparison; exact Rust logits and state on both files |
 | [CPU Q4_K_M][cpu-medium] · 0.8B, 2,053 inputs | 84.07 → 35.98 s | Earlier direct prefill through first logits, separate runs; llama.cpp 7.05 s |
-| [CPU Q8_0][cpu-medium] · 0.8B, 2,053 inputs | 105.36 → 40.75 s | Same protocol; llama.cpp 8.65 s. Default outputs differed on both files |
+| [CPU Q8_0][cpu-medium] · 0.8B, 2,053 inputs | 105.36 → 40.75 s | Same protocol; llama.cpp 8.65 s. Earlier ReferenceV1 outputs differed on both files |
 
 [Workload comparisons][baseline] include losses. Do not compare different rows
 as throughput. Update the affected row with each kernel or selector change;

@@ -1,10 +1,28 @@
 # Current performance baseline
 
-Reconciled 15 December 2026. Native HIP prefix baseline: H8g
+Reconciled 16 December 2026. Native HIP prefix baseline: H8g
 direct export screen vs H8f `9c8046eb`.
 This is the measured-result entrance, not a second handoff or priority
 queue. See the [current handoff](CURRENT_HANDOFF.md) and
 [full plan](../plans/FULL_IMPLEMENTATION_PLAN.md).
+
+## Where performance stands
+
+- [Original BF16, X2 ROCm vs vLLM](../plans/model-execution/evidence/ROCM_NUMERIC_WORKLOAD_BASELINE_2026-12-11.md#read-the-crossed-axes):
+  Qwen3.5 2B native raw throughput led at 2K and 8K and trailed at 1K
+  on the uncached Medium prompts. This held at one and eight concurrent
+  requests (C1/C8) with 128- and 256-token output caps. The gains did not
+  extend to every TTFT or model. At 8192:128, 0.8B C8 delivered 11.38 vs
+  39.54 tok/s with equal output.
+- [Quantized ROCm](#resident-gguf-on-x2): prefill remains substantially
+  slower than llama.cpp HIP on the measured originals. Different
+  continuations limit the comparison. [CPU GGUF](#packed-gguf-cpu-forward)
+  gained from grouped attention; later bit-exact replay did not retime
+  the engines.
+- [Qwen4 CPU](#split-gguf-source-access): faster Q4 prefill and lower
+  logical feedback reads in separate Rust comparisons. SDK pressure
+  and release checks are not benchmarks. No matched vLLM results for
+  these GGUFs or [dynamic FP8](#dynamic-fp8-cpu-diagnostic).
 
 ## Resident GGUF on X2
 
@@ -136,6 +154,8 @@ state domains. Separate `bmm` top-1 37/39.
 [Longer CPU replay](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec)
 matched all 332,997,120 logits and 924 sampled domains. The 1,156-ID
 root held 48,611,328 payload bytes, outside the source reservation.
+The 4,639-position analytical ceiling is not admitted capacity. This
+Ryzen lacks AMX-FP8 for vLLM CPU W8A8; W8A16 is not a substitute.
 No CLI, serving or device result.
 
 ## Split GGUF source access
@@ -196,8 +216,9 @@ greedy decisions and 150 sparse selections matched through 2,066.
 Fresh 2,083-ID prefill crossed the sparse cutoff within a batch;
 all eight readouts matched through 2,090.
 [Cross-tile expert dispatch](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#cross-tile-expert-dispatch)
-cut the full X2 request from 484.8–485.9 to 302.8–303.2 s in both
-orders. Prefill improved; feedback was slightly slower.
+cut full-request time from 484.8–485.9 to 302.8–303.2 s (about 38%)
+in both orders on X2, including authentication, all eight selections
+and release. Prefill improved; feedback was slightly slower.
 [Private CPU preparation](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-cpu-preparation)
 bound both approved snapshots on the scheduler host. [SDK tasks](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-sdk-task-lifecycle)
 verified cancellation after first output, fresh retry and delivery after
@@ -208,13 +229,19 @@ Independent replay matched Haswell on 102 decisions
 including 248046, all 25,328,640 FP32 logits and 454 bytes. Single
 diagnostic through stop excluding setup: Rust 262.25 s vs Haswell
 30.81 s. [Opt-in readout retention](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-cpu-readout)
-saved 42.15 GB of logical feedback reads for 443 MB more host reservation
-on this case. [Private SDK retention](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-sdk-readout-admission)
+saved 42.15 GB (12%) of logical feedback reads for 443 MB more host
+reservation. Time through stop fell 4.6–12.5%, but physical reads rose
+in both orders. No storage speedup claim. [Private SDK retention](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-sdk-readout-admission)
 passed pressure refusal, retry and shutdown at 3 GiB. [Full-batch prefill](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#full-batch-retained-prefill)
 matched the 542-ID frame continuation with 2.66 MiB left at the largest
-sampled reservation. [Q8 streamed CPU](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-text-composition)
-matched Haswell on the same frame through stop: 119 decisions, 29,550,080
-FP32 logits and 534 bytes. [Q8 private SDK](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-private-sdk)
+sampled reservation, not a peak or concurrency guarantee.
+
+[Q8 streamed CPU](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-text-composition)
+matched Haswell on the same 27-ID frame through stop: 119 decisions,
+29,550,080 FP32 logits and 534 bytes. Rust 385.54 s vs Haswell
+64.85 s. Both Q4 and Q8 comparisons against Haswell through stop were
+single diagnostic runs, not controlled benchmarks.
+[Q8 private SDK](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-private-sdk)
 rejected an oversized extent index before scanning, then passed streamed
 generation and release at 3 GiB with 512 KiB chunks. No product admission.
 
@@ -237,14 +264,16 @@ at 2,053 input IDs, tuned Qwen3.5 0.8B Q4_K_M / Q8_0 took
 35.98 / 40.75 s to prefill vs 7.05 / 8.65 s in llama.cpp.
 Mean decode was 60.0 / 73.6 ms vs 21.7 / 29.2 ms. Across 1K and
 2K, prefill took 57–66% less time than the earlier Rust samples,
-decode 12–35% less. Direct calls, one sample each, varying host load.
+decode 12–35% less. Tuned prefill still took 3.76–5.11× as long as
+llama.cpp, decode 1.96–2.76×. Direct calls, one sample each, varying
+host load.
 ReferenceV1 outputs differed in all four cases. At 1,029 IDs only
 diagnostic Log1p matched serial llama.cpp on all 176 decisions
 and full logit vectors.
 
 [Grouped CPU attention](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-grouped-attention):
-later 2,053-ID Rust prefill took 24.71–24.96 s on Q4_K_M and
-28.79–29.49 s on Q8_0, down 36–44% / 33–36% vs `2b09ef42`.
+ReferenceV1 prefill took 23–44% less time at 1K/2K vs `2b09ef42`.
+At 2,053 IDs, Q4_K_M took 24.71–24.96 s and Q8_0 28.79–29.49 s.
 Both orders matched final Rust logits and state bitwise.
 
 [Packed CPU projections](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#packed-cpu-projections):

@@ -6,8 +6,8 @@ are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
 
 
-Status: existing scaffolds accepted; recursive primitive/pipeline/profile design active;
-execution deferred to owner plans
+Status: shared composition foundations accepted. Extend concrete
+region, assembly and task consumers under their execution owners.
 Provenance: 4bf624e (original scaffolds); ac44e83/f28a62c (context source/filter)
 Design: [README.md](README.md)
 Owners: model-acquisition, model-execution, serving-and-speculation, multimodal,
@@ -1155,7 +1155,8 @@ build or general model/backend grant. Historical failures keep their source scop
 
 ### Runtime work deferred until after core model priorities
 
-All entries below are still UNIMPLEMENTED. Their active owners are
+The open items below concern integrated pipelines. Scoped single-model
+execution and operator checks do not qualify them. Owners:
 [model-execution](../model-execution/TODO.md),
 [serving-and-speculation](../serving-and-speculation/TODO.md),
 [multimodal](../multimodal/TODO.md),
@@ -1204,22 +1205,24 @@ availability and does not keep pipeline development on the critical path.
   playback/VAD/barge-in and image latent/complete preview frames with
   backpressure. Validate codec/latency/source on real media hardware.
 
-- [ ] Optimize model execution: Qwen3.5 2B, Qwen3.8 27B
-  resident+SSD, Gemma E2B/26B/31B, then Qwen Flash-Next QSA/GDN/MoE/
-  learned n-gram embeddings/MTP and separate speculative n-gram/draft,
-  with measured model-real speed/quality/physical safety gates.
+- [ ] Compose trained paths from [qualified model roles](../model-execution/TODO.md#execution-foundations).
+  Keep Qwen3.5, Qwen3.8 27B resident/streamed, Qwen4 and Gemma checks
+  source-specific. Do not alias Flash-Next to Qwen4 or confuse learned
+  n-gram embeddings with speculative lookup, drafts or MTP.
 
 - [x] [Packed Q4/Q8 and scaled FP8 CPU operators](../model-execution/evidence/CPU_PACKED_QWEN_AND_FP8_2026-12-13.md):
   both mixed Qwen GGUFs exact vs portable; explicit FP8 weight-only
   projection verified on synthetic authenticated weights, not a model.
 - [x] [Q4_K/Q5_K/Q6_K CPU rows, Q8_0 GGUF and real FP8 scale grids](../model-execution/evidence/CPU_QWEN_K_BLOCKS_Q8_AND_FP8_2026-12-13.md).
-- [x] [Packed dynamic FP8 and Qwen CPU diagnostic](../model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md).
-  Full-model accuracy, product routing and native devices remain open.
+- [x] [Dynamic FP8 CPU diagnostic](../model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec).
+  Ordered full-model logits and sampled state matched. Physical state
+  admission, broader quality, product routing and devices remain open.
 - [x] [GGML K, IQ, Q1–Q8, ternary and MXFP4 packed CPU rows](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md).
-- [ ] Bind external GGML NVFP4/F8_E4M3 scales, qualify model and GPU paths,
-  complete remaining exact quant source pipelines,
-  full native image/audio/NeMo assemblies, token/codec quality and
-  range/resume/cancellation before declaring "all models supported".
+- [x] [External GGML scales](FORMATS.md#external-ggml-scales) bound for
+  CPU projections and selected lookups. Not scaled checkpoint support.
+- [ ] Preserve weight/scale pairs in model plans and GPU execution;
+  complete remaining quant source pipelines, native image/audio/NeMo
+  assemblies, token/codec quality and range/resume/cancellation checks.
   Keep DeepSeek V4.1 Flash and GLM5.3 Flash strictly pipeline-only now.
 
 - [ ] Trained and streaming multi-model parity, real media correctness,

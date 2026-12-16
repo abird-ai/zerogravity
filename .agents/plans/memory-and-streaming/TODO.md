@@ -4,8 +4,16 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-After H8g: independent tier eviction remains open behind the
-user's quantized inference request. Kernel campaign remains parked.
+
+**Current consumer:** [dynamic FP8 CPU state](../model-execution/TODO.md#execution-foundations).
+Use the original host arbiter for simultaneous proposals, retained
+roots and transient workspace. The source charge is not state credit.
+Tie release to the last backing reference, not to the current frontier.
+This is required for execution, independent of cache policy.
+
+**Parked after H8g:** independent tier eviction. Broader long-context
+and large-model fit, elastic residency and bounded streaming remain
+open. Keep authoritative continuations distinct from disposable prefixes.
 
 Provenance commit: `6d74f76`.
 Scope: P03/P05/P07/P10/P12/P16.
@@ -15,21 +23,16 @@ Contracts: [unified residency/SSD](../../docs/UNIFIED_VIRTUAL_TENSOR_RESIDENCY_A
 
 ## Uncommitted
 
-### Prefix-cache retention coordination — activated 11 Dec
+### Prefix-cache retention coordination — parked after H8g
 
 Follow the [single ordered serving checklist](../serving-and-speculation/TODO.md#deferred-prefix-reuse-and-cache-retention)
 and [design](../serving-and-speculation/PREFIX_REUSE_AND_RETENTION.md).
-User explicitly parked kernel optimization at6a0bf4eb on 11 Dec.
-Support milestones 1–2 with existing resident leases,
-page COW, accounting and safe physically byte-bounded reference-aware
-LRU/FIFO. Keep the initial cache useful for a few sessions without
-tiering. Later, after improved prefix reuse, extend the existing tier
-owners to independent configurable GPU/RAM/SSD retention, capacity,
-expiry, recency/frequency, size and restore/recompute-cost policies;
-adaptive/exotic policies remain measured optional extensions. Preserve
-separate authoritative parked continuation and dispensable prefix
-cache semantics. Existing elastic/tier work below supplies the shared
-contracts; this note is not a second execution checklist.
+Practical resident reuse, page COW and byte-bounded reference-aware
+LRU/FIFO passed on measured native HIP 0.8B/2B paths. Opt-in local
+placement and restore do not select independent GPU/RAM/SSD eviction.
+When resumed, measure per-tier capacity, expiry, recency/frequency,
+size and restore/recompute cost before adding adaptive policies.
+Reuse the elastic and tier owners below, not a second cache controller.
 
 Reference64 numerical compatibility: see the serving owner’s
 [12 Dec witness and fallback](../serving-and-speculation/evidence/ROCM_DECODE_PREFILL_COMPATIBILITY_2026-12-12.md).
