@@ -9,6 +9,7 @@ use crate::session_root::{RootAttempt, RootBinding, SessionAuthority};
 use crate::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DomainVersion {
@@ -38,6 +39,13 @@ pub struct CommittedOutput {
     pub epoch: u64,
     pub sequence: u64,
     pub payload: Vec<u8>,
+}
+
+/// A committed in-process root, not a portable checkpoint. Only its issuer
+/// can restore it; the binding and immutable domain payloads travel together.
+pub struct TaskSnapshot {
+    binding: RootBinding,
+    domains: BTreeMap<String, DomainVersion>,
 }
 
 pub struct TaskCoordinator {
@@ -135,6 +143,22 @@ impl TaskCoordinator {
         &self.root
     }
 
+    /// Retain the committed domains by Arc, never private draft bytes.
+    pub fn snapshot(&self) -> TaskSnapshot {
+        TaskSnapshot {
+            binding: self.binding(),
+            domains: self.root.domains.clone(),
+        }
+    }
+
+    /// Replace all domains on a new timeline. No output is emitted or retracted;
+    /// the next published payload continues the monotonic output sequence.
+    pub fn restore(&mut self, snapshot: &TaskSnapshot) -> Result<()> {
+        let attempt = self.authority.begin_restore(snapshot.binding)?;
+        self.install(attempt, snapshot.domains.clone())?;
+        Ok(())
+    }
+
     /// Source-bound publication for actual verified CPU proposals. The source
     /// comes from the actual producer; the attempt must belong to this owner.
     /// The trusted producer still validates domain bytes and, for device work,
@@ -146,10 +170,22 @@ impl TaskCoordinator {
         prepared: Vec<PreparedDomain>,
         payload: Vec<u8>,
     ) -> Result<CommittedOutput> {
+        self.publish_source_bound_cancellable(source, attempt, prepared, payload, None)
+    }
+
+    /// Final cooperative cancellation point after staging, before the root swap.
+    pub fn publish_source_bound_cancellable(
+        &mut self,
+        source: SourceIdentity,
+        attempt: RootAttempt,
+        prepared: Vec<PreparedDomain>,
+        payload: Vec<u8>,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<CommittedOutput> {
         if !source.is_bound() || self.source_identity() != Some(source) {
             return Err(Error::State("task publication changed model source".into()));
         }
-        self.publish_prepared(attempt, prepared, payload)
+        self.publish_prepared(attempt, prepared, payload, cancelled)
     }
 
     /// Source-less reference publication only, including the numeric-root
@@ -178,7 +214,7 @@ impl TaskCoordinator {
             .filter(|units| *units > 0)
             .ok_or_else(|| Error::State("frontier did not advance".into()))?;
         let attempt = self.begin_advance(units)?;
-        self.publish_prepared(attempt, prepared, payload)
+        self.publish_prepared(attempt, prepared, payload, None)
     }
 
     fn publish_prepared(
@@ -186,6 +222,7 @@ impl TaskCoordinator {
         attempt: RootAttempt,
         prepared: Vec<PreparedDomain>,
         payload: Vec<u8>,
+        cancelled: Option<&AtomicBool>,
     ) -> Result<CommittedOutput> {
         let binding = self.binding();
         if attempt.base() != binding {
@@ -222,16 +259,10 @@ impl TaskCoordinator {
             .output_sequence
             .checked_add(1)
             .ok_or_else(|| Error::State("output sequence exhausted".into()))?;
-        let transition = self.authority.prepare_publish(attempt)?;
-        // All validation/allocation is complete. Install the full payload and
-        // commit without fallible work, callbacks or awaits between them.
-        // Prior Arc-backed snapshots remain valid after replacement.
-        self.root = StateRoot {
-            id: transition.next_root(),
-            frontier: transition.frontier(),
-            domains: new_domains,
-        };
-        let committed = transition.commit();
+        if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return Err(Error::State("task publication cancelled".into()));
+        }
+        let committed = self.install(attempt, new_domains)?;
         self.output_sequence = sequence;
         Ok(CommittedOutput {
             root_id: committed.root(),
@@ -239,6 +270,22 @@ impl TaskCoordinator {
             sequence,
             payload,
         })
+    }
+
+    fn install(
+        &mut self,
+        attempt: RootAttempt,
+        domains: BTreeMap<String, DomainVersion>,
+    ) -> Result<RootBinding> {
+        let transition = self.authority.prepare_publish(attempt)?;
+        // All validation/allocation is complete. Install the full payload and
+        // commit without fallible work, callbacks or awaits between them.
+        self.root = StateRoot {
+            id: transition.next_root(),
+            frontier: transition.frontier(),
+            domains,
+        };
+        Ok(transition.commit())
     }
 }
 

@@ -256,6 +256,7 @@ fn source_bound_stale_competing_and_cloned_attempts_cannot_republish() {
         );
         assert_unchanged(&c, &committed);
     }
+    let retained = c.snapshot();
     let next = c.begin_advance(2).unwrap();
     let out = c
         .publish_source_bound(source, next, prepared(6), vec![3])
@@ -263,6 +264,37 @@ fn source_bound_stale_competing_and_cloned_attempts_cannot_republish() {
     assert_eq!((out.root_id, out.sequence, out.epoch), (2, 2, 7));
     assert_eq!(c.binding().frontier(), 6);
     assert_eq!(committed.1.domains["kv"].bytes.as_ref(), &[1, 2]);
+
+    let stale = c.begin_advance(1).unwrap();
+    c.restore(&retained).unwrap();
+    assert_eq!((c.root().id, c.root().frontier, c.epoch()), (3, 4, 8));
+    assert!(Arc::ptr_eq(
+        &c.root().domains["kv"].bytes,
+        &committed.1.domains["kv"].bytes
+    ));
+    let restored = snapshot(&c);
+    let sibling = TaskCoordinator::new_source_bound(7, source, required()).unwrap();
+    assert!(c.restore(&sibling.snapshot()).is_err());
+    assert!(
+        c.publish_source_bound(source, stale, prepared(7), vec![])
+            .is_err()
+    );
+    let retry = c.begin_advance(2).unwrap();
+    assert!(
+        c.publish_source_bound_cancellable(
+            source,
+            retry.clone(),
+            prepared(6),
+            vec![4],
+            Some(&AtomicBool::new(true))
+        )
+        .is_err()
+    );
+    assert_unchanged(&c, &restored);
+    let out = c
+        .publish_source_bound(source, retry, prepared(6), vec![5])
+        .unwrap();
+    assert_eq!((out.root_id, out.sequence, out.epoch), (4, 3, 8));
 }
 
 #[test]
