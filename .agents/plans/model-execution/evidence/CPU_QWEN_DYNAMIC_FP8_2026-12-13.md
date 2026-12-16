@@ -273,9 +273,36 @@ convolution tap from its preceding sample. All 122 overlapping vocabularies
 matched the original PyTorch run before checking the 108 new ones. No Rust state
 or decisions seeded PyTorch.
 
-Numerical diagnostic only: no quality, longer or concurrent fit, product
-registration, device execution or performance claim. No matched vLLM CPU W8A8 on
-L5 (no AMX-FP8); W8A16 is not a substitute.
+Numerical diagnostic only: no quality, product registration, device execution
+or performance claim. No matched vLLM CPU W8A8 on L5 (no AMX-FP8); W8A16
+is not a substitute.
+
+## Longer prompt and concurrent host fit — 16 Dec
+
+L5, same managed source and private Rust CPU path. Reused the Standard prompt
+and the workload tool's existing corpus, template and natural-boundary recipe
+at a 4K target. One shared source lease and two independent coordinators used
+the existing 2 GiB host budget.
+
+- The 4,231-ID request stopped at source EOS 248044 after 193 decisions,
+  consuming 4,423 IDs (128,901,120 state bytes). The Standard root stayed live
+  and unchanged during that decode at frontier 2,054 (70,680,576 state bytes).
+- Pressure left 72,642,560 bytes free, enough for the Standard next state
+  and readouts but not scratch. Refusal preserved both roots and the ledger.
+  After releasing pressure, both terminal drafts prepared concurrently;
+  1,604,054,472 bytes remained reserved with both drafts held after preparation,
+  not a peak or RSS measurement. All 248,320 Standard terminal logits matched
+  its standalone Rust control. Cancelling the prepared 4K terminal left its
+  root and binding unchanged; the retry matched its full readout bitwise.
+- Extending the final 4K root to a frontier of 4,640 refused without mutation.
+  Dropping each root released its own charge; releasing the shared source
+  returned the ledger to zero. The first run stopped in a scratch assertion
+  that compared Standard's advanced root binding to its old one. The complete
+  isolated rerun passed after correcting the assertion; engine unchanged.
+
+This checks two live requests with overlapping terminal preparation, not
+continuous batching, independent 4K numerical parity, quality or performance.
+The 4,639-position payload ceiling was not executed.
 
 ## Release measurements and checks — 13 Dec
 

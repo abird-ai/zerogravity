@@ -152,10 +152,13 @@ On separate short inputs, Rust matched the [ordered reference][fp8-order] on 39
 of 39 top choices and four-thread PyTorch `bmm` on 37 of 39. The latter sums
 products in a different order.
 
-The 128 MiB state limit would allow 4,639 tokens by size alone; 2,284
-were executed. [Host admission][fp8-host] covers live state, competing
-updates and temporary work. Refusal left committed state unchanged.
-Snapshots share the original reservation until the last reference is released.
+A separate [host fit check][fp8-fit] ran 4,423 tokens through EOS with
+an independent Standard root still live. Both terminal drafts fit under
+one budget; pressure refusal, cancellation, retry and release passed.
+This was not an independent numerical comparison at 4K. The 128 MiB
+state limit allows 4,639 tokens by size alone; that ceiling was not run.
+[Host admission][fp8-host] keeps snapshots charged until the last reference
+is released.
 
 ### Other diagnostics
 
@@ -260,6 +263,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [fp8-prefill]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#state-only-prefill-and-decode--16-dec
 [fp8-long]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec
 [fp8-standard]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-standard-replay--16-dec
+[fp8-fit]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-prompt-and-concurrent-host-fit--16-dec
 [hashes]: ../.agents/plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md
 [packed]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md
 [q08]: https://huggingface.co/Qwen/Qwen3.5-0.8B
