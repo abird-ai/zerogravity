@@ -130,8 +130,53 @@ not a new tolerance or a switch to the four-thread `bmm` reduction.
   publisher. Source reservation 1,210,453,448 bytes → 0.
 - Private isolation: formatting, strict all-target Clippy, core/CPU/Qwen
   release libraries (552 passed, 13 ignored) and `qwen_original_owned`
-  (3 passed including the managed source). Full workspace sweep pending.
-  Earlier timings below predate this change. No speed claim.
+  (3 passed including the managed source). Earlier timings below
+  predate this change. No speed claim.
+
+## Longer context and state fit — 16 Dec
+
+L5, same single-file Base derivative, ordered PyTorch CPU control and
+one cached token per call. Existing `tools/serve-workloads.py`, one
+request each, original template and tokenizer, no extra special tokens.
+Each implementation selected its own greedy feedback. Stop at the source
+text config EOS (248044) or 128 decisions, not at a chat delimiter.
+
+| Profile | Input IDs | Decisions | Consumed | Bit-exact finite FP32 logits | Final state bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 128:128 | 132 | 54 incl. EOS | 185 | 45,939,200/45,939,200 | 24,748,032 |
+| 1024:128 | 1,029 | 128 (limit) | 1,156 | 287,057,920/287,057,920 | 48,611,328 |
+
+- All 1,341 vocabularies and both continuations matched. All 42 domains
+  matched bitwise at nine and thirteen sampled frontiers respectively,
+  including 64/65, prompt end, first feedback, final state and, on the
+  longer run, 512 and 1,024. 924 domains, 150,558,720 FP32 words.
+  Not a chat, quality, throughput or `bmm` comparison.
+- Cancelled prepared publication, unchanged root/binding, retry, rewind
+  by one token and stale refusal at advances 65 and prompt end on both
+  runs, also 1,025 on the longer run. Replays matched complete output
+  and state with incremented epoch and output sequence.
+- The slab path uses one new row and the real cached prefix. The older
+  64-position eager probe is not its context limit. `StateBridge` now
+  preflights the complete next root before embedding, checks actual
+  staged bytes before readout and copies validated KV prefix bytes
+  without re-encoding prior rows. Both runs matched pre-change Rust.
+- This source: 18 convolution/recurrent pairs plus six KV domains =
+  20,201,472 + 24,576 × consumed IDs in a nonempty root. Checked actual
+  bytes on every advance. The 128 MiB aggregate allows 4,639 positions
+  (8,192 bytes left), before 64 MiB/domain or 8,192 positions. A synthetic
+  frontier verified 4,640 refused before token access without mutation;
+  restore and retry passed. **Not** execution through 4,639.
+- Source ledger 1,210,453,448 bytes throughout each trajectory → 0.
+  It does not charge diagnostic roots, drafts, snapshots or scratch.
+  Process high-water RSS with replay: 1,271,656 / 1,349,692 KiB.
+  Separate physical state admission remains open.
+- Isolated formatting, strict owner Clippy and all three
+  `qwen_original_owned` tests passed. An overbroad `--include-ignored`
+  also selected the external Qwen3.8 metadata test without its directory.
+  The five local contracts passed; the same binary passed that one test
+  against the preserved X2 config and index, no weights loaded.
+- All 13 private-network `scripts/check.sh` phases passed on the
+  assembled changes (09:32–09:59 Singapore). No physical GPU run.
 
 ## Release measurements and checks — 13 Dec
 

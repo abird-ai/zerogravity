@@ -7,8 +7,8 @@ Fresh sparse prefill and continuation also matched through 2,090.
 [Short traces](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#corrected-short-cpu-traces)
 also matched the checked recurrent, lookup and KV state.
 [Q4 and Q8 ordinary greedy CPU](#qwen4-35b-a3b-text) passed through stop.
-[Dynamic FP8 CPU](#dynamic-fp8-cpu) matched ordered PyTorch logits and
-state on L5. Next: check longer context and state fit.
+[Dynamic FP8 CPU](#dynamic-fp8-cpu) matched ordered PyTorch through
+1,156 consumed IDs on L5. Next: physical host admission for state.
 Q4, Q8 and the original text assets verified on **X2 only** for CPU qualification.
 
 **This is the sole repository-wide continuation guide.** It replaces all
@@ -335,7 +335,7 @@ AVX2+FMA+F16C. Same-input GGML rows exact; independent llama.cpp
 top-1 matched the short trace, not every logit with ReferenceV1.
 [Surogate 0.8B dynamic FP8](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-replay-and-recovery--16-dec)
 matched ordered PyTorch on every aligned and free logit and all 42
-free-run state domains. The separate `bmm` control matched 37/39 top-1.
+free-run state domains on the short controls. Separate `bmm`: 37/39 top-1.
 Not enabled in `run` or `serve`.
 
 ### Prefix reuse and retention — previous selected lane
@@ -558,11 +558,18 @@ uses the existing L5 SafeTensors Base derivative, not GGUF chat.
 `StateBridge` checks cancellation through publication. Rewind and replay
 passed with the original `TaskCoordinator`. Preserve GGUF arithmetic.
 
-Next: extend the same diagnostic past 64 positions with an existing
-workload. Check genuine context, state fit and retry; distinguish
-diagnostic bounds from physical admission. Retain ordered FP8 dots;
-do not tune toward the separate `bmm` trajectory. Reuse the short
-comparison unless a change affects it. Full assembled gate still due.
+[Longer replay](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec):
+132 and 1,029 prompt IDs, 185 and 1,156 consumed. Every logit and
+all 924 sampled domains matched. Cancellation, rewind and retry passed.
+`StateBridge::diagnostic_state_bytes` predicts the encoded payload, not
+a reservation. This source fits 4,639 positions under the aggregate cap;
+only 1,156 executed. No limit changes.
+
+Next: charge live state and private drafts on the original source host.
+Keep the physical lease through snapshot/alias lifetimes; check pressure
+refusal before mutation, retry and final release. Account for temporary
+workspace separately. Reuse these controls and the sole coordinator;
+keep ordered FP8 dots distinct from `bmm`. No public registration.
 
 ### Other open work
 
@@ -656,7 +663,7 @@ Use this prompt; there is no separate dated next-agent document:
 > `/home/pvl/spaces/abird/src/zerogravity` on `pvl-l5`. Read AGENTS.md,
 > this handoff, the full plan, queue, baseline and owning TODO. Inspect
 > live Git status, index, jobs, source and tests. Continue section 4's
-> dynamic FP8 CPU context and state-fit work on L5. Reuse Surogate and
+> dynamic FP8 CPU host state admission on L5. Reuse Surogate and
 > the existing workloads. Qwen4 greedy CPU passed on X2. No other
 > weight acquisition, cache changes or physical GPU execution.
 > Preserve numerical and ownership contracts; no public route.

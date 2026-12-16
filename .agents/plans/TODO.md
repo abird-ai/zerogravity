@@ -24,7 +24,7 @@ additional desktop feature parity. No new P0 incident or owner assignment.
 
 ## Active
 
-- [~] P1 model-execution — @pvl — Qwen3.5 CPU GGUF default matched llama.cpp in all four original cases. Qwen4-35B-A3B Q4 matched fresh sparse prefill and decode through 2,090 on X2 CPU. Q4 and Q8 matched Haswell through stop on the native frame. Private SDK: retained Q4 and streamed Q8 passed at 3 GiB. Surogate FP8 matched ordered CPU logits and state; cancellation and rewind passed. **Next:** FP8 context and state fit — [TODO](model-execution/TODO.md#quantized-execution--13-dec)
+- [~] P1 model-execution — @pvl — Qwen3.5 CPU GGUF default matched llama.cpp in all four original cases. Qwen4-35B-A3B Q4 matched fresh sparse prefill and decode through 2,090 on X2 CPU. Q4 and Q8 matched Haswell through stop on the native frame. Private SDK: retained Q4 and streamed Q8 passed at 3 GiB. Surogate FP8 matched ordered CPU logits and sampled state through 1,156 consumed IDs. **Next:** FP8 host state admission — [TODO](model-execution/TODO.md#quantized-execution--13-dec)
 - [~] P1 serving-and-speculation — @pvl — after H8g: independent tier eviction — [TODO](serving-and-speculation/TODO.md#deferred-prefix-reuse-and-cache-retention)
 - [~] P1 memory-and-streaming — @pvl — physical backing and tier policy consumer; elastic/resident/streamed expansion stays open — [TODO](memory-and-streaming/TODO.md)
 - [~] P1 numerics-and-context — @pvl — exact and declared native source correctness, context/replay/independent-reference prerequisites for affected consumers — [TODO](numerics-and-context/TODO.md)

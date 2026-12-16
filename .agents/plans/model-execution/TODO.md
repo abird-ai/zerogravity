@@ -262,9 +262,15 @@ recurrence and device holds remain in force.
   vocabularies. All 42 state domains exact on each free step.
   Mid-token cancellation, retry, rewind and stale refusal passed.
   The separate PyTorch `bmm` reduction matched 37/39 top-1.
-- [ ] Check FP8 context beyond 64 positions and state fit on an existing
-  workload. Broader quality and product admission remain open. No
-  automatic BF16 conversion or weight-only fallback.
+- [x] [Longer FP8 CPU replay and state fit](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec).
+  132/1,029 prompt IDs → 185/1,156 consumed. Exact ordered logits,
+  924 sampled domains, cancellation, rewind and retry. Preflight
+  rejects 4,640 positions before embedding; not a physical reservation.
+- [ ] Admit FP8 state and competing proposals on the source host.
+  Retain charges through snapshots and aliases. Check pressure refusal,
+  retry and release; distinguish scratch from retained state. Broader
+  quality and product admission remain open. No automatic BF16
+  conversion or weight-only fallback.
 
 
 ## Current direction — signed shared composition; resident HIP comparison

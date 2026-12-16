@@ -19,7 +19,7 @@ use crate::config::LayerKind;
 use crate::reference::precision::Precision;
 use crate::reference::source::CpuSource;
 use crate::reference::trace::TraceRecorder;
-use crate::source::safetensors::GdnOutputGate;
+use crate::source::safetensors::{GdnOutputGate, QwenTextConfig};
 use crate::{Error, Result};
 use std::sync::Arc;
 use zerogravity_core::numerics::all_finite_f32;
@@ -295,9 +295,12 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
     pub fn source_identity(&self) -> SourceIdentity {
         self.cpu.binding().source_identity()
     }
-    /// Existing source-qualified original model config, never mutable.
+    pub(super) fn config(&self) -> &QwenTextConfig {
+        self.cpu.binding().config()
+    }
+    /// Existing source-qualified original model geometry, never mutable.
     pub fn geometry(&self) -> &crate::config::ModelGeometry {
-        self.cpu.binding().config().geometry()
+        self.config().geometry()
     }
     pub fn hidden_width(&self) -> Result<usize> {
         usize::try_from(self.geometry().hidden_size)

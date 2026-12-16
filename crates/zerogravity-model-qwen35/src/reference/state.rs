@@ -1,4 +1,4 @@
-//! One original Qwen analytical layer, admitted by the existing TaskCoordinator.
+//! Original Qwen CPU diagnostics published by the existing TaskCoordinator.
 //! No independent token loop, trained reference or second StateRoot issuer.
 //! State slots use the SAME ForwardPlan StateSlot vocabulary; session bytes
 //! are provisional FP32 diagnostics, not a persistent checkpoint format.
@@ -20,7 +20,7 @@ pub const CONV_V1: u64 = 0x5157_3802;
 pub const RECURRENT_V1: u64 = 0x5157_3803;
 const MAX_DOMAIN_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DIAGNOSTIC_TOKENS: u64 = 8192;
-const MAX_AGGREGATE_STATE_BYTES: usize = 128 * 1024 * 1024;
+const MAX_AGGREGATE_STATE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_QUALIFIED_LAYERS: usize = 128;
 fn named(slot: StateSlot, dtype: Precision) -> (String, u64) {
     let offset = match dtype {
@@ -41,21 +41,30 @@ fn named(slot: StateSlot, dtype: Precision) -> (String, u64) {
 }
 
 fn encode(values: &[f32]) -> Result<Vec<u8>> {
-    let size = values
+    let mut out = Vec::new();
+    append_encoded(&mut out, values)?;
+    Ok(out)
+}
+
+fn append_encoded(out: &mut Vec<u8>, values: &[f32]) -> Result<()> {
+    let bytes = std::mem::size_of_val(values);
+    if out
         .len()
-        .checked_mul(4)
-        .ok_or_else(|| Error::Limit("Qwen domain byte overflow".into()))?;
-    if size > MAX_DOMAIN_BYTES || values.iter().any(|v| !v.is_finite()) {
+        .checked_add(bytes)
+        .is_none_or(|size| size > MAX_DOMAIN_BYTES)
+        || values.iter().any(|v| !v.is_finite())
+    {
         return Err(Error::Limit(
             "Qwen domain exceeds finite diagnostic budget".into(),
         ));
     }
-    let mut out = Vec::with_capacity(size);
+    out.reserve_exact(bytes);
     for value in values {
         out.extend_from_slice(&value.to_le_bytes());
     }
-    Ok(out)
+    Ok(())
 }
+
 fn decode(raw: &[u8], count: usize) -> Result<Vec<f32>> {
     let size = count
         .checked_mul(4)
@@ -187,14 +196,50 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             )),
         }
     }
-    /// Register ALL GDN convolution/recurrent and full-attention KV state
-    /// domains on the existing source-bound TaskCoordinator. This extends
-    /// the previous single-layer diagnostic; it never owns another session.
-    pub fn coordinator_for_model(&self, epoch: u64) -> Result<TaskCoordinator> {
+
+    fn model_layers(&self) -> Result<&[LayerKind]> {
         let layers = &self.math.geometry().layers;
         if layers.is_empty() || layers.len() > MAX_QUALIFIED_LAYERS {
             return Err(Error::Limit("original Qwen diagnostic layer budget".into()));
         }
+        Ok(layers)
+    }
+
+    /// Encoded payload for one complete, nonempty diagnostic root.
+    /// Not a reservation for roots, competing drafts, snapshots or scratch.
+    pub fn diagnostic_state_bytes(&self, frontier: u64) -> Result<u64> {
+        if !(1..=MAX_DIAGNOSTIC_TOKENS).contains(&frontier) {
+            return Err(Error::Limit("original Qwen diagnostic context".into()));
+        }
+        let layers = self.model_layers()?;
+        let sizes = self.math.config().numerical_state_bytes(frontier)?;
+        let total = sizes.total()?;
+        if total > MAX_AGGREGATE_STATE_BYTES {
+            return Err(Error::Limit(
+                "original Qwen total state exceeds diagnostic bound".into(),
+            ));
+        }
+        // Each layer of a given kind has the same source geometry.
+        let linear = layers
+            .iter()
+            .filter(|&&k| k == LayerKind::LinearAttention)
+            .count();
+        let full = layers.len() - linear;
+        if sizes.convolution.max(sizes.recurrent) > linear as u64 * MAX_DOMAIN_BYTES as u64
+            || sizes.kv > full as u64 * MAX_DOMAIN_BYTES as u64
+        {
+            return Err(Error::Limit(
+                "original Qwen diagnostic domain budget".into(),
+            ));
+        }
+        Ok(total)
+    }
+
+    /// Register ALL GDN convolution/recurrent and full-attention KV state
+    /// domains on the existing source-bound TaskCoordinator. This extends
+    /// the previous single-layer diagnostic; it never owns another session.
+    pub fn coordinator_for_model(&self, epoch: u64) -> Result<TaskCoordinator> {
+        let layers = self.model_layers()?;
         let mut domains = Vec::new();
         for layer in 0..layers.len() {
             domains.extend(
@@ -216,12 +261,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                 "foreign model root or exhausted original Qwen context".into(),
             ));
         }
-        let roles = &self.math.geometry().layers;
-        if roles.is_empty() || roles.len() > MAX_QUALIFIED_LAYERS {
-            return Err(Error::Limit(
-                "unsupported Qwen model diagnostic layer count".into(),
-            ));
-        }
+        let roles = self.model_layers()?;
         let mut expected = 0usize;
         for layer in 0..roles.len() {
             for slot in self.typed_domains(layer)? {
@@ -349,6 +389,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         let attempt = coordinator.begin_advance(1)?;
         let root = coordinator.root();
         let next_frontier = attempt.frontier();
+        let mut remaining = self.diagnostic_state_bytes(next_frontier)?;
         // Model-source token index/embedding validation occurs before
         // registering a single tentative state change.
         let embedded = self.math.embed_token(token)?;
@@ -361,8 +402,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         if let Some(t) = recorder.as_mut() {
             t.observe(MODEL_LAYER, "embedding", &embedded)?;
         }
-        let mut domains = Vec::<PreparedDomain>::new();
-        let mut staged_bytes = 0usize;
+        let mut domains = Vec::with_capacity(root.domains.len());
         let last = crate::run_layer_sequence(
             &self.math.geometry().layers,
             embedded,
@@ -373,15 +413,12 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                     t.observe(layer, "attention_output", &attention)?;
                 }
                 for entry in &proposed {
-                    staged_bytes =
-                        staged_bytes.checked_add(entry.bytes.len()).ok_or_else(|| {
-                            Error::Limit("original Qwen total state staging overflow".into())
-                        })?;
-                    if staged_bytes > MAX_AGGREGATE_STATE_BYTES {
-                        return Err(Error::Limit(
-                            "original Qwen total state exceeds diagnostic bound".into(),
-                        ));
-                    }
+                    remaining =
+                        remaining
+                            .checked_sub(entry.bytes.len() as u64)
+                            .ok_or_else(|| {
+                                Error::State("original Qwen state larger than planned".into())
+                            })?;
                 }
                 domains.append(&mut proposed);
                 let after_attention = self.math.residual_add(&residual, &attention)?;
@@ -397,6 +434,11 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                 Ok(result)
             },
         )?;
+        if domains.len() != root.domains.len() || remaining != 0 {
+            return Err(Error::State(
+                "incomplete original Qwen full-model state proposal".into(),
+            ));
+        }
         self.check_cancelled()?;
         let logits = self.math.final_logits(&last)?;
         self.check_cancelled()?;
@@ -408,25 +450,6 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         if logits.len() != vocab {
             return Err(Error::State(
                 "original Qwen model output head mismatch".into(),
-            ));
-        }
-        let expected_domains =
-            self.math
-                .geometry()
-                .layers
-                .iter()
-                .try_fold(0usize, |count, kind| {
-                    count
-                        .checked_add(if *kind == LayerKind::LinearAttention {
-                            2
-                        } else {
-                            1
-                        })
-                        .ok_or_else(|| Error::Limit("original Qwen model state count".into()))
-                })?;
-        if domains.len() != expected_domains {
-            return Err(Error::State(
-                "incomplete original Qwen full-model state proposal".into(),
             ));
         }
         let trace = recorder
@@ -523,10 +546,12 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                     .map_err(|_| Error::Limit("next Qwen KV heads".into()))?;
                 let width = usize::try_from(self.math.geometry().head_dim)
                     .map_err(|_| Error::Limit("next Qwen KV width".into()))?;
+                let elems = heads
+                    .checked_mul(width)
+                    .ok_or_else(|| Error::Limit("Qwen KV dimensions overflow".into()))?;
                 let next_count = usize::try_from(next_frontier)
                     .ok()
-                    .and_then(|t| t.checked_mul(heads))
-                    .and_then(|t| t.checked_mul(width))
+                    .and_then(|t| t.checked_mul(elems))
                     .and_then(|t| t.checked_mul(8))
                     .ok_or_else(|| Error::Limit("next Qwen KV bytes overflow".into()))?;
                 if next_count > MAX_DOMAIN_BYTES {
@@ -544,13 +569,6 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                 } else {
                     let count = usize::try_from(root.frontier)
                         .map_err(|_| Error::Limit("Qwen KV frontier overflow".into()))?;
-                    let kvheads = usize::try_from(self.math.geometry().num_key_value_heads)
-                        .map_err(|_| Error::Limit("Qwen KV head count".into()))?;
-                    let width = usize::try_from(self.math.geometry().head_dim)
-                        .map_err(|_| Error::Limit("Qwen KV head width".into()))?;
-                    let elems = kvheads
-                        .checked_mul(width)
-                        .ok_or_else(|| Error::Limit("Qwen KV dimensions overflow".into()))?;
                     let total = count
                         .checked_mul(elems)
                         .and_then(|n| n.checked_mul(2))
@@ -581,10 +599,15 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                 {
                     return Err(Error::State("Qwen private KV frontier changed".into()));
                 }
-                let mut collected = Vec::new();
-                for (key, value) in proposed.prefix.keys.iter().zip(&proposed.prefix.values) {
-                    collected.extend_from_slice(key);
-                    collected.extend_from_slice(value);
+                // The immutable prefix was length- and finite-checked by decode.
+                // Keep its original bytes; encode only the newly appended K/V.
+                let mut collected = Vec::with_capacity(next_count);
+                collected.extend_from_slice(bytes);
+                for row in [proposed.prefix.last_key(), proposed.prefix.last_value()] {
+                    let row = row
+                        .filter(|r| r.len() == elems)
+                        .ok_or_else(|| Error::State("Qwen private KV row width".into()))?;
+                    append_encoded(&mut collected, row)?;
                 }
                 let (name, schema) = named(StateSlot::Kv(KvDomain(layer)), self.math.dtype());
                 (
@@ -593,7 +616,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                         name,
                         schema,
                         frontier: next_frontier,
-                        bytes: encode(&collected)?,
+                        bytes: collected,
                     }],
                 )
             }

@@ -132,8 +132,11 @@ selected FP8 fixed, shared BF16 fast path cut short full-token
 median 248.489→114.006 ms; exact logits and 42 final domains vs
 unoptimized BF16. These timings predate the [Torch CPU correction](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-replay-and-recovery--16-dec).
 Both short runs matched every ordered PyTorch logit and all 42 free-run
-state domains. Separate `bmm` top-1 37/39. No CLI, serving,
-longer-context or device result.
+state domains. Separate `bmm` top-1 37/39.
+[Longer CPU replay](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec)
+matched all 332,997,120 logits and 924 sampled domains. The 1,156-ID
+root held 48,611,328 payload bytes, outside the source reservation.
+No CLI, serving or device result.
 
 ## Split GGUF source access
 

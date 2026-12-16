@@ -125,8 +125,9 @@ as decode, not stock MMQ rounding. Only Q5_1 here uses Q8_1.
 CUDA request batches are not prompt tiles.
 [Low-bit trials][low] used requantized files; exact execution does not
 establish text quality.
-[Dynamic FP8][fp] matched every logit and state domain against ordered
-PyTorch on two short CPU runs. The separate `bmm` reduction differed.
+[Dynamic FP8][fp] matched ordered PyTorch on CPU through 1,156 consumed
+IDs: all logits and all sampled state domains. The separate short
+`bmm` reduction differed.
 
 ## 3 · Attention & recurrence
 

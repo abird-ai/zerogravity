@@ -469,6 +469,16 @@ fn dynamic_fp8_single_file_proposes_and_commits_all_text_domains() {
         assert_eq!(cpu.binding().text_tensor_count(), 470);
         let math = LayerMath::dynamic_fp8_diagnostic(&cpu).unwrap();
         let bridge = StateBridge::new(&math);
+        // 18 GDN layers plus six growing KV domains hit the aggregate
+        // payload cap before either the per-domain or position limit.
+        assert_eq!(
+            bridge.diagnostic_state_bytes(4639).unwrap(),
+            (128 << 20) - 8192
+        );
+        assert!(matches!(
+            bridge.diagnostic_state_bytes(4640),
+            Err(zerogravity_core::Error::Limit(_))
+        ));
         let mut owner = bridge.coordinator_for_model(1).unwrap();
         let mut sibling = bridge.coordinator_for_model(1).unwrap();
         let bf16 = LayerMath::bf16_cpu_avx2_diagnostic(&cpu);
