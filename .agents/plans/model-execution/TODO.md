@@ -56,6 +56,10 @@ recurrence and device holds remain in force.
 - [x] [Original 2B Q4_0 at 8K](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#original-2b-q4_0-at-8k--16-dec).
   Matched modern Haswell through EOG on the same 8,188 IDs: 118 decisions,
   29,301,760 exact logits. Cancellation, stale refusal and replay passed.
+- [x] [Unsloth 2B Q8_0 at Standard](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#unsloth-2b-q8_0-at-standard--17-dec).
+  X2 CPU matched Haswell through all 157 decisions on the 2,053-ID prompt.
+  Terminal cancellation/retry and first decode replay matched all 42 Rust
+  domains. No route change.
 - [x] [Pinned bulk comparison](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#pinned-bulk-control-on-the-recovered-8k-corpus--16-dec).
   Restored `d812350` and the separate 8,192-ID October corpus. Both original
   models matched the top token, not the terminal logit bits. The 2B maximum

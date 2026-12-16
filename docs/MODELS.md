@@ -55,7 +55,8 @@ does not enable the public route. Only text input and output are supported.
   no flash attention or weight repacking. A separate [512-target prose
   comparison][cpu-quality] measured perplexity vs BF16: Q4_K_M +5.25%,
   Q8_0 +0.16%. Neither check establishes general answer quality, throughput
-  parity or GPU context coverage.
+  parity or GPU context coverage. A separate [Unsloth 2B Q8_0 CPU diagnostic][cpu-2b-q8]
+  matched all 157 greedy decisions on Standard; no public route was qualified.
 - **GPU:** use [`serve` with a 512-token context][serve], including output.
   [ROCm on gfx1151][packed] processes Q4_K_M and Q8_0 prompts in groups
   of 16 or eight tokens when memory permits. Smaller tails and decode
@@ -294,6 +295,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [cpu-grouped]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-grouped-attention
 [cpu-medium]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#ggml-cpu-default
 [cpu-8k]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#8k-cpu-gguf-and-cancellation--16-dec
+[cpu-2b-q8]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#unsloth-2b-q8_0-at-standard--17-dec
 [cpu-quality]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#bf16-quality-comparison--17-dec
 [cpu-pv]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-values
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-source-gdn

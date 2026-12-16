@@ -611,6 +611,26 @@ microbatch arithmetic, session owner, context limits or device routing.
   teacher-forced GDN gate, a ReferenceV1 result, a quality claim or a speed
   comparison. No implementation changes beyond the already tested checkpoint.
 
+## Unsloth 2B Q8_0 at Standard — 17 Dec
+
+- X2 only: [Unsloth Qwen3.5 2B Q8_0](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/blob/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q8_0.gguf)
+  (187 Q8_0 and 133 F32 tensors), authenticated against the publisher digest.
+  Reused the cached official 2B config and tokenizer and the existing Standard
+  workload. Both tokenizers produced the same 2,053 prompt IDs.
+- Independent llama.cpp 1.1.1 Haswell, F32 KV, no Flash Attention or weight
+  repacking, and Rust GGML CPU with 31-ID prefill slices. Four threads each,
+  private-network isolation. Each chose its own next IDs. All **157 decisions
+  and 38,986,240 FP32 logits** matched bitwise through EOG 248046. Both consumed
+  2,209 IDs; Rust's final state was 74,489,856 bytes.
+- In Rust, a pre-cancelled final slice preserved the root, position 2,046 and
+  all 42 domains. Retrying after rewind reproduced the terminal logits and
+  state, as did replaying the first feedback token. State comparison was
+  internal to Rust. An initial oracle launch failed before inference because
+  its interpreter was absent on X2; relinking to the installed llama.cpp
+  interpreter resolved it.
+- Unscaled CPU diagnostic only. No GPU execution, public route, quality or
+  throughput claim. No engine change.
+
 ## Pinned bulk control on the recovered 8K corpus — 16 Dec
 
 Restored llama.cpp `d812350` build 11429 from the original Nix store
