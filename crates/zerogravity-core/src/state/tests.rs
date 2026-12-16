@@ -38,7 +38,10 @@ fn assert_unchanged(c: &TaskCoordinator, before: &(RootBinding, StateRoot, u64))
     assert_eq!(c.root(), &before.1);
     assert_eq!(c.output_sequence, before.2);
     for (name, domain) in &before.1.domains {
-        assert!(Arc::ptr_eq(&c.root().domains[name].bytes, &domain.bytes));
+        assert!(std::ptr::eq(
+            c.root().domains[name].bytes.as_ref(),
+            domain.bytes.as_ref()
+        ));
     }
 }
 
@@ -110,7 +113,7 @@ fn given_epoch_is_retained_and_multi_unit_progress_uses_one_root() {
             }
             .unwrap();
             assert_eq!((out.root_id, out.epoch, out.sequence), (1, epoch, 1));
-            assert_eq!(out.payload, [42]);
+            assert_eq!(out.payload.as_ref(), [42]);
             let committed = c.binding();
             assert_eq!(committed.session(), initial.session());
             assert_eq!(committed.source(), initial.source());
@@ -130,7 +133,7 @@ fn given_epoch_is_retained_and_multi_unit_progress_uses_one_root() {
 }
 
 #[test]
-fn atomic_three_domain_publication_retains_arc_snapshots() {
+fn atomic_three_domain_publication_shares_snapshot_bytes() {
     let mut c = coordinator();
     let before = snapshot(&c);
     assert!(
@@ -140,17 +143,23 @@ fn atomic_three_domain_publication_retains_arc_snapshots() {
     assert_unchanged(&c, &before);
     let output = c.publish(0, 4, prepared(4), b"committed".to_vec()).unwrap();
     assert_eq!((output.epoch, output.sequence, output.root_id), (7, 1, 1));
-    assert_eq!(output.payload, b"committed");
+    assert_eq!(output.payload.as_ref(), b"committed");
     assert!(before.1.domains["kv"].bytes.is_empty());
     assert_eq!(c.root().domains["kv"].bytes.as_ref(), &[1, 2]);
     let saved = c.root().clone();
     let retained = saved.domains["kv"].bytes.clone();
-    assert!(Arc::ptr_eq(&retained, &c.root().domains["kv"].bytes));
+    assert!(std::ptr::eq(
+        retained.as_ref(),
+        c.root().domains["kv"].bytes.as_ref()
+    ));
     let mut next = prepared(9);
     next[0].bytes = vec![8, 9, 10];
     c.publish(1, 9, next, vec![]).unwrap();
     assert_eq!((saved.id, saved.frontier), (1, 4));
-    assert!(Arc::ptr_eq(&saved.domains["kv"].bytes, &retained));
+    assert!(std::ptr::eq(
+        saved.domains["kv"].bytes.as_ref(),
+        retained.as_ref()
+    ));
     assert_eq!(retained.as_ref(), &[1, 2]);
     assert_eq!(c.root().domains["kv"].bytes.as_ref(), &[8, 9, 10]);
     assert_eq!((c.binding().root(), c.binding().frontier()), (2, 9));
@@ -268,9 +277,9 @@ fn source_bound_stale_competing_and_cloned_attempts_cannot_republish() {
     let stale = c.begin_advance(1).unwrap();
     c.restore(&retained).unwrap();
     assert_eq!((c.root().id, c.root().frontier, c.epoch()), (3, 4, 8));
-    assert!(Arc::ptr_eq(
-        &c.root().domains["kv"].bytes,
-        &committed.1.domains["kv"].bytes
+    assert!(std::ptr::eq(
+        c.root().domains["kv"].bytes.as_ref(),
+        committed.1.domains["kv"].bytes.as_ref()
     ));
     let restored = snapshot(&c);
     let sibling = TaskCoordinator::new_source_bound(7, source, required()).unwrap();
@@ -295,6 +304,63 @@ fn source_bound_stale_competing_and_cloned_attempts_cannot_republish() {
         .publish_source_bound(source, retry, prepared(6), vec![5])
         .unwrap();
     assert_eq!((out.root_id, out.sequence, out.epoch), (4, 3, 8));
+}
+
+#[test]
+fn host_bound_publication_rejects_raw_foreign_and_undersized_drafts() {
+    use crate::resource_arbiter::{
+        AllocationClass, AllocationRequest, PhysicalDeviceKey, ResourceArbiter, ResourceOwner,
+    };
+    let key = PhysicalDeviceKey::new("host", "same-name").unwrap();
+    let reserve = || {
+        let arbiter = ResourceArbiter::new();
+        arbiter.register(key.clone(), 64).unwrap();
+        let source = arbiter
+            .admit(
+                &key,
+                ResourceOwner::new("test", "weights").unwrap(),
+                &[AllocationRequest {
+                    kind: AllocationClass::ImmutableWeights,
+                    bytes: 8,
+                }],
+            )
+            .unwrap();
+        (arbiter, source)
+    };
+    let (arbiter, weights) = reserve();
+    let host = weights.host_admission().unwrap();
+    let (_, foreign) = reserve();
+    let source = source();
+    let mut c = TaskCoordinator::new_host_bound(1, source, required(), &host).unwrap();
+    let before = snapshot(&c);
+    let attempt = c.begin_advance(1).unwrap();
+    assert!(
+        c.publish_source_bound(source, attempt.clone(), prepared(1), vec![0])
+            .is_err()
+    );
+    assert!(
+        c.admit_host_draft(
+            &foreign.host_admission().unwrap(),
+            attempt.clone(),
+            2,
+            2,
+            1,
+            16
+        )
+        .is_err()
+    );
+    let (draft, scratch) = c.admit_host_draft(&host, attempt, 2, 1, 1, 16).unwrap();
+    assert_eq!(
+        arbiter.snapshot(&key).unwrap().per_class[&AllocationClass::Scratch],
+        16
+    );
+    drop(scratch);
+    assert!(
+        c.publish_source_bound_cancellable(source, draft, prepared(1), vec![0], None)
+            .is_err()
+    );
+    assert_unchanged(&c, &before);
+    assert_eq!(arbiter.snapshot(&key).unwrap().reserved, 8);
 }
 
 #[test]

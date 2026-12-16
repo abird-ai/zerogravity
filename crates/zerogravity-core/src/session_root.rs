@@ -402,7 +402,6 @@ mod tests {
     #[test]
     fn reference_publication_checks_every_base_field_before_payload_mutation() {
         use crate::state::{PreparedDomain, TaskCoordinator};
-        use std::sync::Arc;
 
         let source = SourceIdentity::for_new_allocation().unwrap();
         let foreign_source = SourceIdentity::for_new_allocation().unwrap();
@@ -435,9 +434,9 @@ mod tests {
             );
             assert_eq!(coordinator.binding(), initial);
             assert_eq!(coordinator.root(), &root);
-            assert!(Arc::ptr_eq(
-                &coordinator.root().domains["kv"].bytes,
-                &root.domains["kv"].bytes
+            assert!(std::ptr::eq(
+                coordinator.root().domains["kv"].bytes.as_ref(),
+                root.domains["kv"].bytes.as_ref()
             ));
         }
         let attempt = coordinator.begin_advance(4).unwrap();

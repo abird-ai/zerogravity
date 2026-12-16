@@ -472,6 +472,18 @@ impl SourceWeights {
         self.verified_single_sha256.as_deref()
     }
 
+    /// No inferred free memory or alternate host for unadmitted weights.
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
+    pub fn host_admission(&self) -> Result<zerogravity_core::resource_arbiter::HostAdmission> {
+        self._memory
+            .as_ref()
+            .ok_or_else(|| Error::State("source has no host reservation".into()))?
+            .host_admission()
+    }
+
     /// Identity of this immutable loaded model allocation for safe GPU
     /// residency/cache lookup. Loading the same pathname again gets a new ID.
     pub fn source_identity(&self) -> SourceIdentity {

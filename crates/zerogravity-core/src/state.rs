@@ -5,17 +5,21 @@
 //! through the same SessionAuthority used by ordinary host/resident sessions.
 
 use crate::accelerator::SourceIdentity;
+use crate::resource_arbiter::HostAdmission;
 use crate::session_root::{RootAttempt, RootBinding, SessionAuthority};
 use crate::{Error, Result};
+use bytes::Bytes;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+
+mod host;
+pub use host::TaskDraft;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DomainVersion {
     pub schema: u64,
     /// Immutable bytes allow a prior committed root to survive a failed draft.
-    pub bytes: Arc<[u8]>,
+    pub bytes: Bytes,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,7 +42,7 @@ pub struct CommittedOutput {
     pub root_id: u64,
     pub epoch: u64,
     pub sequence: u64,
-    pub payload: Vec<u8>,
+    pub payload: Bytes,
 }
 
 /// A committed in-process root, not a portable checkpoint. Only its issuer
@@ -50,6 +54,7 @@ pub struct TaskSnapshot {
 
 pub struct TaskCoordinator {
     authority: SessionAuthority,
+    host: Option<HostAdmission>,
     /// Complete payload plus copies of committed root/frontier metadata.
     root: StateRoot,
     output_sequence: u64,
@@ -76,7 +81,7 @@ impl TaskCoordinator {
                         name,
                         DomainVersion {
                             schema,
-                            bytes: Arc::new([]),
+                            bytes: Bytes::new(),
                         },
                     )
                     .is_some()
@@ -91,6 +96,7 @@ impl TaskCoordinator {
         let binding = authority.binding();
         Ok(Self {
             authority,
+            host: None,
             root: StateRoot {
                 id: binding.root(),
                 frontier: binding.frontier(),
@@ -143,7 +149,7 @@ impl TaskCoordinator {
         &self.root
     }
 
-    /// Retain the committed domains by Arc, never private draft bytes.
+    /// Share the committed domain backing, never private draft bytes.
     pub fn snapshot(&self) -> TaskSnapshot {
         TaskSnapshot {
             binding: self.binding(),
@@ -177,7 +183,7 @@ impl TaskCoordinator {
     pub fn publish_source_bound_cancellable(
         &mut self,
         source: SourceIdentity,
-        attempt: RootAttempt,
+        attempt: impl Into<TaskDraft>,
         prepared: Vec<PreparedDomain>,
         payload: Vec<u8>,
         cancelled: Option<&AtomicBool>,
@@ -185,7 +191,7 @@ impl TaskCoordinator {
         if !source.is_bound() || self.source_identity() != Some(source) {
             return Err(Error::State("task publication changed model source".into()));
         }
-        self.publish_prepared(attempt, prepared, payload, cancelled)
+        self.publish_prepared(attempt.into(), prepared, payload, cancelled)
     }
 
     /// Source-less reference publication only, including the numeric-root
@@ -214,16 +220,24 @@ impl TaskCoordinator {
             .filter(|units| *units > 0)
             .ok_or_else(|| Error::State("frontier did not advance".into()))?;
         let attempt = self.begin_advance(units)?;
-        self.publish_prepared(attempt, prepared, payload, None)
+        self.publish_prepared(attempt.into(), prepared, payload, None)
     }
 
     fn publish_prepared(
         &mut self,
-        attempt: RootAttempt,
+        TaskDraft {
+            attempt,
+            mut memory,
+        }: TaskDraft,
         prepared: Vec<PreparedDomain>,
         payload: Vec<u8>,
         cancelled: Option<&AtomicBool>,
     ) -> Result<CommittedOutput> {
+        if self.host.is_some() != memory.is_some() {
+            return Err(Error::State(
+                "task publication requires matching host admission".into(),
+            ));
+        }
         let binding = self.binding();
         if attempt.base() != binding {
             return Err(Error::State("stale or foreign session root attempt".into()));
@@ -251,10 +265,17 @@ impl TaskCoordinator {
                 candidate.name,
                 DomainVersion {
                     schema: candidate.schema,
-                    bytes: candidate.bytes.into(),
+                    bytes: match &mut memory {
+                        Some(memory) => memory.domain(candidate.bytes)?,
+                        None => candidate.bytes.into(),
+                    },
                 },
             );
         }
+        let payload = match memory {
+            Some(memory) => memory.output(payload)?,
+            None => payload.into(),
+        };
         let sequence = self
             .output_sequence
             .checked_add(1)

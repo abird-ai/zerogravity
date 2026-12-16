@@ -3,6 +3,45 @@ use super::*;
 use crate::accelerator::SourceIdentity;
 use std::any::Any;
 
+/// Reuse a live source's original host budget without exposing its mutable
+/// lease or granting callers access to the underlying arbiter.
+#[derive(Clone)]
+pub struct HostAdmission(pub(crate) TransferAdmission);
+
+impl HostAdmission {
+    pub(crate) fn same_host(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0.arbiter.shared, &other.0.arbiter.shared)
+            && self.0.resource == other.0.resource
+            && self.0.owner == other.0.owner
+    }
+}
+
+impl GlobalResourceLease {
+    pub fn host_admission(&self) -> Result<HostAdmission> {
+        if self.released || self.device.backend != "host" {
+            return Err(Error::State(
+                "source requires a live host reservation".into(),
+            ));
+        }
+        let state = self
+            .shared
+            .lock()
+            .map_err(|_| Error::State("source host arbiter poisoned".into()))?;
+        let source = state
+            .budgets
+            .get(&self.device)
+            .filter(|budget| !budget.fenced)
+            .and_then(|budget| budget.reservations.get(&self.id))
+            .filter(|r| r.phase == LeasePhase::Reserved)
+            .ok_or_else(|| Error::State("source host reservation unavailable".into()))?;
+        Ok(HostAdmission(TransferAdmission {
+            arbiter: self.arbiter(),
+            resource: self.device.clone(),
+            owner: source.owner.clone(),
+        }))
+    }
+}
+
 /// One charged host allocation scope. Non-Clone: separate consumers cannot
 /// spend this reservation twice. Share it only within the admitted allocation.
 pub struct HostWorkspace {

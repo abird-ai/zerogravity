@@ -19,7 +19,7 @@ mod host_memory;
 pub use host_memory::{HostBackingSnapshot, HostMemoryObservation};
 mod host_workspace;
 mod partition;
-pub use host_workspace::HostWorkspace;
+pub use host_workspace::{HostAdmission, HostWorkspace};
 
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
