@@ -635,6 +635,26 @@ state/stage results have a different schedule; this comparison did not
 capture state or identify the first differing stage. Preserve both input
 and arithmetic distinctions; no tolerance, implementation or routing change.
 
+### First-64 boundary comparison
+
+Same raw prefix, last row (position 63), same bulk settings. Native callback
+and plain runs had identical terminal logits. Rust tracing also preserved
+its terminal logits and all 42 state domains against ordinary prefill.
+
+- With the pinned default, layer-0 input norm matched on both models.
+  The first sampled mismatch was the QKV projection, before recurrence:
+  5,008/6,144 words on 0.8B and 5,176/6,144 on 2B. Removing BLAS left both
+  QKV gaps intact but made 2B layer-0 Q8 output projection exact (from
+  2,048/2,048 differences, max absolute error 0.003448).
+- With BLAS already off, disabling extra weight buffers made both QKV
+  vectors and both alpha vectors exact. The next sampled difference was
+  Softplus: 11/16 and 9/16 words. Pinned source uses `logf(1 + expf(x))`;
+  llama.cpp 1.1.1 and current Rust use `log1p(exp(x))`.
+- With 1.1.1 Haswell, no BLAS or repack, both models matched all **496,640
+  terminal logit words** and all **289,280 sampled stage words**. These
+  controls separate routes at the sampled boundary; they do not apportion
+  the 8K error, independently compare state or close the historical gate.
+
 ## ReferenceV1 control and speed
 
 Release, four Rayon threads, A/B/B/A portable vs selected Rust.

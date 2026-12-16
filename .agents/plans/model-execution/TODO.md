@@ -44,8 +44,12 @@ recurrence and device holds remain in force.
   Restored `d812350` and the separate 8,192-ID October corpus. Both original
   models matched the top token, not the terminal logit bits. The 2B maximum
   shared top-20 logprob gap was 0.632. Original failing IDs remain missing.
-- [ ] **Broader GGUF coverage.** Localize the pinned bulk difference against
-  current Rust on identical IDs before changing arithmetic. Keep the
+- [x] **Pinned bulk localization.** On the first 64 IDs, repacking changes
+  layer-0 QKV before recurrence. Disabling BLAS restores the sampled 2B
+  output projection; disabling repack restores both QKV vectors. Pinned
+  Softplus still differs. Modern Haswell matched sampled stages and full
+  terminal logits on both models. No arithmetic change.
+- [ ] **Broader GGUF coverage.** Keep the
   [historical GDN gate](../numerics-and-context/TODO.md#remaining-qualification)
   and AR1 separate. Extend source, quality and context coverage. Keep ordinary
   **GPU** GGUF at 512 tokens including output pending upper-bound prompts,
