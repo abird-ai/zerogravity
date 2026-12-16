@@ -702,3 +702,21 @@ on noisy outputs is not evidence of useful model quality.
 - L5 private-network `scripts/check.sh` passed all 13 phases
   (22:46–23:09 Singapore) after integrating the session option.
   No physical GPU qualification.
+
+## BF16 quality comparison — 17 Dec
+
+The two stock Unsloth 0.8B files used the default Rust GGML CPU path, one
+cached token per call. Reused the [FP8 comparison's official BF16 control,
+prose excerpt and 512 fixed next-token targets](CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#bf16-quality-comparison--17-dec).
+Both GGUF digests and the original config verified. All 127,139,840 logit
+pairs per file were finite and compared with the shared metrics under
+private-network isolation. Both runs completed and dropped their sessions.
+
+| File | Perplexity (BF16 44.4119) | ΔNLL, nats | BF16→GGUF KL, mean / max | Same top choice |
+| --- | ---: | ---: | ---: | ---: |
+| Q4_K_M | 46.7429 (+5.25%) | +0.051156 | 0.042169 / 0.288438 | 443/512 |
+| Q8_0 | 44.4826 (+0.16%) | +0.001590 | 0.001945 / 0.014669 | 497/512 |
+
+Q8_0 was closer to BF16 on this excerpt. This is not GGUF/BF16 arithmetic
+parity, isolation of quantization loss, answer-quality acceptance, or a
+performance/context result. No engine change.

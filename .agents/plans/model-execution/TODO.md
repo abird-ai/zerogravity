@@ -61,6 +61,10 @@ recurrence and device holds remain in force.
   output projection; disabling repack restores both QKV vectors. Pinned
   Softplus still differs. Modern Haswell matched sampled stages and full
   terminal logits on both models. No arithmetic change.
+- [x] [Bounded GGUF quality comparison](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#bf16-quality-comparison--17-dec).
+  Same 512 prose targets and official BF16 control as FP8. Q4_K_M: perplexity
+  +5.25%, 443/512 top choices equal. Q8_0: +0.16%, 497/512. No general quality
+  or speed claim.
 - [ ] **Broader GGUF coverage.** Keep the
   [historical GDN gate](../numerics-and-context/TODO.md#remaining-qualification)
   and AR1 separate. Extend source, quality and context coverage. Keep ordinary

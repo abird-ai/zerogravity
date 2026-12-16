@@ -52,8 +52,10 @@ does not enable the public route. Only text input and output are supported.
   [At 8,188 input tokens][cpu-8k], both files also matched all **391 decisions
   and 97,093,120 logits**. Cancelled prefill slices did not advance committed
   state; retry and replay matched. Reference: llama.cpp 1.1.1 Haswell, F32 KV,
-  no flash attention or weight repacking. These direct CPU checks do not
-  establish answer quality, throughput parity or GPU context coverage.
+  no flash attention or weight repacking. A separate [512-target prose
+  comparison][cpu-quality] measured perplexity vs BF16: Q4_K_M +5.25%,
+  Q8_0 +0.16%. Neither check establishes general answer quality, throughput
+  parity or GPU context coverage.
 - **GPU:** use [`serve` with a 512-token context][serve], including output.
   [ROCm on gfx1151][packed] processes Q4_K_M and Q8_0 prompts in groups
   of 16 or eight tokens when memory permits. Smaller tails and decode
@@ -290,6 +292,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [cpu-grouped]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-grouped-attention
 [cpu-medium]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#ggml-cpu-default
 [cpu-8k]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#8k-cpu-gguf-and-cancellation--16-dec
+[cpu-quality]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#bf16-quality-comparison--17-dec
 [cpu-pv]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-values
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-source-gdn
 [files]: https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/tree/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0
