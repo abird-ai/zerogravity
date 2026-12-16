@@ -304,6 +304,35 @@ This checks two live requests with overlapping terminal preparation, not
 continuous batching, independent 4K numerical parity, quality or performance.
 The 4,639-position payload ceiling was not executed.
 
+## BF16 quality comparison — 17 Dec
+
+L5, cached `Qwen/Qwen3.5-0.8B@2fc06364` as the BF16 control, not a claim
+that it is the exact published FP8 parent. The original and derivative
+have byte-identical tokenizers. The 134 retained BF16 text tensors match
+exactly; all 36 original F32 tensors match after rounding to BF16. Using
+published block scales to quantize sampled official weights reproduced
+5,397/5,400 values across all 150 FP8 matrices. The comparison includes
+checkpoint encoding and runtime arithmetic; it does not isolate W8A8.
+
+One raw excerpt from `tools/serve-workloads/engineering.md`, no chat framing.
+One-thread eager PyTorch CPU retained the original source dtypes; Rust used
+the private ordered W8A8 path. Both consumed the same fixed IDs and scored
+512 next-token targets after a 64-token starting history. The existing
+`tools/model-correctness/accuracy.py` measured 127,139,840 full-vocabulary
+logit pairs. FP8 source and state charges returned to zero.
+
+| Metric | Result |
+| --- | ---: |
+| BF16 → FP8 mean NLL (nats) | 3.793507 → 3.804071 (+0.010564) |
+| BF16 → FP8 perplexity | 44.4119 → 44.8835 (+1.06%) |
+| BF16 → FP8 KL, mean / max | 0.012709 / 0.128682 |
+| Same top choice | 473/512 (92.4%) |
+
+Initial reference startup failed before scoring because meta initialization
+left an unmaterialized rotary buffer. Normal CPU construction fixed it and
+the isolated rerun completed both arms. Single-excerpt observation, no
+acceptance threshold, answer-quality, vendor parity or performance claim.
+
 ## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;

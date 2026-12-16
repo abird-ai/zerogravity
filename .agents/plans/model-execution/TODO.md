@@ -37,7 +37,11 @@ recurrence and device holds remain in force.
   The 4,231-ID request stopped at EOS after 193 decisions while the
   Standard root stayed live. Overlapping terminal drafts, pressure refusal,
   cancellation, exact retry, over-extent refusal and charge release passed.
-- [ ] **FP8 beyond private execution.** Quality, independent 4K parity,
+- [x] [Bounded FP8 quality comparison](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#bf16-quality-comparison--17-dec).
+  Compared to the cached official BF16 control on 512 aligned prose targets:
+  perplexity +1.06%, mean KL 0.012709, and 473/512 top choices equal. This is
+  one excerpt, not a model-quality or product acceptance gate.
+- [ ] **FP8 beyond private execution.** Broader quality, independent 4K parity,
   broader concurrent fit, product eligibility and device execution remain
   open. Keep Base tokenization, ordered W8A8 and BF16 exceptions. No
   automatic conversion, weight-only fallback or public route.

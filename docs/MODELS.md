@@ -160,6 +160,11 @@ state limit allows 4,639 tokens by size alone; that ceiling was not run.
 [Host admission][fp8-host] keeps snapshots charged until the last reference
 is released.
 
+A [bounded BF16 comparison][fp8-quality] scored the same 512 prose targets:
+FP8 perplexity was 44.88 vs 44.41 for BF16 (+1.06%), and 473 top choices
+matched. This measures next-token prediction on one excerpt, not answer
+quality or public serving eligibility.
+
 ### Other diagnostics
 
 Low-bit GGUF trials below used local requantizations, not published
@@ -264,6 +269,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [fp8-long]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec
 [fp8-standard]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-standard-replay--16-dec
 [fp8-fit]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-prompt-and-concurrent-host-fit--16-dec
+[fp8-quality]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#bf16-quality-comparison--17-dec
 [hashes]: ../.agents/plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md
 [packed]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md
 [q08]: https://huggingface.co/Qwen/Qwen3.5-0.8B
