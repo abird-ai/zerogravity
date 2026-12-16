@@ -46,6 +46,64 @@ fn encode(row: &[f32], bytes: &mut Vec<u8>) {
     }
 }
 
+/// Split-half RoPE over a prefix of each head. Factors, products and sums
+/// each materialize in the activation dtype, including for cached keys.
+pub fn rotary_bf16(
+    values: &[f32],
+    width: usize,
+    rotary: usize,
+    theta: f32,
+    position: usize,
+    cancelled: Option<&AtomicBool>,
+) -> Result<Vec<f32>> {
+    if width == 0
+        || rotary == 0
+        || rotary > width
+        || !rotary.is_multiple_of(2)
+        || values.is_empty()
+        || !values.len().is_multiple_of(width)
+        || values.len() > 1_048_576
+        || position >= 32_768
+        || !theta.is_finite()
+        || theta <= 0.0
+    {
+        return Err(Error::Malformed("CPU BF16 rotary geometry".into()));
+    }
+    ActivationPrecision::Bf16WidenedF32.validate_values(values)?;
+    let mut out = vector(values.len())?;
+    out.extend_from_slice(values);
+    for row in out.chunks_exact_mut(width) {
+        check(cancelled)?;
+        for i in 0..rotary / 2 {
+            let angle = (1.0 / theta.powf((2 * i) as f32 / rotary as f32)) * position as f32;
+            let c = rounded(angle.cos())?;
+            let s = rounded(angle.sin())?;
+            let a = row[i];
+            let b = row[i + rotary / 2];
+            row[i] = rounded(rounded(a * c)? + rounded(-b * s)?)?;
+            row[i + rotary / 2] = rounded(rounded(b * c)? + rounded(a * s)?)?;
+        }
+    }
+    Ok(out)
+}
+
+/// Preserve the eager BF16 sigmoid store before the context product.
+pub fn sigmoid_gate_bf16(
+    source: SourceIdentity,
+    context: &[f32],
+    gate: &[f32],
+) -> Result<Vec<f32>> {
+    if context.len() != gate.len() {
+        return Err(Error::Malformed("CPU attention gate extent".into()));
+    }
+    ActivationPrecision::Bf16WidenedF32.validate_values(context)?;
+    let mut gated = super::transcendentals::sigmoid_bf16_widened_f32_contiguous_span(source, gate)?;
+    for (out, x) in gated.iter_mut().zip(context) {
+        *out = rounded(*out * x)?;
+    }
+    Ok(gated)
+}
+
 /// Time-major KV with genuine grouped-head repetition. All returned buffers are
 /// private; the model adapter reserves their combined capacity before this call.
 pub fn eager_bf16(
@@ -67,9 +125,8 @@ pub fn eager_bf16(
             "CPU attention exact source/current/prior geometry".into(),
         ));
     }
-    for values in [input.query, input.key, input.value, input.gate] {
-        ActivationPrecision::Bf16WidenedF32.validate_values(values)?;
-    }
+    ActivationPrecision::Bf16WidenedF32.validate_values(input.value)?;
+    ActivationPrecision::Bf16WidenedF32.validate_values(input.gate)?;
     if let Some((k, v)) = input.prior {
         if k.len() != input.position * kv || v.len() != k.len() {
             return Err(Error::State(
@@ -79,23 +136,15 @@ pub fn eager_bf16(
         ActivationPrecision::Bf16WidenedF32.validate_values(k)?;
         ActivationPrecision::Bf16WidenedF32.validate_values(v)?;
     }
-    let rotate = |values: &[f32]| -> Result<Vec<f32>> {
-        let mut out = vector(values.len())?;
-        out.extend_from_slice(values);
-        for row in out.chunks_exact_mut(g.width) {
-            check(cancelled)?;
-            for i in 0..g.rotary / 2 {
-                let angle =
-                    (1.0 / g.theta.powf((2 * i) as f32 / g.rotary as f32)) * input.position as f32;
-                let c = rounded(angle.cos())?;
-                let s = rounded(angle.sin())?;
-                let a = row[i];
-                let b = row[i + g.rotary / 2];
-                row[i] = rounded(rounded(a * c)? + rounded(-b * s)?)?;
-                row[i + g.rotary / 2] = rounded(rounded(b * c)? + rounded(a * s)?)?;
-            }
-        }
-        Ok(out)
+    let rotate = |values: &[f32]| {
+        rotary_bf16(
+            values,
+            g.width,
+            g.rotary,
+            g.theta,
+            input.position,
+            cancelled,
+        )
     };
     let rotated_query = rotate(input.query)?;
     let rotated_key = rotate(input.key)?;
@@ -157,11 +206,7 @@ pub fn eager_bf16(
             )?)?);
         }
     }
-    let mut gated =
-        super::transcendentals::sigmoid_bf16_widened_f32_contiguous_span(source, input.gate)?;
-    for (out, x) in gated.iter_mut().zip(&context) {
-        *out = rounded(*out * x)?;
-    }
+    let gated = sigmoid_gate_bf16(source, &context, input.gate)?;
     check(cancelled)?;
     Ok(TorchCpuAttentionValues {
         rotated_query,

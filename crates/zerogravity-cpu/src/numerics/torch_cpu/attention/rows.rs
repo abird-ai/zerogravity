@@ -6,13 +6,13 @@ use crate::{Error, Result, accelerator::SourceIdentity};
 use std::sync::atomic::AtomicBool;
 use zerogravity_core::numerics::ActivationPrecision;
 
-pub struct Inputs<'a> {
+pub struct Inputs<'a, T = f32> {
     pub source: SourceIdentity,
     /// Token-major `[row,query_head,width]`.
     pub query: &'a [f32],
     /// Complete time-major KV, including every current-call row.
-    pub keys: &'a [f32],
-    pub values: &'a [f32],
+    pub keys: &'a [T],
+    pub values: &'a [T],
     pub rows: usize,
     pub prior_tokens: usize,
     pub query_heads: usize,
@@ -30,6 +30,36 @@ pub struct Completed {
 }
 
 pub fn causal_bf16(input: Inputs<'_>, cancelled: Option<&AtomicBool>) -> Result<Completed> {
+    causal(input, cancelled, |data, tokens, stride| {
+        if data.len() != tokens * stride {
+            return Err(Error::Malformed("source attention KV extent".into()));
+        }
+        ActivationPrecision::Bf16WidenedF32.validate_values(data)?;
+        Ok(move |t: usize| &data[t * stride..(t + 1) * stride])
+    })
+}
+
+/// Same contraction over immutable token slabs, without repacking the prefix.
+pub fn causal_bf16_slabs(
+    input: Inputs<'_, std::sync::Arc<[f32]>>,
+    cancelled: Option<&AtomicBool>,
+) -> Result<Completed> {
+    causal(input, cancelled, |data, tokens, stride| {
+        if data.len() != tokens || data.iter().any(|row| row.len() != stride) {
+            return Err(Error::Malformed("source attention KV slab extent".into()));
+        }
+        for row in data {
+            ActivationPrecision::Bf16WidenedF32.validate_values(row)?;
+        }
+        Ok(move |t: usize| data[t].as_ref())
+    })
+}
+
+fn causal<'a, T, View: Fn(usize) -> &'a [f32]>(
+    input: Inputs<'a, T>,
+    cancelled: Option<&AtomicBool>,
+    view: impl Fn(&'a [T], usize, usize) -> Result<View>,
+) -> Result<Completed> {
     check(cancelled)?;
     let Inputs {
         source,
@@ -53,16 +83,14 @@ pub fn causal_bf16(input: Inputs<'_>, cancelled: Option<&AtomicBool>) -> Result<
         || !query_heads.is_multiple_of(kv_heads)
         || width != 256
         || query.len() != rows * query_heads * width
-        || keys.len() != tokens * kv_heads * width
-        || values.len() != keys.len()
     {
         return Err(Error::Malformed(
             "source attention complete row/head/KV geometry".into(),
         ));
     }
-    for values in [query, keys, values] {
-        ActivationPrecision::Bf16WidenedF32.validate_values(values)?;
-    }
+    ActivationPrecision::Bf16WidenedF32.validate_values(query)?;
+    let keys = view(keys, tokens, kv_heads * width)?;
+    let values = view(values, tokens, kv_heads * width)?;
     let score_count = query_heads * rows * tokens;
     let mut dots = vector(score_count)?;
     let mut scores = vector(score_count)?;
@@ -79,8 +107,11 @@ pub fn causal_bf16(input: Inputs<'_>, cancelled: Option<&AtomicBool>) -> Result<
             let q =
                 &query[(row * query_heads + head) * width..(row * query_heads + head + 1) * width];
             for token in 0..tokens {
-                let begin = (token * kv_heads + group) * width;
-                for (dst, value) in packed.chunks_exact_mut(2).zip(&keys[begin..begin + width]) {
+                let begin = group * width;
+                for (dst, value) in packed
+                    .chunks_exact_mut(2)
+                    .zip(&keys(token)[begin..begin + width])
+                {
                     dst.copy_from_slice(&((value.to_bits() >> 16) as u16).to_le_bytes());
                 }
                 let dot = rounded(super::super::projection::dot_bf16_cpu_avx2(&packed, q))?;
@@ -109,7 +140,7 @@ pub fn causal_bf16(input: Inputs<'_>, cancelled: Option<&AtomicBool>) -> Result<
                     check(cancelled)?;
                 }
                 for (t, v) in column.iter_mut().enumerate() {
-                    *v = values[(t * kv_heads + group) * width + d];
+                    *v = values(t)[group * width + d];
                 }
                 context[(row * query_heads + head) * width + d] = rounded(
                     super::super::pv::bf16_pv_f32_accumulator(source, &p, &column, geometry)?,
