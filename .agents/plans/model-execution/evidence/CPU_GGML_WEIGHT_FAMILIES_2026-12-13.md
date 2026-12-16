@@ -594,6 +594,23 @@ microbatch arithmetic, session owner, context limits or device routing.
   summary and hit the token cap. No matched Qwen GGUF path in L5 vLLM
   0.33.0. No speed, physical GPU or context-policy claim.
 
+## Original 2B Q4_0 at 8K — 16 Dec
+
+- Original Qwen3.5 2B GGUF ([recorded source digest](../../../../tests/reference/llama_cpp/README.md#p07-h9-independent-rope-capture)).
+  Same 8,188 input IDs, matched by the GGUF tokenizer. Same llama.cpp
+  1.1.1 Haswell settings as above; Rust CPU default from `3b11c47d`.
+  Both runs used private-network isolation.
+- All **118 greedy decisions and 29,301,760 FP32 logits** matched bit for
+  bit through EOG `248046`. Rust consumed 8,305 IDs; final state was
+  224,305,152 bytes.
+- The pre-cancelled final slice left the root, position and all 42 domains
+  unchanged. After restoring the prefix, the old decode draft was refused.
+  Terminal retry and first decode replay reproduced every logit and state
+  domain bit for bit. State comparison was internal to Rust.
+- This is one modern Haswell comparison, not the pinned `d812350`
+  teacher-forced GDN gate, a ReferenceV1 result, a quality claim or a speed
+  comparison. No implementation changes beyond the already tested checkpoint.
+
 ## ReferenceV1 control and speed
 
 Release, four Rayon threads, A/B/B/A portable vs selected Rust.
