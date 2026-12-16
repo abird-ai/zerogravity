@@ -238,6 +238,9 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             dtype: Precision::DynamicFp8Diagnostic,
         })
     }
+    pub(super) fn host(&self) -> Option<&zerogravity_core::resource_arbiter::HostAdmission> {
+        self.cpu.host.as_ref()
+    }
     pub fn dtype(&self) -> Precision {
         self.dtype
     }

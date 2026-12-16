@@ -342,11 +342,6 @@ impl QwenTextConfig {
     /// tower or speculative MTP. No state allocation or root is constructed.
     pub fn numerical_state_bytes(&self, prefix: u64) -> Result<QwenTextStateBytes> {
         let g = &self.geometry;
-        if prefix > g.max_position_embeddings {
-            return Err(Error::Limit(
-                "Qwen state prefix exceeds declared context".into(),
-            ));
-        }
         let linear = g
             .layers
             .iter()
@@ -357,6 +352,21 @@ impl QwenTextConfig {
             .iter()
             .filter(|&&k| k == LayerKind::FullAttention)
             .count() as u64;
+        self.state_bytes_for_layers(prefix, linear, full)
+    }
+
+    pub(crate) fn state_bytes_for_layers(
+        &self,
+        prefix: u64,
+        linear: u64,
+        full: u64,
+    ) -> Result<QwenTextStateBytes> {
+        let g = &self.geometry;
+        if prefix > g.max_position_embeddings {
+            return Err(Error::Limit(
+                "Qwen state prefix exceeds declared context".into(),
+            ));
+        }
         let key = product(g.recurrent_key_heads.unwrap_or(0), self.linear_key_head_dim)?;
         let value = product(
             g.recurrent_value_heads.unwrap_or(0),

@@ -58,7 +58,13 @@ impl Precision {
         if items.len() > MAX_ELEMENTS {
             return Err(Error::Limit("original dtype stage maximum elements".into()));
         }
-        items.iter().map(|&v| self.round(v)).collect()
+        // A fallible iterator has no exact lower bound. Keep the readout
+        // within its admitted extent, including non-power-of-two vocabularies.
+        let mut values = Vec::with_capacity(items.len());
+        for &value in items {
+            values.push(self.round(value)?);
+        }
+        Ok(values)
     }
     /// Source RMSNorm: x.float() -> FP32 norm -> multiply (1+w.float())
     /// -> .to(input.dtype). No BF16 cast BEFORE gamma multiplication.

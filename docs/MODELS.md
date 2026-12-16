@@ -145,9 +145,11 @@ rewind and retry passed. On separate short inputs, Rust matched the
 [ordered reference][fp8-order] on 39 of 39 top choices and four-thread
 PyTorch `bmm` on 37 of 39. The latter sums products in a different order.
 
-The state size check would allow 4,639 tokens under the 128 MiB payload
-limit. Only 1,156 were exercised. The check does not reserve physical
-memory for live state, drafts or snapshots.
+The 128 MiB state limit would allow 4,639 tokens by size alone. Only
+1,156 were exercised. A separate [short replay][fp8-host] checked host
+memory reservations for live state, competing updates and temporary
+work. A refused update left the state unchanged. Snapshots share the
+original reservation until the last reference is released.
 
 ### Other diagnostics
 
@@ -183,11 +185,11 @@ These smaller controls complement the real checkpoint tests above.
 
 ### Next
 
-1. [Dynamic FP8](#dynamic-fp8): reserve host memory for the current
-   state, competing updates, snapshots and temporary work before
-   extending runtime integration.
-2. GGUF: check externally scaled checkpoints, longer contexts and
-   cancellation on real models. Qualify GPU paths independently.
+1. GGUF: carry external scales through model execution. Check genuine
+   checkpoints, longer contexts and cancellation. Qualify GPU paths
+   independently.
+2. [Dynamic FP8](#dynamic-fp8): assess longer contexts, output quality
+   and runtime integration.
 3. [Qwen4-35B-A3B][q4]: extend text and tokenizer checks, assess
    concurrent memory use and public eligibility. GPU execution remains
    unverified. [Qwen3.8-Flash-Next][flash] is a separate, later target.
@@ -249,6 +251,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [sdk-q8]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-private-sdk
 [extent]: ../.agents/plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md#extent-manifest-preflight
 [fp8-order]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-replay-and-recovery--16-dec
+[fp8-host]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#host-admission--16-dec
 [fp8-long]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec
 [hashes]: ../.agents/plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md
 [packed]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md

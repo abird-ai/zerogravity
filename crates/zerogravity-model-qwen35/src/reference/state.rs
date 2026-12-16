@@ -8,11 +8,15 @@ use crate::config::LayerKind;
 use crate::reference::layer::{AttentionPrefix, GdnPrefix, LayerMath};
 use crate::reference::precision::Precision;
 use crate::reference::trace::{MODEL_LAYER, Trace, TraceBinding, TraceRecorder};
+use crate::source::safetensors::QwenTextStateBytes;
 use crate::{Error, Result};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use zerogravity_core::resource_arbiter::GlobalResourceLease;
 use zerogravity_core::session_root::RootAttempt;
-use zerogravity_core::state::{CommittedOutput, PreparedDomain, StateRoot, TaskCoordinator};
+use zerogravity_core::state::{
+    CommittedOutput, PreparedDomain, StateRoot, TaskCoordinator, TaskDraft,
+};
 
 // Previous symbols: ORIGINAL_KV_V1, ORIGINAL_CONV_V1, ORIGINAL_RECURRENCE_V1.
 pub const KV_V1: u64 = 0x5157_3801;
@@ -92,29 +96,31 @@ fn decode(raw: &[u8], count: usize) -> Result<Vec<f32>> {
 #[must_use = "dropping a prepared Qwen numerical layer does not publish a root"]
 pub struct PreparedLayer<'m, 'b, 's> {
     math: &'m LayerMath<'b, 's>,
-    attempt: RootAttempt,
     cancelled: Option<&'m AtomicBool>,
     domains: Vec<PreparedDomain>,
     output: Vec<f32>,
+    // Drop numerical buffers before returning their host charge.
+    draft: TaskDraft,
 }
 impl PreparedLayer<'_, '_, '_> {
     pub fn output(&self) -> &[f32] {
         &self.output
     }
     pub fn base_root(&self) -> u64 {
-        self.attempt.base().root()
+        self.draft.attempt().base().root()
     }
     pub fn proposed_frontier(&self) -> u64 {
-        self.attempt.frontier()
+        self.draft.attempt().frontier()
     }
     pub fn required_domains(&self) -> usize {
         self.domains.len()
     }
     pub fn publish(self, coordinator: &mut TaskCoordinator) -> Result<CommittedOutput> {
         let payload = encode(&self.output)?; // all errors before publication
+        drop(self.output);
         coordinator.publish_source_bound_cancellable(
             self.math.source_identity(),
-            self.attempt,
+            self.draft,
             self.domains,
             payload,
             self.cancelled,
@@ -208,11 +214,26 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
     /// Encoded payload for one complete, nonempty diagnostic root.
     /// Not a reservation for roots, competing drafts, snapshots or scratch.
     pub fn diagnostic_state_bytes(&self, frontier: u64) -> Result<u64> {
+        self.state_sizes(frontier, None)?.total()
+    }
+
+    fn state_sizes(&self, frontier: u64, layer: Option<LayerKind>) -> Result<QwenTextStateBytes> {
         if !(1..=MAX_DIAGNOSTIC_TOKENS).contains(&frontier) {
             return Err(Error::Limit("original Qwen diagnostic context".into()));
         }
-        let layers = self.model_layers()?;
-        let sizes = self.math.config().numerical_state_bytes(frontier)?;
+        let layers = match layer.as_ref() {
+            Some(kind) => std::slice::from_ref(kind),
+            None => self.model_layers()?,
+        };
+        let linear = layers
+            .iter()
+            .filter(|&&k| k == LayerKind::LinearAttention)
+            .count() as u64;
+        let full = layers.len() as u64 - linear;
+        let sizes = self
+            .math
+            .config()
+            .state_bytes_for_layers(frontier, linear, full)?;
         let total = sizes.total()?;
         if total > MAX_AGGREGATE_STATE_BYTES {
             return Err(Error::Limit(
@@ -220,19 +241,88 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             ));
         }
         // Each layer of a given kind has the same source geometry.
-        let linear = layers
-            .iter()
-            .filter(|&&k| k == LayerKind::LinearAttention)
-            .count();
-        let full = layers.len() - linear;
-        if sizes.convolution.max(sizes.recurrent) > linear as u64 * MAX_DOMAIN_BYTES as u64
-            || sizes.kv > full as u64 * MAX_DOMAIN_BYTES as u64
+        if sizes.convolution.max(sizes.recurrent) > linear * MAX_DOMAIN_BYTES as u64
+            || sizes.kv > full * MAX_DOMAIN_BYTES as u64
         {
             return Err(Error::Limit(
                 "original Qwen diagnostic domain budget".into(),
             ));
         }
-        Ok(total)
+        Ok(sizes)
+    }
+
+    fn coordinator(
+        &self,
+        epoch: u64,
+        domains: impl IntoIterator<Item = (String, u64)>,
+    ) -> Result<TaskCoordinator> {
+        let source = self.math.source_identity();
+        match self.math.host() {
+            Some(host) => TaskCoordinator::new_host_bound(epoch, source, domains, host),
+            None => TaskCoordinator::new_source_bound(epoch, source, domains),
+        }
+    }
+
+    /// Charge the private encoded root and readout before any numerical work.
+    /// Layer buffers are transient: only the largest sequential scope is live.
+    fn admit(
+        &self,
+        coordinator: &TaskCoordinator,
+        attempt: RootAttempt,
+        sizes: QwenTextStateBytes,
+        whole_model: bool,
+    ) -> Result<(TaskDraft, Option<GlobalResourceLease>)> {
+        let Some(host) = self.math.host() else {
+            return Ok((attempt.into(), None));
+        };
+        let cfg = self.math.config();
+        let g = cfg.geometry();
+        let hidden = u128::from(g.hidden_size);
+        let width = if whole_model {
+            g.vocab_size
+        } else {
+            g.hidden_size
+        };
+        let extent = |bytes: u128| {
+            u64::try_from(bytes).map_err(|_| Error::Limit("Qwen diagnostic host extent".into()))
+        };
+        let output = extent(4 * u128::from(width))?;
+        let frontier = attempt.frontier();
+        let mut peak = 0;
+        if sizes.recurrent != 0 {
+            let layer = cfg.state_bytes_for_layers(frontier, 1, 0)?;
+            // Empty and decoded banks, cached decay/products/update/result
+            // (including flat_map capacity), conv, repeated Q/K and gate rows.
+            peak = 8 * u128::from(layer.recurrent) + 12 * u128::from(layer.convolution);
+        }
+        if sizes.kv != 0 {
+            let layer = cfg.state_bytes_for_layers(frontier, 0, 1)?;
+            let t = u128::from(frontier);
+            let heads = u128::from(g.num_attention_heads);
+            // Decoded KV + immutable slabs, old/new handles and slab headers,
+            // Q/K/V, gates, rotations, three score planes and softmax/PV rows.
+            let slabs = 2 * u128::from(layer.kv) + 8 * t * size_of::<Arc<[f32]>>() as u128;
+            let rows = 20 * heads * u128::from(g.head_dim) + (3 * heads + 4) * t;
+            peak = peak.max(slabs + 4 * rows);
+        }
+        if whole_model {
+            // Gate/up/fused, rounded inputs and activation packs; raw head
+            // overlaps its separately admitted, rounded numerical readout.
+            peak = peak
+                .max(4 * 8 * u128::from(cfg.intermediate_size()))
+                .max(output.into());
+        }
+        // Residual, normalization, projection inputs, packs and output rows.
+        let scratch = extent(peak + 4 * 16 * hidden)?;
+        let (draft, workspace) = coordinator.admit_host_draft(
+            host,
+            attempt,
+            sizes.kv,
+            sizes.convolution + sizes.recurrent,
+            output,
+            scratch,
+        )?;
+        Ok((draft, Some(workspace)))
     }
 
     /// Register ALL GDN convolution/recurrent and full-attention KV state
@@ -248,7 +338,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                     .map(|slot| named(slot, self.math.dtype())),
             );
         }
-        TaskCoordinator::new_source_bound(epoch, self.math.source_identity(), domains)
+        self.coordinator(epoch, domains)
     }
 
     /// Validate the COMPLETE state-domain schema, not a subset. A root
@@ -389,7 +479,10 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         let attempt = coordinator.begin_advance(1)?;
         let root = coordinator.root();
         let next_frontier = attempt.frontier();
-        let mut remaining = self.diagnostic_state_bytes(next_frontier)?;
+        let sizes = self.state_sizes(next_frontier, None)?;
+        let mut remaining = sizes.total()?;
+        let (draft, _workspace) = self.admit(coordinator, attempt, sizes, true)?;
+        let attempt = draft.attempt();
         // Model-source token index/embedding validation occurs before
         // registering a single tentative state change.
         let embedded = self.math.embed_token(token)?;
@@ -473,7 +566,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             step: PreparedLayer {
                 math: self.math,
                 cancelled: self.cancelled,
-                attempt,
+                draft,
                 domains,
                 output: logits,
             },
@@ -481,9 +574,8 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
     }
 
     pub fn coordinator_for_layer(&self, layer: usize, epoch: u64) -> Result<TaskCoordinator> {
-        TaskCoordinator::new_source_bound(
+        self.coordinator(
             epoch,
-            self.math.source_identity(),
             self.typed_domains(layer)?
                 .into_iter()
                 .map(|slot| named(slot, self.math.dtype())),
@@ -695,13 +787,16 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
     ) -> Result<PreparedLayer<'m, 'b, 's>> {
         self.validate_owner(layer, coordinator)?;
         let attempt = coordinator.begin_advance(1)?;
-        let root = coordinator.root();
+        self.check_cancelled()?;
+        let frontier = attempt.frontier();
+        let sizes = self.state_sizes(frontier, Some(self.math.geometry().layers[layer]))?;
+        let (draft, _workspace) = self.admit(coordinator, attempt, sizes, false)?;
         let (output, domains) =
-            self.prepare_layer(layer, root, hidden, attempt.frontier(), None)?;
+            self.prepare_layer(layer, coordinator.root(), hidden, frontier, None)?;
         Ok(PreparedLayer {
             math: self.math,
             cancelled: self.cancelled,
-            attempt,
+            draft,
             domains,
             output,
         })

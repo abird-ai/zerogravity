@@ -211,7 +211,7 @@ control differed. Projection timings predate the rounding fixes.
 | [KV / recurrent state][state] · append, gather, scatter, copy | ◑ | ◑ | ◔ | ◑ |
 | [Qwen4 state][state-q4] · [cold fit check][prepare-q4], [full-batch prefill with retained readout][batch-q4], KV, compressed keys and recurrent bank admission | — | — | — | ◑† |
 | [Qwen4 private scheduler][scheduled-q4] · [resumable prefill][resume-q4], [owned sessions][worker-q4], SDK lifecycle on [Q4][sdk-q4] and [Q8][sdk-q8] | — | — | — | ◑† |
-| [Dynamic FP8 CPU][fp-state] · state size preflight, cancellation before publication, same-session rewind and replay | — | — | — | ◑† |
+| [Dynamic FP8 CPU][fp-host] · host memory admission, cancellation before publication, same-session rewind and replay | — | — | — | ◑† |
 | Grouped state copies, paged append, private tails | ◑ | ◑ | — | — |
 | [GGUF · incremental append to private prompt KV][position] | ◕ | — | — | — |
 | [Prefix reuse][history] · shared pages, restore, eviction | ● [★][reuse] | ◑ | — | — |
@@ -227,11 +227,11 @@ control differed. Projection timings predate the rounding fixes.
 **State and memory limits.** The [Qwen4 CPU checks](MODELS.md#qwen4-35b-a3b)
 reserved session state under a host budget. They streamed output weights
 by default. Retaining the Q4 output tiles cut logical reads at the cost
-of extra memory and higher physical reads. The separate [FP8 replay][fp-state]
-checked the next state's size but did not reserve its memory. Snapshots
-share committed bytes. Restoring a snapshot invalidates stale proposals
-without retracting output. [Next: reserve FP8 state memory until the last
-reference is released][execution].
+of extra memory and higher physical reads. The [FP8 diagnostic][fp-host]
+reserves each proposed state alongside the current state. Temporary
+workspace is released after computation. Snapshots share the state
+reservation until the last reference drops. Restoring a snapshot
+invalidates stale proposals without retracting output.
 
 [ROCm prefix reuse][reuse] covers the tested 0.8B and 2B BF16 paths.
 Optional RAM and SSD placement does not imply independent eviction
@@ -283,7 +283,7 @@ large prefill gaps against llama.cpp HIP on quantized Qwen3.5.
 as throughput. Update the affected row with each kernel or selector change;
 link measurements before raising a rating. Group specializations by operation.
 
-[execution]: ../.agents/plans/model-execution/TODO.md#execution-foundations
+[fp-host]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#host-admission--16-dec
 [extent]: ../.agents/plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md#extent-manifest-preflight
 [fp-order]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-replay-and-recovery--16-dec
 [fp-state]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec

@@ -5,11 +5,10 @@ set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
 
-**Current consumer:** [dynamic FP8 CPU state](../model-execution/TODO.md#execution-foundations).
-Use the original host arbiter for simultaneous proposals, retained
-roots and transient workspace. The source charge is not state credit.
-Tie release to the last backing reference, not to the current frontier.
-This is required for execution, independent of cache policy.
+**[Dynamic FP8 CPU state](../model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#host-admission--16-dec):**
+the original host arbiter covers simultaneous proposals, retained
+roots, outputs and transient workspace. Short Surogate pressure and
+last-reference release passed. No general runtime or cache policy change.
 
 **Parked after H8g:** independent tier eviction. Broader long-context
 and large-model fit, elastic residency and bounded streaming remain

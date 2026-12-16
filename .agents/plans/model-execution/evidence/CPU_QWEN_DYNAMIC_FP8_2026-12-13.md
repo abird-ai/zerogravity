@@ -169,7 +169,7 @@ text config EOS (248044) or 128 decisions, not at a chat delimiter.
 - Source ledger 1,210,453,448 bytes throughout each trajectory → 0.
   It does not charge diagnostic roots, drafts, snapshots or scratch.
   Process high-water RSS with replay: 1,271,656 / 1,349,692 KiB.
-  Separate physical state admission remains open.
+  This run predates [host admission](#host-admission--16-dec).
 - Isolated formatting, strict owner Clippy and all three
   `qwen_original_owned` tests passed. An overbroad `--include-ignored`
   also selected the external Qwen3.8 metadata test without its directory.
@@ -177,6 +177,52 @@ text config EOS (248044) or 128 decisions, not at a chat delimiter.
   against the preserved X2 config and index, no weights loaded.
 - All 13 private-network `scripts/check.sh` phases passed on the
   assembled changes (09:32–09:59 Singapore). No physical GPU run.
+
+## Host admission — 16 Dec
+
+L5, same managed single-file source, release `qwen_original_owned`
+including the ignored Surogate test. Five-token ordered control, not
+a repeat of the longer PyTorch comparison or a new context limit.
+
+- `SourceWeights::host_admission` derives the original host, owner and
+  arbiter from the weights lease. `StateBridge` admits each token or
+  layer before numerical allocation. One transaction covers KV, GDN,
+  numerical readout, encoded output and peak sequential workspace.
+  `partition_reserved` splits the lifetimes without a second fit check.
+  Scratch includes decoded state, recurrence temporaries, KV slabs,
+  attention planes, projection packs and FFN rows. Not total RSS,
+  allocator overhead, thread stacks or general metadata admission.
+- The existing `TaskCoordinator` accepts only the bound host draft.
+  Publication moves each encoded vector into immutable `Bytes` without
+  copying its payload. All domains of one root share a single charge.
+  Even one retained slice pins that charge; the output is independent.
+  No arithmetic, schema, source limit or public registration change.
+- Two live roots and a held second-token proposal: a peer left
+  22,237,184 bytes (next state plus both readouts), not enough for
+  scratch. Refusal preserved the ledger, binding and root. After peer
+  release the retry matched all logits. Dropped, wrong-session, stale
+  and cancelled proposals released their charges. Cancellation before
+  preparation and at publication left the same frontier.
+- The snapshot alone preserved frontier 4 after advancing. Rewind,
+  stale refusal and replay through 5 matched the full output and all
+  42 domains, epoch 2 / sequence 6. Ordered tie 279 and 11751 at
+  14.6875. With both sessions and source dropped, two four-byte
+  slices retained 20,324,352 state bytes and 993,280 output bytes.
+  Dropping the output slice then the domain slice returned the
+  ledger to zero.
+- Additional isolated checks on the same release objects: cancelled
+  the fifth token with 9,338,880 scratch bytes live. Binding, root
+  and charge returned unchanged; retry chose 279. Separately, fed
+  the embedding of 760 directly to attention layer 3 for 1,156 steps.
+  Charged every draft and live KV (4,734,976 bytes final). Peer pressure
+  refused the extra 777,456 / 9,976,768 scratch bytes at 65 / 1,156;
+  unchanged binding and root, retry and release passed. **Layer only**,
+  not a full-model long-context execution or numerical comparison.
+- Strict all-target core/Qwen Clippy and release tests passed:
+  `qwen_original_owned -- --include-ignored` (3) and core
+  `--lib state::tests::` (19 including host mismatch, raw and
+  undersized publication refusals). Initial Clippy exposed two
+  array comparisons needing explicit byte slices; fixed before tests.
 
 ## Release measurements and checks — 13 Dec
 

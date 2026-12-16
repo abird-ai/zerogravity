@@ -443,8 +443,10 @@ fn dynamic_fp8_single_file_proposes_and_commits_all_text_domains() {
         resource,
         owner: ResourceOwner::new("qwen", "fp8").unwrap(),
     };
-    let reserved = || host.arbiter.snapshot(&host.resource).unwrap().reserved;
-    {
+    use zerogravity_core::resource_arbiter::{AllocationClass, AllocationRequest};
+    let ledger = || host.arbiter.snapshot(&host.resource).unwrap();
+    let reserved = || ledger().reserved;
+    let (alias, payload, state_bytes, output_bytes) = {
         let weights = lease
             .single_safetensors("model.safetensors", 2 << 30, &host)
             .unwrap();
@@ -495,15 +497,25 @@ fn dynamic_fp8_single_file_proposes_and_commits_all_text_domains() {
         let draft = |c: &zerogravity_core::state::TaskCoordinator| {
             bridge.prepare_diagnostic_token_bf16(c, 760).unwrap()
         };
+        let source = reserved();
+        let state = |n| bridge.diagnostic_state_bytes(n).unwrap();
+        let output = 4 * math.geometry().vocab_size;
+        let held = |n| state(n) + 2 * output;
         let saved = owner.root().clone();
         drop(draft(&owner));
+        assert_eq!(reserved(), source);
         assert!(draft(&owner).publish(&mut sibling).is_err());
         assert_eq!(sibling.root(), &saved);
         assert_eq!(owner.root(), &saved);
         let stale = draft(&owner);
-        draft(&owner).publish(&mut owner).unwrap();
+        let winner = draft(&owner);
+        assert_eq!(reserved(), source + 2 * held(1));
+        assert!(!ledger().per_class.contains_key(&AllocationClass::Scratch));
+        winner.publish(&mut owner).unwrap();
+        assert_eq!(reserved(), source + held(1) + state(1));
         let first = owner.root().clone();
         assert!(stale.publish(&mut owner).is_err());
+        assert_eq!(reserved(), source + state(1));
         assert!(
             bridge
                 .prepare_diagnostic_token_bf16(&owner, 248320)
@@ -513,15 +525,48 @@ fn dynamic_fp8_single_file_proposes_and_commits_all_text_domains() {
         draft(&sibling).publish(&mut sibling).unwrap();
         assert_eq!(owner.root().domains, sibling.root().domains);
 
+        // Leave room for the second draft's persistent bytes but not its
+        // workspace. No speculative release of live roots or the losing draft.
+        let live = source + 2 * state(1);
+        let binding = owner.binding();
+        let losing = bridge.prepare_diagnostic_token_bf16(&owner, 6511).unwrap();
+        assert_eq!(reserved(), live + held(2));
+        let pressure = host
+            .arbiter
+            .admit(
+                &host.resource,
+                ResourceOwner::new("peer", "pressure").unwrap(),
+                &[AllocationRequest {
+                    kind: AllocationClass::Other,
+                    bytes: ledger().remaining - held(2),
+                }],
+            )
+            .unwrap();
+        let occupied = reserved();
+        assert!(matches!(
+            bridge.prepare_diagnostic_token_bf16(&owner, 6511),
+            Err(zerogravity_core::Error::Resource(r)) if r.available == held(2) && r.requested > r.available
+        ));
+        assert_eq!(reserved(), occupied);
+        assert_eq!(owner.binding(), binding);
+        assert_eq!(owner.root(), &first);
+        drop(pressure);
+
         // Cancellation after preparation must still fence the sole publisher.
         use std::sync::atomic::{AtomicBool, Ordering};
         let flag = AtomicBool::new(false);
         let request = StateBridge::new(&math).with_cancellation(&flag);
         let pending = request.prepare_diagnostic_token_bf16(&owner, 6511).unwrap();
+        assert_eq!(pending.logits(), losing.logits());
+        assert_eq!(reserved(), live + 2 * held(2));
+        drop(losing);
         flag.store(true, Ordering::Release);
         assert!(pending.publish(&mut owner).is_err());
         assert!(request.prepare_diagnostic_token_bf16(&owner, 6511).is_err());
         assert_eq!(owner.root(), &first);
+        assert_eq!(owner.binding(), binding);
+        assert_eq!(reserved(), live);
+        drop(first);
 
         // Continue "The capital of France is" on independent roots.
         for id in [6511, 314, 9338] {
@@ -533,6 +578,7 @@ fn dynamic_fp8_single_file_proposes_and_commits_all_text_domains() {
         }
         let resume = owner.snapshot();
         assert!(sibling.restore(&resume).is_err());
+        assert_eq!(reserved(), source + 2 * state(4));
         let last = |c: &zerogravity_core::state::TaskCoordinator| {
             bridge.prepare_diagnostic_token_bf16(c, 369).unwrap()
         };
@@ -546,15 +592,38 @@ fn dynamic_fp8_single_file_proposes_and_commits_all_text_domains() {
         let expected = step.publish(&mut owner).unwrap();
         last(&sibling).publish(&mut sibling).unwrap();
         assert_eq!(owner.root().domains, sibling.root().domains);
+        // Only the sealed snapshot keeps the first four-token root live.
+        let both = source + state(4) + 2 * state(5) + output;
+        assert_eq!(reserved(), both);
         let stale = draft(&owner);
+        assert_eq!(reserved(), both + held(6));
         owner.restore(&resume).unwrap();
+        drop(resume);
+        assert_eq!(reserved(), both + held(6) - state(5));
         assert!(stale.publish(&mut owner).is_err());
+        assert_eq!(reserved(), both - state(5));
         assert_eq!(owner.root().frontier, 4);
         let replay = last(&owner).publish(&mut owner).unwrap();
         assert_eq!(replay.payload, expected.payload);
         assert_eq!((replay.epoch, replay.sequence), (2, 6));
         assert_eq!(owner.root().frontier, 5);
         assert_eq!(owner.root().domains, sibling.root().domains);
-    }
+        assert_eq!(reserved(), source + 2 * (state(5) + output));
+        // A byte slice alone must keep its original backing charged, even
+        // after every root, snapshot, source and output object has dropped.
+        let bytes = owner
+            .root()
+            .domains
+            .values()
+            .next()
+            .unwrap()
+            .bytes
+            .slice(..4);
+        (bytes, replay.payload.slice(..4), state(5), output)
+    };
+    assert_eq!(reserved(), state_bytes + output_bytes);
+    drop(payload);
+    assert_eq!(reserved(), state_bytes);
+    drop(alias);
     assert_eq!(reserved(), 0);
 }

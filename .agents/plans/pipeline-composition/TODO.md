@@ -1215,8 +1215,8 @@ availability and does not keep pipeline development on the critical path.
   projection verified on synthetic authenticated weights, not a model.
 - [x] [Q4_K/Q5_K/Q6_K CPU rows, Q8_0 GGUF and real FP8 scale grids](../model-execution/evidence/CPU_QWEN_K_BLOCKS_Q8_AND_FP8_2026-12-13.md).
 - [x] [Dynamic FP8 CPU diagnostic](../model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec).
-  Ordered full-model logits and sampled state matched. Physical state
-  admission, broader quality, product routing and devices remain open.
+  Ordered full-model logits and sampled state matched. [Host admission](../model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#host-admission--16-dec)
+  passed the short replay. Broader quality, product routing and devices remain open.
 - [x] [GGML K, IQ, Q1–Q8, ternary and MXFP4 packed CPU rows](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md).
 - [x] [External GGML scales](FORMATS.md#external-ggml-scales) bound for
   CPU projections and selected lookups. Not scaled checkpoint support.

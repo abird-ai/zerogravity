@@ -9,25 +9,22 @@ recurrence and device holds remain in force.
 
 ## Execution foundations
 
-- [ ] **Next — dynamic FP8 CPU host admission.** Use the original source's
-  physical host and shared ResourceArbiter. Admit each private proposal
-  before allocation, including competing proposals alongside the live
-  root. Charge temporary workspace separately. Shared immutable bytes
-  retain one charge through publication, snapshots, restore and the last
-  alias. Keep the existing TaskCoordinator as sole publisher.
-  Reuse the [Surogate replay](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec)
-  on L5: pressure refusal and cancellation leave the binding and root
-  unchanged; retry reproduces the ordered result. Check losing drafts,
-  rewind and final release against the host ledger. The 4,639-position
-  payload ceiling is neither tested context nor physical capacity.
+- [x] [Dynamic FP8 CPU host admission](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#host-admission--16-dec).
+  The original arbiter covers each proposal alongside live roots and
+  charges scratch separately. Surogate pressure, cancellation, losing
+  drafts, rewind, exact retry and final slice release passed. Growing
+  KV admission checked through 1,156 on one layer. The 4,639-position
+  payload ceiling is not admitted or tested context.
+- [ ] **Next — scaled GGUF.** Carry the [verified weight and scale](../pipeline-composition/FORMATS.md#external-ggml-scales)
+  through plan recording and CPU model execution. Preserve explicit
+  refusal for unsupported roles, providers and device paths. Qualify
+  actual device admission and completion separately. Check genuine
+  checkpoint roles, logits and state; a bare descriptor or synthetic
+  projection cannot qualify the model.
 - [ ] **FP8 integration.** Qualify broader context, independent quality,
   runtime lifecycle and product eligibility separately. Preserve Base
   tokenization, ordered W8A8 reductions and BF16 exceptions. No automatic
   conversion, weight-only fallback or public route.
-- [ ] **Scaled GGUF.** Carry the [verified weight and scale](../pipeline-composition/FORMATS.md#external-ggml-scales)
-  through plan recording, model execution, device admission and completion.
-  Check genuine checkpoint roles, logits and state; a bare descriptor or
-  synthetic projection cannot qualify the model.
 - [ ] **GGUF coverage.** Extend real-source quality, context, cancellation
   and recovery checks. Keep ordinary **GPU** GGUF at 512 tokens including
   output pending upper-bound prompts, more sources and independent quality
@@ -300,7 +297,7 @@ Use GGML for GGUF math; do not infer parity across formats.
   332,997,120 logits and 924 sampled domains. Cancellation, rewind and
   retry passed. Preflight rejects 4,640 positions before embedding.
   All 13 isolated workspace phases passed on the assembled changes;
-  no physical GPU run. The source reservation excludes state and scratch.
+  no physical GPU run. This replay predates physical state admission.
 
 ## Shared execution terminology and earlier HIP comparisons
 
