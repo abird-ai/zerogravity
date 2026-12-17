@@ -1,18 +1,23 @@
 # ZeroGravity — current handoff
 
-Updated: 16 December 2026 (Singapore). **Stage 3a — native quantized
-execution. Next: [physical host admission for dynamic FP8 state](#dynamic-fp8-cpu)
-on L5.** The shared engine and product/service foundations are accepted
-in scope; execution foundations are not finished. Use the
-[model checklist](../plans/model-execution/TODO.md#execution-foundations)
-before further tuning or family expansion.
+Updated: 17 December 2026 (Singapore). **Stage 3a — native quantized
+execution remains open.** Shared engine and product/service foundations
+are accepted in scope. The latest signed implementation, `69990149`,
+qualified compact Qwen4 Q8 CPU readout on X2. Next unresolved gate:
+[genuine scaled GGUF](#scaled-gguf). Use the [model checklist](../plans/model-execution/TODO.md#execution-foundations)
+for actual remaining work, not older “next” prose.
 
 - [Public support](../../docs/MODELS.md#text-generation): specific Qwen
   BF16 and GGUF file/backend pairs only. Preserve the corrected Qwen3.5
   CPU GGUF default and the separate ReferenceV1 controls.
-- [Private CPU results](#qwen4-35b-a3b-text): Qwen4 Q4 and Q8 passed
-  ordinary greedy generation and SDK lifecycle checks on X2. Surogate
-  FP8 is a numerical diagnostic, not a product route.
+- [Private Qwen4 CPU](#qwen4-35b-a3b-text): Q4 and Q8 sparse replay and
+  SDK lifecycle checked on X2. Compact Q8 retention passed at 3 GiB.
+- [Qwen3.5 CPU GGUF](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
+  modern Haswell parity on 0.8B Q4/Q8 and original 2B Q4 at 8K;
+  Unsloth 2B Q8_0 passed at Standard. The historical 8K GDN gate is
+  still open; the fresh corpus does not recover the failing input.
+- [Surogate FP8](#dynamic-fp8-cpu): independent Standard/4K logits and
+  sampled state matched; private numerical diagnostic only.
 - **Parked:** independent tier eviction after H8g and the separate BF16
   campaign. [Measured gains and losses](CURRENT_BASELINE.md) do not
   establish general parity.
@@ -497,9 +502,10 @@ not general chat, product routing, drafts, vision or a physical GPU.
 [Short Q4 traces](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#corrected-short-cpu-traces)
 matched Haswell on the checked recurrent, lookup and KV state. After
 the tied-expert ordering fix, [all 20 readouts and sparse masks through 2,066](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation)
-matched as well. Fresh sparse prefill and continuation also
-matched through 2,090. Do not transfer those results to Q8 or Flash-Next.
-Do not repeat the Qwen3.5 sweep without a relevant change.
+matched as well. Fresh sparse prefill and continuation matched through
+2,090 on Q4 and on [a separate Q8 run](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-sparse-prefill-and-retry).
+No Q8 internal state-byte parity or Flash-Next claim. Do not repeat
+accepted CPU sweeps without a relevant change.
 
 1. Start with the [model TODO](../plans/model-execution/TODO.md#execution-foundations),
    [source choices](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#inputs-and-ownership)
@@ -559,8 +565,12 @@ Do not repeat the Qwen3.5 sweep without a relevant change.
 10. [Shared window preflight](../plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md#extent-manifest-preflight)
     now rejects that geometry before hashing weights. The [Q8 private SDK](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-private-sdk)
     retried at 512 KiB on the same runtime and passed pressure refusal,
-    cancellation, framed stop and shutdown. No Q8 retention, sparse
-    execution or internal state parity claim.
+    cancellation, framed stop and shutdown.
+11. [Compact Q8 retention](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-compact-retained-readout):
+    exact packed weights and scales under original leases saved 64.7 MiB.
+    The previously refused 256-slot session ran at 3 GiB and matched all
+    119 Haswell readouts through stop; all charges released. No wider fit
+    or timing claim. Streaming remains default and public routes stay off.
 
 ### Dynamic FP8 CPU
 
@@ -575,16 +585,37 @@ passed with the original `TaskCoordinator`. Preserve GGUF arithmetic.
 132 and 1,029 prompt IDs, 185 and 1,156 consumed. All 332,997,120
 logits and 924 sampled domains matched. Cancellation, rewind and retry
 passed. `StateBridge::diagnostic_state_bytes` predicts the encoded
-payload. The 128 MiB aggregate fits 4,639 positions on paper; only
-1,156 executed. The 1,210,453,448-byte source reservation excludes
-state and temporary workspace. Do not raise the limits.
+payload. The 128 MiB estimate of 4,639 positions was not an admission
+result. Do not raise the limits.
 
-**Next:** follow the [host admission checklist](../plans/model-execution/TODO.md#execution-foundations).
-Start at `StateBridge`, `TaskCoordinator` and the actual `SourceWeights`
-host. Reuse the shared arbiter and existing Surogate test. A lease held
-only by the coordinator cannot cover escaped domain bytes, competing
-drafts or sealed snapshots. Preserve ordered FP8 dots, the separate
-`bmm` control and the sole publisher. No public registration.
+[Host admission](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#host-admission--16-dec)
+charges complete drafts and scratch to the original `SourceWeights` host.
+The root charge follows surviving domain slices; output has its own
+lease. Pressure, cancellation, restore, retry and release passed. KV fit
+and recovery were checked to 1,156 on one layer, not the payload ceiling.
+[Independent Standard](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-standard-replay--16-dec)
+and [4K](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-4k-replay--17-dec)
+matched ordered PyTorch through EOS, including all 42 state domains at
+each sampled frontier. Preserve ordered FP8 dots, Base tokenization and
+the separate `bmm` control. No public registration.
+
+### Scaled GGUF
+
+[Direct CPU plans and derived replay](../plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#direct-qwen35-cpu-plan-and-execution)
+are complete. `PlanOperation::GgufScaledProject` keeps authenticated
+same-source operands paired and scales after the F32 reduction. Bare
+weights, unsupported roles, nontrivial input scales and GPU lowering
+remain refused. Do not substitute W8A8, unscaled Q8_0 or a derived file
+for a genuine checkpoint.
+
+**Blocked on source:** no approved genuine Qwen3.5 0.8B/2B scaled GGUF
+with compatible roles was found. If a suitable reputable artifact
+becomes available, review its metadata and provenance before X2-only
+acquisition under the approved cache policy, then compare logits and
+state against the matched control. Do not widen geometry or infer
+eligibility from a published file alone. Separate authorization is
+required for physical-device work; keep ordinary GPU GGUF capped at
+512 tokens including output.
 
 ### Other open work
 
@@ -653,11 +684,14 @@ worktrees, index, job ownership and available RAM/disk. Serialize
 full-model runs on X2. Any separately authorized AMD run needs a
 fresh VRAM/KFD baseline and verified release, not an old idle sample.
 
-The [assembled FP8 batch](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec)
-passed all 13 private-network workspace phases on 16 Dec. No physical
-GPU run. On L5 use `nix develop -f dev.nix default`, the warm main
-`target/`, `PYTHONDONTWRITEBYTECODE=1`, four Cargo jobs and four Rayon
-threads for ordinary checks. Use
+The compact Q8 batch passed all 13 private-network workspace phases
+on 17 Dec; GPU compilation only. No owned qualification worker remains.
+At handoff, `origin/main` had four remote-only commits and could not be
+fast-forwarded from local `main`. Recheck live ancestry. Preserve pending
+user edits; reconcile and publish only with explicit authorization.
+On L5 use `nix develop -f dev.nix default`, the warm main `target/` and
+`PYTHONDONTWRITEBYTECODE=1`. Follow AGENTS.md for ordinary check resources;
+leave pre-push hook parallelism unrestricted. Use
 `python3 -B scripts/native-gpu.py --require-private-network --`
 for isolated execution. Reuse valid evidence. Batch changes and finish
 the relevant real model, physical, failure and serving checks plus the
@@ -672,19 +706,13 @@ unchanged model/GPU qualification.
 
 Use this prompt; there is no separate dated next-agent document:
 
-> Take over p/abird/zerogravity at
-> `/home/pvl/spaces/abird/src/zerogravity` on `pvl-l5`. Read AGENTS.md,
-> this handoff, the full plan, queue, baseline and owning TODO. Inspect
-> live Git status, index, jobs, source and tests. Continue section 4's
-> dynamic FP8 CPU host state admission on L5. Reuse Surogate and
-> the existing workloads. Qwen4 greedy CPU passed on X2. No other
-> weight acquisition, cache changes or physical GPU execution.
-> Preserve numerical and ownership contracts; no public route.
-> Use shared native execution and upstream kernels first. No subagents
-> or physical device runs without explicit permission. Preserve unrelated work, including
-> any pending `.gitignore` and HIP qualification `prepare.py` edits.
-> Do not sync, merge, rebase, push, tag or deploy. Verify and sign only owned
-> paths. Summarize one coherent phase per turn.
+> Continue ZeroGravity Stage 3a on pvl-l5. Read `AGENTS.md`, this handoff
+> and the live execution checklist. Start from signed `69990149`; reuse
+> the accepted CPU checks. Qualify a genuine compatible scaled GGUF if
+> an approved source is available; otherwise take the next authorized
+> checklist item. Keep physical GPU, new weights and upstream
+> reconciliation gated. No subagents or route changes. Preserve dirty
+> work and sign only verified owned changes.
 
 This handoff is a compact continuation, not a new grant of authority.
 Original pre-rewrite history already had documented missing records;
