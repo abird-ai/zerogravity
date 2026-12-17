@@ -153,8 +153,10 @@ Both short runs matched every ordered PyTorch logit and all 42 free-run
 state domains. Separate `bmm` top-1 37/39.
 [Longer CPU replay](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec)
 matched all 332,997,120 logits and 924 sampled domains. The 1,156-ID
-root held 48,611,328 payload bytes, outside the source reservation.
-The 4,639-position analytical ceiling is not admitted capacity. This
+root held 48,611,328 payload bytes. The subsequent [host admission
+check](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#host-admission--16-dec) covered a short
+replay, competing drafts, snapshots and final release, not a repeat
+at 1,156. The 4,639-position ceiling is not admitted capacity. This
 Ryzen lacks AMX-FP8 for vLLM CPU W8A8; W8A16 is not a substitute.
 No CLI, serving or device result.
 
