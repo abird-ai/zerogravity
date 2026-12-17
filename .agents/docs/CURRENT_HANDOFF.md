@@ -607,8 +607,10 @@ accepted CPU sweeps without a relevant change.
     stops and release. ~34 min to first token is not interactive readiness.
 14. [Private Q8 answer projection](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-answer-only-q8):
     stream and terminal expose only the answer and keep the original
-    completion count. Next: typed reasoning usage and stored replay;
-    broader quality and latency remain open. Public routes stay off.
+    completion count. [Reasoning usage and replay](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#reasoning-usage-and-replay)
+    carry that count through native and HTTP results; only the answer is
+    stored. Next: broader quality, fit and interactive latency. Public
+    routes stay off.
 
 ### Dynamic FP8 CPU
 

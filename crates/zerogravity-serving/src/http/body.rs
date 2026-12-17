@@ -240,6 +240,7 @@ pub(super) async fn completion(
                 prompt_tokens,
                 cached_prompt_tokens,
                 completion_tokens,
+                reasoning_tokens,
                 finish_reason,
             } => {
                 let mut value = completion_response(
@@ -247,7 +248,12 @@ pub(super) async fn completion(
                     &events.model,
                     chat,
                     &output,
-                    TextUsage::new(prompt_tokens, cached_prompt_tokens, completion_tokens)?,
+                    TextUsage::new(
+                        prompt_tokens,
+                        cached_prompt_tokens,
+                        completion_tokens,
+                        reasoning_tokens,
+                    )?,
                     finish_reason,
                 )?;
                 if let Some(observations) = &mut metrics {
@@ -363,8 +369,8 @@ pub(super) fn streaming(
                     };
                     yield Frame::data(Data::sse(&chunk(choice), &owner));
                 }
-                ResponseEvent::Done { prompt_tokens, cached_prompt_tokens, completion_tokens, finish_reason, .. } => {
-                    let usage = match validate_finish_reason(finish_reason).and_then(|()| TextUsage::new(prompt_tokens, cached_prompt_tokens, completion_tokens)) {
+                ResponseEvent::Done { prompt_tokens, cached_prompt_tokens, completion_tokens, reasoning_tokens, finish_reason, .. } => {
+                    let usage = match validate_finish_reason(finish_reason).and_then(|()| TextUsage::new(prompt_tokens, cached_prompt_tokens, completion_tokens, reasoning_tokens)) {
                         Ok(usage) => usage,
                         Err(error) => {
                             yield Frame::data(Data::sse(&errors.report(&error, authorized), &owner));

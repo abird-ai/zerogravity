@@ -1898,6 +1898,7 @@ fn qualify_native_hip_retention(
                     cached_prompt_tokens,
                     completion_tokens,
                     finish_reason,
+                    ..
                 } => {
                     return Ok(Outcome {
                         text: output,

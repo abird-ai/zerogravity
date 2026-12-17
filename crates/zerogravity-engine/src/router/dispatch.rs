@@ -259,6 +259,8 @@ pub enum ResponseEvent {
         /// Exact restored prompt prefix from the selected execution owner.
         cached_prompt_tokens: usize,
         completion_tokens: usize,
+        /// Committed IDs hidden by answer projection, including the close.
+        reasoning_tokens: usize,
         finish_reason: &'static str,
     },
     Error(ServiceError),
@@ -599,6 +601,7 @@ impl GeneratedText {
                     prompt_tokens: self.prompt_tokens,
                     cached_prompt_tokens: self.cached_prompt_tokens,
                     completion_tokens: self.generated.len(),
+                    reasoning_tokens: self.reasoning_token_count(),
                     finish_reason: reason,
                 });
             }
@@ -2270,12 +2273,13 @@ mod tests {
         }
     }
 
-    fn done(event: ResponseEvent, expected: &str, tokens: usize, reason: &str) {
+    fn done(event: ResponseEvent, expected: &str, tokens: usize, reason: &str) -> usize {
         match event {
             ResponseEvent::Done {
                 output,
                 prompt_tokens,
                 completion_tokens,
+                reasoning_tokens,
                 finish_reason,
                 ..
             } => {
@@ -2283,6 +2287,7 @@ mod tests {
                 assert_eq!(prompt_tokens, 7);
                 assert_eq!(completion_tokens, tokens);
                 assert_eq!(finish_reason, reason);
+                reasoning_tokens
             }
             _ => panic!("expected one terminal event"),
         }
@@ -2311,7 +2316,7 @@ mod tests {
         assert_eq!(output.resume().unwrap(), Presentation::Ready);
         assert_eq!(text(receiver.recv().unwrap()), "é");
         assert_eq!(output.present(1).unwrap(), Presentation::Finished);
-        done(receiver.recv().unwrap(), "é", 5, "stop");
+        assert_eq!(done(receiver.recv().unwrap(), "é", 5, "stop"), 3);
         assert!(receiver.try_recv().is_err());
         assert_eq!(output.generated_tokens(), [8, 4, 7, 4, 5]);
     }
@@ -2332,7 +2337,7 @@ mod tests {
                 );
             } else {
                 assert_eq!(result.unwrap(), Presentation::Finished);
-                done(receiver.recv().unwrap(), "", 2, "length");
+                assert_eq!(done(receiver.recv().unwrap(), "", 2, "length"), 2);
             }
             assert_eq!(
                 output.reasoning_token_count(),
@@ -2371,7 +2376,7 @@ mod tests {
             Poll::Ready(Ok(result)) => result,
             _ => panic!("native terminal must not wait for delta credit"),
         };
-        done(result, "A", 1, "length");
+        assert_eq!(done(result, "A", 1, "length"), 0);
         // The alternative result view moved Done, without consuming its deltas.
         assert_eq!(text(receiver.recv().unwrap()), "occupied");
         assert_eq!(output.resume().unwrap(), Presentation::Finished);

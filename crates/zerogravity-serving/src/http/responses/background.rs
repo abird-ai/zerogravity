@@ -124,6 +124,7 @@ async fn streamed_terminal(
                 prompt_tokens,
                 cached_prompt_tokens,
                 completion_tokens,
+                reasoning_tokens,
                 finish_reason,
             } => {
                 if *partial != output {
@@ -136,7 +137,12 @@ async fn streamed_terminal(
                 return Ok(Terminal {
                     output,
                     status: terminal_status(finish_reason)?,
-                    usage: Usage::new(prompt_tokens, cached_prompt_tokens, completion_tokens)?,
+                    usage: Usage::new(
+                        prompt_tokens,
+                        cached_prompt_tokens,
+                        completion_tokens,
+                        reasoning_tokens,
+                    )?,
                 });
             }
         }

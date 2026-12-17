@@ -1439,14 +1439,16 @@ not all backends or MCP. Optional tiering follows the resident path.
   stay unchanged. Answer-only requests refuse token observations.
   [Real Q8 check](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-answer-only-q8)
   and focused presenter tests passed.
-- [ ] **Qwen4 usage and replay before public routing.** Carry the count
-  through the native close as reasoning within completion usage (EOS is
-  excluded). Qualify answer-only text and accurate usage in streaming,
-  terminal, stored items and replay; cap without a close stays incomplete
-  with all generated IDs counted as reasoning. Do not scan decoded
-  `</think>` strings, expose private IDs, add an HTTP parser, synthesize
-  an answer, or imply reasoning controls or typed history support.
-  Keep public `run` and `serve` disabled.
+- [x] **Qwen4 reasoning usage and replay.** The terminal receipt counts
+  committed IDs through the close within completion usage. Native clients
+  default absent counts to zero; HTTP streaming, terminal, stored items
+  and replay use the same receipt. Cap before close returns an incomplete
+  empty answer and counts all generated IDs as reasoning. Exact replay
+  checked with the existing serving fixture; [private Q8](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#reasoning-usage-and-replay)
+  checked the count on real source.
+- [ ] **Public Qwen4 routing readiness.** Keep `run` and `serve` off until
+  broader quality, fit and interactive latency qualify. No reasoning
+  controls, typed reasoning history, hidden token IDs or fallback parser.
 
 ### P3A — canonical original-source serving readiness — 27 Nov
 

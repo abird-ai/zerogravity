@@ -488,16 +488,16 @@ impl Session {
                             text.push_str(&delta);
                             send(socket, "response.output_text.delta", json!({"response_id":response_id,"item_id":item_id,"output_index":0,"content_index":0,"delta":delta})).await?;
                         }
-                        Ok(ResponseEvent::Done {output, prompt_tokens, cached_prompt_tokens, completion_tokens, finish_reason}) => {
+                        Ok(ResponseEvent::Done {output, prompt_tokens, cached_prompt_tokens, completion_tokens, reasoning_tokens, finish_reason}) => {
                             if output != text || completion_tokens > max || validate_finish_reason(finish_reason).is_err() {
                                 break self.failed("invalid_terminal");
                             }
-                            let Ok(usage) = TextUsage::new(prompt_tokens, cached_prompt_tokens, completion_tokens) else {
+                            let Ok(usage) = TextUsage::new(prompt_tokens, cached_prompt_tokens, completion_tokens, reasoning_tokens) else {
                                 break self.failed("invalid_usage");
                             };
                             let usage = json!({"input_tokens":usage.prompt,"output_tokens":usage.output,"total_tokens":usage.total,
                                 "input_token_details":{"cached_tokens":usage.cached,"text_tokens":usage.prompt},
-                                "output_token_details":{"text_tokens":usage.output}});
+                                "output_token_details":{"text_tokens":usage.output - usage.reasoning}});
                             if finish_reason == "length" {
                                 break ("incomplete", usage, json!({"type":"incomplete","reason":"max_output_tokens"}));
                             }

@@ -149,8 +149,8 @@ struct Usage {
     total_tokens: usize,
 }
 impl Usage {
-    fn new(prompt: usize, cached: usize, output: usize) -> Result<Self> {
-        let usage = TextUsage::new(prompt, cached, output)?;
+    fn new(prompt: usize, cached: usize, output: usize, reasoning: usize) -> Result<Self> {
+        let usage = TextUsage::new(prompt, cached, output, reasoning)?;
         Ok(Self {
             input_tokens: usage.prompt,
             input_tokens_details: InputDetails {
@@ -158,7 +158,7 @@ impl Usage {
             },
             output_tokens: usage.output,
             output_tokens_details: OutputDetails {
-                reasoning_tokens: 0,
+                reasoning_tokens: usage.reasoning,
             },
             total_tokens: usage.total,
         })
@@ -341,12 +341,18 @@ async fn terminal(events: &RequestEvents, deadline: time::Instant) -> Result<Ter
                 prompt_tokens,
                 cached_prompt_tokens,
                 completion_tokens,
+                reasoning_tokens,
                 finish_reason,
             } => {
                 return Ok(Terminal {
                     output,
                     status: terminal_status(finish_reason)?,
-                    usage: Usage::new(prompt_tokens, cached_prompt_tokens, completion_tokens)?,
+                    usage: Usage::new(
+                        prompt_tokens,
+                        cached_prompt_tokens,
+                        completion_tokens,
+                        reasoning_tokens,
+                    )?,
                 });
             }
         }
@@ -608,10 +614,10 @@ pub(super) fn streaming(
                     yield frame;
                 }
                 ResponseEvent::TokenText { .. } => break ServiceError::new(500, "unexpected_token_observation", "unrequested token observation"),
-                ResponseEvent::Done { output, prompt_tokens, cached_prompt_tokens, completion_tokens, finish_reason } => {
+                ResponseEvent::Done { output, prompt_tokens, cached_prompt_tokens, completion_tokens, reasoning_tokens, finish_reason } => {
                     if partial != output { break ServiceError::new(500, "invalid_stream", "text deltas differ from terminal output"); }
                     let status = match terminal_status(finish_reason) { Ok(status) => status, Err(error) => break error };
-                    let usage = match Usage::new(prompt_tokens, cached_prompt_tokens, completion_tokens) { Ok(usage) => usage, Err(error) => break error };
+                    let usage = match Usage::new(prompt_tokens, cached_prompt_tokens, completion_tokens, reasoning_tokens) { Ok(usage) => usage, Err(error) => break error };
                     let content = [TextPart::new(&output)];
                     let items = [Message::new(&identity, status, &content)];
                     let view = options.view(&identity, &owner.model, status, &items, Some(usage), None);

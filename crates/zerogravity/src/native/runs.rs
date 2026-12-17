@@ -198,6 +198,7 @@ impl RunSession {
                     || output.task != self.reference.task
                     || output.text.len() > self.max_result_bytes
                     || output.usage.completion_tokens > self.max_tokens
+                    || output.usage.reasoning_tokens > output.usage.completion_tokens
                     || output.usage.cached_prompt_tokens > output.usage.prompt_tokens
                     || output.usage.scope
                         != if self.reference.task.is_some() {

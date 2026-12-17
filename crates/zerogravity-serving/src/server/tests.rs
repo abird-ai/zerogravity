@@ -171,6 +171,8 @@ struct Script {
     fail_after_delta: bool,
     finish_reason: &'static str,
     cached_prompt_tokens: usize,
+    completion_tokens: usize,
+    reasoning_tokens: usize,
     max_output: usize,
 }
 impl Script {
@@ -184,6 +186,8 @@ impl Script {
             fail_after_delta: false,
             finish_reason: "stop",
             cached_prompt_tokens: 0,
+            completion_tokens: 1,
+            reasoning_tokens: 0,
             max_output: 4,
         })
     }
@@ -292,6 +296,11 @@ impl TextService for Script {
             ));
         }
         let observations = request.token_metrics.clone();
+        let reasoning_tokens = if request.input.is_chat() {
+            self.reasoning_tokens
+        } else {
+            0
+        };
         let (output, completion_tokens) = if observations.is_some() {
             for (index, id, text) in [(0, 4, ""), (1, 5, "é")] {
                 tx.try_send(ResponseEvent::TokenText {
@@ -307,17 +316,23 @@ impl TextService for Script {
             }
             ("é", 2)
         } else {
-            if request.stream {
-                tx.try_send(ResponseEvent::Text("transport fixture".into()))
+            let output = if reasoning_tokens == self.completion_tokens {
+                ""
+            } else {
+                "transport fixture"
+            };
+            if request.stream && !output.is_empty() {
+                tx.try_send(ResponseEvent::Text(output.into()))
                     .unwrap_or_else(|_| panic!("fixture channel"));
             }
-            ("transport fixture", 1)
+            (output, self.completion_tokens)
         };
         tx.try_send(ResponseEvent::Done {
             output: output.into(),
             prompt_tokens: 3,
             cached_prompt_tokens: self.cached_prompt_tokens,
             completion_tokens,
+            reasoning_tokens,
             finish_reason: self.finish_reason,
         })
         .unwrap_or_else(|_| panic!("fixture channel"));
@@ -1316,6 +1331,9 @@ fn responses_stream_projects_named_monotonic_events_and_truthful_terminal_states
         let mut service = Script::new(host.clone());
         let fixture = Arc::get_mut(&mut service).unwrap();
         fixture.finish_reason = finish;
+        if finish == "length" {
+            fixture.reasoning_tokens = fixture.completion_tokens;
+        }
         if finish == "error" {
             fixture.failure = Some(ServiceError::new(
                 500,
@@ -1344,8 +1362,10 @@ fn responses_stream_projects_named_monotonic_events_and_truthful_terminal_states
             "response.in_progress",
             "response.output_item.added",
             "response.content_part.added",
-            "response.output_text.delta",
         ];
+        if finish != "length" {
+            expected.push("response.output_text.delta");
+        }
         if finish != "error" {
             expected.extend([
                 "response.output_text.done",
@@ -1363,12 +1383,20 @@ fn responses_stream_projects_named_monotonic_events_and_truthful_terminal_states
         let terminal = &events.last().unwrap()["response"];
         assert_eq!(terminal["id"], id);
         assert_eq!(events[2]["item"]["id"], terminal["output"][0]["id"]);
-        assert_eq!(events[4]["item_id"], terminal["output"][0]["id"]);
-        assert_eq!(
-            events[4]["delta"],
-            terminal["output"][0]["content"][0]["text"]
-        );
+        if finish != "length" {
+            assert_eq!(events[4]["item_id"], terminal["output"][0]["id"]);
+            assert_eq!(
+                events[4]["delta"],
+                terminal["output"][0]["content"][0]["text"]
+            );
+        }
         if finish == "length" {
+            assert_eq!(terminal["output"][0]["content"][0]["text"], "");
+            assert_eq!(terminal["usage"]["output_tokens"], 1);
+            assert_eq!(
+                terminal["usage"]["output_tokens_details"]["reasoning_tokens"],
+                1
+            );
             assert_eq!(terminal["status"], "incomplete");
             assert_eq!(
                 terminal["incomplete_details"]["reason"],
@@ -2081,7 +2109,10 @@ fn chat_content_and_controls_share_typed_request_and_truthful_usage() {
     let host = test_support::host();
     let baseline = host.serving_bytes();
     let mut service = Script::new(host.clone());
-    Arc::get_mut(&mut service).unwrap().cached_prompt_tokens = 2;
+    let fixture = Arc::get_mut(&mut service).unwrap();
+    fixture.cached_prompt_tokens = 2;
+    fixture.completion_tokens = 2;
+    fixture.reasoning_tokens = 1;
     let server = ServerBuilder::from_service(service.clone())
         .bind("127.0.0.1:0".parse().unwrap())
         .api_key(Some("secret".into()))
@@ -2120,8 +2151,8 @@ fn chat_content_and_controls_share_typed_request_and_truthful_usage() {
     let first = call(chat, &request);
     assert!(first.starts_with("HTTP/1.1 200"), "{first}");
     let first = document(&first);
-    let usage = json!({"prompt_tokens":3,"prompt_tokens_details":{"cached_tokens":2},"completion_tokens":1,
-        "completion_tokens_details":{"reasoning_tokens":0},"total_tokens":4});
+    let mut usage = json!({"prompt_tokens":3,"prompt_tokens_details":{"cached_tokens":2},"completion_tokens":2,
+        "completion_tokens_details":{"reasoning_tokens":1},"total_tokens":5});
     assert_eq!(first["usage"], usage);
     assert_eq!(
         first["choices"][0]["message"]["content"],
@@ -2159,6 +2190,7 @@ fn chat_content_and_controls_share_typed_request_and_truthful_usage() {
     );
     assert!(raw.starts_with("HTTP/1.1 200"), "{raw}");
     assert_eq!(document(&raw)["object"], "text_completion");
+    usage["completion_tokens_details"]["reasoning_tokens"] = json!(0);
     assert_eq!(document(&raw)["usage"], usage);
     {
         let requests = service.requests.lock().unwrap();
@@ -2266,13 +2298,15 @@ fn completion_projection_refuses_invalid_terminal_usage_and_finish_reason() {
     let _lock = test_support::lock();
     let host = test_support::host();
     let baseline = host.serving_bytes();
-    for (cached, reason, code) in [
-        (4, "stop", "invalid_usage"),
-        (0, "tool_calls", "invalid_finish_reason"),
+    for (cached, reasoning, reason, code) in [
+        (4, 0, "stop", "invalid_usage"),
+        (0, 2, "stop", "invalid_usage"),
+        (0, 0, "tool_calls", "invalid_finish_reason"),
     ] {
         let mut service = Script::new(host.clone());
         let script = Arc::get_mut(&mut service).unwrap();
         script.cached_prompt_tokens = cached;
+        script.reasoning_tokens = reasoning;
         script.finish_reason = reason;
         let server = ServerBuilder::from_service(service.clone())
             .bind("127.0.0.1:0".parse().unwrap())

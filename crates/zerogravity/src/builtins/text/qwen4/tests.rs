@@ -173,6 +173,7 @@ fn concurrent_populated_conversations() -> TestResult {
                     prompt_tokens,
                     cached_prompt_tokens: 0,
                     completion_tokens,
+                    reasoning_tokens: 0,
                     finish_reason: "stop",
                 } => {
                     let (_, _, expected, answer) = &cases[i];

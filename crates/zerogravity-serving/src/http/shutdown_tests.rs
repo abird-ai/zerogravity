@@ -556,6 +556,7 @@ fn background_poll_cancel_completion_and_shutdown_share_original_receipts() {
         prompt_tokens: 3,
         cached_prompt_tokens: 0,
         completion_tokens: 1,
+        reasoning_tokens: 0,
         finish_reason: "stop",
     });
     second_job
@@ -565,6 +566,7 @@ fn background_poll_cancel_completion_and_shutdown_share_original_receipts() {
             prompt_tokens: 3,
             cached_prompt_tokens: 1,
             completion_tokens: 2,
+            reasoning_tokens: 0,
             finish_reason: "length",
         })
         .unwrap_or_else(|_| panic!("unrelated original worker disconnected"));
@@ -678,6 +680,7 @@ fn background_worker_failure_and_output_limit_publish_safe_terminal_records() {
                 prompt_tokens: 3,
                 cached_prompt_tokens: 0,
                 completion_tokens: 2,
+                reasoning_tokens: 0,
                 finish_reason: "length",
             },
             "server_error",
@@ -801,6 +804,7 @@ fn conversation_background_cancel_and_terminal_append_are_atomic() {
         prompt_tokens: 3,
         cached_prompt_tokens: 0,
         completion_tokens: 1,
+        reasoning_tokens: 0,
         finish_reason: "stop",
     });
     assert_eq!(call("GET", &items, None), initial);
@@ -828,6 +832,7 @@ fn conversation_background_cancel_and_terminal_append_are_atomic() {
             prompt_tokens: 3,
             cached_prompt_tokens: 0,
             completion_tokens: 1,
+            reasoning_tokens: 0,
             finish_reason: "length",
         })
         .unwrap_or_else(|_| panic!("worker disconnected"));
@@ -1125,7 +1130,8 @@ fn background_stream_resumes_exact_events_and_appends_conversation_once() {
             output: "héllo".into(),
             prompt_tokens: 3,
             cached_prompt_tokens: 1,
-            completion_tokens: 2,
+            completion_tokens: 4,
+            reasoning_tokens: 2,
             finish_reason: "stop",
         })
         .unwrap_or_else(|_| panic!("worker disconnected"));
@@ -1139,8 +1145,9 @@ fn background_stream_resumes_exact_events_and_appends_conversation_once() {
         "héllo"
     );
     assert_eq!(
-        terminal["response"]["usage"]["input_tokens_details"]["cached_tokens"],
-        1
+        terminal["response"]["usage"],
+        json!({"input_tokens":3,"input_tokens_details":{"cached_tokens":1},
+            "output_tokens":4,"output_tokens_details":{"reasoning_tokens":2},"total_tokens":7})
     );
     let all = prefix
         .into_iter()
@@ -1268,6 +1275,7 @@ fn background_stream_cancel_overflow_and_shutdown_preserve_terminal_authority() 
         prompt_tokens: 3,
         cached_prompt_tokens: 0,
         completion_tokens: 1,
+        reasoning_tokens: 0,
         finish_reason: "stop",
     });
     assert!(stream.rest().is_empty());
@@ -1303,6 +1311,7 @@ fn background_stream_cancel_overflow_and_shutdown_preserve_terminal_authority() 
             prompt_tokens: 3,
             cached_prompt_tokens: 0,
             completion_tokens: 1,
+            reasoning_tokens: 0,
             finish_reason: "stop",
         })
         .unwrap_or_else(|_| panic!("worker disconnected"));

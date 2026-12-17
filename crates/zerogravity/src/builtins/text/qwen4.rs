@@ -492,7 +492,7 @@ fn scheduled_native_generation() -> std::result::Result<(), Box<dyn std::error::
     }
     assert_eq!(streamed, " Paris. The");
     assert!(matches!(retry.next()?, Some(ResponseEvent::Done {
-        output, prompt_tokens: 5, cached_prompt_tokens: 0, completion_tokens: 3, finish_reason: "length"
+        output, prompt_tokens: 5, cached_prompt_tokens: 0, completion_tokens: 3, reasoning_tokens: 0, finish_reason: "length"
     }) if output == streamed));
     assert!(retry.next()?.is_none());
     drop(retry);
@@ -532,8 +532,10 @@ fn scheduled_native_generation() -> std::result::Result<(), Box<dyn std::error::
                 prompt_tokens,
                 cached_prompt_tokens,
                 completion_tokens,
+                reasoning_tokens,
                 finish_reason,
             } => {
+                assert_eq!(reasoning_tokens, 0);
                 eprintln!(
                     "Framed: {prompt_tokens} prompt, {completion_tokens} visible, {} bytes, {finish_reason}",
                     output.len()
@@ -686,6 +688,7 @@ fn check_scheduled_conversation(
             output,
             prompt_tokens: 5,
             completion_tokens: 1,
+            reasoning_tokens: 0,
             finish_reason: "length",
             ..
         } => {
@@ -707,6 +710,7 @@ fn check_scheduled_conversation(
                 prompt_tokens,
                 cached_prompt_tokens: 0,
                 completion_tokens,
+                reasoning_tokens,
                 finish_reason: "stop",
             } => {
                 assert_eq!(
@@ -723,8 +727,9 @@ fn check_scheduled_conversation(
                 };
                 assert_eq!(output, expected_output);
                 assert_eq!(completion_tokens, 28);
+                assert_eq!(reasoning_tokens, if answer_only_chat { 26 } else { 0 });
                 eprintln!(
-                    "Conversation: answer_only={answer_only_chat}, {prompt_tokens} prompt IDs, {completion_tokens} completion IDs, {} matched bytes, natural stop",
+                    "Conversation: answer_only={answer_only_chat}, {prompt_tokens} prompt IDs, {completion_tokens} completion IDs ({reasoning_tokens} reasoning), {} matched bytes, natural stop",
                     output.len()
                 );
                 break;

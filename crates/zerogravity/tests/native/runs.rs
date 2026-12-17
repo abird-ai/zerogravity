@@ -1041,6 +1041,8 @@ mod protocol {
         wrong_done["request_id"] = json!("7");
         let mut wrong_done_model = output(&accepted, "");
         wrong_done_model["model"]["registration_id"] = json!("7");
+        let mut inconsistent_reasoning = output(&accepted, "");
+        inconsistent_reasoning["usage"]["reasoning_tokens"] = json!("3");
         let valid_acceptance = event("accepted", &accepted);
         for (name, body, opens) in [
             ("EOF before acceptance", String::new(), false),
@@ -1074,6 +1076,14 @@ mod protocol {
             (
                 "wrong terminal model",
                 format!("{valid_acceptance}{}", event("done", &wrong_done_model)),
+                true,
+            ),
+            (
+                "reasoning exceeds completion",
+                format!(
+                    "{valid_acceptance}{}",
+                    event("done", &inconsistent_reasoning)
+                ),
                 true,
             ),
             (
@@ -1155,6 +1165,7 @@ mod protocol {
         assert_eq!(result.text, text);
         assert_eq!(result.request_id, Some(u64::MAX));
         assert_eq!(result.usage.completion_tokens, 2);
+        assert_eq!(result.usage.reasoning_tokens, 0);
         assert!(stream.next().await.unwrap().is_none());
         bounded(peer).await.unwrap();
         bounded(service.shutdown()).await.unwrap();

@@ -260,15 +260,28 @@ struct TextUsage {
     prompt: usize,
     cached: usize,
     output: usize,
+    reasoning: usize,
     total: usize,
 }
 impl TextUsage {
-    fn new(prompt: usize, cached: usize, output: usize) -> Result<Self, ServiceError> {
+    fn new(
+        prompt: usize,
+        cached: usize,
+        output: usize,
+        reasoning: usize,
+    ) -> Result<Self, ServiceError> {
         if cached > prompt {
             return Err(ServiceError::new(
                 500,
                 "invalid_usage",
                 "restored prefix exceeds prompt",
+            ));
+        }
+        if reasoning > output {
+            return Err(ServiceError::new(
+                500,
+                "invalid_usage",
+                "reasoning count exceeds completion",
             ));
         }
         let total = prompt
@@ -278,6 +291,7 @@ impl TextUsage {
             prompt,
             cached,
             output,
+            reasoning,
             total,
         })
     }
@@ -461,7 +475,7 @@ mod tests {
             "qwen",
             true,
             "A",
-            TextUsage::new(1, 0, 1).unwrap(),
+            TextUsage::new(1, 0, 1, 0).unwrap(),
             "length",
         )
         .unwrap();

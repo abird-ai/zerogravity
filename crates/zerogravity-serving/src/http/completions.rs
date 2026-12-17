@@ -428,7 +428,7 @@ impl TextUsage {
             "prompt_tokens": self.prompt,
             "prompt_tokens_details": {"cached_tokens": self.cached},
             "completion_tokens": self.output,
-            "completion_tokens_details": {"reasoning_tokens": 0},
+            "completion_tokens_details": {"reasoning_tokens": self.reasoning},
             "total_tokens": self.total
         })
     }

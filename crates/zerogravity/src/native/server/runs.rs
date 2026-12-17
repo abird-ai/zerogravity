@@ -388,6 +388,7 @@ mod tests {
                 prompt_tokens: 5,
                 cached_prompt_tokens: 2,
                 completion_tokens: 8,
+                reasoning_tokens: 6,
                 scope: crate::client::UsageScope::Model,
             },
         };

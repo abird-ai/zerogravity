@@ -82,6 +82,7 @@ impl TextService for Probe {
                 prompt_tokens: 5,
                 cached_prompt_tokens: 2,
                 completion_tokens: 2,
+                reasoning_tokens: 0,
                 finish_reason: if last == "length" { "length" } else { "stop" },
             })
             .unwrap_or_else(|_| panic!("terminal"));

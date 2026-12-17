@@ -28,7 +28,13 @@ pub struct Usage {
     pub prompt_tokens: usize,
     pub cached_prompt_tokens: usize,
     pub completion_tokens: usize,
+    /// Hidden reasoning is part of, not additional to, completion usage.
+    #[serde(default, skip_serializing_if = "no_reasoning")]
+    pub reasoning_tokens: usize,
     pub scope: UsageScope,
+}
+fn no_reasoning(count: &usize) -> bool {
+    *count == 0
 }
 /// Caller-owned terminal data, bounded by the request's result byte budget.
 /// Retaining a result does not retain the execution receipt or model admission.
@@ -344,6 +350,7 @@ impl RunStream {
                 prompt_tokens,
                 cached_prompt_tokens,
                 completion_tokens,
+                reasoning_tokens,
                 finish_reason,
             } => {
                 if output.len() > self.max_result_bytes {
@@ -366,6 +373,7 @@ impl RunStream {
                         prompt_tokens,
                         cached_prompt_tokens,
                         completion_tokens,
+                        reasoning_tokens,
                         scope: if self.task.is_some() {
                             UsageScope::FinalStage
                         } else {
@@ -714,6 +722,7 @@ mod tests {
                 prompt_tokens: 3,
                 cached_prompt_tokens: 1,
                 completion_tokens: 7,
+                reasoning_tokens: 2,
                 finish_reason: "length",
             })))),
             model: ModelReference {
@@ -751,6 +760,7 @@ mod tests {
                 prompt_tokens: 3,
                 cached_prompt_tokens: 1,
                 completion_tokens: 7,
+                reasoning_tokens: 2,
                 scope: UsageScope::Model
             }
         );
@@ -922,6 +932,7 @@ mod collector_tests {
                     prompt_tokens: 3,
                     cached_prompt_tokens: 1,
                     completion_tokens: 129,
+                    reasoning_tokens: 0,
                     finish_reason: "length",
                 },
             );

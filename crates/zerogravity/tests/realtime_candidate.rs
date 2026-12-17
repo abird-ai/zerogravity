@@ -78,6 +78,7 @@ fn actual_realtime_text_through_openai_sdk() {
             cached_prompt_tokens,
             completion_tokens,
             finish_reason,
+            ..
         } = receipt
             .events
             .recv_timeout(Duration::from_secs(120))

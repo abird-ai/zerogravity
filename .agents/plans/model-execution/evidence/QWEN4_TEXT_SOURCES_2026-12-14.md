@@ -225,6 +225,18 @@ used 512 KiB authentication chunks and a 3 GiB host budget.
 - All 13 isolated workspace phases passed on L5: 11 before interruption,
   then `portable-release` and `tooling` resumed on unchanged implementation.
 
+### Reasoning usage and replay
+
+- Same [private Q8 conversation](#private-answer-only-q8) on X2: `Paris.`
+  only, 57 prompt IDs, 28 completion IDs including 26 reasoning IDs
+  through the close; natural stop. The raw control stayed unchanged and
+  reservations returned to baseline.
+- Existing engine and serving tests cover capped empty output, invalid
+  counts, answer-only terminal data, and exact stored Responses replay.
+  Native wire treats omitted reasoning as zero. HTTP replay used the
+  transport fixture, not a public Qwen4 registration. All 13 isolated
+  workspace phases passed on L5.
+
 ### X2 Q8 retained readout
 
 17 Dec · Baseline before [compact retention](#x2-q8-compact-retained-readout).
