@@ -233,8 +233,9 @@ arithmetic, admitted buffers, queue and completion ownership.
   uses its own 64 GiB cache and 512 KiB chunk setting. The
   [private SDK](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-private-sdk) passed through stop.
   [Q8 sparse CPU](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-sparse-prefill-and-retry)
-  matched through 2,090. [Q8 retained readout](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-retained-readout)
-  matched streaming at 3.25 GiB but refused session admission at 3 GiB.
+  matched through 2,090. [Q8 compact retained readout](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-compact-retained-readout)
+  recovered the 256-slot session at 3 GiB and matched Haswell through stop.
+  Opt-in retention only; no timing or concurrency claim.
 - [ ] **Qwen4 performance and device execution.** Reuse the checked CPU
   scopes above; Q8 internal state parity remains unqualified. Derive
   geometry, never alias Flash-Next:

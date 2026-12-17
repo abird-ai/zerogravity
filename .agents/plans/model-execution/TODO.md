@@ -83,10 +83,10 @@ recurrence and device holds remain in force.
   On X2, 2,083 journal IDs and eight decisions matched Haswell through
   frontier 2,090. Prepared-tail cancellation, feedback retry and release
   passed. No internal state-byte equivalence claim.
-- [x] [Qwen4 Q8 retained CPU readout](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-retained-readout).
-  A 256-slot session refused at 3 GiB with retained weights. At a 3.25 GiB
-  diagnostic ceiling all 119 readouts matched streaming through stop;
-  both scopes released their reservations. No default change.
+- [x] [Qwen4 Q8 compact retained CPU readout](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-compact-retained-readout).
+  Exact packed retention saved 64.7 MiB and admitted the previously
+  refused 256-slot session at 3 GiB. All 119 readouts matched Haswell
+  through stop and reservations returned to zero. Streaming stays default.
 - [ ] **Qwen4 beyond private CPU generation.** Assess product eligibility:
   framing and tokenizer coverage, output quality, context and concurrent
   fit, cancellation and delivery. Q8 internal state equivalence remains

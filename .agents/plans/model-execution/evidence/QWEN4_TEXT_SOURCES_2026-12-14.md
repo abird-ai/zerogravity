@@ -169,9 +169,9 @@ used 512 KiB authentication chunks and a 3 GiB host budget.
 
 ### X2 Q8 retained readout
 
-17 Dec · Same Q8 pair and 27-ID France frame, isolated X2 CPU, four
-threads, 512 KiB authentication chunks, one 256-slot GGML session.
-Reused the shared authenticated projection tiles; no code or default change.
+17 Dec · Baseline before [compact retention](#x2-q8-compact-retained-readout).
+Same Q8 pair and 27-ID France frame, isolated X2 CPU, four threads,
+512 KiB authentication chunks, one 256-slot GGML session.
 
 - At 3 GiB, streaming reached stop, and a 2,048-slot state preflight passed.
   Retaining the output added 608,250,536 reserved bytes. With 140,802,651
@@ -185,6 +185,26 @@ Reused the shared authenticated projection tiles; no code or default change.
 - Logical feedback reads (`rchar`) fell from 690.42 to 626.57 GB (9.2%)
   in one serial pair. Page cache was uncontrolled; no SSD, latency or
   serving claim. Streaming remains the default; no new Haswell comparison.
+
+### X2 Q8 compact retained readout
+
+17 Dec · Same X2 checkpoint, frame, CPU settings and 256-slot session.
+The shared projection retains exact packed weights and companion scales
+under immutable-weight leases. Preparation reuses bounded verification
+staging and copies only the authenticated subranges. Retained projections
+still check the original descriptors and visit the same tiles without copies.
+
+- **3 GiB**: admitted the session and generated through stop. Retention
+  reserved 540,392,936 bytes (540,344,320 packed payload), down from
+  608,250,536. Session admission: 3,174,994,461 bytes, 46,231,011 bytes
+  free, not peak memory. The previous path refused this context at 3 GiB.
+- Callback-free llama.cpp 1.1.1 Haswell matched 27 prompt IDs and all
+  **119 decisions, 29,550,080 FP32 logits and 534 output bytes** through
+  stop 248046. Rust released the source and returned reservations to zero.
+- Scaled readout regression checks exact immutable charge, no retained
+  transfer staging, companion mutation, retry and release. Strict Clippy
+  and all 13 private-network workspace phases passed (GPU compile-only).
+  Streaming stays default. No larger fit, timing or physical-device claim.
 
 ### X2 Q4 text composition
 

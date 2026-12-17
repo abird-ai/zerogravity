@@ -46,7 +46,7 @@ impl VerifiedExperts {
     }
 }
 
-/// Both staging leases and the original source remain live together.
+/// Both operand leases and the original source remain live together.
 pub struct ProjectionWindow {
     scale: Option<cache::Storage>,
     weights: TensorWindow,
@@ -58,6 +58,21 @@ impl ProjectionWindow {
             self.weights.as_slice(),
             self.scale.as_ref().map(|s| s.as_slice().as_chunks().0),
         )
+    }
+
+    fn retain_exact(&self, admission: &TransferAdmission) -> Result<Self> {
+        Ok(Self {
+            weights: TensorWindow {
+                staged: self.weights.staged.retain_exact(admission)?,
+                rows: self.weights.rows.clone(),
+                matrix: self.weights.matrix.clone(),
+            },
+            scale: self
+                .scale
+                .as_ref()
+                .map(|s| s.retain_exact(admission))
+                .transpose()?,
+        })
     }
 }
 
@@ -165,8 +180,8 @@ impl VerifiedProjection {
         source.require_matrix_binding(&self.matrix)
     }
 
-    /// Opt in at cold preparation. Keep the actual paired windows and their
-    /// original leases, never a digest-only permission to reuse file bytes.
+    /// Opt in at cold preparation. Keep exact authenticated weights and scales
+    /// with their own leases; do not retain the enclosing verification chunks.
     pub fn retain_tiles(
         &self,
         source: &VerifiedTensorSource,
@@ -185,10 +200,14 @@ impl VerifiedProjection {
             .ok_or_else(|| Error::Limit("projection tile directory".into()))?;
         let metadata = source.reserve_workspace(bytes)?;
         let mut tiles = Vec::with_capacity(count);
+        let mut previous = None;
         for start in (0..self.rows()).step_by(rows) {
             let end = (start + rows).min(self.rows());
-            tiles.push(source.read_projection_rows(self, start..end, cancelled, None)?);
+            let window = source.read_projection_rows(self, start..end, cancelled, previous)?;
+            tiles.push(window.retain_exact(&source.0.admission)?);
+            previous = Some(window);
         }
+        drop(previous);
         self.require_current(source)?;
         source_not_cancelled(Some(cancelled))?;
         // A racing preparation can only publish the same sealed operands.

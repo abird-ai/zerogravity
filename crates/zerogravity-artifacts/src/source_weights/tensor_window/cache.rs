@@ -49,24 +49,59 @@ pub(super) struct Bytes {
 pub(super) enum Storage {
     Staged(StagedSlice),
     Cached(Arc<Bytes>, u64, Range<usize>),
+    Retained {
+        bytes: Vec<u8>,
+        offset: u64,
+        _lease: GlobalResourceLease,
+    },
 }
 impl Storage {
+    /// Keep the verified subrange, not its enclosing authentication extents.
+    pub(super) fn retain_exact(&self, admission: &TransferAdmission) -> Result<Self> {
+        let exact = self.as_slice();
+        let lease = admission.arbiter.admit(
+            &admission.resource,
+            admission.owner.clone(),
+            &[AllocationRequest {
+                kind: AllocationClass::ImmutableWeights,
+                bytes: exact.len() as u64,
+            }],
+        )?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(exact.len())
+            .map_err(|_| Error::Limit("retained tensor window allocation".into()))?;
+        if bytes.capacity() != exact.len() {
+            return Err(Error::State(
+                "retained tensor window capacity changed".into(),
+            ));
+        }
+        bytes.extend_from_slice(exact);
+        Ok(Self::Retained {
+            bytes,
+            offset: self.source_offset(),
+            _lease: lease,
+        })
+    }
+
     pub(super) fn as_slice(&self) -> &[u8] {
         match self {
             Self::Staged(s) => s.as_slice(),
             Self::Cached(b, _, range) => &b.data[range.clone()],
+            Self::Retained { bytes, .. } => bytes,
         }
     }
     pub(super) fn source_offset(&self) -> u64 {
         match self {
             Self::Staged(s) => s.source_offset(),
-            Self::Cached(_, n, _) => *n,
+            Self::Cached(_, offset, _) | Self::Retained { offset, .. } => *offset,
         }
     }
     pub(super) fn charged_bytes(&self) -> usize {
         match self {
             Self::Staged(s) => s.charged_bytes(),
             Self::Cached(b, _, _) => b._charge.bytes,
+            Self::Retained { bytes, .. } => bytes.len(),
         }
     }
 }

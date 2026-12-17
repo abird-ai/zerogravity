@@ -115,23 +115,36 @@ fn scaled_readout_and_trunk_replay_across_tiles() {
     let witness = source.weak_owner();
     #[cfg(unix)]
     {
-        let before = reserved();
+        use zerogravity_core::resource_arbiter::AllocationClass::{
+            ImmutableWeights, TransferStaging,
+        };
+        let before = host.arbiter.snapshot(&host.resource).unwrap();
         let hold = source
-            .reserve_backend_workspace(
-                (source.workspace_limit_bytes().unwrap() - before - 1) as usize,
-            )
+            .reserve_backend_workspace((before.remaining - 1) as usize)
             .unwrap();
         let refusal = model.retain_readout(&stop).unwrap_err();
         assert!(matches!(refusal, Error::Resource(_)), "{refusal}");
         drop(hold);
         assert!(model.retain_readout(&AtomicBool::new(true)).is_err());
-        assert_eq!(reserved(), before);
+        assert_eq!(reserved(), before.reserved);
         model.retain_readout(&stop).unwrap();
-        let retained = reserved();
-        assert!(retained > before);
+        let retained = host.arbiter.snapshot(&host.resource).unwrap();
+        assert_eq!(
+            retained.per_class[&ImmutableWeights]
+                - before
+                    .per_class
+                    .get(&ImmutableWeights)
+                    .copied()
+                    .unwrap_or(0),
+            model.output.tensor().byte_len + 16 * 4,
+        );
+        assert_eq!(
+            retained.per_class.get(&TransferStaging),
+            before.per_class.get(&TransferStaging),
+        );
         model.retain_readout(&stop).unwrap();
         assert_eq!(traversal::check(&model), reference);
-        assert_eq!(reserved(), retained);
+        assert_eq!(reserved(), retained.reserved);
 
         // Only the companion shard changes. Already issued bytes remain
         // readable, but the retained readout cannot authorize a new result.

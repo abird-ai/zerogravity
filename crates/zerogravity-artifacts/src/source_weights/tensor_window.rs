@@ -1232,7 +1232,7 @@ impl VerifiedTensorSource {
                 } else {
                     stage.forget_extents()
                 }),
-                cache::Storage::Cached(..) => None,
+                cache::Storage::Cached(..) | cache::Storage::Retained { .. } => None,
             }
         });
         let staged = if transfer {
@@ -1245,7 +1245,7 @@ impl VerifiedTensorSource {
                 }
                 match &p.staged {
                     cache::Storage::Staged(stage) => Some(stage),
-                    cache::Storage::Cached(..) => None,
+                    cache::Storage::Cached(..) | cache::Storage::Retained { .. } => None,
                 }
             });
             cache::Storage::Staged(
