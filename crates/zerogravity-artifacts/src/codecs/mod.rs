@@ -1,5 +1,6 @@
 //! Exact source byte codecs, independent of model and execution eligibility.
 
+pub mod bf16_tile;
 #[cfg(test)]
 mod exact_tests;
 pub mod iq;

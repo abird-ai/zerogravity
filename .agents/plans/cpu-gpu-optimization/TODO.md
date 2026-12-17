@@ -105,10 +105,23 @@ no speed or product support claim. Keep the parked BF16 campaign separate.
   are warm decode measurements, not TTFT. Cold preparation was 2.81 s
   and 146,012,160 B retained (~360 decisions to break even on this host).
   Keep explicit and private; no default, full-logit or public-route change.
-- [ ] **Extend the winning mechanism.** Test unique rounding for complete
-  outputs where provable. Compare reversible BF16 packing independently.
-  Integrate qualified selectors with the original source and operators,
-  then port viable cases under existing backend permissions and checks.
+- [ ] **Source-exact prompt ingestion.** Reuse the existing state-only
+  traversal for intermediate BF16 prompt IDs; leave the final ID pending
+  for ordinary readout. Compare committed domains, next full logits,
+  pressure/cancellation and prefill time at a real context.
+- [x] **Full-output feasibility — pvl-l5.** The executed Q4/Q8 error
+  interval certified zero of 248,320 BF16 logits at each of the short and
+  1,082-ID frontiers, even allowing an ideal center for each rounding cell.
+  Keep the greedy exclusion primitive; reject full-output use of this bound.
+  Independently, the [lossless tile codec](../../../crates/zerogravity-artifacts/src/codecs/bf16_tile.rs)
+  round-tripped all BF16 bit patterns and both original matrices. Packed
+  head/FFN gate were 390.38/5.63 MB vs 508.56/7.34 MB including row offsets
+  on the packed side (23% smaller). Head construction took 0.78 s under a
+  2.5 GiB host test limit; original bytes stayed resident. All 1,986,560
+  packed projection outputs matched ordinary BF16 bits. Decode-to-row cost
+  ~98 vs ~15 ms per head at both frontiers. Keep the codec for storage or
+  a future fused reader; reject the measured resident decode-to-row path.
+  No fit, serving speedup or GPU claim.
 - [x] **Compact ordered verification — pvl-l5.** One verifier and host
   publication for full logits or explicit compact readouts. Short replay
   accepted two suffix IDs, matched the full-logit control and next ordinary

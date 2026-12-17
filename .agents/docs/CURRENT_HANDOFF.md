@@ -9,8 +9,10 @@ now accepts exact compact BF16 readouts through the same transaction.
 [The Q4 proxy](../plans/cpu-gpu-optimization/TODO.md#exact-algebraic-execution)
 reduced warm ~1K decode time with and without suffix lookup; lookup's
 sole hit mismatched there. The sidecar adds 146 MB. No public/default
-selection. Next: measure full-output exact reductions and reversible
-BF16 packing independently.
+selection. The same bound certifies no full logits; lossless BF16 tiles
+save 23% of bytes on two real matrices, but staged CPU decoding loses.
+Keep the codec without an inference selector. Next: reuse state-only
+traversal for source-exact BF16 prompt ingestion.
 Use the [model checklist](../plans/model-execution/TODO.md#execution-foundations)
 for actual remaining work, not older “next” prose.
 
