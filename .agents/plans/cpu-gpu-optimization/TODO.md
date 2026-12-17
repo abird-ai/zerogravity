@@ -105,10 +105,20 @@ no speed or product support claim. Keep the parked BF16 campaign separate.
   are warm decode measurements, not TTFT. Cold preparation was 2.81 s
   and 146,012,160 B retained (~360 decisions to break even on this host).
   Keep explicit and private; no default, full-logit or public-route change.
-- [ ] **Source-exact prompt ingestion.** Reuse the existing state-only
-  traversal for intermediate BF16 prompt IDs; leave the final ID pending
-  for ordinary readout. Compare committed domains, next full logits,
-  pressure/cancellation and prefill time at a real context.
+- [x] **Source-exact BF16 prompt ingestion — pvl-l5.** Indexed BF16 and
+  dynamic FP8 share one state-only loop. Intermediate tokens skip the
+  unused final FFN and vocabulary projection; the final ID keeps ordinary
+  readout. Real pressure allowed one state commit, then refused without
+  partial publication. Resume, invalid-ID refusal, cancellation, sequence
+  numbering and charge retirement passed. All 42 domains and full logits
+  matched at Everyday and Standard and on the next ordinary decode.
+  For 1,025/2,063 IDs from the existing engineering excerpt (reverse arm
+  order on the second segment), time including final ordinary logits was
+  86.31 → 65.48 s / 194.10 → 155.67 s (24% / 20% lower). Private same-source
+  CPU comparison, not a service TTFT or vLLM claim.
+- [ ] **Reduce remaining exact prefill cost.** Measure shared weight reads
+  across prompt projections without changing the BF16 dot order or causal
+  state. Compare real context before wiring a selector.
 - [x] **Full-output feasibility — pvl-l5.** The executed Q4/Q8 error
   interval certified zero of 248,320 BF16 logits at each of the short and
   1,082-ID frontiers, even allowing an ideal center for each rounding cell.

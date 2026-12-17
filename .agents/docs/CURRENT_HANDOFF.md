@@ -11,8 +11,10 @@ reduced warm ~1K decode time with and without suffix lookup; lookup's
 sole hit mismatched there. The sidecar adds 146 MB. No public/default
 selection. The same bound certifies no full logits; lossless BF16 tiles
 save 23% of bytes on two real matrices, but staged CPU decoding loses.
-Keep the codec without an inference selector. Next: reuse state-only
-traversal for source-exact BF16 prompt ingestion.
+Keep the codec without an inference selector. State-only BF16 prompt
+traversal matched ordinary logits/state and cut private prefill by
+24%/20% at Everyday/Standard. Next: measure shared prompt weight reads
+without changing ordered arithmetic or causal state.
 Use the [model checklist](../plans/model-execution/TODO.md#execution-foundations)
 for actual remaining work, not older “next” prose.
 

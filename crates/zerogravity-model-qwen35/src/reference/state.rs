@@ -433,10 +433,8 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         Ok(())
     }
 
-    /// Ingest intermediate prompt IDs without evaluating the readout. Each
-    /// completed token commits all of its domains; on pressure or cancellation,
-    /// resume at the committed frontier. Use the normal token readout for the
-    /// final prompt ID and each subsequent feedback token.
+    /// State-only intermediate prompt ingestion for bound W8A8 math. The
+    /// final prompt ID must be passed to the ordinary token readout.
     pub fn prefill_dynamic_fp8(
         &self,
         coordinator: &mut TaskCoordinator,
@@ -447,6 +445,28 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                 "FP8 prefill requires bound W8A8 math".into(),
             ));
         }
+        self.prefill_state_only(coordinator, tokens)
+    }
+
+    /// Ingest only the intermediate prompt IDs on indexed BF16 AVX2 math.
+    /// After pressure or cancellation resume from the committed frontier.
+    /// The final prompt ID must go through the ordinary token readout.
+    pub fn prefill_diagnostic_bf16(
+        &self,
+        coordinator: &mut TaskCoordinator,
+        tokens: &[u32],
+    ) -> Result<()> {
+        if self.math.dtype() != Precision::Bf16CpuAvx2Diagnostic
+            || self.math.index_sha256().is_none()
+        {
+            return Err(Error::Unsupported(
+                "BF16 prefill requires indexed BF16 AVX2 diagnostic math".into(),
+            ));
+        }
+        self.prefill_state_only(coordinator, tokens)
+    }
+
+    fn prefill_state_only(&self, coordinator: &mut TaskCoordinator, tokens: &[u32]) -> Result<()> {
         self.check_cancelled()?;
         self.validate_model_owner(coordinator)?;
         if tokens.is_empty() {
@@ -455,18 +475,25 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         let frontier = u64::try_from(tokens.len())
             .ok()
             .and_then(|n| coordinator.root().frontier.checked_add(n))
-            .ok_or_else(|| Error::Limit("FP8 prompt extent".into()))?;
+            .ok_or_else(|| Error::Limit("original Qwen prompt extent".into()))?;
         self.state_sizes(frontier, None)?;
         let vocab = self.math.geometry().vocab_size;
         if tokens.iter().any(|&token| u64::from(token) >= vocab) {
             return Err(Error::Malformed(
-                "FP8 prompt token outside source vocabulary".into(),
+                "original Qwen prompt token outside source vocabulary".into(),
             ));
         }
+        // Each commit preserves the validated owner and complete domain schema.
         for &token in tokens {
-            self.prepare_token_with_dtype(coordinator, token, TokenReadout::StateOnly)?
-                .step
-                .commit_state(coordinator)?;
+            self.prepare_token_from(
+                coordinator,
+                coordinator.root(),
+                coordinator.begin_advance(1)?,
+                token,
+                TokenReadout::StateOnly,
+            )?
+            .step
+            .commit_state(coordinator)?;
         }
         Ok(())
     }

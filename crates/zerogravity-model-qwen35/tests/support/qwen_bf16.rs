@@ -97,16 +97,6 @@ fn original_bf16_k0_and_ordered_verification_replay_exactly() {
             assert_eq!(control.root().domains, replay.root().domains);
         };
         let (&last, prefix) = ids.split_last().unwrap();
-        for &token in prefix {
-            let a = prepare(&control, token).publish(&mut control).unwrap();
-            let b = prepare(&replay, token).publish(&mut replay).unwrap();
-            assert_eq!(a.payload, b.payload);
-            compare(&control, &replay);
-        }
-        let boundary = replay.snapshot();
-        let initial = replay.binding();
-        let prior = replay.root().clone();
-        let held = ledger().reserved;
         let reserve_peer = |bytes| {
             host.arbiter
                 .admit(
@@ -119,6 +109,47 @@ fn original_bf16_k0_and_ordered_verification_replay_exactly() {
                 )
                 .unwrap()
         };
+        let initial = replay.binding();
+        assert!(matches!(
+            bridge.prefill_diagnostic_bf16(&mut replay, &[prefix[0], u32::MAX]),
+            Err(zerogravity_core::Error::Malformed(_))
+        ));
+        assert_eq!(replay.binding(), initial);
+        let pressure = reserve_peer(ledger().remaining);
+        let first_step = match bridge.prefill_diagnostic_bf16(&mut replay, prefix) {
+            Err(zerogravity_core::Error::Resource(limit)) => limit.requested,
+            _ => panic!("expected state-only host admission to refuse"),
+        };
+        assert_eq!(replay.binding(), initial);
+        drop(pressure);
+
+        let pressure = reserve_peer(ledger().remaining - first_step);
+        let occupied = ledger().reserved;
+        assert!(
+            matches!(bridge.prefill_diagnostic_bf16(&mut replay, prefix),
+            Err(zerogravity_core::Error::Resource(limit)) if limit.available < first_step)
+        );
+        assert_eq!(replay.root().frontier, 1);
+        assert_eq!(
+            ledger().reserved,
+            occupied + bridge.diagnostic_state_bytes(1).unwrap()
+        );
+        drop(pressure);
+        prepare(&control, prefix[0]).publish(&mut control).unwrap();
+        compare(&control, &replay);
+
+        bridge
+            .prefill_diagnostic_bf16(&mut replay, &prefix[1..])
+            .unwrap();
+        assert!(!ledger().per_class.contains_key(&AllocationClass::Output));
+        for &token in &prefix[1..] {
+            prepare(&control, token).publish(&mut control).unwrap();
+        }
+        compare(&control, &replay);
+        let boundary = replay.snapshot();
+        let initial = replay.binding();
+        let prior = replay.root().clone();
+        let held = ledger().reserved;
         let pressure = reserve_peer(ledger().remaining);
         let one_step = match bridge.prepare_diagnostic_token_bf16(&replay, last) {
             Err(zerogravity_core::Error::Resource(limit)) => limit.requested,
@@ -134,6 +165,11 @@ fn original_bf16_k0_and_ordered_verification_replay_exactly() {
             .unwrap();
         cancelled.store(true, Ordering::Release);
         assert!(pending.publish(&mut replay).is_err());
+        assert!(
+            cancellable
+                .prefill_diagnostic_bf16(&mut replay, &[last])
+                .is_err()
+        );
         assert_eq!(ledger().reserved, held);
         assert_eq!(replay.binding(), initial);
         assert_eq!(replay.root(), &prior);
@@ -167,7 +203,7 @@ fn original_bf16_k0_and_ordered_verification_replay_exactly() {
             let b = b.publish(&mut replay).unwrap();
             assert_eq!(a.payload, b.payload);
             assert_eq!(a.sequence, ids.len() as u64 + decision);
-            assert_eq!(b.sequence, a.sequence);
+            assert_eq!(b.sequence, decision + 1);
             compare(&control, &replay);
             expected.push(a);
             if decision < 4 {
@@ -234,7 +270,7 @@ fn original_bf16_k0_and_ordered_verification_replay_exactly() {
         assert!(stale.publish(&mut replay).is_err());
         assert_eq!(ledger().reserved, held);
 
-        let mut sequence = expected.last().unwrap().sequence;
+        let mut sequence = selected.len() as u64;
         for accepted in 0..=guesses.len() {
             replay.restore(&boundary).unwrap();
             let base = replay.binding();
