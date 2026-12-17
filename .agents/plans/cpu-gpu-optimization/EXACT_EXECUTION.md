@@ -112,6 +112,19 @@ residual norm is too loose, test grouped refinement or abandon this selector.
 No pruning for full logits, logprobs, sampling or unaccounted processors.
 An exact winner cannot justify approximate hidden or recurrent state.
 
+**BF16 CPU candidate.** Reuse the GGML Q4_0 dot with its actual Q8_0 input
+`h_q`. Admit the immutable Q4 proxy `B` beside the original `W` and bound
+each row with upward norms of `W`, `B`, and `W-B`. From the approximate score
+add `norm(W-B) * norm(h) + norm(B) * norm(h-h_q)`, plus rounding error for
+both executed trees and an underflow allowance. Check absolute intermediate
+bounds separately so exclusion cannot hide a nonfinite result. Round the
+upper endpoint outward to F32, then through the original monotone BF16
+cast before the strict comparison. Start from an exact dot of the proxy's
+best row; replay survivors in original order/arithmetic with lowest-ID
+numeric ties. Derive the input error from the actual Q8 codes and half
+scales in a maintained implementation. Refuse the shortcut or use dense
+readout before publication if the profile, environment, or bound is unproved.
+
 ### Broaden successful reductions
 
 * For full outputs, explore early completion only where **all** allowable

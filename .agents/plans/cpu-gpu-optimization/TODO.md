@@ -79,11 +79,26 @@ no speed or product support claim. Keep the parked BF16 campaign separate.
   have different operands/operations; no repeated projection to merge.
   Repeated BF16 activation copies are a separate allocation opportunity.
   Advance to greedy-head exclusion.
-- [ ] **Greedy head.** Measure the best possible elimination rate on real
-  hidden vectors, then conservative residual bounds and exact survivor replay.
-  Prove finite handling and outward error bounds before skipping a row.
-  Compare packet bits and state including near ties, both zero signs,
-  overflow/refusal and dense fallback. Keep full readout available.
+- [x] **Greedy-head feasibility — pvl-l5.** The admitted Q4_0 proxy with
+  conservative residual/rounding bounds excluded 98.6–99.98% of rows on
+  three short frontiers and three from a natural 1,082-ID excerpt. Exact
+  BF16 survivor replay returned the same winner IDs and score bits; none
+  of the target scores at or above the exact seed was excluded. Checked
+  midpoint/zero-sign ties, nonfinite refusal and overflow guards. Ordinary
+  readouts and short continuation/state stayed exact. Isolated release
+  replay passed and released its host charges. Direct greedy head medians
+  (dense → proxy + bounds + replay): 16.61 → 8.30 ms short,
+  16.07 → 8.35 ms at ~1K. Extra 146 MB, 3.17 s preparation (~400 greedy
+  decisions to amortize on this host). No integrated latency or public
+  support claim.
+- [ ] **Private greedy head.** Integrate the measured Q4 proxy and bounds
+  as a shared, source-bound CPU projection under existing admission.
+  Reuse the actual Q8_0 pack/reduction and original BF16 survivor dot.
+  Publish the compact winner only for an explicit greedy-only readout;
+  preserve the full-logit path. Qualify actual dense fallback, packet and
+  complete-domain parity, ordinary continuation, pressure and cancellation.
+  Measure the integrated path against greedy dense at real contexts before
+  selecting it; the extra memory and cold cost rule out an implicit default.
 - [ ] **Extend the winning mechanism.** Test unique rounding for complete
   outputs where provable. Compare reversible BF16 packing independently.
   Integrate qualified selectors with the original source and operators,

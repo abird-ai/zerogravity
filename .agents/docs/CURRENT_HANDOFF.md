@@ -6,8 +6,9 @@ are accepted in scope. Compact Qwen4 Q8 CPU readout qualified on X2.
 [Genuine scaled GGUF](#scaled-gguf) remains source-dependent.
 The [private ordered suffix baseline](../plans/serving-and-speculation/TODO.md#exact-speculative-baseline)
 matched ordinary BF16 CPU decode; no speed claim or public selector.
-Next: [greedy-head exclusion](../plans/cpu-gpu-optimization/TODO.md#exact-algebraic-execution).
-Exact FMA prefix reuse was too small to justify a new kernel.
+Next: [private greedy-head integration](../plans/cpu-gpu-optimization/TODO.md#exact-algebraic-execution).
+The Q4 proxy plus exact BF16 survivor replay cut measured head time at
+short and ~1K context; product selection and integrated cost remain open.
 Use the [model checklist](../plans/model-execution/TODO.md#execution-foundations)
 for actual remaining work, not older “next” prose.
 
