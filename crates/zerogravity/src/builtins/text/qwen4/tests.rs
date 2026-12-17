@@ -9,6 +9,17 @@ use zerogravity_engine::{
 
 type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+const Q8: TextSnapshotIds<'static> = TextSnapshotIds {
+    original: "56e00ea50c18cb0bc3040d9d097bb0813b8a569aadfd22e96480127f91350f69",
+    weights: "d7b2af17fffc6b2a2052118d33fcea7fcdb088bd0db72acc992c9dfefc8ba604",
+};
+const CORPUS: &str = include_str!("../../../../../../tools/serve-workloads/engineering.md");
+
+fn q8_cache() -> TestResult<CacheOptions> {
+    let cache = std::env::var("ZEROGRAVITY_QWEN4_Q8_CACHE")?;
+    Ok(CacheOptions::new(Some(cache.into()), 64 << 30))
+}
+
 pub(super) fn load_q8(
     alias: &str,
     config: TextConfig,
@@ -17,7 +28,6 @@ pub(super) fn load_q8(
     let host = ServingHost::new(config.host_mib)?;
     crate::cpu::runtime::admit_global_rayon(&host.transfer_admission(alias, "global-rayon")?)?;
     let baseline = host.budget_snapshot().unwrap().reserved_bytes;
-    let cache = std::env::var("ZEROGRAVITY_QWEN4_Q8_CACHE")?;
     let runtime = Runtime::builder()
         .limits(SchedulerLimits {
             max_active: config.active_per_worker,
@@ -27,11 +37,8 @@ pub(super) fn load_q8(
     load(
         &runtime,
         alias,
-        CacheOptions::new(Some(cache.into()), 64 << 30),
-        TextSnapshotIds {
-            original: "56e00ea50c18cb0bc3040d9d097bb0813b8a569aadfd22e96480127f91350f69",
-            weights: "d7b2af17fffc6b2a2052118d33fcea7fcdb088bd0db72acc992c9dfefc8ba604",
-        },
+        q8_cache()?,
+        Q8,
         512 << 10,
         LoadOptions {
             text: config,
@@ -41,6 +48,83 @@ pub(super) fn load_q8(
         &AtomicBool::new(false),
     )?;
     Ok((runtime, host, baseline))
+}
+
+#[test]
+#[ignore = "requires both approved Qwen4 Q8 snapshots"]
+fn state_only_prefill_continues_with_exact_logits() -> TestResult {
+    let stop = AtomicBool::new(false);
+    let alias = "native-q8";
+    let config = TextConfig {
+        host_mib: 3072,
+        max_context: 1152,
+        ..Default::default()
+    };
+    let host = ServingHost::new(config.host_mib)?;
+    crate::cpu::runtime::admit_global_rayon(&host.transfer_admission(alias, "global-rayon")?)?;
+    let reserved = || host.budget_snapshot().unwrap().reserved_bytes;
+    let baseline = reserved();
+    let prepared = Prepared::from_cache(
+        alias,
+        q8_cache()?,
+        Q8,
+        512 << 10,
+        LoadOptions {
+            text: config,
+            ..Default::default()
+        },
+        &stop,
+    )?;
+    let native = &prepared.model.tokens.native;
+    let natural = CORPUS
+        .split("\n\n")
+        .skip(5)
+        .take(26)
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let ids = native.encode(&natural)?;
+    let n = 2 * GgmlBatch::MICROBATCH_ROWS;
+    let (prefix, tail) = ids.ids()[..n + 31].split_at(n);
+    let model = native.model();
+    let admitted = reserved();
+    let check = |skip_readout| -> TestResult<Vec<f32>> {
+        let mut session = model.ggml_session(config.max_context, &stop)?;
+        let start = Instant::now();
+        for (i, chunk) in prefix.chunks_exact(GgmlBatch::MICROBATCH_ROWS).enumerate() {
+            let root = if skip_readout {
+                session.prefill_without_logits(chunk, &stop)?
+            } else {
+                session.prepare(chunk, &stop)?.commit()?
+            };
+            assert_eq!(root.frontier(), ((i + 1) * chunk.len()) as u64);
+        }
+        eprintln!(
+            "Q8 prefix: {n} IDs, state_only={skip_readout}, {:.3}s",
+            start.elapsed().as_secs_f64()
+        );
+        let attempt = session.prepare(tail, &stop)?;
+        let logits = attempt.logits().unwrap().to_vec();
+        assert_eq!(attempt.commit()?.frontier(), (n + tail.len()) as u64);
+        Ok(logits)
+    };
+    let ordinary = check(false)?;
+    assert_eq!(reserved(), admitted);
+    let state_only = check(true)?;
+    assert_eq!(reserved(), admitted);
+    assert!(
+        ordinary
+            .iter()
+            .map(|x| x.to_bits())
+            .eq(state_only.iter().map(|x| x.to_bits()))
+    );
+    eprintln!(
+        "Q8 continuation: {} bit-identical logits at frontier {}",
+        ordinary.len(),
+        n + tail.len()
+    );
+    drop((ids, prepared));
+    assert_eq!(reserved(), baseline);
+    Ok(())
 }
 
 #[test]
@@ -55,8 +139,7 @@ fn concurrent_populated_conversations() -> TestResult {
     };
     let alias = "native-q8";
     let (runtime, host, baseline) = load_q8(alias, config, false)?;
-    let corpus = include_str!("../../../../../../tools/serve-workloads/engineering.md");
-    let paragraphs: Vec<_> = corpus.split("\n\n").collect();
+    let paragraphs: Vec<_> = CORPUS.split("\n\n").collect();
     let cases = [
         (
             5..39,

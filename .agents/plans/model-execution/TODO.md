@@ -84,6 +84,10 @@ recurrence and device holds remain in force.
   On X2, 2,083 journal IDs and eight decisions matched Haswell through
   frontier 2,090. Prepared-tail cancellation, feedback retry and release
   passed. No internal state-byte equivalence claim.
+- [x] [Qwen4 state-only CPU prefill](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-state-only-prefill).
+  Skip unused final-layer output while committing KV, QSA and earlier state.
+  On X2, all 248,320 continuation logits matched after 1,024 prefix IDs;
+  reservations released. No serving speed claim.
 - [x] [Qwen4 Q8 compact retained CPU readout](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-compact-retained-readout).
   Exact packed retention saved 64.7 MiB and admitted the previously
   refused 256-slot session at 3 GiB. All 119 readouts matched Haswell

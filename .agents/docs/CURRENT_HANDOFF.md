@@ -530,7 +530,9 @@ matched Haswell on the checked recurrent, lookup and KV state. After
 the tied-expert ordering fix, [all 20 readouts and sparse masks through 2,066](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation)
 matched as well. Fresh sparse prefill and continuation matched through
 2,090 on Q4 and on [a separate Q8 run](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-sparse-prefill-and-retry).
-No Q8 internal state-byte parity or Flash-Next claim. Do not repeat
+[State-only Q8 prefill](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-state-only-prefill)
+skips unused final-layer output and matches all continuation logits at
+frontier 1,055. No Q8 internal state-byte parity or Flash-Next claim. Do not repeat
 accepted CPU sweeps without a relevant change.
 
 1. Start with the [model TODO](../plans/model-execution/TODO.md#execution-foundations),

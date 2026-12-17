@@ -222,13 +222,14 @@ impl ResidualAttempt<'_, '_> {
             1,
             PromptTiles::SINGLE,
             GgmlBatch::Reference,
-            |i, _, input| {
+            true,
+            |i, _, input, _| {
                 let mut output = vec![f32::NAN; input.len()];
                 attention(i, input, &mut output)?;
                 Ok(output)
             },
         )
-        .map(|(_, hidden)| hidden)
+        .map(|(_, hidden)| hidden.expect("requested residual readout"))
     }
 
     /// One logical batch. Only the residual streams, FFN inputs and
@@ -238,8 +239,9 @@ impl ResidualAttempt<'_, '_> {
         limit: usize,
         tiles: PromptTiles,
         batch: GgmlBatch,
-        mut attention: impl FnMut(usize, &Rows<'_, '_>, &[f32]) -> Result<Vec<f32>>,
-    ) -> Result<(usize, &[f32])> {
+        readout: bool,
+        mut attention: impl FnMut(usize, &Rows<'_, '_>, &[f32], bool) -> Result<Vec<f32>>,
+    ) -> Result<(usize, Option<&[f32]>)> {
         if self.failed {
             return Err(Error::State("failed Qwen4 residual proposal".into()));
         }
@@ -286,6 +288,8 @@ impl ResidualAttempt<'_, '_> {
         }
         let position = self.history.position() + self.row as u64;
         for (i, layer) in stack.layers.iter().enumerate() {
+            let last = i + 1 == stack.layers.len();
+            let output = !last || readout;
             for (t, part) in residual.chunks_mut(tile * wide).enumerate() {
                 if i == model.lookup_layer() {
                     let start = range.start + t * tile * width;
@@ -299,14 +303,19 @@ impl ResidualAttempt<'_, '_> {
                     )?;
                 }
                 let (input, scatter) = layer.attention.mix(&rows, c, part)?;
-                let block = attention(i, &rows, &input)?;
+                let block = attention(i, &rows, &input, output)?;
                 check_cancelled(self.cancelled)?;
-                combine(part, &block, &scatter, width)?;
+                if output {
+                    combine(part, &block, &scatter, width)?;
+                }
+            }
+            if !output {
+                break;
             }
             // Ordinary GGML generation crops after the last attention.
             // All recurrent and KV updates above still see every token.
             let mut ffn = rows;
-            let active = if !batch.is_vector() && i + 1 == stack.layers.len() {
+            let active = if !batch.is_vector() && last {
                 ffn.batch = batch.single();
                 let start = residual.len() - wide;
                 &mut residual[start..]
@@ -315,14 +324,16 @@ impl ResidualAttempt<'_, '_> {
             };
             layer.experts.apply(&ffn, c, &layer.ffn, active, tiles)?;
         }
-        let head_rows = Rows {
-            batch: batch.single(),
-            ..rows
-        };
-        let (head, _) = stack
-            .head
-            .mix(&head_rows, c, &residual[residual.len() - wide..])?;
-        stack.output.copy_from_slice(&head[head.len() - width..]);
+        if readout {
+            let head_rows = Rows {
+                batch: batch.single(),
+                ..rows
+            };
+            let (head, _) = stack
+                .head
+                .mix(&head_rows, c, &residual[residual.len() - wide..])?;
+            stack.output.copy_from_slice(&head[head.len() - width..]);
+        }
         check_cancelled(self.cancelled)?;
         if position + count as u64 == lookup.next_history().position() {
             // Release both output leases before the next gather or readout.
@@ -333,7 +344,7 @@ impl ResidualAttempt<'_, '_> {
             self.row += count;
         }
         self.failed = false;
-        Ok((count, &stack.output))
+        Ok((count, readout.then_some(&stack.output)))
     }
 
     /// Accept only a complete chunk. This is not StateRoot publication.
@@ -458,7 +469,7 @@ fn normalize(c: &TextConfig, values: &mut [f32], gamma: &[f32]) -> Result<()> {
     finite(values)
 }
 
-fn finite(values: &[f32]) -> Result<()> {
+pub(super) fn finite(values: &[f32]) -> Result<()> {
     if values.iter().all(|x| x.is_finite()) {
         Ok(())
     } else {

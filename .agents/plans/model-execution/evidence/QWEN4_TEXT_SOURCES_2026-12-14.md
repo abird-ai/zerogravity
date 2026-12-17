@@ -150,6 +150,22 @@ used 512 KiB authentication chunks and a 3 GiB host budget.
   count; corrected only the probe and reused the completed Haswell arm.
   No state-byte, snapshot restore, retained readout, performance or GPU claim.
 
+### X2 Q8 state-only prefill
+
+- 18 Dec · Same approved Q8 pair, four CPU threads and 3 GiB admission.
+  Two 512-ID prefill chunks from the engineering corpus, followed by 31
+  identical IDs. All **248,320 logits matched bitwise** at frontier 1,055
+  against regular readout on both chunks; session and model charges released.
+- No last-layer attention queries, score selection, FFN or head readout
+  for state-only chunks. Normalized rotary keys, values, QSA key groups and
+  earlier state still commit. The separate sparse mask test skipped scoring
+  while completing a group and resumed with the original masks and score bits.
+- Prefix times: 473.0 s with forced intermediate readouts, 464.1 s without.
+  One pair; not a comparison with previous production prefill or vLLM.
+  The physical build preceded the invalid-scale refusal; the approved scale
+  uses unchanged arithmetic. All 13 isolated workspace phases passed on
+  the final source. No internal state-byte equivalence or public route claim.
+
 ### X2 Q8 private SDK
 
 - X2, 3 GiB host, 2,048 slots, streamed readout. Temporary Q8 variant

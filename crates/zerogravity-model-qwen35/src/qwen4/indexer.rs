@@ -185,7 +185,7 @@ impl Indexer {
 
 pub(super) struct Projected {
     keys: Vec<f32>,
-    queries: Vec<f32>,
+    queries: Option<Vec<f32>>,
     dense: usize,
 }
 
@@ -197,12 +197,19 @@ impl IndexAttempt<'_> {
             self.failed = true;
             return Err(Error::Malformed("indexer hidden row".into()));
         }
-        let mut projected = self.project(hidden, GgmlBatch::Reference)?;
-        self.append(&mut projected, 0)
+        let mut projected = self.project(hidden, GgmlBatch::Reference, true)?;
+        Ok(self
+            .append(&mut projected, 0)?
+            .expect("requested QSA selection"))
     }
 
     // Only a suffix may need query scores. Do not read Q for a dense prefix.
-    pub(super) fn project(&mut self, hidden: &[f32], batch: GgmlBatch) -> Result<Projected> {
+    pub(super) fn project(
+        &mut self,
+        hidden: &[f32],
+        batch: GgmlBatch,
+        select: bool,
+    ) -> Result<Projected> {
         if self.failed {
             return Err(Error::State("failed indexer proposal".into()));
         }
@@ -214,9 +221,13 @@ impl IndexAttempt<'_> {
         if count > index.state.capacity - self.next {
             return Err(Error::Limit("indexer capacity".into()));
         }
-        let dense = (0..count)
-            .take_while(|&i| !index.groups.sparse(self.next + i + 1))
-            .count();
+        let dense = if select {
+            (0..count)
+                .take_while(|&i| !index.groups.sparse(self.next + i + 1))
+                .count()
+        } else {
+            count
+        };
         let rows = Rows {
             source: index.source(),
             cancelled: self.cancelled,
@@ -224,12 +235,14 @@ impl IndexAttempt<'_> {
         };
         let (keys, queries) = rows.with_input(hidden, width, |input| {
             let keys = input.project(&index.k)?;
-            let queries = if dense == count {
-                Vec::new()
+            let queries = if !select {
+                None
+            } else if dense == count {
+                Some(Vec::new())
             } else if dense == 0 {
-                input.project(&index.q)?
+                Some(input.project(&index.q)?)
             } else {
-                rows.project(&index.q, &hidden[dense * width..])?
+                Some(rows.project(&index.q, &hidden[dense * width..])?)
             };
             Ok((keys, queries))
         })?;
@@ -245,18 +258,20 @@ impl IndexAttempt<'_> {
         &mut self,
         projected: &mut Projected,
         row: usize,
-    ) -> Result<IndexSelection<'_>> {
+    ) -> Result<Option<IndexSelection<'_>>> {
         self.failed = true;
         check_cancelled(self.cancelled)?;
         let index = &mut *self.index;
         let k = index.k.rows();
         let q = index.q.rows();
         let key = &projected.keys[row * k..][..k];
-        let query = if row < projected.dense {
-            &mut [][..]
-        } else {
-            &mut projected.queries[(row - projected.dense) * q..][..q]
-        };
+        let query = projected.queries.as_mut().map(|queries| {
+            if row < projected.dense {
+                &mut [][..]
+            } else {
+                &mut queries[(row - projected.dense) * q..][..q]
+            }
+        });
         let selection = index.groups.append(self.next, key, query)?;
         check_cancelled(self.cancelled)?;
         self.next += 1;
@@ -328,8 +343,8 @@ impl Groups {
         &mut self,
         position: usize,
         key: &[f32],
-        query: &mut [f32],
-    ) -> Result<IndexSelection<'_>> {
+        query: Option<&mut [f32]>,
+    ) -> Result<Option<IndexSelection<'_>>> {
         let g = &self.shape;
         let visible = position + 1;
         let complete = visible / g.ratio;
@@ -355,13 +370,16 @@ impl Groups {
             g.prepare(pool, &self.key_gamma, visible - g.ratio)?;
             self.sum.fill(0.);
         }
+        let Some(query) = query else {
+            return Ok(None);
+        };
         if !self.sparse(visible) {
-            return Ok(IndexSelection {
+            return Ok(Some(IndexSelection {
                 groups: &[],
                 ratio: g.ratio,
                 tail: 0..visible,
                 tied: false,
-            });
+            }));
         }
         debug_assert_eq!(query.len(), g.width * g.heads);
         for head in query.chunks_exact_mut(g.width) {
@@ -385,12 +403,12 @@ impl Groups {
             }
         }
         let tied = top_k_mask(scores, g.limit, &mut self.order[..complete])?;
-        Ok(IndexSelection {
+        Ok(Some(IndexSelection {
             groups: &self.order[..g.limit],
             ratio: g.ratio,
             tail: complete * g.ratio..visible,
             tied,
-        })
+        }))
     }
 }
 

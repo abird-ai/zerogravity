@@ -259,12 +259,18 @@ impl<'m> TextSession<'m> {
             } else {
                 GgmlBatch::Reference
             };
-            let (count, last) = residuals.step_rows(logical, tiles, batch, |i, rows, input| {
-                match &mut layers[i] {
+            let (count, last) = residuals.step_rows(
+                logical,
+                tiles,
+                batch,
+                readout && remaining <= logical,
+                |i, rows, input, output| match &mut layers[i] {
                     Pending::Linear(gdn) => gdn.step(rows, c, input),
-                    Pending::Full(attention, index) => attention.step(rows, c, index, input),
-                }
-            })?;
+                    Pending::Full(attention, index) => {
+                        attention.step(rows, c, index, input, output)
+                    }
+                },
+            )?;
             remaining -= count;
             if remaining == 0 {
                 break last;
@@ -280,8 +286,8 @@ impl<'m> TextSession<'m> {
                 GgmlBatch::Reference
             },
         };
-        let logits = readout
-            .then(|| rows.project(&model.output, hidden))
+        let logits = hidden
+            .map(|hidden| rows.project(&model.output, hidden))
             .transpose()?;
         let history = residuals.validate()?;
         drop(residuals);

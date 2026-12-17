@@ -45,8 +45,13 @@ fn complete_groups_and_visible_tail_match_independent_masks() {
             k[32] = (j * 7 % 23) as f32 - 11.;
             k[65] = (j % 4 + 1) as f32;
             k[95] = (j * 5 % 31) as f32 - 15.;
+            // Finish a sparse group without scores, then resume the same selector.
+            if !tied && (2053..2056).contains(&j) {
+                assert!(groups.append(j, &k, None).unwrap().is_none());
+                continue;
+            }
             let mut query = if tied { [0.; 512] } else { q };
-            let mask = groups.append(j, &k, &mut query).unwrap();
+            let mask = groups.append(j, &k, Some(&mut query)).unwrap().unwrap();
             let n = j + 1;
             if n < 2052 {
                 if n >= 2047 {

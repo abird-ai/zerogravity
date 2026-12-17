@@ -80,44 +80,65 @@ impl Attention {
         c: &TextConfig,
         index: &mut IndexAttempt<'_>,
         input: &[f32],
+        output: bool,
     ) -> Result<Vec<f32>> {
         let source_identity = rows.source.source_identity();
         let query_heads = c.num_attention_heads as usize;
         let kv_heads = c.num_key_value_heads as usize;
         let head_width = c.head_dim as usize;
         let (rotate, theta_scale) = c.rotary();
-        let mut projected = index.project(input, rows.batch)?;
+        // The state-only path does not pass through RopeKvRegion::validate.
+        if !(output || 0.0 < theta_scale && theta_scale <= 1.0) {
+            return Err(Error::Malformed("invalid source RoPE scale".into()));
+        }
+        let mut projected = index.project(input, rows.batch, output)?;
         let (q, k, v) = rows.with_input(input, c.hidden_size as usize, |hidden| {
             Ok((
-                hidden.project(&self.q)?,
+                output.then(|| hidden.project(&self.q)).transpose()?,
                 hidden.project(&self.k)?,
                 hidden.project(&self.v)?,
             ))
         })?;
-        let mut attended = Vec::with_capacity(q.len() / 2);
-        for (i, ((q, k), v)) in q
-            .chunks_exact(self.q.rows())
-            .zip(k.chunks_exact(self.k.rows()))
+        let mut attended = Vec::with_capacity(q.as_ref().map_or(0, |q| q.len() / 2));
+        let norm =
+            |x: &[f32], w: &[f32], n| crate::source_grouped_rms_normalize(x, w, n, c.rms_norm_eps);
+        for (i, (k, v)) in k
+            .chunks_exact(self.k.rows())
             .zip(v.chunks_exact(self.v.rows()))
             .enumerate()
         {
             let selection = index.append(&mut projected, i)?;
-            let (query, gate) = crate::split_interleaved_query_gate(q, query_heads, head_width)?;
-            let norm = |x: &[f32], w: &[f32], n| {
-                crate::source_grouped_rms_normalize(x, w, n, c.rms_norm_eps)
+            let mut key = norm(k, &self.k_norm, kv_heads)?;
+            let position = self.keys.len();
+            let Some(q) = &q else {
+                // K and V persist even when no later layer consumes this row.
+                if position > i32::MAX as usize {
+                    return Err(Error::Malformed("invalid source RoPE position".into()));
+                }
+                for head in key.chunks_exact_mut(head_width) {
+                    crate::source_rope_head(head, position, rotate, theta_scale);
+                }
+                super::super::residual::finite(&key)?;
+                super::super::residual::finite(v)?;
+                self.keys.push(key.into());
+                self.values.push(Arc::from(v));
+                continue;
             };
+            let selection = selection.expect("requested QSA selection");
+            let q = &q[i * self.q.rows()..][..self.q.rows()];
+            let (query, gate) = crate::split_interleaved_query_gate(q, query_heads, head_width)?;
             let kv = crate::source_rope_kv(RopeKvRegion {
                 source_identity,
                 operation: "attn_rope",
                 query: &norm(&query, &self.q_norm, query_heads)?,
-                key: &norm(k, &self.k_norm, kv_heads)?,
+                key: &key,
                 value: v,
                 query_heads,
                 kv_heads,
                 head_width,
                 rotate,
                 theta_scale,
-                position: self.keys.len(),
+                position,
             })?;
             self.keys.push(kv.key.into());
             self.values.push(kv.value.into());
@@ -190,6 +211,10 @@ impl Attention {
             }
             attended.extend_from_slice(&output);
         }
-        rows.project(&self.output, &attended)
+        if output {
+            rows.project(&self.output, &attended)
+        } else {
+            Ok(attended)
+        }
     }
 }
