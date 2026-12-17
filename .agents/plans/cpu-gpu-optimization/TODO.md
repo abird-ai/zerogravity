@@ -232,9 +232,12 @@ arithmetic, admitted buffers, queue and completion ownership.
   [Q8 streamed CPU](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-text-composition)
   uses its own 64 GiB cache and 512 KiB chunk setting. The
   [private SDK](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-private-sdk) passed through stop.
+  [Q8 sparse CPU](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-sparse-prefill-and-retry)
+  matched through 2,090. [Q8 retained readout](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-retained-readout)
+  matched streaming at 3.25 GiB but refused session admission at 3 GiB.
 - [ ] **Qwen4 performance and device execution.** Reuse the checked CPU
-  scopes above; Q8 sparse, internal state parity and readout retention
-  remain unqualified. Derive geometry, never alias Flash-Next:
+  scopes above; Q8 internal state parity remains unqualified. Derive
+  geometry, never alias Flash-Next:
   40 layers (30 GDN, 10 sparse attention), 256 routed experts, top 8 plus
   shared expert. Account separately for the learned bigram/trigram table
   and optional MTP weights; 3B active is not the memory footprint.

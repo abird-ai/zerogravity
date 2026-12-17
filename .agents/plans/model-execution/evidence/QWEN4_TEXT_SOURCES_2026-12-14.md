@@ -164,8 +164,27 @@ used 512 KiB authentication chunks and a 3 GiB host budget.
   streamed, decoded and terminal text agreed, with Paris after `</think>`.
   Natural stop, 119 roots, 145 consumed IDs. Shutdown drained the final
   admitted request; receipt drop restored the 59,615-byte baseline.
-- Reused the independent replay above. No new logit comparison, retained
-  Q8 readout, general chat or public registration.
+- Reused the independent replay above. This SDK check used streaming, not
+  retained output weights. No general chat or public registration.
+
+### X2 Q8 retained readout
+
+17 Dec · Same Q8 pair and 27-ID France frame, isolated X2 CPU, four
+threads, 512 KiB authentication chunks, one 256-slot GGML session.
+Reused the shared authenticated projection tiles; no code or default change.
+
+- At 3 GiB, streaming reached stop, and a 2,048-slot state preflight passed.
+  Retaining the output added 608,250,536 reserved bytes. With 140,802,651
+  bytes available, state admission refused both 2,048 and 256 slots
+  (220,145,800 and 143,304,840 bytes required). Zero reservations after drop.
+- Retained-only retry at a 3.25 GiB diagnostic ceiling reserved
+  3,242,852,061 bytes at session admission, not peak memory. The streamed
+  result was not rerun. All **119 decisions, 29,550,080 FP32 logits and
+  534 output bytes** matched bit-for-bit through stop 248046, frontier 145.
+  Source and session ownership released; host reservations returned to zero.
+- Logical feedback reads (`rchar`) fell from 690.42 to 626.57 GB (9.2%)
+  in one serial pair. Page cache was uncontrolled; no SSD, latency or
+  serving claim. Streaming remains the default; no new Haswell comparison.
 
 ### X2 Q4 text composition
 

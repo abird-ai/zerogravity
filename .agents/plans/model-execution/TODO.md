@@ -83,11 +83,15 @@ recurrence and device holds remain in force.
   On X2, 2,083 journal IDs and eight decisions matched Haswell through
   frontier 2,090. Prepared-tail cancellation, feedback retry and release
   passed. No internal state-byte equivalence claim.
+- [x] [Qwen4 Q8 retained CPU readout](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-retained-readout).
+  A 256-slot session refused at 3 GiB with retained weights. At a 3.25 GiB
+  diagnostic ceiling all 119 readouts matched streaming through stop;
+  both scopes released their reservations. No default change.
 - [ ] **Qwen4 beyond private CPU generation.** Assess product eligibility:
   framing and tokenizer coverage, output quality, context and concurrent
-  fit, cancellation and delivery. Q8 internal state equivalence and
-  retained output weights remain unqualified. Qualify GPU execution
-  separately when authorized. Keep public `run` and `serve` off.
+  fit, cancellation and delivery. Q8 internal state equivalence remains
+  unqualified. Qualify GPU execution separately when authorized. Keep
+  public `run` and `serve` off.
   Defer Flash-Next; derive its own roles and geometry rather than aliasing
   Qwen4. See [device and model follow-ups](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).
 

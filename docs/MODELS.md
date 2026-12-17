@@ -123,8 +123,10 @@ and every output byte. Q4 and Q8 produced different continuations.
 - **Q8:** the per-layer embedding uses Q8_0. With
   [512 KiB authentication chunks][extent], the streamed path matched
   Haswell on [2,083-token sparse prefill and seven feedback steps][sparse-q8].
-  Tail cancellation and feedback retry passed. Internal state-byte
-  equivalence and retained output weights remain unqualified.
+  Tail cancellation and feedback retry passed. [Retained output weights][retain-q8]
+  matched streaming through stop at 3.25 GiB; the 256-slot session was
+  refused at 3 GiB with retention. Internal state-byte equivalence
+  remains unqualified.
 - **Private SDK:** [Q4 with retained output weights][retain-q4] and
   [streamed Q8][sdk-q8] both passed pressure refusal, cancellation,
   retry, shutdown and release under a 3 GiB host budget. The
@@ -327,6 +329,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [resume-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#resumable-prompt-ingestion
 [sparse-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation
 [sparse-q8]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-sparse-prefill-and-retry
+[retain-q8]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-retained-readout
 [scaled]: ../.agents/plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md
 [grids]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md
 [q5]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_Q5_2026-12-14.md
