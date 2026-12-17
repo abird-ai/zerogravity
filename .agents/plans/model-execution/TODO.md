@@ -79,11 +79,15 @@ recurrence and device holds remain in force.
   **GPU** GGUF at 512 tokens including output pending upper-bound prompts,
   more sources and independent quality checks. HIP diagnostic buffers up to
   4,096 are not prompt coverage. Qualify ROCm and CUDA separately.
+- [x] [Qwen4 Q8 sparse CPU prefill and retry](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-sparse-prefill-and-retry).
+  On X2, 2,083 journal IDs and eight decisions matched Haswell through
+  frontier 2,090. Prepared-tail cancellation, feedback retry and release
+  passed. No internal state-byte equivalence claim.
 - [ ] **Qwen4 beyond private CPU generation.** Assess product eligibility:
   framing and tokenizer coverage, output quality, context and concurrent
-  fit, cancellation and delivery. Q4 sparse checks do not cover Q8 sparse
-  execution, internal state equivalence or readout retention. Qualify GPU
-  execution separately when authorized. Keep public `run` and `serve` off.
+  fit, cancellation and delivery. Q8 internal state equivalence and
+  retained output weights remain unqualified. Qualify GPU execution
+  separately when authorized. Keep public `run` and `serve` off.
   Defer Flash-Next; derive its own roles and geometry rather than aliasing
   Qwen4. See [device and model follow-ups](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).
 

@@ -124,7 +124,31 @@ bytes. Verified two published manifests, empty staging and unchanged
 - Single diagnostic through stop: Haswell 64.85 s, Rust 385.54 s.
   Setup excluded, intervening logit writes included; different source
   access and uncontrolled page cache. No matched serving or vLLM claim.
-  No Q8 sparse, internal state parity or product claim.
+  This prompt did not test sparse execution, internal state parity or
+  product eligibility.
+
+### X2 Q8 sparse prefill and retry
+
+17 Dec · Same [Q8 pair and original text assets](#x2-q8-snapshots),
+[X2 journal](#multi-batch-sparse-continuation) and private-network CPU.
+Four threads, 2,304 slots, GGML logical batches of 512, F32 KV and no
+flash or repack in callback-free llama.cpp 1.1.1 Haswell. Streamed Rust
+used 512 KiB authentication chunks and a 3 GiB host budget.
+
+- Both tokenizers emitted the same first 2,083 IDs. Rust committed four
+  512-token batches without readout, then 35 tokens across the 2,052-token
+  sparse cutoff. The terminal readout and seven independent greedy
+  feedback steps matched Haswell: **1,986,560 FP32 logits bit-identical**
+  through frontier 2,090, final selection 460 at the decision cap.
+- Cancelling a prepared sparse tail with a changed input preserved the
+  2,048-token binding and per-class reservations. The actual tail and
+  continuation then matched Haswell. Dropping the first feedback attempt
+  preserved its prior frontier; retry reproduced its full readout bitwise.
+- Rust held 2,727,826,665 bytes at session admission, not peak memory.
+  Source and state owners dropped; host reservations returned to zero.
+  An initial probe assertion confused the token budget with the group
+  count; corrected only the probe and reused the completed Haswell arm.
+  No state-byte, snapshot restore, retained readout, performance or GPU claim.
 
 ### X2 Q8 private SDK
 
