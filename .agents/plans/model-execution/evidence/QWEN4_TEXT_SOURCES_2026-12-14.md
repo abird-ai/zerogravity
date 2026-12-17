@@ -210,6 +210,21 @@ used 512 KiB authentication chunks and a 3 GiB host budget.
   This is one concurrent fit/answer check, not peak usage, interactive
   readiness, broad quality, or matched comparator performance.
 
+### Private answer-only Q8
+
+- `scheduled_answer_only_conversation`, X2 isolated release CPU: reused
+  the approved [native conversation](#native-q8-conversation), streamed
+  Q8 and 3 GiB. The stream and terminal both yielded exactly `Paris.`
+  instead of the full 119-byte diagnostic. The same 57 prompt IDs and
+  28 completion IDs reached natural stop. The concurrent raw request
+  stayed unchanged and shutdown released reservations to baseline.
+- The shared presenter tests exercise exact control ID selection (not
+  its spelling), UTF-8, backpressure and fail-closed output. Completion
+  count includes hidden IDs; reasoning usage is not yet carried on the
+  wire. No stored replay, public route or new comparator measurement.
+- All 13 isolated workspace phases passed on L5: 11 before interruption,
+  then `portable-release` and `tooling` resumed on unchanged implementation.
+
 ### X2 Q8 retained readout
 
 17 Dec · Baseline before [compact retention](#x2-q8-compact-retained-readout).

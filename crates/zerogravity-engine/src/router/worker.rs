@@ -143,6 +143,20 @@ impl<A: Executor> Active<A> {
                 "request exceeds bounded model context",
             ));
         }
+        let close = tokenizer.reasoning_close(&request.input);
+        let output = GeneratedText::new(
+            tokenizer,
+            events.clone(),
+            request.stream,
+            request.max_tokens,
+            prompt.len(),
+        )
+        .observed_charged(
+            metrics.metrics,
+            model.model().vocabulary_size(),
+            metrics._charges,
+        )
+        .with_reasoning_close(close)?;
         let (mut state, source_lease) = A::open(&model, &request.model, &cancelled, host)?;
         let cursor = if idle {
             A::restore_idle_prefix(&model, &mut state, &prompt, prefix_sharing, &cancelled)?
@@ -158,19 +172,7 @@ impl<A: Executor> Active<A> {
             prefix_sharing,
             config.policy,
         );
-        let output = GeneratedText::new(
-            tokenizer,
-            events.clone(),
-            request.stream,
-            request.max_tokens,
-            prompt.len(),
-        )
-        .with_cached_prefix(cursor)
-        .observed_charged(
-            metrics.metrics,
-            model.model().vocabulary_size(),
-            metrics._charges,
-        );
+        let output = output.with_cached_prefix(cursor);
         drop(lease);
         let active = stats.enter();
         Ok(Self {

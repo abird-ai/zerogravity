@@ -326,9 +326,17 @@ pub enum Presentation {
     Finished,
 }
 
+#[derive(Clone, Copy)]
+enum OutputSelection {
+    All,
+    AwaitClose(u32),
+    AnswerAfter(usize),
+}
+
 pub struct GeneratedText {
     tokenizer: Arc<dyn TextTokenizer>,
     events: mpsc::SyncSender<ResponseEvent>,
+    selection: OutputSelection,
     max_tokens: usize,
     prompt_tokens: usize,
     cached_prompt_tokens: usize,
@@ -377,6 +385,7 @@ impl GeneratedText {
         Self {
             tokenizer,
             events,
+            selection: OutputSelection::All,
             stream,
             max_tokens,
             prompt_tokens,
@@ -415,6 +424,27 @@ impl GeneratedText {
         self._metrics_charge = charge;
         self
     }
+    pub(super) fn with_reasoning_close(mut self, close: Option<u32>) -> Result<Self, ServiceError> {
+        if let Some(close) = close {
+            if self.token_metrics.is_some() {
+                return Err(ServiceError::new(
+                    400,
+                    "unsupported_reasoning_observations",
+                    "token observations are not available for answer-only presentation",
+                ));
+            }
+            if self.tokenizer.is_stop(close) {
+                return Err(ServiceError::new(
+                    500,
+                    "invalid_reasoning_boundary",
+                    "reasoning boundary conflicts with a stop token",
+                ));
+            }
+            self.selection = OutputSelection::AwaitClose(close);
+        }
+        Ok(self)
+    }
+
     /// Sequential policy: bounded output refusal terminates this presenter.
     #[cfg(test)]
     pub(crate) fn accept(&mut self, id: u32) -> Result<bool, ServiceError> {
@@ -442,6 +472,13 @@ impl GeneratedText {
 
     pub fn generated_token_count(&self) -> usize {
         self.generated.len()
+    }
+    pub fn reasoning_token_count(&self) -> usize {
+        match self.selection {
+            OutputSelection::All => 0,
+            OutputSelection::AwaitClose(_) => self.generated.len(),
+            OutputSelection::AnswerAfter(count) => count,
+        }
     }
     pub(super) fn generated_tokens(&self) -> &[u32] {
         &self.generated
@@ -495,6 +532,13 @@ impl GeneratedText {
             )));
         }
         let stop = self.tokenizer.is_stop(id);
+        if stop && matches!(self.selection, OutputSelection::AwaitClose(_)) {
+            return Err(self.fail(ServiceError::new(
+                500,
+                "unclosed_reasoning",
+                "model stopped before its reasoning boundary",
+            )));
+        }
         let mut token = (self.token_metrics.is_some() && !stop).then_some(TokenObservation {
             index: self.generated.len(),
             id,
@@ -506,12 +550,20 @@ impl GeneratedText {
             Some("stop")
         } else {
             self.generated.push(id);
+            if matches!(self.selection, OutputSelection::AwaitClose(close) if id == close) {
+                self.selection = OutputSelection::AnswerAfter(self.generated.len());
+            }
             (self.generated.len() >= self.max_tokens).then_some("length")
         };
         if self.stream || reason.is_some() {
-            let decoded = match self.tokenizer.decode(&self.generated, true) {
-                Ok(decoded) => decoded,
-                Err(error) => return Err(self.fail(ServiceError::inference(error))),
+            let visible = &self.generated[self.reasoning_token_count()..];
+            let decoded = if visible.is_empty() && !matches!(self.selection, OutputSelection::All) {
+                String::new()
+            } else {
+                match self.tokenizer.decode(visible, true) {
+                    Ok(decoded) => decoded,
+                    Err(error) => return Err(self.fail(ServiceError::inference(error))),
+                }
             };
             if self.stream {
                 if !decoded.starts_with(&self.emitted) {
@@ -2191,6 +2243,7 @@ mod tests {
                     3 => bytes.push(b'B'),
                     4 if self.byte_level => bytes.push(0xc3),
                     5 if self.byte_level => bytes.push(0xa9),
+                    8 => bytes.extend_from_slice(b"</think>"),
                     _ => return Err(crate::Error::State("test token".into())),
                 }
             }
@@ -2233,6 +2286,73 @@ mod tests {
             }
             _ => panic!("expected one terminal event"),
         }
+    }
+
+    #[test]
+    fn answer_projection_uses_the_control_id_and_preserves_backpressure() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        assert!(
+            sender
+                .try_send(ResponseEvent::Text("occupied".into()))
+                .is_ok()
+        );
+        let mut output = GeneratedText::new(output_tokenizer(true), sender, true, 8, 7)
+            .with_reasoning_close(Some(7))
+            .unwrap();
+        // Ordinary text may spell the marker. An incomplete reasoning byte
+        // must never join the answer's independently decoded UTF-8.
+        for id in [8, 4, 7, 4] {
+            assert_eq!(output.present(id).unwrap(), Presentation::Ready);
+        }
+        assert_eq!(output.reasoning_token_count(), 3);
+        assert_eq!(output.present(5).unwrap(), Presentation::Blocked);
+        assert_eq!(output.present(2).unwrap_err().code, "output_pending");
+        assert_eq!(text(receiver.recv().unwrap()), "occupied");
+        assert_eq!(output.resume().unwrap(), Presentation::Ready);
+        assert_eq!(text(receiver.recv().unwrap()), "é");
+        assert_eq!(output.present(1).unwrap(), Presentation::Finished);
+        done(receiver.recv().unwrap(), "é", 5, "stop");
+        assert!(receiver.try_recv().is_err());
+        assert_eq!(output.generated_tokens(), [8, 4, 7, 4, 5]);
+    }
+
+    #[test]
+    fn answer_projection_never_falls_back_to_unclosed_reasoning() {
+        for terminal in [6, 3] {
+            let (sender, receiver) = mpsc::sync_channel(1);
+            let mut output = GeneratedText::new(output_tokenizer(false), sender, false, 2, 7)
+                .with_reasoning_close(Some(7))
+                .unwrap();
+            assert_eq!(output.present(2).unwrap(), Presentation::Ready);
+            let result = output.present(terminal);
+            if terminal == 6 {
+                assert_eq!(result.unwrap_err().code, "unclosed_reasoning");
+                assert!(
+                    matches!(receiver.recv().unwrap(), ResponseEvent::Error(error) if error.code == "unclosed_reasoning")
+                );
+            } else {
+                assert_eq!(result.unwrap(), Presentation::Finished);
+                done(receiver.recv().unwrap(), "", 2, "length");
+            }
+            assert_eq!(
+                output.reasoning_token_count(),
+                output.generated_token_count()
+            );
+            assert!(receiver.try_recv().is_err());
+        }
+        let (sender, _receiver) = mpsc::sync_channel(1);
+        let observed = GeneratedText::new(output_tokenizer(false), sender, true, 2, 7)
+            .observed(
+                Some(TokenMetricsRequest {
+                    started: Instant::now(),
+                    wire_request_id: None,
+                }),
+                9,
+            )
+            .with_reasoning_close(Some(7));
+        assert!(
+            matches!(observed, Err(error) if error.code == "unsupported_reasoning_observations")
+        );
     }
 
     #[test]

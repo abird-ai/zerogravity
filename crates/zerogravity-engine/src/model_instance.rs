@@ -23,6 +23,11 @@ pub trait TextTokenizer: Send + Sync {
     fn is_stop(&self, id: u32) -> bool {
         id == self.eos()
     }
+    /// Opt in only for a selected prompt protocol that starts in reasoning.
+    /// The ID must be a native control token, not a decoded string match.
+    fn reasoning_close(&self, _input: &zerogravity_core::task::TextInput) -> Option<u32> {
+        None
+    }
     fn decode(&self, tokens: &[u32], skip_special: bool) -> Result<String>;
     fn prompt_tokens(&self, input: &str, chat: bool) -> Result<Vec<u32>>;
     fn prompt_token_bound(&self, input_bytes: usize, chat: bool) -> usize;

@@ -9,7 +9,11 @@ use zerogravity_engine::{
 
 type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-pub(super) fn load_q8(alias: &str, config: TextConfig) -> TestResult<(Runtime, ServingHost, u64)> {
+pub(super) fn load_q8(
+    alias: &str,
+    config: TextConfig,
+    answer_only_chat: bool,
+) -> TestResult<(Runtime, ServingHost, u64)> {
     let host = ServingHost::new(config.host_mib)?;
     crate::cpu::runtime::admit_global_rayon(&host.transfer_admission(alias, "global-rayon")?)?;
     let baseline = host.budget_snapshot().unwrap().reserved_bytes;
@@ -31,7 +35,8 @@ pub(super) fn load_q8(alias: &str, config: TextConfig) -> TestResult<(Runtime, S
         512 << 10,
         LoadOptions {
             text: config,
-            retain_readout: false,
+            answer_only_chat,
+            ..Default::default()
         },
         &AtomicBool::new(false),
     )?;
@@ -49,7 +54,7 @@ fn concurrent_populated_conversations() -> TestResult {
         ..Default::default()
     };
     let alias = "native-q8";
-    let (runtime, host, baseline) = load_q8(alias, config)?;
+    let (runtime, host, baseline) = load_q8(alias, config, false)?;
     let corpus = include_str!("../../../../../../tools/serve-workloads/engineering.md");
     let paragraphs: Vec<_> = corpus.split("\n\n").collect();
     let cases = [

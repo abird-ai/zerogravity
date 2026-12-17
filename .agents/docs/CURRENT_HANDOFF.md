@@ -605,7 +605,10 @@ accepted CPU sweeps without a relevant change.
 13. [Concurrent Q8 at 2K](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#concurrent-2k-q8-conversations):
     two occupied histories fit under 3 GiB with correct answers, natural
     stops and release. ~34 min to first token is not interactive readiness.
-    Next: private answer-only presentation, broader quality and latency.
+14. [Private Q8 answer projection](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-answer-only-q8):
+    stream and terminal expose only the answer and keep the original
+    completion count. Next: typed reasoning usage and stored replay;
+    broader quality and latency remain open. Public routes stay off.
 
 ### Dynamic FP8 CPU
 

@@ -40,6 +40,7 @@ type Service<T> = std::result::Result<T, ServiceError>;
 
 struct Tokens {
     native: Arc<Native>,
+    answer_only_chat: bool,
     _lease: GlobalResourceLease,
 }
 
@@ -57,6 +58,9 @@ impl TextTokenizer for Tokens {
     }
     fn is_stop(&self, id: u32) -> bool {
         self.native.is_stop(id)
+    }
+    fn reasoning_close(&self, input: &TextInput) -> Option<u32> {
+        (self.answer_only_chat && input.is_chat()).then(|| self.native.reasoning_close())
     }
     fn prompt_token_bound(&self, bytes: usize, chat: bool) -> usize {
         Native::prompt_token_bound(bytes, chat).unwrap_or(usize::MAX)
@@ -230,6 +234,7 @@ fn check_cancelled(cancelled: &AtomicBool) -> Service<()> {
 pub(crate) struct LoadOptions {
     pub text: TextConfig,
     pub retain_readout: bool,
+    pub answer_only_chat: bool,
 }
 
 /// The runtime owns the load slot through source IO, worker startup and
@@ -310,6 +315,7 @@ impl Prepared {
         native.model().check_session_capacity(config.max_context)?;
         let tokens = Arc::new(Tokens {
             native: Arc::new(native),
+            answer_only_chat: options.answer_only_chat,
             _lease: lease,
         });
         Ok(Self {
@@ -392,6 +398,7 @@ fn scheduled_native_generation() -> std::result::Result<(), Box<dyn std::error::
             LoadOptions {
                 text: config,
                 retain_readout: true,
+                ..Default::default()
             },
             &cancel,
         )
@@ -582,6 +589,19 @@ fn scheduled_native_generation() -> std::result::Result<(), Box<dyn std::error::
 #[test]
 #[ignore = "requires the approved Qwen4 Q8 and original text snapshots"]
 fn scheduled_native_conversation() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    check_scheduled_conversation(false)
+}
+
+#[test]
+#[ignore = "requires the approved Qwen4 Q8 and original text snapshots"]
+fn scheduled_answer_only_conversation() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    check_scheduled_conversation(true)
+}
+
+#[cfg(test)]
+fn check_scheduled_conversation(
+    answer_only_chat: bool,
+) -> std::result::Result<(), Box<dyn std::error::Error>> {
     use crate::{run::ResponseEvent, runtime::text::SemanticRequest};
     use std::time::Duration;
     use zerogravity_core::task::{ChatMessage, ChatRole::*};
@@ -594,7 +614,7 @@ fn scheduled_native_conversation() -> std::result::Result<(), Box<dyn std::error
         ..Default::default()
     };
     let alias = "native-q8";
-    let (runtime, host, baseline) = tests::load_q8(alias, config)?;
+    let (runtime, host, baseline) = tests::load_q8(alias, config, answer_only_chat)?;
     let reserved = || host.budget_snapshot().unwrap().reserved_bytes;
     let turn = |role, text: &str| ChatMessage {
         role,
@@ -654,17 +674,9 @@ fn scheduled_native_conversation() -> std::result::Result<(), Box<dyn std::error
     );
 
     let chat = submit(input, config.max_output, true)?;
-    let deadline = Duration::from_secs(180);
-    let ResponseEvent::Text(mut streamed) = chat
-        .events
-        .recv_timeout(deadline)
-        .expect("first conversation event")
-    else {
-        panic!("expected first conversation delta");
-    };
-    // A separate raw session uses the same worker and weights while the chat
-    // is still streaming; it must keep its own prefix and feedback.
+    // The same model instance must keep raw output unchanged.
     let raw = submit(TextInput::Raw("The capital of France is".into()), 1, false)?;
+    let deadline = Duration::from_secs(240);
     match raw
         .events
         .recv_timeout(deadline)
@@ -682,6 +694,7 @@ fn scheduled_native_conversation() -> std::result::Result<(), Box<dyn std::error
         ResponseEvent::Error(error) => return Err(error.into()),
         _ => panic!("expected independent raw terminal"),
     }
+    let mut streamed = String::new();
     loop {
         match chat
             .events
@@ -700,16 +713,18 @@ fn scheduled_native_conversation() -> std::result::Result<(), Box<dyn std::error
                     (output.as_str(), prompt_tokens),
                     (streamed.as_str(), expected.len())
                 );
-                assert_eq!(
-                    output,
+                let expected_output = if answer_only_chat {
+                    "Paris."
+                } else {
                     concat!(
                         "The user asked for a country in Europe, I said France. Now they ask ",
                         "for its capital. Brief answer: Paris.</think>Paris.",
                     )
-                );
+                };
+                assert_eq!(output, expected_output);
                 assert_eq!(completion_tokens, 28);
                 eprintln!(
-                    "Conversation: {prompt_tokens} prompt IDs, {completion_tokens} visible IDs, {} matched bytes, natural stop",
+                    "Conversation: answer_only={answer_only_chat}, {prompt_tokens} prompt IDs, {completion_tokens} completion IDs, {} matched bytes, natural stop",
                     output.len()
                 );
                 break;

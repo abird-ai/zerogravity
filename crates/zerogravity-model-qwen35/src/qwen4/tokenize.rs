@@ -247,6 +247,11 @@ impl NativeTokenizer<'_> {
         id == self.end || id == self.text_eos
     }
 
+    /// Closes the reasoning span opened by the native high-effort chat frame.
+    pub fn reasoning_close(&self) -> u32 {
+        self.think_end
+    }
+
     // Merge the lowest-ranked adjacent byte pair, leftmost on ties.
     // A merged range invalidates old heap entries for both endpoints.
     fn piece(&self, data: &[u8], ids: &mut Vec<u32>, cancelled: &AtomicBool) -> Result<()> {

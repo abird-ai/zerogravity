@@ -1431,18 +1431,22 @@ not all backends or MCP. Optional tiering follows the resident path.
 - [ ] Independent qualified model/media expansion remains in owning
   queues; do not block ordinary supported text serving benchmarks on
   unauthorized acquisition or unimplemented capabilities.
-- [ ] **Qwen4 chat presentation before public routing.** Public chat text,
-  stored items and replay contain only the answer by default. The model
-  declares its source-bound reasoning-close ID for framed chat; the shared
-  presenter separates already-committed IDs before UTF-8 decoding. Do not
-  scan decoded text for `</think>`, strip generic raw completions, or add
-  another HTTP parser. Count IDs through the close as reasoning within
-  completion usage; EOS is not a completion ID. At cap without a close,
-  all generated IDs are reasoning: report length/incomplete with no answer.
-  EOS before the required close fails explicitly. Do not expose reasoning in logs,
-  synthesize an answer or imply reasoning controls/typed history support.
-  Qualify stream/terminal/replay and usage together before enabling routes.
-  Keep the private raw output diagnostic unchanged.
+- [x] **Private Qwen4 answer projection.** Framed chat opts into the
+  source-bound close ID. The shared presenter decodes only the committed
+  suffix after the close, without changing feedback or total completion
+  count. At cap before close, return empty text with a length finish;
+  early EOS fails explicitly. Raw chat diagnostics and raw completions
+  stay unchanged. Answer-only requests refuse token observations.
+  [Real Q8 check](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-answer-only-q8)
+  and focused presenter tests passed.
+- [ ] **Qwen4 usage and replay before public routing.** Carry the count
+  through the native close as reasoning within completion usage (EOS is
+  excluded). Qualify answer-only text and accurate usage in streaming,
+  terminal, stored items and replay; cap without a close stays incomplete
+  with all generated IDs counted as reasoning. Do not scan decoded
+  `</think>` strings, expose private IDs, add an HTTP parser, synthesize
+  an answer, or imply reasoning controls or typed history support.
+  Keep public `run` and `serve` disabled.
 
 ### P3A — canonical original-source serving readiness — 27 Nov
 
