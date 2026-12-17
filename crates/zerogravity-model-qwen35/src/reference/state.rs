@@ -20,6 +20,7 @@ use zerogravity_core::state::{
 };
 use zerogravity_cpu::source::greedy::{Bf16GreedyHead, GreedyWinner};
 
+mod mtp;
 mod verification;
 pub use verification::{GreedyReadout, PreparedGreedy};
 
@@ -307,10 +308,17 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             .filter(|&&k| k == LayerKind::LinearAttention)
             .count() as u64;
         let full = layers.len() as u64 - linear;
-        let sizes = self
+        let mut sizes = self
             .math
             .config()
             .state_bytes_for_layers(frontier, linear, full)?;
+        let mtp = layer.is_none() && self.math.mtp_enabled();
+        if mtp {
+            sizes.kv = sizes
+                .kv
+                .checked_add(self.mtp_bytes(frontier)?)
+                .ok_or_else(|| Error::Limit("original Qwen total KV extent".into()))?;
+        }
         let total = sizes.total()?;
         if total > MAX_AGGREGATE_STATE_BYTES {
             return Err(Error::Limit(
@@ -319,7 +327,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         }
         // Each layer of a given kind has the same source geometry.
         if sizes.convolution.max(sizes.recurrent) > linear * MAX_DOMAIN_BYTES as u64
-            || sizes.kv > full * MAX_DOMAIN_BYTES as u64
+            || sizes.kv > (full + u64::from(mtp)) * MAX_DOMAIN_BYTES as u64
         {
             return Err(Error::Limit(
                 "original Qwen diagnostic domain budget".into(),
@@ -411,6 +419,10 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                     .map(|slot| named(slot, self.math.dtype())),
             );
         }
+        if self.math.mtp_enabled() {
+            self.require_mtp()?;
+            domains.push((mtp::MTP_DOMAIN.0.into(), mtp::MTP_DOMAIN.1));
+        }
         self.coordinator(epoch, domains)
     }
 
@@ -443,6 +455,20 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                     .checked_add(1)
                     .ok_or_else(|| Error::Limit("original model state domain count".into()))?;
             }
+        }
+        if self.math.mtp_enabled() {
+            self.require_mtp()?;
+            if coordinator
+                .root()
+                .domains
+                .get(mtp::MTP_DOMAIN.0)
+                .is_none_or(|entry| entry.schema != mtp::MTP_DOMAIN.1)
+            {
+                return Err(Error::State(
+                    "missing/mismatched original Qwen MTP domain".into(),
+                ));
+            }
+            expected += 1;
         }
         if expected != coordinator.root().domains.len() {
             return Err(Error::State(
@@ -779,7 +805,9 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         let mut domains = Vec::with_capacity(root.domains.len());
         let last =
             crate::run_layer_sequence(&geometry.layers, embedded, |layer, _kind, mut residual| {
-                let state_only = !readout.has_readout() && layer + 1 == geometry.layers.len();
+                let state_only = !readout.has_readout()
+                    && layer + 1 == geometry.layers.len()
+                    && !self.math.mtp_enabled();
                 // At Standard the BF16 window did not benefit in the matched run.
                 let keep_output =
                     !state_only || self.math.dtype() != Precision::DynamicFp8Diagnostic;
@@ -822,6 +850,13 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                 }
                 Ok(result)
             })?;
+        if self.math.mtp_enabled() {
+            let proposed = self.advance_mtp(root, next_frontier, tokens, &last)?;
+            remaining = remaining
+                .checked_sub(proposed.bytes.len() as u64)
+                .ok_or_else(|| Error::State("Qwen MTP state larger than planned".into()))?;
+            domains.push(proposed);
+        }
         if domains.len() != root.domains.len() || remaining != 0 {
             return Err(Error::State(
                 "incomplete original Qwen full-model state proposal".into(),

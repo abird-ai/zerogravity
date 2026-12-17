@@ -157,12 +157,27 @@ below remains open. Existing public eligibility is unchanged.
   at 3 GiB in the comparison only. All four final real-source release cases
   and 13 isolated workspace phases passed. Runtime limits and ordinary
   routes are unchanged; no physical GPU run.
-- [ ] Qualify native K=1 MTP on the already approved original indexed 0.8B:
-  one trained MTP layer, no dedicated embeddings. Validate roles, hidden tap,
-  positions and private draft state against the source before comparing
-  matched delivered work against lookup and K=0. No new asset required for
-  this scope. Keep other sources/external drafts gated. Test seeded replay
-  independently of distribution correction. No unqualified public selector.
+- [x] **Private K=1 MTP on original indexed BF16 0.8B.** Bind the trained
+  block and shared embeddings/head on the same verified source. Use the
+  normalized target tap at position i and actual input i+1 (vLLM
+  `qwen3_5_mtp.py` and `llm_base_proposer.py` alignment). The tap and MTP
+  KV commit with the target; K/V-only advance for known inputs. No rejected
+  row survives correction. Matched scalar MTP across all 43 domains and
+  ordinary K=0 across all target logits and 42 domains; pressure, cancellation,
+  exact continuation and release passed. No independent trained-head
+  numerical parity claim.
+  Two 24-decision runs per context, Off/suffix/MTP decode: 4.497/4.971/6.832 s
+  at 1,025 IDs (MTP accepted 7/17 per run), 5.285/5.558/4.741 s at 2,063 IDs
+  (11/13). Suffix accepted none. MTP decode took 52% longer at 1K and 10.3%
+  less time at 2K; the 2K prefill was 101.434 s Off vs 108.934 s MTP, so the
+  complete 24-decision request still lost. The initial 2 GiB comparison
+  refused co-retained 2K arms; the comparison-only 3 GiB retry passed.
+  All four final real-source release cases and 13 isolated workspace phases
+  passed. Keep the proposer and shared operators private; K=0 stays default.
+- [ ] Wider and public strategy qualification: distinct source/profile and
+  provider checks, external drafts, and exact seeded replay independently of
+  distribution correction. Require eligible features and a measured gain;
+  preserve unsupported errors for unqualified routes.
 
 ### Deferred prefix reuse and cache retention
 

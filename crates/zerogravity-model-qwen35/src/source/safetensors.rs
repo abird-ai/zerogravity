@@ -32,6 +32,7 @@ pub struct QwenTextConfig {
     rope_theta: f64,
     rotary_dimensions: u64,
     mtp_num_hidden_layers: u64,
+    mtp_use_dedicated_embeddings: bool,
 }
 
 /// An expected role in ordinary text decode, not an inspected tensor header.
@@ -137,6 +138,9 @@ impl QwenTextConfig {
     }
     pub fn mtp_num_hidden_layers(&self) -> u64 {
         self.mtp_num_hidden_layers
+    }
+    pub fn mtp_use_dedicated_embeddings(&self) -> bool {
+        self.mtp_use_dedicated_embeddings
     }
 
     pub fn from_json(bytes: &[u8]) -> Result<Self> {
@@ -256,6 +260,7 @@ impl QwenTextConfig {
             rope_theta: positive_float(rope, "rope_theta")?,
             rotary_dimensions: rotary_width as u64,
             mtp_num_hidden_layers,
+            mtp_use_dedicated_embeddings: boolean(text, "mtp_use_dedicated_embeddings", false)?,
             geometry,
         })
     }
@@ -264,8 +269,6 @@ impl QwenTextConfig {
     pub fn tensor_specs(&self) -> Result<Vec<QwenTensorSpec>> {
         let g = &self.geometry;
         let h = g.hidden_size;
-        let q = product(g.num_attention_heads, g.head_dim)?;
-        let kv = product(g.num_key_value_heads, g.head_dim)?;
         let key = product(g.recurrent_key_heads.unwrap_or(0), self.linear_key_head_dim)?;
         let value = product(
             g.recurrent_value_heads.unwrap_or(0),
@@ -286,19 +289,7 @@ impl QwenTextConfig {
         }
         for (i, layer) in g.layers.iter().enumerate() {
             let prefix = format!("model.language_model.layers.{i}");
-            for name in ["input_layernorm.weight", "post_attention_layernorm.weight"] {
-                add(format!("{prefix}.{name}"), vec![h]);
-            }
-            for name in ["gate_proj", "up_proj"] {
-                add(
-                    format!("{prefix}.mlp.{name}.weight"),
-                    vec![self.intermediate_size, h],
-                );
-            }
-            add(
-                format!("{prefix}.mlp.down_proj.weight"),
-                vec![h, self.intermediate_size],
-            );
+            self.dense_layer_common(&prefix, &mut add);
             match layer {
                 LayerKind::LinearAttention => {
                     let p = format!("{prefix}.linear_attn");
@@ -319,22 +310,72 @@ impl QwenTextConfig {
                     add(format!("{p}.out_proj.weight"), vec![h, value]);
                 }
                 LayerKind::FullAttention => {
-                    let p = format!("{prefix}.self_attn");
-                    let query_width = product(q, if self.attention_output_gate { 2 } else { 1 })?;
-                    add(format!("{p}.q_proj.weight"), vec![query_width, h]);
-                    for name in ["k_proj", "v_proj"] {
-                        add(format!("{p}.{name}.weight"), vec![kv, h]);
-                    }
-                    add(format!("{p}.o_proj.weight"), vec![h, q]);
-                    for name in ["q_norm", "k_norm"] {
-                        add(format!("{p}.{name}.weight"), vec![g.head_dim]);
-                    }
+                    self.full_attention_specs(&prefix, &mut add)?;
                 }
                 LayerKind::SlidingAttention => {
                     return Err(Error::Unsupported("Qwen sliding layer".into()));
                 }
             }
         }
+        Ok(specs)
+    }
+
+    fn dense_layer_common(&self, prefix: &str, add: &mut impl FnMut(String, Vec<u64>)) {
+        let h = self.geometry.hidden_size;
+        for name in ["input_layernorm.weight", "post_attention_layernorm.weight"] {
+            add(format!("{prefix}.{name}"), vec![h]);
+        }
+        for name in ["gate_proj", "up_proj"] {
+            add(
+                format!("{prefix}.mlp.{name}.weight"),
+                vec![self.intermediate_size, h],
+            );
+        }
+        add(
+            format!("{prefix}.mlp.down_proj.weight"),
+            vec![h, self.intermediate_size],
+        );
+    }
+
+    fn full_attention_specs(
+        &self,
+        prefix: &str,
+        add: &mut impl FnMut(String, Vec<u64>),
+    ) -> Result<()> {
+        let g = &self.geometry;
+        let h = g.hidden_size;
+        let q = product(g.num_attention_heads, g.head_dim)?;
+        let kv = product(g.num_key_value_heads, g.head_dim)?;
+        let p = format!("{prefix}.self_attn");
+        let query_width = product(q, if self.attention_output_gate { 2 } else { 1 })?;
+        add(format!("{p}.q_proj.weight"), vec![query_width, h]);
+        for name in ["k_proj", "v_proj"] {
+            add(format!("{p}.{name}.weight"), vec![kv, h]);
+        }
+        add(format!("{p}.o_proj.weight"), vec![h, q]);
+        for name in ["q_norm", "k_norm"] {
+            add(format!("{p}.{name}.weight"), vec![g.head_dim]);
+        }
+        Ok(())
+    }
+
+    /// One dense MTP block sharing the source text embedding/head.
+    #[cfg(feature = "cpu")]
+    pub(crate) fn mtp_specs(&self) -> Result<Vec<QwenTensorSpec>> {
+        if self.mtp_num_hidden_layers != 1 || self.mtp_use_dedicated_embeddings {
+            return Err(Error::Unsupported(
+                "Qwen MTP requires one block with shared embeddings".into(),
+            ));
+        }
+        let h = self.geometry.hidden_size;
+        let mut specs = Vec::new();
+        let mut add = |name, shape| specs.push(QwenTensorSpec { name, shape });
+        for role in ["pre_fc_norm_embedding", "pre_fc_norm_hidden", "norm"] {
+            add(format!("mtp.{role}.weight"), vec![h]);
+        }
+        add("mtp.fc.weight".into(), vec![h, product(2, h)?]);
+        self.dense_layer_common("mtp.layers.0", &mut add);
+        self.full_attention_specs("mtp.layers.0", &mut add)?;
         Ok(specs)
     }
 

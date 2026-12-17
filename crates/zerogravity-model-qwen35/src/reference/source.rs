@@ -11,6 +11,8 @@ use crate::{Error, Result};
 use std::collections::BTreeMap;
 use zerogravity_artifacts::SourceWeights;
 use zerogravity_artifacts::codecs::dequantize;
+use zerogravity_core::encoding::{ScalarDType, StoredTensorEncoding};
+use zerogravity_core::source::{SourceTensorRef, TensorSource};
 use zerogravity_cpu::source::fp8::BlockScaledE4M3;
 
 /// One borrowed verified Safetensors allocation and exact Qwen text geometry.
@@ -18,6 +20,7 @@ use zerogravity_cpu::source::fp8::BlockScaledE4M3;
 pub struct CpuSource<'a> {
     bound: QwenOriginalText<'a>,
     fp8: BTreeMap<String, BlockScaledE4M3<'a>>,
+    mtp: bool,
     pub(super) host: zerogravity_core::resource_arbiter::HostAdmission,
 }
 impl<'a> CpuSource<'a> {
@@ -35,6 +38,7 @@ impl<'a> CpuSource<'a> {
                 expected_index_sha256,
             )?,
             fp8: BTreeMap::new(),
+            mtp: false,
             host: source.host_admission()?,
         })
     }
@@ -61,6 +65,7 @@ impl<'a> CpuSource<'a> {
         Ok(Self {
             bound,
             fp8,
+            mtp: false,
             host: source.host_admission()?,
         })
     }
@@ -80,6 +85,52 @@ impl<'a> CpuSource<'a> {
             None,
             zerogravity_core::numerics::ProjectionContract::TorchCpuBf16Avx2,
         )
+    }
+
+    /// Validate the trained roles in the same sealed indexed source; no new weights.
+    pub fn with_diagnostic_mtp(mut self) -> Result<Self> {
+        if self.bound.verified_index_sha256().is_none() || self.is_dynamic_fp8() {
+            return Err(Error::Unsupported(
+                "Qwen MTP requires the indexed BF16 source".into(),
+            ));
+        }
+        let specs = self.bound.config().mtp_specs()?;
+        let source = self.bound.source_weights();
+        for spec in &specs {
+            spec.validate_header(source.tensor(&spec.name)?)?;
+            let tensor = TensorSource::tensor(source, &spec.name)?;
+            if tensor.kind != StoredTensorEncoding::Scalar(ScalarDType::Bf16) {
+                return Err(Error::Unsupported(format!(
+                    "non-BF16 Qwen MTP role: {}",
+                    spec.name
+                )));
+            }
+            tensor.validate()?;
+        }
+        if source
+            .tensor_names()
+            .filter(|name| name.starts_with("mtp."))
+            .count()
+            != specs.len()
+        {
+            return Err(Error::Unsupported(
+                "unexpected Qwen MTP source roles".into(),
+            ));
+        }
+        self.mtp = true;
+        Ok(self)
+    }
+
+    pub(super) fn has_mtp(&self) -> bool {
+        self.mtp
+    }
+
+    fn diagnostic_tensor(&self, name: &str) -> Result<SourceTensorRef<'_>> {
+        if self.mtp && name.starts_with("mtp.") {
+            TensorSource::tensor(self.bound.source_weights(), name)
+        } else {
+            self.bound.text_tensor(name)
+        }
     }
 
     pub fn binding(&self) -> &QwenOriginalText<'a> {
@@ -114,7 +165,7 @@ impl<'a> CpuSource<'a> {
         if self.is_dynamic_fp8() && !tensor_name.ends_with(".weight") {
             return Err(Error::Unsupported("not a Qwen projection weight".into()));
         }
-        let tensor = self.bound.text_tensor(tensor_name)?;
+        let tensor = self.diagnostic_tensor(tensor_name)?;
         zerogravity_cpu::source::projection::output_first_projection_with_profile(
             self.bound.source_identity(),
             tensor_name,
@@ -135,7 +186,7 @@ impl<'a> CpuSource<'a> {
     /// interpretation only; original framework intermediate-rounding remains
     /// a separate numerical acceptance gate.
     pub fn vector(&self, name: &str) -> Result<Vec<f32>> {
-        let tensor = self.bound.text_tensor(name)?;
+        let tensor = self.diagnostic_tensor(name)?;
         if tensor.shape.len() != 1 {
             return Err(Error::Malformed(
                 "original Qwen parameter vector rank invalid".into(),

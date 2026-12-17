@@ -640,6 +640,92 @@ fn original_bf16_k0_and_ordered_verification_replay_exactly() {
         compare(&control, &replay);
         drop((a, b, control, replay, boundary, expected));
         assert_eq!(ledger().reserved, source_bytes);
+
+        let mtp_source = CpuSource::bind(
+            &weights,
+            &cfg,
+            lease.entry("config.json").unwrap().digest(),
+            lease.entry(INDEX).unwrap().digest(),
+        )
+        .unwrap()
+        .with_diagnostic_mtp()
+        .unwrap();
+        let mtp_math = LayerMath::bf16_cpu_avx2_diagnostic(&mtp_source);
+        let mtp = StateBridge::new(&mtp_math);
+        let mut target = bridge.coordinator_for_model(1).unwrap();
+        let mut ordered = mtp.coordinator_for_model(1).unwrap();
+        let mut speculative = mtp.coordinator_for_model(1).unwrap();
+        bridge.prefill_diagnostic_bf16(&mut target, prefix).unwrap();
+        mtp.prefill_diagnostic_bf16(&mut ordered, prefix).unwrap();
+        mtp.prefill_diagnostic_bf16_paired(&mut speculative, prefix)
+            .unwrap();
+        let compare_mtp =
+            |actual: &TaskCoordinator, ordered: &TaskCoordinator, target: &TaskCoordinator| {
+                assert_eq!(actual.root().frontier, target.root().frontier);
+                assert_eq!(actual.root().frontier, ordered.root().frontier);
+                assert_eq!(actual.root().domains, ordered.root().domains);
+                assert_eq!(actual.root().domains.len(), target.root().domains.len() + 1);
+                for (name, expected) in &target.root().domains {
+                    assert_eq!(&actual.root().domains[name], expected);
+                }
+            };
+        compare_mtp(&speculative, &ordered, &target);
+        assert!(mtp.diagnostic_mtp_prediction_bf16(&target, last).is_err());
+        let binding = speculative.binding();
+        let held = ledger().reserved;
+        let pressure = reserve_peer(ledger().remaining);
+        assert!(matches!(
+            mtp.prepare_diagnostic_mtp_greedy_bf16(&speculative, last, 2, &stops),
+            Err(zerogravity_core::Error::Resource(_))
+        ));
+        drop(pressure);
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        let private = StateBridge::new(&mtp_math)
+            .with_cancellation(&cancelled)
+            .prepare_diagnostic_mtp_greedy_bf16(&speculative, last, 2, &stops)
+            .unwrap();
+        cancelled.store(true, Ordering::Release);
+        assert!(private.publish(&mut speculative).is_err());
+        assert_eq!(speculative.binding(), binding);
+        assert_eq!(ledger().reserved, held);
+        let mut pending = last;
+        let mut delivered = 0;
+        let mut accepted = 0;
+        while delivered < selected.len() {
+            let result = mtp
+                .prepare_diagnostic_mtp_greedy_bf16(
+                    &speculative,
+                    pending,
+                    selected.len() - delivered,
+                    &stops,
+                )
+                .unwrap()
+                .publish(&mut speculative)
+                .unwrap();
+            assert!(!result.tokens.is_empty());
+            assert_eq!(result.readouts.len(), result.tokens.len());
+            accepted += result.matched;
+            for (readout, expected) in result.readouts.iter().zip(&result.tokens) {
+                let step = prepare(&target, pending);
+                assert_eq!(greedy_finite(step.logits()).unwrap().0, *expected);
+                let target_packet = step.publish(&mut target).unwrap();
+                let ordered_packet = mtp
+                    .prepare_diagnostic_token_bf16(&ordered, pending)
+                    .unwrap()
+                    .publish(&mut ordered)
+                    .unwrap();
+                assert_eq!(readout.payload, target_packet.payload);
+                assert_eq!(readout.payload, ordered_packet.payload);
+                assert_eq!(*expected, selected[delivered]);
+                pending = *expected;
+                delivered += 1;
+            }
+            compare_mtp(&speculative, &ordered, &target);
+        }
+        assert!(accepted > 0 && delivered >= 2 * accepted + 2); // Accept and correct.
+        eprintln!("original BF16 private MTP: {accepted} accepted, {delivered} delivered");
+        drop((target, ordered, speculative));
+        assert_eq!(ledger().reserved, source_bytes);
     }
     assert_eq!(ledger().reserved, 0);
 }

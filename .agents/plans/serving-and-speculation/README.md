@@ -36,8 +36,9 @@ come from. Both use the same target authority as prompt lookup.
 Auto, Off, Mtp and Draft. [Local run](../../../crates/zerogravity/src/run.rs)
 refuses required speculation. Preserve that refusal for each unqualified
 strategy and leave Auto at ordinary K=0 until qualified and beneficial.
-The [Qwen reader](../../../crates/zerogravity-model-qwen35/src/source/safetensors.rs)
-recognizing MTP tensors does not execute a trained head. Independent cohort
+The [private Qwen BF16 diagnostic](TODO.md#exact-speculative-baseline) binds
+one trained MTP layer on the approved indexed source and checks its proposal
+with the ordinary target. It does not qualify public MTP. Independent cohort
 rows and multirow prefill with a terminal readout do not supply causal
 verification logits for every position.
 

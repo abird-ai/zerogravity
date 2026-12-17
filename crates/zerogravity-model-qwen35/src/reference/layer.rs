@@ -129,6 +129,17 @@ pub(super) struct AttentionWindow<const ROWS: usize> {
     pub appended: [(Vec<f32>, Vec<f32>); ROWS],
 }
 
+fn history_views(prior: &[f32], width: usize, capacity: usize) -> (Vec<&[f32]>, Vec<&[f32]>) {
+    let mut keys = Vec::with_capacity(capacity);
+    let mut values = Vec::with_capacity(capacity);
+    for slab in prior.chunks_exact(width * 2) {
+        let (key, value) = slab.split_at(width);
+        keys.push(key);
+        values.push(value);
+    }
+    (keys, values)
+}
+
 impl FullAttentionGeometry {
     fn theta_scale(&self) -> f32 {
         self.theta.powf(-2.0 / self.rotary as f32)
@@ -351,7 +362,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         }
     }
 
-    fn final_normalized(&self, residual: &[f32]) -> Result<Vec<f32>> {
+    pub(super) fn final_normalized(&self, residual: &[f32]) -> Result<Vec<f32>> {
         self.hidden(residual)?;
         self.source_norm(residual, "model.language_model.norm.weight", 1)
     }
@@ -398,7 +409,11 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         for row in &residual[1..] {
             normalized.extend(self.final_normalized(row)?);
         }
-        let logits = self.project_rows::<ROWS>(self.head_tensor_name(), &normalized)?;
+        self.head_logits::<ROWS>(&normalized)
+    }
+
+    fn head_logits<const ROWS: usize>(&self, normalized: &[f32]) -> Result<Vec<f32>> {
+        let logits = self.project_rows::<ROWS>(self.head_tensor_name(), normalized)?;
         let size = usize::try_from(self.geometry().vocab_size)
             .ok()
             .and_then(|vocab| vocab.checked_mul(ROWS))
@@ -470,14 +485,23 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         &self,
         layer: usize,
         residual: [&[f32]; ROWS],
-        mut trace: Option<&mut TraceRecorder>,
+        trace: Option<&mut TraceRecorder>,
     ) -> Result<[Vec<f32>; ROWS]> {
         if layer >= self.geometry().layers.len() {
             return Err(Error::Malformed(
                 "Qwen FFN layer index outside source".into(),
             ));
         }
-        let prefix = Self::prefix(layer);
+        self.ffn_at(layer, &Self::prefix(layer), residual, trace)
+    }
+
+    fn ffn_at<const ROWS: usize>(
+        &self,
+        layer: usize,
+        prefix: &str,
+        residual: [&[f32]; ROWS],
+        mut trace: Option<&mut TraceRecorder>,
+    ) -> Result<[Vec<f32>; ROWS]> {
         let norm_name = format!("{prefix}.post_attention_layernorm.weight");
         let [first, rest @ ..] = residual.as_slice() else {
             return Err(Error::Malformed("Qwen FFN needs input rows".into()));
@@ -661,13 +685,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             *row = Some(self.full_attention_input(layer, input, position + i, None)?);
         }
         let rows = rows.map(Option::unwrap);
-        let mut keys = Vec::with_capacity(position + ROWS);
-        let mut values = Vec::with_capacity(position + ROWS);
-        for slab in prior.chunks_exact(width * 2) {
-            let (key, value) = slab.split_at(width);
-            keys.push(key);
-            values.push(value);
-        }
+        let (mut keys, mut values) = history_views(prior, width, position + ROWS);
         let mut output = [const { Vec::new() }; ROWS];
         for (dst, row) in output.iter_mut().zip(&rows) {
             cancelled()?;
@@ -686,9 +704,20 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         layer: usize,
         input: &[f32],
         position: usize,
-        mut trace: Option<&mut TraceRecorder>,
+        trace: Option<&mut TraceRecorder>,
     ) -> Result<AttentionInput> {
         let prefix = self.layer(layer, LayerKind::FullAttention)?;
+        self.full_attention_input_at(layer, &prefix, input, position, trace)
+    }
+
+    fn full_attention_input_at(
+        &self,
+        layer: usize,
+        prefix: &str,
+        input: &[f32],
+        position: usize,
+        mut trace: Option<&mut TraceRecorder>,
+    ) -> Result<AttentionInput> {
         self.hidden(input)?;
         let cfg = self.config();
         let geometry = self.full_attention_geometry(position)?;
@@ -699,7 +728,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             theta,
             rotary,
         } = geometry;
-        let normalized = self.residual_norm(layer, LayerKind::FullAttention, input)?;
+        let normalized = self.source_norm(input, &format!("{prefix}.input_layernorm.weight"), 1)?;
         if let Some(t) = trace.as_deref_mut() {
             t.observe(layer, "attention_input_norm", &normalized)?;
         }
@@ -911,8 +940,18 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         position: usize,
     ) -> Result<(Vec<f32>, Vec<f32>)> {
         let prefix = self.layer(layer, LayerKind::FullAttention)?;
+        self.kv_row_at(&prefix, input, position)
+    }
+
+    fn kv_row_at(
+        &self,
+        prefix: &str,
+        input: &[f32],
+        position: usize,
+    ) -> Result<(Vec<f32>, Vec<f32>)> {
         let geometry = self.full_attention_geometry(position)?;
-        let normalized = self.residual_norm(layer, LayerKind::FullAttention, input)?;
+        self.hidden(input)?;
+        let normalized = self.source_norm(input, &format!("{prefix}.input_layernorm.weight"), 1)?;
         let (mut key, value) =
             self.full_attention_kv(&format!("{prefix}.self_attn"), &normalized, &geometry)?;
         if self.dtype == Precision::DynamicFp8Diagnostic {
@@ -934,6 +973,52 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             crate::source_rope_head(head, position, geometry.rotary, scale);
         }
         Ok((self.round(&key)?, self.round(&value)?))
+    }
+
+    pub(super) fn mtp_enabled(&self) -> bool {
+        self.cpu.has_mtp()
+    }
+
+    fn mtp_input(&self, tap: &[f32], token: u32) -> Result<Vec<f32>> {
+        self.hidden(tap)?;
+        let embed = self.embed_token(token)?;
+        let mut input = self.source_norm(&embed, "mtp.pre_fc_norm_embedding.weight", 1)?;
+        input.extend(self.source_norm(tap, "mtp.pre_fc_norm_hidden.weight", 1)?);
+        self.project("mtp.fc.weight", &input)
+    }
+
+    pub(super) fn mtp_kv_row(
+        &self,
+        tap: &[f32],
+        token: u32,
+        position: usize,
+    ) -> Result<(Vec<f32>, Vec<f32>)> {
+        self.kv_row_at("mtp.layers.0", &self.mtp_input(tap, token)?, position)
+    }
+
+    pub(super) fn mtp_readout(
+        &self,
+        tap: &[f32],
+        token: u32,
+        position: usize,
+        prior: &[f32],
+    ) -> Result<Vec<f32>> {
+        let layer = self.geometry().layers.len();
+        let prefix = "mtp.layers.0";
+        let input = self.mtp_input(tap, token)?;
+        let row = self.full_attention_input_at(layer, prefix, &input, position, None)?;
+        let width = row.key.len();
+        if width.checked_mul(2).and_then(|n| n.checked_mul(position)) != Some(prior.len()) {
+            return Err(Error::State("Qwen MTP causal prefix extent".into()));
+        }
+        let (mut keys, mut values) = history_views(prior, width, position + 1);
+        keys.push(&row.key);
+        values.push(&row.value);
+        let attention = self.full_attention_readout(layer, &row, &keys, &values, None)?;
+        let residual = self.residual_add(&input, &attention)?;
+        let [residual] = self.ffn_at(layer, prefix, [&residual], None)?;
+        let norm = self.source_norm(&residual, "mtp.norm.weight", 1)?;
+        self.head_logits::<1>(&norm)
     }
 
     fn source_norm(&self, input: &[f32], name: &str, heads: usize) -> Result<Vec<f32>> {
