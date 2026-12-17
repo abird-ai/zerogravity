@@ -420,33 +420,64 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         &self,
         layer: usize,
         post_attention_residual: &[f32],
-        mut trace: Option<&mut TraceRecorder>,
+        trace: Option<&mut TraceRecorder>,
     ) -> Result<Vec<f32>> {
-        self.hidden(post_attention_residual)?;
-        let prefix = Self::prefix(layer);
-        if layer >= self.cpu.binding().config().geometry().layers.len() {
+        let [output] = self.propose_ffn_rows(layer, [post_attention_residual], trace)?;
+        Ok(output)
+    }
+
+    pub(super) fn propose_ffn_rows<const ROWS: usize>(
+        &self,
+        layer: usize,
+        residual: [&[f32]; ROWS],
+        mut trace: Option<&mut TraceRecorder>,
+    ) -> Result<[Vec<f32>; ROWS]> {
+        if layer >= self.geometry().layers.len() {
             return Err(Error::Malformed(
                 "Qwen FFN layer index outside source".into(),
             ));
         }
-        let norm = self.source_norm(
-            post_attention_residual,
-            &format!("{prefix}.post_attention_layernorm.weight"),
-            1,
-        )?;
-        let gate = self.project(&format!("{prefix}.mlp.gate_proj.weight"), &norm)?;
-        let up = self.project(&format!("{prefix}.mlp.up_proj.weight"), &norm)?;
+        let prefix = Self::prefix(layer);
+        let norm_name = format!("{prefix}.post_attention_layernorm.weight");
+        let [first, rest @ ..] = residual.as_slice() else {
+            return Err(Error::Malformed("Qwen FFN needs input rows".into()));
+        };
+        self.hidden(first)?;
+        let mut norm = self.source_norm(first, &norm_name, 1)?;
+        for row in rest {
+            self.hidden(row)?;
+            norm.extend(self.source_norm(row, &norm_name, 1)?);
+        }
+        let project = |role, input: &[f32]| {
+            let name = format!("{prefix}.mlp.{role}.weight");
+            if ROWS == 1 {
+                return self.project(&name, input);
+            }
+            if self.dtype != Precision::Bf16CpuAvx2Diagnostic || self.index_sha256().is_none() {
+                return Err(Error::Unsupported(
+                    "Qwen FFN rows require indexed BF16 AVX2 math".into(),
+                ));
+            }
+            let weights = self.cpu.binding().text_tensor(&name)?;
+            zerogravity_cpu::numerics::torch_cpu::projection::project_bf16_rows(
+                self.source_identity(),
+                weights,
+                input,
+                ROWS,
+            )
+        };
+        let gate = project("gate_proj", &norm)?;
+        let up = project("up_proj", &norm)?;
         if let Some(t) = trace.as_deref_mut() {
             t.observe(layer, "ffn_gate", &gate)?;
             t.observe(layer, "ffn_up", &up)?;
         }
         if gate.len() != up.len()
-            || gate.len() != self.cpu.binding().config().intermediate_size() as usize
+            || (self.config().intermediate_size() as usize).checked_mul(ROWS) != Some(gate.len())
         {
             return Err(Error::Malformed("Qwen FFN gate/up geometry".into()));
         }
-        // PyTorch BF16: SiLU(gate_proj) -> multiply(up_proj),
-        // each tensor operation returns the activation dtype.
+        // SiLU and multiply each return the activation dtype.
         let fused: Vec<f32> = gate
             .iter()
             .zip(&up)
@@ -461,16 +492,23 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         if let Some(t) = trace.as_deref_mut() {
             t.observe(layer, "ffn_fused", &fused)?;
         }
-        let down = self.project(&format!("{prefix}.mlp.down_proj.weight"), &fused)?;
+        let down = project("down_proj", &fused)?;
         if let Some(t) = trace {
             t.observe(layer, "ffn_output", &down)?;
         }
-        if down.len() != post_attention_residual.len() {
-            return Err(Error::Malformed("Qwen original FFN residual width".into()));
+        if first.len().checked_mul(ROWS) != Some(down.len()) {
+            return Err(Error::Malformed("Qwen FFN residual width".into()));
         }
-        let combined = self.residual_add(post_attention_residual, &down)?;
-        if combined.iter().any(|v| !v.is_finite()) {
-            return Err(Error::Malformed("nonfinite original FFN residual".into()));
+        let mut combined = [const { Vec::new() }; ROWS];
+        for ((out, residual), down) in combined
+            .iter_mut()
+            .zip(residual)
+            .zip(down.chunks_exact(first.len()))
+        {
+            *out = self.residual_add(residual, down)?;
+            if !all_finite_f32(out) {
+                return Err(Error::Malformed("nonfinite original FFN residual".into()));
+            }
         }
         Ok(combined)
     }

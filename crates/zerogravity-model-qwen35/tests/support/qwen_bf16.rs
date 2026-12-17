@@ -146,6 +146,59 @@ fn original_bf16_k0_and_ordered_verification_replay_exactly() {
             prepare(&control, token).publish(&mut control).unwrap();
         }
         compare(&control, &replay);
+        {
+            let mut paired = bridge.coordinator_for_model(1).unwrap();
+            let initial = paired.binding();
+            assert!(matches!(
+                bridge
+                    .prefill_diagnostic_bf16_paired(&mut paired, &[prefix[0], prefix[1], u32::MAX]),
+                Err(zerogravity_core::Error::Malformed(_))
+            ));
+            assert_eq!(paired.binding(), initial);
+            let pressure = reserve_peer(ledger().remaining);
+            let Err(zerogravity_core::Error::Resource(limit)) =
+                bridge.prefill_diagnostic_bf16_paired(&mut paired, prefix)
+            else {
+                panic!("paired prefill must admit before computing");
+            };
+            assert_eq!(paired.binding(), initial);
+            drop(pressure);
+            let pressure = reserve_peer(ledger().remaining - limit.requested);
+            let occupied = ledger().reserved;
+            assert!(matches!(
+                bridge.prefill_diagnostic_bf16_paired(&mut paired, prefix),
+                Err(zerogravity_core::Error::Resource(_))
+            ));
+            assert_eq!(paired.root().frontier, 2);
+            assert_eq!(
+                ledger().reserved,
+                occupied + bridge.diagnostic_state_bytes(2).unwrap()
+            );
+            drop(pressure);
+            let cancelled = std::sync::atomic::AtomicBool::new(true);
+            let held = paired.binding();
+            assert!(
+                StateBridge::new(&math)
+                    .with_cancellation(&cancelled)
+                    .prefill_diagnostic_bf16_paired(&mut paired, &prefix[2..])
+                    .is_err()
+            );
+            assert_eq!(paired.binding(), held);
+            bridge
+                .prefill_diagnostic_bf16_paired(&mut paired, &prefix[2..])
+                .unwrap();
+            compare(&control, &paired);
+            let pending = prepare(&paired, last);
+            assert!(
+                prepare(&control, last)
+                    .logits()
+                    .iter()
+                    .zip(pending.logits())
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
+            );
+            let output = pending.publish(&mut paired).unwrap();
+            assert_eq!(output.sequence, 1);
+        }
         let boundary = replay.snapshot();
         let initial = replay.binding();
         let prior = replay.root().clone();

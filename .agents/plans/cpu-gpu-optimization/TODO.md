@@ -129,11 +129,22 @@ no speed or product support claim. Keep the parked BF16 campaign separate.
   fixtures and all 13 isolated workspace phases passed. GGML/vLLM batched
   reductions differ; no substitution. The head read is terminal-only in
   state-only prefill. Not a model or serving gain; no selector.
-- [ ] **Measure a causal BF16 prompt window.** Reuse paired projections
-  for independent rows around position-ordered GDN and masked attention.
-  Keep the single-token path as control and for tails; compare terminal
-  logits and all state domains, retry/cancellation and admitted host cost.
-  Compare end-to-end at Everyday/Standard before selecting the window.
+- [x] **Causal BF16 prompt window — pvl-l5.** Explicit two-token prefill
+  shares FFN projections and decodes/stages each domain once per window.
+  GDN and causal attention still visit positions in order; only the final
+  root commits. Scalar tails and ordinary terminal readout are unchanged.
+  Same original 0.8B: 1,025 IDs through first logits took 68.80 → 56.52 s
+  (18% lower). Continuing to 2,063 IDs in reverse arm order took 114.03 →
+  68.73 s; cumulative times including both readouts were 182.83 → 125.25 s
+  (31% lower). Full payloads, all 42 domains and the next decode matched.
+  Real pressure refused before work or after one whole pair, with exact
+  resume, cancellation refusal, no early output and all charges released.
+  All four real-source release fixtures and 13 isolated workspace phases
+  passed. Private opt-in; no service TTFT, matched vLLM or public route claim.
+- [ ] **Share GDN projection reads within the causal window.** Batch the
+  pure source projections around the unchanged position-ordered recurrence.
+  Compare with the qualified FFN-only window at real contexts; keep the
+  simpler control if the additional batching does not pay.
 - [x] **Full-output feasibility — pvl-l5.** The executed Q4/Q8 error
   interval certified zero of 248,320 BF16 logits at each of the short and
   1,082-ID frontiers, even allowing an ideal center for each rounding cell.

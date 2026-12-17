@@ -327,7 +327,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
 
     /// Charge the private encoded root and readout before any numerical work.
     /// Layer buffers are transient: only the largest sequential scope is live.
-    fn admit(
+    fn admit<const ROWS: usize>(
         &self,
         coordinator: &TaskCoordinator,
         attempt: RootAttempt,
@@ -337,7 +337,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
     ) -> Result<(TaskDraft, GlobalResourceLease)> {
         let cfg = self.math.config();
         let g = cfg.geometry();
-        let hidden = u128::from(g.hidden_size);
+        let hidden = u128::from(g.hidden_size) * ROWS as u128;
         let extent = |bytes: u128| {
             u64::try_from(bytes).map_err(|_| Error::Limit("Qwen diagnostic host extent".into()))
         };
@@ -364,7 +364,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             // Gate/up/fused, rounded inputs and activation packs; raw head
             // overlaps its separately admitted, rounded numerical readout.
             peak = peak
-                .max(4 * 8 * u128::from(cfg.intermediate_size()))
+                .max(4 * 8 * u128::from(cfg.intermediate_size()) * ROWS as u128)
                 .max(output.into());
         }
         // Residual, normalization, projection inputs, packs and output rows.
@@ -445,7 +445,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                 "FP8 prefill requires bound W8A8 math".into(),
             ));
         }
-        self.prefill_state_only(coordinator, tokens)
+        self.prefill_state_only(coordinator, tokens, 1)
     }
 
     /// Ingest only the intermediate prompt IDs on indexed BF16 AVX2 math.
@@ -456,6 +456,22 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         coordinator: &mut TaskCoordinator,
         tokens: &[u32],
     ) -> Result<()> {
+        self.require_bf16_prefill()?;
+        self.prefill_state_only(coordinator, tokens, 1)
+    }
+
+    /// Explicit BF16 diagnostic window. Commit whole pairs (or one tail)
+    /// without readouts; a failed pair leaves the last committed root intact.
+    pub fn prefill_diagnostic_bf16_paired(
+        &self,
+        coordinator: &mut TaskCoordinator,
+        tokens: &[u32],
+    ) -> Result<()> {
+        self.require_bf16_prefill()?;
+        self.prefill_state_only(coordinator, tokens, 2)
+    }
+
+    fn require_bf16_prefill(&self) -> Result<()> {
         if self.math.dtype() != Precision::Bf16CpuAvx2Diagnostic
             || self.math.index_sha256().is_none()
         {
@@ -463,10 +479,15 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                 "BF16 prefill requires indexed BF16 AVX2 diagnostic math".into(),
             ));
         }
-        self.prefill_state_only(coordinator, tokens)
+        Ok(())
     }
 
-    fn prefill_state_only(&self, coordinator: &mut TaskCoordinator, tokens: &[u32]) -> Result<()> {
+    fn prefill_state_only(
+        &self,
+        coordinator: &mut TaskCoordinator,
+        tokens: &[u32],
+        width: usize,
+    ) -> Result<()> {
         self.check_cancelled()?;
         self.validate_model_owner(coordinator)?;
         if tokens.is_empty() {
@@ -484,16 +505,34 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             ));
         }
         // Each commit preserves the validated owner and complete domain schema.
-        for &token in tokens {
-            self.prepare_token_from(
-                coordinator,
-                coordinator.root(),
-                coordinator.begin_advance(1)?,
-                token,
-                TokenReadout::StateOnly,
-            )?
-            .step
-            .commit_state(coordinator)?;
+        for window in tokens.chunks(width) {
+            let root = coordinator.root();
+            let attempt = coordinator.begin_advance(window.len() as u64)?;
+            let step = match *window {
+                [first, second] => {
+                    self.prepare_rows_using(
+                        coordinator,
+                        root,
+                        attempt,
+                        [first, second],
+                        TokenReadout::StateOnly,
+                        |_, _| Ok(Vec::new()),
+                    )?
+                    .0
+                }
+                [token] => {
+                    self.prepare_token_from(
+                        coordinator,
+                        root,
+                        attempt,
+                        token,
+                        TokenReadout::StateOnly,
+                    )?
+                    .step
+                }
+                _ => unreachable!("state-only window is at most a pair"),
+            };
+            step.commit_state(coordinator)?;
         }
         Ok(())
     }
@@ -602,11 +641,11 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         token: u32,
         readout: TokenReadout,
     ) -> Result<PreparedToken<'m, 'b, 's>> {
-        let (step, trace) = self.prepare_token_using(
+        let (step, trace) = self.prepare_rows_using(
             coordinator,
             root,
             attempt,
-            token,
+            [token],
             readout,
             |last, recorder| {
                 if !readout.has_readout() {
@@ -649,27 +688,29 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         token: u32,
         head: &Bf16GreedyHead<'_>,
     ) -> Result<PreparedLayer<'m, 'b, 's, GreedyWinner>> {
-        self.prepare_token_using(
+        self.prepare_rows_using(
             coordinator,
             root,
             attempt,
-            token,
+            [token],
             TokenReadout::Greedy,
             |last, _| self.math.greedy_head(head, last),
         )
         .map(|(step, _)| step)
     }
 
-    fn prepare_token_using<T>(
+    fn prepare_rows_using<const ROWS: usize, T>(
         &self,
         coordinator: &TaskCoordinator,
         root: &StateRoot,
         attempt: RootAttempt,
-        token: u32,
+        tokens: [u32; ROWS],
         readout: TokenReadout,
         project: impl FnOnce(&[f32], Option<&mut TraceRecorder>) -> Result<T>,
     ) -> Result<(PreparedLayer<'m, 'b, 's, T>, Option<Trace>)> {
         self.check_cancelled()?;
+        debug_assert_eq!(attempt.frontier() - root.frontier, ROWS as u64);
+        debug_assert!(ROWS == 1 || !readout.has_readout());
         let selected_gdn_state = match readout {
             TokenReadout::Trace(layer) => Some(layer),
             _ => None,
@@ -692,27 +733,37 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             TokenReadout::Greedy => 2,
             TokenReadout::Logits | TokenReadout::Trace(_) => geometry.vocab_size,
         };
-        let (draft, _workspace) = self.admit(coordinator, attempt, sizes, true, output_width)?;
+        let (draft, _workspace) =
+            self.admit::<ROWS>(coordinator, attempt, sizes, true, output_width)?;
         let attempt = draft.attempt();
         // Model-source token index/embedding validation occurs before
         // registering a single tentative state change.
-        let embedded = self.math.embed_token(token)?;
-        if embedded.len() != self.math.hidden_width()? {
-            return Err(Error::State("original Qwen embedding hidden width".into()));
+        let mut embedded = [const { Vec::new() }; ROWS];
+        let width = self.math.hidden_width()?;
+        for (dst, token) in embedded.iter_mut().zip(tokens) {
+            *dst = self.math.embed_token(token)?;
+            if dst.len() != width {
+                return Err(Error::State("original Qwen embedding hidden width".into()));
+            }
         }
         let mut recorder = selected_gdn_state
             .map(|layer| TraceRecorder::new(root.frontier as usize, layer))
             .transpose()?;
         if let Some(t) = recorder.as_mut() {
-            t.observe(MODEL_LAYER, "embedding", &embedded)?;
+            t.observe(MODEL_LAYER, "embedding", &embedded[0])?;
         }
         let mut domains = Vec::with_capacity(root.domains.len());
         let last =
-            crate::run_layer_sequence(&geometry.layers, embedded, |layer, _kind, residual| {
-                let (attention, mut proposed) =
-                    self.prepare_layer(layer, root, &residual, next_frontier, recorder.as_mut())?;
+            crate::run_layer_sequence(&geometry.layers, embedded, |layer, _kind, mut residual| {
+                let (attention, mut proposed) = self.prepare_layer_rows(
+                    layer,
+                    root,
+                    residual.each_ref().map(Vec::as_slice),
+                    next_frontier,
+                    recorder.as_mut(),
+                )?;
                 if let Some(t) = recorder.as_mut() {
-                    t.observe(layer, "attention_output", &attention)?;
+                    t.observe(layer, "attention_output", &attention[0])?;
                 }
                 for entry in &proposed {
                     remaining =
@@ -723,19 +774,23 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                             })?;
                 }
                 domains.append(&mut proposed);
-                // The last layer's FFN feeds only the readout, not state.
+                // The last FFN feeds only readout, not state.
                 if !readout.has_readout() && layer + 1 == geometry.layers.len() {
                     return Ok(residual);
                 }
-                let after_attention = self.math.residual_add(&residual, &attention)?;
-                if let Some(t) = recorder.as_mut() {
-                    t.observe(layer, "post_attention_residual", &after_attention)?;
+                for (r, a) in residual.iter_mut().zip(&attention) {
+                    *r = self.math.residual_add(r, a)?;
                 }
-                let result =
-                    self.math
-                        .propose_ffn_traced(layer, &after_attention, recorder.as_mut())?;
                 if let Some(t) = recorder.as_mut() {
-                    t.observe(layer, "post_ffn_residual", &result)?;
+                    t.observe(layer, "post_attention_residual", &residual[0])?;
+                }
+                let result = self.math.propose_ffn_rows(
+                    layer,
+                    residual.each_ref().map(Vec::as_slice),
+                    recorder.as_mut(),
+                )?;
+                if let Some(t) = recorder.as_mut() {
+                    t.observe(layer, "post_ffn_residual", &result[0])?;
                 }
                 Ok(result)
             })?;
@@ -745,7 +800,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             ));
         }
         self.check_cancelled()?;
-        let output = project(&last, recorder.as_mut())?;
+        let output = project(&last[0], recorder.as_mut())?;
         self.check_cancelled()?;
         let trace = recorder
             .zip(trace_index)
@@ -755,7 +810,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                     coordinator_id: attempt.base().session().get(),
                     root_id: attempt.base().root(),
                     epoch: attempt.base().session_epoch(),
-                    token,
+                    token: tokens[0],
                     dtype: self.math.dtype(),
                     config_sha256: self.math.config_sha256().to_owned(),
                     index_sha256: index.to_owned(),
@@ -820,19 +875,19 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         }
         Ok(entry.bytes.as_ref())
     }
-    /// Prepare one state slot using an immutable committed ROOT, not a
-    /// second layer-specific coordinator. Shared by the legacy diagnostic
-    /// one-layer test and the full model's single traversal.
-    fn prepare_layer(
+    /// Read each domain once, visit positions in order, then stage only the
+    /// final prefix. No intermediate StateRoot or publication.
+    fn prepare_layer_rows<const ROWS: usize>(
         &self,
         layer: usize,
         root: &StateRoot,
-        hidden: &[f32],
+        hidden: [&[f32]; ROWS],
         next_frontier: u64,
         mut trace: Option<&mut TraceRecorder>,
-    ) -> Result<(Vec<f32>, Vec<PreparedDomain>)> {
+    ) -> Result<([Vec<f32>; ROWS], Vec<PreparedDomain>)> {
         self.check_cancelled()?;
-        let (output, domains) = match self.math.geometry().layers[layer] {
+        let mut output = [const { Vec::new() }; ROWS];
+        let domains = match self.math.geometry().layers[layer] {
             LayerKind::FullAttention => {
                 // Preflight the next complete source KV slab BEFORE
                 // running projections or collecting the new history.
@@ -855,7 +910,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                 }
                 let empty = self.math.empty_full_prefix(layer)?;
                 let bytes = self.existing(root, StateSlot::Kv(KvDomain(layer)))?;
-                let prefix = if root.frontier == 0 {
+                let mut prefix = if root.frontier == 0 {
                     if !bytes.is_empty() {
                         return Err(Error::State("nonempty initial Qwen KV".into()));
                     }
@@ -881,44 +936,47 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                         values,
                     }
                 };
-                let proposed = self.math.propose_full_attention_traced(
-                    layer,
-                    hidden,
-                    &prefix,
-                    trace.as_deref_mut(),
-                )?;
-                if proposed.prefix.len() != usize::try_from(next_frontier).unwrap_or(usize::MAX)
-                    || proposed.prefix.source_identity() != self.math.source_identity()
-                    || proposed.prefix.layer() != layer
-                {
-                    return Err(Error::State("Qwen private KV frontier changed".into()));
-                }
-                // The immutable prefix was length- and finite-checked by decode.
-                // Keep its original bytes; encode only the newly appended K/V.
+                // Keep the checked immutable bytes of the old prefix.
                 let mut collected = Vec::with_capacity(next_count);
                 collected.extend_from_slice(bytes);
-                for row in [proposed.prefix.last_key(), proposed.prefix.last_value()] {
-                    let row = row
-                        .filter(|r| r.len() == elems)
-                        .ok_or_else(|| Error::State("Qwen private KV row width".into()))?;
-                    append_encoded(&mut collected, row)?;
+                for (i, (out, row)) in output.iter_mut().zip(hidden).enumerate() {
+                    if i != 0 {
+                        self.check_cancelled()?;
+                    }
+                    let proposed = self.math.propose_full_attention_traced(
+                        layer,
+                        row,
+                        &prefix,
+                        trace.as_deref_mut(),
+                    )?;
+                    prefix = proposed.prefix;
+                    if prefix.len() as u64 != root.frontier + i as u64 + 1
+                        || prefix.source_identity() != self.math.source_identity()
+                        || prefix.layer() != layer
+                    {
+                        return Err(Error::State("Qwen private KV frontier changed".into()));
+                    }
+                    for row in [prefix.last_key(), prefix.last_value()] {
+                        let row = row
+                            .filter(|r| r.len() == elems)
+                            .ok_or_else(|| Error::State("Qwen private KV row width".into()))?;
+                        append_encoded(&mut collected, row)?;
+                    }
+                    *out = proposed.output;
                 }
                 let (name, schema) = named(StateSlot::Kv(KvDomain(layer)), self.math.dtype());
-                (
-                    proposed.output,
-                    vec![PreparedDomain {
-                        name,
-                        schema,
-                        frontier: next_frontier,
-                        bytes: collected,
-                    }],
-                )
+                vec![PreparedDomain {
+                    name,
+                    schema,
+                    frontier: next_frontier,
+                    bytes: collected,
+                }]
             }
             LayerKind::LinearAttention => {
                 let empty = self.math.empty_gdn_prefix(layer)?;
                 let conv = self.existing(root, StateSlot::Conv(ConvDomain(layer)))?;
                 let rec = self.existing(root, StateSlot::Recurrent(RecurrentDomain(layer)))?;
-                let prefix = if root.frontier == 0 {
+                let mut prefix = if root.frontier == 0 {
                     if !conv.is_empty() || !rec.is_empty() {
                         return Err(Error::State("nonempty initial Qwen GDN".into()));
                     }
@@ -933,35 +991,41 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                         recurrent: Arc::new(decode(rec, empty.recurrent().len())?),
                     }
                 };
-                let proposed = self
-                    .math
-                    .propose_gdn_traced(layer, hidden, &prefix, trace)?;
-                if proposed.next.position() != usize::try_from(next_frontier).unwrap_or(usize::MAX)
-                    || proposed.next.source_identity() != self.math.source_identity()
-                    || proposed.next.layer() != layer
-                {
-                    return Err(Error::State("Qwen private GDN frontier changed".into()));
+                for (i, (out, row)) in output.iter_mut().zip(hidden).enumerate() {
+                    if i != 0 {
+                        self.check_cancelled()?;
+                    }
+                    let proposed =
+                        self.math
+                            .propose_gdn_traced(layer, row, &prefix, trace.as_deref_mut())?;
+                    prefix = proposed.next;
+                    if prefix.position() as u64 != root.frontier + i as u64 + 1
+                        || prefix.source_identity() != self.math.source_identity()
+                        || prefix.layer() != layer
+                    {
+                        return Err(Error::State("Qwen private GDN frontier changed".into()));
+                    }
+                    *out = proposed.output;
                 }
                 let (cn, cs) = named(StateSlot::Conv(ConvDomain(layer)), self.math.dtype());
                 let (rn, rs) = named(
                     StateSlot::Recurrent(RecurrentDomain(layer)),
                     self.math.dtype(),
                 );
-                let domains = vec![
+                vec![
                     PreparedDomain {
                         name: cn,
                         schema: cs,
                         frontier: next_frontier,
-                        bytes: encode(proposed.next.convolution())?,
+                        bytes: encode(prefix.convolution())?,
                     },
                     PreparedDomain {
                         name: rn,
                         schema: rs,
                         frontier: next_frontier,
-                        bytes: encode(proposed.next.recurrent())?,
+                        bytes: encode(prefix.recurrent())?,
                     },
-                ];
-                (proposed.output, domains)
+                ]
             }
             LayerKind::SlidingAttention => {
                 return Err(Error::Unsupported(
@@ -969,10 +1033,10 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                 ));
             }
         };
-        if output.len() != self.math.hidden_width()?
-            || output.is_empty()
-            || output.iter().any(|v| !v.is_finite())
-        {
+        let width = self.math.hidden_width()?;
+        if output.iter().any(|row| {
+            row.len() != width || row.is_empty() || !zerogravity_core::numerics::all_finite_f32(row)
+        }) {
             return Err(Error::Malformed(
                 "Qwen layer output width or finite mismatch".into(),
             ));
@@ -993,9 +1057,9 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         let frontier = attempt.frontier();
         let sizes = self.state_sizes(frontier, Some(self.math.geometry().layers[layer]))?;
         let width = self.math.geometry().hidden_size;
-        let (draft, _workspace) = self.admit(coordinator, attempt, sizes, false, width)?;
-        let (output, domains) =
-            self.prepare_layer(layer, coordinator.root(), hidden, frontier, None)?;
+        let (draft, _workspace) = self.admit::<1>(coordinator, attempt, sizes, false, width)?;
+        let ([output], domains) =
+            self.prepare_layer_rows(layer, coordinator.root(), [hidden], frontier, None)?;
         Ok(PreparedLayer {
             math: self.math,
             cancelled: self.cancelled,
