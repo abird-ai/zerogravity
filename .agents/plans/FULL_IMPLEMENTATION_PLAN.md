@@ -2,7 +2,7 @@
 
 Author: Project owner
 Owner: @pvl
-Updated: 17 December 2026
+Updated: 18 December 2026
 
 **One execution fabric. Native models first. Mature operators wherever
 possible. Compiled execution where it earns its place.**
@@ -27,7 +27,7 @@ product eligibility and competitive performance are separate decisions.
 | 1. Shared foundations | Accepted in scope | Extend the existing source, operator, state, scheduler and physical owners for real consumers |
 | 2. Product/control | UX-11D and PS-F1/F2/F3 accepted in scope | Maintain unified SDK/CLI/TUI/Web/serving; qualify later programming and lifecycle features separately |
 | 3a. Native quantized execution | **Active** | [Scaled GGUF CPU plans bound](model-execution/TODO.md#execution-foundations). Genuine source, model, context and backend gaps remain |
-| 3a. Exact execution | Private BF16 CPU K=0 control checked | [Verified suffix baseline, then exact algebra](cpu-gpu-optimization/EXACT_EXECUTION.md) |
+| 3a. Exact execution | Private BF16 CPU K=0 control checked | [Further K=0 algebra by manual selection](cpu-gpu-optimization/EXACT_EXECUTION.md). Speculation is independent and deferred |
 | 3a. Prefix reuse and retention | Parked after H8g | Independent GPU/RAM/SSD eviction, broader reuse and elastic fit |
 | 3b. Linux ROCm parity | Partial results; BF16 tuning parked | Close prefill and serving gaps on real workloads against matched providers |
 | 4. Linux CUDA parity | Working paths; incomplete | Close numerical, state and lifecycle gaps before matched optimization on A1 |
@@ -175,14 +175,17 @@ ROCm only. Selected GGUF files have CPU `run` and `serve` or GPU
 
 ### 3a. Exact execution
 
-Reuse the [checked original BF16 CPU control](cpu-gpu-optimization/TODO.md#exact-algebraic-execution)
-for a [greedy verifier with suffix proposals](serving-and-speculation/README.md#target-verified-decoding).
-Then prioritize [exact algebraic execution](cpu-gpu-optimization/EXACT_EXECUTION.md)
-on single-token inference. First establish which work can be eliminated
-under the actual reduction order, then measure certified terminal decisions.
-Compare reversible storage independently. Native MTP, external drafts,
-parallel verification, seeded sampling and wider parity follow without
-delaying algebra. The separate general tuning hold remains in force.
+The [ordinary BF16 CPU control and measured reductions](cpu-gpu-optimization/TODO.md#exact-algebraic-execution)
+stand independently. Further [exact algebraic research](cpu-gpu-optimization/EXACT_EXECUTION.md)
+is parked until explicitly selected. When requested, begin directly on K=0
+with full logits and committed state. Distinguish terminal greedy decisions
+and reversible storage from strict arithmetic reduction.
+
+[Speculative verification and trained K=1 MTP](serving-and-speculation/TODO.md#exact-speculative-baseline)
+have private CPU results. Further MTP, suffix, external draft and seeded
+work is independent and deferred. Compare combined execution only after
+each path has its own baseline. Current handoff, default routes and
+general BF16 tuning hold are unchanged.
 
 ### 3a. Quantized execution
 

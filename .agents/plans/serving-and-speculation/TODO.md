@@ -174,6 +174,10 @@ below remains open. Existing public eligibility is unchanged.
   refused co-retained 2K arms; the comparison-only 3 GiB retry passed.
   All four final real-source release cases and 13 isolated workspace phases
   passed. Keep the proposer and shared operators private; K=0 stays default.
+- [ ] **Deferred independently.** Resume [MTP and draft work](README.md#independent-later-work)
+  only when selected separately. No dependency in either direction with
+  K=0 algebra. Reuse the trained and suffix checks above. Include mismatch
+  replay, admission, prefill and total request time before changing policy.
 - [ ] Wider and public strategy qualification: distinct source/profile and
   provider checks, external drafts, and exact seeded replay independently of
   distribution correction. Require eligible features and a measured gain;

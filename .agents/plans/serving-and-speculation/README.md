@@ -42,6 +42,62 @@ with the ordinary target. It does not qualify public MTP. Independent cohort
 rows and multirow prefill with a terminal readout do not supply causal
 verification logits for every position.
 
+### Independent later work
+
+Keep this track parked until separately requested. Ordinary target execution
+has no dependency on this verifier or any proposer. When resuming, reuse
+the checked private CPU implementations and the [measured scopes](TODO.md#exact-speculative-baseline).
+
+| Existing code | Resume from |
+| --- | --- |
+| [Suffix lookup](../../../crates/zerogravity-core/src/speculation.rs) | Borrow request-local history. Maintain scope, budget and no-match behavior |
+| [Verification](../../../crates/zerogravity-model-qwen35/src/reference/state/verification.rs) | Ordered, compact and paired paths stage a private host sequence. Only `PreparedGreedy::publish` exposes the checked readouts |
+| [Qwen MTP](../../../crates/zerogravity-model-qwen35/src/reference/state/mtp.rs) | One trained layer on the supported source. Compare target domains to ordinary decode and the extra domain to the scalar MTP control |
+
+At frontier t, target inputs through t−1 have been consumed. The pending
+ID x[t] is known. The private MTP state stores the normalized target tap
+h[t−1] and completed KV rows pairing h[i] with actual x[i+1] for i<t−1.
+Use the pending ID with the retained tap at t−1 to propose x[t+1].
+No MTP row exists before the first tap. The head cannot commit output.
+The pair consumes x[t] and the proposal privately. Compare the first
+target decision to that proposal. If accepted and another decision is
+permitted, emit the proposal and target bonus, leaving the bonus pending.
+On mismatch discard the tentative pair and replay x[t] once from the
+original root. On stop/cap commit only the ordinary consumed frontier.
+Respect the existing scalar fallback for short context or pressure.
+Validate 42 target domains and separately the extra trained state on this
+fixture. Do not hardcode those counts into scheduling.
+
+For a later external draft, keep a separate source-bound root and leases.
+Synchronize accepted prefix and correction once. Refuse incompatible
+vocabulary, token IDs, special tokens or processor semantics without a
+qualified mapping. Keep model-specific taps out of generic scheduling.
+For an ordinary greedy verifier, accept the longest prefix equal to the
+reference decisions. For seeded identity, replay the **target** sampler
+on each valid prefix with its original state, processors and RNG consumption.
+Predictions use separate state. Commit only the draws the ordinary path
+would consume. No draw for a rejected future position may advance it.
+
+A distribution-only alternative with normalized proposal q and target p
+accepts a sampled y with probability min(1,p(y)/q(y)) where q(y)>0.
+After rejection draw from max(p−q,0) normalized over supported tokens.
+A zero residual mass should imply no rejection in exact arithmetic. Handle
+finite-precision degeneracy explicitly. This algorithm does not guarantee
+the same seeded sequence. Keep it separate from strict replay.
+
+For each candidate depth K compare expected committed tokens per complete
+cycle. Without stop/cap, with one correction or bonus, expected count is
+1 + sum over j=1..K of P(first j proposals match). Use observed prefix
+frequencies rather than assuming independent matches. Include prefill,
+draft state growth, target verification, mismatch replay, publication and
+delivery. At K=1 with acceptance a, a cycle beats ordinary decode only if
+its measured mean time is less than (1+a) times ordinary step time under
+matched conditions. Account separately for startup and end-of-request
+effects. The existing 2K decode gain lost over a complete short request.
+Keep K=0 eligible. Revisit wider trees, adaptive depth or shared historical
+loads only where the full cost warrants them. Compare four arms only after
+both paths are available. Run ordinary, reduction, speculation and combined.
+
 ### One bounded transaction
 
 1. From the live session's committed frontier, reserve candidate capacity

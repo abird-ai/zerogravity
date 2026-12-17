@@ -188,6 +188,30 @@ no speed or product support claim. Keep the parked BF16 campaign separate.
   paid off without successful predictions; no suffix speedup, TTFT,
   matched vLLM or public-route claim.
 
+### Deferred exact reduction research
+
+**Manual selection only.** No change to the active handoff. On explicit
+selection, use the [implementation guide](EXACT_EXECUTION.md#implementation-guide-for-a-manual-start)
+and the existing checks above. Prioritize strict single-token work. MTP,
+drafts, suffix lookup and their qualification are independent later work.
+
+- [ ] Reuse the approved K=0 BF16 control. Profile the actual projection,
+  QK, softmax, PV and state costs. Estimate removable work at vector/tile
+  granularity. Keep the previous negative results closed unless assumptions
+  change. Use the strongest compatible dense control.
+- [ ] Remove provably dead QK score work or redundant BF16 conversions
+  where measured. Retain validation, rounding, trace and full-state behavior.
+- [ ] Screen exact PV zero and FMA absorption, then FFN residual rounding
+  preimages. Implement only promising cases with conservative outward bounds,
+  reference fallback and the original arithmetic. Move on promptly if sparse.
+- [ ] Evaluate fused lossless tile consumption separately from strict math.
+  Consider cheaper greedy refinement only under the compact output contract.
+  Report bytes, actual eliminated arithmetic, full latency and admission.
+- [ ] Compare K=0 off/on through ordinary continuation and representative
+  contexts. Record scope, unsupported cases, costs and decisions here.
+  Port demonstrated mechanisms under backend-specific authority. Combined
+  speculative measurements belong to the later serving track.
+
 ### Quantized ROCm and Qwen4-35B-A3B
 
 **Shared native quantized execution first.** Qwen4-35B-A3B passed the
