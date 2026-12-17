@@ -141,10 +141,21 @@ no speed or product support claim. Keep the parked BF16 campaign separate.
   resume, cancellation refusal, no early output and all charges released.
   All four real-source release fixtures and 13 isolated workspace phases
   passed. Private opt-in; no service TTFT, matched vLLM or public route claim.
-- [ ] **Share GDN projection reads within the causal window.** Batch the
-  pure source projections around the unchanged position-ordered recurrence.
-  Compare with the qualified FFN-only window at real contexts; keep the
-  simpler control if the additional batching does not pay.
+- [x] **Shared GDN projections in causal prefill — pvl-l5.** Pair QKV,
+  gate, coefficient and output projection reads; the recurrent and
+  convolution steps stay position-ordered with the same casts. Against
+  the FFN-only window, alternating matched 128-ID blocks on original
+  0.8B took 62.78 → 56.88 s through 1,025 IDs and 137.40 → 124.60 s
+  cumulatively through 2,063 (9% lower at both). Full payloads, all 42
+  domains and next decode matched. All four final real-source release
+  fixtures and all 13 isolated workspace phases passed. Only the explicit
+  paired path changes; no substitute GGML/FLA recurrence, public route or
+  matched vLLM claim.
+- [ ] **Avoid discarded last-layer readout work in state-only prefill.**
+  Keep exactly the K/V or convolution/recurrent state that gets committed;
+  skip only math whose result cannot feed state or the ordinary terminal
+  readout. Check both approved BF16 and dynamic FP8 control paths where
+  the same boundary applies; measure real prompt impact.
 - [x] **Full-output feasibility — pvl-l5.** The executed Q4/Q8 error
   interval certified zero of 248,320 BF16 logits at each of the short and
   1,082-ID frontiers, even allowing an ideal center for each rounding cell.

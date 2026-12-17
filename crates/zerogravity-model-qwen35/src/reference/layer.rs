@@ -449,22 +449,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             norm.extend(self.source_norm(row, &norm_name, 1)?);
         }
         let project = |role, input: &[f32]| {
-            let name = format!("{prefix}.mlp.{role}.weight");
-            if ROWS == 1 {
-                return self.project(&name, input);
-            }
-            if self.dtype != Precision::Bf16CpuAvx2Diagnostic || self.index_sha256().is_none() {
-                return Err(Error::Unsupported(
-                    "Qwen FFN rows require indexed BF16 AVX2 math".into(),
-                ));
-            }
-            let weights = self.cpu.binding().text_tensor(&name)?;
-            zerogravity_cpu::numerics::torch_cpu::projection::project_bf16_rows(
-                self.source_identity(),
-                weights,
-                input,
-                ROWS,
-            )
+            self.project_rows::<ROWS>(&format!("{prefix}.mlp.{role}.weight"), input)
         };
         let gate = project("gate_proj", &norm)?;
         let up = project("up_proj", &norm)?;
@@ -511,6 +496,23 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             }
         }
         Ok(combined)
+    }
+
+    fn project_rows<const ROWS: usize>(&self, name: &str, input: &[f32]) -> Result<Vec<f32>> {
+        if ROWS == 1 {
+            return self.project(name, input);
+        }
+        if self.dtype != Precision::Bf16CpuAvx2Diagnostic || self.index_sha256().is_none() {
+            return Err(Error::Unsupported(
+                "Qwen projection rows require indexed BF16 AVX2 math".into(),
+            ));
+        }
+        zerogravity_cpu::numerics::torch_cpu::projection::project_bf16_rows(
+            self.source_identity(),
+            self.cpu.binding().text_tensor(name)?,
+            input,
+            ROWS,
+        )
     }
 
     /// Create an empty source- and layer-labelled *private* prefix.
@@ -824,34 +826,35 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         input: &[f32],
         previous: &GdnPrefix,
     ) -> Result<GdnProposal> {
-        self.propose_gdn_traced(layer, input, previous, None)
+        self.propose_gdn_rows(layer, [input], previous, None, || Ok(()))
     }
-    pub(crate) fn propose_gdn_traced(
+
+    /// Share projections around the recurrence, never across its state updates.
+    pub(super) fn propose_gdn_rows<const ROWS: usize>(
         &self,
         layer: usize,
-        input: &[f32],
+        input: [&[f32]; ROWS],
         previous: &GdnPrefix,
         mut trace: Option<&mut TraceRecorder>,
+        check_cancelled: impl Fn() -> Result<()>,
     ) -> Result<GdnProposal> {
         let prefix = self.layer(layer, LayerKind::LinearAttention)?;
-        self.hidden(input)?;
+        let [first, rest @ ..] = input.as_slice() else {
+            return Err(Error::Malformed("Qwen GDN needs input rows".into()));
+        };
+        self.hidden(first)?;
+        let limit = (self.geometry().max_position_embeddings as usize).min(8192);
         if previous.source != self.source_identity()
             || previous.layer != layer
-            || previous.position >= 8192
-            || previous.position
-                >= self
-                    .cpu
-                    .binding()
-                    .config()
-                    .geometry()
-                    .max_position_embeddings as usize
+            || previous
+                .position
+                .checked_add(ROWS)
+                .is_none_or(|end| end > limit)
         {
             return Err(Error::State(
                 "foreign or exhausted original GDN state prefix".into(),
             ));
         }
-        let previous_conv = previous.convolution();
-        let previous_recurrent = previous.recurrent();
         let cfg = self.cpu.binding().config();
         let g = cfg.geometry();
         let nk = usize::try_from(g.recurrent_key_heads.unwrap_or(0))
@@ -886,160 +889,210 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             .checked_mul(kd)
             .and_then(|x| x.checked_mul(vd))
             .ok_or_else(|| Error::Limit("GDN recurrent count".into()))?;
-        if expected_recurrent
-            .checked_mul(std::mem::size_of::<f32>())
-            .is_none_or(|bytes| bytes > 64 * 1024 * 1024)
-            || previous_conv.len() != expected_conv
-            || previous_recurrent.len() != expected_recurrent
-            || !all_finite_f32(previous_conv)
-            || !all_finite_f32(previous_recurrent)
-        {
-            return Err(Error::Malformed(
-                "GDN private proposed state geometry".into(),
-            ));
+        let validate_state = |state: &GdnPrefix| {
+            if expected_recurrent
+                .checked_mul(std::mem::size_of::<f32>())
+                .is_none_or(|bytes| bytes > 64 * 1024 * 1024)
+                || state.convolution().len() != expected_conv
+                || state.recurrent().len() != expected_recurrent
+                || !all_finite_f32(state.convolution())
+                || !all_finite_f32(state.recurrent())
+            {
+                return Err(Error::Malformed(
+                    "GDN private proposed state geometry".into(),
+                ));
+            }
+            Ok(())
+        };
+        validate_state(previous)?;
+        let mut normalized = self.residual_norm(layer, LayerKind::LinearAttention, first)?;
+        for row in rest {
+            normalized.extend(self.residual_norm(layer, LayerKind::LinearAttention, row)?);
         }
-        let normalized = self.residual_norm(layer, LayerKind::LinearAttention, input)?;
         if let Some(t) = trace.as_deref_mut() {
             t.observe(layer, "attention_input_norm", &normalized)?;
         }
         let p = format!("{prefix}.linear_attn");
-        let raw = self.project(&format!("{p}.in_proj_qkv.weight"), &normalized)?;
-        let z = self.project(&format!("{p}.in_proj_z.weight"), &normalized)?;
-        let alpha = self.project(&format!("{p}.in_proj_a.weight"), &normalized)?;
-        let beta = self.project(&format!("{p}.in_proj_b.weight"), &normalized)?;
+        let project =
+            |role, input: &[f32]| self.project_rows::<ROWS>(&format!("{p}.{role}.weight"), input);
+        let raw = project("in_proj_qkv", &normalized)?;
+        let z = project("in_proj_z", &normalized)?;
+        let alpha = project("in_proj_a", &normalized)?;
+        let beta = project("in_proj_b", &normalized)?;
+        drop(normalized);
         if let Some(t) = trace.as_deref_mut() {
             t.observe(layer, "gdn_qkv", &raw)?;
         }
-        if raw.len() != qkv || z.len() != vtotal || alpha.len() != nv || beta.len() != nv {
+        if qkv.checked_mul(ROWS) != Some(raw.len())
+            || vtotal.checked_mul(ROWS) != Some(z.len())
+            || nv.checked_mul(ROWS) != Some(alpha.len())
+            || alpha.len() != beta.len()
+        {
             return Err(Error::Malformed(
                 "GDN original source projection width".into(),
             ));
         }
-        let finish = |fused: &[f32], next_conv, next_state| {
-            let output = self.project(&format!("{p}.out_proj.weight"), fused)?;
-            if output.len() != input.len() || output.iter().any(|x| !x.is_finite()) {
+        let step = |raw: &[f32],
+                    z: &[f32],
+                    alpha: &[f32],
+                    beta: &[f32],
+                    previous: &GdnPrefix,
+                    mut trace: Option<&mut TraceRecorder>| {
+            let previous_conv = previous.convolution();
+            let previous_recurrent = previous.recurrent();
+            if self.dtype == Precision::DynamicFp8Diagnostic {
+                use zerogravity_core::accelerator::program::{
+                    StandaloneExpProfile, TorchCpuGdnPhase,
+                };
+                use zerogravity_cpu::numerics::torch_cpu::gdn::{self, GdnInputs, GdnParameters};
+                let name = format!("{p}.conv1d.weight");
+                let source = self.cpu.binding();
+                let done = gdn::step_observed_with_exp_profile(
+                    GdnInputs {
+                        source: self.source_identity(),
+                        key_heads: nk,
+                        value_heads: nv,
+                        qkv: raw,
+                        gate: z,
+                        alpha,
+                        beta,
+                        history: previous_conv,
+                        state: previous_recurrent,
+                        phase: if previous.position == 0 {
+                            TorchCpuGdnPhase::InitialOne
+                        } else {
+                            TorchCpuGdnPhase::CachedOne
+                        },
+                    },
+                    GdnParameters {
+                        convolution: source.text_tensor(&name)?,
+                        convolution_name: &name,
+                        a_log: source.text_tensor(&format!("{p}.A_log"))?,
+                        dt_bias: source.text_tensor(&format!("{p}.dt_bias"))?,
+                        norm: source.text_tensor(&format!("{p}.norm.weight"))?,
+                    },
+                    StandaloneExpProfile::MklExHaSse2HaFtzOffNormalV1,
+                    None,
+                )?;
+                return Ok((done.gated, done.history, done.state));
+            }
+            let weights = self
+                .cpu
+                .binding()
+                .text_tensor(&format!("{p}.conv1d.weight"))?;
+            let conv_weight_len = qkv
+                .checked_mul(kernel)
+                .ok_or_else(|| Error::Limit("Qwen GDN conv source size".into()))?;
+            let conv_weights = zerogravity_artifacts::codecs::dequantize(
+                weights.kind,
+                weights.packed_bytes,
+                conv_weight_len,
+            )?;
+            let mut next_conv = previous_conv.to_vec();
+            let mut raw_conv = vec![0.0; qkv];
+            zerogravity_cpu::ops::gdn_conv_step(raw, &conv_weights, &mut next_conv, &mut raw_conv)?;
+            // Original causal conv and SiLU each produce the input dtype.
+            let conv = self.round(&raw_conv)?;
+            let mixed: Vec<f32> = conv
+                .into_iter()
+                .map(|v| self.dtype.round(zerogravity_cpu::ops::silu(v)))
+                .collect::<Result<_>>()?;
+            if let Some(t) = trace.as_deref_mut() {
+                t.observe(layer, "gdn_conv_silu", &mixed)?;
+            }
+            if mixed.iter().any(|v| !v.is_finite()) {
                 return Err(Error::Malformed(
-                    "invalid Qwen original GDN projection output".into(),
+                    "nonfinite original GDN convolution activation".into(),
                 ));
             }
-            Ok(GdnProposal {
-                output,
-                next: GdnPrefix {
-                    source: self.source_identity(),
-                    layer,
-                    position: previous.position + 1,
-                    convolution: Arc::new(next_conv),
-                    recurrent: Arc::new(next_state),
-                },
-                key_heads: nk,
-                value_heads: nv,
-            })
-        };
-        if self.dtype == Precision::DynamicFp8Diagnostic {
-            use zerogravity_core::accelerator::program::{StandaloneExpProfile, TorchCpuGdnPhase};
-            use zerogravity_cpu::numerics::torch_cpu::gdn::{self, GdnInputs, GdnParameters};
-            let name = format!("{p}.conv1d.weight");
-            let source = self.cpu.binding();
-            let done = gdn::step_observed_with_exp_profile(
-                GdnInputs {
-                    source: self.source_identity(),
-                    key_heads: nk,
-                    value_heads: nv,
-                    qkv: &raw,
-                    gate: &z,
-                    alpha: &alpha,
-                    beta: &beta,
-                    history: previous_conv,
-                    state: previous_recurrent,
-                    phase: if previous.position == 0 {
-                        TorchCpuGdnPhase::InitialOne
-                    } else {
-                        TorchCpuGdnPhase::CachedOne
-                    },
-                },
-                GdnParameters {
-                    convolution: source.text_tensor(&name)?,
-                    convolution_name: &name,
-                    a_log: source.text_tensor(&format!("{p}.A_log"))?,
-                    dt_bias: source.text_tensor(&format!("{p}.dt_bias"))?,
-                    norm: source.text_tensor(&format!("{p}.norm.weight"))?,
-                },
-                StandaloneExpProfile::MklExHaSse2HaFtzOffNormalV1,
-                None,
+            let q = repeat_qk_to_value_heads(&mixed[..ktotal], nk, nv, kd)?;
+            let key = repeat_qk_to_value_heads(&mixed[ktotal..2 * ktotal], nk, nv, kd)?;
+            let v = &mixed[2 * ktotal..];
+            let l2_gamma = vec![1.0 / (kd as f32).sqrt(); kd];
+            let q = crate::source_grouped_rms_normalize(&q, &l2_gamma, nv, 1e-6 / kd as f32)?;
+            let key = crate::source_grouped_rms_normalize(&key, &l2_gamma, nv, 1e-6 / kd as f32)?;
+            let a_log = self.cpu.vector(&format!("{p}.A_log"))?;
+            let dt = self.cpu.vector(&format!("{p}.dt_bias"))?;
+            let mut ready = gdn_coefficients(self.source_identity(), alpha, beta, &dt, &a_log, kd)?;
+            // Upstream beta=b.sigmoid() retains input BF16 dtype.
+            // Decay and softplus remain FP32, recurrent state stays FP32.
+            for coefficient in &mut ready.coefficients {
+                coefficient.beta = self.dtype.round(coefficient.beta)?;
+            }
+            let mut next_state = previous_recurrent.to_vec();
+            let mut core = vec![0.0; vtotal];
+            zerogravity_cpu::ops::GdnRecurrentHeads::new(
+                kd,
+                &q,
+                &key,
+                v,
+                &ready.coefficients,
+                &mut next_state,
+            )?
+            .step(&mut core)?;
+            // FLA recurrent accumulator remains FP32; only its core output
+            // returns in the original query dtype. GDN gated RMS then casts
+            // norm before raw learned weight, applies SiLU(gate.float()),
+            // and returns input dtype. Never cast/rewrite recurrent state.
+            if cfg.gdn_output_gate() != GdnOutputGate::Silu {
+                return Err(Error::Unsupported(
+                    "diagnostic gated RMS requires source-qualified GDN SiLU gate".into(),
+                ));
+            }
+            let core = self.dtype.recurrent_output(&core)?;
+            if let Some(t) = trace {
+                t.observe(layer, "gdn_recurrent_fp32", &next_state)?;
+            }
+            let weights = self.cpu.vector(&format!("{p}.norm.weight"))?;
+            let fused = self.dtype.gated_rms(
+                self.source_identity(),
+                &core,
+                z,
+                &weights,
+                nv,
+                self.eps()?,
             )?;
-            return finish(&done.gated, done.history, done.state);
+            Ok::<_, Error>((fused, next_conv, next_state))
+        };
+        let mut advanced = None;
+        let mut projected_input = Vec::new();
+        let inputs = raw
+            .chunks_exact(qkv)
+            .zip(z.chunks_exact(vtotal))
+            .zip(alpha.chunks_exact(nv))
+            .zip(beta.chunks_exact(nv));
+        for (((raw, z), alpha), beta) in inputs {
+            let current = advanced.as_ref().unwrap_or(previous);
+            if advanced.is_some() {
+                check_cancelled()?;
+                validate_state(current)?;
+            }
+            let (fused, convolution, recurrent) =
+                step(raw, z, alpha, beta, current, trace.as_deref_mut())?;
+            if advanced.is_none() {
+                projected_input = fused;
+            } else {
+                projected_input.extend(fused);
+            }
+            advanced = Some(GdnPrefix {
+                source: self.source_identity(),
+                layer,
+                position: current.position + 1,
+                convolution: Arc::new(convolution),
+                recurrent: Arc::new(recurrent),
+            });
         }
-        let weights = self
-            .cpu
-            .binding()
-            .text_tensor(&format!("{p}.conv1d.weight"))?;
-        let conv_weight_len = qkv
-            .checked_mul(kernel)
-            .ok_or_else(|| Error::Limit("Qwen GDN conv source size".into()))?;
-        let conv_weights = zerogravity_artifacts::codecs::dequantize(
-            weights.kind,
-            weights.packed_bytes,
-            conv_weight_len,
-        )?;
-        let mut next_conv = previous_conv.to_vec();
-        let mut raw_conv = vec![0.0; qkv];
-        zerogravity_cpu::ops::gdn_conv_step(&raw, &conv_weights, &mut next_conv, &mut raw_conv)?;
-        // Original causal conv and SiLU each produce the input dtype.
-        let conv = self.round(&raw_conv)?;
-        let mixed: Vec<f32> = conv
-            .into_iter()
-            .map(|v| self.dtype.round(zerogravity_cpu::ops::silu(v)))
-            .collect::<Result<_>>()?;
-        if let Some(t) = trace.as_deref_mut() {
-            t.observe(layer, "gdn_conv_silu", &mixed)?;
-        }
-        if mixed.iter().any(|v| !v.is_finite()) {
+        let output = project("out_proj", &projected_input)?;
+        if first.len().checked_mul(ROWS) != Some(output.len()) || !all_finite_f32(&output) {
             return Err(Error::Malformed(
-                "nonfinite original GDN convolution activation".into(),
+                "invalid Qwen original GDN projection output".into(),
             ));
         }
-        let q = repeat_qk_to_value_heads(&mixed[..ktotal], nk, nv, kd)?;
-        let key = repeat_qk_to_value_heads(&mixed[ktotal..2 * ktotal], nk, nv, kd)?;
-        let v = &mixed[2 * ktotal..];
-        let l2_gamma = vec![1.0 / (kd as f32).sqrt(); kd];
-        let q = crate::source_grouped_rms_normalize(&q, &l2_gamma, nv, 1e-6 / kd as f32)?;
-        let key = crate::source_grouped_rms_normalize(&key, &l2_gamma, nv, 1e-6 / kd as f32)?;
-        let a_log = self.cpu.vector(&format!("{p}.A_log"))?;
-        let dt = self.cpu.vector(&format!("{p}.dt_bias"))?;
-        let mut ready = gdn_coefficients(self.source_identity(), &alpha, &beta, &dt, &a_log, kd)?;
-        // Upstream beta=b.sigmoid() retains input BF16 dtype.
-        // Decay and softplus remain FP32, recurrent state stays FP32.
-        for coefficient in &mut ready.coefficients {
-            coefficient.beta = self.dtype.round(coefficient.beta)?;
-        }
-        let mut next_state = previous_recurrent.to_vec();
-        let mut core = vec![0.0; vtotal];
-        zerogravity_cpu::ops::GdnRecurrentHeads::new(
-            kd,
-            &q,
-            &key,
-            v,
-            &ready.coefficients,
-            &mut next_state,
-        )?
-        .step(&mut core)?;
-        // FLA recurrent accumulator remains FP32; only its core output
-        // returns in the original query dtype. GDN gated RMS then casts
-        // norm before raw learned weight, applies SiLU(gate.float()),
-        // and returns input dtype. Never cast/rewrite recurrent state.
-        if cfg.gdn_output_gate() != GdnOutputGate::Silu {
-            return Err(Error::Unsupported(
-                "diagnostic gated RMS requires source-qualified GDN SiLU gate".into(),
-            ));
-        }
-        let core = self.dtype.recurrent_output(&core)?;
-        if let Some(t) = trace {
-            t.observe(layer, "gdn_recurrent_fp32", &next_state)?;
-        }
-        let weights = self.cpu.vector(&format!("{p}.norm.weight"))?;
-        let fused =
-            self.dtype
-                .gated_rms(self.source_identity(), &core, &z, &weights, nv, self.eps()?)?;
-        finish(&fused, next_conv, next_state)
+        Ok(GdnProposal {
+            output,
+            next: advanced.expect("nonempty GDN rows"),
+            key_heads: nk,
+            value_heads: nv,
+        })
     }
 }

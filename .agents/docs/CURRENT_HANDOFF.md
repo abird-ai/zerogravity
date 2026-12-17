@@ -16,8 +16,10 @@ traversal matched ordinary logits/state and cut private prefill by
 24%/20% at Everyday/Standard. The explicit causal BF16 pair shares FFN
 weight reads and domain staging while preserving ordinary logits and all
 state bits: 18% lower at Everyday and 31% lower cumulatively through
-Standard in the measured CPU run. Next: share GDN projections around the
-same ordered recurrence. No default or public route change.
+Standard in the measured CPU run. Sharing the GDN projections around the
+same ordered recurrence took another 9% off at both contexts in a matched
+run. Next: stop producing discarded last-layer readouts during state-only
+prefill. No default or public route change.
 Use the [model checklist](../plans/model-execution/TODO.md#execution-foundations)
 for actual remaining work, not older “next” prose.
 

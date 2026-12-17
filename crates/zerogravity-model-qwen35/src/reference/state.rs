@@ -348,7 +348,10 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             let layer = cfg.state_bytes_for_layers(frontier, 1, 0)?;
             // Empty and decoded banks, cached decay/products/update/result
             // (including flat_map capacity), conv, repeated Q/K and gate rows.
-            peak = 8 * u128::from(layer.recurrent) + 12 * u128::from(layer.convolution);
+            // Extra packed QKV, gates, coefficients and gated outputs.
+            let projection_rows = 2 * (ROWS as u128 - 1);
+            peak = 8 * u128::from(layer.recurrent)
+                + (12 + projection_rows) * u128::from(layer.convolution);
         }
         if sizes.kv != 0 {
             let layer = cfg.state_bytes_for_layers(frontier, 0, 1)?;
@@ -976,7 +979,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                 let empty = self.math.empty_gdn_prefix(layer)?;
                 let conv = self.existing(root, StateSlot::Conv(ConvDomain(layer)))?;
                 let rec = self.existing(root, StateSlot::Recurrent(RecurrentDomain(layer)))?;
-                let mut prefix = if root.frontier == 0 {
+                let prefix = if root.frontier == 0 {
                     if !conv.is_empty() || !rec.is_empty() {
                         return Err(Error::State("nonempty initial Qwen GDN".into()));
                     }
@@ -991,22 +994,22 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                         recurrent: Arc::new(decode(rec, empty.recurrent().len())?),
                     }
                 };
-                for (i, (out, row)) in output.iter_mut().zip(hidden).enumerate() {
-                    if i != 0 {
-                        self.check_cancelled()?;
-                    }
-                    let proposed =
-                        self.math
-                            .propose_gdn_traced(layer, row, &prefix, trace.as_deref_mut())?;
-                    prefix = proposed.next;
-                    if prefix.position() as u64 != root.frontier + i as u64 + 1
-                        || prefix.source_identity() != self.math.source_identity()
-                        || prefix.layer() != layer
-                    {
-                        return Err(Error::State("Qwen private GDN frontier changed".into()));
-                    }
-                    *out = proposed.output;
+                let proposed = self
+                    .math
+                    .propose_gdn_rows(layer, hidden, &prefix, trace, || self.check_cancelled())?;
+                let prefix = proposed.next;
+                if prefix.position() as u64 != next_frontier
+                    || prefix.source_identity() != self.math.source_identity()
+                    || prefix.layer() != layer
+                {
+                    return Err(Error::State("Qwen private GDN frontier changed".into()));
                 }
+                let mut values = proposed.output;
+                let width = self.math.hidden_width()?;
+                for out in output.iter_mut().skip(1).rev() {
+                    *out = values.split_off(values.len() - width);
+                }
+                output[0] = values;
                 let (cn, cs) = named(StateSlot::Conv(ConvDomain(layer)), self.math.dtype());
                 let (rn, rs) = named(
                     StateSlot::Recurrent(RecurrentDomain(layer)),
