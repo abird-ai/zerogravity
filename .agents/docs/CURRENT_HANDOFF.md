@@ -13,8 +13,9 @@ selection. The same bound certifies no full logits; lossless BF16 tiles
 save 23% of bytes on two real matrices, but staged CPU decoding loses.
 Keep the codec without an inference selector. State-only BF16 prompt
 traversal matched ordinary logits/state and cut private prefill by
-24%/20% at Everyday/Standard. Next: measure shared prompt weight reads
-without changing ordered arithmetic or causal state.
+24%/20% at Everyday/Standard. Shared BF16 projection pairs matched the
+original dots at both contexts and reduced operator time. Next: measure
+an explicit causal prompt window; no model selector yet.
 Use the [model checklist](../plans/model-execution/TODO.md#execution-foundations)
 for actual remaining work, not older “next” prose.
 

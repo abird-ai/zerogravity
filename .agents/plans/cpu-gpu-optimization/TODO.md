@@ -116,9 +116,24 @@ no speed or product support claim. Keep the parked BF16 campaign separate.
   order on the second segment), time including final ordinary logits was
   86.31 → 65.48 s / 194.10 → 155.67 s (24% / 20% lower). Private same-source
   CPU comparison, not a service TTFT or vLLM claim.
-- [ ] **Reduce remaining exact prefill cost.** Measure shared weight reads
-  across prompt projections without changing the BF16 dot order or causal
-  state. Compare real context before wiring a selector.
+- [x] **Shared exact BF16 weight reads — pvl-l5.** Eight real rows at
+  1,025/2,063-ID frontiers from the same original 0.8B source. Reusing each
+  cached weight row for a pair matched every FP32 dot and observed BF16
+  result on layer-0 GDN QKV, FFN gate/down and the tied head. Raw operator
+  medians (eight single rows → four pairs) fell 7–12% for the internal
+  projections and 13–19% for the head. Quads bought little beyond pairs.
+  The retained `project_bf16_rows` API, including rounding, took 2.98 →
+  2.60 ms (QKV), 1.82 → 1.56 ms (gate), 1.77 → 1.54 ms (down), and
+  153.21 → 106.26 ms (head) at 1,025 IDs. Same dot, direct token-major
+  output, no repack or second weight scan. All four real-source release
+  fixtures and all 13 isolated workspace phases passed. GGML/vLLM batched
+  reductions differ; no substitution. The head read is terminal-only in
+  state-only prefill. Not a model or serving gain; no selector.
+- [ ] **Measure a causal BF16 prompt window.** Reuse paired projections
+  for independent rows around position-ordered GDN and masked attention.
+  Keep the single-token path as control and for tails; compare terminal
+  logits and all state domains, retry/cancellation and admitted host cost.
+  Compare end-to-end at Everyday/Standard before selecting the window.
 - [x] **Full-output feasibility — pvl-l5.** The executed Q4/Q8 error
   interval certified zero of 248,320 BF16 logits at each of the short and
   1,082-ID frontiers, even allowing an ideal center for each rounding cell.

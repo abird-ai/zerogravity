@@ -44,8 +44,42 @@ fn complete_rows_keep_output_order_and_bf16_precision() {
     }
     let mut malformed = weights.clone();
     malformed[..2].copy_from_slice(&0x7f80u16.to_le_bytes());
-    assert!(project_bf16_rows(source(), tensor(&[2, 3], &malformed), &[1.; 6], 2).is_err());
+    assert!(matches!(
+        project_bf16_rows(source(), tensor(&[2, 3], &malformed), &[0.; 6], 2),
+        Err(crate::Error::Malformed(_))
+    ));
     assert!(project_bf16_rows(source(), tensor(&[2, 3], &weights[..10]), &[1.; 6], 2).is_err());
+}
+
+#[test]
+fn shared_rows_match_independent_dots_with_an_odd_token_and_column_tail() {
+    let columns = 79;
+    let outputs = 257;
+    let weights: Vec<_> = (0..outputs * columns)
+        .flat_map(|i| {
+            let w = (i % 37 - 18) as f32 / 16.0;
+            ((w.to_bits() >> 16) as u16).to_le_bytes()
+        })
+        .collect();
+    let activation: Vec<_> = (0..3 * columns)
+        .map(|i| (i % 17 - 8) as f32 / 32.0)
+        .collect();
+    let result = project_bf16_rows(
+        source(),
+        tensor(&[outputs as u64, columns as u64], &weights),
+        &activation,
+        3,
+    )
+    .unwrap();
+    for (x, y) in activation
+        .chunks_exact(columns as usize)
+        .zip(result.chunks_exact(outputs as usize))
+    {
+        for (weight, actual) in weights.chunks_exact(2 * columns as usize).zip(y) {
+            let expected = super::super::norm::round_bf16(dot_bf16_cpu_avx2(weight, x)).unwrap();
+            assert_eq!(actual.to_bits(), expected.to_bits());
+        }
+    }
 }
 
 #[test]

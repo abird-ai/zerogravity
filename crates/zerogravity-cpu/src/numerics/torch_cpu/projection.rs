@@ -24,6 +24,8 @@
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
+use rayon::prelude::*;
+
 pub(crate) fn dot_bf16_cpu_avx2(row: &[u8], x: &[f32]) -> f32 {
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
@@ -85,8 +87,8 @@ fn dot(row: &[u8], x: &[f32]) -> f32 {
 
 /// Token-major source rows against an original `[output,input]` BF16 tensor.
 /// Private BF16 results only; caller admits storage and retains source ownership.
-/// The original F.linear transposed-weight path uses this same dot for each row.
-/// This does not select a model, physical backend or recurrent execution phase.
+/// Pairs share a cache-hot weight row, not accumulators. No weight repack or
+/// output transpose. This does not select a model, backend or execution phase.
 pub fn project_bf16_rows(
     source: crate::accelerator::SourceIdentity,
     weights: zerogravity_core::source::SourceTensorRef<'_>,
@@ -123,15 +125,6 @@ pub fn project_bf16_rows(
         ));
     }
     ActivationPrecision::Bf16WidenedF32.validate_values(input)?;
-    if weights
-        .packed_bytes
-        .chunks_exact(2)
-        .any(|v| u16::from_le_bytes([v[0], v[1]]) & 0x7f80 == 0x7f80)
-    {
-        return Err(Error::Malformed(
-            "BF16 projection finite source weights".into(),
-        ));
-    }
     let count = outputs
         .checked_mul(rows)
         .filter(|n| n.checked_mul(4).is_some())
@@ -143,9 +136,39 @@ pub fn project_bf16_rows(
     if result.capacity() != count {
         return Err(Error::Limit("BF16 projection output capacity".into()));
     }
-    for row in input.chunks_exact(columns) {
-        for weight in weights.packed_bytes.chunks_exact(columns * 2) {
-            result.push(super::norm::round_bf16(dot_bf16_cpu_avx2(weight, row))?);
+    result.resize(count, 0.0);
+    let row_bytes = columns * 2;
+    let min_rows = (32 * 1024 / row_bytes).max(1);
+    // Every weight enters each ordered dot. A nonfinite weight (even with
+    // zero activation) produces a nonfinite dot and the cast refuses it.
+    let project = |weight: &[u8], activation: &[f32]| {
+        super::norm::round_bf16(dot_bf16_cpu_avx2(weight, activation))
+    };
+    for (input, output) in input
+        .chunks(2 * columns)
+        .zip(result.chunks_mut(2 * outputs))
+    {
+        let (first, second) = input.split_at(columns);
+        let (a, b) = output.split_at_mut(outputs);
+        let matrix = weights.packed_bytes;
+        crate::runtime::record_generic_rayon();
+        if second.is_empty() {
+            a.par_iter_mut()
+                .zip(matrix.par_chunks_exact(row_bytes))
+                .with_min_len(min_rows)
+                .try_for_each(|(a, weight)| {
+                    *a = project(weight, first)?;
+                    Ok::<_, Error>(())
+                })?;
+        } else {
+            (a, b, matrix.par_chunks_exact(row_bytes))
+                .into_par_iter()
+                .with_min_len(min_rows)
+                .try_for_each(|(a, b, weight)| {
+                    *a = project(weight, first)?;
+                    *b = project(weight, second)?;
+                    Ok::<_, Error>(())
+                })?;
         }
     }
     Ok(result)
