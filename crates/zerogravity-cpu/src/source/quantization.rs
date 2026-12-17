@@ -106,6 +106,30 @@ fn q8_codes<const N: usize>(input: &[f32; N], inv: f32) -> [i8; N] {
 }
 
 impl QuantizedActivation {
+    /// Squared residual from the exact small-block input consumed by GGML.
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
+    pub(super) fn small_residual_squared(&self, input: &[f32]) -> Option<f64> {
+        let Self::Small(blocks) = self else {
+            return None;
+        };
+        let chunks = input.as_chunks::<32>().0;
+        debug_assert_eq!(chunks.len(), blocks.len());
+        let mut squared = 0.0;
+        for (block, values) in blocks.iter().zip(chunks) {
+            if !block.d.is_finite() {
+                return None;
+            }
+            for (&value, &code) in values.iter().zip(&block.qs) {
+                let residual = f64::from(value) - f64::from(block.d) * f64::from(code);
+                squared += residual * residual;
+            }
+        }
+        Some(squared)
+    }
+
     pub(super) fn prepare(encoding: ActivationEncoding, input: &[f32]) -> Result<Self> {
         if !zerogravity_core::numerics::all_finite_f32(input) {
             return Err(Error::Malformed("nonfinite GEMV input".into()));

@@ -12,6 +12,11 @@ mod gguf;
     feature = "cache",
     any(target_os = "linux", target_os = "macos", windows)
 ))]
+pub mod greedy;
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 pub use gguf::{
     GgufInput, project_gguf, project_gguf_batch, project_gguf_matrix, project_gguf_window,
 };

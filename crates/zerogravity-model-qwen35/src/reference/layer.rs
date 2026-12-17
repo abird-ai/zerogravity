@@ -24,6 +24,7 @@ use crate::{Error, Result};
 use std::sync::Arc;
 use zerogravity_core::numerics::all_finite_f32;
 use zerogravity_cpu::numerics::torch_cpu::attention;
+use zerogravity_cpu::source::greedy::{Bf16GreedyHead, GreedyWinner};
 
 /// Model/layer-labelled immutable tentative GDN state. Only a bound
 /// LayerMath can mint the initial source-specific state; no
@@ -314,17 +315,52 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
     pub fn embed_token(&self, token: u32) -> Result<Vec<f32>> {
         self.round(&self.cpu.embed(token)?)
     }
-    /// Compute final original text head logits with the same FP32 RMS and
-    /// source-typed GEMV kernels. This is NOT a trained BF16 reference.
-    pub fn final_logits(&self, residual: &[f32]) -> Result<Vec<f32>> {
-        self.hidden(residual)?;
-        let normalized = self.source_norm(residual, "model.language_model.norm.weight", 1)?;
-        let head = if self.cpu.binding().config().tie_word_embeddings() {
+    fn head_tensor_name(&self) -> &'static str {
+        if self.config().tie_word_embeddings() {
             "model.language_model.embed_tokens.weight"
         } else {
             "lm_head.weight"
-        };
-        let logits = self.project(head, &normalized)?;
+        }
+    }
+
+    fn final_normalized(&self, residual: &[f32]) -> Result<Vec<f32>> {
+        self.hidden(residual)?;
+        self.source_norm(residual, "model.language_model.norm.weight", 1)
+    }
+
+    pub fn bind_diagnostic_greedy_head(&self) -> Result<Bf16GreedyHead<'_>> {
+        if self.dtype != Precision::Bf16CpuAvx2Diagnostic || self.index_sha256().is_none() {
+            return Err(Error::Unsupported(
+                "compact greedy readout requires indexed BF16 AVX2 math".into(),
+            ));
+        }
+        Bf16GreedyHead::bind(self.cpu.binding().source_weights(), self.head_tensor_name())
+    }
+
+    pub(super) fn validate_greedy_head(&self, head: &Bf16GreedyHead<'_>) -> Result<()> {
+        if self.dtype != Precision::Bf16CpuAvx2Diagnostic
+            || !head.is_bound_to(self.cpu.binding().source_weights(), self.head_tensor_name())
+        {
+            return Err(Error::State(
+                "foreign compact Qwen head or numerical profile".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn greedy_head(
+        &self,
+        head: &Bf16GreedyHead<'_>,
+        residual: &[f32],
+    ) -> Result<GreedyWinner> {
+        head.project(&self.final_normalized(residual)?)
+    }
+
+    /// Compute final original text head logits with the same FP32 RMS and
+    /// source-typed GEMV kernels. This is NOT a trained BF16 reference.
+    pub fn final_logits(&self, residual: &[f32]) -> Result<Vec<f32>> {
+        let normalized = self.final_normalized(residual)?;
+        let logits = self.project(self.head_tensor_name(), &normalized)?;
         let vocab = usize::try_from(self.geometry().vocab_size)
             .map_err(|_| Error::Limit("original Qwen vocabulary overflow".into()))?;
         if logits.len() != vocab || logits.iter().any(|v| !v.is_finite()) {

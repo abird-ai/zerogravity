@@ -91,14 +91,20 @@ no speed or product support claim. Keep the parked BF16 campaign separate.
   16.07 → 8.35 ms at ~1K. Extra 146 MB, 3.17 s preparation (~400 greedy
   decisions to amortize on this host). No integrated latency or public
   support claim.
-- [ ] **Private greedy head.** Integrate the measured Q4 proxy and bounds
-  as a shared, source-bound CPU projection under existing admission.
-  Reuse the actual Q8_0 pack/reduction and original BF16 survivor dot.
-  Publish the compact winner only for an explicit greedy-only readout;
-  preserve the full-logit path. Qualify actual dense fallback, packet and
-  complete-domain parity, ordinary continuation, pressure and cancellation.
-  Measure the integrated path against greedy dense at real contexts before
-  selecting it; the extra memory and cold cost rule out an implicit default.
+- [x] **Private greedy head — pvl-l5.** The shared SafeTensors BF16 CPU
+  projection reuses GGML Q4_0/Q8_0 and replays survivors with the original
+  dot. The original host owner admits the proxy and scratch; pressure
+  falls back to compact dense. The explicit Qwen readout publishes an
+  8-byte packet with the same token ID and score bits as full logits,
+  alongside all 42 domains. Real release replay checked cancellation,
+  next ordinary logits, and full charge retirement.
+  Eight complete decisions took 574 → 510 ms short and 860 → 798 ms
+  after a 1,082-ID natural excerpt (`tools/serve-workloads/engineering.md`,
+  alternating arm order). Exact replay evaluated 4,573 and 8,772 of
+  1,986,560 rows, respectively, with identical state and winners. These
+  are warm decode measurements, not TTFT. Cold preparation was 2.81 s
+  and 146,012,160 B retained (~360 decisions to break even on this host).
+  Keep explicit and private; no default, full-logit or public-route change.
 - [ ] **Extend the winning mechanism.** Test unique rounding for complete
   outputs where provable. Compare reversible BF16 packing independently.
   Integrate qualified selectors with the original source and operators,

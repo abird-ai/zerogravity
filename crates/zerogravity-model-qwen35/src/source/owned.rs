@@ -81,6 +81,10 @@ impl<'a> QwenOriginalText<'a> {
     pub fn config_sha256(&self) -> &str {
         &self.expected_config_sha256
     }
+    #[cfg(feature = "cpu")]
+    pub(crate) fn source_weights(&self) -> &SourceWeights {
+        self.source
+    }
     /// Exact sharded bundle digest or the original single-file digest.
     pub fn source_bundle_sha256(&self) -> &str {
         self.source

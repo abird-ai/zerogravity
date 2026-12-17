@@ -13,9 +13,9 @@ cpu = ["dep:zerogravity-cpu"]
 text = ["dep:tokenizers", "dep:sha2", "dep:regex-automata", "dep:base64", "dep:fancy-regex"]
 diagnostic-gdn-trace = []
 # Source metadata/closed private operators; complete original forward stays refused.
-cache = ["zerogravity-artifacts/cache", "dep:sha2", "dep:serde"]
+cache = ["zerogravity-artifacts/cache", "zerogravity-cpu?/cache", "dep:sha2", "dep:serde"]
 # Previous feature: original-hf-binding.
-source-binding = ["cache", "zerogravity-cpu?/cache"]
+source-binding = ["cache"]
 # Backend contributions are weakly selected by the parent system backend.
 # Neither feature pulls a GPU runtime into the model crate; they enable only the
 # model-side source contracts needed by that backend's adapter.

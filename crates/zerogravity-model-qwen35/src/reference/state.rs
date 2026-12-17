@@ -17,6 +17,7 @@ use zerogravity_core::session_root::RootAttempt;
 use zerogravity_core::state::{
     CommittedOutput, PreparedDomain, StateRoot, TaskCoordinator, TaskDraft,
 };
+use zerogravity_cpu::source::greedy::{Bf16GreedyHead, GreedyWinner};
 
 mod verification;
 pub use verification::{GreedyReadout, PreparedGreedy};
@@ -97,18 +98,15 @@ fn decode(raw: &[u8], count: usize) -> Result<Vec<f32>> {
 /// Retaining this borrow prevents its source allocation/host RAM lease from
 /// being destroyed before the publication decision.
 #[must_use = "dropping a prepared Qwen numerical layer does not publish a root"]
-pub struct PreparedLayer<'m, 'b, 's> {
+pub struct PreparedLayer<'m, 'b, 's, T = Vec<f32>> {
     math: &'m LayerMath<'b, 's>,
     cancelled: Option<&'m AtomicBool>,
     domains: Vec<PreparedDomain>,
-    output: Vec<f32>,
+    output: T,
     // Drop numerical buffers before returning their host charge.
     draft: TaskDraft,
 }
-impl PreparedLayer<'_, '_, '_> {
-    pub fn output(&self) -> &[f32] {
-        &self.output
-    }
+impl<T> PreparedLayer<'_, '_, '_, T> {
     pub fn base_root(&self) -> u64 {
         self.draft.attempt().base().root()
     }
@@ -118,8 +116,11 @@ impl PreparedLayer<'_, '_, '_> {
     pub fn required_domains(&self) -> usize {
         self.domains.len()
     }
-    pub fn publish(self, coordinator: &mut TaskCoordinator) -> Result<CommittedOutput> {
-        let payload = encode(&self.output)?; // all errors before publication
+    fn publish_payload(
+        self,
+        coordinator: &mut TaskCoordinator,
+        payload: Vec<u8>,
+    ) -> Result<CommittedOutput> {
         drop(self.output);
         coordinator.publish_source_bound_cancellable(
             self.math.source_identity(),
@@ -128,6 +129,16 @@ impl PreparedLayer<'_, '_, '_> {
             payload,
             self.cancelled,
         )
+    }
+}
+
+impl PreparedLayer<'_, '_, '_> {
+    pub fn output(&self) -> &[f32] {
+        &self.output
+    }
+    pub fn publish(self, coordinator: &mut TaskCoordinator) -> Result<CommittedOutput> {
+        let payload = encode(&self.output)?;
+        self.publish_payload(coordinator, payload)
     }
 
     fn commit_state(self, coordinator: &mut TaskCoordinator) -> Result<()> {
@@ -142,6 +153,20 @@ impl PreparedLayer<'_, '_, '_> {
             self.domains,
             self.cancelled,
         )
+    }
+}
+
+impl PreparedLayer<'_, '_, '_, GreedyWinner> {
+    pub fn evaluated_rows(&self) -> usize {
+        self.output.evaluated_rows
+    }
+
+    /// One compact packet: little-endian u32 token ID, then original F32 bits.
+    pub fn publish(self, coordinator: &mut TaskCoordinator) -> Result<CommittedOutput> {
+        let mut payload = Vec::with_capacity(8);
+        payload.extend_from_slice(&self.output.token.to_le_bytes());
+        payload.extend_from_slice(&self.output.value.to_le_bytes());
+        self.publish_payload(coordinator, payload)
     }
 }
 
@@ -181,10 +206,11 @@ enum TokenReadout {
     StateOnly,
     Logits,
     Trace(Option<usize>),
+    Greedy,
 }
 
 impl TokenReadout {
-    fn has_logits(self) -> bool {
+    fn has_readout(self) -> bool {
         !matches!(self, Self::StateOnly)
     }
 }
@@ -544,6 +570,56 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         token: u32,
         readout: TokenReadout,
     ) -> Result<PreparedToken<'m, 'b, 's>> {
+        let (step, trace) = self.prepare_token_using(
+            coordinator,
+            root,
+            attempt,
+            token,
+            readout,
+            |last, recorder| {
+                if !readout.has_readout() {
+                    return Ok(Vec::new());
+                }
+                let logits = self.math.final_logits(last)?;
+                if let Some(t) = recorder {
+                    t.observe(MODEL_LAYER, "final_logits", &logits)?;
+                }
+                Ok(logits)
+            },
+        )?;
+        Ok(PreparedToken { step, trace })
+    }
+
+    /// Private compact greedy readout. The final packet is not available
+    /// until the existing coordinator publishes all domains atomically.
+    pub fn prepare_diagnostic_greedy_token_bf16(
+        &self,
+        coordinator: &TaskCoordinator,
+        token: u32,
+        head: &Bf16GreedyHead<'_>,
+    ) -> Result<PreparedLayer<'m, 'b, 's, GreedyWinner>> {
+        self.validate_model_owner(coordinator)?;
+        self.math.validate_greedy_head(head)?;
+        let (step, _) = self.prepare_token_using(
+            coordinator,
+            coordinator.root(),
+            coordinator.begin_advance(1)?,
+            token,
+            TokenReadout::Greedy,
+            |last, _| self.math.greedy_head(head, last),
+        )?;
+        Ok(step)
+    }
+
+    fn prepare_token_using<T>(
+        &self,
+        coordinator: &TaskCoordinator,
+        root: &StateRoot,
+        attempt: RootAttempt,
+        token: u32,
+        readout: TokenReadout,
+        project: impl FnOnce(&[f32], Option<&mut TraceRecorder>) -> Result<T>,
+    ) -> Result<(PreparedLayer<'m, 'b, 's, T>, Option<Trace>)> {
         self.check_cancelled()?;
         let selected_gdn_state = match readout {
             TokenReadout::Trace(layer) => Some(layer),
@@ -562,10 +638,10 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         let sizes = self.state_sizes(next_frontier, None)?;
         let mut remaining = sizes.total()?;
         let geometry = self.math.geometry();
-        let output_width = if readout.has_logits() {
-            geometry.vocab_size
-        } else {
-            0
+        let output_width = match readout {
+            TokenReadout::StateOnly => 0,
+            TokenReadout::Greedy => 2,
+            TokenReadout::Logits | TokenReadout::Trace(_) => geometry.vocab_size,
         };
         let (draft, _workspace) = self.admit(coordinator, attempt, sizes, true, output_width)?;
         let attempt = draft.attempt();
@@ -599,7 +675,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                 }
                 domains.append(&mut proposed);
                 // The last layer's FFN feeds only the readout, not state.
-                if !readout.has_logits() && layer + 1 == geometry.layers.len() {
+                if !readout.has_readout() && layer + 1 == geometry.layers.len() {
                     return Ok(residual);
                 }
                 let after_attention = self.math.residual_add(&residual, &attention)?;
@@ -620,21 +696,8 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             ));
         }
         self.check_cancelled()?;
-        let logits = if readout.has_logits() {
-            let logits = self.math.final_logits(&last)?;
-            self.check_cancelled()?;
-            if let Some(t) = recorder.as_mut() {
-                t.observe(MODEL_LAYER, "final_logits", &logits)?;
-            }
-            if logits.len() as u64 != output_width {
-                return Err(Error::State(
-                    "original Qwen model output head mismatch".into(),
-                ));
-            }
-            logits
-        } else {
-            Vec::new()
-        };
+        let output = project(&last, recorder.as_mut())?;
+        self.check_cancelled()?;
         let trace = recorder
             .zip(trace_index)
             .map(|(t, index)| {
@@ -651,16 +714,16 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                 })
             })
             .transpose()?;
-        Ok(PreparedToken {
-            trace,
-            step: PreparedLayer {
+        Ok((
+            PreparedLayer {
                 math: self.math,
                 cancelled: self.cancelled,
                 draft,
                 domains,
-                output: logits,
+                output,
             },
-        })
+            trace,
+        ))
     }
 
     pub fn coordinator_for_layer(&self, layer: usize, epoch: u64) -> Result<TaskCoordinator> {

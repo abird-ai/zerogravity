@@ -327,7 +327,79 @@ fn original_bf16_k0_and_ordered_verification_replay_exactly() {
         eprintln!(
             "ordered suffix: {delivered} decisions, {hits} hits/{misses} misses, {matched} accepted/{rejected} first mismatches; Off {off_time:?}/{off_live} B vs suffix {suffix_time:?}/{suffix_live} B sampled incremental live drafts (not peak)"
         );
-        drop((control, replay, boundary, roots, expected));
+        drop(roots);
+        let dense = math.bind_diagnostic_greedy_head().unwrap();
+        let before_proxy = ledger().reserved;
+        let start = Instant::now();
+        let proxy = math
+            .bind_diagnostic_greedy_head()
+            .unwrap()
+            .with_proxy()
+            .unwrap();
+        let cold = start.elapsed();
+        let retained = ledger().reserved - before_proxy;
+        assert_eq!(retained, 248_320 * (1024 / 32 * 18 + 3 * 4));
+        let x = math.embed_token(last).unwrap();
+        let reference = dense.project(&x).unwrap();
+        let pressure = reserve_peer(ledger().remaining);
+        let fallback = proxy.project(&x).unwrap();
+        assert_eq!(fallback.evaluated_rows, 248_320);
+        assert_eq!(
+            (fallback.token, fallback.value.to_bits()),
+            (reference.token, reference.value.to_bits())
+        );
+        drop(pressure);
+
+        replay.restore(&boundary).unwrap();
+        let held = ledger().reserved;
+        let binding = replay.binding();
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        let pending = StateBridge::new(&math)
+            .with_cancellation(&cancelled)
+            .prepare_diagnostic_greedy_token_bf16(&replay, last, &proxy)
+            .unwrap();
+        cancelled.store(true, Ordering::Release);
+        assert!(pending.publish(&mut replay).is_err());
+        assert_eq!(replay.binding(), binding);
+        assert_eq!(ledger().reserved, held);
+
+        let mut times = [Duration::ZERO; 2];
+        for (arm, head) in [&dense, &proxy].into_iter().enumerate() {
+            replay.restore(&boundary).unwrap();
+            let mut input = last;
+            let mut exact_rows = 0;
+            for (&token, target) in selected.iter().zip(&expected) {
+                let start = Instant::now();
+                let draft = bridge
+                    .prepare_diagnostic_greedy_token_bf16(&replay, input, head)
+                    .unwrap();
+                exact_rows += draft.evaluated_rows();
+                let packet = draft.publish(&mut replay).unwrap();
+                times[arm] += start.elapsed();
+                assert_eq!(packet.payload.len(), 8);
+                assert_eq!(packet.payload[..4], token.to_le_bytes());
+                let offset = token as usize * 4;
+                assert_eq!(packet.payload[4..], target.payload[offset..offset + 4]);
+                input = token;
+            }
+            assert_eq!(exact_rows < selected.len() * 248_320, arm == 1);
+            compare(&control, &replay);
+            eprintln!(
+                "compact greedy arm {arm}: {:?} for {} decisions, {exact_rows} exact rows",
+                times[arm],
+                selected.len()
+            );
+        }
+        eprintln!("compact greedy proxy: {cold:?} cold preparation, {retained} B retained");
+        let before_drop = ledger().reserved;
+        drop(proxy);
+        assert_eq!(ledger().reserved, before_drop - retained);
+        let pending = *selected.last().unwrap();
+        let a = prepare(&control, pending).publish(&mut control).unwrap();
+        let b = prepare(&replay, pending).publish(&mut replay).unwrap();
+        assert_eq!(a.payload, b.payload);
+        compare(&control, &replay);
+        drop((a, b, control, replay, boundary, expected));
         assert_eq!(ledger().reserved, source_bytes);
     }
     assert_eq!(ledger().reserved, 0);

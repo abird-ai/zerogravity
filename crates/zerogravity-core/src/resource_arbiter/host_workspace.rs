@@ -9,6 +9,13 @@ use std::any::Any;
 pub struct HostAdmission(pub(crate) TransferAdmission);
 
 impl HostAdmission {
+    /// Reserve additional bytes under the original host resource and owner.
+    pub fn admit(&self, requests: &[AllocationRequest]) -> Result<GlobalResourceLease> {
+        let host = &self.0;
+        host.arbiter
+            .admit(&host.resource, host.owner.clone(), requests)
+    }
+
     pub(crate) fn same_host(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0.arbiter.shared, &other.0.arbiter.shared)
             && self.0.resource == other.0.resource
