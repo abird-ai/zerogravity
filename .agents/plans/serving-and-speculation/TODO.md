@@ -131,8 +131,21 @@ below remains open. Existing public eligibility is unchanged.
   next ordinary decode match the full-logit control.
   [Paired measurements](../cpu-gpu-optimization/TODO.md#exact-algebraic-execution);
   no public selector or wider proposer claim.
-- [ ] Later qualify per-position causal verification with bounded restore
-  and shared prefix reads. Compare native Qwen MTP where already sourced,
+- [x] **Private causal BF16 pair with bounded replay.** Share the exact
+  layer traversal and head across two positions. Keep only the final private
+  domains and split one admitted backing into distinct full-logit packets.
+  If the first proposal is wrong, drop the pair and replay only the pending
+  input. Stop/cap, correction/bonus, next decode, cancellation, pressure
+  fallback and packet lease retirement matched the ordered oracle. All logits
+  and 42 domains matched on the original indexed 0.8B. Three warm
+  16-decision target-derived bursts at 1,025/2,063 IDs: 4.633 → 3.340 s
+  and 5.603 → 4.003 s (~28–29% lower). Forced first misses cost
+  0.306 → 0.802 s and 0.367 → 0.892 s for three corrections. These are
+  verifier costs, not natural proposer gains. All four real-source release
+  cases and 13 isolated workspace phases passed. Keep the primitive opt-in;
+  no public route, default or physical GPU qualification change.
+- [ ] Measure shared historical KV reads on the causal pair without changing
+  reductions or visibility. Compare native Qwen MTP where already sourced,
   compatible external draft, lookup and K=0 with identical target semantics.
   Test seeded replay independently of distribution correction. Enable only
   measured compatible choices and preserve explicit unsupported errors.

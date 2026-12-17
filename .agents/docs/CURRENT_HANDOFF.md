@@ -20,8 +20,11 @@ Standard in the measured CPU run. Sharing the GDN projections around the
 same ordered recurrence took another 9% off at both contexts in a matched
 run. Last-layer K/V-only advance reduced private FP8 Everyday prefill by
 3.5%. BF16 retained full last-layer attention: Standard timing was mixed.
-Next: [causal verification with bounded restore](../plans/serving-and-speculation/TODO.md#exact-speculative-baseline)
-using the existing exact controls. No public route change.
+The [private causal BF16 verifier](../plans/serving-and-speculation/TODO.md#exact-speculative-baseline)
+matched every full-logit packet and all 42 domains with bounded replay.
+Accepted bursts took 28–29% less time at 1K/2K; first misses cost 2.4–2.6×.
+Keep K=0 and the ordered oracle; no public route change. Next: measure
+shared historical KV reads with the same reduction and causal visibility.
 Use the [model checklist](../plans/model-execution/TODO.md#execution-foundations)
 for actual remaining work, not older “next” prose.
 
@@ -726,9 +729,9 @@ Use this prompt; there is no separate dated next-agent document:
 
 > Continue ZeroGravity Stage 3a on pvl-l5. Read `AGENTS.md`, this handoff
 > and the live [queue](../plans/TODO.md). Use the current main checkout.
-> Use the checked Qwen3.5 BF16 CPU K=0 and ordered suffix controls.
-> Prioritize [exact algebraic reduction](../plans/cpu-gpu-optimization/TODO.md#exact-algebraic-execution)
-> before more proposers. Keep genuine scaled GGUF qualification independent.
+> Use the checked Qwen3.5 BF16 CPU K=0 and ordered/paired verification.
+> Check [shared historical KV reads](../plans/serving-and-speculation/TODO.md#exact-speculative-baseline)
+> before broadening proposers. Keep genuine scaled GGUF qualification independent.
 > Keep physical GPU, new weights and upstream
 > reconciliation gated. No subagents or route changes. Preserve dirty
 > work and sign only verified owned changes.

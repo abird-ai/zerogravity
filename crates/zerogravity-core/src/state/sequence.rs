@@ -1,5 +1,6 @@
 //! Ordered host evaluation with one publication, not a physical completion witness.
 use super::*;
+use std::num::NonZeroUsize;
 
 /// A private chain rooted in one committed binding. Only the latest candidate
 /// domains and already evaluated readouts are retained. Drop aborts the chain.
@@ -24,9 +25,9 @@ impl HostTaskSequence {
         Ok(())
     }
 
-    fn next_units(&self) -> Result<u64> {
+    fn next_units(&self, count: NonZeroUsize) -> Result<u64> {
         (self.outputs.len() as u64)
-            .checked_add(1)
+            .checked_add(count.get() as u64)
             .ok_or_else(|| Error::Limit("host sequence length exhausted".into()))
     }
 }
@@ -44,28 +45,60 @@ impl TaskCoordinator {
     }
 
     pub fn next_sequence_attempt(&self, sequence: &HostTaskSequence) -> Result<RootAttempt> {
+        self.next_sequence_window(sequence, NonZeroUsize::MIN)
+    }
+
+    /// One candidate at the end of `count` more ordered evaluations.
+    pub fn next_sequence_window(
+        &self,
+        sequence: &HostTaskSequence,
+        count: NonZeroUsize,
+    ) -> Result<RootAttempt> {
         sequence.require_base(self)?;
-        self.begin_advance(sequence.next_units()?)
+        self.begin_advance(sequence.next_units(count)?)
     }
 
     /// Finalize one admitted evaluated step without changing the public root.
-    /// The trusted producer evaluates from `prior()` or the committed base.
     pub fn stage_host_readout(
+        &self,
+        sequence: &mut HostTaskSequence,
+        source: SourceIdentity,
+        draft: TaskDraft,
+        prepared: Vec<PreparedDomain>,
+        payload: Vec<u8>,
+    ) -> Result<()> {
+        self.stage_host_readouts(
+            sequence,
+            source,
+            draft,
+            prepared,
+            NonZeroUsize::MIN,
+            payload,
+        )
+    }
+
+    /// Stage equal-sized, nonempty packets in evaluation order with the final
+    /// domains. The producer evaluates from `prior()` or the committed base.
+    pub fn stage_host_readouts(
         &self,
         sequence: &mut HostTaskSequence,
         source: SourceIdentity,
         TaskDraft { attempt, memory }: TaskDraft,
         prepared: Vec<PreparedDomain>,
+        count: NonZeroUsize,
         payload: Vec<u8>,
     ) -> Result<()> {
         self.require_source(source)?;
-        let next = self.next_sequence_attempt(sequence)?;
-        let frontier = next.frontier();
+        let frontier = self.next_sequence_window(sequence, count)?.frontier();
         attempt.require_advance(sequence.base, source, sequence.base.frontier(), frontier)?;
-        let output_sequence = self
+        let last = self
             .output_sequence
-            .checked_add(sequence.next_units()?)
+            .checked_add(sequence.next_units(count)?)
             .ok_or_else(|| Error::State("output sequence exhausted".into()))?;
+        if payload.is_empty() || !payload.len().is_multiple_of(count.get()) {
+            return Err(Error::State("invalid host sequence packet count".into()));
+        }
+        let packet_bytes = payload.len() / count.get();
         let (domains, payload) =
             self.prepare_contents(&attempt, memory, prepared, Some(payload))?;
         sequence.latest = Some((
@@ -76,12 +109,17 @@ impl TaskCoordinator {
                 domains,
             },
         ));
-        sequence.outputs.push(CommittedOutput {
-            root_id: sequence.base.root(),
-            epoch: sequence.base.session_epoch(),
-            sequence: output_sequence,
-            payload: payload.expect("staged readout"),
-        });
+        let mut payload = payload.expect("staged readouts");
+        // Each slice keeps the shared backing (and its full lease) alive.
+        let first = last - (count.get() as u64 - 1);
+        sequence
+            .outputs
+            .extend((first..=last).map(|index| CommittedOutput {
+                root_id: sequence.base.root(),
+                epoch: sequence.base.session_epoch(),
+                sequence: index,
+                payload: payload.split_to(packet_bytes),
+            }));
         Ok(())
     }
 

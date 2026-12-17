@@ -373,11 +373,23 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
     /// Compute final original text head logits with the same FP32 RMS and
     /// source-typed GEMV kernels. This is NOT a trained BF16 reference.
     pub fn final_logits(&self, residual: &[f32]) -> Result<Vec<f32>> {
-        let normalized = self.final_normalized(residual)?;
-        let logits = self.project(self.head_tensor_name(), &normalized)?;
-        let vocab = usize::try_from(self.geometry().vocab_size)
-            .map_err(|_| Error::Limit("original Qwen vocabulary overflow".into()))?;
-        if logits.len() != vocab || logits.iter().any(|v| !v.is_finite()) {
+        self.final_logits_rows([residual])
+    }
+
+    pub(super) fn final_logits_rows<const ROWS: usize>(
+        &self,
+        residual: [&[f32]; ROWS],
+    ) -> Result<Vec<f32>> {
+        let mut normalized = self.final_normalized(residual[0])?;
+        for row in &residual[1..] {
+            normalized.extend(self.final_normalized(row)?);
+        }
+        let logits = self.project_rows::<ROWS>(self.head_tensor_name(), &normalized)?;
+        let size = usize::try_from(self.geometry().vocab_size)
+            .ok()
+            .and_then(|vocab| vocab.checked_mul(ROWS))
+            .ok_or_else(|| Error::Limit("original Qwen vocabulary overflow".into()))?;
+        if logits.len() != size || logits.iter().any(|v| !v.is_finite()) {
             return Err(Error::Malformed(
                 "original Qwen final head vocabulary/finite mismatch".into(),
             ));

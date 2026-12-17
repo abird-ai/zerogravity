@@ -12,11 +12,12 @@ and PS-F1/F2/F3 are accepted within scope. Scaled GGUF projections are bound in 
 model plans. Genuine checkpoint qualification remains source-dependent.
 Preserve independent quantized work and compare completed paths early.
 
-**Next for exact inference.** Measure [exact algebraic reduction](cpu-gpu-optimization/TODO.md#exact-algebraic-execution)
-against the admitted BF16 control. The [private ordered suffix baseline](serving-and-speculation/TODO.md#exact-speculative-baseline)
-is checked. Prioritize reduction before broader drafting or tuning.
-Scaled GGUF sources, MTP weights, GPU work and wider parity remain
-independent.
+**Next for exact inference.** Check shared historical KV reads for the
+[private causal verifier](serving-and-speculation/TODO.md#exact-speculative-baseline)
+against the ordered BF16 control. Preserve the
+[qualified reductions](cpu-gpu-optimization/TODO.md#exact-algebraic-execution)
+and ordinary K=0. Scaled GGUF sources, MTP weights, GPU work and wider
+parity remain independent.
 
 Independent GPU/RAM/SSD eviction is parked after H8g. No default change.
 The separate BF16 campaign remains parked at `6a0bf4eb`. Later parity
@@ -30,8 +31,8 @@ additional desktop feature parity. No new P0 incident or owner assignment.
 
 ## Active
 
-- [~] P1 cpu-gpu-optimization — @pvl — K=0 control and ordered suffix checked; next exact algebraic reduction. Preserve shared kernels and matched comparisons — [TODO](cpu-gpu-optimization/TODO.md#exact-algebraic-execution)
-- [~] P1 serving-and-speculation — @pvl — private ordered verifier and suffix checked; causal verification, other proposers, batching, tier policy and multi-model lifecycle remain — [TODO](serving-and-speculation/TODO.md#exact-speculative-baseline)
+- [~] P1 cpu-gpu-optimization — @pvl — exact BF16 head and prefill controls; preserve shared kernels and matched comparisons — [TODO](cpu-gpu-optimization/TODO.md#exact-algebraic-execution)
+- [~] P1 serving-and-speculation — @pvl — private ordered and causal-pair verification checked; shared KV reads, proposer economics and wider serving remain — [TODO](serving-and-speculation/TODO.md#exact-speculative-baseline)
 - [~] P1 model-execution — @pvl — scaled GGUF, FP8 integration, context and backend coverage; Qwen4 Q4/Q8 greedy CPU and private SDK checked, public eligibility open — [TODO](model-execution/TODO.md#execution-foundations)
 - [~] P1 memory-and-streaming — @pvl — FP8 diagnostic host leases checked; elastic residency and streaming remain open — [TODO](memory-and-streaming/TODO.md)
 - [~] P1 numerics-and-context — @pvl — preserve qualified GGUF and ordered FP8 controls; independent quality, context and replay where coverage changes — [TODO](numerics-and-context/TODO.md)

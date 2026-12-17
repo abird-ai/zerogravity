@@ -1,7 +1,16 @@
-//! Private ordered greedy target verification. No public run/serve selector.
+//! Private exact greedy target verification. No public run/serve selector.
 use super::*;
+use std::num::NonZeroUsize;
 use zerogravity_core::numerics::greedy_finite;
 use zerogravity_core::state::HostTaskSequence;
+
+const PAIR: NonZeroUsize = NonZeroUsize::new(2).unwrap();
+
+enum Verification<'h, 'w> {
+    Ordered,
+    Compact(&'h Bf16GreedyHead<'w>),
+    Paired,
+}
 
 #[must_use = "dropping verification leaves the committed root unchanged"]
 pub struct PreparedGreedy<'m, 'b, 's> {
@@ -38,14 +47,16 @@ impl<T> PreparedLayer<'_, '_, '_, T> {
         self,
         coordinator: &TaskCoordinator,
         sequence: &mut HostTaskSequence,
+        count: NonZeroUsize,
         payload: Vec<u8>,
     ) -> Result<()> {
         drop(self.output);
-        coordinator.stage_host_readout(
+        coordinator.stage_host_readouts(
             sequence,
             self.math.source_identity(),
             self.draft,
             self.domains,
+            count,
             payload,
         )
     }
@@ -70,7 +81,28 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             proposals,
             decision_limit,
             stop_ids,
-            None,
+            Verification::Ordered,
+        )
+    }
+
+    /// Verify up to two causal BF16 positions per traversal, with full logits.
+    /// A rejected first proposal discards the private pair and replays only
+    /// the pending input. The last delivered ID remains pending.
+    pub fn prepare_diagnostic_paired_greedy_bf16(
+        &self,
+        coordinator: &TaskCoordinator,
+        pending_input: u32,
+        proposals: &[u32],
+        decision_limit: usize,
+        stop_ids: &[u32],
+    ) -> Result<PreparedGreedy<'m, 'b, 's>> {
+        self.verify_greedy(
+            coordinator,
+            pending_input,
+            proposals,
+            decision_limit,
+            stop_ids,
+            Verification::Paired,
         )
     }
 
@@ -91,8 +123,40 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             proposals,
             decision_limit,
             stop_ids,
-            Some(head),
+            Verification::Compact(head),
         )
+    }
+
+    fn stage_pair(
+        &self,
+        coordinator: &TaskCoordinator,
+        sequence: &mut HostTaskSequence,
+        inputs: [u32; 2],
+    ) -> Result<Option<[u32; 2]>> {
+        let attempt = coordinator.next_sequence_window(sequence, PAIR)?;
+        let prior = sequence.prior().unwrap_or_else(|| coordinator.root());
+        let (step, _) = match self.prepare_rows_using(
+            coordinator,
+            prior,
+            attempt,
+            inputs,
+            TokenReadout::Logits,
+            |rows, _| self.math.final_logits_rows(rows),
+        ) {
+            Ok(pair) => pair,
+            // The optional pair may not fit where one ordinary step fits.
+            Err(Error::Resource(_) | Error::Limit(_)) => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        let (first_logits, second_logits) = step.output.split_at(step.output.len() / 2);
+        let (first, _) = greedy_finite(first_logits)?;
+        if first != inputs[1] {
+            return Ok(None); // No pair state/readout survives into the scalar retry.
+        }
+        let (second, _) = greedy_finite(second_logits)?;
+        let payload = encode(step.output())?;
+        step.stage_readout(coordinator, sequence, PAIR, payload)?;
+        Ok(Some([first, second]))
     }
 
     fn verify_greedy(
@@ -102,18 +166,18 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         proposals: &[u32],
         decision_limit: usize,
         stop_ids: &[u32],
-        head: Option<&Bf16GreedyHead<'_>>,
+        mode: Verification<'_, '_>,
     ) -> Result<PreparedGreedy<'m, 'b, 's>> {
         if self.math.dtype() != Precision::Bf16CpuAvx2Diagnostic
             || self.math.index_sha256().is_none()
         {
             return Err(Error::Unsupported(
-                "ordered verification requires indexed BF16 AVX2 diagnostic math".into(),
+                "greedy verification requires indexed BF16 AVX2 diagnostic math".into(),
             ));
         }
         self.check_cancelled()?;
         self.validate_model_owner(coordinator)?;
-        if let Some(head) = head {
+        if let Verification::Compact(head) = mode {
             self.math.validate_greedy_head(head)?;
         }
         let budget =
@@ -126,33 +190,50 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         let mut tokens = Vec::with_capacity(steps);
         let mut matched = 0;
         let mut stopped = false;
-        for position in 0..steps {
-            let prior = sequence.prior().unwrap_or_else(|| coordinator.root());
-            let attempt = coordinator.next_sequence_attempt(&sequence)?;
-            let next = if let Some(head) = head {
-                let step =
-                    self.prepare_greedy_from(coordinator, prior, attempt, pending_input, head)?;
-                let next = step.output.token;
-                let payload = encode_greedy(step.output);
-                step.stage_readout(coordinator, &mut sequence, payload)?;
+        let vocab = self.math.geometry().vocab_size;
+        while tokens.len() < steps {
+            let pair = if matches!(mode, Verification::Paired)
+                && steps - tokens.len() >= PAIR.get()
+                && let Some(&proposal) = proposals.get(tokens.len())
+                && u64::from(proposal) < vocab
+                && !stop_ids.contains(&proposal)
+            {
+                self.stage_pair(coordinator, &mut sequence, [pending_input, proposal])?
+            } else {
+                None
+            };
+            let next = if let Some([accepted, next]) = pair {
+                tokens.push(accepted);
+                matched += 1;
                 next
             } else {
-                let step = self
-                    .prepare_token_from(
-                        coordinator,
-                        prior,
-                        attempt,
-                        pending_input,
-                        TokenReadout::Logits,
-                    )?
-                    .step;
-                let (next, _) = greedy_finite(step.output())?;
-                let payload = encode(step.output())?;
-                step.stage_readout(coordinator, &mut sequence, payload)?;
-                next
+                let prior = sequence.prior().unwrap_or_else(|| coordinator.root());
+                let attempt = coordinator.next_sequence_attempt(&sequence)?;
+                if let Verification::Compact(head) = mode {
+                    let step =
+                        self.prepare_greedy_from(coordinator, prior, attempt, pending_input, head)?;
+                    let next = step.output.token;
+                    let payload = encode_greedy(step.output);
+                    step.stage_readout(coordinator, &mut sequence, NonZeroUsize::MIN, payload)?;
+                    next
+                } else {
+                    let step = self
+                        .prepare_token_from(
+                            coordinator,
+                            prior,
+                            attempt,
+                            pending_input,
+                            TokenReadout::Logits,
+                        )?
+                        .step;
+                    let (next, _) = greedy_finite(step.output())?;
+                    let payload = encode(step.output())?;
+                    step.stage_readout(coordinator, &mut sequence, NonZeroUsize::MIN, payload)?;
+                    next
+                }
             };
+            let accepted = proposals.get(tokens.len()) == Some(&next);
             tokens.push(next);
-            let accepted = proposals.get(position) == Some(&next);
             matched += usize::from(accepted);
             stopped = stop_ids.contains(&next);
             if stopped || !accepted {

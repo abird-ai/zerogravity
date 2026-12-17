@@ -653,7 +653,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             attempt,
             [token],
             readout,
-            |last, recorder| {
+            |[last], recorder| {
                 if !readout.has_readout() {
                     return Ok(Vec::new());
                 }
@@ -700,7 +700,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             attempt,
             [token],
             TokenReadout::Greedy,
-            |last, _| self.math.greedy_head(head, last),
+            |[last], _| self.math.greedy_head(head, last),
         )
         .map(|(step, _)| step)
     }
@@ -712,11 +712,13 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         attempt: RootAttempt,
         tokens: [u32; ROWS],
         readout: TokenReadout,
-        project: impl FnOnce(&[f32], Option<&mut TraceRecorder>) -> Result<T>,
+        project: impl FnOnce([&[f32]; ROWS], Option<&mut TraceRecorder>) -> Result<T>,
     ) -> Result<(PreparedLayer<'m, 'b, 's, T>, Option<Trace>)> {
         self.check_cancelled()?;
         debug_assert_eq!(attempt.frontier() - root.frontier, ROWS as u64);
-        debug_assert!(ROWS == 1 || !readout.has_readout());
+        debug_assert!(
+            ROWS == 1 || matches!(readout, TokenReadout::StateOnly | TokenReadout::Logits)
+        );
         let selected_gdn_state = match readout {
             TokenReadout::Trace(layer) => Some(layer),
             _ => None,
@@ -737,7 +739,10 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         let output_width = match readout {
             TokenReadout::StateOnly => 0,
             TokenReadout::Greedy => 2,
-            TokenReadout::Logits | TokenReadout::Trace(_) => geometry.vocab_size,
+            TokenReadout::Logits | TokenReadout::Trace(_) => geometry
+                .vocab_size
+                .checked_mul(ROWS as u64)
+                .ok_or_else(|| Error::Limit("original Qwen readout extent".into()))?,
         };
         let (draft, _workspace) =
             self.admit::<ROWS>(coordinator, attempt, sizes, true, output_width)?;
@@ -810,7 +815,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             ));
         }
         self.check_cancelled()?;
-        let output = project(&last[0], recorder.as_mut())?;
+        let output = project(last.each_ref().map(Vec::as_slice), recorder.as_mut())?;
         self.check_cancelled()?;
         let trace = recorder
             .zip(trace_index)

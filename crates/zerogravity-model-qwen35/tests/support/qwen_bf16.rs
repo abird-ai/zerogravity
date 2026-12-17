@@ -367,8 +367,86 @@ fn original_bf16_k0_and_ordered_verification_replay_exactly() {
             assert_eq!(result.matched, 1);
             assert_eq!(result.stopped, stopped);
             assert_eq!(result.readouts[0].payload, expected[0].payload);
+            sequence += 1;
             compare_root(&replay, 0);
         }
+
+        let paired = |owner: &TaskCoordinator, proposals: &[u32], limit, stops: &[u32]| {
+            bridge.prepare_diagnostic_paired_greedy_bf16(owner, last, proposals, limit, stops)
+        };
+        replay.restore(&boundary).unwrap();
+        let initial = replay.binding();
+        let held = ledger().reserved;
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        let prepared = StateBridge::new(&math)
+            .with_cancellation(&cancelled)
+            .prepare_diagnostic_paired_greedy_bf16(&replay, last, guesses, 2, &stops)
+            .unwrap();
+        cancelled.store(true, Ordering::Release);
+        assert!(prepared.publish(&mut replay).is_err());
+        assert_eq!(replay.binding(), initial);
+        assert_eq!(ledger().reserved, held);
+
+        let wrong = (0..)
+            .find(|id| !guesses.contains(id) && !stops.contains(id))
+            .unwrap();
+        let pressure = reserve_peer(ledger().remaining - one_step);
+        let prepared = paired(&replay, &[wrong, guesses[1]], 2, &stops).unwrap();
+        drop(pressure);
+        let correction = prepared.publish(&mut replay).unwrap();
+        sequence += 1;
+        assert_eq!(correction.tokens, selected[..1]);
+        assert_eq!(correction.readouts[0].payload, expected[0].payload);
+        compare_root(&replay, 0);
+        drop(correction);
+
+        let sibling = control.binding();
+        for (proposals, limit, stop_ids, matched, count, stopped) in [
+            (&[wrong, guesses[1]][..], 3, &stops[..], 0, 1, false),
+            (&[guesses[0], wrong], 3, &stops, 1, 2, false),
+            (guesses, 3, &stops, 2, 3, false),
+            (guesses, 1, &stops, 1, 1, false),
+            (&[wrong, guesses[1]], 3, &selected[..1], 0, 1, true),
+            (guesses, 3, &selected[1..2], 2, 2, true),
+        ] {
+            replay.restore(&boundary).unwrap();
+            let base = replay.binding();
+            let prepared = paired(&replay, proposals, limit, stop_ids).unwrap();
+            assert_eq!(replay.binding(), base);
+            let result = prepared.publish(&mut replay).unwrap();
+            assert_eq!(result.tokens, selected[..count]);
+            assert_eq!(result.matched, matched);
+            assert_eq!(result.stopped, stopped);
+            assert_eq!(result.readouts.len(), count);
+            assert_eq!(replay.root().id, base.root() + 1);
+            for (actual, target) in result.readouts.iter().zip(&expected) {
+                sequence += 1;
+                assert_eq!(actual.sequence, sequence);
+                assert_eq!(actual.root_id, replay.root().id);
+                assert_eq!(actual.epoch, replay.epoch());
+                assert_eq!(actual.payload, target.payload);
+            }
+            compare_root(&replay, count - 1);
+            let held = ledger().reserved;
+            if stopped && count == 2 {
+                let mut packets = result.readouts.into_iter();
+                drop(packets.next());
+                assert_eq!(ledger().reserved, held); // Second slice still owns both bytes.
+                drop(packets);
+                assert_eq!(
+                    ledger().reserved,
+                    held - 2 * expected[0].payload.len() as u64
+                );
+            }
+            let next = prepare(&replay, selected[count - 1])
+                .publish(&mut replay)
+                .unwrap();
+            sequence += 1;
+            assert_eq!(next.sequence, sequence);
+            assert_eq!(next.payload, expected[count].payload);
+            compare_root(&replay, count);
+        }
+        assert_eq!(control.binding(), sibling);
 
         let compare_packet = |payload: &[u8], token: u32, logits: &[u8]| {
             assert_eq!(payload.len(), 8);
