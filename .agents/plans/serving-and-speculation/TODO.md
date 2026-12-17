@@ -9,8 +9,8 @@ all unfinished requirements and actual qualification limits.
 [Qwen4 CPU](../model-execution/TODO.md#quantized-execution--13-dec)
 used the same scheduler for private Q4 and streamed Q8 SDK checks.
 These do not enable public serving, establish concurrent fit or qualify
-speculation. [FP8 state admission](../model-execution/TODO.md#execution-foundations)
-precedes runtime integration.
+speculation. See [model execution](../model-execution/TODO.md#execution-foundations)
+for FP8 admission and remaining integration.
 
 **Parked after H8g:** independent tier eviction. Broader prefix reuse and
 continuous batching, multi-model residency, hot reload and target-verified
@@ -102,6 +102,29 @@ Contracts: [joint serving/goodput](../../docs/JOINT_CONCURRENT_SERVING_OPTIMIZAT
   Historical detailed recovery: HARNESS_RECOVERY_AND_CONTINUATION_2026-12-11.md.
 
 ## Uncommitted
+
+### Exact speculative baseline
+
+[Transaction and proposer design](README.md#target-verified-decoding).
+This narrows the first OPT-07 consumer. Broader strategy qualification
+below remains open. Existing public eligibility is unchanged.
+
+- [ ] Use the [ordinary K=0 control](../cpu-gpu-optimization/TODO.md#exact-algebraic-execution).
+  Drive forced candidate IDs through a private greedy verifier. Exercise
+  accepted lengths 0..K, correction and all-match continuation, EOS/limits,
+  rejected suffix, stale epoch, cancel, pressure, retry and sibling safety.
+  Compare full target readouts, every committed state domain and subsequent
+  ordinary decode. Keep forced cases in existing test support.
+- [ ] Run one real request-local suffix proposer end to end on that source.
+  Include a repeated span and a miss. Measure useful tokens, rejection,
+  time and live bytes against Off. Ordered verification establishes behavior
+  only. Keep it private if slower. **Hand priority to exact algebra here**,
+  even if parallel verification, native MTP or GPU work is unavailable.
+- [ ] Later qualify per-position causal verification with bounded restore
+  and shared prefix reads. Compare native Qwen MTP where already sourced,
+  compatible external draft, lookup and K=0 with identical target semantics.
+  Test seeded replay independently of distribution correction. Enable only
+  measured compatible choices and preserve explicit unsupported errors.
 
 ### Deferred prefix reuse and cache retention
 

@@ -2,7 +2,7 @@
 
 Author: Project owner
 Owner: @pvl
-Updated: 16 December 2026
+Updated: 17 December 2026
 
 **One execution fabric. Native models first. Mature operators wherever
 possible. Compiled execution where it earns its place.**
@@ -26,7 +26,8 @@ product eligibility and competitive performance are separate decisions.
 | --- | --- | --- |
 | 1. Shared foundations | Accepted in scope | Extend the existing source, operator, state, scheduler and physical owners for real consumers |
 | 2. Product/control | UX-11D and PS-F1/F2/F3 accepted in scope | Maintain unified SDK/CLI/TUI/Web/serving; qualify later programming and lifecycle features separately |
-| 3a. Native quantized execution | **Active** | [Admit FP8 state on the source host](model-execution/TODO.md#execution-foundations), then close model, context and backend gaps |
+| 3a. Native quantized execution | **Active** | [Scaled GGUF CPU plans bound](model-execution/TODO.md#execution-foundations). Genuine source, model, context and backend gaps remain |
+| 3a. Exact execution | Planned alongside native work | [K=0 control and verified suffix baseline, then exact algebra](cpu-gpu-optimization/EXACT_EXECUTION.md) |
 | 3a. Prefix reuse and retention | Parked after H8g | Independent GPU/RAM/SSD eviction, broader reuse and elastic fit |
 | 3b. Linux ROCm parity | Partial results; BF16 tuning parked | Close prefill and serving gaps on real workloads against matched providers |
 | 4. Linux CUDA parity | Working paths; incomplete | Close numerical, state and lifecycle gaps before matched optimization on A1 |
@@ -172,9 +173,21 @@ ROCm only. Selected GGUF files have CPU `run` and `serve` or GPU
 
 ## 3. Native execution and Linux ROCm parity
 
+### 3a. Exact execution
+
+Reuse one original BF16 CPU path for a strict ordinary reference and a
+[working greedy verifier with suffix proposals](serving-and-speculation/README.md#target-verified-decoding).
+Then prioritize [exact algebraic execution](cpu-gpu-optimization/EXACT_EXECUTION.md)
+on single-token inference. First establish which work can be eliminated
+under the actual reduction order, then measure certified terminal decisions.
+Compare reversible storage independently. Native MTP, external drafts,
+parallel verification, seeded sampling and wider parity follow without
+delaying algebra. The separate general tuning hold remains in force.
+
 ### 3a. Quantized execution
 
-**Next: physical host admission for dynamic FP8 CPU state.** The
+**Scaled GGUF projections are bound in CPU model plans.** Genuine
+checkpoint qualification awaits compatible approved input. The
 [execution checklist](model-execution/TODO.md#execution-foundations)
 owns acceptance criteria and remaining work. A verified
 [kernel](../../docs/KERNELS.md) does not qualify a checkpoint.
@@ -184,7 +197,7 @@ owns acceptance criteria and remaining work. A verified
 | [Qwen3.5 CPU GGUF](model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#ggml-cpu-default) | 0.8B Q4_K_M and Q8_0 matched batched llama.cpp on every logit and decision at 1K/2K | Keep ReferenceV1 for checkpoint and GPU controls. Earlier speed tests trailed llama.cpp. |
 | [Qwen3.5 GPU GGUF](model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md) | Resident packed ROCm prefill and decode on 0.8B Q4_K_M and Q8_0; selected mixed Q4_0 files also serve on GPU | Public GPU GGUF context is 512 including output. Wider diagnostics and requantized trials do not establish quality or parity. |
 | [Qwen4 Q4](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation) and [Q8](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-text-composition) | X2 CPU: both matched Haswell through natural stop. Private SDK passed with opt-in retained Q4 and streamed Q8 at 3 GiB. | Sparse prefill and decode through 2,090 checked on Q4 only. No general chat, public route or GPU qualification. |
-| [Surogate dynamic FP8](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec) | L5 CPU: ordered PyTorch logits and sampled state matched through 1,156 consumed IDs | Diagnostic payload sizing is not a lease. Separate short `bmm` differs. No product route. |
+| [Surogate dynamic FP8](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec) | L5 CPU: ordered PyTorch logits and sampled state matched through 1,156 consumed IDs | [Host admission and recovery](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#host-admission--16-dec) checked on the short control. Separate `bmm` differs. No product route. |
 | [GGML formats](pipeline-composition/FORMATS.md) | CPU dots for 24 weight types without external scales; separate scaled projection and lookup controls | NVFP4 and F8_E4M3 need actual scaled checkpoints and device consumers. Q8_1/Q8_K are activation partners. |
 
 Use shared native operators. Inspect llama.cpp/GGML and vLLM first;

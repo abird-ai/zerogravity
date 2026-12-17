@@ -31,6 +31,34 @@ Architecture: [Astra high shared/family/model boundary review](../pipeline-compo
 
 ## Uncommitted
 
+### Exact algebraic execution
+
+[Design and decision rules](EXACT_EXECUTION.md). Planned, no speed or
+support claim. Keep the parked general BF16 tuning campaign separate.
+
+- [ ] **Foundation.** Reuse one approved original Qwen3.5 CPU route and its
+  actual numerical profile. Locate the output and one internal projection,
+  compare ordinary K=0 logits, state, tie/error and continuation behavior.
+  Reuse this reference for the [serving baseline](../serving-and-speculation/TODO.md#exact-speculative-baseline).
+- [ ] **Primary work immediately after the baseline.** Measure exact ordered
+  FMA prefix reuse across real rows within a tile. Price vector work, loads
+  and metadata. Prototype the cheapest viable strict rewrite against the
+  original dot, or record the limiting result and advance immediately.
+  Check repeated pure plan expressions under identical inputs and versions.
+- [ ] **Greedy head.** Measure the best possible elimination rate on real
+  hidden vectors, then conservative residual bounds and exact survivor replay.
+  Prove finite handling and outward error bounds before skipping a row.
+  Compare packet bits and state including near ties, both zero signs,
+  overflow/refusal and dense fallback. Keep full readout available.
+- [ ] **Extend the winning mechanism.** Test unique rounding for complete
+  outputs where provable. Compare reversible BF16 packing independently.
+  Integrate qualified selectors with the original source and operators,
+  then port viable cases under existing backend permissions and checks.
+- [ ] **Verify and measure.** Compare K=0 and speculation each with reduction
+  off/on. Require exact observables, real continuation and correct retirement.
+  Record end-to-end benefit and rejected regimes here. Prioritize reduction
+  on unpredictable K=0 workloads before adding predictor breadth.
+
 ### Quantized ROCm and Qwen4-35B-A3B
 
 **Shared native quantized execution first.** Qwen4-35B-A3B passed the

@@ -23,6 +23,76 @@ Paged state, full-prefix native GPU prefill, original-HF numerical
 compatibility and matched vLLM performance remain open.
 Exact scopes: [TODO.md](TODO.md), [FUSED_GPU_BATCHING.md](FUSED_GPU_BATCHING.md).
 
+## Target-verified decoding
+
+The [exact execution design](../cpu-gpu-optimization/EXACT_EXECUTION.md)
+defines observable results and measurements. [Serving work](TODO.md#exact-speculative-baseline)
+owns the verifier. Native MTP and an external draft differ in where proposals
+come from. Both use the same target authority as prompt lookup.
+
+### Current boundary
+
+[Run policy](../../../crates/zerogravity-core/src/run_policy.rs) parses
+Auto, Off, Mtp and Draft. [Local run](../../../crates/zerogravity/src/run.rs)
+refuses required speculation. Preserve that refusal for each unqualified
+strategy and leave Auto at ordinary K=0 until qualified and beneficial.
+The [Qwen reader](../../../crates/zerogravity-model-qwen35/src/source/safetensors.rs)
+recognizing MTP tensors does not execute a trained head. Independent cohort
+rows and multirow prefill with a terminal readout do not supply causal
+verification logits for every position.
+
+### One bounded transaction
+
+1. From the live session's committed frontier, reserve candidate capacity
+   through existing scheduling and ResourceArbiter ownership. Limit K by
+   remaining context, output budget, fair work and actual host/device fit.
+   Keep immutable prefix pages shared and a private append tail via
+   [paged state](../../../crates/zerogravity-core/src/paged_state.rs) where
+   applicable. Account separately for GDN, convolution and other mutable state.
+2. Compare proposed IDs with ordinary target choices conditioned only on the
+   committed context and preceding matches. Reuse the current target readout
+   if already available. Start with ordered private steps as the oracle.
+   Next, verify a short causal chain in one traversal only for a qualified
+   per-position readout and recurrent update order. Share historical KV tile
+   loads across queries when each query retains its own original reduction,
+   mask, position and visibility. Never see future or sibling candidates.
+3. Stop at first mismatch, EOS, stop sequence or limit. For j matches, retain
+   exactly the state after consumed inputs. Emit the target correction on
+   mismatch or the next target choice after all matches if available and
+   permitted. Preserve the ordinary pending-token convention. Feed that ID
+   exactly once. An emitted ID need not yet have entered the cache.
+4. Keep a bounded snapshot or replay from the last valid root for every
+   accepted length 0..K. Restore KV, recurrent and convolution state, positions,
+   index/lookup history, device feedback, sampler, grammar, stop and draft
+   state where present. Truncating KV alone is insufficient. Avoid copying
+   the whole prefix. Charge replay time and simultaneous live bytes.
+5. Revalidate epoch, source, profile and cancellation after physical completion.
+   Publish through the existing session authority and delivery/backpressure
+   path. No rejected IDs, cache entries, usage or RNG advances escape. A stale
+   attempt loses publication. Retire readers after completion and quarantine
+   uncertain work. Refusal leaves the prior root retryable.
+
+### Proposers and scheduling
+
+Start with bounded prompt and generated suffix lookup scoped to one request.
+No cross-tenant history or new model. Compare to Off including no matches.
+For supported Qwen sources validate trained MTP tensors, exact hidden tap,
+embedding, normalization, positions, projection, head binding and private
+draft state against that checkpoint. Repeated draft steps cost time.
+An external draft needs compatible token IDs and stops, admitted independent
+weights and state. Keep both optional. Treat approximate compressed predictors
+as drafts only. A learned model n-gram embedding is separate from retrieval.
+
+Later, compare a small set of depths including zero by committed tokens per
+whole cycle, accounting for drafting, verification, discarded work, restore,
+output stalls and pressure on siblings. Back off on losses. Add trees only
+if branches justify private state, ancestor-only attention and extra traffic.
+For sampled replay use the ordinary processor order and target RNG, shadow
+future draws privately and commit only reference consumption. Rejection
+sampling that preserves the distribution alone is a different mode. Keep
+unqualified grammar, tools, logprobs and sampling combinations on ordinary
+execution or refuse an explicit incompatible request.
+
 ## Implemented: first OpenAI HTTP/CPU router slice
 
 - **One process:** optional `zerogravity serve` feature on original Qwen3.5 GGUF CPU only. Each canonical model path loads once under one immutable SourceIdentity and ResourceArbiter lease. Multiple aliases share original bytes/tokenizer; each request owns an independent StateRoot.
