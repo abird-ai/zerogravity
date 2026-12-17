@@ -151,11 +151,17 @@ no speed or product support claim. Keep the parked BF16 campaign separate.
   fixtures and all 13 isolated workspace phases passed. Only the explicit
   paired path changes; no substitute GGML/FLA recurrence, public route or
   matched vLLM claim.
-- [ ] **Avoid discarded last-layer readout work in state-only prefill.**
-  Keep exactly the K/V or convolution/recurrent state that gets committed;
-  skip only math whose result cannot feed state or the ordinary terminal
-  readout. Check both approved BF16 and dynamic FP8 control paths where
-  the same boundary applies; measure real prompt impact.
+- [x] **Last-layer K/V-only state advance — pvl-l5.** Share source K/V
+  projection, normalization and original key rotation. Validate packed
+  history without expanding it; skip unused Q, causal readout and output
+  projection. Last full-attention layer only; GDN unchanged. At 1,025 IDs
+  dynamic FP8 took 188.42 → 181.83 s (3.5% lower). BF16 paired took
+  55.62 → 53.42 s at 1,025 but 139.09 → 142.68 s cumulatively through
+  2,063 in the alternating-block run. Both profiles matched full logits,
+  all 42 domains and next decode and retired host charges. The FP8-only
+  selection passed all four final real-source fixtures and all 13 isolated
+  workspace phases. Keep the shared primitive; no BF16 Standard speed
+  claim, public route or matched external comparison.
 - [x] **Full-output feasibility — pvl-l5.** The executed Q4/Q8 error
   interval certified zero of 248,320 BF16 logits at each of the short and
   1,082-ID frontiers, even allowing an ideal center for each rounding cell.

@@ -107,6 +107,20 @@ pub struct AttentionProposal {
     pub source: SourceIdentity,
 }
 
+struct FullAttentionGeometry {
+    query_heads: usize,
+    kv_heads: usize,
+    width: usize,
+    rotary: usize,
+    theta: f32,
+}
+
+impl FullAttentionGeometry {
+    fn theta_scale(&self) -> f32 {
+        self.theta.powf(-2.0 / self.rotary as f32)
+    }
+}
+
 pub use crate::split_interleaved_query_gate;
 
 /// Repeat original Q and K per key head into the wider *value* head domain.
@@ -557,23 +571,15 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             return Err(Error::State("foreign Qwen original KV source/layer".into()));
         }
         let position = previous.len();
-        let cfg = self.cpu.binding().config();
-        let geo = cfg.geometry();
-        let qheads = usize::try_from(geo.num_attention_heads)
-            .map_err(|_| Error::Limit("Qwen query head count".into()))?;
-        let kvheads = usize::try_from(geo.num_key_value_heads)
-            .map_err(|_| Error::Limit("Qwen KV head count".into()))?;
-        let d = usize::try_from(geo.head_dim)
-            .map_err(|_| Error::Limit("Qwen source head width".into()))?;
-        if position >= geo.max_position_embeddings as usize
-            || position >= 8192 // diagnostic gate; longer trained windows not qualified yet
-            || kvheads == 0
-            || !qheads.is_multiple_of(kvheads)
-        {
-            return Err(Error::Malformed(
-                "Qwen original attention KV/position mismatch".into(),
-            ));
-        }
+        let cfg = self.config();
+        let geometry = self.full_attention_geometry(position)?;
+        let FullAttentionGeometry {
+            query_heads: qheads,
+            kv_heads,
+            width: d,
+            theta,
+            rotary,
+        } = geometry;
         let normalized = self.residual_norm(layer, LayerKind::FullAttention, input)?;
         if let Some(t) = trace.as_deref_mut() {
             t.observe(layer, "attention_input_norm", &normalized)?;
@@ -587,18 +593,11 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         } else {
             return Err(Error::Malformed("Qwen plain query shape".into()));
         };
-        let key = self.project(&format!("{p}.k_proj.weight"), &normalized)?;
-        let value = self.project(&format!("{p}.v_proj.weight"), &normalized)?;
+        let (norm_key, value) = self.full_attention_kv(&p, &normalized, &geometry)?;
         let norm_query = self.source_norm(&query, &format!("{p}.q_norm.weight"), qheads)?;
-        let norm_key = self.source_norm(&key, &format!("{p}.k_norm.weight"), kvheads)?;
         if let Some(t) = trace.as_deref_mut() {
             t.observe(layer, "attention_q_norm", &norm_query)?;
             t.observe(layer, "attention_k_norm", &norm_key)?;
-        }
-        let theta = cfg.rope_theta() as f32;
-        let rotary = cfg.rotary_dimensions() as usize;
-        if !theta.is_finite() || theta <= 0.0 {
-            return Err(Error::Malformed("Qwen original RoPE theta".into()));
         }
         let finish = |keys, values, gated: &[f32], gates| {
             let output = self.project(&format!("{p}.o_proj.weight"), gated)?;
@@ -636,7 +635,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
                     rows: 1,
                     prior_tokens: position,
                     query_heads: qheads,
-                    kv_heads: kvheads,
+                    kv_heads,
                     width: d,
                 },
                 None,
@@ -653,10 +652,10 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             value: &value,
             head_width: d,
             query_heads: qheads,
-            kv_heads: kvheads,
+            kv_heads,
             rotate: rotary,
             position,
-            theta_scale: theta.powf(-2.0 / rotary as f32),
+            theta_scale: geometry.theta_scale(),
         })?;
         // Qwen rotary tensors return to the input dtype after FP32
         // trigonometric evaluation. KV slices remain immutable BF16-
@@ -666,8 +665,8 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         let rotated_value = self.round(&rotated.value)?;
         let mut keys = previous.keys.clone();
         let mut values = previous.values.clone();
-        keys.push(Arc::from(rotated_key.clone()));
-        values.push(Arc::from(rotated_value.clone()));
+        keys.push(Arc::from(rotated_key));
+        values.push(Arc::from(rotated_value));
         let qk = crate::source_attention_qk(AttentionQkRegion {
             source_identity: self.source_identity(),
             operation: "qwen.original.full.qk",
@@ -675,7 +674,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             keys: &keys,
             head_width: d,
             query_heads: qheads,
-            kv_heads: kvheads,
+            kv_heads,
             scale: 1.0 / (d as f32).sqrt(),
         })?;
         // Original eager attention: matmul returns the query dtype,
@@ -721,7 +720,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             values: &values,
             head_width: d,
             query_heads: qheads,
-            kv_heads: kvheads,
+            kv_heads,
             padded_tokens: padded,
         })?;
         let attended = self.round(&attended)?;
@@ -740,6 +739,91 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             attended
         };
         finish(keys, values, &gated, gates)
+    }
+
+    fn full_attention_geometry(&self, position: usize) -> Result<FullAttentionGeometry> {
+        let cfg = self.config();
+        let geo = cfg.geometry();
+        let query_heads = usize::try_from(geo.num_attention_heads)
+            .map_err(|_| Error::Limit("Qwen query head count".into()))?;
+        let kv_heads = usize::try_from(geo.num_key_value_heads)
+            .map_err(|_| Error::Limit("Qwen KV head count".into()))?;
+        let width = usize::try_from(geo.head_dim)
+            .map_err(|_| Error::Limit("Qwen source head width".into()))?;
+        let theta = cfg.rope_theta() as f32;
+        let rotary = cfg.rotary_dimensions() as usize;
+        if position >= geo.max_position_embeddings as usize
+            || position >= 8192
+            || query_heads == 0
+            || kv_heads == 0
+            || !query_heads.is_multiple_of(kv_heads)
+            || rotary == 0
+            || rotary > width
+            || !rotary.is_multiple_of(2)
+            || !theta.is_finite()
+            || theta <= 0.0
+        {
+            return Err(Error::Malformed(
+                "Qwen original attention/RoPE geometry".into(),
+            ));
+        }
+        Ok(FullAttentionGeometry {
+            query_heads,
+            kv_heads,
+            width,
+            rotary,
+            theta,
+        })
+    }
+
+    fn full_attention_kv(
+        &self,
+        prefix: &str,
+        normalized: &[f32],
+        geometry: &FullAttentionGeometry,
+    ) -> Result<(Vec<f32>, Vec<f32>)> {
+        let key = self.project(&format!("{prefix}.k_proj.weight"), normalized)?;
+        let value = self.project(&format!("{prefix}.v_proj.weight"), normalized)?;
+        if geometry.kv_heads.checked_mul(geometry.width) != Some(key.len())
+            || key.len() != value.len()
+        {
+            return Err(Error::Malformed("Qwen original projected KV width".into()));
+        }
+        let key = self.source_norm(&key, &format!("{prefix}.k_norm.weight"), geometry.kv_heads)?;
+        Ok((key, value))
+    }
+
+    /// The last layer's causal state depends only on the new K/V slab.
+    pub(super) fn propose_kv_row(
+        &self,
+        layer: usize,
+        input: &[f32],
+        position: usize,
+    ) -> Result<(Vec<f32>, Vec<f32>)> {
+        let prefix = self.layer(layer, LayerKind::FullAttention)?;
+        let geometry = self.full_attention_geometry(position)?;
+        let normalized = self.residual_norm(layer, LayerKind::FullAttention, input)?;
+        let (mut key, value) =
+            self.full_attention_kv(&format!("{prefix}.self_attn"), &normalized, &geometry)?;
+        if self.dtype == Precision::DynamicFp8Diagnostic {
+            let key = attention::rotary_bf16(
+                &key,
+                geometry.width,
+                geometry.rotary,
+                geometry.theta,
+                position,
+                None,
+            )?;
+            return Ok((key, value));
+        }
+        let scale = geometry.theta_scale();
+        if !scale.is_finite() || scale <= 0.0 || scale > 1.0 {
+            return Err(Error::Malformed("Qwen original rotary scale".into()));
+        }
+        for head in key.chunks_exact_mut(geometry.width) {
+            crate::source_rope_head(head, position, geometry.rotary, scale);
+        }
+        Ok((self.round(&key)?, self.round(&value)?))
     }
 
     fn source_norm(&self, input: &[f32], name: &str, heads: usize) -> Result<Vec<f32>> {

@@ -5,7 +5,7 @@
 
 use crate::accelerator::program::{ConvDomain, KvDomain, RecurrentDomain, StateSlot};
 use crate::config::LayerKind;
-use crate::reference::layer::{AttentionPrefix, GdnPrefix, LayerMath};
+use crate::reference::layer::{GdnPrefix, LayerMath};
 use crate::reference::precision::Precision;
 use crate::reference::trace::{MODEL_LAYER, Trace, TraceBinding, TraceRecorder};
 use crate::source::safetensors::QwenTextStateBytes;
@@ -80,7 +80,7 @@ fn append_encoded(out: &mut Vec<u8>, values: &[f32]) -> Result<()> {
     Ok(())
 }
 
-fn decode(raw: &[u8], count: usize) -> Result<Vec<f32>> {
+fn encoded_values(raw: &[u8], count: usize) -> Result<impl Iterator<Item = f32> + '_> {
     let size = count
         .checked_mul(4)
         .ok_or_else(|| Error::Limit("Qwen state count overflow".into()))?;
@@ -89,10 +89,13 @@ fn decode(raw: &[u8], count: usize) -> Result<Vec<f32>> {
             "Qwen original state domain bytes/length".into(),
         ));
     }
-    let result = raw
+    Ok(raw
         .chunks_exact(4)
-        .map(|v| f32::from_le_bytes(v.try_into().expect("four byte chunks")))
-        .collect::<Vec<_>>();
+        .map(|v| f32::from_le_bytes(v.try_into().expect("four byte chunks"))))
+}
+
+fn decode(raw: &[u8], count: usize) -> Result<Vec<f32>> {
+    let result = encoded_values(raw, count)?.collect::<Vec<_>>();
     if result.iter().any(|v| !v.is_finite()) {
         return Err(Error::Malformed(
             "nonfinite committed Qwen domain bytes".into(),
@@ -758,11 +761,16 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         let mut domains = Vec::with_capacity(root.domains.len());
         let last =
             crate::run_layer_sequence(&geometry.layers, embedded, |layer, _kind, mut residual| {
+                let state_only = !readout.has_readout() && layer + 1 == geometry.layers.len();
+                // At Standard the BF16 window did not benefit in the matched run.
+                let keep_output =
+                    !state_only || self.math.dtype() != Precision::DynamicFp8Diagnostic;
                 let (attention, mut proposed) = self.prepare_layer_rows(
                     layer,
                     root,
                     residual.each_ref().map(Vec::as_slice),
                     next_frontier,
+                    keep_output,
                     recorder.as_mut(),
                 )?;
                 if let Some(t) = recorder.as_mut() {
@@ -777,8 +785,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                             })?;
                 }
                 domains.append(&mut proposed);
-                // The last FFN feeds only readout, not state.
-                if !readout.has_readout() && layer + 1 == geometry.layers.len() {
+                if state_only {
                     return Ok(residual);
                 }
                 for (r, a) in residual.iter_mut().zip(&attention) {
@@ -886,6 +893,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         root: &StateRoot,
         hidden: [&[f32]; ROWS],
         next_frontier: u64,
+        keep_output: bool,
         mut trace: Option<&mut TraceRecorder>,
     ) -> Result<([Vec<f32>; ROWS], Vec<PreparedDomain>)> {
         self.check_cancelled()?;
@@ -911,61 +919,71 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                         "next Qwen KV prefix exceeds bounded state budget".into(),
                     ));
                 }
-                let empty = self.math.empty_full_prefix(layer)?;
                 let bytes = self.existing(root, StateSlot::Kv(KvDomain(layer)))?;
-                let mut prefix = if root.frontier == 0 {
-                    if !bytes.is_empty() {
-                        return Err(Error::State("nonempty initial Qwen KV".into()));
-                    }
-                    empty
-                } else {
-                    let count = usize::try_from(root.frontier)
-                        .map_err(|_| Error::Limit("Qwen KV frontier overflow".into()))?;
-                    let total = count
-                        .checked_mul(elems)
-                        .and_then(|n| n.checked_mul(2))
-                        .ok_or_else(|| Error::Limit("Qwen KV element count overflow".into()))?;
+                let count = usize::try_from(root.frontier)
+                    .map_err(|_| Error::Limit("Qwen KV frontier overflow".into()))?;
+                if count == 0 && !bytes.is_empty() {
+                    return Err(Error::State("nonempty initial Qwen KV".into()));
+                }
+                let total = count
+                    .checked_mul(elems)
+                    .and_then(|n| n.checked_mul(2))
+                    .ok_or_else(|| Error::Limit("Qwen KV element count overflow".into()))?;
+                let mut collected;
+                if keep_output {
                     let raw = decode(bytes, total)?;
-                    let mut keys = Vec::with_capacity(count);
-                    let mut values = Vec::with_capacity(count);
+                    let mut prefix = self.math.empty_full_prefix(layer)?;
+                    prefix.keys.reserve_exact(count);
+                    prefix.values.reserve_exact(count);
                     for slab in raw.chunks_exact(elems * 2) {
-                        keys.push(Arc::<[f32]>::from(&slab[..elems]));
-                        values.push(Arc::<[f32]>::from(&slab[elems..]));
+                        prefix.keys.push(Arc::<[f32]>::from(&slab[..elems]));
+                        prefix.values.push(Arc::<[f32]>::from(&slab[elems..]));
                     }
-                    AttentionPrefix {
-                        source: self.math.source_identity(),
-                        layer,
-                        keys,
-                        values,
+                    drop(raw);
+                    collected = Vec::with_capacity(next_count);
+                    collected.extend_from_slice(bytes);
+                    for (i, (out, row)) in output.iter_mut().zip(hidden).enumerate() {
+                        if i != 0 {
+                            self.check_cancelled()?;
+                        }
+                        let proposed = self.math.propose_full_attention_traced(
+                            layer,
+                            row,
+                            &prefix,
+                            trace.as_deref_mut(),
+                        )?;
+                        prefix = proposed.prefix;
+                        if prefix.len() as u64 != root.frontier + i as u64 + 1
+                            || prefix.source_identity() != self.math.source_identity()
+                            || prefix.layer() != layer
+                        {
+                            return Err(Error::State("Qwen private KV frontier changed".into()));
+                        }
+                        for row in [prefix.last_key(), prefix.last_value()] {
+                            let row = row
+                                .filter(|r| r.len() == elems)
+                                .ok_or_else(|| Error::State("Qwen private KV row width".into()))?;
+                            append_encoded(&mut collected, row)?;
+                        }
+                        *out = proposed.output;
                     }
-                };
-                // Keep the checked immutable bytes of the old prefix.
-                let mut collected = Vec::with_capacity(next_count);
-                collected.extend_from_slice(bytes);
-                for (i, (out, row)) in output.iter_mut().zip(hidden).enumerate() {
-                    if i != 0 {
-                        self.check_cancelled()?;
+                } else {
+                    // Validate the immutable packed history without expanding it to slabs.
+                    if encoded_values(bytes, total)?.any(|v| !v.is_finite()) {
+                        return Err(Error::Malformed(
+                            "nonfinite committed Qwen domain bytes".into(),
+                        ));
                     }
-                    let proposed = self.math.propose_full_attention_traced(
-                        layer,
-                        row,
-                        &prefix,
-                        trace.as_deref_mut(),
-                    )?;
-                    prefix = proposed.prefix;
-                    if prefix.len() as u64 != root.frontier + i as u64 + 1
-                        || prefix.source_identity() != self.math.source_identity()
-                        || prefix.layer() != layer
-                    {
-                        return Err(Error::State("Qwen private KV frontier changed".into()));
+                    collected = Vec::with_capacity(next_count);
+                    collected.extend_from_slice(bytes);
+                    for (i, row) in hidden.into_iter().enumerate() {
+                        if i != 0 {
+                            self.check_cancelled()?;
+                        }
+                        let (key, value) = self.math.propose_kv_row(layer, row, count + i)?;
+                        append_encoded(&mut collected, &key)?;
+                        append_encoded(&mut collected, &value)?;
                     }
-                    for row in [prefix.last_key(), prefix.last_value()] {
-                        let row = row
-                            .filter(|r| r.len() == elems)
-                            .ok_or_else(|| Error::State("Qwen private KV row width".into()))?;
-                        append_encoded(&mut collected, row)?;
-                    }
-                    *out = proposed.output;
                 }
                 let (name, schema) = named(StateSlot::Kv(KvDomain(layer)), self.math.dtype());
                 vec![PreparedDomain {
@@ -1037,9 +1055,13 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             }
         };
         let width = self.math.hidden_width()?;
-        if output.iter().any(|row| {
-            row.len() != width || row.is_empty() || !zerogravity_core::numerics::all_finite_f32(row)
-        }) {
+        if keep_output
+            && output.iter().any(|row| {
+                row.len() != width
+                    || row.is_empty()
+                    || !zerogravity_core::numerics::all_finite_f32(row)
+            })
+        {
             return Err(Error::Malformed(
                 "Qwen layer output width or finite mismatch".into(),
             ));
@@ -1062,7 +1084,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         let width = self.math.geometry().hidden_size;
         let (draft, _workspace) = self.admit::<1>(coordinator, attempt, sizes, false, width)?;
         let ([output], domains) =
-            self.prepare_layer_rows(layer, coordinator.root(), [hidden], frontier, None)?;
+            self.prepare_layer_rows(layer, coordinator.root(), [hidden], frontier, true, None)?;
         Ok(PreparedLayer {
             math: self.math,
             cancelled: self.cancelled,

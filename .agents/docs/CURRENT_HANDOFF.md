@@ -18,8 +18,10 @@ weight reads and domain staging while preserving ordinary logits and all
 state bits: 18% lower at Everyday and 31% lower cumulatively through
 Standard in the measured CPU run. Sharing the GDN projections around the
 same ordered recurrence took another 9% off at both contexts in a matched
-run. Next: stop producing discarded last-layer readouts during state-only
-prefill. No default or public route change.
+run. Last-layer K/V-only advance reduced private FP8 Everyday prefill by
+3.5%. BF16 retained full last-layer attention: Standard timing was mixed.
+Next: [causal verification with bounded restore](../plans/serving-and-speculation/TODO.md#exact-speculative-baseline)
+using the existing exact controls. No public route change.
 Use the [model checklist](../plans/model-execution/TODO.md#execution-foundations)
 for actual remaining work, not older “next” prose.
 
