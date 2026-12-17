@@ -131,8 +131,12 @@ and every output byte. Q4 and Q8 produced different continuations.
   retry, shutdown and release under a 3 GiB host budget. The
   [542-token Q4 prompt][batch-q4] left only 2.66 MiB at the largest
   sampled reservation. This is not peak memory or a concurrency guarantee.
+- **Q8 text history:** one [native high-effort conversation][chat-q8] matched
+  llama.cpp's 57 prompt IDs and all 119 visible output bytes through stop. A
+  second short request ran concurrently under the same 3 GiB budget. This
+  does not qualify broader chat quality or concurrent long contexts.
 
-No general chat, tools, vision, speculative decoding or GPU result.
+No public chat route, tools, vision, speculative decoding or GPU result.
 
 ### Dynamic FP8
 
@@ -268,6 +272,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [retain-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#private-sdk-readout-admission
 [batch-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#full-batch-retained-prefill
 [sdk-q8]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-private-sdk
+[chat-q8]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-q8-conversation
 [extent]: ../.agents/plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md#extent-manifest-preflight
 [fp8-order]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-replay-and-recovery--16-dec
 [fp8-host]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#host-admission--16-dec

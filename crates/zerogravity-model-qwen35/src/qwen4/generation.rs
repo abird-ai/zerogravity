@@ -101,8 +101,8 @@ impl NativeTokenizer<'static> {
 }
 
 impl<'m> NativeTokenizer<'m> {
-    /// Raw text or the published high-effort single-user frame. Reserve
-    /// the full requested context, not just an optimistic early EOS span.
+    /// Raw text or native high-effort text chat. Reserve the full requested
+    /// context, not just an optimistic early EOS span.
     /// Only the last prompt chunk needs a readout. Use [`Prefill::Ggml`]
     /// for a matched batch comparison; a bare chunk size retains vector math.
     pub fn greedy(
@@ -147,10 +147,7 @@ impl<'m> NativeTokenizer<'m> {
         if max_tokens == 0 || prefill_chunk == 0 {
             return Err(Error::Limit("Qwen4 output or prefill span".into()));
         }
-        let (text, chat) = input
-            .single_text()
-            .ok_or_else(|| Error::Unsupported("Qwen4 conversation framing".into()))?;
-        let prompt = self.prompt(text, chat, cancelled)?;
+        let prompt = self.request_prompt(input, cancelled)?;
         let prompt_tokens = prompt.ids().len();
         if prompt_tokens == 0 {
             return Err(Error::Malformed("empty Qwen4 prompt".into()));

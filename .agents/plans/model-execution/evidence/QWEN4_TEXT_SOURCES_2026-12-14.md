@@ -167,6 +167,30 @@ used 512 KiB authentication chunks and a 3 GiB host budget.
 - Reused the independent replay above. This SDK check used streaming, not
   retained output weights. No general chat or public registration.
 
+### Native Q8 conversation
+
+- [Native segmentation](../../../../crates/zerogravity-model-qwen35/src/qwen4/tokenize/prompt.rs)
+  follows the [published encoding contract][encoding] for high-effort text
+  histories ending in a user turn. Developer messages use system framing;
+  prior assistant text is trimmed and follows an empty think block. User
+  data never introduces protocol IDs. Count and execution use the same
+  segments and reserve by rendered byte extent and ID capacity before encode.
+- 18 Dec · `scheduled_native_conversation`, release on X2 under private
+  networking: same [approved Q8 pair](#x2-q8-snapshots), streamed CPU,
+  four Rayon threads, 3 GiB and two 2,048-slot sessions. The default
+  one-active limit refused the test configuration; retry set two only
+  on the test runtime. SDK count and all 57 prompt IDs matched same-file
+  `llama-tokenize` 1.1.1. Stream and terminal matched `llama-completion`'s
+  119 visible bytes through a natural stop (28 visible IDs). No new
+  full-logit or timing comparison.
+- Unsupported trailing assistant input committed no roots. A raw request
+  overlapped the chat, returned its own expected text, and peak active
+  reached two. Shutdown released the source and receipt drop restored the
+  host reservation baseline. Short occupied prefixes only; no broad fit or
+  quality claim. No vLLM match for this GGUF route.
+- No tools, media, typed reasoning history, response parsing or product grant.
+  The private SDK streams the original text, including the reasoning boundary.
+
 ### X2 Q8 retained readout
 
 17 Dec · Baseline before [compact retention](#x2-q8-compact-retained-readout).
@@ -1222,5 +1246,6 @@ lists Exp names. No runtime equivalence or matched benchmark assumed.
 [config]: https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/c93e56b88723044caa5fb44d752795e41f7a0cc8/config.json
 [index]: https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/c93e56b88723044caa5fb44d752795e41f7a0cc8/model.safetensors.index.json
 [tok]: https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/c93e56b88723044caa5fb44d752795e41f7a0cc8/README-tokenizer.md
+[encoding]: https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/c93e56b88723044caa5fb44d752795e41f7a0cc8/encoding_qwen4.py
 [gen]: https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/c93e56b88723044caa5fb44d752795e41f7a0cc8/generation_config.json
 [gguf]: https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/3260a77d6f04ad2a5b227b1915b6a1d148140fad

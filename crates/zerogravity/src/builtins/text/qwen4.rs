@@ -21,7 +21,7 @@ use zerogravity_core::{
 };
 use zerogravity_cpu::ops::GgmlBatch;
 use zerogravity_engine::{
-    model_instance::{PreparedModel, TextTokenizer, execution::*},
+    model_instance::{PreparedModel, PromptBounds, TextTokenizer, execution::*},
     router::{
         Router, ServiceError,
         pending::ServingHost,
@@ -66,11 +66,25 @@ impl TextTokenizer for Tokens {
     fn prompt_tokens(&self, text: &str, chat: bool) -> Result<Vec<u32>> {
         self.encode(text, chat, &AtomicBool::new(false))
     }
+    fn semantic_prompt_bound(&self, input: &TextInput) -> Result<PromptBounds> {
+        let size = Native::request_prompt_size(input)?;
+        Ok(PromptBounds {
+            input_bytes: input
+                .single_text()
+                .map_or(size.bytes, |(text, _)| text.len()),
+            tokens: size.tokens,
+            // The model acquires piece scratch under its Split lock.
+            scratch_bytes: 0,
+        })
+    }
+    fn semantic_prompt_tokens(&self, input: &TextInput) -> Result<Vec<u32>> {
+        self.encode_request(input, &AtomicBool::new(false))
+    }
     fn encode_request(&self, input: &TextInput, cancelled: &AtomicBool) -> Result<Vec<u32>> {
-        let (text, chat) = input
-            .single_text()
-            .ok_or_else(|| Error::Unsupported("Qwen4 conversation framing".into()))?;
-        self.encode(text, chat, cancelled)
+        let mut ids = Vec::with_capacity(Native::request_prompt_size(input)?.tokens);
+        self.native
+            .request_prompt_into(input, &mut ids, cancelled)?;
+        Ok(ids)
     }
     fn decode_scratch_bound(&self, _: usize) -> usize {
         // No intermediate byte vector. The transport owns the decoded text.
@@ -558,6 +572,177 @@ fn scheduled_native_generation() -> std::result::Result<(), Box<dyn std::error::
     }) if output == " Paris"));
     assert!(last.next()?.is_none());
     drop(last);
+    assert_eq!(reserved(), baseline);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the approved Qwen4 Q8 and original text snapshots"]
+fn scheduled_native_conversation() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    use crate::{run::ResponseEvent, runtime::text::SemanticRequest};
+    use std::time::Duration;
+    use zerogravity_core::task::{ChatMessage, ChatRole::*};
+
+    let config = TextConfig {
+        host_mib: 3072,
+        max_context: 2048,
+        max_output: 96,
+        active_per_worker: 2,
+        ..Default::default()
+    };
+    let alias = "native-q8";
+    let host = ServingHost::new(config.host_mib)?;
+    crate::cpu::runtime::admit_global_rayon(&host.transfer_admission(alias, "global-rayon")?)?;
+    let reserved = || host.budget_snapshot().unwrap().reserved_bytes;
+    let baseline = reserved();
+    let cache = std::env::var("ZEROGRAVITY_QWEN4_Q8_CACHE")?;
+    let runtime = Runtime::builder()
+        .limits(zerogravity_engine::scheduler::SchedulerLimits {
+            max_active: config.active_per_worker,
+            ..Default::default()
+        })
+        .build()?;
+    load(
+        &runtime,
+        alias,
+        CacheOptions::new(Some(cache.into()), 64 << 30),
+        TextSnapshotIds {
+            original: "56e00ea50c18cb0bc3040d9d097bb0813b8a569aadfd22e96480127f91350f69",
+            weights: "d7b2af17fffc6b2a2052118d33fcea7fcdb088bd0db72acc992c9dfefc8ba604",
+        },
+        512 << 10,
+        LoadOptions {
+            text: config,
+            retain_readout: false,
+        },
+        &AtomicBool::new(false),
+    )?;
+    let turn = |role, text: &str| ChatMessage {
+        role,
+        text: text.into(),
+    };
+    let input = TextInput::Conversation(vec![
+        turn(System, "Give a brief answer."),
+        turn(User, "Name a country in Europe."),
+        turn(
+            Assistant,
+            "  France.
+",
+        ),
+        turn(User, "What is its capital?"),
+    ]);
+    // Same-file llama-tokenize 1.1.1, native scaffold and no BOS.
+    let expected = [
+        248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 1496, 13, 248046, 198, 248045, 8678,
+        198, 33963, 264, 9522, 4087, 13, 248046, 198, 248045, 846, 198, 657, 264, 3046, 303, 4357,
+        13, 248046, 198, 248045, 74455, 198, 248068, 248069, 47358, 13, 248046, 198, 248045, 846,
+        198, 3710, 369, 1141, 6511, 30, 248046, 198, 248045, 74455, 198, 248068,
+    ];
+    let prepared = runtime.models().resolve(alias)?;
+    let owner = Arc::downgrade(prepared.prepared());
+    assert_eq!(
+        prepared
+            .prepared()
+            .tokenizer()
+            .semantic_prompt_tokens(&input)?,
+        expected
+    );
+    drop(prepared);
+    assert_eq!(runtime.count_input_tokens(alias, &input)?, expected.len());
+
+    let submit = |input, max_tokens, stream| {
+        runtime.request_semantic(SemanticRequest {
+            model: alias.into(),
+            input,
+            max_tokens,
+            stream,
+            token_metrics: None,
+        })
+    };
+    let rejected = submit(
+        TextInput::Conversation(vec![turn(Assistant, "Not a user turn")]),
+        1,
+        false,
+    );
+    assert!(matches!(rejected, Err(error) if error.status == 400));
+    assert_eq!(
+        runtime
+            .scheduler_snapshot()?
+            .unwrap()
+            .counters
+            .committed_roots,
+        0
+    );
+
+    let chat = submit(input, config.max_output, true)?;
+    let deadline = Duration::from_secs(180);
+    let ResponseEvent::Text(mut streamed) = chat
+        .events
+        .recv_timeout(deadline)
+        .expect("first conversation event")
+    else {
+        panic!("expected first conversation delta");
+    };
+    // A separate raw session uses the same worker and weights while the chat
+    // is still streaming; it must keep its own prefix and feedback.
+    let raw = submit(TextInput::Raw("The capital of France is".into()), 1, false)?;
+    match raw
+        .events
+        .recv_timeout(deadline)
+        .expect("raw terminal event")
+    {
+        ResponseEvent::Done {
+            output,
+            prompt_tokens: 5,
+            completion_tokens: 1,
+            finish_reason: "length",
+            ..
+        } => {
+            assert_eq!(output, " Paris");
+        }
+        ResponseEvent::Error(error) => return Err(error.into()),
+        _ => panic!("expected independent raw terminal"),
+    }
+    loop {
+        match chat
+            .events
+            .recv_timeout(deadline)
+            .expect("conversation event")
+        {
+            ResponseEvent::Text(delta) => streamed.push_str(&delta),
+            ResponseEvent::Done {
+                output,
+                prompt_tokens,
+                cached_prompt_tokens: 0,
+                completion_tokens,
+                finish_reason: "stop",
+            } => {
+                assert_eq!(
+                    (output.as_str(), prompt_tokens),
+                    (streamed.as_str(), expected.len())
+                );
+                assert_eq!(
+                    output,
+                    concat!(
+                        "The user asked for a country in Europe, I said France. Now they ask ",
+                        "for its capital. Brief answer: Paris.</think>Paris.",
+                    )
+                );
+                assert_eq!(completion_tokens, 28);
+                eprintln!(
+                    "Conversation: {prompt_tokens} prompt IDs, {completion_tokens} visible IDs, {} matched bytes, natural stop",
+                    output.len()
+                );
+                break;
+            }
+            ResponseEvent::Error(error) => return Err(error.into()),
+            _ => panic!("unexpected conversation event"),
+        }
+    }
+    assert_eq!(runtime.scheduler_snapshot()?.unwrap().counters.peak, 2);
+    runtime.shutdown()?;
+    assert!(owner.upgrade().is_none());
+    drop((chat, raw));
     assert_eq!(reserved(), baseline);
     Ok(())
 }

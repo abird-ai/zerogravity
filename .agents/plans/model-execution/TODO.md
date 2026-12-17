@@ -88,11 +88,19 @@ recurrence and device holds remain in force.
   Exact packed retention saved 64.7 MiB and admitted the previously
   refused 256-slot session at 3 GiB. All 119 readouts matched Haswell
   through stop and reservations returned to zero. Streaming stays default.
+- [x] [Qwen4 Q8 native text conversation](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-q8-conversation).
+  Structured count and SDK generation matched llama.cpp on 57 prompt IDs
+  and 119 visible bytes through stop. A separate short raw session overlapped
+  the conversation; both used 2,048-slot capacities in a 3 GiB host budget.
+  Eleven focused `qwen4` model tests and all 13 `scripts/check.sh` phases
+  passed under `native-gpu.py --require-private-network` on L5.
 - [ ] **Qwen4 beyond private CPU generation.** Assess product eligibility:
-  framing and tokenizer coverage, output quality, context and concurrent
-  fit, cancellation and delivery. Q8 internal state equivalence remains
-  unqualified. Qualify GPU execution separately when authorized. Keep
-  public `run` and `serve` off.
+  broader output quality, realistic occupied-context concurrent fit and
+  product presentation/delivery. Reuse accepted cancellation and lifecycle
+  checks where unchanged. Tools, typed reasoning history and other modes
+  are outside this path. Q8 internal state equivalence remains unqualified.
+  Qualify GPU execution separately when authorized. Keep public `run` and
+  `serve` off.
   Defer Flash-Next; derive its own roles and geometry rather than aliasing
   Qwen4. See [device and model follow-ups](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).
 

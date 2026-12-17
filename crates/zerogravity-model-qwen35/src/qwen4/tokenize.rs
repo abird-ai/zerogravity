@@ -1,11 +1,13 @@
 //! Native rank-file text protocol. No Python, auto_map, Jinja, or implicit BOS.
 //! Ordinary message bytes never pass through a special-token recognizer.
+mod prompt;
 mod snapshots;
 use super::{Binding, Digest, Error, Result, Sha256, TextSource, check_cancelled};
 use crate::config::MAX_CONFIG;
 use crate::tokenize::bounds::{checked_table, split_compiler_scratch};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use fancy_regex::Regex;
+pub use prompt::PromptSize;
 use serde::Deserialize;
 pub use snapshots::TextSnapshotIds;
 use std::{
@@ -71,6 +73,7 @@ pub struct NativeTokenizer<'m> {
     start: u32,
     end: u32,
     think: u32,
+    think_end: u32,
     text_eos: u32,
     _workspace: WindowWorkspace,
 }
@@ -225,6 +228,7 @@ impl<'m> NativeTokenizer<'m> {
             start: special("<|im_start|>")?,
             end,
             think: special("<think>")?,
+            think_end: special("</think>")?,
             text_eos,
             _workspace: workspace,
         })
@@ -232,10 +236,6 @@ impl<'m> NativeTokenizer<'m> {
 }
 
 type Pair = Reverse<(u32, usize, usize, usize)>;
-
-const SYSTEM: &str = "system\nReasoning effort is set to high.";
-const USER: &str = "user\n";
-const ASSISTANT: &str = "assistant\n";
 
 impl NativeTokenizer<'_> {
     /// The primary end-of-message token. Both configured IDs stop generation.
@@ -245,106 +245,6 @@ impl NativeTokenizer<'_> {
 
     pub fn is_stop(&self, id: u32) -> bool {
         id == self.end || id == self.text_eos
-    }
-
-    pub fn encode(&self, text: &str) -> Result<EncodedPrompt> {
-        self.prompt(text, false, &AtomicBool::new(false))
-    }
-
-    /// Published single-user, high-effort text framing only.
-    pub fn high_effort_prompt(&self, user: &str) -> Result<EncodedPrompt> {
-        self.prompt(user, true, &AtomicBool::new(false))
-    }
-
-    pub(super) fn prompt(
-        &self,
-        text: &str,
-        chat: bool,
-        cancelled: &AtomicBool,
-    ) -> Result<EncodedPrompt> {
-        check_cancelled(cancelled)?;
-        let n = Self::prompt_token_bound(text.len(), chat)?;
-        let (output, _) = self
-            .model()
-            .source()
-            .reserve_operator_buffers_split(n.max(1) * size_of::<u32>(), 0)?;
-        let mut ids = Vec::with_capacity(n);
-        self.prompt_into(text, chat, &mut ids, cancelled)?;
-        Ok(EncodedPrompt {
-            ids,
-            _workspace: output,
-        })
-    }
-
-    /// At most one ordinary ID per byte, six protocol IDs and two LF.
-    pub fn prompt_token_bound(bytes: usize, chat: bool) -> Result<usize> {
-        if bytes > 1 << 20 {
-            return Err(Error::Limit("Qwen4 tokenizer input".into()));
-        }
-        Ok(bytes
-            + if chat {
-                SYSTEM.len() + USER.len() + ASSISTANT.len() + 8
-            } else {
-                0
-            })
-    }
-
-    /// Encode into caller-admitted prompt storage, without growing it.
-    /// Scratch stays with the source. Discard partial IDs on error.
-    pub fn prompt_into(
-        &self,
-        text: &str,
-        chat: bool,
-        ids: &mut Vec<u32>,
-        cancelled: &AtomicBool,
-    ) -> Result<()> {
-        check_cancelled(cancelled)?;
-        let n = Self::prompt_token_bound(text.len(), chat)?;
-        if !ids.is_empty() || ids.capacity() < n {
-            return Err(Error::Limit("Qwen4 prompt buffer".into()));
-        }
-        let split = self
-            .split
-            .lock()
-            .map_err(|_| Error::State("Qwen4 tokenizer poisoned".into()))?;
-        // One piece live. Initially < n pairs, each successful merge pops
-        // one and inserts at most two. Preallocate so growth never overlaps.
-        // Allow the Vec collection floor for short predecessor/successor lists.
-        let scratch = (2 * n.max(4) + 1) * size_of::<usize>() + 2 * n * size_of::<Pair>();
-        let _scratch = self.model().source().reserve_backend_workspace(scratch)?;
-        let ordinary = |s: &str, ids: &mut Vec<u32>| -> Result<()> {
-            let mut offset = 0;
-            for part in split.find_iter(s) {
-                check_cancelled(cancelled)?;
-                let part = part.map_err(|_| invalid())?;
-                if part.start() != offset {
-                    return Err(invalid());
-                }
-                self.piece(part.as_str().as_bytes(), ids, cancelled)?;
-                offset = part.end();
-            }
-            if offset != s.len() {
-                return Err(invalid());
-            }
-            Ok(())
-        };
-        if chat {
-            ids.push(self.start);
-            ordinary(SYSTEM, ids)?;
-            ids.push(self.end);
-            ordinary("\n", ids)?;
-            ids.push(self.start);
-            ordinary(USER, ids)?;
-        }
-        ordinary(text, ids)?;
-        if chat {
-            ids.push(self.end);
-            ordinary("\n", ids)?;
-            ids.push(self.start);
-            ordinary(ASSISTANT, ids)?;
-            ids.push(self.think);
-        }
-        check_cancelled(cancelled)
     }
 
     // Merge the lowest-ranked adjacent byte pair, leftmost on ties.

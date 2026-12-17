@@ -1,6 +1,6 @@
 # ZeroGravity — current handoff
 
-Updated: 17 December 2026 (Singapore). **Stage 3a — native quantized
+Updated: 18 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Shared engine and product/service foundations
 are accepted in scope. Compact Qwen4 Q8 CPU readout qualified on X2.
 [Genuine scaled GGUF](#scaled-gguf) remains source-dependent.
@@ -36,7 +36,8 @@ for actual remaining work, not older “next” prose.
   BF16 and GGUF file/backend pairs only. Preserve the corrected Qwen3.5
   CPU GGUF default and the separate ReferenceV1 controls.
 - [Private Qwen4 CPU](#qwen4-35b-a3b-text): Q4 and Q8 sparse replay and
-  SDK lifecycle checked on X2. Compact Q8 retention passed at 3 GiB.
+  SDK lifecycle checked on X2. Q8 native multi-turn text matches llama.cpp;
+  wider product qualification is open.
 - [Qwen3.5 CPU GGUF](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   modern Haswell parity on 0.8B Q4/Q8 and original 2B Q4 at 8K;
   Unsloth 2B Q8_0 passed at Standard. The historical 8K GDN gate is
@@ -596,6 +597,12 @@ accepted CPU sweeps without a relevant change.
     The previously refused 256-slot session ran at 3 GiB and matched all
     119 Haswell readouts through stop; all charges released. No wider fit
     or timing claim. Streaming remains default and public routes stay off.
+12. [Native Q8 conversation](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-q8-conversation):
+    original high-effort text history through the private SDK matched
+    llama.cpp on 57 prompt IDs and 119 output bytes through stop. Two
+    short requests overlapped at 3 GiB with separate 2,048-slot roots;
+    release returned reservations to baseline. Next: broader output
+    quality and concurrent fit with representative occupied contexts.
 
 ### Dynamic FP8 CPU
 

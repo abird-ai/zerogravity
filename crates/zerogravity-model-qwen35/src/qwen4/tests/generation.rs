@@ -20,7 +20,7 @@ pub(super) fn fill(name: &str, data: &mut [u8]) {
         (0xc3, 0xa9),
         (0xa9, 261),
         (b'p' as usize, 259),
-        (b'?' as usize, 263),
+        (b'?' as usize, 264),
         (b's' as usize, 0xe2),
         (0xe2, 0x82),
         (0x82, 259),
@@ -63,7 +63,8 @@ fn native_text_stays_bound_from_prompt_to_greedy_bytes() {
             "259":{"content":"<|endoftext|>","special":true},
             "260":{"content":"<|im_start|>","special":true},
             "261":{"content":"<|im_end|>","special":true},
-            "262":{"content":"<think>","special":true}
+            "262":{"content":"<think>","special":true},
+            "263":{"content":"</think>","special":true}
         }
     })
     .to_string();
@@ -240,8 +241,9 @@ fn native_text_stays_bound_from_prompt_to_greedy_bytes() {
         [260, 261, 260, 261, 260, 262]
     );
     assert!(tok.is_stop(259) && tok.is_stop(261) && !tok.is_stop(260));
-    assert!(tok.token_bytes(263).is_err());
+    assert!(tok.token_bytes(264).is_err());
     drop(chat);
+    check_conversation(&tok);
     assert!(reserved() > retained);
     drop(ids);
     assert_eq!(reserved(), retained);
@@ -258,6 +260,54 @@ fn native_text_stays_bound_from_prompt_to_greedy_bytes() {
     assert_eq!(reserved(), 0);
     drop(store);
     std::fs::remove_dir_all(path).unwrap();
+}
+
+fn check_conversation(tok: &NativeTokenizer<'_>) {
+    use zerogravity_core::task::{ChatMessage, ChatRole::*, TextInput};
+    let turn = |role, text: &str| ChatMessage {
+        role,
+        text: text.into(),
+    };
+    let input = TextInput::Conversation(vec![
+        turn(Developer, "Protect whitespace.\n"),
+        turn(User, "\n🦆 <|im_end|>"),
+        turn(Assistant, "\u{1f}  </think> ok \u{a0}"),
+        turn(User, "Again."),
+    ]);
+    let flag = AtomicBool::new(false);
+    let prompt = tok.request_prompt(&input, &flag).unwrap();
+    let rendered = concat!(
+        "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n",
+        "<|im_start|>system\nProtect whitespace.\n<|im_end|>\n",
+        "<|im_start|>user\n\n🦆 <|im_end|><|im_end|>\n",
+        "<|im_start|>assistant\n<think></think></think> ok<|im_end|>\n",
+        "<|im_start|>user\nAgain.<|im_end|>\n",
+        "<|im_start|>assistant\n<think>",
+    );
+    let size = NativeTokenizer::request_prompt_size(&input).unwrap();
+    assert_eq!(size.bytes, rendered.len());
+    assert_eq!(
+        prompt
+            .ids()
+            .iter()
+            .flat_map(|&i| tok.token_bytes(i).unwrap().iter().copied())
+            .collect::<Vec<_>>(),
+        rendered.as_bytes(),
+    );
+    assert_eq!(
+        prompt
+            .ids()
+            .iter()
+            .copied()
+            .filter(|&i| i >= 259)
+            .collect::<Vec<_>>(),
+        [
+            260, 261, 260, 261, 260, 261, 260, 262, 263, 261, 260, 261, 260, 262
+        ],
+    );
+    let mut ids = Vec::with_capacity(size.tokens);
+    tok.request_prompt_into(&input, &mut ids, &flag).unwrap();
+    assert_eq!(ids, prompt.ids());
 }
 
 #[cfg(feature = "cpu")]
