@@ -23,8 +23,10 @@ run. Last-layer K/V-only advance reduced private FP8 Everyday prefill by
 The [private causal BF16 verifier](../plans/serving-and-speculation/TODO.md#exact-speculative-baseline)
 matched every full-logit packet and all 42 domains with bounded replay.
 Accepted bursts took 28–29% less time at 1K/2K; first misses cost 2.4–2.6×.
-Keep K=0 and the ordered oracle; no public route change. Next: measure
-shared historical KV reads with the same reduction and causal visibility.
+Borrowing the paired KV history removed copying without changing causal
+reductions; accepted bursts took another 5.6%/13.0%/13.1% less time at 1K/2K/4K.
+Keep K=0 and the ordered oracle; no public route change. Next: qualify
+one trained MTP proposal from the already approved indexed 0.8B source.
 Use the [model checklist](../plans/model-execution/TODO.md#execution-foundations)
 for actual remaining work, not older “next” prose.
 
@@ -730,8 +732,8 @@ Use this prompt; there is no separate dated next-agent document:
 > Continue ZeroGravity Stage 3a on pvl-l5. Read `AGENTS.md`, this handoff
 > and the live [queue](../plans/TODO.md). Use the current main checkout.
 > Use the checked Qwen3.5 BF16 CPU K=0 and ordered/paired verification.
-> Check [shared historical KV reads](../plans/serving-and-speculation/TODO.md#exact-speculative-baseline)
-> before broadening proposers. Keep genuine scaled GGUF qualification independent.
+> Use the [approved original indexed 0.8B for private K=1 MTP](../plans/serving-and-speculation/TODO.md#exact-speculative-baseline).
+> Keep genuine scaled GGUF qualification independent.
 > Keep physical GPU, new weights and upstream
 > reconciliation gated. No subagents or route changes. Preserve dirty
 > work and sign only verified owned changes.

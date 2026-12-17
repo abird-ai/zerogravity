@@ -312,18 +312,23 @@ pub enum RopeKvExecution {
 }
 
 /// Causal QK scores over immutable session-owned key slabs. No prefix writer.
-#[derive(Clone, Copy)]
-pub struct AttentionQkRegion<'a> {
+pub struct AttentionQkRegion<'a, Row = Arc<[f32]>> {
     pub source_identity: SourceIdentity,
     pub operation: &'a str,
     pub query: &'a [f32],
-    pub keys: &'a [Arc<[f32]>],
+    pub keys: &'a [Row],
     pub head_width: usize,
     pub query_heads: usize,
     pub kv_heads: usize,
     pub scale: f32,
 }
-impl AttentionQkRegion<'_> {
+impl<Row> Copy for AttentionQkRegion<'_, Row> {}
+impl<Row> Clone for AttentionQkRegion<'_, Row> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<Row: AsRef<[f32]>> AttentionQkRegion<'_, Row> {
     pub fn validate(self) -> Result<()> {
         if self.head_width == 0
             || self.query_heads == 0
@@ -336,6 +341,7 @@ impl AttentionQkRegion<'_> {
             || self.scale <= 0.0
             || !all_finite_f32(self.query)
             || self.keys.iter().any(|k| {
+                let k = k.as_ref();
                 self.kv_heads.checked_mul(self.head_width) != Some(k.len()) || !all_finite_f32(k)
             })
         {
@@ -366,12 +372,12 @@ pub struct AttentionQkCompleted {
     pub scores: Vec<f32>,
 }
 impl AttentionQkCompleted {
-    pub fn validate(&self, region: AttentionQkRegion<'_>) -> Result<()> {
+    pub fn validate(&self, region: AttentionQkRegion<'_, impl AsRef<[f32]>>) -> Result<()> {
         region.validate()?;
         self.validate_output(region)
     }
 
-    fn validate_output(&self, region: AttentionQkRegion<'_>) -> Result<()> {
+    fn validate_output(&self, region: AttentionQkRegion<'_, impl AsRef<[f32]>>) -> Result<()> {
         let n = region.query_heads * region.keys.len();
         if self.dots.len() != n
             || self.scores.len() != n
@@ -479,18 +485,23 @@ pub enum AttentionSoftmaxExecution {
 /// Source value-cache matmul with an explicit canonical +0 padded tail.
 /// Only valid immutable slabs are owned by the session. Padding is execution
 /// geometry, and must participate in the source FMA schedule (including zeros).
-#[derive(Clone, Copy)]
-pub struct AttentionValueRegion<'a> {
+pub struct AttentionValueRegion<'a, Row = Arc<[f32]>> {
     pub source_identity: SourceIdentity,
     pub operation: &'a str,
     pub probabilities: &'a [f32],
-    pub values: &'a [Arc<[f32]>],
+    pub values: &'a [Row],
     pub head_width: usize,
     pub query_heads: usize,
     pub kv_heads: usize,
     pub padded_tokens: usize,
 }
-impl AttentionValueRegion<'_> {
+impl<Row> Copy for AttentionValueRegion<'_, Row> {}
+impl<Row> Clone for AttentionValueRegion<'_, Row> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<Row: AsRef<[f32]>> AttentionValueRegion<'_, Row> {
     pub fn validate(self) -> Result<()> {
         if self.head_width == 0
             || self.query_heads == 0
@@ -506,6 +517,7 @@ impl AttentionValueRegion<'_> {
                 .iter()
                 .any(|x| !x.is_finite() || x.is_sign_negative() || *x > 1.0)
             || self.values.iter().any(|v| {
+                let v = v.as_ref();
                 self.kv_heads.checked_mul(self.head_width) != Some(v.len()) || !all_finite_f32(v)
             })
         {

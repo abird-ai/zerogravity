@@ -10,7 +10,9 @@ use crate::{
 };
 
 /// Source dot tree and separately rounded scale, in head-major order.
-pub fn source_attention_qk(region: AttentionQkRegion<'_>) -> Result<AttentionQkCompleted> {
+pub fn source_attention_qk(
+    region: AttentionQkRegion<'_, impl AsRef<[f32]>>,
+) -> Result<AttentionQkCompleted> {
     region.compute(|r| {
         #[cfg(target_arch = "x86_64")]
         if r.head_width >= 32 && source_f32::avx2_available() {
@@ -23,12 +25,15 @@ pub fn source_attention_qk(region: AttentionQkRegion<'_>) -> Result<AttentionQkC
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
-fn qk_avx2(r: AttentionQkRegion<'_>) -> AttentionQkCompleted {
+fn qk_avx2(r: AttentionQkRegion<'_, impl AsRef<[f32]>>) -> AttentionQkCompleted {
     qk(r, |q, k| source_f32::dot_avx2(q, k))
 }
 
 #[inline(always)]
-fn qk(r: AttentionQkRegion<'_>, dot: impl Fn(&[f32], &[f32]) -> f32) -> AttentionQkCompleted {
+fn qk(
+    r: AttentionQkRegion<'_, impl AsRef<[f32]>>,
+    dot: impl Fn(&[f32], &[f32]) -> f32,
+) -> AttentionQkCompleted {
     let mut dots = vec![0.; r.query_heads * r.keys.len()];
     let group = r.query_heads / r.kv_heads;
     // Like GGML mul_mat: reuse a short block of weight rows across columns.
@@ -42,7 +47,7 @@ fn qk(r: AttentionQkRegion<'_>, dot: impl Fn(&[f32], &[f32]) -> f32) -> Attentio
                 .zip(output.chunks_exact_mut(r.keys.len()))
             {
                 for (dst, key) in out[block * 16..].iter_mut().zip(keys) {
-                    *dst = dot(q, &key[start..start + r.head_width]);
+                    *dst = dot(q, &key.as_ref()[start..start + r.head_width]);
                 }
             }
         }
@@ -120,20 +125,25 @@ fn softmax(
 
 /// Multiply each query head's probabilities by its grouped value head.
 /// Slabs and probabilities must be in the same order, dense or selected.
-pub fn source_attention_value(region: AttentionValueRegion<'_>) -> Result<Vec<f32>> {
+pub fn source_attention_value(
+    region: AttentionValueRegion<'_, impl AsRef<[f32]>>,
+) -> Result<Vec<f32>> {
     super::GgmlBatch::Vector.attention_value(region)
 }
 
 impl super::GgmlBatch {
     /// llamafile SGEMM uses one FMA register per result; vec_dot uses four.
-    pub fn attention_value(self, region: AttentionValueRegion<'_>) -> Result<Vec<f32>> {
+    pub fn attention_value(
+        self,
+        region: AttentionValueRegion<'_, impl AsRef<[f32]>>,
+    ) -> Result<Vec<f32>> {
         self.values(region, None)
     }
 
     /// Preserve dense-mask lanes while borrowing only selected KV slabs.
     pub fn attention_value_at(
         self,
-        region: AttentionValueRegion<'_>,
+        region: AttentionValueRegion<'_, impl AsRef<[f32]>>,
         positions: &[usize],
     ) -> Result<Vec<f32>> {
         check_positions(positions, region.values.len())?;
@@ -146,7 +156,7 @@ impl super::GgmlBatch {
 
     fn values(
         self,
-        region: AttentionValueRegion<'_>,
+        region: AttentionValueRegion<'_, impl AsRef<[f32]>>,
         positions: Option<&[usize]>,
     ) -> Result<Vec<f32>> {
         match self {
@@ -157,7 +167,7 @@ impl super::GgmlBatch {
 }
 
 fn attention_value<const LANES: usize>(
-    region: AttentionValueRegion<'_>,
+    region: AttentionValueRegion<'_, impl AsRef<[f32]>>,
     positions: Option<&[usize]>,
 ) -> Result<Vec<f32>> {
     region.compute(|r| {
@@ -185,7 +195,7 @@ fn scalar(sum: &mut [f32; 1], value: &[f32; 1], probability: f32) {
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
 fn values_avx2<const C: usize, const LANES: usize>(
-    region: AttentionValueRegion<'_>,
+    region: AttentionValueRegion<'_, impl AsRef<[f32]>>,
     positions: Option<&[usize]>,
 ) -> Vec<f32> {
     use std::arch::x86_64::*;
@@ -210,7 +220,7 @@ fn values_avx2<const C: usize, const LANES: usize>(
 
 #[inline(always)]
 fn values<const C: usize, const LANES: usize>(
-    r: AttentionValueRegion<'_>,
+    r: AttentionValueRegion<'_, impl AsRef<[f32]>>,
     positions: Option<&[usize]>,
     update: impl Fn(&mut [f32; C], &[f32; C], f32),
 ) -> Vec<f32> {
@@ -239,7 +249,7 @@ fn values<const C: usize, const LANES: usize>(
 // Vectorize across contiguous channels, not across the token reduction.
 #[inline(always)]
 fn value_tile<const C: usize, const LANES: usize>(
-    r: AttentionValueRegion<'_>,
+    r: AttentionValueRegion<'_, impl AsRef<[f32]>>,
     positions: Option<&[usize]>,
     probabilities: &[f32],
     start: usize,
@@ -247,7 +257,9 @@ fn value_tile<const C: usize, const LANES: usize>(
 ) -> [f32; C] {
     let mut sums = [[0.0; C]; LANES];
     for (p, (slab, &probability)) in r.values.iter().zip(probabilities).enumerate() {
-        let row = slab[start..].first_chunk::<C>().expect("validated KV slab");
+        let row = slab.as_ref()[start..]
+            .first_chunk::<C>()
+            .expect("validated KV slab");
         let lane = positions.map_or(p, |indices| indices[p]) % LANES;
         update(&mut sums[lane], row, probability);
     }

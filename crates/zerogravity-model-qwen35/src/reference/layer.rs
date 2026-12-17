@@ -115,6 +115,20 @@ struct FullAttentionGeometry {
     theta: f32,
 }
 
+struct AttentionInput {
+    tensor_prefix: String,
+    geometry: FullAttentionGeometry,
+    query: Vec<f32>,
+    key: Vec<f32>,
+    value: Vec<f32>,
+    gates: Vec<f32>,
+}
+
+pub(super) struct AttentionWindow<const ROWS: usize> {
+    pub output: [Vec<f32>; ROWS],
+    pub appended: [(Vec<f32>, Vec<f32>); ROWS],
+}
+
 impl FullAttentionGeometry {
     fn theta_scale(&self) -> f32 {
         self.theta.powf(-2.0 / self.rotary as f32)
@@ -572,10 +586,6 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         previous: &AttentionPrefix,
         mut trace: Option<&mut TraceRecorder>,
     ) -> Result<AttentionProposal> {
-        let prefix = self.layer(layer, LayerKind::FullAttention)?;
-        self.hidden(input)?;
-        // No foreign model, stale layer, caller-injected raw KV, or
-        // unbound prefix can be accepted as an implicit current session.
         if previous.source != self.source_identity()
             || previous.layer != layer
             || previous.keys.len() != previous.values.len()
@@ -583,6 +593,103 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             return Err(Error::State("foreign Qwen original KV source/layer".into()));
         }
         let position = previous.len();
+        let mut row = self.full_attention_input(layer, input, position, trace.as_deref_mut())?;
+        let mut keys = previous.keys.clone();
+        let mut values = previous.values.clone();
+        keys.push(Arc::from(std::mem::take(&mut row.key)));
+        values.push(Arc::from(std::mem::take(&mut row.value)));
+        let output = if self.dtype == Precision::DynamicFp8Diagnostic {
+            let done = attention::rows::causal_bf16_slabs(
+                attention::rows::Inputs {
+                    source: self.source_identity(),
+                    query: &row.query,
+                    keys: &keys,
+                    values: &values,
+                    rows: 1,
+                    prior_tokens: position,
+                    query_heads: row.geometry.query_heads,
+                    kv_heads: row.geometry.kv_heads,
+                    width: row.geometry.width,
+                },
+                None,
+            )?;
+            let gated =
+                attention::sigmoid_gate_bf16(self.source_identity(), &done.context, &row.gates)?;
+            self.project_attention_output(&row, &gated)?
+        } else {
+            self.full_attention_readout(layer, &row, &keys, &values, trace)?
+        };
+        Ok(AttentionProposal {
+            output,
+            prefix: AttentionPrefix {
+                source: self.source_identity(),
+                layer,
+                keys,
+                values,
+            },
+            gates: row.gates,
+            position,
+            source: self.source_identity(),
+        })
+    }
+
+    /// Borrow one interleaved K/V history for the whole window. Every readout
+    /// includes only its visible prefix and uses the same single-row reduction.
+    pub(super) fn propose_full_attention_window<const ROWS: usize>(
+        &self,
+        layer: usize,
+        hidden: [&[f32]; ROWS],
+        prior: &[f32],
+        position: usize,
+        cancelled: impl Fn() -> Result<()>,
+    ) -> Result<AttentionWindow<ROWS>> {
+        let geometry = self.full_attention_geometry(position)?;
+        let width = geometry
+            .kv_heads
+            .checked_mul(geometry.width)
+            .ok_or_else(|| Error::Limit("Qwen borrowed attention width".into()))?;
+        if width
+            .checked_mul(2)
+            .and_then(|stride| stride.checked_mul(position))
+            != Some(prior.len())
+        {
+            return Err(Error::Malformed("Qwen borrowed KV prefix extent".into()));
+        }
+        let mut rows = [const { None }; ROWS];
+        for (i, (row, input)) in rows.iter_mut().zip(hidden).enumerate() {
+            cancelled()?;
+            *row = Some(self.full_attention_input(layer, input, position + i, None)?);
+        }
+        let rows = rows.map(Option::unwrap);
+        let mut keys = Vec::with_capacity(position + ROWS);
+        let mut values = Vec::with_capacity(position + ROWS);
+        for slab in prior.chunks_exact(width * 2) {
+            let (key, value) = slab.split_at(width);
+            keys.push(key);
+            values.push(value);
+        }
+        let mut output = [const { Vec::new() }; ROWS];
+        for (dst, row) in output.iter_mut().zip(&rows) {
+            cancelled()?;
+            keys.push(&row.key);
+            values.push(&row.value);
+            *dst = self.full_attention_readout(layer, row, &keys, &values, None)?;
+        }
+        Ok(AttentionWindow {
+            output,
+            appended: rows.map(|row| (row.key, row.value)),
+        })
+    }
+
+    fn full_attention_input(
+        &self,
+        layer: usize,
+        input: &[f32],
+        position: usize,
+        mut trace: Option<&mut TraceRecorder>,
+    ) -> Result<AttentionInput> {
+        let prefix = self.layer(layer, LayerKind::FullAttention)?;
+        self.hidden(input)?;
         let cfg = self.config();
         let geometry = self.full_attention_geometry(position)?;
         let FullAttentionGeometry {
@@ -607,83 +714,74 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         };
         let (norm_key, value) = self.full_attention_kv(&p, &normalized, &geometry)?;
         let norm_query = self.source_norm(&query, &format!("{p}.q_norm.weight"), qheads)?;
-        if let Some(t) = trace.as_deref_mut() {
+        if let Some(t) = trace {
             t.observe(layer, "attention_q_norm", &norm_query)?;
             t.observe(layer, "attention_k_norm", &norm_key)?;
         }
-        let finish = |keys, values, gated: &[f32], gates| {
-            let output = self.project(&format!("{p}.o_proj.weight"), gated)?;
-            if output.len() != input.len() || output.iter().any(|x| !x.is_finite()) {
-                return Err(Error::Malformed(
-                    "Qwen full-attention projected output".into(),
-                ));
-            }
-            Ok(AttentionProposal {
-                output,
-                prefix: AttentionPrefix {
-                    source: self.source_identity(),
-                    layer,
-                    keys,
-                    values,
-                },
-                gates,
-                position,
-                source: self.source_identity(),
-            })
-        };
-        if self.dtype == Precision::DynamicFp8Diagnostic {
+        let (query, key, value) = if self.dtype == Precision::DynamicFp8Diagnostic {
             let rotate = |x: &[f32]| attention::rotary_bf16(x, d, rotary, theta, position, None);
-            let query = rotate(&norm_query)?;
-            let mut keys = previous.keys.clone();
-            let mut values = previous.values.clone();
-            keys.push(Arc::from(rotate(&norm_key)?));
-            values.push(Arc::from(value));
-            let done = attention::rows::causal_bf16_slabs(
-                attention::rows::Inputs {
-                    source: self.source_identity(),
-                    query: &query,
-                    keys: &keys,
-                    values: &values,
-                    rows: 1,
-                    prior_tokens: position,
-                    query_heads: qheads,
-                    kv_heads,
-                    width: d,
-                },
-                None,
-            )?;
-            let gated =
-                attention::sigmoid_gate_bf16(self.source_identity(), &done.context, &gates)?;
-            return finish(keys, values, &gated, gates);
+            (rotate(&norm_query)?, rotate(&norm_key)?, value)
+        } else {
+            let rotated = crate::source_rope_kv(RopeKvRegion {
+                source_identity: self.source_identity(),
+                operation: "qwen.original.full.rope",
+                query: &norm_query,
+                key: &norm_key,
+                value: &value,
+                head_width: d,
+                query_heads: qheads,
+                kv_heads,
+                rotate: rotary,
+                position,
+                theta_scale: geometry.theta_scale(),
+            })?;
+            // Qwen rotary tensors return to the input dtype after FP32
+            // trigonometric evaluation. KV slices remain immutable BF16-
+            // representable values encoded in the shared private f32 root.
+            let rotated_query = self.round(&rotated.query)?;
+            let rotated_key = self.round(&rotated.key)?;
+            let rotated_value = self.round(&rotated.value)?;
+            (rotated_query, rotated_key, rotated_value)
+        };
+        Ok(AttentionInput {
+            tensor_prefix: p,
+            geometry,
+            query,
+            key,
+            value,
+            gates,
+        })
+    }
+
+    fn project_attention_output(&self, input: &AttentionInput, gated: &[f32]) -> Result<Vec<f32>> {
+        let output = self.project(&format!("{}.o_proj.weight", input.tensor_prefix), gated)?;
+        if output.len() != self.hidden_width()? || output.iter().any(|x| !x.is_finite()) {
+            return Err(Error::Malformed(
+                "Qwen full-attention projected output".into(),
+            ));
         }
-        let rotated = crate::source_rope_kv(RopeKvRegion {
-            source_identity: self.source_identity(),
-            operation: "qwen.original.full.rope",
-            query: &norm_query,
-            key: &norm_key,
-            value: &value,
-            head_width: d,
+        Ok(output)
+    }
+
+    fn full_attention_readout<Row: AsRef<[f32]>>(
+        &self,
+        layer: usize,
+        input: &AttentionInput,
+        keys: &[Row],
+        values: &[Row],
+        mut trace: Option<&mut TraceRecorder>,
+    ) -> Result<Vec<f32>> {
+        let FullAttentionGeometry {
             query_heads: qheads,
             kv_heads,
-            rotate: rotary,
-            position,
-            theta_scale: geometry.theta_scale(),
-        })?;
-        // Qwen rotary tensors return to the input dtype after FP32
-        // trigonometric evaluation. KV slices remain immutable BF16-
-        // representable values encoded in the shared private f32 root.
-        let rotated_query = self.round(&rotated.query)?;
-        let rotated_key = self.round(&rotated.key)?;
-        let rotated_value = self.round(&rotated.value)?;
-        let mut keys = previous.keys.clone();
-        let mut values = previous.values.clone();
-        keys.push(Arc::from(rotated_key));
-        values.push(Arc::from(rotated_value));
+            width: d,
+            ..
+        } = input.geometry;
         let qk = crate::source_attention_qk(AttentionQkRegion {
             source_identity: self.source_identity(),
             operation: "qwen.original.full.qk",
-            query: &rotated_query,
-            keys: &keys,
+            query: &input.query,
+            keys,
             head_width: d,
             query_heads: qheads,
             kv_heads,
@@ -729,7 +827,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             source_identity: self.source_identity(),
             operation: "qwen.original.full.value",
             probabilities: &probabilities,
-            values: &values,
+            values,
             head_width: d,
             query_heads: qheads,
             kv_heads,
@@ -739,18 +837,18 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         if let Some(t) = trace {
             t.observe(layer, "attention_value", &attended)?;
         }
-        let gated = if cfg.attention_output_gate() {
+        let gated = if !input.gates.is_empty() {
             self.round(&crate::source_binary(BinaryRegion {
                 source_identity: self.source_identity(),
                 operation: "qwen.original.full.gated",
                 kind: BinaryOperation::SigmoidGate,
                 left: &attended,
-                right: &gates,
+                right: &input.gates,
             })?)?
         } else {
             attended
         };
-        finish(keys, values, &gated, gates)
+        self.project_attention_output(input, &gated)
     }
 
     fn full_attention_geometry(&self, position: usize) -> Result<FullAttentionGeometry> {

@@ -10,6 +10,7 @@ use crate::reference::precision::Precision;
 use crate::reference::trace::{MODEL_LAYER, Trace, TraceBinding, TraceRecorder};
 use crate::source::safetensors::QwenTextStateBytes;
 use crate::{Error, Result};
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use zerogravity_core::resource_arbiter::GlobalResourceLease;
@@ -102,6 +103,18 @@ fn decode(raw: &[u8], count: usize) -> Result<Vec<f32>> {
         ));
     }
     Ok(result)
+}
+
+fn view_kv(bytes: &[u8], count: usize) -> Result<Cow<'_, [f32]>> {
+    if cfg!(target_endian = "little") {
+        // SAFETY: every F32 bit pattern is valid and the slice borrows
+        // immutable bytes. Check extent here; QK/PV validate finite rows.
+        let (prefix, values, suffix) = unsafe { bytes.align_to::<f32>() };
+        if prefix.is_empty() && suffix.is_empty() && values.len() == count {
+            return Ok(Cow::Borrowed(values));
+        }
+    }
+    decode(bytes, count).map(Cow::Owned)
 }
 
 /// An unpublished, source-pinned proposal for the existing coordinator.
@@ -935,7 +948,27 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                     .and_then(|n| n.checked_mul(2))
                     .ok_or_else(|| Error::Limit("Qwen KV element count overflow".into()))?;
                 let mut collected;
-                if keep_output {
+                if keep_output && ROWS > 1 && self.math.dtype() == Precision::Bf16CpuAvx2Diagnostic
+                {
+                    let history = view_kv(bytes, total)?;
+                    let proposed = self.math.propose_full_attention_window(
+                        layer,
+                        hidden,
+                        &history,
+                        count,
+                        || self.check_cancelled(),
+                    )?;
+                    collected = Vec::with_capacity(next_count);
+                    collected.extend_from_slice(bytes);
+                    for (key, value) in proposed.appended {
+                        if key.len() != elems || value.len() != elems {
+                            return Err(Error::State("Qwen private KV row width".into()));
+                        }
+                        append_encoded(&mut collected, &key)?;
+                        append_encoded(&mut collected, &value)?;
+                    }
+                    output = proposed.output;
+                } else if keep_output {
                     let raw = decode(bytes, total)?;
                     let mut prefix = self.math.empty_full_prefix(layer)?;
                     prefix.keys.reserve_exact(count);

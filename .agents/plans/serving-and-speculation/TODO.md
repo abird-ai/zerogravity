@@ -144,11 +144,25 @@ below remains open. Existing public eligibility is unchanged.
   verifier costs, not natural proposer gains. All four real-source release
   cases and 13 isolated workspace phases passed. Keep the primitive opt-in;
   no public route, default or physical GPU qualification change.
-- [ ] Measure shared historical KV reads on the causal pair without changing
-  reductions or visibility. Compare native Qwen MTP where already sourced,
-  compatible external draft, lookup and K=0 with identical target semantics.
-  Test seeded replay independently of distribution correction. Enable only
-  measured compatible choices and preserve explicit unsupported errors.
+- [x] **Borrowed historical KV backing for the BF16 pair.** QK and PV use
+  the existing reduction bodies over borrowed rows. Each position still scans
+  only its visible prefix; no cross-position kernel fusion. Borrow the
+  aligned little-endian state directly; decode once if it cannot be borrowed.
+  Against owned slabs, four warm 16-decision bursts at 1,025/2,063/4,095
+  IDs took 4.337 → 4.094 s, 5.349 → 4.652 s and 7.984 → 6.936 s
+  (5.6%/13.0%/13.1% lower). Four forced first misses took 0.978 → 0.939 s,
+  1.410 → 1.322 s and 1.755 → 1.514 s; still slower than ordered correction.
+  Full logits and all 42 domains matched and all host charges retired. The
+  4K comparison was refused at 2 GiB while retaining snapshots; it passed
+  at 3 GiB in the comparison only. All four final real-source release cases
+  and 13 isolated workspace phases passed. Runtime limits and ordinary
+  routes are unchanged; no physical GPU run.
+- [ ] Qualify native K=1 MTP on the already approved original indexed 0.8B:
+  one trained MTP layer, no dedicated embeddings. Validate roles, hidden tap,
+  positions and private draft state against the source before comparing
+  matched delivered work against lookup and K=0. No new asset required for
+  this scope. Keep other sources/external drafts gated. Test seeded replay
+  independently of distribution correction. No unqualified public selector.
 
 ### Deferred prefix reuse and cache retention
 
