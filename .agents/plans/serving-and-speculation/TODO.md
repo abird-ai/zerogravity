@@ -123,8 +123,14 @@ below remains open. Existing public eligibility is unchanged.
   vs suffix 639 ms; sampled incremental prepared-draft live bytes 22.48 MB
   vs 23.48 MB, not peak. No speed claim; keep this path private. Four
   isolated release `qwen_original_owned` tests and all 13 private-network
-  workspace phases passed; no physical GPU run. **Next: exact algebra**,
-  not more proposers.
+  workspace phases passed; no physical GPU run.
+- [x] Explicit compact BF16 readouts share the ordered verifier and publish
+  once on the existing host sequence. Forced correction after one accept
+  and a rejected ID match the ordinary frontier. Cancellation and
+  mid-sequence pressure publish nothing. Packets, all 42 domains and the
+  next ordinary decode match the full-logit control.
+  [Paired measurements](../cpu-gpu-optimization/TODO.md#exact-algebraic-execution);
+  no public selector or wider proposer claim.
 - [ ] Later qualify per-position causal verification with bounded restore
   and shared prefix reads. Compare native Qwen MTP where already sourced,
   compatible external draft, lookup and K=0 with identical target semantics.

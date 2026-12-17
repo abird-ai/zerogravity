@@ -54,6 +54,13 @@ fn encode(values: &[f32]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+fn encode_greedy(winner: GreedyWinner) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(8);
+    payload.extend_from_slice(&winner.token.to_le_bytes());
+    payload.extend_from_slice(&winner.value.to_le_bytes());
+    payload
+}
+
 fn append_encoded(out: &mut Vec<u8>, values: &[f32]) -> Result<()> {
     let bytes = std::mem::size_of_val(values);
     if out
@@ -163,9 +170,7 @@ impl PreparedLayer<'_, '_, '_, GreedyWinner> {
 
     /// One compact packet: little-endian u32 token ID, then original F32 bits.
     pub fn publish(self, coordinator: &mut TaskCoordinator) -> Result<CommittedOutput> {
-        let mut payload = Vec::with_capacity(8);
-        payload.extend_from_slice(&self.output.token.to_le_bytes());
-        payload.extend_from_slice(&self.output.value.to_le_bytes());
+        let payload = encode_greedy(self.output);
         self.publish_payload(coordinator, payload)
     }
 }
@@ -600,15 +605,32 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
     ) -> Result<PreparedLayer<'m, 'b, 's, GreedyWinner>> {
         self.validate_model_owner(coordinator)?;
         self.math.validate_greedy_head(head)?;
-        let (step, _) = self.prepare_token_using(
+        self.prepare_greedy_from(
             coordinator,
             coordinator.root(),
             coordinator.begin_advance(1)?,
             token,
+            head,
+        )
+    }
+
+    fn prepare_greedy_from(
+        &self,
+        coordinator: &TaskCoordinator,
+        root: &StateRoot,
+        attempt: RootAttempt,
+        token: u32,
+        head: &Bf16GreedyHead<'_>,
+    ) -> Result<PreparedLayer<'m, 'b, 's, GreedyWinner>> {
+        self.prepare_token_using(
+            coordinator,
+            root,
+            attempt,
+            token,
             TokenReadout::Greedy,
             |last, _| self.math.greedy_head(head, last),
-        )?;
-        Ok(step)
+        )
+        .map(|(step, _)| step)
     }
 
     fn prepare_token_using<T>(

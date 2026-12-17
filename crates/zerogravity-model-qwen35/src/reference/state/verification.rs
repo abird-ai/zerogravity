@@ -33,6 +33,24 @@ impl PreparedGreedy<'_, '_, '_> {
     }
 }
 
+impl<T> PreparedLayer<'_, '_, '_, T> {
+    fn stage_readout(
+        self,
+        coordinator: &TaskCoordinator,
+        sequence: &mut HostTaskSequence,
+        payload: Vec<u8>,
+    ) -> Result<()> {
+        drop(self.output);
+        coordinator.stage_host_readout(
+            sequence,
+            self.math.source_identity(),
+            self.draft,
+            self.domains,
+            payload,
+        )
+    }
+}
+
 impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
     /// Verify along the ordinary BF16 AVX2 target path, stopping at the first
     /// mismatch, a stop token, or the decision limit. At a mismatch emit the
@@ -41,10 +59,50 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
     pub fn prepare_diagnostic_greedy_bf16(
         &self,
         coordinator: &TaskCoordinator,
+        pending_input: u32,
+        proposals: &[u32],
+        decision_limit: usize,
+        stop_ids: &[u32],
+    ) -> Result<PreparedGreedy<'m, 'b, 's>> {
+        self.verify_greedy(
+            coordinator,
+            pending_input,
+            proposals,
+            decision_limit,
+            stop_ids,
+            None,
+        )
+    }
+
+    /// Same ordered verification with an explicit greedy-only observation.
+    /// Each committed readout is an 8-byte ID/score packet, not full logits.
+    pub fn prepare_diagnostic_compact_greedy_bf16(
+        &self,
+        coordinator: &TaskCoordinator,
+        pending_input: u32,
+        proposals: &[u32],
+        decision_limit: usize,
+        stop_ids: &[u32],
+        head: &Bf16GreedyHead<'_>,
+    ) -> Result<PreparedGreedy<'m, 'b, 's>> {
+        self.verify_greedy(
+            coordinator,
+            pending_input,
+            proposals,
+            decision_limit,
+            stop_ids,
+            Some(head),
+        )
+    }
+
+    fn verify_greedy(
+        &self,
+        coordinator: &TaskCoordinator,
         mut pending_input: u32,
         proposals: &[u32],
         decision_limit: usize,
         stop_ids: &[u32],
+        head: Option<&Bf16GreedyHead<'_>>,
     ) -> Result<PreparedGreedy<'m, 'b, 's>> {
         if self.math.dtype() != Precision::Bf16CpuAvx2Diagnostic
             || self.math.index_sha256().is_none()
@@ -55,6 +113,9 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         }
         self.check_cancelled()?;
         self.validate_model_owner(coordinator)?;
+        if let Some(head) = head {
+            self.math.validate_greedy_head(head)?;
+        }
         let budget =
             decision_limit.min((MAX_DIAGNOSTIC_TOKENS - coordinator.root().frontier) as usize);
         if budget == 0 {
@@ -68,25 +129,28 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         for position in 0..steps {
             let prior = sequence.prior().unwrap_or_else(|| coordinator.root());
             let attempt = coordinator.next_sequence_attempt(&sequence)?;
-            let step = self
-                .prepare_token_from(
-                    coordinator,
-                    prior,
-                    attempt,
-                    pending_input,
-                    TokenReadout::Logits,
-                )?
-                .step;
-            let (next, _) = greedy_finite(step.output())?;
-            let payload = encode(&step.output)?;
-            drop(step.output);
-            coordinator.stage_host_readout(
-                &mut sequence,
-                self.math.source_identity(),
-                step.draft,
-                step.domains,
-                payload,
-            )?;
+            let next = if let Some(head) = head {
+                let step =
+                    self.prepare_greedy_from(coordinator, prior, attempt, pending_input, head)?;
+                let next = step.output.token;
+                let payload = encode_greedy(step.output);
+                step.stage_readout(coordinator, &mut sequence, payload)?;
+                next
+            } else {
+                let step = self
+                    .prepare_token_from(
+                        coordinator,
+                        prior,
+                        attempt,
+                        pending_input,
+                        TokenReadout::Logits,
+                    )?
+                    .step;
+                let (next, _) = greedy_finite(step.output())?;
+                let payload = encode(step.output())?;
+                step.stage_readout(coordinator, &mut sequence, payload)?;
+                next
+            };
             tokens.push(next);
             let accepted = proposals.get(position) == Some(&next);
             matched += usize::from(accepted);

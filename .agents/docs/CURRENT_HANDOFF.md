@@ -4,13 +4,13 @@ Updated: 17 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Shared engine and product/service foundations
 are accepted in scope. Compact Qwen4 Q8 CPU readout qualified on X2.
 [Genuine scaled GGUF](#scaled-gguf) remains source-dependent.
-The [private ordered suffix baseline](../plans/serving-and-speculation/TODO.md#exact-speculative-baseline)
-matched ordinary BF16 CPU decode; no speed claim or public selector.
-The [private compact BF16 head](../plans/cpu-gpu-optimization/TODO.md#exact-algebraic-execution)
-matched dense decisions and state; warm decode was faster at short and
-~1K context, with 146 MB extra residency. No public/default selection.
-Next: qualify further exact reductions and combine greedy-only reduction
-with the ordered verifier.
+The [private ordered verifier](../plans/serving-and-speculation/TODO.md#exact-speculative-baseline)
+now accepts exact compact BF16 readouts through the same transaction.
+[The Q4 proxy](../plans/cpu-gpu-optimization/TODO.md#exact-algebraic-execution)
+reduced warm ~1K decode time with and without suffix lookup; lookup's
+sole hit mismatched there. The sidecar adds 146 MB. No public/default
+selection. Next: measure full-output exact reductions and reversible
+BF16 packing independently.
 Use the [model checklist](../plans/model-execution/TODO.md#execution-foundations)
 for actual remaining work, not older “next” prose.
 

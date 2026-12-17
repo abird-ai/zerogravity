@@ -109,10 +109,18 @@ no speed or product support claim. Keep the parked BF16 campaign separate.
   outputs where provable. Compare reversible BF16 packing independently.
   Integrate qualified selectors with the original source and operators,
   then port viable cases under existing backend permissions and checks.
-- [ ] **Verify and measure.** Compare K=0 and speculation each with reduction
-  off/on. Require exact observables, real continuation and correct retirement.
-  Record end-to-end benefit and rejected regimes here. Prioritize reduction
-  on unpredictable K=0 workloads before adding predictor breadth.
+- [x] **Compact ordered verification — pvl-l5.** One verifier and host
+  publication for full logits or explicit compact readouts. Short replay
+  accepted two suffix IDs, matched the full-logit control and next ordinary
+  decode, and passed forced correction, cancellation and mid-chain pressure.
+  The compact suffix draft retained 20.50 MB vs 23.48 MB with full logits
+  (sampled incremental live bytes, excluding the prepared head).
+  At the same 1,082-ID excerpt, 16 decisions per arm in both run orders
+  matched output bits and all 42 domains. Warm decode totals: K=0
+  3.565 → 3.323 s and suffix 3.663 → 3.340 s (dense → proxy). The only
+  suffix hit mismatched: 16 transactions in every arm. Head reduction
+  paid off without successful predictions; no suffix speedup, TTFT,
+  matched vLLM or public-route claim.
 
 ### Quantized ROCm and Qwen4-35B-A3B
 

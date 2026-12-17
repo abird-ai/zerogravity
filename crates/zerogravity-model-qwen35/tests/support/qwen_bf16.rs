@@ -7,6 +7,7 @@ use zerogravity_core::numerics::greedy_finite;
 use zerogravity_core::resource_arbiter::{AllocationClass, AllocationRequest};
 use zerogravity_core::speculation::propose_suffix;
 use zerogravity_core::state::TaskCoordinator;
+use zerogravity_cpu::source::greedy::Bf16GreedyHead;
 use zerogravity_model_qwen35::{
     reference::{layer::LayerMath, source::CpuSource, state::StateBridge},
     tokenize::QwenTokenizer,
@@ -280,53 +281,86 @@ fn original_bf16_k0_and_ordered_verification_replay_exactly() {
             compare_root(&replay, 0);
         }
 
-        replay.restore(&boundary).unwrap();
-        let mut journal = ids.clone();
-        let mut suffix_time = Duration::ZERO;
-        let mut suffix_live = 0;
-        let (mut hits, mut misses, mut matched, mut rejected, mut delivered) = (0, 0, 0, 0, 0);
-        while delivered < expected.len() {
-            let before = ledger().reserved;
-            let start = Instant::now();
-            let tail = &journal[journal.len().saturating_sub(64)..];
-            let proposal = propose_suffix(tail, NonZeroUsize::new(2).unwrap(), 2);
-            let proposal_len = proposal.len();
-            let pending_input = *journal.last().unwrap();
-            let prepared = bridge
-                .prepare_diagnostic_greedy_bf16(
-                    &replay,
-                    pending_input,
-                    proposal,
-                    expected.len() - delivered,
-                    &stops,
-                )
+        let compare_packet = |payload: &[u8], token: u32, logits: &[u8]| {
+            assert_eq!(payload.len(), 8);
+            assert_eq!(payload[..4], token.to_le_bytes());
+            let offset = token as usize * 4;
+            assert_eq!(payload[4..], logits[offset..offset + 4]);
+        };
+        let suffix = |replay: &mut TaskCoordinator, arm, head: Option<&Bf16GreedyHead<'_>>| {
+            replay.restore(&boundary).unwrap();
+            let mut journal = ids.clone();
+            let mut elapsed = Duration::ZERO;
+            let mut live = 0;
+            let (mut hits, mut misses, mut matched, mut rejected, mut delivered) = (0, 0, 0, 0, 0);
+            while delivered < expected.len() {
+                let before = ledger().reserved;
+                let start = Instant::now();
+                let tail = &journal[journal.len().saturating_sub(64)..];
+                let proposal = propose_suffix(tail, NonZeroUsize::new(2).unwrap(), 2);
+                let proposal_len = proposal.len();
+                let pending_input = *journal.last().unwrap();
+                let remaining = expected.len() - delivered;
+                let prepared = match head {
+                    Some(head) => bridge.prepare_diagnostic_compact_greedy_bf16(
+                        replay,
+                        pending_input,
+                        proposal,
+                        remaining,
+                        &stops,
+                        head,
+                    ),
+                    None => bridge.prepare_diagnostic_greedy_bf16(
+                        replay,
+                        pending_input,
+                        proposal,
+                        remaining,
+                        &stops,
+                    ),
+                }
                 .unwrap();
-            suffix_live = suffix_live.max(ledger().reserved - before);
-            let result = prepared.publish(&mut replay).unwrap();
-            suffix_time += start.elapsed();
-            hits += usize::from(proposal_len != 0);
-            misses += usize::from(proposal_len == 0);
-            matched += result.matched;
-            rejected +=
-                usize::from(result.matched < proposal_len && result.tokens.len() > result.matched);
-            delivered += result.tokens.len();
-            let first = journal.len() - ids.len();
-            assert_eq!(result.tokens, selected[first..delivered]);
-            assert_eq!(result.readouts.len(), result.tokens.len());
-            for (actual, target) in result.readouts.iter().zip(&expected[first..delivered]) {
-                assert_eq!(actual.payload, target.payload);
+                live = live.max(ledger().reserved - before);
+                let result = prepared.publish(replay).unwrap();
+                elapsed += start.elapsed();
+                hits += usize::from(proposal_len != 0);
+                misses += usize::from(proposal_len == 0);
+                matched += result.matched;
+                rejected += usize::from(
+                    result.matched < proposal_len && result.tokens.len() > result.matched,
+                );
+                delivered += result.tokens.len();
+                let first = journal.len() - ids.len();
+                assert_eq!(result.tokens, selected[first..delivered]);
+                assert_eq!(result.readouts.len(), result.tokens.len());
+                for ((actual, target), &token) in result
+                    .readouts
+                    .iter()
+                    .zip(&expected[first..delivered])
+                    .zip(&result.tokens)
+                {
+                    if head.is_some() {
+                        compare_packet(&actual.payload, token, &target.payload);
+                    } else {
+                        assert_eq!(actual.payload, target.payload);
+                    }
+                }
+                journal.extend(result.tokens);
+                if result.stopped {
+                    break;
+                }
             }
-            journal.extend(result.tokens);
-            if result.stopped {
-                break;
-            }
-        }
-        assert_eq!(delivered, selected.len());
-        assert!(hits > 0 && misses > 0 && matched > 0);
-        compare(&control, &replay);
+            assert_eq!(delivered, selected.len());
+            assert!(hits > 0 && misses > 0 && matched > 0);
+            compare(&control, replay);
+            eprintln!(
+                "ordered suffix {arm}: {delivered} decisions, {hits} hits/{misses} misses, {matched} accepted/{rejected} first mismatches; {elapsed:?}/{live} B sampled incremental live drafts (not peak)"
+            );
+        };
         eprintln!(
-            "ordered suffix: {delivered} decisions, {hits} hits/{misses} misses, {matched} accepted/{rejected} first mismatches; Off {off_time:?}/{off_live} B vs suffix {suffix_time:?}/{suffix_live} B sampled incremental live drafts (not peak)"
+            "full-logit Off: {off_time:?}/{off_live} B sampled incremental live drafts (not peak)"
         );
+        suffix(&mut replay, "full logits", None);
+        let correction_root = roots[1].clone();
         drop(roots);
         let dense = math.bind_diagnostic_greedy_head().unwrap();
         let before_proxy = ledger().reserved;
@@ -356,12 +390,51 @@ fn original_bf16_k0_and_ordered_verification_replay_exactly() {
         let cancelled = std::sync::atomic::AtomicBool::new(false);
         let pending = StateBridge::new(&math)
             .with_cancellation(&cancelled)
-            .prepare_diagnostic_greedy_token_bf16(&replay, last, &proxy)
+            .prepare_diagnostic_compact_greedy_bf16(&replay, last, guesses, 3, &stops, &proxy)
             .unwrap();
         cancelled.store(true, Ordering::Release);
         assert!(pending.publish(&mut replay).is_err());
         assert_eq!(replay.binding(), binding);
         assert_eq!(ledger().reserved, held);
+
+        let pressure = reserve_peer(ledger().remaining - one_step);
+        let Err(zerogravity_core::Error::Resource(limit)) = bridge
+            .prepare_diagnostic_compact_greedy_bf16(&replay, last, guesses, 3, &stops, &proxy)
+        else {
+            panic!("expected compact verification pressure after the first private step")
+        };
+        assert!(limit.available < one_step);
+        drop(pressure);
+        assert_eq!(replay.binding(), binding);
+        assert_eq!(ledger().reserved, held);
+
+        let corrected = bridge
+            .prepare_diagnostic_compact_greedy_bf16(
+                &replay,
+                last,
+                &[guesses[0], u32::MAX],
+                3,
+                &stops,
+                &proxy,
+            )
+            .unwrap()
+            .publish(&mut replay)
+            .unwrap();
+        assert_eq!(corrected.tokens, selected[..2]);
+        assert_eq!(corrected.matched, 1);
+        assert!(!corrected.stopped);
+        assert_eq!(replay.binding().root(), binding.root() + 1);
+        assert_eq!(replay.root().frontier, correction_root.frontier);
+        assert_eq!(replay.root().domains, correction_root.domains);
+        for ((packet, target), &token) in corrected
+            .readouts
+            .iter()
+            .zip(&expected)
+            .zip(&corrected.tokens)
+        {
+            compare_packet(&packet.payload, token, &target.payload);
+        }
+        drop((corrected, correction_root));
 
         let mut times = [Duration::ZERO; 2];
         for (arm, head) in [&dense, &proxy].into_iter().enumerate() {
@@ -376,10 +449,7 @@ fn original_bf16_k0_and_ordered_verification_replay_exactly() {
                 exact_rows += draft.evaluated_rows();
                 let packet = draft.publish(&mut replay).unwrap();
                 times[arm] += start.elapsed();
-                assert_eq!(packet.payload.len(), 8);
-                assert_eq!(packet.payload[..4], token.to_le_bytes());
-                let offset = token as usize * 4;
-                assert_eq!(packet.payload[4..], target.payload[offset..offset + 4]);
+                compare_packet(&packet.payload, token, &target.payload);
                 input = token;
             }
             assert_eq!(exact_rows < selected.len() * 248_320, arm == 1);
@@ -390,6 +460,8 @@ fn original_bf16_k0_and_ordered_verification_replay_exactly() {
                 selected.len()
             );
         }
+        suffix(&mut replay, "compact dense", Some(&dense));
+        suffix(&mut replay, "compact proxy", Some(&proxy));
         eprintln!("compact greedy proxy: {cold:?} cold preparation, {retained} B retained");
         let before_drop = ledger().reserved;
         drop(proxy);
