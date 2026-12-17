@@ -245,7 +245,7 @@ def main():
     manifest, files, native_files, natural_files = load_manifest(manifest_path)
     manifest_pin = pin(manifest_path)
     # Validate every output path before the first write.  Fresh outputs under
-    # an ignored source_root/.agents/runs directory are allowed; only actual
+    # an ignored source_root/.cache/runs directory are allowed; only actual
     # enumerated source/template/manifest collisions are refused.
     assert not payload.exists(), 'fresh payload output must not exist'
     assert not archive_path.exists(), 'fresh archive output must not exist'
