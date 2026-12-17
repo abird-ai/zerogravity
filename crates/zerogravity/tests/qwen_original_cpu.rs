@@ -20,6 +20,7 @@ use zerogravity::encoding::StoredTensorEncoding;
 use zerogravity::qwen35::reference::source::CpuSource;
 use zerogravity::qwen35::source::safetensors::QwenTextConfig;
 use zerogravity::resource_arbiter::{PhysicalDeviceKey, ResourceArbiter, ResourceOwner};
+use zerogravity::state::{PreparedDomain, TaskCoordinator};
 use zerogravity_artifacts::SourceWeights;
 use zerogravity_artifacts::source_weights::{ExpectedSourceShard, SourceOpenLimits};
 
@@ -159,7 +160,7 @@ fn loaded_encoded(
     )
     .unwrap();
     let arbiter = ResourceArbiter::new();
-    let key = PhysicalDeviceKey::new("test-host", "qwen-original-ops").unwrap();
+    let key = PhysicalDeviceKey::new("host", "qwen-original-ops").unwrap();
     arbiter.register(key.clone(), 64 * 1024 * 1024).unwrap();
     let admission = TransferAdmission {
         arbiter,
@@ -183,6 +184,35 @@ fn loaded_encoded(
     .unwrap();
     (weights, cfg, index, admission, key)
 }
+
+fn commit_corrupt_fixture_state(
+    source: &SourceWeights,
+    owner: &mut TaskCoordinator,
+    domains: Vec<PreparedDomain>,
+) {
+    let (kv, recurrent) = domains.iter().fold((0, 0), |(kv, recurrent), domain| {
+        let bytes = domain.bytes.len() as u64;
+        if domain.name.contains(".kv.") {
+            (kv + bytes, recurrent)
+        } else {
+            (kv, recurrent + bytes)
+        }
+    });
+    let (draft, _scratch) = owner
+        .admit_host_draft(
+            &source.host_admission().unwrap(),
+            owner.begin_advance(1).unwrap(),
+            kv,
+            recurrent,
+            0,
+            1,
+        )
+        .unwrap();
+    owner
+        .commit_source_bound_state(source.source_identity(), draft, domains, None)
+        .unwrap();
+}
+
 #[test]
 fn original_borrowed_tensor_source_uses_one_owner_and_existing_cpu_value_operators() {
     let fixture = Fixture::new();
@@ -588,7 +618,6 @@ mod original_coordinator_tests {
     use zerogravity::accelerator::program::{ConvDomain, KvDomain, RecurrentDomain, StateSlot};
     use zerogravity::qwen35::reference::layer::LayerMath;
     use zerogravity::qwen35::reference::state::{CONV_V1, KV_V1, RECURRENT_V1, StateBridge};
-    use zerogravity::state::{PreparedDomain, TaskCoordinator};
 
     #[test]
     fn source_approved_gdn_state_domains_publish_all_or_nothing_on_the_original_coordinator() {
@@ -769,41 +798,22 @@ mod original_coordinator_tests {
         assert!(other_bridge.prepare(0, &own, &[1.0; 4]).is_err());
         // Mutated owned state bytes in a trusted source-bound coordinator
         // are still independently decoded before any new proposal.
-        let mut forged = bridge.coordinator_for_layer(3, 55).unwrap();
-        let wrong_stored = PreparedDomain {
-            name: "qwen.original.kv.3".into(),
-            schema: KV_V1,
-            bytes: vec![1, 2, 3],
-            frontier: 1,
-        };
-        let attempt = forged.begin_advance(1).unwrap();
-        forged
-            .publish_source_bound(
-                source.source_identity(),
-                attempt,
-                vec![wrong_stored],
-                vec![],
-            )
-            .unwrap();
-        let unchanged = forged.root().clone();
-        assert!(bridge.prepare(3, &forged, &[1.0; 4]).is_err());
-        assert_eq!(forged.root(), &unchanged);
-        let mut forged = bridge.coordinator_for_layer(3, 56).unwrap();
-        let attempt = forged.begin_advance(1).unwrap();
-        forged
-            .publish_source_bound(
-                source.source_identity(),
-                attempt,
+        for bytes in [vec![1, 2, 3], f32::NAN.to_le_bytes().repeat(8)] {
+            let mut forged = bridge.coordinator_for_layer(3, 55).unwrap();
+            commit_corrupt_fixture_state(
+                &source,
+                &mut forged,
                 vec![PreparedDomain {
                     name: "qwen.original.kv.3".into(),
                     schema: KV_V1,
-                    bytes: f32::NAN.to_le_bytes().repeat(8),
+                    bytes,
                     frontier: 1,
                 }],
-                vec![],
-            )
-            .unwrap();
-        assert!(bridge.prepare(3, &forged, &[1.0; 4]).is_err());
+            );
+            let unchanged = forged.root().clone();
+            assert!(bridge.prepare(3, &forged, &[1.0; 4]).is_err());
+            assert_eq!(forged.root(), &unchanged);
+        }
     }
 }
 
@@ -812,7 +822,6 @@ mod original_full_model_tests {
     use super::*;
     use zerogravity::qwen35::reference::layer::LayerMath;
     use zerogravity::qwen35::reference::state::StateBridge;
-    use zerogravity::state::PreparedDomain;
 
     #[test]
     fn original_hf_four_layer_model_is_one_complete_source_root_and_full_vocab() {
@@ -991,10 +1000,7 @@ mod original_full_model_tests {
                 },
             })
             .collect();
-        let attempt = damaged.begin_advance(1).unwrap();
-        damaged
-            .publish_source_bound(source.source_identity(), attempt, bogus, Vec::new())
-            .unwrap();
+        commit_corrupt_fixture_state(&source, &mut damaged, bogus);
         let untouched = damaged.root().clone();
         assert!(bridge.prepare_diagnostic_token_f32(&damaged, 0).is_err());
         assert_eq!(damaged.root(), &untouched);

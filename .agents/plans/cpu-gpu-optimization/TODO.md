@@ -33,13 +33,31 @@ Architecture: [Astra high shared/family/model boundary review](../pipeline-compo
 
 ### Exact algebraic execution
 
-[Design and decision rules](EXACT_EXECUTION.md). Planned, no speed or
-support claim. Keep the parked general BF16 tuning campaign separate.
+[Design and decision rules](EXACT_EXECUTION.md). Private CPU control only;
+no speed or product support claim. Keep the parked BF16 campaign separate.
 
-- [ ] **Foundation.** Reuse one approved original Qwen3.5 CPU route and its
-  actual numerical profile. Locate the output and one internal projection,
-  compare ordinary K=0 logits, state, tie/error and continuation behavior.
-  Reuse this reference for the [serving baseline](../serving-and-speculation/TODO.md#exact-speculative-baseline).
+- [x] **Foundation — pvl-l5.** Cached `Qwen/Qwen3.5-0.8B@2fc06364`,
+  original indexed SafeTensors and approved tokenizer. K=0 uses the
+  existing `StateBridge` and `bf16-cpu-avx2` diagnostic, not a full
+  Torch/FLA equivalence claim. The tied head (248,320 × 1,024) and
+  layer-0 FFN gate (3,584 × 1,024) are BF16 output-first matrices using
+  `TorchCpuBf16Avx2`; both inputs have sixteen complete 64-element blocks.
+  Preserve the ordered FMA, reduction and BF16 cast. Keep `greedy_finite`
+  for lowest-ID numeric ties and nonfinite refusal.
+  [Real-source test](../../../crates/zerogravity-model-qwen35/tests/support/qwen_bf16.rs):
+  five prompt IDs and eight greedy decisions, **2,979,840 bitwise-equal
+  logits** and all **42 domains** at each of twelve consumed frontiers.
+  Explicit stop IDs 248044 (text config) and 248046 (chat end); the run
+  hit the output cap without consuming the final emitted ID. The last five
+  decisions repeat the input IDs, a ready suffix-hit case. Host pressure,
+  cancelled publication, stale epoch, exact retry and release passed
+  against the test's 2 GiB execution ledger. Indexed BF16 uses the same
+  original host admission as W8A8. Isolated release `qwen_original_owned`
+  with `cpu,source-binding,text` and `--include-ignored`: all four passed.
+  `qwen_original_cpu`: 27 passed after updating legacy fixtures to admit
+  host-backed roots, including malformed-state probes. All 13 phases of
+  private-network `scripts/check.sh` passed; no physical GPU run.
+  Reuse this control for the [private verifier](../serving-and-speculation/TODO.md#exact-speculative-baseline).
 - [ ] **Primary work immediately after the baseline.** Measure exact ordered
   FMA prefix reuse across real rows within a tile. Price vector work, loads
   and metadata. Prototype the cheapest viable strict rewrite against the

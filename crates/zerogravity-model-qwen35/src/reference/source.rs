@@ -18,7 +18,7 @@ use zerogravity_cpu::source::fp8::BlockScaledE4M3;
 pub struct CpuSource<'a> {
     bound: QwenOriginalText<'a>,
     fp8: BTreeMap<String, BlockScaledE4M3<'a>>,
-    pub(super) host: Option<zerogravity_core::resource_arbiter::HostAdmission>,
+    pub(super) host: zerogravity_core::resource_arbiter::HostAdmission,
 }
 impl<'a> CpuSource<'a> {
     pub fn bind(
@@ -35,7 +35,7 @@ impl<'a> CpuSource<'a> {
                 expected_index_sha256,
             )?,
             fp8: BTreeMap::new(),
-            host: None,
+            host: source.host_admission()?,
         })
     }
 
@@ -61,7 +61,7 @@ impl<'a> CpuSource<'a> {
         Ok(Self {
             bound,
             fp8,
-            host: Some(source.host_admission()?),
+            host: source.host_admission()?,
         })
     }
 

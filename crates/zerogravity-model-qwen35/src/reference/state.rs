@@ -283,11 +283,12 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         epoch: u64,
         domains: impl IntoIterator<Item = (String, u64)>,
     ) -> Result<TaskCoordinator> {
-        let source = self.math.source_identity();
-        match self.math.host() {
-            Some(host) => TaskCoordinator::new_host_bound(epoch, source, domains, host),
-            None => TaskCoordinator::new_source_bound(epoch, source, domains),
-        }
+        TaskCoordinator::new_host_bound(
+            epoch,
+            self.math.source_identity(),
+            domains,
+            self.math.host(),
+        )
     }
 
     /// Charge the private encoded root and readout before any numerical work.
@@ -299,10 +300,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         sizes: QwenTextStateBytes,
         whole_model: bool,
         output_width: u64,
-    ) -> Result<(TaskDraft, Option<GlobalResourceLease>)> {
-        let Some(host) = self.math.host() else {
-            return Ok((attempt.into(), None));
-        };
+    ) -> Result<(TaskDraft, GlobalResourceLease)> {
         let cfg = self.math.config();
         let g = cfg.geometry();
         let hidden = u128::from(g.hidden_size);
@@ -337,15 +335,14 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         }
         // Residual, normalization, projection inputs, packs and output rows.
         let scratch = extent(peak + 4 * 16 * hidden)?;
-        let (draft, workspace) = coordinator.admit_host_draft(
-            host,
+        coordinator.admit_host_draft(
+            self.math.host(),
             attempt,
             sizes.kv,
             sizes.convolution + sizes.recurrent,
             output,
             scratch,
-        )?;
-        Ok((draft, Some(workspace)))
+        )
     }
 
     /// Register ALL GDN convolution/recurrent and full-attention KV state

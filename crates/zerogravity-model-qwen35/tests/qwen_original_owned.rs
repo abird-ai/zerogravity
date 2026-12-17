@@ -15,6 +15,10 @@ use zerogravity_core::encoding::StoredTensorEncoding;
 use zerogravity_core::resource_arbiter::{PhysicalDeviceKey, ResourceArbiter, ResourceOwner};
 use zerogravity_model_qwen35::source::owned::QwenOriginalText;
 use zerogravity_model_qwen35::source::safetensors::QwenTextConfig;
+#[cfg(all(feature = "cpu", feature = "text", target_arch = "x86_64"))]
+#[path = "support/qwen_bf16.rs"]
+mod qwen_bf16;
+
 const A: &str = "model-00001-of-00002.safetensors";
 const B: &str = "model-00002-of-00002.safetensors";
 

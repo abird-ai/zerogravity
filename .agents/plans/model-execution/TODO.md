@@ -20,10 +20,11 @@ recurrence and device holds remain in force.
   decode. Derived Q8_0 prefill/decode matched Haswell; scheduler split,
   unchanged root on refusal and rewind/replay matched all Rust state domains.
   Unqualified roles, product routing and providers remain closed.
-- [ ] **Scaled GGUF qualification.** Check genuine checkpoint roles, logits
-  and state once a suitable source is approved. Qualify device admission
-  and completion separately. Derived scales and projections do not qualify
-  a genuine checkpoint or the formats outside their measured scope.
+- [ ] **Scaled GGUF qualification.** The four approved Qwen3.5 GGUFs on L5
+  (original mixed 0.8B/2B and Unsloth 0.8B Q4_K_M/Q8_0) have no external
+  scale companions or NVFP4/F8_E4M3 tensors. Check genuine roles, logits and
+  state once a compatible source is approved. Qualify device admission
+  and completion separately. Derived scales do not qualify a checkpoint.
 - [x] [Private FP8 prefill and decode](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#state-only-prefill-and-decode--16-dec).
   Admitted 2,052 state-only advances, terminal readout and decode through
   source EOS on the 2,053-ID Standard prompt. All 232 delivered vocabularies

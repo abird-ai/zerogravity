@@ -4,8 +4,9 @@ Updated: 17 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Shared engine and product/service foundations
 are accepted in scope. Compact Qwen4 Q8 CPU readout qualified on X2.
 [Genuine scaled GGUF](#scaled-gguf) remains source-dependent.
-Start the [exact execution design](../plans/cpu-gpu-optimization/EXACT_EXECUTION.md)
-on existing BF16 inputs independently. Use the [model checklist](../plans/model-execution/TODO.md#execution-foundations)
+Reuse the admitted [BF16 CPU K=0 control](../plans/cpu-gpu-optimization/TODO.md#exact-algebraic-execution)
+for [private suffix verification](../plans/serving-and-speculation/TODO.md#exact-speculative-baseline).
+Use the [model checklist](../plans/model-execution/TODO.md#execution-foundations)
 for actual remaining work, not older “next” prose.
 
 - [Public support](../../docs/MODELS.md#text-generation): specific Qwen
@@ -709,7 +710,7 @@ Use this prompt; there is no separate dated next-agent document:
 
 > Continue ZeroGravity Stage 3a on pvl-l5. Read `AGENTS.md`, this handoff
 > and the live [queue](../plans/TODO.md). Use the current main checkout.
-> Reuse an approved Qwen3.5 BF16 CPU K=0 control and build the
+> Reuse the checked Qwen3.5 BF16 CPU K=0 control and build the
 > [private verified suffix baseline](../plans/serving-and-speculation/TODO.md#exact-speculative-baseline).
 > Then prioritize [exact algebraic reduction](../plans/cpu-gpu-optimization/TODO.md#exact-algebraic-execution)
 > before more proposers. Keep genuine scaled GGUF qualification independent.

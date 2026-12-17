@@ -27,7 +27,7 @@ product eligibility and competitive performance are separate decisions.
 | 1. Shared foundations | Accepted in scope | Extend the existing source, operator, state, scheduler and physical owners for real consumers |
 | 2. Product/control | UX-11D and PS-F1/F2/F3 accepted in scope | Maintain unified SDK/CLI/TUI/Web/serving; qualify later programming and lifecycle features separately |
 | 3a. Native quantized execution | **Active** | [Scaled GGUF CPU plans bound](model-execution/TODO.md#execution-foundations). Genuine source, model, context and backend gaps remain |
-| 3a. Exact execution | Planned alongside native work | [K=0 control and verified suffix baseline, then exact algebra](cpu-gpu-optimization/EXACT_EXECUTION.md) |
+| 3a. Exact execution | Private BF16 CPU K=0 control checked | [Verified suffix baseline, then exact algebra](cpu-gpu-optimization/EXACT_EXECUTION.md) |
 | 3a. Prefix reuse and retention | Parked after H8g | Independent GPU/RAM/SSD eviction, broader reuse and elastic fit |
 | 3b. Linux ROCm parity | Partial results; BF16 tuning parked | Close prefill and serving gaps on real workloads against matched providers |
 | 4. Linux CUDA parity | Working paths; incomplete | Close numerical, state and lifecycle gaps before matched optimization on A1 |
@@ -175,8 +175,8 @@ ROCm only. Selected GGUF files have CPU `run` and `serve` or GPU
 
 ### 3a. Exact execution
 
-Reuse one original BF16 CPU path for a strict ordinary reference and a
-[working greedy verifier with suffix proposals](serving-and-speculation/README.md#target-verified-decoding).
+Reuse the [checked original BF16 CPU control](cpu-gpu-optimization/TODO.md#exact-algebraic-execution)
+for a [greedy verifier with suffix proposals](serving-and-speculation/README.md#target-verified-decoding).
 Then prioritize [exact algebraic execution](cpu-gpu-optimization/EXACT_EXECUTION.md)
 on single-token inference. First establish which work can be eliminated
 under the actual reduction order, then measure certified terminal decisions.
