@@ -1,0 +1,202 @@
+use super::*;
+use crate::{run::ResponseEvent, runtime::text::SemanticRequest};
+use std::time::Duration;
+use zerogravity_core::task::{ChatMessage, ChatRole::*};
+use zerogravity_engine::{
+    router::{RequestEvents, TokenMetricsRequest, TokenObservation},
+    scheduler::SchedulerLimits,
+};
+
+type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+pub(super) fn load_q8(alias: &str, config: TextConfig) -> TestResult<(Runtime, ServingHost, u64)> {
+    let host = ServingHost::new(config.host_mib)?;
+    crate::cpu::runtime::admit_global_rayon(&host.transfer_admission(alias, "global-rayon")?)?;
+    let baseline = host.budget_snapshot().unwrap().reserved_bytes;
+    let cache = std::env::var("ZEROGRAVITY_QWEN4_Q8_CACHE")?;
+    let runtime = Runtime::builder()
+        .limits(SchedulerLimits {
+            max_active: config.active_per_worker,
+            ..Default::default()
+        })
+        .build()?;
+    load(
+        &runtime,
+        alias,
+        CacheOptions::new(Some(cache.into()), 64 << 30),
+        TextSnapshotIds {
+            original: "56e00ea50c18cb0bc3040d9d097bb0813b8a569aadfd22e96480127f91350f69",
+            weights: "d7b2af17fffc6b2a2052118d33fcea7fcdb088bd0db72acc992c9dfefc8ba604",
+        },
+        512 << 10,
+        LoadOptions {
+            text: config,
+            retain_readout: false,
+        },
+        &AtomicBool::new(false),
+    )?;
+    Ok((runtime, host, baseline))
+}
+
+#[test]
+#[ignore = "requires both approved Qwen4 Q8 snapshots and a long CPU run"]
+fn concurrent_populated_conversations() -> TestResult {
+    let config = TextConfig {
+        host_mib: 3072,
+        max_context: 2304,
+        max_output: 128,
+        active_per_worker: 2,
+        ..Default::default()
+    };
+    let alias = "native-q8";
+    let (runtime, host, baseline) = load_q8(alias, config)?;
+    let corpus = include_str!("../../../../../../tools/serve-workloads/engineering.md");
+    let paragraphs: Vec<_> = corpus.split("\n\n").collect();
+    let cases = [
+        (
+            5..39,
+            "What object does the per-session coordinator publish only after every state domain and physical event is prepared? Answer with the object name.",
+            2079,
+            "stateroot",
+        ),
+        (
+            15..54,
+            "In Axiom D, who publishes the new logical root? Answer with the responsible component.",
+            2051,
+            "coordinator",
+        ),
+    ];
+    let message = |role, text: &str| ChatMessage {
+        role,
+        text: text.into(),
+    };
+    let requests = cases.each_ref().map(|(span, question, expected, _)| {
+        let excerpt = paragraphs[span.clone()].join("\n\n");
+        let input = TextInput::Conversation(vec![
+            message(System, "Answer briefly using only the quoted document."),
+            message(
+                User,
+                &format!("Read this document excerpt for my next question.\n\n{excerpt}"),
+            ),
+            message(Assistant, "I have read the excerpt."),
+            message(User, question),
+        ]);
+        assert_eq!(runtime.count_input_tokens(alias, &input)?, *expected);
+        Ok(SemanticRequest {
+            model: alias.into(),
+            input,
+            max_tokens: config.max_output,
+            stream: true,
+            token_metrics: None,
+        })
+    });
+    eprintln!("Starting C2 with 2079 and 2051 prompt IDs");
+    let start = Instant::now();
+    let submit = |mut request: SemanticRequest| {
+        request.token_metrics = Some(TokenMetricsRequest {
+            started: start,
+            wire_request_id: None,
+        });
+        runtime.request_semantic(request)
+    };
+    let [left, right]: [TestResult<SemanticRequest>; 2] = requests;
+    let requests = [submit(left?)?, submit(right?)?];
+    let timeout = Duration::from_secs(2400);
+    let receive = |request: &RequestEvents| -> TestResult<ResponseEvent> {
+        match request
+            .events
+            .recv_timeout(timeout)
+            .expect("Q8 conversation event")
+        {
+            ResponseEvent::Error(error) => Err(error.into()),
+            event => Ok(event),
+        }
+    };
+    #[derive(Default)]
+    struct Stream {
+        text: String,
+        count: usize,
+        close: Option<(usize, usize)>,
+    }
+    let mut streams = [Stream::default(), Stream::default()];
+    let append = |stream: &mut Stream, text: String, token: TokenObservation| {
+        assert_eq!(token.index, stream.count);
+        stream.count += 1;
+        stream.text.push_str(&text);
+        // The approved original vocabulary marks this ID as the close, unlike
+        // ordinary tokens that can spell the same string.
+        if token.id == 248069 {
+            assert!(
+                stream
+                    .close
+                    .replace((stream.text.len(), stream.count))
+                    .is_none()
+            );
+        }
+    };
+    for (i, request) in requests.iter().enumerate() {
+        let ResponseEvent::TokenText { text, token } = receive(request)? else {
+            panic!("expected first committed token")
+        };
+        eprintln!(
+            "lane {i} first token {:.1}s",
+            token.commit_observed_at.duration_since(start).as_secs_f64()
+        );
+        append(&mut streams[i], text, token);
+    }
+    // The first token comes from each committed terminal-prompt readout.
+    // Both roots must still be live at this point.
+    let populated = runtime.scheduler_snapshot()?.expect("active Q8 scheduler");
+    assert_eq!(populated.counters.active, 2);
+    assert!(populated.counters.model_tokens >= 2079 + 2051);
+    let admitted = populated.host.expect("Q8 host charges");
+    eprintln!(
+        "Both populated: {} model tokens, {} / {} host bytes",
+        populated.counters.model_tokens, admitted.reserved_bytes, admitted.limit_bytes
+    );
+
+    let mut done = [false; 2];
+    while !done.iter().all(|&finished| finished) {
+        for (i, request) in requests.iter().enumerate() {
+            if done[i] {
+                continue;
+            }
+            match receive(request)? {
+                ResponseEvent::TokenText { text, token } => append(&mut streams[i], text, token),
+                ResponseEvent::Done {
+                    output,
+                    prompt_tokens,
+                    cached_prompt_tokens: 0,
+                    completion_tokens,
+                    finish_reason: "stop",
+                } => {
+                    let (_, _, expected, answer) = &cases[i];
+                    let stream = &streams[i];
+                    assert_eq!(
+                        (prompt_tokens, &output, completion_tokens),
+                        (*expected, &stream.text, stream.count)
+                    );
+                    let (offset, reasoning) = stream
+                        .close
+                        .expect("native reasoning-close token before the answer");
+                    let text = &output[offset..];
+                    assert!(
+                        text.to_ascii_lowercase()
+                            .replace([' ', '-'], "")
+                            .contains(*answer),
+                        "lane {i}: {output:?}"
+                    );
+                    eprintln!(
+                        "lane {i} stopped: {completion_tokens} tokens ({reasoning} through close), answer {text:?}"
+                    );
+                    done[i] = true;
+                }
+                _ => panic!("unexpected lane {i} event"),
+            }
+        }
+    }
+    runtime.shutdown()?;
+    drop(requests);
+    assert_eq!(host.budget_snapshot().unwrap().reserved_bytes, baseline);
+    Ok(())
+}

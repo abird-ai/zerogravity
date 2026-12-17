@@ -46,6 +46,7 @@
       "tests/support"
       "examples/pipelines"
       "examples/serving"
+      "tools/serve-workloads/engineering.md"
       "tools/gemma4-e2b-ordinary-reference/README.md"
       "tools/gemma4-e2b-ordinary-reference/request.json"
       "tools/gemma4-e2b-ordinary-reference/source-pin.json"

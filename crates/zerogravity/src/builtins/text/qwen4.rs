@@ -1,4 +1,7 @@
 //! Private CPU composition. Only the model publishes state and selects feedback.
+#[cfg(test)]
+mod tests;
+
 use super::arc_owner_bytes;
 use crate::{
     Runtime,
@@ -591,32 +594,8 @@ fn scheduled_native_conversation() -> std::result::Result<(), Box<dyn std::error
         ..Default::default()
     };
     let alias = "native-q8";
-    let host = ServingHost::new(config.host_mib)?;
-    crate::cpu::runtime::admit_global_rayon(&host.transfer_admission(alias, "global-rayon")?)?;
+    let (runtime, host, baseline) = tests::load_q8(alias, config)?;
     let reserved = || host.budget_snapshot().unwrap().reserved_bytes;
-    let baseline = reserved();
-    let cache = std::env::var("ZEROGRAVITY_QWEN4_Q8_CACHE")?;
-    let runtime = Runtime::builder()
-        .limits(zerogravity_engine::scheduler::SchedulerLimits {
-            max_active: config.active_per_worker,
-            ..Default::default()
-        })
-        .build()?;
-    load(
-        &runtime,
-        alias,
-        CacheOptions::new(Some(cache.into()), 64 << 30),
-        TextSnapshotIds {
-            original: "56e00ea50c18cb0bc3040d9d097bb0813b8a569aadfd22e96480127f91350f69",
-            weights: "d7b2af17fffc6b2a2052118d33fcea7fcdb088bd0db72acc992c9dfefc8ba604",
-        },
-        512 << 10,
-        LoadOptions {
-            text: config,
-            retain_readout: false,
-        },
-        &AtomicBool::new(false),
-    )?;
     let turn = |role, text: &str| ChatMessage {
         role,
         text: text.into(),

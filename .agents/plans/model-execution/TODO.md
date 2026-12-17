@@ -94,9 +94,13 @@ recurrence and device holds remain in force.
   the conversation; both used 2,048-slot capacities in a 3 GiB host budget.
   Eleven focused `qwen4` model tests and all 13 `scripts/check.sh` phases
   passed under `native-gpu.py --require-private-network` on L5.
+- [x] [Qwen4 Q8 concurrent occupied contexts](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#concurrent-2k-q8-conversations).
+  Two independent ~2K histories reached correct answers and natural stops
+  at 3 GiB on X2. Both were fully populated together; ~34 min to first token
+  is a fit result, not interactive readiness.
 - [ ] **Qwen4 beyond private CPU generation.** Assess product eligibility:
-  broader output quality, realistic occupied-context concurrent fit and
-  product presentation/delivery. Reuse accepted cancellation and lifecycle
+  broader output quality and concurrency, interactive latency and product
+  presentation/delivery. Reuse accepted cancellation and lifecycle
   checks where unchanged. Tools, typed reasoning history and other modes
   are outside this path. Q8 internal state equivalence remains unqualified.
   Qualify GPU execution separately when authorized. Keep public `run` and

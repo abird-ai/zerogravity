@@ -191,6 +191,25 @@ used 512 KiB authentication chunks and a 3 GiB host budget.
 - No tools, media, typed reasoning history, response parsing or product grant.
   The private SDK streams the original text, including the reasoning boundary.
 
+### Concurrent 2K Q8 conversations
+
+- `concurrent_populated_conversations`, X2 release CPU under private
+  networking: same approved streamed Q8 source, four Rayon threads,
+  one 3 GiB runtime, two independent 2,304-slot histories. Prompts use
+  separate excerpts from the tracked engineering workload. Same-file
+  `llama-tokenize` 1.1.1 independently counted 2,079 and 2,051 IDs.
+- With both requests live after their first committed IDs, 4,130 model
+  tokens and 2,987,459,222 of 3,221,225,472 host bytes were recorded (not
+  peak). Time to first token excluding model load: 2,018.5 s and 2,024.5 s.
+  Both stopped naturally with the expected answers, `StateRoot` and
+  `TaskCoordinator`. Each stream had exactly one native close (248069):
+  40 of 54 and 32 of 79 completion IDs through the close. Streams matched
+  terminals, no cache hits, reservations restored to baseline at shutdown.
+- The first run was interrupted before a terminal; the same release
+  binary passed on retry. All 13 isolated workspace phases passed on L5.
+  This is one concurrent fit/answer check, not peak usage, interactive
+  readiness, broad quality, or matched comparator performance.
+
 ### X2 Q8 retained readout
 
 17 Dec · Baseline before [compact retention](#x2-q8-compact-retained-readout).

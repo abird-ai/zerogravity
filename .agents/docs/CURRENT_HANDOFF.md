@@ -37,7 +37,7 @@ for actual remaining work, not older “next” prose.
   CPU GGUF default and the separate ReferenceV1 controls.
 - [Private Qwen4 CPU](#qwen4-35b-a3b-text): Q4 and Q8 sparse replay and
   SDK lifecycle checked on X2. Q8 native multi-turn text matches llama.cpp;
-  wider product qualification is open.
+  two occupied ~2K histories fit at 3 GiB but took ~34 min to first token.
 - [Qwen3.5 CPU GGUF](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   modern Haswell parity on 0.8B Q4/Q8 and original 2B Q4 at 8K;
   Unsloth 2B Q8_0 passed at Standard. The historical 8K GDN gate is
@@ -601,8 +601,11 @@ accepted CPU sweeps without a relevant change.
     original high-effort text history through the private SDK matched
     llama.cpp on 57 prompt IDs and 119 output bytes through stop. Two
     short requests overlapped at 3 GiB with separate 2,048-slot roots;
-    release returned reservations to baseline. Next: broader output
-    quality and concurrent fit with representative occupied contexts.
+    release returned reservations to baseline.
+13. [Concurrent Q8 at 2K](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#concurrent-2k-q8-conversations):
+    two occupied histories fit under 3 GiB with correct answers, natural
+    stops and release. ~34 min to first token is not interactive readiness.
+    Next: private answer-only presentation, broader quality and latency.
 
 ### Dynamic FP8 CPU
 
