@@ -1,8 +1,11 @@
 //! Exact CPU execution on the approved original indexed 0.8B snapshot.
 use super::*;
+use std::num::NonZeroUsize;
+use std::time::{Duration, Instant};
 use zerogravity_artifacts::cache::{CacheOptions, CacheStore};
 use zerogravity_core::numerics::greedy_finite;
 use zerogravity_core::resource_arbiter::{AllocationClass, AllocationRequest};
+use zerogravity_core::speculation::propose_suffix;
 use zerogravity_core::state::TaskCoordinator;
 use zerogravity_model_qwen35::{
     reference::{layer::LayerMath, source::CpuSource, state::StateBridge},
@@ -15,7 +18,7 @@ const INDEX: &str = "model.safetensors.index.json";
 
 #[test]
 #[ignore = "requires approved Qwen3.5-0.8B BF16 snapshot and AVX2/FMA; run in release"]
-fn original_bf16_k0_replays_full_logits_and_state() {
+fn original_bf16_k0_and_ordered_verification_replay_exactly() {
     assert!(is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma"));
     let store = CacheStore::open_existing(CacheOptions::new(None, 96 << 30)).unwrap();
     let lease = store.open_snapshot(SNAPSHOT).unwrap();
@@ -103,21 +106,23 @@ fn original_bf16_k0_replays_full_logits_and_state() {
         let initial = replay.binding();
         let prior = replay.root().clone();
         let held = ledger().reserved;
-        let pressure = host
-            .arbiter
-            .admit(
-                &host.resource,
-                ResourceOwner::new("peer", "pressure").unwrap(),
-                &[AllocationRequest {
-                    kind: AllocationClass::Other,
-                    bytes: ledger().remaining,
-                }],
-            )
-            .unwrap();
-        assert!(matches!(
-            bridge.prepare_diagnostic_token_bf16(&replay, last),
-            Err(zerogravity_core::Error::Resource(_))
-        ));
+        let reserve_peer = |bytes| {
+            host.arbiter
+                .admit(
+                    &host.resource,
+                    ResourceOwner::new("peer", "pressure").unwrap(),
+                    &[AllocationRequest {
+                        kind: AllocationClass::Other,
+                        bytes,
+                    }],
+                )
+                .unwrap()
+        };
+        let pressure = reserve_peer(ledger().remaining);
+        let one_step = match bridge.prepare_diagnostic_token_bf16(&replay, last) {
+            Err(zerogravity_core::Error::Resource(limit)) => limit.requested,
+            _ => panic!("expected host resource pressure"),
+        };
         drop(pressure);
         assert_eq!(ledger().reserved, held);
 
@@ -135,26 +140,38 @@ fn original_bf16_k0_replays_full_logits_and_state() {
         // Restoring even the same frontier replaces the epoch.
         replay.restore(&boundary).unwrap();
         assert!(stale.publish(&mut replay).is_err());
-        drop((boundary, prior));
+        drop(prior);
 
         let mut token = last;
         let mut selected = Vec::new();
+        let mut expected = Vec::new();
+        let mut roots = Vec::new();
+        let mut off_time = Duration::ZERO;
+        let mut off_live = 0;
         for decision in 0..8 {
+            let before = ledger().reserved;
+            let start = Instant::now();
             let a = prepare(&control, token);
-            let b = prepare(&replay, token);
             assert_eq!(a.logits().len(), 248_320);
             let winner = greedy_finite(a.logits()).unwrap();
+            off_live = off_live.max(ledger().reserved - before);
+            let a = a.publish(&mut control).unwrap();
+            off_time += start.elapsed();
+            let b = prepare(&replay, token);
             let actual = greedy_finite(b.logits()).unwrap();
             assert_eq!(
                 (actual.0, actual.1.to_bits()),
                 (winner.0, winner.1.to_bits())
             );
-            let a = a.publish(&mut control).unwrap();
             let b = b.publish(&mut replay).unwrap();
             assert_eq!(a.payload, b.payload);
             assert_eq!(a.sequence, ids.len() as u64 + decision);
             assert_eq!(b.sequence, a.sequence);
             compare(&control, &replay);
+            expected.push(a);
+            if decision < 4 {
+                roots.push(control.root().clone());
+            }
             token = winner.0;
             selected.push(token);
             if stops.contains(&token) {
@@ -172,7 +189,145 @@ fn original_bf16_k0_replays_full_logits_and_state() {
             control.root().frontier,
             ledger().reserved,
         );
-        drop((control, replay));
+        let verify = |owner: &TaskCoordinator, proposals: &[u32], limit, stops: &[u32]| {
+            bridge.prepare_diagnostic_greedy_bf16(owner, last, proposals, limit, stops)
+        };
+        let compare_root = |owner: &TaskCoordinator, index: usize| {
+            let root = &roots[index];
+            assert_eq!(owner.root().frontier, root.frontier);
+            assert_eq!(owner.root().domains, root.domains);
+        };
+        assert!(selected.len() >= 4);
+        let guesses = &selected[..2];
+        replay.restore(&boundary).unwrap();
+        let initial = replay.binding();
+        let held = ledger().reserved;
+        // Enough for step one, not enough while its private state/readout
+        // coexist with step two. A partial match must not publish anything.
+        let pressure = reserve_peer(ledger().remaining - one_step);
+        let Err(zerogravity_core::Error::Resource(limit)) = verify(&replay, guesses, 3, &stops)
+        else {
+            panic!("expected host pressure after first private step");
+        };
+        assert!(limit.available < one_step);
+        drop(pressure);
+        assert_eq!(replay.binding(), initial);
+        assert_eq!(ledger().reserved, held);
+
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        let cancelled_draft = StateBridge::new(&math)
+            .with_cancellation(&cancelled)
+            .prepare_diagnostic_greedy_bf16(&replay, last, guesses, 3, &stops)
+            .unwrap();
+        cancelled.store(true, Ordering::Release);
+        assert!(cancelled_draft.publish(&mut replay).is_err());
+        assert_eq!(replay.binding(), initial);
+        assert_eq!(ledger().reserved, held);
+
+        let foreign = verify(&replay, guesses, 3, &stops).unwrap();
+        let sibling = control.binding();
+        assert!(foreign.publish(&mut control).is_err());
+        assert_eq!(control.binding(), sibling);
+        let stale = verify(&replay, guesses, 3, &stops).unwrap();
+        replay.restore(&boundary).unwrap();
+        assert!(stale.publish(&mut replay).is_err());
+        assert_eq!(ledger().reserved, held);
+
+        let mut sequence = expected.last().unwrap().sequence;
+        for accepted in 0..=guesses.len() {
+            replay.restore(&boundary).unwrap();
+            let base = replay.binding();
+            let mut proposals = guesses.to_vec();
+            if accepted < proposals.len() {
+                proposals[accepted..].fill(u32::MAX); // Never execute a rejected ID.
+            }
+            let prepared = verify(&replay, &proposals, 3, &stops).unwrap();
+            assert_eq!(replay.binding(), base);
+            let result = prepared.publish(&mut replay).unwrap();
+            assert_eq!(result.matched, accepted);
+            assert!(!result.stopped);
+            assert_eq!(result.tokens, selected[..=accepted]);
+            assert_eq!(replay.binding().root(), base.root() + 1);
+            assert_eq!(replay.epoch(), base.session_epoch());
+            assert_eq!(result.readouts.len(), result.tokens.len());
+            for (actual, target) in result.readouts.iter().zip(&expected) {
+                sequence += 1;
+                assert_eq!(actual.sequence, sequence);
+                assert_eq!(actual.root_id, replay.root().id);
+                assert_eq!(actual.epoch, replay.epoch());
+                assert_eq!(actual.payload, target.payload);
+            }
+            compare_root(&replay, accepted);
+            // The last delivered ID must be used once by ordinary decode.
+            let next = prepare(&replay, selected[accepted])
+                .publish(&mut replay)
+                .unwrap();
+            sequence += 1;
+            assert_eq!(next.sequence, sequence);
+            assert_eq!(next.payload, expected[accepted + 1].payload);
+            compare_root(&replay, accepted + 1);
+        }
+        for (limit, stop_ids, stopped) in [(1, &stops[..], false), (3, &selected[..1], true)] {
+            replay.restore(&boundary).unwrap();
+            let result = verify(&replay, guesses, limit, stop_ids)
+                .unwrap()
+                .publish(&mut replay)
+                .unwrap();
+            assert_eq!(result.tokens, selected[..1]);
+            assert_eq!(result.matched, 1);
+            assert_eq!(result.stopped, stopped);
+            assert_eq!(result.readouts[0].payload, expected[0].payload);
+            compare_root(&replay, 0);
+        }
+
+        replay.restore(&boundary).unwrap();
+        let mut journal = ids.clone();
+        let mut suffix_time = Duration::ZERO;
+        let mut suffix_live = 0;
+        let (mut hits, mut misses, mut matched, mut rejected, mut delivered) = (0, 0, 0, 0, 0);
+        while delivered < expected.len() {
+            let before = ledger().reserved;
+            let start = Instant::now();
+            let tail = &journal[journal.len().saturating_sub(64)..];
+            let proposal = propose_suffix(tail, NonZeroUsize::new(2).unwrap(), 2);
+            let proposal_len = proposal.len();
+            let pending_input = *journal.last().unwrap();
+            let prepared = bridge
+                .prepare_diagnostic_greedy_bf16(
+                    &replay,
+                    pending_input,
+                    proposal,
+                    expected.len() - delivered,
+                    &stops,
+                )
+                .unwrap();
+            suffix_live = suffix_live.max(ledger().reserved - before);
+            let result = prepared.publish(&mut replay).unwrap();
+            suffix_time += start.elapsed();
+            hits += usize::from(proposal_len != 0);
+            misses += usize::from(proposal_len == 0);
+            matched += result.matched;
+            rejected +=
+                usize::from(result.matched < proposal_len && result.tokens.len() > result.matched);
+            delivered += result.tokens.len();
+            let first = journal.len() - ids.len();
+            assert_eq!(result.tokens, selected[first..delivered]);
+            assert_eq!(result.readouts.len(), result.tokens.len());
+            for (actual, target) in result.readouts.iter().zip(&expected[first..delivered]) {
+                assert_eq!(actual.payload, target.payload);
+            }
+            journal.extend(result.tokens);
+            if result.stopped {
+                break;
+            }
+        }
+        assert_eq!(delivered, selected.len());
+        assert!(hits > 0 && misses > 0 && matched > 0);
+        compare(&control, &replay);
+        eprintln!(
+            "ordered suffix: {delivered} decisions, {hits} hits/{misses} misses, {matched} accepted/{rejected} first mismatches; Off {off_time:?}/{off_live} B vs suffix {suffix_time:?}/{suffix_live} B sampled incremental live drafts (not peak)"
+        );
+        drop((control, replay, boundary, roots, expected));
         assert_eq!(ledger().reserved, source_bytes);
     }
     assert_eq!(ledger().reserved, 0);

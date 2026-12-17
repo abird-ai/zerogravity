@@ -18,6 +18,9 @@ use zerogravity_core::state::{
     CommittedOutput, PreparedDomain, StateRoot, TaskCoordinator, TaskDraft,
 };
 
+mod verification;
+pub use verification::{GreedyReadout, PreparedGreedy};
+
 // Previous symbols: ORIGINAL_KV_V1, ORIGINAL_CONV_V1, ORIGINAL_RECURRENCE_V1.
 pub const KV_V1: u64 = 0x5157_3801;
 pub const CONV_V1: u64 = 0x5157_3802;
@@ -523,8 +526,25 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         token: u32,
         readout: TokenReadout,
     ) -> Result<PreparedToken<'m, 'b, 's>> {
-        self.check_cancelled()?;
         self.validate_model_owner(coordinator)?;
+        self.prepare_token_from(
+            coordinator,
+            coordinator.root(),
+            coordinator.begin_advance(1)?,
+            token,
+            readout,
+        )
+    }
+
+    fn prepare_token_from(
+        &self,
+        coordinator: &TaskCoordinator,
+        root: &StateRoot,
+        attempt: RootAttempt,
+        token: u32,
+        readout: TokenReadout,
+    ) -> Result<PreparedToken<'m, 'b, 's>> {
+        self.check_cancelled()?;
         let selected_gdn_state = match readout {
             TokenReadout::Trace(layer) => Some(layer),
             _ => None,
@@ -538,8 +558,6 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                 })
             })
             .transpose()?;
-        let attempt = coordinator.begin_advance(1)?;
-        let root = coordinator.root();
         let next_frontier = attempt.frontier();
         let sizes = self.state_sizes(next_frontier, None)?;
         let mut remaining = sizes.total()?;

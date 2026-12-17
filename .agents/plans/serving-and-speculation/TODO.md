@@ -109,17 +109,22 @@ Contracts: [joint serving/goodput](../../docs/JOINT_CONCURRENT_SERVING_OPTIMIZAT
 This narrows the first OPT-07 consumer. Broader strategy qualification
 below remains open. Existing public eligibility is unchanged.
 
-- [ ] Use the [ordinary K=0 control](../cpu-gpu-optimization/TODO.md#exact-algebraic-execution).
-  Drive forced candidate IDs through a private greedy verifier. Exercise
-  accepted lengths 0..K, correction and all-match continuation, EOS/limits,
-  rejected suffix, stale epoch, cancel, pressure, retry and sibling safety.
-  Compare full target readouts, every committed state domain and subsequent
-  ordinary decode. Keep forced cases in existing test support.
-- [ ] Run one real request-local suffix proposer end to end on that source.
-  Include a repeated span and a miss. Measure useful tokens, rejection,
-  time and live bytes against Off. Ordered verification establishes behavior
-  only. Keep it private if slower. **Hand priority to exact algebra here**,
-  even if parallel verification, native MTP or GPU work is unavailable.
+- [x] Private ordered greedy verification on the
+  [original BF16 K=0 control](../cpu-gpu-optimization/TODO.md#exact-algebraic-execution).
+  One host-admitted publication; last delivered ID remains pending. The
+  [real-source test](../../../crates/zerogravity-model-qwen35/tests/support/qwen_bf16.rs)
+  passed acceptance lengths 0–2, correction/bonus, stop/cap, rejected
+  suffix, stale epoch, cancellation, mid-cycle pressure, retry and sibling
+  isolation. Full logits and all 42 domains matched ordinary decode,
+  including the next ordinary feedback token.
+- [x] Same request and source, bounded borrowed suffix lookup. Eight useful
+  tokens in both arms: one hit, five misses, two accepted IDs, no natural
+  mismatch (forced mismatch checked above). Single L5 smoke: Off 611 ms
+  vs suffix 639 ms; sampled incremental prepared-draft live bytes 22.48 MB
+  vs 23.48 MB, not peak. No speed claim; keep this path private. Four
+  isolated release `qwen_original_owned` tests and all 13 private-network
+  workspace phases passed; no physical GPU run. **Next: exact algebra**,
+  not more proposers.
 - [ ] Later qualify per-position causal verification with bounded restore
   and shared prefix reads. Compare native Qwen MTP where already sourced,
   compatible external draft, lookup and K=0 with identical target semantics.

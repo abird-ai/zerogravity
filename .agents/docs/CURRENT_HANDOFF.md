@@ -4,8 +4,9 @@ Updated: 17 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Shared engine and product/service foundations
 are accepted in scope. Compact Qwen4 Q8 CPU readout qualified on X2.
 [Genuine scaled GGUF](#scaled-gguf) remains source-dependent.
-Reuse the admitted [BF16 CPU K=0 control](../plans/cpu-gpu-optimization/TODO.md#exact-algebraic-execution)
-for [private suffix verification](../plans/serving-and-speculation/TODO.md#exact-speculative-baseline).
+The [private ordered suffix baseline](../plans/serving-and-speculation/TODO.md#exact-speculative-baseline)
+matched ordinary BF16 CPU decode; no speed claim or public selector.
+Next: [exact algebraic reduction](../plans/cpu-gpu-optimization/TODO.md#exact-algebraic-execution).
 Use the [model checklist](../plans/model-execution/TODO.md#execution-foundations)
 for actual remaining work, not older “next” prose.
 
@@ -710,13 +711,18 @@ Use this prompt; there is no separate dated next-agent document:
 
 > Continue ZeroGravity Stage 3a on pvl-l5. Read `AGENTS.md`, this handoff
 > and the live [queue](../plans/TODO.md). Use the current main checkout.
-> Reuse the checked Qwen3.5 BF16 CPU K=0 control and build the
-> [private verified suffix baseline](../plans/serving-and-speculation/TODO.md#exact-speculative-baseline).
-> Then prioritize [exact algebraic reduction](../plans/cpu-gpu-optimization/TODO.md#exact-algebraic-execution)
+> Use the checked Qwen3.5 BF16 CPU K=0 and ordered suffix controls.
+> Prioritize [exact algebraic reduction](../plans/cpu-gpu-optimization/TODO.md#exact-algebraic-execution)
 > before more proposers. Keep genuine scaled GGUF qualification independent.
 > Keep physical GPU, new weights and upstream
 > reconciliation gated. No subagents or route changes. Preserve dirty
 > work and sign only verified owned changes.
+
+In an active foundation loop, use the live foundation checklist for the
+stop decision. Continue ready authorized work without a prompt. If all
+key layers are verified, report completion and queue native `/loop end`
+via `wait_then_continue`. If only externally gated work remains, pause the
+loop with the concrete blocker; do not report completion.
 
 This handoff is a compact continuation, not a new grant of authority.
 Original pre-rewrite history already had documented missing records;

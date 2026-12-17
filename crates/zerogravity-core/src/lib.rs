@@ -23,6 +23,7 @@ pub mod resource_arbiter;
 pub mod semantic;
 pub mod session_root;
 pub mod source;
+pub mod speculation;
 pub mod state;
 pub mod targets;
 pub mod task;

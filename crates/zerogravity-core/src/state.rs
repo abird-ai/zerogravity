@@ -9,10 +9,12 @@ use crate::resource_arbiter::HostAdmission;
 use crate::session_root::{RootAttempt, RootBinding, SessionAuthority};
 use crate::{Error, Result};
 use bytes::Bytes;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, btree_map::Entry};
 
 mod host;
+mod sequence;
 pub use host::TaskDraft;
+pub use sequence::HostTaskSequence;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -243,16 +245,13 @@ impl TaskCoordinator {
             .map(|output| output.expect("publication with readout"))
     }
 
-    fn publish_prepared(
-        &mut self,
-        TaskDraft {
-            attempt,
-            mut memory,
-        }: TaskDraft,
+    fn prepare_contents(
+        &self,
+        attempt: &RootAttempt,
+        mut memory: Option<host::DraftMemory>,
         prepared: Vec<PreparedDomain>,
         payload: Option<Vec<u8>>,
-        cancelled: Option<&AtomicBool>,
-    ) -> Result<Option<CommittedOutput>> {
+    ) -> Result<(BTreeMap<String, DomainVersion>, Option<Bytes>)> {
         if self.host.is_some() != memory.is_some() {
             return Err(Error::State(
                 "task publication requires matching host admission".into(),
@@ -269,33 +268,40 @@ impl TaskCoordinator {
         if prepared.len() != self.root.domains.len() {
             return Err(Error::State("incomplete domain preparation".into()));
         }
-        let mut names = BTreeSet::new();
         let mut new_domains = BTreeMap::new();
         for candidate in prepared {
             let Some(old) = self.root.domains.get(&candidate.name) else {
                 return Err(Error::State("unregistered state domain".into()));
             };
-            if !names.insert(candidate.name.clone()) {
-                return Err(Error::State("duplicate prepared state domain".into()));
-            }
             if old.schema != candidate.schema || candidate.frontier != candidate_frontier {
                 return Err(Error::State("schema or causal frontier mismatch".into()));
             }
-            new_domains.insert(
-                candidate.name,
-                DomainVersion {
-                    schema: candidate.schema,
-                    bytes: match &mut memory {
-                        Some(memory) => memory.domain(candidate.bytes)?,
-                        None => candidate.bytes.into(),
-                    },
+            let Entry::Vacant(entry) = new_domains.entry(candidate.name) else {
+                return Err(Error::State("duplicate prepared state domain".into()));
+            };
+            entry.insert(DomainVersion {
+                schema: candidate.schema,
+                bytes: match &mut memory {
+                    Some(memory) => memory.domain(candidate.bytes)?,
+                    None => candidate.bytes.into(),
                 },
-            );
+            });
         }
         let payload = match memory {
             Some(memory) => memory.finish(payload)?,
             None => payload.map(Bytes::from),
         };
+        Ok((new_domains, payload))
+    }
+
+    fn publish_prepared(
+        &mut self,
+        TaskDraft { attempt, memory }: TaskDraft,
+        prepared: Vec<PreparedDomain>,
+        payload: Option<Vec<u8>>,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<Option<CommittedOutput>> {
+        let (new_domains, payload) = self.prepare_contents(&attempt, memory, prepared, payload)?;
         let sequence = if payload.is_some() {
             self.output_sequence
                 .checked_add(1)
