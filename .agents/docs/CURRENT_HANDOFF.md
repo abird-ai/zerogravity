@@ -6,7 +6,8 @@ are accepted in scope. Compact Qwen4 Q8 CPU readout qualified on X2.
 [Genuine scaled GGUF](#scaled-gguf) remains source-dependent.
 The [private ordered suffix baseline](../plans/serving-and-speculation/TODO.md#exact-speculative-baseline)
 matched ordinary BF16 CPU decode; no speed claim or public selector.
-Next: [exact algebraic reduction](../plans/cpu-gpu-optimization/TODO.md#exact-algebraic-execution).
+Next: [greedy-head exclusion](../plans/cpu-gpu-optimization/TODO.md#exact-algebraic-execution).
+Exact FMA prefix reuse was too small to justify a new kernel.
 Use the [model checklist](../plans/model-execution/TODO.md#execution-foundations)
 for actual remaining work, not older “next” prose.
 
@@ -718,11 +719,12 @@ Use this prompt; there is no separate dated next-agent document:
 > reconciliation gated. No subagents or route changes. Preserve dirty
 > work and sign only verified owned changes.
 
-In an active foundation loop, use the live foundation checklist for the
-stop decision. Continue ready authorized work without a prompt. If all
-key layers are verified, report completion and queue native `/loop end`
-via `wait_then_continue`. If only externally gated work remains, pause the
-loop with the concrete blocker; do not report completion.
+Use the live foundation checklist for the stop decision. Continue ready
+work without another prompt. Pi Web cancels native `/loop` session switches:
+requeue the user's verbatim prompt with `wait_then_continue` at each signed
+checkpoint in the same session. Do not requeue on verified completion or
+when only externally gated work remains; report the result or blocker.
+In a native loop, use `/loop end` on completion or pause on a blocker.
 
 This handoff is a compact continuation, not a new grant of authority.
 Original pre-rewrite history already had documented missing records;

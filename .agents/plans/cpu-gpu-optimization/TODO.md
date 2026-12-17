@@ -58,11 +58,27 @@ no speed or product support claim. Keep the parked BF16 campaign separate.
   host-backed roots, including malformed-state probes. All 13 phases of
   private-network `scripts/check.sh` passed; no physical GPU run.
   Reuse this control for the [private verifier](../serving-and-speculation/TODO.md#exact-speculative-baseline).
-- [ ] **Primary work immediately after the baseline.** Measure exact ordered
-  FMA prefix reuse across real rows within a tile. Price vector work, loads
-  and metadata. Prototype the cheapest viable strict rewrite against the
-  original dot, or record the limiting result and advance immediately.
-  Check repeated pure plan expressions under identical inputs and versions.
+- [x] **Ordered FMA prefix screen — pvl-l5.** On the approved BF16 source,
+  matched weight bits along the same 64-stride accumulator chains in
+  64-row tiles. Tied head: 868,464/254,279,680 scalar lane steps (0.342%),
+  but only 32,173/31,784,960 whole AVX2 steps (0.101%). Even across the
+  entire head, duplicate first-vector prefixes bound this mechanism to
+  0.108%. Layer-0 FFN gate: 0.183% scalar, zero whole-vector reuse.
+  Three real decode frontiers matched the recorded head and gate bits
+  through the original dot and BF16 cast; isolated release replay passed.
+  Median direct matvec 17.59 ms (head), 245 µs (gate); ordinary decode
+  87.4 ms/decision in the same short run. Proportional, zero-overhead
+  head estimate: ~18 µs/decision before lookup, packing or copy costs.
+  Scalar matches cannot remove AVX2 instructions or contiguous loads by
+  themselves. No selector or new kernel.
+  [GGML BF16](https://github.com/ggml-org/llama.cpp/blob/master/ggml/src/ggml-cpu/vec.cpp)
+  and [vLLM vector GEMM](https://github.com/vllm-project/vllm/blob/db9527a46873454610df6dbedf79a36d6bf1a7f6/csrc/cpu/micro_gemm/cpu_micro_gemm_vec.hpp)
+  use different reductions; neither substitutes for this Torch order.
+  Source/plan audit: FFN, attention and GDN already share normalized
+  inputs with distinct matrices. Tied lookup and terminal projection
+  have different operands/operations; no repeated projection to merge.
+  Repeated BF16 activation copies are a separate allocation opportunity.
+  Advance to greedy-head exclusion.
 - [ ] **Greedy head.** Measure the best possible elimination rate on real
   hidden vectors, then conservative residual bounds and exact survivor replay.
   Prove finite handling and outward error bounds before skipping a row.
