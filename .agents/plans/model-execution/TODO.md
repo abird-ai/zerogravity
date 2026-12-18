@@ -54,6 +54,16 @@ recurrence and device holds remain in force.
   Compute the last-layer FFN only for the requested output row. Real 0.8B
   and 2B replay matched; Q4_K_M prefill was neutral near 1K and 0.9–1.8%
   faster near 2K. Same-file llama.cpp remains faster.
+- [x] [Shared CPU recurrence fusion](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-state-passes--18-dec).
+  Fuse state updates with their original dots. Q4_K_M full-logit and
+  state replay exact at 2K; 5–7% lower at ~1K, mixed at ~2K. The quieter
+  2K profile confirmed less recurrent work; K projections still dominate.
+- [ ] **CPU packed K prefill.** Start with GGML's eight-column AVX2
+  contraction and vector scale/correction epilogue in the existing
+  bounded projection tile; keep existing four-column and row tails.
+  Compare to the Haswell-only exact control and the installed BLAS CLI.
+  Keep logical microbatch, block arithmetic and ownership; widen
+  transient scratch only for a measured benefit.
 - [x] [8K CPU GGUF and cancellation](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#8k-cpu-gguf-and-cancellation--16-dec).
   Unsloth 0.8B Q4_K_M and Q8_0 matched Haswell on an 8,188-ID prompt
   through all 391 decisions. Host prefill fences cancelled slices before

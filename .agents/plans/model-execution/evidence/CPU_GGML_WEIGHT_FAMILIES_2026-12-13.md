@@ -578,6 +578,46 @@ comparison. Exact prompt IDs, greedy decisions and every FP32 logit.
 - All 13 private-network `scripts/check.sh` phases passed on L5.
   GPU checks were compile-only.
 
+## CPU recurrent state passes — 18 Dec
+
+- L5, cached Unsloth Qwen3.5 0.8B Q4_K_M, same raw excerpts as the
+  [final FFN crop](#cpu-final-ffn-crop--18-dec), pinned to four physical
+  cores. Rust used 31-ID slices; llama.cpp 1.1.1 used logical microbatches
+  of 512, F32 KV, no flash attention or persistent weight repack.
+- At 2,047 IDs, process-wide `cycles:u` samples for `b5be66be`:
+  K-block projections **55.5%** (45.0% tiled, 10.5% row dots), PV 9.7%,
+  GDN step 7.4%, QK 4.6%, GDN input validation 2.6%. Projections used
+  four workers; attention and recurrence ran on the caller. These are
+  shares of sampled cycles, not wall time.
+- The profiled installed llama.cpp CLI took 8.67 s vs Rust 21.92 s and
+  returned the same eight-decision text. OpenBLAS SGEMM dominated that
+  CLI profile. Loading only the same Haswell DSO was faster still:
+  **6.31 s**, all **248,320** terminal logits exact to Rust. The two
+  integer tiled K kernels accounted for 53.5% of its samples. Inspect
+  GGML's transient 16×16 microtiles and head-major GDN scheduling, not
+  OpenBLAS or persistent repacking, for a source-exact follow-up.
+- Shared CPU AVX2/FMA recurrence consumes each rounded update directly
+  in its original four-register dot, reducing four column traversals to
+  two on multiples of 32. State validation, portable and scalar-tail
+  paths, scheduling and ownership are unchanged.
+- At 2,047 IDs, the before/after payloads matched all 496,640 logits and
+  all 42 domains at both the terminal prefill and next decode frontiers.
+  Restoring the pre-terminal root and replaying both steps reproduced
+  the same bits. Existing release GDN and real 0.8B/2B chunking, trace,
+  rollback and symbolic-plan checks passed.
+- Paired prefill seconds, baseline → fused in both run orders:
+  **7.989 → 7.451 / 7.987 → 7.595** at 989 IDs (5–7% lower;
+  capacity 1,152 after a host-fit refusal at 2,176). At 2,047 IDs
+  (capacity 2,176), **26.488 → 24.281 / 25.183 → 27.014** under
+  varying desktop load. Quieter profiled repeat, fused first:
+  **21.780 → 21.280 s**, and GDN step share **7.48% → 5.24%**.
+  Rust audits and eight-decision output bytes matched in both orders.
+  Installed BLAS CLI took 3.97 / 10.76 s in the paired runs, with the
+  same text. Internal prefill timings, not end-to-end TTFT; no general
+  2K gain or cross-engine state equivalence claim.
+- All 13 `scripts/check.sh` phases passed under `native-gpu.py
+  --require-private-network` on L5. No physical GPU execution.
+
 ## 8K CPU GGUF and cancellation — 16 Dec
 
 The direct and planned host adapters pass the worker's request flag to

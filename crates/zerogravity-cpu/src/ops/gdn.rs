@@ -196,9 +196,56 @@ fn step_avx2(
     coeff: GdnCoefficients,
     output: &mut [f32],
 ) -> Result<()> {
-    step(state, q, k, v, coeff, output, |a, b| {
-        source_f32::dot_avx2(a, b)
+    if !q.len().is_multiple_of(32) {
+        return step(state, q, k, v, coeff, output, |a, b| {
+            source_f32::dot_avx2(a, b)
+        });
+    }
+    step_columns(state, q.len(), v, output, |col, value| {
+        let prediction = update_dot_avx2::<true>(col, k, k, coeff.gain);
+        let delta = (value - prediction) * coeff.beta;
+        update_dot_avx2::<false>(col, k, q, delta) * coeff.scale
     })
+}
+
+// Consume each updated vector in the original four-register dot before
+// storing it. Decay still rounds before the K dot, and rank-one update
+// still rounds once before the Q dot.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2,fma")]
+fn update_dot_avx2<const DECAY: bool>(col: &mut [f32], k: &[f32], rhs: &[f32], factor: f32) -> f32 {
+    use std::arch::x86_64::*;
+    debug_assert_eq!(col.len(), k.len());
+    debug_assert_eq!(col.len(), rhs.len());
+    debug_assert!(col.len().is_multiple_of(32));
+    let factor = _mm256_set1_ps(factor);
+    let mut sums = [_mm256_setzero_ps(); 4];
+    for ((x, k), rhs) in col
+        .as_chunks_mut::<32>()
+        .0
+        .iter_mut()
+        .zip(k.as_chunks::<32>().0)
+        .zip(rhs.as_chunks::<32>().0)
+    {
+        for (i, sum) in sums.iter_mut().enumerate() {
+            // SAFETY: each 32-word chunk contains four unaligned vectors.
+            unsafe {
+                let offset = i * 8;
+                let dst = x.as_mut_ptr().add(offset);
+                let prior = _mm256_loadu_ps(dst);
+                let updated = if DECAY {
+                    _mm256_mul_ps(prior, factor)
+                } else {
+                    _mm256_fmadd_ps(_mm256_loadu_ps(k.as_ptr().add(offset)), factor, prior)
+                };
+                *sum = _mm256_fmadd_ps(updated, _mm256_loadu_ps(rhs.as_ptr().add(offset)), *sum);
+                _mm256_storeu_ps(dst, updated);
+            }
+        }
+    }
+    // Preserve the empty scalar tail's +0 addition.
+    source_f32::reduce_dot_avx2(sums) + 0.0
 }
 
 // GGML gated_delta_net (see source_f32 for provenance). Columns are
@@ -213,11 +260,7 @@ fn step(
     output: &mut [f32],
     dot: impl Fn(&[f32], &[f32]) -> f32,
 ) -> Result<()> {
-    for ((col, &value), out) in state
-        .chunks_exact_mut(q.len())
-        .zip(v)
-        .zip(output.iter_mut())
-    {
+    step_columns(state, q.len(), v, output, |col, value| {
         for s in col.iter_mut() {
             *s *= coeff.gain;
         }
@@ -225,7 +268,20 @@ fn step(
         for (s, &ki) in col.iter_mut().zip(k) {
             *s = ki.mul_add(delta, *s);
         }
-        *out = dot(col, q) * coeff.scale;
+        dot(col, q) * coeff.scale
+    })
+}
+
+#[inline(always)]
+fn step_columns(
+    state: &mut [f32],
+    width: usize,
+    v: &[f32],
+    output: &mut [f32],
+    update: impl Fn(&mut [f32], f32) -> f32,
+) -> Result<()> {
+    for ((col, &value), out) in state.chunks_exact_mut(width).zip(v).zip(output.iter_mut()) {
+        *out = update(col, value);
     }
     if !all_finite_f32(state) || !all_finite_f32(output) {
         return Err(Error::Malformed(
@@ -241,13 +297,17 @@ mod tests {
 
     #[test]
     fn recurrence_keeps_single_rounding_and_the_scalar_tail() {
-        // The first column cancels the K dot, exposing the Q8_0 Standard
-        // double-rounding case. The next loses 1 with an FP32 tail sum.
-        const D: usize = 35;
+        check_rounding::<35>();
+        check_rounding::<128>();
+    }
+
+    fn check_rounding<const D: usize>() {
+        // The first column cancels the K dot, exposing a double round.
+        // For width 35 the next would lose 1 with an FP32 tail sum.
         let [a, b, c] = [0xbbbcfe87, 0xbc11ad28, 0xbe674e13].map(f32::from_bits);
-        let mut state = [0.; D * D];
+        let mut state = vec![0.; D * D];
         state[..2].fill(c);
-        state[D + 32..2 * D].copy_from_slice(&[16777216., 1., -16777216.]);
+        state[2 * D - 3..2 * D].copy_from_slice(&[16777216., 1., -16777216.]);
         let mut q = [0.; D];
         q[0] = 1.;
         q[32..].fill(1.);
@@ -261,7 +321,7 @@ mod tests {
             scale: 0.125,
         };
         let mut output = [0.; D];
-        let mut prior = state;
+        let mut prior = state.clone();
         v[D - 1] = f32::NAN;
         assert!(source_gdn_recurrent_step(&mut state, &q, &k, &v, coeff, &mut output).is_err());
         assert_eq!(state, prior);
@@ -279,14 +339,21 @@ mod tests {
         )
         .unwrap();
         source_gdn_recurrent_step(&mut state, &q, &k, &v, coeff, &mut output).unwrap();
-        assert_eq!(state.map(f32::to_bits), prior.map(f32::to_bits));
+        assert!(
+            state
+                .iter()
+                .map(|x| x.to_bits())
+                .eq(prior.iter().map(|x| x.to_bits()))
+        );
         assert_eq!(output.map(f32::to_bits), expected.map(f32::to_bits));
         assert_eq!(state[0].to_bits(), 0xbe6740a1);
-        assert_eq!(output[1], 0.125);
-        assert_eq!(
-            source_f32::source_dot_f32(&state[D..2 * D], &q).unwrap(),
-            1.
-        );
+        if D == 35 {
+            assert_eq!(output[1], 0.125);
+            assert_eq!(
+                source_f32::source_dot_f32(&state[D..2 * D], &q).unwrap(),
+                1.
+            );
+        }
     }
 
     #[test]

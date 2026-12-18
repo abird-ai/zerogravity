@@ -145,6 +145,14 @@ pub(super) fn dot_avx2(a: &[f32], b: &[f32]) -> f32 {
             *sum = _mm256_fmadd_ps(a, b, *sum);
         }
     }
+    finish(reduce_dot_avx2(sums), a_tail, b_tail)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2,fma")]
+pub(super) fn reduce_dot_avx2(sums: [std::arch::x86_64::__m256; 4]) -> f32 {
+    use std::arch::x86_64::*;
     let lanes = _mm256_add_ps(
         _mm256_add_ps(sums[0], sums[2]),
         _mm256_add_ps(sums[1], sums[3]),
@@ -154,7 +162,7 @@ pub(super) fn dot_avx2(a: &[f32], b: &[f32]) -> f32 {
         _mm256_extractf128_ps::<1>(lanes),
     );
     let pairs = _mm_hadd_ps(halves, halves);
-    finish(_mm_cvtss_f32(_mm_hadd_ps(pairs, pairs)), a_tail, b_tail)
+    _mm_cvtss_f32(_mm_hadd_ps(pairs, pairs))
 }
 
 pub(super) fn dot(a: &[f32], b: &[f32]) -> f32 {

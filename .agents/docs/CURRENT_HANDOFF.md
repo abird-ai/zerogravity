@@ -2,9 +2,11 @@
 
 Updated: 18 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Shared engine and product/service foundations
-are accepted in scope. [Qwen3.5 CPU prefill](#qwen35-cpu-gguf) remains
-about 2× slower than same-file llama.cpp at ~2K, despite a verified
-final-FFN crop. [Qwen4 Q8 state-only prefill](#qwen4-35b-a3b-text) is
+are accepted in scope. [Qwen3.5 CPU prefill](#qwen35-cpu-gguf) keeps
+bit-exact fused GDN state passes; packed K projections still dominate.
+At ~2K the same-file Haswell-only control took 6.31 s; quieter Rust
+runs took 21–22 s.
+[Qwen4 Q8 state-only prefill](#qwen4-35b-a3b-text) is
 qualified on X2 CPU; public routes remain off.
 [Genuine scaled GGUF](#scaled-gguf) remains source-dependent.
 The [private ordered verifier](../plans/serving-and-speculation/TODO.md#exact-speculative-baseline)
@@ -169,10 +171,14 @@ the old checkpoint narratives here.
   from eight rows. The final FFN and decode use vector reductions.
 - `e81a790e` [computes only the requested final FFN row](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-final-ffn-crop--18-dec).
   Real 0.8B/2B replay matched full logits and state. Q4_K_M prefill was
-  neutral at 989 IDs and 0.9–1.8% faster at 2,047 IDs. Same-file llama.cpp
-  took 11.02 s at 2,047 vs 21.49–21.56 s in Rust. Next: profile this gap
-  and qualify the strongest shared CPU improvement without changing GGML
-  microbatch arithmetic or state ownership.
+  neutral at 989 IDs and 0.9–1.8% faster at 2,047 IDs.
+- [CPU profile and recurrent fusion](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-state-passes--18-dec):
+  two passes per aligned GDN column, with exact full logits and state
+  replay. Recent 2K comparison: 21.78 → 21.28 s, with mixed earlier wall
+  times. The installed llama.cpp CLI uses OpenBLAS; Haswell alone ran
+  faster with exact terminal logits. Next: screen GGML's eight-column
+  AVX2 contraction and vector epilogue in the existing bounded projection
+  before widening tiles or changing traversal.
 - [Further Haswell controls](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#ggml-projection-corrections):
   use full output width for dense F32/F16, vector arithmetic for
   routed floats, and per-expert eight-row thresholds for all tiled K/IQ
