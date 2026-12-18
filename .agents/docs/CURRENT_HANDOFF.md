@@ -1,11 +1,11 @@
 # ZeroGravity — current handoff
 
-Updated: 18 December 2026 (Singapore). **Stage 3a — native quantized
+Updated: 19 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Shared engine and product/service foundations
-are accepted in scope. [Qwen3.5 CPU prefill](#qwen35-cpu-gguf) uses
-bit-exact fused GDN and eight-column Q4_K/Q5_K with contiguous slab
-metadata. Cached Q4_K_M prefill took 8–9% less time near 1K and 4–14%
-less near 2K. The same-file Haswell-only control remains faster.
+are accepted in scope. [Qwen3.5 CPU prefill](#qwen35-cpu-gguf) shares
+value-cache reads across sibling heads without changing arithmetic.
+An L5 Q4_K_M comparison took 14% less time at 2K and 22% less at 8K.
+The earlier same-file Haswell-only control remains faster at Standard.
 [Qwen4 Q8 state-only prefill](#qwen4-35b-a3b-text) is
 qualified on X2 CPU; public routes remain off.
 [Genuine scaled GGUF](#scaled-gguf) remains source-dependent.
@@ -186,6 +186,11 @@ the old checkpoint narratives here.
   still behind the 6.31 s Haswell-only control. No wider tile or repack.
   Do not make closing the remaining performance gap a prerequisite for
   independent source/context qualification.
+- [CPU paired value attention](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-paired-value-attention--19-dec):
+  ordered AVX2/FMA for dense groups at 512+ visible tokens. L5 0.8B
+  Q4_K_M prefill: 20.83 → 17.92 s at 2,053 IDs and 373.15 → 289.42 s at
+  8,188. Terminal and first-decode logits and state fingerprints matched.
+  Repeated QK/PV slab validation is the next measured 8K hot spot.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -756,9 +761,9 @@ worktrees, index, job ownership and available RAM/disk. Serialize
 full-model runs on X2. Any separately authorized AMD run needs a
 fresh VRAM/KFD baseline and verified release, not an old idle sample.
 
-The final-FFN crop `e81a790e` passed all 13 private-network workspace
-phases on 18 Dec; GPU checks were compile-only. Real GGUF checks ran on
-L5 CPU. No owned qualification worker remains.
+The paired CPU attention checkpoint passed all 13 private-network
+workspace phases on 19 Dec. Real GGUF checks ran on L5 CPU; GPU checks
+were compile-only. No owned qualification worker remains.
 At handoff, `origin/main` had four remote-only commits and could not be
 fast-forwarded from local `main`. Recheck live ancestry. Preserve pending
 user edits; reconcile and publish only with explicit authorization.
@@ -780,11 +785,11 @@ unchanged model/GPU qualification.
 Use this prompt; there is no separate dated next-agent document:
 
 > Continue Stage 3a on L5 `main`. Read `AGENTS.md`, this handoff and the
-> [live queue](../plans/TODO.md). Profile the cached Qwen3.5 Q4_K_M CPU
-> prefill gap at ~2K against same-file llama.cpp. Qualify one simple shared
-> improvement with exact logits and state replay, reuse existing tests, and
-> sign the checkpoint. No new weights, GPU runs, route changes, push or
-> subagents. Continue the next ready item without waiting for approval.
+> [live queue](../plans/TODO.md). Check whether owned immutable KV can
+> avoid repeated QK/PV input scans at 8K without weakening validation
+> at external boundaries. Reuse cached Qwen3.5 Q4_K_M and existing
+> replay checks. Sign verified work. No new weights, GPU runs, route
+> changes, push or subagents. Continue ready work without waiting.
 
 Use the live foundation checklist for the stop decision. If the native
 `/loop` is active, continue it rather than scheduling a duplicate. On

@@ -67,6 +67,14 @@ recurrence and device holds remain in force.
   scales and sums. L5 prefill took 8–9% less time near 1K and 4–14%
   less near 2K. Four-column Q6_K and tails unchanged. Larger tiling and
   the remaining same-file Haswell gap are performance follow-ups.
+- [x] [CPU paired value attention](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-paired-value-attention--19-dec).
+  Reuse each value load across sibling heads without changing FMA order.
+  On real 0.8B Q4_K_M prompts, prefill took 14% less time at 2K and 22%
+  less at 8K; final and first-decode logits and state fingerprints matched.
+- [ ] **Immutable CPU KV validation.** Repeated QK/PV scans of retained
+  slabs accounted for ~25% of sampled user cycles on the 8K baseline.
+  Check whether the owner can prove finiteness and shape at append/import
+  without weakening raw-row or external completion validation.
 - [x] [8K CPU GGUF and cancellation](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#8k-cpu-gguf-and-cancellation--16-dec).
   Unsloth 0.8B Q4_K_M and Q8_0 matched Haswell on an 8,188-ID prompt
   through all 391 decisions. Host prefill fences cancelled slices before

@@ -1717,11 +1717,6 @@ fn mixed_encoder_and_generation_share_fifo_slots_and_rounds() {
     assert_eq!(result.input_tokens(), 3);
     assert_eq!(done(&text_reply), "AB");
     drop((batch, text_reply));
-    let counters = router.scheduler_snapshot().counters;
-    assert_eq!(counters.embedding_requests, 1);
-    assert_eq!(counters.embedding_input_tokens, 3);
-    assert_eq!(counters.output_tokens, 2);
-    assert_eq!(counters.peak, 2);
     let id = snapshots[0].registration_id;
     router
         .begin_unload_registration("embed", id)
@@ -1741,6 +1736,12 @@ fn mixed_encoder_and_generation_share_fifo_slots_and_rounds() {
     assert!(router.begin_unload_registration("embed", id).is_err());
     assert_eq!(done(&router.request(request("b")).unwrap()), "AB");
     router.shutdown().unwrap();
+    // Done can reach the receiver before the worker updates the counters.
+    let counters = router.scheduler_snapshot().counters;
+    assert_eq!(counters.embedding_requests, 1);
+    assert_eq!(counters.embedding_input_tokens, 3);
+    assert_eq!(counters.output_tokens, 4);
+    assert_eq!(counters.peak, 2);
     drop((router, encoder, text));
     assert!(host.serving_bytes() > baseline);
     drop(result);

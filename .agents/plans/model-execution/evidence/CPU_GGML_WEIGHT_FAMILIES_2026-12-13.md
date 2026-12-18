@@ -668,6 +668,31 @@ comparison. Exact prompt IDs, greedy decisions and every FP32 logit.
   `scripts/check.sh` phases passed, including the Qwen4 expert-tail test.
   No physical GPU run.
 
+## CPU paired value attention — 19 Dec
+
+- Shared AVX2/FMA reads each 64-channel value tile once for two query
+  heads in the same KV group. Independent eight-lane accumulators keep
+  token order, FMA, padding and reduction unchanged. Select for dense
+  matrix/tiled attention from 512 visible tokens, widths divisible by 64
+  and even groups. Sparse, vector and other geometries use single-head
+  reduction. No KV representation or heap allocation change.
+- L5, cached Unsloth Qwen3.5 0.8B Q4_K_M, same four CPUs, four Rayon
+  threads and 128-token publication slices. One profiled sample per
+  build and workload, baseline `2b5fcd0d` first at 2K then 8K, candidate
+  in reverse order. Prefill to first logits took **20.83 → 17.92 s** at
+  2,053 IDs and **373.15 → 289.42 s** at 8,188. Sampled user-cycle estimates
+  fell **9% / 19%** overall and **41% / 37%** in the value kernels.
+  Baseline PV grew from 12% of sampled cycles at 2K to 35% at 8K; QK/PV
+  validation accounted for another 25% at 8K. Shared-host observations,
+  not endpoint, sustained decode, 16K speed or new llama.cpp comparisons.
+- Terminal and first-decode logits matched bitwise (496,640 FP32 words
+  per context), with the same greedy ID and post-decode state fingerprint.
+  The focused grouped case matched scalar bits across padded lanes.
+- All 13 isolated `scripts/check.sh` phases passed after moving the
+  existing mixed-scheduler counter assertion after its worker join.
+  Its first run sampled the counter before the worker updated it.
+  No checkpoint/state-layout or routing change; GPU checks compile-only.
+
 ## 8K CPU GGUF and cancellation — 16 Dec
 
 The direct and planned host adapters pass the worker's request flag to

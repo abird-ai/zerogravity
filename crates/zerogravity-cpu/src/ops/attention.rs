@@ -176,7 +176,14 @@ fn attention_value<const LANES: usize>(
             // SAFETY: checked AVX2, FMA and the thread's FP controls.
             // Read more of each slab per visit, keeping the sums in L1.
             return unsafe {
-                if r.head_width >= 64 && r.head_width % 64 < 16 {
+                if LANES == 8
+                    && positions.is_none()
+                    && r.values.len() >= 512
+                    && r.head_width.is_multiple_of(64)
+                    && (r.query_heads / r.kv_heads).is_multiple_of(2)
+                {
+                    values_paired_avx2(r)
+                } else if r.head_width >= 64 && r.head_width % 64 < 16 {
                     values_avx2::<64, LANES>(r, positions)
                 } else {
                     values_avx2::<16, LANES>(r, positions)
@@ -198,24 +205,62 @@ fn values_avx2<const C: usize, const LANES: usize>(
     region: AttentionValueRegion<'_, impl AsRef<[f32]>>,
     positions: Option<&[usize]>,
 ) -> Vec<f32> {
-    use std::arch::x86_64::*;
     values::<C, LANES>(region, positions, |sums, row, probability| {
-        let weight = _mm256_set1_ps(probability);
-        for (sum, x) in sums
-            .as_chunks_mut::<8>()
-            .0
-            .iter_mut()
-            .zip(row.as_chunks::<8>().0)
-        {
-            // SAFETY: both chunks contain 8 words; loads/stores are unaligned.
-            unsafe {
-                let dst = sum.as_mut_ptr();
-                let x = _mm256_loadu_ps(x.as_ptr());
-                let y = _mm256_fmadd_ps(x, weight, _mm256_loadu_ps(dst));
-                _mm256_storeu_ps(dst, y);
+        accumulate_avx2([sums], row, [probability]);
+    })
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn accumulate_avx2<const C: usize, const HEADS: usize>(
+    mut sums: [&mut [f32; C]; HEADS],
+    row: &[f32; C],
+    probabilities: [f32; HEADS],
+) {
+    use std::arch::x86_64::*;
+    let weights = probabilities.map(|p| _mm256_set1_ps(p));
+    for (i, x) in row.as_chunks::<8>().0.iter().enumerate() {
+        // SAFETY: each tile and each accumulator has C contiguous words.
+        unsafe {
+            let x = _mm256_loadu_ps(x.as_ptr());
+            for (sum, weight) in sums.iter_mut().zip(weights) {
+                let dst = sum.as_mut_ptr().add(i * 8);
+                _mm256_storeu_ps(dst, _mm256_fmadd_ps(x, weight, _mm256_loadu_ps(dst)));
             }
         }
-    })
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn values_paired_avx2(r: AttentionValueRegion<'_, impl AsRef<[f32]>>) -> Vec<f32> {
+    let width = r.head_width;
+    let group = r.query_heads / r.kv_heads;
+    let tokens = r.values.len();
+    let mut output = vec![0.0; r.query_heads * width];
+    let weights = r.probabilities.chunks_exact(2 * tokens);
+    // Pair sibling query heads. Share each value vector, not its FMA lane.
+    for (pair, (out, weights)) in output.chunks_exact_mut(2 * width).zip(weights).enumerate() {
+        let base = (2 * pair / group) * width;
+        let (left, right) = out.split_at_mut(width);
+        let (a, b) = weights.split_at(tokens);
+        for (tile, (left, right)) in left
+            .as_chunks_mut::<64>()
+            .0
+            .iter_mut()
+            .zip(right.as_chunks_mut::<64>().0)
+            .enumerate()
+        {
+            [*left, *right] = value_tile::<64, 8, 2>(
+                r,
+                None,
+                [a, b],
+                base + tile * 64,
+                |sums, row, probabilities| accumulate_avx2(sums, row, probabilities),
+            );
+        }
+    }
+    output
 }
 
 #[inline(always)]
@@ -235,40 +280,60 @@ fn values<const C: usize, const LANES: usize>(
         let mut start = (h / group) * r.head_width;
         let (tiles, tail) = out.as_chunks_mut::<C>();
         for tile in tiles {
-            *tile = value_tile::<C, LANES>(r, positions, probabilities, start, &update);
+            [*tile] = value_tile::<C, LANES, 1>(
+                r,
+                positions,
+                [probabilities],
+                start,
+                |[sum], row, [p]| update(sum, row, p),
+            );
             start += C;
         }
         for value in tail {
-            *value = value_tile::<1, LANES>(r, positions, probabilities, start, scalar)[0];
+            [[*value]] = value_tile::<1, LANES, 1>(
+                r,
+                positions,
+                [probabilities],
+                start,
+                |[sum], row, [p]| scalar(sum, row, p),
+            );
             start += 1;
         }
     }
     output
 }
 
-// Vectorize across contiguous channels, not across the token reduction.
+// Independent output heads and channels, with the same token reduction.
 #[inline(always)]
-fn value_tile<const C: usize, const LANES: usize>(
+fn value_tile<const C: usize, const LANES: usize, const HEADS: usize>(
     r: AttentionValueRegion<'_, impl AsRef<[f32]>>,
     positions: Option<&[usize]>,
-    probabilities: &[f32],
+    probabilities: [&[f32]; HEADS],
     start: usize,
-    update: impl Fn(&mut [f32; C], &[f32; C], f32),
-) -> [f32; C] {
-    let mut sums = [[0.0; C]; LANES];
-    for (p, (slab, &probability)) in r.values.iter().zip(probabilities).enumerate() {
+    update: impl Fn([&mut [f32; C]; HEADS], &[f32; C], [f32; HEADS]),
+) -> [[f32; C]; HEADS] {
+    let mut sums = [[[0.0; C]; LANES]; HEADS];
+    for (p, slab) in r.values.iter().enumerate() {
         let row = slab.as_ref()[start..]
             .first_chunk::<C>()
             .expect("validated KV slab");
         let lane = positions.map_or(p, |indices| indices[p]) % LANES;
-        update(&mut sums[lane], row, probability);
+        update(
+            sums.each_mut().map(|h| &mut h[lane]),
+            row,
+            probabilities.map(|h| h[p]),
+        );
     }
     // Canonical +0 × +0 changes a -0 accumulator. One round suffices.
     let end = positions.map_or(r.values.len(), |p| p[p.len() - 1] + 1);
     for p in end..r.padded_tokens.min(end.saturating_add(LANES)) {
-        update(&mut sums[p % LANES], &[0.0; C], 0.0);
+        update(
+            sums.each_mut().map(|h| &mut h[p % LANES]),
+            &[0.0; C],
+            [0.0; HEADS],
+        );
     }
-    source_f32::reduce(&mut sums)
+    sums.each_mut().map(source_f32::reduce)
 }
 
 #[cfg(test)]
@@ -340,7 +405,7 @@ mod tests {
     fn grouped_attention_matches_scalar_across_block_and_padding_tails() {
         // Two KV heads, two queries each. Include a scalar channel after 256.
         const WIDTH: usize = 257;
-        let slabs: Vec<Arc<[f32]>> = (0..257)
+        let slabs: Vec<Arc<[f32]>> = (0..513)
             .map(|t| {
                 let mut row: Vec<_> = (0..2 * WIDTH)
                     .map(|j| ((t * 37 + j * 13) % 199) as f32 / 97. - 1.)
@@ -368,7 +433,7 @@ mod tests {
                 assert_eq!(qk.dots[h * slabs.len() + t].to_bits(), expected.to_bits());
             }
         }
-        for (tokens, padded) in [(32, 32), (32, 256), (257, 288)] {
+        for (tokens, padded) in [(32, 32), (32, 256), (257, 288), (513, 544)] {
             let probabilities: Vec<_> = (0..4 * tokens)
                 .map(|i| (1 + i % 11) as f32 / (tokens * 6) as f32)
                 .collect();
@@ -392,6 +457,28 @@ mod tests {
             );
             let matrix = crate::ops::GgmlBatch::Matrix.attention_value(r).unwrap();
             assert_eq!(matrix, values::<1, 8>(r, None, scalar));
+            if tokens == 513 {
+                // Two sibling query heads share a slab on the dense path.
+                let rows: Vec<_> = slabs.iter().map(|row| &row[..2 * 256]).collect();
+                let pair = AttentionValueRegion {
+                    source_identity: r.source_identity,
+                    operation: r.operation,
+                    probabilities: r.probabilities,
+                    values: &rows,
+                    head_width: 256,
+                    query_heads: r.query_heads,
+                    kv_heads: r.kv_heads,
+                    padded_tokens: r.padded_tokens,
+                };
+                let paired = crate::ops::GgmlBatch::Matrix.attention_value(pair).unwrap();
+                let scalar = values::<1, 8>(pair, None, scalar);
+                assert!(
+                    paired
+                        .iter()
+                        .map(|x| x.to_bits())
+                        .eq(scalar.iter().map(|x| x.to_bits()))
+                );
+            }
             assert_ne!(matrix, actual);
             if tokens == 32 {
                 assert_eq!(
