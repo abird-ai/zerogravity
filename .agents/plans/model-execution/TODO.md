@@ -60,12 +60,13 @@ recurrence and device holds remain in force.
   2K profile confirmed less recurrent work; K projections still dominate.
 - [x] [CPU eight-column K contraction](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-eight-column-k-prefill--18-dec).
   Exact at 2K; 12.1% fewer user instructions but flat cycles and mixed
-  wall time. Keep the shared primitive dormant and the production
-  four-column path and row tails unchanged. Haswell-only remains faster.
-- [ ] **CPU packed K throughput.** Localize the remaining execution or
-  load bottleneck before widening scratch. Consider GGML's slab-local
-  activation metadata in the bounded tile; retain the logical batch
-  arithmetic and check real Everyday/Standard requests.
+  wall time. The original selector was rejected. Q6_K retains the
+  reusable eight-column primitive without a production selector.
+- [x] [CPU affine K slab metadata](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-affine-k-slab-metadata--18-dec).
+  Select the eight-column Q4_K/Q5_K epilogue with contiguous Q8_K
+  scales and sums. L5 prefill took 8–9% less time near 1K and 4–14%
+  less near 2K. Four-column Q6_K and tails unchanged. Larger tiling and
+  the remaining same-file Haswell gap are performance follow-ups.
 - [x] [8K CPU GGUF and cancellation](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#8k-cpu-gguf-and-cancellation--16-dec).
   Unsloth 0.8B Q4_K_M and Q8_0 matched Haswell on an 8,188-ID prompt
   through all 391 decisions. Host prefill fences cancelled slices before

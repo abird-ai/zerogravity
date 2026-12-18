@@ -2,11 +2,10 @@
 
 Updated: 18 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Shared engine and product/service foundations
-are accepted in scope. [Qwen3.5 CPU prefill](#qwen35-cpu-gguf) keeps
-bit-exact fused GDN and the production four-column K path. The exact
-eight-column contraction retired fewer instructions but did not lower
-cycles or wall time repeatably; retain it without a selector. At ~2K,
-the same-file Haswell-only control took 6.31 s; quieter Rust runs took 21–22 s.
+are accepted in scope. [Qwen3.5 CPU prefill](#qwen35-cpu-gguf) uses
+bit-exact fused GDN and eight-column Q4_K/Q5_K with contiguous slab
+metadata. Cached Q4_K_M prefill took 8–9% less time near 1K and 4–14%
+less near 2K. The same-file Haswell-only control remains faster.
 [Qwen4 Q8 state-only prefill](#qwen4-35b-a3b-text) is
 qualified on X2 CPU; public routes remain off.
 [Genuine scaled GGUF](#scaled-gguf) remains source-dependent.
@@ -179,10 +178,14 @@ the old checkpoint narratives here.
   times. The installed llama.cpp CLI uses OpenBLAS; Haswell alone ran
   faster with exact terminal logits.
 - [Eight-column CPU K contraction](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-eight-column-k-prefill--18-dec):
-  all 2K logits and state replay matched. The candidate retired 12.1%
-  fewer user instructions, with flat user cycles and mixed wall time.
-  Keep it dormant. Localize the remaining execution/load bottleneck;
-  screen slab-local activation metadata only if the profile warrants it.
+  all 2K logits and state replay matched. Without slab metadata the
+  candidate reduced instructions but left cycles flat and wall time mixed.
+- [CPU affine K slab metadata](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-affine-k-slab-metadata--18-dec):
+  select eight columns for tiled Q4_K/Q5_K; Q6_K and tails retain the
+  existing path. Standard prefill took 18.95–19.03 s vs 19.76–22.21 s,
+  still behind the 6.31 s Haswell-only control. No wider tile or repack.
+  Continue independent native source/context qualification; do not make
+  closing the remaining performance gap a prerequisite for it.
 - [Further Haswell controls](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#ggml-projection-corrections):
   use full output width for dense F32/F16, vector arithmetic for
   routed floats, and per-expert eight-row thresholds for all tiled K/IQ

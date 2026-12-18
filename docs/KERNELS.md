@@ -5,10 +5,11 @@
 [Roadmap](../README.md#roadmap)
 
 **[CPU GGUF prefill][cpu-batch].** Projection tiles hold up to 32 prompt
-tokens. On AVX2/FMA/F16C, [four tokens share each unpacked block][cpu-mm]
-for Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q4_K, Q5_K and Q6_K.
-The [eight-token K contraction][cpu-k8] is retained without a production
-selector. Convolution, recurrence and attention still run in causal order.
+tokens. On AVX2/FMA/F16C, [eight tokens share Q4_K/Q5_K blocks][cpu-k8]
+and use contiguous activation scales and sums for the tiled epilogue.
+The [four-token path][cpu-mm] handles narrower groups, Q6_K and
+Q4_0/Q4_1/Q5_0/Q5_1/Q8_0. Final tails use row dots. Convolution,
+recurrence and attention still run in causal order.
 
 The tile size does not determine how products are summed.
 [Qwen3.5][cpu-ggml] and [Qwen4][logical-q4] use logical GGML batches
@@ -126,7 +127,7 @@ partners. Q4_K_M is a file mix, not a dot type.
 | [GGML · dense and routed F32, F16 and BF16 reductions][dots-q4] | — | — | — | ◑† |
 | Independent input rows per projection | ◑ | ◑ | — | [◑][cpu-batch] |
 | [Split GGUF][cpu-batch] · share authenticated windows across [prompt rows][prompt-q4] | — | — | — | ◑† |
-| Tiled GGUF matrix multiplication | [◕ · 16/8 tokens][matrix] | — | — | [◕ · 4 tokens][cpu-mm] |
+| Tiled GGUF matrix multiplication | [◕ · 16/8 tokens][matrix] | — | — | [◕ · 8/4 tokens][cpu-k8] |
 
 Native HIP dot4 covers **16** formats: Q5_0, Q5_1, Q8_0, Q4_K, Q5_K,
 Q6_K, TQ1_0, TQ2_0 and the [seven IQ1/2/3 variants plus MXFP4][grids].
@@ -355,7 +356,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads
 [cpu-batch]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-prompt-batches
 [cpu-mm]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#native-cpu-matrix-prefill
-[cpu-k8]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-eight-column-k-prefill--18-dec
+[cpu-k8]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-affine-k-slab-metadata--18-dec
 [cpu-mv]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-matrix-vector-decode
 [cpu-input]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gguf-input-reuse
 [simd]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md

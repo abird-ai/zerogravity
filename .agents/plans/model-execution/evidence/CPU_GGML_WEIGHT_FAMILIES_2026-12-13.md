@@ -644,6 +644,30 @@ comparison. Exact prompt IDs, greedy decisions and every FP32 logit.
 - Final tree: real 0.8B/2B prefill, replay and plan checks and all 13
   isolated `scripts/check.sh` phases passed. No physical GPU run.
 
+## CPU affine K slab metadata — 18 Dec
+
+- The symbolized Standard profile attributed 51.3% of sampled user cycles
+  to packed K tiles. The affine kernel now collects eight scales and paired
+  subgroup sums per slab. A vector `madd` computes each column's integer
+  offset without per-output gathers or horizontal sums. Only metadata is
+  staged (at most 56 KiB per projection tile); original weight and Q8_K
+  code bytes, FP32 block order and logical GGML batch rules stay unchanged.
+- L5, four physical cores, same cached Q4_K_M, excerpts and 128-ID slices.
+  Opposed-order prefill seconds vs `b58bf382`: **7.396 → 6.796 /
+  7.331 → 6.686** at 989 IDs; **19.761 → 18.946 / 22.205 → 19.028**
+  at 2,047. Process-wide user cycles fell 10–16% at Standard;
+  instructions fell 16.1% despite higher reported L1D misses. This does not
+  close the Haswell-only gap. All four paired eight-decision audits and
+  delivered text matched exactly. At 2,047 IDs, 496,640 full logit words
+  and all 42 domains matched at terminal prefill and after first decode;
+  restore/replay reproduced the decode logit and state bits.
+- Q4_K/Q5_K use the staged eight-column path where the logical arithmetic
+  is tiled. Q6_K, four-column and single-row fallbacks are unchanged. No
+  product route, scratch tile size or persistent repack change.
+- Real 0.8B/2B prefill/replay and symbolic-plan checks and all 13 isolated
+  `scripts/check.sh` phases passed, including the Qwen4 expert-tail test.
+  No physical GPU run.
+
 ## 8K CPU GGUF and cancellation — 16 Dec
 
 The direct and planned host adapters pass the worker's request flag to

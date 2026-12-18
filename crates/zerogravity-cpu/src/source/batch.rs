@@ -186,16 +186,33 @@ impl<'a> PackedBatch<'a> {
         // Select once per window. Any short tail or unsupported activation
         // (including a signed Q8 extreme) retains its ordered row dots.
         #[cfg(target_arch = "x86_64")]
-        let tiles: [_; MAX_ROWS / 4] = {
-            let mut groups = self.packs.chunks_exact(4);
-            std::array::from_fn(|_| {
+        let (wide, narrow, wide_len, tiled) = {
+            use super::{
+                QuantScheme::{Q4K, Q5K},
+                StoredTensorEncoding::Quantized,
+            };
+            let groups = if batch == GgmlBatch::Tiled && matches!(matrix.kind, Quantized(Q4K | Q5K))
+            {
+                self.packs.as_chunks::<8>().0
+            } else {
+                &[]
+            };
+            let mut groups = groups.iter();
+            let wide: [_; MAX_ROWS / 8] = std::array::from_fn(|_| {
+                groups
+                    .next()
+                    .and_then(|p| quantization::eight_dot(matrix.kind, p, batch))
+            });
+            let wide_len = wide.iter().take_while(|d| d.is_some()).count() * 8;
+            let mut groups = self.packs[wide_len..].chunks_exact(4);
+            let narrow: [_; MAX_ROWS / 4] = std::array::from_fn(|_| {
                 groups
                     .next()
                     .and_then(|p| quantization::four_dot(matrix.kind, matrix.rows, p, batch))
-            })
+            });
+            let tiled = wide_len + narrow.iter().take_while(|d| d.is_some()).count() * 4;
+            (wide, narrow, wide_len, tiled)
         };
-        #[cfg(target_arch = "x86_64")]
-        let tiled = tiles.iter().take_while(|d| d.is_some()).count() * 4;
         #[cfg(not(target_arch = "x86_64"))]
         let tiled = 0;
         let singles: Vec<_> = self.inputs[tiled..]
@@ -231,15 +248,9 @@ impl<'a> PackedBatch<'a> {
             for (band, rows) in weights.chunks(stripe * row_bytes).enumerate() {
                 let start = band * stripe;
                 #[cfg(target_arch = "x86_64")]
-                for (dot, [a, b, c, d]) in tiles
-                    .iter()
-                    .map_while(Option::as_ref)
-                    .zip(cols.as_chunks_mut::<4>().0)
                 {
-                    for (i, row) in rows.chunks_exact(row_bytes).enumerate() {
-                        let r = start + i;
-                        [a[r], b[r], c[r], d[r]] = dot(row);
-                    }
+                    project_tiles(&wide, &mut cols[..wide_len], rows, row_bytes, start);
+                    project_tiles(&narrow, &mut cols[wide_len..tiled], rows, row_bytes, start);
                 }
                 for (dot, col) in singles.iter().zip(&mut cols[tiled..]) {
                     for (out, row) in col[start..].iter_mut().zip(rows.chunks_exact(row_bytes)) {
@@ -251,5 +262,26 @@ impl<'a> PackedBatch<'a> {
         output.chunks_mut(self.stride).try_for_each(|col| {
             finish_projection(matrix.tensor_name, scale, &mut col[..matrix.rows])
         })
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn project_tiles<const N: usize>(
+    tiles: &[Option<impl Fn(&[u8]) -> [f32; N]>],
+    columns: &mut [&mut [f32]],
+    rows: &[u8],
+    row_bytes: usize,
+    start: usize,
+) {
+    for (dot, cols) in tiles
+        .iter()
+        .map_while(Option::as_ref)
+        .zip(columns.as_chunks_mut::<N>().0)
+    {
+        for (i, row) in rows.chunks_exact(row_bytes).enumerate() {
+            for (col, value) in cols.iter_mut().zip(dot(row)) {
+                col[start + i] = value;
+            }
+        }
     }
 }

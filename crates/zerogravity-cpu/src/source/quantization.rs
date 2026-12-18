@@ -31,7 +31,7 @@ SOFTWARE.
 #[cfg(target_arch = "x86_64")]
 mod avx2;
 #[cfg(target_arch = "x86_64")]
-pub(super) use avx2::four_dot;
+pub(super) use avx2::{eight_dot, four_dot};
 
 mod float;
 use super::dot_row;

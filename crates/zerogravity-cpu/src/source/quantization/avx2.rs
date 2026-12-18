@@ -224,13 +224,61 @@ pub(in crate::source) fn four_dot<'a>(
     })
 }
 
-// GGML's eight-column integer contraction and vector epilogue, over
-// original weight blocks. Only tiled projections sum each block first.
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "no qualified production selector")
-)]
-pub(super) fn eight_dot<'a>(
+// Only epilogue metadata, once per activation slab, not per weight row.
+// Four vectors of paired 32-code sums let madd compute one offset per column.
+// 224 bytes per 2,048 input elements on x86-64; <=56 KiB per projection tile.
+struct AffineSlab8<'a> {
+    columns: [&'a Q8KBlock; 8],
+    scales: [f32; 8],
+    pairs: [[i16; 16]; 4],
+}
+
+impl<'a> AffineSlab8<'a> {
+    fn pack(columns: [&'a [Q8KBlock]; 8]) -> Vec<Self> {
+        (0..columns[0].len())
+            .map(|b| {
+                let columns = columns.map(|col| &col[b]);
+                let pairs = std::array::from_fn(|p| {
+                    std::array::from_fn(|i| {
+                        let sums = &columns[i / 2].sums;
+                        let g = p * 4 + (i % 2) * 2;
+                        sums[g] + sums[g + 1]
+                    })
+                });
+                Self {
+                    columns,
+                    scales: columns.map(|col| col.d),
+                    pairs,
+                }
+            })
+            .collect()
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    #[inline]
+    fn accumulate(&self, d: f32, dm: f32, mins: [u8; 8], dot: &[__m256i], acc: __m256) -> __m256 {
+        let offsets = self.pairs.iter().zip(mins.as_chunks::<2>().0).fold(
+            _mm256_setzero_si256(),
+            |offsets, (sums, &[a, b])| {
+                let m = _mm256_set1_epi32(i32::from_le_bytes([a, 0, b, 0]));
+                // SAFETY: one complete vector of contiguous i16 sums.
+                let sums = unsafe { _mm256_loadu_si256(sums.as_ptr().cast()) };
+                _mm256_add_epi32(offsets, _mm256_madd_epi16(sums, m))
+            },
+        );
+        let block = _mm256_fnmadd_ps(
+            _mm256_set1_ps(dm),
+            _mm256_cvtepi32_ps(offsets),
+            scale_k8(d, dot),
+        );
+        // SAFETY: eight contiguous scales, unaligned.
+        let scales = unsafe { _mm256_loadu_ps(self.scales.as_ptr()) };
+        _mm256_fmadd_ps(scales, block, acc)
+    }
+}
+
+// GGML's eight-column integer contraction over original weight blocks.
+pub(in crate::source) fn eight_dot<'a>(
     kind: StoredTensorEncoding,
     packs: &'a [QuantizedActivation; 8],
     batch: GgmlBatch,
@@ -243,8 +291,13 @@ pub(super) fn eight_dot<'a>(
         _ => None,
     });
     let columns = [a?, b?, c?, d?, e?, f?, g?, h?];
+    let slabs = if kind == Quantized(Q6K) {
+        Vec::new()
+    } else {
+        AffineSlab8::pack(columns)
+    };
     // SAFETY: checked AVX2, FMA and F16C; each column has validated geometry.
-    Some(move |row: &[u8]| unsafe { k_columns::<8, true>(kind, row, columns) })
+    Some(move |row: &[u8]| unsafe { k_columns::<8, true>(kind, row, columns, &slabs) })
 }
 
 #[target_feature(enable = "avx2,fma,f16c")]
@@ -273,9 +326,9 @@ fn k_tile<const N: usize>(
     tiled: bool,
 ) -> [f32; N] {
     if tiled {
-        k_columns::<N, true>(kind, row, xs)
+        k_columns::<N, true>(kind, row, xs, &[])
     } else {
-        k_columns::<N, false>(kind, row, xs)
+        k_columns::<N, false>(kind, row, xs, &[])
     }
 }
 
@@ -284,14 +337,19 @@ fn k_columns<const N: usize, const TILED: bool>(
     kind: StoredTensorEncoding,
     row: &[u8],
     xs: [&[Q8KBlock]; N],
+    slabs: &[AffineSlab8<'_>],
 ) -> [f32; N] {
     match kind {
-        Quantized(Q4K) => {
-            affine_k::<N, TILED>(row.as_chunks::<144>().0.iter().map(AffineKBlock::q4), xs)
-        }
-        Quantized(Q5K) => {
-            affine_k::<N, TILED>(row.as_chunks::<176>().0.iter().map(AffineKBlock::q5), xs)
-        }
+        Quantized(Q4K) => affine_k::<N, TILED>(
+            row.as_chunks::<144>().0.iter().map(AffineKBlock::q4),
+            xs,
+            slabs,
+        ),
+        Quantized(Q5K) => affine_k::<N, TILED>(
+            row.as_chunks::<176>().0.iter().map(AffineKBlock::q5),
+            xs,
+            slabs,
+        ),
         Quantized(Q6K) => q6_k::<N, TILED>(row, xs),
         _ => unreachable!("validated K-block columns"),
     }
@@ -777,6 +835,7 @@ fn low_k<'a>(
 fn affine_k<'a, const N: usize, const TILED: bool>(
     weights: impl Iterator<Item = AffineKBlock<'a>>,
     blocks: [&[Q8KBlock]; N],
+    slabs: &[AffineSlab8<'_>],
 ) -> [f32; N] {
     let mut lanes = [_mm256_setzero_ps(); N];
     let mut mins = [_mm_setzero_ps(); N];
@@ -784,7 +843,16 @@ fn affine_k<'a, const N: usize, const TILED: bool>(
     let mut tile = _mm256_setzero_ps();
     let mask = _mm256_set1_epi8(15);
     for (b, w) in weights.enumerate() {
-        let inputs = blocks.map(|column| &column[b]);
+        let slab = if TILED && N == 8 {
+            Some(&slabs[b])
+        } else {
+            None
+        };
+        let inputs = if let Some(slab) = slab {
+            std::array::from_fn(|j| slab.columns[j])
+        } else {
+            blocks.map(|column| &column[b])
+        };
         let mut dot = [_mm256_setzero_si256(); N];
         let mut high = w.high.map_or(_mm256_setzero_si256(), |h| load(h));
         let scales = _mm256_set1_epi64x(i64::from_le_bytes(w.scales));
@@ -810,24 +878,16 @@ fn affine_k<'a, const N: usize, const TILED: bool>(
         let bases = _mm_cvtph_ps(_mm_cvtsi32_si128(i32::from_le_bytes(w.bases)));
         let d = _mm_cvtss_f32(bases);
         let dm = _mm_cvtss_f32(_mm_shuffle_ps::<0x55>(bases, bases));
+        if let Some(slab) = slab {
+            tile = slab.accumulate(d, dm, w.mins, &dot, tile);
+            continue;
+        }
         let m = _mm_cvtepu8_epi16(_mm_cvtsi64_si128(i64::from_le_bytes(w.mins)));
         let correction = |a: &Q8KBlock| {
             let s = sums(a);
             let pair = _mm_hadd_epi16(_mm256_castsi256_si128(s), _mm256_extracti128_si256::<1>(s));
             _mm_madd_epi16(pair, m)
         };
-        if TILED && N == 8 {
-            let scaled = scale_k8(d, &dot);
-            let offsets = |j| correction(inputs[j]);
-            let four = |a, b, c, d| _mm_hadd_epi32(_mm_hadd_epi32(a, b), _mm_hadd_epi32(c, d));
-            let offsets = _mm256_set_m128i(
-                four(offsets(4), offsets(5), offsets(6), offsets(7)),
-                four(offsets(0), offsets(1), offsets(2), offsets(3)),
-            );
-            let block = _mm256_fnmadd_ps(_mm256_set1_ps(dm), _mm256_cvtepi32_ps(offsets), scaled);
-            tile = _mm256_fmadd_ps(scales_k8(&inputs), block, tile);
-            continue;
-        }
         for j in 0..N {
             let a = inputs[j];
             let correction = correction(a);
