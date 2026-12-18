@@ -3,6 +3,8 @@
 //! execution. Physical backends specialize values and kernels; the common
 //! session authority remains the sole logical root publisher.
 
+#[cfg(any(feature = "cpu", feature = "diagnostic-cpu-checkpoint"))]
+use crate::accelerator::KvSlabs;
 #[cfg(feature = "cpu")]
 use crate::accelerator::{
     AttentionQkCompleted, AttentionQkExecution, AttentionQkRegion, AttentionSoftmaxCompleted,
@@ -24,7 +26,9 @@ pub use zerogravity_artifacts::artifact;
 ))]
 use zerogravity_cpu::ops::source_rms_inverse;
 #[cfg(feature = "cpu")]
-use zerogravity_cpu::ops::{GgmlBatch, gdn_conv_step, ggml_source_silu_in_place};
+use zerogravity_cpu::ops::{
+    GgmlBatch, gdn_conv_step, ggml_source_silu_in_place, source_attention_qk_retained,
+};
 #[cfg(feature = "cpu")]
 pub use zerogravity_cpu::ops::{
     source_attention_qk, source_attention_softmax, source_attention_value,
@@ -117,8 +121,8 @@ enum LayerState {
     Full {
         // Append-only immutable token slabs; cloning a prepared root copies
         // small Arc handles, NOT historical KV matrix bytes.
-        keys: Vec<Arc<[f32]>>,
-        values: Vec<Arc<[f32]>>,
+        keys: KvSlabs,
+        values: KvSlabs,
     },
 }
 
@@ -176,7 +180,7 @@ fn state_domain_values(
             LayerState::Full { keys, values } => result.push((
                 StateSlot::Kv(KvDomain(layer)),
                 keys.iter()
-                    .chain(values)
+                    .chain(values.iter())
                     .flat_map(|row| row.iter().copied())
                     .collect(),
             )),
@@ -202,7 +206,7 @@ fn state_fingerprint(position: usize, layers: &[LayerState]) -> u64 {
             }
             LayerState::Full { keys, values } => {
                 mix(&mut h, 0xfafa);
-                for row in keys.iter().chain(values) {
+                for row in keys.iter().chain(values.iter()) {
                     for &x in row.iter() {
                         mix(&mut h, u64::from(x.to_bits()));
                     }
@@ -220,7 +224,7 @@ fn state_bytes(layers: &[LayerState]) -> usize {
         .map(|layer| match layer {
             LayerState::Delta { conv, state } => (conv.len() + state.len()) * 4,
             LayerState::Full { keys, values } => {
-                keys.iter().chain(values).map(|v| v.len() * 4).sum()
+                keys.iter().chain(values.iter()).map(|v| v.len() * 4).sum()
             }
         })
         .sum()
@@ -789,10 +793,8 @@ impl LoadedQwenModel {
                 (LayerState::Full { keys, values }, LayerKind::FullAttention) => {
                     if keys.len() != position
                         || values.len() != position
-                        || !keys
-                            .iter()
-                            .chain(values)
-                            .all(|v| v.len() == kv && all_finite_f32(v))
+                        || (position != 0
+                            && (keys.width() != Some(kv) || values.width() != Some(kv)))
                     {
                         return Err(Error::State(format!("invalid attention KV domain {i}")));
                     }
@@ -1004,6 +1006,7 @@ impl QwenDenseCpu {
     fn attention_value_region(
         &self,
         r: AttentionValueRegion<'_>,
+        values: &KvSlabs,
         batch: GgmlBatch,
     ) -> Result<Vec<f32>> {
         if batch.is_vector()
@@ -1015,7 +1018,7 @@ impl QwenDenseCpu {
                 return Ok(values);
             }
         }
-        batch.attention_value(r)
+        batch.attention_value_retained(r, values)
     }
 
     fn attention_softmax_region(
@@ -1032,7 +1035,11 @@ impl QwenDenseCpu {
         source_attention_softmax(r)
     }
 
-    fn attention_qk_region(&self, region: AttentionQkRegion<'_>) -> Result<AttentionQkCompleted> {
+    fn attention_qk_region(
+        &self,
+        region: AttentionQkRegion<'_>,
+        keys: &KvSlabs,
+    ) -> Result<AttentionQkCompleted> {
         if let Some(kernel) = &self.kernel {
             region.validate()?;
             if let AttentionQkExecution::Completed(ready) = kernel.try_attention_qk(region)? {
@@ -1040,7 +1047,7 @@ impl QwenDenseCpu {
                 return Ok(ready);
             }
         }
-        source_attention_qk(region)
+        source_attention_qk_retained(region, keys)
     }
 
     fn rope_kv_region(&self, region: RopeKvRegion<'_>) -> Result<RopeKvCompleted> {
@@ -1816,8 +1823,16 @@ mod tests {
                     state: Arc::new(vec![2.0, -3.0]),
                 },
                 LayerState::Full {
-                    keys: vec![Arc::from(vec![4.0, 5.0]), Arc::from(vec![6.0, 7.0])],
-                    values: vec![Arc::from(vec![8.0, 9.0]), Arc::from(vec![10.0, -0.0])],
+                    keys: KvSlabs::try_from_rows(vec![
+                        Arc::from([4.0, 5.0]),
+                        Arc::from([6.0, 7.0]),
+                    ])
+                    .unwrap(),
+                    values: KvSlabs::try_from_rows(vec![
+                        Arc::from([8.0, 9.0]),
+                        Arc::from([10.0, -0.0]),
+                    ])
+                    .unwrap(),
                 },
             ],
             position: 2,
@@ -2253,8 +2268,10 @@ mod tests {
         // this tests the actual immutable storage mechanism with a small
         // source-independent slice, not full-model long-context correctness.
         let original = LayerState::Full {
-            keys: vec![Arc::from(vec![1.0f32; 1024]), Arc::from(vec![2.0f32; 1024])],
-            values: vec![Arc::from(vec![3.0f32; 1024]), Arc::from(vec![4.0f32; 1024])],
+            keys: KvSlabs::try_from_rows(vec![Arc::from([1.0; 1024]), Arc::from([2.0; 1024])])
+                .unwrap(),
+            values: KvSlabs::try_from_rows(vec![Arc::from([3.0; 1024]), Arc::from([4.0; 1024])])
+                .unwrap(),
         };
         let mut proposal = original.clone();
         match (&original, &mut proposal) {
@@ -2270,8 +2287,8 @@ mod tests {
             ) => {
                 assert!(Arc::ptr_eq(&a[0], &b[0]));
                 assert!(Arc::ptr_eq(&av[1], &bv[1]));
-                b.push(Arc::from(vec![5.0; 1024]));
-                bv.push(Arc::from(vec![6.0; 1024]));
+                b.append(&[5.0; 1024]).unwrap();
+                bv.append(&[6.0; 1024]).unwrap();
                 assert_eq!(a.len(), 2, "prepared KV append mutated published root");
                 assert_eq!(b.len(), 3);
                 assert_eq!(a[0][0], 1.0);
@@ -2310,8 +2327,8 @@ mod tests {
         let slabs = 32_768usize;
         let first: Arc<[f32]> = Arc::from(vec![1.0f32; 64]);
         let mut original = LayerState::Full {
-            keys: vec![first.clone(); slabs],
-            values: vec![first.clone(); slabs],
+            keys: KvSlabs::try_from_rows(vec![first.clone(); slabs]).unwrap(),
+            values: KvSlabs::try_from_rows(vec![first.clone(); slabs]).unwrap(),
         };
         let mut proposal = original.clone();
         match (&mut original, &mut proposal) {
@@ -2329,8 +2346,8 @@ mod tests {
                 assert!(Arc::ptr_eq(&old[0], &new[0]));
                 assert!(Arc::ptr_eq(&old[slabs - 1], &new[slabs - 1]));
                 assert!(Arc::ptr_eq(&old_v[17], &new_v[17]));
-                new.push(Arc::from(vec![2.0f32; 64]));
-                new_v.push(Arc::from(vec![3.0f32; 64]));
+                new.append(&[2.0; 64]).unwrap();
+                new_v.append(&[3.0; 64]).unwrap();
                 assert_eq!(old.len(), slabs);
                 assert_eq!(new.len(), slabs + 1);
                 assert_eq!(old[slabs - 1][0], 1.0);
@@ -2407,8 +2424,8 @@ impl LoadedQwenModel {
                         state: Arc::new(vec![0.0; *state]),
                     },
                     StateSpec::Full { .. } => LayerState::Full {
-                        keys: vec![],
-                        values: vec![],
+                        keys: KvSlabs::default(),
+                        values: KvSlabs::default(),
                     },
                 })
                 .collect()

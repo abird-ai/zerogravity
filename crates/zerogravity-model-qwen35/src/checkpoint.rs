@@ -175,7 +175,7 @@ fn write_state<W: Write + ?Sized>(w: &mut W, position: usize, layers: &[LayerSta
                     u32::try_from(keys.len())
                         .map_err(|_| Error::Limit("KV sequence too large".into()))?,
                 )?;
-                for (k, v) in keys.iter().zip(values) {
+                for (k, v) in keys.iter().zip(values.iter()) {
                     store_vector(w, k)?;
                     store_vector(w, v)?;
                 }
@@ -269,10 +269,12 @@ fn layers_from_domains(
             StateSpec::Full { .. } => {
                 let words = by_slot[&StateSlot::Kv(KvDomain(i))];
                 let (keys, values) = words.split_at(kv_words / 2);
-                let rows = |data: &[f32]| data.chunks_exact(kv_width).map(Arc::from).collect();
+                let rows = |data: &[f32]| {
+                    KvSlabs::try_from_rows(data.chunks_exact(kv_width).map(Arc::from).collect())
+                };
                 LayerState::Full {
-                    keys: rows(keys),
-                    values: rows(values),
+                    keys: rows(keys)?,
+                    values: rows(values)?,
                 }
             }
         });
@@ -397,7 +399,10 @@ fn read_state<R: Read + ?Sized>(
                     keys.push(Arc::from(load_vector(reader, kv_width)?));
                     values.push(Arc::from(load_vector(reader, kv_width)?));
                 }
-                loaded.push(LayerState::Full { keys, values });
+                loaded.push(LayerState::Full {
+                    keys: KvSlabs::try_from_rows(keys)?,
+                    values: KvSlabs::try_from_rows(values)?,
+                });
             }
             _ => {
                 return Err(Error::Malformed(
@@ -514,8 +519,16 @@ mod tests {
                     ]),
                 },
                 LayerState::Full {
-                    keys: vec![Arc::from([4.0, 5.0]), Arc::from([6.0, 7.0])],
-                    values: vec![Arc::from([8.0, 9.0]), Arc::from([10.0, -0.0])],
+                    keys: KvSlabs::try_from_rows(vec![
+                        Arc::from([4.0, 5.0]),
+                        Arc::from([6.0, 7.0]),
+                    ])
+                    .unwrap(),
+                    values: KvSlabs::try_from_rows(vec![
+                        Arc::from([8.0, 9.0]),
+                        Arc::from([10.0, -0.0]),
+                    ])
+                    .unwrap(),
                 },
             ],
             position: 2,

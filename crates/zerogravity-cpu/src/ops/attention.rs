@@ -5,7 +5,7 @@ use crate::{
     Result,
     accelerator::{
         AttentionQkCompleted, AttentionQkRegion, AttentionSoftmaxCompleted, AttentionSoftmaxRegion,
-        AttentionValueRegion,
+        AttentionValueRegion, KvSlabs,
     },
 };
 
@@ -13,14 +13,24 @@ use crate::{
 pub fn source_attention_qk(
     region: AttentionQkRegion<'_, impl AsRef<[f32]>>,
 ) -> Result<AttentionQkCompleted> {
-    region.compute(|r| {
-        #[cfg(target_arch = "x86_64")]
-        if r.head_width >= 32 && source_f32::avx2_available() {
-            // SAFETY: checked AVX2, FMA and this thread's FP controls once.
-            return unsafe { qk_avx2(r) };
-        }
-        qk(r, source_f32::dot)
-    })
+    region.compute(qk_dispatch)
+}
+
+/// Same QK kernel over the exact finite rows retained by the caller.
+pub fn source_attention_qk_retained(
+    region: AttentionQkRegion<'_>,
+    keys: &KvSlabs,
+) -> Result<AttentionQkCompleted> {
+    region.compute_retained(keys, qk_dispatch)
+}
+
+fn qk_dispatch(r: AttentionQkRegion<'_, impl AsRef<[f32]>>) -> AttentionQkCompleted {
+    #[cfg(target_arch = "x86_64")]
+    if r.head_width >= 32 && source_f32::avx2_available() {
+        // SAFETY: checked AVX2, FMA and this thread's FP controls once.
+        return unsafe { qk_avx2(r) };
+    }
+    qk(r, source_f32::dot)
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -137,7 +147,16 @@ impl super::GgmlBatch {
         self,
         region: AttentionValueRegion<'_, impl AsRef<[f32]>>,
     ) -> Result<Vec<f32>> {
-        self.values(region, None)
+        region.compute(|r| self.value_dispatch(r, None))
+    }
+
+    /// Same dense kernel over the exact finite rows retained by the caller.
+    pub fn attention_value_retained(
+        self,
+        region: AttentionValueRegion<'_>,
+        values: &KvSlabs,
+    ) -> Result<Vec<f32>> {
+        region.compute_retained(values, |r| self.value_dispatch(r, None))
     }
 
     /// Preserve dense-mask lanes while borrowing only selected KV slabs.
@@ -151,14 +170,14 @@ impl super::GgmlBatch {
             positions.last().is_some_and(|&p| p < region.padded_tokens),
             "selected KV outside attention extent",
         )?;
-        self.values(region, Some(positions))
+        region.compute(|r| self.value_dispatch(r, Some(positions)))
     }
 
-    fn values(
+    fn value_dispatch(
         self,
         region: AttentionValueRegion<'_, impl AsRef<[f32]>>,
         positions: Option<&[usize]>,
-    ) -> Result<Vec<f32>> {
+    ) -> Vec<f32> {
         match self {
             Self::Reference | Self::Vector => attention_value::<32>(region, positions),
             Self::Matrix | Self::Tiled => attention_value::<8>(region, positions),
@@ -167,31 +186,29 @@ impl super::GgmlBatch {
 }
 
 fn attention_value<const LANES: usize>(
-    region: AttentionValueRegion<'_, impl AsRef<[f32]>>,
+    r: AttentionValueRegion<'_, impl AsRef<[f32]>>,
     positions: Option<&[usize]>,
-) -> Result<Vec<f32>> {
-    region.compute(|r| {
-        #[cfg(target_arch = "x86_64")]
-        if r.head_width >= 16 && source_f32::avx2_available() {
-            // SAFETY: checked AVX2, FMA and the thread's FP controls.
-            // Read more of each slab per visit, keeping the sums in L1.
-            return unsafe {
-                if LANES == 8
-                    && positions.is_none()
-                    && r.values.len() >= 512
-                    && r.head_width.is_multiple_of(64)
-                    && (r.query_heads / r.kv_heads).is_multiple_of(2)
-                {
-                    values_paired_avx2(r)
-                } else if r.head_width >= 64 && r.head_width % 64 < 16 {
-                    values_avx2::<64, LANES>(r, positions)
-                } else {
-                    values_avx2::<16, LANES>(r, positions)
-                }
-            };
-        }
-        values::<1, LANES>(r, positions, scalar)
-    })
+) -> Vec<f32> {
+    #[cfg(target_arch = "x86_64")]
+    if r.head_width >= 16 && source_f32::avx2_available() {
+        // SAFETY: checked AVX2, FMA and the thread's FP controls.
+        // Read more of each slab per visit, keeping the sums in L1.
+        return unsafe {
+            if LANES == 8
+                && positions.is_none()
+                && r.values.len() >= 512
+                && r.head_width.is_multiple_of(64)
+                && (r.query_heads / r.kv_heads).is_multiple_of(2)
+            {
+                values_paired_avx2(r)
+            } else if r.head_width >= 64 && r.head_width % 64 < 16 {
+                values_avx2::<64, LANES>(r, positions)
+            } else {
+                values_avx2::<16, LANES>(r, positions)
+            }
+        };
+    }
+    values::<1, LANES>(r, positions, scalar)
 }
 
 #[inline]

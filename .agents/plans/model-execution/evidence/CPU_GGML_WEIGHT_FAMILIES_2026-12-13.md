@@ -693,6 +693,29 @@ comparison. Exact prompt IDs, greedy decisions and every FP32 logit.
   Its first run sampled the counter before the worker updated it.
   No checkpoint/state-layout or routing change; GPU checks compile-only.
 
+## Immutable CPU KV validation — 19 Dec
+
+- `KvSlabs` checks finite, uniform FP32 rows at append/import before
+  retaining immutable handles. Qwen3.5 local QK/PV checks the exact
+  slab view and width in constant time; query, probability and output
+  checks remain. Raw regions and external provider completions retain
+  full validation. Snapshot sharing, checkpoint v1 bytes and numerical
+  kernels are unchanged.
+- L5, cached Unsloth 0.8B Q4_K_M, affinity to the same four CPUs,
+  four Rayon threads and 128-token publication slices. One sample per
+  build and prompt against `5c9b8507`, reversing workload order.
+  Prefill to first logits: **21.31 → 17.86 s** at 2,053 input IDs and
+  **317.95 → 187.05 s** at 8,188. Whole-process user cycles fell **10% / 36%** and instructions
+  fell **9% / 22%**. Shared-host observations; no endpoint, 16K timing
+  or fresh llama.cpp comparison.
+- Terminal and first-decode logits matched bitwise (496,640 FP32 words
+  per context), along with the greedy ID and all 42 post-decode Rust
+  domains, totaling 17,670,144 / 55,363,584 state words.
+- Original 0.8B/2B checkpoint replay and RoPE, QK and PV provider fault
+  rollback passed. All 13 isolated `scripts/check.sh` phases passed:
+  nine before the service time limit, four on unchanged-source resume.
+  GPU checks were compile-only.
+
 ## 8K CPU GGUF and cancellation — 16 Dec
 
 The direct and planned host adapters pass the worker's request flag to

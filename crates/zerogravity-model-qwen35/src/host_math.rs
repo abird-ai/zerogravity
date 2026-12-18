@@ -10,7 +10,8 @@ use crate::accelerator::program::{
 };
 use crate::accelerator::{
     AttentionQkRegion, AttentionSoftmaxRegion, AttentionValueRegion, BinaryOperation, BinaryRegion,
-    GdnCoefficientRegion, GdnCoefficients, GdnRecurrentExecution, GdnRecurrentRegion, RopeKvRegion,
+    GdnCoefficientRegion, GdnCoefficients, GdnRecurrentExecution, GdnRecurrentRegion, KvSlabs,
+    RopeKvRegion,
 };
 use crate::operator_slice::OperatorSliceSource;
 use crate::{Error, Result};
@@ -71,7 +72,7 @@ impl HostSource<'_> {
     }
 }
 
-type HostKvView<'a> = (&'a [Arc<[f32]>], &'a [Arc<[f32]>]);
+type HostKvView<'a> = (&'a KvSlabs, &'a KvSlabs);
 
 /// Host views share a Vec allocation without cloning numerical payload. A
 /// strided view is packed explicitly by contiguous(), never by hidden math.
@@ -1071,8 +1072,8 @@ impl MathematicalBackend for HostMath<'_, '_, '_> {
         else {
             return Err(Error::State("invalid private KV domain".into()));
         };
-        keys.push(Arc::from(k.as_slice()?));
-        values.push(Arc::from(v.as_slice()?));
+        keys.append(k.as_slice()?)?;
+        values.append(v.as_slice()?)?;
         Ok(())
     }
     fn attention_qk(
@@ -1086,16 +1087,19 @@ impl MathematicalBackend for HostMath<'_, '_, '_> {
     ) -> Result<QkValues<HostValue>> {
         self.legacy_precision(&[query])?;
         let (keys, _) = self.kv(domain, valid_tokens)?;
-        let ready = self.engine()?.attention_qk_region(AttentionQkRegion {
-            source_identity: self.source.source_identity(),
-            operation: name,
-            query: query.as_slice()?,
+        let ready = self.engine()?.attention_qk_region(
+            AttentionQkRegion {
+                source_identity: self.source.source_identity(),
+                operation: name,
+                query: query.as_slice()?,
+                keys,
+                head_width: geometry.width,
+                query_heads: geometry.query_heads,
+                kv_heads: geometry.kv_heads,
+                scale,
+            },
             keys,
-            head_width: geometry.width,
-            query_heads: geometry.query_heads,
-            kv_heads: geometry.kv_heads,
-            scale,
-        })?;
+        )?;
         Ok(QkValues {
             dots: HostValue::new(ready.dots),
             scores: HostValue::new(ready.scores),
@@ -1141,6 +1145,7 @@ impl MathematicalBackend for HostMath<'_, '_, '_> {
                 kv_heads: geometry.kv_heads,
                 padded_tokens: valid_tokens.div_ceil(256) * 256,
             },
+            values,
             self.batch,
         )?))
     }

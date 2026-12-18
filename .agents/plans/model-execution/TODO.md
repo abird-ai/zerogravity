@@ -71,10 +71,10 @@ recurrence and device holds remain in force.
   Reuse each value load across sibling heads without changing FMA order.
   On real 0.8B Q4_K_M prompts, prefill took 14% less time at 2K and 22%
   less at 8K; final and first-decode logits and state fingerprints matched.
-- [ ] **Immutable CPU KV validation.** Repeated QK/PV scans of retained
-  slabs accounted for ~25% of sampled user cycles on the 8K baseline.
-  Check whether the owner can prove finiteness and shape at append/import
-  without weakening raw-row or external completion validation.
+- [x] [Immutable CPU KV validation](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#immutable-cpu-kv-validation--19-dec).
+  Validate retained rows at admission; keep raw-row and external output
+  checks. Q4_K_M prefill took 16% less time at 2K and 41% less at 8K on L5;
+  terminal/first-decode logits and all 42 post-decode state domains matched.
 - [x] [8K CPU GGUF and cancellation](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#8k-cpu-gguf-and-cancellation--16-dec).
   Unsloth 0.8B Q4_K_M and Q8_0 matched Haswell on an 8,188-ID prompt
   through all 391 decisions. Host prefill fences cancelled slices before

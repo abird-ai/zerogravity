@@ -10,8 +10,8 @@ mod experts;
 mod gdn;
 mod source_f32;
 pub use attention::{
-    source_attention_qk, source_attention_softmax, source_attention_softmax_at,
-    source_attention_value,
+    source_attention_qk, source_attention_qk_retained, source_attention_softmax,
+    source_attention_softmax_at, source_attention_value,
 };
 pub use experts::{grouped_experts, grouped_experts_tiled};
 pub use gdn::{

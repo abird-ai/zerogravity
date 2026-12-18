@@ -311,6 +311,55 @@ pub enum RopeKvExecution {
     Completed(RopeKvCompleted),
 }
 
+/// Uniform finite FP32 rows. Only immutable borrows escape the owner.
+#[derive(Clone, Debug, Default)]
+pub struct KvSlabs(Vec<Arc<[f32]>>);
+
+impl KvSlabs {
+    pub fn try_from_rows(rows: Vec<Arc<[f32]>>) -> Result<Self> {
+        if let Some(first) = rows.first() {
+            let width = first.len();
+            for row in &rows {
+                Self::validate_row(row, width)?;
+            }
+        }
+        Ok(Self(rows))
+    }
+
+    pub fn append(&mut self, row: &[f32]) -> Result<()> {
+        Self::validate_row(row, self.width().unwrap_or(row.len()))?;
+        self.0.push(Arc::from(row));
+        Ok(())
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub fn width(&self) -> Option<usize> {
+        self.first().map(|row| row.len())
+    }
+
+    fn validate_row(row: &[f32], width: usize) -> Result<()> {
+        if width == 0 || row.len() != width || !all_finite_f32(row) {
+            return Err(Error::Malformed("invalid immutable KV slab".into()));
+        }
+        Ok(())
+    }
+
+    fn covers(&self, rows: &[Arc<[f32]>], width: usize) -> bool {
+        std::ptr::eq(self.0.as_slice(), rows) && self.width() == Some(width)
+    }
+}
+
+impl std::ops::Deref for KvSlabs {
+    type Target = [Arc<[f32]>];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
 /// Causal QK scores over immutable session-owned key slabs. No prefix writer.
 pub struct AttentionQkRegion<'a, Row = Arc<[f32]>> {
     pub source_identity: SourceIdentity,
@@ -330,6 +379,15 @@ impl<Row> Clone for AttentionQkRegion<'_, Row> {
 }
 impl<Row: AsRef<[f32]>> AttentionQkRegion<'_, Row> {
     pub fn validate(self) -> Result<()> {
+        self.validate_with(|width| {
+            self.keys.iter().all(|row| {
+                let row = row.as_ref();
+                row.len() == width && all_finite_f32(row)
+            })
+        })
+    }
+
+    fn validate_with(self, valid_rows: impl FnOnce(usize) -> bool) -> Result<()> {
         if self.head_width == 0
             || self.query_heads == 0
             || self.kv_heads == 0
@@ -340,10 +398,10 @@ impl<Row: AsRef<[f32]>> AttentionQkRegion<'_, Row> {
             || !self.scale.is_finite()
             || self.scale <= 0.0
             || !all_finite_f32(self.query)
-            || self.keys.iter().any(|k| {
-                let k = k.as_ref();
-                self.kv_heads.checked_mul(self.head_width) != Some(k.len()) || !all_finite_f32(k)
-            })
+            || !self
+                .kv_heads
+                .checked_mul(self.head_width)
+                .is_some_and(valid_rows)
         {
             return Err(Error::Malformed(
                 "invalid source attention QK region".into(),
@@ -352,19 +410,37 @@ impl<Row: AsRef<[f32]>> AttentionQkRegion<'_, Row> {
         Ok(())
     }
 
-    /// Synchronous computation over one immutable read set. Validate every
-    /// slab before use, then just the proposal; external completions still
-    /// validate both via `AttentionQkCompleted::validate`.
+    /// Synchronous computation over a raw read set, including all finite checks.
     pub fn compute(
         self,
         f: impl FnOnce(Self) -> AttentionQkCompleted,
     ) -> Result<AttentionQkCompleted> {
         self.validate()?;
+        self.compute_validated(f)
+    }
+
+    fn compute_validated(
+        self,
+        f: impl FnOnce(Self) -> AttentionQkCompleted,
+    ) -> Result<AttentionQkCompleted> {
         let ready = f(self);
         ready.validate_output(self)?;
         Ok(ready)
     }
 }
+
+impl AttentionQkRegion<'_> {
+    /// Reuse the exact retained key validation, not that of another owner's rows.
+    pub fn compute_retained(
+        self,
+        keys: &KvSlabs,
+        f: impl FnOnce(Self) -> AttentionQkCompleted,
+    ) -> Result<AttentionQkCompleted> {
+        self.validate_with(|width| keys.covers(self.keys, width))?;
+        self.compute_validated(f)
+    }
+}
+
 #[derive(Debug)]
 pub struct AttentionQkCompleted {
     /// Head-major, valid causal positions only. Padding is not model state.
@@ -503,6 +579,15 @@ impl<Row> Clone for AttentionValueRegion<'_, Row> {
 }
 impl<Row: AsRef<[f32]>> AttentionValueRegion<'_, Row> {
     pub fn validate(self) -> Result<()> {
+        self.validate_with(|width| {
+            self.values.iter().all(|row| {
+                let row = row.as_ref();
+                row.len() == width && all_finite_f32(row)
+            })
+        })
+    }
+
+    fn validate_with(self, valid_rows: impl FnOnce(usize) -> bool) -> Result<()> {
         if self.head_width == 0
             || self.query_heads == 0
             || self.kv_heads == 0
@@ -516,10 +601,10 @@ impl<Row: AsRef<[f32]>> AttentionValueRegion<'_, Row> {
                 .probabilities
                 .iter()
                 .any(|x| !x.is_finite() || x.is_sign_negative() || *x > 1.0)
-            || self.values.iter().any(|v| {
-                let v = v.as_ref();
-                self.kv_heads.checked_mul(self.head_width) != Some(v.len()) || !all_finite_f32(v)
-            })
+            || !self
+                .kv_heads
+                .checked_mul(self.head_width)
+                .is_some_and(valid_rows)
         {
             return Err(Error::Malformed(
                 "invalid source attention value region".into(),
@@ -528,9 +613,13 @@ impl<Row: AsRef<[f32]>> AttentionValueRegion<'_, Row> {
         Ok(())
     }
 
-    /// As for QK, immutable value slabs need only one scan per local call.
+    /// Synchronous computation over a raw read set, including all finite checks.
     pub fn compute(self, f: impl FnOnce(Self) -> Vec<f32>) -> Result<Vec<f32>> {
         self.validate()?;
+        self.compute_validated(f)
+    }
+
+    fn compute_validated(self, f: impl FnOnce(Self) -> Vec<f32>) -> Result<Vec<f32>> {
         let output = f(self);
         self.validate_output(&output)?;
         Ok(output)
@@ -548,6 +637,18 @@ impl<Row: AsRef<[f32]>> AttentionValueRegion<'_, Row> {
             ));
         }
         Ok(())
+    }
+}
+
+impl AttentionValueRegion<'_> {
+    /// Reuse the exact retained value validation; probabilities still validate.
+    pub fn compute_retained(
+        self,
+        values: &KvSlabs,
+        f: impl FnOnce(Self) -> Vec<f32>,
+    ) -> Result<Vec<f32>> {
+        self.validate_with(|width| values.covers(self.values, width))?;
+        self.compute_validated(f)
     }
 }
 
@@ -853,6 +954,43 @@ mod tests {
                 .unwrap(),
             GdnConvExecution::Unsupported
         ));
+    }
+
+    #[test]
+    fn retained_attention_reuses_only_its_own_validated_slabs() {
+        let mut values = KvSlabs::default();
+        values.append(&[0.5, -0.0]).unwrap();
+        assert!(values.append(&[1.0, f32::NAN]).is_err());
+        assert!(values.append(&[1.0]).is_err());
+        assert!(KvSlabs::try_from_rows(vec![Arc::from([f32::INFINITY])]).is_err());
+        let r = AttentionValueRegion {
+            source_identity: SourceIdentity::unbound(),
+            operation: "pv",
+            probabilities: &[1.0],
+            values: &values,
+            head_width: 2,
+            query_heads: 1,
+            kv_heads: 1,
+            padded_tokens: 32,
+        };
+        assert_eq!(
+            r.compute_retained(&values, |_| vec![0.5, 0.0]).unwrap(),
+            [0.5, 0.0]
+        );
+        assert!(
+            r.compute_retained(&values.clone(), |_| unreachable!())
+                .is_err()
+        );
+        assert!(
+            r.compute_retained(&values, |_| vec![f32::NAN, 0.0])
+                .is_err()
+        );
+        let raw = [Arc::from([0.5, f32::NAN])];
+        assert!(
+            AttentionValueRegion { values: &raw, ..r }
+                .validate()
+                .is_err()
+        );
     }
 
     #[test]
