@@ -487,6 +487,69 @@ impl LoadedQwenModel {
         Ok(())
     }
 
+    /// Cold host estimate from the inspected unscaled GGUF directory and config.
+    /// Excludes the original file bytes and application/tokenizer allocations.
+    pub fn gguf_cpu_working_bytes(
+        info: &artifact::ArtifactInfo,
+        g: &ModelGeometry,
+        context: usize,
+    ) -> Result<u64> {
+        let overflow = || Error::Limit("source-shaped CPU planning overflow".into());
+        let product = |factors: &[u64]| {
+            factors
+                .iter()
+                .copied()
+                .try_fold(1u64, u64::checked_mul)
+                .ok_or_else(overflow)
+        };
+        let add = |a: u64, b| a.checked_add(b).ok_or_else(overflow);
+
+        // Directory copies and source lookup maps, not a second backing file.
+        let mut bytes = product(&[info.tensors.len() as u64, 1024])?;
+        for t in &info.tensors {
+            let working = match t.shape.as_slice() {
+                [n] => product(&[*n, 4])?,
+                [x, y] if t.name.ends_with(".ssm_conv1d.weight") => product(&[*x, *y, 4])?,
+                // Large projections borrow packed bytes. Allow wide single
+                // rows, intermediates and diagnostic copies; bounded batch
+                // planes share the caller's fixed temporary allowance.
+                [x, y] => product(&[*x.max(y), 64])?,
+                _ => 0,
+            };
+            bytes = add(bytes, working)?;
+        }
+
+        let full_layers = g
+            .layers
+            .iter()
+            .filter(|kind| **kind == LayerKind::FullAttention)
+            .count() as u64;
+        let context = context as u64;
+        let kv = product(&[full_layers, g.num_key_value_heads, g.head_dim, context, 32])?;
+        // Dots, scores, exponential scratch and probabilities. Budget every
+        // full layer so a diagnostic can retain earlier observations.
+        let attention = product(&[full_layers, g.num_attention_heads, context, 16])?;
+        bytes = add(add(bytes, kv)?, attention)?;
+        for (i, kind) in g.layers.iter().enumerate() {
+            if *kind == LayerKind::LinearAttention {
+                let name = layer_tensor(i, "ssm_norm.weight");
+                let norm = info
+                    .tensors
+                    .iter()
+                    .find(|t| t.name == name && t.shape.len() == 1)
+                    .ok_or_else(|| {
+                        Error::Malformed("GDN routing needs actual source norm width".into())
+                    })?;
+                let dim = norm.shape[0];
+                let heads = g
+                    .recurrent_value_heads
+                    .ok_or_else(|| Error::Malformed("GDN routing head count".into()))?;
+                bytes = add(bytes, product(&[heads, dim, add(dim, 9)?, 16])?)?;
+            }
+        }
+        Ok(bytes)
+    }
+
     /// Consume the same inspected descriptor; the materializer revalidates its
     /// actual tensor directory before the family's complete source checks.
     pub fn from_inspected_gguf(

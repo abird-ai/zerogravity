@@ -761,6 +761,20 @@ microbatch arithmetic, session owner, context limits or device routing.
   below the 15.82 GB cold estimate. No hosted route, GPU, quality or
   matched speed claim. No source changes; reuse the `fdbaff36` gate.
 
+### Cold CPU fit
+
+- Direct CLI prices one owned GGUF copy, cached vectors/convolution, bounded
+  projection workspace, context-shaped attention/state and the existing
+  tokenizer and temporary allowances. It no longer prices four decoded copies
+  of every weight. Cached source tickets, fresh headroom and the original
+  `ResourceArbiter` lease remain in force.
+- Same 16,389-ID request at the allowed 128-output cap and 18,432 slots:
+  CPU selected with 1 GiB headroom and no reservation on dry-run. The estimate
+  fell from 15,820,132,480 to 3,848,030,592 bytes. Forced headroom still refused.
+  A short real request loaded and generated with that capacity on L5. The CLI
+  regression and all 13 isolated `scripts/check.sh` phases passed. This is not
+  a full Long CLI generation, an RSS guarantee or a timing result.
+
 ## Pinned bulk control on the recovered 8K corpus — 16 Dec
 
 Restored llama.cpp `d812350` build 11429 from the original Nix store

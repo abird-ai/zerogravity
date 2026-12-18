@@ -63,74 +63,14 @@ impl PreparedQwen {
                 "scaled GGUF is not qualified for product routing".into(),
             ));
         }
-        let add = |a: u64, b: u64| {
-            a.checked_add(b)
-                .ok_or_else(|| Error::Limit("source-shaped CPU planning overflow".into()))
-        };
-        let mut decoded = 0u64;
-        for t in &info.tensors {
-            let n = t
-                .shape
-                .iter()
-                .try_fold(1u64, |n, &d| n.checked_mul(d))
-                .ok_or_else(|| Error::Limit("tensor shape planning overflow".into()))?;
-            decoded = add(
-                decoded,
-                n.checked_mul(4)
-                    .ok_or_else(|| Error::Limit("tensor planning overflow".into()))?,
-            )?;
-        }
-        // Conservative planning, distinct from the existing raw-source tickets.
-        // Full decoded tensor population dominates transient matvec rows/caches;
-        // the original engine still owns its state/transaction admission.
-        let kv = (g
-            .layers
-            .iter()
-            .filter(|kind| **kind == crate::qwen35::config::LayerKind::FullAttention)
-            .count() as u64)
-            .checked_mul(g.num_key_value_heads)
-            .and_then(|n| n.checked_mul(g.head_dim))
-            .and_then(|n| n.checked_mul(context as u64))
-            .and_then(|n| n.checked_mul(32))
-            .ok_or_else(|| Error::Limit("state planning overflow".into()))?;
-        let mut recurrent = 0u64;
-        for (i, kind) in g.layers.iter().enumerate() {
-            if *kind == crate::qwen35::config::LayerKind::LinearAttention {
-                let name = format!("blk.{i}.ssm_norm.weight");
-                let norm = info
-                    .tensors
-                    .iter()
-                    .find(|t| t.name == name && t.shape.len() == 1)
-                    .ok_or_else(|| {
-                        crate::Error::Malformed("GDN routing needs actual source norm width".into())
-                    })?;
-                let dim = norm.shape[0];
-                let heads = g
-                    .recurrent_value_heads
-                    .ok_or_else(|| crate::Error::Malformed("GDN routing head count".into()))?;
-                let bytes = heads
-                    .checked_mul(dim)
-                    .and_then(|n| n.checked_mul(dim.checked_add(9)?))
-                    .and_then(|n| n.checked_mul(16))
-                    .ok_or_else(|| Error::Limit("recurrent planning overflow".into()))?;
-                recurrent = add(recurrent, bytes)?;
-            }
-        }
-        let tokenizer = tokenizer_bytes
-            .checked_mul(64)
-            .ok_or_else(|| Error::Limit("tokenizer planning overflow".into()))?;
-        add(
-            add(
-                add(
-                    info.file_len,
-                    decoded
-                        .checked_mul(4)
-                        .ok_or_else(|| Error::Limit("decoded planning overflow".into()))?,
-                )?,
-                add(kv, recurrent)?,
-            )?,
-            add(tokenizer, 512 * 1024 * 1024)?,
-        )
+        let working = LoadedQwenModel::gguf_cpu_working_bytes(info, g, context)?;
+        // One original owned GGUF copy. Cached materialization charges that
+        // copy through its existing raw-source ticket, not twice.
+        info.file_len
+            .checked_add(working)
+            .and_then(|n| n.checked_add(tokenizer_bytes.checked_mul(64)?))
+            .and_then(|n| n.checked_add(512 * 1024 * 1024))
+            .ok_or_else(|| Error::Limit("source-shaped CPU planning overflow".into()))
     }
 
     /// Existing path preparation, preserving tokenizer-first validation order.

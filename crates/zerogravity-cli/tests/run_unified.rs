@@ -679,7 +679,14 @@ fn run_dry_run_decision_trace_and_forced_refusal_stay_read_only() {
         serde_json::from_slice(&dry.stdout).expect("decision trace JSON");
     assert_eq!(trace["schema"], "zerogravity.run.decision.v1");
     assert_eq!(trace["selected"], "cpu:0");
-    assert!(trace["planning_bytes"].as_u64().is_some_and(|n| n > 0));
+    let planned = trace["planning_bytes"].as_u64().unwrap();
+    let source_bytes = std::fs::metadata(f.0.join("model.gguf")).unwrap().len();
+    // This fixture streams projections from the original copy. Pricing four
+    // fully decoded matrices' worth of weights would exceed this envelope.
+    assert!(
+        (source_bytes..640 * 1024 * 1024).contains(&planned),
+        "{trace}"
+    );
     assert_eq!(trace["dry_run"], true);
     assert_eq!(trace["reservation"], "none");
     assert!(
