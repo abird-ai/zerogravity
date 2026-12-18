@@ -50,6 +50,10 @@ recurrence and device holds remain in force.
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,
   weight-only fallback or public route.
+- [x] [GGUF final FFN crop](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-final-ffn-crop--18-dec).
+  Compute the last-layer FFN only for the requested output row. Real 0.8B
+  and 2B replay matched; Q4_K_M prefill was neutral near 1K and 0.9–1.8%
+  faster near 2K. Same-file llama.cpp remains faster.
 - [x] [8K CPU GGUF and cancellation](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#8k-cpu-gguf-and-cancellation--16-dec).
   Unsloth 0.8B Q4_K_M and Q8_0 matched Haswell on an 8,188-ID prompt
   through all 391 decisions. Host prefill fences cancelled slices before

@@ -340,16 +340,23 @@ fn real_qwen800m_cpu_snapshot_replay_transaction_and_foreign_rejection() {
 #[ignore = "requires original SHA-pinned Qwen3.5 0.8B and 2B source checkpoints"]
 fn actual_qwen_two_chunk_cpu_prefill_skips_intermediate_logits_without_state_drift() {
     use zerogravity::qwen35::QwenDenseCpu;
+    let assert_bits_eq = |left: &[f32], right: &[f32]| {
+        assert!(
+            left.iter()
+                .map(|x| x.to_bits())
+                .eq(right.iter().map(|x| x.to_bits()))
+        );
+    };
     for root in ["qwen35-0.8b", "qwen35-2b"] {
         let dir = common::workspace_path("target/models").join(root);
         let make = || {
             QwenDenseCpu::open(&dir.join("model.gguf"), &dir.join("config.json"))
                 .expect("original GGUF and geometry")
         };
-        let mut monolithic = make();
+        let mut traced = make();
         let mut no_intermediate_logits = make();
-        let ids = [11u32, 353, 1044];
-        let expected = monolithic.prefill_transaction(&ids).unwrap();
+        let ids = [11u32, 353, 1044, 264, 220];
+        let (expected, _) = traced.prefill_transaction_with_layer_trace(&ids).unwrap();
         assert!(
             no_intermediate_logits
                 .prefill_prompt_chunk(&ids[..2], 0, ids.len())
@@ -361,23 +368,21 @@ fn actual_qwen_two_chunk_cpu_prefill_skips_intermediate_logits_without_state_dri
         let actual = no_intermediate_logits
             .prefill_prompt_chunk(&ids[2..], 2, ids.len())
             .unwrap();
-        assert_eq!(
-            actual, expected,
-            "{root}: intermediate logits elision changed final logits"
-        );
-        assert_eq!(no_intermediate_logits.position(), monolithic.position());
-        assert_eq!(
-            no_intermediate_logits.state_fingerprint(),
-            monolithic.state_fingerprint()
-        );
-        assert_eq!(
-            no_intermediate_logits.state_bytes(),
-            monolithic.state_bytes()
-        );
+        assert_bits_eq(&actual, &expected);
+        assert_eq!(no_intermediate_logits.position(), traced.position());
         assert_eq!(no_intermediate_logits.root_id(), 2);
-        assert_eq!(monolithic.root_id(), 1);
-        println!(
-            "P07_REVIEW_REAL_QWEN_CPU_CHUNK_NO_INTERMEDIATE_LOGITS_PASS model={root} tokens=3 chunk_roots=2 monolithic_roots=1"
+        assert_eq!(traced.root_id(), 1);
+        let left = no_intermediate_logits.snapshot().domain_values();
+        let right = traced.snapshot().domain_values();
+        assert_eq!(left.len(), right.len());
+        for ((left_slot, left), (right_slot, right)) in left.iter().zip(&right) {
+            assert_eq!(left_slot, right_slot);
+            assert_bits_eq(left, right);
+        }
+        let tail = 1044;
+        assert_bits_eq(
+            &no_intermediate_logits.forward(tail).unwrap(),
+            &traced.forward(tail).unwrap(),
         );
     }
 }

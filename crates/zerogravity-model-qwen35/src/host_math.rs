@@ -1296,8 +1296,13 @@ impl super::forward::ForwardRows<HostMath<'_, '_, '_>> for Prompt<'_> {
         math.advance_by(self.tokens.len())
     }
 
-    fn last(&self) -> usize {
-        self.tokens.len() - 1
+    fn tail(&self) -> crate::accelerator::program::ForwardInputs<usize> {
+        let position = self.position + self.tokens.len() - 1;
+        crate::accelerator::program::ForwardInputs {
+            token: *self.tokens.last().unwrap() as usize,
+            position,
+            valid_tokens: position + 1,
+        }
     }
 }
 

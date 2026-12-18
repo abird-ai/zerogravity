@@ -556,6 +556,28 @@ comparison. Exact prompt IDs, greedy decisions and every FP32 logit.
   including CPU product, serving and portable release. Local workspace
   checks only; no hosted CI or physical GPU qualification.
 
+## CPU final FFN crop — 18 Dec
+
+- Match GGML's final FFN output crop in untraced CPU prefill. Earlier
+  state-only tiles skip that FFN; the terminal tile uses the original
+  single-row projection. All attention, recurrent and convolution updates
+  still run. Trace, ReferenceV1, decode and publication are unchanged.
+- Isolated release replay on the existing 0.8B and 2B files: full logits,
+  all state domains and next decode matched the traced path. Existing
+  whole/sliced, invalid-ID, stale and rewind checks passed.
+- L5, cached Unsloth 0.8B Q4_K_M, four threads, natural raw engineering
+  excerpts, eight greedy decisions, 31-token Rust slices. Prefill seconds,
+  `16cc98dd` → crop in each run order: **8.034 → 8.021 / 8.067 → 8.098**
+  at 989 IDs; **21.945 → 21.556 / 21.698 → 21.494** at 2,047 IDs.
+  Top ranks, chosen IDs, state fingerprints and output bytes matched
+  across Rust runs. Neutral near 1K; 0.9–1.8% less prefill time near 2K.
+- Same-file llama.cpp 1.1.1 CPU: **5.016 / 11.017 s**, same prompt counts
+  and output text, F32 KV, no flash/repack, 512-token microbatches. One
+  external run per length; internal timing, not endpoint TTFT. No matching
+  L5 vLLM GGUF route. No numerical parity claim beyond checked controls.
+- All 13 private-network `scripts/check.sh` phases passed on L5.
+  GPU checks were compile-only.
+
 ## 8K CPU GGUF and cancellation — 16 Dec
 
 The direct and planned host adapters pass the worker's request flag to

@@ -1440,6 +1440,8 @@ impl QwenDenseCpu {
         } else {
             self.prompt_span()
         };
+        let crop_final_ffn =
+            self.arithmetic == GgufArithmetic::Ggml && self.kernel.is_none() && !last_token_trace;
         let mut done = 0;
         while done < tokens.len() {
             Self::check_cancelled(cancelled)?;
@@ -1461,9 +1463,13 @@ impl QwenDenseCpu {
                 };
                 let mut math = host_math::HostMath::new(self, &mut prepared, trace);
                 math.batch = batch;
-                if let Some(output) =
-                    forward::forward_rows(self.model.as_ref(), &mut math, rows, readout)?
-                {
+                if let Some(output) = forward::forward_rows(
+                    self.model.as_ref(),
+                    &mut math,
+                    rows,
+                    readout,
+                    crop_final_ffn,
+                )? {
                     logits = output.into_vec()?;
                 }
             }

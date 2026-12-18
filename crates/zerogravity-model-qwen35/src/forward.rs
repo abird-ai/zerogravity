@@ -460,7 +460,7 @@ fn expect_elements<B: MathematicalBackend>(
 // Keep the one-row plan/decoder allocation-free at the batch boundary.
 // Only independent projections cross rows; stateful math stays chronological.
 pub(super) trait ForwardRows<B: MathematicalBackend> {
-    type Values: std::ops::Index<usize, Output = B::Value>;
+    type Values: AsRef<[B::Value]> + std::ops::Index<usize, Output = B::Value>;
     fn map(
         &self,
         f: impl FnMut(usize, ForwardInputs<B::Index>) -> Result<B::Value>,
@@ -473,7 +473,7 @@ pub(super) trait ForwardRows<B: MathematicalBackend> {
         input: &Self::Values,
     ) -> Result<Self::Values>;
     fn advance(&self, math: &mut B) -> Result<()>;
-    fn last(&self) -> usize;
+    fn tail(&self) -> ForwardInputs<B::Index>;
 }
 
 impl<B: MathematicalBackend> ForwardRows<B> for ForwardInputs<B::Index> {
@@ -496,8 +496,8 @@ impl<B: MathematicalBackend> ForwardRows<B> for ForwardInputs<B::Index> {
     fn advance(&self, math: &mut B) -> Result<()> {
         math.advance_frontier()
     }
-    fn last(&self) -> usize {
-        0
+    fn tail(&self) -> Self {
+        *self
     }
 }
 
@@ -507,7 +507,7 @@ pub(super) fn forward_token<'a, B: MathematicalBackend>(
     input: ForwardInputs<B::Index>,
     need_logits: bool,
 ) -> Result<Option<B::Value>> {
-    forward_rows(model, math, input, need_logits)
+    forward_rows(model, math, input, need_logits, false)
 }
 
 pub(super) fn forward_rows<'a, B: MathematicalBackend>(
@@ -515,6 +515,7 @@ pub(super) fn forward_rows<'a, B: MathematicalBackend>(
     math: &mut B,
     rows: impl ForwardRows<B>,
     need_logits: bool,
+    crop_final_ffn: bool,
 ) -> Result<Option<B::Value>> {
     let source = model.into();
     source.require_execution_profile()?;
@@ -528,6 +529,7 @@ pub(super) fn forward_rows<'a, B: MathematicalBackend>(
         math.observe(usize::MAX, "embedding", &x)?;
         Ok(x)
     })?;
+    let mut readout = None;
     let x = run_layer_sequence(&source.geometry().layers, x, |i, kind, x| {
         let layer = &model.layers[i];
         let name = layer_tensor(i, "attn_norm.weight");
@@ -582,49 +584,73 @@ pub(super) fn forward_rows<'a, B: MathematicalBackend>(
             Ok(x)
         })?;
         drop((x, attn));
-        let name = layer_tensor(i, "post_attention_norm.weight");
-        let norm = rows.map(|r, _| {
-            let norm = math.rms(
-                &name,
-                &residual[r],
-                vector(model, &name, &layer.ffn_norm),
-                model.eps,
-            )?;
-            math.observe(i, "ffn_input_norm", &norm)?;
-            Ok(norm)
-        })?;
-        let gate = rows.project(model, math, QwenMatrixRole::FfnGate(i), &norm)?;
-        let up = rows.project(model, math, QwenMatrixRole::FfnUp(i), &norm)?;
-        drop(norm);
-        let fused = rows.map(|r, _| {
-            expect_elements(math, &gate[r], layer.ffn_dim, "FFN projection mismatch")?;
-            expect_elements(math, &up[r], layer.ffn_dim, "FFN projection mismatch")?;
-            math.silu(&layer_tensor(i, "ffn_silu"), &gate[r], Some(&up[r]))
-        })?;
-        drop((gate, up));
-        let ff = rows.project(model, math, QwenMatrixRole::FfnDown(i), &fused)?;
-        drop(fused);
-        rows.map(|r, _| {
-            math.observe(i, "ffn_output", &ff[r])?;
-            let x = math.add(&layer_tensor(i, "ffn_residual"), &residual[r], &ff[r])?;
-            math.assert_finite(i, &x)?;
-            math.observe(i, "post_ffn_residual", &x)?;
-            Ok(x)
-        })
+        if crop_final_ffn && i + 1 == model.layers.len() {
+            // All recurrent and KV updates precede GGML's single output row.
+            if need_logits {
+                let residual = std::slice::from_ref(residual.as_ref().last().unwrap());
+                let [tail] = ffn_layer(model, math, i, &rows.tail(), residual)?;
+                readout = Some(tail);
+            }
+            Ok(residual)
+        } else {
+            ffn_layer(model, math, i, &rows, residual.as_ref())
+        }
     })?;
     rows.advance(math)?;
     if !need_logits {
         return Ok(None);
     }
     let name = "output_norm.weight";
+    let tail = readout
+        .as_ref()
+        .unwrap_or_else(|| x.as_ref().last().unwrap());
     let norm = math.rms(
         name,
-        &x[rows.last()],
+        tail,
         vector(model, name, &model.final_norm),
         model.eps,
     )?;
     math.observe(usize::MAX, "final_norm", &norm)?;
     Ok(Some(project(model, math, QwenMatrixRole::Output, &norm)?))
+}
+
+fn ffn_layer<B: MathematicalBackend, R: ForwardRows<B>>(
+    model: &LoadedQwenModel,
+    math: &mut B,
+    i: usize,
+    rows: &R,
+    residual: &[B::Value],
+) -> Result<R::Values> {
+    let layer = &model.layers[i];
+    let name = layer_tensor(i, "post_attention_norm.weight");
+    let norm = rows.map(|r, _| {
+        let norm = math.rms(
+            &name,
+            &residual[r],
+            vector(model, &name, &layer.ffn_norm),
+            model.eps,
+        )?;
+        math.observe(i, "ffn_input_norm", &norm)?;
+        Ok(norm)
+    })?;
+    let gate = rows.project(model, math, QwenMatrixRole::FfnGate(i), &norm)?;
+    let up = rows.project(model, math, QwenMatrixRole::FfnUp(i), &norm)?;
+    drop(norm);
+    let fused = rows.map(|r, _| {
+        expect_elements(math, &gate[r], layer.ffn_dim, "FFN projection mismatch")?;
+        expect_elements(math, &up[r], layer.ffn_dim, "FFN projection mismatch")?;
+        math.silu(&layer_tensor(i, "ffn_silu"), &gate[r], Some(&up[r]))
+    })?;
+    drop((gate, up));
+    let ff = rows.project(model, math, QwenMatrixRole::FfnDown(i), &fused)?;
+    drop(fused);
+    rows.map(|r, _| {
+        math.observe(i, "ffn_output", &ff[r])?;
+        let x = math.add(&layer_tensor(i, "ffn_residual"), &residual[r], &ff[r])?;
+        math.assert_finite(i, &x)?;
+        math.observe(i, "post_ffn_residual", &x)?;
+        Ok(x)
+    })
 }
 
 fn gdn_layer<B: MathematicalBackend>(
