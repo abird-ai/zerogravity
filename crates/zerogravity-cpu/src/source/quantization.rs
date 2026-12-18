@@ -1099,12 +1099,31 @@ mod tests {
                     "tile {scheme:?}"
                 );
                 if crate::ops::GgmlBatch::Tiled.uses_block_dot(kind) {
-                    let block = portable_dot(kind, &row, &input, &activation, true).to_bits();
-                    let tile = four_dot(kind, 1, &packs, GgmlBatch::Tiled).unwrap();
+                    let columns: [_; 8] = std::array::from_fn(|c| {
+                        let mut col = input.clone();
+                        col.rotate_left(11 * c);
+                        if c % 2 != 0 {
+                            col.iter_mut().for_each(|x| *x *= -0.5);
+                        }
+                        col
+                    });
+                    let packs = columns
+                        .each_ref()
+                        .map(|col| QuantizedActivation::prepare(encoding, col).unwrap());
+                    let expected = std::array::from_fn::<_, 8, _>(|c| {
+                        portable_dot(kind, &row, &columns[c], &packs[c], true).to_bits()
+                    });
                     assert_eq!(
-                        tile(&row).map(f32::to_bits),
-                        [block; 4],
-                        "block tile {scheme:?}"
+                        four_dot(kind, 1, &packs[..4], GgmlBatch::Tiled).unwrap()(&row)
+                            .map(f32::to_bits),
+                        expected[..4],
+                        "four-column block tile {scheme:?}"
+                    );
+                    assert_eq!(
+                        avx2::eight_dot(kind, &packs, GgmlBatch::Tiled).unwrap()(&row)
+                            .map(f32::to_bits),
+                        expected,
+                        "eight-column block tile {scheme:?}"
                     );
                 }
             }

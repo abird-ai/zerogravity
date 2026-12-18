@@ -3,9 +3,10 @@
 Updated: 18 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Shared engine and product/service foundations
 are accepted in scope. [Qwen3.5 CPU prefill](#qwen35-cpu-gguf) keeps
-bit-exact fused GDN state passes; packed K projections still dominate.
-At ~2K the same-file Haswell-only control took 6.31 s; quieter Rust
-runs took 21–22 s.
+bit-exact fused GDN and the production four-column K path. The exact
+eight-column contraction retired fewer instructions but did not lower
+cycles or wall time repeatably; retain it without a selector. At ~2K,
+the same-file Haswell-only control took 6.31 s; quieter Rust runs took 21–22 s.
 [Qwen4 Q8 state-only prefill](#qwen4-35b-a3b-text) is
 qualified on X2 CPU; public routes remain off.
 [Genuine scaled GGUF](#scaled-gguf) remains source-dependent.
@@ -176,9 +177,12 @@ the old checkpoint narratives here.
   two passes per aligned GDN column, with exact full logits and state
   replay. Recent 2K comparison: 21.78 → 21.28 s, with mixed earlier wall
   times. The installed llama.cpp CLI uses OpenBLAS; Haswell alone ran
-  faster with exact terminal logits. Next: screen GGML's eight-column
-  AVX2 contraction and vector epilogue in the existing bounded projection
-  before widening tiles or changing traversal.
+  faster with exact terminal logits.
+- [Eight-column CPU K contraction](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-eight-column-k-prefill--18-dec):
+  all 2K logits and state replay matched. The candidate retired 12.1%
+  fewer user instructions, with flat user cycles and mixed wall time.
+  Keep it dormant. Localize the remaining execution/load bottleneck;
+  screen slab-local activation metadata only if the profile warrants it.
 - [Further Haswell controls](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#ggml-projection-corrections):
   use full output width for dense F32/F16, vector arithmetic for
   routed floats, and per-expert eight-row thresholds for all tiled K/IQ

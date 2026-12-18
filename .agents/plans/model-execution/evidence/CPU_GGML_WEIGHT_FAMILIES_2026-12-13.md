@@ -618,6 +618,32 @@ comparison. Exact prompt IDs, greedy decisions and every FP32 logit.
 - All 13 `scripts/check.sh` phases passed under `native-gpu.py
   --require-private-network` on L5. No physical GPU execution.
 
+## CPU eight-column K prefill — 18 Dec
+
+- Ported the GGML AVX2 Q4_K/Q5_K/Q6_K eight-column contraction and
+  vector epilogue over original blocks, reusing the shared weight decode.
+  The screened selector kept bounded 32-row projection tiles, four-column
+  and row tails, and logical batch arithmetic. No persistent weight repack.
+- At 2,047 IDs, the selector matched `81df3c3e` on all 496,640 logit words
+  and all 42 state domains at terminal prefill and first decode. Both
+  restored/replayed the decode exactly. Eight-decision audits and delivered
+  text matched in both orders at 989 and 2,047 IDs. The portable contraction
+  check covers distinct Q4_K, Q5_K and Q6_K columns.
+- L5, four physical cores, cached 0.8B Q4_K_M, existing excerpts and
+  128-ID publication slices. Paired internal prefill seconds, baseline →
+  candidate: **7.426 → 7.228 / 7.149 → 7.913** at 989 IDs;
+  **22.265 → 21.755 / 23.086 → 25.413** at 2,047 IDs. A Standard
+  counter pair was **26.184 → 26.974 s**: process-wide user instructions
+  fell **403.59 → 354.82 billion** (12.1%), but user cycles were flat
+  (**156.24 → 156.36 billion**). Earlier same-file controls remain faster:
+  6.31 s Haswell-only, 8.67 s in the profiled installed OpenBLAS CLI run.
+- Retain the reusable exact kernel; do not select it from production.
+  Fewer instructions did not buy a repeatable wall-time or cycle gain.
+  Profile execution/loads before adding scratch; if justified, try
+  GGML's slab-local contiguous activation metadata in the bounded tile.
+- Final tree: real 0.8B/2B prefill, replay and plan checks and all 13
+  isolated `scripts/check.sh` phases passed. No physical GPU run.
+
 ## 8K CPU GGUF and cancellation — 16 Dec
 
 The direct and planned host adapters pass the worker's request flag to

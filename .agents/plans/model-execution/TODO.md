@@ -58,12 +58,14 @@ recurrence and device holds remain in force.
   Fuse state updates with their original dots. Q4_K_M full-logit and
   state replay exact at 2K; 5–7% lower at ~1K, mixed at ~2K. The quieter
   2K profile confirmed less recurrent work; K projections still dominate.
-- [ ] **CPU packed K prefill.** Start with GGML's eight-column AVX2
-  contraction and vector scale/correction epilogue in the existing
-  bounded projection tile; keep existing four-column and row tails.
-  Compare to the Haswell-only exact control and the installed BLAS CLI.
-  Keep logical microbatch, block arithmetic and ownership; widen
-  transient scratch only for a measured benefit.
+- [x] [CPU eight-column K contraction](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-eight-column-k-prefill--18-dec).
+  Exact at 2K; 12.1% fewer user instructions but flat cycles and mixed
+  wall time. Keep the shared primitive dormant and the production
+  four-column path and row tails unchanged. Haswell-only remains faster.
+- [ ] **CPU packed K throughput.** Localize the remaining execution or
+  load bottleneck before widening scratch. Consider GGML's slab-local
+  activation metadata in the bounded tile; retain the logical batch
+  arithmetic and check real Everyday/Standard requests.
 - [x] [8K CPU GGUF and cancellation](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#8k-cpu-gguf-and-cancellation--16-dec).
   Unsloth 0.8B Q4_K_M and Q8_0 matched Haswell on an 8,188-ID prompt
   through all 391 decisions. Host prefill fences cancelled slices before
