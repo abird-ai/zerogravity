@@ -2,7 +2,10 @@
 
 Updated: 18 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Shared engine and product/service foundations
-are accepted in scope. Compact Qwen4 Q8 CPU readout qualified on X2.
+are accepted in scope. [Qwen3.5 CPU prefill](#qwen35-cpu-gguf) remains
+about 2× slower than same-file llama.cpp at ~2K, despite a verified
+final-FFN crop. [Qwen4 Q8 state-only prefill](#qwen4-35b-a3b-text) is
+qualified on X2 CPU; public routes remain off.
 [Genuine scaled GGUF](#scaled-gguf) remains source-dependent.
 The [private ordered verifier](../plans/serving-and-speculation/TODO.md#exact-speculative-baseline)
 now accepts exact compact BF16 readouts through the same transaction.
@@ -158,13 +161,18 @@ the old checkpoint narratives here.
 
 ## 4. Active work — quantized execution
 
-### Qwen3.5 CPU GGUF — resolved
+### Qwen3.5 CPU GGUF
 
 - `4b7628c5` adds the shared `GgmlBatch` reductions. `7f606cd2` selects
   `GgufArithmetic::Ggml` by default: Log1p GDN, eight-lane attention PV
   for multi-row operations and integer block sums for Q4_K/Q5_K/Q6_K
-  from eight rows. The final FFN follows the single output crop. Decode
-  keeps vector reductions.
+  from eight rows. The final FFN and decode use vector reductions.
+- `e81a790e` [computes only the requested final FFN row](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-final-ffn-crop--18-dec).
+  Real 0.8B/2B replay matched full logits and state. Q4_K_M prefill was
+  neutral at 989 IDs and 0.9–1.8% faster at 2,047 IDs. Same-file llama.cpp
+  took 11.02 s at 2,047 vs 21.49–21.56 s in Rust. Next: profile this gap
+  and qualify the strongest shared CPU improvement without changing GGML
+  microbatch arithmetic or state ownership.
 - [Further Haswell controls](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#ggml-projection-corrections):
   use full output width for dense F32/F16, vector arithmetic for
   routed floats, and per-expert eight-row thresholds for all tiled K/IQ
@@ -726,8 +734,9 @@ worktrees, index, job ownership and available RAM/disk. Serialize
 full-model runs on X2. Any separately authorized AMD run needs a
 fresh VRAM/KFD baseline and verified release, not an old idle sample.
 
-The compact Q8 batch passed all 13 private-network workspace phases
-on 17 Dec; GPU compilation only. No owned qualification worker remains.
+The final-FFN crop `e81a790e` passed all 13 private-network workspace
+phases on 18 Dec; GPU checks were compile-only. Real GGUF checks ran on
+L5 CPU. No owned qualification worker remains.
 At handoff, `origin/main` had four remote-only commits and could not be
 fast-forwarded from local `main`. Recheck live ancestry. Preserve pending
 user edits; reconcile and publish only with explicit authorization.
@@ -748,22 +757,17 @@ unchanged model/GPU qualification.
 
 Use this prompt; there is no separate dated next-agent document:
 
-> Continue ZeroGravity Stage 3a on pvl-l5. Read `AGENTS.md`, this handoff
-> and the live [queue](../plans/TODO.md). Use the current main checkout.
-> Use the checked Qwen3.5 BF16 CPU K=0 and ordered/paired verification.
-> Keep [trained K=1 MTP](../plans/serving-and-speculation/TODO.md#exact-speculative-baseline)
-> private; end-to-end CPU requests lost to K=0 in this scope. Genuine
-> scaled GGUF, wider sources, sampled replay and provider parity are separate scopes.
-> Keep physical GPU, new weights and upstream
-> reconciliation gated. No subagents or route changes. Preserve dirty
-> work and sign only verified owned changes.
+> Continue Stage 3a on L5 `main`. Read `AGENTS.md`, this handoff and the
+> [live queue](../plans/TODO.md). Profile the cached Qwen3.5 Q4_K_M CPU
+> prefill gap at ~2K against same-file llama.cpp. Qualify one simple shared
+> improvement with exact logits and state replay, reuse existing tests, and
+> sign the checkpoint. No new weights, GPU runs, route changes, push or
+> subagents. Continue the next ready item without waiting for approval.
 
-Use the live foundation checklist for the stop decision. Continue ready
-work without another prompt. Pi Web cancels native `/loop` session switches:
-requeue the user's verbatim prompt with `wait_then_continue` at each signed
-checkpoint in the same session. Do not requeue on verified completion or
-when only externally gated work remains; report the result or blocker.
-In a native loop, use `/loop end` on completion or pause on a blocker.
+Use the live foundation checklist for the stop decision. If the native
+`/loop` is active, continue it rather than scheduling a duplicate. On
+verified completion, summarize and end the loop. If only externally
+blocked work remains, report the blocker.
 
 This handoff is a compact continuation, not a new grant of authority.
 Original pre-rewrite history already had documented missing records;
