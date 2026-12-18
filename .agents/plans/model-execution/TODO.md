@@ -91,6 +91,10 @@ recurrence and device holds remain in force.
   Same 512 prose targets and official BF16 control as FP8. Q4_K_M: perplexity
   +5.25%, 443/512 top choices equal. Q8_0: +0.16%, 497/512. No general quality
   or speed claim.
+- [x] [16K CPU Q4_K_M](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec).
+  Cached Unsloth 0.8B: 16,389 input IDs, 110 decisions and 27,315,200
+  logits exact to Haswell-only through EOG. Rust cancellation and replay
+  matched all 42 domains. CLI cold admission did not qualify this request.
 - [ ] **Broader GGUF coverage.** Keep the
   [historical GDN gate](../numerics-and-context/TODO.md#remaining-qualification)
   and AR1 separate. Extend source, quality and context coverage. Keep ordinary

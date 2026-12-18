@@ -743,6 +743,24 @@ microbatch arithmetic, session owner, context limits or device routing.
 - Unscaled CPU diagnostic only. No GPU execution, public route, quality or
   throughput claim. No engine change.
 
+## 16K CPU Q4_K_M — 18 Dec
+
+- L5, cached Unsloth 0.8B Q4_K_M, existing `16384:256` engineering
+  request 1. Both tokenizers agreed on 16,389 input IDs. Rust CPU at
+  `fdbaff36` and llama.cpp 1.1.1 Haswell used logical batches of 512 and
+  F32 KV; the oracle had 18,432 slots, no flash attention or repacking.
+  Both used private-network isolation. The initial oracle also loaded
+  BLAS and diverged; explicitly loading only Haswell fixed the control.
+- All **110 greedy decisions and 27,315,200 FP32 logits** matched through
+  EOG 248046. Rust consumed 16,498 IDs; final state was 425,656,320 bytes.
+  Cancelling before the last five IDs preserved the root, position and
+  all 42 domains. Rewind rejected a stale decode draft; terminal prefill
+  and first decode replay matched all Rust logit and state bits.
+- Direct CPU execution only. CLI dry-run at 18,432 slots refused the
+  256-output cap; at the supported 128-output cap, observed headroom fell
+  below the 15.82 GB cold estimate. No hosted route, GPU, quality or
+  matched speed claim. No source changes; reuse the `fdbaff36` gate.
+
 ## Pinned bulk control on the recovered 8K corpus — 16 Dec
 
 Restored llama.cpp `d812350` build 11429 from the original Nix store

@@ -184,8 +184,12 @@ the old checkpoint narratives here.
   select eight columns for tiled Q4_K/Q5_K; Q6_K and tails retain the
   existing path. Standard prefill took 18.95–19.03 s vs 19.76–22.21 s,
   still behind the 6.31 s Haswell-only control. No wider tile or repack.
-  Continue independent native source/context qualification; do not make
-  closing the remaining performance gap a prerequisite for it.
+  Do not make closing the remaining performance gap a prerequisite for
+  independent source/context qualification.
+- [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
+  16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
+  and replay. Direct CPU only; CLI headroom refusal at its 128-output cap
+  leaves product admission open. Keep the wider Q8_0/2B and GPU scopes separate.
 - [Further Haswell controls](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#ggml-projection-corrections):
   use full output width for dense F32/F16, vector arithmetic for
   routed floats, and per-expert eight-row thresholds for all tiled K/IQ
