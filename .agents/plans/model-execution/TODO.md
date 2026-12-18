@@ -99,6 +99,10 @@ recurrence and device holds remain in force.
   The existing CLI completed the same 16,389-ID request at the 128-output cap
   with 109 emitted tokens. Forced headroom still refused. Full logit and state
   checks belong to the direct CPU comparison above.
+- [x] [16K CPU Q8_0](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q8_0--18-dec).
+  Cached Unsloth 0.8B, same 16,389 IDs: all 164 decisions and full logits
+  matched Haswell-only through EOG. Cancellation and replay passed for
+  all 42 Rust domains. No CLI or GPU qualification for this case.
 - [ ] **Broader GGUF coverage.** Keep the
   [historical GDN gate](../numerics-and-context/TODO.md#remaining-qualification)
   and AR1 separate. Extend source, quality and context coverage. Keep ordinary

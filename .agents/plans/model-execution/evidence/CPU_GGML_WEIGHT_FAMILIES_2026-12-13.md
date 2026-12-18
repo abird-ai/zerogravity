@@ -780,6 +780,20 @@ microbatch arithmetic, session owner, context limits or device routing.
   process exited cleanly. This checks product execution, not CLI token/logit
   equality or matched speed.
 
+## 16K CPU Q8_0 — 18 Dec
+
+- Cached Unsloth 0.8B Q8_0, same 16,389-ID prompt and 512-token logical
+  batches. Rust `b604cacc` and llama.cpp 1.1.1 Haswell-only matched all
+  **164 greedy decisions and 40,724,480 FP32 logits** through EOG 248046.
+  F32 KV, no flash attention or weight repacking. L5, private-network
+  isolation, CPU only.
+- Pre-cancelling the last five IDs retained frontier 16,384 and all 42
+  domains. Rewind refused a stale draft; terminal prefill and first decode
+  replay matched all state and logit bits. Final frontier 16,552, state
+  426,983,424 bytes. Both processes exited cleanly.
+- Direct CPU check, not ordinary CLI, GPU or matched timing. No code changes;
+  reuse the isolated `b604cacc` gate.
+
 ## Pinned bulk control on the recovered 8K corpus — 16 Dec
 
 Restored llama.cpp `d812350` build 11429 from the original Nix store

@@ -191,7 +191,10 @@ the old checkpoint narratives here.
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
   now prices packed execution: 3.85 GB instead of 15.82 GB at 18,432 slots.
   The existing CPU CLI completed the Long prompt with 109 emitted tokens
-  at its 128-output cap. Wider Q8_0/2B and GPU scopes remain separate.
+  at its 128-output cap.
+- [16K CPU Q8_0](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q8_0--18-dec):
+  same 16,389 IDs, 164 exact Haswell decisions through EOG, exact Rust
+  cancellation and replay. Direct CPU only; wider 2B and GPU scopes remain.
 - [Further Haswell controls](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#ggml-projection-corrections):
   use full output width for dense F32/F16, vector arithmetic for
   routed floats, and per-expert eight-row thresholds for all tiled K/IQ
