@@ -95,10 +95,10 @@ recurrence and device holds remain in force.
   Cached Unsloth 0.8B: 16,389 input IDs, 110 decisions and 27,315,200
   logits exact to Haswell-only through EOG. Rust cancellation and replay
   matched all 42 domains.
-- [x] [Cold CPU fit](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit).
-  The existing CLI selects CPU for the same Long prompt at the 128-output cap.
-  Real short generation at the same capacity and forced refusal passed; full
-  Long CLI generation remains unverified.
+- [x] [Cold CPU fit and Long CLI generation](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit).
+  The existing CLI completed the same 16,389-ID request at the 128-output cap
+  with 109 emitted tokens. Forced headroom still refused. Full logit and state
+  checks belong to the direct CPU comparison above.
 - [ ] **Broader GGUF coverage.** Keep the
   [historical GDN gate](../numerics-and-context/TODO.md#remaining-qualification)
   and AR1 separate. Extend source, quality and context coverage. Keep ordinary

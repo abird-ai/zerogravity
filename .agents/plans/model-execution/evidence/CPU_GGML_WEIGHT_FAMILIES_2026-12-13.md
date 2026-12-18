@@ -771,9 +771,14 @@ microbatch arithmetic, session owner, context limits or device routing.
 - Same 16,389-ID request at the allowed 128-output cap and 18,432 slots:
   CPU selected with 1 GiB headroom and no reservation on dry-run. The estimate
   fell from 15,820,132,480 to 3,848,030,592 bytes. Forced headroom still refused.
-  A short real request loaded and generated with that capacity on L5. The CLI
-  regression and all 13 isolated `scripts/check.sh` phases passed. This is not
-  a full Long CLI generation, an RSS guarantee or a timing result.
+  Short real generation passed, as did all 13 isolated
+  `scripts/check.sh` phases on `b604cacc`.
+- The `b604cacc` release CLI then completed the same **16,389-input / 128-cap**
+  request through the ordinary CPU route under private-network isolation.
+  Chunk 512, 18,432 slots, 1 GiB headroom: **109 emitted tokens**, matching
+  the prior oracle's completion length (110 decisions including EOG). The
+  process exited cleanly. This checks product execution, not CLI token/logit
+  equality or matched speed.
 
 ## Pinned bulk control on the recovered 8K corpus — 16 Dec
 
