@@ -100,16 +100,11 @@ impl TextSource {
         let routes = routes as usize;
         let words = 12 * width + routes;
         let bytes = span * 4 * words;
-        // Ranked rows overlap one expert tile, not the widest trunk tile.
-        // Reserve six expert planes and the selected row references while
-        // projecting. During reduction only the ranked rows and output overlap.
-        let refs = size_of::<&[f32]>() / size_of::<f32>();
-        let dispatch_words = span * (words - refs);
-        let projecting = (dispatch_words - span * 6 * expert_width as usize) / routes;
-        let reducing = dispatch_words / (routes + h as usize);
+        // Reserve six expert planes while projecting. The sparse dispatcher
+        // fits its result, live ranked rows and metadata into the remainder.
         let tiles = PromptTiles {
             projection: span,
-            dispatch: projecting.min(reducing),
+            expert_workspace: bytes - span * 4 * 6 * expert_width as usize,
         };
         Ok((tiles, Some(self.source().reserve_workspace(bytes)?)))
     }

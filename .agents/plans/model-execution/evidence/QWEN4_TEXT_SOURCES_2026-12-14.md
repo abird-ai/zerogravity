@@ -296,6 +296,22 @@ released reservations. Including source load, the runs took 154.2/131.9 s.
 This is one prompt chunk, not concurrent TTFT parity. Further reuse
 across physical activation tiles and requests remains open.
 
+**Early ranked-row retirement · 19 Dec.** Keep expert order for weight
+reuse, but consume each output as soon as its earlier ranks have arrived.
+Count the peak number of deferred rows before projection; split if the
+whole group cannot fit the unchanged scratch lease. The physical tile,
+logical expert counts, FP32 addition order and source checks stay fixed.
+
+Matched X2 Q8 512-ID prefix, four threads, 3 GiB runtime ledger. Against
+`7e7114a8`, prefill plus readout took 88.22 → 83.74/84.46 s (4.3–5.1%
+less). Logical reads fell 116.6 → 107.7 GB in both runs; storage reads
+rose from 32.3 to 35.2/36.7 GB. Cgroup peaks varied (5.7/7.0/11 GiB;
+12 GiB limit, no swap); the runtime ledger returned to baseline. All
+three committed frontier 512 with 248,320 bit-identical logits and
+finished in 125–130 s including load. CPU and Qwen4 regressions covered
+workspace refusal before projection, physical tails, cancellation and
+retry. No concurrent 2K TTFT or llama.cpp parity result.
+
 ### Private answer-only Q8
 
 - `scheduled_answer_only_conversation`, X2 isolated release CPU: reused

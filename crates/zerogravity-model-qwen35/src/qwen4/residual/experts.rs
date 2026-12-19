@@ -9,7 +9,7 @@ use zerogravity_core::accelerator::MatVecRegion;
 use zerogravity_cpu::{
     ops::{
         GgmlBatch, ggml_source_exp_sum, ggml_source_silu_in_place, grouped_experts,
-        grouped_experts_tiled,
+        try_grouped_experts_tiled,
     },
     source::GgufInput,
 };
@@ -154,26 +154,45 @@ impl Experts {
             gates.extend_from_slice(&scatter);
         }
 
-        // Gather by expert across input tiles. Only projections, including
-        // the shared expert, must fit the smaller physical tile.
-        let span = tiles.dispatch.min(tokens);
-        for (((part, input), scatter), choices) in residual
-            .chunks_mut(span * wide)
-            .zip(inputs.chunks(span * width))
-            .zip(gates.chunks(span * streams))
-            .zip(choices.chunks(span * k))
-        {
-            let routes = choices.chunks_exact(k).map(|r| Ok(r.iter().copied()));
-            let mut output = grouped_experts_tiled(input, k, routes, tile, |id, selected| {
-                self.project_group(rows, c, id, selected, counts[id])
-            })?;
+        // Group the full logical operation when the rank-order backlog fits.
+        // A smaller span is selected before any expert projection on refusal.
+        let mut start = 0;
+        while start < tokens {
+            let mut span = tokens - start;
+            let (end, input, mut output) = loop {
+                let end = start + span;
+                let input = &inputs[start * width..end * width];
+                let routes = choices[start * k..end * k]
+                    .chunks_exact(k)
+                    .map(|r| Ok(r.iter().copied()));
+                if let Some(output) = try_grouped_experts_tiled(
+                    input,
+                    k,
+                    routes,
+                    tile,
+                    tiles.expert_workspace,
+                    |id, selected| self.project_group(rows, c, id, selected, counts[id]),
+                )? {
+                    break (end, input, output);
+                }
+                if span <= tile {
+                    return Err(Error::Limit("Qwen4 ranked expert workspace".into()));
+                }
+                span = span.div_ceil(2).max(tile);
+            };
             for (x, y) in input
                 .chunks(tile * width)
                 .zip(output.chunks_mut(tile * width))
             {
                 rows.with_input(x, width, |hidden| self.add_shared(rows, x, hidden, y))?;
             }
-            combine(part, &output, scatter, width)?;
+            combine(
+                &mut residual[start * wide..end * wide],
+                &output,
+                &gates[start * streams..end * streams],
+                width,
+            )?;
+            start = end;
         }
         Ok(())
     }

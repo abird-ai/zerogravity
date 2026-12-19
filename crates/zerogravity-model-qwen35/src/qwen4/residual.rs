@@ -20,13 +20,13 @@ use zerogravity_cpu::ops::GgmlBatch;
 #[derive(Clone, Copy)]
 pub(super) struct PromptTiles {
     pub projection: usize,
-    pub dispatch: usize,
+    pub expert_workspace: usize,
 }
 
 impl PromptTiles {
     pub const SINGLE: Self = Self {
         projection: 1,
-        dispatch: 1,
+        expert_workspace: 0,
     };
 }
 

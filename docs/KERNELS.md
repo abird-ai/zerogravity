@@ -18,8 +18,9 @@ The tile size does not determine how products are summed.
 of up to 512 tokens. For Qwen4, each expert's reduction depends on its
 total routes in that batch, not just the rows in the current tile.
 [Cross-tile dispatch][dispatch-q4] keeps the 32-row projections and
-expert rank order. [Expert-width scratch sizing][dispatch-q8] grouped
-up to 283 routed rows on Q8 under the same lease, reducing weight reads.
+expert rank order. [Retiring ranked rows early][dispatch-q8] lets Qwen4
+try the whole logical batch under the same scratch lease, splitting before
+projection if the live rows do not fit.
 
 **[ROCm GGUF prefill][matrix].** Q8_0 and Q4_K_M
 project up to 16 consecutive prompt tokens together on gfx1151.
