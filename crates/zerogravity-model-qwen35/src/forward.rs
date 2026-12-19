@@ -677,12 +677,20 @@ pub(super) struct GdnInput<V> {
     pub coefficients: crate::accelerator::program::CoefficientValues<V>,
 }
 
-pub(super) fn gdn_input<B: MathematicalBackend>(
+pub(super) fn gdn_filter<'a>(
+    model: &'a LoadedQwenModel,
+    i: usize,
+    name: &'a str,
+) -> SourceVector<'a> {
+    vector(model, name, model.layers[i].conv_kernel.as_ref().unwrap())
+}
+
+pub(super) fn gdn_frame<B: MathematicalBackend>(
     model: &LoadedQwenModel,
     math: &mut B,
     i: usize,
     [qkv, z, alpha, beta]: [&B::Value; 4],
-) -> Result<GdnInput<B::Value>> {
+) -> Result<()> {
     let layer = &model.layers[i];
     let heads = model.geometry.recurrent_value_heads.unwrap() as usize;
     let d = layer.ssm_norm.as_ref().unwrap().len();
@@ -696,13 +704,20 @@ pub(super) fn gdn_input<B: MathematicalBackend>(
         math.observe(i, "gdn_qkv_raw", qkv)?;
         math.observe(i, "gdn_z_raw", z)?;
     }
-    let name = layer_tensor(i, "ssm_conv1d.weight");
-    let raw = math.conv_step(
-        &name,
-        ConvDomain(i),
-        qkv,
-        vector(model, &name, layer.conv_kernel.as_ref().unwrap()),
-    )?;
+    Ok(())
+}
+
+pub(super) fn gdn_input<B: MathematicalBackend>(
+    model: &LoadedQwenModel,
+    math: &mut B,
+    i: usize,
+    [_, _, alpha, beta]: [&B::Value; 4],
+    raw: B::Value,
+) -> Result<GdnInput<B::Value>> {
+    let layer = &model.layers[i];
+    let heads = model.geometry.recurrent_value_heads.unwrap() as usize;
+    let d = layer.ssm_norm.as_ref().unwrap().len();
+    let width = heads * d;
     let mixed = math.silu(&layer_tensor(i, "gdn_conv_silu"), &raw, None)?;
     #[cfg(feature = "diagnostic-gdn-trace")]
     {
@@ -746,12 +761,20 @@ pub(super) fn gdn_layer<B: MathematicalBackend>(
     i: usize,
     projected: [&B::Value; 4],
 ) -> Result<B::Value> {
+    gdn_frame(model, math, i, projected)?;
+    let name = layer_tensor(i, "ssm_conv1d.weight");
+    let raw = math.conv_step(
+        &name,
+        ConvDomain(i),
+        projected[0],
+        gdn_filter(model, i, &name),
+    )?;
     let GdnInput {
         q,
         k,
         v,
         coefficients,
-    } = gdn_input(model, math, i, projected)?;
+    } = gdn_input(model, math, i, projected, raw)?;
     let d = model.layers[i].ssm_norm.as_ref().unwrap().len();
     let core = math.recurrent_step(
         &layer_tensor(i, "gdn_recurrent"),

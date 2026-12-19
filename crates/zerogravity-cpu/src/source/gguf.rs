@@ -125,7 +125,8 @@ impl<'a> GgufInput<'a> {
                     inputs[0],
                     cancelled,
                     |matrix, scale, start| {
-                        batch.project_into(matrix, scale, &mut result[start..], reduction)
+                        // Window callers admit one reusable activation pack only.
+                        batch.project_into::<false>(matrix, scale, &mut result[start..], reduction)
                     },
                 )?;
                 Ok(result)

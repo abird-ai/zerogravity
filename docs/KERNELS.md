@@ -7,13 +7,16 @@
 **[CPU GGUF prefill][cpu-batch].** Projection tiles hold up to 32 prompt
 tokens. On AVX2/FMA/F16C, [eight tokens share Q4_K/Q5_K blocks][cpu-k8]
 and use contiguous activation scales and sums for the tiled epilogue.
+[Direct dense projections][cpu-stripes] group four tokens per vector in
+eight-byte Q8_K stripes. Windowed projections reuse the original pack.
 The [four-token path][cpu-mm] handles narrower groups, Q6_K and
 Q4_0/Q4_1/Q5_0/Q5_1/Q8_0. [Float projections][cpu-float] share aligned
 F32/F16/BF16 weight loads across four dense or two vector-reduction
 inputs without changing GGML rounding. Final tails use row dots.
 [Qwen3.5][cpu-spans] can traverse up to 128 tokens per layer within
-the same scratch budget. Independent recurrent heads process tokens
-in order. Parallel attention queries see only their own KV prefixes.
+the same scratch budget. Four-frame convolutions can run in parallel;
+each recurrent head processes tokens in order. Parallel attention
+queries see only their own KV prefixes.
 
 The tile size does not determine how products are summed.
 [Qwen3.5][cpu-ggml] and [Qwen4][logical-q4] use logical GGML batches
@@ -284,7 +287,8 @@ large prefill gaps against llama.cpp HIP on quantized Qwen3.5.
 | [CUDA BF16][warploads] · 0.8B, 1,022+3 | 300.55 → 296.53 ms | Time to first token, warp loads |
 | [CPU UD-Q4_K_XL][dispatch-q4] · Qwen4-35B-A3B, 2,083 inputs | 446.1–448.4 → 263.8–264.6 s | Cross-tile expert dispatch, session setup to first readout. Full-request time down about 38% in both orders; feedback slightly slower |
 | [CPU UD-Q4_K_XL][retained-q4] · Qwen4-35B-A3B, 27 inputs through stop | 4.6–12.5% less time | Standalone opt-in readout, exact logits; 12% fewer logical feedback reads, +443 MB reserved, higher physical reads |
-| [CPU Q4_K_M][cpu-spans] · 0.8B, 1,024 / 2,053 inputs | 30.3% / 40.5% less time | Mean direct prefill, two orders on four cores. Still 45.3% / 48.4% longer than Haswell-only llama.cpp |
+| [CPU Q4_K_M][cpu-stripes] · 0.8B, 1,024 / 2,053 inputs | 19.5% / 8.3% less time | Striped affine K and parallel convolution vs widened spans. Still 16.7% / 31.4% longer than Haswell-only llama.cpp |
+| [CPU Q4_K_M][cpu-spans] · 0.8B, 1,024 / 2,053 inputs | 30.3% / 40.5% less time | Widened layer spans and parallel heads/queries. Mean direct prefill, two orders on four cores |
 | [CPU Q4_K_M][cpu] · 0.8B | 263.41 → 85.25 ms | Median short forward, SIMD |
 | [CPU Q4_K_M][cpu-grouped] · 0.8B, 2,053 inputs | 38.97–43.95 → 24.71–24.96 s | Grouped attention and validation, direct prefill in both orders |
 | [CPU Q8_0][cpu-grouped] · 0.8B, 2,053 inputs | 43.71–44.81 → 28.79–29.49 s | Same comparison; exact Rust logits and state on both files |
@@ -366,6 +370,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-medium]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#tuned-cpu-comparison
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-state-passes--18-dec
 [cpu-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads
+[cpu-stripes]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-striped-affine-k-and-causal-convolution--20-dec
 [cpu-spans]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-causal-prefill-spans--19-dec
 [cpu-batch]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-prompt-batches
 [cpu-mm]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#native-cpu-matrix-prefill

@@ -80,11 +80,16 @@ recurrence and device holds remain in force.
   causal queries, retain 32-row projection tiles. L5 0.8B Q4_K_M mean
   prefill time fell 30.3% / 40.5% at 1,024 / 2,053 IDs. Exact logits,
   state, active cancellation and retry passed.
-- [ ] **L5 Q4_K_M speed parity.** Still 45.3% / 48.4% more time than
-  Haswell-only llama.cpp on the same four cores. Reprofile the widened
-  schedule; target the remaining K projection cost before increasing
-  scratch or revisiting rejected slab layouts. Keep the same prompts,
-  arithmetic and publication fence.
+- [x] [CPU striped affine K and causal convolution](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-striped-affine-k-and-causal-convolution--20-dec).
+  Stripe Q8_K activations across four tokens per AVX2 vector; process
+  independent four-frame windows and GDN gates in parallel. Mean
+  1,024 / 2,053-ID prefill fell 19.5% / 8.3% vs `1fbb42d3`. Exact
+  terminal and first-decode logits, state and cancellation replay.
+- [ ] **L5 Q4_K_M speed parity.** Still 16.7% / 31.4% more time than
+  Haswell-only llama.cpp. Target repeated KV reads across adjacent causal
+  queries at Standard. Preserve each query's prefix, FMA and reduction
+  order, admission and publication. Compare the same raw prompts on
+  four physical cores in both orders.
 - [x] [CPU paired value attention](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-paired-value-attention--19-dec).
   Reuse each value load across sibling heads without changing FMA order.
   On real 0.8B Q4_K_M prompts, prefill took 14% less time at 2K and 22%

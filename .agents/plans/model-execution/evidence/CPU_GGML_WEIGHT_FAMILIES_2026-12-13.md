@@ -726,6 +726,60 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU striped affine K and causal convolution — 20 Dec
+
+- On `1fbb42d3`, AVX2 K projections accounted for 58.4% of sampled
+  user cycles across both prompts. Between first and last sampled K
+  projections per prompt, QK and PV rose from ~8% at 1K to ~16% at 2K.
+- GGML 1.1.1's tiled kernel contracts eight 32-byte columns before the
+  affine epilogue. Instead, stripe Q8_K activations in eight-byte pieces
+  across four tokens per vector. Sum eight products per i16 lane
+  (8 × 31 × 128 fits) before widening with the group scale. Keep
+  integer block sums, minimum correction, FP32 FMA order and source
+  weights unchanged. Two accumulators instead of eight, one horizontal
+  add. No independent gain claimed for shuffling minima or doubling the
+  stripe width.
+- Only full eight-token groups of tiled direct Q4_K/Q5_K use stripes.
+  At most 512 KiB of temporary codes plus 56 KiB of metadata per
+  projection, within existing dense scratch. Windowed siblings still
+  borrow one pack, without a second code buffer. Q6_K, tails, vector
+  decode and ReferenceV1 keep their reductions.
+- A separate 2K stripe run spent 1.49 s in query processing, 1.06 s
+  preparing GDN inputs and 0.25 s on output gates. For each tile, use
+  carried history for the first three steps, then convolve immutable
+  four-frame windows concurrently. Retain the last three inputs in
+  private history. Prepare and gate rows on the projection pool; each
+  recurrent head still updates in order. No new workers or publication
+  boundary.
+
+L5, cached Unsloth Qwen3.5 0.8B Q4_K_M, same [four-core protocol](#cpu-causal-prefill-spans--19-dec)
+and raw engineering IDs (no BOS). Fresh sessions, 128-ID Rust slices,
+165 s cap. Internal seconds through first logits; not endpoint TTFT.
+A = `1fbb42d3`, B = stripes + convolution, H = Haswell-only llama.cpp
+1.1.1 (F32 KV, 512-token microbatch, no BLAS, repack or flash).
+
+| IDs | Order | A (s) | B (s) | H (s) |
+|---:|:---|---:|---:|---:|
+| 1,024 | A B H | 5.363 | 3.922 | 3.621 |
+| 1,024 | H B A | 4.885 | 4.332 | 3.454 |
+| 2,053 | A B H | 10.306 | 9.086 | 7.005 |
+| 2,053 | H B A | 9.510 | 9.087 | 6.822 |
+
+B saved **19.5% / 8.3%** of mean time vs A; still **16.7% / 31.4%**
+longer than H. Shared-host savings varied (11–27% / 4–12%). All
+248,320 terminal logits per prompt matched H bit-for-bit. A and B
+also matched first-decode logits and all 42 state domains before and
+after decode. Cancellation 30 ms into slice two returned at 31.1 / 31.2 ms
+with the prior root, position 128 and all domains intact. After restore,
+stale commit failed; retry reproduced both vectors and states.
+
+Release CPU tests and cached original 0.8B/2B transaction, provider
+rollback and symbolic-plan checks passed. Isolated `scripts/check.sh`:
+source and CPU passed. After two capped CPU attempts, reused three
+completed tests from the same binaries and ran the remainder within
+165 s (1,602 passed total, 76 ignored). Other phases deferred to the
+combined gate. No physical GPU run.
+
 ## CPU causal prefill spans — 19 Dec
 
 - L5, cached Unsloth Qwen3.5 0.8B Q4_K_M, Ryzen 7 5800H CPUs

@@ -325,11 +325,11 @@ pub(crate) fn record_generic_rayon() {}
 /// Independent rows in input order, on the existing projection pool.
 pub fn try_map_rows<T: Sync, R: Send>(
     rows: &[T],
-    f: impl Fn(&T) -> crate::Result<R> + Sync + Send,
+    f: impl Fn(usize, &T) -> crate::Result<R> + Sync + Send,
 ) -> crate::Result<Vec<R>> {
     use rayon::prelude::*;
     record_generic_rayon();
-    rows.par_iter().map(f).collect()
+    rows.par_iter().enumerate().map(|(i, x)| f(i, x)).collect()
 }
 
 /// Enter the projection pool once for a chain of dependent parallel operators.

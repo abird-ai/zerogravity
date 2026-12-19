@@ -16,9 +16,66 @@ pub fn gdn_conv_step(
     history: &mut [f32],
     raw_output: &mut [f32],
 ) -> Result<()> {
-    conv4_step(activation, weights, history, raw_output, |p| {
-        p[0] + p[1] + p[2] + p[3]
-    })
+    conv4_step(activation, weights, history, raw_output, sum4)
+}
+
+fn sum4(p: [f32; 4]) -> f32 {
+    p[0] + p[1] + p[2] + p[3]
+}
+
+/// Four-tap convolution over a private proposal. After three steps all
+/// history comes from the immutable input rows. Finish each row on its
+/// worker; discard the proposal on error, as for recurrent heads.
+pub fn gdn_conv_sequence<T: Send>(
+    frames: &[&[f32]],
+    weights: &[f32],
+    history: &mut [f32],
+    finish: impl Fn(usize, Vec<f32>) -> Result<T> + Sync,
+) -> Result<Vec<T>> {
+    let Some(&first) = frames.first() else {
+        return Err(Error::Malformed("empty GDN convolution sequence".into()));
+    };
+    let width = first.len();
+    if frames
+        .iter()
+        .any(|x| x.len() != width || !all_finite_f32(x))
+    {
+        return Err(Error::Malformed("invalid GDN convolution frame".into()));
+    }
+    // The first step also validates history, weights and geometry.
+    let mut prefix = Vec::with_capacity(3);
+    for frame in frames.iter().take(3) {
+        let mut raw = vec![0.; width];
+        gdn_conv_step(frame, weights, history, &mut raw)?;
+        prefix.push(raw);
+    }
+    crate::runtime::record_generic_rayon();
+    let outputs = prefix
+        .into_par_iter()
+        .map(Ok)
+        .chain(frames.par_windows(4).map(|window| {
+            let [a, b, c, x] = window else { unreachable!() };
+            let mut raw = Vec::with_capacity(width);
+            for (j, w) in weights.as_chunks::<4>().0.iter().enumerate() {
+                raw.push(sum4([a[j] * w[0], b[j] * w[1], c[j] * w[2], x[j] * w[3]]));
+            }
+            if !all_finite_f32(&raw) {
+                return Err(Error::Malformed(
+                    "nonfinite GDN convolution source output".into(),
+                ));
+            }
+            Ok(raw)
+        }))
+        .enumerate()
+        .map(|(r, raw)| finish(r, raw?))
+        .collect::<Result<Vec<_>>>()?;
+    if frames.len() > 3 {
+        let [a, b, c] = frames.last_chunk::<3>().unwrap();
+        for (j, h) in history.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            *h = [a[j], b[j], c[j]];
+        }
+    }
+    Ok(outputs)
 }
 
 /// GGML im2col + single-output MUL_MAT with widened F16 taps.
@@ -495,10 +552,35 @@ mod tests {
                 &[old[1], old[2], qkv[channel]]
             );
         }
+        // Cross the three carried frames, then finish with a short tail.
+        let mut tiled = history.clone();
+        let frames = (0..9)
+            .map(|r| {
+                let mut x = qkv.clone();
+                x.rotate_left(r);
+                x
+            })
+            .collect::<Vec<_>>();
+        for tile in frames.chunks(7) {
+            let rows: Vec<_> = tile.iter().map(Vec::as_slice).collect();
+            let outputs =
+                gdn_conv_sequence(&rows, &coefficients, &mut tiled, |r, x| Ok((r, x))).unwrap();
+            assert_eq!(outputs.len(), rows.len());
+            for (r, (index, out)) in outputs.into_iter().enumerate() {
+                gdn_conv_step(rows[r], &coefficients, &mut history, &mut raw).unwrap();
+                assert_eq!(index, r);
+                assert_eq!(out, raw);
+            }
+            assert_eq!(tiled, history);
+        }
         let good = history.clone();
         let mut broken = vec![1.0f32; channels];
         let mut nan = qkv.clone();
         nan[0] = f32::NAN;
+        assert!(
+            gdn_conv_sequence(&[&qkv, &nan], &coefficients, &mut history, |_, _| Ok(())).is_err()
+        );
+        assert_eq!(history, good);
         assert!(gdn_conv_step(&nan, &coefficients, &mut history, &mut broken).is_err());
         assert_eq!(good, history, "invalid input mutated private GDN state");
         assert_eq!(broken, vec![1.0f32; channels]);

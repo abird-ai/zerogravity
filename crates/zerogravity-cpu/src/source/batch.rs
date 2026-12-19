@@ -117,7 +117,8 @@ impl GgmlBatch {
             PackedBatch::prepare(inputs, encoding, matrix.columns, matrix.rows, &mut packs)?;
         let mut output = vec![0.; matrix.rows * inputs.len()];
         let reduction = self.projection(matrix.kind, matrix.rows, false);
-        batch.project_into(matrix, scale, &mut output, reduction)?;
+        // Direct dense scratch holds the activation pack and one striped copy.
+        batch.project_into::<true>(matrix, scale, &mut output, reduction)?;
         Ok(output)
     }
 }
@@ -175,7 +176,7 @@ impl<'a> PackedBatch<'a> {
 
     // The caller offsets the destination by the first row in this weight window.
     // Only the legacy Q4_0 reference depends on the physical window.
-    pub(super) fn project_into(
+    pub(super) fn project_into<const STRIPED: bool>(
         &self,
         matrix: MatVecRegion<'_>,
         scale: Option<&[[u8; 4]]>,
@@ -201,7 +202,7 @@ impl<'a> PackedBatch<'a> {
             let wide: [_; MAX_ROWS / 8] = std::array::from_fn(|_| {
                 groups
                     .next()
-                    .and_then(|p| quantization::eight_dot(matrix.kind, p, batch))
+                    .and_then(|p| quantization::eight_dot::<STRIPED>(matrix.kind, p, batch))
             });
             let wide_len = wide.iter().take_while(|d| d.is_some()).count() * 8;
             let mut groups = self.inputs[wide_len..]
