@@ -271,6 +271,12 @@ impl<'a> AffineSlab8<'a> {
     #[target_feature(enable = "avx2,fma")]
     #[inline]
     fn accumulate(&self, d: f32, dm: f32, mins: [u8; 8], dot: &[__m256i], acc: __m256) -> __m256 {
+        self.accumulate_columns(dm, mins, scale_k8(d, dot), acc)
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    #[inline]
+    fn accumulate_columns(&self, dm: f32, mins: [u8; 8], dot: __m256, acc: __m256) -> __m256 {
         let offsets = self.pairs.iter().zip(mins.as_chunks::<2>().0).fold(
             _mm256_setzero_si256(),
             |offsets, (sums, &[a, b])| {
@@ -280,11 +286,7 @@ impl<'a> AffineSlab8<'a> {
                 _mm256_add_epi32(offsets, _mm256_madd_epi16(sums, m))
             },
         );
-        let block = _mm256_fnmadd_ps(
-            _mm256_set1_ps(dm),
-            _mm256_cvtepi32_ps(offsets),
-            scale_k8(d, dot),
-        );
+        let block = _mm256_fnmadd_ps(_mm256_set1_ps(dm), _mm256_cvtepi32_ps(offsets), dot);
         // SAFETY: eight contiguous scales, unaligned.
         let scales = unsafe { _mm256_loadu_ps(self.scales.as_ptr()) };
         _mm256_fmadd_ps(scales, block, acc)
@@ -315,6 +317,10 @@ pub(in crate::source) fn eight_dot<'a>(
     // SAFETY: checked AVX2, FMA and F16C; each column has validated geometry.
     Some(move |row: &[u8]| unsafe { k_columns::<8, true>(kind, row, columns, &slabs) })
 }
+
+// Exact slab path retained without a selector: L5 timings were mixed.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) mod affine_slabs;
 
 // Exact primitive retained without a selector: L5 timings were mixed.
 #[cfg_attr(not(test), allow(dead_code))]

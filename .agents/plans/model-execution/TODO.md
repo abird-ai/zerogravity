@@ -71,6 +71,14 @@ recurrence and device holds remain in force.
   Share Q4_K/Q5_K weight-block decode between eight-column bands. Exact
   logits and state through first decode, 5.2–5.3% fewer user instructions,
   mixed 1K/2K timings on L5. Retain without selecting it in production.
+- [x] [CPU cache-blocked affine K](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-cache-blocked-affine-k--19-dec).
+  Q4_K/Q5_K slab reuse and token-lane interleaving retained without a
+  selector. Exact logits and state; 6–7% fewer user instructions, no
+  repeatable Standard wall-time or cycle gain.
+- [ ] **L5 Q4_K_M speed parity.** Test a wider, admitted layer span in
+  the existing prompt publication slice, with source-backed projection
+  tiles and unchanged GGML reduction and cancellation semantics. Compare
+  the same 1,024/2,053-ID prompts to Haswell-only at four physical cores.
 - [x] [CPU paired value attention](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-paired-value-attention--19-dec).
   Reuse each value load across sibling heads without changing FMA order.
   On real 0.8B Q4_K_M prompts, prefill took 14% less time at 2K and 22%

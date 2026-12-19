@@ -688,6 +688,44 @@ comparison. Exact prompt IDs, greedy decisions and every FP32 logit.
   logits exact at each context. These are raw-prefill times, not serving
   TTFT or an internal state comparison with llama.cpp.
 
+## CPU cache-blocked affine K — 19 Dec
+
+- Compare the signed row-streaming control (`77f49215`) with two
+  AVX2 Q4_K/Q5_K schedules: K slabs within 16 output rows, then the
+  same schedule interleaving four activation bytes per token lane.
+  Interleaving removes the horizontal integer reduction. Q4_K sums
+  16 products per signed i16 lane; Q5_K widens after eight. Reuse the
+  affine FP32 epilogue and source K-block order. No weight expansion;
+  the interleaved codes use at most 8 KiB of per-worker slab scratch.
+- L5, cached Unsloth Qwen3.5 0.8B Q4_K_M, the same four physical cores,
+  four Rayon threads, 128-ID publication slices and raw 1,024/2,053-ID
+  engineering prefixes. All compared Rust arms preserve terminal and
+  first-decode logits and all 42 post-decode state domains bit-for-bit.
+  Haswell-only llama.cpp 1.1.1 used F32 KV, 512-ID microbatches, no
+  BLAS/repack/flash; **8.221 / 17.524 s** with all 248,320 terminal
+  logits exact at each context. Internal prefill only, not service TTFT.
+
+| Layout and order | 1,024 IDs, control → variant (s) | 2,053 IDs, control → variant (s) | User instructions | User cycles | L1D load misses |
+|---|---:|---:|---:|---:|---:|
+| Slabs, control first | 17.273 → 14.947 | 40.295 → 47.710 | −7.0% | +3.6% | −1.2% |
+| Interleaved, variant first | 20.542 → 17.889 | 56.281 → 38.968 | −5.9% | +0.4% | −1.2% |
+| Interleaved, control first | 23.623 → 23.628 | 48.460 → 51.595 | −6.1% | +8.3% | −3.1% |
+| Slabs, after both arms of previous pair | 23.623 → 20.984 | 48.460 → 21.787 | −6.8% | −14.8% | −15.6% |
+| Slabs, quieter A/B/A: variant before control | 7.692 → 7.500 | 19.444 → 17.280 | −6.9% | −3.4% | −6.8% |
+| Slabs, quieter A/B/A: variant after control | 7.692 → 7.438 | 19.444 → 19.725 | −6.9% | +1.1% | −0.5% |
+
+Counters cover the entire two-context Rust process; the wall columns
+exclude model setup, first decode and the state comparison. The large
+busy-host gain coincided with falling host load; the quieter bracket did
+not reproduce the Standard gain. Keep both reusable layouts without a
+production selector. After correcting a development-shell libc mismatch,
+Haswell repeated both exact vectors in **5.758 / 12.314 s** in the
+quieter window. Performance parity remains open.
+
+Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
+strict CPU/model-library Clippy and `scripts/check.sh --phase source`
+passed under private-network isolation. No full gate or GPU run.
+
 ## CPU paired value attention — 19 Dec
 
 - Shared AVX2/FMA reads each 64-channel value tile once for two query

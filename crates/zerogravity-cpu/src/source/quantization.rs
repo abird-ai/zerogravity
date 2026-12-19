@@ -1122,7 +1122,7 @@ mod tests {
                     "tile {scheme:?}"
                 );
                 if crate::ops::GgmlBatch::Tiled.uses_block_dot(kind) {
-                    let columns: [_; 16] = std::array::from_fn(|c| {
+                    let columns: [_; 32] = std::array::from_fn(|c| {
                         let mut col = input.clone();
                         col.rotate_left(11 * c);
                         if c % 2 != 0 {
@@ -1157,14 +1157,57 @@ mod tests {
                         "eight-column block tile {scheme:?}"
                     );
                     if matches!(scheme, QuantScheme::Q4K | QuantScheme::Q5K) {
+                        let paired = packs[..16].try_into().unwrap();
                         assert_eq!(
-                            avx2::paired_affine::dot(kind, &packs, GgmlBatch::Tiled).unwrap()(&row)
+                            avx2::paired_affine::dot(kind, paired, GgmlBatch::Tiled).unwrap()(&row)
                                 .map(f32::to_bits),
                             std::array::from_fn(|c| {
                                 portable_dot(kind, &row, &columns[c], &packs[c], true).to_bits()
                             }),
                             "paired affine tile {scheme:?}"
                         );
+
+                        // One complete output band and a tail, with distinct rows.
+                        let mut weights = row.repeat(17);
+                        for (i, row) in weights.chunks_exact_mut(row.len()).enumerate() {
+                            *row.last_mut().unwrap() ^= i as u8;
+                        }
+                        for n in [16, 24, 32] {
+                            let slabs = avx2::affine_slabs::AffineSlabs::prepare(
+                                kind,
+                                &packs[..n],
+                                GgmlBatch::Tiled,
+                            )
+                            .unwrap();
+                            let mut original = [[f32::NAN; 17]; 32];
+                            let mut interleaved = original;
+                            slabs.project::<false>(
+                                &mut original.each_mut().map(|r| &mut r[..]),
+                                &weights,
+                                row.len(),
+                            );
+                            slabs.project::<true>(
+                                &mut interleaved.each_mut().map(|r| &mut r[..]),
+                                &weights,
+                                row.len(),
+                            );
+                            for c in 0..n {
+                                for (r, row) in weights.chunks_exact(row.len()).enumerate() {
+                                    let expected =
+                                        portable_dot(kind, row, &columns[c], &packs[c], true);
+                                    assert_eq!(
+                                        original[c][r].to_bits(),
+                                        expected.to_bits(),
+                                        "{scheme:?} {n} columns"
+                                    );
+                                    assert_eq!(
+                                        interleaved[c][r].to_bits(),
+                                        expected.to_bits(),
+                                        "interleaved {scheme:?} {n} columns"
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
             }
