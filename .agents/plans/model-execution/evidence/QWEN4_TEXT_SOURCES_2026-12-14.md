@@ -224,7 +224,41 @@ used 512 KiB authentication chunks and a 3 GiB host budget.
 - The first run was interrupted before a terminal; the same release
   binary passed on retry. All 13 isolated workspace phases passed on L5.
   This is one concurrent fit/answer check, not peak usage, interactive
-  readiness, broad quality, or matched comparator performance.
+  readiness or broad quality.
+
+**llama.cpp C2 counterpart · 19 Dec.** X2 CPU, same split Q8 files, two
+original rendered prompts (2,079/2,051 IDs), four inference threads,
+two 2,304-slot sessions, 128-decision cap and no prefix hits. llama.cpp
+1.1.1 used Zen4 + BLAS, 512-token batches, F32 KV, no flash/repack,
+mmap and lazy lookup. Both requests were submitted together over a
+private Unix socket; the server scheduled them differently from Rust.
+Load excluded in both arms.
+
+| Prompt IDs | Rust first token | llama.cpp first token | llama.cpp through stop |
+| ---: | ---: | ---: | ---: |
+| 2,079 | 2,018.5 s | 148.383 s | 484.015 s |
+| 2,051 | 2,024.5 s | 227.482 s | 605.744 s |
+
+Both llama.cpp lanes answered correctly and stopped after 55/95
+decisions. The worker exited cleanly. mmap reached the 8 GiB cgroup
+cap with no OOM or swap; Rust's 3 GiB runtime ledger was a different
+constraint. One TTFT comparison, not equal-memory speed, identical
+arithmetic, or vLLM parity.
+
+**Bounded ZeroGravity profile · 19 Dec.** Same Rust C2 test on X2 with
+current release code. Stopped at 175.9 s: 40.1 s loading, ~135 s in
+prefill, no first token. In ~118K request-phase user-cycle samples,
+`avx2::float_dot` was 89.6%, SHA-256 6.1%, and packed Q8 kernels ~2.3%.
+The process used 382.0 user + 9.6 system CPU seconds and read 73.1 GB
+logically, 21.9 GB from storage. These are not wall-time shares. The
+wrapper errored after the expected timeout and capture; no worker remained.
+
+The mixed Q8 source has 341 BF16 and 335 F32 tensors. `PackedBatch`
+uses multi-input kernels for packed Q8, but float `Matrix` selects only
+the reduction order: it still calls one dot per prompt row per weight
+row. Prioritize a shared SIMD multi-input float projection preserving
+GGML reduction semantics. This bounded profile does not apportion the
+full TTFT gap across kernels, scheduling, and memory policy.
 
 ### Private answer-only Q8
 
