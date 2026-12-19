@@ -281,10 +281,20 @@ any chunk committed. Over 130.6 s of process counters: 180.0 GB logical
 reads, 58.6 GB storage reads, 166.5 user + 26.6 system CPU seconds.
 These are not wall-time shares or a matched completed TTFT run.
 
-Next: reuse each immutable verified projection window across multiple
-compatible activation tiles before dropping it. Keep source checks,
-charged lifetime, logical reductions and per-request state publication.
-Measure weight traffic and time per committed chunk at the same cutoff.
+**Wider expert dispatch · 19 Dec.** Size the FFN projection overlap
+from live expert planes, not the largest trunk plane. The same 20 MiB
+scratch lease and 32-row physical projections allow 283 instead of 160
+routed rows per span: two spans instead of four for 512 tokens. Each span
+shares authenticated expert windows across more rows; no source check,
+logical reduction, or rank-order change.
+
+Matched X2 Q8 A/B, one 512-ID engineering prefix, four Rayon threads,
+3 GiB runtime ledger. Prefill plus final readout: 110.59 → 89.65 s (19%
+less); logical reads 144.3 → 116.6 GB, storage reads 54.8 → 38.4 GB.
+All 248,320 logits matched bitwise; both committed frontier 512 and
+released reservations. Including source load, the runs took 154.2/131.9 s.
+This is one prompt chunk, not concurrent TTFT parity. Further reuse
+across physical activation tiles and requests remains open.
 
 ### Private answer-only Q8
 

@@ -73,14 +73,16 @@ impl TextSource {
         let h = c.hidden_size;
         // Ranked outputs plus a dispatch record (two indices and a weight).
         let routes = c.num_experts_per_tok * (h + 8);
+        let expert_width = h
+            .max(2 * c.moe_intermediate_size)
+            .max(c.shared_expert_intermediate_size);
         let width = (h * c.hc_count)
             .max(c.hc_lowrank + c.hc_count)
             .max(channels + inner)
             .max(2 * c.num_attention_heads * c.head_dim)
             .max(c.indexer_n_heads * c.indexer_head_dim)
             .max(c.num_experts)
-            .max(2 * c.moe_intermediate_size)
-            .max(c.shared_expert_intermediate_size)
+            .max(expert_width)
             .max(routes.div_ceil(4))
             .max(256);
         let width = extent(width.into())?;
@@ -98,14 +100,16 @@ impl TextSource {
         let routes = routes as usize;
         let words = 12 * width + routes;
         let bytes = span * 4 * words;
-        // Reuse idle trunk scratch for whole tiles of ranked rows. Leave
-        // six planes for expert packs and projections. During reduction,
-        // ranked rows instead coexist with the entire dispatch output.
-        let projecting = (words - 6 * width) / routes;
-        let reducing = words / (routes + h as usize);
+        // Ranked rows overlap one expert tile, not the widest trunk tile.
+        // Reserve six expert planes and the selected row references while
+        // projecting. During reduction only the ranked rows and output overlap.
+        let refs = size_of::<&[f32]>() / size_of::<f32>();
+        let dispatch_words = span * (words - refs);
+        let projecting = (dispatch_words - span * 6 * expert_width as usize) / routes;
+        let reducing = dispatch_words / (routes + h as usize);
         let tiles = PromptTiles {
             projection: span,
-            dispatch: span * projecting.min(reducing),
+            dispatch: projecting.min(reducing),
         };
         Ok((tiles, Some(self.source().reserve_workspace(bytes)?)))
     }

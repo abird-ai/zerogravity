@@ -373,12 +373,12 @@ fn logical_expert_batches_survive_physical_tails() {
     let mut session = model.ggml_session(64, &cancel).unwrap();
     let baseline = source.workspace_reserved_bytes().unwrap();
     let initial = session.binding();
-    let ids = traversal::IDS;
+    let ids = traversal::IDS.repeat(3);
     let full = session.prepare(&ids, &cancel).unwrap();
     let logits: Vec<_> = full.logits().unwrap().iter().map(|x| x.to_bits()).collect();
     drop(full);
-    // The same operation in 8+8+1: selected experts cross the threshold
-    // over the full batch, not independently in the final tile.
+    // Expert counts stay logical across physical tiles. The one-row
+    // control below also crosses multiple ranked dispatch spans.
     session.tile_limit = 8;
     let split = session.prepare(&ids, &cancel).unwrap();
     assert!(
@@ -405,7 +405,7 @@ fn logical_expert_batches_survive_physical_tails() {
             .eq(logits)
     );
     let prefix = retry.commit().unwrap();
-    assert_eq!((prefix.root(), prefix.frontier()), (1, 17));
+    assert_eq!((prefix.root(), prefix.frontier()), (1, ids.len() as u64));
     drop(session);
     assert_eq!(source.workspace_reserved_bytes().unwrap(), ready);
     drop(model);

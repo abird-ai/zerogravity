@@ -17,8 +17,9 @@ The tile size does not determine how products are summed.
 [Qwen3.5][cpu-ggml] and [Qwen4][logical-q4] use logical GGML batches
 of up to 512 tokens. For Qwen4, each expert's reduction depends on its
 total routes in that batch, not just the rows in the current tile.
-[Cross-tile dispatch][dispatch-q4] grouped up to 160 rows on the tested
-Q4 model without changing the 32-row projections or expert rank order.
+[Cross-tile dispatch][dispatch-q4] keeps the 32-row projections and
+expert rank order. [Expert-width scratch sizing][dispatch-q8] grouped
+up to 283 routed rows on Q8 under the same lease, reducing weight reads.
 
 **[ROCm GGUF prefill][matrix].** Q8_0 and Q4_K_M
 project up to 16 consecutive prompt tokens together on gfx1151.
@@ -296,6 +297,7 @@ link measurements before raising a rating. Group specializations by operation.
 [fp-state]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec
 [retained-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-cpu-readout
 [dispatch-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#cross-tile-expert-dispatch
+[dispatch-q8]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#concurrent-2k-q8-conversations
 [split]: ../.agents/plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md
 [prompt-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#split-prompt-batches
 [ple-dot]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#corrected-short-cpu-traces
