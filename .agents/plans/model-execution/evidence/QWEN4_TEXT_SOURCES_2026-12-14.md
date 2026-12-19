@@ -260,6 +260,15 @@ row. Prioritize a shared SIMD multi-input float projection preserving
 GGML reduction semantics. This bounded profile does not apportion the
 full TTFT gap across kernels, scheduling, and memory policy.
 
+**Float SIMD follow-up · 19 Dec.** On X2, the same 64 engineering IDs,
+streamed Q8 source, four Rayon threads and 3 GiB runtime ledger took
+44.10 → 23.12 s for prompt ingestion and terminal readout (1.91×).
+Both arms committed frontier 64, released host reservations and matched
+all 248,320 FP32 logits bit for bit. Including load, they finished in
+87.0/64.2 s under a 165 s deadline per run. No concurrent 2K rerun or
+llama.cpp parity claim. Next check the remaining scheduling and weight
+traffic on the concurrent workload with a bounded profile.
+
 ### Private answer-only Q8
 
 - `scheduled_answer_only_conversation`, X2 isolated release CPU: reused

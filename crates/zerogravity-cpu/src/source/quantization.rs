@@ -896,7 +896,7 @@ mod tests {
                     let packs = std::array::from_fn::<_, 4, _>(|_| {
                         QuantizedActivation::Small(blocks.clone())
                     });
-                    let tile = four_dot(kind, rows, &packs, GgmlBatch::Reference);
+                    let tile = four_dot(kind, rows, [&[]; 4], &packs, GgmlBatch::Reference);
                     if scheme == QuantScheme::Q8_0 {
                         // Signing a -128 activation in a byte would overflow.
                         assert!(tile.is_none());
@@ -948,6 +948,29 @@ mod tests {
                 let dot = row_dot(kind, 1, &x, &QuantizedActivation::Direct, batch);
                 assert_eq!(dot(&row).to_bits(), expected, "{dtype:?}/{width}/{batch:?}");
                 assert_eq!(float::dot(dtype, &row, &x, batch).to_bits(), expected);
+            }
+            #[cfg(target_arch = "x86_64")]
+            if avx2::available() {
+                let columns: [_; 4] = std::array::from_fn(|i| {
+                    let mut col = x.clone();
+                    col.rotate_left(i * 7);
+                    col[i] = f32::from_bits(0x3f80_8000 + ((i as u32) << 16));
+                    col
+                });
+                let inputs = columns.each_ref().map(Vec::as_slice);
+                let packs = [const { QuantizedActivation::Direct }; 4];
+                for batch in [GgmlBatch::Vector, GgmlBatch::Matrix] {
+                    let tile = four_dot(kind, 256, inputs, &packs, batch);
+                    if width == 35 {
+                        assert!(tile.is_none());
+                    } else {
+                        assert_eq!(
+                            tile.unwrap()(&row).map(f32::to_bits),
+                            inputs.map(|x| float::dot(dtype, &row, x, batch).to_bits()),
+                            "{dtype:?}/{batch:?}"
+                        );
+                    }
+                }
             }
         }
     }
@@ -1093,7 +1116,7 @@ mod tests {
                     QuantizedActivation::prepare(encoding, &input).unwrap()
                 });
                 assert_eq!(
-                    four_dot(kind, 1, &packs, GgmlBatch::Reference).unwrap()(&row)
+                    four_dot(kind, 1, [&input; 4], &packs, GgmlBatch::Reference).unwrap()(&row)
                         .map(f32::to_bits),
                     [expected; 4],
                     "tile {scheme:?}"
@@ -1114,8 +1137,15 @@ mod tests {
                         portable_dot(kind, &row, &columns[c], &packs[c], true).to_bits()
                     });
                     assert_eq!(
-                        four_dot(kind, 1, &packs[..4], GgmlBatch::Tiled).unwrap()(&row)
-                            .map(f32::to_bits),
+                        four_dot(
+                            kind,
+                            1,
+                            std::array::from_fn(|c| columns[c].as_slice()),
+                            &packs[..4],
+                            GgmlBatch::Tiled,
+                        )
+                        .unwrap()(&row)
+                        .map(f32::to_bits),
                         expected[..4],
                         "four-column block tile {scheme:?}"
                     );

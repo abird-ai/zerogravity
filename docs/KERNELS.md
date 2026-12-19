@@ -8,8 +8,10 @@
 tokens. On AVX2/FMA/F16C, [eight tokens share Q4_K/Q5_K blocks][cpu-k8]
 and use contiguous activation scales and sums for the tiled epilogue.
 The [four-token path][cpu-mm] handles narrower groups, Q6_K and
-Q4_0/Q4_1/Q5_0/Q5_1/Q8_0. Final tails use row dots. Convolution,
-recurrence and attention still run in causal order.
+Q4_0/Q4_1/Q5_0/Q5_1/Q8_0. [Float projections][cpu-float] share aligned
+F32/F16/BF16 weight loads across four dense or two vector-reduction
+inputs without changing GGML rounding. Final tails use row dots.
+Convolution, recurrence and attention still run in causal order.
 
 The tile size does not determine how products are summed.
 [Qwen3.5][cpu-ggml] and [Qwen4][logical-q4] use logical GGML batches
@@ -360,6 +362,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads
 [cpu-batch]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-prompt-batches
 [cpu-mm]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#native-cpu-matrix-prefill
+[cpu-float]: ../crates/zerogravity-cpu/src/source/quantization/avx2/float.rs
 [cpu-k8]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-affine-k-slab-metadata--18-dec
 [cpu-mv]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-matrix-vector-decode
 [cpu-input]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gguf-input-reuse

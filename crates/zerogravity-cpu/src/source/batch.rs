@@ -204,11 +204,15 @@ impl<'a> PackedBatch<'a> {
                     .and_then(|p| quantization::eight_dot(matrix.kind, p, batch))
             });
             let wide_len = wide.iter().take_while(|d| d.is_some()).count() * 8;
-            let mut groups = self.packs[wide_len..].chunks_exact(4);
+            let mut groups = self.inputs[wide_len..]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(self.packs[wide_len..].chunks_exact(4));
             let narrow: [_; MAX_ROWS / 4] = std::array::from_fn(|_| {
-                groups
-                    .next()
-                    .and_then(|p| quantization::four_dot(matrix.kind, matrix.rows, p, batch))
+                groups.next().and_then(|(&inputs, packs)| {
+                    quantization::four_dot(matrix.kind, matrix.rows, inputs, packs, batch)
+                })
             });
             let tiled = wide_len + narrow.iter().take_while(|d| d.is_some()).count() * 4;
             (wide, narrow, wide_len, tiled)

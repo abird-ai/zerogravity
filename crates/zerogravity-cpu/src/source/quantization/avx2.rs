@@ -1,5 +1,7 @@
 //! Direct GGUF blocks. Same integer groups and floating reduction as the
 //! portable source dots; no repack, widened weight cache or activation change.
+mod float;
+
 use super::{
     AffineKBlock, GgmlBatch, LowKBlock, LowKExtra, Q8KBlock, Q8SmallBlock, QuantizedActivation,
     iq::{self, Correction, Grid},
@@ -8,7 +10,8 @@ use super::{
 use std::arch::x86_64::*;
 use zerogravity_core::encoding::{
     QuantScheme::*,
-    StoredTensorEncoding::{self, Quantized},
+    ScalarDType,
+    StoredTensorEncoding::{self, Quantized, Scalar},
 };
 
 pub(super) fn available() -> bool {
@@ -187,16 +190,23 @@ fn q2_0(row: &[u8], blocks: &[Q8SmallBlock]) -> f32 {
 pub(in crate::source) fn four_dot<'a>(
     kind: StoredTensorEncoding,
     rows: usize,
+    inputs: [&'a [f32]; 4],
     packs: &'a [QuantizedActivation],
     batch: GgmlBatch,
 ) -> Option<impl Fn(&[u8]) -> [f32; 4] + 'a> {
     let tiled_k = batch == GgmlBatch::Tiled;
-    use QuantizedActivation::{Big, Small};
+    use QuantizedActivation::{Big, Direct, Small};
     enum Columns<'a> {
         Short([&'a [Q8SmallBlock]; 4]),
         Long([&'a [Q8KBlock]; 4]),
+        Float(ScalarDType, [&'a [f32]; 4]),
     }
     let columns = match (kind, packs) {
+        (Scalar(dtype), [Direct, Direct, Direct, Direct])
+            if float::supports(inputs[0].len(), batch) =>
+        {
+            Columns::Float(dtype, inputs)
+        }
         (Quantized(Q4_0 | Q4_1 | Q5_0 | Q5_1 | Q8_0), [Small(a), Small(b), Small(c), Small(d)]) => {
             Columns::Short([a, b, c, d])
         }
@@ -220,6 +230,15 @@ pub(in crate::source) fn four_dot<'a>(
         match columns {
             Columns::Short(xs) => small_columns(kind, repacked, row, xs),
             Columns::Long(xs) => k_tile(kind, row, xs, tiled_k),
+            Columns::Float(dtype, xs) if batch == GgmlBatch::Matrix => {
+                float::columns(dtype, row, xs, batch)
+            }
+            Columns::Float(dtype, [a, b, c, d]) => {
+                // Two inputs keep the four vector-dot banks in registers.
+                let [a, b] = float::columns(dtype, row, [a, b], batch);
+                let [c, d] = float::columns(dtype, row, [c, d], batch);
+                [a, b, c, d]
+            }
         }
     })
 }
@@ -540,13 +559,12 @@ fn lookup_pairs<const GROUP16: bool>(qs: &[u8; 16], x: &[i8; 32], levels: &[i8; 
 }
 
 #[target_feature(enable = "avx2,fma,f16c")]
-pub(super) fn float_dot(
-    kind: zerogravity_core::encoding::ScalarDType,
-    row: &[u8],
-    input: &[f32],
-    batch: GgmlBatch,
-) -> f32 {
-    super::float::dot(kind, row, input, batch)
+pub(super) fn float_dot(kind: ScalarDType, row: &[u8], input: &[f32], batch: GgmlBatch) -> f32 {
+    if float::supports(input.len(), batch) {
+        float::columns(kind, row, [input], batch)[0]
+    } else {
+        super::float::dot(kind, row, input, batch)
+    }
 }
 
 #[target_feature(enable = "avx2,fma,f16c")]
