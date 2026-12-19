@@ -67,6 +67,10 @@ recurrence and device holds remain in force.
   scales and sums. L5 prefill took 8–9% less time near 1K and 4–14%
   less near 2K. Four-column Q6_K and tails unchanged. Larger tiling and
   the remaining same-file Haswell gap are performance follow-ups.
+- [x] [CPU paired affine K bands](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-paired-affine-k-bands--19-dec).
+  Share Q4_K/Q5_K weight-block decode between eight-column bands. Exact
+  logits and state through first decode, 5.2–5.3% fewer user instructions,
+  mixed 1K/2K timings on L5. Retain without selecting it in production.
 - [x] [CPU paired value attention](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-paired-value-attention--19-dec).
   Reuse each value load across sibling heads without changing FMA order.
   On real 0.8B Q4_K_M prompts, prefill took 14% less time at 2K and 22%

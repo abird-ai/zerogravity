@@ -1122,7 +1122,7 @@ mod tests {
                     "tile {scheme:?}"
                 );
                 if crate::ops::GgmlBatch::Tiled.uses_block_dot(kind) {
-                    let columns: [_; 8] = std::array::from_fn(|c| {
+                    let columns: [_; 16] = std::array::from_fn(|c| {
                         let mut col = input.clone();
                         col.rotate_left(11 * c);
                         if c % 2 != 0 {
@@ -1150,11 +1150,22 @@ mod tests {
                         "four-column block tile {scheme:?}"
                     );
                     assert_eq!(
-                        avx2::eight_dot(kind, &packs, GgmlBatch::Tiled).unwrap()(&row)
-                            .map(f32::to_bits),
+                        avx2::eight_dot(kind, packs.first_chunk().unwrap(), GgmlBatch::Tiled)
+                            .unwrap()(&row)
+                        .map(f32::to_bits),
                         expected,
                         "eight-column block tile {scheme:?}"
                     );
+                    if matches!(scheme, QuantScheme::Q4K | QuantScheme::Q5K) {
+                        assert_eq!(
+                            avx2::paired_affine::dot(kind, &packs, GgmlBatch::Tiled).unwrap()(&row)
+                                .map(f32::to_bits),
+                            std::array::from_fn(|c| {
+                                portable_dot(kind, &row, &columns[c], &packs[c], true).to_bits()
+                            }),
+                            "paired affine tile {scheme:?}"
+                        );
+                    }
                 }
             }
         }

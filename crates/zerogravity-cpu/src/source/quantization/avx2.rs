@@ -253,24 +253,19 @@ struct AffineSlab8<'a> {
 }
 
 impl<'a> AffineSlab8<'a> {
-    fn pack(columns: [&'a [Q8KBlock]; 8]) -> Vec<Self> {
-        (0..columns[0].len())
-            .map(|b| {
-                let columns = columns.map(|col| &col[b]);
-                let pairs = std::array::from_fn(|p| {
-                    std::array::from_fn(|i| {
-                        let sums = &columns[i / 2].sums;
-                        let g = p * 4 + (i % 2) * 2;
-                        sums[g] + sums[g + 1]
-                    })
-                });
-                Self {
-                    columns,
-                    scales: columns.map(|col| col.d),
-                    pairs,
-                }
+    fn new(columns: [&'a Q8KBlock; 8]) -> Self {
+        let pairs = std::array::from_fn(|p| {
+            std::array::from_fn(|i| {
+                let sums = &columns[i / 2].sums;
+                let g = p * 4 + (i % 2) * 2;
+                sums[g] + sums[g + 1]
             })
-            .collect()
+        });
+        Self {
+            columns,
+            scales: columns.map(|col| col.d),
+            pairs,
+        }
     }
 
     #[target_feature(enable = "avx2,fma")]
@@ -313,11 +308,17 @@ pub(in crate::source) fn eight_dot<'a>(
     let slabs = if kind == Quantized(Q6K) {
         Vec::new()
     } else {
-        AffineSlab8::pack(columns)
+        (0..columns[0].len())
+            .map(|b| AffineSlab8::new(columns.map(|col| &col[b])))
+            .collect()
     };
     // SAFETY: checked AVX2, FMA and F16C; each column has validated geometry.
     Some(move |row: &[u8]| unsafe { k_columns::<8, true>(kind, row, columns, &slabs) })
 }
+
+// Exact primitive retained without a selector: L5 timings were mixed.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) mod paired_affine;
 
 #[target_feature(enable = "avx2,fma,f16c")]
 fn small_columns<const N: usize>(
@@ -849,6 +850,29 @@ fn low_k<'a>(
     if tiled { out } else { sum8(lanes) }
 }
 
+#[target_feature(enable = "avx2")]
+#[inline]
+fn for_affine_groups(w: &AffineKBlock<'_>, mut visit: impl FnMut(usize, __m256i, __m256i)) {
+    let mask = _mm256_set1_epi8(15);
+    let mut high = w.high.map_or(_mm256_setzero_si256(), |h| load(h));
+    let scales = _mm256_set1_epi64x(i64::from_le_bytes(w.scales));
+    for (pair, bytes) in w.low.as_chunks::<32>().0.iter().enumerate() {
+        let v = load(bytes);
+        for (half, bits) in [v, _mm256_srli_epi16::<4>(v)].into_iter().enumerate() {
+            let group = 2 * pair + half;
+            let mut codes = _mm256_and_si256(bits, mask);
+            if w.high.is_some() {
+                let bit = _mm256_and_si256(high, _mm256_set1_epi8(1));
+                codes = _mm256_or_si256(codes, _mm256_slli_epi16::<4>(bit));
+                high = _mm256_srli_epi16::<1>(high);
+            }
+            // GGML K4 shuffle: widen the selected scale from each low byte.
+            let scale = _mm256_shuffle_epi8(scales, _mm256_set1_epi16(i16::MIN | group as i16));
+            visit(group, codes, scale);
+        }
+    }
+}
+
 #[target_feature(enable = "avx2,fma,f16c")]
 fn affine_k<'a, const N: usize, const TILED: bool>(
     weights: impl Iterator<Item = AffineKBlock<'a>>,
@@ -859,7 +883,6 @@ fn affine_k<'a, const N: usize, const TILED: bool>(
     let mut mins = [_mm_setzero_ps(); N];
     let mut out = [0.; N];
     let mut tile = _mm256_setzero_ps();
-    let mask = _mm256_set1_epi8(15);
     for (b, w) in weights.enumerate() {
         let slab = if TILED && N == 8 {
             Some(&slabs[b])
@@ -872,27 +895,12 @@ fn affine_k<'a, const N: usize, const TILED: bool>(
             blocks.map(|column| &column[b])
         };
         let mut dot = [_mm256_setzero_si256(); N];
-        let mut high = w.high.map_or(_mm256_setzero_si256(), |h| load(h));
-        let scales = _mm256_set1_epi64x(i64::from_le_bytes(w.scales));
-        for (pair, bytes) in w.low.as_chunks::<32>().0.iter().enumerate() {
-            let v = load(bytes);
-            for (half, bits) in [v, _mm256_srli_epi16::<4>(v)].into_iter().enumerate() {
-                let group = 2 * pair + half;
-                let mut codes = _mm256_and_si256(bits, mask);
-                if w.high.is_some() {
-                    let bit = _mm256_and_si256(high, _mm256_set1_epi8(1));
-                    codes = _mm256_or_si256(codes, _mm256_slli_epi16::<4>(bit));
-                    high = _mm256_srli_epi16::<1>(high);
-                }
-                // GGML K4 shuffle: select the scale in each low byte,
-                // zero the high byte to widen without a scalar broadcast.
-                let scale = _mm256_shuffle_epi8(scales, _mm256_set1_epi16(i16::MIN | group as i16));
-                for j in 0..N {
-                    let x = &inputs[j].qs.as_chunks::<32>().0[group];
-                    dot[j] = _mm256_add_epi32(dot[j], products(codes, x, scale));
-                }
+        for_affine_groups(&w, |group, codes, scale| {
+            for j in 0..N {
+                let x = &inputs[j].qs.as_chunks::<32>().0[group];
+                dot[j] = _mm256_add_epi32(dot[j], products(codes, x, scale));
             }
-        }
+        });
         let bases = _mm_cvtph_ps(_mm_cvtsi32_si128(i32::from_le_bytes(w.bases)));
         let d = _mm_cvtss_f32(bases);
         let dm = _mm_cvtss_f32(_mm_shuffle_ps::<0x55>(bases, bases));

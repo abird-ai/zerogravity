@@ -1,0 +1,72 @@
+//! Shared affine Q4_K/Q5_K block decode across two AVX2 bands.
+use super::*;
+
+/// Two GGML-style eight-column bands share each unpacked affine weight slab.
+pub(in crate::source::quantization) fn dot<'a>(
+    kind: StoredTensorEncoding,
+    packs: &'a [QuantizedActivation; 16],
+    batch: GgmlBatch,
+) -> Option<impl Fn(&[u8]) -> [f32; 16] + 'a> {
+    if batch != GgmlBatch::Tiled || !matches!(kind, Quantized(Q4K | Q5K)) || !available() {
+        return None;
+    }
+    let mut columns: [&[Q8KBlock]; 16] = [&[]; 16];
+    for (dst, pack) in columns.iter_mut().zip(packs) {
+        let QuantizedActivation::Big(blocks) = pack else {
+            return None;
+        };
+        *dst = blocks;
+    }
+    let slabs: Vec<_> = (0..columns[0].len())
+        .map(|b| {
+            std::array::from_fn(|band| {
+                AffineSlab8::new(std::array::from_fn(|j| &columns[8 * band + j][b]))
+            })
+        })
+        .collect();
+    // SAFETY: checked AVX2, FMA and F16C; each column has validated geometry.
+    Some(move |row: &[u8]| unsafe {
+        match kind {
+            Quantized(Q4K) => affine16(
+                row.as_chunks::<144>().0.iter().map(AffineKBlock::q4),
+                &slabs,
+            ),
+            Quantized(Q5K) => affine16(
+                row.as_chunks::<176>().0.iter().map(AffineKBlock::q5),
+                &slabs,
+            ),
+            _ => unreachable!(),
+        }
+    })
+}
+
+#[target_feature(enable = "avx2,fma,f16c")]
+fn affine16<'a>(
+    weights: impl Iterator<Item = AffineKBlock<'a>>,
+    slabs: &[[AffineSlab8<'_>; 2]],
+) -> [f32; 16] {
+    let mut out = [_mm256_setzero_ps(); 2];
+    for (w, bands) in weights.zip(slabs) {
+        let mut codes = [_mm256_setzero_si256(); 8];
+        for_affine_groups(&w, |g, packed, _| codes[g] = packed);
+        let bases = _mm_cvtph_ps(_mm_cvtsi32_si128(i32::from_le_bytes(w.bases)));
+        let d = _mm_cvtss_f32(bases);
+        let dm = _mm_cvtss_f32(_mm_shuffle_ps::<0x55>(bases, bases));
+        for (acc, band) in out.iter_mut().zip(bands) {
+            let mut dot = [_mm256_setzero_si256(); 8];
+            for (g, packed) in codes.iter().enumerate() {
+                let scale = _mm256_set1_epi16(i16::from(w.scales[g]));
+                dot = std::array::from_fn(|j| {
+                    let x = &band.columns[j].qs.as_chunks::<32>().0[g];
+                    _mm256_add_epi32(dot[j], products(*packed, x, scale))
+                });
+            }
+            *acc = band.accumulate(d, dm, w.mins, &dot, *acc);
+        }
+    }
+    let mut result = [0.; 16];
+    for (dst, values) in result.as_chunks_mut::<8>().0.iter_mut().zip(out) {
+        *dst = finish_k8(values);
+    }
+    result
+}

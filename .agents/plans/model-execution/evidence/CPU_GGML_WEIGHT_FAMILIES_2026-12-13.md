@@ -668,6 +668,26 @@ comparison. Exact prompt IDs, greedy decisions and every FP32 logit.
   `scripts/check.sh` phases passed, including the Qwen4 expert-tail test.
   No physical GPU run.
 
+## CPU paired affine K bands — 19 Dec
+
+- Unpack each Q4_K/Q5_K weight block once for two eight-column AVX2
+  bands. Reuse the existing affine correction and per-column FP32 FMA
+  order; no persistent repack or state/layout change. Keep the exact
+  primitive without a production selector: throughput did not repeat.
+- L5, cached Unsloth Qwen3.5 0.8B Q4_K_M, four cores and Rayon threads,
+  128-ID publication slices, same raw engineering IDs. Two opposite-order
+  A/Bs against `ab639623`: **14.44 → 12.94 / 18.41 → 24.35 s** at 1,024 IDs;
+  **33.47 → 31.44 / 41.94 → 52.11 s** at 2,053. Process-wide user
+  instructions fell 5.2–5.3%, but cycles were flat/+11% on the busy host.
+  All runs stayed below the 165 s cap. The Rust arms matched every
+  terminal and first-decode logit and all 42 post-decode state domains.
+  The final tree with the selector removed repeated the exact 2,053-ID
+  replay against the original control.
+- Same-file llama.cpp 1.1.1 Haswell-only (no BLAS, repack or flash,
+  F32 KV and 512-ID microbatches): **6.57 / 13.24 s**, all 248,320 terminal
+  logits exact at each context. These are raw-prefill times, not serving
+  TTFT or an internal state comparison with llama.cpp.
+
 ## CPU paired value attention — 19 Dec
 
 - Shared AVX2/FMA reads each 64-channel value tile once for two query
