@@ -189,10 +189,12 @@ impl<'a> PackedBatch<'a> {
         #[cfg(target_arch = "x86_64")]
         let (wide, narrow, wide_len, tiled) = {
             use super::{
-                QuantScheme::{Q4K, Q5K},
+                QuantScheme::{Q4K, Q5K, Q6K},
                 StoredTensorEncoding::Quantized,
             };
-            let groups = if batch == GgmlBatch::Tiled && matches!(matrix.kind, Quantized(Q4K | Q5K))
+            let groups = if batch == GgmlBatch::Tiled
+                && (matches!(matrix.kind, Quantized(Q4K | Q5K))
+                    || STRIPED && matrix.kind == Quantized(Q6K))
             {
                 self.packs.as_chunks::<8>().0
             } else {

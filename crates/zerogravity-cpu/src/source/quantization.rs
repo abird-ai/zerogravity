@@ -1163,18 +1163,18 @@ mod tests {
                         expected,
                         "eight-column block tile {scheme:?}"
                     );
+                    assert_eq!(
+                        avx2::eight_dot::<true>(
+                            kind,
+                            packs.first_chunk().unwrap(),
+                            GgmlBatch::Tiled
+                        )
+                        .unwrap()(&row)
+                        .map(f32::to_bits),
+                        expected,
+                        "striped K tile {scheme:?}"
+                    );
                     if matches!(scheme, QuantScheme::Q4K | QuantScheme::Q5K) {
-                        assert_eq!(
-                            avx2::eight_dot::<true>(
-                                kind,
-                                packs.first_chunk().unwrap(),
-                                GgmlBatch::Tiled
-                            )
-                            .unwrap()(&row)
-                            .map(f32::to_bits),
-                            expected,
-                            "striped affine tile {scheme:?}"
-                        );
                         let paired = packs[..16].try_into().unwrap();
                         assert_eq!(
                             avx2::paired_affine::dot(kind, paired, GgmlBatch::Tiled).unwrap()(&row)

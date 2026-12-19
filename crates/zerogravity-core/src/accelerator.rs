@@ -461,11 +461,15 @@ impl AttentionQkCompleted {
         let n = region.query_heads * region.keys.len();
         if self.dots.len() != n
             || self.scores.len() != n
-            || self.dots.iter().zip(&self.scores).any(|(&dot, &score)| {
-                !dot.is_finite()
-                    || !score.is_finite()
-                    || (dot * region.scale).to_bits() != score.to_bits()
-            })
+            || !self
+                .dots
+                .iter()
+                .zip(&self.scores)
+                .fold(true, |ok, (&dot, &score)| {
+                    ok & dot.is_finite()
+                        & score.is_finite()
+                        & ((dot * region.scale).to_bits() == score.to_bits())
+                })
         {
             return Err(Error::State(
                 "incomplete/nonfinite QK proposal or wrong source scale".into(),
@@ -503,6 +507,13 @@ impl AttentionSoftmaxRegion<'_> {
         Ok(())
     }
 }
+
+// Positive IEEE encodings are ordered. This also rejects -0, infinities
+// and either sign of NaN, without branches in the dense row checks.
+fn valid_probability(x: f32) -> bool {
+    x.to_bits() <= 1.0f32.to_bits()
+}
+
 #[derive(Debug)]
 pub struct AttentionSoftmaxCompleted {
     pub exponentials: Vec<f32>,
@@ -538,19 +549,17 @@ impl AttentionSoftmaxCompleted {
                     "invalid source softmax two-round normalizer".into(),
                 ));
             }
-            for i in h * region.width..(h + 1) * region.width {
-                let exp = self.exponentials[i];
-                let prob = self.probabilities[i];
-                if !exp.is_finite()
-                    || exp.is_sign_negative()
-                    || prob.is_sign_negative()
-                    || !(0.0..=1.0).contains(&exp)
-                    || !prob.is_finite()
-                    || !(0.0..=1.0).contains(&prob)
-                    || prob.to_bits() != (exp * inv).to_bits()
-                {
-                    return Err(Error::State("invalid source softmax probability".into()));
-                }
+            let row = h * region.width..(h + 1) * region.width;
+            if !self.exponentials[row.clone()]
+                .iter()
+                .zip(&self.probabilities[row])
+                .fold(true, |ok, (&exp, &prob)| {
+                    ok & valid_probability(exp)
+                        & valid_probability(prob)
+                        & (prob.to_bits() == (exp * inv).to_bits())
+                })
+            {
+                return Err(Error::State("invalid source softmax probability".into()));
             }
         }
         Ok(())
@@ -601,10 +610,10 @@ impl<Row: AsRef<[f32]>> AttentionValueRegion<'_, Row> {
             || self.query_heads.checked_mul(self.values.len()) != Some(self.probabilities.len())
             || self.padded_tokens < self.values.len()
             || !self.padded_tokens.is_multiple_of(32)
-            || self
+            || !self
                 .probabilities
                 .iter()
-                .any(|x| !x.is_finite() || x.is_sign_negative() || *x > 1.0)
+                .fold(true, |ok, &x| ok & valid_probability(x))
             || !self
                 .kv_heads
                 .checked_mul(self.head_width)
@@ -1013,6 +1022,16 @@ mod tests {
             r.compute_retained(&values, |_| vec![0.5, 0.0]).unwrap(),
             [0.5, 0.0]
         );
+        for bad in [-0.0, 1.01, f32::NAN] {
+            assert!(
+                AttentionValueRegion {
+                    probabilities: &[bad],
+                    ..r
+                }
+                .compute_retained(&values, |_| unreachable!())
+                .is_err()
+            );
+        }
         assert!(
             AttentionValueRegion {
                 values: &values[1..],

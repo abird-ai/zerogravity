@@ -189,7 +189,13 @@ impl super::GgmlBatch {
                     && source_f32::avx2_available()
                 {
                     // SAFETY: AVX2/FMA and two validated prefixes of the same slabs.
-                    return unsafe { values_grouped_avx2::<2, 4>(rows) };
+                    return unsafe {
+                        if (a.query_heads / a.kv_heads).is_multiple_of(4) {
+                            values_grouped_avx2::<2, 8>(rows)
+                        } else {
+                            values_grouped_avx2::<2, 4>(rows)
+                        }
+                    };
                 }
             }
             rows.map(|r| self.value_dispatch(r, None))
@@ -313,13 +319,7 @@ fn values_grouped_avx2<const ROWS: usize, const HEADS: usize>(
             &row.probabilities[start..start + n]
         });
         for c in (0..width).step_by(C) {
-            let tiles = value_tile::<C, 8, HEADS>(
-                r,
-                None,
-                weights,
-                (h / group) * width + c,
-                |sums, row, probabilities| accumulate_avx2(sums, row, probabilities),
-            );
+            let tiles = dense_tile::<HEADS>(r, weights, (h / group) * width + c);
             for (j, tile) in tiles.iter().enumerate() {
                 let start = (h + j % siblings) * width + c;
                 outputs[j / siblings][start..start + C].copy_from_slice(tile);
@@ -327,6 +327,77 @@ fn values_grouped_avx2<const ROWS: usize, const HEADS: usize>(
         }
     }
     outputs
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2,fma")]
+fn panel_lane<const HEADS: usize, const TOKENS: usize>(
+    sums: &mut [&mut [f32; 64]; HEADS],
+    x: &[&[f32; 64]; TOKENS],
+    w: &[&[f32; TOKENS]; HEADS],
+    lane: usize,
+) {
+    for c in 0..4 {
+        let mut partial = sums.each_ref().map(|h| h.as_chunks::<16>().0[c]);
+        for t in (lane..TOKENS).step_by(8) {
+            accumulate_avx2(
+                partial.each_mut(),
+                &x[t].as_chunks::<16>().0[c],
+                w.map(|weights| weights[t]),
+            );
+        }
+        for (h, block) in sums.iter_mut().zip(partial) {
+            h.as_chunks_mut::<16>().0[c] = block;
+        }
+    }
+}
+
+// Traverse short token panels one reduction lane at a time. A pair of
+// channel vectors for each sibling fits alongside the shared values.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn dense_tile<const HEADS: usize>(
+    r: AttentionValueRegion<'_, impl AsRef<[f32]>>,
+    probabilities: [&[f32]; HEADS],
+    start: usize,
+) -> [[f32; 64]; HEADS] {
+    const PANEL: usize = 64;
+    let mut sums = [[[0.; 64]; 8]; HEADS];
+    let common = probabilities[0].len();
+    let (panels, tail) = r.values[..common].as_chunks::<PANEL>();
+    for (p, rows) in panels.iter().enumerate() {
+        let x = rows
+            .each_ref()
+            .map(|row| row.as_ref()[start..].first_chunk::<64>().unwrap());
+        let w = probabilities.map(|h| &h.as_chunks::<PANEL>().0[p]);
+        for lane in 0..8 {
+            let mut lane_sums = sums.each_mut().map(|h| &mut h[lane]);
+            if HEADS == 8 {
+                // Two queries share the panel, but not the register bank.
+                for (hs, ps) in lane_sums
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(w.as_chunks::<4>().0)
+                {
+                    panel_lane(hs, &x, ps, lane);
+                }
+            } else {
+                panel_lane(&mut lane_sums, &x, &w, lane);
+            }
+        }
+    }
+    for (j, slab) in tail.iter().enumerate() {
+        let p = common - tail.len() + j;
+        let row = slab.as_ref()[start..].first_chunk::<64>().unwrap();
+        accumulate_avx2(
+            sums.each_mut().map(|h| &mut h[p % 8]),
+            row,
+            probabilities.map(|h| h[p]),
+        );
+    }
+    finish_tile(r, None, probabilities, start, &mut sums)
 }
 
 #[inline(always)]
@@ -391,6 +462,18 @@ fn value_tile<const C: usize, const LANES: usize, const HEADS: usize>(
             probabilities.map(|h| h[p]),
         );
     }
+    finish_tile(r, positions, probabilities, start, &mut sums)
+}
+
+#[inline(always)]
+fn finish_tile<const C: usize, const LANES: usize, const HEADS: usize>(
+    r: AttentionValueRegion<'_, impl AsRef<[f32]>>,
+    positions: Option<&[usize]>,
+    probabilities: [&[f32]; HEADS],
+    start: usize,
+    sums: &mut [[[f32; C]; LANES]; HEADS],
+) -> [[f32; C]; HEADS] {
+    let common = probabilities[0].len();
     for (sum, weights) in sums.iter_mut().zip(probabilities) {
         // Only the later query sees the new slab.
         for (p, &weight) in weights.iter().enumerate().skip(common) {

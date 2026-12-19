@@ -726,6 +726,48 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU attention panels and Q6_K stripes — 20 Dec
+
+- Dense AVX2 value attention: visit 64-token panels one reduction lane
+  at a time. Accumulate 16 channels per sibling in registers. Keep FMA
+  order, causal tails and signed-zero padding. Vectorize QK, softmax and
+  PV validation without skipping finite, sign or exact scaling checks.
+- Direct tiled Q6_K: eight columns share the unpacked weights. Pair Q8_K
+  tokens inside each 16-code scale group. Reuse the affine pair contraction,
+  then correct for the −32 zero point before FP32 scaling.
+  No weight cache or change to scratch limits or publication.
+- Adjacent-query PV retained only as a CPU primitive. Pairing Qwen
+  queries gave mixed 2K times (7.115 → 7.005 s and 7.065 → 7.221 s).
+  Keep independent queries and two-head QK.
+
+L5, same [four-core protocol](#cpu-causal-prefill-spans--19-dec), cached
+Unsloth 0.8B Q4_K_M. Mean prefill to terminal logits, four orders
+(ABH, HBA, BAH, HAB), 165 s cap. A = `856eabb5`, B = combined,
+H = Haswell-only llama.cpp 1.1.1.
+
+| IDs | A (s) | B (s) | H (s) | B vs A | B vs H |
+|---:|---:|---:|---:|---:|---:|
+| 1,024 | 3.587 | 3.318 | 2.990 | −7.5% | +11.0% |
+| 2,053 | 7.420 | 6.972 | 6.280 | −6.0% | +11.0% |
+
+B beat A in every pair. Across both prompts including decode and state
+checks, mean Rust user cycles fell 5.5%, instructions 5.2%. In a separate
+B profile, Q4_K/Q5_K stripes took 48% of sampled user cycles, Q6_K 6%,
+QK/PV 11% and GDN step 10%. In the two affine dots 14–16% of samples
+landed on byte shuffles and 6–13% on stack accesses; check scale/minimum
+broadcasts and spills next. Sample locations need not be stall causes.
+
+All 248,320 terminal logits per prompt matched H bitwise. A and B also
+matched first-decode logits and every word in 42 state domains before
+and after decode. Cancellation requested 30 ms into slice two returned
+at 30.9 / 30.7 ms with root, position 128 and state unchanged. After
+restore the stale draft was rejected; retry reproduced both vectors
+and states.
+
+Private-network checks passed: strict core/CPU Clippy, release libraries,
+cached 0.8B/2B transaction replay, provider rollback, symbolic plan and
+`scripts/check.sh --phase source`. Full workspace gate deferred.
+
 ## CPU paired stripes and parallel rows — 20 Dec
 
 - Direct tiled Q4_K/Q5_K: pair Q8_K tokens four apart in 128-bit
