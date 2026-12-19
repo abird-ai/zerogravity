@@ -726,6 +726,52 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU paired stripes and parallel rows — 20 Dec
+
+- Direct tiled Q4_K/Q5_K: pair Q8_K tokens four apart in 128-bit
+  halves. Use each weight vector as-is and with halves swapped. Reduce
+  four integer accumulators before the unchanged affine epilogue.
+  Drop eight redundant pointers per striped block (40 vs 56 KiB
+  peak metadata). The two release dots each use 9 vs 25 `vpermq`
+  instructions. Retain both 64-bit stripe layouts.
+- Expose the 128-wide GDN column to the optimizer. Use the existing
+  projection pool for independent norm, residual and gated SiLU rows.
+  Keep ordered traces, providers, recurrence and publication. Widening
+  projection tiles gave mixed times; keep the 32-row cap.
+
+L5, same [four-core protocol](#cpu-causal-prefill-spans--19-dec),
+cached Unsloth 0.8B Q4_K_M, 165 s cap. Mean seconds to terminal
+logits over four orders (ABH, HBA, BAH, HAB), shared host.
+A = `6ce30a7b`, B = combined, H = Haswell-only llama.cpp 1.1.1.
+
+| IDs | A (s) | B (s) | H (s) | B vs A | B vs H |
+|---:|---:|---:|---:|---:|---:|
+| 1,024 | 4.116 | 3.842 | 3.349 | −6.6% | +14.7% |
+| 2,053 | 9.168 | 8.814 | 7.011 | −3.9% | +25.7% |
+
+B beat A in all four pairs at both lengths (0.4–10.8% / 1.0–7.4%).
+Across each two-prompt Rust process, including decode and state checks,
+mean user cycles fell 1.5% and instructions 3.1%. No isolated speedup
+claim for the layout or GDN specialization.
+
+All 248,320 terminal logits per prompt matched H bitwise. A and B
+matched through first decode and every word in 42 state domains at
+both frontiers. Cancellation requested 30 ms into slice two returned
+at 30.5 / 30.4 ms with the prior root, position 128 and state intact.
+Restore rejected the stale draft; retry reproduced both vectors and states.
+
+Separate two-prompt profiles: Rust's striped dots took ~45% of sampled
+user cycles, four-column K ~8%, QK and PV ~13% and GDN step ~10%.
+Haswell's affine and six-bit microtiles took ~47% and ~5%; FP32 tinyBLAS ~3%.
+Not like-for-like operator totals: GGML also uses shared FP32 dots and
+the Rust process includes decode and state checks. Investigate reuse
+across causal attention queries before more affine unrolling.
+
+Isolated checks passed: minimal Qwen `cargo check`, CPU/Qwen strict Clippy
+and release libraries, cached 0.8B/2B transaction replay, provider
+rollback, symbolic plan and `scripts/check.sh --phase source`.
+Full workspace gate deferred.
+
 ## CPU sibling KV reuse — 20 Dec
 
 - On `8127e4dc`, QK and PV took ~15% of sampled user cycles across

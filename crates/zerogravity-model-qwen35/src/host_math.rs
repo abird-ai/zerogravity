@@ -1248,8 +1248,29 @@ impl Prompt<'_> {
     }
 }
 
-impl super::forward::ForwardRows<HostMath<'_, '_, '_>> for Prompt<'_> {
+impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_> {
     type Values = Vec<HostValue>;
+
+    fn map_inputs<const N: usize>(
+        &self,
+        math: &mut HostMath<'e, 's, 't>,
+        inputs: [&[HostValue]; N],
+        f: impl Fn(&mut HostMath<'e, 's, 't>, [&HostValue; N]) -> Result<HostValue> + Sync + Send,
+    ) -> Result<Self::Values> {
+        let row = |r: usize| inputs.map(|x| &x[r]);
+        let batch = math.batch;
+        if self.tokens.len() < 8
+            || batch != GgmlBatch::Tiled
+            || math.region_kernel.is_some()
+            || math.trace.is_some()
+        {
+            return self.map(|r, _| f(math, row(r)));
+        }
+        let engine = math.engine()?;
+        zerogravity_cpu::runtime::try_map_rows(self.tokens, |r, _| {
+            f(&mut HostMath::prompt_reader(engine, batch), row(r))
+        })
+    }
 
     fn map(
         &self,

@@ -235,7 +235,7 @@ fn contract_interleaved<const BYTES: usize, const N: usize>(
     let dm = _mm_cvtss_f32(_mm_shuffle_ps::<0x55>(bases, bases));
     for ((acc, band), dot) in out.iter_mut().zip(bands).zip(dots) {
         let scaled = _mm256_mul_ps(d, _mm256_cvtepi32_ps(dot));
-        *acc = band.accumulate_columns(dm, w.mins, scaled, *acc);
+        *acc = band.meta.accumulate_columns(dm, w.mins, scaled, *acc);
     }
 }
 

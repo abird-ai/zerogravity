@@ -465,6 +465,16 @@ pub(super) trait ForwardRows<B: MathematicalBackend> {
         &self,
         f: impl FnMut(usize, ForwardInputs<B::Index>) -> Result<B::Value>,
     ) -> Result<Self::Values>;
+    // Token-independent operators over aligned rows. The default preserves
+    // program, provider and observation order.
+    fn map_inputs<const N: usize>(
+        &self,
+        math: &mut B,
+        inputs: [&[B::Value]; N],
+        f: impl Fn(&mut B, [&B::Value; N]) -> Result<B::Value> + Sync + Send,
+    ) -> Result<Self::Values> {
+        self.map(|r, _| f(math, inputs.map(|x| &x[r])))
+    }
     fn project(
         &self,
         model: &LoadedQwenModel,
@@ -554,13 +564,8 @@ pub(super) fn forward_rows<'a, B: MathematicalBackend>(
     let x = run_layer_sequence(&source.geometry().layers, x, |i, kind, x| {
         let layer = &model.layers[i];
         let name = layer_tensor(i, "attn_norm.weight");
-        let normal = rows.map(|r, _| {
-            let normal = math.rms(
-                &name,
-                &x[r],
-                vector(model, &name, &layer.attn_norm),
-                model.eps,
-            )?;
+        let normal = rows.map_inputs(math, [x.as_ref()], |math, [x]| {
+            let normal = math.rms(&name, x, vector(model, &name, &layer.attn_norm), model.eps)?;
             math.observe(i, "attention_input_norm", &normal)?;
             Ok(normal)
         })?;
@@ -588,15 +593,16 @@ pub(super) fn forward_rows<'a, B: MathematicalBackend>(
             }
         };
         drop(normal);
-        let residual = rows.map(|r, _| {
+        let name = layer_tensor(i, "attn_residual");
+        let residual = rows.map_inputs(math, [x.as_ref(), attn.as_ref()], |math, [x, attn]| {
             expect_elements(
                 math,
-                &attn[r],
-                math.elements(&x[r]),
+                attn,
+                math.elements(x),
                 "attention output hidden width",
             )?;
-            math.observe(i, "attention_output", &attn[r])?;
-            let x = math.add(&layer_tensor(i, "attn_residual"), &x[r], &attn[r])?;
+            math.observe(i, "attention_output", attn)?;
+            let x = math.add(&name, x, attn)?;
             math.observe(i, "post_attention_residual", &x)?;
             Ok(x)
         })?;
@@ -640,10 +646,10 @@ fn ffn_layer<B: MathematicalBackend, R: ForwardRows<B>>(
 ) -> Result<R::Values> {
     let layer = &model.layers[i];
     let name = layer_tensor(i, "post_attention_norm.weight");
-    let norm = rows.map(|r, _| {
+    let norm = rows.map_inputs(math, [residual], |math, [residual]| {
         let norm = math.rms(
             &name,
-            &residual[r],
+            residual,
             vector(model, &name, &layer.ffn_norm),
             model.eps,
         )?;
@@ -653,17 +659,19 @@ fn ffn_layer<B: MathematicalBackend, R: ForwardRows<B>>(
     let gate = rows.project(model, math, QwenMatrixRole::FfnGate(i), &norm)?;
     let up = rows.project(model, math, QwenMatrixRole::FfnUp(i), &norm)?;
     drop(norm);
-    let fused = rows.map(|r, _| {
-        expect_elements(math, &gate[r], layer.ffn_dim, "FFN projection mismatch")?;
-        expect_elements(math, &up[r], layer.ffn_dim, "FFN projection mismatch")?;
-        math.silu(&layer_tensor(i, "ffn_silu"), &gate[r], Some(&up[r]))
+    let name = layer_tensor(i, "ffn_silu");
+    let fused = rows.map_inputs(math, [gate.as_ref(), up.as_ref()], |math, [gate, up]| {
+        expect_elements(math, gate, layer.ffn_dim, "FFN projection mismatch")?;
+        expect_elements(math, up, layer.ffn_dim, "FFN projection mismatch")?;
+        math.silu(&name, gate, Some(up))
     })?;
     drop((gate, up));
     let ff = rows.project(model, math, QwenMatrixRole::FfnDown(i), &fused)?;
     drop(fused);
-    rows.map(|r, _| {
-        math.observe(i, "ffn_output", &ff[r])?;
-        let x = math.add(&layer_tensor(i, "ffn_residual"), &residual[r], &ff[r])?;
+    let name = layer_tensor(i, "ffn_residual");
+    rows.map_inputs(math, [residual, ff.as_ref()], |math, [residual, ff]| {
+        math.observe(i, "ffn_output", ff)?;
+        let x = math.add(&name, residual, ff)?;
         math.assert_finite(i, &x)?;
         math.observe(i, "post_ffn_residual", &x)?;
         Ok(x)

@@ -332,11 +332,18 @@ fn step_avx2(
             source_f32::dot_avx2(a, b)
         });
     }
-    step_columns(state, q.len(), v, output, |col, value| {
+    let update = |col: &mut [f32], value: f32| {
         let prediction = update_dot_avx2::<true>(col, k, k, coeff.gain);
         let delta = (value - prediction) * coeff.beta;
         update_dot_avx2::<false>(col, k, q, delta) * coeff.scale
-    })
+    };
+    // Expose the full four-chunk column to the optimizer without changing
+    // the recurrence or reduction tree for other widths.
+    if q.len() == 128 && k.len() == 128 {
+        step_columns(state, 128, v, output, update)
+    } else {
+        step_columns(state, q.len(), v, output, update)
+    }
 }
 
 // Consume each updated vector in the original four-register dot before

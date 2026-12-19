@@ -7,16 +7,16 @@
 **[CPU GGUF prefill][cpu-batch].** Projection tiles hold up to 32 prompt
 tokens. On AVX2/FMA/F16C, [eight tokens share Q4_K/Q5_K blocks][cpu-k8]
 and use contiguous activation scales and sums for the tiled epilogue.
-[Direct dense projections][cpu-affine-stripes] group four tokens per vector in
-eight-byte Q8_K stripes. Windowed projections reuse the original pack.
+[Direct dense projections][cpu-paired-stripes] pair tokens in 16-byte Q8_K
+stripes. Windowed projections reuse the original pack.
 The [four-token path][cpu-mm] handles narrower groups, Q6_K and
 Q4_0/Q4_1/Q5_0/Q5_1/Q8_0. [Float projections][cpu-float] share aligned
 F32/F16/BF16 weight loads across four dense or two vector-reduction
 inputs without changing GGML rounding. Final tails use row dots.
 [Qwen3.5][cpu-spans] can traverse up to 128 tokens per layer within
-the same scratch budget. Four-frame convolutions can run in parallel;
-each recurrent head processes tokens in order. Parallel attention
-queries see only their own KV prefixes.
+the same scratch budget. Norms, residuals, gated SiLU and four-frame
+convolutions can run in parallel. Each recurrent head processes tokens
+in order. Parallel attention queries see only their own KV prefixes.
 
 The tile size does not determine how products are summed.
 [Qwen3.5][cpu-ggml] and [Qwen4][logical-q4] use logical GGML batches
@@ -370,6 +370,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-medium]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#tuned-cpu-comparison
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-state-passes--18-dec
 [cpu-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads
+[cpu-paired-stripes]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-paired-stripes-and-parallel-rows--20-dec
 [cpu-affine-stripes]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-striped-affine-k-and-causal-convolution--20-dec
 [cpu-spans]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-causal-prefill-spans--19-dec
 [cpu-batch]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-prompt-batches

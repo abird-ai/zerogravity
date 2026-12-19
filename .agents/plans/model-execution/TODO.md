@@ -89,11 +89,15 @@ recurrence and device holds remain in force.
   Share keys across two heads and values across up to four. Exact replay
   and cancellation. 1.6% fewer user cycles; 2K mean −0.7%, 1K median
   unchanged and mean +2.2%. Adjacent-query PV retained without selection.
-- [ ] **L5 Q4_K_M speed parity.** Mean prefill still 21.1% / 19.5%
-  longer than Haswell-only llama.cpp at 1,024 / 2,053 IDs. K projections
-  still dominate (~54% of sampled cycles). Target register spills and
-  activation traffic in the Q4_K/Q5_K contraction, preserving block order,
-  admission and publication. Keep the four-core matched comparison.
+- [x] [CPU paired stripes and parallel rows](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-paired-stripes-and-parallel-rows--20-dec).
+  Pair Q8_K tokens, specialize 128-wide GDN and parallelize independent
+  row operations. Mean 1,024 / 2,053-ID prefill fell 6.6% / 3.9% vs
+  `6ce30a7b`. Exact logits, state, active cancellation and retry.
+- [ ] **L5 Q4_K_M speed parity.** Mean prefill still 14.7% / 25.7%
+  longer than Haswell-only llama.cpp at 1,024 / 2,053 IDs. Investigate
+  sharing contiguous KV tiles across causal queries (~13% of Rust
+  samples in QK/PV), then Q6_K (four-column K ~8%). Preserve per-query
+  prefixes, reduction order, admission and publication. Compare on four cores.
 - [x] [CPU paired value attention](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-paired-value-attention--19-dec).
   Reuse each value load across sibling heads without changing FMA order.
   On real 0.8B Q4_K_M prompts, prefill took 14% less time at 2K and 22%
