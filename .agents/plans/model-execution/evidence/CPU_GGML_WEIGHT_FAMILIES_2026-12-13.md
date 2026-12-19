@@ -842,6 +842,23 @@ microbatch arithmetic, session owner, context limits or device routing.
 - Direct CPU check, not ordinary CLI, GPU or matched timing. No code changes;
   reuse the isolated `b604cacc` gate.
 
+## Original 2B Q4_0 at 16K — 19 Dec
+
+- Original mixed Q4_0 2B, verified against the [recorded digest](../../../../tests/reference/llama_cpp/README.md#p07-h9-independent-rope-capture).
+  Reused the 16,389-ID Long prompt; both tokenizers agreed. L5 private
+  networking, Rust `e0bb90ce` and llama.cpp 1.1.1 Haswell-only, 512-token
+  logical batches, F32 KV, 18,432 oracle slots, no flash or weight repack.
+- All **102 decisions and 25,328,640 FP32 logits** matched through EOG
+  248046. Rust consumed 16,490 IDs; final state was 425,459,712 bytes.
+  Cancelling the last five input IDs preserved frontier 16,384, root and
+  all 42 domains. Rewind refused a stale draft; terminal and first-decode
+  replay matched all Rust state and logit bits. Both processes exited cleanly.
+- The existing CPU CLI dry-run selected 18,432 slots at its 128-output cap:
+  4,629,575,904 estimated bytes plus 1 GiB headroom, no reservation.
+  This was not ordinary CLI generation. Direct prefill took 1,194 s including
+  the Rust cancellation check and 292 s in Haswell on the shared host; not
+  matched throughput. No source, route, GPU or historical GDN gate change.
+
 ## Pinned bulk control on the recovered 8K corpus — 16 Dec
 
 Restored llama.cpp `d812350` build 11429 from the original Nix store

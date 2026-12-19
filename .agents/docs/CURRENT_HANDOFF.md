@@ -44,7 +44,7 @@ for actual remaining work, not older “next” prose.
   SDK lifecycle checked on X2. Q8 native multi-turn text matches llama.cpp;
   two occupied ~2K histories fit at 3 GiB but took ~34 min to first token.
 - [Qwen3.5 CPU GGUF](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
-  modern Haswell parity on 0.8B Q4/Q8 and original 2B Q4 at 8K;
+  modern Haswell parity on 0.8B Q4/Q8 and original 2B Q4 at 16K.
   Unsloth 2B Q8_0 passed at Standard. The historical 8K GDN gate is
   still open; the fresh corpus does not recover the failing input.
 - [Surogate FP8](#dynamic-fp8-cpu): independent Standard/4K logits and
@@ -202,7 +202,11 @@ the old checkpoint narratives here.
   at its 128-output cap.
 - [16K CPU Q8_0](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q8_0--18-dec):
   same 16,389 IDs, 164 exact Haswell decisions through EOG, exact Rust
-  cancellation and replay. Direct CPU only; wider 2B and GPU scopes remain.
+  cancellation and replay. Direct CPU only.
+- [Original 2B Q4_0 at 16K](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#original-2b-q4_0-at-16k--19-dec):
+  same prompt, 102 exact Haswell decisions through EOG; Rust cancellation,
+  stale refusal and all 42 domains replayed exactly. CLI dry-run at 18,432
+  slots selected CPU; live 2B CLI generation and GPU are separate.
 - [Further Haswell controls](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#ggml-projection-corrections):
   use full output width for dense F32/F16, vector arithmetic for
   routed floats, and per-expert eight-row thresholds for all tiled K/IQ
@@ -789,11 +793,11 @@ unchanged model/GPU qualification.
 Use this prompt; there is no separate dated next-agent document:
 
 > Continue Stage 3a on L5 `main`. Read `AGENTS.md`, this handoff and the
-> [live queue](../plans/TODO.md). Advance Long CPU qualification on the
-> cached original 2B Q4_0 if admitted. Reuse the existing Long prompt,
-> Haswell replay and cancellation checks. Sign verified work. No new
-> weights, GPU runs, route changes, push or subagents. Continue ready
-> work without waiting.
+> [live queue](../plans/TODO.md). Check ordinary CPU CLI completion for
+> the cached original 2B Q4_0 at the admitted Long context. Reuse the
+> existing prompt and direct parity result; do not rerun the oracle.
+> Sign verified work. No new weights, GPU runs, route changes, push or
+> subagents. Continue ready work without waiting.
 
 Use the live foundation checklist for the stop decision. If the native
 `/loop` is active, continue it rather than scheduling a duplicate. On
