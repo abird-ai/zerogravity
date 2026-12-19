@@ -1,8 +1,12 @@
 # ZeroGravity — current handoff
 
 Updated: 19 December 2026 (Singapore). **Stage 3a — native quantized
-execution remains open.** Shared engine and product/service foundations
-are accepted in scope. [Qwen3.5 CPU prefill](#qwen35-cpu-gguf) reuses
+execution remains open.** Stages 1 and 2 (shared engine and product/service
+foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#original-2b-q4_0-at-16k--19-dec)
+passed direct Haswell parity and, separately, ordinary CPU CLI admission
+and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
+Next: check whether the existing [private FP8 8K workload](#dynamic-fp8-cpu)
+fits before attempting replay. [Qwen3.5 CPU prefill](#qwen35-cpu-gguf) reuses
 validated immutable KV slabs without rescanning their contents.
 An L5 Q4_K_M comparison took 16% less time at 2K and 41% less at 8K.
 The earlier same-file Haswell-only control remains faster at Standard.
@@ -773,6 +777,8 @@ The immutable CPU KV checkpoint passed all 13 private-network workspace
 phases across the initial execution and unchanged-source resume.
 Real 0.8B/2B CPU checkpoint and provider rollback checks passed.
 GPU checks were compile-only. No owned qualification worker remains.
+A missed session wake does not mean the run failed: inspect the bounded
+unit and its logs before retrying.
 At handoff, `origin/main` had four remote-only commits and could not be
 fast-forwarded from local `main`. Recheck live ancestry. Preserve pending
 user edits; reconcile and publish only with explicit authorization.
