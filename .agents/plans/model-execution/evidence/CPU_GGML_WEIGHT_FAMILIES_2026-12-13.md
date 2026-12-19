@@ -855,9 +855,14 @@ microbatch arithmetic, session owner, context limits or device routing.
   replay matched all Rust state and logit bits. Both processes exited cleanly.
 - The existing CPU CLI dry-run selected 18,432 slots at its 128-output cap:
   4,629,575,904 estimated bytes plus 1 GiB headroom, no reservation.
-  This was not ordinary CLI generation. Direct prefill took 1,194 s including
-  the Rust cancellation check and 292 s in Haswell on the shared host; not
-  matched throughput. No source, route, GPU or historical GDN gate change.
+  Direct prefill took 1,194 s including the Rust cancellation check and
+  292 s in Haswell on the shared host; not matched throughput.
+- The ordinary release CLI also admitted the same 16,389-ID raw prompt at
+  18,432 slots with 512-token slices and a 128-output cap. It reported
+  **101 generated tokens** and exited cleanly after embedded-service
+  shutdown. The count agrees with the prior direct 102 decisions including
+  EOG; the CLI did not compare logits. No source, route, GPU or historical
+  GDN gate change.
 
 ## Pinned bulk control on the recovered 8K corpus — 16 Dec
 

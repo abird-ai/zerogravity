@@ -114,8 +114,8 @@ recurrence and device holds remain in force.
 - [x] [Original 2B Q4_0 at 16K](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#original-2b-q4_0-at-16k--19-dec).
   Same 16,389-ID prompt: 102 exact Haswell decisions through EOG.
   Cancellation, stale refusal and exact replay passed for all 42 Rust
-  domains. The existing CLI dry-run selected CPU at 18,432 slots; live
-  2B Long CLI generation and GPU execution were not checked.
+  domains. The ordinary CLI at 18,432 slots emitted 101 tokens under
+  the 128-output cap and shut down cleanly. No GPU check.
 - [ ] **Broader GGUF coverage.** Keep the
   [historical GDN gate](../numerics-and-context/TODO.md#remaining-qualification)
   and AR1 separate. Extend source, quality and context coverage. Keep ordinary

@@ -205,8 +205,9 @@ the old checkpoint narratives here.
   cancellation and replay. Direct CPU only.
 - [Original 2B Q4_0 at 16K](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#original-2b-q4_0-at-16k--19-dec):
   same prompt, 102 exact Haswell decisions through EOG; Rust cancellation,
-  stale refusal and all 42 domains replayed exactly. CLI dry-run at 18,432
-  slots selected CPU; live 2B CLI generation and GPU are separate.
+  stale refusal and all 42 domains replayed exactly. The ordinary CPU
+  CLI at 18,432 slots emitted 101 tokens under the 128-output cap and
+  shut down cleanly. No GPU run.
 - [Further Haswell controls](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#ggml-projection-corrections):
   use full output width for dense F32/F16, vector arithmetic for
   routed floats, and per-expert eight-row thresholds for all tiled K/IQ
@@ -793,11 +794,11 @@ unchanged model/GPU qualification.
 Use this prompt; there is no separate dated next-agent document:
 
 > Continue Stage 3a on L5 `main`. Read `AGENTS.md`, this handoff and the
-> [live queue](../plans/TODO.md). Check ordinary CPU CLI completion for
-> the cached original 2B Q4_0 at the admitted Long context. Reuse the
-> existing prompt and direct parity result; do not rerun the oracle.
-> Sign verified work. No new weights, GPU runs, route changes, push or
-> subagents. Continue ready work without waiting.
+> [live queue](../plans/TODO.md). Check the private dynamic FP8 CPU
+> state budget for the existing 8K workload. Advance it only if source
+> shape, resource admission and replay hold. Reuse cached inputs and
+> checks. No new weights, GPU runs, public routes, push or subagents.
+> Sign verified work and continue the next ready item.
 
 Use the live foundation checklist for the stop decision. If the native
 `/loop` is active, continue it rather than scheduling a duplicate. On
