@@ -245,8 +245,8 @@ cap with no OOM or swap; Rust's 3 GiB runtime ledger was a different
 constraint. One TTFT comparison, not equal-memory speed, identical
 arithmetic, or vLLM parity.
 
-**Bounded ZeroGravity profile · 19 Dec.** Same Rust C2 test on X2 with
-current release code. Stopped at 175.9 s: 40.1 s loading, ~135 s in
+**Bounded ZeroGravity profile · 19 Dec.** Same Rust C2 test on X2 before
+float SIMD tiling. Stopped at 175.9 s: 40.1 s loading, ~135 s in
 prefill, no first token. In ~118K request-phase user-cycle samples,
 `avx2::float_dot` was 89.6%, SHA-256 6.1%, and packed Q8 kernels ~2.3%.
 The process used 382.0 user + 9.6 system CPU seconds and read 73.1 GB
@@ -265,9 +265,26 @@ streamed Q8 source, four Rayon threads and 3 GiB runtime ledger took
 44.10 → 23.12 s for prompt ingestion and terminal readout (1.91×).
 Both arms committed frontier 64, released host reservations and matched
 all 248,320 FP32 logits bit for bit. Including load, they finished in
-87.0/64.2 s under a 165 s deadline per run. No concurrent 2K rerun or
-llama.cpp parity claim. Next check the remaining scheduling and weight
-traffic on the concurrent workload with a bounded profile.
+87.0/64.2 s under a 165 s deadline per run. No llama.cpp parity claim.
+
+**C2 after float SIMD · 19 Dec.** On X2, `12b37869` with the same
+2,079/2,051 IDs, four Rayon threads and 3 GiB runtime ledger stopped at
+171.4 s: 39.6 s loading and 131.7 s from submission to cutoff. One
+512-token chunk committed between 100 and 110 s; both requests were active,
+but native steps ran one at a time. The second chunk was still in flight;
+no first token. Worker retired at the expected cutoff with no swap.
+
+Of ~302K request-phase user-cycle samples (zero lost), SHA-256 extent
+verification was the largest single hotspot (38.8%), followed by float
+SIMD (31.9%) and packed Q8 dots (16.0%). The same ranking held before
+any chunk committed. Over 130.6 s of process counters: 180.0 GB logical
+reads, 58.6 GB storage reads, 166.5 user + 26.6 system CPU seconds.
+These are not wall-time shares or a matched completed TTFT run.
+
+Next: reuse each immutable verified projection window across multiple
+compatible activation tiles before dropping it. Keep source checks,
+charged lifetime, logical reductions and per-request state publication.
+Measure weight traffic and time per committed chunk at the same cutoff.
 
 ### Private answer-only Q8
 
