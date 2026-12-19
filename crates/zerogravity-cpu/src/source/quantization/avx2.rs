@@ -299,13 +299,13 @@ impl<'a> AffineSlab8<'a> {
 // At most 512 KiB of codes plus 56 KiB of metadata for a 2 MiB F32 plane.
 // Group four tokens into the 64-bit lanes. Each half of hadd produces
 // four adjacent outputs, so the two vectors carry 0,1,4,5 and 2,3,6,7.
-struct StripedSlab8<'a> {
+struct StripedSlab8<'a, const XOR: bool> {
     meta: AffineSlab8<'a>,
     codes: [[[__m256i; 4]; 2]; 8],
 }
 
 #[target_feature(enable = "avx2")]
-fn stripe(meta: AffineSlab8<'_>) -> StripedSlab8<'_> {
+fn stripe<const XOR: bool>(meta: AffineSlab8<'_>) -> StripedSlab8<'_, XOR> {
     let codes = std::array::from_fn(|g| {
         std::array::from_fn(|part| {
             let [a, b, c, d] = [0, 1, 4, 5].map(|i| {
@@ -313,15 +313,29 @@ fn stripe(meta: AffineSlab8<'_>) -> StripedSlab8<'_> {
                 // SAFETY: complete 32-byte activation group.
                 unsafe { _mm256_loadu_si256(x.as_ptr().cast()) }
             });
-            let lo = _mm256_unpacklo_epi64(a, b);
-            let hi = _mm256_unpackhi_epi64(a, b);
-            let lo2 = _mm256_unpacklo_epi64(c, d);
-            let hi2 = _mm256_unpackhi_epi64(c, d);
+            if !XOR {
+                let lo = _mm256_unpacklo_epi64(a, b);
+                let hi = _mm256_unpackhi_epi64(a, b);
+                let lo2 = _mm256_unpacklo_epi64(c, d);
+                let hi2 = _mm256_unpackhi_epi64(c, d);
+                return [
+                    _mm256_permute2x128_si256::<0x20>(lo, lo2),
+                    _mm256_permute2x128_si256::<0x20>(hi, hi2),
+                    _mm256_permute2x128_si256::<0x31>(lo, lo2),
+                    _mm256_permute2x128_si256::<0x31>(hi, hi2),
+                ];
+            }
+            // Match the four XOR permutations of the weight lanes. The
+            // first uses the original codes without a broadcast.
+            let ab = _mm256_blend_epi32::<0xcc>(a, b);
+            let ba = _mm256_blend_epi32::<0xcc>(b, a);
+            let cd = _mm256_blend_epi32::<0xcc>(c, d);
+            let dc = _mm256_blend_epi32::<0xcc>(d, c);
             [
-                _mm256_permute2x128_si256::<0x20>(lo, lo2),
-                _mm256_permute2x128_si256::<0x20>(hi, hi2),
-                _mm256_permute2x128_si256::<0x31>(lo, lo2),
-                _mm256_permute2x128_si256::<0x31>(hi, hi2),
+                _mm256_blend_epi32::<0xf0>(ab, cd),
+                _mm256_shuffle_epi32::<0x4e>(_mm256_blend_epi32::<0xf0>(ba, dc)),
+                _mm256_permute2x128_si256::<0x21>(ab, cd),
+                _mm256_shuffle_epi32::<0x4e>(_mm256_permute2x128_si256::<0x21>(ba, dc)),
             ]
         })
     });
@@ -329,20 +343,29 @@ fn stripe(meta: AffineSlab8<'_>) -> StripedSlab8<'_> {
 }
 
 #[target_feature(enable = "avx2,fma,f16c")]
-fn striped_dot<'a>(
+fn striped_dot<'a, const XOR: bool>(
     weights: impl Iterator<Item = AffineKBlock<'a>>,
-    slabs: &[StripedSlab8<'_>],
+    slabs: &[StripedSlab8<'_, XOR>],
 ) -> [f32; 8] {
     let mut acc = _mm256_setzero_ps();
     for (w, slab) in weights.zip(slabs) {
         let mut sums = [_mm256_setzero_si256(); 2];
         for_affine_groups(&w, |group, codes, scale| {
-            let codes = [
-                _mm256_permute4x64_epi64::<0x00>(codes),
-                _mm256_permute4x64_epi64::<0x55>(codes),
-                _mm256_permute4x64_epi64::<0xaa>(codes),
-                _mm256_permute4x64_epi64::<0xff>(codes),
-            ];
+            let codes = if XOR {
+                [
+                    codes,
+                    _mm256_permute4x64_epi64::<0xb1>(codes),
+                    _mm256_permute4x64_epi64::<0x4e>(codes),
+                    _mm256_permute4x64_epi64::<0x1b>(codes),
+                ]
+            } else {
+                [
+                    _mm256_permute4x64_epi64::<0x00>(codes),
+                    _mm256_permute4x64_epi64::<0x55>(codes),
+                    _mm256_permute4x64_epi64::<0xaa>(codes),
+                    _mm256_permute4x64_epi64::<0xff>(codes),
+                ]
+            };
             for (sum, x) in sums.iter_mut().zip(&slab.codes[group]) {
                 let p = |i: usize| _mm256_maddubs_epi16(codes[i], x[i]);
                 // At most eight products per lane: 8 * 128 * 31 < 32768.
@@ -386,7 +409,7 @@ pub(in crate::source) fn eight_dot<'a, const STRIPED: bool>(
         // SAFETY: AVX2 checked above. Stripe only complete activation groups.
         (
             Vec::new(),
-            slabs.map(|slab| unsafe { stripe(slab) }).collect(),
+            slabs.map(|slab| unsafe { stripe::<false>(slab) }).collect(),
         )
     } else {
         (slabs.collect(), Vec::new())

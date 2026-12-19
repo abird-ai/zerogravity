@@ -159,13 +159,25 @@ pub fn gdn_sequence(
     state: &mut [f32],
     output: &mut [f32],
 ) -> Result<()> {
+    gdn_sequence_tiled(width, rows, state, output, width)
+}
+
+/// As `gdn_sequence`, limiting the working set per head to `columns` columns.
+pub fn gdn_sequence_tiled(
+    width: usize,
+    rows: &[GdnRow<'_>],
+    state: &mut [f32],
+    output: &mut [f32],
+    columns: usize,
+) -> Result<()> {
     let (first, rest) = rows
         .split_first()
         .ok_or_else(|| Error::Malformed("empty GDN sequence".into()))?;
     validate_gdn_recurrent_heads(width, first.q, first.k, first.v, first.coefficients, state)?;
-    if first.v.len().checked_mul(rows.len()) != Some(output.len()) {
+    if columns == 0 || first.v.len().checked_mul(rows.len()) != Some(output.len()) {
         return Err(Error::Malformed("GDN sequence output geometry".into()));
     }
+    let columns = columns.min(width);
     for row in rest {
         crate::accelerator::validate_gdn_recurrent_row(
             width,
@@ -182,17 +194,23 @@ pub fn gdn_sequence(
         .zip(output.par_chunks_exact_mut(width * rows.len()))
         .enumerate()
         .try_for_each(|(h, (matrix, out))| {
-            let value = h * width;
-            for (row, dst) in rows.iter().zip(out.chunks_exact_mut(width)) {
-                let key = value % row.q.len();
-                step_head(
-                    matrix,
-                    &row.q[key..key + width],
-                    &row.k[key..key + width],
-                    &row.v[value..value + width],
-                    row.coefficients[h],
-                    dst,
-                )?;
+            // Keep independent columns hot across time. Each still sees
+            // every step in order and the full Q/K dot.
+            for (block, tile) in matrix.chunks_mut(columns * width).enumerate() {
+                let first = block * columns;
+                let last = first + tile.len() / width;
+                let value = h * width;
+                for (row, dst) in rows.iter().zip(out.chunks_exact_mut(width)) {
+                    let key = value % row.q.len();
+                    step_head(
+                        tile,
+                        &row.q[key..key + width],
+                        &row.k[key..key + width],
+                        &row.v[value + first..value + last],
+                        row.coefficients[h],
+                        &mut dst[first..last],
+                    )?;
+                }
             }
             Ok(())
         })

@@ -85,11 +85,15 @@ recurrence and device holds remain in force.
   independent four-frame windows and GDN gates in parallel. Mean
   1,024 / 2,053-ID prefill fell 19.5% / 8.3% vs `1fbb42d3`. Exact
   terminal and first-decode logits, state and cancellation replay.
-- [ ] **L5 Q4_K_M speed parity.** Still 16.7% / 31.4% more time than
-  Haswell-only llama.cpp. Target repeated KV reads across adjacent causal
-  queries at Standard. Preserve each query's prefix, FMA and reduction
-  order, admission and publication. Compare the same raw prompts on
-  four physical cores in both orders.
+- [x] [CPU sibling KV reuse](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-sibling-kv-reuse--20-dec).
+  Share keys across two heads and values across up to four. Exact replay
+  and cancellation. 1.6% fewer user cycles; 2K mean −0.7%, 1K median
+  unchanged and mean +2.2%. Adjacent-query PV retained without selection.
+- [ ] **L5 Q4_K_M speed parity.** Mean prefill still 21.1% / 19.5%
+  longer than Haswell-only llama.cpp at 1,024 / 2,053 IDs. K projections
+  still dominate (~54% of sampled cycles). Target register spills and
+  activation traffic in the Q4_K/Q5_K contraction, preserving block order,
+  admission and publication. Keep the four-core matched comparison.
 - [x] [CPU paired value attention](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-paired-value-attention--19-dec).
   Reuse each value load across sibling heads without changing FMA order.
   On real 0.8B Q4_K_M prompts, prefill took 14% less time at 2K and 22%

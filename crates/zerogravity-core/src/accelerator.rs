@@ -651,8 +651,24 @@ impl AttentionValueRegion<'_> {
         values: &KvSlabs,
         f: impl FnOnce(Self) -> Vec<f32>,
     ) -> Result<Vec<f32>> {
-        self.validate_with(|width| values.covers(self.values, width))?;
-        self.compute_validated(f)
+        let [output] = Self::compute_retained_batch([self], values, |[r]| [f(r)])?;
+        Ok(output)
+    }
+
+    /// Each reader must cover its own exact prefix of the same immutable cache.
+    pub fn compute_retained_batch<const N: usize>(
+        regions: [Self; N],
+        values: &KvSlabs,
+        f: impl FnOnce([Self; N]) -> [Vec<f32>; N],
+    ) -> Result<[Vec<f32>; N]> {
+        for r in regions {
+            r.validate_with(|width| values.covers(r.values, width))?;
+        }
+        let outputs = f(regions);
+        for (r, output) in regions.iter().zip(&outputs) {
+            r.validate_output(output)?;
+        }
+        Ok(outputs)
     }
 }
 

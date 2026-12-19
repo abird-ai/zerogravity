@@ -726,6 +726,54 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU sibling KV reuse — 20 Dec
+
+- On `8127e4dc`, QK and PV took ~15% of sampled user cycles across
+  both prompts. K projections took ~54%; ~8–9% of samples inside
+  the striped dots landed on stack accesses. Check spills next.
+  Keep GGML's independent dot trees and separate scale, softmax and PV.
+- AVX2/FMA: share each 256-wide key across two sibling query heads in
+  even groups. At ≥512 tokens, dense matrix PV with 64-channel tiles
+  shares loads across four siblings when the group permits, else two
+  for even groups. No model schedule or publication change.
+- Keep the adjacent-query PV primitive, not its Qwen wiring. Each
+  reader validates its own prefix of one immutable cache. Only the
+  later query consumes the extra row. In opposite orders the 2K trial
+  went 11.963 → 11.828 s and 12.659 → 13.447 s on a busy host.
+  XOR-permuted activation stripes and column-blocked GDN also retained
+  without selection: fewer instructions in combination, mixed or
+  slower wall time. All trials replayed the Rust logits and state exactly.
+
+L5, same [four-core protocol](#cpu-causal-prefill-spans--19-dec),
+cached Unsloth 0.8B Q4_K_M. A = `8127e4dc`, B = sibling reuse,
+H = Haswell-only llama.cpp 1.1.1. Seconds to terminal logits,
+1,024 / 2,053 raw IDs; cap 165 s.
+
+| Order | A | B | H |
+|:---|---:|---:|---:|
+| A B H | 3.753 / 8.001 | 3.746 / 7.945 | 3.191 / 6.589 |
+| H B A | 3.713 / 8.052 | 4.134 / 7.878 | 3.177 / 6.663 |
+| B A H | 3.779 / 8.120 | 3.690 / 8.054 | 3.115 / 6.590 |
+| H A B | 3.721 / 8.030 | 3.728 / 8.105 | 3.153 / 6.921 |
+
+Keep sibling reuse: across each two-prompt Rust process (including
+decode and state checks), **1.6% fewer user cycles** and **2.4% fewer
+instructions** on average, lower in all four matched pairs.
+2K improved in three of four pairs (mean −0.7%). No 1K win: median
+unchanged at 3.737 s, mean +2.2% including the 4.134 s run. Earlier
+busy-host timings also varied. B still took **21.1% / 19.5%** longer
+than H by mean time.
+
+All 248,320 terminal logits matched H bitwise. A and B also matched
+first decode and every word of 42 state domains at both frontiers.
+Cancellation 30 ms into slice two returned at 30.6 / 30.4 ms with
+the prior root, position and state intact; restore rejected the stale
+draft and retry reproduced both vectors and states.
+
+Isolated checks passed: core/CPU release libraries and strict Clippy,
+cached original 0.8B/2B replay, provider rollback, symbolic plan and
+`scripts/check.sh --phase source`. Full workspace gate deferred.
+
 ## CPU striped affine K and causal convolution — 20 Dec
 
 - On `1fbb42d3`, AVX2 K projections accounted for 58.4% of sampled

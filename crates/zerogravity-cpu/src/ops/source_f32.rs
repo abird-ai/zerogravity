@@ -129,23 +129,30 @@ pub fn source_dot_f32(a: &[f32], b: &[f32]) -> Result<f32> {
 #[inline]
 #[target_feature(enable = "avx2,fma")]
 pub(super) fn dot_avx2(a: &[f32], b: &[f32]) -> f32 {
+    dots_avx2([a], b)[0]
+}
+
+// Share the right-hand load, not a reduction lane, across independent dots.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2,fma")]
+pub(super) fn dots_avx2<const N: usize>(a: [&[f32]; N], b: &[f32]) -> [f32; N] {
     use std::arch::x86_64::*;
-    let (a, a_tail) = a.as_chunks::<32>();
+    let a = a.map(|x| x.as_chunks::<32>());
     let (b, b_tail) = b.as_chunks::<32>();
-    let mut sums = [_mm256_setzero_ps(); 4];
-    for (x, y) in a.iter().zip(b) {
-        for (i, sum) in sums.iter_mut().enumerate() {
+    let mut sums = [[_mm256_setzero_ps(); 4]; N];
+    for (j, y) in b.iter().enumerate() {
+        let rows = a.map(|(x, _)| &x[j]);
+        for i in 0..4 {
             // SAFETY: each 32-word chunk contains four unaligned vectors.
-            let (a, b) = unsafe {
-                (
-                    _mm256_loadu_ps(x.as_ptr().add(i * 8)),
-                    _mm256_loadu_ps(y.as_ptr().add(i * 8)),
-                )
-            };
-            *sum = _mm256_fmadd_ps(a, b, *sum);
+            let w = unsafe { _mm256_loadu_ps(y.as_ptr().add(i * 8)) };
+            for (sum, row) in sums.iter_mut().zip(rows) {
+                let x = unsafe { _mm256_loadu_ps(row.as_ptr().add(i * 8)) };
+                sum[i] = _mm256_fmadd_ps(x, w, sum[i]);
+            }
         }
     }
-    finish(reduce_dot_avx2(sums), a_tail, b_tail)
+    std::array::from_fn(|i| finish(reduce_dot_avx2(sums[i]), a[i].1, b_tail))
 }
 
 #[cfg(target_arch = "x86_64")]
