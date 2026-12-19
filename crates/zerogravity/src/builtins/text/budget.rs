@@ -24,7 +24,7 @@ pub(super) fn session_budget(model: &LoadedQwenModel, context: usize) -> Result<
     // Activation/program/logits scratch envelope is conservative, not
     // a claim of actual driver/device memory.
     bytes = bytes
-        .checked_add(32 * 1024 * 1024)
+        .checked_add(QwenDenseCpu::SCRATCH_BYTES as u64)
         .ok_or_else(|| ServiceError::new(400, "state_budget", "scratch envelope overflow"))?;
     Ok(bytes)
 }

@@ -54,11 +54,14 @@ pub(super) struct Q8SmallBlock {
     qs: [i8; 32],
 }
 
+// Keep every AVX2 activation group within one cache line. Internal pack,
+// not the serialized GGML block layout.
+#[cfg_attr(target_arch = "x86_64", repr(C, align(32)))]
 #[derive(Clone)]
 pub(super) struct Q8KBlock {
-    d: f32, // GGUF Q8_K signed dynamic f32 scale
     qs: [i8; 256],
     sums: [i16; 16], // one signed sum per 16, shared by all rows
+    d: f32,          // GGUF Q8_K signed dynamic f32 scale
 }
 
 pub(super) enum QuantizedActivation {

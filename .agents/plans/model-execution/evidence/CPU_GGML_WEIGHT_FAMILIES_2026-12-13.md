@@ -726,6 +726,48 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU causal prefill spans — 19 Dec
+
+- L5, cached Unsloth Qwen3.5 0.8B Q4_K_M, Ryzen 7 5800H CPUs
+  0/2/4/6, four threads. Reuse the first 1,024 and 2,053 raw IDs of
+  `tools/serve-workloads/engineering.md` (llama-tokenize, no BOS).
+  Fresh sessions. Time prefill through terminal logits only, including
+  Rust's 128-ID publications, not setup, decode, audit or serving.
+  Cap each run at 165 s.
+- Keep the 512-token GGML arithmetic boundary and ≤32-row source
+  projections. Admit up to 128 rows per layer by width within the same
+  32 MiB scratch budget. Widening alone took 6.484 / 15.546 s vs
+  6.571 / 15.991 s for the control run immediately afterward. The
+  combined change aligns internal Q8_K packs, runs recurrent heads
+  through ordered steps and shares immutable KV across queries, each
+  restricted to its own causal prefix. Cap concurrent score storage
+  by the visible length. No additional pool or publication point.
+- A = `645859ab`, B = combined, H = llama.cpp 1.1.1 with only the
+  Haswell CPU backend, F32 KV, context and batch 2,176, microbatch 512,
+  no BLAS, repack, flash or offload. Two orders on a shared host.
+
+| IDs | Order | A (s) | B (s) | H (s) |
+|---:|:---|---:|---:|---:|
+| 1,024 | A B H | 6.484 | 4.482 | 3.075 |
+| 1,024 | H B A | 6.728 | 4.731 | 3.266 |
+| 2,053 | A B H | 16.514 | 9.483 | 6.621 |
+| 2,053 | H B A | 16.766 | 10.326 | 6.728 |
+
+Mean prefill time fell **30.3% / 40.5%**. B still took **45.3% / 48.4%**
+longer than H. All 248,320 terminal FP32 logits per prompt matched H
+bitwise. Against A, B also matched first-decode logits (greedy IDs 3032
+and 7246) and every word in all 42 state domains before and after decode.
+On both prompts, cancellation requested 30 ms into slice two returned at
+30.6 / 31.9 ms with root, position 128 and every domain intact. After
+restore, stale commit failed; retry reproduced both vectors and states.
+No cross-engine state or sustained decode claim.
+
+Cached original 0.8B and 2B release CPU tests passed for chunking and
+trace parity, transaction replay, provider failure and symbolic plans.
+All 13 isolated `scripts/check.sh` phases passed. Five phases reached
+the 165 s cap initially and passed on warm retries under the same cap.
+GPU feature checks were source-only; no physical GPU run.
+
 ## CPU paired value attention — 19 Dec
 
 - Shared AVX2/FMA reads each 64-channel value tile once for two query

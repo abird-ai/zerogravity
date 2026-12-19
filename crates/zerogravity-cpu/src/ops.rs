@@ -15,8 +15,8 @@ pub use attention::{
 };
 pub use experts::{grouped_experts, grouped_experts_tiled, try_grouped_experts_tiled};
 pub use gdn::{
-    GdnRecurrentHeads, gdn_conv_step, gdn_conv_step as causal_conv4_step, ggml_f16_conv4_step,
-    source_gdn_recurrent_step,
+    GdnRecurrentHeads, GdnRow, gdn_conv_step, gdn_conv_step as causal_conv4_step, gdn_sequence,
+    ggml_f16_conv4_step, source_gdn_recurrent_step,
 };
 pub use source_f32::{
     source_dot_f32, source_grouped_rms_normalize, source_rms_inverse, source_rms_normalize,

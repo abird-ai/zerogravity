@@ -1456,9 +1456,13 @@ impl QwenDenseCpu {
             .0)
     }
 
-    // Bound simultaneous residual, attention and FFN planes in the existing
-    // scratch envelope. The vocabulary readout is always a single row.
-    fn prompt_span(&self) -> usize {
+    /// Per-session activation, program and logit allowance in the CPU host budget.
+    pub const SCRATCH_BYTES: usize = 32 << 20;
+
+    // Layer traversal can retain several source projection tiles. At most
+    // eight live planes (residual, norm, QKV, Z, alpha, beta, gated, output);
+    // reserve the remaining quarter for packs, row temporaries and readout.
+    fn prompt_tiles(&self) -> (usize, usize) {
         let query_gate = (self.geometry.num_attention_heads as usize)
             .saturating_mul(self.geometry.head_dim as usize)
             .saturating_mul(2);
@@ -1469,7 +1473,14 @@ impl QwenDenseCpu {
                 width.max(layer.ffn_dim).max(qkv)
             },
         );
-        zerogravity_cpu::source::projection_batch_rows(width).max(1)
+        let projection = zerogravity_cpu::source::projection_batch_rows(width).max(1);
+        let span = if self.arithmetic == GgufArithmetic::Ggml {
+            let plane_words = Self::SCRATCH_BYTES * 3 / 4 / 8 / size_of::<f32>();
+            (plane_words / width).clamp(1, 128)
+        } else {
+            projection
+        };
+        (span, projection)
     }
 
     fn prefill_transaction_inner(
@@ -1505,11 +1516,12 @@ impl QwenDenseCpu {
         let mut logits = Vec::new();
         let mut observations = Vec::new();
         // Preserve the exact order of provider calls and trace observations.
-        let span = if self.kernel.is_some() || last_token_trace || tokens.len() == 1 {
-            1
-        } else {
-            self.prompt_span()
-        };
+        let (span, projection_rows) =
+            if self.kernel.is_some() || last_token_trace || tokens.len() == 1 {
+                (1, 1)
+            } else {
+                self.prompt_tiles()
+            };
         let crop_final_ffn =
             self.arithmetic == GgufArithmetic::Ggml && self.kernel.is_none() && !last_token_trace;
         let mut done = 0;
@@ -1530,16 +1542,26 @@ impl QwenDenseCpu {
                 let rows = host_math::Prompt {
                     position: prepared.position,
                     tokens: tile,
+                    projection_rows,
+                    cancelled,
                 };
                 let mut math = host_math::HostMath::new(self, &mut prepared, trace);
                 math.batch = batch;
-                if let Some(output) = forward::forward_rows(
-                    self.model.as_ref(),
-                    &mut math,
-                    rows,
-                    readout,
-                    crop_final_ffn,
-                )? {
+                let run = || {
+                    forward::forward_rows(
+                        self.model.as_ref(),
+                        &mut math,
+                        rows,
+                        readout,
+                        crop_final_ffn,
+                    )
+                };
+                let result = if crop_final_ffn && count >= 8 {
+                    zerogravity_cpu::runtime::in_worker(run)
+                } else {
+                    run()
+                };
+                if let Some(output) = result? {
                     logits = output.into_vec()?;
                 }
             }

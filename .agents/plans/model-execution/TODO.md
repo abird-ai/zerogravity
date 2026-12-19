@@ -75,10 +75,16 @@ recurrence and device holds remain in force.
   Q4_K/Q5_K slab reuse and token-lane interleaving retained without a
   selector. Exact logits and state; 6–7% fewer user instructions, no
   repeatable Standard wall-time or cycle gain.
-- [ ] **L5 Q4_K_M speed parity.** Test a wider, admitted layer span in
-  the existing prompt publication slice, with source-backed projection
-  tiles and unchanged GGML reduction and cancellation semantics. Compare
-  the same 1,024/2,053-ID prompts to Haswell-only at four physical cores.
+- [x] [CPU causal prefill spans](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-causal-prefill-spans--19-dec).
+  Admit up to 128 rows per layer, parallelize independent GDN heads and
+  causal queries, retain 32-row projection tiles. L5 0.8B Q4_K_M mean
+  prefill time fell 30.3% / 40.5% at 1,024 / 2,053 IDs. Exact logits,
+  state, active cancellation and retry passed.
+- [ ] **L5 Q4_K_M speed parity.** Still 45.3% / 48.4% more time than
+  Haswell-only llama.cpp on the same four cores. Reprofile the widened
+  schedule; target the remaining K projection cost before increasing
+  scratch or revisiting rejected slab layouts. Keep the same prompts,
+  arithmetic and publication fence.
 - [x] [CPU paired value attention](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-paired-value-attention--19-dec).
   Reuse each value load across sibling heads without changing FMA order.
   On real 0.8B Q4_K_M prompts, prefill took 14% less time at 2K and 22%

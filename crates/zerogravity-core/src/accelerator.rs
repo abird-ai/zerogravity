@@ -348,7 +348,11 @@ impl KvSlabs {
     }
 
     fn covers(&self, rows: &[Arc<[f32]>], width: usize) -> bool {
-        std::ptr::eq(self.0.as_slice(), rows) && self.width() == Some(width)
+        // A causal reader can see a prefix of the same immutable backing.
+        self.0
+            .get(..rows.len())
+            .is_some_and(|prefix| std::ptr::eq(prefix, rows))
+            && self.width() == Some(width)
     }
 }
 
@@ -770,6 +774,22 @@ pub fn validate_gdn_recurrent_heads(
     coefficients: &[GdnCoefficients],
     state: &[f32],
 ) -> Result<()> {
+    validate_gdn_recurrent_row(width, q, k, v, coefficients, state.len())?;
+    if !all_finite_f32(state) {
+        return Err(Error::Malformed("nonfinite source GDN state".into()));
+    }
+    Ok(())
+}
+
+/// Row read set for a sequence whose state bank is validated separately.
+pub fn validate_gdn_recurrent_row(
+    width: usize,
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    coefficients: &[GdnCoefficients],
+    state_elements: usize,
+) -> Result<()> {
     if width == 0
         || q.is_empty()
         || q.len() != k.len()
@@ -777,11 +797,10 @@ pub fn validate_gdn_recurrent_heads(
         || coefficients.is_empty()
         || coefficients.len().checked_mul(width) != Some(v.len())
         || !v.len().is_multiple_of(q.len())
-        || v.len().checked_mul(width) != Some(state.len())
+        || v.len().checked_mul(width) != Some(state_elements)
         || !all_finite_f32(q)
         || !all_finite_f32(k)
         || !all_finite_f32(v)
-        || !all_finite_f32(state)
         || !coefficients
             .iter()
             .all(|c| c.gain.is_finite() && c.beta.is_finite() && c.scale.is_finite())
@@ -963,11 +982,12 @@ mod tests {
         assert!(values.append(&[1.0, f32::NAN]).is_err());
         assert!(values.append(&[1.0]).is_err());
         assert!(KvSlabs::try_from_rows(vec![Arc::from([f32::INFINITY])]).is_err());
+        values.append(&[1.0, 2.0]).unwrap();
         let r = AttentionValueRegion {
             source_identity: SourceIdentity::unbound(),
             operation: "pv",
             probabilities: &[1.0],
-            values: &values,
+            values: &values[..1],
             head_width: 2,
             query_heads: 1,
             kv_heads: 1,
@@ -976,6 +996,14 @@ mod tests {
         assert_eq!(
             r.compute_retained(&values, |_| vec![0.5, 0.0]).unwrap(),
             [0.5, 0.0]
+        );
+        assert!(
+            AttentionValueRegion {
+                values: &values[1..],
+                ..r
+            }
+            .compute_retained(&values, |_| unreachable!())
+            .is_err()
         );
         assert!(
             r.compute_retained(&values.clone(), |_| unreachable!())

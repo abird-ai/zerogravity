@@ -1,7 +1,7 @@
 //! Single Qwen forward schedule over host values or recorded values.
 //! No backend owns a copied Qwen token/layer loop.
 
-use super::{CachedLayer, LoadedQwenModel, layer_tensor};
+use super::{LoadedQwenModel, layer_tensor};
 use crate::accelerator::program::{
     AttentionGeometry, ConvDomain, ForwardInputs, ForwardPlan, KvDomain, MathematicalBackend,
     PlanBuilder, RecurrentDomain, RopeGeometry, SourceVector, StateSlot, TensorView,
@@ -458,7 +458,7 @@ fn expect_elements<B: MathematicalBackend>(
 }
 
 // Keep the one-row plan/decoder allocation-free at the batch boundary.
-// Only independent projections cross rows; stateful math stays chronological.
+// Physical row groups must preserve each head's recurrence and causal KV view.
 pub(super) trait ForwardRows<B: MathematicalBackend> {
     type Values: AsRef<[B::Value]> + std::ops::Index<usize, Output = B::Value>;
     fn map(
@@ -472,6 +472,27 @@ pub(super) trait ForwardRows<B: MathematicalBackend> {
         role: QwenMatrixRole,
         input: &Self::Values,
     ) -> Result<Self::Values>;
+    fn gdn(
+        &self,
+        model: &LoadedQwenModel,
+        math: &mut B,
+        i: usize,
+        projected: [&Self::Values; 4],
+    ) -> Result<Self::Values> {
+        self.map(|r, _| gdn_layer(model, math, i, projected.map(|values| &values[r])))
+    }
+    fn attention(
+        &self,
+        model: &LoadedQwenModel,
+        math: &mut B,
+        i: usize,
+        projected: [&Self::Values; 3],
+    ) -> Result<Self::Values> {
+        self.map(|r, input| {
+            let x = attention_input(model, math, i, projected.map(|values| &values[r]), input)?;
+            attention_output(math, i, &x)
+        })
+    }
     fn advance(&self, math: &mut B) -> Result<()>;
     fn tail(&self) -> ForwardInputs<B::Index>;
 }
@@ -550,18 +571,14 @@ pub(super) fn forward_rows<'a, B: MathematicalBackend>(
                 let z = project_input(QwenMatrixRole::GdnGate(i))?;
                 let alpha = project_input(QwenMatrixRole::GdnAlpha(i))?;
                 let beta = project_input(QwenMatrixRole::GdnBeta(i))?;
-                let gated = rows.map(|r, _| {
-                    gdn_layer(model, math, i, [&qkv[r], &z[r], &alpha[r], &beta[r]], layer)
-                })?;
+                let gated = rows.gdn(model, math, i, [&qkv, &z, &alpha, &beta])?;
                 rows.project(model, math, QwenMatrixRole::GdnOutput(i), &gated)?
             }
             LayerKind::FullAttention => {
                 let q = project_input(QwenMatrixRole::Query(i))?;
                 let k = project_input(QwenMatrixRole::Key(i))?;
                 let v = project_input(QwenMatrixRole::Value(i))?;
-                let gated = rows.map(|r, input| {
-                    attention_layer(model, math, i, [&q[r], &k[r], &v[r]], layer, input)
-                })?;
+                let gated = rows.attention(model, math, i, [&q, &k, &v])?;
                 rows.project(model, math, QwenMatrixRole::AttentionOutput(i), &gated)?
             }
             LayerKind::SlidingAttention => {
@@ -653,13 +670,20 @@ fn ffn_layer<B: MathematicalBackend, R: ForwardRows<B>>(
     })
 }
 
-fn gdn_layer<B: MathematicalBackend>(
+pub(super) struct GdnInput<V> {
+    pub q: V,
+    pub k: V,
+    pub v: V,
+    pub coefficients: crate::accelerator::program::CoefficientValues<V>,
+}
+
+pub(super) fn gdn_input<B: MathematicalBackend>(
     model: &LoadedQwenModel,
     math: &mut B,
     i: usize,
     [qkv, z, alpha, beta]: [&B::Value; 4],
-    layer: &CachedLayer,
-) -> Result<B::Value> {
+) -> Result<GdnInput<B::Value>> {
+    let layer = &model.layers[i];
     let heads = model.geometry.recurrent_value_heads.unwrap() as usize;
     let d = layer.ssm_norm.as_ref().unwrap().len();
     let width = heads * d;
@@ -708,6 +732,27 @@ fn gdn_layer<B: MathematicalBackend>(
     let q = math.view(&normalized_qk, TensorView::vector(0, width))?;
     let k = math.view(&normalized_qk, TensorView::vector(width, width))?;
     let v = math.view(&mixed, TensorView::vector(width * 2, width))?;
+    Ok(GdnInput {
+        q,
+        k,
+        v,
+        coefficients,
+    })
+}
+
+pub(super) fn gdn_layer<B: MathematicalBackend>(
+    model: &LoadedQwenModel,
+    math: &mut B,
+    i: usize,
+    projected: [&B::Value; 4],
+) -> Result<B::Value> {
+    let GdnInput {
+        q,
+        k,
+        v,
+        coefficients,
+    } = gdn_input(model, math, i, projected)?;
+    let d = model.layers[i].ssm_norm.as_ref().unwrap().len();
     let core = math.recurrent_step(
         &layer_tensor(i, "gdn_recurrent"),
         RecurrentDomain(i),
@@ -717,17 +762,11 @@ fn gdn_layer<B: MathematicalBackend>(
         &coefficients.packed,
         d,
     )?;
-    let name = layer_tensor(i, "ssm_norm.weight");
-    let normalized = math.grouped_rms(
-        &name,
-        &core,
-        vector(model, &name, layer.ssm_norm.as_ref().unwrap()),
-        heads,
-        model.eps,
-    )?;
-    let output = math.silu(&layer_tensor(i, "gdn_output_gate"), z, Some(&normalized))?;
+    let output = gdn_output(model, math, i, projected[1], &core)?;
     #[cfg(feature = "diagnostic-gdn-trace")]
     {
+        let heads = model.geometry.recurrent_value_heads.unwrap() as usize;
+        let alpha = projected[2];
         if i == 0 {
             math.observe_state(i, "gdn_state", StateSlot::Recurrent(RecurrentDomain(i)))?;
         }
@@ -765,14 +804,32 @@ fn gdn_layer<B: MathematicalBackend>(
     Ok(output)
 }
 
-fn attention_layer<B: MathematicalBackend>(
+pub(super) fn gdn_output<B: MathematicalBackend>(
+    model: &LoadedQwenModel,
+    math: &mut B,
+    i: usize,
+    z: &B::Value,
+    core: &B::Value,
+) -> Result<B::Value> {
+    let name = layer_tensor(i, "ssm_norm.weight");
+    let normalized = math.grouped_rms(
+        &name,
+        core,
+        vector(model, &name, model.layers[i].ssm_norm.as_ref().unwrap()),
+        model.geometry.recurrent_value_heads.unwrap() as usize,
+        model.eps,
+    )?;
+    math.silu(&layer_tensor(i, "gdn_output_gate"), z, Some(&normalized))
+}
+
+pub(super) fn attention_input<B: MathematicalBackend>(
     model: &LoadedQwenModel,
     math: &mut B,
     i: usize,
     [q_proj, k_proj, v_proj]: [&B::Value; 3],
-    layer: &CachedLayer,
     input: ForwardInputs<B::Index>,
-) -> Result<B::Value> {
+) -> Result<AttentionInput<B::Value, B::Index>> {
+    let layer = &model.layers[i];
     let n_q = model.geometry.num_attention_heads as usize;
     let n_kv = model.geometry.num_key_value_heads as usize;
     let d = model.geometry.head_dim as usize;
@@ -851,10 +908,33 @@ fn attention_layer<B: MathematicalBackend>(
         math.observe(i, "full_gate_raw", &gates)?;
     }
     math.append_kv(KvDomain(i), &rotated.key, &rotated.value)?;
+    Ok(AttentionInput {
+        query: rotated.query,
+        gates,
+        geometry,
+        valid_tokens: input.valid_tokens,
+    })
+}
+
+pub(super) struct AttentionInput<V, I> {
+    query: V,
+    gates: V,
+    geometry: AttentionGeometry,
+    pub valid_tokens: I,
+}
+
+pub(super) fn attention_output<B: MathematicalBackend>(
+    math: &mut B,
+    i: usize,
+    input: &AttentionInput<B::Value, B::Index>,
+) -> Result<B::Value> {
+    let geometry = input.geometry;
+    let d = geometry.width;
+    let n_q = geometry.query_heads;
     let qk = math.attention_qk(
         &layer_tensor(i, "attn_qk"),
         KvDomain(i),
-        &rotated.query,
+        &input.query,
         input.valid_tokens,
         geometry,
         1.0 / (d as f32).sqrt(),
@@ -879,7 +959,7 @@ fn attention_layer<B: MathematicalBackend>(
         math.observe(i, "full_probs", &probabilities)?;
         math.observe(i, "full_pregate", &result)?;
     }
-    let gated = math.sigmoid_mul(&layer_tensor(i, "attn_gate"), &result, &gates)?;
+    let gated = math.sigmoid_mul(&layer_tensor(i, "attn_gate"), &result, &input.gates)?;
     #[cfg(feature = "diagnostic-gdn-trace")]
     math.observe(i, "full_gated", &gated)?;
     Ok(gated)

@@ -191,6 +191,7 @@ pub(super) struct HostMath<'engine, 'state, 'trace> {
     gguf_gdn_upstream_call: Option<gdn_upstream::UpstreamCall<'engine>>,
     engine: Option<&'engine QwenDenseCpu>,
     state: Option<&'state mut QwenState>,
+    prefix: Option<(KvDomain, usize, HostKvView<'state>)>,
     region_kernel: Option<&'engine dyn crate::accelerator::MatVecKernel>,
     trace: Option<&'trace mut Vec<LayerObservation>>,
     position: usize,
@@ -220,6 +221,7 @@ impl<'engine, 'state, 'trace> HostMath<'engine, 'state, 'trace> {
             gguf_gdn_upstream_call: None,
             engine: Some(engine),
             state: Some(state),
+            prefix: None,
             region_kernel: engine.kernel.as_deref(),
             trace,
             position,
@@ -246,6 +248,7 @@ impl<'engine, 'state, 'trace> HostMath<'engine, 'state, 'trace> {
             gguf_gdn_upstream_call: None,
             engine: None,
             state: None,
+            prefix: None,
             region_kernel: kernel,
             trace: None,
             position: 0,
@@ -274,6 +277,7 @@ impl<'engine, 'state, 'trace> HostMath<'engine, 'state, 'trace> {
             gguf_gdn_upstream_call: None,
             engine: None,
             state: None,
+            prefix: None,
             region_kernel: kernel,
             trace: None,
             position: 0,
@@ -412,6 +416,16 @@ impl<'engine, 'state, 'trace> HostMath<'engine, 'state, 'trace> {
         Ok(())
     }
     fn kv(&self, domain: KvDomain, tokens: usize) -> Result<HostKvView<'_>> {
+        if let Some((layer, visible, pair)) = self.prefix {
+            if domain != layer
+                || tokens != visible
+                || tokens > pair.0.len()
+                || tokens > pair.1.len()
+            {
+                return Err(Error::State("invalid causal attention prefix".into()));
+            }
+            return Ok(pair);
+        }
         match self.state()?.layers.get(domain.0) {
             Some(LayerState::Full { keys, values })
                 if keys.len() == tokens && values.len() == tokens =>
@@ -987,14 +1001,7 @@ impl MathematicalBackend for HostMath<'_, '_, '_> {
         {
             return Err(Error::Malformed("host recurrent coefficient layout".into()));
         }
-        let coefficients: Vec<_> = packed
-            .chunks_exact(3)
-            .map(|c| GdnCoefficients {
-                gain: c[0],
-                beta: c[1],
-                scale: c[2],
-            })
-            .collect();
+        let coefficients = unpack_coefficients(packed);
         let engine = self.engine()?;
         let source_identity = self.source.source_identity();
         let Some(LayerState::Delta { state, .. }) = self.state_mut()?.layers.get_mut(domain.0)
@@ -1092,7 +1099,7 @@ impl MathematicalBackend for HostMath<'_, '_, '_> {
                 source_identity: self.source.source_identity(),
                 operation: name,
                 query: query.as_slice()?,
-                keys,
+                keys: &keys[..valid_tokens],
                 head_width: geometry.width,
                 query_heads: geometry.query_heads,
                 kv_heads: geometry.kv_heads,
@@ -1139,7 +1146,7 @@ impl MathematicalBackend for HostMath<'_, '_, '_> {
                 source_identity: self.source.source_identity(),
                 operation: name,
                 probabilities: probabilities.as_slice()?,
-                values,
+                values: &values[..valid_tokens],
                 head_width: geometry.width,
                 query_heads: geometry.query_heads,
                 kv_heads: geometry.kv_heads,
@@ -1204,9 +1211,34 @@ impl MathematicalBackend for HostMath<'_, '_, '_> {
     }
 }
 
+fn unpack_coefficients(packed: &[f32]) -> Vec<GdnCoefficients> {
+    packed
+        .chunks_exact(3)
+        .map(|c| GdnCoefficients {
+            gain: c[0],
+            beta: c[1],
+            scale: c[2],
+        })
+        .collect()
+}
+
 pub(super) struct Prompt<'a> {
     pub position: usize,
     pub tokens: &'a [u32],
+    pub projection_rows: usize,
+    pub cancelled: Option<&'a std::sync::atomic::AtomicBool>,
+}
+
+impl Prompt<'_> {
+    fn input(&self, r: usize) -> crate::accelerator::program::ForwardInputs<usize> {
+        // The full proposal extent is checked before the first tile.
+        let position = self.position + r;
+        crate::accelerator::program::ForwardInputs {
+            token: self.tokens[r] as usize,
+            position,
+            valid_tokens: position + 1,
+        }
+    }
 }
 
 impl super::forward::ForwardRows<HostMath<'_, '_, '_>> for Prompt<'_> {
@@ -1216,21 +1248,8 @@ impl super::forward::ForwardRows<HostMath<'_, '_, '_>> for Prompt<'_> {
         &self,
         mut f: impl FnMut(usize, crate::accelerator::program::ForwardInputs<usize>) -> Result<HostValue>,
     ) -> Result<Self::Values> {
-        self.tokens
-            .iter()
-            .enumerate()
-            .map(|(r, &token)| {
-                // Full proposal extent is checked before the first tile.
-                let position = self.position + r;
-                f(
-                    r,
-                    crate::accelerator::program::ForwardInputs {
-                        token: token as usize,
-                        position,
-                        valid_tokens: position + 1,
-                    },
-                )
-            })
+        (0..self.tokens.len())
+            .map(|r| f(r, self.input(r)))
             .collect()
     }
 
@@ -1255,46 +1274,158 @@ impl super::forward::ForwardRows<HostMath<'_, '_, '_>> for Prompt<'_> {
             }
             _ => math.batch,
         };
-        let is_gemv = |tensor: &SourceTensor| {
+        let scaled = model.scaled_projection_descriptor(role)?;
+        let gemv = |tensor: &SourceTensor| {
             !batch.uses_block_dot(tensor.kind) && !batch.uses_matrix_dot(tensor.kind, tensor.rows)
         };
-        let inputs = || {
-            input
+        let bare;
+        let tensor = if let Some(projection) = &scaled {
+            if let [x] = input.as_slice()
+                && gemv(projection.weight())
+            {
+                return Ok(vec![math.project_gguf_scaled(projection.clone(), x)?]);
+            }
+            projection.weight()
+        } else {
+            bare = model.matrix_descriptor(role)?;
+            if let [x] = input.as_slice()
+                && gemv(&bare)
+            {
+                return Ok(vec![math.project(bare, x)?]);
+            }
+            math.tensor(&bare)?;
+            &bare
+        };
+        let rows = tensor.rows;
+        let mut output = Vec::with_capacity(input.len());
+        for tile in input.chunks(self.projection_rows) {
+            QwenDenseCpu::check_cancelled(self.cancelled)?;
+            let inputs = tile
                 .iter()
                 .map(|x| {
                     math.legacy_precision(&[x])?;
                     x.as_slice()
                 })
-                .collect::<Result<Vec<_>>>()
-        };
-        let (result, rows) = if let Some(projection) = model.scaled_projection_descriptor(role)? {
-            let weight = projection.weight();
-            if let [x] = input.as_slice()
-                && is_gemv(weight)
-            {
-                return Ok(vec![math.project_gguf_scaled(projection, x)?]);
+                .collect::<Result<Vec<_>>>()?;
+            let slab = HostValue::new(match &scaled {
+                Some(projection) => {
+                    batch.matmul_gguf_scaled(&model.weights, projection, &inputs)?
+                }
+                None => batch.matmul_with_source(&model.weights, &tensor.name, &inputs)?,
+            });
+            for r in 0..tile.len() {
+                output.push(math.view(&slab, TensorView::vector(r * rows, rows))?);
             }
-            (
-                batch.matmul_gguf_scaled(&model.weights, &projection, &inputs()?)?,
-                weight.rows,
-            )
-        } else {
-            let tensor = model.matrix_descriptor(role)?;
-            if let [x] = input.as_slice()
-                && is_gemv(&tensor)
-            {
-                return Ok(vec![math.project(tensor, x)?]);
+        }
+        Ok(output)
+    }
+
+    fn gdn(
+        &self,
+        model: &super::LoadedQwenModel,
+        math: &mut HostMath<'_, '_, '_>,
+        i: usize,
+        projected: [&Self::Values; 4],
+    ) -> Result<Self::Values> {
+        use super::forward::{gdn_input, gdn_layer, gdn_output};
+        use zerogravity_cpu::ops::{GdnRow, gdn_sequence};
+        let row = |r: usize| projected.map(|values| &values[r]);
+        if self.tokens.len() < 8 || math.batch != GgmlBatch::Tiled || math.region_kernel.is_some() {
+            return self.map(|r, _| gdn_layer(model, math, i, row(r)));
+        }
+        let width = model.layers[i].ssm_norm.as_ref().unwrap().len();
+        let mut result = Vec::with_capacity(self.tokens.len());
+        for tile in self.tokens.chunks(self.projection_rows) {
+            QwenDenseCpu::check_cancelled(self.cancelled)?;
+            let start = result.len();
+            let inputs = (start..start + tile.len())
+                .map(|r| {
+                    let x = gdn_input(model, math, i, row(r))?;
+                    let coeffs = unpack_coefficients(x.coefficients.packed.as_slice()?);
+                    Ok((x, coeffs))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let rows = inputs
+                .iter()
+                .map(|(x, coefficients)| {
+                    Ok(GdnRow {
+                        q: x.q.as_slice()?,
+                        k: x.k.as_slice()?,
+                        v: x.v.as_slice()?,
+                        coefficients,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let Some(LayerState::Delta { state, .. }) = math.state_mut()?.layers.get_mut(i) else {
+                return Err(Error::State("invalid private recurrent domain".into()));
+            };
+            let mut core = vec![0.; rows.len() * rows[0].v.len()];
+            gdn_sequence(width, &rows, Arc::make_mut(state).as_mut_slice(), &mut core)?;
+            let slab = HostValue::new(core);
+            let stride = rows.len() * width;
+            for (r, row) in rows.iter().enumerate() {
+                let view = math.view(
+                    &slab,
+                    TensorView {
+                        offset: r * width,
+                        rows: row.coefficients.len(),
+                        width,
+                        row_stride: stride,
+                    },
+                )?;
+                let core = math.contiguous(&view)?;
+                result.push(gdn_output(model, math, i, &projected[1][start + r], &core)?);
             }
-            math.tensor(&tensor)?;
-            (
-                batch.matmul_with_source(&model.weights, &tensor.name, &inputs()?)?,
-                tensor.rows,
-            )
-        };
-        let slab = HostValue::new(result);
-        (0..input.len())
-            .map(|r| math.view(&slab, TensorView::vector(r * rows, rows)))
-            .collect()
+        }
+        Ok(result)
+    }
+
+    fn attention(
+        &self,
+        model: &super::LoadedQwenModel,
+        math: &mut HostMath<'_, '_, '_>,
+        i: usize,
+        projected: [&Self::Values; 3],
+    ) -> Result<Self::Values> {
+        use super::forward::{attention_input, attention_output};
+        let row = |r: usize| projected.map(|values| &values[r]);
+        let batch = math.batch;
+        let end = self.position + self.tokens.len();
+        // Four FP32 score planes per live reader. Leave half of the
+        // row-temporary allowance for other intermediates and metadata.
+        let heads = model.geometry.num_attention_heads as usize;
+        let words = QwenDenseCpu::SCRATCH_BYTES / 8 / size_of::<f32>();
+        let readers = (words / 4 / heads.max(1) / end).min(self.projection_rows);
+        if readers < 2
+            || self.tokens.len() < 8
+            || batch != GgmlBatch::Tiled
+            || math.region_kernel.is_some()
+        {
+            return self.map(|r, input| {
+                let x = attention_input(model, math, i, row(r), input)?;
+                attention_output(math, i, &x)
+            });
+        }
+        let engine = math.engine()?;
+        let mut result = Vec::with_capacity(self.tokens.len());
+        for tile in self.tokens.chunks(readers) {
+            QwenDenseCpu::check_cancelled(self.cancelled)?;
+            let mut inputs = Vec::with_capacity(tile.len());
+            // Append in token order. Each worker can read only its own causal prefix.
+            for r in result.len()..result.len() + tile.len() {
+                inputs.push(attention_input(model, math, i, row(r), self.input(r))?);
+            }
+            let domain = KvDomain(i);
+            let kv = math.kv(domain, self.position + result.len() + tile.len())?;
+            result.extend(zerogravity_cpu::runtime::try_map_rows(&inputs, |x| {
+                let mut reader = HostMath::for_operator_slice(model, None);
+                reader.engine = Some(engine);
+                reader.batch = batch;
+                reader.prefix = Some((domain, x.valid_tokens, kv));
+                attention_output(&mut reader, i, x)
+            })?);
+        }
+        Ok(result)
     }
 
     fn advance(&self, math: &mut HostMath<'_, '_, '_>) -> Result<()> {
@@ -1302,12 +1433,7 @@ impl super::forward::ForwardRows<HostMath<'_, '_, '_>> for Prompt<'_> {
     }
 
     fn tail(&self) -> crate::accelerator::program::ForwardInputs<usize> {
-        let position = self.position + self.tokens.len() - 1;
-        crate::accelerator::program::ForwardInputs {
-            token: *self.tokens.last().unwrap() as usize,
-            position,
-            valid_tokens: position + 1,
-        }
+        self.input(self.tokens.len() - 1)
     }
 }
 

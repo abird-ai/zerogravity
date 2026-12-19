@@ -322,6 +322,22 @@ pub(crate) fn record_generic_rayon() {
 #[cfg(not(feature = "cache"))]
 pub(crate) fn record_generic_rayon() {}
 
+/// Independent rows in input order, on the existing projection pool.
+pub fn try_map_rows<T: Sync, R: Send>(
+    rows: &[T],
+    f: impl Fn(&T) -> crate::Result<R> + Sync + Send,
+) -> crate::Result<Vec<R>> {
+    use rayon::prelude::*;
+    record_generic_rayon();
+    rows.par_iter().map(f).collect()
+}
+
+/// Enter the projection pool once for a chain of dependent parallel operators.
+pub fn in_worker<R: Send>(work: impl FnOnce() -> R + Send) -> R {
+    record_generic_rayon();
+    rayon::scope(|_| work())
+}
+
 #[cfg(feature = "cache")]
 fn admit_rayon_inventory(
     admission: &zerogravity_core::resource_arbiter::TransferAdmission,

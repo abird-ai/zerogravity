@@ -85,6 +85,62 @@ pub fn source_gdn_recurrent_step(
     GdnRecurrentHeads::new(q.len(), q, k, v, &[coeff], state)?.step(output)
 }
 
+/// Borrowed, token-major inputs to one ordered GDN recurrence.
+pub struct GdnRow<'a> {
+    pub q: &'a [f32],
+    pub k: &'a [f32],
+    pub v: &'a [f32],
+    pub coefficients: &'a [GdnCoefficients],
+}
+
+/// Split a private bank by head once. Each head owns the same matrix for
+/// every step; no worker barrier or new state scan between tokens. Output
+/// is head-major, then token, then channel. Discard on arithmetic failure.
+pub fn gdn_sequence(
+    width: usize,
+    rows: &[GdnRow<'_>],
+    state: &mut [f32],
+    output: &mut [f32],
+) -> Result<()> {
+    let (first, rest) = rows
+        .split_first()
+        .ok_or_else(|| Error::Malformed("empty GDN sequence".into()))?;
+    validate_gdn_recurrent_heads(width, first.q, first.k, first.v, first.coefficients, state)?;
+    if first.v.len().checked_mul(rows.len()) != Some(output.len()) {
+        return Err(Error::Malformed("GDN sequence output geometry".into()));
+    }
+    for row in rest {
+        crate::accelerator::validate_gdn_recurrent_row(
+            width,
+            row.q,
+            row.k,
+            row.v,
+            row.coefficients,
+            state.len(),
+        )?;
+    }
+    crate::runtime::record_generic_rayon();
+    state
+        .par_chunks_exact_mut(width * width)
+        .zip(output.par_chunks_exact_mut(width * rows.len()))
+        .enumerate()
+        .try_for_each(|(h, (matrix, out))| {
+            let value = h * width;
+            for (row, dst) in rows.iter().zip(out.chunks_exact_mut(width)) {
+                let key = value % row.q.len();
+                step_head(
+                    matrix,
+                    &row.q[key..key + width],
+                    &row.k[key..key + width],
+                    &row.v[value..value + width],
+                    row.coefficients[h],
+                    dst,
+                )?;
+            }
+            Ok(())
+        })
+}
+
 /// One token's independent value heads over a private state bank. The
 /// exclusive borrow keeps the validated read set intact until execution.
 pub struct GdnRecurrentHeads<'a> {
@@ -379,6 +435,28 @@ mod tests {
             .unwrap();
         assert_eq!(state, [2., -2., 6., -4.]);
         assert_eq!(output, [2., -4., 6., -8.]);
+
+        let row = |v| GdnRow {
+            q: &q,
+            k: &k,
+            v,
+            coefficients: &coefficients,
+        };
+        let mut bank = [0.; 4];
+        let mut sequence = [0.; 8];
+        let bad = [0., 0., 0., f32::NAN];
+        assert!(gdn_sequence(1, &[row(&v), row(&bad)], &mut bank, &mut sequence).is_err());
+        assert_eq!(bank, [0.; 4]);
+        gdn_sequence(1, &[row(&v), row(&v)], &mut bank, &mut sequence).unwrap();
+        let mut second = [0.; 4];
+        GdnRecurrentHeads::new(1, &q, &k, &v, &coefficients, &mut state)
+            .unwrap()
+            .step(&mut second)
+            .unwrap();
+        assert_eq!(bank, state);
+        for (h, pair) in sequence.chunks_exact(2).enumerate() {
+            assert_eq!(pair, [output[h], second[h]]);
+        }
     }
 
     #[test]
