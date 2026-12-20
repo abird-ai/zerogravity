@@ -258,11 +258,9 @@ impl<'m> TextSession<'m> {
                 tiles,
                 batch,
                 readout && remaining <= logical,
-                |i, rows, input, output| match &mut layers[i] {
-                    Pending::Linear(gdn) => gdn.step(rows, c, input),
-                    Pending::Full(attention, index) => {
-                        attention.step(rows, c, index, input, output)
-                    }
+                |i, rows, input, first| match &mut layers[i] {
+                    Pending::Linear(gdn) => gdn.step(rows, c, input, first),
+                    Pending::Full(attention, index) => attention.step(rows, c, index, input, first),
                 },
             )?;
             remaining -= count;

@@ -105,11 +105,8 @@ impl<'a> GdnConvSliceInput<'a> {
             || !channels.is_multiple_of(32)
             || self.activation.len() != channels * 2
             || self.history.len() != channels * 6
-            || self
-                .activation
-                .chunks_exact(2)
-                .chain(self.history.chunks_exact(2))
-                .any(|v| u16::from_le_bytes([v[0], v[1]]) & 0x7f80 == 0x7f80)
+            || !zerogravity_core::encoding::bf16_bytes_are_finite(self.activation)
+            || !zerogravity_core::encoding::bf16_bytes_are_finite(self.history)
             || (self.phase == ConvInputPhase::InitialPadding
                 && self.history.iter().any(|v| *v != 0))
         {

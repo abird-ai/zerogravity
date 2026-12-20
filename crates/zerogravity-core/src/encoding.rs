@@ -209,6 +209,15 @@ impl StoredTensorEncoding {
     }
 }
 
+/// Validate complete little-endian F32 source words, including unaligned input.
+pub fn f32_bytes_are_finite(bytes: &[u8]) -> bool {
+    let (words, tail) = bytes.as_chunks::<4>();
+    tail.is_empty()
+        && words
+            .iter()
+            .all(|&word| f32::from_le_bytes(word).is_finite())
+}
+
 /// Validate every little-endian BF16 encoding without decoding floating-point values.
 pub fn bf16_bytes_are_finite(bytes: &[u8]) -> bool {
     const EXPONENT: u64 = 0x7f80_7f80_7f80_7f80;
@@ -230,6 +239,19 @@ pub fn bf16_bytes_are_finite(bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finite_f32_bytes_require_complete_little_endian_words() {
+        let mut bytes = vec![1];
+        bytes.extend(f32::MAX.to_le_bytes());
+        assert!(f32_bytes_are_finite(&bytes[1..]));
+        assert!(!f32_bytes_are_finite(&bytes));
+        for value in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+            bytes.extend(value.to_le_bytes());
+            assert!(!f32_bytes_are_finite(&bytes[1..]));
+            bytes.truncate(5);
+        }
+    }
 
     #[test]
     fn finite_bf16_bytes_match_every_encoding() {

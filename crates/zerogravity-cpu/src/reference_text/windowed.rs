@@ -1,7 +1,7 @@
 //! Same immutable original-index row windows and shared CPU projection kernel.
 use super::*;
 use zerogravity_artifacts::source_weights::VerifiedTensorSource;
-use zerogravity_core::{encoding::StoredTensorEncoding, source::SourceTensorRef};
+use zerogravity_core::encoding::StoredTensorEncoding;
 
 pub struct WindowReferenceTextSource {
     source: VerifiedTensorSource,
@@ -96,9 +96,7 @@ impl WindowReferenceTextSource {
         cancelled: Option<&AtomicBool>,
         profile: zerogravity_core::numerics::ProjectionContract,
     ) -> Result<Vec<f32>> {
-        let row_bytes = usize::try_from(tensor.kind.byte_len(tensor.columns as u64)?)
-            .map_err(|_| Error::Limit("text source row bytes".into()))?;
-        let per_window = (1024 * 1024 / row_bytes).clamp(1, 128);
+        let per_window = matrix.tile_rows(1 << 20, 128);
         // Covers shared projection scratch, independent of the complete output's ticket.
         let _scratch = self.source.reserve_workspace(
             tensor
@@ -107,49 +105,14 @@ impl WindowReferenceTextSource {
                 .and_then(|x| x.checked_add(per_window * 4))
                 .ok_or_else(|| Error::Limit("text projection scratch".into()))?,
         )?;
-        let mut output = Vec::new();
-        output
-            .try_reserve_exact(tensor.rows)
-            .map_err(|_| Error::Limit("text source full projection output".into()))?;
-        for start in (0..tensor.rows).step_by(per_window) {
-            check(cancelled)?;
-            let rows = start..(start + per_window).min(tensor.rows);
-            let window = match cancelled {
-                Some(flag) => self
-                    .source
-                    .read_rows_cancellable(matrix, rows.clone(), flag)?,
-                None => self.source.read_rows(matrix, rows.clone())?,
-            };
-            if window.matrix().source_identity() != tensor.source
-                || window.row_range() != rows
-                || output.len() != start
-            {
-                return Err(Error::State(
-                    "original text matrix window identity/coverage".into(),
-                ));
-            }
-            let shape = [rows.len() as u64, tensor.columns as u64];
-            let part = crate::source::projection::output_first_projection_with_profile(
-                tensor.source,
-                &tensor.name,
-                SourceTensorRef {
-                    kind: tensor.kind,
-                    shape: &shape,
-                    packed_bytes: window.as_slice(),
-                },
-                input,
-                None,
-                profile,
-            )?;
-            if part.len() != rows.len() {
-                return Err(Error::State(
-                    "text source projection complete row cover".into(),
-                ));
-            }
-            output.extend(part);
-        }
-        check(cancelled)?;
-        Ok(output)
+        crate::source::window_projection::project_output_first(
+            &self.source,
+            matrix,
+            input,
+            profile,
+            per_window,
+            cancelled,
+        )
     }
     fn validate(&self, tensor: &SourceTensor) -> Result<()> {
         if *tensor != self.matrix(&tensor.name)? {
@@ -246,12 +209,9 @@ impl ReferenceTextSource for WindowReferenceTextSource {
             return Err(Error::Malformed("text embedding source token".into()));
         }
         let matrix = self.source.matrix(&tensor.name, tensor.axes)?;
-        let row = match cancelled {
-            Some(flag) => self
-                .source
-                .read_rows_cancellable(&matrix, token..token + 1, flag)?,
-            None => self.source.read_rows(&matrix, token..token + 1)?,
-        };
+        let row = self
+            .source
+            .read_rows_reusing(&matrix, token..token + 1, cancelled, None)?;
         let values = decode(tensor.kind, row.as_slice())?;
         if values.len() != tensor.columns {
             return Err(Error::State("complete original text embedding row".into()));

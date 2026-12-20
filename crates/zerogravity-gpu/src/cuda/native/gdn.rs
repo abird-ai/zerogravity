@@ -6,6 +6,7 @@ use crate::cuda::gdn::{GdnCacheSlot, GdnInputs, GdnPrepared};
 use crate::resident_leases::ResidentReadback;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
+use zerogravity_core::encoding::f32_bytes_are_finite as finite_f32;
 
 mod faults;
 pub use faults::{GdnFault, GdnFaultOutcome, qualify_gdn_fault};
@@ -94,13 +95,6 @@ fn required(phase: GdnPhase) -> BTreeSet<LayerOutput> {
         .into_iter()
         .filter(|output| !matches!(output, LayerOutput::Normalized | LayerOutput::Projected))
         .collect()
-}
-
-fn finite_f32(raw: &[u8]) -> bool {
-    raw.len().is_multiple_of(4)
-        && raw
-            .chunks_exact(4)
-            .all(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()).is_finite())
 }
 
 fn validate_fixtures(fixtures: &[GdnFixture; 5]) -> Result<()> {

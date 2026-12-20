@@ -1039,11 +1039,9 @@ impl ResidentSourcePage {
         let window = if reused {
             None
         } else {
-            let window = match flag {
-                Some(c) => self.source.read_rows_cancellable(matrix, rows.clone(), c)?,
-                None => self.source.read_rows(matrix, rows.clone())?,
-            };
-            window.require_rows(matrix, rows.clone())?;
+            let window = self
+                .source
+                .read_rows_reusing(matrix, rows.clone(), flag, None)?;
             Some(Arc::new(window))
         };
         let (serial, offset) = {
@@ -1580,11 +1578,9 @@ impl ResidentSourcePage {
         let upload = if reused {
             None
         } else {
-            let window = match flag {
-                Some(c) => self.source.read_rows_cancellable(matrix, rows.clone(), c)?,
-                None => self.source.read_rows(matrix, rows.clone())?,
-            };
-            window.require_rows(matrix, rows.clone())?;
+            let window = self
+                .source
+                .read_rows_reusing(matrix, rows.clone(), flag, None)?;
             let window = Arc::new(window);
             #[cfg(feature = "cuda-cublas")]
             let native_cuda = matches!(

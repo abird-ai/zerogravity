@@ -200,14 +200,10 @@ impl VerifiedProjection {
             .ok_or_else(|| Error::Limit("projection tile directory".into()))?;
         let metadata = source.reserve_workspace(bytes)?;
         let mut tiles = Vec::with_capacity(count);
-        let mut previous = None;
-        for start in (0..self.rows()).step_by(rows) {
-            let end = (start + rows).min(self.rows());
-            let window = source.read_projection_rows(self, start..end, cancelled, previous)?;
+        self.visit_streamed(source, rows, cancelled, |_, window| {
             tiles.push(window.retain_exact(&source.0.admission)?);
-            previous = Some(window);
-        }
-        drop(previous);
+            Ok(())
+        })?;
         self.require_current(source)?;
         source_not_cancelled(Some(cancelled))?;
         // A racing preparation can only publish the same sealed operands.
@@ -250,15 +246,23 @@ impl VerifiedProjection {
             return self.require_current(source);
         }
         let rows = self.tile_rows(source)?;
-        let mut previous = None;
-        for start in (0..self.rows()).step_by(rows) {
-            let end = (start + rows).min(self.rows());
-            let tile = source.read_projection_rows(self, start..end, cancelled, previous)?;
-            visit(start..end, &tile)?;
-            source_not_cancelled(Some(cancelled))?;
-            previous = Some(tile);
-        }
-        Ok(())
+        self.visit_streamed(source, rows, cancelled, visit)
+    }
+
+    fn visit_streamed(
+        &self,
+        source: &VerifiedTensorSource,
+        rows: usize,
+        cancelled: &AtomicBool,
+        visit: impl FnMut(Range<usize>, &ProjectionWindow) -> Result<()>,
+    ) -> Result<()> {
+        visit_row_tiles(
+            self.rows(),
+            rows,
+            Some(cancelled),
+            |span, previous| source.read_projection_rows(self, span, cancelled, previous),
+            visit,
+        )
     }
 
     /// Bound both the packed rows and a possible F32 factor per row.

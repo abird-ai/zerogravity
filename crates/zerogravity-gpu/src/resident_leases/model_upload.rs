@@ -277,14 +277,12 @@ impl ResidentInitialization<'_> {
                 break;
             };
             let matrix = &owner.matrices[region.member];
-            let window = match cancelled {
-                Some(flag) => {
-                    owner
-                        .source
-                        .read_rows_cancellable(matrix, region.first..region.end, flag)?
-                }
-                None => owner.source.read_rows(matrix, region.first..region.end)?,
-            };
+            let window = owner.source.read_rows_reusing(
+                matrix,
+                region.first..region.end,
+                cancelled,
+                None,
+            )?;
             let source_offset = matrix
                 .tensor()
                 .byte_offset
@@ -296,10 +294,7 @@ impl ResidentInitialization<'_> {
                 || window.matrix().source_identity() != owner.source.source_identity()
                 || window.matrix().tensor().name != matrix.tensor().name
                 || window.matrix().axes() != matrix.axes()
-                || window
-                    .as_slice()
-                    .chunks_exact(2)
-                    .any(|word| u16::from_le_bytes([word[0], word[1]]) & 0x7f80 == 0x7f80)
+                || !zerogravity_core::encoding::bf16_bytes_are_finite(window.as_slice())
             {
                 return Err(Error::State(
                     "original finite learned source window/offset differs".into(),

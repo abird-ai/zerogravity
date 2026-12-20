@@ -18,6 +18,7 @@ use crate::{Error, Result};
 use std::sync::Arc;
 #[cfg(all(feature = "source-binding", target_os = "linux"))]
 use zerogravity_artifacts::source_weights::WindowWorkspace;
+use zerogravity_core::optimization::OutputRows;
 use zerogravity_cpu::ops::GgmlBatch;
 
 struct HostStorage {
@@ -1267,11 +1268,11 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_
             .collect()
     }
 
-    fn project_many<const N: usize>(
+    fn project_outputs<const N: usize>(
         &self,
         model: &super::LoadedQwenModel,
         math: &mut HostMath<'_, '_, '_>,
-        roles: [crate::source::binding::QwenMatrixRole; N],
+        roles: [(crate::source::binding::QwenMatrixRole, OutputRows); N],
         input: &[HostValue],
     ) -> Result<[Self::Values; N]> {
         use crate::source::binding::QwenMatrixRole::{FfnDown, FfnGate, FfnUp};
@@ -1285,9 +1286,13 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_
             Bare(String),
             Scaled(GgufScaledProjection),
         }
-        let mut outputs = roles.map(|_| Vec::with_capacity(input.len()));
+        let mut outputs =
+            roles.map(|(_, demand)| Vec::with_capacity(input.len() - demand.start(input.len())));
         let mut bindings = [const { None }; N];
-        for ((binding, out), role) in bindings.iter_mut().zip(&mut outputs).zip(roles) {
+        for ((binding, out), (role, demand)) in bindings.iter_mut().zip(&mut outputs).zip(roles) {
+            if demand == OutputRows::None {
+                continue;
+            }
             // GGML gathers before the last FFN, not before attention. Even
             // a cropped attention projection keeps its logical reduction.
             let batch = match role {
@@ -1320,12 +1325,14 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_
                     math.tensor(&tensor)?;
                     (tensor.rows, Weight::Bare(tensor.name))
                 };
-            *binding = Some((batch, rows, weight));
+            *binding = Some((batch, rows, weight, demand));
         }
         if bindings.iter().all(Option::is_none) {
             return Ok(outputs);
         }
-        for tile in input.chunks(self.projection_rows) {
+        let tiles = input.chunks(self.projection_rows);
+        let tile_count = tiles.len();
+        for (index, tile) in tiles.enumerate() {
             QwenDenseCpu::check_cancelled(self.cancelled)?;
             let inputs = tile
                 .iter()
@@ -1336,15 +1343,21 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_
                 .collect::<Result<Vec<_>>>()?;
             let mut source = SourceBatch::new(&model.weights, &inputs);
             for (binding, out) in bindings.iter().zip(&mut outputs) {
-                let Some((batch, rows, weight)) = binding else {
+                let Some((batch, rows, weight, demand)) = binding else {
                     continue;
                 };
+                let first = demand.for_tile(index + 1 == tile_count).start(tile.len());
+                if first == tile.len() {
+                    continue;
+                }
                 QwenDenseCpu::check_cancelled(self.cancelled)?;
                 let slab = HostValue::new(match weight {
-                    Weight::Scaled(projection) => source.project_scaled(*batch, projection)?,
-                    Weight::Bare(name) => source.project(*batch, name)?,
+                    Weight::Scaled(projection) => {
+                        source.project_scaled_suffix(*batch, projection, first)?
+                    }
+                    Weight::Bare(name) => source.project_suffix(*batch, name, first)?,
                 });
-                for r in 0..tile.len() {
+                for r in 0..tile.len() - first {
                     out.push(math.view(&slab, TensorView::vector(r * rows, *rows))?);
                 }
             }

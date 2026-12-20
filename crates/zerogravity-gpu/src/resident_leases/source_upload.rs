@@ -462,16 +462,12 @@ impl ResidentInitialization<'_> {
                 .coverage
                 .next()?
                 .ok_or_else(|| Error::State("tied upload coverage ended early".into()))?;
-            let window = match cancelled {
-                Some(flag) => owner.source.read_rows_cancellable(
-                    &owner.matrix,
-                    region.first..region.end,
-                    flag,
-                )?,
-                None => owner
-                    .source
-                    .read_rows(&owner.matrix, region.first..region.end)?,
-            };
+            let window = owner.source.read_rows_reusing(
+                &owner.matrix,
+                region.first..region.end,
+                cancelled,
+                None,
+            )?;
             let expected_source_offset = owner
                 .matrix
                 .tensor()
@@ -485,10 +481,7 @@ impl ResidentInitialization<'_> {
                 || window.matrix().tensor().name != owner.descriptor.name
                 || window.matrix().tensor().kind
                     != StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::Bf16)
-                || window
-                    .as_slice()
-                    .chunks_exact(2)
-                    .any(|w| u16::from_le_bytes([w[0], w[1]]) & 0x7f80 == 0x7f80)
+                || !zerogravity_core::encoding::bf16_bytes_are_finite(window.as_slice())
             {
                 return Err(Error::State(
                     "tied upload original immutable row window".into(),

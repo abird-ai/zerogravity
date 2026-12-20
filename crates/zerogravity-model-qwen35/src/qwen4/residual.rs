@@ -241,7 +241,7 @@ impl ResidualAttempt<'_, '_> {
         tiles: PromptTiles,
         batch: GgmlBatch,
         readout: bool,
-        mut attention: impl FnMut(usize, &Rows<'_, '_>, &[f32], bool) -> Result<Vec<f32>>,
+        mut attention: impl FnMut(usize, &Rows<'_, '_>, &[f32], usize) -> Result<Vec<f32>>,
     ) -> Result<(usize, Option<&[f32]>)> {
         if self.failed {
             return Err(Error::State("failed Qwen4 residual proposal".into()));
@@ -301,7 +301,9 @@ impl ResidualAttempt<'_, '_> {
             let parts = residual.chunks_mut(tile * wide);
             let tiles_in_layer = parts.len();
             for (t, part) in parts.enumerate() {
-                let output = demand.for_tile(t + 1 == tiles_in_layer) != OutputRows::None;
+                let first = demand
+                    .for_tile(t + 1 == tiles_in_layer)
+                    .start(part.len() / wide);
                 if i == model.lookup_layer() {
                     let start = range.start + t * tile * width;
                     stack.ple.apply(
@@ -314,10 +316,15 @@ impl ResidualAttempt<'_, '_> {
                     )?;
                 }
                 let (input, scatter) = layer.attention.mix(&rows, c, part)?;
-                let block = attention(i, &rows, &input, output)?;
+                let block = attention(i, &rows, &input, first)?;
                 check_cancelled(self.cancelled)?;
-                if output {
-                    combine(part, &block, &scatter, width)?;
+                if !block.is_empty() {
+                    combine(
+                        &mut part[first * wide..],
+                        &block,
+                        &scatter[first * streams..],
+                        width,
+                    )?;
                 }
             }
             if demand == OutputRows::None {

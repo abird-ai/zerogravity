@@ -207,11 +207,7 @@ impl<'a> AttentionSliceInput<'a> {
         }
         if self.bytes.is_empty()
             || self.bytes.len() > 2 * 5120
-            || !self.bytes.len().is_multiple_of(2)
-            || self
-                .bytes
-                .chunks_exact(2)
-                .any(|word| u16::from_le_bytes([word[0], word[1]]) & 0x7f80 == 0x7f80)
+            || !zerogravity_core::encoding::bf16_bytes_are_finite(self.bytes)
         {
             return Err(Error::Malformed(
                 "attention private finite BF16 input bytes".into(),

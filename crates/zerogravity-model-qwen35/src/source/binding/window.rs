@@ -178,23 +178,12 @@ impl OriginalWindowOperators {
         let matrix = self
             .source()
             .matrix(&tensor.name, MatrixAxes::OutputInput)?;
-        let window = match cancelled {
-            Some(flag) => self.source().read_rows_cancellable(
-                &matrix,
-                token
-                    ..token
-                        .checked_add(1)
-                        .ok_or_else(|| Error::Limit("window embedding token".into()))?,
-                flag,
-            )?,
-            None => self.source().read_rows(
-                &matrix,
-                token
-                    ..token
-                        .checked_add(1)
-                        .ok_or_else(|| Error::Limit("window embedding token".into()))?,
-            )?,
-        };
+        let end = token
+            .checked_add(1)
+            .ok_or_else(|| Error::Limit("window embedding token".into()))?;
+        let window = self
+            .source()
+            .read_rows_reusing(&matrix, token..end, cancelled, None)?;
         zerogravity_cpu::source::window_embedding::embedding_bf16_window(
             tensor,
             u32::try_from(token)
@@ -262,32 +251,25 @@ impl OriginalWindowOperators {
         output
             .try_reserve_exact(tensor.rows)
             .map_err(|_| Error::Limit("private window complete output".into()))?;
-        for start in (0..tensor.rows).step_by(128) {
-            check_cancel(cancelled)?;
-            let rows = start..(start + 128).min(tensor.rows);
-            let window = match cancelled {
-                Some(flag) => self
-                    .source()
-                    .read_rows_cancellable(&matrix, rows.clone(), flag)?,
-                None => self.source().read_rows(&matrix, rows.clone())?,
-            };
+        matrix.visit_tiles(self.source(), 128, cancelled, |rows, window| {
             let result = zerogravity_cpu::source::window_projection::project_bf16_window(
                 tensor,
                 rows.clone(),
-                &window,
+                window,
                 input,
                 None,
                 cancelled,
             )?;
             if result.identity().descriptor() != tensor
                 || result.identity().row_range() != rows
-                || output.len() != start
+                || output.len() != rows.start
                 || result.accumulations().len() != rows.len()
             {
                 return Err(Error::State("window projection complete row cover".into()));
             }
             output.extend_from_slice(result.accumulations());
-        }
+            Ok(())
+        })?;
         check_cancel(cancelled)?;
         if output.len() != tensor.rows {
             return Err(Error::State("window projection missing rows".into()));

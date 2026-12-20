@@ -113,10 +113,21 @@ impl<'a> SourceBatch<'a> {
     }
 
     pub fn project(&mut self, batch: GgmlBatch, name: &str) -> Result<Vec<f32>> {
+        self.project_suffix(batch, name, 0)
+    }
+
+    /// Crop only the output positions. Preserve the full logical reduction
+    /// and reuse compatible packs from wider siblings on this same tile.
+    pub fn project_suffix(
+        &mut self,
+        batch: GgmlBatch,
+        name: &str,
+        first: usize,
+    ) -> Result<Vec<f32>> {
         let cpu = SourceCpu::new(self.source);
         let scale = cpu.gguf_projection_scale(name);
-        let matrix = cpu.projection(name, self.tile.first()?, scale.is_some())?;
-        self.tile.matmul_region(batch, matrix, scale)
+        let matrix = cpu.projection(name, self.tile.input(first)?, scale.is_some())?;
+        self.tile.matmul_region(batch, matrix, scale, first)
     }
 
     pub fn project_scaled(
@@ -124,9 +135,18 @@ impl<'a> SourceBatch<'a> {
         batch: GgmlBatch,
         projection: &zerogravity_core::accelerator::program::GgufScaledProjection,
     ) -> Result<Vec<f32>> {
+        self.project_scaled_suffix(batch, projection, 0)
+    }
+
+    pub fn project_scaled_suffix(
+        &mut self,
+        batch: GgmlBatch,
+        projection: &zerogravity_core::accelerator::program::GgufScaledProjection,
+        first: usize,
+    ) -> Result<Vec<f32>> {
         let (matrix, scale) =
-            scaled_projection_region(self.source, projection, self.tile.first()?)?;
-        self.tile.matmul_region(batch, matrix, Some(scale))
+            scaled_projection_region(self.source, projection, self.tile.input(first)?)?;
+        self.tile.matmul_region(batch, matrix, Some(scale), first)
     }
 }
 
@@ -160,11 +180,15 @@ impl<'a> BatchInputs<'a> {
         }
     }
 
-    fn first(&self) -> Result<&'a [f32]> {
+    pub(super) fn row_count(&self) -> usize {
+        self.inputs.len()
+    }
+
+    fn input(&self, index: usize) -> Result<&'a [f32]> {
         self.inputs
-            .first()
+            .get(index)
             .copied()
-            .ok_or_else(|| Error::Malformed("empty projection batch".into()))
+            .ok_or_else(|| Error::Malformed("empty projection suffix".into()))
     }
 
     fn matmul_region(
@@ -172,10 +196,11 @@ impl<'a> BatchInputs<'a> {
         batch: GgmlBatch,
         matrix: MatVecRegion<'_>,
         scale: Option<&[[u8; 4]]>,
+        first: usize,
     ) -> Result<Vec<f32>> {
         let encoding =
             activation_encoding(matrix.kind, ProjectionContract::Source, scale.is_some())?;
-        let packed = self.prepare(encoding, matrix.columns, matrix.rows)?;
+        let packed = self.prepare(encoding, matrix.columns, matrix.rows, first)?;
         let mut output = vec![0.; matrix.rows * packed.inputs.len()];
         let reduction = batch.projection(matrix.kind, matrix.rows, false);
         packed.project_into::<true>(matrix, scale, &mut output, reduction)?;
@@ -187,8 +212,12 @@ impl<'a> BatchInputs<'a> {
         encoding: ActivationEncoding,
         columns: usize,
         rows: usize,
+        first: usize,
     ) -> Result<PackedBatch<'_>> {
-        let inputs = self.inputs;
+        let inputs = self
+            .inputs
+            .get(first..)
+            .ok_or_else(|| Error::Malformed("GGUF projection suffix".into()))?;
         if inputs.is_empty() || rows == 0 || columns == 0 {
             return Err(Error::Malformed("GGUF projection batch geometry".into()));
         }
@@ -198,6 +227,15 @@ impl<'a> BatchInputs<'a> {
         if inputs.iter().any(|x| x.len() != columns) {
             return Err(Error::Malformed("GGUF projection batch width".into()));
         }
+        // Both ranges end at the same row of this immutable tile. Drop
+        // a shorter suffix before widening; only one pack set is admitted.
+        if self
+            .packs
+            .as_ref()
+            .is_some_and(|(_, packs)| packs.len() < inputs.len())
+        {
+            self.packs = None;
+        }
         let packs = compatible(&mut self.packs, encoding.row(columns)?, || {
             inputs
                 .iter()
@@ -206,7 +244,7 @@ impl<'a> BatchInputs<'a> {
         })?;
         Ok(PackedBatch {
             inputs,
-            packs,
+            packs: &packs[packs.len() - inputs.len()..],
             stride: rows,
         })
     }

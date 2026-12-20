@@ -486,13 +486,27 @@ pub(super) trait ForwardRows<B: MathematicalBackend> {
         let [out] = self.project_many(model, math, [role], input)?;
         Ok(out)
     }
-    // Siblings share exactly the same input rows, not necessarily a
-    // weight encoding, activation codec or reduction.
     fn project_many<const N: usize>(
         &self,
         model: &LoadedQwenModel,
         math: &mut B,
         roles: [QwenMatrixRole; N],
+        input: &[B::Value],
+    ) -> Result<[Self::Values; N]> {
+        self.project_outputs(
+            model,
+            math,
+            roles.map(|role| (role, OutputRows::All)),
+            input,
+        )
+    }
+    // Siblings may select different suffixes of the same immutable inputs.
+    // Their weight encodings, activation codecs and reductions stay distinct.
+    fn project_outputs<const N: usize>(
+        &self,
+        model: &LoadedQwenModel,
+        math: &mut B,
+        roles: [(QwenMatrixRole, OutputRows); N],
         input: &[B::Value],
     ) -> Result<[Self::Values; N]>;
     fn gdn(
@@ -530,15 +544,20 @@ impl<B: MathematicalBackend> ForwardRows<B> for ForwardInputs<B::Index> {
     ) -> Result<Self::Values> {
         Ok([f(0, *self)?])
     }
-    fn project_many<const N: usize>(
+    fn project_outputs<const N: usize>(
         &self,
         model: &LoadedQwenModel,
         math: &mut B,
-        roles: [QwenMatrixRole; N],
+        roles: [(QwenMatrixRole, OutputRows); N],
         input: &[B::Value],
     ) -> Result<[Self::Values; N]> {
         let mut outputs = [const { None }; N];
-        for (out, role) in outputs.iter_mut().zip(roles) {
+        for (out, (role, demand)) in outputs.iter_mut().zip(roles) {
+            if demand == OutputRows::None {
+                return Err(Error::State(
+                    "single-row traversal requires a projection".into(),
+                ));
+            }
             *out = Some([project(model, math, role, &input[0])?]);
         }
         Ok(outputs.map(Option::unwrap))
@@ -613,13 +632,21 @@ pub(super) fn forward_rows<'a, B: MathematicalBackend>(
                 // consumer need the attention branch. Keep the logical batch
                 // reduction even for a single selected query or output.
                 let input = normal.as_ref();
-                let start = output.start(input.len());
                 use QwenMatrixRole::{Key, Query, Value};
-                let [q, k, v] = if start == 0 {
+                let [q, k, v] = if output == OutputRows::All {
                     rows.project_many(model, math, [Query(i), Key(i), Value(i)], input)?
                 } else {
-                    let q = rows.project(model, math, Query(i), &input[start..])?;
-                    let [k, v] = rows.project_many(model, math, [Key(i), Value(i)], input)?;
+                    // Only the unobserved prompt path can reorder K/V before Q.
+                    let [k, v, q] = rows.project_outputs(
+                        model,
+                        math,
+                        [
+                            (Key(i), OutputRows::All),
+                            (Value(i), OutputRows::All),
+                            (Query(i), output),
+                        ],
+                        input,
+                    )?;
                     [q, k, v]
                 };
                 let gated = rows.attention(model, math, i, [&q, &k, &v])?;

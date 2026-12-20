@@ -89,10 +89,7 @@ fn validate(body: &TypedBody, raw: &[Bytes]) -> Result<()> {
                 return Err(Error::State(format!("portable typed {name} refused")));
             }
         } else if *name == "rms_packed" {
-            if bytes
-                .chunks_exact(2)
-                .any(|b| u16::from_le_bytes([b[0], b[1]]) & 0x7f80 == 0x7f80)
-            {
+            if !zerogravity_core::encoding::bf16_bytes_are_finite(bytes) {
                 return Err(Error::State("portable packed RMS finite words".into()));
             }
         } else {

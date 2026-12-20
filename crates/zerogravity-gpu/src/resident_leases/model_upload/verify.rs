@@ -97,12 +97,8 @@ impl ModelWeight {
             let matrix = &self.owner.matrices[region.member];
             // read_rows retains its own original complete-chunk admission.
             // This one window drops before the next; raw is already admitted.
-            let window = match cancelled {
-                Some(flag) => {
-                    source.read_rows_cancellable(matrix, region.first..region.end, flag)?
-                }
-                None => source.read_rows(matrix, region.first..region.end)?,
-            };
+            let window =
+                source.read_rows_reusing(matrix, region.first..region.end, cancelled, None)?;
             let offset = region
                 .first
                 .checked_mul(shape.columns())
@@ -150,10 +146,7 @@ impl ModelWeight {
         not_cancelled(cancelled)?;
         let source = &self.owner.source;
         let shape = self.owner.layout;
-        let window = Arc::new(match cancelled {
-            Some(flag) => source.read_rows_cancellable(matrix, rows.clone(), flag)?,
-            None => source.read_rows(matrix, rows.clone())?,
-        });
+        let window = Arc::new(source.read_rows_reusing(matrix, rows.clone(), cancelled, None)?);
         let bytes = rows
             .end
             .checked_sub(rows.start)

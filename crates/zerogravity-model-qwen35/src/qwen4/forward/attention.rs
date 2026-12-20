@@ -80,7 +80,7 @@ impl Attention {
         c: &TextConfig,
         index: &mut IndexAttempt<'_>,
         input: &[f32],
-        output: bool,
+        first_output: usize,
     ) -> Result<Vec<f32>> {
         let source_identity = rows.source.source_identity();
         let query_heads = c.num_attention_heads as usize;
@@ -88,18 +88,22 @@ impl Attention {
         let head_width = c.head_dim as usize;
         let (rotate, theta_scale) = c.rotary();
         // The state-only path does not pass through RopeKvRegion::validate.
-        if !(output || 0.0 < theta_scale && theta_scale <= 1.0) {
+        if !(first_output == 0 || 0.0 < theta_scale && theta_scale <= 1.0) {
             return Err(Error::Malformed("invalid source RoPE scale".into()));
         }
-        let mut projected = index.project(input, rows.batch, output)?;
-        let (q, k, v) = rows.with_input(input, c.hidden_size as usize, |hidden| {
-            Ok((
-                output.then(|| hidden.project(&self.q)).transpose()?,
-                hidden.project(&self.k)?,
-                hidden.project(&self.v)?,
-            ))
-        })?;
-        let mut attended = Vec::with_capacity(q.as_ref().map_or(0, |q| q.len() / 2));
+        let (mut projected, q, k, v) =
+            rows.with_input(input, c.hidden_size as usize, |hidden| {
+                let projected = index.project(hidden, first_output)?;
+                let k = hidden.project(&self.k)?;
+                let v = hidden.project(&self.v)?;
+                let q = if first_output == hidden.row_count() {
+                    Vec::new()
+                } else {
+                    hidden.project_suffix(&self.q, first_output)?
+                };
+                Ok((projected, q, k, v))
+            })?;
+        let mut attended = Vec::with_capacity(q.len() / 2);
         let norm =
             |x: &[f32], w: &[f32], n| crate::source_grouped_rms_normalize(x, w, n, c.rms_norm_eps);
         for (i, (k, v)) in k
@@ -110,7 +114,7 @@ impl Attention {
             let selection = index.append(&mut projected, i)?;
             let mut key = norm(k, &self.k_norm, kv_heads)?;
             let position = self.keys.len();
-            let Some(q) = &q else {
+            if i < first_output {
                 // K and V persist even when no later layer consumes this row.
                 if position > i32::MAX as usize {
                     return Err(Error::Malformed("invalid source RoPE position".into()));
@@ -123,9 +127,9 @@ impl Attention {
                 self.keys.push(key.into());
                 self.values.push(Arc::from(v));
                 continue;
-            };
+            }
             let selection = selection.expect("requested QSA selection");
-            let q = &q[i * self.q.rows()..][..self.q.rows()];
+            let q = &q[(i - first_output) * self.q.rows()..][..self.q.rows()];
             let (query, gate) = crate::split_interleaved_query_gate(q, query_heads, head_width)?;
             let kv = crate::source_rope_kv(RopeKvRegion {
                 source_identity,
@@ -211,10 +215,10 @@ impl Attention {
             }
             attended.extend_from_slice(&output);
         }
-        if output {
-            rows.project(&self.output, &attended)
-        } else {
+        if attended.is_empty() {
             Ok(attended)
+        } else {
+            rows.project(&self.output, &attended)
         }
     }
 }

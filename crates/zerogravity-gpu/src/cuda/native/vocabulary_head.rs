@@ -13,6 +13,8 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 use zerogravity_artifacts::source_weights::WindowWorkspace;
+use zerogravity_core::encoding::bf16_bytes_are_finite as finite_bf16;
+use zerogravity_core::encoding::f32_bytes_are_finite as finite_f32;
 use zerogravity_core::{
     Error, Result,
     device_events::{BufferLeaseId, BufferRole, DeviceAccess},
@@ -164,18 +166,6 @@ struct BasePhase {
     output: ResidentLease,
 }
 
-fn finite_bf16(bytes: &[u8]) -> bool {
-    bytes.len().is_multiple_of(2)
-        && bytes
-            .chunks_exact(2)
-            .all(|b| (u16::from_le_bytes([b[0], b[1]]) & 0x7f80) != 0x7f80)
-}
-fn finite_f32(bytes: &[u8]) -> bool {
-    bytes.len().is_multiple_of(4)
-        && bytes
-            .chunks_exact(4)
-            .all(|b| f32::from_le_bytes(b.try_into().unwrap()).is_finite())
-}
 fn validate_record(
     fixture: &VocabularyHeadFixture,
     case: VocabularyHeadCase,

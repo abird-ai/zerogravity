@@ -47,11 +47,7 @@ impl<'a> PureSliceInput<'a> {
         }
         if self.bytes.is_empty()
             || self.bytes.len() > 2 * 17408
-            || !self.bytes.len().is_multiple_of(2)
-            || self
-                .bytes
-                .chunks_exact(2)
-                .any(|v| u16::from_le_bytes([v[0], v[1]]) & 0x7f80 == 0x7f80)
+            || !zerogravity_core::encoding::bf16_bytes_are_finite(self.bytes)
         {
             return Err(Error::Malformed(
                 "pure input bounded finite BF16 bytes".into(),

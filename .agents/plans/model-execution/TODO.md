@@ -118,8 +118,10 @@ recurrence and device holds remain in force.
   separates implemented paths from transfers still requiring qualification.
   [New model bindings](../../../docs/KERNELS.md#adding-a-model) reuse the
   same causal output rule across Qwen and Gemma4 text, and common CPU
-  weight stripes across GGUF, BERT and Gemma4 audio. Specialize by
-  arithmetic and state effects, not model identity.
+  weight stripes across GGUF, BERT and Gemma4 audio. Original matrices
+  share authenticated window traversal. Direct and windowed GGUF queries
+  reuse compatible suffixes of full input packs, not cropped state.
+  Specialize by arithmetic and state effects, not model identity.
 - [x] [L5 Q4_K_M prefill parity at 8K](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-causal-value-panels--20-dec).
   Share dense GGML value panels across query pairs, split KV groups and
   reuse score storage. Mean 32.90 s vs 34.71 s Haswell-only at 8,192 IDs.

@@ -110,6 +110,7 @@ impl Gdn {
         rows: &Rows<'_, '_>,
         c: &TextConfig,
         input: &[f32],
+        first_output: usize,
     ) -> Result<Vec<f32>> {
         let d = self.gamma.len();
         let keys = c.linear_num_key_heads as usize;
@@ -128,11 +129,12 @@ impl Gdn {
         let scale = (d as f32).sqrt().recip();
         let qk_gamma = vec![scale; d];
         let mut core = vec![0.; inner as usize];
-        for (((raw, gate), beta), alpha) in raw
+        for (i, (((raw, gate), beta), alpha)) in raw
             .chunks_exact(channels)
             .zip(z.chunks_exact_mut(inner as usize))
             .zip(beta.chunks_exact(heads))
             .zip(alpha.chunks_exact(heads))
+            .enumerate()
         {
             super::check_cancelled(rows.cancelled)?;
             gdn_conv_step(raw, &self.taps, history, &mut mixed)?;
@@ -160,6 +162,9 @@ impl Gdn {
                 crate::log1p_softplus,
             )?;
             GdnRecurrentHeads::new(d, q, k, v, &coeff.coefficients, state)?.step(&mut core)?;
+            if i < first_output {
+                continue;
+            }
             let output =
                 crate::source_grouped_rms_normalize(&core, &self.gamma, heads, c.rms_norm_eps)?;
             // Reuse Z for the gated row. SiLU belongs to the convolution.
@@ -167,6 +172,11 @@ impl Gdn {
                 *g = y * crate::sigmoid(*g);
             }
         }
-        rows.project(&self.output, &z)
+        let live = &z[first_output * inner as usize..];
+        if live.is_empty() {
+            Ok(Vec::new())
+        } else {
+            rows.project(&self.output, live)
+        }
     }
 }

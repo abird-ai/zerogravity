@@ -8,6 +8,7 @@ use zerogravity_artifacts::source_weights::{
 };
 use zerogravity_core::device_events::{BufferRole, DeviceAccess};
 use zerogravity_core::encoding::StoredTensorEncoding;
+use zerogravity_core::encoding::bf16_bytes_are_finite as finite_bf16;
 use zerogravity_core::resource_arbiter::{
     AllocationClass, AllocationRequest, ResourceArbiter, ResourceOwner,
 };
@@ -193,14 +194,6 @@ struct LeafOwner {
     _parameter: Arc<ParameterWindow>,
     inputs: Vec<(GdnBuffer, Vec<u8>)>,
     _transport_and_readback: WindowWorkspace,
-}
-
-fn finite_bf16(bytes: &[u8]) -> bool {
-    bytes.len().is_multiple_of(2)
-        && bytes.chunks_exact(2).all(|b| {
-            let bits = u16::from_le_bytes([b[0], b[1]]);
-            bits & 0x7f80 != 0x7f80
-        })
 }
 
 async fn gated_leaf(

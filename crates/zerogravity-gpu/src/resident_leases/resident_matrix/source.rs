@@ -81,15 +81,8 @@ impl Bf16MatrixSource {
                 .source
                 .read_transfer_rows(&self.matrix, region.first..region.end, cancel);
         }
-        match cancel {
-            Some(flag) => {
-                self.source
-                    .read_rows_cancellable(&self.matrix, region.first..region.end, flag)
-            }
-            None => self
-                .source
-                .read_rows(&self.matrix, region.first..region.end),
-        }
+        self.source
+            .read_rows_reusing(&self.matrix, region.first..region.end, cancel, None)
     }
     pub(super) fn read_region_reusing(
         &self,

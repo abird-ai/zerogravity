@@ -19,11 +19,11 @@ path, not native execution or proof of full-model parity.
 | Reuse unit | CPU | ROCm / HIP | CUDA | Vulkan |
 |---|---|---|---|---|
 | Authenticated backing, tied head, bounded gathers | Direct and split windows; grouped PLE reads† | Resident aliases, BF16 staging† | Resident aliases, streamed BF16 | Staged backing; → qualify binding-sized windows |
-| Pack once per immutable input | Direct + windowed siblings; one live pack | Adjacent packed SSA siblings | Fused blocks per projection; → sibling reuse | Staged blocks; → reuse codes before composites |
+| Pack once per immutable input | Direct + windowed siblings, including suffixes; one live pack | Adjacent packed SSA siblings | Fused blocks per projection; → sibling reuse | Staged blocks; → reuse codes before composites |
 | Share weight loads across positions | Stripes across GGUF and original float rows; 16/8/4-row AVX2, 4/2-row float, exact tails | 16/8 positions, four columns per packed dot | Independent requests only for GGUF; → prompt tile | → subgroup-appropriate stripes after serial parity |
 | Signed codes, sums, minima, high bits, IQ grids, ternary, FP4 | 24 unscaled GGML types, portable + selected SIMD | 16 native packed, eight single-row; → widen remaining types | Staged Q4_0/1, Q8_0, Q6_K; → native mixed K | Same staged four; → integer dots with actual subgroup limits |
 | External scales and dynamic FP8 | Dense/routed post-dot scales; separate W8A8† | → bind scale pair before dispatch | → same | → same |
-| Group projections without changing role order | QKV, full K/V with cropped Q, GDN, gate/up; routed pairs† | Packed inputs, grouped BF16 outputs | Segmented/grouped BF16 projections | → share input, not matrix factors |
+| Group projections preserving observed role order | QKV, full K/V and index keys with cropped queries, GDN, gate/up; routed pairs† | Packed inputs, grouped BF16 outputs | Segmented/grouped BF16 projections | → share input, not matrix factors |
 | BF16 matrix transport and fragments | Ordered widening/casts† | WMMA, full-width tiles, rocBLAS | MMA, warp fragment reuse, K staging, cuBLAS | Transport/row candidates†; → full-K output tiling |
 | Norm, residual, activation and finite-check fusion | Parallel rows, vector SiLU, grouped RMS | Producer checks, fused RMS/pack, compact gate | Packed BF16 inputs, compact FFN, staged checks | Staged checks; → fuse only with equivalent diagnostics |
 
@@ -57,6 +57,11 @@ path, not native execution or proof of full-model parity.
 - **[Model → operation](../../../docs/KERNELS.md#adding-a-model).** Bind authenticated roles, axes, scales, state
   effects and requested outputs once. Never key a reusable optimization on
   a model name, a file mix such as Q4_K_M or a particular benchmark case.
+- **Source → window.** [Authenticated row visits](../../../crates/zerogravity-artifacts/src/source_weights/tensor_window.rs)
+  cover original matrices and sealed GGUF projections. Keep scale pairs
+  intact. Recycle only after a synchronous visit; asynchronous upload
+  retains the window. Share [little-endian finite checks](../../../crates/zerogravity-core/src/encoding.rs)
+  across host consumers, not device completion status.
 - **Operation → numerical contract.** [ActivationRow](../../../crates/zerogravity-core/src/numerics.rs)
   describes codec and width, not data identity. [CPU tiles](../../../crates/zerogravity-cpu/src/source/batch.rs)
   borrow the same rows; [resident bindings](../../../crates/zerogravity-gpu/src/resident_program.rs)
@@ -69,6 +74,10 @@ path, not native execution or proof of full-model parity.
   index history. A row crop is not permission to omit an append, tap,
   status check on live work or completion. CPU use does not change recorded
   plans or grant device execution.
+- **Program → workspace.** [Resident loaders](../../../crates/zerogravity-gpu/src/resident_inference.rs)
+  start without optional buffers or batch rights. Bind the program's state
+  budget or the validated preflight, with the loader's actual accesses,
+  leases and cohort storage. Compiling in cuBLAS does not grant a cohort.
 - **Schedule → lowerer.** [RowSchedule](../../../crates/zerogravity-gpu/src/resident_program/row_schedule.rs)
   separates independent work from position-ordered spans, rejects split
   append/read dependencies, pins readout and accounts live F32 slabs.

@@ -91,10 +91,7 @@ fn require_finite_f32(raw: &[u8]) -> Result<()> {
     if raw.is_empty() || !raw.len().is_multiple_of(4) {
         return Err(Error::Malformed("source F32 parameter extent".into()));
     }
-    if raw.chunks_exact(4).any(|word| {
-        u32::from_le_bytes(word.try_into().expect("F32 parameter word")) & 0x7f80_0000
-            == 0x7f80_0000
-    }) {
+    if !zerogravity_core::encoding::f32_bytes_are_finite(raw) {
         return Err(Error::Malformed(
             "source parameter contains nonfinite F32".into(),
         ));

@@ -1137,7 +1137,7 @@ impl VerifiedTensorSource {
         Ok(())
     }
     pub fn read_rows(&self, matrix: &VerifiedMatrix, rows: Range<usize>) -> Result<TensorWindow> {
-        self.read_rows_inner(matrix, rows, None, false, None, None)
+        self.read_rows_reusing(matrix, rows, None, None)
     }
     pub fn read_rows_cancellable(
         &self,
@@ -1145,7 +1145,7 @@ impl VerifiedTensorSource {
         rows: Range<usize>,
         cancelled: &AtomicBool,
     ) -> Result<TensorWindow> {
-        self.read_rows_inner(matrix, rows, Some(cancelled), false, None, None)
+        self.read_rows_reusing(matrix, rows, Some(cancelled), None)
     }
     /// Authenticated bulk rows for a resident transfer, not an operator tile.
     pub fn read_transfer_rows(
@@ -1186,7 +1186,8 @@ impl VerifiedTensorSource {
     }
 
     /// Ordinary cached row reads with the same retired-allocation mechanism.
-    /// Preserve the ordinary read/extent caps and cache eligibility.
+    /// Preserve ordinary read/extent caps and cache eligibility. Verify the
+    /// exact binding, offsets and staging charge for every storage path.
     pub fn read_rows_reusing(
         &self,
         matrix: &VerifiedMatrix,
@@ -1194,7 +1195,10 @@ impl VerifiedTensorSource {
         cancelled: Option<&AtomicBool>,
         previous: Option<TensorWindow>,
     ) -> Result<TensorWindow> {
-        self.read_rows_inner(matrix, rows, cancelled, false, previous, None)
+        let window =
+            self.read_rows_inner(matrix, rows.clone(), cancelled, false, previous, None)?;
+        window.require_rows(matrix, rows)?;
+        Ok(window)
     }
 
     fn read_rows_inner(
@@ -1379,7 +1383,55 @@ impl ParameterWindow {
         &self.parameter.owner.shards[self.parameter.location.shard]
     }
 }
+// Synchronous users borrow one window at a time. The reader can recycle
+// the allocation only after the visit returns, never across a live flight.
+fn visit_row_tiles<W>(
+    total: usize,
+    tile: usize,
+    cancelled: Option<&AtomicBool>,
+    mut read: impl FnMut(Range<usize>, Option<W>) -> Result<W>,
+    mut visit: impl FnMut(Range<usize>, &W) -> Result<()>,
+) -> Result<()> {
+    source_not_cancelled(cancelled)?;
+    if total == 0 || tile == 0 {
+        return Err(Error::Malformed("empty matrix row tiling".into()));
+    }
+    let mut previous = None;
+    for first in (0..total).step_by(tile) {
+        let rows = first..first.saturating_add(tile).min(total);
+        let window = read(rows.clone(), previous)?;
+        visit(rows, &window)?;
+        source_not_cancelled(cancelled)?;
+        previous = Some(window);
+    }
+    Ok(())
+}
+
 impl VerifiedMatrix {
+    /// Bound a tile by actual encoded row size and the caller's geometry.
+    /// A single wide row still has to pass the source's ordinary read limits.
+    pub fn tile_rows(&self, target_bytes: usize, max_rows: usize) -> usize {
+        (target_bytes / self.row_bytes).max(1).min(max_rows)
+    }
+
+    /// Visit a complete matrix or expert plane with ordinary authenticated
+    /// row reads. Scaled operands must use VerifiedProjection::visit_tiles.
+    pub fn visit_tiles(
+        &self,
+        source: &VerifiedTensorSource,
+        tile: usize,
+        cancelled: Option<&AtomicBool>,
+        visit: impl FnMut(Range<usize>, &TensorWindow) -> Result<()>,
+    ) -> Result<()> {
+        visit_row_tiles(
+            self.rows,
+            tile,
+            cancelled,
+            |rows, previous| source.read_rows_reusing(self, rows, cancelled, previous),
+            visit,
+        )
+    }
+
     fn at_expert(mut self, expert: usize, count: usize) -> Result<Self> {
         if expert >= count {
             return Err(Error::Malformed("expert plane outside tensor".into()));

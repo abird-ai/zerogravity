@@ -5,13 +5,13 @@ use std::{collections::BTreeSet, sync::atomic::AtomicBool};
 use zerogravity_artifacts::{
     artifact::TensorInfo,
     codecs::dequantize,
-    source_weights::{ParameterWindow, TensorWindow, VerifiedMatrix, VerifiedTensorSource},
+    source_weights::{ParameterWindow, VerifiedMatrix, VerifiedTensorSource},
 };
 use zerogravity_core::accelerator::program::MatrixAxes;
 
 use zerogravity_core::{
     encoding::{ScalarDType, StoredTensorEncoding},
-    source::SourceTensorRef,
+    numerics::ProjectionContract,
 };
 use zerogravity_cpu::ops::audio::{ImageRows, subsample_conv2d};
 use zerogravity_cpu::{
@@ -19,16 +19,13 @@ use zerogravity_cpu::{
         encoder::{check_cancel, layer_norm},
         rms_norm,
     },
-    source::projection::output_first_rows_into,
+    source::window_projection::project_output_first,
 };
 
 const BF16: StoredTensorEncoding = StoredTensorEncoding::Scalar(ScalarDType::Bf16);
 
 fn finite(raw: &[u8], name: &str) -> Result<()> {
-    if !raw
-        .chunks_exact(2)
-        .all(|b| u16::from_le_bytes([b[0], b[1]]) & 0x7f80 != 0x7f80)
-    {
+    if !zerogravity_core::encoding::bf16_bytes_are_finite(raw) {
         return Err(Error::Malformed(format!(
             "nonfinite learned audio tensor {name}"
         )));
@@ -43,19 +40,8 @@ fn parameter(
     let p = source.dense_parameter(&t.name, &t.shape)?;
     source.read_complete_parameter(&p, cancelled)
 }
-fn tile_rows(columns: usize) -> usize {
-    (1024 * 1024 / (columns * 2)).clamp(1, 512)
-}
-fn read_matrix_rows(
-    source: &VerifiedTensorSource,
-    weight: &VerifiedMatrix,
-    range: std::ops::Range<usize>,
-    cancelled: Option<&AtomicBool>,
-) -> Result<TensorWindow> {
-    match cancelled {
-        Some(flag) => source.read_rows_cancellable(weight, range, flag),
-        None => source.read_rows(weight, range),
-    }
+fn tile_rows(weight: &VerifiedMatrix) -> usize {
+    weight.tile_rows(1 << 20, 512)
 }
 
 pub(super) struct Binder<'a> {
@@ -141,21 +127,10 @@ impl<'a> Binder<'a> {
         };
         self.tensor(&matrix, &[output, input])?;
         let weight = self.source.matrix(&matrix, MatrixAxes::OutputInput)?;
-        for begin in (0..output).step_by(tile_rows(input)) {
-            let raw = read_matrix_rows(
-                self.source,
-                &weight,
-                begin..(begin + tile_rows(input)).min(output),
-                self.cancelled,
-            )?;
-            finite(raw.as_slice(), &matrix)?;
-        }
-        Ok(Linear {
-            weight,
-            input,
-            output,
-            clip,
-        })
+        weight.visit_tiles(self.source, tile_rows(&weight), self.cancelled, |_, raw| {
+            finite(raw.as_slice(), &matrix)
+        })?;
+        Ok(Linear { weight, clip })
     }
     pub fn finish(self) -> Result<()> {
         if self.source.tensor_names().any(|name| {
@@ -182,8 +157,6 @@ impl Clip {
 }
 pub(super) struct Linear {
     weight: VerifiedMatrix,
-    input: usize,
-    output: usize,
     clip: Clip,
 }
 impl Linear {
@@ -193,10 +166,9 @@ impl Linear {
         rows: &[f32],
         cancelled: Option<&AtomicBool>,
     ) -> Result<Vec<f32>> {
-        if rows.is_empty() || !rows.len().is_multiple_of(self.input) {
+        if rows.is_empty() || !rows.len().is_multiple_of(self.weight.columns()) {
             return Err(Error::InvalidInput("audio projection input extent".into()));
         }
-        let count = rows.len() / self.input;
         let clipped;
         let input = if self.clip.input == Clip::UNBOUNDED.input {
             rows
@@ -207,31 +179,14 @@ impl Linear {
                 .collect::<Vec<_>>();
             &clipped
         };
-        let mut out = vec![
-            0.;
-            count.checked_mul(self.output).ok_or_else(|| Error::Limit(
-                "audio projection output extent".into()
-            ))?
-        ];
-        let tile = tile_rows(self.input);
-        for start in (0..self.output).step_by(tile) {
-            check_cancel(cancelled)?;
-            let end = (start + tile).min(self.output);
-            let window = read_matrix_rows(source, &self.weight, start..end, cancelled)?;
-            output_first_rows_into(
-                source.source_identity(),
-                &self.weight.tensor().name,
-                SourceTensorRef {
-                    kind: BF16,
-                    shape: &[(end - start) as u64, self.input as u64],
-                    packed_bytes: window.as_slice(),
-                },
-                input,
-                &mut out[start..(count - 1) * self.output + end],
-                self.output,
-                || check_cancel(cancelled),
-            )?;
-        }
+        let mut out = project_output_first(
+            source,
+            &self.weight,
+            input,
+            ProjectionContract::Source,
+            tile_rows(&self.weight),
+            cancelled,
+        )?;
         for value in &mut out {
             *value = value.clamp(self.clip.output[0], self.clip.output[1]);
         }

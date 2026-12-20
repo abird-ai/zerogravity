@@ -8,7 +8,7 @@ use crate::source::MAX_MATRIX_ROWS;
 use crate::{Error, Result};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
-use zerogravity_artifacts::source_weights::TensorWindow;
+use zerogravity_artifacts::source_weights::{TensorWindow, VerifiedMatrix, VerifiedTensorSource};
 use zerogravity_core::encoding::StoredTensorEncoding;
 use zerogravity_core::numerics::ProjectionContract;
 
@@ -75,6 +75,83 @@ fn not_cancelled(cancelled: Option<&AtomicBool>) -> Result<()> {
         return Err(Error::State("original window projection cancelled".into()));
     }
     Ok(())
+}
+
+/// Project a sealed [out,in] matrix (or one expert plane) into a caller-
+/// admitted token-major result. Keep the original B1 Torch reduction
+/// distinct from independent source dots. No casts or provider fallback.
+pub fn project_output_first(
+    source: &VerifiedTensorSource,
+    matrix: &VerifiedMatrix,
+    inputs: &[f32],
+    profile: ProjectionContract,
+    tile_rows: usize,
+    cancelled: Option<&AtomicBool>,
+) -> Result<Vec<f32>> {
+    use super::projection::{output_first_projection_with_profile, output_first_rows_into};
+    use zerogravity_core::source::SourceTensorRef;
+
+    not_cancelled(cancelled)?;
+    source.require_matrix_binding(matrix)?;
+    let width = matrix.columns();
+    let stride = matrix.rows();
+    if matrix.axes() != MatrixAxes::OutputInput
+        || inputs.is_empty()
+        || !inputs.len().is_multiple_of(width)
+        || stride as u64 > MAX_MATRIX_ROWS
+        || tile_rows == 0
+    {
+        return Err(Error::Malformed(
+            "output-first matrix window geometry".into(),
+        ));
+    }
+    let count = inputs.len() / width;
+    if profile == ProjectionContract::TorchCpuBf16Avx2 && count != 1 {
+        return Err(Error::Unsupported(
+            "Torch window projection requires a single input".into(),
+        ));
+    }
+    let len = count
+        .checked_mul(stride)
+        .ok_or_else(|| Error::Limit("matrix window output extent".into()))?;
+    let mut output = Vec::new();
+    output
+        .try_reserve_exact(len)
+        .map_err(|_| Error::Limit("matrix window output allocation".into()))?;
+    output.resize(len, 0.);
+    let name = &matrix.tensor().name;
+    matrix.visit_tiles(source, tile_rows, cancelled, |rows, window| {
+        let tensor = SourceTensorRef {
+            kind: matrix.tensor().kind,
+            shape: &[rows.len() as u64, width as u64],
+            packed_bytes: window.as_slice(),
+        };
+        let dst = &mut output[rows.start..len - stride + rows.end];
+        match profile {
+            ProjectionContract::Source => output_first_rows_into(
+                source.source_identity(),
+                name,
+                tensor,
+                inputs,
+                dst,
+                stride,
+                || not_cancelled(cancelled),
+            ),
+            ProjectionContract::TorchCpuBf16Avx2 => {
+                let part = output_first_projection_with_profile(
+                    source.source_identity(),
+                    name,
+                    tensor,
+                    inputs,
+                    None,
+                    profile,
+                )?;
+                dst.copy_from_slice(&part);
+                Ok(())
+            }
+        }
+    })?;
+    Ok(output)
 }
 
 fn validate(
@@ -166,10 +243,7 @@ fn validate(
     // The sealed source authenticates bytes; it does not make NaN/Inf executable.
     for row in window.as_slice().chunks_exact(row_bytes) {
         not_cancelled(cancelled)?;
-        if row
-            .chunks_exact(2)
-            .any(|word| u16::from_le_bytes([word[0], word[1]]) & 0x7f80 == 0x7f80)
-        {
+        if !zerogravity_core::encoding::bf16_bytes_are_finite(row) {
             return Err(Error::Malformed(
                 "original CPU window has nonfinite BF16 source weights".into(),
             ));

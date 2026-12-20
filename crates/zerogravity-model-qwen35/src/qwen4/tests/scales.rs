@@ -374,9 +374,15 @@ fn logical_expert_batches_survive_physical_tails() {
     let baseline = source.workspace_reserved_bytes().unwrap();
     let initial = session.binding();
     let ids = traversal::IDS.repeat(3);
-    let full = session.prepare(&ids, &cancel).unwrap();
+    let mut control = model.ggml_session(64, &cancel).unwrap();
+    let full = control.prepare(&ids, &cancel).unwrap();
     let logits: Vec<_> = full.logits().unwrap().iter().map(|x| x.to_bits()).collect();
-    drop(full);
+    full.commit().unwrap();
+    let next = control.prepare(&[3], &cancel).unwrap();
+    let continuation: Vec<_> = next.logits().unwrap().iter().map(|x| x.to_bits()).collect();
+    drop(next);
+    drop(control);
+    assert_eq!(source.workspace_reserved_bytes().unwrap(), baseline);
     // Expert counts stay logical across physical tiles. The one-row
     // control below also crosses multiple ranked dispatch spans.
     session.tile_limit = 8;
@@ -406,6 +412,17 @@ fn logical_expert_batches_survive_physical_tails() {
     );
     let prefix = retry.commit().unwrap();
     assert_eq!((prefix.root(), prefix.frontier()), (1, ids.len() as u64));
+    // The cropped multi-row query must leave the same KV and index history
+    // for a later selection as executing single-row physical tiles.
+    let next = session.prepare(&[3], &cancel).unwrap();
+    assert!(
+        next.logits()
+            .unwrap()
+            .iter()
+            .map(|x| x.to_bits())
+            .eq(continuation)
+    );
+    drop(next);
     drop(session);
     assert_eq!(source.workspace_reserved_bytes().unwrap(), ready);
     drop(model);

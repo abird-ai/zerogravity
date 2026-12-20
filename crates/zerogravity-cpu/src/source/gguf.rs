@@ -70,7 +70,24 @@ impl<'a> GgufInput<'a> {
         }
     }
 
+    pub fn row_count(&self) -> usize {
+        match &self.rows {
+            InputRows::One(..) => 1,
+            InputRows::Many(tile, _) => tile.row_count(),
+        }
+    }
+
     pub fn project(&mut self, projection: &VerifiedProjection) -> Result<Vec<f32>> {
+        self.project_suffix(projection, 0)
+    }
+
+    /// A nonempty suffix of these positions, with the original dense or
+    /// routed reduction. Weight windows and scales stay matrix-local.
+    pub fn project_suffix(
+        &mut self,
+        projection: &VerifiedProjection,
+        first: usize,
+    ) -> Result<Vec<f32>> {
         projection.require_binding(self.source)?;
         let count = projection.rows();
         let width = projection.columns();
@@ -85,7 +102,7 @@ impl<'a> GgufInput<'a> {
         let cancelled = self.cancelled;
         match &mut self.rows {
             InputRows::One(input, reduction, slot) => {
-                if width != input.len() {
+                if first != 0 || width != input.len() {
                     return Err(Error::Malformed("GGUF projection geometry".into()));
                 }
                 let activation = compatible(slot, encoding.row(width)?, || {
@@ -114,7 +131,7 @@ impl<'a> GgufInput<'a> {
             InputRows::Many(tile, reduction) => {
                 let routed = projection.tensor().shape.len() == 3;
                 let reduction = reduction.projection(kind, count, routed);
-                let batch = tile.prepare(encoding, width, count)?;
+                let batch = tile.prepare(encoding, width, count, first)?;
                 let inputs = batch.inputs;
                 let mut result = vec![0.; inputs.len() * count];
                 visit_windows(

@@ -104,7 +104,23 @@ fn scaled_dots_match_ggml_haswell_and_refuse_bare_execution() {
         let inputs: [&[f32]; 2] = [&x, &negative];
         let mut tile = SourceBatch::new(&weights, &inputs);
         let expected_rows = [output, output.map(|v| -v)].concat();
+        let tail = output.map(|v| -v);
+        assert_eq!(
+            tile.project_suffix(GgmlBatch::Tiled, name, 1).unwrap(),
+            tail
+        );
+        // A suffix pack must not supply an earlier row. Once widened the
+        // same pack can be indexed by the scaled sibling, including row 1.
         assert_eq!(tile.project(GgmlBatch::Tiled, name).unwrap(), expected_rows);
+        assert_eq!(
+            tile.project_scaled_suffix(GgmlBatch::Tiled, &projection, 1)
+                .unwrap(),
+            tail
+        );
+        assert!(
+            tile.project_suffix(GgmlBatch::Tiled, name, inputs.len())
+                .is_err()
+        );
         let foreign = GgufScaledProjection::from_source(&*scalar, name)
             .unwrap()
             .unwrap();

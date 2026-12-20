@@ -170,11 +170,7 @@ impl ResidentInitialization<'_> {
             for first in (0..geometry.rows).step_by(geometry.rows_per_page) {
                 not_cancelled(cancelled)?;
                 let end = first + (geometry.rows - first).min(geometry.rows_per_page);
-                let window = match cancelled {
-                    Some(flag) => source.read_rows_cancellable(matrix, first..end, flag)?,
-                    None => source.read_rows(matrix, first..end)?,
-                };
-                window.require_rows(matrix, first..end)?;
+                let window = source.read_rows_reusing(matrix, first..end, cancelled, None)?;
                 let window = Arc::new(window);
                 let bytes = window.as_slice().len();
                 if bytes > PAGE_BYTES {

@@ -29,6 +29,7 @@ use std::sync::Arc;
 use zerogravity_artifacts::source_weights::{TensorWindow, VerifiedTensorSource, WindowWorkspace};
 use zerogravity_core::accelerator::program::{MatrixAxes, NumericalProfile, SourceTensor};
 use zerogravity_core::encoding::StoredTensorEncoding;
+use zerogravity_core::encoding::bf16_bytes_are_finite as finite_bf16;
 use zerogravity_core::{Error, Result};
 
 pub(crate) mod adversary;
@@ -44,12 +45,6 @@ const PROFILE: NumericalProfile = NumericalProfile::TorchCpuAvx2Bf16MixedV1;
 
 fn malformed(message: &str) -> Error {
     Error::Malformed(format!("CPU-profile BF16 CUDA: {message}"))
-}
-fn finite_bf16(bytes: &[u8]) -> bool {
-    bytes.len().is_multiple_of(2)
-        && bytes
-            .chunks_exact(2)
-            .all(|word| u16::from_le_bytes([word[0], word[1]]) & 0x7f80 != 0x7f80)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

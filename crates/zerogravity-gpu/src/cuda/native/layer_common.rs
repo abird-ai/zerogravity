@@ -5,6 +5,7 @@ use cubecl::server::Handle;
 use cubecl_runtime::kernel::BufferIOAttr;
 use zerogravity_artifacts::source_weights::TensorWindow;
 use zerogravity_core::accelerator::program::MatrixAxes;
+pub(super) use zerogravity_core::encoding::f32_bytes_are_finite as finite_f32;
 
 #[cfg(test)]
 #[path = "layer/tests.rs"]
@@ -198,12 +199,6 @@ impl Snapshot {
         self.kernel
             .launch(service.client(), [32, 1, 1], &self.handles)
     }
-}
-pub(super) fn finite_f32(raw: &[u8]) -> bool {
-    raw.len().is_multiple_of(4)
-        && raw
-            .chunks_exact(4)
-            .all(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()).is_finite())
 }
 pub(super) type OriginalGdnParameters = (Vec<Arc<ParameterWindow>>, [Vec<u8>; 4]);
 

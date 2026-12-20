@@ -13,6 +13,7 @@ use zerogravity_artifacts::source_weights::{
 use zerogravity_core::accelerator::program::MatrixAxes;
 use zerogravity_core::device_events::{BufferRole, DeviceAccess};
 use zerogravity_core::encoding::StoredTensorEncoding;
+pub(super) use zerogravity_core::encoding::bf16_bytes_are_finite as finite_bf16;
 use zerogravity_core::{Error, Result};
 
 fn require_not_cancelled(cancelled: Option<&std::sync::atomic::AtomicBool>) -> Result<()> {
@@ -128,12 +129,6 @@ fn source_embedding(
         ));
     }
     Ok(matrix)
-}
-pub(super) fn finite_bf16(bytes: &[u8]) -> bool {
-    bytes.len().is_multiple_of(2)
-        && bytes
-            .chunks_exact(2)
-            .all(|raw| u16::from_le_bytes([raw[0], raw[1]]) & 0x7f80 != 0x7f80)
 }
 
 pub(super) fn loaded_gamma(window: &ParameterWindow) -> Result<Vec<u8>> {

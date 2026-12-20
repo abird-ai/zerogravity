@@ -73,12 +73,17 @@ maps each optimization to its CPU, ROCm/HIP, CUDA and Vulkan implementations
 and remaining ports. Read the tables below for measured scope.
 
 - **Share input work.** Qwen3.5 CPU prefill groups Q/K/V, GDN inputs
-  and gate/up. Cropped queries stay separate from the full K/V rows.
-  Direct and windowed CPU projections retain one compatible pack per
-  immutable tile. HIP packed dots can reuse it across adjacent operations
-  on the same device input. [Codec and width](../crates/zerogravity-core/src/numerics.rs)
+  and gate/up. Direct and windowed CPU projections retain one compatible
+  pack per immutable tile. After full K/V, a cropped query can borrow
+  just the matching suffix. Qwen4 also shares the tile with its indexer.
+  HIP packed dots reuse device inputs across adjacent operations. [Codec and width](../crates/zerogravity-core/src/numerics.rs)
   must match, even when the weight types differ. Never share the matrix’s
   scales, bias corrections or output checks.
+- **Share window reads.** [VerifiedMatrix](../crates/zerogravity-artifacts/src/source_weights/tensor_window.rs)
+  visits authenticated row tiles, including expert planes. Use
+  [VerifiedProjection](../crates/zerogravity-artifacts/src/source_weights/tensor_window/projection.rs)
+  for GGUF weight/scale pairs. Synchronous readers may recycle a window
+  after the callback; uploads retain it until actual completion.
 - **Share the schedule, not the tile size.** CPU Qwen3.5 and Qwen4 use
   [one logical batch rule](../crates/zerogravity-cpu/src/ops.rs).
   The [resident row planner](../crates/zerogravity-gpu/src/resident_program/row_schedule.rs)
@@ -100,6 +105,7 @@ and readout. Reuse the shared operation wherever those contracts match.
 | What the model supplies | Shared implementation | What stays specialized |
 |---|---|---|
 | Independent rows of an original floating-point `[out,in]` matrix | [`output_first_rows_into`](../crates/zerogravity-cpu/src/source/projection.rs) stripes weights over bounded input tiles; contiguous or strided output | [BERT](../crates/zerogravity-model-bert/src/source.rs) adds bias; [Gemma4 audio](../crates/zerogravity-model-gemma4/src/audio/source.rs) clips around authenticated BF16 windows. Source reductions only, not Torch rounding. |
+| Authenticated original `[out,in]` windows | [`project_output_first`](../crates/zerogravity-cpu/src/source/window_projection.rs) assembles token-major outputs across tiles | Gemma4 text and audio keep their casts and clipping. Qwen uses the same row visitor with `project_bf16_window` for single-row Torch arithmetic and per-window identity. |
 | Identical input rows for multiple GGUF projections | [`SourceBatch`](../crates/zerogravity-cpu/src/source/batch.rs) or [`GgufInput`](../crates/zerogravity-cpu/src/source/gguf.rs) for windows; shared weight stripes and compatible activation packs | Qwen3.5 groups dense siblings; Qwen4 preserves routed expert counts. A physical tail does not change the logical reduction. |
 | Causal layers with row-local work after the final persistent update | [`CausalTail` and `OutputRows`](../crates/zerogravity-core/src/optimization.rs) separate required writes from all, last or no residual rows | [Qwen3.5](../crates/zerogravity-model-qwen35/src/forward.rs) advances KV or recurrence in every layer. [Qwen4](../crates/zerogravity-model-qwen35/src/qwen4/residual.rs) also advances index and lookup history. [Gemma4 text](../crates/zerogravity-model-gemma4/src/text/original.rs) derives KV owners from the source geometry. |
 

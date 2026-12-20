@@ -58,6 +58,20 @@ priority change or automatic port from a positive result on another device.
   Gemma variant contracts, BERT runtime fixture and four cached Qwen3.5
   tests (chunking, symbolic domains, deferred logits, provider failure)
   passed. No new performance, serving or device qualification.
+- [x] **Window and suffix reuse, L5.** Gemma4 text/audio and original
+  Qwen share authenticated CPU projection traversal. Direct and windowed
+  GGUF reuse compatible packs for live query rows. Qwen4 still updates
+  every KV, index, lookup and recurrent row. Full vs split tiles matched
+  through continuation; cancellation, retry and lease return passed.
+  Repeated the Gemma4 E2B comparisons above against `181241f8` (exact),
+  cached Qwen tests, BERT fixture, artifact and model contracts, release
+  units and strict CPU Clippy. Shared resident setup fixes the missing
+  BF16 cohort field with cuBLAS enabled. Host-only budget,
+  layout and shutdown checks passed; combined HIP/CUDA/Vulkan library and
+  tests compile with and without the abort probe. Extra GPU library Clippy
+  with warnings denied still fails in unchanged files (unused items in
+  both configurations; two more lints with qualification alone).
+  No device execution, route change or speed claim.
 - [ ] **CPU:** measure pack reuse with the other projection work, including
   Q8_0 at long context. Keep window scratch and per-expert reductions
   distinct; do not copy the direct striped allocation into a single-pack lease.
