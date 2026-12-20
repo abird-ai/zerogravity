@@ -19,9 +19,10 @@ rounding. Final tails use row dots.
 [Qwen3.5][cpu-spans] can traverse up to 128 tokens per layer within
 the same scratch budget. Norms, residuals, gated SiLU and four-frame
 convolutions can run in parallel. Each recurrent head processes tokens
-in order. Parallel attention queries see only their own KV prefixes.
-Dense value attention can share [64-token panels][cpu-panels] across
-sibling heads without changing each lane’s FMA order.
+in order. Parallel attention queries share [16-key blocks][cpu-extended]
+but see only their own causal prefixes. Dense value attention shares
+[64-token panels][cpu-panels] across sibling heads. A single query can
+read a 256-channel head in one pass without changing each lane’s FMA order.
 
 The tile size does not determine how products are summed.
 [Qwen3.5][cpu-ggml] and [Qwen4][logical-q4] use logical GGML batches
@@ -293,6 +294,7 @@ large prefill gaps against llama.cpp HIP on quantized Qwen3.5.
 | [CUDA BF16][warploads] · 0.8B, 1,022+3 | 300.55 → 296.53 ms | Time to first token, warp loads |
 | [CPU UD-Q4_K_XL][dispatch-q4] · Qwen4-35B-A3B, 2,083 inputs | 446.1–448.4 → 263.8–264.6 s | Cross-tile expert dispatch, session setup to first readout. Full-request time down about 38% in both orders; feedback slightly slower |
 | [CPU UD-Q4_K_XL][retained-q4] · Qwen4-35B-A3B, 27 inputs through stop | 4.6–12.5% less time | Standalone opt-in readout, exact logits; 12% fewer logical feedback reads, +443 MB reserved, higher physical reads |
+| [CPU Q4_K_M][cpu-extended] · 0.8B, 8,192 inputs | 48.34 → 37.21 s | Shared key blocks, wide PV and fixed affine bands vs `0d29d0d0`. Mean direct prefill, both orders on four cores; Haswell-only llama.cpp 34.08 s |
 | [CPU Q4_K_M][cpu-k16] · 0.8B, 1,024 / 2,053 inputs | 7.4% / 10.2% less time | Sixteen-token affine K, blocked stores, activation packing and GDN validation vs `139f9aca`. Mean direct prefill, four orders on four cores |
 | [CPU Q4_K_M][cpu-panels] · 0.8B, 1,024 / 2,053 inputs | 7.5% / 6.0% less time | Attention panels, validation and Q6_K stripes vs paired affine stripes |
 | [CPU Q4_K_M][cpu-affine-stripes] · 0.8B, 1,024 / 2,053 inputs | 19.5% / 8.3% less time | Striped affine K and parallel convolution vs widened spans on four cores |
@@ -378,6 +380,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-medium]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#tuned-cpu-comparison
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-state-passes--18-dec
 [cpu-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads
+[cpu-extended]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-extended-prefill--20-dec
 [cpu-final-attn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-final-attention-crop--20-dec
 [cpu-k16]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-sixteen-token-affine-k--20-dec
 [cpu-panels]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-panels-and-q6_k-stripes--20-dec

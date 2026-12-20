@@ -986,9 +986,9 @@ pub(super) fn attention_input<B: MathematicalBackend>(
 }
 
 pub(super) struct AttentionInput<V, I> {
-    query: V,
+    pub query: V,
     gates: V,
-    geometry: AttentionGeometry,
+    pub geometry: AttentionGeometry,
     pub valid_tokens: I,
 }
 
@@ -997,17 +997,31 @@ pub(super) fn attention_output<B: MathematicalBackend>(
     i: usize,
     input: &AttentionInput<B::Value, B::Index>,
 ) -> Result<B::Value> {
-    let geometry = input.geometry;
-    let d = geometry.width;
-    let n_q = geometry.query_heads;
     let qk = math.attention_qk(
         &layer_tensor(i, "attn_qk"),
         KvDomain(i),
         &input.query,
         input.valid_tokens,
-        geometry,
-        1.0 / (d as f32).sqrt(),
+        input.geometry,
+        input.scale(),
     )?;
+    attention_from_qk(math, i, input, &qk)
+}
+
+impl<V, I> AttentionInput<V, I> {
+    pub fn scale(&self) -> f32 {
+        1.0 / (self.geometry.width as f32).sqrt()
+    }
+}
+
+pub(super) fn attention_from_qk<B: MathematicalBackend>(
+    math: &mut B,
+    i: usize,
+    input: &AttentionInput<B::Value, B::Index>,
+    qk: &crate::accelerator::program::QkValues<B::Value>,
+) -> Result<B::Value> {
+    let geometry = input.geometry;
+    let n_q = geometry.query_heads;
     let probabilities = math.attention_softmax(
         &layer_tensor(i, "attn_softmax"),
         &qk.scores,

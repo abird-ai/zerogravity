@@ -477,18 +477,19 @@ fn striped_dot<'a, const N: usize, const PAIRS: bool, const XOR: bool>(
         let bases = _mm_cvtph_ps(_mm_cvtsi32_si128(i32::from_le_bytes(w.bases)));
         let d = _mm256_set1_ps(_mm_cvtss_f32(bases));
         let dm = _mm_cvtss_f32(_mm_shuffle_ps::<0x55>(bases, bases));
-        for ((sums, slab), acc) in dots.into_iter().zip(bands).zip(acc.iter_mut()) {
+        acc = std::array::from_fn(|i| {
+            let sums = dots[i];
             let mut dot = _mm256_hadd_epi32(sums[0], sums[1]);
             if PAIRS {
                 dot = _mm256_hadd_epi32(dot, _mm256_hadd_epi32(sums[2], sums[3]));
             }
-            *acc = slab.meta.accumulate_columns(
+            bands[i].meta.accumulate_columns(
                 dm,
                 w.mins,
                 _mm256_mul_ps(d, _mm256_cvtepi32_ps(dot)),
-                *acc,
-            );
-        }
+                acc[i],
+            )
+        });
     }
     acc.map(|v| finish_k8(v))
 }

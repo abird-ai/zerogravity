@@ -107,8 +107,17 @@ recurrence and device holds remain in force.
   Keep every K/V append, compute only the requested final query, share
   rotary phases across heads. Exact logits, state, cancellation and retry.
   Retain striped K panels without selecting them.
-- [x] **L5 Q4_K_M speed parity.** Direct four-core prefill beat Haswell-only
-  llama.cpp in 8/10 orders per prompt, including all four quieter repeats.
+- [x] [CPU extended prefill](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-extended-prefill--20-dec).
+  Share key blocks across causal queries, widen grouped PV and unroll
+  both affine K bands. Mean time vs `0d29d0d0`: −0.1% / −1.4% / −23.0%
+  at 1,024 / 2,053 / 8,192 IDs in both orders on four cores.
+- [~] **L5 Q4_K_M at 8K.** Mean 37.21 s vs 34.08 s Haswell-only.
+  Close the remaining 9.2% gap. Try sharing value panels by query pair
+  and splitting work by KV head too: four live readers at 8K give only
+  two pairs. Preserve exact reductions and short-context performance.
+- [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
+  beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
+  four quieter repeats.
   Mean time −0.2% / −5.3% at 1,024 / 2,053 IDs. Shared-host variance
   leaves 1K at parity. No serving or decode speed claim.
 - [x] [CPU paired value attention](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-paired-value-attention--19-dec).

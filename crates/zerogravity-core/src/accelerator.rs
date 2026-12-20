@@ -424,6 +424,25 @@ impl<Row: AsRef<[f32]>> AttentionQkRegion<'_, Row> {
 }
 
 impl AttentionQkRegion<'_> {
+    /// Every query must borrow its own exact prefix of the same retained keys.
+    pub fn compute_retained_batch(
+        rows: &[Self],
+        keys: &KvSlabs,
+        f: impl FnOnce(&[Self]) -> Result<Vec<AttentionQkCompleted>>,
+    ) -> Result<Vec<AttentionQkCompleted>> {
+        for row in rows {
+            row.validate_with(|width| keys.covers(row.keys, width))?;
+        }
+        let outputs = f(rows)?;
+        if outputs.len() != rows.len() {
+            return Err(Error::State("incomplete QK batch".into()));
+        }
+        for (row, out) in rows.iter().zip(&outputs) {
+            out.validate_output(*row)?;
+        }
+        Ok(outputs)
+    }
+
     /// Reuse the exact retained key validation, not that of another owner's rows.
     pub fn compute_retained(
         self,

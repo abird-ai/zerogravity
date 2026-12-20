@@ -726,6 +726,66 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU extended prefill — 20 Dec
+
+- On `0d29d0d0`, 8,192 IDs shifted the bottleneck: QK 33.6% and
+  PV 17.7% of sampled user cycles, striped affine K 23.9%. Give each
+  worker a 16-key block across the live queries. Validate each exact
+  retained prefix and restore head-major dots before softmax. Release
+  the block buffer before allocating probabilities. Round the reader
+  count down to a power of two for balanced splits.
+- AVX2 grouped PV over a single query with 256-wide heads reads each
+  value head in one pass. Prefetch the next reduction lane. Keep 64
+  channels for paired queries and other widths. No change to causal
+  masking, FP32 reduction, signed-zero padding or state publication.
+- Keep the two affine K bands explicit through their final scale and
+  correction. The L5 release build unrolled both bands. In one pair
+  over all three lengths including decode and audit, instructions fell
+  5.8% and cycles 0.6% vs the same attention schedule with the previous
+  affine loop. No isolated latency claim.
+
+L5, [four-core protocol](#cpu-causal-prefill-spans--19-dec), cached
+Unsloth Qwen3.5 0.8B Q4_K_M. Extend the same raw engineering text
+to 8,192 IDs, not the earlier 8,188-ID templated request or the October
+corpus. A = `0d29d0d0`, B = combined, H = Haswell-only llama.cpp 1.1.1.
+H requested 2,176 slots for the short prompts, 8,448 at 8K. F32 KV,
+512-ID microbatches, flash, BLAS, repack and offload disabled. Time
+through terminal logits in fresh sessions, 165 s cap per run.
+
+| IDs | Order | A (s) | B (s) | H (s) |
+|---:|:---|---:|---:|---:|
+| 1,024 | ABH | 2.918 | 2.926 | 3.133 |
+| 1,024 | HBA | 2.987 | 2.971 | 3.160 |
+| 2,053 | ABH | 6.333 | 6.266 | 6.787 |
+| 2,053 | HBA | 6.254 | 6.148 | 6.688 |
+| 8,192 | ABH | 48.086 | 37.062 | 34.105 |
+| 8,192 | HBA | 48.589 | 37.366 | 34.048 |
+
+Mean time vs A: −0.1% / −1.4% / **−23.0%**. Across all three prompts,
+including first decode and state audit, Rust user cycles fell 16.9% and
+instructions 6.0%. B beat H by 6.3% / 7.9% at 1K / 2K in these orders.
+At 8K the gap narrowed from +41.85% to **+9.2%** (37.214 vs 34.077 s).
+No sustained decode, serving or shared-host guarantee.
+
+Separate 8K profiles (including first decode and audit): sampled user
+cycles fell from ~550G to ~442G. QK fell from ~184G to ~81G. PV still
+took ~92G (20.7%) and affine K ~125G (28.3%). Revisit sharing PV panels
+across queries at this length; the earlier mixed trials were at 2K.
+
+All 248,320 terminal FP32 logits per length matched H bitwise. B
+matched A at every word of all 42 Rust domains before and after first
+decode and at every first-decode logit (greedy inputs 3032, 7246,
+13340). Requested cancellation 30 ms into slice two at 1K/2K and
+the final slice at 8K. Calls returned at 30.9 / 30.6 / 31.7 ms;
+roots, positions 128 / 128 / 8,064 and all domains stayed intact.
+Restore rejected the stale drafts; retry reproduced both vectors
+and states. No cross-engine state comparison.
+
+Private-network checks passed: strict core/CPU/Qwen Clippy, release
+libraries, original 0.8B/2B snapshot, rewind, chunk/trace replay,
+symbolic plans, matvec/RoPE/QK/softmax/PV rollback and
+`scripts/check.sh --phase source`. Full workspace gate deferred.
+
 ## CPU final attention crop — 20 Dec
 
 - In untraced CPU GGML prefill without a provider, the last full

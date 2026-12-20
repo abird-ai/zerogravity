@@ -1491,6 +1491,8 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_
             });
         }
         let engine = math.engine()?;
+        // Keep the binary row splits balanced even as history constrains scratch.
+        let readers = 1 << readers.ilog2();
         let mut result = Vec::with_capacity(self.tokens.len());
         for tile in self.tokens.chunks(readers) {
             QwenDenseCpu::check_cancelled(self.cancelled)?;
@@ -1501,10 +1503,34 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_
             }
             let domain = KvDomain(i);
             let kv = math.kv(domain, self.position + result.len() + tile.len())?;
-            result.extend(zerogravity_cpu::runtime::try_map_rows(&inputs, |_, x| {
+            let operation = super::layer_tensor(i, "attn_qk");
+            let regions = inputs
+                .iter()
+                .map(|x| {
+                    math.legacy_precision(&[&x.query])?;
+                    Ok(AttentionQkRegion {
+                        source_identity: math.source.source_identity(),
+                        operation: &operation,
+                        query: x.query.as_slice()?,
+                        keys: &kv.0[..x.valid_tokens],
+                        head_width: x.geometry.width,
+                        query_heads: x.geometry.query_heads,
+                        kv_heads: x.geometry.kv_heads,
+                        scale: x.scale(),
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let qks = zerogravity_cpu::ops::source_attention_qk_batch_retained(&regions, kv.0)?
+                .into_iter()
+                .map(|q| QkValues {
+                    dots: HostValue::new(q.dots),
+                    scores: HostValue::new(q.scores),
+                })
+                .collect::<Vec<_>>();
+            result.extend(zerogravity_cpu::runtime::try_map_rows(&inputs, |j, x| {
                 let mut reader = HostMath::prompt_reader(engine, batch);
                 reader.prefix = Some((domain, x.valid_tokens, kv));
-                attention_output(&mut reader, i, x)
+                super::forward::attention_from_qk(&mut reader, i, x, &qks[j])
             })?);
         }
         Ok(result)
