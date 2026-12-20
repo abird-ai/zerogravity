@@ -45,6 +45,19 @@ priority change or automatic port from a positive result on another device.
   format facts drive host preparation, staging eligibility and native
   selection. The resident causal span/arena planner is separate from
   HIP tile selection. No device arithmetic, dispatch or admission expansion.
+- [x] **[Model binding](../../../docs/KERNELS.md#adding-a-model), L5.**
+  Qwen3.5, Qwen4 and original Gemma4 text use shared output demand
+  after the last state writer. Qwen4 skips final attention results for
+  nonterminal tiles, not index/KV updates. BERT F32 and Gemma4 BF16 audio
+  share CPU weight stripes with GGUF, not its reduction or packing.
+  Against pre-change cached Gemma4 E2B: four-token text prefill and one
+  continuation matched all 262,144 logits and every row of 15 KV domains
+  byte-for-byte at both frontiers (analytic F32 and BF16 candidate).
+  Audio outputs (1 × 1,536 and 35 × 1,536) matched exactly; pre-cancel
+  and host lease release passed. Strict Clippy, release owner tests,
+  Gemma variant contracts, BERT runtime fixture and four cached Qwen3.5
+  tests (chunking, symbolic domains, deferred logits, provider failure)
+  passed. No new performance, serving or device qualification.
 - [ ] **CPU:** measure pack reuse with the other projection work, including
   Q8_0 at long context. Keep window scratch and per-expert reductions
   distinct; do not copy the direct striped allocation into a single-pack lease.

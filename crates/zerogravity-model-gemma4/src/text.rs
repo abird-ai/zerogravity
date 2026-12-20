@@ -3,6 +3,7 @@
 use crate::{Error, Gemma4Config, Gemma4LayerSpec, Result};
 use std::collections::BTreeMap;
 use zerogravity_core::accelerator::{SourceIdentity, program::*};
+use zerogravity_core::optimization::{CausalTail, OutputRows};
 mod original;
 #[cfg(feature = "text-tokenizer")]
 pub mod tokenizer;
@@ -181,7 +182,7 @@ pub(crate) fn forward<B: MathematicalBackend>(
     input: ForwardInputs<B::Index>,
     need_logits: bool,
 ) -> Result<Option<B::Value>> {
-    forward_embedding(weights, math, input, need_logits, None)
+    forward_embedding(weights, math, input, need_logits, None, CausalTail::FULL)
 }
 
 pub(crate) fn forward_embedding<B: MathematicalBackend>(
@@ -190,6 +191,7 @@ pub(crate) fn forward_embedding<B: MathematicalBackend>(
     input: ForwardInputs<B::Index>,
     need_logits: bool,
     soft_embedding: Option<B::Value>,
+    tail: CausalTail,
 ) -> Result<Option<B::Value>> {
     use Gemma4MatrixRole as M;
     use Gemma4ParameterRole as P;
@@ -272,17 +274,24 @@ pub(crate) fn forward_embedding<B: MathematicalBackend>(
         producer(weights, math, layer, "block.input", &x)?;
         let normalized = norm(weights, math, P::InputNorm(layer), &x, 1)?;
         producer(weights, math, layer, "input.norm", &normalized)?;
-        let q = projection(weights, math, M::Query(layer), &normalized)?;
-        producer(weights, math, layer, "query.projection", &q)?;
-        let q = norm(weights, math, P::QueryNorm(layer), &q, spec.query_heads)?;
-        producer(weights, math, layer, "query.norm", &q)?;
         let rotary = TextRotary {
             head_width: spec.head_dim,
             rotated_pairs: spec.rope_rotate / 2,
             theta: spec.rope_theta,
         };
-        let q = math.text_rotary("text.query.rotary", &q, input.position, rotary)?;
-        producer(weights, math, layer, "query.rotary", &q)?;
+        // The last writer needs normalized K/V, never its own Q, to advance
+        // state. Later shared-KV blocks have no writes for this position.
+        let q = if tail.after_update(layer, OutputRows::terminal(need_logits)) == OutputRows::None {
+            None
+        } else {
+            let q = projection(weights, math, M::Query(layer), &normalized)?;
+            producer(weights, math, layer, "query.projection", &q)?;
+            let q = norm(weights, math, P::QueryNorm(layer), &q, spec.query_heads)?;
+            producer(weights, math, layer, "query.norm", &q)?;
+            let q = math.text_rotary("text.query.rotary", &q, input.position, rotary)?;
+            producer(weights, math, layer, "query.rotary", &q)?;
+            Some(q)
+        };
         let domain = KvDomain(spec.kv_source_layer);
         if spec.kv_source_layer == layer {
             math.validate_kv_prefix(domain, input.position)?;
@@ -316,6 +325,7 @@ pub(crate) fn forward_embedding<B: MathematicalBackend>(
             producer(weights, math, layer, "value.norm", &v)?;
             math.append_kv(domain, &k, &v)?;
         }
+        let Some(q) = q else { break };
         let geometry = AttentionGeometry {
             width: spec.head_dim,
             query_heads: spec.query_heads,

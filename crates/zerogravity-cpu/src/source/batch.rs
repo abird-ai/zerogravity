@@ -1,4 +1,4 @@
-//! Bounded, token-major CPU projections over original GGUF bytes.
+//! Bounded, token-major CPU projections over immutable source bytes.
 use super::{
     ActivationEncoding, Error, MatVecRegion, ProjectionContract, QuantizedActivation, Result,
     SourceCpu, SourceWeights, StoredTensorEncoding, activation_encoding, checked_row_bytes,
@@ -8,7 +8,7 @@ use crate::ops::GgmlBatch;
 use rayon::prelude::*;
 use zerogravity_core::numerics::ActivationRow;
 
-const MAX_ROWS: usize = 32;
+pub(super) const MAX_ROWS: usize = 32;
 
 /// Up to 2 MiB per live F32 plane. Wider matrices can still use GEMV.
 pub fn projection_batch_rows(max_width: usize) -> usize {
@@ -283,32 +283,13 @@ impl PackedBatch<'_> {
             .map(|(x, pack)| quantization::row_dot(matrix.kind, matrix.rows, x, pack, batch))
             .collect();
 
-        // Split disjoint output rows across workers, not the prompt.
-        // All columns reuse the worker's packed weights before moving on.
-        let mut columns = output.chunks_mut(self.stride);
-        let columns: [_; MAX_ROWS] = std::array::from_fn(|_| {
-            columns
-                .next()
-                .map(|c| &mut c[..matrix.rows])
-                .unwrap_or_default()
-        });
-        let stripe = (32 * 1024 / row_bytes).clamp(8, 128).min(matrix.rows);
-        crate::runtime::record_generic_rayon();
-        rayon::iter::split((columns, matrix.packed_weights), |(mut cols, weights)| {
-            let mid = cols[0].len() / 2;
-            if mid < stripe {
-                return ((cols, weights), None);
-            }
-            let (a, b) = weights.split_at(mid * row_bytes);
-            // Unused column slots are empty in both children.
-            let right = cols
-                .each_mut()
-                .map(|c| c.split_off_mut(mid..).unwrap_or_default());
-            ((cols, a), Some((right, b)))
-        })
-        .for_each(|(mut cols, weights)| {
-            for (band, rows) in weights.chunks(stripe * row_bytes).enumerate() {
-                let start = band * stripe;
+        project_stripes(
+            matrix.packed_weights,
+            row_bytes,
+            matrix.rows,
+            output,
+            self.stride,
+            |cols, rows, start| {
                 #[cfg(target_arch = "x86_64")]
                 {
                     project_tiles(&pairs, &mut cols[..paired], rows, row_bytes, start);
@@ -320,12 +301,50 @@ impl PackedBatch<'_> {
                         *out = dot(row);
                     }
                 }
-            }
-        });
+                Ok(())
+            },
+        )?;
         output.chunks_mut(self.stride).try_for_each(|col| {
             finish_projection(matrix.tensor_name, scale, &mut col[..matrix.rows])
         })
     }
+}
+
+/// Split disjoint output rows across workers, not the prompt. Each stripe
+/// reuses its weight bytes across all inputs, independent of dot profile.
+pub(super) fn project_stripes(
+    weights: &[u8],
+    row_bytes: usize,
+    rows: usize,
+    output: &mut [f32],
+    stride: usize,
+    project: impl Fn(&mut [&mut [f32]], &[u8], usize) -> Result<()> + Sync,
+) -> Result<()> {
+    let count = output.len().div_ceil(stride);
+    debug_assert!((1..=MAX_ROWS).contains(&count));
+    let mut columns = output.chunks_mut(stride);
+    let columns: [_; MAX_ROWS] =
+        std::array::from_fn(|_| columns.next().map(|c| &mut c[..rows]).unwrap_or_default());
+    let stripe = (32 * 1024 / row_bytes).clamp(8, 128).min(rows);
+    crate::runtime::record_generic_rayon();
+    rayon::iter::split((columns, weights), |(mut cols, weights)| {
+        let mid = cols[0].len() / 2;
+        if mid < stripe {
+            return ((cols, weights), None);
+        }
+        let (a, b) = weights.split_at(mid * row_bytes);
+        // Unused column slots are empty in both children.
+        let right = cols
+            .each_mut()
+            .map(|c| c.split_off_mut(mid..).unwrap_or_default());
+        ((cols, a), Some((right, b)))
+    })
+    .try_for_each(|(mut cols, weights)| {
+        for (band, rows) in weights.chunks(stripe * row_bytes).enumerate() {
+            project(&mut cols[..count], rows, band * stripe)?;
+        }
+        Ok(())
+    })
 }
 
 #[cfg(target_arch = "x86_64")]

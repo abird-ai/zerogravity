@@ -2,6 +2,68 @@
 //! Decisions grant no allocation, execution, source or completion authority.
 use crate::{Error, Result};
 
+/// Required residual rows, independent of the logical reduction or physical
+/// tile size. Use All for taps, full prompt outputs or nonseparable work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputRows {
+    All,
+    Last,
+    None,
+}
+
+impl OutputRows {
+    pub fn terminal(readout: bool) -> Self {
+        if readout { Self::Last } else { Self::None }
+    }
+
+    /// Narrow a logical demand to one contiguous tile, including a single row.
+    pub fn for_tile(self, ends_sequence: bool) -> Self {
+        match self {
+            Self::Last if !ends_sequence => Self::None,
+            _ => self,
+        }
+    }
+
+    pub fn start(self, rows: usize) -> usize {
+        match self {
+            Self::All => 0,
+            Self::Last => rows.saturating_sub(1),
+            Self::None => rows,
+        }
+    }
+}
+
+/// Liveness for a causal stack whose residual work is row-local after the
+/// last persistent update. Declare *all* effects needed by future tokens,
+/// including recurrent state, lookup history and index keys, not just KV.
+/// This never elides the update itself or authorizes a different reduction.
+#[derive(Clone, Copy, Debug)]
+pub struct CausalTail {
+    last_writer: Option<usize>,
+}
+
+impl CausalTail {
+    /// Keep the complete traversal for an unproven dependency structure.
+    pub const FULL: Self = Self { last_writer: None };
+
+    pub fn from_layers<L>(layers: &[L], writes_state: impl Fn(usize, &L) -> bool) -> Self {
+        Self {
+            last_writer: layers
+                .iter()
+                .enumerate()
+                .rposition(|(i, layer)| writes_state(i, layer)),
+        }
+    }
+
+    /// Earlier layers feed a later write, even if they themselves only read.
+    pub fn after_update(self, layer: usize, requested: OutputRows) -> OutputRows {
+        match self.last_writer {
+            Some(last) if layer >= last => requested,
+            _ => OutputRows::All,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MemoryFootprint {
     pub host_bytes: u64,
@@ -79,6 +141,18 @@ pub fn prepaid_window_cache_bytes(prepaid: u64, metadata_upper: u64) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn causal_tail_keeps_dependencies_until_the_last_state_effect() {
+        use OutputRows::{All, Last, None};
+        let tail = CausalTail::from_layers(&[true, false, true, false], |_, &writes| writes);
+        assert_eq!(tail.after_update(1, None), All);
+        assert_eq!(tail.after_update(2, Last).for_tile(false), None);
+        assert_eq!(tail.after_update(2, Last).for_tile(true).start(7), 6);
+        assert_eq!(tail.after_update(3, All), All);
+        assert_eq!(tail.after_update(3, None), None);
+        assert_eq!(CausalTail::FULL.after_update(3, None), All);
+    }
+
     #[test]
     fn residency_requires_qualified_provider_and_both_complete_budgets() {
         let budget = MemoryFootprint {

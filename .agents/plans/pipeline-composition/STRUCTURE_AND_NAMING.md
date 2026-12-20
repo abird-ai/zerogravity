@@ -118,7 +118,12 @@ These are responsibilities, not mandatory empty folders or a mass file split.
 An existing `text/` subtree may group text-specific responsibilities. Generic
 format readers remain in artifacts. Shared numerical arithmetic remains with
 operators/backends, even if Qwen was its first consumer. Shared model operations
-such as projection/head streaming already exist and must be reused.
+such as projection/head streaming already exist and must be reused. See
+[adding a model](../../../docs/KERNELS.md#adding-a-model) for the operation
+bindings and their limits. Derive row demand from actual state writers and
+requested outputs, not the model name, layer count or a fixed shared tail.
+Keep full execution unless the dependency and numerical contracts permit
+narrowing. Specialize only the part that differs.
 
 Build the same family traversal against the existing mathematical backend to
 evaluate or record a ForwardPlan. Prepare source bindings, immutable topology,

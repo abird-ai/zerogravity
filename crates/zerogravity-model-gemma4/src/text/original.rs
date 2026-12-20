@@ -598,6 +598,15 @@ fn evaluate_inputs(
         return Err(Error::Limit("Gemma reference source positions".into()));
     }
     let mut proposed = state.fork(source)?;
+    // PLE is a per-token input, not a persistent update. Only actual KV
+    // owners feed future positions. Preserve every producer for observers.
+    let tail = if options.observer.is_some() {
+        CausalTail::FULL
+    } else {
+        CausalTail::from_layers(&weights.geometry().layers, |i, spec| {
+            spec.kv_source_layer == i
+        })
+    };
     let mut logits = None;
     for (index, token) in tokens.iter().enumerate() {
         cancelled_check(cancelled)?;
@@ -640,6 +649,7 @@ fn evaluate_inputs(
             },
             need_logits && index + 1 == tokens.len(),
             embedding,
+            tail,
         )?;
     }
     proposed.validate_complete()?;

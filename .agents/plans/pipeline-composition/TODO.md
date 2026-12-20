@@ -574,7 +574,12 @@ vLLM optimization coverage; source113 remains distinct from qualified execution.
   Astra contract review.
 - [ ] Use temporal/ragged pipeline liveness for Gemma E2B/E4B shared-tail fast
   prefill; retain requested prompt logits/taps and every future KV dependency.
-  It is inapplicable to12B/26B/31B. Request B4 is not temporal prefill.
+  Shared-tail elision is inapplicable to 12B/26B/31B. Request B4 is not
+  temporal prefill. [Original CPU traversal](../cpu-gpu-optimization/TODO.md#cross-backend-optimization-reuse)
+  now stops state-only positions after the last KV append, deriving owners
+  from the actual layer bindings. Observed and recorded runs stay full.
+  E2B checked on cached source; E4B real source and temporal/ragged
+  device lowering remain open.
 - [ ] Adopt source-bound phase selection for2B cachedB4 through the existing
   family/native adapter: one selector governs geometry/storage/inventory,
   native/GDN/RMS definitions, readiness, input admission and scheduler. Genuine

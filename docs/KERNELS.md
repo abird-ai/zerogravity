@@ -1,7 +1,7 @@
 # Kernels & optimization
 
 [Models & supported checkpoints](MODELS.md) · [Quantization](#quantization) ·
-[Cross-backend reuse](#cross-backend-reuse) · [Measurements](#measurements) · [Workload comparisons][baseline] ·
+[Adding a model](#adding-a-model) · [Cross-backend reuse](#cross-backend-reuse) · [Measurements](#measurements) · [Workload comparisons][baseline] ·
 [Roadmap](../README.md#roadmap)
 
 **[CPU GGUF prefill][cpu-batch].** Projection tiles hold up to 32 prompt
@@ -89,6 +89,32 @@ and remaining ports. Read the tables below for measured scope.
 - **Select per backend.** [GPU projection formats](../crates/zerogravity-gpu/src/quantization.rs)
   distinguish portable, restricted resident and packed-only dots.
   A compatible activation alone never enables an unqualified kernel.
+
+### Adding a model
+
+Bind operations, not a list of model-specific optimizations. The
+[model crate](../.agents/plans/pipeline-composition/STRUCTURE_AND_NAMING.md#model-template)
+owns tensor roles, axes, ties, scales, traversal, masks, persistent state
+and readout. Reuse the shared operation wherever those contracts match.
+
+| What the model supplies | Shared implementation | What stays specialized |
+|---|---|---|
+| Independent rows of an original floating-point `[out,in]` matrix | [`output_first_rows_into`](../crates/zerogravity-cpu/src/source/projection.rs) stripes weights over bounded input tiles; contiguous or strided output | [BERT](../crates/zerogravity-model-bert/src/source.rs) adds bias; [Gemma4 audio](../crates/zerogravity-model-gemma4/src/audio/source.rs) clips around authenticated BF16 windows. Source reductions only, not Torch rounding. |
+| Identical input rows for multiple GGUF projections | [`SourceBatch`](../crates/zerogravity-cpu/src/source/batch.rs) or [`GgufInput`](../crates/zerogravity-cpu/src/source/gguf.rs) for windows; shared weight stripes and compatible activation packs | Qwen3.5 groups dense siblings; Qwen4 preserves routed expert counts. A physical tail does not change the logical reduction. |
+| Causal layers with row-local work after the final persistent update | [`CausalTail` and `OutputRows`](../crates/zerogravity-core/src/optimization.rs) separate required writes from all, last or no residual rows | [Qwen3.5](../crates/zerogravity-model-qwen35/src/forward.rs) advances KV or recurrence in every layer. [Qwen4](../crates/zerogravity-model-qwen35/src/qwen4/residual.rs) also advances index and lookup history. [Gemma4 text](../crates/zerogravity-model-gemma4/src/text/original.rs) derives KV owners from the source geometry. |
+
+For example, a read-only layer **between** two writers still feeds the
+second writer. A read-only suffix after it can be skipped for state-only
+tokens. Do not skip a writer's own update. Use full traversal for taps,
+unknown dependencies or cross-row consumers such as bidirectional attention.
+A request batch is not a temporal sequence.
+
+For a genuinely new operation, define its arithmetic and effects before
+specializing the kernel. Select by shape, numerical contract, device limits
+and admitted workspace. Compare the optimized path with full execution,
+including state after continuation and rollback. A new model using known
+operations needs no new backend switch; a new lowering still needs its own
+[backend qualification](../.agents/plans/cpu-gpu-optimization/BACKEND_PARITY.md#composition-rules).
 
 ## 1 · Load & embed
 

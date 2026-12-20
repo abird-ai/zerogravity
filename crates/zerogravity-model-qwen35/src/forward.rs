@@ -11,6 +11,7 @@ use crate::config::LayerKind;
 use crate::operator_slice::OperatorSliceSource;
 use crate::source::binding::{QwenMatrixRole, QwenParameterRole};
 use crate::{Error, Result};
+use zerogravity_core::optimization::{CausalTail, OutputRows};
 
 /// One family-neutral Qwen **layer traversal** shared by the existing
 /// GGUF CPU/recorded MathematicalBackend and source-verified original HF
@@ -579,7 +580,14 @@ pub(super) fn forward_rows<'a, B: MathematicalBackend>(
         Ok(x)
     })?;
     let mut readout = None;
-    let x = run_layer_sequence(&source.geometry().layers, x, |i, kind, x| {
+    let layers = &source.geometry().layers;
+    // Each supported block advances either KV or convolution/recurrent state.
+    let tail = if crop_last {
+        CausalTail::from_layers(layers, |_, _| true)
+    } else {
+        CausalTail::FULL
+    };
+    let x = run_layer_sequence(layers, x, |i, kind, x| {
         let layer = &model.layers[i];
         let name = layer_tensor(i, "attn_norm.weight");
         let normal = rows.map_inputs(math, [x.as_ref()], |math, [x]| {
@@ -587,7 +595,7 @@ pub(super) fn forward_rows<'a, B: MathematicalBackend>(
             math.observe(i, "attention_input_norm", &normal)?;
             Ok(normal)
         })?;
-        let crop = crop_last && i + 1 == model.layers.len();
+        let output = tail.after_update(i, OutputRows::terminal(need_logits));
         let attn = match kind {
             LayerKind::LinearAttention => {
                 use QwenMatrixRole::{GdnAlpha, GdnBeta, GdnGate, GdnQkv};
@@ -605,11 +613,7 @@ pub(super) fn forward_rows<'a, B: MathematicalBackend>(
                 // consumer need the attention branch. Keep the logical batch
                 // reduction even for a single selected query or output.
                 let input = normal.as_ref();
-                let start = if crop {
-                    input.len() - usize::from(need_logits)
-                } else {
-                    0
-                };
+                let start = output.start(input.len());
                 use QwenMatrixRole::{Key, Query, Value};
                 let [q, k, v] = if start == 0 {
                     rows.project_many(model, math, [Query(i), Key(i), Value(i)], input)?
@@ -646,8 +650,8 @@ pub(super) fn forward_rows<'a, B: MathematicalBackend>(
             math.observe(i, "post_attention_residual", &x)?;
             Ok(x)
         };
-        if crop {
-            if need_logits {
+        if output != OutputRows::All {
+            if output == OutputRows::Last {
                 let last = residual(
                     math,
                     [x.as_ref().last().unwrap(), attn.as_ref().last().unwrap()],

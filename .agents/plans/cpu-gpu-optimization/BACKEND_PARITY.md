@@ -20,7 +20,7 @@ path, not native execution or proof of full-model parity.
 |---|---|---|---|---|
 | Authenticated backing, tied head, bounded gathers | Direct and split windows; grouped PLE reads† | Resident aliases, BF16 staging† | Resident aliases, streamed BF16 | Staged backing; → qualify binding-sized windows |
 | Pack once per immutable input | Direct + windowed siblings; one live pack | Adjacent packed SSA siblings | Fused blocks per projection; → sibling reuse | Staged blocks; → reuse codes before composites |
-| Share weight loads across positions | 16/8/4-row AVX2 stripes; 4/2-row float, exact tails | 16/8 positions, four columns per packed dot | Independent requests only for GGUF; → prompt tile | → subgroup-appropriate stripes after serial parity |
+| Share weight loads across positions | Stripes across GGUF and original float rows; 16/8/4-row AVX2, 4/2-row float, exact tails | 16/8 positions, four columns per packed dot | Independent requests only for GGUF; → prompt tile | → subgroup-appropriate stripes after serial parity |
 | Signed codes, sums, minima, high bits, IQ grids, ternary, FP4 | 24 unscaled GGML types, portable + selected SIMD | 16 native packed, eight single-row; → widen remaining types | Staged Q4_0/1, Q8_0, Q6_K; → native mixed K | Same staged four; → integer dots with actual subgroup limits |
 | External scales and dynamic FP8 | Dense/routed post-dot scales; separate W8A8† | → bind scale pair before dispatch | → same | → same |
 | Group projections without changing role order | QKV, full K/V with cropped Q, GDN, gate/up; routed pairs† | Packed inputs, grouped BF16 outputs | Segmented/grouped BF16 projections | → share input, not matrix factors |
@@ -32,7 +32,7 @@ path, not native execution or proof of full-model parity.
 | Reuse unit | CPU | ROCm / HIP | CUDA | Vulkan |
 |---|---|---|---|---|
 | Separate logical reduction from physical tile and publication | Shared GGML microbatch; bounded layer span and projection slab | ReferenceV1 causal spans, serial tails | BF16 ordered/ragged prefill; → GGUF causal spans | Serial GGUF; → causal spans |
-| Skip dead outputs, never state | Last-layer KV-only prefix, requested query and final FFN/head | State prefix, terminal readout | State prefix and optional readout | Staged prefix; → verify final-row crop |
+| Skip dead outputs, never state | Last writer from layer effects; KV-only prefix, terminal tiles, shared-KV tail elision† | State prefix, terminal readout | State prefix and optional readout | Staged prefix; → verify final-row crop |
 | Position tables and rotary pairs | Shared phases, partial rotation | Shared tables, direct partial RoPE | Batched positions, tables | Staged RoPE |
 | Compact or paged KV, no dense rebuild | Immutable slabs, validation on retention | Direct QK/PV, private append, paged reads | Paged reads; optional attention providers | Staged; → exact-page readers |
 | Group heads, then neighboring causal queries | Shared key blocks and value panels | Grouped heads; → adjacent-query panels | Grouped heads; → adjacent-query panels | → grouped heads first |
@@ -54,7 +54,7 @@ path, not native execution or proof of full-model parity.
 
 ### Composition rules
 
-- **Model → operation.** Bind authenticated roles, axes, scales, state
+- **[Model → operation](../../../docs/KERNELS.md#adding-a-model).** Bind authenticated roles, axes, scales, state
   effects and requested outputs once. Never key a reusable optimization on
   a model name, a file mix such as Q4_K_M or a particular benchmark case.
 - **Operation → numerical contract.** [ActivationRow](../../../crates/zerogravity-core/src/numerics.rs)
@@ -63,6 +63,12 @@ path, not native execution or proof of full-model parity.
   also require the same SSA operands, compatible producer and live scratch.
   Keep scales, composites, finite/status outputs and reductions per matrix.
   Distinguish GGML logical groups, ReferenceV1 and BF16 chunk arithmetic.
+- **State → output demand.** [CausalTail](../../../crates/zerogravity-core/src/optimization.rs)
+  keeps all rows through the last persistent write. Apply the requested
+  suffix only to its independent consumers. Include recurrent, lookup and
+  index history. A row crop is not permission to omit an append, tap,
+  status check on live work or completion. CPU use does not change recorded
+  plans or grant device execution.
 - **Schedule → lowerer.** [RowSchedule](../../../crates/zerogravity-gpu/src/resident_program/row_schedule.rs)
   separates independent work from position-ordered spans, rejects split
   append/read dependencies, pins readout and accounts live F32 slabs.

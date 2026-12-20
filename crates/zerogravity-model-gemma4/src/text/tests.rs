@@ -383,23 +383,57 @@ fn token_by_token_and_single_prefill_share_math_but_publish_distinct_transaction
     let mut batch = one.fork(&fixture).unwrap();
     let mut a = SessionAuthority::new(fixture.source).unwrap();
     let mut b = SessionAuthority::new(fixture.source).unwrap();
+    // No query is needed at the last writer for a state-only token.
+    let name = fixture.matrices[&Gemma4MatrixRole::Query(1)].name.clone();
+    let query = fixture.rows.remove(&name).unwrap();
     original::evaluate(&fixture, &fixture, &mut one, &mut a, &[0], false, None).unwrap();
+    fixture.rows.insert(name, query);
     let one_out = original::evaluate(&fixture, &fixture, &mut one, &mut a, &[1, 2], true, None)
         .unwrap()
         .unwrap();
-    let batch_out = original::evaluate(
+
+    use zerogravity_cpu::reference_text::{
+        ReferenceTextArithmetic, ReferenceTextObservation, ReferenceTextObserver,
+        ReferenceTextOperation,
+    };
+    struct Trace(std::cell::Cell<usize>);
+    impl ReferenceTextObserver for Trace {
+        fn output(&self, event: ReferenceTextObservation<'_>) -> Result<()> {
+            if event.operation == ReferenceTextOperation::Boundary && event.label == "block.output"
+            {
+                self.0.set(self.0.get() + 1);
+            }
+            Ok(())
+        }
+    }
+    let trace = Trace(std::cell::Cell::new(0));
+    let batch_out = original::evaluate_configured(
         &fixture,
         &fixture,
         &mut batch,
         &mut b,
         &[0, 1, 2],
         true,
-        None,
+        original::EvaluationOptions {
+            cancelled: None,
+            observer: Some(&trace),
+            arithmetic: ReferenceTextArithmetic::AnalyticF32,
+        },
+        |_| Ok(()),
     )
     .unwrap()
     .unwrap();
+    assert_eq!(trace.0.get(), 3 * fixture.geometry.layers.len());
     assert_eq!(one_out.as_slice().unwrap(), batch_out.as_slice().unwrap());
     assert_eq!(one.frontier(), batch.frontier());
+    for domain in fixture.geometry.domains() {
+        for token in 0..one.frontier() {
+            assert_eq!(
+                one.domain_row(domain, token).unwrap(),
+                batch.domain_row(domain, token).unwrap()
+            );
+        }
+    }
     assert_eq!(a.binding().root(), 2);
     assert_eq!(b.binding().root(), 1);
 }

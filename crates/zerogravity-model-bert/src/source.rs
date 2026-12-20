@@ -6,15 +6,16 @@ use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 use zerogravity_artifacts::{SourceWeights, artifact::TensorInfo, cache::SnapshotLease};
 use zerogravity_core::{
-    accelerator::{EmbeddingRegion, MatVecRegion, SourceIdentity},
+    accelerator::{EmbeddingRegion, SourceIdentity},
     encoding::{ScalarDType, StoredTensorEncoding},
     resource_arbiter::{
         AllocationClass, AllocationRequest, GlobalResourceLease, TransferAdmission,
     },
+    source::SourceTensorRef,
 };
 use zerogravity_cpu::{
     ops::encoder::{bidirectional_attention, check_cancel, gelu, layer_norm, mean_l2_normalize},
-    source::{source_reference_embedding, source_reference_projection},
+    source::{projection::output_first_rows_into, source_reference_embedding},
 };
 
 mod tokenizer;
@@ -144,21 +145,24 @@ impl Linear {
         let n = (input.len() / self.input)
             .checked_mul(self.output)
             .ok_or_else(overflow)?;
-        let mut result = Vec::with_capacity(n);
-        for x in input.chunks_exact(self.input) {
-            check_cancel(cancel)?;
-            // Original shared source GEMV, HF shape [out,in] supplied
-            // explicitly rather than the GGUF dimension-order convenience.
-            let row = source_reference_projection(MatVecRegion {
-                source_identity: source.source_identity(),
-                tensor_name: &self.weight.name,
+        let mut result = vec![0.; n];
+        output_first_rows_into(
+            source.source_identity(),
+            &self.weight.name,
+            SourceTensorRef {
                 kind: F32,
-                columns: self.input,
-                rows: self.output,
-                packed_weights: data,
-                activation: x,
-            })?;
-            result.extend(row.into_iter().zip(&self.bias).map(|(a, b)| a + b));
+                shape: &[self.output as u64, self.input as u64],
+                packed_bytes: data,
+            },
+            input,
+            &mut result,
+            self.output,
+            || check_cancel(cancel),
+        )?;
+        for row in result.chunks_exact_mut(self.output) {
+            for (value, bias) in row.iter_mut().zip(&self.bias) {
+                *value += bias;
+            }
         }
         if !result.iter().all(|x| x.is_finite()) {
             return Err(Error::Malformed("nonfinite affine output".into()));

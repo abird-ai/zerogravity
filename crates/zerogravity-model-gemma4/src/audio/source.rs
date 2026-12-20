@@ -10,8 +10,8 @@ use zerogravity_artifacts::{
 use zerogravity_core::accelerator::program::MatrixAxes;
 
 use zerogravity_core::{
-    accelerator::MatVecRegion,
     encoding::{ScalarDType, StoredTensorEncoding},
+    source::SourceTensorRef,
 };
 use zerogravity_cpu::ops::audio::{ImageRows, subsample_conv2d};
 use zerogravity_cpu::{
@@ -19,7 +19,7 @@ use zerogravity_cpu::{
         encoder::{check_cancel, layer_norm},
         rms_norm,
     },
-    source::source_reference_projection,
+    source::projection::output_first_rows_into,
 };
 
 const BF16: StoredTensorEncoding = StoredTensorEncoding::Scalar(ScalarDType::Bf16);
@@ -207,29 +207,33 @@ impl Linear {
                 .collect::<Vec<_>>();
             &clipped
         };
-        let mut out = vec![0.; count * self.output];
+        let mut out = vec![
+            0.;
+            count.checked_mul(self.output).ok_or_else(|| Error::Limit(
+                "audio projection output extent".into()
+            ))?
+        ];
         let tile = tile_rows(self.input);
         for start in (0..self.output).step_by(tile) {
             check_cancel(cancelled)?;
             let end = (start + tile).min(self.output);
             let window = read_matrix_rows(source, &self.weight, start..end, cancelled)?;
-            let data = window.as_slice();
-            for (index, row) in input.chunks_exact(self.input).enumerate() {
-                check_cancel(cancelled)?;
-                let values = source_reference_projection(MatVecRegion {
-                    source_identity: source.source_identity(),
-                    tensor_name: &self.weight.tensor().name,
+            output_first_rows_into(
+                source.source_identity(),
+                &self.weight.tensor().name,
+                SourceTensorRef {
                     kind: BF16,
-                    columns: self.input,
-                    rows: end - start,
-                    packed_weights: data,
-                    activation: row,
-                })?;
-                let dst = &mut out[index * self.output + start..index * self.output + end];
-                for (dst, value) in dst.iter_mut().zip(values) {
-                    *dst = value.clamp(self.clip.output[0], self.clip.output[1]);
-                }
-            }
+                    shape: &[(end - start) as u64, self.input as u64],
+                    packed_bytes: window.as_slice(),
+                },
+                input,
+                &mut out[start..(count - 1) * self.output + end],
+                self.output,
+                || check_cancel(cancelled),
+            )?;
+        }
+        for value in &mut out {
+            *value = value.clamp(self.clip.output[0], self.clip.output[1]);
         }
         Ok(out)
     }

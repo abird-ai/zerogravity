@@ -27,6 +27,95 @@ pub fn output_first_projection(
     )
 }
 
+fn output_first_shape(
+    source_id: crate::accelerator::SourceIdentity,
+    tensor_name: &str,
+    tensor: SourceTensorRef<'_>,
+) -> Result<(usize, usize)> {
+    tensor.validate()?;
+    if !source_id.is_bound()
+        || tensor_name.is_empty()
+        || tensor.shape.len() != 2
+        || tensor.shape.contains(&0)
+        || tensor.shape[0] > MAX_MATRIX_ROWS
+        || !matches!(
+            tensor.kind,
+            StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::F32)
+                | StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::F16)
+                | StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::Bf16)
+        )
+    {
+        return Err(Error::Malformed(
+            "original output-first source geometry/encoding invalid".into(),
+        ));
+    }
+    let rows = usize::try_from(tensor.shape[0])
+        .map_err(|_| Error::Limit("output-first matrix rows exceed address space".into()))?;
+    let columns = usize::try_from(tensor.shape[1])
+        .map_err(|_| Error::Limit("output-first matrix columns exceed address space".into()))?;
+    Ok((rows, columns))
+}
+
+/// Project contiguous input rows through immutable [output,input] source
+/// bytes. Source reductions only; no provider, packing or dtype conversion.
+/// The destination starts at this window and ends at its last written value.
+/// Discard it on error. The cancellation check may run on worker threads.
+pub fn output_first_rows_into(
+    source_id: crate::accelerator::SourceIdentity,
+    tensor_name: &str,
+    tensor: SourceTensorRef<'_>,
+    inputs: &[f32],
+    output: &mut [f32],
+    stride: usize,
+    check: impl Fn() -> Result<()> + Sync,
+) -> Result<()> {
+    use super::batch::{MAX_ROWS, project_stripes};
+
+    check()?;
+    let (rows, columns) = output_first_shape(source_id, tensor_name, tensor)?;
+    let count = inputs.len() / columns;
+    if !inputs.len().is_multiple_of(columns)
+        || stride < rows
+        || count
+            .checked_sub(1)
+            .and_then(|n| n.checked_mul(stride))
+            .and_then(|n| n.checked_add(rows))
+            != Some(output.len())
+    {
+        return Err(Error::Malformed("output-first row layout".into()));
+    }
+    let row_bytes = tensor.packed_bytes.len() / rows;
+    for (index, tile) in inputs.chunks(columns.saturating_mul(MAX_ROWS)).enumerate() {
+        check()?;
+        if !tile.iter().all(|v| v.is_finite()) {
+            return Err(Error::Malformed("nonfinite output-first input".into()));
+        }
+        let base = index * MAX_ROWS * stride;
+        let len = (tile.len() / columns - 1) * stride + rows;
+        let dst = &mut output[base..base + len];
+        project_stripes(
+            tensor.packed_bytes,
+            row_bytes,
+            rows,
+            dst,
+            stride,
+            |cols, weights, start| {
+                check()?;
+                for (x, col) in tile.chunks_exact(columns).zip(cols) {
+                    for (value, row) in col[start..].iter_mut().zip(weights.chunks_exact(row_bytes))
+                    {
+                        *value = super::dot_row(tensor.kind, row, x);
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        dst.chunks_mut(stride)
+            .try_for_each(|col| super::finish_projection(tensor_name, None, &mut col[..rows]))?;
+    }
+    check()
+}
+
 /// Closed CPU numerical profile; an unaware physical provider must refuse.
 pub fn output_first_projection_with_profile(
     source_id: crate::accelerator::SourceIdentity,
@@ -36,29 +125,10 @@ pub fn output_first_projection_with_profile(
     provider: Option<&dyn MatVecKernel>,
     profile: ProjectionContract,
 ) -> Result<Vec<f32>> {
-    tensor.validate()?;
-    if !source_id.is_bound()
-        || tensor_name.is_empty()
-        || tensor.shape.len() != 2
-        || tensor.shape[1] != input.len() as u64
-        || tensor.shape[0] > MAX_MATRIX_ROWS
-        || input.is_empty()
-        || !input.iter().all(|x| x.is_finite())
-        || !matches!(
-            tensor.kind,
-            StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::F32)
-                | StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::F16)
-                | StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::Bf16)
-        )
-    {
-        return Err(Error::Malformed(
-            "original output-first source GEMV geometry/encoding invalid".into(),
-        ));
+    let (rows, columns) = output_first_shape(source_id, tensor_name, tensor)?;
+    if columns != input.len() || !input.iter().all(|x| x.is_finite()) {
+        return Err(Error::Malformed("output-first GEMV input".into()));
     }
-    let rows = usize::try_from(tensor.shape[0])
-        .map_err(|_| Error::Limit("output-first matrix rows exceed address space".into()))?;
-    let columns = usize::try_from(tensor.shape[1])
-        .map_err(|_| Error::Limit("output-first matrix columns exceed address space".into()))?;
     let region = MatVecRegion {
         source_identity: source_id,
         tensor_name,
@@ -161,6 +231,35 @@ mod tests {
             None,
         )
     }
+    #[test]
+    fn strided_source_tiles_preserve_each_dot_and_neighboring_windows() {
+        let data: Vec<_> = (0..35 * 3)
+            .flat_map(|i| ((i as f32 - 51.) / 7.).to_le_bytes())
+            .collect();
+        let tensor = SourceTensorRef {
+            kind: StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::F32),
+            shape: &[3, 35],
+            packed_bytes: &data,
+        };
+        let source = source_id();
+        let inputs: Vec<_> = (0..35 * 33).map(|i| ((i % 13) as f32 - 6.) / 3.).collect();
+        let mut out = vec![-1.; 33 * 5];
+        let project = |out: &mut [f32], stride| {
+            output_first_rows_into(source, "matrix", tensor, &inputs, out, stride, || Ok(()))
+        };
+        assert!(project(&mut out, 2).is_err());
+        assert!(project(&mut out, 5).is_err());
+        project(&mut out[1..164], 5).unwrap();
+        for (input, result) in inputs.chunks_exact(35).zip(out.chunks_exact(5)) {
+            let expected = output_first_projection(source, "matrix", tensor, input, None).unwrap();
+            assert_eq!(result[0], -1.);
+            assert_eq!(result[4], -1.);
+            for (actual, expected) in result[1..4].iter().zip(expected) {
+                assert_eq!(actual.to_bits(), expected.to_bits());
+            }
+        }
+    }
+
     #[test]
     fn original_f32_hf_output_first_uses_same_reference_projection_without_transposition() {
         let mut bytes = Vec::new();

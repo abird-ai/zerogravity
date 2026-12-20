@@ -15,6 +15,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 use zerogravity_artifacts::source_weights::{
     GatheredRows, VerifiedMatrix, VerifiedProjection, WindowWorkspace,
 };
+use zerogravity_core::optimization::{CausalTail, OutputRows};
 use zerogravity_cpu::ops::GgmlBatch;
 
 #[derive(Clone, Copy)]
@@ -287,10 +288,20 @@ impl ResidualAttempt<'_, '_> {
             }
         }
         let position = self.history.position() + self.row as u64;
+        let requested = if readout && batch.is_vector() {
+            OutputRows::All
+        } else {
+            OutputRows::terminal(readout)
+        };
+        // All blocks advance private KV/index or recurrent state. Only the
+        // terminal tile of the last block can supply a single readout.
+        let tail = CausalTail::from_layers(&stack.layers, |_, _| true);
         for (i, layer) in stack.layers.iter().enumerate() {
-            let last = i + 1 == stack.layers.len();
-            let output = !last || readout;
-            for (t, part) in residual.chunks_mut(tile * wide).enumerate() {
+            let demand = tail.after_update(i, requested);
+            let parts = residual.chunks_mut(tile * wide);
+            let tiles_in_layer = parts.len();
+            for (t, part) in parts.enumerate() {
+                let output = demand.for_tile(t + 1 == tiles_in_layer) != OutputRows::None;
                 if i == model.lookup_layer() {
                     let start = range.start + t * tile * width;
                     stack.ple.apply(
@@ -309,19 +320,16 @@ impl ResidualAttempt<'_, '_> {
                     combine(part, &block, &scatter, width)?;
                 }
             }
-            if !output {
+            if demand == OutputRows::None {
                 break;
             }
             // Ordinary GGML generation crops after the last attention.
             // All recurrent and KV updates above still see every token.
             let mut ffn = rows;
-            let active = if !batch.is_vector() && last {
+            if demand == OutputRows::Last {
                 ffn.batch = batch.single();
-                let start = residual.len() - wide;
-                &mut residual[start..]
-            } else {
-                &mut residual[..]
-            };
+            }
+            let active = &mut residual[demand.start(count) * wide..];
             layer.experts.apply(&ffn, c, &layer.ffn, active, tiles)?;
         }
         if readout {
