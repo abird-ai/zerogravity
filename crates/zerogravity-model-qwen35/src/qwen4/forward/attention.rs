@@ -5,7 +5,7 @@ use super::{
     state::{StateReservation, extent, slots},
 };
 use crate::accelerator::{
-    AttentionQkRegion, AttentionSoftmaxRegion, AttentionValueRegion, RopeKvRegion,
+    AttentionQkRegion, AttentionSoftmaxRegion, AttentionValueRegion, KvSlabs, RopeKvRegion,
 };
 use std::sync::Arc;
 
@@ -17,8 +17,8 @@ pub(super) struct Attention {
     output: VerifiedProjection,
     q_norm: Vec<f32>,
     k_norm: Vec<f32>,
-    keys: Vec<Arc<[f32]>>,
-    values: Vec<Arc<[f32]>>,
+    keys: KvSlabs,
+    values: KvSlabs,
     _workspace: WindowWorkspace,
 }
 
@@ -54,8 +54,8 @@ impl Attention {
             output: rows.matrix(&format!("blk.{i}.attn_output"))?,
             q_norm: rows.parameter(&format!("blk.{i}.attn_q_norm"))?,
             k_norm: rows.parameter(&format!("blk.{i}.attn_k_norm"))?,
-            keys: slots(state.capacity)?,
-            values: slots(state.capacity)?,
+            keys: KvSlabs::try_from_rows(slots(state.capacity)?)?,
+            values: KvSlabs::try_from_rows(slots(state.capacity)?)?,
             _workspace: workspace,
         })
     }
@@ -122,10 +122,8 @@ impl Attention {
                 for head in key.chunks_exact_mut(head_width) {
                     crate::source_rope_head(head, position, rotate, theta_scale);
                 }
-                super::super::residual::finite(&key)?;
-                super::super::residual::finite(v)?;
-                self.keys.push(key.into());
-                self.values.push(Arc::from(v));
+                self.keys.append(&key)?;
+                self.values.append(v)?;
                 continue;
             }
             let selection = selection.expect("requested QSA selection");
@@ -144,41 +142,39 @@ impl Attention {
                 theta_scale,
                 position,
             })?;
-            self.keys.push(kv.key.into());
-            self.values.push(kv.value.into());
+            self.keys.append(&kv.key)?;
+            self.values.append(&kv.value)?;
 
             // Dense prefixes borrow the original slabs without a second list.
             let width = selection.len();
-            let mut keys = Vec::new();
-            let mut values = Vec::new();
+            let selected;
             let mut positions = Vec::new();
             let (keys, values) = if width == self.keys.len() {
                 (&self.keys, &self.values)
             } else {
-                keys.reserve_exact(width);
-                values.reserve_exact(width);
                 if self.preserve_mask_lanes {
                     positions.reserve_exact(width);
+                    positions.extend(selection.positions());
                 }
-                for p in selection.positions() {
-                    if self.preserve_mask_lanes {
-                        positions.push(p);
-                    }
-                    keys.push(Arc::clone(&self.keys[p]));
-                    values.push(Arc::clone(&self.values[p]));
-                }
-                (&keys, &values)
+                selected = (
+                    self.keys.select(width, selection.positions())?,
+                    self.values.select(width, selection.positions())?,
+                );
+                (&selected.0, &selected.1)
             };
-            let scores = crate::source_attention_qk(AttentionQkRegion {
-                source_identity,
-                operation: "attn_qk",
-                query: &kv.query,
+            let scores = crate::source_attention_qk_retained(
+                AttentionQkRegion {
+                    source_identity,
+                    operation: "attn_qk",
+                    query: &kv.query,
+                    keys,
+                    head_width,
+                    query_heads,
+                    kv_heads,
+                    scale: (head_width as f32).sqrt().recip(),
+                },
                 keys,
-                head_width,
-                query_heads,
-                kv_heads,
-                scale: (head_width as f32).sqrt().recip(),
-            })?
+            )?
             .scores;
             let softmax = AttentionSoftmaxRegion {
                 source_identity,
@@ -206,9 +202,10 @@ impl Attention {
                 padded_tokens: extent.next_multiple_of(32),
             };
             let mut output = if positions.is_empty() {
-                rows.batch.attention_value(pv)?
+                rows.batch.attention_value_retained(pv, values)?
             } else {
-                rows.batch.attention_value_at(pv, &positions)?
+                rows.batch
+                    .attention_value_at_retained(pv, values, &positions)?
             };
             for (x, g) in output.iter_mut().zip(gate) {
                 *x *= crate::sigmoid(g);

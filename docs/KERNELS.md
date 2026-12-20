@@ -16,21 +16,28 @@ by four-code group without changing the per-token reduction.
 [Q8_0/Q8_1 packing][cpu-pack] rounds the block scale and Q8_1
 correction together. The transpose checks for signed −128 while
 loading the input codes.
-Windowed projections reuse the original pack. The [four-token path][cpu-mm]
-handles narrower groups, windowed Q6_K and windowed small blocks.
+Direct and windowed projections share [activation packs and dot
+selection](../crates/zerogravity-cpu/src/source/batch.rs). Windows
+admit only the original pack: the [four-token path][cpu-mm] handles
+narrower groups, windowed Q6_K and windowed small blocks.
 [Float projections][cpu-float] share aligned F32/F16/BF16 weight loads
 across four dense or two vector-reduction inputs without changing GGML
 rounding. Final tails use row dots.
 [Qwen3.5][cpu-spans] can traverse up to 128 tokens per layer within
 the same scratch budget. Norms, residuals, gated SiLU and four-frame
 convolutions can run in parallel. Each recurrent head processes tokens
-in order. Parallel attention queries share [16-key blocks][cpu-extended]
-but see only their own causal prefixes. [Dense GGML attention][cpu-causal]
-reuses dot storage for scores and probabilities. Adjacent queries and
-sibling heads share [64-token value panels][cpu-panels]. Independent KV
-groups can run in parallel without changing each lane’s FMA order.
+in order. [Dense GGML attention][cpu-direct-qk] splits work by KV head
+and key range. Each worker shares [16-key blocks][cpu-extended] across
+queries and writes only each reader’s causal prefix, directly in head
+order. [Softmax][cpu-causal] reuses the dots for scores and probabilities.
+Adjacent queries and sibling heads share [64-token value panels][cpu-panels].
+Independent KV groups run in parallel without changing each lane’s FMA order.
 Selection depends on geometry, scratch and arithmetic, not weight encoding.
-Selected KV and traced or provider-owned proposals keep their own paths.
+Qwen3.5 and Qwen4 both validate immutable KV rows on append. Qwen4’s
+indexer selects rows; the model keeps absolute mask lanes for GGML.
+The same CPU QK and value kernels read those rows without rescanning
+history. Traces, external proposals and BF16 rounding boundaries
+remain explicit.
 
 The tile size does not determine how products are summed.
 [Qwen3.5][cpu-ggml] and [Qwen4][logical-q4] use logical GGML batches
@@ -460,6 +467,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-state-passes--18-dec
 [cpu-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads
 [cpu-pack]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q8_0-tiles-and-activation-packing--20-dec
+[cpu-direct-qk]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-direct-causal-scores--20-dec
 [cpu-small]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-small-block-stripes--20-dec
 [cpu-causal]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-causal-value-panels--20-dec
 [cpu-extended]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-extended-prefill--20-dec

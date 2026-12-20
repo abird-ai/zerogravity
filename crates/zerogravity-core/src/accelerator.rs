@@ -322,8 +322,33 @@ impl KvSlabs {
         Ok(())
     }
 
+    /// Drop an unpublished suffix without releasing the reserved row slots.
+    pub fn truncate(&mut self, len: usize) {
+        self.0.truncate(len);
+    }
+
     pub fn clear(&mut self) {
         self.0.clear();
+    }
+
+    /// Borrow the selected immutable slabs in caller order. The new list
+    /// owns its own prefix identity; no payload copy or second finite scan.
+    pub fn select(&self, count: usize, positions: impl Iterator<Item = usize>) -> Result<Self> {
+        let bad = || Error::State("invalid KV selection".into());
+        if count > self.len() {
+            return Err(bad());
+        }
+        let mut rows = Vec::with_capacity(count);
+        for p in positions {
+            if rows.len() == count {
+                return Err(bad());
+            }
+            rows.push(Arc::clone(self.get(p).ok_or_else(bad)?));
+        }
+        if rows.len() != count {
+            return Err(bad());
+        }
+        Ok(Self(rows))
     }
 
     pub fn width(&self) -> Option<usize> {
@@ -1062,12 +1087,21 @@ mod tests {
             r.compute_retained(&values, |_| vec![f32::NAN, 0.0])
                 .is_err()
         );
+        assert!(values.select(1, [2].into_iter()).is_err());
+        assert!(values.select(1, 0..2).is_err());
+        assert!(values.select(2, 0..1).is_err());
+        let selected = values.select(1, 1..2).unwrap();
+        assert!(Arc::ptr_eq(&selected[0], &values[1]));
+        assert!(r.compute_retained(&selected, |_| unreachable!()).is_err());
         let raw = [Arc::from([0.5, f32::NAN])];
         assert!(
             AttentionValueRegion { values: &raw, ..r }
                 .validate()
                 .is_err()
         );
+        values.truncate(1);
+        values.append(&[3., 4.]).unwrap();
+        assert_eq!(&*selected[0], &[1., 2.]);
     }
 
     #[test]

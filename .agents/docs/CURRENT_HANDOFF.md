@@ -6,8 +6,9 @@ foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/mod
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 [L5 Q4_K_M prefill](#qwen35-cpu-gguf) beat Haswell-only llama.cpp
-at 1K/2K/8K on cached Unsloth Qwen3.5 0.8B. Q8_0 won at 2K
-in both orders; 8K parity remains unproven. [Private FP8](#dynamic-fp8-cpu)
+at 1K/2K/8K on cached Unsloth Qwen3.5 0.8B. Shared dense attention
+uses one score plane. Q8_0 8K parity remains unproven.
+[Private FP8](#dynamic-fp8-cpu)
 now borrows KV for single-token attention. Full-model 8K parity
 remains open.
 [Qwen4 Q8 state-only prefill](#qwen4-35b-a3b-text) is
@@ -217,6 +218,11 @@ the old checkpoint narratives here.
   [engineering prefixes](../../tools/serve-workloads/engineering.md)
   (no BOS), four physical cores, opposed orders and the 165 s run cap.
   Haswell uses F32 KV, no BLAS, repack or flash.
+- [Direct causal scores](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-direct-causal-scores--20-dec):
+  2K → 8K scaled Q8 dots ~4× but QK and grouped PV >20×. Stripe by
+  KV head and key range; avoid the blocked score copy. Qwen4 shares
+  retained validation for dense and selected KV, not the dense batch
+  schedule. Its new wiring has local fixture coverage, not a new X2 run.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -822,9 +828,10 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Profile the 8K prefill gap on cached Unsloth Qwen3.5 0.8B Q8_0.
-> Compare projection, attention and worker time against Haswell-only
-> llama.cpp in the same window. Avoid redoing the 4×2 selector trial.
+> Reduce worker handoffs in shared CPU prefill on cached Unsloth
+> Qwen3.5 0.8B Q8_0. Separate projection and PV work from run-queue
+> delay. Compare with Haswell-only llama.cpp in both orders; avoid
+> repeating the 4×2 selector or deeper PV panel trials.
 > Keep source bytes, reductions, state, cancellation and retry exact.
 > Use the same 1K/2K/8K IDs and four cores; 165 s per run. Sign locally.
 > No new weights, GPU, route changes, pushes, deploys, privilege changes

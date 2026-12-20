@@ -43,15 +43,23 @@ pub fn source_attention_qk_batch_retained(
 }
 
 const QK_BLOCK: usize = 16;
+// Split the key axis coarsely for scheduling, then keep one KV head's
+// short block hot across every reader. Columns point into the final dots.
+const KEY_STRIPE: usize = 256;
+
+#[derive(Default)]
+struct Column<'a> {
+    query: &'a [f32],
+    dots: &'a mut [f32],
+}
 
 // Both callers validate the exact retained prefixes before sharing loads.
 fn qk_rows(rows: &[AttentionQkRegion<'_>]) -> Result<Vec<Vec<f32>>> {
     use rayon::prelude::*;
-    let Some(&r) = rows.first() else {
+    let Some(&r) = rows.iter().max_by_key(|q| q.keys.len()) else {
         return Ok(Vec::new());
     };
     let heads = r.query_heads;
-    let tokens = rows.iter().map(|q| q.keys.len()).max().unwrap();
     if !rows
         .iter()
         .all(|q| q.head_width == r.head_width && q.query_heads == heads && q.kv_heads == r.kv_heads)
@@ -60,111 +68,100 @@ fn qk_rows(rows: &[AttentionQkRegion<'_>]) -> Result<Vec<Vec<f32>>> {
             "inconsistent QK batch geometry".into(),
         ));
     }
-    let tile = rows
-        .len()
-        .checked_mul(heads)
-        .and_then(|n| n.checked_mul(QK_BLOCK))
-        .ok_or_else(|| crate::Error::Limit("QK batch size overflow".into()))?;
-    let size = tile
-        .checked_mul(tokens.div_ceil(QK_BLOCK))
-        .ok_or_else(|| crate::Error::Limit("QK batch size overflow".into()))?;
-    let mut blocks = vec![0.; size];
+    let group = heads / r.kv_heads;
+    let stripes = r.keys.len().div_ceil(KEY_STRIPE);
+    let mut work: Vec<_> = (0..r.kv_heads * stripes)
+        .map(|_| Vec::with_capacity(group * rows.len()))
+        .collect();
+    let mut dots: Vec<_> = rows
+        .iter()
+        .map(|q| vec![0.; heads * q.keys.len()])
+        .collect();
+    for (q, out) in rows.iter().zip(&mut dots) {
+        for (h, (query, dst)) in q
+            .query
+            .chunks_exact(r.head_width)
+            .zip(out.chunks_exact_mut(q.keys.len()))
+            .enumerate()
+        {
+            let first = h / group * stripes;
+            for (strip, dots) in work[first..].iter_mut().zip(dst.chunks_mut(KEY_STRIPE)) {
+                strip.push(Column { query, dots });
+            }
+        }
+    }
     crate::runtime::record_generic_rayon();
-    blocks
-        .par_chunks_mut(tile)
+    work.into_par_iter()
         .enumerate()
-        .for_each(|(b, dst)| {
-            let start = b * QK_BLOCK;
-            for (q, out) in rows.iter().zip(dst.chunks_exact_mut(heads * QK_BLOCK)) {
-                if q.keys.len() <= start {
-                    continue;
-                }
-                let last = q.keys.len().min(start + QK_BLOCK);
-                qk_block(
-                    AttentionQkRegion {
-                        keys: &q.keys[start..last],
-                        ..*q
-                    },
-                    out,
-                    QK_BLOCK,
-                );
-            }
+        .for_each(|(i, mut columns)| {
+            let begin = (i % stripes) * KEY_STRIPE;
+            let keys = &r.keys[begin..r.keys.len().min(begin + KEY_STRIPE)];
+            qk_group(keys, (i / stripes) * r.head_width, group, &mut columns);
         });
-    Ok(rows
-        .par_iter()
-        .enumerate()
-        .map(|(i, q)| {
-            let n = q.keys.len();
-            let mut dots = vec![0.; n * heads];
-            for (b, block) in blocks
-                .chunks_exact(tile)
-                .take(n.div_ceil(QK_BLOCK))
-                .enumerate()
-            {
-                let part = &block[i * heads * QK_BLOCK..];
-                let start = b * QK_BLOCK;
-                let len = QK_BLOCK.min(n - start);
-                for (out, src) in dots.chunks_exact_mut(n).zip(part.chunks_exact(QK_BLOCK)) {
-                    out[start..start + len].copy_from_slice(&src[..len]);
-                }
-            }
-            dots
-        })
-        .collect())
+    Ok(dots)
 }
 
 fn qk_dispatch(r: AttentionQkRegion<'_, impl AsRef<[f32]>>) -> AttentionQkCompleted {
     let mut dots = vec![0.; r.query_heads * r.keys.len()];
-    qk_block(r, &mut dots, r.keys.len());
+    let group = r.query_heads / r.kv_heads;
+    let mut columns = r
+        .query
+        .chunks_exact(r.head_width)
+        .zip(dots.chunks_exact_mut(r.keys.len()))
+        .map(|(query, dots)| Column { query, dots });
+    // Single readers (including decode) need no heap of work descriptors.
+    for h in 0..r.kv_heads {
+        let mut siblings = columns.by_ref().take(group);
+        while siblings.len() != 0 {
+            let n = siblings.len().min(8);
+            let mut tile: [_; 8] = std::array::from_fn(|_| siblings.next().unwrap_or_default());
+            qk_group(r.keys, h * r.head_width, n, &mut tile[..n]);
+        }
+    }
     let scores = dots.iter().map(|x| x * r.scale).collect();
     AttentionQkCompleted { dots, scores }
 }
 
-fn qk_block(r: AttentionQkRegion<'_, impl AsRef<[f32]>>, dots: &mut [f32], stride: usize) {
+fn qk_group(keys: &[impl AsRef<[f32]>], start: usize, group: usize, columns: &mut [Column<'_>]) {
+    debug_assert!(columns.len().is_multiple_of(group));
     #[cfg(target_arch = "x86_64")]
-    if r.head_width >= 32 && source_f32::avx2_available() {
+    if columns[0].query.len() >= 32 && source_f32::avx2_available() {
         // SAFETY: checked AVX2, FMA and this thread's FP controls once.
-        return unsafe { qk_avx2(r, dots, stride) };
+        return unsafe { qk_avx2(keys, start, group, columns) };
     }
-    qk(r, dots, stride, |[q], k| [source_f32::dot(q, k)])
+    qk(keys, start, columns, |[q], k| [source_f32::dot(q, k)])
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
-fn qk_avx2(r: AttentionQkRegion<'_, impl AsRef<[f32]>>, dots: &mut [f32], stride: usize) {
-    if (r.query_heads / r.kv_heads).is_multiple_of(2) && r.head_width == 256 {
-        qk(r, dots, stride, |[a, b], k| {
+fn qk_avx2(keys: &[impl AsRef<[f32]>], start: usize, group: usize, columns: &mut [Column<'_>]) {
+    if group.is_multiple_of(2) && columns[0].query.len() == 256 {
+        qk(keys, start, columns, |[a, b], k| {
             source_f32::dots_avx2([&a[..256], &b[..256]], &k[..256])
         })
     } else {
-        qk(r, dots, stride, |[q], k| [source_f32::dot_avx2(q, k)])
+        qk(keys, start, columns, |[q], k| [source_f32::dot_avx2(q, k)])
     }
 }
 
 #[inline(always)]
 fn qk<const N: usize>(
-    r: AttentionQkRegion<'_, impl AsRef<[f32]>>,
-    dots: &mut [f32],
-    stride: usize,
+    keys: &[impl AsRef<[f32]>],
+    start: usize,
+    columns: &mut [Column<'_>],
     dot: impl Fn([&[f32]; N], &[f32]) -> [f32; N],
 ) {
-    let group = r.query_heads / r.kv_heads;
-    // Like GGML mul_mat: reuse a short block of weight rows across columns.
-    // Here the rows are the visible keys, the columns their sibling queries.
-    for (block, keys) in r.keys.chunks(QK_BLOCK).enumerate() {
-        for (head, queries) in r.query.chunks_exact(group * r.head_width).enumerate() {
-            let start = head * r.head_width;
-            let output = &mut dots[head * group * stride..];
-            for (q, out) in queries
-                .chunks_exact(N * r.head_width)
-                .zip(output.chunks_exact_mut(N * stride))
-            {
-                let qs = std::array::from_fn(|i| &q[i * r.head_width..(i + 1) * r.head_width]);
-                for (j, key) in keys.iter().enumerate() {
-                    let dots = dot(qs, &key.as_ref()[start..start + r.head_width]);
-                    for (row, x) in out.chunks_exact_mut(stride).zip(dots) {
-                        row[block * QK_BLOCK + j] = x;
-                    }
+    let width = columns[0].query.len();
+    for (block, keys) in keys.chunks(QK_BLOCK).enumerate() {
+        let first = block * QK_BLOCK;
+        // Only siblings from the same reader are paired, so their causal extents agree.
+        for cols in columns.as_chunks_mut::<N>().0 {
+            let queries = cols.each_ref().map(|c| c.query);
+            let n = cols[0].dots.len().saturating_sub(first).min(keys.len());
+            for (j, key) in keys[..n].iter().enumerate() {
+                let dots = dot(queries, &key.as_ref()[start..start + width]);
+                for (c, x) in cols.iter_mut().zip(dots) {
+                    c.dots[first + j] = x;
                 }
             }
         }
@@ -207,6 +204,17 @@ fn check_positions(positions: &[usize], width: usize) -> Result<()> {
     super::check(
         positions.len() == width && positions.windows(2).all(|p| p[0] < p[1]),
         "attention positions must be strictly increasing and match selected columns",
+    )
+}
+
+fn check_value_positions(
+    region: AttentionValueRegion<'_, impl AsRef<[f32]>>,
+    positions: &[usize],
+) -> Result<()> {
+    check_positions(positions, region.values.len())?;
+    super::check(
+        positions.last().is_some_and(|&p| p < region.padded_tokens),
+        "selected KV outside attention extent",
     )
 }
 
@@ -274,17 +282,24 @@ impl super::GgmlBatch {
         region.compute_retained(values, |r| self.value_dispatch(r, None))
     }
 
-    /// Live readers fitting the caller's score budget. The blocked dots
-    /// overlap the head-major copy, then give way to one scratch head per
-    /// reader. Round down for balanced splits; zero means no batch fits.
+    /// One score plane plus the larger of the temporary stripe views
+    /// and one softmax head per reader. Round down for balanced splits.
     pub fn attention_batch_rows(heads: usize, tokens: usize, limit: usize, bytes: usize) -> usize {
-        let Some(n) = tokens.checked_next_multiple_of(QK_BLOCK) else {
-            return 0;
-        };
-        if n == 0 || heads == 0 {
+        if heads == 0 || tokens == 0 {
             return 0;
         }
-        let rows = (bytes / size_of::<f32>() / 2 / heads / n).min(limit);
+        let scores = tokens.saturating_mul(size_of::<f32>());
+        let views = tokens
+            .div_ceil(KEY_STRIPE)
+            .saturating_mul(heads)
+            .saturating_mul(size_of::<Column>() + size_of::<Vec<Column>>());
+        let row = scores
+            .saturating_mul(heads)
+            .saturating_add(views.max(scores));
+        if row == usize::MAX {
+            return 0;
+        }
+        let rows = (bytes / row).min(limit);
         rows.checked_ilog2().map_or(0, |k| 1 << k)
     }
 
@@ -308,8 +323,9 @@ impl super::GgmlBatch {
         let mut weights = qk_rows(rows)?;
         // No proposal or trace consumes these intermediates. Reuse the dots
         // for scaled scores, then probabilities, with one head of scratch.
+        let width = rows.iter().map(|q| q.keys.len()).max().unwrap_or(0);
         weights.par_iter_mut().zip(rows).try_for_each_init(
-            Vec::new,
+            || Vec::with_capacity(width),
             |exp, (dots, q)| -> Result<()> {
                 for x in &mut *dots {
                     *x *= q.scale;
@@ -408,12 +424,19 @@ impl super::GgmlBatch {
         region: AttentionValueRegion<'_, impl AsRef<[f32]>>,
         positions: &[usize],
     ) -> Result<Vec<f32>> {
-        check_positions(positions, region.values.len())?;
-        super::check(
-            positions.last().is_some_and(|&p| p < region.padded_tokens),
-            "selected KV outside attention extent",
-        )?;
+        check_value_positions(region, positions)?;
         region.compute(|r| self.value_dispatch(r, Some(positions)))
+    }
+
+    /// As above, using the exact immutable selection rather than raw rows.
+    pub fn attention_value_at_retained(
+        self,
+        region: AttentionValueRegion<'_>,
+        values: &KvSlabs,
+        positions: &[usize],
+    ) -> Result<Vec<f32>> {
+        check_value_positions(region, positions)?;
+        region.compute_retained(values, |r| self.value_dispatch(r, Some(positions)))
     }
 
     fn value_dispatch(
@@ -782,6 +805,7 @@ mod tests {
         };
         let weights = source_attention_softmax_at(softmax, &positions).unwrap();
         assert_eq!(weights.probabilities[0].to_bits(), 0x3c2f0e97);
+        let values = KvSlabs::try_from_rows(values).unwrap();
         let pv = AttentionValueRegion {
             source_identity: softmax.source_identity,
             operation: "masked PV",
@@ -797,6 +821,12 @@ mod tests {
             (GgmlBatch::Matrix, 0xbe2e4c90, 0xbd6fc573),
         ] {
             let y = batch.attention_value_at(pv, &positions).unwrap();
+            assert_eq!(
+                batch
+                    .attention_value_at_retained(pv, &values, &positions)
+                    .unwrap(),
+                y
+            );
             assert_eq!((y[0].to_bits(), y[15].to_bits()), (first, last));
         }
         assert!(source_attention_softmax_at(softmax, &positions[1..]).is_err());
@@ -810,6 +840,19 @@ mod tests {
                     &positions
                 )
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn dense_score_budget_includes_stripe_views_and_softmax_scratch() {
+        use crate::ops::GgmlBatch;
+        let bytes = 4 * 1024 * 1024;
+        assert_eq!(GgmlBatch::attention_batch_rows(8, 6144, 128, bytes), 16);
+        assert_eq!(GgmlBatch::attention_batch_rows(8, 8192, 128, bytes), 8);
+        assert_eq!(GgmlBatch::attention_batch_rows(8, 1, 128, 32), 0);
+        assert_eq!(
+            GgmlBatch::attention_batch_rows(8, usize::MAX, 128, usize::MAX),
+            0
         );
     }
 
@@ -828,11 +871,12 @@ mod tests {
             .take(6)
             .flat_map(|x| x.iter().copied())
             .collect();
-        let regions = [513, 514, 515].map(|n| AttentionQkRegion {
+        // Unsorted, with a partial stripe and a whole stripe invisible to one reader.
+        let regions = [514, 515, 255].map(|n| AttentionQkRegion {
             source_identity: SourceIdentity::unbound(),
             operation: "dense attention",
             keys: &rows[..n],
-            query: &queries[n - 513..][..1024],
+            query: &queries[n % 256..][..1024],
             head_width: 128,
             query_heads: 8,
             kv_heads: 2,
@@ -863,7 +907,7 @@ mod tests {
                     head_width: r.head_width,
                     query_heads: r.query_heads,
                     kv_heads: r.kv_heads,
-                    padded_tokens: 768,
+                    padded_tokens: r.keys.len().next_multiple_of(256),
                 },
                 None,
                 scalar,

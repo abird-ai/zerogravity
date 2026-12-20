@@ -148,9 +148,14 @@ recurrence and device holds remain in force.
   instructions and lost at 8K. Retain the primitive without selecting it.
   Vectorize packing on the existing stripes. Lower pack cost in both
   Standard profiles. Split 8K vs Haswell; no latency parity claim.
-- [ ] **Q8_0 extended prefill.** Isolate the remaining 8K cost by
-  comparing projection, attention and worker time with Haswell in
-  the same measurement window. Keep 1K/2K controls and exact state.
+- [x] [Q8_0 extended prefill diagnosis](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-direct-causal-scores--20-dec).
+  Direct head-major QK removes a full score plane. At 6,144 keys,
+  16 readers fit instead of eight. Less scratch and copying, but no
+  latency win over the previous Rust path. Qwen4 shares retained KV
+  validation for dense and sparse queries; no new real-weight run.
+- [ ] **Shared CPU worker balance.** Isolate handoffs and serial work
+  from host contention. Check projection and value-panel costs at 8K
+  with 1K/2K controls, both orders and unchanged numerical boundaries.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

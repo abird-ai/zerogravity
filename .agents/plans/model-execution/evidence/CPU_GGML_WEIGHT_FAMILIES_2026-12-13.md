@@ -726,6 +726,100 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU direct causal scores — 20 Dec
+
+L5, cached Unsloth Qwen3.5 0.8B Q8_0. Same [four-core inputs and
+settings](#cpu-q8_0-tiles-and-activation-packing--20-dec), 165 s per
+run. Fresh sessions through terminal logits. Filter 409 Hz user-cycle
+samples to each prefill interval, excluding model open, first decode
+and state audit. Counts below are estimates, not stage timings.
+
+- Two initial profiles of `50acb928` at 2,053 → 8,192 IDs:
+  Q8 dots 78 → 317–318G cycles; GDN step 5.8 → 23–24G. QK +
+  grouped PV 5.3 → 124–130G, accounting for about 80% of the
+  extra cycles over linear growth. Causal pairs grow 15.9×, not
+  4×. Reader counts shrink and the KV working set grows; these
+  runs do not separate cache misses from other causes.
+- Haswell-only llama.cpp 1.1.1 in the same two orders: Q8
+  `gemm4xN<2>` 73–83 → 286–291G cycles. Its F32 dot and F32
+  GEMM together rose from 10–12 to 113–117G. Neither symbol
+  uniquely identifies a graph node. Rust used 3.24–3.28 cores
+  at 8K vs 3.98–4.00; Haswell spent 13–22G cycles in OpenMP
+  barrier waits. Occupied time is not all useful work.
+- [Shared GGML QK](../../../../crates/zerogravity-cpu/src/ops/attention.rs):
+  split by KV head and 256-key stripe. Reuse each 16-key block
+  across readers, writing disjoint parts of the final head-major
+  scores. No blocked plane or scatter. Budget the larger of the
+  stripe views and one softmax head per reader. The same 4 MiB
+  fits 16 instead of eight readers at 6,144 keys × eight heads;
+  still eight at 8,192. Preserve causal tails and dot/scale order.
+- A 128-token PV panel with lane-major sums did not lower sampled
+  grouped PV cost (54.1 vs 53.6G at 8K) and needed another transpose.
+  Keep 64-token panels.
+- Qwen4 uses the same checked immutable slabs, QK and PV for dense
+  and selected rows. Sparse selection clones handles, not payloads;
+  validation follows the exact selected list. The model still owns
+  selection, padding, gate and rollback. No dense batching of sparse
+  rows or substitution for BF16 attention. Windowed projections
+  still admit only the original activation pack.
+
+A = `50acb928`, B = direct scores, H = Haswell. Opposed orders,
+same terminal boundary. Concurrent builds and tests varied sharply.
+
+| IDs | Order | A (s) | B (s) | H (s) |
+|---:|:---|---:|---:|---:|
+| 1,024 | ABH | 4.592 | 4.809 | 5.299 |
+| 1,024 | HBA | 4.755 | 5.942 | 7.221 |
+| 2,053 | ABH | 9.209 | 10.590 | 9.824 |
+| 2,053 | HBA | 10.365 | 11.901 | 14.489 |
+| 8,192 | ABH | 49.700 | 54.511 | 54.584 |
+| 8,192 | HBA | 55.013 | 58.149 | 68.747 |
+
+B lost all six wall comparisons to A. At 8K, sampled user cycles in
+memmove + memset fell from 10.3 / 10.5G to 6.5 / 7.2G. Total cycles
+were 527 / 526G → 527 / 537G; even the unchanged Q8 dot went from
+312 / 312G to 315 / 321G. B narrowly beat H in one 8K order and won
+the other, but H itself ranged from 41.1 to 68.7 s across profiles.
+
+At 8K, B occupied 3.26 / 3.27 cores vs H 3.94 / 3.90. B spent
+10.1 / 10.7 s beyond process CPU time ÷ 4. Linux schedstat samples
+inside those intervals found ~25 aggregate thread-seconds of run-queue
+delay per B run vs 1.9 / 5.6 for H; ~9,200–9,600 timeslices/s vs
+170–360 for H. The samples cover 47–68 s per run, not identical
+spans. Delay can overlap other work. Neither the wall gap nor Rayon
+symbols measure idle time alone. Separate worker handoffs from host
+contention before changing scheduling or numerical boundaries.
+
+A separate 8K BA pair without sampling took 48.802 s (B) and
+47.862 s (A). Including first decode and state audit, B used 1.540T
+vs 1.553T user instructions (−0.82%) and 609 vs 614G user cycles.
+Keep the lower workspace and copy cost, not a latency claim. The
+eight-reader score budget at 8,192 keys × eight heads is 2.25 MiB
+including softmax scratch, down from 4 MiB.
+
+All 248,320 terminal logits matched H at each length in both orders.
+Both full Rust logit vectors and all 42 state domains before and
+after first decode matched A (greedy IDs 3032 / 7246 / 13340).
+No claim of cross-engine state, serving or sustained decode parity.
+Q8_0 cancellation requested at 30 ms returned at 31.1 / 30.5 /
+32.3 ms. Roots, positions 128 / 128 / 8,064 and domains were intact.
+Restore rejected stale drafts. Retrying matched both logits and states.
+The original 0.8B and 2B mixed Q4_0 models also matched A at 2,053 IDs
+on both full logit vectors and both sets of 42 domains. So did
+Unsloth 0.8B Q4_K_M at 8,192 IDs. The latter BA check used 905.3G
+vs 918.1G instructions including first decode and audit, about the
+same 12.7G saving as Q8_0. Times were 36.736 vs 36.827 s during
+other checks; not a speed comparison.
+
+Private-network checks: strict all-target Clippy and release libraries
+for core, CPU and Qwen (588 passed, 13 ignored), including Qwen4
+synthetic transaction and GGML tile replay. No new Qwen4 weights run.
+Fixed a test borrow before retrying Clippy and the libraries. Cargo
+timed out rebuilding behind the release lock; the built release
+`qwen_real_model` target passed all ten selected cases directly,
+including chunking, snapshot, trace and rollback. Isolated
+`scripts/check.sh --phase source` passed. Full workspace gate deferred.
+
 ## CPU Q8_0 tiles and activation packing — 20 Dec
 
 - Ported [GGML llamafile `tinyBLAS_Q0_AVX::gemm4xN<2>`](../../../../crates/zerogravity-cpu/src/source/quantization/avx2/q8.rs).
