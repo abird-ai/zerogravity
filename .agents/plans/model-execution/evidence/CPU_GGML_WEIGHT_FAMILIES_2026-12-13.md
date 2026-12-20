@@ -726,6 +726,153 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU attention worker waves — 21 Dec
+
+[Same L5 comparison](#cpu-value-panels-and-scaling--20-dec).
+A = `bb3af6e5`, B = worker waves and score reuse, H = llama.cpp
+1.1.1 Haswell-only. Four physical cores, ordinary F32 KV attention,
+cached Unsloth Qwen3.5 0.8B Q8_0. Raw prefixes through 8K, original
+formatted Long prompt (both tokenizers agreed), 165 s per process.
+
+**[Shared scheduling](../../../../crates/zerogravity-cpu/src/ops/attention.rs).**
+GGML divides independent output tiles among workers. vLLM CPU
+`35e920d` sizes query tiles by cache and head grouping, with a
+different softmax and reduction order. Keep complete heads and
+the original score budget here.
+
+- When a pass has one KV group, budget a full wave of pairs per
+  Rayon worker set before filling partial waves. Balance individual
+  pairs when a wave cannot fit, KV groups already split the work or
+  planning occurs outside a Rayon worker. The planner must not create
+  an untracked global pool. Same pass count, 4 MiB limit and ordered
+  per-reader prefixes.
+- For 128 IDs ending at 8,192, distribute 64 pairs as 14/14/12/12/12
+  instead of 13/13/13/13/12. At 16,384, use eight batches of seven
+  pairs and two of four. Across single-group batches per KV head,
+  equal-cost waves fall 568 → 552 and 1,739 → 1,654 respectively.
+  Staged key counts change by less than 0.02%. Not measured traffic.
+- Allocate each score row once per reader batch. Every stripe
+  overwrites its full causal range before normalization, so the next
+  KV head needs neither fresh storage nor a clear. Qwen3.5 consumes
+  this shared API; no weight-codec branch or new sparse/decode path.
+
+**Where workers finish.** Direct operator diagnostic, not model
+latency. One 128-query layer ending at each length, eight 256-wide
+query heads, two KV heads, deterministic finite retained rows.
+One warmup, six observations, repeat in reverse order. All warmup
+outputs matched A bitwise at 4K, 8K, 12K and 16K. Phase times include
+setup; values include normalization. Tail = sum over passes of
+the mean interval from each worker’s last completed stripe or value
+tile to the caller’s return from that phase. It includes join work,
+descheduling and output assembly; it is not pure idle time.
+
+| Mean ms, 8K / 16K | QK | QK tail | Values | Value tail |
+|---|---:|---:|---:|---:|
+| Pairs, original sizing | 31.48 / 66.96 | 1.57 / 2.18 | 35.48 / 89.99 | 5.08 / 18.16 |
+| A, four readers | 29.22 / 64.16 | 0.95 / 1.87 | 30.82 / 82.41 | 4.06 / 15.55 |
+| Waves alone | 33.93 / 73.75 | 1.09 / 1.83 | 27.95 / 76.15 | 2.07 / 9.09 |
+| B, waves and reuse | 27.69 / 62.38 | 0.91 / 2.05 | 28.20 / 77.95 | 2.50 / 9.47 |
+
+Waves alone shortened the value tail, but QK got slower. Reusing
+the score rows recovered that cost. Keep four readers over pairs.
+This diagnostic does not isolate allocator time.
+
+**[Token-axis PV](../../../../crates/zerogravity-cpu/src/ops/attention/packed.rs).**
+Port the GGML llamafile FP32 4×3 register tile to the slab layout.
+Transpose one 64-token × 64-channel strip with the same AVX2 word
+shuffle as activation packing. Four readers share the 16 KiB strip.
+The 16 head outputs keep eight ordered FMA lanes each (32 KiB of
+sums); weights use another 4 KiB. Transpose sums back once and use
+the existing causal suffix, masked padding and final reduction.
+No second KV store.
+
+A separate waves-only comparison included packing, strip assembly
+and normalization. One finish stamp per strip in both versions.
+All four sizes matched A bitwise. The packed prototype lost both
+wall-time orders through 12K. At 16K the order flipped with
+load. Mean process CPU time rose at every length. Keep the kernel
+without a selector. A layout with contiguous tokens per channel
+would avoid packing and was not tested.
+
+| Value phase, direct → packed | Wall ms, first | Wall ms, reverse | Mean CPU ms |
+|---|---:|---:|---:|
+| 8K | 27.97 → 35.99 | 27.80 → 37.90 | 100.38 → 120.80 |
+| 16K | 79.47 → 95.33 | 98.77 → 79.68 | 267.97 → 282.45 |
+
+**Direct prefill in seconds.** From first chunk through terminal
+logits. Setup, audit and first decode outside the timer. Queue =
+aggregate runnable thread-seconds, not additive wall time. No perf
+sampling or reported counter throttling. Timings precede the guard
+against starting Rayon during planning. The measured full chunks
+already run inside the projection pool; the final five IDs cannot
+fill a wave.
+
+| IDs | Order | A | B | H | Queue A → B |
+|---:|:---|---:|---:|---:|---:|
+| 1,024 | AHB | 4.543 | 4.413 | 5.910 | 0.665 → 0.155 |
+| 1,024 | BHA | 4.443 | 4.275 | 4.443 | 0.147 → 0.116 |
+| 2,053 | AHB | 9.040 | 8.668 | 12.626 | 0.975 → 0.386 |
+| 2,053 | BHA | 9.434 | 9.354 | 9.326 | 1.238 → 1.128 |
+| 8,192 | AHB | 42.299 | 40.725 | 63.034 | 4.257 → 1.193 |
+| 8,192 | BHA | 43.475 | 42.728 | 45.459 | 4.032 → 3.548 |
+| 16,389 | AHB | 145.529 | 104.300 | 138.387 | 54.692 → 3.308 |
+| 16,389 | BHA | 123.028 | 107.363 | 124.143 | 39.984 → 6.934 |
+
+- B finished first except for H’s 28 ms lead at 2,053 in BHA.
+  Do not credit short-prompt changes to wave sizing. AHB overlapped
+  other builds and some operator checks on separate cores.
+- In BHA at 8K, B took 1.7% less wall time than A (158.84 vs 161.03
+  CPU seconds) and 6.0% less than H. At Long B beat H by 24.6% /
+  13.5%, but A suffered far more runnable delay than B in both
+  orders. In BHA at 14,336 IDs, A and B were only 2.12 s apart.
+  A’s final 2,053 IDs took 32.10 vs 18.56 s as host load surged.
+  No clean estimate of the Long gain over A.
+
+Subtract 8K × 16,389/8,192 from Long for each clock. Residual =
+wall − CPU/4, including serial work, descheduling and joins.
+These are different prompts. This is a growth comparison, not a
+time breakdown for a continuation.
+
+| Above linear, seconds | Wall A / B / H | CPU/4 A / B / H | Residual A / B / H |
+|---|---:|---:|---:|
+| AHB | 60.91 / 22.83 / 12.28 | 42.57 / 20.34 / 13.03 | 18.34 / 2.49 / −0.75 |
+| BHA | 36.05 / 21.88 / 33.20 | 23.95 / 19.68 / 32.85 | 12.11 / 2.20 / 0.35 |
+
+B occupied 3.74 / 3.69 cores at Long vs H’s 3.99 / 3.99.
+Above-linear wall growth favored H then B. H’s 8K time alone
+varied by 17.58 s. No consistent scaling lead. In the separate
+16K operator diagnostic B’s QK wall − CPU/4 was 9.89 ms with
+only 2.05 ms at the end. Measure setup and worker start times
+before attributing this difference to the final join.
+
+**Exactness.** In both orders all 248,320 terminal FP32 logits
+matched across A, B and H at every length. Greedy IDs: 3032,
+7246, 13340, 760. A and B also matched the next full logits and
+all 42 state domains before and after that decode, bit for bit.
+
+**Final guard and recovery.** Rebuilt after restricting pool queries
+to Rayon workers. Q8_0 cancellation requested at 30 ms with 128 /
+128 / 8,064 / 16,256 committed IDs returned after 33.2 / 35.7 /
+31.9 / 35.7 ms. Position, root and all prior state bits held.
+Restore rejected stale proposals. Retry matched both A vectors
+and both states through first decode at every length.
+
+The final build also matched A at both boundaries on 0.8B Q4_K_M
+(8,192 IDs) and original mixed Q4_0, 0.8B and 2B (4,112 IDs).
+These one-order runs overlapped other checks and establish
+equivalence, not speed. Queue varied; do not infer a Q4 gain.
+
+| Guarded checks, A → final | Wall s | CPU s | Queue s |
+|---|---:|---:|---:|
+| 0.8B Q4_K_M | 33.55 → 34.52 | 119.38 → 121.29 | 3.00 → 5.21 |
+| 0.8B Q4_0 | 28.46 → 28.42 | 104.73 → 104.11 | 3.08 → 3.95 |
+| 2B Q4_0 | 71.22 → 82.66 | 267.34 → 279.08 | 7.69 → 40.32 |
+
+Private network: strict all-target Clippy and release libraries
+for core, CPU and Qwen (588 passed, 13 ignored), ten real Qwen
+transaction, trace and fault tests and `scripts/check.sh --phase source`
+passed. No full workspace gate, GPU or serving run.
+
 ## CPU value panels and scaling — 20 Dec
 
 L5, cached Unsloth Qwen3.5 0.8B Q8_0. A = `9b38d21b`, B = four

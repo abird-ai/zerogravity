@@ -1,15 +1,15 @@
 # ZeroGravity — current handoff
 
-Updated: 20 December 2026 (Singapore). **Stage 3a — native quantized
+Updated: 21 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#original-2b-q4_0-at-16k--19-dec)
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 Earlier [L5 Q4_K_M prefill](#qwen35-cpu-gguf) beat Haswell-only llama.cpp
-at 1K/2K/8K on cached Unsloth Qwen3.5 0.8B. With four readers per
-value panel, Q8_0 split 8K and lost both Long runs to Haswell-only.
-Both lengths split against prior Rust. No established scaling win.
-No new Q4_K_M comparison against llama.cpp.
+at 1K/2K/8K on cached Unsloth Qwen3.5 0.8B. With reader pairs
+scheduled in worker waves and score storage reused, Q8_0 beat
+Haswell-only at 1K/8K/Long in both orders and split 2K. Above-linear
+growth split under varying load. No new Q4_K_M comparison with llama.cpp.
 [Private FP8](#dynamic-fp8-cpu)
 now borrows KV for single-token attention. Full-model 8K parity
 remains open.
@@ -258,6 +258,12 @@ the old checkpoint narratives here.
   125.43 s. Only 3.43 / 3.45 cores occupied vs 3.99 / 3.98.
   Competing builds affected both orders. GGML can use token-axis
   FP32 register tiles for V; our contiguous axis is channels.
+- [CPU attention worker waves](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-worker-waves--21-dec):
+  at 16K the mean value completion tail fell from 15.55 to 9.47 ms
+  in a single-layer diagnostic. Reuse scores across KV passes;
+  token-axis packing cost more CPU at all four lengths. Q8_0 Long
+  took 104.30 / 107.36 s vs Haswell-only 138.39 / 124.14 s. Both
+  prior Rust runs had much more runnable delay. No clean Long A/B.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -863,11 +869,12 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Measure worker wait at QK and value joins before changing tile sizes.
-> Test distributing reader pairs in full worker waves within the
-> same passes and 4 MiB. Compare wall and CPU growth above linear.
-> For value arithmetic, investigate packing a bounded V block once
-> for token-axis register tiles, not a second retained KV cache.
+> Separate serial QK setup and key staging from worker delay. At 16K
+> the single-layer QK diagnostic showed about 10 ms of wall time
+> beyond CPU/4, only 2 ms at the end. Check whether the last pair
+> in seven-pair passes delays the value phase. Try half-width strips
+> for that pair if warranted. Preserve pass count and 4 MiB.
+> Compare wall and CPU growth above linear; leave V packing off.
 > Use cached Unsloth Qwen3.5 0.8B Q8_0, four cores, 1K/2K/8K controls
 > and the original 16,389-ID Long prompt as the 165 s run cap permits.
 > Compare to prior Rust and Haswell-only llama.cpp in both orders.

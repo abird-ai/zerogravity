@@ -1,5 +1,9 @@
 //! GGML-order FP32 attention on immutable KV slabs (provenance in source_f32).
 
+#[cfg(target_arch = "x86_64")]
+#[cfg_attr(not(test), allow(dead_code))]
+mod packed;
+
 use super::source_f32;
 use crate::{
     Result,
@@ -31,7 +35,9 @@ pub fn source_attention_qk_batch_retained(
     keys: &KvSlabs,
 ) -> Result<Vec<AttentionQkCompleted>> {
     AttentionQkRegion::compute_retained_batch(rows, keys, |rows| {
-        Ok(qk_rows(rows, 0, rows.first().map_or(0, |r| r.kv_heads))?
+        let mut dots = vec![Vec::new(); rows.len()];
+        qk_rows(rows, 0, rows.first().map_or(0, |r| r.kv_heads), &mut dots)?;
+        Ok(dots
             .into_iter()
             .zip(rows)
             .map(|(dots, q)| {
@@ -62,10 +68,11 @@ fn qk_rows(
     rows: &[AttentionQkRegion<'_>],
     first_kv: usize,
     kv_heads: usize,
-) -> Result<Vec<Vec<f32>>> {
+    dots: &mut [Vec<f32>],
+) -> Result<()> {
     use rayon::prelude::*;
     let Some(&r) = rows.iter().max_by_key(|q| q.keys.len()) else {
-        return Ok(Vec::new());
+        return Ok(());
     };
     if !rows.iter().all(|q| {
         q.head_width == r.head_width && q.query_heads == r.query_heads && q.kv_heads == r.kv_heads
@@ -80,11 +87,10 @@ fn qk_rows(
     let mut work: Vec<_> = (0..kv_heads * stripes)
         .map(|_| Vec::with_capacity(group * rows.len()))
         .collect();
-    let mut dots: Vec<_> = rows
-        .iter()
-        .map(|q| vec![0.; heads * q.keys.len()])
-        .collect();
-    for (q, out) in rows.iter().zip(&mut dots) {
+    for (q, out) in rows.iter().zip(dots) {
+        // Every stripe overwrites its entire visible prefix. The next KV
+        // group can reuse the same allocation without clearing it.
+        out.resize(heads * q.keys.len(), 0.);
         for (h, (query, dst)) in q
             .query
             .chunks_exact(r.head_width)
@@ -111,7 +117,7 @@ fn qk_rows(
                 &mut columns,
             );
         });
-    Ok(dots)
+    Ok(())
 }
 
 fn qk_dispatch(r: AttentionQkRegion<'_, impl AsRef<[f32]>>) -> AttentionQkCompleted {
@@ -360,6 +366,24 @@ pub fn source_attention_value(
     super::GgmlBatch::Vector.attention_value(region)
 }
 
+// Distribute pairs over the fewest passes. Give each pass the same number
+// of full worker waves, then fill as few partial waves as the cap allows.
+fn reader_batches(rows: usize, capacity: usize, workers: usize) -> impl Iterator<Item = usize> {
+    let pairs = rows.div_ceil(2);
+    let batches = pairs.div_ceil(capacity);
+    let small = pairs / batches;
+    // With less than one wave per pass, balance the pairs themselves.
+    let wave = if workers <= small { workers } else { 1 };
+    let base = small / wave * wave;
+    let extra = pairs - base * batches;
+    let step = wave.min(capacity - base);
+    (0..batches).map(move |i| {
+        let count = base + extra.saturating_sub(i * step).min(step);
+        let odd_tail = i + 1 == batches && !rows.is_multiple_of(2);
+        2 * count - usize::from(odd_tail)
+    })
+}
+
 impl super::GgmlBatch {
     /// llamafile SGEMM uses one FMA register per result; vec_dot uses four.
     pub fn attention_value(
@@ -416,18 +440,14 @@ impl super::GgmlBatch {
             return None;
         }
 
-        // Spread whole pairs over the fewest batches. Only the final
-        // batch can have a single reader without a partner.
-        let batches = pairs.div_ceil(capacity);
-        let small = pairs / batches;
-        let extra = pairs % batches;
-        Some((0..batches).map(move |i| {
-            let missing = i + 1 == batches && !rows.is_multiple_of(2);
-            (
-                2 * (small + usize::from(i < extra)) - usize::from(missing),
-                kv_tile,
-            )
-        }))
+        // Only count an existing pool. Planning must not initialize global
+        // Rayon ahead of admission. Multiple KV groups already split work.
+        let workers = if kv_tile == 1 && rayon::current_thread_index().is_some() {
+            rayon::current_num_threads()
+        } else {
+            1
+        };
+        Some(reader_batches(rows, capacity, workers).map(move |n| (n, kv_tile)))
     }
 
     /// Dense causal attention over a shared immutable history. The caller
@@ -470,8 +490,9 @@ impl super::GgmlBatch {
             2
         };
         let mut out = vec![Vec::new(); rows.len()];
+        let mut weights = vec![Vec::new(); rows.len()];
         for first_kv in (0..r.kv_heads).step_by(kv_tile) {
-            let mut weights = qk_rows(rows, first_kv, kv_tile)?;
+            qk_rows(rows, first_kv, kv_tile, &mut weights)?;
             let window = (kv_tile != r.kv_heads).then_some((first_kv, r.kv_heads));
             // Consume the score plane before staging the next group.
             (
@@ -884,7 +905,7 @@ fn dense_tile<const HEADS: usize, const C: usize>(
             probabilities.map(|h| h[p]),
         );
     }
-    finish_tile(r, None, probabilities, start, sums)
+    finish_tile(r, None, probabilities, start, common, sums)
 }
 
 #[inline(always)]
@@ -950,7 +971,7 @@ fn value_tile<const C: usize, const LANES: usize, const HEADS: usize>(
             probabilities.map(|h| h[p]),
         );
     }
-    finish_tile(r, positions, probabilities, start, &mut sums)
+    finish_tile(r, positions, probabilities, start, common, &mut sums)
 }
 
 #[inline(always)]
@@ -959,9 +980,9 @@ fn finish_tile<const C: usize, const LANES: usize, const HEADS: usize>(
     positions: Option<&[usize]>,
     probabilities: [&[f32]; HEADS],
     start: usize,
+    common: usize,
     sums: &mut [[[f32; C]; LANES]; HEADS],
 ) -> [[f32; C]; HEADS] {
-    let common = probabilities[0].len();
     for (sum, weights) in sums.iter_mut().zip(probabilities) {
         // Each later query sees only its own remaining suffix.
         for (p, &weight) in weights.iter().enumerate().skip(common) {
@@ -1062,8 +1083,8 @@ mod tests {
         };
         let bytes = 4 * 1024 * 1024;
         assert_eq!(
-            batches(8192, 128, 32, bytes).unwrap(),
-            [14, 14, 14, 14, 12, 12, 12, 12, 12, 12]
+            reader_batches(127, 14, 4).collect::<Vec<_>>(),
+            [28, 28, 24, 24, 23]
         );
         assert_eq!(batches(6144, 20, 32, bytes).unwrap(), [20]);
         assert_eq!(batches(16384, 11, 32, bytes).unwrap(), [6, 5]);
@@ -1075,8 +1096,18 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(tiles(2048), [(32, 2); 4]);
+        // Outside a worker, sizing stays independent of the global pool.
         assert_eq!(tiles(8192), [(26, 1), (26, 1), (26, 1), (26, 1), (24, 1)]);
-        assert_eq!(tiles(16384)[0], (14, 1));
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            assert_eq!(tiles(8192), [(28, 1), (28, 1), (24, 1), (24, 1), (24, 1)]);
+            let long = tiles(16384);
+            assert_eq!(long[..8], [(14, 1); 8]);
+            assert_eq!(long[8..], [(8, 1); 2]);
+        });
 
         // Stripe views dominate at one key, softmax dominates at 8K.
         let views = 16 * (size_of::<Column>() + size_of::<Vec<Column>>());
@@ -1133,6 +1164,27 @@ mod tests {
                 .map(|x| x.to_bits())
                 .eq(full.iter().flatten().map(|x| x.to_bits()))
         );
+        #[cfg(target_arch = "x86_64")]
+        if width == 256 && source_f32::avx2_available() {
+            let mut dots = vec![Vec::new(); 4];
+            qk_rows(&regions[..4], 1, 1, &mut dots).unwrap();
+            let mut exp = Vec::new();
+            let mut readers = regions.iter().zip(&mut dots).map(|(&r, scores)| {
+                normalize_for_value(r, scores, &rows, 256, 1, &mut exp).unwrap()
+            });
+            let group = std::array::from_fn(|_| readers.next().unwrap());
+            let weights = group_weights::<4, 16>(group, 0);
+            // SAFETY: checked AVX2 and FMA above.
+            let strip = unsafe { packed::tile::<16, 64>(group[3], weights, width) };
+            for (i, part) in strip.iter().enumerate() {
+                let start = (4 + i % 4) * width;
+                assert!(
+                    part.iter()
+                        .map(|x| x.to_bits())
+                        .eq(full[i / 4][start..start + 64].iter().map(|x| x.to_bits()))
+                );
+            }
+        }
         for (r, out) in regions.into_iter().zip(got) {
             let qk = source_attention_qk(r).unwrap();
             let probabilities = source_attention_softmax(AttentionSoftmaxRegion {

@@ -179,13 +179,17 @@ recurrence and device holds remain in force.
   Q8_0 split 8K vs Haswell-only and lost Long by 11.4% and 2.0%.
   Both lengths split vs prior Rust under varying load. Exact logits
   and state; no established Long speedup.
-- [ ] **Close the CPU prefill scaling gap.** Measure idle time at
-  worker joins. Test full waves of reader pairs within the same pass
-  and scratch limits. Separately test a bounded V pack for register
-  dots along tokens as in GGML, including pack cost. Keep eight-lane
-  order, mask, state and cancellation exact. Recheck pairs vs strips
-  on a quiet host. Compare absolute and above-linear 8K → Long time
-  against prior Rust and Haswell-only in both orders.
+- [x] [CPU attention worker waves](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-worker-waves--21-dec).
+  Fill worker waves within the existing passes and reuse scores across
+  KV groups. Four readers beat pairs at 8K / 16K; leave token-axis V
+  packing unselected. Q8_0 prefill beat Haswell-only in both orders
+  at 1K, 8K and Long. Split 2K and above-linear growth under varying load.
+- [ ] **Reduce remaining dense CPU attention waits.** Separate QK
+  setup, staging and worker delay. At 16K, check whether a trailing
+  pair limits the seven-pair value pass before splitting its channels.
+  Keep score and pass limits, reduction order, masks, state and retry
+  exact. Recheck absolute and above-linear latency against prior Rust
+  and Haswell-only in both orders on a quiet host.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

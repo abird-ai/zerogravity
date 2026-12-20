@@ -673,7 +673,9 @@ mod production_tests {
         }
         let root = fixture("projection");
         let source = source::CpuWeights::open(&root.join("w.gguf")).unwrap();
-        // Querying batch parallelism must not initialize an untracked pool.
+        // Planning before any projection must not initialize an untracked pool.
+        let plan = crate::ops::GgmlBatch::attention_batches(8, 2, 8192, 128, 32, 4 << 20).unwrap();
+        assert_eq!(plan.count(), 5);
         let row = input();
         let batch = source::matmul_with_source(&source, "w", &[&row, &row]).unwrap();
         assert_eq!(batch, expected().repeat(2));

@@ -11,6 +11,7 @@ use super::{
     iq::{self, Correction, Grid},
     low_bit,
 };
+use crate::avx2::transpose8;
 use std::arch::x86_64::*;
 use zerogravity_core::encoding::{
     QuantScheme::*,
@@ -519,36 +520,6 @@ fn striped_dot<'a, const N: usize, const PAIRS: bool, const XOR: bool>(
         });
     }
     acc.map(|v| finish_k8(v))
-}
-
-// Transpose eight 32-byte activation rows in four-code groups.
-#[target_feature(enable = "avx2")]
-#[inline]
-fn transpose8(x: [__m256i; 8]) -> [__m256i; 8] {
-    let a = std::array::from_fn::<_, 8, _>(|i| {
-        let j = i / 2 * 2;
-        if i % 2 == 0 {
-            _mm256_unpacklo_epi32(x[j], x[j + 1])
-        } else {
-            _mm256_unpackhi_epi32(x[j], x[j + 1])
-        }
-    });
-    let b = std::array::from_fn::<_, 8, _>(|i| {
-        let j = i / 4 * 4 + (i / 2 % 2);
-        if i % 2 == 0 {
-            _mm256_unpacklo_epi64(a[j], a[j + 2])
-        } else {
-            _mm256_unpackhi_epi64(a[j], a[j + 2])
-        }
-    });
-    std::array::from_fn(|i| {
-        let j = i % 4;
-        if i < 4 {
-            _mm256_permute2x128_si256::<0x20>(b[j], b[j + 4])
-        } else {
-            _mm256_permute2x128_si256::<0x31>(b[j], b[j + 4])
-        }
-    })
 }
 
 // GGML's eight-column integer contraction over original weight blocks.
