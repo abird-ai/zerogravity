@@ -184,12 +184,18 @@ recurrence and device holds remain in force.
   KV groups. Four readers beat pairs at 8K / 16K; leave token-axis V
   packing unselected. Q8_0 prefill beat Haswell-only in both orders
   at 1K, 8K and Long. Split 2K and above-linear growth under varying load.
-- [ ] **Reduce remaining dense CPU attention waits.** Separate QK
-  setup, staging and worker delay. At 16K, check whether a trailing
-  pair limits the seven-pair value pass before splitting its channels.
-  Keep score and pass limits, reduction order, masks, state and retry
-  exact. Recheck absolute and above-linear latency against prior Rust
-  and Haswell-only in both orders on a quiet host.
+- [x] [CPU attention score rows](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-score-rows--21-dec).
+  Reuse rows across batches. At 16K, QK setup fell from 13.93 to
+  3.39 ms per 128-query layer. The trailing pair finished last in
+  only 5/192 passes. Do not split it. Reuse won all 16 isolated
+  16K pairs but lost both 4K and 8K means. Long Q8_0 lost both
+  orders to prior Rust and Haswell-only under unequal load.
+- [ ] **Balance full value groups and verify Long scaling.** Separate
+  softmax, channel work and join delay for each four-reader group.
+  Check whether the last strip starts late or simply runs longer.
+  Preserve pass count, 4 MiB, masks, reductions, state and retry.
+  Compare absolute and above-linear latency with prior Rust and
+  Haswell-only in both orders with comparable runnable delay.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

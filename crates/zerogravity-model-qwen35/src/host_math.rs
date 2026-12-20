@@ -19,7 +19,7 @@ use std::sync::Arc;
 #[cfg(all(feature = "source-binding", target_os = "linux"))]
 use zerogravity_artifacts::source_weights::WindowWorkspace;
 use zerogravity_core::optimization::OutputRows;
-use zerogravity_cpu::ops::GgmlBatch;
+use zerogravity_cpu::ops::{AttentionScores, GgmlBatch};
 
 struct HostStorage {
     values: Vec<f32>,
@@ -1520,6 +1520,7 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_
         };
         let engine = math.engine()?;
         let mut result = Vec::with_capacity(self.tokens.len());
+        let mut scores = AttentionScores::new(end);
         for (count, kv_tile) in batches {
             QwenDenseCpu::check_cancelled(self.cancelled)?;
             let mut inputs = Vec::with_capacity(count);
@@ -1547,7 +1548,7 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_
                 })
                 .collect::<Result<Vec<_>>>()?;
             let attended = batch
-                .attention_batch_retained(&regions, kv.0, kv.1, 256, kv_tile)?
+                .attention_batch_retained_in(&regions, kv.0, kv.1, 256, kv_tile, &mut scores)?
                 .into_iter()
                 .map(HostValue::new)
                 .collect::<Vec<_>>();

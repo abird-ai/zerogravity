@@ -48,6 +48,10 @@ Inside a Rayon worker with one KV group per pass, schedule pairs in
 workers, 14/14/12/12/12 pairs leave fewer workers waiting at joins
 than 13/13/13/13/12. [Softmax][cpu-causal] reuses the dots for scores
 and probabilities. The next KV pass overwrites those same buffers.
+For successive reader batches, [reserve each row once][cpu-score-rows]
+at the plan’s longest prefix. Only the visible length participates
+in the dot, softmax and value operations. The score storage belongs
+to this layer call, not to retained KV or a global pool.
 One task normalizes adjacent queries and dispatches their shared
 [64-token value panels][cpu-panels] without waiting for other readers.
 When a pass has one KV head and four 256-wide siblings, AVX2 can
@@ -155,7 +159,7 @@ and readout. Reuse the shared operation wherever those contracts match.
 | Independent rows of an original floating-point `[out,in]` matrix | [`output_first_rows_into`](../crates/zerogravity-cpu/src/source/projection.rs) stripes weights over bounded input tiles; contiguous or strided output | [BERT](../crates/zerogravity-model-bert/src/source.rs) adds bias; [Gemma4 audio](../crates/zerogravity-model-gemma4/src/audio/source.rs) clips around authenticated BF16 windows. Source reductions only, not Torch rounding. |
 | Authenticated original `[out,in]` windows | [`project_output_first`](../crates/zerogravity-cpu/src/source/window_projection.rs) assembles token-major outputs across tiles | Gemma4 text and audio keep their casts and clipping. Qwen uses the same row visitor with `project_bf16_window` for single-row Torch arithmetic and per-window identity. |
 | Identical input rows for multiple GGUF projections | [`SourceBatch`](../crates/zerogravity-cpu/src/source/batch.rs) or [`GgufInput`](../crates/zerogravity-cpu/src/source/gguf.rs) for windows; shared weight stripes and compatible activation packs | Qwen3.5 groups dense siblings; Qwen4 preserves routed expert counts. A physical tail does not change the logical reduction. |
-| Dense GGML attention over immutable FP32 KV prefixes | [`GgmlBatch::attention_batches` and `attention_batch_retained`](../crates/zerogravity-cpu/src/ops/attention.rs) share keys and values across readers within the score budget | Plan inside the existing worker pool for wave sizing. The model owns append order, visible prefixes, padding and gates. Use the single-reader or selected-position operators for other access patterns. |
+| Dense GGML attention over immutable FP32 KV prefixes | [`GgmlBatch::attention_batches` and `attention_batch_retained_in`](../crates/zerogravity-cpu/src/ops/attention.rs) share keys and values across readers. Pass one `AttentionScores::new(tokens)` per plan, or use `attention_batch_retained` for a single batch. | Plan inside the existing worker pool for wave sizing. The model owns append order, visible prefixes, padding and gates. Use the single-reader or selected-position operators for other access patterns. |
 | Causal layers with row-local work after the final persistent update | [`CausalTail` and `OutputRows`](../crates/zerogravity-core/src/optimization.rs) separate required writes from all, last or no residual rows | [Qwen3.5](../crates/zerogravity-model-qwen35/src/forward.rs) advances KV or recurrence in every layer. [Qwen4](../crates/zerogravity-model-qwen35/src/qwen4/residual.rs) also advances index and lookup history. [Gemma4 text](../crates/zerogravity-model-gemma4/src/text/original.rs) derives KV owners from the source geometry. |
 
 For example, a read-only layer **between** two writers still feeds the
@@ -412,6 +416,7 @@ layout before attributing a change to arithmetic. Keep losses visible.
 | [CUDA BF16][warploads] · 0.8B, 1,022+3 | 300.55 → 296.53 ms | Time to first token, warp loads |
 | [CPU UD-Q4_K_XL][dispatch-q4] · Qwen4-35B-A3B, 2,083 inputs | 446.1–448.4 → 263.8–264.6 s | Cross-tile expert dispatch, session setup to first readout. Full-request time down about 38% in both orders; feedback slightly slower |
 | [CPU UD-Q4_K_XL][retained-q4] · Qwen4-35B-A3B, 27 inputs through stop | 4.6–12.5% less time | Standalone opt-in readout, exact logits; 12% fewer logical feedback reads, +443 MB reserved, higher physical reads |
+| [CPU Q8_0][cpu-score-rows] · 0.8B, 8,192 / 16,389 inputs | 40.91 / 117.28 s, then 53.35 / 119.90 s | Reuse score rows across batches. At 16K, QK setup fell 13.93 → 3.39 ms. Split 8K vs Haswell-only, lost Long by 2.2% and 1.9% under varying load |
 | [CPU Q8_0][cpu-waves] · 0.8B, 8,192 / 16,389 inputs | 40.73 / 104.30 s, then 42.73 / 107.36 s | Worker waves and score reuse. Faster than Haswell-only in both orders at these lengths. Load varied; no consistent scaling lead. Packing V stayed off |
 | [CPU Q8_0][cpu-pv-scaling] · 0.8B, 8,192 / 16,389 inputs | 50.03 / 120.87 s, then 51.65 / 127.87 s | Four readers per value panel. Split vs prior Rust at both lengths under varying load. Against Haswell-only, split 8K and lost Long by 11.4% and 2.0% |
 | [CPU Q8_0][cpu-kv-groups] · 0.8B, 8,192 / 16,389 inputs | 41.58 / 109.49 s, then 42.41 / 156.87 s | Direct prefill on four cores. Faster than Haswell-only in both 8K runs. Long split under varying load. No repeatable wall-time win over balanced pairs alone |
@@ -507,6 +512,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-state-passes--18-dec
 [cpu-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads
 [cpu-pack]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q8_0-tiles-and-activation-packing--20-dec
+[cpu-score-rows]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-score-rows--21-dec
 [cpu-waves]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-worker-waves--21-dec
 [cpu-pv-scaling]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-value-panels-and-scaling--20-dec
 [cpu-kv-groups]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#dense-cpu-kv-groups--20-dec

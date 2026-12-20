@@ -6,10 +6,11 @@ foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/mod
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 Earlier [L5 Q4_K_M prefill](#qwen35-cpu-gguf) beat Haswell-only llama.cpp
-at 1K/2K/8K on cached Unsloth Qwen3.5 0.8B. With reader pairs
-scheduled in worker waves and score storage reused, Q8_0 beat
-Haswell-only at 1K/8K/Long in both orders and split 2K. Above-linear
-growth split under varying load. No new Q4_K_M comparison with llama.cpp.
+at 1K/2K/8K on cached Unsloth Qwen3.5 0.8B. Reusing score storage
+across reader batches cut 16K QK setup by 76% in isolation.
+Q8_0 prefill split the two orders through 8K and lost Long to
+Haswell-only by 2.2% / 1.9%. Unequal load; no consistent scaling
+lead. No new Q4_K_M comparison with llama.cpp.
 [Private FP8](#dynamic-fp8-cpu)
 now borrows KV for single-token attention. Full-model 8K parity
 remains open.
@@ -264,6 +265,14 @@ the old checkpoint narratives here.
   token-axis packing cost more CPU at all four lengths. Q8_0 Long
   took 104.30 / 107.36 s vs Haswell-only 138.39 / 124.14 s. Both
   prior Rust runs had much more runnable delay. No clean Long A/B.
+- [CPU attention score rows](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-score-rows--21-dec):
+  keep one score allocation per reader slot for the layer span.
+  At 16K, QK setup fell from 13.93 to 3.39 ms. The trailing pair
+  finished last only 5/192 times. Long took 117.28 / 119.90 s
+  vs prior Rust 106.14 / 119.29 s and Haswell-only 114.77 /
+  117.69 s. Both new Rust runs had more runnable delay than prior
+  Rust. Reuse won 16/16 isolated 16K layers but lost both 4K and
+  8K means. No whole-prompt speedup established.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -869,11 +878,11 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Separate serial QK setup and key staging from worker delay. At 16K
-> the single-layer QK diagnostic showed about 10 ms of wall time
-> beyond CPU/4, only 2 ms at the end. Check whether the last pair
-> in seven-pair passes delays the value phase. Try half-width strips
-> for that pair if warranted. Preserve pass count and 4 MiB.
+> Check the full four-reader groups, not the trailing pair. At 16K,
+> separate softmax, start and finish of each half-width value strip
+> and time spent joining. Balance work if late starts dominate.
+> Preserve pass count and 4 MiB. Recheck whole-prompt Long with
+> comparable runnable delay before attributing a gain or regression.
 > Compare wall and CPU growth above linear; leave V packing off.
 > Use cached Unsloth Qwen3.5 0.8B Q8_0, four cores, 1K/2K/8K controls
 > and the original 16,389-ID Long prompt as the 165 s run cap permits.

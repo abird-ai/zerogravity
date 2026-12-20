@@ -726,6 +726,152 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU attention score rows — 21 Dec
+
+[Same L5 setup and inputs](#cpu-attention-worker-waves--21-dec).
+A = `c8f876a5`, B = reuse across reader batches, H = llama.cpp
+1.1.1 Haswell-only. No change to reduction order, KV layout, pass
+count or the 4 MiB score budget.
+
+**[Shared CPU storage](../../../../crates/zerogravity-cpu/src/ops/attention.rs).**
+A reused the score plane between KV groups, then dropped it at every
+reader batch boundary. [Qwen3.5](../../../../crates/zerogravity-model-qwen35/src/host_math.rs)
+now passes one `AttentionScores` through the whole layer span. Reserve
+at the planned maximum once, without geometric growth. Each stripe
+still writes its whole visible prefix. Capacity is not a mask or a
+source of previous scores. No references to KV, queries or state
+survive the call. Single-batch callers use the same primitive.
+
+- Last 128 readers at 8K / 16K: 128 fresh score vectors become
+  28 / 14. Logical FP32 initialization falls from 15.88 / 31.88 MiB
+  to 3.49 / 3.50 MiB, counting only length increases per slot.
+  Not measured traffic. Peak planned scores plus softmax scratch
+  remain 3.94 MiB at both boundaries.
+- GGML assigns independent output tiles. vLLM CPU `35e920d` plans
+  tiles for its cache and arithmetic. Neither owns the successive
+  causal views over these slabs. Reuse storage, not online softmax.
+
+**Instrumented operator.** One 128-query layer, same geometry and
+warmup as in [worker waves](#cpu-attention-worker-waves--21-dec).
+Six observations each way on four physical cores.
+Mean ms summed over passes. Setup ends at dispatch; row preparation
+(reserve and resize) is part of setup. Start and finish measure the
+mean time to each worker’s first stripe and from its last stripe to
+return. Both include scheduling delays and count the full parallel
+interval for workers without a stripe. Value finishes are stamped
+after reduction, before output assembly. Key copy samples the
+eighth 16-key block per full stripe, scaled by 16 and summed
+across workers. It overlaps parallel work; do not add it to wall.
+
+| QK, 8K / 16K | Wall | Setup | Row preparation | Start | Finish | Key copy |
+|---|---:|---:|---:|---:|---:|---:|
+| A | 36.85 / 75.13 | 9.76 / 13.93 | 8.92 / 12.86 | 1.27 / 3.17 | 1.42 / 3.09 | 15.96 / 70.65 |
+| B | 31.00 / 59.58 | 3.06 / 3.39 | 2.31 / 2.29 | 0.75 / 1.03 | 1.57 / 2.10 | 17.36 / 62.90 |
+
+- B shortened setup at all four sampled sizes, 4K through 16K.
+  In separate controls at 16K, growing exactly on demand took
+  6.90 ms of setup, reserving up front 2.40 ms and fresh zeroed
+  vectors 20.68 ms. Those controls overlapped other work.
+- At 16K in the seven-pair passes, the trailing pair finished last
+  only 7/192 times for A and 5/192 for B. The mean value completion
+  tail was 12.66 / 10.01 ms. Splitting that pair would not target
+  the usual last finisher. Keep the existing channel split.
+- A separate hint to prefetch the next key block into L2 used
+  GGML’s one-block lookahead and the x86 T1 hint used by vLLM.
+  QK took 27.86 vs B’s 31.00 ms at 8K, but 64.32 vs 59.58 ms at
+  16K. Even unchanged value work varied substantially. No hint
+  selected. Warmup outputs matched bitwise for every variant.
+
+**Uninstrumented operator.** Alternate single-batch allocation and
+planned reuse in the same release binary. Both call the same QK
+implementation, not two builds. Same geometry and 128 queries as
+above. Include validation, scores through drop, softmax, values
+and output assembly. Exclude KV construction and comparison.
+One warmup pair then eight pairs per length, alternating first
+position. Repeat after model checks. Every output matched bitwise.
+
+| IDs | Wall ms, first | Wall ms, repeat | CPU ms, first | CPU ms, repeat | Reuse faster |
+|---:|---:|---:|---:|---:|---:|
+| 2,048 | 14.31 → 15.27 | 10.86 → 10.79 | 45.83 → 46.72 | 41.93 → 41.96 | 7/16 |
+| 4,096 | 29.34 → 31.94 | 23.03 → 23.37 | 96.35 → 96.04 | 89.27 → 90.58 | 3/16 |
+| 8,192 | 55.43 → 61.49 | 58.42 → 58.78 | 193.69 → 205.03 | 207.98 → 206.40 | 7/16 |
+| 12,288 | 83.63 → 82.13 | 91.06 → 91.41 | 321.00 → 321.17 | 339.33 → 338.96 | 11/16 |
+| 16,384 | 125.00 → 123.24 | 150.90 → 134.34 | 457.04 → 456.09 | 482.96 → 467.79 | 16/16 |
+
+At 16K reuse cut wall time 1.4% then 11.0%, faster in all pairs.
+At 4K and 8K it lost both means. The first 8K run included two
+slow pairs (71.55 → 84.81 and 60.50 → 98.62 ms); on repeat the
+loss was 0.6%. Keep reuse for bounded allocation and the repeatable
+16K layer gain. No uniform operator or whole-prompt gain. Recheck
+shorter prefixes alongside the next value scheduling change.
+
+**Direct Q8_0 prefill, seconds.** First chunk through terminal logits.
+Setup, audit and decode excluded. Queue = aggregate runnable
+thread-seconds, not additive wall time. No perf sampling or reported
+counter throttling. Some controls and compilation overlapped AHB on
+separate cores. No concurrent builds of our own in BHA.
+
+| IDs | Order | A | B | H | Queue A → B |
+|---:|:---|---:|---:|---:|---:|
+| 1,024 | AHB | 5.289 | 4.283 | 4.805 | 2.856 → 0.110 |
+| 1,024 | BHA | 4.541 | 5.704 | 4.674 | 0.468 → 3.527 |
+| 2,053 | AHB | 9.896 | 8.524 | 9.406 | 3.436 → 0.095 |
+| 2,053 | BHA | 9.055 | 12.036 | 9.746 | 0.418 → 9.298 |
+| 8,192 | AHB | 47.854 | 40.908 | 48.303 | 22.271 → 2.401 |
+| 8,192 | BHA | 42.993 | 53.351 | 49.140 | 3.187 → 28.615 |
+| 16,389 | AHB | 106.144 | 117.282 | 114.765 | 12.138 → 28.266 |
+| 16,389 | BHA | 119.290 | 119.895 | 117.688 | 20.439 → 32.732 |
+
+- Through 8K B finished first in AHB and last in BHA. At 8K
+  runnable delay changed by over 19 thread-seconds between orders
+  for both Rust builds, in opposite directions.
+- B lost Long to A by 10.5% / 0.5% and to H by 2.2% / 1.9%.
+  B occupied 3.52 / 3.50 cores vs A’s 3.64 / 3.57 and H’s
+  3.99 / 3.99. B used 413 / 420 CPU seconds vs A’s 387 / 426.
+- One more B immediately after the final A: 122.00 vs 119.29 s
+  with similar aggregate queue delay (21.55 vs 20.44 s). Within
+  that same Long prompt B took 55.48 vs 43.27 s through 8,192,
+  then 66.52 vs 76.02 s for the rest. The repeat matched both
+  Rust outputs and states. Similar totals can hide uneven load.
+
+Subtract 8K × 16,389/8,192 from Long. These are separate prompts,
+not a continuation. Residual = wall − CPU/4, including waits and
+serial work. Above-linear growth changed order with load.
+
+| Above linear, seconds | Wall A / B / H | CPU/4 A / B / H | Residual A / B / H |
+|---|---:|---:|---:|
+| AHB | 10.41 / 35.44 / 18.13 | 16.93 / 26.44 / 18.15 | −6.53 / 9.00 / −0.02 |
+| BHA | 33.28 / 13.16 / 19.38 | 26.36 / 17.70 / 19.45 | 6.92 / −4.54 / −0.07 |
+
+**Parity.** All 248,320 terminal FP32 logits matched A, B and H
+bitwise in both orders. Greedy IDs: 3032, 7246, 13340, 760.
+A and B also matched all first-decode logits and all 42 state
+domains at both boundaries.
+
+**Cancellation and recovery.** Request cancellation at 30 ms with
+128 / 128 / 8,064 / 16,256 committed IDs respectively. Calls returned
+in 33.8 / 32.5 / 35.5 / 34.9 ms. Position, root, fingerprint and
+domain bits held. Restore rejected stale proposals. Retry matched
+both A vectors and both states through first decode at every length.
+
+**Other weights.** Both vectors and both sets of 42 domains also
+matched A on cached 0.8B Q4_K_M (8,192 IDs) and original mixed
+Q4_0 on both sizes (4,112 IDs). The latter differ in hidden width
+(1,024 / 2,048) but share the 8:2 attention geometry. One order
+with concurrent validation; not a speed comparison.
+
+| A → B | Wall s | CPU s | Queue s |
+|---|---:|---:|---:|
+| 0.8B Q4_K_M | 36.14 → 37.43 | 124.62 → 128.55 | 7.74 → 8.88 |
+| 0.8B Q4_0 | 29.45 → 29.43 | 106.92 → 106.68 | 4.14 → 4.93 |
+| 2B Q4_0 | 75.79 → 66.78 | 276.46 → 235.94 | 15.56 → 23.14 |
+
+Private network: strict all-target Clippy and release library
+tests for core, CPU and Qwen (588 passed, 13 ignored), ten real
+Qwen transaction, trace and fault tests and
+`scripts/check.sh --phase source` passed. No full workspace
+gate, GPU or serving run.
+
 ## CPU attention worker waves — 21 Dec
 
 [Same L5 comparison](#cpu-value-panels-and-scaling--20-dec).

@@ -35,9 +35,10 @@ pub fn source_attention_qk_batch_retained(
     keys: &KvSlabs,
 ) -> Result<Vec<AttentionQkCompleted>> {
     AttentionQkRegion::compute_retained_batch(rows, keys, |rows| {
-        let mut dots = vec![Vec::new(); rows.len()];
+        let mut dots = AttentionScores::default();
         qk_rows(rows, 0, rows.first().map_or(0, |r| r.kv_heads), &mut dots)?;
         Ok(dots
+            .rows
             .into_iter()
             .zip(rows)
             .map(|(dots, q)| {
@@ -63,12 +64,31 @@ struct Column<'a> {
     dots: &'a mut [f32],
 }
 
+/// Score storage for one dense attention plan. Only the allocation is
+/// shared between batches; each reader gets its own exact causal prefix.
+#[derive(Default)]
+pub struct AttentionScores {
+    tokens: usize,
+    rows: Vec<Vec<f32>>,
+}
+
+impl AttentionScores {
+    /// Reserve for the longest prefix from `GgmlBatch::attention_batches`.
+    /// The default reserves only the visible prefix of each reader.
+    pub fn new(tokens: usize) -> Self {
+        Self {
+            tokens,
+            rows: Vec::new(),
+        }
+    }
+}
+
 // Both callers validate the exact retained prefixes before sharing loads.
 fn qk_rows(
     rows: &[AttentionQkRegion<'_>],
     first_kv: usize,
     kv_heads: usize,
-    dots: &mut [Vec<f32>],
+    dots: &mut AttentionScores,
 ) -> Result<()> {
     use rayon::prelude::*;
     let Some(&r) = rows.iter().max_by_key(|q| q.keys.len()) else {
@@ -87,7 +107,17 @@ fn qk_rows(
     let mut work: Vec<_> = (0..kv_heads * stripes)
         .map(|_| Vec::with_capacity(group * rows.len()))
         .collect();
-    for (q, out) in rows.iter().zip(dots) {
+    dots.rows.resize_with(rows.len(), Vec::new);
+    for (q, out) in rows.iter().zip(&mut dots.rows) {
+        // Reserve once at the planned width. Geometric growth across
+        // successive prefixes could otherwise exceed the score budget.
+        let capacity = heads
+            .checked_mul(dots.tokens.max(q.keys.len()))
+            .ok_or_else(|| crate::Error::Limit("attention score extent overflow".into()))?;
+        if capacity > out.capacity() {
+            out.try_reserve_exact(capacity - out.len())
+                .map_err(|_| crate::Error::Limit("attention score allocation failed".into()))?;
+        }
         // Every stripe overwrites its entire visible prefix. The next KV
         // group can reuse the same allocation without clearing it.
         out.resize(heads * q.keys.len(), 0.);
@@ -460,6 +490,20 @@ impl super::GgmlBatch {
         pad_to: usize,
         kv_tile: usize,
     ) -> Result<Vec<Vec<f32>>> {
+        let mut scores = AttentionScores::default();
+        self.attention_batch_retained_in(rows, keys, values, pad_to, kv_tile, &mut scores)
+    }
+
+    /// As `attention_batch_retained`, reusing score rows across the plan.
+    pub fn attention_batch_retained_in(
+        self,
+        rows: &[AttentionQkRegion<'_>],
+        keys: &KvSlabs,
+        values: &KvSlabs,
+        pad_to: usize,
+        kv_tile: usize,
+        scores: &mut AttentionScores,
+    ) -> Result<Vec<Vec<f32>>> {
         use rayon::prelude::*;
         super::check(
             pad_to != 0 && pad_to.is_multiple_of(32),
@@ -490,14 +534,13 @@ impl super::GgmlBatch {
             2
         };
         let mut out = vec![Vec::new(); rows.len()];
-        let mut weights = vec![Vec::new(); rows.len()];
         for first_kv in (0..r.kv_heads).step_by(kv_tile) {
-            qk_rows(rows, first_kv, kv_tile, &mut weights)?;
+            qk_rows(rows, first_kv, kv_tile, scores)?;
             let window = (kv_tile != r.kv_heads).then_some((first_kv, r.kv_heads));
             // Consume the score plane before staging the next group.
             (
                 rows.par_chunks(readers),
-                weights.par_chunks_mut(readers),
+                scores.rows.par_chunks_mut(readers),
                 out.par_chunks_mut(readers),
             )
                 .into_par_iter()
@@ -1151,9 +1194,16 @@ mod tests {
             scale: 0.125,
         });
         let batch = GgmlBatch::Tiled;
-        let got = batch
-            .attention_batch_retained(&regions, &rows, &rows, 256, 1)
-            .unwrap();
+        // Reuse the long readers' scores for a shorter, odd final batch.
+        let mut scores = AttentionScores::new(rows.len());
+        let got: Vec<_> = regions
+            .chunks(4)
+            .flat_map(|chunk| {
+                batch
+                    .attention_batch_retained_in(chunk, &rows, &rows, 256, 1, &mut scores)
+                    .unwrap()
+            })
+            .collect();
         assert_eq!(got.len(), regions.len());
         let full = batch
             .attention_batch_retained(&regions, &rows, &rows, 256, 2)
@@ -1166,10 +1216,10 @@ mod tests {
         );
         #[cfg(target_arch = "x86_64")]
         if width == 256 && source_f32::avx2_available() {
-            let mut dots = vec![Vec::new(); 4];
+            let mut dots = AttentionScores::default();
             qk_rows(&regions[..4], 1, 1, &mut dots).unwrap();
             let mut exp = Vec::new();
-            let mut readers = regions.iter().zip(&mut dots).map(|(&r, scores)| {
+            let mut readers = regions.iter().zip(&mut dots.rows).map(|(&r, scores)| {
                 normalize_for_value(r, scores, &rows, 256, 1, &mut exp).unwrap()
             });
             let group = std::array::from_fn(|_| readers.next().unwrap());
