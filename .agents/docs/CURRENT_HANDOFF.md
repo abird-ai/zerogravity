@@ -6,9 +6,9 @@ foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/mod
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 Earlier [L5 Q4_K_M prefill](#qwen35-cpu-gguf) beat Haswell-only llama.cpp
-at 1K/2K/8K on cached Unsloth Qwen3.5 0.8B. With balanced readers,
-Q8_0 lost both 1K orders to Haswell-only, won both 2K and split 8K
-and Long. Only the longer inputs changed schedule.
+at 1K/2K/8K on cached Unsloth Qwen3.5 0.8B. With KV head windows,
+Q8_0 beat Haswell-only in both orders through 8K and split Long.
+Only 8K and Long changed schedule. Both split against prior Rust.
 No new Q4_K_M comparison against llama.cpp.
 [Private FP8](#dynamic-fp8-cpu)
 now borrows KV for single-token attention. Full-model 8K parity
@@ -246,6 +246,12 @@ the old checkpoint narratives here.
   118.21 s for Haswell-only. Both comparisons split. From 8K to
   Long, dot work grows 4× but staged key rows grow 7.86× because
   fewer readers fit.
+- [Dense CPU KV groups](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#dense-cpu-kv-groups--20-dec):
+  fit up to 28 readers at 8K and 14 at 16K in the same 4 MiB.
+  Staged keys per head grew 6.63× instead of 7.86×. Q8_0 averaged
+  41.99 vs 43.73 s for Haswell-only at 8K. Long took 109.49 vs
+  111.45 s, then 156.87 vs 116.38 s with heavy contention. No
+  consistent Long lead. Grouped PV cost more than QK at both sizes.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -851,14 +857,15 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Test shared dense attention by KV group when the full score plane
-> limits readers. Can one complete group at a time reduce repeated
-> key copies without losing PV parallelism? Keep retained-prefix
-> validation, ordered appends and the same 4 MiB score budget.
+> Target grouped PV, the larger dense attention cost at Long.
+> Test sharing the existing 64-token panel across adjacent reader
+> pairs by splitting channels. Bound the accumulator storage and
+> preserve each reader’s causal tail and the 4 MiB score budget.
 > Use cached Unsloth Qwen3.5 0.8B Q8_0, four cores, 1K/2K/8K controls
 > and the original 16,389-ID Long prompt as the 165 s run cap permits.
 > Compare to prior Rust and Haswell-only llama.cpp in both orders.
-> Check perf throttling before comparing sampled cycle totals.
+> Check runnable delay and perf throttling. Separate host contention
+> from the change; report mixed or slower orders as well.
 > Keep source bytes, reductions, mask lanes, state, cancellation and
 > retry exact. No deeper PV panels or 4×2 Q8 selector. Sign locally.
 > No new weights, GPU, route changes, pushes, deploys, privilege changes

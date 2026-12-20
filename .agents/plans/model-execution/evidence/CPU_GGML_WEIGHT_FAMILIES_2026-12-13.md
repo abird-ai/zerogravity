@@ -726,6 +726,100 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## Dense CPU KV groups — 20 Dec
+
+L5, cached Unsloth Qwen3.5 0.8B Q8_0. A = `8f92b7c7`, B =
+[KV head windows](../../../../crates/zerogravity-cpu/src/ops/attention.rs),
+H = llama.cpp 1.1.1 Haswell-only. [Same four cores, IDs, F32 KV,
+fresh sessions and 165 s cap](#dense-cpu-reader-sizing--20-dec).
+Long used the original 16,389 IDs; both tokenizers agreed.
+
+- GGML’s ordinary matmul maps query heads to KV by broadcast stride.
+  vLLM CPU (`35e920d`) groups queries primarily for decode. Neither
+  flash implementation keeps our complete-head sums. Split only
+  independent heads, not the causal axis of a reduction.
+- Use one KV group per pass when that increases reader capacity
+  and the full plane cannot fit all pairs. Keep 4 MiB for scores
+  and temporary views or exponentials. Validate the full retained
+  slab and prefix even for a partial plane. Output in head order.
+  Qwen3.5 still owns ordered appends, gating and cancellation.
+  No weight selector, KV repack or change to single-reader Qwen4.
+- Eight query heads, two KV heads, 128-ID publications: first
+  split at 3,968 keys. Capacity grows from 14 to 28 readers at
+  8,192 keys and six to 14 at 16,384. Per fully queried layer,
+  passes rise 362 → 408 and 1,302 → 1,390 respectively. Summing
+  the last visible prefix of each reader batch **per KV head**
+  gives 36.5% / 46.5% fewer keys to stage. These are schedule
+  counts, not measured traffic. The final five Long IDs are outside
+  those counts.
+
+Seconds through terminal logits. Queue = aggregate runnable delay
+in thread-seconds, not wall time to subtract.
+
+| IDs | Order | A | B | H | Queue A → B |
+|---:|:---|---:|---:|---:|---:|
+| 1,024 | ABH | 4.204 | 4.118 | 4.253 | 0.331 → 0.066 |
+| 1,024 | HBA | 5.645 | 4.345 | 4.355 | 2.325 → 0.176 |
+| 2,053 | ABH | 8.388 | 8.583 | 8.794 | 0.324 → 0.609 |
+| 2,053 | HBA | 12.044 | 8.726 | 9.134 | 5.140 → 0.261 |
+| 8,192 | ABH | 41.071 | 41.579 | 43.031 | 1.846 → 3.044 |
+| 8,192 | HBA | 55.451 | 42.406 | 44.422 | 18.970 → 3.656 |
+| 16,389 | ABH | 110.312 | 109.486 | 111.448 | 5.267 → 6.974 |
+| 16,389 | HBA | 132.194 | 156.870 | 116.377 | 33.497 → 79.085 |
+
+- B beat H in both orders through 8K (4.0% less mean time at
+  8K). Long split. Even the unchanged 1K and 2K schedules varied.
+- Against A, ABH took 1.2% longer at 8K and 0.8% less time at Long.
+  Process CPU seconds: 154.3 → 154.4 and 406.3 → 398.8.
+  HBA reversed both results under competing builds. B occupied
+  3.20 cores at Long vs 3.48 for A and 3.99 for H. No repeatable
+  wall-time gain over A. Across the whole unsampled Long processes,
+  retired user instructions fell only 0.09%.
+- Both orders, all lengths: 248,320 terminal FP32 logits matched H
+  bitwise. A and B matched both full logit vectors and all 42 state
+  domains before and after first decode (3032 / 7246 / 13340 / 760).
+  No cross-engine state, decode speed or serving claim.
+
+First order, prefill only. Linux throttled all 233 Hz perf recordings.
+Use approximate shares of sampled user cycles, not absolute totals:
+
+| IDs | Key copy within QK, A → B | QK overall | Grouped PV overall |
+|---:|---:|---:|---:|
+| 8,192 | 14.0% → 7.5% | 9.2% → 8.8% | 10.9% → 10.1% |
+| 16,389 | 25.5% → 14.4% | 16.4% → 14.7% | 20.7% → 20.9% |
+
+- Key copy = the aligned gather loop in both release binaries.
+  Staged rows still grow 6.63× from 8K to 16K vs 4× the causal
+  pairs, down from 7.86×. PV is the larger attention cost.
+- Each of B’s four workers accounted for 24.6–25.6% of grouped PV
+  samples by weight at 8K and Long. This does not exclude idle time
+  at joins: 13 independent reader pairs need four waves on four
+  workers, with only one pair in the last wave.
+
+Unsloth 0.8B Q4_K_M, 8,192 IDs, Rust only. A → B in seconds:
+35.272 → 34.504 (AB), 27.975 → 28.718 (BA). Mean wall time flat
+(−0.04%). Whole-process user cycles fell 1.1% and 1.2%, including
+first decode and audit. Both orders matched both logit vectors and
+both sets of 42 domains. Original mixed Q4_0 on 0.8B and 2B also
+matched A at both boundaries on 4,112 IDs, past the first split.
+These mixed checks overlapped validation; no speed comparison.
+
+Q8_0 cancellation requested at 30 ms with 128 / 128 / 8,064 /
+16,256 IDs committed returned at 31.0 / 31.7 / 33.4 / 33.0 ms.
+Root, position and domain bits held. Restore rejected stale proposals;
+retry matched A on both vectors and both states.
+
+Isolated checks passed: strict all-target Clippy and release libraries
+for core, CPU and Qwen (588 passed, 13 ignored), ten real Qwen tests
+and `scripts/check.sh --phase source`. The dense test compares windowed,
+full and scalar outputs at widths 65, 128 and 256, including an odd
+reader, mismatched padding and invalid slab width. No full workspace
+gate or GPU run.
+
+Keep the shared selection for bounded key reuse, not as a general
+latency win. Next, test sharing a 64-token value panel across more
+than one reader pair by splitting channels, not by deepening panels.
+
 ## Dense CPU reader sizing — 20 Dec
 
 L5, cached Unsloth Qwen3.5 0.8B Q8_0. A = `d38a0f69`, B =

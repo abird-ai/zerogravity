@@ -169,12 +169,16 @@ recurrence and device holds remain in force.
   projection cap. Up to 14 readers at 8K, six at 16K. Long Q8_0
   prefill took 2.8% less time vs prior Rust, faster in both orders.
   Against Haswell-only, 8K and Long split. No consistent lead.
-- [ ] **Dense CPU scores by KV group.** When the score plane limits
-  readers, test one KV head's complete sibling group at a time.
-  At eight heads in two groups this could fit 28 readers at 8K and
-  14 at 16K without increasing the budget. Check extra scheduling,
-  PV occupancy and cancellation; keep exact whole-slab validation
-  and no repacking. Compare with balanced pairs and Haswell-only.
+- [x] [Dense CPU KV groups](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#dense-cpu-kv-groups--20-dec).
+  Stage 36.5% / 46.5% fewer keys at 8K / 16K with the same 4 MiB.
+  Q8_0 beat Haswell-only through 8K in both orders. Long split under
+  contention; no consistent wall-time gain over prior Rust. Q4_K_M
+  used 1.1–1.2% fewer user cycles at 8K, mean wall time flat.
+- [ ] **Share dense CPU value panels across pairs.** At Long, grouped
+  PV accounted for 20.9% of sampled cycles vs 14.7% for QK. Test
+  independent channel strips so several pairs can share a 64-token
+  panel without increasing accumulator storage. Preserve mask lanes,
+  order and cancellation. Check parallelism and end-to-end prefill.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

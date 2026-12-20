@@ -1504,6 +1504,7 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_
         // Reserve the other half of row scratch for intermediates and metadata.
         let batches = GgmlBatch::attention_batches(
             model.geometry.num_attention_heads as usize,
+            model.geometry.num_key_value_heads as usize,
             end,
             self.tokens.len(),
             self.projection_rows,
@@ -1519,7 +1520,7 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_
         };
         let engine = math.engine()?;
         let mut result = Vec::with_capacity(self.tokens.len());
-        for count in batches {
+        for (count, kv_tile) in batches {
             QwenDenseCpu::check_cancelled(self.cancelled)?;
             let mut inputs = Vec::with_capacity(count);
             // Append in token order. Each worker can read only its own causal prefix.
@@ -1546,7 +1547,7 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_
                 })
                 .collect::<Result<Vec<_>>>()?;
             let attended = batch
-                .attention_batch_retained(&regions, kv.0, kv.1, 256)?
+                .attention_batch_retained(&regions, kv.0, kv.1, 256, kv_tile)?
                 .into_iter()
                 .map(HostValue::new)
                 .collect::<Vec<_>>();

@@ -709,8 +709,27 @@ impl AttentionValueRegion<'_> {
         values: &KvSlabs,
         f: impl FnOnce([Self; N]) -> [Vec<f32>; N],
     ) -> Result<[Vec<f32>; N]> {
+        Self::compute_retained_window(regions, values, None, f)
+    }
+
+    /// A head window narrows the probability/output planes, not the retained
+    /// rows. Supply (first KV head, full KV head count) for a partial plane.
+    pub fn compute_retained_window<const N: usize>(
+        regions: [Self; N],
+        values: &KvSlabs,
+        window: Option<(usize, usize)>,
+        f: impl FnOnce([Self; N]) -> [Vec<f32>; N],
+    ) -> Result<[Vec<f32>; N]> {
         for r in regions {
-            r.validate_with(|width| values.covers(r.values, width))?;
+            r.validate_with(|width| match window {
+                None => values.covers(r.values, width),
+                Some((first, full)) => {
+                    first.checked_add(r.kv_heads).is_some_and(|end| end <= full)
+                        && full
+                            .checked_mul(r.head_width)
+                            .is_some_and(|w| values.covers(r.values, w))
+                }
+            })?;
         }
         let outputs = f(regions);
         for (r, output) in regions.iter().zip(&outputs) {

@@ -39,10 +39,15 @@ kernel gathers the current key head into an [aligned block][cpu-locality].
 [Reader sizing][cpu-readers] balances whole pairs across the fewest
 batches that fit. Reserve the score plane plus whichever needs more
 temporary space: stripe views or one softmax head per pair.
+When a full score plane limits readers, the shared CPU operator can
+process [one KV head and all its queries][cpu-kv-groups] at a time.
+This lets more readers share each key block without splitting any
+query’s normalization or changing the retained KV layout.
 [Softmax][cpu-causal] reuses the dots for scores and probabilities.
 One task normalizes adjacent queries and dispatches their shared
 [64-token value panels][cpu-panels] without waiting for other pairs.
-KV groups can still split across workers. Each lane keeps its FMA order.
+Workers can split pairs and KV groups within a pass. Each lane keeps
+its FMA order.
 Selection depends on geometry, scratch and arithmetic, not weight encoding.
 Qwen3.5 and Qwen4 both validate immutable KV rows on append. Qwen4’s
 indexer selects rows; the model keeps absolute mask lanes for GGML.
@@ -141,6 +146,7 @@ and readout. Reuse the shared operation wherever those contracts match.
 | Independent rows of an original floating-point `[out,in]` matrix | [`output_first_rows_into`](../crates/zerogravity-cpu/src/source/projection.rs) stripes weights over bounded input tiles; contiguous or strided output | [BERT](../crates/zerogravity-model-bert/src/source.rs) adds bias; [Gemma4 audio](../crates/zerogravity-model-gemma4/src/audio/source.rs) clips around authenticated BF16 windows. Source reductions only, not Torch rounding. |
 | Authenticated original `[out,in]` windows | [`project_output_first`](../crates/zerogravity-cpu/src/source/window_projection.rs) assembles token-major outputs across tiles | Gemma4 text and audio keep their casts and clipping. Qwen uses the same row visitor with `project_bf16_window` for single-row Torch arithmetic and per-window identity. |
 | Identical input rows for multiple GGUF projections | [`SourceBatch`](../crates/zerogravity-cpu/src/source/batch.rs) or [`GgufInput`](../crates/zerogravity-cpu/src/source/gguf.rs) for windows; shared weight stripes and compatible activation packs | Qwen3.5 groups dense siblings; Qwen4 preserves routed expert counts. A physical tail does not change the logical reduction. |
+| Dense GGML attention over immutable FP32 KV prefixes | [`GgmlBatch::attention_batches` and `attention_batch_retained`](../crates/zerogravity-cpu/src/ops/attention.rs) share keys and values across readers within the score budget | The model owns append order, visible prefixes, padding and gates. Use the single-reader or selected-position operators for other access patterns. |
 | Causal layers with row-local work after the final persistent update | [`CausalTail` and `OutputRows`](../crates/zerogravity-core/src/optimization.rs) separate required writes from all, last or no residual rows | [Qwen3.5](../crates/zerogravity-model-qwen35/src/forward.rs) advances KV or recurrence in every layer. [Qwen4](../crates/zerogravity-model-qwen35/src/qwen4/residual.rs) also advances index and lookup history. [Gemma4 text](../crates/zerogravity-model-gemma4/src/text/original.rs) derives KV owners from the source geometry. |
 
 For example, a read-only layer **between** two writers still feeds the
@@ -272,6 +278,7 @@ control differed. Projection timings predate the rounding fixes.
 | [GGUF · AVX2/FMA value reduction over KV slabs][cpu-pv] | — | — | — | ◕ |
 | [GGML · eight-lane prompt PV and 32-lane vector PV][cpu-ggml] | — | — | — | ◑ |
 | GGUF · [shared KV across sibling heads][cpu-paired-pv] and [value panels across adjacent queries][cpu-causal] | — | — | — | ◕ |
+| [GGML · bounded score windows by KV head][cpu-kv-groups] | — | — | — | ◑ |
 | [Qwen3.5 GGUF · immutable KV rows checked at retention, reused by QK/PV][cpu-kv-check] | — | — | — | ◕ |
 | [Qwen3.5 GGUF · shared RoPE phases and final-layer KV-only prefix][cpu-final-attn] | — | — | — | ◕ |
 | [GGUF · ordered FP32 softmax and causal masking][ordered] | ◕ | — | — | [◑][cpu-mv] |
@@ -388,7 +395,7 @@ large prefill gaps against llama.cpp HIP on quantized Qwen3.5.
 | [CUDA BF16][warploads] · 0.8B, 1,022+3 | 300.55 → 296.53 ms | Time to first token, warp loads |
 | [CPU UD-Q4_K_XL][dispatch-q4] · Qwen4-35B-A3B, 2,083 inputs | 446.1–448.4 → 263.8–264.6 s | Cross-tile expert dispatch, session setup to first readout. Full-request time down about 38% in both orders; feedback slightly slower |
 | [CPU UD-Q4_K_XL][retained-q4] · Qwen4-35B-A3B, 27 inputs through stop | 4.6–12.5% less time | Standalone opt-in readout, exact logits; 12% fewer logical feedback reads, +443 MB reserved, higher physical reads |
-| [CPU Q8_0][cpu-readers] · 0.8B, 8,192 / 16,389 inputs | 43.99 / 115.47 s | Mean direct prefill with balanced reader pairs, four cores. Haswell-only 45.56 / 118.21 s. Both comparisons split by order |
+| [CPU Q8_0][cpu-kv-groups] · 0.8B, 8,192 / 16,389 inputs | 41.58 / 109.49 s, then 42.41 / 156.87 s | Direct prefill on four cores. Faster than Haswell-only in both 8K runs. Long split under varying load. No repeatable wall-time win over balanced pairs alone |
 | [CPU Q8_0][cpu-locality] · 0.8B, 1,024 / 2,053 / 8,192 inputs | 4.27 / 8.71 / 43.50 s | Mean direct prefill on four cores. Paired softmax and PV, aligned keys and sums. Against Haswell-only: split 1K and 8K, 3.5% less time at 2K (both orders faster) |
 | [CPU Q8_0][cpu-workers] · 0.8B, 1,024 / 2,053 / 8,192 inputs | 60–72% fewer voluntary switches | Overlap direct tiles and run recurrent heads through the layer span. Faster than prior Rust in both 1K and 2K orders; slower at 8K under varying load. Haswell-only won both 8K runs |
 | [CPU Q8_0][cpu-small] · 0.8B, 1,024 / 2,053 / 8,192 inputs | 34.4% / 34.4% / 18.5% less time | Eight-input stripes vs four inputs. Mean direct prefill on four cores; vs Haswell-only llama.cpp 1K mixed, 2K 5.1% less time, 8K 9.6% more |
@@ -481,6 +488,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-state-passes--18-dec
 [cpu-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads
 [cpu-pack]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q8_0-tiles-and-activation-packing--20-dec
+[cpu-kv-groups]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#dense-cpu-kv-groups--20-dec
 [cpu-readers]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#dense-cpu-reader-sizing--20-dec
 [cpu-locality]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-locality--20-dec
 [cpu-workers]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-worker-balance--20-dec
