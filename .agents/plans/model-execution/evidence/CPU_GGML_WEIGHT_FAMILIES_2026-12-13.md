@@ -726,6 +726,50 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU sixteen-token affine K — 20 Dec
+
+- Direct tiled Q4_K/Q5_K: decode once for two eight-token bands.
+  Reuse the four-token XOR layout and broadcast scales and pairs of
+  minima directly. The release affine loops no longer use `vpshufb`
+  (12 per block before). Keep FP32 block order and paired stripes
+  for eight-token tails. Sharing across 32 cut instructions but
+  increased cycles; no wider selector.
+- Write projection outputs in runs of up to eight rows to avoid
+  cache-set conflicts. Use independent maxima and SIMD subgroup sums
+  for Q8_K, preserving the first signed peak. GDN still checks every
+  output (each Q dot consumes the whole updated column) and scans
+  completed state once per head. No change to scratch limits, routes
+  or publication.
+
+L5, [same four-core protocol](#cpu-causal-prefill-spans--19-dec),
+cached Unsloth Qwen3.5 0.8B Q4_K_M, 165 s cap. Mean prefill seconds
+to terminal logits (ABH, HBA, BAH, HAB). A = `139f9aca`, B = combined,
+H = Haswell-only llama.cpp 1.1.1.
+
+| IDs | A (s) | B (s) | H (s) | B vs A | B vs H |
+|---:|---:|---:|---:|---:|---:|
+| 1,024 | 3.468 | 3.210 | 3.144 | −7.4% | +2.1% |
+| 2,053 | 7.235 | 6.499 | 6.645 | −10.2% | −2.2% |
+
+B beat A in seven of eight pairs. Mean Rust user cycles fell 11.3%
+and instructions 2.1% across both prompts including decode and audit.
+
+In four more head-to-head pairs under higher, varying load (BH, HB,
+HB, BH), B averaged 3.928 / 8.789 s vs H 4.374 / 8.685 s. Across all
+eight pairs B won 5/8 at 1K and 6/8 at 2K. Median paired time differences
+were −3.9% / −1.6%. B and H traded places between windows. The earlier
+11% gap did not repeat; no consistent lead on this shared host.
+
+All 248,320 terminal logits per prompt matched H bitwise. A and B
+matched first-decode logits and all 42 state domains before and after
+decode. Cancellation 30 ms into slice two returned at 30.8 / 30.3 ms
+with root, position 128 and state intact. Restore rejected the stale
+draft; retry reproduced both vectors and states.
+
+Private-network checks passed: strict CPU Clippy, release CPU library
+with cache, cached 0.8B/2B transaction replay, symbolic plans, provider
+rollback and `scripts/check.sh --phase source`. Full workspace gate deferred.
+
 ## CPU attention panels and Q6_K stripes — 20 Dec
 
 - Dense AVX2 value attention: visit 64-token panels one reduction lane

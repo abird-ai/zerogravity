@@ -30,10 +30,17 @@ fn peak<const N: usize, const SIGNED: bool>(input: &[f32; N]) -> f32 {
         // SAFETY: one complete unaligned vector.
         _mm256_andnot_ps(_mm256_set1_ps(-0.), unsafe { _mm256_loadu_ps(x.as_ptr()) })
     };
-    let mut max = _mm256_setzero_ps();
-    for chunk in chunks {
-        max = _mm256_max_ps(max, abs(chunk));
+    const {
+        assert!(N.is_multiple_of(32));
     }
+    let mut peaks = [_mm256_setzero_ps(); 4];
+    for block in chunks.as_chunks::<4>().0 {
+        for (peak, x) in peaks.iter_mut().zip(block) {
+            *peak = _mm256_max_ps(*peak, abs(x));
+        }
+    }
+    let [a, b, c, d] = peaks;
+    let max = _mm256_max_ps(_mm256_max_ps(a, b), _mm256_max_ps(c, d));
     let halves = _mm_max_ps(_mm256_castps256_ps128(max), _mm256_extractf128_ps::<1>(max));
     let pairs = _mm_max_ps(halves, _mm_movehl_ps(halves, halves));
     let peak = _mm_cvtss_f32(_mm_max_ss(pairs, _mm_movehdup_ps(pairs)));
@@ -81,6 +88,25 @@ pub(super) fn pack_q8<const N: usize, const K: bool>(input: &[f32; N]) -> (f32, 
         unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), bytes) };
     }
     (d, out)
+}
+
+// Reduce eight 32-code vectors down to one sum per 16-code half.
+// hadd keeps the two 128-bit lanes separate until the final interleave.
+#[target_feature(enable = "avx2")]
+pub(super) fn q8_k_sums(qs: &[i8; 256]) -> [i16; 16] {
+    let [a, b, c, d, e, f, g, h] = std::array::from_fn(|i| {
+        let x = &qs.as_chunks::<32>().0[i];
+        // SAFETY: 32 consecutive signed codes.
+        let codes = unsafe { _mm256_loadu_si256(x.as_ptr().cast()) };
+        _mm256_maddubs_epi16(_mm256_set1_epi8(1), codes)
+    });
+    let add = |a, b| _mm256_hadd_epi16(a, b);
+    let v = add(add(add(a, b), add(c, d)), add(add(e, f), add(g, h)));
+    let lo = _mm256_castsi256_si128(v);
+    let hi = _mm256_extracti128_si256::<1>(v);
+    let ordered = _mm256_set_m128i(_mm_unpackhi_epi16(lo, hi), _mm_unpacklo_epi16(lo, hi));
+    // SAFETY: sixteen i16 lanes in original group order.
+    unsafe { std::mem::transmute::<__m256i, [i16; 16]>(ordered) }
 }
 
 // PSIGNB cannot negate -128. Check once per activation, never per weight row.
@@ -286,13 +312,9 @@ impl AffineMeta8 {
     #[target_feature(enable = "avx2,fma")]
     #[inline]
     fn accumulate_columns(&self, dm: f32, mins: [u8; 8], dot: __m256, acc: __m256) -> __m256 {
-        // Widen each pair of minima directly in the shuffle, as for scales.
-        let mins = _mm256_set1_epi64x(i64::from_le_bytes(mins));
         let mut offsets = _mm256_setzero_si256();
-        for (i, sums) in self.pairs.iter().enumerate() {
-            let a = (2 * i) as u8;
-            let mask = _mm256_set1_epi32(i32::from_le_bytes([a, 128, a + 1, 128]));
-            let m = _mm256_shuffle_epi8(mins, mask);
+        for (sums, &[a, b]) in self.pairs.iter().zip(mins.as_chunks::<2>().0) {
+            let m = _mm256_set1_epi32(i32::from_le_bytes([a, 0, b, 0]));
             // SAFETY: one complete vector of contiguous i16 sums.
             let sums = unsafe { _mm256_loadu_si256(sums.as_ptr().cast()) };
             offsets = _mm256_add_epi32(offsets, _mm256_madd_epi16(sums, m));
@@ -380,21 +402,38 @@ fn accumulate_pairs(
     }
 }
 
+#[inline]
 #[target_feature(enable = "avx2,fma,f16c")]
-fn striped_dot<'a, const PAIRS: bool, const XOR: bool>(
+fn striped_row<const N: usize, const PAIRS: bool, const XOR: bool>(
+    kind: StoredTensorEncoding,
+    row: &[u8],
+    slabs: &[[StripedSlab8<PAIRS, XOR>; N]],
+) -> [[f32; 8]; N] {
+    match kind {
+        Quantized(Q4K) => striped_dot(row.as_chunks::<144>().0.iter().map(AffineKBlock::q4), slabs),
+        Quantized(Q5K) => striped_dot(row.as_chunks::<176>().0.iter().map(AffineKBlock::q5), slabs),
+        _ => unreachable!("validated affine K scheme"),
+    }
+}
+
+#[target_feature(enable = "avx2,fma,f16c")]
+fn striped_dot<'a, const N: usize, const PAIRS: bool, const XOR: bool>(
     weights: impl Iterator<Item = AffineKBlock<'a>>,
-    slabs: &[StripedSlab8<PAIRS, XOR>],
-) -> [f32; 8] {
-    let mut acc = _mm256_setzero_ps();
-    for (w, slab) in weights.zip(slabs) {
+    slabs: &[[StripedSlab8<PAIRS, XOR>; N]],
+) -> [[f32; 8]; N] {
+    let mut acc = [_mm256_setzero_ps(); N];
+    for (w, bands) in weights.zip(slabs) {
         // One accumulator per token pair or quartet. Both layouts sum
         // at most eight products per i16 lane: 8 * 128 * 31 < 32768.
-        let mut sums = [_mm256_setzero_si256(); 4];
+        let mut dots = [[_mm256_setzero_si256(); 4]; N];
         for_affine_groups(&w, |group, codes, scale| {
             if PAIRS {
                 let swapped = _mm256_permute4x64_epi64::<0x4e>(codes);
-                let pairs = slab.codes[group].as_flattened().as_chunks::<2>().0;
-                return accumulate_pairs(&mut sums, pairs, codes, swapped, scale);
+                for (sums, slab) in dots.iter_mut().zip(bands) {
+                    let pairs = slab.codes[group].as_flattened().as_chunks::<2>().0;
+                    accumulate_pairs(sums, pairs, codes, swapped, scale);
+                }
+                return;
             }
             let codes = if XOR {
                 [
@@ -411,28 +450,34 @@ fn striped_dot<'a, const PAIRS: bool, const XOR: bool>(
                     _mm256_permute4x64_epi64::<0xff>(codes),
                 ]
             };
-            for (sum, x) in sums.iter_mut().zip(&slab.codes[group]) {
-                let p = |i: usize| _mm256_maddubs_epi16(codes[i], x[i]);
-                let pairs =
-                    _mm256_add_epi16(_mm256_add_epi16(p(0), p(1)), _mm256_add_epi16(p(2), p(3)));
-                *sum = _mm256_add_epi32(*sum, _mm256_madd_epi16(pairs, scale));
+            for (sums, slab) in dots.iter_mut().zip(bands) {
+                for (sum, x) in sums.iter_mut().zip(&slab.codes[group]) {
+                    let p = |i: usize| _mm256_maddubs_epi16(codes[i], x[i]);
+                    let pairs = _mm256_add_epi16(
+                        _mm256_add_epi16(p(0), p(1)),
+                        _mm256_add_epi16(p(2), p(3)),
+                    );
+                    *sum = _mm256_add_epi32(*sum, _mm256_madd_epi16(pairs, scale));
+                }
             }
         });
-        let mut dot = _mm256_hadd_epi32(sums[0], sums[1]);
-        if PAIRS {
-            dot = _mm256_hadd_epi32(dot, _mm256_hadd_epi32(sums[2], sums[3]));
-        }
         let bases = _mm_cvtph_ps(_mm_cvtsi32_si128(i32::from_le_bytes(w.bases)));
         let d = _mm256_set1_ps(_mm_cvtss_f32(bases));
         let dm = _mm_cvtss_f32(_mm_shuffle_ps::<0x55>(bases, bases));
-        acc = slab.meta.accumulate_columns(
-            dm,
-            w.mins,
-            _mm256_mul_ps(d, _mm256_cvtepi32_ps(dot)),
-            acc,
-        );
+        for ((sums, slab), acc) in dots.into_iter().zip(bands).zip(acc.iter_mut()) {
+            let mut dot = _mm256_hadd_epi32(sums[0], sums[1]);
+            if PAIRS {
+                dot = _mm256_hadd_epi32(dot, _mm256_hadd_epi32(sums[2], sums[3]));
+            }
+            *acc = slab.meta.accumulate_columns(
+                dm,
+                w.mins,
+                _mm256_mul_ps(d, _mm256_cvtepi32_ps(dot)),
+                *acc,
+            );
+        }
     }
-    finish_k8(acc)
+    acc.map(|v| finish_k8(v))
 }
 
 // GGML's eight-column integer contraction over original weight blocks.
@@ -469,14 +514,7 @@ pub(in crate::source) fn eight_dot<'a, const STRIPED: bool>(
     // SAFETY: checked AVX2, FMA and F16C; each column has validated geometry.
     Some(move |row: &[u8]| unsafe {
         match &slabs {
-            Slabs::Affine(striped) if kind == Quantized(Q4K) => striped_dot(
-                row.as_chunks::<144>().0.iter().map(AffineKBlock::q4),
-                striped,
-            ),
-            Slabs::Affine(striped) => striped_dot(
-                row.as_chunks::<176>().0.iter().map(AffineKBlock::q5),
-                striped,
-            ),
+            Slabs::Affine(striped) => striped_row(kind, row, striped.as_chunks::<1>().0)[0],
             Slabs::Six(six) => striped_q6_dot(row, six),
             Slabs::Borrowed(plain) => k_columns::<8, true>(kind, row, columns, plain),
         }
@@ -487,7 +525,9 @@ pub(in crate::source) fn eight_dot<'a, const STRIPED: bool>(
 #[cfg_attr(not(test), allow(dead_code))]
 pub(super) mod affine_slabs;
 
-// Exact primitive retained without a selector: L5 timings were mixed.
+pub(in crate::source) use paired_affine::sixteen_dot;
+
+// The original borrowed layout remains available without a selector.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(super) mod paired_affine;
 
@@ -1026,7 +1066,6 @@ fn low_k<'a>(
 fn for_affine_groups(w: &AffineKBlock<'_>, mut visit: impl FnMut(usize, __m256i, __m256i)) {
     let mask = _mm256_set1_epi8(15);
     let mut high = w.high.map_or(_mm256_setzero_si256(), |h| load(h));
-    let scales = _mm256_set1_epi64x(i64::from_le_bytes(w.scales));
     for (pair, bytes) in w.low.as_chunks::<32>().0.iter().enumerate() {
         let v = load(bytes);
         for (half, bits) in [v, _mm256_srli_epi16::<4>(v)].into_iter().enumerate() {
@@ -1037,9 +1076,7 @@ fn for_affine_groups(w: &AffineKBlock<'_>, mut visit: impl FnMut(usize, __m256i,
                 codes = _mm256_or_si256(codes, _mm256_slli_epi16::<4>(bit));
                 high = _mm256_srli_epi16::<1>(high);
             }
-            // GGML K4 shuffle: widen the selected scale from each low byte.
-            let scale = _mm256_shuffle_epi8(scales, _mm256_set1_epi16(i16::MIN | group as i16));
-            visit(group, codes, scale);
+            visit(group, codes, _mm256_set1_epi16(i16::from(w.scales[group])));
         }
     }
 }

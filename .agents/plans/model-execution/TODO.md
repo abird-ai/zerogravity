@@ -98,10 +98,16 @@ recurrence and device holds remain in force.
   and share Q6_K blocks across eight tokens. Mean 1,024 / 2,053-ID
   prefill fell 7.5% / 6.0% vs `856eabb5`. Exact logits, state,
   cancellation and retry. No adjacent-query selector.
-- [ ] **L5 Q4_K_M speed parity.** Mean prefill still 11.0% longer than
-  Haswell-only llama.cpp at both lengths. Target scale/minimum shuffles
-  and spills in Q4_K/Q5_K stripes (~48% of sampled user cycles).
-  Preserve reduction order, admission and publication. Compare on four cores.
+- [x] [CPU sixteen-token affine K](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-sixteen-token-affine-k--20-dec).
+  Direct Q4_K/Q5_K shares block decode across two bands. Block output
+  stores, vectorize Q8_K packing and validate completed GDN state per
+  head. Mean 1,024 / 2,053-ID prefill fell 7.4% / 10.2% vs `139f9aca`.
+  Exact logits, state, cancellation and retry.
+- [~] **L5 Q4_K_M speed parity.** Near parity on the two direct prompts:
+  +2.1% / −2.2% mean time vs Haswell-only llama.cpp in four orders;
+  −10.2% / +1.2% in four busier pairs. No consistent lead. Target the
+  remaining 1K variance and compare on a quieter host before claiming
+  a repeatable advantage. No serving or decode speed claim.
 - [x] [CPU paired value attention](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-paired-value-attention--19-dec).
   Reuse each value load across sibling heads without changing FMA order.
   On real 0.8B Q4_K_M prompts, prefill took 14% less time at 2K and 22%

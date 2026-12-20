@@ -212,7 +212,7 @@ pub fn gdn_sequence_tiled(
                     )?;
                 }
             }
-            Ok(())
+            check_recurrence(matrix)
         })
 }
 
@@ -281,7 +281,8 @@ impl<'a> GdnRecurrentHeads<'a> {
                 &v[value..value + width],
                 coefficients[h],
                 out,
-            )
+            )?;
+            check_recurrence(matrix)
         };
         let plane = width * width;
         if PARALLEL && coefficients.len() > 1 {
@@ -421,7 +422,14 @@ fn step_columns(
     for ((col, &value), out) in state.chunks_exact_mut(width).zip(v).zip(output.iter_mut()) {
         *out = update(col, value);
     }
-    if !all_finite_f32(state) || !all_finite_f32(output) {
+    // The Q dot consumes every updated element, even at zero Q.
+    // A nonfinite cell poisons that output. Check each step here and
+    // scan the completed state once per head, not once per token.
+    check_recurrence(output)
+}
+
+fn check_recurrence(values: &[f32]) -> Result<()> {
+    if !all_finite_f32(values) {
         return Err(Error::Malformed(
             "nonfinite Gated DeltaNet recurrence".into(),
         ));
@@ -539,6 +547,18 @@ mod tests {
         for (h, pair) in sequence.chunks_exact(2).enumerate() {
             assert_eq!(pair, [output[h], second[h]]);
         }
+
+        // A zero query must not hide a state overflow or let the next step run.
+        let overflow = || GdnRow {
+            q: &[0.],
+            k: &[2.],
+            v: &[f32::MAX],
+            coefficients: &coefficients[..1],
+        };
+        let mut out = [0.; 2];
+        assert!(gdn_sequence(1, &[overflow(), overflow()], &mut [0.], &mut out).is_err());
+        assert!(out[0].is_nan());
+        assert_eq!(out[1], 0.);
     }
 
     #[test]

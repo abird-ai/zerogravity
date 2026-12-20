@@ -187,16 +187,26 @@ impl<'a> PackedBatch<'a> {
         // Select once per window. Any short tail or unsupported activation
         // (including a signed Q8 extreme) retains its ordered row dots.
         #[cfg(target_arch = "x86_64")]
-        let (wide, narrow, wide_len, tiled) = {
+        let (pairs, wide, narrow, paired, wide_len, tiled) = {
             use super::{
                 QuantScheme::{Q4K, Q5K, Q6K},
                 StoredTensorEncoding::Quantized,
             };
+            let mut groups = self.packs.as_chunks::<16>().0.iter();
+            let pairs: [_; MAX_ROWS / 16] = std::array::from_fn(|_| {
+                if !STRIPED {
+                    return None;
+                }
+                groups
+                    .next()
+                    .and_then(|p| quantization::sixteen_dot(matrix.kind, p, batch))
+            });
+            let paired = pairs.iter().take_while(|d| d.is_some()).count() * 16;
             let groups = if batch == GgmlBatch::Tiled
                 && (matches!(matrix.kind, Quantized(Q4K | Q5K))
                     || STRIPED && matrix.kind == Quantized(Q6K))
             {
-                self.packs.as_chunks::<8>().0
+                self.packs[paired..].as_chunks::<8>().0
             } else {
                 &[]
             };
@@ -206,7 +216,7 @@ impl<'a> PackedBatch<'a> {
                     .next()
                     .and_then(|p| quantization::eight_dot::<STRIPED>(matrix.kind, p, batch))
             });
-            let wide_len = wide.iter().take_while(|d| d.is_some()).count() * 8;
+            let wide_len = paired + wide.iter().take_while(|d| d.is_some()).count() * 8;
             let mut groups = self.inputs[wide_len..]
                 .as_chunks::<4>()
                 .0
@@ -218,7 +228,7 @@ impl<'a> PackedBatch<'a> {
                 })
             });
             let tiled = wide_len + narrow.iter().take_while(|d| d.is_some()).count() * 4;
-            (wide, narrow, wide_len, tiled)
+            (pairs, wide, narrow, paired, wide_len, tiled)
         };
         #[cfg(not(target_arch = "x86_64"))]
         let tiled = 0;
@@ -256,7 +266,8 @@ impl<'a> PackedBatch<'a> {
                 let start = band * stripe;
                 #[cfg(target_arch = "x86_64")]
                 {
-                    project_tiles(&wide, &mut cols[..wide_len], rows, row_bytes, start);
+                    project_tiles(&pairs, &mut cols[..paired], rows, row_bytes, start);
+                    project_tiles(&wide, &mut cols[paired..wide_len], rows, row_bytes, start);
                     project_tiles(&narrow, &mut cols[wide_len..tiled], rows, row_bytes, start);
                 }
                 for (dot, col) in singles.iter().zip(&mut cols[tiled..]) {
@@ -285,9 +296,20 @@ fn project_tiles<const N: usize>(
         .map_while(Option::as_ref)
         .zip(columns.as_chunks_mut::<N>().0)
     {
-        for (i, row) in rows.chunks_exact(row_bytes).enumerate() {
-            for (col, value) in cols.iter_mut().zip(dot(row)) {
-                col[start + i] = value;
+        // Scatter short contiguous runs, not a single word per column.
+        // Large column strides can map all destinations to one cache set.
+        const ROWS: usize = 8;
+        for (i, block) in rows.chunks(ROWS * row_bytes).enumerate() {
+            let mut tile = [[0.; N]; ROWS];
+            for (dst, row) in tile.iter_mut().zip(block.chunks_exact(row_bytes)) {
+                *dst = dot(row);
+            }
+            let a = start + ROWS * i;
+            let b = a + block.len() / row_bytes;
+            for (j, col) in cols.iter_mut().enumerate() {
+                for (out, values) in col[a..b].iter_mut().zip(&tile) {
+                    *out = values[j];
+                }
             }
         }
     }

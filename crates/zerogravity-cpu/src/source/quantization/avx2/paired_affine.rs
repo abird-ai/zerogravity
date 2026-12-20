@@ -1,12 +1,12 @@
 //! Shared affine Q4_K/Q5_K block decode across two AVX2 bands.
 use super::*;
 
-/// Two GGML-style eight-column bands share each unpacked affine weight slab.
-pub(in crate::source::quantization) fn dot<'a>(
+fn prepare<'a, T>(
     kind: StoredTensorEncoding,
     packs: &'a [QuantizedActivation; 16],
     batch: GgmlBatch,
-) -> Option<impl Fn(&[u8]) -> [f32; 16] + 'a> {
+    layout: impl Fn(AffineSlab8<'a>) -> T,
+) -> Option<Vec<[T; 2]>> {
     if batch != GgmlBatch::Tiled || !matches!(kind, Quantized(Q4K | Q5K)) || !available() {
         return None;
     }
@@ -17,13 +17,44 @@ pub(in crate::source::quantization) fn dot<'a>(
         };
         *dst = blocks;
     }
-    let slabs: Vec<_> = (0..columns[0].len())
-        .map(|b| {
-            std::array::from_fn(|band| {
-                AffineSlab8::new(std::array::from_fn(|j| &columns[8 * band + j][b]))
+    Some(
+        (0..columns[0].len())
+            .map(|b| {
+                std::array::from_fn(|band| {
+                    layout(AffineSlab8::new(std::array::from_fn(|j| {
+                        &columns[8 * band + j][b]
+                    })))
+                })
             })
-        })
-        .collect();
+            .collect(),
+    )
+}
+
+pub(in crate::source) fn sixteen_dot(
+    kind: StoredTensorEncoding,
+    packs: &[QuantizedActivation; 16],
+    batch: GgmlBatch,
+) -> Option<impl Fn(&[u8]) -> [f32; 16] + '_> {
+    // Four tokens per vector leave two accumulators per band. Decode
+    // the codes and scales only once for all sixteen columns.
+    let slabs = prepare(kind, packs, batch, |slab| {
+        // SAFETY: prepare checks AVX2 before constructing the slabs.
+        unsafe { stripe::<false, true>(slab) }
+    })?;
+    // SAFETY: prepare checked AVX2/FMA/F16C and the activation layout.
+    Some(move |row: &[u8]| unsafe {
+        let values = striped_row(kind, row, &slabs);
+        *values.as_flattened().first_chunk().unwrap()
+    })
+}
+
+/// Same two bands without a striped activation copy.
+pub(in crate::source::quantization) fn dot<'a>(
+    kind: StoredTensorEncoding,
+    packs: &'a [QuantizedActivation; 16],
+    batch: GgmlBatch,
+) -> Option<impl Fn(&[u8]) -> [f32; 16] + 'a> {
+    let slabs = prepare(kind, packs, batch, std::convert::identity)?;
     // SAFETY: checked AVX2, FMA and F16C; each column has validated geometry.
     Some(move |row: &[u8]| unsafe {
         match kind {

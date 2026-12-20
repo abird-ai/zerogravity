@@ -31,7 +31,7 @@ SOFTWARE.
 #[cfg(target_arch = "x86_64")]
 mod avx2;
 #[cfg(target_arch = "x86_64")]
-pub(super) use avx2::{eight_dot, four_dot};
+pub(super) use avx2::{eight_dot, four_dot, sixteen_dot};
 
 mod float;
 use super::dot_row;
@@ -108,6 +108,19 @@ fn q8_codes<const N: usize>(input: &[f32; N], inv: f32) -> [i8; N] {
     std::array::from_fn(|i| (input[i] * inv).round_ties_even().clamp(-128.0, 127.0) as i8)
 }
 
+fn q8_k_sums(qs: &[i8; 256]) -> [i16; 16] {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") {
+        // SAFETY: checked AVX2; integer additions, at most 16 signed bytes.
+        return unsafe { avx2::q8_k_sums(qs) };
+    }
+    let mut sums = [0; 16];
+    for (sum, group) in sums.iter_mut().zip(qs.chunks_exact(16)) {
+        *sum = group.iter().map(|&q| i16::from(q)).sum();
+    }
+    sums
+}
+
 impl QuantizedActivation {
     /// Squared residual from the exact small-block input consumed by GGML.
     #[cfg(all(
@@ -165,10 +178,7 @@ impl QuantizedActivation {
                 let mut out = Vec::with_capacity(input.len() / 256);
                 for block in input.as_chunks::<256>().0 {
                     let (d, qs) = pack_q8(block);
-                    let mut sums = [0; 16];
-                    for (sum, group) in sums.iter_mut().zip(qs.chunks_exact(16)) {
-                        *sum = group.iter().map(|&q| i16::from(q)).sum();
-                    }
+                    let sums = q8_k_sums(&qs);
                     out.push(Q8KBlock { d, qs, sums });
                 }
                 Ok(Self::Big(out))
@@ -1176,14 +1186,19 @@ mod tests {
                     );
                     if matches!(scheme, QuantScheme::Q4K | QuantScheme::Q5K) {
                         let paired = packs[..16].try_into().unwrap();
-                        assert_eq!(
-                            avx2::paired_affine::dot(kind, paired, GgmlBatch::Tiled).unwrap()(&row)
-                                .map(f32::to_bits),
-                            std::array::from_fn(|c| {
-                                portable_dot(kind, &row, &columns[c], &packs[c], true).to_bits()
-                            }),
-                            "paired affine tile {scheme:?}"
-                        );
+                        let expected = std::array::from_fn(|c| {
+                            portable_dot(kind, &row, &columns[c], &packs[c], true).to_bits()
+                        });
+                        for actual in [
+                            avx2::paired_affine::dot(kind, paired, GgmlBatch::Tiled).unwrap()(&row),
+                            avx2::sixteen_dot(kind, paired, GgmlBatch::Tiled).unwrap()(&row),
+                        ] {
+                            assert_eq!(
+                                actual.map(f32::to_bits),
+                                expected,
+                                "paired affine tile {scheme:?}"
+                            );
+                        }
 
                         // One complete output band and a tail, with distinct rows.
                         let mut weights = row.repeat(17);

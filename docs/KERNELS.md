@@ -5,10 +5,12 @@
 [Roadmap](../README.md#roadmap)
 
 **[CPU GGUF prefill][cpu-batch].** Projection tiles hold up to 32 prompt
-tokens. On AVX2/FMA/F16C, [eight tokens share Q4_K/Q5_K blocks][cpu-k8]
-and use contiguous activation scales and sums for the tiled epilogue.
-Direct dense projections pair tokens in [16-byte Q8_K stripes][cpu-paired-stripes]
-for Q4_K/Q5_K and [8-byte stripes][cpu-panels] for eight-token Q6_K.
+tokens. On AVX2/FMA/F16C, [16 tokens share each Q4_K/Q5_K weight
+block][cpu-k16] in direct dense projections. Two eight-token groups
+reuse the same codes and scales. Each group uses its own [activation
+scales and sums][cpu-k8]. Eight-token tails use
+[paired Q8_K stripes][cpu-paired-stripes].
+Direct Q6_K shares weights across [eight tokens][cpu-panels].
 Windowed projections reuse the original pack. The [four-token path][cpu-mm]
 handles narrower groups, windowed Q6_K and Q4_0/Q4_1/Q5_0/Q5_1/Q8_0.
 [Float projections][cpu-float] share aligned F32/F16/BF16 weight loads
@@ -133,13 +135,13 @@ partners. Q4_K_M is a file mix, not a dot type.
 | [Packed integer dots + sibling activation reuse][rows] | ◕ | — | — | — |
 | [Split GGUF][cpu-input] · reuse input packs across tiles and siblings | — | — | — | ◑† |
 | [SIMD packed dots][simd] · no expanded weight cache | — | — | — | ◕ |
-| [AVX2 · Q8 activation packing, signed Q8 dots and K-block scale shuffles][cpu-mv] | — | — | — | ◑ |
+| [AVX2 · Q8 activation packing, signed Q8 dots and K-block scales][cpu-mv] | — | — | — | ◑ |
 | [GGUF · weight stripes across prompt rows and AVX2 activation maxima][cpu-stripes] | — | — | — | ◕ |
 | [GGML · 13 K/IQ types, integer block reduction from eight inputs][dots-q4] | — | — | — | ◑ |
 | [GGML · dense and routed F32, F16 and BF16 reductions][dots-q4] | — | — | — | ◑† |
 | Independent input rows per projection | ◑ | ◑ | — | [◑][cpu-batch] |
 | [Split GGUF][cpu-batch] · share authenticated windows across [prompt rows][prompt-q4] | — | — | — | ◑† |
-| Tiled GGUF matrix multiplication | [◕ · 16/8 tokens][matrix] | — | — | [◕ · 8/4 tokens][cpu-k8] |
+| Tiled GGUF matrix multiplication | [◕ · 16/8 tokens][matrix] | — | — | [◕ · 16/8/4 tokens][cpu-k16] |
 
 Native HIP dot4 covers **16** formats: Q5_0, Q5_1, Q8_0, Q4_K, Q5_K,
 Q6_K, TQ1_0, TQ2_0 and the [seven IQ1/2/3 variants plus MXFP4][grids].
@@ -290,7 +292,8 @@ large prefill gaps against llama.cpp HIP on quantized Qwen3.5.
 | [CUDA BF16][warploads] · 0.8B, 1,022+3 | 300.55 → 296.53 ms | Time to first token, warp loads |
 | [CPU UD-Q4_K_XL][dispatch-q4] · Qwen4-35B-A3B, 2,083 inputs | 446.1–448.4 → 263.8–264.6 s | Cross-tile expert dispatch, session setup to first readout. Full-request time down about 38% in both orders; feedback slightly slower |
 | [CPU UD-Q4_K_XL][retained-q4] · Qwen4-35B-A3B, 27 inputs through stop | 4.6–12.5% less time | Standalone opt-in readout, exact logits; 12% fewer logical feedback reads, +443 MB reserved, higher physical reads |
-| [CPU Q4_K_M][cpu-panels] · 0.8B, 1,024 / 2,053 inputs | 7.5% / 6.0% less time | Attention panels, validation and Q6_K stripes vs paired affine stripes. Four-core mean still 11% longer than Haswell-only llama.cpp |
+| [CPU Q4_K_M][cpu-k16] · 0.8B, 1,024 / 2,053 inputs | 7.4% / 10.2% less time | Sixteen-token affine K, blocked stores, activation packing and GDN validation vs `139f9aca`. Mean direct prefill, four orders on four cores |
+| [CPU Q4_K_M][cpu-panels] · 0.8B, 1,024 / 2,053 inputs | 7.5% / 6.0% less time | Attention panels, validation and Q6_K stripes vs paired affine stripes |
 | [CPU Q4_K_M][cpu-affine-stripes] · 0.8B, 1,024 / 2,053 inputs | 19.5% / 8.3% less time | Striped affine K and parallel convolution vs widened spans on four cores |
 | [CPU Q4_K_M][cpu-spans] · 0.8B, 1,024 / 2,053 inputs | 30.3% / 40.5% less time | Widened layer spans and parallel heads/queries. Mean direct prefill, two orders on four cores |
 | [CPU Q4_K_M][cpu] · 0.8B | 263.41 → 85.25 ms | Median short forward, SIMD |
@@ -374,6 +377,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-medium]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#tuned-cpu-comparison
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-state-passes--18-dec
 [cpu-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads
+[cpu-k16]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-sixteen-token-affine-k--20-dec
 [cpu-panels]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-panels-and-q6_k-stripes--20-dec
 [cpu-paired-stripes]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-paired-stripes-and-parallel-rows--20-dec
 [cpu-affine-stripes]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-striped-affine-k-and-causal-convolution--20-dec
