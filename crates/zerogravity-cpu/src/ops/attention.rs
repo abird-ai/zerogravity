@@ -367,25 +367,41 @@ impl super::GgmlBatch {
         region.compute_retained(values, |r| self.value_dispatch(r, None))
     }
 
-    /// One score plane plus the larger of the temporary stripe views
-    /// and one softmax head per reader. Round down for balanced splits.
-    pub fn attention_batch_rows(heads: usize, tokens: usize, limit: usize, bytes: usize) -> usize {
-        if heads == 0 || tokens == 0 {
-            return 0;
+    /// Balanced causal batches. QK stripe views die before softmax, which
+    /// shares one head of scratch per pair. Budget both against the longest
+    /// prefix. None means even one pair cannot run as a batch.
+    pub fn attention_batches(
+        heads: usize,
+        tokens: usize,
+        rows: usize,
+        limit: usize,
+        bytes: usize,
+    ) -> Option<impl Iterator<Item = usize>> {
+        if heads == 0 || tokens == 0 || rows < 2 {
+            return None;
         }
-        let scores = tokens.saturating_mul(size_of::<f32>());
+        let head = tokens.checked_mul(size_of::<f32>())?;
+        let columns = heads.checked_mul(2)?;
         let views = tokens
             .div_ceil(KEY_STRIPE)
-            .saturating_mul(heads)
-            .saturating_mul(size_of::<Column>() + size_of::<Vec<Column>>());
-        let row = scores
-            .saturating_mul(heads)
-            .saturating_add(views.max(scores));
-        if row == usize::MAX {
-            return 0;
+            .checked_mul(columns)?
+            .checked_mul(size_of::<Column>() + size_of::<Vec<Column>>())?;
+        let pair = head.checked_mul(columns)?.checked_add(views.max(head))?;
+        let capacity = (bytes / pair).min(limit / 2);
+        if capacity == 0 {
+            return None;
         }
-        let rows = (bytes / row).min(limit);
-        rows.checked_ilog2().map_or(0, |k| 1 << k)
+
+        // Spread whole pairs over the fewest batches. Only the final
+        // batch can have a single reader without a partner.
+        let pairs = rows.div_ceil(2);
+        let batches = pairs.div_ceil(capacity);
+        let small = pairs / batches;
+        let extra = pairs % batches;
+        Some((0..batches).map(move |i| {
+            let missing = i + 1 == batches && !rows.is_multiple_of(2);
+            2 * (small + usize::from(i < extra)) - usize::from(missing)
+        }))
     }
 
     /// Dense causal attention over a shared immutable history. The caller
@@ -896,16 +912,27 @@ mod tests {
     }
 
     #[test]
-    fn dense_score_budget_includes_stripe_views_and_softmax_scratch() {
+    fn dense_batches_balance_pairs_within_the_score_budget() {
         use crate::ops::GgmlBatch;
+        let batches = |tokens, rows, limit, bytes| {
+            GgmlBatch::attention_batches(8, tokens, rows, limit, bytes)
+                .map(|sizes| sizes.collect::<Vec<_>>())
+        };
         let bytes = 4 * 1024 * 1024;
-        assert_eq!(GgmlBatch::attention_batch_rows(8, 6144, 128, bytes), 16);
-        assert_eq!(GgmlBatch::attention_batch_rows(8, 8192, 128, bytes), 8);
-        assert_eq!(GgmlBatch::attention_batch_rows(8, 1, 128, 32), 0);
         assert_eq!(
-            GgmlBatch::attention_batch_rows(8, usize::MAX, 128, usize::MAX),
-            0
+            batches(8192, 128, 32, bytes).unwrap(),
+            [14, 14, 14, 14, 12, 12, 12, 12, 12, 12]
         );
+        assert_eq!(batches(6144, 20, 32, bytes).unwrap(), [20]);
+        assert_eq!(batches(16384, 11, 32, bytes).unwrap(), [6, 5]);
+        assert_eq!(batches(8192, 11, 5, bytes).unwrap(), [4, 4, 3]);
+
+        // Stripe views dominate at one key, softmax dominates at 8K.
+        let views = 16 * (size_of::<Column>() + size_of::<Vec<Column>>());
+        assert!(batches(1, 2, 2, 16 * 4 + views - 1).is_none());
+        assert_eq!(batches(1, 2, 2, 16 * 4 + views).unwrap(), [2]);
+        assert!(batches(8192, 2, 2, 17 * 8192 * 4 - 1).is_none());
+        assert!(batches(usize::MAX, 128, 32, usize::MAX).is_none());
     }
 
     #[test]

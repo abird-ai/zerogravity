@@ -6,8 +6,9 @@ foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/mod
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 Earlier [L5 Q4_K_M prefill](#qwen35-cpu-gguf) beat Haswell-only llama.cpp
-at 1K/2K/8K on cached Unsloth Qwen3.5 0.8B. With paired softmax and
-value work, Q8_0 beat Haswell-only twice at 2K and split 1K and 8K.
+at 1K/2K/8K on cached Unsloth Qwen3.5 0.8B. With balanced readers,
+Q8_0 lost both 1K orders to Haswell-only, won both 2K and split 8K
+and Long. Only the longer inputs changed schedule.
 No new Q4_K_M comparison against llama.cpp.
 [Private FP8](#dynamic-fp8-cpu)
 now borrows KV for single-token attention. Full-model 8K parity
@@ -239,6 +240,12 @@ the old checkpoint narratives here.
   pairs of width 256. At 8K, Q8_0 took 41.90 / 45.09 s vs Haswell-only
   43.94 / 43.64. No repeatable 8K lead. Q4_K_M used less CPU time
   at 8K but lost 1.1% wall time against prior Rust across both orders.
+- [Dense CPU reader sizing](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#dense-cpu-reader-sizing--20-dec):
+  balance pairs, up to 14 readers at 8K and six at 16K in 4 MiB.
+  At 8K / Long, mean Q8_0 prefill took 43.99 / 115.47 s vs 45.56 /
+  118.21 s for Haswell-only. Both comparisons split. From 8K to
+  Long, dot work grows 4× but staged key rows grow 7.86× because
+  fewer readers fit.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -844,12 +851,14 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Test whether dense attention can use more readers within the same
-> 4 MiB score budget. Price stripe views and actual per-pair scratch;
-> compare balanced even groups with the current power-of-two split.
+> Test shared dense attention by KV group when the full score plane
+> limits readers. Can one complete group at a time reduce repeated
+> key copies without losing PV parallelism? Keep retained-prefix
+> validation, ordered appends and the same 4 MiB score budget.
 > Use cached Unsloth Qwen3.5 0.8B Q8_0, four cores, 1K/2K/8K controls
 > and the original 16,389-ID Long prompt as the 165 s run cap permits.
 > Compare to prior Rust and Haswell-only llama.cpp in both orders.
+> Check perf throttling before comparing sampled cycle totals.
 > Keep source bytes, reductions, mask lanes, state, cancellation and
 > retry exact. No deeper PV panels or 4×2 Q8 selector. Sign locally.
 > No new weights, GPU, route changes, pushes, deploys, privilege changes

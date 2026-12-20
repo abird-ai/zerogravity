@@ -164,13 +164,17 @@ recurrence and device holds remain in force.
   blocks. At 2K Q8_0 took 3.5% less time than Haswell-only. Split
   1K and 8K. Q4_K_M 8K lost 1.1% wall time vs prior Rust despite
   lower CPU time. Preserve causal tails and the 4 MiB score budget.
-- [ ] **Dense CPU reader sizing.** Test balanced even groups instead of
-  rounding down to a power of two. At eight heads × 8,192 keys, 14
-  readers plus seven softmax heads need 3.72 MiB vs the current eight
-  readers. Including stripe views, the modeled batch count per full
-  attention layer falls from 464 to 362 at 8K (128-ID publications);
-  not a speed result. Compare 8K and the original Long prompt as the
-  165 s cap permits, with 1K/2K controls.
+- [x] [Dense CPU reader sizing](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#dense-cpu-reader-sizing--20-dec).
+  Balance pairs within the existing 4 MiB. Keep causal order and the
+  projection cap. Up to 14 readers at 8K, six at 16K. Long Q8_0
+  prefill took 2.8% less time vs prior Rust, faster in both orders.
+  Against Haswell-only, 8K and Long split. No consistent lead.
+- [ ] **Dense CPU scores by KV group.** When the score plane limits
+  readers, test one KV head's complete sibling group at a time.
+  At eight heads in two groups this could fit 28 readers at 8K and
+  14 at 16K without increasing the budget. Check extra scheduling,
+  PV occupancy and cancellation; keep exact whole-slab validation
+  and no repacking. Compare with balanced pairs and Haswell-only.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

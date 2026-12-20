@@ -1502,33 +1502,32 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_
         let batch = math.batch;
         let end = self.position + self.tokens.len();
         // Reserve the other half of row scratch for intermediates and metadata.
-        let readers = GgmlBatch::attention_batch_rows(
+        let batches = GgmlBatch::attention_batches(
             model.geometry.num_attention_heads as usize,
             end,
+            self.tokens.len(),
             self.projection_rows,
             QwenDenseCpu::SCRATCH_BYTES / 8,
         );
-        if readers < 2
-            || self.tokens.len() < 8
-            || batch != GgmlBatch::Tiled
-            || math.region_kernel.is_some()
-        {
+        let Some(batches) = batches.filter(|_| {
+            self.tokens.len() >= 8 && batch == GgmlBatch::Tiled && math.region_kernel.is_none()
+        }) else {
             return self.map(|r, input| {
                 let x = attention_input(model, math, i, row(r), input)?;
                 attention_output(math, i, &x)
             });
-        }
+        };
         let engine = math.engine()?;
         let mut result = Vec::with_capacity(self.tokens.len());
-        for tile in self.tokens.chunks(readers) {
+        for count in batches {
             QwenDenseCpu::check_cancelled(self.cancelled)?;
-            let mut inputs = Vec::with_capacity(tile.len());
+            let mut inputs = Vec::with_capacity(count);
             // Append in token order. Each worker can read only its own causal prefix.
-            for r in result.len()..result.len() + tile.len() {
+            for r in result.len()..result.len() + count {
                 inputs.push(attention_input(model, math, i, row(r), self.input(r))?);
             }
             let domain = KvDomain(i);
-            let kv = math.kv(domain, self.position + result.len() + tile.len())?;
+            let kv = math.kv(domain, self.position + result.len() + count)?;
             let operation = super::layer_tensor(i, "attn_qk");
             let regions = inputs
                 .iter()
