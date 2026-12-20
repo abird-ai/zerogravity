@@ -174,11 +174,18 @@ recurrence and device holds remain in force.
   Q8_0 beat Haswell-only through 8K in both orders. Long split under
   contention; no consistent wall-time gain over prior Rust. Q4_K_M
   used 1.1–1.2% fewer user cycles at 8K, mean wall time flat.
-- [ ] **Share dense CPU value panels across pairs.** At Long, grouped
-  PV accounted for 20.9% of sampled cycles vs 14.7% for QK. Test
-  independent channel strips so several pairs can share a 64-token
-  panel without increasing accumulator storage. Preserve mask lanes,
-  order and cancellation. Check parallelism and end-to-end prefill.
+- [x] [CPU value panels and scaling](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-value-panels-and-scaling--20-dec).
+  Share a 64-token panel across four readers in two channel strips.
+  Q8_0 split 8K vs Haswell-only and lost Long by 11.4% and 2.0%.
+  Both lengths split vs prior Rust under varying load. Exact logits
+  and state; no established Long speedup.
+- [ ] **Close the CPU prefill scaling gap.** Measure idle time at
+  worker joins. Test full waves of reader pairs within the same pass
+  and scratch limits. Separately test a bounded V pack for register
+  dots along tokens as in GGML, including pack cost. Keep eight-lane
+  order, mask, state and cancellation exact. Recheck pairs vs strips
+  on a quiet host. Compare absolute and above-linear 8K → Long time
+  against prior Rust and Haswell-only in both orders.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

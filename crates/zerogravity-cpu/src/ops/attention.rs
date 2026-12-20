@@ -456,46 +456,77 @@ impl super::GgmlBatch {
             "invalid attention KV tile",
         )?;
         let width = rows.iter().map(|q| q.keys.len()).max().unwrap_or(0);
+        // A single KV group leaves no group axis to split across workers.
+        // Trade half the channel width for twice as many causal readers.
+        let readers = if matches!(self, Self::Matrix | Self::Tiled)
+            && kv_tile == 1
+            && r.query_heads / r.kv_heads == 4
+            && r.head_width == 256
+            && width >= 512
+            && cfg!(target_arch = "x86_64")
+        {
+            4
+        } else {
+            2
+        };
         let mut out = vec![Vec::new(); rows.len()];
         for first_kv in (0..r.kv_heads).step_by(kv_tile) {
             let mut weights = qk_rows(rows, first_kv, kv_tile)?;
             let window = (kv_tile != r.kv_heads).then_some((first_kv, r.kv_heads));
             // Consume the score plane before staging the next group.
             (
-                rows.par_chunks(2),
-                weights.par_chunks_mut(2),
-                out.par_chunks_mut(2),
+                rows.par_chunks(readers),
+                weights.par_chunks_mut(readers),
+                out.par_chunks_mut(readers),
             )
                 .into_par_iter()
                 .try_for_each_init(
                     || Vec::with_capacity(width),
                     |exp, (queries, dots, dst)| -> Result<()> {
-                        let mut pair = queries.iter().zip(dots).map(|(&q, scores)| {
+                        let mut regions = queries.iter().zip(dots).map(|(&q, scores)| {
                             normalize_for_value(q, scores, values, pad_to, kv_tile, exp)
                         });
-                        let first = pair.next().unwrap()?;
-                        let mut append = |i: usize, part: Vec<f32>| {
+                        let mut outputs = dst.iter_mut();
+                        let mut append = |part: Vec<f32>| {
+                            let dst = outputs.next().unwrap();
                             if window.is_none() {
-                                dst[i] = part;
+                                *dst = part;
                             } else {
                                 if first_kv == 0 {
-                                    dst[i].reserve_exact(r.query.len());
+                                    dst.reserve_exact(r.query.len());
                                 }
-                                dst[i].extend_from_slice(&part);
+                                dst.extend_from_slice(&part);
                             }
                         };
-                        if let Some(second) = pair.next() {
-                            let [a, b] = self.value_pair([first, second?], values, window)?;
-                            append(0, a);
-                            append(1, b);
-                        } else {
-                            let [a] = AttentionValueRegion::compute_retained_window(
-                                [first],
+                        #[cfg(target_arch = "x86_64")]
+                        if regions.len() == 4 {
+                            let [a, b, c, d] = std::array::from_fn(|_| regions.next().unwrap());
+                            let parts = AttentionValueRegion::compute_retained_window(
+                                [a?, b?, c?, d?],
                                 values,
                                 window,
-                                |[a]| [self.value_dispatch(a, None, first_kv)],
+                                |rows| {
+                                    shared_channels(rows, first_kv).unwrap_or_else(|| {
+                                        rows.map(|r| self.value_dispatch(r, None, first_kv))
+                                    })
+                                },
                             )?;
-                            append(0, a);
+                            parts.into_iter().for_each(append);
+                            return Ok(());
+                        }
+                        while let Some(first) = regions.next() {
+                            if let Some(second) = regions.next() {
+                                let pair = self.value_pair([first?, second?], values, window)?;
+                                pair.into_iter().for_each(&mut append);
+                            } else {
+                                let [a] = AttentionValueRegion::compute_retained_window(
+                                    [first?],
+                                    values,
+                                    window,
+                                    |[a]| [self.value_dispatch(a, None, first_kv)],
+                                )?;
+                                append(a);
+                            }
                         }
                         Ok(())
                     },
@@ -665,6 +696,36 @@ fn values_grouped_avx2<const HEADS: usize>(
     out
 }
 
+// Four adjacent queries, four siblings each. Each half owns 16 × 8 × 128
+// accumulators, the same 64 KiB as two queries over all 256 channels.
+#[cfg(target_arch = "x86_64")]
+fn shared_channels(rows: [AttentionValueRegion<'_>; 4], first_kv: usize) -> Option<[Vec<f32>; 4]> {
+    let last = rows[3];
+    if !rows.iter().enumerate().all(|(i, r)| {
+        r.values.len() == rows[0].values.len() + i && r.padded_tokens == last.padded_tokens
+    }) {
+        return None;
+    }
+    let weights = group_weights::<4, 16>(rows, 0);
+    let half = |c| {
+        if !source_f32::avx2_available() {
+            return None;
+        }
+        // SAFETY: checked AVX2, FMA and FP controls on this worker.
+        Some(unsafe { dense_tile::<16, 128>(last, weights, first_kv * last.head_width + c) })
+    };
+    let (lo, hi) = rayon::join(|| half(0), || half(128));
+    let (lo, hi) = (lo?, hi?);
+    Some(std::array::from_fn(|i| {
+        let mut out = Vec::with_capacity(4 * last.head_width);
+        for h in i * 4..i * 4 + 4 {
+            out.extend_from_slice(&lo[h]);
+            out.extend_from_slice(&hi[h]);
+        }
+        out
+    }))
+}
+
 // Split independent KV groups too: pairing readers need not halve concurrency.
 #[cfg(target_arch = "x86_64")]
 fn paired_groups<const HEADS: usize>(
@@ -721,12 +782,7 @@ fn grouped_tiles<const ROWS: usize, const HEADS: usize, const C: usize>(
     let r = rows[ROWS - 1];
     let width = r.head_width;
     let group = r.query_heads / r.kv_heads;
-    let weights = std::array::from_fn(|j| {
-        let row = rows[j / siblings];
-        let n = row.values.len();
-        let start = (h + j % siblings) * n;
-        &row.probabilities[start..start + n]
-    });
+    let weights = group_weights::<ROWS, HEADS>(rows, h);
     for c in (0..width).step_by(C) {
         let tiles = dense_tile::<HEADS, C>(r, weights, (first_kv + h / group) * width + c);
         for (j, tile) in tiles.iter().enumerate() {
@@ -734,6 +790,20 @@ fn grouped_tiles<const ROWS: usize, const HEADS: usize, const C: usize>(
             outputs[j / siblings][start..start + C].copy_from_slice(tile);
         }
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn group_weights<'a, const ROWS: usize, const HEADS: usize>(
+    rows: [AttentionValueRegion<'a, impl AsRef<[f32]>>; ROWS],
+    h: usize,
+) -> [&'a [f32]; HEADS] {
+    let siblings = HEADS / ROWS;
+    std::array::from_fn(|j| {
+        let row = rows[j / siblings];
+        let n = row.values.len();
+        let start = (h + j % siblings) * n;
+        &row.probabilities[start..start + n]
+    })
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -781,7 +851,7 @@ fn dense_tile<const HEADS: usize, const C: usize>(
         let w = probabilities.map(|h| &h.as_chunks::<PANEL>().0[p]);
         for lane in 0..8 {
             // Fetch the next strided lane while this one still fits in L1.
-            if C == 256 && lane + 1 < 8 {
+            if C >= 128 && lane + 1 < 8 {
                 use std::arch::x86_64::*;
                 for t in (lane + 1..PANEL).step_by(8) {
                     for block in x[t].as_chunks::<16>().0 {
@@ -790,8 +860,8 @@ fn dense_tile<const HEADS: usize, const C: usize>(
                 }
             }
             let mut lane_sums = sums.each_mut().map(|h| &mut h[lane]);
-            if HEADS == 8 {
-                // Two queries share the panel, but not the register bank.
+            if HEADS >= 8 {
+                // Queries share the panel, not the register bank.
                 for (hs, ps) in lane_sums
                     .as_chunks_mut::<4>()
                     .0
@@ -893,7 +963,7 @@ fn finish_tile<const C: usize, const LANES: usize, const HEADS: usize>(
 ) -> [[f32; C]; HEADS] {
     let common = probabilities[0].len();
     for (sum, weights) in sums.iter_mut().zip(probabilities) {
-        // Only the later query sees the new slab.
+        // Each later query sees only its own remaining suffix.
         for (p, &weight) in weights.iter().enumerate().skip(common) {
             let row = &r.values[p].as_ref()[start..start + C];
             for (s, x) in sum[p % LANES].iter_mut().zip(row) {
@@ -1026,7 +1096,7 @@ mod tests {
     fn check_dense_batch(width: usize) {
         use crate::ops::GgmlBatch;
         let mut rows = KvSlabs::default();
-        for t in 0..515 {
+        for t in 0..577 {
             let row: Vec<_> = (0..2 * width)
                 .map(|i| ((t * 7 + i * 13) % 47) as f32 / 23. - 1.)
                 .collect();
@@ -1037,9 +1107,9 @@ mod tests {
             .take(6)
             .flat_map(|x| x.iter().copied())
             .collect();
-        // A paired prefix, a pair crossing a padding boundary and a short
-        // odd tail. Later stripes exclude the short reader entirely.
-        let regions = [514, 515, 512, 513, 255].map(|n| AttentionQkRegion {
+        // Four readers straddle a panel, then a pair crosses a padding
+        // boundary. Later stripes exclude the short reader entirely.
+        let regions = [574, 575, 576, 577, 512, 513, 255].map(|n| AttentionQkRegion {
             source_identity: SourceIdentity::unbound(),
             operation: "dense attention",
             keys: &rows[..n],

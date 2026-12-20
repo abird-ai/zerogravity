@@ -45,9 +45,11 @@ This lets more readers share each key block without splitting any
 query’s normalization or changing the retained KV layout.
 [Softmax][cpu-causal] reuses the dots for scores and probabilities.
 One task normalizes adjacent queries and dispatches their shared
-[64-token value panels][cpu-panels] without waiting for other pairs.
-Workers can split pairs and KV groups within a pass. Each lane keeps
-its FMA order.
+[64-token value panels][cpu-panels] without waiting for other readers.
+When a pass has one KV head and four 256-wide siblings, AVX2 can
+[share panels across four readers][cpu-pv-scaling]. Split the channel
+axis in half to keep the same accumulator size per worker. Each
+reader keeps its own causal suffix and each lane keeps its FMA order.
 Selection depends on geometry, scratch and arithmetic, not weight encoding.
 Qwen3.5 and Qwen4 both validate immutable KV rows on append. Qwen4’s
 indexer selects rows; the model keeps absolute mask lanes for GGML.
@@ -374,6 +376,14 @@ Qwen4's first readout excludes source authentication, while the full
 request includes it. The [cross-engine results][baseline] still show
 large prefill gaps against llama.cpp HIP on quantized Qwen3.5.
 
+**[CPU prefill scaling][cpu-pv-scaling].** Compare the same IDs on the
+same cores against both prior Rust and llama.cpp, in both orders. Check
+absolute time at each length and how much time grows beyond linear:
+`T(long) − T(short) × long_IDs / short_IDs`. A kernel can win at 8K
+and still lose ground at 16K. Compare process CPU time and wall time
+separately. Check worker occupancy, competing work and actual upstream
+layout before attributing a change to arithmetic. Keep losses visible.
+
 | Compared scope | Before → after | What changed |
 |---|---:|---|
 | [ROCm Q4_K_M][hashes] · 0.8B, 2,042+128 | 10.59 → 8.95 s | Compile-time HIP source hashes, diagnostic capacity |
@@ -395,6 +405,7 @@ large prefill gaps against llama.cpp HIP on quantized Qwen3.5.
 | [CUDA BF16][warploads] · 0.8B, 1,022+3 | 300.55 → 296.53 ms | Time to first token, warp loads |
 | [CPU UD-Q4_K_XL][dispatch-q4] · Qwen4-35B-A3B, 2,083 inputs | 446.1–448.4 → 263.8–264.6 s | Cross-tile expert dispatch, session setup to first readout. Full-request time down about 38% in both orders; feedback slightly slower |
 | [CPU UD-Q4_K_XL][retained-q4] · Qwen4-35B-A3B, 27 inputs through stop | 4.6–12.5% less time | Standalone opt-in readout, exact logits; 12% fewer logical feedback reads, +443 MB reserved, higher physical reads |
+| [CPU Q8_0][cpu-pv-scaling] · 0.8B, 8,192 / 16,389 inputs | 50.03 / 120.87 s, then 51.65 / 127.87 s | Four readers per value panel. Split vs prior Rust at both lengths under varying load. Against Haswell-only, split 8K and lost Long by 11.4% and 2.0% |
 | [CPU Q8_0][cpu-kv-groups] · 0.8B, 8,192 / 16,389 inputs | 41.58 / 109.49 s, then 42.41 / 156.87 s | Direct prefill on four cores. Faster than Haswell-only in both 8K runs. Long split under varying load. No repeatable wall-time win over balanced pairs alone |
 | [CPU Q8_0][cpu-locality] · 0.8B, 1,024 / 2,053 / 8,192 inputs | 4.27 / 8.71 / 43.50 s | Mean direct prefill on four cores. Paired softmax and PV, aligned keys and sums. Against Haswell-only: split 1K and 8K, 3.5% less time at 2K (both orders faster) |
 | [CPU Q8_0][cpu-workers] · 0.8B, 1,024 / 2,053 / 8,192 inputs | 60–72% fewer voluntary switches | Overlap direct tiles and run recurrent heads through the layer span. Faster than prior Rust in both 1K and 2K orders; slower at 8K under varying load. Haswell-only won both 8K runs |
@@ -488,6 +499,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-state-passes--18-dec
 [cpu-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads
 [cpu-pack]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q8_0-tiles-and-activation-packing--20-dec
+[cpu-pv-scaling]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-value-panels-and-scaling--20-dec
 [cpu-kv-groups]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#dense-cpu-kv-groups--20-dec
 [cpu-readers]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#dense-cpu-reader-sizing--20-dec
 [cpu-locality]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-locality--20-dec

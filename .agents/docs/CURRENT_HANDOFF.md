@@ -6,9 +6,9 @@ foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/mod
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 Earlier [L5 Q4_K_M prefill](#qwen35-cpu-gguf) beat Haswell-only llama.cpp
-at 1K/2K/8K on cached Unsloth Qwen3.5 0.8B. With KV head windows,
-Q8_0 beat Haswell-only in both orders through 8K and split Long.
-Only 8K and Long changed schedule. Both split against prior Rust.
+at 1K/2K/8K on cached Unsloth Qwen3.5 0.8B. With four readers per
+value panel, Q8_0 split 8K and lost both Long runs to Haswell-only.
+Both lengths split against prior Rust. No established scaling win.
 No new Q4_K_M comparison against llama.cpp.
 [Private FP8](#dynamic-fp8-cpu)
 now borrows KV for single-token attention. Full-model 8K parity
@@ -252,6 +252,12 @@ the old checkpoint narratives here.
   41.99 vs 43.73 s for Haswell-only at 8K. Long took 109.49 vs
   111.45 s, then 156.87 vs 116.38 s with heavy contention. No
   consistent Long lead. Grouped PV cost more than QK at both sizes.
+- [CPU value panels and scaling](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-value-panels-and-scaling--20-dec):
+  share panels across four readers with two 128-channel strips.
+  At Long, Q8_0 took 120.87 / 127.87 s vs Haswell-only 108.46 /
+  125.43 s. Only 3.43 / 3.45 cores occupied vs 3.99 / 3.98.
+  Competing builds affected both orders. GGML can use token-axis
+  FP32 register tiles for V; our contiguous axis is channels.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -857,10 +863,11 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Target grouped PV, the larger dense attention cost at Long.
-> Test sharing the existing 64-token panel across adjacent reader
-> pairs by splitting channels. Bound the accumulator storage and
-> preserve each reader’s causal tail and the 4 MiB score budget.
+> Measure worker wait at QK and value joins before changing tile sizes.
+> Test distributing reader pairs in full worker waves within the
+> same passes and 4 MiB. Compare wall and CPU growth above linear.
+> For value arithmetic, investigate packing a bounded V block once
+> for token-axis register tiles, not a second retained KV cache.
 > Use cached Unsloth Qwen3.5 0.8B Q8_0, four cores, 1K/2K/8K controls
 > and the original 16,389-ID Long prompt as the 165 s run cap permits.
 > Compare to prior Rust and Haswell-only llama.cpp in both orders.

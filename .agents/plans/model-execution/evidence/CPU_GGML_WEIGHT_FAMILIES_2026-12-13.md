@@ -726,6 +726,150 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU value panels and scaling — 20 Dec
+
+L5, cached Unsloth Qwen3.5 0.8B Q8_0. A = `9b38d21b`, B = four
+readers, H = llama.cpp 1.1.1 Haswell-only, ordinary attention.
+[Same IDs, F32 KV, four physical cores and 165 s cap](#dense-cpu-reader-sizing--20-dec).
+Fresh sessions through terminal logits. No setup, decode or audit
+in the timed interval. All engines used the same IDs at each length.
+Through 8K these are raw prefixes; Long is a formatted 16,389-ID
+request, not a continuation. The 1K/2K controls skip the new kernel.
+
+**Why the lead can shrink.** In the quieter first A/H comparison,
+A led by 2.71 s at 8K but only 1.65 s at Long. For each clock,
+subtract the 8K result × 16,389/8,192 from Long:
+
+| Seconds above linear growth | A | H |
+|---|---:|---:|
+| Wall | 26.42 | 22.64 |
+| Process CPU | 90.29 | 89.80 |
+| CPU / 4 | 22.57 | 22.45 |
+| Wall − CPU / 4 | 3.85 | 0.19 |
+
+- The last row accounts for 3.66 s of the 3.78 s difference. A’s
+  occupancy fell from 3.75 to 3.67 cores; H held 3.99–4.00. This
+  includes serial work, joins and descheduling, not just one cause.
+  At Long, A left 35.6 core-seconds unoccupied with only 4.2
+  thread-seconds of recorded runnable delay. That measured delay
+  alone cannot explain the gap. Process CPU also includes spinning:
+  H’s OpenMP barrier accounted for about 6% / 2% of its 8K / Long
+  samples.
+- GGML `build_attn_mha` permutes queries. The ordinary KQ path sees
+  strided queries, but V has contiguous token runs per channel and
+  softmax produces a contiguous right operand. The Haswell profile
+  includes llamafile's FP32 4×3 register tile. It reduces tokens in
+  eight lanes. Rust's immutable V rows are contiguous **across channels**.
+  Copying that kernel would require a different V layout or packing.
+- vLLM CPU `35e920d` shares a channel vector across rows in
+  `TileGemm161`, with different accumulation and online softmax.
+  Reuse the independent channel axis, not a different summation tree.
+  No vLLM timing here.
+
+First order, approximate shares of sampled user CPU time in prefill.
+Linux throttled every recording. Use these as clues, not isolated
+operator timings. GGML symbols can include other operations.
+
+| Engine | QK or `ggml_vec_dot_f32`, 8K → Long | Grouped PV or FP32 tinyBLAS, 8K → Long |
+|---|---:|---:|
+| A | 8.6% → 14.5% | 10.9% → 21.2% |
+| B | 8.5% → 15.7% | 9.2% → 18.9% |
+| H | 16.0% → 26.6% | 6.2% → 10.4% |
+
+The two costs move in opposite directions relative to H. Multiplying
+the Long shares by process CPU time gives roughly 83 vs 45 CPU seconds
+for A vs H on values, but 57 vs 115 on keys. The value gap alone is
+not evidence that the whole attention path is behind. Keep shared key
+loads; investigate value layout separately from worker utilization.
+Long PV sample shares across the four busiest threads ranged from
+24.2–25.9% for A and 23.7–27.7% for B. This does not measure stalls
+at individual joins.
+
+**[Channel strips](../../../../crates/zerogravity-cpu/src/ops/attention.rs).**
+In a single KV group of four 256-wide siblings, share each 64-token
+panel across four adjacent readers. Two independent 128-channel
+strips each keep 16 × 8 × 128 FP32 accumulators (64 KiB, unchanged).
+Preserve the four-head register banks and eight-lane FMA tree. Each
+reader finishes only its own causal suffix and masked padding.
+No additional score plane or retained transpose.
+
+Per fully queried layer and KV head, count complete shared panels
+after 512 IDs in units of 256 channels. Two half-width visits count
+as one. Through 8K: 259,200 → 159,384. Through 16,384:
+1,043,584 → 568,676. This removes 38.5% / 45.5% of scheduled panel
+coverage, not that fraction of FMAs, L1 loads or measured DRAM traffic.
+
+**Direct prefill, seconds.** AHB sampled, BHA unsampled. Queue =
+aggregate runnable thread-seconds; it overlaps work. Competing
+builds changed load between and within runs.
+
+| IDs | Order | A | B | H | Queue A → B |
+|---:|:---|---:|---:|---:|---:|
+| 1,024 | AHB | 4.187 | 5.361 | 4.311 | 0.213 → 3.591 |
+| 1,024 | BHA | 5.369 | 4.670 | 5.321 | 1.253 → 1.101 |
+| 2,053 | AHB | 8.285 | 10.259 | 8.861 | 0.230 → 4.637 |
+| 2,053 | BHA | 10.794 | 10.219 | 11.193 | 3.339 → 2.661 |
+| 8,192 | AHB | 40.184 | 50.029 | 42.898 | 1.763 → 13.399 |
+| 8,192 | BHA | 53.337 | 51.649 | 54.758 | 20.017 → 20.248 |
+| 16,389 | AHB | 106.814 | 120.870 | 108.462 | 4.196 → 32.138 |
+| 16,389 | BHA | 158.345 | 127.872 | 125.426 | 52.933 → 33.241 |
+
+- At 8K, BHA had similar queue delay for A and B. B used 174.52 vs
+  180.40 process CPU seconds, finishing 3.2% sooner than A and 5.7%
+  sooner than H. AHB reversed both results. Even 1K/2K flipped.
+- Long: B lost to H by 11.4% and 2.0%. Against A, B lost 13.2%
+  then won 19.2%, each time favoring the run with less queue
+  delay. B occupied 3.43 / 3.45 cores vs 3.99 / 3.98 for H.
+  Whole-process retired user instructions including setup, audit and
+  first decode changed by less than 0.02% vs A in either order.
+- An additional unsampled B immediately after the last A took
+  131.535 s (449.91 CPU seconds, 38.782 queued). Exact vectors
+  and states again, but still no low-contention Long pair.
+- B vs H wall seconds above linear: 20.78 vs 22.64, then 24.54
+  vs 15.88. In BHA, CPU / 4 accounted for 7.11 s of the 8.67 s
+  difference, unlike the quieter A/H control. Neither a stable
+  scaling lead nor a single cause follows from these runs.
+- Both orders, all lengths: H matched all 248,320 terminal FP32
+  logits bitwise. A and B matched both full vectors and all 42
+  state domains before and after greedy decode (3032 / 7246 /
+  13340 / 760). No cross-engine state or serving claim.
+
+**Qualification.** Unsloth 0.8B Q4_K_M at 8,192 IDs and original
+mixed Q4_0 on 0.8B and 2B at 4,112 IDs: both logit vectors and both
+sets of 42 domains matched A. These runs overlapped validation and
+do not establish speed.
+
+Q8_0 cancellation requested at 30 ms after 128 / 128 / 8,064
+committed IDs returned at 35.3 / 30.4 / 34.3 ms. Position, root and
+domain bits held. Restore rejected stale proposals. Retry matched
+both A vectors and both states. A separate Long cancellation run
+hit 165 s during a competing build after reaching 12,288 IDs, before
+the cancellation point. The isolated repeat under the same cap passed
+at 16,256 committed IDs: 36.8 ms, exact rollback, stale rejection and
+bitwise retry through first decode.
+
+Private-network checks passed: strict all-target Clippy and release
+libraries for core, CPU and Qwen (588 passed, 13 ignored), ten real
+Qwen tests and `scripts/check.sh --phase source`. The dense regression
+compares against full-head and scalar results across a panel edge,
+mismatched padding and an odd tail. No full workspace gate or GPU run.
+
+Keep four readers for the single-group geometry: fewer full-width
+panel visits, a lower sampled PV share and a gain in the similar-delay
+8K comparison. No repeatable latency win established. Recheck both
+lengths against pairs without competing builds.
+
+**Next comparison.** Measure waiting at QK, softmax and value joins.
+Balancing reader counts need not balance workers. In the final 128 IDs
+through 8K, a single KV head has 13/13/13/13/12 pairs. Four workers
+need 19 waves if tasks cost the same. With the same five passes and
+14-pair limit, 14/14/12/12/12 needs 17. Across all single-group
+batches per KV head through 16,384, minimizing that count at unchanged
+capacity and pass count gives 1,739 → 1,654 waves. This is a scheduling
+estimate, not measured idle time. Also test packing V once per bounded
+block for token-axis dots across readers, charging the copy and keeping
+the exact reduction. Do not add a second retained KV layout.
+
 ## Dense CPU KV groups — 20 Dec
 
 L5, cached Unsloth Qwen3.5 0.8B Q8_0. A = `8f92b7c7`, B =
