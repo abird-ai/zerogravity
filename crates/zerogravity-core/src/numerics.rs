@@ -42,11 +42,13 @@ pub enum ActivationPrecision {
 }
 impl ActivationPrecision {
     pub fn validate_values(self, values: &[f32]) -> Result<()> {
-        if values.is_empty()
-            || values.iter().any(|value| {
-                !value.is_finite() || self == Self::Bf16WidenedF32 && value.to_bits() & 0xffff != 0
-            })
-        {
+        let valid = match self {
+            Self::F32 => all_finite_f32(values),
+            Self::Bf16WidenedF32 => values.iter().fold(true, |ok, v| {
+                ok & v.is_finite() & (v.to_bits() & 0xffff == 0)
+            }),
+        };
+        if values.is_empty() || !valid {
             return Err(Error::Malformed(
                 "activation differs from explicit precision".into(),
             ));

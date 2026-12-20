@@ -12,9 +12,10 @@ recurrence and device holds remain in force.
 - [x] [Dynamic FP8 CPU host admission](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#host-admission--16-dec).
   The original arbiter covers each proposal alongside live roots and
   charges scratch separately. Surogate pressure, cancellation, losing
-  drafts, rewind, exact retry and final slice release passed. Growing
-  KV admission checked through 1,156 on one layer. The 4,639-position
-  payload ceiling is not admitted or tested context.
+  drafts, rewind, exact retry and final slice release passed. The
+  former 4,639-position payload ceiling was not a host fit result.
+  The new private limits (9,216 positions, 256 MiB) still require
+  admission against the same live ledger.
 - [x] [Scaled GGUF CPU model plans](evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#direct-qwen35-cpu-plan-and-execution).
   Preserve the authenticated weight/scale pair in recording, prefill and
   decode. Derived Q8_0 prefill/decode matched Haswell; scheduler split,
@@ -46,6 +47,15 @@ recurrence and device holds remain in force.
   The same 4,231-ID request matched ordered PyTorch through all 193 greedy
   decisions and all 42 domains at five frontiers. Rust released state and
   source charges. Separate from the concurrent fit check.
+- [x] [Shared ordered CPU attention](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#shared-cpu-attention--20-dec).
+  Borrow Qwen KV and stream BF16 value panels for Qwen and Gemma.
+  One Surogate layer at 2,053 IDs: 29.15 → 9.62 s mean with exact
+  outputs and KV. One layer reached 7,116 before the time guard.
+  Short model replays and synthetic 8K PyTorch operator comparisons
+  matched. No whole-model speed claim.
+- [ ] **Independent FP8 8K parity.** The interrupted 8,188-ID run had
+  no comparable outputs. Keep the 165 s run cap, original host budget,
+  ordered logits, all 42 sampled domains, recovery and release.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,

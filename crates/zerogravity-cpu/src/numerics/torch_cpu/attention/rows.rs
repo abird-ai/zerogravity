@@ -40,16 +40,16 @@ pub fn causal_bf16(input: Inputs<'_>, cancelled: Option<&AtomicBool>) -> Result<
 }
 
 /// Same contraction over immutable token slabs, without repacking the prefix.
-pub fn causal_bf16_slabs(
-    input: Inputs<'_, std::sync::Arc<[f32]>>,
+pub fn causal_bf16_slabs<Row: AsRef<[f32]>>(
+    input: Inputs<'_, Row>,
     cancelled: Option<&AtomicBool>,
 ) -> Result<Completed> {
     causal(input, cancelled, |data, tokens, stride| {
-        if data.len() != tokens || data.iter().any(|row| row.len() != stride) {
+        if data.len() != tokens || data.iter().any(|row| row.as_ref().len() != stride) {
             return Err(Error::Malformed("source attention KV slab extent".into()));
         }
         for row in data {
-            ActivationPrecision::Bf16WidenedF32.validate_values(row)?;
+            ActivationPrecision::Bf16WidenedF32.validate_values(row.as_ref())?;
         }
         Ok(move |t: usize| data[t].as_ref())
     })
@@ -97,8 +97,6 @@ fn causal<'a, T, View: Fn(usize) -> &'a [f32]>(
     let mut probabilities = vector(score_count)?;
     let mut context = vector(query.len())?;
     context.resize(query.len(), 0.0);
-    let mut packed = vec![0u8; width * 2];
-    let mut column = vec![0.0f32; tokens];
     for head in 0..query_heads {
         let group = head / (query_heads / kv_heads);
         for row in 0..rows {
@@ -108,13 +106,8 @@ fn causal<'a, T, View: Fn(usize) -> &'a [f32]>(
                 &query[(row * query_heads + head) * width..(row * query_heads + head + 1) * width];
             for token in 0..tokens {
                 let begin = group * width;
-                for (dst, value) in packed
-                    .chunks_exact_mut(2)
-                    .zip(&keys(token)[begin..begin + width])
-                {
-                    dst.copy_from_slice(&((value.to_bits() >> 16) as u16).to_le_bytes());
-                }
-                let dot = rounded(super::super::projection::dot_bf16_cpu_avx2(&packed, q))?;
+                let key = &keys(token)[begin..begin + width];
+                let dot = rounded(super::super::projection::dot_widened_bf16(key, q))?;
                 dots.push(dot);
                 scores.push(if token <= prior_tokens + row {
                     rounded(dot * 0.0625)?
@@ -135,16 +128,19 @@ fn causal<'a, T, View: Fn(usize) -> &'a [f32]>(
                 contraction: tokens,
                 output_width: width,
             };
-            for d in 0..width {
-                if d.is_multiple_of(32) {
+            // Values are time-major. Stream one contiguous head per token,
+            // not a full prefix scan and a gather for every channel.
+            let begin = group * width;
+            let offset = (row * query_heads + head) * width;
+            let out = &mut context[offset..offset + width];
+            super::super::pv::bf16_pv_f32_head(source, &p, geometry, out, |t| {
+                if t.is_multiple_of(128) {
                     check(cancelled)?;
                 }
-                for (t, v) in column.iter_mut().enumerate() {
-                    *v = values(t)[group * width + d];
-                }
-                context[(row * query_heads + head) * width + d] = rounded(
-                    super::super::pv::bf16_pv_f32_accumulator(source, &p, &column, geometry)?,
-                )?;
+                Ok(&values(t)[begin..begin + width])
+            })?;
+            for v in out {
+                *v = rounded(*v)?;
             }
             probabilities.extend(p);
         }

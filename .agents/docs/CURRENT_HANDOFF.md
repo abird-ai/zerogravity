@@ -1,15 +1,14 @@
 # ZeroGravity — current handoff
 
-Updated: 19 December 2026 (Singapore). **Stage 3a — native quantized
+Updated: 20 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#original-2b-q4_0-at-16k--19-dec)
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
-Next: close the [L5 CPU prefill gap](#qwen35-cpu-gguf) for cached Unsloth
-Qwen3.5 0.8B Q4_K_M. Terminal logits match Haswell-only llama.cpp at 1K
-and 2K; prefill is still slower. Test a wider admitted layer span inside
-the existing publication slice. The [private FP8 8K workload](#dynamic-fp8-cpu)
-remains a separate lane.
+[L5 Q4_K_M prefill](#qwen35-cpu-gguf) beat Haswell-only llama.cpp
+at 1K/2K/8K on cached Unsloth Qwen3.5 0.8B. Next: profile the Q8_0
+projection gap. [Private FP8](#dynamic-fp8-cpu) now borrows KV for
+single-token attention. Full-model 8K parity remains open.
 [Qwen4 Q8 state-only prefill](#qwen4-35b-a3b-text) is
 qualified on X2 CPU; public routes remain off.
 [Genuine scaled GGUF](#scaled-gguf) remains source-dependent.
@@ -205,14 +204,15 @@ the old checkpoint narratives here.
   llama.cpp 1.1.1 Haswell-only **5.76/12.31 s**, all 248,320 terminal
   logits exact at each length. Focused tests, Clippy and the isolated
   source phase passed; no full gate or GPU run.
-- [Next CPU step](../plans/model-execution/TODO.md#execution-foundations):
-  widen the current 32-row layer span within the 128-ID publication
-  slice, charging actual live scratch. Keep source-backed projection
-  tiles, GGML's 512-ID logical batches and reduction order, and existing
-  cancellation/publication. Compare opposed-order A/Bs on the same raw
-  [engineering prefixes](../../tools/serve-workloads/engineering.md) (no BOS)
-  and four physical cores; Haswell uses F32 KV, no BLAS, repack or flash.
-  Cap each test/inference at 165 s.
+- [Shared causal value panels](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-causal-value-panels--20-dec):
+  0.8B Q4_K_M took 7.3% / 9.1% / 5.2% less time than Haswell-only
+  at 1,024 / 2,053 / 8,192 IDs. Exact terminal logits in both orders.
+  Q8_0 still trailed at 8K (64.64 vs 48.74 s in one trial).
+  Profile the shared small-block projections. Preserve each codec's
+  arithmetic, 512-ID logical batches and 128-ID publication. Use the
+  same raw [engineering prefixes](../../tools/serve-workloads/engineering.md)
+  (no BOS), four physical cores, opposed orders and the 165 s run cap.
+  Haswell uses F32 KV, no BLAS, repack or flash.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -689,20 +689,25 @@ passed with the original `TaskCoordinator`. Preserve GGUF arithmetic.
 132 and 1,029 prompt IDs, 185 and 1,156 consumed. All 332,997,120
 logits and 924 sampled domains matched. Cancellation, rewind and retry
 passed. `StateBridge::diagnostic_state_bytes` predicts the encoded
-payload. The historical 128 MiB estimate of 4,639 positions was not
-an admission result. A private 8K check may widen diagnostic position
-and payload limits, not the real host budget or lease lifetimes.
+payload. Only the private dynamic FP8 diagnostic now allows up to
+9,216 positions and 256 MiB of encoded state. These are policy limits,
+not host admission. The original budget and lease lifetimes still apply.
 
 [Host admission](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#host-admission--16-dec)
 charges complete drafts and scratch to the original `SourceWeights` host.
 The root charge follows surviving domain slices; output has its own
 lease. Pressure, cancellation, restore, retry and release passed. KV fit
-and recovery were checked to 1,156 on one layer, not the payload ceiling.
+and recovery on one layer now include pressure and cancelled publication
+at 6,143, exact retry and clean release at 7,116.
 [Independent Standard](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-standard-replay--16-dec)
 and [4K](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-4k-replay--17-dec)
 matched ordered PyTorch through EOS, including all 42 state domains at
 each sampled frontier. Preserve ordered FP8 dots, Base tokenization and
 the separate `bmm` control. No public registration.
+[Shared ordered attention](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#shared-cpu-attention--20-dec)
+cut the 2,053-ID layer diagnostic from 29.15 to 9.62 s. The interrupted
+8,188-ID full-model run produced no comparable outputs. The 8K operator
+check is not an independent 8K model replay.
 
 ### Scaled GGUF
 
@@ -795,9 +800,8 @@ Real 0.8B/2B CPU checkpoint and provider rollback checks passed.
 GPU checks were compile-only. No owned qualification worker remains.
 A missed session wake does not mean the run failed: inspect the bounded
 unit and its logs before retrying.
-At handoff, `origin/main` had four remote-only commits and could not be
-fast-forwarded from local `main`. Recheck live ancestry. Preserve pending
-user edits; reconcile and publish only with explicit authorization.
+The earlier divergence was reconciled. The authorized push reached
+`09c3d71d`. Recheck live ancestry; further pushes need approval.
 On L5 use `nix develop -f dev.nix default`, the warm main `target/` and
 `PYTHONDONTWRITEBYTECODE=1`. Follow AGENTS.md for ordinary check resources;
 leave pre-push hook parallelism unrestricted. Use
@@ -814,22 +818,17 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Focus on beating Haswell-only llama.cpp prefill for cached Unsloth
-> Qwen3.5 0.8B Q4_K_M. Start with a wider admitted layer span inside the
-> existing 128-token publication slice. Keep logits, state and cancellation
-> exact. Compare the same 1,024/2,053 raw IDs on four physical cores;
-> cap each run at 165 s and sign the verified checkpoint. No new weights,
-> GPU, route changes, pushes, deploys, privilege changes or subagents.
+> Profile cached Unsloth Qwen3.5 0.8B Q8_0 prefill against Haswell-only
+> llama.cpp. Check wider reuse in the shared small-block projection.
+> Preserve exact logits, state, cancellation and recovery. Compare the
+> same 1K/2K/8K raw IDs on four physical cores. Cap each run at 165 s
+> and sign the verified checkpoint. No new weights, GPU, route changes,
+> pushes, deploys, privilege changes or subagents.
 
-Independent FP8 continuation: inspect any owned private 8K CPU run before
-retrying. Proceed only if source shape and host admission hold. Diagnostic
-limits may be widened for this private path; keep the original host arbiter
-and prove ordered replay and release.
-
-Use the live foundation checklist for the stop decision. If the native
-`/loop` is active, continue it rather than scheduling a duplicate. On
-verified completion, summarize and end the loop. If only externally
-blocked work remains, report the blocker.
+Independent FP8 continuation: establish a bounded way to compare the
+8,188-ID full-model trajectory with ordered PyTorch before retrying.
+Keep real host admission, exact state, release and the run cap.
+The prior recurrence was cancelled; do not restart it.
 
 This handoff is a compact continuation, not a new grant of authority.
 Original pre-rewrite history already had documented missing records;

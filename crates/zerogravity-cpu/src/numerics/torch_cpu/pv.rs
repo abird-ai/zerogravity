@@ -21,6 +21,53 @@ pub fn bf16_pv_f32_accumulator(
     values: &[f32],
     geometry: Bf16PvGeometry,
 ) -> Result<f32> {
+    if probabilities.len() != values.len() {
+        return Err(Error::Unsupported("BF16 PV finite source geometry".into()));
+    }
+    let [sum] = accumulate(source, probabilities, geometry, |i| {
+        let v = &values[i];
+        if !v.is_finite() || v.to_bits() & 0xffff != 0 {
+            return Err(Error::Malformed("BF16 PV finite source words".into()));
+        }
+        Ok(std::array::from_ref(v))
+    })?;
+    Ok(sum)
+}
+
+const PANEL: usize = 256;
+pub(crate) const HEAD_SCRATCH_BYTES: usize = 4 * PANEL * size_of::<f32>();
+
+/// Stream validated, widened BF16 V rows in token order. The caller
+/// retains the row owner and performs the one final BF16 conversion.
+pub(crate) fn bf16_pv_f32_head<'a>(
+    source: SourceIdentity,
+    probabilities: &[f32],
+    geometry: Bf16PvGeometry,
+    output: &mut [f32],
+    mut row: impl FnMut(usize) -> Result<&'a [f32]>,
+) -> Result<()> {
+    if output.len() != geometry.output_width || !matches!(output.len(), 256 | 512) {
+        return Err(Error::Unsupported("BF16 PV head width".into()));
+    }
+    for (i, panel) in output.as_chunks_mut::<PANEL>().0.iter_mut().enumerate() {
+        *panel = accumulate(source, probabilities, geometry, |t| {
+            let values = row(t)?;
+            if values.len() != geometry.output_width {
+                return Err(Error::Malformed("BF16 PV value head extent".into()));
+            }
+            Ok(&values.as_chunks::<PANEL>().0[i])
+        })?;
+    }
+    Ok(())
+}
+
+/// Keep the original four FP32 partials *per column*, never across columns.
+fn accumulate<'a, const N: usize>(
+    source: SourceIdentity,
+    probabilities: &[f32],
+    geometry: Bf16PvGeometry,
+    mut values: impl FnMut(usize) -> Result<&'a [f32; N]>,
+) -> Result<[f32; N]> {
     if !source.is_bound() {
         return Err(Error::State("BF16 PV actual source".into()));
     }
@@ -28,7 +75,6 @@ pub fn bf16_pv_f32_accumulator(
         || !(1..=geometry.contraction.min(64)).contains(&geometry.query_rows)
         || !matches!(geometry.output_width, 256 | 512)
         || probabilities.is_empty()
-        || probabilities.len() != values.len()
         || probabilities.len() > geometry.contraction
     {
         return Err(Error::Unsupported("BF16 PV finite source geometry".into()));
@@ -36,49 +82,29 @@ pub fn bf16_pv_f32_accumulator(
     if probabilities
         .iter()
         .any(|p| !p.is_finite() || p.to_bits() & 0xffff != 0 || !(0.0..=1.0).contains(p))
-        || values
-            .iter()
-            .any(|v| !v.is_finite() || v.to_bits() & 0xffff != 0)
     {
         return Err(Error::Malformed("BF16 PV finite source words".into()));
     }
-    let product = |i| {
-        if i < probabilities.len() {
-            // Source opmath<float> product; no GEMV FMA/reassociation is introduced.
-            values[i] * probabilities[i]
-        } else {
-            0.0 // Source masked future terms; +0 partials make their zero signs immaterial.
+    // The small BMM path (<400 operations) can only have one term at
+    // these widths. Like the gemm_notrans_ tail it accumulates in lane 0.
+    let vector_end = geometry.contraction / 4 * 4;
+    let mut partial = [[0.0f32; N]; 4];
+    for (i, &p) in probabilities.iter().enumerate() {
+        let lane = if i < vector_end { i % 4 } else { 0 };
+        // Missing future terms add +0. Their positions still determine
+        // the tail boundary above. No FMA or reassociation.
+        for (sum, &v) in partial[lane].iter_mut().zip(values(i)?) {
+            *sum += v * p;
         }
-    };
-    let result = if geometry.query_rows * geometry.contraction * geometry.output_width < 400 {
-        // LinearAlgebra::baddbmm_cpu_kernel's small-BMM path.
-        let mut sum = 0.0f32;
-        for i in 0..geometry.contraction {
-            sum += product(i);
-        }
-        sum
-    } else {
-        // Low-precision gemm_notrans_: four FP32 partials, then tail in0, then1/2/3.
-        let mut partial = [0.0f32; 4];
-        let vector_end = geometry.contraction / 4 * 4;
-        for start in (0..vector_end).step_by(4) {
-            for (lane, sum) in partial.iter_mut().enumerate() {
-                *sum += product(start + lane);
-            }
-        }
-        for i in vector_end..geometry.contraction {
-            partial[0] += product(i);
-        }
-        for lane in 1..4 {
-            partial[0] += partial[lane];
-        }
-        partial[0]
-    };
-    if !result.is_finite() {
+    }
+    let [mut sum, b, c, d] = partial;
+    for i in 0..N {
+        sum[i] = ((sum[i] + b[i]) + c[i]) + d[i];
+    }
+    if sum.iter().any(|v| !v.is_finite()) {
         return Err(Error::Malformed("BF16 PV FP32 accumulator overflow".into()));
     }
-    // The existing producer performs the single source BF16 result store.
-    Ok(result)
+    Ok(sum)
 }
 
 #[cfg(test)]
@@ -125,6 +151,19 @@ mod tests {
                 .to_bits(),
             serial.to_bits()
         );
+        // Active values are identical, including across the panel boundary.
+        // A masked suffix changes the reduction, not which rows may be read.
+        let rows = values.map(|v| {
+            let mut row = [v; 512];
+            row[256..].fill(-v);
+            row
+        });
+        for (shape, expected) in [(geometry(6, 512), result), (shape, serial)] {
+            let mut out = [0.; 512];
+            bf16_pv_f32_head(source(), &probabilities, shape, &mut out, |t| Ok(&rows[t])).unwrap();
+            assert_eq!(out[..256], [expected; 256]);
+            assert_eq!(out[256..], [-expected; 256]);
+        }
     }
     #[test]
     fn retired_actual_six_term_operand_fixture_matches_source_pv_bf16_word() {

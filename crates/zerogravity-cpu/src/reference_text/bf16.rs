@@ -35,23 +35,15 @@ pub(super) fn softcap(x: f32, cap: f32) -> f32 {
     tanh * cap
 }
 pub(super) fn dot(x: &[f32], y: &[f32]) -> Result<f32> {
-    if x.len() != y.len()
-        || x.is_empty()
-        || x.len() > 512
-        || x.iter()
-            .chain(y)
-            .any(|v| !v.is_finite() || v.to_bits() & 0xffff != 0)
-    {
+    if x.len() != y.len() || x.is_empty() || x.len() > 512 {
         return Err(Error::Malformed(
             "candidate BF16 attention dot source/extent".into(),
         ));
     }
-    let mut bytes = Vec::with_capacity(y.len() * 2);
-    for v in y {
-        bytes.extend_from_slice(&((v.to_bits() >> 16) as u16).to_le_bytes());
-    }
-    Ok(crate::numerics::torch_cpu::projection::dot_bf16_cpu_avx2(
-        &bytes, x,
+    ActivationPrecision::Bf16WidenedF32.validate_values(x)?;
+    ActivationPrecision::Bf16WidenedF32.validate_values(y)?;
+    Ok(crate::numerics::torch_cpu::projection::dot_widened_bf16(
+        y, x,
     ))
 }
 pub(super) fn rotary(x: &[f32], position: usize, g: TextRotary) -> Result<Vec<f32>> {

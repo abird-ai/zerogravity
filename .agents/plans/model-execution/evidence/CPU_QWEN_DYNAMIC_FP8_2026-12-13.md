@@ -317,6 +317,53 @@ Both arms and the comparison completed in private-network isolation.
 
 No arithmetic change, additional fixture, wider context or device claim.
 
+## Shared CPU attention — 20 Dec
+
+- The Qwen state bridge borrows interleaved KV for single rows and
+  windows. It still charges the conservative workspace, copies the
+  committed prefix into a private draft and publishes only on success.
+- The Torch CPU path reads widened BF16 keys directly and streams
+  256 value channels at a time. Retain the ATen QK reduction, four
+  ordered FP32 partials per PV column, tail in partial zero and final
+  BF16 store. The complete contraction, not the visible prefix, sets
+  the tail. Gemma's BF16 candidate shares this path for widths 256/512.
+  GGML's different reduction and paged kernels are not substitutes.
+
+L5 release, four physical cores (6/8/10/12), four Rayon threads, cached
+Surogate, 2 GiB host ledger. Feed embeddings for the first 2,053 IDs
+of the 8,188-ID engineering prompt directly to layer 3 (zero-based).
+Time embedding, attention, publication and output writes, not binding
+or the final KV dump. Against `09c3d71d`, control → candidate took
+29.476 → 9.702 s; reversed order 9.543 vs 28.830 s. **67.0% less
+mean time for this layer diagnostic**. All outputs and final KV bytes
+matched in both orders. Not whole-model prefill or serving throughput.
+
+- Separate layer growth: pressure refused and cancellation at publication
+  preserved frontier 6,143, binding and ledger. Retry reproduced every
+  output bit. The time guard stopped at 7,116 of 8,188 advances, with
+  4,096 live KV bytes per token and zero remaining charge after release.
+- Full model vs the same control: 127 state-only advances, terminal
+  readout and first feedback. Both 248,320-logit vectors, decisions
+  198/950 and 42 domains at 127/128/129 matched bitwise. Pressure,
+  cancelled publication, retry and release passed.
+- Gemma 4 E2B BF16 vs its prior column reader: four prompt IDs and
+  one greedy step. Both 262,144-logit vectors and every KV row in
+  all 15 domains matched. Pre-cancellation, source recheck and release passed.
+- Synthetic BF16 vs one-thread PyTorch 2.14 AVX2: eight query heads,
+  two KV heads, width 256. All QK dots, scores, probabilities and
+  contexts exact for one query at 8,188/8,189/8,316 keys and masked
+  calls with 2/6, 5/17 and 4/1,027 queries/keys.
+- Isolated core, CPU, Gemma and Qwen library tests: 619 passed,
+  13 ignored. Release CPU 151 passed/12 ignored; release
+  `qwen_original_owned` 4/4 including both managed sources.
+  All-target Clippy for these owners and the isolated source phase
+  passed. No full workspace or GPU run.
+
+The earlier 8,188-ID full-model attempt stopped before comparable
+logits or state. The private FP8 limits (9,216 positions, 256 MiB
+payload) do not prove admission or parity. Independent replay through
+EOS remains qualified only through the 4K workload above.
+
 ## BF16 quality comparison — 17 Dec
 
 L5, cached `Qwen/Qwen3.5-0.8B@2fc06364` as the BF16 control, not a claim

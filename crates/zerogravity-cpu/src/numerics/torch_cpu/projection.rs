@@ -27,37 +27,44 @@
 use rayon::prelude::*;
 
 pub(crate) fn dot_bf16_cpu_avx2(row: &[u8], x: &[f32]) -> f32 {
+    dispatch(row.as_chunks::<2>().0, x, |[lo, hi]| {
+        f32::from_le_bytes([0, 0, lo, hi])
+    })
+}
+
+/// QK cache rows are already validated, widened BF16. No byte round trip.
+pub(crate) fn dot_widened_bf16(row: &[f32], x: &[f32]) -> f32 {
+    dispatch(row, x, |v| v)
+}
+
+fn dispatch<T: Copy>(row: &[T], x: &[f32], widen: impl Fn(T) -> f32) -> f32 {
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
         // SAFETY: both target features checked; identical reduction below.
-        return unsafe { native_dot(row, x) };
+        return unsafe { native_dot(row, x, widen) };
     }
-    dot(row, x)
+    dot(row, x, widen)
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
-fn native_dot(row: &[u8], x: &[f32]) -> f32 {
-    dot(row, x)
+fn native_dot<T: Copy>(row: &[T], x: &[f32], widen: impl Fn(T) -> f32) -> f32 {
+    dot(row, x, widen)
 }
 
 #[inline(always)]
-fn dot(row: &[u8], x: &[f32]) -> f32 {
-    let weight = |i: usize| {
-        let at = 2 * i;
-        f32::from_bits(u32::from(u16::from_le_bytes([row[at], row[at + 1]])) << 16)
-    };
+fn dot<T: Copy>(row: &[T], x: &[f32], widen: impl Fn(T) -> f32) -> f32 {
+    let weight = |i: usize| widen(row[i]);
     let reduce = |v: [f32; 8]| ((v[0] + v[4]) + (v[2] + v[6])) + ((v[1] + v[5]) + (v[3] + v[7]));
     let aligned = x.len() / 64 * 64;
     let vector_end = x.len() / 16 * 16;
     let mut registers = [[0.0f32; 8]; 8];
-    let blocks = row[..aligned * 2].as_chunks::<128>().0;
-    for (bytes, activations) in blocks.iter().zip(x.as_chunks::<64>().0) {
+    let blocks = row[..aligned].as_chunks::<64>().0;
+    for (words, activations) in blocks.iter().zip(x.as_chunks::<64>().0) {
         for (register, lanes) in registers.iter_mut().enumerate() {
             for (lane, sum) in lanes.iter_mut().enumerate() {
                 let i = register * 8 + lane;
-                let w = f32::from_le_bytes([0, 0, bytes[2 * i], bytes[2 * i + 1]]);
-                *sum = w.mul_add(activations[i], *sum);
+                *sum = widen(words[i]).mul_add(activations[i], *sum);
             }
         }
     }
@@ -226,7 +233,9 @@ mod tests {
                 .iter()
                 .flat_map(|x| ((x.to_bits() >> 16) as u16).to_le_bytes())
                 .collect::<Vec<_>>();
-            let value = dot_bf16_cpu_avx2(&packed, &vec![1.0; width]);
+            let input = vec![1.0; width];
+            let value = dot_bf16_cpu_avx2(&packed, &input);
+            assert_eq!(dot_widened_bf16(&weight, &input).to_bits(), value.to_bits());
             let word = value.to_bits();
             let rounded = word.wrapping_add(0x7fff + ((word >> 16) & 1)) & 0xffff_0000;
             assert_eq!(rounded, expected, "synthetic width={width}");

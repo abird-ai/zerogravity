@@ -386,8 +386,8 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             let layer = cfg.state_bytes_for_layers(frontier, 0, 1)?;
             let t = u128::from(frontier);
             let heads = u128::from(g.num_attention_heads);
-            // Decoded KV + immutable slabs, old/new handles and slab headers,
-            // Q/K/V, gates, rotations, three score planes and softmax/PV rows.
+            // Retain the conservative decoded KV + slab allowance even when
+            // borrowing. Include Q/K/V, gates, rotations, score planes and PV.
             let slabs = 2 * u128::from(layer.kv) + 8 * t * size_of::<Arc<[f32]>>() as u128;
             let rows = 20 * heads * u128::from(g.head_dim) + (3 * heads + 4) * t;
             peak = peak.max(slabs + 4 * rows);
@@ -988,14 +988,14 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                     .and_then(|n| n.checked_mul(2))
                     .ok_or_else(|| Error::Limit("Qwen KV element count overflow".into()))?;
                 let mut collected;
-                if keep_output && ROWS > 1 && self.math.dtype() == Precision::Bf16CpuAvx2Diagnostic
-                {
+                if keep_output {
                     let history = view_kv(bytes, total)?;
                     let proposed = self.math.propose_full_attention_window(
                         layer,
                         hidden,
                         &history,
                         count,
+                        trace.as_deref_mut(),
                         || self.check_cancelled(),
                     )?;
                     collected = Vec::with_capacity(next_count);
@@ -1008,43 +1008,6 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                         append_encoded(&mut collected, &value)?;
                     }
                     output = proposed.output;
-                } else if keep_output {
-                    let raw = decode(bytes, total)?;
-                    let mut prefix = self.math.empty_full_prefix(layer)?;
-                    prefix.keys.reserve_exact(count);
-                    prefix.values.reserve_exact(count);
-                    for slab in raw.chunks_exact(elems * 2) {
-                        prefix.keys.push(Arc::<[f32]>::from(&slab[..elems]));
-                        prefix.values.push(Arc::<[f32]>::from(&slab[elems..]));
-                    }
-                    drop(raw);
-                    collected = Vec::with_capacity(next_count);
-                    collected.extend_from_slice(bytes);
-                    for (i, (out, row)) in output.iter_mut().zip(hidden).enumerate() {
-                        if i != 0 {
-                            self.check_cancelled()?;
-                        }
-                        let proposed = self.math.propose_full_attention_traced(
-                            layer,
-                            row,
-                            &prefix,
-                            trace.as_deref_mut(),
-                        )?;
-                        prefix = proposed.prefix;
-                        if prefix.len() as u64 != root.frontier + i as u64 + 1
-                            || prefix.source_identity() != self.math.source_identity()
-                            || prefix.layer() != layer
-                        {
-                            return Err(Error::State("Qwen private KV frontier changed".into()));
-                        }
-                        for row in [prefix.last_key(), prefix.last_value()] {
-                            let row = row
-                                .filter(|r| r.len() == elems)
-                                .ok_or_else(|| Error::State("Qwen private KV row width".into()))?;
-                            append_encoded(&mut collected, row)?;
-                        }
-                        *out = proposed.output;
-                    }
                 } else {
                     // Validate the immutable packed history without expanding it to slabs.
                     if encoded_values(bytes, total)?.any(|v| !v.is_finite()) {

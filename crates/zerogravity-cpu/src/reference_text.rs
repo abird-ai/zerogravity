@@ -752,11 +752,6 @@ impl MathematicalBackend for ReferenceTextMath<'_> {
             .query_heads
             .checked_mul(valid)
             .ok_or_else(|| Error::Limit("text score extent".into()))?;
-        let _candidate_scratch = if self.arithmetic == ReferenceTextArithmetic::Bf16EagerCandidate {
-            self.source.reserve_output(g.width * 2)?
-        } else {
-            None
-        };
         let start = window.map_or(0, |w| valid.saturating_sub(w));
         let scores = self.produce_observed(name, ReferenceTextOperation::Qk, n, true, || {
             let mut out = vec![f32::NEG_INFINITY; n];
@@ -857,7 +852,8 @@ impl MathematicalBackend for ReferenceTextMath<'_> {
             return Err(Error::Malformed("text value attention shapes".into()));
         }
         let _candidate_scratch = if self.arithmetic == ReferenceTextArithmetic::Bf16EagerCandidate {
-            self.source.reserve_output(valid * 6)?
+            self.source
+                .reserve_output(crate::numerics::torch_cpu::pv::HEAD_SCRATCH_BYTES)?
         } else {
             None
         };
@@ -882,21 +878,25 @@ impl MathematicalBackend for ReferenceTextMath<'_> {
             for h in 0..g.query_heads {
                 self.check()?;
                 let vh = h / (g.query_heads / g.kv_heads);
+                if let Some(geometry) = pv_geometry {
+                    crate::numerics::torch_cpu::pv::bf16_pv_f32_head(
+                        self.source.source_identity(),
+                        &p[h * valid..(h + 1) * valid],
+                        geometry,
+                        &mut out[h * g.width..(h + 1) * g.width],
+                        |t| {
+                            let v = self.input(&rows[t].1)?;
+                            if v.len() != kv_elements {
+                                return Err(Error::State("text actual V row width".into()));
+                            }
+                            let head = &v[vh * g.width..(vh + 1) * g.width];
+                            ActivationPrecision::Bf16WidenedF32.validate_values(head)?;
+                            Ok(head)
+                        },
+                    )?;
+                    continue;
+                }
                 for lane in 0..g.width {
-                    if self.arithmetic == ReferenceTextArithmetic::Bf16EagerCandidate {
-                        let mut column = Vec::with_capacity(valid);
-                        for pair in rows {
-                            column.push(self.input(&pair.1)?[vh * g.width + lane]);
-                        }
-                        out[h * g.width + lane] =
-                            crate::numerics::torch_cpu::pv::bf16_pv_f32_accumulator(
-                                self.source.source_identity(),
-                                &p[h * valid..(h + 1) * valid],
-                                &column,
-                                pv_geometry.expect("validated candidate PV geometry"),
-                            )?;
-                        continue;
-                    }
                     let mut sum = 0.0f64;
                     for t in 0..valid {
                         let v = self.input(&rows[t].1)?;

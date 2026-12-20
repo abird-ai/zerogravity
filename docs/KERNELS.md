@@ -244,7 +244,7 @@ control differed. Projection timings predate the rounding fixes.
 | [GGUF · direct partial RoPE over Q/K][position] | ◕ | — | — | — |
 | Shared rotary tables / batched positions | ◕ | ◑ | — | — |
 | GQA · QK, scale, causal mask, softmax, PV, gate | ◑ | ◑ | ◔ | ◑ |
-| [Torch CPU attention][fp-order] · BF16 rotary products and sigmoid gate, causal QK/softmax/PV over immutable KV rows | — | — | — | ◑† |
+| [Torch CPU attention][fp-attention] · BF16 rotary products and sigmoid gate, widened QK, causal softmax and ordered 256-channel PV panels over immutable KV rows | — | — | — | ◑† |
 | [GGUF · direct FP32 QK and PV][direct] | ● | — | — | — |
 | [GGUF · AVX2/FMA value reduction over KV slabs][cpu-pv] | — | — | — | ◕ |
 | [GGML · eight-lane prompt PV and 32-lane vector PV][cpu-ggml] | — | — | — | ◑ |
@@ -383,6 +383,7 @@ link measurements before raising a rating. Group specializations by operation.
 
 [fp-host]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#host-admission--16-dec
 [extent]: ../.agents/plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md#extent-manifest-preflight
+[fp-attention]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#shared-cpu-attention--20-dec
 [fp-order]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-replay-and-recovery--16-dec
 [fp-state]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec
 [retained-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#retained-cpu-readout

@@ -601,15 +601,6 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         input: &[f32],
         previous: &AttentionPrefix,
     ) -> Result<AttentionProposal> {
-        self.propose_full_attention_traced(layer, input, previous, None)
-    }
-    pub(crate) fn propose_full_attention_traced(
-        &self,
-        layer: usize,
-        input: &[f32],
-        previous: &AttentionPrefix,
-        mut trace: Option<&mut TraceRecorder>,
-    ) -> Result<AttentionProposal> {
         if previous.source != self.source_identity()
             || previous.layer != layer
             || previous.keys.len() != previous.values.len()
@@ -617,32 +608,12 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             return Err(Error::State("foreign Qwen original KV source/layer".into()));
         }
         let position = previous.len();
-        let mut row = self.full_attention_input(layer, input, position, trace.as_deref_mut())?;
+        let mut row = self.full_attention_input(layer, input, position, None)?;
         let mut keys = previous.keys.clone();
         let mut values = previous.values.clone();
         keys.push(Arc::from(std::mem::take(&mut row.key)));
         values.push(Arc::from(std::mem::take(&mut row.value)));
-        let output = if self.dtype == Precision::DynamicFp8Diagnostic {
-            let done = attention::rows::causal_bf16_slabs(
-                attention::rows::Inputs {
-                    source: self.source_identity(),
-                    query: &row.query,
-                    keys: &keys,
-                    values: &values,
-                    rows: 1,
-                    prior_tokens: position,
-                    query_heads: row.geometry.query_heads,
-                    kv_heads: row.geometry.kv_heads,
-                    width: row.geometry.width,
-                },
-                None,
-            )?;
-            let gated =
-                attention::sigmoid_gate_bf16(self.source_identity(), &done.context, &row.gates)?;
-            self.project_attention_output(&row, &gated)?
-        } else {
-            self.full_attention_readout(layer, &row, &keys, &values, trace)?
-        };
+        let output = self.full_attention_readout(layer, &row, &keys, &values, None)?;
         Ok(AttentionProposal {
             output,
             prefix: AttentionPrefix {
@@ -665,6 +636,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         hidden: [&[f32]; ROWS],
         prior: &[f32],
         position: usize,
+        mut trace: Option<&mut TraceRecorder>,
         cancelled: impl Fn() -> Result<()>,
     ) -> Result<AttentionWindow<ROWS>> {
         let geometry = self.full_attention_geometry(position)?;
@@ -682,7 +654,12 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         let mut rows = [const { None }; ROWS];
         for (i, (row, input)) in rows.iter_mut().zip(hidden).enumerate() {
             cancelled()?;
-            *row = Some(self.full_attention_input(layer, input, position + i, None)?);
+            *row = Some(self.full_attention_input(
+                layer,
+                input,
+                position + i,
+                trace.as_deref_mut(),
+            )?);
         }
         let rows = rows.map(Option::unwrap);
         let (mut keys, mut values) = history_views(prior, width, position + ROWS);
@@ -691,7 +668,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             cancelled()?;
             keys.push(&row.key);
             values.push(&row.value);
-            *dst = self.full_attention_readout(layer, row, &keys, &values, None)?;
+            *dst = self.full_attention_readout(layer, row, &keys, &values, trace.as_deref_mut())?;
         }
         Ok(AttentionWindow {
             output,
@@ -806,6 +783,26 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             width: d,
             ..
         } = input.geometry;
+        if self.dtype == Precision::DynamicFp8Diagnostic {
+            // Torch BF16 BMM, not the GGML QK/PV reduction below.
+            let done = attention::rows::causal_bf16_slabs(
+                attention::rows::Inputs {
+                    source: self.source_identity(),
+                    query: &input.query,
+                    keys,
+                    values,
+                    rows: 1,
+                    prior_tokens: keys.len() - 1,
+                    query_heads: qheads,
+                    kv_heads,
+                    width: d,
+                },
+                None,
+            )?;
+            let gated =
+                attention::sigmoid_gate_bf16(self.source_identity(), &done.context, &input.gates)?;
+            return self.project_attention_output(input, &gated);
+        }
         let qk = crate::source_attention_qk(AttentionQkRegion {
             source_identity: self.source_identity(),
             operation: "qwen.original.full.qk",
