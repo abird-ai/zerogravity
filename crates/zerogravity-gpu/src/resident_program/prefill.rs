@@ -1,12 +1,12 @@
 //! Transpose a sealed GGUF step over consecutive positions. Only row-independent
 //! operations widen. Between them, run each position through the entire span
 //! before reusing either private state bank (in particular, append through AV).
-use super::row_schedule::{RowMode, RowSchedule, Span, chunks};
+use super::row_schedule::{RowSchedule, Span, chunks};
 use super::*;
-use crate::hip::packed_rows::Dot;
 
-/// Minimum causal group. Admit twice as many positions when they fit.
+/// Minimum packed group. Admit twice as many positions when they fit.
 pub(crate) const ROWS: usize = 8;
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
 pub(crate) const TILE_ROWS: usize = 2 * ROWS;
 // Bound live bindings and queued work to one serving quantum. Larger
 // direct session calls retain their original step completion boundaries.
@@ -20,25 +20,48 @@ pub(crate) struct Position {
 
 pub(super) struct Frame<'a> {
     pub values: &'a [DeviceBuffer],
+    pub projections: &'a [Option<Box<PreparedProjection>>],
     pub rows: usize,
     pub reuse_kv: bool,
 }
 
-/// Only a successful packed-device fit can enter the binding path.
-pub(crate) struct Layout(RowSchedule);
+/// Only device selection can turn a host schedule into a binding request.
+pub(crate) struct Layout {
+    schedule: RowSchedule,
+    // Packed dots borrow scratch[3..5] for flags. Word dots need those
+    // slots for matrix factors and two separate, reusable flag arrays.
+    words: Option<[usize; 7]>,
+}
+
+/// Cold scheduling hint. The locked program rechecks coverage before submission.
+#[derive(Clone, Copy)]
+pub(crate) struct Widths {
+    pub maximum: usize,
+    minimum: usize,
+}
+
+impl Widths {
+    pub(crate) fn prefix(self, positions: usize) -> usize {
+        if positions > MAX_FLIGHT_ROWS {
+            return 0;
+        }
+        positions / self.minimum * self.minimum
+    }
+}
 
 pub(super) struct Tile {
     pub(super) arena: Handle,
     spans: Vec<Span>,
     rows: Vec<Vec<DeviceBuffer>>,
     readout: Vec<usize>,
-    full: Group,
-    tail: Option<Group>,
+    groups: Vec<Group>,
+    widths: Widths,
+    pub(super) flags: Option<[Handle; 2]>,
 }
 
-pub(super) struct Group {
+struct Group {
     wide: Vec<DeviceBuffer>,
-    pub(super) projections: Vec<Option<Box<PreparedProjection>>>,
+    projections: Vec<Option<Box<PreparedProjection>>>,
 }
 
 pub(crate) fn budget(
@@ -46,17 +69,53 @@ pub(crate) fn budget(
     layout: Option<&Layout>,
 ) -> Result<ResidentPreflight> {
     if let Some(layout) = layout {
-        base.workspace_bytes = checked_sum([base.workspace_bytes, layout.bytes()])?;
+        if let Some(sizes) = layout.words {
+            for (slot, need) in base.scratch.iter_mut().zip(&sizes[..5]) {
+                *slot = (*slot).max(*need);
+            }
+            base.status_bytes = checked_sum([base.status_bytes, sizes[5], sizes[6]])?;
+        }
+        base.workspace_bytes =
+            checked_sum(base.scratch.into_iter().chain([layout.schedule.bytes]))?;
     }
     Ok(base)
 }
 
 impl Layout {
-    pub(super) fn bytes(&self) -> usize {
-        self.0.bytes
+    pub(super) fn widths(&self) -> Widths {
+        Widths {
+            maximum: self.schedule.rows,
+            minimum: if self.words.is_some() { 2 } else { ROWS },
+        }
     }
 
-    pub(crate) fn select(
+    #[cfg(feature = "qualification")]
+    pub(crate) fn words(
+        client: &Client,
+        plan: &Arc<ForwardPlan>,
+        base: &ResidentPreflight,
+        available: usize,
+    ) -> Result<Self> {
+        if !crate::backend::is_cuda_service(client) {
+            return Err(Error::Unsupported("word prompt requires CUDA".into()));
+        }
+        let word = word_prefill::Layout::select(plan, base, plan.prefix_capacity(), available)?
+            .ok_or_else(|| {
+                Error::Unsupported("no word prompt tile fits this source and budget".into())
+            })?;
+        Ok(Self::from_word(word))
+    }
+
+    #[cfg(feature = "qualification")]
+    pub(super) fn from_word(word: word_prefill::Layout) -> Self {
+        Self {
+            schedule: word.schedule,
+            words: Some(word.bindings),
+        }
+    }
+
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    pub(crate) fn packed(
         client: &Client,
         plan: &Arc<ForwardPlan>,
         base: &ResidentPreflight,
@@ -73,6 +132,7 @@ impl Layout {
         Ok(None)
     }
 
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
     fn for_rows(
         client: &Client,
         plan: &Arc<ForwardPlan>,
@@ -80,6 +140,9 @@ impl Layout {
         available: usize,
         rows: usize,
     ) -> Result<Option<Self>> {
+        use super::row_schedule::RowMode;
+        use crate::hip::packed_rows::Dot;
+
         let mut packed = false;
         let fits = |slot: usize, words: usize| words <= base.scratch[slot] / (4 * rows);
         let schedule = RowSchedule::build(plan, base, rows, available, |node| {
@@ -109,29 +172,47 @@ impl Layout {
                 _ => return RowMode::basic(node, plan, base, rows),
             })
         })?;
-        Ok(schedule.filter(|_| packed).map(Self))
+        Ok(schedule.filter(|_| packed).map(|schedule| Self {
+            schedule,
+            words: None,
+        }))
     }
 }
 
 impl Tile {
-    pub(super) fn group(&self, rows: usize) -> &Group {
-        if rows == self.rows.len() {
-            &self.full
-        } else {
-            debug_assert_eq!(rows, ROWS);
-            self.tail.as_ref().expect("prepared prompt tail")
-        }
+    fn group(&self, rows: usize) -> &Group {
+        debug_assert!(
+            rows.is_power_of_two() && (self.widths.minimum..=self.widths.maximum).contains(&rows)
+        );
+        &self.groups[(self.widths.maximum / rows).ilog2() as usize]
     }
 
-    pub(super) fn prepare(
+    pub(super) fn prepare<F>(
         program: &ResidentProgram,
         client: &Client,
-        arena: Handle,
-        Layout(layout): Layout,
-    ) -> Result<Self> {
+        allocation: &mut ProgramAllocator<'_, F>,
+        binding: Layout,
+    ) -> Result<Self>
+    where
+        F: FnMut(ResidentBufferRole, usize, AllocationInit<'_>) -> Result<Handle>,
+    {
+        let widths = binding.widths();
+        let Layout {
+            schedule: layout,
+            words,
+        } = binding;
         if !Arc::ptr_eq(&layout.plan, &program.plan) {
-            return Err(Error::State("packed prefill plan changed".into()));
+            return Err(Error::State("prefill plan changed".into()));
         }
+        let arena = allocation.empty(ResidentBufferRole::Workspace, layout.bytes)?;
+        let flags = if let Some(sizes) = words {
+            Some([
+                allocation.empty(ResidentBufferRole::Status, sizes[5])?,
+                allocation.empty(ResidentBufferRole::Status, sizes[6])?,
+            ])
+        } else {
+            None
+        };
         let views = |row, count| {
             program
                 .values
@@ -143,7 +224,7 @@ impl Tile {
                     };
                     let stride = bytes(value.elements, 4)?;
                     let view =
-                        text_execution::subview(&arena, start + row * stride, count * stride)?;
+                        physical_layout::subview(&arena, start + row * stride, count * stride)?;
                     Ok(DeviceBuffer::new(view, value.elements * count))
                 })
                 .collect::<Result<Vec<_>>>()
@@ -151,21 +232,33 @@ impl Tile {
         let rows = (0..layout.rows)
             .map(|r| views(r, 1))
             .collect::<Result<Vec<_>>>()?;
-        // Full and tail groups borrow the same arena. Only active rows
-        // participate; no padding through state, attention or readout.
-        let group = |count| -> Result<Group> {
+        #[cfg(feature = "cuda")]
+        if flags.is_some() {
+            // Ordered gates may consume a per-row slab, not the serial input.
+            for values in &rows {
+                program.preflight_silu_values(client, 1, program.plan.state_nodes(), values)?;
+            }
+        }
+        // Prepare every active width once. Tail groups borrow the same
+        // original arena and scratch, never padded rows or another flight.
+        let mut groups = Vec::new();
+        let mut count = widths.maximum;
+        while count >= widths.minimum {
             let wide = views(0, count)?;
-            let projections =
-                program.projection_bindings(client, &wide, ProjectionRows::Prompt(count))?;
-            Ok(Group { wide, projections })
-        };
-        let full = group(layout.rows)?;
-        let tail = (layout.rows != ROWS).then(|| group(ROWS)).transpose()?;
+            let projections = program.projection_bindings(
+                client,
+                &wide,
+                ProjectionRows::Prompt(count, flags.clone()),
+            )?;
+            groups.push(Group { wide, projections });
+            count /= 2;
+        }
         Ok(Self {
             arena,
             spans: layout.spans,
-            full,
-            tail,
+            groups,
+            widths,
+            flags,
             rows,
             readout: layout.readout,
         })
@@ -173,8 +266,29 @@ impl Tile {
 }
 
 impl ResidentProgram {
-    pub(crate) fn has_packed_prefill(&self) -> bool {
-        self.legacy().is_ok_and(|legacy| legacy.prefill.is_some())
+    pub(crate) fn prompt_widths(&self) -> Option<Widths> {
+        self.legacy().ok()?.prefill.as_ref().map(|tile| tile.widths)
+    }
+
+    fn require_prompt_width(&self, count: usize) -> Result<()> {
+        if count == 0
+            || self
+                .prompt_widths()
+                .is_none_or(|w| w.prefix(count) != count)
+        {
+            return Err(Error::State("resident prompt width not prepared".into()));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_prompt(&self, client: &Client, positions: &[Position]) -> Result<()> {
+        self.require_prompt_width(positions.len())?;
+        // The serial body was checked once and all row views at load.
+        // Only position, token and private state bindings change per row.
+        for row in positions {
+            self.validate_state_runtime(client, row.parameters, &row.states)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn launch_prompt(
@@ -183,12 +297,8 @@ impl ResidentProgram {
         positions: &[Position],
         output: ResidentOutput,
     ) -> Result<ResidentSubmission> {
-        let last = positions
-            .last()
-            .ok_or_else(|| Error::State("empty packed prompt".into()))?;
-        if !positions.len().is_multiple_of(ROWS) || !self.has_packed_prefill() {
-            return Err(Error::State("unprepared packed prompt geometry".into()));
-        }
+        self.require_prompt_width(positions.len())?;
+        let last = positions.last().expect("nonempty prompt");
         let mut execution = NativeExecution::new(None);
         execution.prompt = Some(positions);
         self.launch_impl(
@@ -212,7 +322,7 @@ impl ResidentProgram {
         let legacy = self.legacy()?;
         let tile = legacy.prefill.as_ref().expect("prepared prompt");
         let mut count = 0;
-        for (range, readout) in chunks(positions.len(), tile.rows.len(), output) {
+        for (range, readout) in chunks(positions.len(), tile.widths.maximum, output) {
             let chunk = &positions[range];
             let group = tile.group(chunk.len());
             for span in &tile.spans {
@@ -227,6 +337,11 @@ impl ResidentProgram {
                     let mut execution = NativeExecution::new(None);
                     execution.tile = Some(Frame {
                         values,
+                        projections: if span.wide {
+                            &group.projections
+                        } else {
+                            &legacy.projections
+                        },
                         rows: call.len(),
                         reuse_kv: position.reuse_kv,
                     });
@@ -255,9 +370,11 @@ impl ResidentProgram {
                         )?;
                         // The fused producer checked every output and proposal word
                         // before bank reuse. Terminal proposal checks still apply.
-                        if legacy.certifies_output(i, &node.operation)
-                            || matches!(node.operation, PlanOperation::AppendKv)
-                        {
+                        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                        if legacy.certifies_output(i, &node.operation) {
+                            continue;
+                        }
+                        if matches!(node.operation, PlanOperation::AppendKv) {
                             continue;
                         }
                         if !matches!(node.operation, PlanOperation::View(_)) {

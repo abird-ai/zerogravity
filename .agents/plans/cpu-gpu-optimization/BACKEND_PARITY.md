@@ -20,7 +20,7 @@ path, not native execution or proof of full-model parity.
 |---|---|---|---|---|
 | Authenticated backing, tied head, bounded gathers | Direct and split windows; grouped PLE reads† | Resident aliases, BF16 staging† | Resident aliases, streamed BF16 | Staged backing; → qualify binding-sized windows |
 | Pack once per immutable input | Direct + windowed siblings, including suffixes; one live pack | Adjacent packed or word siblings, no mixing | Fused blocks shared in serial and request-batch schedules | Staged blocks shared across adjacent projections |
-| Share weight loads across positions | Stripes across GGUF and original float rows; 16/8/4-row AVX2, 4/2-row float, exact tails | 16/8 positions, four columns per packed dot | Independent requests only for GGUF; → prompt tile | → subgroup-appropriate stripes after serial parity |
+| Share weight loads across positions | Stripes across GGUF and original float rows; 16/8/4-row AVX2, 4/2-row float, exact tails | 16/8 positions, four columns per packed dot | GGUF request batches and causal rows†; → explicit weight reuse | → subgroup-appropriate stripes after serial parity |
 | Signed codes, sums, minima, high bits, IQ grids, ternary, FP4 | 24 unscaled GGML types, portable + selected SIMD | 16 native packed, eight single-row; → widen remaining types | Staged Q4_0/1, Q8_0, Q6_K; Q4_K/Q5_K†; → native mixed K | Same four and Q4_K/Q5_K†; → subgroup integer dots |
 | External scales and dynamic FP8 | Dense/routed post-dot scales; separate W8A8† | → bind scale pair before dispatch | → same | → same |
 | Group projections preserving observed role order | QKV, full K/V and index keys with cropped queries, GDN, gate/up; routed pairs† | Packed inputs, grouped BF16 outputs | Segmented/grouped BF16 projections | Shared input, separate matrix factors |
@@ -31,7 +31,7 @@ path, not native execution or proof of full-model parity.
 
 | Reuse unit | CPU | ROCm / HIP | CUDA | Vulkan |
 |---|---|---|---|---|
-| Separate logical reduction from physical tile and publication | Shared GGML microbatch; bounded layer span and projection slab | ReferenceV1 causal spans, serial tails | BF16 ordered/ragged prefill; GGUF host plan† → bind | Serial GGUF; host plan† → qualify staged bindings |
+| Separate logical reduction from physical tile and publication | Shared GGML microbatch; bounded layer span and projection slab | ReferenceV1 causal spans, serial tails | BF16 ordered/ragged prefill; GGUF 8/4/2-row bindings† → verify | Serial GGUF; host plan† → qualify staged bindings |
 | Skip dead outputs, never state | Last writer from layer effects; KV-only prefix, terminal tiles, shared-KV tail elision† | State prefix, terminal readout | State prefix and optional readout | Staged prefix; → verify final-row crop |
 | Position tables and rotary pairs | Shared phases, partial rotation | Shared tables, direct partial RoPE | Batched positions, tables | Staged RoPE |
 | Compact or paged KV, no dense rebuild | Immutable slabs, validation on retention | Direct QK/PV, private append, paged reads | Paged reads; optional attention providers | Staged; → exact-page readers |
@@ -92,13 +92,13 @@ path, not native execution or proof of full-model parity.
 - **Schedule → lowerer.** [RowSchedule](../../../crates/zerogravity-gpu/src/resident_program/row_schedule.rs)
   separates independent work from position-ordered spans, rejects split
   append/read dependencies, pins readout and accounts live F32 slabs.
-  [Packed HIP](../../../crates/zerogravity-gpu/src/resident_program/packed_prefill.rs)
-  and [word-per-code planning](../../../crates/zerogravity-gpu/src/resident_program/word_prefill.rs)
-  share active tails and terminal handoff. Only HIP binds prompt tiles.
-  Packed dots can borrow the factor slots for status. Word dots need both
-  factors and flags live; size each by its peak across matrices and merge
-  status before reuse. Restart input packing at the serial suffix. A CUDA
-  request cohort is not a temporal prompt.
+  [One executor](../../../crates/zerogravity-gpu/src/resident_program/prefill.rs)
+  binds packed HIP and the [CUDA diagnostic](../../../tools/gpu-qualify/README.md#cuda-gguf-prompt-comparison).
+  Both alternate two private banks and hand off only the terminal row.
+  Packed dots borrow factor slots for status. [Word dots](../../../crates/zerogravity-gpu/src/resident_program/word_prefill.rs)
+  need both factors and flags live; charge their peaks and merge status
+  before reuse. Restart packing at the serial suffix. Independent request
+  batches and graph replays confer no temporal execution rights.
 - **Lowerer → physical owner.** [ProjectionFormat](../../../crates/zerogravity-gpu/src/quantization.rs)
   separates staged, resident and mandatory packed implementations. A known
   codec, a successful build or a shared PCI identity grants no execution.

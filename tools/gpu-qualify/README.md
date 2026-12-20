@@ -42,6 +42,29 @@ and leaves an odd last position for the serial program. `tile_rows=none`
 means no candidate fits the row, codec and budget constraints. No GPU
 selection, allocation or execution; this is not a total memory check.
 
+## CUDA GGUF prompt comparison
+
+**Physical diagnostic, not a serving route.** Only on an authorized CUDA
+device, with an admitted original Qwen3.5 GGUF and matching configuration:
+
+```sh
+python3 -B scripts/native-gpu.py --require-private-network -- \
+  cargo run --release --locked --offline -p zerogravity-gpu-qualify \
+  --features qualification,cuda -- resident-word-prefill-cuda MODEL.gguf CONFIG.json
+```
+
+Optional trailing limits: `PROVIDER_MiB DEVICE_MiB` (defaults 2048 and
+4096). Allow for two sessions and private state. Requires the existing
+CUDA codecs and fused activation producer. Refuses an unavailable tile;
+does not enable affine K or reinterpret a request batch.
+
+At capacity 512 the probe discards a prepared prompt, then compares a
+14-token readout (8+4+2 at full width), a three-token state-only advance
+and one continuation against single-token CUDA and CPU ReferenceV1.
+It checks exact logits and state, publication, readback size, warm uploads,
+leases and shutdown. The reported width is the largest prepared group.
+Discard after completion is not an in-flight cancellation test.
+
 ## Source projection fixture helper
 
 The developer-only [Q4 fixture extractor](extract-qwen-q4.py) verifies the full

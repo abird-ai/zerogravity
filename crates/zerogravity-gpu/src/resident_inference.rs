@@ -195,6 +195,8 @@ impl Workspace {
         Arc::new(ResidentModel {
             service,
             state_pool: std::sync::OnceLock::new(),
+            #[cfg(any(feature = "hip-source", feature = "qualification"))]
+            prompt: self.program.prompt_widths(),
             workspace: Mutex::new(self),
             allocation: Mutex::new(()),
             states,
@@ -264,6 +266,8 @@ pub struct ResidentModel {
     capacity: usize,
     vocab: u64,
     native_batch: bool,
+    #[cfg(any(feature = "hip-source", feature = "qualification"))]
+    prompt: Option<crate::resident_program::prefill::Widths>,
     #[cfg(feature = "hardware-abort-probe")]
     abort_after_launch: std::sync::atomic::AtomicUsize,
     #[cfg(feature = "hardware-abort-probe")]
@@ -377,8 +381,17 @@ struct SourceSteps<'a, 'o> {
     #[cfg(feature = "qwen-source-qualification")]
     bf16_text_source: Option<bf16_text_source::TextSourceStep<'a, 'o>>,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoadMode {
+    Standard,
+    #[cfg(all(feature = "qualification", feature = "cuda"))]
+    PinnedGraph,
+    #[cfg(feature = "qualification")]
+    WordPrompt,
+}
+
 struct StepInput<'a> {
-    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    #[cfg(any(feature = "hip-source", feature = "qualification"))]
     prompt: Option<(&'a [u32], &'a [Domain])>,
     token: u32,
     device: Option<&'a ResidentToken>,
@@ -862,24 +875,13 @@ impl ResidentModel {
         provider_cap: usize,
         device_cap: u64,
     ) -> Result<Arc<Self>> {
-        Self::load_inner(device, model, plan, provider_cap, device_cap, false).await
-    }
-
-    async fn load_inner(
-        device: Device,
-        model: Arc<dyn TensorSource>,
-        plan: impl Into<Arc<ForwardPlan>>,
-        provider_cap: usize,
-        device_cap: u64,
-        pinned_graph: bool,
-    ) -> Result<Arc<Self>> {
         Self::load_attached(
             device,
             model,
             plan,
             provider_cap,
             device_cap,
-            pinned_graph,
+            LoadMode::Standard,
             None,
         )
         .await
@@ -893,7 +895,16 @@ impl ResidentModel {
         model_cap: usize,
     ) -> Result<Arc<Self>> {
         let device = physical.device();
-        Self::load_attached(device, model, plan, model_cap, 0, false, Some(physical)).await
+        Self::load_attached(
+            device,
+            model,
+            plan,
+            model_cap,
+            0,
+            LoadMode::Standard,
+            Some(physical),
+        )
+        .await
     }
 
     #[cfg(all(feature = "cuda-cublas", target_os = "linux"))]
@@ -1158,11 +1169,20 @@ impl ResidentModel {
         plan: impl Into<Arc<ForwardPlan>>,
         provider_cap: usize,
         device_cap: u64,
-        pinned_graph: bool,
+        mode: LoadMode,
         physical: Option<Arc<ResidentPhysical>>,
     ) -> Result<Arc<Self>> {
         validate_provider(&device)?;
-        let native_batch = matches!(device, Device::Cuda(_));
+        let native_batch = match mode {
+            #[cfg(feature = "qualification")]
+            LoadMode::WordPrompt => {
+                if !matches!(device, Device::Cuda(_)) {
+                    return Err(Error::Unsupported("word prompt requires CUDA".into()));
+                }
+                false
+            }
+            _ => matches!(device, Device::Cuda(_)),
+        };
         let plan = plan.into();
         if !crate::resident_program::supported_prefix_capacity(
             plan.prefix_capacity(),
@@ -1178,10 +1198,17 @@ impl ResidentModel {
         }
         let greedy_sizes = crate::resident_greedy::workspace_bytes(vocab as usize)?;
         let greedy_bytes = greedy_sizes.iter().sum::<usize>();
-        // Require source/workspace and two private states before any GPU allocation.
+        // One committed root and a candidate. The word diagnostic also
+        // needs a second private bank before any tiled flight can start.
+        let extra_bank = match mode {
+            #[cfg(feature = "qualification")]
+            LoadMode::WordPrompt => preflight.candidate_state_bytes,
+            _ => 0,
+        };
         let graph_bytes = preflight
             .total_with_state()?
             .checked_add(greedy_bytes + 12)
+            .and_then(|bytes| bytes.checked_add(extra_bank))
             .ok_or_else(|| Error::Limit("complete resident graph admission overflow".into()))?;
         if graph_bytes > provider_cap {
             return Err(Error::resource(
@@ -1195,34 +1222,43 @@ impl ResidentModel {
             model: format!("qwen-source-{:?}", model.source_identity()),
             session: "resident-program".into(),
         };
-        let physical = if let Some(physical) = physical {
-            physical
-        } else if pinned_graph {
+        let physical = match (physical, mode) {
+            (Some(physical), LoadMode::Standard) => physical,
             #[cfg(all(feature = "qualification", feature = "cuda"))]
-            {
+            (None, LoadMode::PinnedGraph) => {
                 ResidentPhysical::new_pinned_cuda(device, provider_cap, device_cap)?
             }
-            #[cfg(not(all(feature = "qualification", feature = "cuda")))]
-            {
+            (None, _) => ResidentPhysical::new(device, provider_cap, device_cap)?,
+            #[cfg(feature = "qualification")]
+            (Some(_), _) => {
                 return Err(Error::Unsupported(
-                    "graph qualifier requires CUDA/qualification".into(),
+                    "qualification requires its own physical owner".into(),
                 ));
             }
-        } else {
-            ResidentPhysical::new(device, provider_cap, device_cap)?
         };
         let service =
             physical.attach_model(ResidentSource::Tensor(model.clone()), owner, provider_cap)?;
         ResidentProgram::ensure_source_capability(service.client(), &plan)?;
-        #[cfg(all(feature = "hip-source", target_os = "linux"))]
-        let tile = crate::resident_program::packed_prefill::Layout::select(
-            service.client(),
-            &plan,
-            &preflight,
-            provider_cap - graph_bytes,
-        )?;
-        #[cfg(all(feature = "hip-source", target_os = "linux"))]
-        let preflight = crate::resident_program::packed_prefill::budget(preflight, tile.as_ref())?;
+        #[cfg(any(feature = "hip-source", feature = "qualification"))]
+        let tile = {
+            use crate::resident_program::prefill::Layout;
+            let available = provider_cap - graph_bytes;
+            match mode {
+                #[cfg(feature = "qualification")]
+                LoadMode::WordPrompt => Some(Layout::words(
+                    service.client(),
+                    &plan,
+                    &preflight,
+                    available,
+                )?),
+                #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                _ => Layout::packed(service.client(), &plan, &preflight, available)?,
+                #[cfg(not(all(feature = "hip-source", target_os = "linux")))]
+                _ => None,
+            }
+        };
+        #[cfg(any(feature = "hip-source", feature = "qualification"))]
+        let preflight = crate::resident_program::prefill::budget(preflight, tile.as_ref())?;
         let ticket = service.queue().submit(
             service.budget(),
             service.owner().clone(),
@@ -1251,7 +1287,7 @@ impl ResidentModel {
             service.client(),
             model,
             plan,
-            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            #[cfg(any(feature = "hip-source", feature = "qualification"))]
             tile,
             |role, bytes, data| {
                 let (role, access) = match role {
@@ -1708,7 +1744,7 @@ impl ResidentModel {
             return Err(Error::State("resident source/frontier mismatch".into()));
         }
         let StepInput {
-            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            #[cfg(any(feature = "hip-source", feature = "qualification"))]
             prompt,
             token,
             device,
@@ -1723,17 +1759,17 @@ impl ResidentModel {
         self.validate_domains(prior, true)?;
         self.validate_domains(&candidate, false)?;
         let bindings = bind_domains(prior, &candidate, position)?;
-        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        #[cfg(any(feature = "hip-source", feature = "qualification"))]
         let positions = if let Some((tokens, alternate)) = prompt {
-            use crate::resident_program::packed_prefill::{MAX_FLIGHT_ROWS, Position, ROWS};
+            use crate::resident_program::prefill::{MAX_FLIGHT_ROWS, Position};
             if device.is_some()
                 || diagnostic
                 || tokens.is_empty()
-                || !tokens.len().is_multiple_of(ROWS)
+                || !tokens.len().is_multiple_of(2)
                 || tokens.len() > MAX_FLIGHT_ROWS
                 || tokens.len() > self.capacity - position
             {
-                return Err(Error::State("invalid packed prompt submission".into()));
+                return Err(Error::State("invalid resident prompt submission".into()));
             }
             self.validate_domains(alternate, false)?;
             let mut previous = prior;
@@ -1794,13 +1830,11 @@ impl ResidentModel {
         workspace
             .program
             .validate_runtime(self.service.client(), parameters, &bindings)?;
-        #[cfg(all(feature = "hip-source", target_os = "linux"))]
-        for row in &positions {
-            workspace.program.validate_runtime(
-                self.service.client(),
-                row.parameters,
-                &row.states,
-            )?;
+        #[cfg(any(feature = "hip-source", feature = "qualification"))]
+        if !positions.is_empty() {
+            workspace
+                .program
+                .validate_prompt(self.service.client(), &positions)?;
         }
         let output = if matches!(readout, Readout::None) {
             ResidentOutput::StateOnly
@@ -1856,7 +1890,7 @@ impl ResidentModel {
                     .map(|l| (l, DeviceAccess::Read)),
             );
         }
-        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        #[cfg(any(feature = "hip-source", feature = "qualification"))]
         if let Some((_, alternate)) = prompt {
             for domain in alternate {
                 accesses.extend(
@@ -1908,7 +1942,7 @@ impl ResidentModel {
                 step.cancelled,
             )?);
         }
-        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        #[cfg(any(feature = "hip-source", feature = "qualification"))]
         if !positions.is_empty() {
             source_submitted = Some(workspace.program.launch_prompt(
                 self.service.client(),
@@ -2226,7 +2260,7 @@ impl ResidentModel {
             .await?;
         slot.finish()?;
         let steps = 1;
-        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        #[cfg(any(feature = "hip-source", feature = "qualification"))]
         let steps = positions.len().max(steps);
         let mut result = InferenceReadback {
             logits: if matches!(readout, Readout::Logits) {
@@ -3312,28 +3346,19 @@ impl ResidentSession {
         let mut chunk_bytes = 0;
         let mut state_only_steps = 0;
         let mut logit_steps = 0;
+        #[cfg(not(any(feature = "hip-source", feature = "qualification")))]
         let tiled = 0usize;
-        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        #[cfg(any(feature = "hip-source", feature = "qualification"))]
         let tiled = {
-            use crate::resident_program::packed_prefill::{MAX_FLIGHT_ROWS, ROWS};
-            let eligible = !diagnostic && (ROWS..=MAX_FLIGHT_ROWS).contains(&tokens.len());
-            #[cfg(feature = "qwen-source-qualification")]
+            let eligible = !diagnostic;
+            #[cfg(all(feature = "qwen-source-qualification", target_os = "linux"))]
             let eligible = eligible && bf16_text_source.is_none();
-            #[cfg(feature = "gemma-bf16-qualification")]
+            #[cfg(all(feature = "gemma-bf16-qualification", target_os = "linux"))]
             let eligible = eligible && bf16_text.is_none();
-            if eligible
-                && self
-                    .model
-                    .workspace
-                    .lock()
-                    .await
-                    .program
-                    .has_packed_prefill()
-            {
-                tokens.len() / ROWS * ROWS
-            } else {
-                tiled
-            }
+            self.model
+                .prompt
+                .filter(|_| eligible)
+                .map_or(0, |widths| widths.prefix(tokens.len()))
         };
         // Even-length tiles finish in bank 1. A scalar tail starts in bank 0.
         let mut i = 0;
@@ -3347,7 +3372,7 @@ impl ResidentSession {
                     &domains,
                     pool[(end - 1) % pool.len()].clone(),
                     StepInput {
-                        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                        #[cfg(any(feature = "hip-source", feature = "qualification"))]
                         prompt: (end > i + 1).then(|| (&tokens[i..end], pool[0].as_slice())),
                         token: tokens[i],
                         device: None,
@@ -3731,7 +3756,7 @@ impl ResidentSession {
                 &self.domains,
                 candidate,
                 StepInput {
-                    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                    #[cfg(any(feature = "hip-source", feature = "qualification"))]
                     prompt: None,
                     token: 0,
                     device: Some(token),

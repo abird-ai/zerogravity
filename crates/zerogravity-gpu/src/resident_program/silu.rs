@@ -17,6 +17,7 @@ impl ResidentProgram {
         client: &Client,
         node: &PlanNode,
         rows: usize,
+        values: &[DeviceBuffer],
     ) -> Result<Option<crate::ordered_silu::PreparedOrderedSilu>> {
         if !crate::backend::is_cuda_service(client) {
             return Ok(None);
@@ -35,25 +36,16 @@ impl ResidentProgram {
         let input = |index: usize| -> Result<&DeviceBuffer> {
             node.inputs
                 .get(index)
-                .and_then(|id| self.values.get(id.0 as usize))
+                .and_then(|id| values.get(id.0 as usize))
                 .ok_or_else(|| Error::State("resident SiLU input binding absent".into()))
         };
+        let multiplier = multiplied.then(|| input(1)).transpose()?;
         let input = input(0)?;
         let output = node
             .outputs
             .first()
-            .and_then(|id| self.values.get(id.0 as usize))
+            .and_then(|id| values.get(id.0 as usize))
             .ok_or_else(|| Error::State("resident SiLU output binding absent".into()))?;
-        let multiplier = if *multiplied {
-            Some(
-                node.inputs
-                    .get(1)
-                    .and_then(|id| self.values.get(id.0 as usize))
-                    .ok_or_else(|| Error::State("resident SiLU multiplier absent".into()))?,
-            )
-        } else {
-            None
-        };
         if output.elements != input.elements
             || multiplier.is_some_and(|value| value.elements != input.elements)
         {
@@ -83,9 +75,20 @@ impl ResidentProgram {
     #[cfg(feature = "cuda")]
     pub(super) fn preflight_silu(&self, client: &Client, rows: usize) -> Result<()> {
         Self::require_legacy_contract(&self.plan)?;
-        for node in self.plan.nodes() {
+        self.preflight_silu_values(client, rows, self.plan.nodes(), &self.values)
+    }
+
+    #[cfg(feature = "cuda")]
+    pub(super) fn preflight_silu_values(
+        &self,
+        client: &Client,
+        rows: usize,
+        nodes: &[PlanNode],
+        values: &[DeviceBuffer],
+    ) -> Result<()> {
+        for node in nodes {
             if matches!(node.operation, PlanOperation::Silu { .. }) {
-                self.ordered_silu_binding(client, node, rows)?;
+                self.ordered_silu_binding(client, node, rows, values)?;
             }
         }
         Ok(())
@@ -109,7 +112,7 @@ impl ResidentProgram {
         // Repeat the exact cold binding before this node's first launch. No
         // mutable origin/range/rows, persistent table or Err fallback exists.
         #[cfg(feature = "cuda")]
-        let ordered = self.ordered_silu_binding(client, node, rows)?;
+        let ordered = self.ordered_silu_binding(client, node, rows, values)?;
         #[cfg(not(feature = "cuda"))]
         let _ = rows;
         // SAFETY: original typed plan/ranges and owning submission retain the

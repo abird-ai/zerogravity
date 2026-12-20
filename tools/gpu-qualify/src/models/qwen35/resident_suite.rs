@@ -51,6 +51,7 @@ pub use graph_wide::qualify_abort as qualify_graph_wide_abort;
 pub use graph_wide::{
     qualify as qualify_graph_wide, qualify_selector as qualify_graph_wide_selector,
 };
+pub use prefill::qualify_word_prefill;
 pub use qualification::{
     qualify as qualify_resident, qualify_bounded_context as qualify_bounded_resident_context,
     qualify_context,

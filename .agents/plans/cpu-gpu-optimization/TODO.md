@@ -112,6 +112,16 @@ priority change or automatic port from a positive result on another device.
   - Host regressions, cached controls and affine arithmetic, individual
     and combined provider checks and combined Clippy passed (existing
     warnings). No new device execution, admission or performance result.
+- [x] **CUDA prompt binding, L5 host scope.** The [explicit diagnostic](../../../tools/gpu-qualify/README.md#cuda-gguf-prompt-comparison)
+  binds 8/4/2-row word projections through the executor shared with
+  packed HIP. Both use the resident allocator, flight and private state
+  banks. CUDA binds ordered gates to the active rows and merges separate
+  block/row status before reuse. No production selector or new codec.
+  - Both cached originals, 256/512, with and without logits: the resident
+    byte charge matched the planner including scratch growth and status.
+    Tail, causal order and host arithmetic controls passed. CUDA probe
+    and individual/combined provider checks passed, as did combined
+    Clippy with existing warnings. No device run.
 - [ ] **GPU reuse qualification:** compare serial and reused codes, matrix
   factors, block/row status, logits and continuation; check graph replay,
   cancellation and physical retirement. Exercise the extended [fused
@@ -124,11 +134,10 @@ priority change or automatic port from a positive result on another device.
 - [ ] **ROCm/HIP:** extend packed prefill beyond the 16 native formats;
   test panel reuse on direct causal KV and terminal-only crops. Check
   actual gfx1151 wave32 scratch, ordered recurrence and per-row status.
-- [ ] **CUDA:** qualify shared inputs on the four portable GGUF codecs.
-  Bind consecutive prompt rows through the causal planner only with a
-  qualified temporal lowering. Bind the planned composite and status
-  slots, retain their owners and check actual allocation. Do not reinterpret
-  independent request batches or graph replays as prompts.
+- [ ] **CUDA:** run the word prompt comparison against serial CUDA and
+  CPU ReferenceV1. Verify actual allocations, all state domains, exact
+  readout and continuation, discard, cancellation and retirement on
+  hardware. Cover the four portable GGUF codecs before selection.
 - [ ] **Vulkan:** establish real-model serial parity first. Check shader
   arithmetic, subgroup and binding limits; verify staged input reuse and
   price retained pipelines. Then try output stripes and causal tiling.

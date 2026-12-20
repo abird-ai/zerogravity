@@ -85,7 +85,7 @@ pub(crate) fn append_kv(
 
 /// Full private initialization or two consecutive slabs in an already
 /// initialized alternating bank. Every written word contributes to status.
-#[cfg(all(feature = "hip-source", target_os = "linux"))]
+#[cfg(any(feature = "hip-source", feature = "qualification"))]
 #[cube(launch_unchecked)]
 pub(crate) fn append_prompt_kv(
     previous_k: &[u32],

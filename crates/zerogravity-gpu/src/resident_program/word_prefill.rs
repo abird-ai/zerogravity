@@ -1,4 +1,4 @@
-//! Host-only candidate for consecutive GGUF positions. No request cohort,
+//! Host planning for consecutive GGUF positions. No request cohort,
 //! device capability, allocation, or permission to launch a word tile.
 use super::row_schedule::{RowMode, RowSchedule, chunks};
 use super::*;
@@ -33,6 +33,22 @@ pub(super) struct Layout {
 }
 
 impl Layout {
+    pub(super) fn select(
+        plan: &Arc<ForwardPlan>,
+        base: &ResidentPreflight,
+        positions: usize,
+        available: usize,
+    ) -> Result<Option<Self>> {
+        for rows in [8, 4, 2] {
+            if rows <= positions
+                && let Some(layout) = Self::for_rows(plan, base, rows, available)?
+            {
+                return Ok(Some(layout));
+            }
+        }
+        Ok(None)
+    }
+
     pub(super) fn for_rows(
         plan: &Arc<ForwardPlan>,
         base: &ResidentPreflight,
@@ -167,12 +183,7 @@ pub fn plan_word_prefill(
         ));
     }
     let base = ResidentProgram::preflight(source, plan)?;
-    for rows in [8, 4, 2] {
-        if rows <= positions
-            && let Some(layout) = Layout::for_rows(plan, &base, rows, available)?
-        {
-            return layout.describe(positions, base.workspace_bytes).map(Some);
-        }
-    }
-    Ok(None)
+    Layout::select(plan, &base, positions, available)?
+        .map(|layout| layout.describe(positions, base.workspace_bytes))
+        .transpose()
 }

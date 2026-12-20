@@ -127,9 +127,11 @@ pub fn run() {
         .or(resident_context_mode)
         .or(checkpoint_mode)
         .or(resident_cohort_mode);
+    let word_prefill = selected == "resident-word-prefill-cuda";
     let resident_graph_mode = resident_graph_mode
         .or(resident_fused_mode)
-        .or(cuda_graph_mode);
+        .or(cuda_graph_mode)
+        .or(word_prefill.then_some("cuda"));
     let quant_stress_mode = selected.strip_prefix("quant-stress-");
     let device_quant_mode = selected.strip_prefix("model-device-quant-");
     let operators_mode = selected.strip_prefix("model-operators-");
@@ -359,6 +361,8 @@ pub fn run() {
         let path = args
             .next()
             .expect("resident qualification requires original GGUF");
+        let word_config =
+            word_prefill.then(|| args.next().expect("word prompt requires config.json"));
         let context = resident_context_mode.map(|_| {
             (
                 args.next()
@@ -391,6 +395,18 @@ pub fn run() {
         let cap = device_mib
             .checked_mul(1024 * 1024)
             .expect("device cap overflow");
+        if let Some(config) = word_config {
+            assert!(args.next().is_none(), "unexpected word prompt argument");
+            futures_lite::future::block_on(qualify_word_prefill(
+                device,
+                path.as_ref(),
+                config.as_ref(),
+                provider,
+                cap,
+            ))
+            .unwrap_or_else(|e| panic!("CUDA word prompt qualification failed: {e}"));
+            return;
+        }
         if cuda_graph_wide_mode.is_some() {
             let rows = args
                 .next()
@@ -943,6 +959,6 @@ pub fn run() {
 
 fn print_help() {
     println!(
-        "zerogravity-gpu-probe — explicit GPU qualification tool\n\nUse plan-gguf-prefill MODEL CONFIG CAPACITY POSITIONS [EXTRA_BYTES] for host-only word tile planning (no device).\nUse resident-qualify-BACKEND MODEL for source/physical qualification.\nUse resident-context-BACKEND MODEL PROMPT IDS for genuine512 qualification.\nUse batch-q8-projection-BACKEND to compare Q4_0, Q4_1, Q8_0 and Q4_K/Q5_K/Q6_K batches with single rows and the CPU reference.\nUse rope-angles-cuda MODEL for physical angle differential qualification.\nUse rope-angles-model-cuda MODEL [PROVIDER_MiB DEVICE_MiB ROWS] for existing CPU/B1/native model gates.\nBACKEND: vulkan-amd, vulkan-nvidia, cuda or rocm when enabled.\nGPU text generation is provided by the zerogravity CLI run-BACKEND command.\nFault and checkpoint commands require their explicit diagnostic features."
+        "zerogravity-gpu-probe — explicit GPU qualification tool\n\nUse plan-gguf-prefill MODEL CONFIG CAPACITY POSITIONS [EXTRA_BYTES] for host-only word tile planning (no device).\nUse resident-word-prefill-cuda MODEL CONFIG [PROVIDER_MiB DEVICE_MiB] for physical word tile comparison with serial CUDA and CPU.\nUse resident-qualify-BACKEND MODEL for source/physical qualification.\nUse resident-context-BACKEND MODEL PROMPT IDS for genuine512 qualification.\nUse batch-q8-projection-BACKEND to compare Q4_0, Q4_1, Q8_0 and Q4_K/Q5_K/Q6_K batches with single rows and the CPU reference.\nUse rope-angles-cuda MODEL for physical angle differential qualification.\nUse rope-angles-model-cuda MODEL [PROVIDER_MiB DEVICE_MiB ROWS] for existing CPU/B1/native model gates.\nBACKEND: vulkan-amd, vulkan-nvidia, cuda or rocm when enabled.\nGPU text generation is provided by the zerogravity CLI run-BACKEND command.\nFault and checkpoint commands require their explicit diagnostic features."
     );
 }

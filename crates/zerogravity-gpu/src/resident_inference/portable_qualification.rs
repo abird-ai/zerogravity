@@ -901,10 +901,13 @@ fn hip_gguf_state(capacity: usize) -> Result<()> {
         let read = session.forward(&prompt, true).await?;
         exact_words(&cpu.prefill_transaction(&prompt)?, &read.logits, "prefill")?;
         #[cfg(feature = "hip-source")]
-        if capacity == 512 || model.workspace.lock().await.program.has_packed_prefill() {
-            use crate::resident_program::packed_prefill::{MAX_FLIGHT_ROWS, ROWS, TILE_ROWS};
+        if capacity == 512 || model.prompt.is_some() {
+            use crate::resident_program::prefill::{MAX_FLIGHT_ROWS, ROWS, TILE_ROWS};
             let workspace = model.workspace.lock().await;
-            assert!(workspace.program.has_packed_prefill());
+            assert_eq!(
+                workspace.program.prompt_widths().unwrap().prefix(ROWS),
+                ROWS
+            );
             let extra = workspace.program.budget().owned_bytes()? - base.owned_bytes()?;
             assert!(extra > 0);
             drop(workspace);

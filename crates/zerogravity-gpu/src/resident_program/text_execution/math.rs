@@ -2,6 +2,8 @@
 #[cfg(test)]
 mod cached_coefficients_tests;
 mod cohort_gdn;
+pub(super) use super::super::physical_layout::subview;
+use super::super::physical_layout::view_bytes;
 use super::{
     cold::{Cold, view},
     *,
@@ -932,30 +934,6 @@ fn rms_tiles(
         (first * width * 4, count * width * 4, count)
     });
     Ok((bytes, tiles))
-}
-
-fn view_bytes(handle: &Handle) -> Result<u64> {
-    handle
-        .size()
-        .checked_sub(handle.offset_start.unwrap_or(0))
-        .and_then(|n| n.checked_sub(handle.offset_end.unwrap_or(0)))
-        .ok_or_else(|| Error::State("text-execution parent view".into()))
-}
-
-pub(in crate::resident_program) fn subview(
-    handle: &Handle,
-    offset: usize,
-    bytes: usize,
-) -> Result<Handle> {
-    let total = view_bytes(handle)?;
-    let end = offset
-        .checked_add(bytes)
-        .filter(|n| bytes > 0 && *n as u64 <= total)
-        .ok_or_else(|| Error::State("text-execution nested view extent".into()))?;
-    Ok(handle
-        .clone()
-        .offset_start(offset as u64)
-        .offset_end(total - end as u64))
 }
 
 #[cfg(test)]

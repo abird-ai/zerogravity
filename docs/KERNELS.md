@@ -98,8 +98,10 @@ and remaining ports. Read the tables below for measured scope.
   keeps state updates and causal reads together, reuses temporary storage
   only after the last reader and preserves values for final readout.
   Packed HIP executes 16/8-row tiles. The [host probe](../tools/gpu-qualify/README.md#host-only-gguf-prefill)
-  uses the same traversal to price 8/4/2-row word-per-code tiles with
-  separate status storage. It does not enable CUDA or Vulkan prefill.
+  prices 8/4/2-row word-per-code tiles with separate status storage.
+  A [CUDA diagnostic](../tools/gpu-qualify/README.md#cuda-gguf-prompt-comparison)
+  binds those tiles through the same executor. No production CUDA or
+  Vulkan prompt selection or device parity claim.
 - **Select per backend.** [GPU projection formats](../crates/zerogravity-gpu/src/quantization.rs)
   distinguish portable, restricted resident and packed-only dots.
   A compatible activation alone never enables an unqualified kernel.

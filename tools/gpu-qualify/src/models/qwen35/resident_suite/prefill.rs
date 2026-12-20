@@ -2,6 +2,107 @@
 use super::*;
 use zerogravity_gpu::qualification::resident::prefill::*;
 
+/// Compare the same source and initialized workspace. Single-token
+/// submissions cannot use a prompt tile, even on the candidate model.
+pub async fn qualify_word_prefill(
+    device: Device,
+    path: &Path,
+    config: &Path,
+    provider_cap: usize,
+    device_cap: u64,
+) -> Result<()> {
+    let source = LoadedQwenModel::open(path, config)?;
+    let plan = source.forward_plan(512, true, false)?;
+    let mut cpu = source.new_reference_session()?;
+    let resident = ResidentModel::qualification_load_word_prefill(
+        device,
+        source,
+        plan,
+        provider_cap,
+        device_cap,
+    )
+    .await?;
+    let key = resident.qualification().physical_key();
+    let result = async {
+        let width = resident
+            .qualification_prompt_width()
+            .ok_or_else(|| Error::State("missing CUDA word tile".into()))?;
+        let mut serial = resident.session().await?;
+        let mut tiled = resident.session().await?;
+        let service = resident.qualification();
+        let baseline = service.resident_bytes()?;
+        let uploads = service.uploaded_value_bytes();
+        let before = tiled.binding();
+        drop(tiled.prepare(&[7, 13], false).await?);
+        if tiled.binding() != before || service.resident_bytes()? != baseline {
+            return Err(Error::State(
+                "discarded prompt changed root or retained storage".into(),
+            ));
+        }
+
+        // 8+4+2 at full width, a nonzero-frontier state-only tile with a scalar
+        // tail, then a readout from the continued state.
+        let prompt: Vec<u32> = (0..14).map(|i| 37 * i + 23).collect();
+        for (tokens, logits, flights) in [
+            (prompt.as_slice(), true, 1),
+            (&[17, 11, 5][..], false, 2),
+            (&[19][..], true, 1),
+        ] {
+            let before = tiled.binding();
+            let read = if logits {
+                tiled.forward(tokens, false).await?
+            } else {
+                tiled.prefill_without_logits(tokens, false).await?
+            };
+            publication(before, tiled.binding(), tokens.len() as u64)?;
+            if read.state_only_steps != tokens.len() - usize::from(logits)
+                || read.logit_steps != usize::from(logits)
+                || read.chunk_bytes != (flights + read.logits.len()) * 4
+                || (!logits && !read.logits.is_empty())
+            {
+                return Err(Error::State("word prompt flight/readout coverage".into()));
+            }
+            for (i, &token) in tokens.iter().enumerate() {
+                if logits && i + 1 == tokens.len() {
+                    let control = serial.forward(&[token], false).await?;
+                    exact(&control.logits, &read.logits, "serial vs word prompt")?;
+                    exact(
+                        &cpu.forward(token)?,
+                        &read.logits,
+                        "reference vs word prompt",
+                    )?;
+                } else {
+                    serial.prefill_without_logits(&[token], false).await?;
+                    cpu.prefill_chunk_without_logits(&[token])?;
+                }
+            }
+            let state = tiled.snapshot().read_domains().await?;
+            compare_domains(&serial.snapshot().read_domains().await?, &state)?;
+            compare_domains(&cpu.snapshot().domain_values(), &state)?;
+            if service.pending_events()? != 0
+                || service.uploaded_value_bytes() != uploads
+                || service.resident_bytes()? != baseline
+            {
+                return Err(Error::State("word prompt resources or warm uploads".into()));
+            }
+        }
+        Ok::<_, Error>(width)
+    }
+    .await;
+    let shutdown = resident.shutdown_tensor_source().await;
+    let width = result?;
+    shutdown?;
+    let budget =
+        zerogravity_core::resource_arbiter::ResourceArbiter::process_shared().snapshot(&key)?;
+    if budget.reserved != 0 || budget.fenced {
+        return Err(Error::State("word prompt physical retirement".into()));
+    }
+    println!(
+        "CUDA_WORD_PREFILL_PASS tile_rows={width} serial=exact reference=exact domains=exact discard=clean continuation=exact physical_reserved=0"
+    );
+    Ok(())
+}
+
 /// Must run immediately after load, before any vocabulary suffix/greedy launch.
 pub(super) async fn qualify(
     resident: &Arc<ResidentModel>,

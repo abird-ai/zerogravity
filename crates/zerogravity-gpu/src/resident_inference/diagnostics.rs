@@ -229,8 +229,43 @@ impl ResidentModel {
         provider_cap: usize,
         device_cap: u64,
     ) -> Result<Arc<Self>> {
-        Self::load_inner(device, source, plan, provider_cap, device_cap, true).await
+        Self::load_attached(
+            device,
+            source,
+            plan,
+            provider_cap,
+            device_cap,
+            LoadMode::PinnedGraph,
+            None,
+        )
+        .await
     }
+
+    /// Opt-in CUDA qualification only. Refuse rather than silently
+    /// falling back to a serial model or a request cohort.
+    pub async fn qualification_load_word_prefill(
+        device: Device,
+        source: Arc<dyn TensorSource>,
+        plan: ForwardPlan,
+        provider_cap: usize,
+        device_cap: u64,
+    ) -> Result<Arc<Self>> {
+        Self::load_attached(
+            device,
+            source,
+            plan,
+            provider_cap,
+            device_cap,
+            LoadMode::WordPrompt,
+            None,
+        )
+        .await
+    }
+
+    pub fn qualification_prompt_width(&self) -> Option<usize> {
+        self.prompt.map(|widths| widths.maximum)
+    }
+
     pub async fn qualification_source_signature(
         &self,
     ) -> Result<(

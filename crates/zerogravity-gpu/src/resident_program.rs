@@ -65,12 +65,9 @@ use projection::{PreparedProjection, ProjectionRows};
 pub(crate) mod cohort_rows;
 
 mod batch;
-#[cfg(all(feature = "hip-source", target_os = "linux"))]
-pub(crate) mod packed_prefill;
-#[cfg(any(
-    all(feature = "hip-source", target_os = "linux"),
-    feature = "qualification"
-))]
+#[cfg(any(feature = "hip-source", feature = "qualification"))]
+pub(crate) mod prefill;
+#[cfg(any(feature = "hip-source", feature = "qualification"))]
 mod row_schedule;
 #[cfg(feature = "qualification")]
 pub(crate) mod word_prefill;
@@ -539,10 +536,10 @@ pub(crate) enum StateBindingMode {
     KvInPlace,
 }
 struct NativeExecution<'a> {
-    #[cfg(all(feature = "hip-source", target_os = "linux"))]
-    prompt: Option<&'a [packed_prefill::Position]>,
-    #[cfg(all(feature = "hip-source", target_os = "linux"))]
-    tile: Option<packed_prefill::Frame<'a>>,
+    #[cfg(any(feature = "hip-source", feature = "qualification"))]
+    prompt: Option<&'a [prefill::Position]>,
+    #[cfg(any(feature = "hip-source", feature = "qualification"))]
+    tile: Option<prefill::Frame<'a>>,
     #[cfg(all(feature = "qwen-source-qualification", target_os = "linux"))]
     bf16_text_source: Option<&'a dyn bf16_text_source::Execution>,
     #[cfg(all(feature = "gemma-bf16-qualification", target_os = "linux"))]
@@ -555,9 +552,9 @@ impl<'a> NativeExecution<'a> {
     fn new(cancelled: Option<&'a std::sync::atomic::AtomicBool>) -> Self {
         Self {
             cancelled,
-            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            #[cfg(any(feature = "hip-source", feature = "qualification"))]
             prompt: None,
-            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            #[cfg(any(feature = "hip-source", feature = "qualification"))]
             tile: None,
             #[cfg(all(feature = "cuda-native-qualification", target_os = "linux"))]
             phase: None,
@@ -764,8 +761,8 @@ struct LegacyProgram {
     scratch: [Handle; SCRATCH_SLOTS],
     node_status: Vec<NodeStatus>,
     projections: Vec<Option<Box<PreparedProjection>>>,
-    #[cfg(all(feature = "hip-source", target_os = "linux"))]
-    prefill: Option<packed_prefill::Tile>,
+    #[cfg(any(feature = "hip-source", feature = "qualification"))]
+    prefill: Option<prefill::Tile>,
     #[cfg(all(feature = "hip-source", target_os = "linux"))]
     gfx1151_wave32: bool,
     token: Handle,
@@ -1502,15 +1499,15 @@ impl ResidentProgram {
         client: &Client,
         model: Arc<dyn TensorSource>,
         plan: impl Into<Arc<ForwardPlan>>,
-        #[cfg(all(feature = "hip-source", target_os = "linux"))] tile: Option<
-            packed_prefill::Layout,
+        #[cfg(any(feature = "hip-source", feature = "qualification"))] tile: Option<
+            prefill::Layout,
         >,
         mut allocate: impl FnMut(ResidentBufferRole, usize, AllocationInit<'_>) -> Result<Handle>,
     ) -> Result<Self> {
         let plan = plan.into();
         let preflight = Self::preflight(model.as_ref(), &plan)?;
-        #[cfg(all(feature = "hip-source", target_os = "linux"))]
-        let preflight = packed_prefill::budget(preflight, tile.as_ref())?;
+        #[cfg(any(feature = "hip-source", feature = "qualification"))]
+        let preflight = prefill::budget(preflight, tile.as_ref())?;
         Self::ensure_source_capability(client, &plan)?;
         let mut allocation = ProgramAllocator {
             client,
@@ -1670,7 +1667,7 @@ impl ResidentProgram {
                 scratch,
                 node_status,
                 projections: Vec::new(),
-                #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                #[cfg(any(feature = "hip-source", feature = "qualification"))]
                 prefill: None,
                 #[cfg(all(feature = "hip-source", target_os = "linux"))]
                 gfx1151_wave32: crate::hip::gfx1151_wave32(client, 128),
@@ -1688,10 +1685,9 @@ impl ResidentProgram {
         let projections =
             program.projection_bindings(client, &program.values, ProjectionRows::Single)?;
         program.legacy_mut()?.projections = projections;
-        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        #[cfg(any(feature = "hip-source", feature = "qualification"))]
         if let Some(layout) = tile {
-            let arena = allocation.empty(ResidentBufferRole::Workspace, layout.bytes())?;
-            let prefill = packed_prefill::Tile::prepare(&program, client, arena, layout)?;
+            let prefill = prefill::Tile::prepare(&program, client, &mut allocation, layout)?;
             program.legacy_mut()?.prefill = Some(prefill);
         }
         #[cfg(feature = "cuda")]
@@ -1828,9 +1824,12 @@ impl ResidentProgram {
         }
         handles.extend(legacy.constants.iter().cloned());
         handles.extend(legacy.scratch.iter().cloned());
-        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        #[cfg(any(feature = "hip-source", feature = "qualification"))]
         if let Some(tile) = &legacy.prefill {
             handles.push(tile.arena.clone());
+            if let Some(flags) = &tile.flags {
+                handles.extend(flags.iter().cloned());
+            }
         }
         // SSA aliases retain the same original handle. The enclosing owner
         // selects each admitted lease once; all alias producers precede it in
@@ -2240,14 +2239,14 @@ impl ResidentProgram {
         } else {
             output.nodes(&self.plan)
         };
-        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        #[cfg(any(feature = "hip-source", feature = "qualification"))]
         let start = if let Some(positions) = execution.prompt {
             dispatches += self.enqueue_prompt(client, positions, output)?;
             self.plan.state_nodes().len()
         } else {
             0
         };
-        #[cfg(not(all(feature = "hip-source", target_os = "linux")))]
+        #[cfg(not(any(feature = "hip-source", feature = "qualification")))]
         let start = 0;
         for (index, node) in nodes.iter().enumerate().skip(start) {
             dispatches += match &current {
@@ -2699,7 +2698,7 @@ impl ResidentProgram {
         #[cfg(not(all(feature = "cuda-native-qualification", target_os = "linux")))]
         let _ = cancelled;
         let (values, rows) = (self.values.as_slice(), 1usize);
-        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        #[cfg(any(feature = "hip-source", feature = "qualification"))]
         let (values, rows) = execution
             .tile
             .as_ref()
@@ -2755,7 +2754,7 @@ impl ResidentProgram {
                 },
                 PlanOperation::Rope { geometry, .. } => {
                     let pairs = geometry.rotate / 2;
-                    trig = text_execution::subview(s(2), 0, bytes(pairs, 8)?)?;
+                    trig = physical_layout::subview(s(2), 0, bytes(pairs, 8)?)?;
                     let angles = crate::rope_angles::PreparedAngles::single(
                         client,
                         s(1),
@@ -2910,18 +2909,12 @@ impl ResidentProgram {
                         return Ok(1);
                     }
                     let l = t.layout.expect("quant layout");
-                    let projections = &legacy.projections;
-                    #[cfg(all(feature = "hip-source", target_os = "linux"))]
-                    let projections = if rows > 1 {
-                        &legacy
-                            .prefill
-                            .as_ref()
-                            .expect("prepared tile")
-                            .group(rows)
-                            .projections
-                    } else {
-                        projections
-                    };
+                    let projections = legacy.projections.as_slice();
+                    #[cfg(any(feature = "hip-source", feature = "qualification"))]
+                    let projections = execution
+                        .tile
+                        .as_ref()
+                        .map_or(projections, |frame| frame.projections);
                     let projection = projections[index]
                         .as_deref()
                         .expect("prepared quant projection binding");
@@ -3038,7 +3031,7 @@ impl ResidentProgram {
                         _ => dynamic.launch_gemv(
                             client,
                             arg(&t.packed, t.elements),
-                            arg(&out.handle, tensor.rows),
+                            arg(&out.handle, out.elements),
                             SourceAccumulation::WideF64,
                         )?,
                     }
@@ -3448,7 +3441,7 @@ impl ResidentProgram {
                     let (previous_k, previous_v) = kv(effect.read);
                     let (candidate_k, candidate_v) = kv(effect.write);
                     let slab = input(0).elements;
-                    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                    #[cfg(any(feature = "hip-source", feature = "qualification"))]
                     if let Some(frame) = &execution.tile {
                         let first = if frame.reuse_kv {
                             p.position.saturating_sub(1)
@@ -4267,6 +4260,19 @@ mod tests {
         for domain in plan.proposed_domains() {
             assert_eq!(writes[&domain.slot], tile.rows);
         }
+        let flags = candidate.bindings[5] + candidate.bindings[6];
+        let extra = candidate.extra_bytes;
+        let binding = prefill::Layout::from_word(candidate);
+        let widths = binding.widths();
+        assert_eq!(widths.maximum, 8);
+        assert_eq!(widths.prefix(15), 14);
+        assert_eq!(widths.prefix(prefill::MAX_FLIGHT_ROWS + 1), 0);
+        let charged = prefill::budget(base.clone(), Some(&binding)).unwrap();
+        assert_eq!(charged.status_bytes - base.status_bytes, flags);
+        assert_eq!(
+            charged.owned_bytes().unwrap() - base.owned_bytes().unwrap(),
+            extra
+        );
     }
 
     #[test]

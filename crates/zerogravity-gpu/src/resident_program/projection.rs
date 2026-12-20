@@ -3,12 +3,11 @@
 use super::*;
 use zerogravity_core::numerics::ProjectionContract;
 
-#[derive(Clone, Copy)]
 pub(super) enum ProjectionRows {
     Single,
     Requests(usize),
-    #[cfg(all(feature = "hip-source", target_os = "linux"))]
-    Prompt(usize),
+    #[cfg(any(feature = "hip-source", feature = "qualification"))]
+    Prompt(usize, Option<[Handle; 2]>),
 }
 
 pub(super) struct ProjectionStep<'a> {
@@ -136,15 +135,16 @@ impl ResidentProgram {
         values: &[DeviceBuffer],
         mode: ProjectionRows,
     ) -> Result<Vec<Option<Box<PreparedProjection>>>> {
-        let (nodes, rows) = match mode {
-            ProjectionRows::Single => (self.plan.nodes(), 1),
-            ProjectionRows::Requests(rows) => (self.plan.nodes(), rows),
-            #[cfg(all(feature = "hip-source", target_os = "linux"))]
-            ProjectionRows::Prompt(rows) => (self.plan.state_nodes(), rows),
+        let (nodes, rows, prompt_flags) = match &mode {
+            ProjectionRows::Single => (self.plan.nodes(), 1, None),
+            ProjectionRows::Requests(rows) => (self.plan.nodes(), *rows, None),
+            #[cfg(any(feature = "hip-source", feature = "qualification"))]
+            ProjectionRows::Prompt(rows, flags) => (self.plan.state_nodes(), *rows, flags.as_ref()),
         };
         #[cfg(all(feature = "hip-source", target_os = "linux"))]
         let packed = |kind| {
             !matches!(mode, ProjectionRows::Requests(_))
+                && prompt_flags.is_none()
                 && crate::hip::packed_rows::Dot::select(client, kind).is_some()
         };
         #[cfg(not(all(feature = "hip-source", target_os = "linux")))]
@@ -158,13 +158,13 @@ impl ResidentProgram {
             .map(|(index, step)| {
                 step?
                     .map(|step| {
-                        #[cfg(all(feature = "hip-source", target_os = "linux"))]
-                        if matches!(mode, ProjectionRows::Prompt(_)) && !step.packed {
+                        #[cfg(any(feature = "hip-source", feature = "qualification"))]
+                        if matches!(mode, ProjectionRows::Prompt(_, None)) && !step.packed {
                             return Err(Error::Unsupported(
                                 "packed prefill projection unavailable".into(),
                             ));
                         }
-                        self.projection_binding(client, index, step, values, rows)
+                        self.projection_binding(client, index, step, values, rows, prompt_flags)
                             .map(Box::new)
                     })
                     .transpose()
@@ -179,6 +179,7 @@ impl ResidentProgram {
         step: ProjectionStep<'_>,
         values: &[DeviceBuffer],
         rows: usize,
+        prompt_flags: Option<&[Handle; 2]>,
     ) -> Result<PreparedProjection> {
         let legacy = self.legacy()?;
         let ProjectionStep {
@@ -221,7 +222,7 @@ impl ResidentProgram {
                 let row_status = if rows == 1 {
                     flags.row.as_ref().expect("packed row status")
                 } else {
-                    status = text_execution::subview(
+                    status = physical_layout::subview(
                         &legacy.scratch[4],
                         0,
                         bytes(layout.rows, rows * 4)?,
@@ -245,6 +246,19 @@ impl ResidentProgram {
                 return Ok(PreparedProjection::Packed { pack, dot });
             }
         }
+        let (block_status, row_status) = if let Some([block, row]) = prompt_flags {
+            (block, row)
+        } else {
+            // Direct dots have no row status; retain the unused no-bias dummy.
+            (
+                flags.block.as_ref().expect("quant block status"),
+                if layout.composite_count == 0 {
+                    &t.biases
+                } else {
+                    flags.row.as_ref().expect("quant row status")
+                },
+            )
+        };
         let dynamic = DeviceActivation::from_bound(
             client,
             &layout,
@@ -257,13 +271,8 @@ impl ResidentProgram {
                 legacy.scratch[2].clone(),
                 legacy.scratch[3].clone(),
                 legacy.scratch[4].clone(),
-                flags.block.as_ref().expect("quant block status").clone(),
-                // Direct dots have no row status; retain the unused no-bias dummy.
-                if layout.composite_count == 0 {
-                    t.biases.clone()
-                } else {
-                    flags.row.as_ref().expect("quant row status").clone()
-                },
+                block_status.clone(),
+                row_status.clone(),
             ],
             rows,
         )?;

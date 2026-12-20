@@ -1,7 +1,31 @@
 //! Physical bytes only; no numerical profile, allocation, state or Ready permit.
+#[cfg(any(feature = "hip-source", feature = "qualification"))]
+use cubecl::server::Handle;
 use std::ops::Range;
 use zerogravity_core::device_events::{BufferRole, DeviceAccess};
 use zerogravity_core::{Error, Result};
+
+#[cfg(any(feature = "hip-source", feature = "qualification"))]
+pub(super) fn view_bytes(handle: &Handle) -> Result<u64> {
+    handle
+        .size()
+        .checked_sub(handle.offset_start.unwrap_or(0))
+        .and_then(|n| n.checked_sub(handle.offset_end.unwrap_or(0)))
+        .ok_or_else(|| Error::State("resident parent view".into()))
+}
+
+#[cfg(any(feature = "hip-source", feature = "qualification"))]
+pub(super) fn subview(handle: &Handle, offset: usize, bytes: usize) -> Result<Handle> {
+    let total = view_bytes(handle)?;
+    let end = offset
+        .checked_add(bytes)
+        .filter(|n| bytes > 0 && *n as u64 <= total)
+        .ok_or_else(|| Error::State("resident nested view extent".into()))?;
+    Ok(handle
+        .clone()
+        .offset_start(offset as u64)
+        .offset_end(total - end as u64))
+}
 
 /// Explicit physical element storage, independent of logical Plan precision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

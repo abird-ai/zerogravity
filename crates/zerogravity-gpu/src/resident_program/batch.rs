@@ -299,7 +299,7 @@ impl BatchProgram {
                 scratch,
                 node_status,
                 projections: Vec::new(),
-                #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                #[cfg(any(feature = "hip-source", feature = "qualification"))]
                 prefill: None,
                 #[cfg(all(feature = "hip-source", target_os = "linux"))]
                 gfx1151_wave32: false,
