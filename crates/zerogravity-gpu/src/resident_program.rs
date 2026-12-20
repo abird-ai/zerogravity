@@ -58,7 +58,9 @@ pub(crate) fn supported_prefix_capacity(capacity: usize, hip: bool) -> bool {
 }
 
 mod physical_layout;
+mod projection;
 pub use physical_layout::{ResidentBufferLayout, ResidentPhysicalType};
+use projection::{PreparedProjection, ProjectionRows};
 
 pub(crate) mod cohort_rows;
 
@@ -750,27 +752,6 @@ impl ResidentProgramSource {
                 )
             ))]
             Self::Windows(source) => source.source_identity(),
-        }
-    }
-}
-
-// Cold, already boxed per projection. Keep each binding in one allocation.
-#[allow(clippy::large_enum_variant)]
-enum PreparedProjection {
-    Portable(DeviceActivation),
-    #[cfg(all(feature = "hip-source", target_os = "linux"))]
-    Packed {
-        pack: Option<crate::quantization::activation_fused::PreparedBlocks>,
-        dot: crate::hip::packed_rows::PackedRows,
-    },
-}
-
-impl PreparedProjection {
-    fn prepares_input(&self) -> bool {
-        match self {
-            Self::Portable(_) => true,
-            #[cfg(all(feature = "hip-source", target_os = "linux"))]
-            Self::Packed { pack, .. } => pack.is_some(),
         }
     }
 }
@@ -1479,10 +1460,7 @@ impl ResidentProgram {
     }
 
     pub(crate) fn ensure_source_capability(client: &Client, plan: &ForwardPlan) -> Result<()> {
-        let hw = &client.properties().hardware;
-        let wave32 = crate::quantization::is_gfx1151(client)
-            && hw.plane_size_min == 32
-            && hw.plane_size_max == 32;
+        let wave32 = crate::backend::gfx1151_wave32(client);
         for node in plan.nodes() {
             let PlanOperation::Project { tensor } = &node.operation else {
                 continue;
@@ -1724,25 +1702,8 @@ impl ResidentProgram {
                 )?,
             })),
         };
-        let projections = program
-            .plan
-            .nodes()
-            .iter()
-            .enumerate()
-            .map(|(index, node)| match &node.operation {
-                PlanOperation::Project { tensor }
-                    if tensor.kind
-                        != StoredTensorEncoding::Scalar(
-                            zerogravity_core::encoding::ScalarDType::F32,
-                        ) =>
-                {
-                    program
-                        .projection_binding(client, index, tensor, &program.values, 1)
-                        .map(|binding| Some(Box::new(binding)))
-                }
-                _ => Ok(None),
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let projections =
+            program.projection_bindings(client, &program.values, ProjectionRows::Single)?;
         program.legacy_mut()?.projections = projections;
         #[cfg(all(feature = "hip-source", target_os = "linux"))]
         if let Some(layout) = tile {
@@ -1758,108 +1719,6 @@ impl ResidentProgram {
         Ok(program)
     }
 
-    /// Cold-only construction from the same original per-operation bindings
-    /// previously rebuilt at every quantized Project. All handles already exist
-    /// and remain owned by the original admitted program/attempt cohort.
-    fn projection_binding(
-        &self,
-        client: &Client,
-        index: usize,
-        tensor: &SourceTensor,
-        values: &[DeviceBuffer],
-        rows: usize,
-    ) -> Result<PreparedProjection> {
-        let legacy = self.legacy()?;
-        let t = &legacy.tensors[&tensor.name];
-        let layout = t
-            .layout
-            .ok_or_else(|| Error::State("resident quant projection layout absent".into()))?;
-        let flags = &legacy.node_status[index];
-        let node = &self.plan.nodes()[index];
-        let input = node.inputs[0];
-        #[cfg(all(feature = "hip-source", target_os = "linux"))]
-        if crate::hip::packed_rows::Dot::select(client, layout.kind).is_some() {
-            use crate::hip::packed_rows::{Dot, PackedRows};
-            use crate::quantization::activation_fused::{BlockBindings, PreparedBlocks};
-
-            // Only contiguous siblings: the same SSA input and activation
-            // contract, with no intervening user of the shared scratch.
-            let contract = zerogravity_core::numerics::ProjectionContract::Source;
-            let activation = contract.activation_row(tensor.kind, tensor.columns)?;
-            let reuse = self.plan.nodes()[..index].last().is_some_and(|prior| {
-                matches!(&prior.operation, PlanOperation::Project { tensor: prev }
-                    if prior.inputs == node.inputs
-                    && Dot::select(client, prev.kind).is_some()
-                    && contract.activation_row(prev.kind, prev.columns).ok() == Some(activation))
-            });
-            let binding = BlockBindings {
-                input: &values[input.0 as usize].handle,
-                parameters: &legacy.scratch[0],
-                scaled: &legacy.scratch[1],
-                codes: &legacy.scratch[2],
-                block_status: if rows == 1 {
-                    flags.block.as_ref().expect("quant block status")
-                } else {
-                    &legacy.scratch[3]
-                },
-            };
-            let pack = if reuse {
-                None
-            } else {
-                Some(PreparedBlocks::prepare(client, &layout, rows, &binding)?.for_packed_dot())
-            };
-            let status;
-            let row_status = if rows == 1 {
-                flags.row.as_ref().expect("packed row status")
-            } else {
-                status =
-                    text_execution::subview(&legacy.scratch[4], 0, bytes(layout.rows, rows * 4)?)?;
-                &status
-            };
-            let dot = PackedRows::prepare(
-                client,
-                &layout,
-                rows,
-                [
-                    &t.packed,
-                    &t.scales,
-                    &t.biases,
-                    binding.parameters,
-                    binding.codes,
-                    &values[node.outputs[0].0 as usize].handle,
-                    row_status,
-                ],
-            )?;
-            return Ok(PreparedProjection::Packed { pack, dot });
-        }
-        if rows != 1 {
-            return Err(Error::Unsupported(
-                "packed prefill projection unavailable".into(),
-            ));
-        }
-        DeviceActivation::from_bound(
-            client,
-            &layout,
-            values[input.0 as usize].handle.clone(),
-            t.scales.clone(),
-            t.biases.clone(),
-            [
-                legacy.scratch[0].clone(),
-                legacy.scratch[1].clone(),
-                legacy.scratch[2].clone(),
-                legacy.scratch[3].clone(),
-                legacy.scratch[4].clone(),
-                flags.block.as_ref().expect("quant block status").clone(),
-                // Without composites there is no row status; reuse the no-bias dummy.
-                if layout.composite_count == 0 {
-                    t.biases.clone()
-                } else {
-                    flags.row.as_ref().expect("quant row status").clone()
-                },
-            ],
-        )
-        .map(PreparedProjection::Portable)
-    }
     /// Only return an actually retained selected region. A semantic node
     /// alone is not evidence that its implementation was separately lowered.
     pub(crate) fn describe_region(
@@ -3080,71 +2939,52 @@ impl ResidentProgram {
                     } else {
                         projections
                     };
-                    let dynamic = match projections[index]
+                    let projection = projections[index]
                         .as_deref()
-                        .expect("prepared quant projection binding")
-                    {
-                        PreparedProjection::Portable(dynamic) => dynamic,
-                        #[cfg(all(feature = "hip-source", target_os = "linux"))]
-                        PreparedProjection::Packed { pack, dot } => {
-                            let flags = &legacy.node_status[index];
-                            let mut count = 0;
-                            if let Some(pack) = pack {
-                                count += pack.launch(client)?;
-                                let blocks = l.blocks * rows;
-                                let block_flags = if rows == 1 {
-                                    flags.block.as_ref().expect("quant block status")
-                                } else {
-                                    s(3)
-                                };
-                                crate::resident_bindings::merge_status::launch_unchecked(
-                                    client,
-                                    grid(blocks),
-                                    threads(),
-                                    arg(block_flags, blocks),
-                                    arg(&self.status, 1),
-                                    blocks,
-                                );
-                                count += 1;
-                            }
-                            dot.launch(client)?;
-                            let n = l.rows * rows;
-                            let row_flags = if rows == 1 {
-                                flags.row.as_ref().expect("packed row status")
+                        .expect("prepared quant projection binding");
+                    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                    if let PreparedProjection::Packed { pack, dot } = projection {
+                        let flags = &legacy.node_status[index];
+                        let mut count = 0;
+                        if let Some(pack) = pack {
+                            count += pack.launch(client)?;
+                            let blocks = l.blocks * rows;
+                            let block_flags = if rows == 1 {
+                                flags.block.as_ref().expect("quant block status")
                             } else {
-                                s(4)
+                                s(3)
                             };
-                            crate::resident_bindings::merge_packed_rows::launch_unchecked(
+                            crate::resident_bindings::merge_status::launch_unchecked(
                                 client,
-                                grid(n),
+                                grid(blocks),
                                 threads(),
-                                arg(row_flags, n),
-                                arg(&output(0).handle, n),
+                                arg(block_flags, blocks),
                                 arg(&self.status, 1),
-                                n,
+                                blocks,
                             );
-                            return Ok(count + 2);
+                            count += 1;
                         }
-                    };
-                    let preparation_dispatches = dynamic.launch_prepare(client, &l)?;
-                    crate::resident_bindings::merge_status::launch_unchecked(
-                        client,
-                        grid(l.blocks),
-                        threads(),
-                        arg(&dynamic.block_status, l.blocks),
-                        arg(&self.status, 1),
-                        l.blocks,
-                    );
-                    if l.composite_count != 0 {
-                        crate::resident_bindings::merge_status::launch_unchecked(
+                        dot.launch(client)?;
+                        let n = l.rows * rows;
+                        let row_flags = if rows == 1 {
+                            flags.row.as_ref().expect("packed row status")
+                        } else {
+                            s(4)
+                        };
+                        crate::resident_bindings::merge_packed_rows::launch_unchecked(
                             client,
-                            grid(l.rows),
+                            grid(n),
                             threads(),
-                            arg(&dynamic.row_status, l.rows),
+                            arg(row_flags, n),
+                            arg(&output(0).handle, n),
                             arg(&self.status, 1),
-                            l.rows,
+                            n,
                         );
+                        return Ok(count + 2);
                     }
+                    let binding = projection.words()?;
+                    let preparation_dispatches = binding.prepare(client, &l, rows, &self.status)?;
+                    let dynamic = &binding.dynamic;
                     match tensor.kind {
                         StoredTensorEncoding::Quantized(QuantScheme::Iq4Nl) => {
                             crate::quantization::iq4::iq4_nl_q8_0_gemv::launch_unchecked(
@@ -3195,49 +3035,6 @@ impl ResidentProgram {
                             scheme == QuantScheme::Q1_0,
                         ),
                         StoredTensorEncoding::Quantized(
-                            zerogravity_core::encoding::QuantScheme::Q4_0,
-                        ) => crate::quantization::q4_0::source_q4_q8_gemv::launch_unchecked(
-                            client,
-                            grid(tensor.rows),
-                            threads(),
-                            arg(&t.packed, t.elements),
-                            arg(&dynamic.scales, l.composite_count),
-                            arg(&dynamic.codes, l.columns),
-                            arg(&out.handle, tensor.rows),
-                            l.blocks,
-                            tensor.rows,
-                            true,
-                        ),
-                        StoredTensorEncoding::Quantized(
-                            zerogravity_core::encoding::QuantScheme::Q4_1,
-                        ) => crate::quantization::q4_1::q4_1_q8_1_gemv::launch_unchecked(
-                            client,
-                            grid(tensor.rows),
-                            threads(),
-                            arg(&t.packed, t.elements),
-                            arg(&dynamic.scales, l.composite_count),
-                            arg(&dynamic.offsets, l.composite_count),
-                            arg(&dynamic.codes, l.columns),
-                            arg(&out.handle, tensor.rows),
-                            l.blocks,
-                            tensor.rows,
-                            true,
-                        ),
-                        StoredTensorEncoding::Quantized(
-                            zerogravity_core::encoding::QuantScheme::Q8_0,
-                        ) => crate::quantization::q8_0::q8_0_q8_0_gemv::launch_unchecked(
-                            client,
-                            grid(tensor.rows),
-                            threads(),
-                            arg(&t.packed, t.elements),
-                            arg(&dynamic.scales, l.composite_count),
-                            arg(&dynamic.codes, l.columns),
-                            arg(&out.handle, tensor.rows),
-                            l.blocks,
-                            tensor.rows,
-                            true,
-                        ),
-                        StoredTensorEncoding::Quantized(
                             scheme @ (QuantScheme::Q2K | QuantScheme::Q3K),
                         ) => crate::quantization::low_k::low_k_q8_k_gemv::launch_unchecked(
                             client,
@@ -3270,27 +3067,14 @@ impl ResidentProgram {
                             tensor.rows,
                             scheme == QuantScheme::Q5K,
                         ),
-                        StoredTensorEncoding::Quantized(
-                            zerogravity_core::encoding::QuantScheme::Q6K,
-                        ) => crate::quantization::q6_k::q6_k_q8_k_gemv::launch_unchecked(
+                        _ => dynamic.launch_gemv(
                             client,
-                            grid(tensor.rows),
-                            threads(),
                             arg(&t.packed, t.elements),
-                            arg(&dynamic.scales, l.composite_count),
-                            arg(&dynamic.codes, l.columns),
                             arg(&out.handle, tensor.rows),
-                            l.blocks,
-                            tensor.rows,
-                            true,
-                        ),
-                        _ => {
-                            return Err(Error::Unsupported(
-                                "resident matrix codec unsupported".into(),
-                            ));
-                        }
+                            SourceAccumulation::WideF64,
+                        )?,
                     }
-                    Ok(preparation_dispatches + 2 + usize::from(l.composite_count != 0))
+                    Ok(preparation_dispatches + 1)
                 }
                 PlanOperation::View(view) => {
                     self.copy::<true>(
@@ -4528,7 +4312,28 @@ mod tests {
                             matches!(&node.operation, PlanOperation::Project { tensor } if tensor.kind != StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::F32))
                         })
                         .count();
-                    assert!(prepared_projections > 0);
+                    let word_packs = projection::steps(plan.nodes(), |_| false)
+                        .filter_map(|step| step.unwrap())
+                        .filter(|step| !step.reuse)
+                        .count();
+                    let mixed_packs = projection::steps(plan.nodes(), |kind| {
+                        crate::quantization::ProjectionFormat::new(kind)
+                            .unwrap()
+                            .dot
+                            .has_packed()
+                    })
+                    .filter_map(|step| step.unwrap())
+                    .filter(|step| !step.reuse)
+                    .count();
+                    // Switching between packed and word storage can split a run, never join two.
+                    assert!(
+                        word_packs > 0
+                            && word_packs <= mixed_packs
+                            && mixed_packs <= prepared_projections
+                    );
+                    if name != "extra" {
+                        assert!(word_packs < prepared_projections);
+                    }
                     // Forward schedule has two packs per full-attention
                     // layer; complete GDN diagnostics add two per GDN layer.
                     assert!([12, 48].contains(&alias_count));
@@ -4605,7 +4410,7 @@ mod tests {
                         b.owned_bytes().unwrap() + b.prior_state_bytes + b.candidate_state_bytes
                     );
                     println!(
-                        "RESIDENT_METADATA_BUDGET model={name} capacity={cap} logits={logits} source={} values={} workspace={} status={} prior={} proposed={} total={} aliases={alias_count} saved_value_bytes={saved} fused_view_certificates={fused_views} prepared_projection_bindings={prepared_projections}",
+                        "RESIDENT_METADATA_BUDGET model={name} capacity={cap} logits={logits} source={} values={} workspace={} status={} prior={} proposed={} total={} aliases={alias_count} saved_value_bytes={saved} fused_view_certificates={fused_views} prepared_projection_bindings={prepared_projections} word_packs={word_packs} mixed_packs={mixed_packs}",
                         b.source_bytes,
                         b.value_bytes,
                         b.workspace_bytes,

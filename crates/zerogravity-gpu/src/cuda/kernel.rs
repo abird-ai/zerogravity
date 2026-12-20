@@ -453,7 +453,7 @@ impl PinnedKernel {
     ) -> Result<()> {
         let hardware = &client.properties().hardware;
         let limits = hardware.max_cube_count;
-        if !crate::quantization::activation_fused::is_cuda_service(client)
+        if !crate::backend::is_cuda_service(client)
             || client.properties().identity.fingerprint != "ptx_sm86"
             || handles.len() != self.bindings.len()
             || hardware.max_bindings < handles.len() as u32

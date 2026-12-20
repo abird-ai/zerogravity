@@ -434,7 +434,7 @@ async fn probe(
     service.ensure_usable()?;
     service.pinned_cuda_queue()?;
     if service.source_identity() != source.source_identity()
-        || !crate::quantization::activation_fused::is_cuda_service(service.client())
+        || !crate::backend::is_cuda_service(service.client())
         || hardware.max_units_per_cube < 64
         || hardware.max_cube_dim.0 < 64
         || hardware.max_shared_memory_size < 512

@@ -23,10 +23,15 @@ Shared owners:
   subgroup and launch limits separately. No staged fallback for packed-only.
 - [Activation row](../../../zerogravity-core/src/numerics.rs): codec and
   columns, distinct from weight blocks. Only reuse on the same live input;
-  [resident bindings](../resident_program.rs) also require adjacent packed
-  operations without a scratch overwrite.
-- [Projection host preparation and physical readback](projection.rs)
-- [Dynamic activation coding](activation.rs) and [fused preparation](activation_fused.rs)
+  [resident bindings](../resident_program/projection.rs) require adjacent
+  projections and identical storage. A serial step, HIP prompt tile and
+  CUDA request cohort each start a new run. No cross-step cache.
+- [Dynamic activation coding](activation.rs) and [fused preparation](activation_fused.rs):
+  one block check per pack; [matrix-local composites](../device_activation.rs)
+  use the request's parameters and the original weight row.
+- [Portable GEMV launch](gemv.rs): Q4_0, Q4_1, Q8_0 and Q6_K share the
+  same dispatch for host- and device-prepared inputs. Preserve the owning
+  provider's admission, retention and [readback](projection.rs).
 - [Explicit batch layouts and kernels](batch_projection.rs)
 - [Declared accumulation/capability policy](../source_accumulation.rs)
 

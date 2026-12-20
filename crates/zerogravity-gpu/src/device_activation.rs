@@ -15,6 +15,7 @@ use zerogravity_core::Result;
 /// Source bytes and final GEMV output are separately owned by the caller.
 pub(crate) struct DeviceActivation {
     layout: ActivationLayout,
+    batch: usize,
     prepared_blocks: Option<PreparedBlocks>,
     pub input: Handle,
     pub weight_scales: Handle,
@@ -120,6 +121,7 @@ impl DeviceActivation {
         let offsets_bytes = if layout.with_bias { composite_bytes } else { 4 };
         let mut bound = Self {
             layout: *layout,
+            batch: 1,
             prepared_blocks: None,
             input: client.create_from_slice(f32::as_bytes(input)),
             weight_scales: client.create_from_slice(f32::as_bytes(weight_scales)),
@@ -149,8 +151,22 @@ impl DeviceActivation {
         weight_scales: Handle,
         biases: Handle,
         workspace: [Handle; 7],
+        batch: usize,
     ) -> Result<Self> {
         layout.validate()?;
+        if batch == 0 || (batch > 1 && layout.composite_count == 0) {
+            return Err(Error::Unsupported(
+                "resident activation batch layout".into(),
+            ));
+        }
+        // Source operands are shared; only request-local arrays widen.
+        let bytes = |words: usize| {
+            words
+                .checked_mul(batch)
+                .filter(|&n| u32::try_from(n).is_ok())
+                .and_then(|n| n.checked_mul(4))
+                .ok_or_else(|| Error::Limit("resident activation shader extent".into()))
+        };
         let [
             parameters,
             scaled,
@@ -161,7 +177,7 @@ impl DeviceActivation {
             row_status,
         ] = workspace;
         let expected = [
-            (&input, layout.columns * 4),
+            (&input, bytes(layout.columns)?),
             (&weight_scales, layout.weight_count * 4),
             (
                 &biases,
@@ -171,20 +187,20 @@ impl DeviceActivation {
                     4
                 },
             ),
-            (&parameters, layout.blocks * PARAMETER_WORDS * 4),
-            (&scaled, layout.columns * 4),
-            (&codes, layout.columns * 4),
-            (&scales, layout.composite_count * 4),
+            (&parameters, bytes(layout.blocks * PARAMETER_WORDS)?),
+            (&scaled, bytes(layout.columns)?),
+            (&codes, bytes(layout.columns)?),
+            (&scales, bytes(layout.composite_count)?),
             (
                 &offsets,
                 if layout.with_bias {
-                    layout.composite_count * 4
+                    bytes(layout.composite_count)?
                 } else {
                     4
                 },
             ),
-            (&block_status, layout.blocks * 4),
-            (&row_status, layout.row_status_count() * 4),
+            (&block_status, bytes(layout.blocks)?),
+            (&row_status, bytes(layout.row_status_count())?),
         ];
         if expected.iter().any(|(handle, bytes)| {
             handle.service != client.service_id() || handle.size_in_used() < *bytes as u64
@@ -195,6 +211,7 @@ impl DeviceActivation {
         }
         let mut bound = Self {
             layout: *layout,
+            batch,
             prepared_blocks: None,
             input,
             weight_scales,
@@ -208,6 +225,11 @@ impl DeviceActivation {
             row_status,
         };
         bound.prepared_blocks = bound.bind_blocks(client)?;
+        if batch > 1 && bound.prepared_blocks.is_none() {
+            return Err(Error::Unsupported(
+                "batched activation requires a fused producer".into(),
+            ));
+        }
         Ok(bound)
     }
 
@@ -215,7 +237,7 @@ impl DeviceActivation {
         PreparedBlocks::for_selected(
             client,
             &self.layout,
-            1,
+            self.batch,
             &BlockBindings {
                 input: &self.input,
                 parameters: &self.parameters,
@@ -229,133 +251,186 @@ impl DeviceActivation {
     /// Retain all originals through existing physical completion/quarantine.
     /// The caller additionally retains its compressed source and GEMV output.
     pub fn handles(&self) -> [Handle; 10] {
-        [
-            self.input.clone(),
-            self.weight_scales.clone(),
-            self.biases.clone(),
-            self.parameters.clone(),
-            self.scaled.clone(),
-            self.codes.clone(),
-            self.scales.clone(),
-            self.offsets.clone(),
-            self.block_status.clone(),
-            self.row_status.clone(),
-        ]
+        self.handle_refs().map(Clone::clone)
     }
 
     /// Prepare activation blocks, then composites only for dots that use them.
     pub fn launch_prepare(&self, client: &Client, layout: &ActivationLayout) -> Result<usize> {
+        self.launch(client, layout, 1, false)
+    }
+
+    /// Only the resident schedule can supply an immediately preceding pack.
+    /// Even a sibling must form its own composites and row status.
+    pub(crate) fn launch(
+        &self,
+        client: &Client,
+        layout: &ActivationLayout,
+        batch: usize,
+        reuse: bool,
+    ) -> Result<usize> {
+        let service = client.service_id();
         if *layout != self.layout
-            || self
-                .handle_refs()
-                .iter()
-                .any(|h| h.service != client.service_id())
+            || batch != self.batch
+            || self.handle_refs().iter().any(|h| h.service != service)
         {
             return Err(Error::State(
                 "device activation launch layout or service changed".into(),
             ));
         }
-        let grid = |n: usize| CubeCount::Static((n as u32).div_ceil(32), 1, 1);
-        let threads = CubeDim::new_1d(32);
+        let dispatches = if reuse {
+            0
+        } else if let Some(prepared) = &self.prepared_blocks {
+            prepared.launch(client)?
+        } else {
+            self.launch_staged(client)
+        };
+        if layout.composite_count == 0 {
+            return Ok(dispatches);
+        }
         let parameter_count = layout.blocks * PARAMETER_WORDS;
         let bias_count = if layout.with_bias {
             layout.composite_count
         } else {
             1
         };
-        let mut dispatches = 0;
-        // SAFETY: all source layouts, element counts, grids and service IDs
-        // are validated above. Each stage sees the preceding physical stores.
-        // The enclosing region must retain all ten originals BEFORE this call.
+        // SAFETY: validated request-local extents, shared immutable source
+        // scales and one dummy element when offsets are unused.
         unsafe {
-            if let Some(prepared) = &self.prepared_blocks {
-                dispatches += prepared.launch(client)?;
-            } else {
-                crate::quantization::activation::block_parameters::launch_unchecked(
-                    client,
-                    grid(layout.blocks),
-                    threads,
-                    BufferArg::from_raw_parts(self.input.clone(), layout.columns),
-                    BufferArg::from_raw_parts(self.parameters.clone(), parameter_count),
-                    BufferArg::from_raw_parts(self.block_status.clone(), layout.blocks),
-                    layout.blocks,
-                    layout.block_width,
-                    layout.signed_scale,
-                );
-                dispatches += 1;
-                crate::quantization::activation::block_scales::launch_unchecked(
-                    client,
-                    grid(layout.blocks),
-                    threads,
-                    BufferArg::from_raw_parts(self.parameters.clone(), parameter_count),
-                    BufferArg::from_raw_parts(self.block_status.clone(), layout.blocks),
-                    layout.blocks,
-                    layout.signed_scale,
-                );
-                dispatches += 1;
-                crate::quantization::activation::scaled_inputs::launch_unchecked(
-                    client,
-                    grid(layout.columns),
-                    threads,
-                    BufferArg::from_raw_parts(self.input.clone(), layout.columns),
-                    BufferArg::from_raw_parts(self.parameters.clone(), parameter_count),
-                    BufferArg::from_raw_parts(self.scaled.clone(), layout.columns),
-                    layout.columns,
-                    layout.block_width,
-                );
-                dispatches += 1;
-                crate::quantization::activation::codes::launch_unchecked(
-                    client,
-                    grid(layout.columns),
-                    threads,
-                    BufferArg::from_raw_parts(self.scaled.clone(), layout.columns),
-                    BufferArg::from_raw_parts(self.codes.clone(), layout.columns),
-                    layout.columns,
-                );
-                dispatches += 1;
-                if !layout.signed_scale {
-                    crate::quantization::activation::sum_products::launch_unchecked(
-                        client,
-                        grid(layout.blocks),
-                        threads,
-                        BufferArg::from_raw_parts(self.codes.clone(), layout.columns),
-                        BufferArg::from_raw_parts(self.parameters.clone(), parameter_count),
-                        layout.blocks,
-                    );
-                    dispatches += 1;
-                    crate::quantization::activation::sum_halves::launch_unchecked(
-                        client,
-                        grid(layout.blocks),
-                        threads,
-                        BufferArg::from_raw_parts(self.parameters.clone(), parameter_count),
-                        BufferArg::from_raw_parts(self.block_status.clone(), layout.blocks),
-                        layout.blocks,
-                        layout.with_bias,
-                    );
-                    dispatches += 1;
-                }
-            }
-            if layout.composite_count == 0 {
-                return Ok(dispatches);
-            }
             crate::quantization::activation::composites::launch_unchecked(
                 client,
-                grid(layout.rows),
-                threads,
+                CubeCount::Static(((layout.rows * batch) as u32).div_ceil(32), 1, 1),
+                CubeDim::new_1d(32),
                 BufferArg::from_raw_parts(self.weight_scales.clone(), layout.composite_count),
                 BufferArg::from_raw_parts(self.biases.clone(), bias_count),
-                BufferArg::from_raw_parts(self.parameters.clone(), parameter_count),
-                BufferArg::from_raw_parts(self.scales.clone(), layout.composite_count),
-                BufferArg::from_raw_parts(self.offsets.clone(), bias_count),
-                BufferArg::from_raw_parts(self.row_status.clone(), layout.rows),
+                BufferArg::from_raw_parts(self.parameters.clone(), parameter_count * batch),
+                BufferArg::from_raw_parts(self.scales.clone(), layout.composite_count * batch),
+                BufferArg::from_raw_parts(
+                    self.offsets.clone(),
+                    if layout.with_bias {
+                        bias_count * batch
+                    } else {
+                        1
+                    },
+                ),
+                BufferArg::from_raw_parts(self.row_status.clone(), layout.rows * batch),
                 layout.blocks,
                 layout.rows,
+                batch,
                 layout.with_bias,
                 layout.signed_scale,
             );
-            dispatches += 1;
         }
-        Ok(dispatches)
+        Ok(dispatches + 1)
+    }
+
+    fn launch_staged(&self, client: &Client) -> usize {
+        let layout = &self.layout;
+        let grid = |n: usize| CubeCount::Static((n as u32).div_ceil(32), 1, 1);
+        let threads = CubeDim::new_1d(32);
+        let parameter_count = layout.blocks * PARAMETER_WORDS;
+        let mut dispatches = 0;
+        // SAFETY: only single-row bindings can select the staged path.
+        // The owner retains all handles across the ordered stores.
+        unsafe {
+            crate::quantization::activation::block_parameters::launch_unchecked(
+                client,
+                grid(layout.blocks),
+                threads,
+                BufferArg::from_raw_parts(self.input.clone(), layout.columns),
+                BufferArg::from_raw_parts(self.parameters.clone(), parameter_count),
+                BufferArg::from_raw_parts(self.block_status.clone(), layout.blocks),
+                layout.blocks,
+                layout.block_width,
+                layout.signed_scale,
+            );
+            dispatches += 1;
+            crate::quantization::activation::block_scales::launch_unchecked(
+                client,
+                grid(layout.blocks),
+                threads,
+                BufferArg::from_raw_parts(self.parameters.clone(), parameter_count),
+                BufferArg::from_raw_parts(self.block_status.clone(), layout.blocks),
+                layout.blocks,
+                layout.signed_scale,
+            );
+            dispatches += 1;
+            crate::quantization::activation::scaled_inputs::launch_unchecked(
+                client,
+                grid(layout.columns),
+                threads,
+                BufferArg::from_raw_parts(self.input.clone(), layout.columns),
+                BufferArg::from_raw_parts(self.parameters.clone(), parameter_count),
+                BufferArg::from_raw_parts(self.scaled.clone(), layout.columns),
+                layout.columns,
+                layout.block_width,
+            );
+            dispatches += 1;
+            crate::quantization::activation::codes::launch_unchecked(
+                client,
+                grid(layout.columns),
+                threads,
+                BufferArg::from_raw_parts(self.scaled.clone(), layout.columns),
+                BufferArg::from_raw_parts(self.codes.clone(), layout.columns),
+                layout.columns,
+            );
+            dispatches += 1;
+            if !layout.signed_scale {
+                crate::quantization::activation::sum_products::launch_unchecked(
+                    client,
+                    grid(layout.blocks),
+                    threads,
+                    BufferArg::from_raw_parts(self.codes.clone(), layout.columns),
+                    BufferArg::from_raw_parts(self.parameters.clone(), parameter_count),
+                    layout.blocks,
+                );
+                dispatches += 1;
+                crate::quantization::activation::sum_halves::launch_unchecked(
+                    client,
+                    grid(layout.blocks),
+                    threads,
+                    BufferArg::from_raw_parts(self.parameters.clone(), parameter_count),
+                    BufferArg::from_raw_parts(self.block_status.clone(), layout.blocks),
+                    layout.blocks,
+                    layout.with_bias,
+                );
+                dispatches += 1;
+            }
+        }
+        dispatches
+    }
+
+    /// # Safety
+    /// Weights and output must match this prepared activation's checked
+    /// source layout and remain bound to its device through completion.
+    pub(crate) unsafe fn launch_gemv(
+        &self,
+        client: &Client,
+        weights: BufferArg,
+        output: BufferArg,
+        mode: crate::source_accumulation::SourceAccumulation,
+    ) -> Result<()> {
+        let l = &self.layout;
+        if self.batch != 1 {
+            return Err(Error::State(
+                "single-row projection requires one activation".into(),
+            ));
+        }
+        // SAFETY: launch preparation validated these views. The caller
+        // supplies the matching admitted weight and output extents.
+        unsafe {
+            crate::quantization::Gemv {
+                weights,
+                scales: BufferArg::from_raw_parts(self.scales.clone(), l.composite_count),
+                offsets: l
+                    .with_bias
+                    .then(|| BufferArg::from_raw_parts(self.offsets.clone(), l.composite_count)),
+                codes: BufferArg::from_raw_parts(self.codes.clone(), l.columns),
+                output,
+                blocks: l.blocks,
+                rows: l.rows,
+            }
+            .launch(client, l.kind, mode)
+        }
     }
 
     fn handle_refs(&self) -> [&Handle; 10] {

@@ -5,8 +5,6 @@
 //! launch, and publishes independent roots only after real completion.
 
 use super::*;
-use crate::quantization::activation::PARAMETER_WORDS;
-use crate::quantization::activation_fused::{BlockBindings, PreparedBlocks};
 use crate::resident_state_transport::{
     Direction, PreparedCertifiedScatter, PreparedTransport, Row, Shape,
 };
@@ -39,7 +37,6 @@ pub(crate) struct BatchProgram {
     packed: Vec<StateBinding>,
     positions: Handle,
     greedy: [Handle; 3],
-    projection_blocks: Vec<Option<PreparedBlocks>>,
     owned: Vec<Handle>,
     #[cfg(all(
         feature = "cuda",
@@ -141,7 +138,7 @@ impl BatchProgram {
     ) -> Result<Self> {
         let preflight = Self::preflight(original, rows)?;
         ResidentProgram::ensure_capability(client)?;
-        if !crate::quantization::activation_fused::is_cuda_service(client) {
+        if !crate::backend::is_cuda_service(client) {
             return Err(Error::Unsupported(
                 "native source batch requires CUDA lowering".into(),
             ));
@@ -315,41 +312,8 @@ impl BatchProgram {
                 inner.owned_ranges.insert(BufferRange::new(&handle)?)?;
             }
         }
-        let projection_blocks = inner
-            .plan
-            .nodes()
-            .iter()
-            .enumerate()
-            .map(|(index, node)| {
-                let PlanOperation::Project { tensor } = &node.operation else {
-                    return Ok(None);
-                };
-                if tensor.kind
-                    == StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::F32)
-                {
-                    return Ok(None);
-                }
-                let layout = inner.legacy()?.tensors[&tensor.name]
-                    .layout
-                    .ok_or_else(|| Error::State("batch projection layout absent".into()))?;
-                let flags = &inner.legacy()?.node_status[index];
-                PreparedBlocks::prepare(
-                    client,
-                    &layout,
-                    rows,
-                    &BlockBindings {
-                        input: &inner.values[node.inputs[0].0 as usize].handle,
-                        parameters: &inner.legacy()?.scratch[0],
-                        scaled: &inner.legacy()?.scratch[1],
-                        codes: &inner.legacy()?.scratch[2],
-                        block_status: flags.block.as_ref().ok_or_else(|| {
-                            Error::State("batch projection block status absent".into())
-                        })?,
-                    },
-                )
-                .map(Some)
-            })
-            .collect::<Result<Vec<_>>>()?;
+        inner.legacy_mut()?.projections =
+            inner.projection_bindings(client, &inner.values, ProjectionRows::Requests(rows))?;
         #[cfg(feature = "cuda")]
         inner.preflight_silu(client, rows)?;
         Ok(Self {
@@ -359,7 +323,6 @@ impl BatchProgram {
             packed,
             positions,
             greedy,
-            projection_blocks,
             owned,
             #[cfg(all(
                 feature = "cuda",
@@ -1464,65 +1427,24 @@ impl BatchProgram {
                 return Ok(1);
             }
             let layout = t.layout.expect("source quant layout");
-            let blocks = self.rows * layout.blocks;
             let columns = self.rows * layout.columns;
             let rows = self.rows * layout.rows;
             let composite = self.rows * layout.composite_count;
-            let params = blocks * PARAMETER_WORDS;
             let offsets = if layout.with_bias { composite } else { 1 };
-            let legacy = self.inner.legacy()?;
-            let s = |i: usize| &legacy.scratch[i];
-            let flags = &self.inner.legacy()?.node_status[index];
-            let block_status = flags.block.as_ref().expect("quant block status");
-            let row_status = flags.row.as_ref().expect("quant row status");
-            let mut dispatches = self
-                .projection_blocks
-                .get(index)
-                .and_then(Option::as_ref)
+            let binding = self.inner.legacy()?.projections[index]
+                .as_deref()
                 .ok_or_else(|| Error::State("native projection cold binding absent".into()))?
-                .launch(client)?;
-            batch_composites::launch_unchecked(
-                client,
-                grid(rows),
-                threads(),
-                arg(&t.scales, layout.composite_count),
-                arg(
-                    &t.biases,
-                    if layout.with_bias {
-                        layout.composite_count
-                    } else {
-                        1
-                    },
-                ),
-                arg(s(0), params),
-                arg(s(3), composite),
-                arg(s(4), offsets),
-                arg(row_status, rows),
-                layout.blocks,
-                layout.rows,
-                self.rows,
-                layout.with_bias,
-            );
-            dispatches += 1;
-            for (handle, count) in [(block_status, blocks), (row_status, rows)] {
-                crate::resident_bindings::merge_status::launch_unchecked(
-                    client,
-                    grid(count),
-                    threads(),
-                    arg(handle, count),
-                    arg(&self.inner.status, 1),
-                    count,
-                );
-                dispatches += 1;
-            }
+                .words()?;
+            let dispatches = binding.prepare(client, &layout, self.rows, &self.inner.status)?;
+            let dynamic = &binding.dynamic;
             match tensor.kind {
                 StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_0) => crate::quantization::batch_projection::q4_0_batched::launch_unchecked(
                     client,
                     grid(rows),
                     threads(),
                     arg(&t.packed, t.elements),
-                    arg(s(3), composite),
-                    arg(s(2), columns),
+                    arg(&dynamic.scales, composite),
+                    arg(&dynamic.codes, columns),
                     arg(&output.handle, rows),
                     layout.blocks,
                     layout.columns,
@@ -1535,9 +1457,9 @@ impl BatchProgram {
                     grid(rows),
                     threads(),
                     arg(&t.packed, t.elements),
-                    arg(s(3), composite),
-                    arg(s(4), offsets),
-                    arg(s(2), columns),
+                    arg(&dynamic.scales, composite),
+                    arg(&dynamic.offsets, offsets),
+                    arg(&dynamic.codes, columns),
                     arg(&output.handle, rows),
                     layout.blocks,
                     layout.columns,
@@ -1551,8 +1473,8 @@ impl BatchProgram {
                         grid(rows),
                         threads(),
                         arg(&t.packed, t.elements),
-                        arg(s(3), composite),
-                        arg(s(2), columns),
+                        arg(&dynamic.scales, composite),
+                        arg(&dynamic.codes, columns),
                         arg(&output.handle, rows),
                         layout.blocks,
                         layout.columns,
@@ -1566,8 +1488,8 @@ impl BatchProgram {
                     grid(rows),
                     threads(),
                     arg(&t.packed, t.elements),
-                    arg(s(3), composite),
-                    arg(s(2), columns),
+                    arg(&dynamic.scales, composite),
+                    arg(&dynamic.codes, columns),
                     arg(&output.handle, rows),
                     layout.blocks,
                     layout.columns,
@@ -1577,8 +1499,7 @@ impl BatchProgram {
                 ),
                 _ => return Err(Error::Unsupported("native resident source codec".into())),
             }
-            dispatches += 1;
-            Ok(dispatches)
+            Ok(dispatches + 1)
         }
     }
 }
@@ -1798,51 +1719,6 @@ fn batch_coefficient_input(
         output[h * 4 + 1] = beta[h];
         output[h * 4 + 2] = dt[h % heads];
         output[h * 4 + 3] = a[h % heads];
-    }
-}
-
-#[cube(launch_unchecked)]
-fn batch_composites(
-    weight_scales: &[f32],
-    biases: &[f32],
-    parameters: &[f32],
-    scales: &mut [f32],
-    offsets: &mut [f32],
-    status: &mut [u32],
-    #[comptime] blocks: usize,
-    #[comptime] rows: usize,
-    #[comptime] batch: usize,
-    #[comptime] with_bias: bool,
-) {
-    let row = ABSOLUTE_POS;
-    if row < rows * batch {
-        let request = row / rows;
-        let source_row = row % rows;
-        let mut flags = 0u32;
-        for block in 0..blocks {
-            let index = row * blocks + block;
-            let source = source_row * blocks + block;
-            let parameter = (request * blocks + block) * 4;
-            let a = weight_scales[source];
-            let b = parameters[parameter + 2];
-            let sign = (u32::reinterpret(a) ^ u32::reinterpret(b)) & 0x80000000u32;
-            let scale = round_source(widen_source(a) * widen_source(b), sign);
-            scales[index] = scale;
-            if (u32::reinterpret(scale) & 0x7fffffffu32) >= 0x7f800000u32 {
-                flags |= crate::quantization::activation::COMPOSITE_NONFINITE;
-            }
-            if with_bias {
-                let a = biases[source];
-                let b = parameters[parameter + 3];
-                let sign = (u32::reinterpret(a) ^ u32::reinterpret(b)) & 0x80000000u32;
-                let offset = round_source(widen_source(a) * widen_source(b), sign);
-                offsets[index] = offset;
-                if (u32::reinterpret(offset) & 0x7fffffffu32) >= 0x7f800000u32 {
-                    flags |= crate::quantization::activation::COMPOSITE_NONFINITE;
-                }
-            }
-        }
-        status[row] = flags;
     }
 }
 

@@ -59,6 +59,7 @@ fn legacy(
                 .clone(),
             flags.row.as_ref().unwrap_or(&t.biases).clone(),
         ],
+        1,
     )
 }
 
@@ -75,6 +76,7 @@ fn negative_constructors(
             a.weight_scales.clone(),
             a.biases.clone(),
             workspace(a),
+            1,
         )
     };
     let mut malformed = layout;
@@ -173,8 +175,30 @@ impl ResidentProgram {
             for (old, expected) in reconstructed.handles().iter().zip(&explicit) {
                 check(old, expected)?;
             }
-            let cached = match bindings.projections[index].as_deref() {
-                Some(PreparedProjection::Portable(binding)) => {
+            let prepared = bindings.projections[index]
+                .as_deref()
+                .ok_or_else(|| failure("quantized operation has no binding"))?;
+            if !prepared.prepares_input() {
+                let prev = index
+                    .checked_sub(1)
+                    .ok_or_else(|| failure("missing pack"))?;
+                let prior = &self.plan.nodes()[prev];
+                let producer = bindings.projections[prev]
+                    .as_deref()
+                    .ok_or_else(|| failure("missing prior projection"))?;
+                let contract = zerogravity_core::numerics::ProjectionContract::Source;
+                if prior.inputs != node.inputs
+                    || std::mem::discriminant(producer) != std::mem::discriminant(prepared)
+                    || !matches!(&prior.operation, PlanOperation::Project { tensor: other }
+                        if other.columns == tensor.columns
+                            && contract.activation(other.kind)? == contract.activation(tensor.kind)?)
+                {
+                    return Err(failure("incompatible shared activation"));
+                }
+            }
+            let cached = match prepared {
+                PreparedProjection::Portable(words) => {
+                    let binding = &words.dynamic;
                     for (actual, expected) in binding.handles().iter().zip(&explicit) {
                         check(actual, expected)?;
                     }
@@ -182,7 +206,7 @@ impl ResidentProgram {
                     binding
                 }
                 #[cfg(all(feature = "hip-source", target_os = "linux"))]
-                Some(PreparedProjection::Packed { pack, dot }) => {
+                PreparedProjection::Packed { pack, dot } => {
                     let layout = t.layout.ok_or_else(|| failure("packed layout"))?;
                     let prefix = |i: usize, words: usize| {
                         explicit[i]
@@ -210,29 +234,10 @@ impl ResidentProgram {
                             check(actual, &explicit[slot])?;
                         }
                         handle_checks += pack.handles().len();
-                    } else {
-                        let prev = index
-                            .checked_sub(1)
-                            .ok_or_else(|| failure("missing pack"))?;
-                        let prior = &self.plan.nodes()[prev];
-                        let contract = zerogravity_core::numerics::ProjectionContract::Source;
-                        let activation = contract.activation(tensor.kind)?;
-                        if prior.inputs != node.inputs
-                            || !matches!(
-                                bindings.projections[prev].as_deref(),
-                                Some(PreparedProjection::Packed { .. })
-                            )
-                            || !matches!(&prior.operation, PlanOperation::Project { tensor: other }
-                                if other.columns == layout.columns
-                                    && contract.activation(other.kind)? == activation)
-                        {
-                            return Err(failure("incompatible shared activation"));
-                        }
                     }
                     // The old binding still owns the full H22 constructor checks.
                     &reconstructed
                 }
-                None => return Err(failure("quantized operation has no binding")),
             };
             // Shared source metadata stays shared; operation statuses remain
             // distinct even when a source is used by multiple SSA operations.

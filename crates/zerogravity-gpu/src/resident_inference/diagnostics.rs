@@ -109,7 +109,7 @@ impl ResidentModel {
         self.vocab
     }
     pub fn is_cuda_service(&self) -> bool {
-        crate::quantization::activation_fused::is_cuda_service(self.service.client())
+        crate::backend::is_cuda_service(self.service.client())
     }
     pub async fn qualify_aliases(self: &Arc<Self>) -> Result<()> {
         alias_qualification::qualify(self).await

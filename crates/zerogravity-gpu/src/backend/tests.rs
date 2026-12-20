@@ -3,6 +3,16 @@ use cubecl::device::{AmdDevice, CpuDevice, CudaDevice, MetalDevice, WgpuBackend,
 use std::cell::Cell;
 use zerogravity_core::Error;
 
+#[test]
+fn cold_selection_requires_exact_cuda_server_type_without_starting_runtime() {
+    struct ForeignServer;
+    assert!(!is_cuda_server(std::any::TypeId::of::<ForeignServer>()));
+    #[cfg(feature = "cuda")]
+    assert!(is_cuda_server(std::any::TypeId::of::<
+        <cubecl::cuda::CudaRuntime as cubecl_runtime::runtime::Runtime>::Server,
+    >()));
+}
+
 fn selections() -> [(Device, Provider); 3] {
     [
         (Device::Cuda(CudaDevice::new(0)), Provider::Cuda),

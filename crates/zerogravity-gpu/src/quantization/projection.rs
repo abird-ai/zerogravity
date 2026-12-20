@@ -13,8 +13,6 @@
 // Previous module: mixed_ops; numerical bodies remain unchanged.
 
 #[cfg(feature = "qualification")]
-use super::{q4_1::q4_1_q8_1_gemv, q6_k::q6_k_q8_k_gemv, q8_0::q8_0_q8_0_gemv};
-#[cfg(feature = "qualification")]
 use crate::projection_f32::f32_ggml_dot_gemv;
 #[cfg(feature = "qualification")]
 use crate::source_accumulation::{self, SourceAccumulation};
@@ -273,63 +271,30 @@ impl MatVecKernel for CubeMixedProvider {
                     );
                 }
             }
-            StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_1) => {
+            StoredTensorEncoding::Quantized(_) => {
                 let weights = client.create_from_slice(&prepared.source);
                 let scales = client.create_from_slice(f32::as_bytes(&prepared.scales));
-                let offsets = client.create_from_slice(f32::as_bytes(&prepared.offsets));
+                let offsets = (!prepared.offsets.is_empty())
+                    .then(|| client.create_from_slice(f32::as_bytes(&prepared.offsets)));
                 let q8 = client.create_from_slice(i32::as_bytes(&prepared.activation));
+                // SAFETY: prepare checked the codec and all row/block extents.
+                // The region fences the original output before completion.
                 unsafe {
-                    q4_1_q8_1_gemv::launch_unchecked(
+                    super::Gemv {
+                        weights: BufferArg::from_raw_parts(weights, prepared.source.len()),
+                        scales: BufferArg::from_raw_parts(scales, prepared.scales.len()),
+                        offsets: offsets
+                            .map(|h| BufferArg::from_raw_parts(h, prepared.offsets.len())),
+                        codes: BufferArg::from_raw_parts(q8, prepared.activation.len()),
+                        output: BufferArg::from_raw_parts(output.clone(), prepared.rows),
+                        blocks: prepared.blocks,
+                        rows: prepared.rows,
+                    }
+                    .launch(
                         &client,
-                        launch_rows,
-                        dims,
-                        BufferArg::from_raw_parts(weights, prepared.source.len()),
-                        BufferArg::from_raw_parts(scales, prepared.scales.len()),
-                        BufferArg::from_raw_parts(offsets, prepared.offsets.len()),
-                        BufferArg::from_raw_parts(q8, prepared.activation.len()),
-                        BufferArg::from_raw_parts(output.clone(), prepared.rows),
-                        prepared.blocks,
-                        prepared.rows,
-                        true,
-                    );
-                }
-            }
-            StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q8_0) => {
-                let weights = client.create_from_slice(&prepared.source);
-                let scales = client.create_from_slice(f32::as_bytes(&prepared.scales));
-                let q8 = client.create_from_slice(i32::as_bytes(&prepared.activation));
-                unsafe {
-                    q8_0_q8_0_gemv::launch_unchecked(
-                        &client,
-                        launch_rows,
-                        dims,
-                        BufferArg::from_raw_parts(weights, prepared.source.len()),
-                        BufferArg::from_raw_parts(scales, prepared.scales.len()),
-                        BufferArg::from_raw_parts(q8, prepared.activation.len()),
-                        BufferArg::from_raw_parts(output.clone(), prepared.rows),
-                        prepared.blocks,
-                        prepared.rows,
-                        true,
-                    );
-                }
-            }
-            StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q6K) => {
-                let weights = client.create_from_slice(&prepared.source);
-                let scales = client.create_from_slice(f32::as_bytes(&prepared.scales));
-                let q8 = client.create_from_slice(i32::as_bytes(&prepared.activation));
-                unsafe {
-                    q6_k_q8_k_gemv::launch_unchecked(
-                        &client,
-                        launch_rows,
-                        dims,
-                        BufferArg::from_raw_parts(weights, prepared.source.len()),
-                        BufferArg::from_raw_parts(scales, prepared.scales.len()),
-                        BufferArg::from_raw_parts(q8, prepared.activation.len()),
-                        BufferArg::from_raw_parts(output.clone(), prepared.rows),
-                        prepared.blocks,
-                        prepared.rows,
-                        true,
-                    );
+                        prepared.kind,
+                        SourceAccumulation::WideF64,
+                    )?;
                 }
             }
             _ => unreachable!("all accepted source kinds have an exact GPU kernel"),

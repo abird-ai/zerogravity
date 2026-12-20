@@ -56,7 +56,7 @@ pub(crate) fn geometry(shape: Shape, rows: usize) -> Result<(usize, usize)> {
 }
 
 pub(crate) fn ensure_capability(client: &Client, shape: Shape, rows: usize) -> Result<()> {
-    if !crate::quantization::activation_fused::is_cuda_service(client) {
+    if !crate::backend::is_cuda_service(client) {
         return Err(Error::Unsupported(
             "native state transport CUDA service".into(),
         ));

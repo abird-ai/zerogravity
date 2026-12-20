@@ -209,18 +209,16 @@ impl PreparedStep {
                 // SAFETY: rows, blocks and every physical output index were
                 // verified against the source GGUF before dispatch.
                 unsafe {
-                    crate::quantization::q4_0::source_q4_q8_gemv::launch_unchecked(
-                        client,
-                        grid,
-                        threads,
-                        BufferArg::from_raw_parts(source.handle.clone(), source.elements),
-                        BufferArg::from_raw_parts(scales, p.scales.len()),
-                        BufferArg::from_raw_parts(q8, p.activations.len()),
-                        BufferArg::from_raw_parts(output.clone(), rows),
-                        p.blocks_per_row,
+                    crate::quantization::Gemv {
+                        weights: BufferArg::from_raw_parts(source.handle.clone(), source.elements),
+                        scales: BufferArg::from_raw_parts(scales, p.scales.len()),
+                        offsets: None,
+                        codes: BufferArg::from_raw_parts(q8, p.activations.len()),
+                        output: BufferArg::from_raw_parts(output.clone(), rows),
+                        blocks: p.blocks_per_row,
                         rows,
-                        numeric_mode == SourceAccumulation::WideF64,
-                    );
+                    }
+                    .launch(client, source.kind, numeric_mode)?;
                 }
             }
             Self::Mixed(p) => {
@@ -249,85 +247,30 @@ impl PreparedStep {
                     let q8 = client.create_from_slice(i32::as_bytes(&p.activation));
                     in_flight.retain_gpu_buffers(client, &[scales.clone(), q8.clone()])?;
                     dynamic_bytes = p.scales.len() * 4 + p.activation.len() * 4;
-                    match p.kind {
-                        StoredTensorEncoding::Quantized(
-                            zerogravity_core::encoding::QuantScheme::Q4_1,
-                        ) => {
-                            let offsets = client.create_from_slice(f32::as_bytes(&p.offsets));
-                            in_flight.retain_gpu_buffers(client, std::slice::from_ref(&offsets))?;
-                            dynamic_bytes += p.offsets.len() * 4;
-                            // SAFETY: source Q4_1, dynamic Q8_1 and offsets
-                            // were validated against the matrix geometry.
-                            unsafe {
-                                crate::quantization::q4_1::q4_1_q8_1_gemv::launch_unchecked(
-                                    client,
-                                    grid,
-                                    threads,
-                                    BufferArg::from_raw_parts(
-                                        source.handle.clone(),
-                                        source.elements,
-                                    ),
-                                    BufferArg::from_raw_parts(scales, p.scales.len()),
-                                    BufferArg::from_raw_parts(offsets, p.offsets.len()),
-                                    BufferArg::from_raw_parts(q8, p.activation.len()),
-                                    BufferArg::from_raw_parts(output.clone(), rows),
-                                    p.blocks,
-                                    rows,
-                                    numeric_mode == SourceAccumulation::WideF64,
-                                );
-                            }
+                    let offsets = if p.offsets.is_empty() {
+                        None
+                    } else {
+                        let offsets = client.create_from_slice(f32::as_bytes(&p.offsets));
+                        in_flight.retain_gpu_buffers(client, std::slice::from_ref(&offsets))?;
+                        dynamic_bytes += p.offsets.len() * 4;
+                        Some(offsets)
+                    };
+                    // SAFETY: original mixed-codec geometry was validated
+                    // before preparation. All dynamic buffers are retained.
+                    unsafe {
+                        crate::quantization::Gemv {
+                            weights: BufferArg::from_raw_parts(
+                                source.handle.clone(),
+                                source.elements,
+                            ),
+                            scales: BufferArg::from_raw_parts(scales, p.scales.len()),
+                            offsets: offsets.map(|h| BufferArg::from_raw_parts(h, p.offsets.len())),
+                            codes: BufferArg::from_raw_parts(q8, p.activation.len()),
+                            output: BufferArg::from_raw_parts(output.clone(), rows),
+                            blocks: p.blocks,
+                            rows,
                         }
-                        StoredTensorEncoding::Quantized(
-                            zerogravity_core::encoding::QuantScheme::Q8_0,
-                        ) => {
-                            // SAFETY: original source block/row geometry is
-                            // checked before this Q8_0 source kernel launch.
-                            unsafe {
-                                crate::quantization::q8_0::q8_0_q8_0_gemv::launch_unchecked(
-                                    client,
-                                    grid,
-                                    threads,
-                                    BufferArg::from_raw_parts(
-                                        source.handle.clone(),
-                                        source.elements,
-                                    ),
-                                    BufferArg::from_raw_parts(scales, p.scales.len()),
-                                    BufferArg::from_raw_parts(q8, p.activation.len()),
-                                    BufferArg::from_raw_parts(output.clone(), rows),
-                                    p.blocks,
-                                    rows,
-                                    numeric_mode == SourceAccumulation::WideF64,
-                                );
-                            }
-                        }
-                        StoredTensorEncoding::Quantized(
-                            zerogravity_core::encoding::QuantScheme::Q6K,
-                        ) => {
-                            // SAFETY: original 210-byte Q6_K source blocks
-                            // and 256-code signed Q8_K inputs were checked.
-                            unsafe {
-                                crate::quantization::q6_k::q6_k_q8_k_gemv::launch_unchecked(
-                                    client,
-                                    grid,
-                                    threads,
-                                    BufferArg::from_raw_parts(
-                                        source.handle.clone(),
-                                        source.elements,
-                                    ),
-                                    BufferArg::from_raw_parts(scales, p.scales.len()),
-                                    BufferArg::from_raw_parts(q8, p.activation.len()),
-                                    BufferArg::from_raw_parts(output.clone(), rows),
-                                    p.blocks,
-                                    rows,
-                                    numeric_mode == SourceAccumulation::WideF64,
-                                );
-                            }
-                        }
-                        _ => {
-                            return Err(Error::Unsupported(
-                                "P07-C source codec not implemented".into(),
-                            ));
-                        }
+                        .launch(client, p.kind, numeric_mode)?;
                     }
                 }
             }

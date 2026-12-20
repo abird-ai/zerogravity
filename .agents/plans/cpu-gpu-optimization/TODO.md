@@ -72,19 +72,37 @@ priority change or automatic port from a positive result on another device.
   with warnings denied still fails in unchanged files (unused items in
   both configurations; two more lints with qualification alone).
   No device execution, route change or speed claim.
+- [x] **Resident GPU projections, L5 host scope.** Extended packed HIP's
+  adjacent-input rule to word-per-code projections on HIP, CUDA and Vulkan,
+  including independent CUDA requests. One portable GEMV launch path and
+  one request-major composite kernel. Backend guards live outside quantization.
+  No new routes or formats. Kept the existing scratch and status reservation.
+  - Cached original Qwen3.5 at capacities 256/512: 0.8B needs 97 packs
+    for 187 quantized projections, 2B 99 for 151 (state only: 96/186
+    and 98/150). Same counts with packed-capable formats separated.
+    These are schedule counts, not device timings or launch measurements.
+  - Host tests and cached codec/preflight checks passed. Vulkan, HIP source
+    and CUDA cuBLAS compiled separately and together (including tests in
+    the combined build). Combined Clippy passed with existing warnings.
+    No physical execution or speed claim on L5.
+- [ ] **GPU reuse qualification:** compare serial and reused codes, matrix
+  factors, block/row status, logits and continuation; check graph replay,
+  cancellation and physical retirement. Exercise the extended [fused
+  preparation comparison](../../../crates/zerogravity-gpu/src/quantization/activation_fused/qualification.rs)
+  on CUDA and HIP.
 - [ ] **CPU:** measure pack reuse with the other projection work, including
   Q8_0 at long context. Keep window scratch and per-expert reductions
   distinct; do not copy the direct striped allocation into a single-pack lease.
 - [ ] **ROCm/HIP:** extend packed prefill beyond the 16 native formats;
   test panel reuse on direct causal KV and terminal-only crops. Check
   actual gfx1151 wave32 scratch, ordered recurrence and per-row status.
-- [ ] **CUDA:** start with the staged four GGUF codecs. Separate reusable
-  input codes from matrix composites and status. Bind consecutive prompt
-  rows through the causal planner only with a qualified temporal lowering;
-  no reinterpretation of independent request batches or graph replays.
+- [ ] **CUDA:** qualify shared inputs on the four portable GGUF codecs.
+  Bind consecutive prompt rows through the causal planner only with a
+  qualified temporal lowering. Do not reinterpret independent request
+  batches or graph replays as prompts.
 - [ ] **Vulkan:** establish real-model serial parity first. Check shader
-  arithmetic, subgroup and binding limits; price retained pipelines. Then
-  try block reuse, output stripes and causal tiling on admitted devices.
+  arithmetic, subgroup and binding limits; verify staged input reuse and
+  price retained pipelines. Then try output stripes and causal tiling.
 - [ ] Recheck affected hardware with real source, logits/state, cancellation,
   fault retirement and matched workloads before selecting or crediting gains.
   Reuse the same lease and completion owners. Keep BF16 tuning parked.

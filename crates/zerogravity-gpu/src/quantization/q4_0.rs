@@ -201,18 +201,16 @@ impl MatVecKernel for CubeQ4Q8Provider {
         // SAFETY: original source block layout and device buffer lengths were
         // validated above. Each GPU thread owns exactly one output row.
         unsafe {
-            source_q4_q8_gemv::launch_unchecked(
-                &client,
-                CubeCount::Static((prepared.rows as u32).div_ceil(32), 1, 1),
-                CubeDim::new_1d(32),
-                BufferArg::from_raw_parts(weights, prepared.weights.len()),
-                BufferArg::from_raw_parts(scales, prepared.scales.len()),
-                BufferArg::from_raw_parts(q8, prepared.activations.len()),
-                BufferArg::from_raw_parts(output.clone(), prepared.rows),
-                prepared.blocks_per_row,
-                prepared.rows,
-                true,
-            );
+            super::Gemv {
+                weights: BufferArg::from_raw_parts(weights, prepared.weights.len()),
+                scales: BufferArg::from_raw_parts(scales, prepared.scales.len()),
+                offsets: None,
+                codes: BufferArg::from_raw_parts(q8, prepared.activations.len()),
+                output: BufferArg::from_raw_parts(output.clone(), prepared.rows),
+                blocks: prepared.blocks_per_row,
+                rows: prepared.rows,
+            }
+            .launch(&client, region.kind, SourceAccumulation::WideF64)?;
         }
         // read_one waits for completed, host-visible GPU output.
         let raw = client

@@ -76,9 +76,11 @@ and remaining ports. Read the tables below for measured scope.
   and gate/up. Direct and windowed CPU projections retain one compatible
   pack per immutable tile. After full K/V, a cropped query can borrow
   just the matching suffix. Qwen4 also shares the tile with its indexer.
-  HIP packed dots reuse device inputs across adjacent operations. [Codec and width](../crates/zerogravity-core/src/numerics.rs)
-  must match, even when the weight types differ. Never share the matrix’s
-  scales, bias corrections or output checks.
+  On GPU, the [resident projection schedule](../crates/zerogravity-gpu/src/resident_program/projection.rs)
+  reuses the previous projection’s activation codes and parameters on
+  ROCm, CUDA and Vulkan. It requires the same input, [codec and width](../crates/zerogravity-core/src/numerics.rs)
+  and storage layout. A packed HIP dot cannot consume a word-per-code
+  buffer. Weight scales, bias corrections and row checks stay per matrix.
 - **Share window reads.** [VerifiedMatrix](../crates/zerogravity-artifacts/src/source_weights/tensor_window.rs)
   visits authenticated row tiles, including expert planes. Use
   [VerifiedProjection](../crates/zerogravity-artifacts/src/source_weights/tensor_window/projection.rs)
@@ -192,6 +194,7 @@ partners. Q4_K_M is a file mix, not a dot type.
 | Activation scales, codes, sums, composite factors | ◑ | ◑ | ◑ | ◑ |
 | [Fused block preparation][pack] · 1/2/4/8 inputs | ◑ | ◑ | — | — |
 | [GGUF · packed activation bytes and Q8_K subgroup sums, up to 16 inputs][matrix] | ◑ | — | — | — |
+| [GGUF · adjacent projections reuse word-per-code inputs](../crates/zerogravity-gpu/src/resident_program/projection.rs) · host plan checked, device validation pending | ◔ | ◔ | ◔ | — |
 | Packed integer dots + sibling activation reuse | [◕][rows] | — | — | [◑](../crates/zerogravity-cpu/src/source/batch.rs) |
 | [Split GGUF][cpu-input] · reuse input packs across tiles and siblings | — | — | — | ◑† |
 | [SIMD packed dots][simd] · no expanded weight cache | — | — | — | ◕ |

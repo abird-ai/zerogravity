@@ -251,8 +251,7 @@ fn launch_reference(
     if l.signed_scale { 4 } else { 6 }
 }
 
-/// Reuse accepted B1 composites for each independent original row. Both
-/// preparation variants feed exactly the same physical consumer kernel.
+/// Serial reference: each request sees only its own parameter and output views.
 fn launch_composites(
     client: &Client,
     l: &ActivationLayout,
@@ -294,6 +293,7 @@ fn launch_composites(
                 BufferArg::from_raw_parts(status, l.rows),
                 l.blocks,
                 l.rows,
+                1,
                 l.with_bias,
                 l.signed_scale,
             );
@@ -437,6 +437,20 @@ async fn compare_case(
         .iter()
         .map(|l| l.readback(0, l.bytes()))
         .collect::<Result<Vec<_>>>()?;
+    let bound = crate::device_activation::DeviceActivation::from_bound(
+        client,
+        &l,
+        input_handle.clone(),
+        static_scales.handle(),
+        biases.handle(),
+        candidate.leases().map(|lease| lease.handle()),
+        batch,
+    )?;
+    // For a ragged block count exercise the same producer/borrower boundary
+    // as adjacent projections. A second pack would change the launch count.
+    let prior = (case == "irregular_blocks")
+        .then(|| PreparedBlocks::prepare(client, &l, batch, &binding))
+        .transpose()?;
     let flight = service.submit(0, &accesses)?;
     let reference_dispatches = launch_reference(client, &l, batch, &input_handle, &reference)
         + launch_composites(
@@ -447,15 +461,13 @@ async fn compare_case(
             &biases.handle(),
             &reference,
         );
-    let candidate_dispatches = launch(client, &l, batch, &binding)?
-        + launch_composites(
-            client,
-            &l,
-            batch,
-            &static_scales.handle(),
-            &biases.handle(),
-            &candidate,
-        );
+    // Compare one request-major launch to independent serial composites.
+    let candidate_dispatches = if let Some(pack) = prior {
+        pack.launch(client)? + bound.launch(client, &l, batch, true)?
+    } else {
+        bound.launch(client, &l, batch, false)?
+    };
+    drop(bound);
     let (ready, bytes) = flight.complete_with_readback(&outputs, &readbacks, |read| {
         if read.len() != 14 { return Err(Error::State("fused preparation readback count".into())); }
         for (index, name) in ["parameters", "scaled", "codes", "scales", "offsets", "block_status", "row_status"].iter().enumerate() {
@@ -486,7 +498,8 @@ async fn compare_case(
     }).await?;
     slot.finish()?;
     let words = bytes.iter().map(|b| b.len() / 4).sum::<usize>();
-    if reference_dispatches - candidate_dispatches != if l.signed_scale { 3 } else { 5 } {
+    let staged = if l.signed_scale { 4 } else { 6 };
+    if reference_dispatches != staged + batch || candidate_dispatches != 2 {
         return Err(Error::State(
             "fused activation actual dispatch accounting".into(),
         ));

@@ -460,8 +460,8 @@ pub(crate) fn sum_halves(
     }
 }
 
-/// Launch 7: materialize existing per-source-block F32 composite scales and
-/// optional offsets from immutable static arrays. One invocation per row
+/// Materialize per-request F32 composites from shared immutable weights.
+/// Parameters and output use request-major blocks. One invocation per row
 /// emits one status, avoiding unchecked atomics or an N*blocks status buffer.
 /// No bias/offset element is read/written when with_bias=false; bind a valid
 /// single dummy element for each unused buffer argument.
@@ -475,16 +475,25 @@ pub(crate) fn composites(
     status: &mut [u32],
     #[comptime] blocks: usize,
     #[comptime] rows: usize,
+    #[comptime] batch: usize,
     #[comptime] with_bias: bool,
     #[comptime] signed_scale: bool,
 ) {
     let row = ABSOLUTE_POS;
-    if row < rows {
+    if row < rows * batch {
+        let mut request = 0usize;
+        let mut source_row = row;
+        if comptime!(batch > 1) {
+            request = row / rows;
+            source_row = row % rows;
+        }
         let mut flags = 0u32;
         for block in 0..blocks {
             let index = row * blocks + block;
-            let a = weight_scales[index];
-            let b = parameters[block * 4 + 2];
+            let source = source_row * blocks + block;
+            let parameter = (request * blocks + block) * 4;
+            let a = weight_scales[source];
+            let b = parameters[parameter + 2];
             let sign = (u32::reinterpret(a) ^ u32::reinterpret(b)) & 0x80000000u32;
             let scale = round_source(widen_source(a) * widen_source(b), sign);
             scales[index] = scale;
@@ -492,12 +501,12 @@ pub(crate) fn composites(
                 flags |= COMPOSITE_NONFINITE;
             }
             if with_bias {
-                let a = biases[index];
+                let a = biases[source];
                 // K-block corrections are integer group sums times -d * dmin.
                 let b = if signed_scale {
-                    -parameters[block * 4 + 2]
+                    -parameters[parameter + 2]
                 } else {
-                    parameters[block * 4 + 3]
+                    parameters[parameter + 3]
                 };
                 let sign = (u32::reinterpret(a) ^ u32::reinterpret(b)) & 0x80000000u32;
                 let offset = round_source(widen_source(a) * widen_source(b), sign);

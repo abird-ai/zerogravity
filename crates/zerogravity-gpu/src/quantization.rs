@@ -8,6 +8,8 @@ pub(crate) mod batch_projection;
 #[cfg(feature = "qualification")]
 pub(crate) mod batch_qualification;
 mod common;
+mod gemv;
+pub(crate) use gemv::Gemv;
 pub(crate) mod grouped_q8;
 pub(crate) mod iq4;
 pub(crate) mod low_k;
@@ -112,21 +114,5 @@ impl ProjectionFormat {
             ),
             BlockScale::E8M0 => (mx_scale(block[0]), None),
         }
-    }
-}
-
-pub(crate) fn is_gfx1151(client: &cubecl::client::Client) -> bool {
-    #[cfg(all(feature = "hip", target_os = "linux"))]
-    {
-        client.service_id().service
-            == std::any::TypeId::of::<
-                <cubecl::hip::HipRuntime as cubecl_runtime::runtime::Runtime>::Server,
-            >()
-            && client.properties().identity.fingerprint == "hip-kernel_gfx1151"
-    }
-    #[cfg(not(all(feature = "hip", target_os = "linux")))]
-    {
-        let _ = client;
-        false
     }
 }

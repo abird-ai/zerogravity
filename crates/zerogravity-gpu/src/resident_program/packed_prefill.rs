@@ -62,7 +62,7 @@ impl Layout {
         base: &ResidentPreflight,
         available: usize,
     ) -> Result<Option<Self>> {
-        if !crate::quantization::is_gfx1151(client) {
+        if !crate::backend::is_gfx1151(client) {
             return Ok(None);
         }
         for rows in [TILE_ROWS, ROWS] {
@@ -168,18 +168,8 @@ impl Tile {
         // participate; no padding through state, attention or readout.
         let group = |count| -> Result<Group> {
             let wide = views(0, count)?;
-            let projections = program
-                .plan
-                .state_nodes()
-                .iter()
-                .enumerate()
-                .map(|(i, node)| match &node.operation {
-                    PlanOperation::Project { tensor } => program
-                        .projection_binding(client, i, tensor, &wide, count)
-                        .map(|p| Some(Box::new(p))),
-                    _ => Ok(None),
-                })
-                .collect::<Result<_>>()?;
+            let projections =
+                program.projection_bindings(client, &wide, ProjectionRows::Prompt(count))?;
             Ok(Group { wide, projections })
         };
         let full = group(layout.rows)?;

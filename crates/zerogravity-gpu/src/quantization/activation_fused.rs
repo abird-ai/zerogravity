@@ -30,30 +30,10 @@ struct Geometry {
     parameters: usize,
 }
 
-/// Typed server identity, never adapter names or a guessed runtime ordinal.
-pub(crate) fn is_cuda_service(client: &Client) -> bool {
-    is_cuda_server(client.service_id().service)
-}
-
-fn is_cuda_server(service: std::any::TypeId) -> bool {
-    #[cfg(feature = "cuda")]
-    {
-        service
-            == std::any::TypeId::of::<
-                <cubecl::cuda::CudaRuntime as cubecl_runtime::runtime::Runtime>::Server,
-            >()
-    }
-    #[cfg(not(feature = "cuda"))]
-    {
-        let _ = service;
-        false
-    }
-}
-
 // Only activation preparation is shared. The other CUDA lowerings keep
 // their own service checks.
 fn selected(client: &Client) -> bool {
-    super::is_gfx1151(client) || is_cuda_service(client)
+    crate::backend::is_gfx1151(client) || crate::backend::is_cuda_service(client)
 }
 
 /// Check cold hardware eligibility before the owner's first initialization.
@@ -244,22 +224,6 @@ pub(crate) fn validate(
     Ok(())
 }
 
-/// One actual launch; composite formation and both original status merges
-/// remain separate. All owning leases must already be pinned by the caller.
-#[cfg(all(
-    test,
-    feature = "qualification",
-    any(feature = "cuda", all(feature = "hip", target_os = "linux"))
-))]
-pub(crate) fn launch(
-    client: &Client,
-    layout: &ActivationLayout,
-    batch: usize,
-    binding: &BlockBindings<'_>,
-) -> Result<usize> {
-    PreparedBlocks::prepare(client, layout, batch, binding)?.launch(client)
-}
-
 /// A workgroup owns a complete source block. Only shared memory crosses a
 /// barrier: CubeCL sync_cube does not promise storage visibility across lanes.
 #[cube(launch_unchecked)]
@@ -400,16 +364,6 @@ mod qualification;
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn cold_selection_requires_exact_cuda_server_type_without_starting_runtime() {
-        struct ForeignServer;
-        assert!(!is_cuda_server(std::any::TypeId::of::<ForeignServer>()));
-        #[cfg(feature = "cuda")]
-        assert!(is_cuda_server(std::any::TypeId::of::<
-            <cubecl::cuda::CudaRuntime as cubecl_runtime::runtime::Runtime>::Server,
-        >()));
-    }
 
     #[test]
     fn cached_service_guard_refuses_other_runtime_or_device_before_launch() {
