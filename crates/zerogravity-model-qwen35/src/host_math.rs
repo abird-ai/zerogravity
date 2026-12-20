@@ -1164,7 +1164,7 @@ impl MathematicalBackend for HostMath<'_, '_, '_> {
         )?))
     }
     fn assert_finite(&mut self, layer: usize, value: &HostValue) -> Result<()> {
-        if !value.as_slice()?.iter().all(|v| v.is_finite()) {
+        if !zerogravity_core::numerics::all_finite_f32(value.as_slice()?) {
             return Err(Error::Malformed(format!(
                 "nonfinite layer {layer} computation"
             )));
@@ -1286,7 +1286,7 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_
         model: &super::LoadedQwenModel,
         math: &mut HostMath<'_, '_, '_>,
         role: crate::source::binding::QwenMatrixRole,
-        input: &Self::Values,
+        input: &[HostValue],
     ) -> Result<Self::Values> {
         use crate::source::binding::QwenMatrixRole::{FfnDown, FfnGate, FfnUp};
         if model.projection_contract() != ProjectionContract::Source {
@@ -1294,8 +1294,8 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_
                 "batched CPU projection requires direct GGUF".into(),
             ));
         }
-        // GGML gathers the single requested output before the last FFN.
-        // Earlier positions still contribute to all attention and GDN state.
+        // GGML gathers before the last FFN, not before attention. Even
+        // a cropped attention projection keeps its logical reduction.
         let batch = match role {
             FfnGate(i) | FfnUp(i) | FfnDown(i) if i + 1 == model.layers.len() => {
                 math.batch.single()
@@ -1308,7 +1308,7 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_
         };
         let bare;
         let tensor = if let Some(projection) = &scaled {
-            if let [x] = input.as_slice()
+            if let [x] = input
                 && gemv(projection.weight())
             {
                 return Ok(vec![math.project_gguf_scaled(projection.clone(), x)?]);
@@ -1316,7 +1316,7 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_
             projection.weight()
         } else {
             bare = model.matrix_descriptor(role)?;
-            if let [x] = input.as_slice()
+            if let [x] = input
                 && gemv(&bare)
             {
                 return Ok(vec![math.project(bare, x)?]);
@@ -1442,6 +1442,36 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_
         projected: [&Self::Values; 3],
     ) -> Result<Self::Values> {
         use super::forward::{attention_input, attention_output};
+        let [queries, keys, values] = projected;
+        if queries.len() < self.tokens.len() {
+            // Untraced GGML prefill only. Append the state-only prefix
+            // before evaluating the optional terminal query.
+            let prefix = self.tokens.len() - queries.len();
+            for r in 0..prefix {
+                QwenDenseCpu::check_cancelled(self.cancelled)?;
+                let position = self.position + r;
+                let (key, rope) =
+                    super::forward::attention_key(model, math, i, &keys[r], &values[r], position)?;
+                if position > i32::MAX as usize || rope.rotate > rope.attention.width {
+                    return Err(Error::Malformed("invalid source RoPE/KV geometry".into()));
+                }
+                let mut key = key.into_vec()?;
+                for head in key.chunks_exact_mut(rope.attention.width) {
+                    super::source_rope_head(head, position, rope.rotate, rope.theta_scale);
+                }
+                math.append_kv(KvDomain(i), &HostValue::new(key), &values[r])?;
+            }
+            return queries
+                .iter()
+                .enumerate()
+                .map(|(j, q)| {
+                    let r = prefix + j;
+                    let x =
+                        attention_input(model, math, i, [q, &keys[r], &values[r]], self.input(r))?;
+                    attention_output(math, i, &x)
+                })
+                .collect();
+        }
         let row = |r: usize| projected.map(|values| &values[r]);
         let batch = math.batch;
         let end = self.position + self.tokens.len();

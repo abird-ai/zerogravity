@@ -726,6 +726,66 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU final attention crop — 20 Dec
+
+- In untraced CPU GGML prefill without a provider, the last full
+  attention layer retains K/V for every position. Project Q/gate and
+  run QK, softmax, PV, output and residual only for the requested row.
+  No readout means no query. Preserve the logical GGML batch reduction
+  on that single row; only the FFN follows the vector crop. Keep
+  ordered appends, 128-token publication and every GDN update.
+- Share each FP32 RoPE phase across Q/K heads at one position. Keep
+  iterative angle, FMA order, finite checks and exact V/tail validation.
+  Provider and trace paths still visit every query.
+- On `c58c960d`, striped affine K took 45.5% of sampled user cycles,
+  GDN step 9.9%, QK 7.1% and PV 5.6%. Reusing striped activations across
+  adjacent output rows in one- or four-block panels did not reduce
+  cycles reliably. Retain the exact panel primitive without selection.
+  Worker-side projection validation also cost more cycles; keep the
+  original finish pass.
+
+L5, [same four-core protocol](#cpu-causal-prefill-spans--19-dec),
+cached Unsloth Qwen3.5 0.8B Q4_K_M. A = `c58c960d`, B = combined,
+H = Haswell-only llama.cpp 1.1.1 (F32 KV, requested 2,176 slots,
+padded to 2,304). All six orders: ABH, HBA, BAH, HAB, BHA, AHB.
+Mean direct prefill seconds through terminal logits, 165 s cap.
+
+| IDs | A (s) | B (s) | H (s) | B vs A | B vs H |
+|---:|---:|---:|---:|---:|---:|
+| 1,024 | 3.197 | 3.601 | 3.513 | +12.6% | +2.5% |
+| 2,053 | 7.287 | 7.075 | 7.335 | −2.9% | −3.5% |
+
+B beat each control in four of six runs per length. Load rose during
+the last three orders. B's 1K range was 2.906–4.680 s; the final two
+1K comparisons against A were 38% and 49% slower. Across both prompts
+including first decode and audit, mean Rust user instructions fell
+2.9%, cycles 0.5%.
+
+Four more orders after the checks (ABH, HBA, BAH, HAB), lower load:
+
+| IDs | A (s) | B (s) | H (s) | B vs A | B vs H |
+|---:|---:|---:|---:|---:|---:|
+| 1,024 | 3.014 | 3.029 | 3.177 | +0.5% | −4.7% |
+| 2,053 | 6.525 | 6.186 | 6.737 | −5.2% | −8.2% |
+
+B beat H in all four repeats at both lengths. Across all ten orders,
+B beat H in eight per length. Median paired time deltas were −3.4% /
+−7.2%; pooled means were −0.2% / −5.3% vs H and +7.9% / −3.8% vs A.
+Treat 1K as parity with H, not a reliable gain over A. Keep the crop
+for the repeatable 2K reduction and lower work at both lengths combined.
+
+All 248,320 terminal logits per prompt matched H bitwise. B matched
+A's first-decode logits and every word of all 42 state domains at
+both frontiers. Cancellation requested 30 ms into slice two returned
+at 30.8 / 31.5 ms with the prior root, position 128 and state intact.
+After restore the stale draft failed; retry matched both vectors and
+states exactly.
+
+Private-network checks passed: strict core/CPU/Qwen Clippy and release
+libraries, cached 0.8B/2B chunk and trace replay, snapshot/rewind,
+symbolic plan, matvec/RoPE/QK failure rollback and
+`scripts/check.sh --phase source`. Full workspace gate deferred.
+
 ## CPU sixteen-token affine K — 20 Dec
 
 - Direct tiled Q4_K/Q5_K: decode once for two eight-token bands.

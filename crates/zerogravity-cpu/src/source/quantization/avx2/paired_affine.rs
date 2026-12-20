@@ -30,6 +30,17 @@ fn prepare<'a, T>(
     )
 }
 
+fn stripes(
+    kind: StoredTensorEncoding,
+    packs: &[QuantizedActivation; 16],
+    batch: GgmlBatch,
+) -> Option<Vec<[StripedSlab8<false, true>; 2]>> {
+    prepare(kind, packs, batch, |slab| {
+        // SAFETY: prepare checks AVX2 before constructing the slabs.
+        unsafe { stripe::<false, true>(slab) }
+    })
+}
+
 pub(in crate::source) fn sixteen_dot(
     kind: StoredTensorEncoding,
     packs: &[QuantizedActivation; 16],
@@ -37,14 +48,43 @@ pub(in crate::source) fn sixteen_dot(
 ) -> Option<impl Fn(&[u8]) -> [f32; 16] + '_> {
     // Four tokens per vector leave two accumulators per band. Decode
     // the codes and scales only once for all sixteen columns.
-    let slabs = prepare(kind, packs, batch, |slab| {
-        // SAFETY: prepare checks AVX2 before constructing the slabs.
-        unsafe { stripe::<false, true>(slab) }
-    })?;
+    let slabs = stripes(kind, packs, batch)?;
     // SAFETY: prepare checked AVX2/FMA/F16C and the activation layout.
     Some(move |row: &[u8]| unsafe {
-        let values = striped_row(kind, row, &slabs);
+        let values = striped_row(kind, row, &slabs, [[0.; 8]; 2]);
         *values.as_flattened().first_chunk().unwrap()
+    })
+}
+
+// Optional K blocking for larger rows. Revisit the same activation
+// panel across adjacent weight rows without regrouping the FP32 sum.
+pub(in crate::source) fn striped_panel<const BLOCKS: usize>(
+    kind: StoredTensorEncoding,
+    packs: &[QuantizedActivation; 16],
+    batch: GgmlBatch,
+) -> Option<impl Fn(&[u8], &mut [[f32; 16]])> {
+    const {
+        assert!(BLOCKS > 0);
+    }
+    let slabs = stripes(kind, packs, batch)?;
+    let bytes = kind.block().1 as usize;
+    let row_bytes = bytes * slabs.len();
+    if row_bytes == 0 {
+        return None;
+    }
+    Some(move |weights: &[u8], out: &mut [[f32; 16]]| {
+        assert_eq!(weights.len(), out.len() * row_bytes);
+        out.fill([0.; 16]);
+        for (i, panel) in slabs.chunks(BLOCKS).enumerate() {
+            let start = i * BLOCKS * bytes;
+            let end = start + panel.len() * bytes;
+            for (dst, row) in out.iter_mut().zip(weights.chunks_exact(row_bytes)) {
+                let acc = *dst.as_chunks::<8>().0.first_chunk().unwrap();
+                // SAFETY: prepare checked AVX2/FMA/F16C and the activation layout.
+                let values = unsafe { striped_row(kind, &row[start..end], panel, acc) };
+                *dst = *values.as_flattened().first_chunk().unwrap();
+            }
+        }
     })
 }
 

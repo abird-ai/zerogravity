@@ -245,12 +245,9 @@ impl RopeKvRegion<'_> {
             || !self.theta_scale.is_finite()
             || self.theta_scale <= 0.0
             || self.theta_scale > 1.0
-            || !self
-                .query
-                .iter()
-                .chain(self.key)
-                .chain(self.value)
-                .all(|x| x.is_finite())
+            || !all_finite_f32(self.query)
+            || !all_finite_f32(self.key)
+            || !all_finite_f32(self.value)
         {
             return Err(Error::Malformed(
                 "invalid source RoPE/KV geometry or FP32 input".into(),
@@ -268,20 +265,18 @@ pub struct RopeKvCompleted {
 impl RopeKvCompleted {
     pub fn validate(&self, region: RopeKvRegion<'_>) -> Result<()> {
         region.validate()?;
+        // Lengths checked below. Identical values inherit the input's finiteness.
+        let same_bits = |a: &[f32], b: &[f32]| {
+            a.iter()
+                .zip(b)
+                .fold(true, |ok, (x, y)| ok & (x.to_bits() == y.to_bits()))
+        };
         if self.query.len() != region.query.len()
             || self.key.len() != region.key.len()
             || self.value.len() != region.value.len()
-            || !self
-                .query
-                .iter()
-                .chain(&self.key)
-                .chain(&self.value)
-                .all(|x| x.is_finite())
-            || self
-                .value
-                .iter()
-                .zip(region.value)
-                .any(|(a, b)| a.to_bits() != b.to_bits())
+            || !all_finite_f32(&self.query)
+            || !all_finite_f32(&self.key)
+            || !same_bits(&self.value, region.value)
             || self
                 .query
                 .chunks_exact(region.head_width)
@@ -291,12 +286,7 @@ impl RopeKvCompleted {
                         .chunks_exact(region.head_width)
                         .zip(region.key.chunks_exact(region.head_width)),
                 )
-                .any(|(a, b)| {
-                    a[region.rotate..]
-                        .iter()
-                        .zip(&b[region.rotate..])
-                        .any(|(a, b)| a.to_bits() != b.to_bits())
-                })
+                .any(|(a, b)| !same_bits(&a[region.rotate..], &b[region.rotate..]))
         {
             return Err(Error::State(
                 "incomplete/nonfinite RoPE proposal or modified source KV/tail".into(),

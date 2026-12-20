@@ -1051,18 +1051,14 @@ impl QwenDenseCpu {
     }
 
     fn rope_kv_region(&self, region: RopeKvRegion<'_>) -> Result<RopeKvCompleted> {
-        region.validate()?;
-        let ready = match &self.kernel {
-            Some(k) => k.try_rope_kv(region)?,
-            None => RopeKvExecution::Unsupported,
-        };
-        match ready {
-            RopeKvExecution::Unsupported => source_rope_kv(region),
-            RopeKvExecution::Completed(values) => {
+        if let Some(kernel) = &self.kernel {
+            region.validate()?;
+            if let RopeKvExecution::Completed(values) = kernel.try_rope_kv(region)? {
                 values.validate(region)?;
-                Ok(values)
+                return Ok(values);
             }
         }
+        source_rope_kv(region)
     }
 
     fn gdn_coefficient_region(
@@ -1522,7 +1518,7 @@ impl QwenDenseCpu {
             } else {
                 self.prompt_tiles()
             };
-        let crop_final_ffn =
+        let crop_last =
             self.arithmetic == GgufArithmetic::Ggml && self.kernel.is_none() && !last_token_trace;
         let mut done = 0;
         while done < tokens.len() {
@@ -1548,15 +1544,9 @@ impl QwenDenseCpu {
                 let mut math = host_math::HostMath::new(self, &mut prepared, trace);
                 math.batch = batch;
                 let run = || {
-                    forward::forward_rows(
-                        self.model.as_ref(),
-                        &mut math,
-                        rows,
-                        readout,
-                        crop_final_ffn,
-                    )
+                    forward::forward_rows(self.model.as_ref(), &mut math, rows, readout, crop_last)
                 };
-                let result = if crop_final_ffn && count >= 8 {
+                let result = if crop_last && count >= 8 {
                     zerogravity_cpu::runtime::in_worker(run)
                 } else {
                     run()
@@ -1760,27 +1750,46 @@ pub fn source_rope_kv(region: RopeKvRegion<'_>) -> Result<RopeKvCompleted> {
         key: region.key.to_vec(),
         value: region.value.to_vec(),
     };
-    for head in ready
-        .query
-        .chunks_exact_mut(region.head_width)
-        .chain(ready.key.chunks_exact_mut(region.head_width))
-    {
-        source_rope_head(head, region.position, region.rotate, region.theta_scale);
-    }
+    source_rope_heads(
+        &mut ready.query,
+        &mut ready.key,
+        region.head_width,
+        region.position,
+        region.rotate,
+        region.theta_scale,
+    );
     ready.validate(region)?;
     Ok(ready)
 }
 
 #[cfg(feature = "cpu")]
 fn source_rope_head(head: &mut [f32], position: usize, rotate: usize, theta_scale: f32) {
+    source_rope_heads(&mut [], head, head.len(), position, rotate, theta_scale);
+}
+
+// Like GGML's per-position RoPE cache, but consume each phase immediately.
+#[cfg(feature = "cpu")]
+fn source_rope_heads(
+    query: &mut [f32],
+    key: &mut [f32],
+    width: usize,
+    position: usize,
+    rotate: usize,
+    theta_scale: f32,
+) {
     let half = rotate / 2;
     let mut angle = position as f32;
     for i in 0..half {
         let (sin, cos) = angle.sin_cos();
-        let a = head[i];
-        let b = head[i + half];
-        head[i] = a.mul_add(cos, -(b * sin));
-        head[i + half] = a.mul_add(sin, b * cos);
+        for head in query
+            .chunks_exact_mut(width)
+            .chain(key.chunks_exact_mut(width))
+        {
+            let a = head[i];
+            let b = head[i + half];
+            head[i] = a.mul_add(cos, -(b * sin));
+            head[i + half] = a.mul_add(sin, b * cos);
+        }
         angle *= theta_scale;
     }
 }

@@ -178,6 +178,7 @@ control differed. Projection timings predate the rounding fixes.
 | [GGML · eight-lane prompt PV and 32-lane vector PV][cpu-ggml] | — | — | — | ◑ |
 | [GGUF · shared keys across two sibling heads and values across two or four][cpu-paired-pv] | — | — | — | ◕ |
 | [Qwen3.5 GGUF · immutable KV rows checked at retention, reused by QK/PV][cpu-kv-check] | — | — | — | ◕ |
+| [Qwen3.5 GGUF · shared RoPE phases and final-layer KV-only prefix][cpu-final-attn] | — | — | — | ◕ |
 | [GGUF · ordered FP32 softmax and causal masking][ordered] | ◕ | — | — | [◑][cpu-mv] |
 | Grouped heads · compact KV, ordered scores / PV | ◕ | ◑ | — | [◕][cpu-grouped] |
 | [Qwen4 sparse indexer][qsa] · grouped keys and [causal selection][sparse-q4] | — | — | — | ◑† |
@@ -377,6 +378,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-medium]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#tuned-cpu-comparison
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-state-passes--18-dec
 [cpu-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads
+[cpu-final-attn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-final-attention-crop--20-dec
 [cpu-k16]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-sixteen-token-affine-k--20-dec
 [cpu-panels]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-panels-and-q6_k-stripes--20-dec
 [cpu-paired-stripes]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-paired-stripes-and-parallel-rows--20-dec

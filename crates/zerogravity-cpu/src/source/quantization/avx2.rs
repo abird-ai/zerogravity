@@ -408,10 +408,19 @@ fn striped_row<const N: usize, const PAIRS: bool, const XOR: bool>(
     kind: StoredTensorEncoding,
     row: &[u8],
     slabs: &[[StripedSlab8<PAIRS, XOR>; N]],
+    acc: [[f32; 8]; N],
 ) -> [[f32; 8]; N] {
     match kind {
-        Quantized(Q4K) => striped_dot(row.as_chunks::<144>().0.iter().map(AffineKBlock::q4), slabs),
-        Quantized(Q5K) => striped_dot(row.as_chunks::<176>().0.iter().map(AffineKBlock::q5), slabs),
+        Quantized(Q4K) => striped_dot(
+            row.as_chunks::<144>().0.iter().map(AffineKBlock::q4),
+            slabs,
+            acc,
+        ),
+        Quantized(Q5K) => striped_dot(
+            row.as_chunks::<176>().0.iter().map(AffineKBlock::q5),
+            slabs,
+            acc,
+        ),
         _ => unreachable!("validated affine K scheme"),
     }
 }
@@ -420,8 +429,12 @@ fn striped_row<const N: usize, const PAIRS: bool, const XOR: bool>(
 fn striped_dot<'a, const N: usize, const PAIRS: bool, const XOR: bool>(
     weights: impl Iterator<Item = AffineKBlock<'a>>,
     slabs: &[[StripedSlab8<PAIRS, XOR>; N]],
+    acc: [[f32; 8]; N],
 ) -> [[f32; 8]; N] {
-    let mut acc = [_mm256_setzero_ps(); N];
+    let mut acc = acc.map(|v| {
+        // SAFETY: a full eight-lane accumulator.
+        unsafe { _mm256_loadu_ps(v.as_ptr()) }
+    });
     for (w, bands) in weights.zip(slabs) {
         // One accumulator per token pair or quartet. Both layouts sum
         // at most eight products per i16 lane: 8 * 128 * 31 < 32768.
@@ -514,7 +527,9 @@ pub(in crate::source) fn eight_dot<'a, const STRIPED: bool>(
     // SAFETY: checked AVX2, FMA and F16C; each column has validated geometry.
     Some(move |row: &[u8]| unsafe {
         match &slabs {
-            Slabs::Affine(striped) => striped_row(kind, row, striped.as_chunks::<1>().0)[0],
+            Slabs::Affine(striped) => {
+                striped_row(kind, row, striped.as_chunks::<1>().0, [[0.; 8]])[0]
+            }
             Slabs::Six(six) => striped_q6_dot(row, six),
             Slabs::Borrowed(plain) => k_columns::<8, true>(kind, row, columns, plain),
         }

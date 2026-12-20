@@ -1205,6 +1205,9 @@ mod tests {
                         for (i, row) in weights.chunks_exact_mut(row.len()).enumerate() {
                             *row.last_mut().unwrap() ^= i as u8;
                         }
+                        let mut panel = [[f32::NAN; 16]; 17];
+                        avx2::paired_affine::striped_panel::<4>(kind, paired, GgmlBatch::Tiled)
+                            .unwrap()(&weights, &mut panel);
                         for n in [16, 24, 32] {
                             let slabs = avx2::affine_slabs::AffineSlabs::prepare(
                                 kind,
@@ -1228,6 +1231,9 @@ mod tests {
                                 for (r, row) in weights.chunks_exact(row.len()).enumerate() {
                                     let expected =
                                         portable_dot(kind, row, &columns[c], &packs[c], true);
+                                    if n == 16 {
+                                        assert_eq!(panel[r][c].to_bits(), expected.to_bits());
+                                    }
                                     assert_eq!(
                                         original[c][r].to_bits(),
                                         expected.to_bits(),
