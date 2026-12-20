@@ -475,16 +475,10 @@ fn dynamic_fp8_single_file_proposes_and_commits_all_text_domains() {
         assert_eq!(cpu.binding().text_tensor_count(), 470);
         let math = LayerMath::dynamic_fp8_diagnostic(&cpu).unwrap();
         let bridge = StateBridge::new(&math);
-        // 18 GDN layers plus six growing KV domains hit the aggregate
-        // payload cap before either the per-domain or position limit.
-        assert_eq!(
-            bridge.diagnostic_state_bytes(4639).unwrap(),
-            (128 << 20) - 8192
-        );
-        assert!(matches!(
-            bridge.diagnostic_state_bytes(4640),
-            Err(zerogravity_core::Error::Limit(_))
-        ));
+        // Source state can be sized for 8K plus decode; actual fit still
+        // requires charging every draft alongside live reservations.
+        assert_eq!(bridge.diagnostic_state_bytes(8_316).unwrap(), 224_575_488);
+        assert!(bridge.diagnostic_state_bytes(9_216).is_ok());
         let mut owner = bridge.coordinator_for_model(1).unwrap();
         let mut sibling = bridge.coordinator_for_model(1).unwrap();
         let bf16 = LayerMath::bf16_cpu_avx2_diagnostic(&cpu);
@@ -529,10 +523,20 @@ fn dynamic_fp8_single_file_proposes_and_commits_all_text_domains() {
         draft(&sibling).publish(&mut sibling).unwrap();
         assert_eq!(owner.root().domains, sibling.root().domains);
 
-        // Leave room for the second draft's persistent bytes but not its
-        // workspace. No speculative release of live roots or the losing draft.
         let live = source + 2 * state(1);
         let binding = owner.binding();
+        // Refuse a suffix that exceeds the position bound before committing
+        // any tokens, even with room in the host arbiter.
+        assert!(matches!(
+            bridge.prefill_dynamic_fp8(&mut owner, &[760; 9_216]),
+            Err(zerogravity_core::Error::Limit(_))
+        ));
+        assert_eq!(owner.root(), &first);
+        assert_eq!(owner.binding(), binding);
+        assert_eq!(reserved(), live);
+
+        // Leave room for the second draft's persistent bytes but not its
+        // workspace. No speculative release of live roots or the losing draft.
         let losing = bridge.prepare_diagnostic_token_bf16(&owner, 6511).unwrap();
         assert_eq!(reserved(), live + held(2));
         let pressure = host

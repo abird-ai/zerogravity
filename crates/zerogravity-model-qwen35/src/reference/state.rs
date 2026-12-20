@@ -29,8 +29,6 @@ pub const KV_V1: u64 = 0x5157_3801;
 pub const CONV_V1: u64 = 0x5157_3802;
 pub const RECURRENT_V1: u64 = 0x5157_3803;
 const MAX_DOMAIN_BYTES: usize = 64 * 1024 * 1024;
-const MAX_DIAGNOSTIC_TOKENS: u64 = 8192;
-const MAX_AGGREGATE_STATE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_QUALIFIED_LAYERS: usize = 128;
 fn named(slot: StateSlot, dtype: Precision) -> (String, u64) {
     let offset = match dtype {
@@ -296,7 +294,8 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
     }
 
     fn state_sizes(&self, frontier: u64, layer: Option<LayerKind>) -> Result<QwenTextStateBytes> {
-        if !(1..=MAX_DIAGNOSTIC_TOKENS).contains(&frontier) {
+        let precision = self.math.dtype();
+        if !(1..=precision.diagnostic_context()).contains(&frontier) {
             return Err(Error::Limit("original Qwen diagnostic context".into()));
         }
         let layers = match layer.as_ref() {
@@ -320,7 +319,13 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                 .ok_or_else(|| Error::Limit("original Qwen total KV extent".into()))?;
         }
         let total = sizes.total()?;
-        if total > MAX_AGGREGATE_STATE_BYTES {
+        // Encoded root policy only; live roots, drafts and scratch still
+        // compete independently on the source host arbiter.
+        let max_bytes = match precision {
+            Precision::DynamicFp8Diagnostic => 256 << 20,
+            _ => 128 << 20,
+        };
+        if total > max_bytes {
             return Err(Error::Limit(
                 "original Qwen total state exceeds diagnostic bound".into(),
             ));
@@ -430,7 +435,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
     /// missing a late layer must refuse before computing any next token.
     fn validate_model_owner(&self, coordinator: &TaskCoordinator) -> Result<()> {
         if coordinator.source_identity() != Some(self.math.source_identity())
-            || coordinator.root().frontier >= MAX_DIAGNOSTIC_TOKENS
+            || coordinator.root().frontier >= self.math.dtype().diagnostic_context()
         {
             return Err(Error::State(
                 "foreign model root or exhausted original Qwen context".into(),
@@ -903,7 +908,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
     }
     fn validate_owner(&self, layer: usize, c: &TaskCoordinator) -> Result<()> {
         if c.source_identity() != Some(self.math.source_identity())
-            || c.root().frontier >= MAX_DIAGNOSTIC_TOKENS
+            || c.root().frontier >= self.math.dtype().diagnostic_context()
         {
             return Err(Error::State(
                 "foreign Qwen state source or exhausted context".into(),

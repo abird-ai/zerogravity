@@ -5,11 +5,11 @@ execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#original-2b-q4_0-at-16k--19-dec)
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
-Next: check whether the existing [private FP8 8K workload](#dynamic-fp8-cpu)
-fits before attempting replay. [Qwen3.5 CPU prefill](#qwen35-cpu-gguf) reuses
-validated immutable KV slabs without rescanning their contents.
-An L5 Q4_K_M comparison took 16% less time at 2K and 41% less at 8K.
-The earlier same-file Haswell-only control remains faster at Standard.
+Next: close the [L5 CPU prefill gap](#qwen35-cpu-gguf) for cached Unsloth
+Qwen3.5 0.8B Q4_K_M. Terminal logits match Haswell-only llama.cpp at 1K
+and 2K; prefill is still slower. Test a wider admitted layer span inside
+the existing publication slice. The [private FP8 8K workload](#dynamic-fp8-cpu)
+remains a separate lane.
 [Qwen4 Q8 state-only prefill](#qwen4-35b-a3b-text) is
 qualified on X2 CPU; public routes remain off.
 [Genuine scaled GGUF](#scaled-gguf) remains source-dependent.
@@ -198,6 +198,21 @@ the old checkpoint narratives here.
   validate when retaining/importing rows; local QK/PV reuses the exact
   owner's validation. On L5 Q4_K_M, 21.31 → 17.86 s at 2,053 IDs and
   317.95 → 187.05 s at 8,188. Exact logits and all 42 post-decode domains.
+- `645859ab` [keeps two cache-blocked Q4_K/Q5_K layouts dormant](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-cache-blocked-affine-k--19-dec).
+  Both preserve terminal and first-decode logits and all 42 post-decode
+  Rust domains. 6–7% fewer instructions did not give a repeatable 2K gain.
+  Quieter L5 window, raw 1,024/2,053 IDs: Rust baseline **7.69/19.44 s**,
+  llama.cpp 1.1.1 Haswell-only **5.76/12.31 s**, all 248,320 terminal
+  logits exact at each length. Focused tests, Clippy and the isolated
+  source phase passed; no full gate or GPU run.
+- [Next CPU step](../plans/model-execution/TODO.md#execution-foundations):
+  widen the current 32-row layer span within the 128-ID publication
+  slice, charging actual live scratch. Keep source-backed projection
+  tiles, GGML's 512-ID logical batches and reduction order, and existing
+  cancellation/publication. Compare opposed-order A/Bs on the same raw
+  [engineering prefixes](../../tools/serve-workloads/engineering.md) (no BOS)
+  and four physical cores; Haswell uses F32 KV, no BLAS, repack or flash.
+  Cap each test/inference at 165 s.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -674,8 +689,9 @@ passed with the original `TaskCoordinator`. Preserve GGUF arithmetic.
 132 and 1,029 prompt IDs, 185 and 1,156 consumed. All 332,997,120
 logits and 924 sampled domains matched. Cancellation, rewind and retry
 passed. `StateBridge::diagnostic_state_bytes` predicts the encoded
-payload. The 128 MiB estimate of 4,639 positions was not an admission
-result. Do not raise the limits.
+payload. The historical 128 MiB estimate of 4,639 positions was not
+an admission result. A private 8K check may widen diagnostic position
+and payload limits, not the real host budget or lease lifetimes.
 
 [Host admission](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#host-admission--16-dec)
 charges complete drafts and scratch to the original `SourceWeights` host.
@@ -797,14 +813,18 @@ unchanged model/GPU qualification.
 
 ## 7. Continuing from another session
 
-Use this prompt; there is no separate dated next-agent document:
+> On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
+> Focus on beating Haswell-only llama.cpp prefill for cached Unsloth
+> Qwen3.5 0.8B Q4_K_M. Start with a wider admitted layer span inside the
+> existing 128-token publication slice. Keep logits, state and cancellation
+> exact. Compare the same 1,024/2,053 raw IDs on four physical cores;
+> cap each run at 165 s and sign the verified checkpoint. No new weights,
+> GPU, route changes, pushes, deploys, privilege changes or subagents.
 
-> Continue Stage 3a on L5 `main`. Read `AGENTS.md`, this handoff and the
-> [live queue](../plans/TODO.md). Check the private dynamic FP8 CPU
-> state budget for the existing 8K workload. Advance it only if source
-> shape, resource admission and replay hold. Reuse cached inputs and
-> checks. No new weights, GPU runs, public routes, push or subagents.
-> Sign verified work and continue the next ready item.
+Independent FP8 continuation: inspect any owned private 8K CPU run before
+retrying. Proceed only if source shape and host admission hold. Diagnostic
+limits may be widened for this private path; keep the original host arbiter
+and prove ordered replay and release.
 
 Use the live foundation checklist for the stop decision. If the native
 `/loop` is active, continue it rather than scheduling a duplicate. On

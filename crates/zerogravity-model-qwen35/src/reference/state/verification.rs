@@ -180,8 +180,8 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         if let Verification::Compact(head) = mode {
             self.math.validate_greedy_head(head)?;
         }
-        let budget =
-            decision_limit.min((MAX_DIAGNOSTIC_TOKENS - coordinator.root().frontier) as usize);
+        let remaining = self.math.dtype().diagnostic_context() - coordinator.root().frontier;
+        let budget = decision_limit.min(remaining as usize);
         if budget == 0 {
             return Err(Error::Limit("no Qwen greedy decisions admitted".into()));
         }

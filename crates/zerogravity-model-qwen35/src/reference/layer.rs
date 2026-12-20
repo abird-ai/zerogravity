@@ -892,7 +892,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         let theta = cfg.rope_theta() as f32;
         let rotary = cfg.rotary_dimensions() as usize;
         if position >= geo.max_position_embeddings as usize
-            || position >= 8192
+            || position >= self.dtype.diagnostic_context() as usize
             || query_heads == 0
             || kv_heads == 0
             || !query_heads.is_multiple_of(kv_heads)
@@ -1122,7 +1122,10 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             return Err(Error::Malformed("Qwen GDN needs input rows".into()));
         };
         self.hidden(first)?;
-        let limit = (self.geometry().max_position_embeddings as usize).min(8192);
+        let limit = self
+            .geometry()
+            .max_position_embeddings
+            .min(self.dtype.diagnostic_context()) as usize;
         if previous.source != self.source_identity()
             || previous.layer != layer
             || previous

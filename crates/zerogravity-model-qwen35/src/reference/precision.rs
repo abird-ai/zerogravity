@@ -22,6 +22,13 @@ pub enum Precision {
     DynamicFp8Diagnostic,
 }
 impl Precision {
+    pub(super) const fn diagnostic_context(self) -> u64 {
+        match self {
+            Self::DynamicFp8Diagnostic => 9_216,
+            _ => 8_192,
+        }
+    }
+
     pub const fn is_bf16(self) -> bool {
         !matches!(self, Self::F32)
     }
