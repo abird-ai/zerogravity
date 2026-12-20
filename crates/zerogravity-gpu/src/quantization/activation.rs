@@ -116,6 +116,34 @@ impl ActivationLayout {
         })
     }
 
+    /// Resident binding order: five scratch slots, then block and row
+    /// certificates. Only the unused ABI offset stays scalar across rows.
+    pub(crate) fn binding_bytes(&self, batch: usize) -> Result<[usize; 7]> {
+        if batch == 0 || (batch > 1 && self.composite_count == 0) {
+            return Err(Error::Unsupported(
+                "resident activation batch layout".into(),
+            ));
+        }
+        let bytes = |words: usize| {
+            words
+                .checked_mul(batch)
+                .filter(|&n| u32::try_from(n).is_ok())
+                .and_then(|n| n.checked_mul(4))
+                .ok_or_else(|| Error::Limit("resident activation shader extent".into()))
+        };
+        let columns = bytes(self.columns)?;
+        let scales = bytes(self.composite_count)?;
+        Ok([
+            bytes(self.blocks * PARAMETER_WORDS)?,
+            columns,
+            columns,
+            scales,
+            if self.with_bias { scales } else { 4 },
+            bytes(self.blocks)?,
+            bytes(self.row_status_count())?,
+        ])
+    }
+
     pub fn row_status_count(&self) -> usize {
         if self.composite_count == 0 {
             0
@@ -716,6 +744,15 @@ mod tests {
                 layout.workspace_bytes,
                 4 * (layout.blocks * 5 + columns * 2 + rows * layout.blocks + offsets + rows)
             );
+            let single = layout.binding_bytes(1).unwrap();
+            assert_eq!(single.iter().sum::<usize>(), layout.workspace_bytes);
+            let mut wide = single.map(|n| n * 8);
+            if !layout.with_bias {
+                wide[4] = 4;
+            }
+            assert_eq!(layout.binding_bytes(8).unwrap(), wide);
+            assert!(layout.binding_bytes(0).is_err());
+            assert!(layout.binding_bytes(u32::MAX as usize).is_err());
         }
         assert!(
             ActivationLayout::new(

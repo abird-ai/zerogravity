@@ -97,8 +97,9 @@ and remaining ports. Read the tables below for measured scope.
   The [resident row planner](../crates/zerogravity-gpu/src/resident_program/row_schedule.rs)
   keeps state updates and causal reads together, reuses temporary storage
   only after the last reader and preserves values for final readout.
-  Packed HIP is its first consumer. CUDA request batching and Vulkan
-  single-row execution do not imply temporal prefill support.
+  Packed HIP executes 16/8-row tiles. The [host probe](../tools/gpu-qualify/README.md#host-only-gguf-prefill)
+  uses the same traversal to price 8/4/2-row word-per-code tiles with
+  separate status storage. It does not enable CUDA or Vulkan prefill.
 - **Select per backend.** [GPU projection formats](../crates/zerogravity-gpu/src/quantization.rs)
   distinguish portable, restricted resident and packed-only dots.
   A compatible activation alone never enables an unqualified kernel.

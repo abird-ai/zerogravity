@@ -31,7 +31,7 @@ path, not native execution or proof of full-model parity.
 
 | Reuse unit | CPU | ROCm / HIP | CUDA | Vulkan |
 |---|---|---|---|---|
-| Separate logical reduction from physical tile and publication | Shared GGML microbatch; bounded layer span and projection slab | ReferenceV1 causal spans, serial tails | BF16 ordered/ragged prefill; → GGUF causal spans | Serial GGUF; → causal spans |
+| Separate logical reduction from physical tile and publication | Shared GGML microbatch; bounded layer span and projection slab | ReferenceV1 causal spans, serial tails | BF16 ordered/ragged prefill; GGUF host plan† → bind | Serial GGUF; host plan† → qualify staged bindings |
 | Skip dead outputs, never state | Last writer from layer effects; KV-only prefix, terminal tiles, shared-KV tail elision† | State prefix, terminal readout | State prefix and optional readout | Staged prefix; → verify final-row crop |
 | Position tables and rotary pairs | Shared phases, partial rotation | Shared tables, direct partial RoPE | Batched positions, tables | Staged RoPE |
 | Compact or paged KV, no dense rebuild | Immutable slabs, validation on retention | Direct QK/PV, private append, paged reads | Paged reads; optional attention providers | Staged; → exact-page readers |
@@ -92,9 +92,13 @@ path, not native execution or proof of full-model parity.
 - **Schedule → lowerer.** [RowSchedule](../../../crates/zerogravity-gpu/src/resident_program/row_schedule.rs)
   separates independent work from position-ordered spans, rejects split
   append/read dependencies, pins readout and accounts live F32 slabs.
-  Only [packed HIP](../../../crates/zerogravity-gpu/src/resident_program/packed_prefill.rs)
-  binds it today. Keep device capabilities, tile sizes, fallback and scratch
-  fit in the lowerer. A CUDA request cohort is not a temporal prompt.
+  [Packed HIP](../../../crates/zerogravity-gpu/src/resident_program/packed_prefill.rs)
+  and [word-per-code planning](../../../crates/zerogravity-gpu/src/resident_program/word_prefill.rs)
+  share active tails and terminal handoff. Only HIP binds prompt tiles.
+  Packed dots can borrow the factor slots for status. Word dots need both
+  factors and flags live; size each by its peak across matrices and merge
+  status before reuse. Restart input packing at the serial suffix. A CUDA
+  request cohort is not a temporal prompt.
 - **Lowerer → physical owner.** [ProjectionFormat](../../../crates/zerogravity-gpu/src/quantization.rs)
   separates staged, resident and mandatory packed implementations. A known
   codec, a successful build or a shared PCI identity grants no execution.

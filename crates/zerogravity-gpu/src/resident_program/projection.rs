@@ -149,7 +149,11 @@ impl ResidentProgram {
         };
         #[cfg(not(all(feature = "hip-source", target_os = "linux")))]
         let packed = |_| false;
-        steps(nodes, packed)
+        // A prompt can finish its prefix in a different width and workspace.
+        // The serial readout must never borrow that terminal tile's pack.
+        let (prefix, suffix) = nodes.split_at(self.plan.state_nodes().len());
+        steps(prefix, packed)
+            .chain(steps(suffix, packed))
             .enumerate()
             .map(|(index, step)| {
                 step?

@@ -4,15 +4,74 @@
 //! No handles, reservations, launch decisions or publication authority.
 use super::*;
 
+#[derive(Clone, Copy)]
 pub(super) enum RowMode {
     Ordered,
     Wide,
     Unsupported,
 }
 
+impl RowMode {
+    /// Common scratch-free add and staged RMS. Other operations stay
+    /// serial unless the lowerer explicitly supplies a row implementation.
+    pub(super) fn basic(
+        node: &PlanNode,
+        plan: &ForwardPlan,
+        base: &ResidentPreflight,
+        rows: usize,
+    ) -> Result<Self> {
+        let wide = match node.operation {
+            PlanOperation::Add => true,
+            PlanOperation::Rms { groups, .. } => {
+                let input = plan.values()[node.inputs[0].0 as usize].capacity_elements()?;
+                input <= base.scratch[0] / 4 / rows && groups <= base.scratch[1] / 8 / rows
+            }
+            _ => false,
+        };
+        Ok(if wide { Self::Wide } else { Self::Ordered })
+    }
+}
+
 pub(super) struct Span {
     pub(super) nodes: Range<usize>,
     pub(super) wide: bool,
+}
+
+impl Span {
+    /// One wide call or one complete ordered span per position. Never
+    /// interleave two positions inside a state writer/reader chain.
+    pub(super) fn calls(&self, active: usize) -> impl Iterator<Item = Range<usize>> {
+        let (calls, width) = if self.wide { (1, active) } else { (active, 1) };
+        (0..calls).map(move |row| row..row + width)
+    }
+}
+
+/// Descending power-of-two tails, without padding. The caller supplies
+/// only positions covered by its prepared widths. The suffix takes the
+/// last live row of the final tile, never a row from an earlier tile.
+pub(super) fn chunks(
+    positions: usize,
+    width: usize,
+    output: ResidentOutput,
+) -> impl Iterator<Item = (Range<usize>, Option<usize>)> {
+    debug_assert!(width.is_power_of_two());
+    let mut start = 0;
+    std::iter::from_fn(move || {
+        let remaining = positions - start;
+        if remaining == 0 {
+            return None;
+        }
+        let active = if remaining >= width {
+            width
+        } else {
+            1 << remaining.ilog2()
+        };
+        let range = start..start + active;
+        start = range.end;
+        let readout =
+            (start == positions && output == ResidentOutput::Logits).then_some(active - 1);
+        Some((range, readout))
+    })
 }
 
 pub(super) struct RowSchedule {
@@ -27,13 +86,17 @@ pub(super) struct RowSchedule {
 impl RowSchedule {
     pub(super) fn build(
         plan: &Arc<ForwardPlan>,
+        base: &ResidentPreflight,
         rows: usize,
         available: usize,
         mut classify: impl FnMut(&PlanNode) -> Result<RowMode>,
     ) -> Result<Option<Self>> {
         ResidentProgram::require_legacy_contract(plan)?;
-        if rows == 0 {
-            return Err(Error::Malformed("empty resident row schedule".into()));
+        if !rows.is_power_of_two() || rows > plan.prefix_capacity() {
+            return Err(Error::Malformed("resident row schedule width".into()));
+        }
+        if base.source != plan.source() || base.states.len() != plan.proposed_domains().len() {
+            return Ok(None);
         }
         let nodes = plan.state_nodes();
         let mut spans: Vec<Span> = Vec::new();
@@ -111,8 +174,10 @@ impl RowSchedule {
             .collect();
         let readout: BTreeSet<_> = plan.nodes()[nodes.len()..]
             .iter()
-            .flat_map(|n| &n.inputs)
-            .map(|&v| original(v))
+            .flat_map(|n| n.inputs.iter().copied())
+            // Logits can themselves be a prefix value with no suffix reader.
+            .chain(plan.logits())
+            .map(original)
             .filter(|v| produced.contains(v))
             .collect();
         for &id in &readout {
@@ -160,5 +225,27 @@ impl RowSchedule {
             readout: readout.into_iter().collect(),
             bytes: total,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn causal_tails_never_pad_or_read_an_intermediate_row() {
+        let logits = |n, width| chunks(n, width, ResidentOutput::Logits).collect::<Vec<_>>();
+        assert_eq!(logits(24, 16), [(0..16, None), (16..24, Some(7))]);
+        assert_eq!(logits(16, 8), [(0..8, None), (8..16, Some(7))]);
+        assert_eq!(
+            logits(15, 8),
+            [
+                (0..8, None),
+                (8..12, None),
+                (12..14, None),
+                (14..15, Some(0))
+            ]
+        );
+        assert!(chunks(14, 8, ResidentOutput::StateOnly).all(|(_, row)| row.is_none()));
     }
 }

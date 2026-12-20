@@ -154,30 +154,10 @@ impl DeviceActivation {
         batch: usize,
     ) -> Result<Self> {
         layout.validate()?;
-        if batch == 0 || (batch > 1 && layout.composite_count == 0) {
-            return Err(Error::Unsupported(
-                "resident activation batch layout".into(),
-            ));
-        }
-        // Source operands are shared; only request-local arrays widen.
-        let bytes = |words: usize| {
-            words
-                .checked_mul(batch)
-                .filter(|&n| u32::try_from(n).is_ok())
-                .and_then(|n| n.checked_mul(4))
-                .ok_or_else(|| Error::Limit("resident activation shader extent".into()))
-        };
-        let [
-            parameters,
-            scaled,
-            codes,
-            scales,
-            offsets,
-            block_status,
-            row_status,
-        ] = workspace;
+        // Source operands stay shared; only the input and work arrays widen.
+        let sizes = layout.binding_bytes(batch)?;
         let expected = [
-            (&input, bytes(layout.columns)?),
+            (&input, sizes[1]),
             (&weight_scales, layout.weight_count * 4),
             (
                 &biases,
@@ -187,28 +167,27 @@ impl DeviceActivation {
                     4
                 },
             ),
-            (&parameters, bytes(layout.blocks * PARAMETER_WORDS)?),
-            (&scaled, bytes(layout.columns)?),
-            (&codes, bytes(layout.columns)?),
-            (&scales, bytes(layout.composite_count)?),
-            (
-                &offsets,
-                if layout.with_bias {
-                    bytes(layout.composite_count)?
-                } else {
-                    4
-                },
-            ),
-            (&block_status, bytes(layout.blocks)?),
-            (&row_status, bytes(layout.row_status_count())?),
         ];
-        if expected.iter().any(|(handle, bytes)| {
-            handle.service != client.service_id() || handle.size_in_used() < *bytes as u64
-        }) {
+        if expected
+            .into_iter()
+            .chain(workspace.iter().zip(sizes))
+            .any(|(handle, bytes)| {
+                handle.service != client.service_id() || handle.size_in_used() < bytes as u64
+            })
+        {
             return Err(Error::State(
                 "resident activation binding service/size mismatch".into(),
             ));
         }
+        let [
+            parameters,
+            scaled,
+            codes,
+            scales,
+            offsets,
+            block_status,
+            row_status,
+        ] = workspace;
         let mut bound = Self {
             layout: *layout,
             batch,

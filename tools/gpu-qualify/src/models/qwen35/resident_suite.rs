@@ -58,6 +58,52 @@ pub use qualification::{
 #[cfg(feature = "hardware-abort-probe")]
 pub use qualification::{qualify_abort, qualify_context_abort};
 
+/// Host metadata only. Keep model loading out of the shared GPU planner.
+pub fn plan_gguf_prefill(
+    path: &Path,
+    config: &Path,
+    capacity: usize,
+    positions: usize,
+    extra_bytes: usize,
+) -> Result<()> {
+    let model = LoadedQwenModel::open(path, config)?;
+    for logits in [false, true] {
+        let plan = Arc::new(model.forward_plan(capacity, logits, false)?);
+        let candidate = zerogravity_gpu::qualification::plan_word_prefill(
+            model.as_ref(),
+            &plan,
+            positions,
+            extra_bytes,
+        )?;
+        let Some(p) = candidate else {
+            println!(
+                "GGUF_PREFILL_HOST capacity={capacity} positions={positions} logits={logits} tile_rows=none"
+            );
+            continue;
+        };
+        println!(
+            "GGUF_PREFILL_HOST capacity={capacity} positions={positions} logits={logits} \
+             tile_rows={} tiles={} scalar_tail={} projections_per_tile={} packs_per_tile={} \
+             state_writes={} readout={:?} readout_copies={} serial_workspace_bytes={} \
+             arena_bytes={} scratch_growth={} status_bytes={} extra_bytes={}",
+            p.tile_rows,
+            p.tiles,
+            p.scalar_tail,
+            p.projections_per_tile,
+            p.packs_per_tile,
+            p.state_writes,
+            p.readout,
+            p.readout_copies,
+            p.serial_workspace_bytes,
+            p.arena_bytes,
+            p.scratch_growth,
+            p.status_bytes,
+            p.extra_bytes,
+        );
+    }
+    Ok(())
+}
+
 async fn load_qualified(
     device: Device,
     model: Arc<LoadedQwenModel>,

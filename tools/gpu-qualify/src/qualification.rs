@@ -29,6 +29,28 @@ pub fn run() {
         print_help();
         return;
     }
+    if selected == "plan-gguf-prefill" {
+        let model = args.next().expect("missing GGUF path");
+        let config = args.next().expect("missing config path");
+        let capacity = args
+            .next()
+            .expect("missing capacity")
+            .parse()
+            .expect("invalid capacity");
+        let positions = args
+            .next()
+            .expect("missing positions")
+            .parse()
+            .expect("invalid positions");
+        let extra = args
+            .next()
+            .map(|s| s.parse().expect("invalid extra bytes"))
+            .unwrap_or(usize::MAX);
+        assert!(args.next().is_none(), "unexpected prefill argument");
+        plan_gguf_prefill(model.as_ref(), config.as_ref(), capacity, positions, extra)
+            .unwrap_or_else(|e| panic!("GGUF prompt preflight failed: {e}"));
+        return;
+    }
     if selected == "--version" {
         println!("zerogravity-gpu {}", env!("CARGO_PKG_VERSION"));
         return;
@@ -921,6 +943,6 @@ pub fn run() {
 
 fn print_help() {
     println!(
-        "zerogravity-gpu-probe — explicit GPU qualification tool\n\nUse resident-qualify-BACKEND MODEL for source/physical qualification.\nUse resident-context-BACKEND MODEL PROMPT IDS for genuine512 qualification.\nUse batch-q8-projection-BACKEND to compare Q4_0, Q4_1, Q8_0 and Q4_K/Q5_K/Q6_K batches with single rows and the CPU reference.\nUse rope-angles-cuda MODEL for physical angle differential qualification.\nUse rope-angles-model-cuda MODEL [PROVIDER_MiB DEVICE_MiB ROWS] for existing CPU/B1/native model gates.\nBACKEND: vulkan-amd, vulkan-nvidia, cuda or rocm when enabled.\nGPU text generation is provided by the zerogravity CLI run-BACKEND command.\nFault and checkpoint commands require their explicit diagnostic features."
+        "zerogravity-gpu-probe — explicit GPU qualification tool\n\nUse plan-gguf-prefill MODEL CONFIG CAPACITY POSITIONS [EXTRA_BYTES] for host-only word tile planning (no device).\nUse resident-qualify-BACKEND MODEL for source/physical qualification.\nUse resident-context-BACKEND MODEL PROMPT IDS for genuine512 qualification.\nUse batch-q8-projection-BACKEND to compare Q4_0, Q4_1, Q8_0 and Q4_K/Q5_K/Q6_K batches with single rows and the CPU reference.\nUse rope-angles-cuda MODEL for physical angle differential qualification.\nUse rope-angles-model-cuda MODEL [PROVIDER_MiB DEVICE_MiB ROWS] for existing CPU/B1/native model gates.\nBACKEND: vulkan-amd, vulkan-nvidia, cuda or rocm when enabled.\nGPU text generation is provided by the zerogravity CLI run-BACKEND command.\nFault and checkpoint commands require their explicit diagnostic features."
     );
 }

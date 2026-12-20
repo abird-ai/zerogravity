@@ -243,6 +243,44 @@ fn output_first_plan(source: &OutputFirstSource, axes: MatrixAxes) -> ForwardPla
 }
 
 #[test]
+#[cfg(feature = "qualification")]
+fn word_prompt_prices_affine_scratch_and_hands_off_prefix_logits_once() {
+    let source = OutputFirstSource {
+        identity: SourceIdentity::for_new_allocation().unwrap(),
+        kind: StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_1),
+        embedding: vec![0; 64 * 34],
+        projection: vec![0; 64 * 20],
+    };
+    // The projection is both the last prefix value and the exported logits.
+    let plan = Arc::new(output_first_plan(&source, MatrixAxes::OutputInput));
+    let select = |positions, available| {
+        crate::qualification::plan_word_prefill(&source, &plan, positions, available)
+    };
+    // Conv covers parameters. Widen scaled inputs, codes and both matrix
+    // factors by seven rows, plus a new block/row status pair for all eight.
+    let growth = 7 * (32 + 32 + 64 + 64) * 4;
+    let flags = 8 * (1 + 64) * 4;
+    let arena = 8 * (32 + 64) * 4;
+    let exact = growth + flags + arena;
+    let tile = select(14, exact).unwrap().unwrap();
+    assert_eq!((tile.tile_rows, tile.tiles, tile.state_writes), (8, 3, 14));
+    assert_eq!((tile.readout, tile.readout_copies), (Some(13), 1));
+    assert_eq!(
+        (tile.scratch_growth, tile.status_bytes, tile.arena_bytes),
+        (growth, flags, arena)
+    );
+    assert_eq!(select(14, exact - 1).unwrap().unwrap().tile_rows, 4);
+    let odd = select(15, exact).unwrap().unwrap();
+    assert_eq!(
+        (odd.scalar_tail, odd.readout, odd.readout_copies),
+        (1, Some(14), 0)
+    );
+    assert!(select(14, 0).unwrap().is_none());
+    assert!(select(1, exact).unwrap().is_none());
+    assert!(select(257, exact).is_err());
+}
+
+#[test]
 fn cold_output_first_descriptor_keeps_raw_shape_and_existing_codec_gates() {
     let mut source = OutputFirstSource {
         identity: SourceIdentity::for_new_allocation().unwrap(),

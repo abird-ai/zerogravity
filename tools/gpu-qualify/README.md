@@ -26,6 +26,22 @@ existing implementation. Native LLVM device code generation, broader contexts
 and local wedged gfx90c recovery are not implied. See the
 [resident library runbook](../../crates/zerogravity-gpu/README.md).
 
+## Host-only GGUF prefill
+
+```sh
+cargo run --locked --offline -p zerogravity-gpu-qualify --features qualification -- \
+  plan-gguf-prefill MODEL.gguf CONFIG.json 512 14
+```
+
+For a local Qwen3.5 source, pass prefix capacity and prompt length.
+An optional final argument caps **extra bytes over each serial program**:
+live row slabs, scratch growth and separate block/row status. Compare
+state-only and terminal-logit plans; their serial workspaces can differ.
+The probe tries 8, 4 then 2 rows. It plans shorter tails in smaller groups
+and leaves an odd last position for the serial program. `tile_rows=none`
+means no candidate fits the row, codec and budget constraints. No GPU
+selection, allocation or execution; this is not a total memory check.
+
 ## Source projection fixture helper
 
 The developer-only [Q4 fixture extractor](extract-qwen-q4.py) verifies the full

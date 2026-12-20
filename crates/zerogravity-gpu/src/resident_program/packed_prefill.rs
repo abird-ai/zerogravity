@@ -1,7 +1,7 @@
 //! Transpose a sealed GGUF step over consecutive positions. Only row-independent
 //! operations widen. Between them, run each position through the entire span
 //! before reusing either private state bank (in particular, append through AV).
-use super::row_schedule::{RowMode, RowSchedule, Span};
+use super::row_schedule::{RowMode, RowSchedule, Span, chunks};
 use super::*;
 use crate::hip::packed_rows::Dot;
 
@@ -80,14 +80,10 @@ impl Layout {
         available: usize,
         rows: usize,
     ) -> Result<Option<Self>> {
-        if base.states.len() != plan.proposed_domains().len() {
-            return Ok(None);
-        }
         let mut packed = false;
         let fits = |slot: usize, words: usize| words <= base.scratch[slot] / (4 * rows);
-        let schedule = RowSchedule::build(plan, rows, available, |node| {
-            let input = || plan.values()[node.inputs[0].0 as usize].capacity_elements();
-            let wide = match &node.operation {
+        let schedule = RowSchedule::build(plan, base, rows, available, |node| {
+            Ok(match &node.operation {
                 PlanOperation::Project { tensor } => {
                     if Dot::select(client, tensor.kind).is_none() {
                         return Ok(RowMode::Unsupported);
@@ -106,20 +102,11 @@ impl Layout {
                         return Ok(RowMode::Unsupported);
                     }
                     packed = true;
-                    true
+                    RowMode::Wide
                 }
-                // Packed selection requires Wave32. Native gates use no
-                // staged scratch; keep the RMS limit for wider fallbacks.
-                PlanOperation::Add | PlanOperation::Silu { .. } | PlanOperation::SigmoidGate => {
-                    true
-                }
-                PlanOperation::Rms { groups, .. } => fits(0, input()?) && fits(1, groups * 2),
-                _ => false,
-            };
-            Ok(if wide {
-                RowMode::Wide
-            } else {
-                RowMode::Ordered
+                // Wave32 gates do not use staged scratch.
+                PlanOperation::Silu { .. } | PlanOperation::SigmoidGate => RowMode::Wide,
+                _ => return RowMode::basic(node, plan, base, rows),
             })
         })?;
         Ok(schedule.filter(|_| packed).map(Self))
@@ -225,11 +212,13 @@ impl ResidentProgram {
         let legacy = self.legacy()?;
         let tile = legacy.prefill.as_ref().expect("prepared prompt");
         let mut count = 0;
-        for chunk in positions.chunks(tile.rows.len()) {
+        for (range, readout) in chunks(positions.len(), tile.rows.len(), output) {
+            let chunk = &positions[range];
             let group = tile.group(chunk.len());
             for span in &tile.spans {
-                let rows = if span.wide { 1 } else { chunk.len() };
-                for (row, position) in chunk.iter().take(rows).enumerate() {
+                for call in span.calls(chunk.len()) {
+                    let row = call.start;
+                    let position = &chunk[row];
                     let values = if span.wide {
                         &group.wide
                     } else {
@@ -238,7 +227,7 @@ impl ResidentProgram {
                     let mut execution = NativeExecution::new(None);
                     execution.tile = Some(Frame {
                         values,
-                        rows: if span.wide { chunk.len() } else { 1 },
+                        rows: call.len(),
                         reuse_kv: position.reuse_kv,
                     });
                     for i in span.nodes.clone() {
@@ -303,20 +292,20 @@ impl ResidentProgram {
                     }
                 }
             }
-        }
-        if output == ResidentOutput::Logits {
-            for &id in &tile.readout {
-                let source = &tile.rows[(positions.len() - 1) % tile.rows.len()][id];
-                count += self.copy_dense(
-                    client,
-                    &source.handle,
-                    source.elements,
-                    0,
-                    &self.values[id].handle,
-                    source.elements,
-                    0,
-                    source.elements,
-                );
+            if let Some(row) = readout {
+                for &id in &tile.readout {
+                    let source = &tile.rows[row][id];
+                    count += self.copy_dense(
+                        client,
+                        &source.handle,
+                        source.elements,
+                        0,
+                        &self.values[id].handle,
+                        source.elements,
+                        0,
+                        source.elements,
+                    );
+                }
             }
         }
         Ok(count)

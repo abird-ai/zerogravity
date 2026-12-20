@@ -130,6 +130,7 @@ pub use crate::quantization::batch_qualification::qualify as qualify_quantized_p
 pub use crate::quantization::projection::CubeMixedProvider;
 pub use crate::quantization::q4_0::{CubeQ4Q8Provider, qualification::run as qualify_q4_0_fixture};
 pub use crate::resident_inference::diagnostics as resident;
+pub use crate::resident_program::word_prefill::{WordPrefill, plan_word_prefill};
 #[cfg(feature = "cuda")]
 pub use crate::rope_angles::qualification::qualify_angles_with_plan;
 pub use crate::source_accumulation::SourceAccumulation;

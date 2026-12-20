@@ -96,6 +96,22 @@ priority change or automatic port from a positive result on another device.
   - Host units, original cached source controls, individual and combined
     provider checks, probe help and combined Clippy passed (existing
     warnings). No physical execution or performance result.
+- [x] **Causal GGUF tiles, L5 host scope.** Packed HIP and the
+  [word-per-code probe](../../../tools/gpu-qualify/README.md#host-only-gguf-prefill)
+  share span traversal, active tails and terminal readout. Checked all 42
+  domains in position order at capacities 256/512 on both original models.
+  - Capacity 512, 14 positions (8+4+2): original 0.8B and cached Unsloth
+    Q8_0 need 96 packs for 186 quantized projections per tile; Q4_K_M
+    needs 114. All schedule 588 writes, with one final handoff for logits
+    and none for state only. Original 2B (98/150) at 15 positions ends
+    with a serial readout and no tile copy.
+  - Original 0.8B logits: 886,272 slab + 200,192 status = 1,086,464
+    extra bytes. One byte less selects four rows. State only needs another
+    5,242,880 bytes for factors because its serial plan lacks the large
+    output projection workspace. These are increments, not total VRAM.
+  - Host regressions, cached controls and affine arithmetic, individual
+    and combined provider checks and combined Clippy passed (existing
+    warnings). No new device execution, admission or performance result.
 - [ ] **GPU reuse qualification:** compare serial and reused codes, matrix
   factors, block/row status, logits and continuation; check graph replay,
   cancellation and physical retirement. Exercise the extended [fused
@@ -110,8 +126,8 @@ priority change or automatic port from a positive result on another device.
   actual gfx1151 wave32 scratch, ordered recurrence and per-row status.
 - [ ] **CUDA:** qualify shared inputs on the four portable GGUF codecs.
   Bind consecutive prompt rows through the causal planner only with a
-  qualified temporal lowering. Budget widened matrix composites and
-  block/row status separately from packed HIP scratch. Do not reinterpret
+  qualified temporal lowering. Bind the planned composite and status
+  slots, retain their owners and check actual allocation. Do not reinterpret
   independent request batches or graph replays as prompts.
 - [ ] **Vulkan:** establish real-model serial parity first. Check shader
   arithmetic, subgroup and binding limits; verify staged input reuse and

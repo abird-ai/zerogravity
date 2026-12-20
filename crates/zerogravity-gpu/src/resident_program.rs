@@ -69,9 +69,11 @@ mod batch;
 pub(crate) mod packed_prefill;
 #[cfg(any(
     all(feature = "hip-source", target_os = "linux"),
-    all(test, feature = "qualification")
+    feature = "qualification"
 ))]
 mod row_schedule;
+#[cfg(feature = "qualification")]
+pub(crate) mod word_prefill;
 pub(crate) use batch::BatchProgram;
 #[cfg(all(feature = "cuda-cublas", target_os = "linux"))]
 pub(crate) mod cuda_forward;
@@ -1249,19 +1251,9 @@ impl ResidentProgram {
                         let factors = bytes(l.weight_count, if l.with_bias { 8 } else { 4 })?;
                         source_bytes = checked_sum([source_bytes, factors])?;
                     }
-                    status_bytes =
-                        checked_sum([status_bytes, (l.blocks + l.row_status_count()) * 4])?;
-                    vec![
-                        l.blocks * 16,
-                        l.columns * 4,
-                        l.columns * 4,
-                        l.composite_count * 4,
-                        if l.with_bias {
-                            l.composite_count * 4
-                        } else {
-                            4
-                        },
-                    ]
+                    let sizes = l.binding_bytes(1)?;
+                    status_bytes = checked_sum([status_bytes, sizes[5], sizes[6]])?;
+                    sizes[..5].to_vec()
                 }
                 PlanOperation::Rms { groups, .. } => vec![input(0)? * 4, groups * 8],
                 PlanOperation::Silu { .. } => vec![input(0)? * crate::silu::SCRATCH * 4],
@@ -4210,6 +4202,73 @@ mod tests {
         assert_eq!(bytes(262_144, 4).unwrap(), 1_048_576);
     }
 
+    #[cfg(feature = "qualification")]
+    fn check_prompt_schedule(plan: &Arc<ForwardPlan>, base: &ResidentPreflight) {
+        use row_schedule::{RowMode, RowSchedule};
+        use word_prefill::Layout;
+        let layout = |budget| Layout::for_rows(plan, base, 8, budget).unwrap();
+        let candidate = layout(usize::MAX);
+        // Optional sources can require a packed-only dot.
+        if plan.state_nodes().iter().any(|node| {
+            matches!(&node.operation, PlanOperation::Project { tensor }
+                if matches!(tensor.kind, StoredTensorEncoding::Quantized(_))
+                    && !crate::quantization::ProjectionFormat::new(tensor.kind).unwrap().dot.has_word_rows())
+        }) {
+            assert!(candidate.is_none());
+            return;
+        }
+        let candidate = candidate.unwrap();
+        let tile = &candidate.schedule;
+        assert!(Arc::ptr_eq(&tile.plan, plan));
+        assert_eq!(tile.rows, 8);
+        assert!(tile.bytes > 0 && tile.bytes < tile.rows * base.value_bytes);
+        assert!(candidate.bindings[5] > 0 && candidate.bindings[6] > 0);
+        assert!(candidate.extra_bytes > tile.bytes);
+        assert!(layout(candidate.extra_bytes).is_some());
+        assert!(layout(candidate.extra_bytes - 1).is_none());
+        for mode in [RowMode::Unsupported, RowMode::Wide] {
+            assert!(
+                RowSchedule::build(plan, base, tile.rows, tile.bytes, |_| Ok(mode))
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        assert_eq!(!tile.readout.is_empty(), plan.logits().is_some());
+        for &v in &tile.readout {
+            assert!(tile.offsets[v].is_some());
+        }
+        let mut writes = BTreeMap::new();
+        for span in &tile.spans {
+            for call in span.calls(tile.rows) {
+                for node in &plan.state_nodes()[span.nodes.clone()] {
+                    if let Some(effect) = node.state {
+                        let next = writes.entry(effect.write.slot).or_insert(0);
+                        assert_eq!(call, *next..*next + 1);
+                        *next += 1;
+                    }
+                    if let PlanOperation::AttentionQk { state, .. }
+                    | PlanOperation::AttentionValue { state, .. } = &node.operation
+                    {
+                        assert_eq!(writes[&state.slot], call.end);
+                    }
+                    if span.wide {
+                        assert_eq!(call, 0..tile.rows);
+                        assert!(node.state.is_none());
+                        for output in &node.outputs {
+                            let offset = tile.offsets[output.0 as usize].unwrap();
+                            for input in &node.inputs {
+                                assert_ne!(tile.offsets[input.0 as usize], Some(offset));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for domain in plan.proposed_domains() {
+            assert_eq!(writes[&domain.slot], tile.rows);
+        }
+    }
+
     #[test]
     #[cfg(feature = "qualification")]
     #[ignore = "requires both existing trained checkpoints; metadata only, no GPU or token math"]
@@ -4225,55 +4284,7 @@ mod tests {
                     let plan = Arc::new(model.forward_plan(cap, logits, false).unwrap());
                     let b = ResidentProgram::preflight(model.as_ref(), &plan).unwrap();
                     let aliases = contiguous_aliases(&plan).unwrap();
-                    // Exercise causal ordering and arena fit without asking
-                    // a device whether it can execute the wide operations.
-                    use row_schedule::{RowMode, RowSchedule};
-                    let classify = |node: &PlanNode| {
-                        Ok(match node.operation {
-                            PlanOperation::Project { .. } | PlanOperation::Add => RowMode::Wide,
-                            _ => RowMode::Ordered,
-                        })
-                    };
-                    let tile = RowSchedule::build(&plan, 8, usize::MAX, classify)
-                        .unwrap()
-                        .unwrap();
-                    assert!(Arc::ptr_eq(&tile.plan, &plan));
-                    assert_eq!(tile.rows, 8);
-                    assert!(tile.bytes > 0 && tile.bytes < tile.rows * b.value_bytes);
-                    assert!(
-                        RowSchedule::build(&plan, tile.rows, tile.bytes - 1, classify)
-                            .unwrap()
-                            .is_none()
-                    );
-                    assert!(
-                        RowSchedule::build(&plan, tile.rows, tile.bytes, |_| Ok(
-                            RowMode::Unsupported
-                        ))
-                        .unwrap()
-                        .is_none()
-                    );
-                    assert!(
-                        RowSchedule::build(&plan, tile.rows, tile.bytes, |_| Ok(RowMode::Wide))
-                            .unwrap()
-                            .is_none()
-                    );
-                    assert_eq!(!tile.readout.is_empty(), logits);
-                    for &v in &tile.readout {
-                        assert!(tile.offsets[v].is_some());
-                    }
-                    for span in &tile.spans {
-                        if span.wide {
-                            for node in &plan.state_nodes()[span.nodes.clone()] {
-                                assert!(node.state.is_none());
-                                for output in &node.outputs {
-                                    let offset = tile.offsets[output.0 as usize].unwrap();
-                                    for input in &node.inputs {
-                                        assert_ne!(tile.offsets[input.0 as usize], Some(offset));
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    check_prompt_schedule(&plan, &b);
                     let alias_count = aliases.iter().flatten().count();
                     let fused_views = plan
                         .nodes()
