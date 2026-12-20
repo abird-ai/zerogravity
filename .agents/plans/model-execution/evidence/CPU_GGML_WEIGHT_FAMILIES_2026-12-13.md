@@ -726,6 +726,71 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU Q8_0 tiles and activation packing — 20 Dec
+
+- Ported [GGML llamafile `tinyBLAS_Q0_AVX::gemm4xN<2>`](../../../../crates/zerogravity-cpu/src/source/quantization/avx2/q8.rs).
+  Four original weight rows share FP16 scale conversion; two inputs
+  keep independent FP32 chains. vLLM CPU WNA16 still requires four-bit
+  weights. Keep the tile without a production selector.
+- [L5 four-core protocol](#cpu-small-block-stripes--20-dec), cached
+  Unsloth Qwen3.5 0.8B Q8_0, same raw IDs. The input-major port took
+  5.015 / 10.360 / 50.064 s vs 4.768 / 9.516 / 46.801 s for
+  `a8c04f2b` at 1,024 / 2,053 / 8,192 IDs. Interleaving the two
+  inputs per weight row reduced spills. Still 2.396T instructions
+  vs 2.452T input-major and 2.098T striped across all three lengths,
+  including first decode and state audit. Interleaved 8K: 54.982 /
+  62.013 s under competing load. Both schedules matched both Rust
+  vectors and snapshots exactly. Smaller weight stripes and key blocks
+  together also lost (814G vs 800–804G user cycles). Parallel pack
+  preparation with SIMD transpose did not show a gain either.
+- Keep eight inputs. Share the AVX2 transpose for four-code groups
+  and check for −128 during the same loads. Compute GGML's Q8_1
+  sum with the unrounded scale, then round both metadata words together
+  with F16C. Same Q8_0/Q8_1 activation storage; no weight repack.
+
+A = `a8c04f2b`, B = vectorized activation packing and transpose,
+H = llama.cpp 1.1.1 Haswell only. Fresh sessions through terminal logits;
+same 128-ID Rust publication slices and 165 s cap.
+
+| IDs | Order | A (s) | B (s) | H (s) |
+|---:|:---|---:|---:|---:|
+| 1,024 | ABH | 4.846 | 5.582 | 6.611 |
+| 1,024 | HBA | 4.844 | 4.622 | 5.520 |
+| 2,053 | ABH | 9.720 | 10.571 | 13.131 |
+| 2,053 | HBA | 9.935 | 9.255 | 10.636 |
+| 8,192 | ABH | 55.451 | 60.724 | 58.000 |
+| 8,192 | HBA | 47.590 | 47.338 | 48.401 |
+
+B executed 1.15% fewer user instructions in each order. It lost all
+three times to A in ABH and won all three in HBA. User cycles across
+the three prompts: +4.5% / −0.7%. Concurrent host builds varied; H
+moved from 58.00 to 48.40 s at 8K. B beat H twice each at 1K and 2K
+but split 8K (mean 54.03 vs 53.20 s). No repeatable 8K or serving win.
+
+Keep the pack change for lower work and a repeatable Standard gain
+in a separate, quieter ABBA profile. At 2,053 IDs A took 10.277 /
+10.210 s vs B 9.584 / 9.452 s. At 607 Hz, sampled user cycles for
+`QuantizedActivation::prepare` and its code packer fell from
+1.24% / 1.21% to 0.42% / 0.48%. The B transpose took another 0.14%
+each; A had no separate symbol. Estimated cycles fell from 95.6–95.8G
+to 94.3–94.5G. Sampling includes first decode and state audit, not a
+separate wall-clock measurement of the packer.
+
+All 248,320 terminal logits matched H for all three prompts in both
+orders. Against A, both full Rust logit vectors and all 42 state
+domains before and after first decode matched, including the profiles.
+Cancellation requested at 30 ms returned at 31.2 / 30.5 / 31.7 ms.
+The committed roots, positions 128 / 128 / 8,064 and every domain
+were unchanged. Restore rejected stale drafts. Retries matched A.
+Original mixed Q4_0 0.8B and 2B at 2,053 IDs also matched A at both
+vectors and both sets of 42 domains.
+
+Private-network checks: strict all-target Clippy and release libraries
+for core, CPU and Qwen (587 passed, 13 ignored). Ten selected release
+`qwen_real_model` cases passed, including chunking, provider rollback,
+snapshot and trace replay. `scripts/check.sh --phase source` passed.
+Full workspace gate deferred.
+
 ## CPU small-block stripes — 20 Dec
 
 - On `9eeb24b8`, four-input `small_columns` used 81% of sampled user

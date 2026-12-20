@@ -143,10 +143,14 @@ recurrence and device holds remain in force.
   Exact terminal and first-decode logits, all 42 domains, cancellation
   and retry. Terminal logits matched Haswell-only. Against Haswell,
   1K mixed and 2K won both orders.
-- [ ] **Q8_0 extended prefill.** At 8K both orders still lost to
-  Haswell-only (mean 52.12 vs 47.54 s). Compare GGML's four-output
-  × two-input dot with the new stripes. Preserve 1K/2K gains and
-  verify the same terminal logits, first decode, state and recovery.
+- [x] [Q8_0 four-output × two-input comparison](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q8_0-tiles-and-activation-packing--20-dec).
+  The GGML tile matched both vectors and both states but used more
+  instructions and lost at 8K. Retain the primitive without selecting it.
+  Vectorize packing on the existing stripes. Lower pack cost in both
+  Standard profiles. Split 8K vs Haswell; no latency parity claim.
+- [ ] **Q8_0 extended prefill.** Isolate the remaining 8K cost by
+  comparing projection, attention and worker time with Haswell in
+  the same measurement window. Keep 1K/2K controls and exact state.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

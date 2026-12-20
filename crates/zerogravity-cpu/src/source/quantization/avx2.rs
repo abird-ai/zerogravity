@@ -2,6 +2,9 @@
 //! portable source dots; no weight repack or widened weight cache.
 mod float;
 mod small;
+// GGML 4×2 retained for comparison; eight-column stripes won on L5.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) mod q8;
 
 use super::{
     AffineKBlock, GgmlBatch, LowKBlock, LowKExtra, Q8KBlock, Q8SmallBlock, QuantizedActivation,
@@ -89,6 +92,29 @@ pub(super) fn pack_q8<const N: usize, const K: bool>(input: &[f32; N]) -> (f32, 
         unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), bytes) };
     }
     (d, out)
+}
+
+// GGML quantize_row_q8_1: the scaled sum uses d before rounding.
+// Round both metadata words together, including subnormal scales.
+#[target_feature(enable = "avx2,f16c")]
+pub(super) fn pack_small(input: &[[f32; 32]]) -> Vec<Q8SmallBlock> {
+    let mut out = Vec::with_capacity(input.len());
+    for block in input {
+        let (d, qs) = pack_q8::<32, false>(block);
+        // SAFETY: one complete unaligned group of signed codes.
+        let codes = unsafe { _mm256_loadu_si256(qs.as_ptr().cast()) };
+        let pairs = _mm256_maddubs_epi16(_mm256_set1_epi8(1), codes);
+        let sums = _mm256_madd_epi16(pairs, _mm256_set1_epi16(1));
+        let total = sum_i32(sums);
+        let meta = _mm_setr_ps(d, total as f32 * d, 0., 0.);
+        let rounded = _mm_cvtph_ps(_mm_cvtps_ph::<_MM_FROUND_TO_NEAREST_INT>(meta));
+        out.push(Q8SmallBlock {
+            d: _mm_cvtss_f32(rounded),
+            s: _mm_cvtss_f32(_mm_movehdup_ps(rounded)),
+            qs,
+        });
+    }
+    out
 }
 
 // Reduce eight 32-code vectors down to one sum per 16-code half.
@@ -495,6 +521,36 @@ fn striped_dot<'a, const N: usize, const PAIRS: bool, const XOR: bool>(
     acc.map(|v| finish_k8(v))
 }
 
+// Transpose eight 32-byte activation rows in four-code groups.
+#[target_feature(enable = "avx2")]
+#[inline]
+fn transpose8(x: [__m256i; 8]) -> [__m256i; 8] {
+    let a = std::array::from_fn::<_, 8, _>(|i| {
+        let j = i / 2 * 2;
+        if i % 2 == 0 {
+            _mm256_unpacklo_epi32(x[j], x[j + 1])
+        } else {
+            _mm256_unpackhi_epi32(x[j], x[j + 1])
+        }
+    });
+    let b = std::array::from_fn::<_, 8, _>(|i| {
+        let j = i / 4 * 4 + (i / 2 % 2);
+        if i % 2 == 0 {
+            _mm256_unpacklo_epi64(a[j], a[j + 2])
+        } else {
+            _mm256_unpackhi_epi64(a[j], a[j + 2])
+        }
+    });
+    std::array::from_fn(|i| {
+        let j = i % 4;
+        if i < 4 {
+            _mm256_permute2x128_si256::<0x20>(b[j], b[j + 4])
+        } else {
+            _mm256_permute2x128_si256::<0x31>(b[j], b[j + 4])
+        }
+    })
+}
+
 // GGML's eight-column integer contraction over original weight blocks.
 pub(in crate::source) fn eight_dot<'a, const STRIPED: bool>(
     kind: StoredTensorEncoding,
@@ -513,7 +569,8 @@ pub(in crate::source) fn eight_dot<'a, const STRIPED: bool>(
     // Small blocks use the vector reduction even in dense prefill.
     // Reference Q4_0 has its own row-count-dependent reduction.
     let slabs = if STRIPED && batch == GgmlBatch::Vector {
-        Slabs::Small(small::prepare(kind, packs)?)
+        // SAFETY: AVX2 checked above.
+        Slabs::Small(unsafe { small::prepare(kind, packs)? })
     } else {
         if batch != GgmlBatch::Tiled || !matches!(kind, Quantized(Q4K | Q5K | Q6K)) {
             return None;

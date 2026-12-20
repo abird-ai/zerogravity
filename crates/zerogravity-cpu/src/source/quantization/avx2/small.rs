@@ -5,11 +5,12 @@ use super::*;
 
 #[repr(C, align(32))]
 pub(super) struct Slab {
-    groups: [[i8; 32]; 8],
+    groups: [__m256i; 8],
     scales: [f32; 8],
     sums: [f32; 8],
 }
 
+#[target_feature(enable = "avx2")]
 pub(super) fn prepare(
     kind: StoredTensorEncoding,
     packs: &[QuantizedActivation; 8],
@@ -24,30 +25,30 @@ pub(super) fn prepare(
         let QuantizedActivation::Small(blocks) = pack else {
             return None;
         };
-        // PSIGNB cannot negate -128. Keep the four-column/row fallback.
-        if signed && !can_sign(blocks) {
-            return None;
-        }
         *dst = blocks;
     }
-    Some(
-        (0..cols[0].len())
-            .map(|b| {
-                let inputs = cols.map(|col| &col[b]);
-                Slab {
-                    groups: std::array::from_fn(|g| {
-                        let mut group = [0; 32];
-                        for (dst, x) in group.as_chunks_mut::<4>().0.iter_mut().zip(inputs) {
-                            *dst = x.qs.as_chunks::<4>().0[g];
-                        }
-                        group
-                    }),
-                    scales: inputs.map(|x| x.d),
-                    sums: inputs.map(|x| x.s),
-                }
-            })
-            .collect(),
-    )
+    let mut slabs = Vec::with_capacity(cols[0].len());
+    let mut min = _mm256_setzero_si256();
+    for b in 0..cols[0].len() {
+        let inputs = cols.map(|col| &col[b]);
+        let x = inputs.map(|x| {
+            // SAFETY: one complete unaligned code vector.
+            unsafe { _mm256_loadu_si256(x.qs.as_ptr().cast()) }
+        });
+        if signed {
+            for v in x {
+                min = _mm256_min_epi8(min, v);
+            }
+        }
+        slabs.push(Slab {
+            groups: transpose8(x),
+            scales: inputs.map(|x| x.d),
+            sums: inputs.map(|x| x.s),
+        });
+    }
+    // PSIGNB cannot negate -128. Keep the four-column/row fallback.
+    let extreme = _mm256_cmpeq_epi8(min, _mm256_set1_epi8(i8::MIN));
+    (_mm256_movemask_epi8(extreme) == 0).then_some(slabs)
 }
 
 #[target_feature(enable = "avx2,fma,f16c")]
@@ -87,9 +88,8 @@ fn tile<const BYTES: usize>(row: &[u8], slabs: &[Slab]) -> [f32; 8] {
         };
         for (i, lane) in lanes.iter_mut().enumerate() {
             let weights = _mm256_set1_epi32(i32::from_le_bytes(codes.as_chunks::<4>().0[i]));
-            // SAFETY: one full group. The largest signed pair is
-            // 2 * 128 * 127; unsigned codes are at most 31.
-            let x = unsafe { _mm256_loadu_si256(slab.groups[i].as_ptr().cast()) };
+            // The largest signed pair is 2 * 128 * 127; unsigned codes are at most 31.
+            let x = slab.groups[i];
             let pair = if matches!(BYTES, 20 | 24) {
                 _mm256_maddubs_epi16(weights, x)
             } else {

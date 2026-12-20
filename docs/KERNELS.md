@@ -13,6 +13,9 @@ scales and sums][cpu-k8]. Eight-token tails use
 Direct Q6_K shares weights across [eight tokens][cpu-panels].
 [Direct Q4_0/Q4_1/Q5_0/Q5_1/Q8_0][cpu-small] stripe eight inputs
 by four-code group without changing the per-token reduction.
+[Q8_0/Q8_1 packing][cpu-pack] rounds the block scale and Q8_1
+correction together. The transpose checks for signed −128 while
+loading the input codes.
 Windowed projections reuse the original pack. The [four-token path][cpu-mm]
 handles narrower groups, windowed Q6_K and windowed small blocks.
 [Float projections][cpu-float] share aligned F32/F16/BF16 weight loads
@@ -456,6 +459,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-medium]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#tuned-cpu-comparison
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-state-passes--18-dec
 [cpu-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads
+[cpu-pack]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q8_0-tiles-and-activation-packing--20-dec
 [cpu-small]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-small-block-stripes--20-dec
 [cpu-causal]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-causal-value-panels--20-dec
 [cpu-extended]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-extended-prefill--20-dec

@@ -154,6 +154,13 @@ impl QuantizedActivation {
         let row = encoding.row(input.len())?;
         match encoding {
             ActivationEncoding::GgmlQ8_0 | ActivationEncoding::GgmlQ8_1 => {
+                #[cfg(target_arch = "x86_64")]
+                if avx2::available() && zerogravity_core::numerics::source_f32_environment() {
+                    // SAFETY: checked AVX2, F16C and FP controls for this row.
+                    return Ok(Self::Small(unsafe {
+                        avx2::pack_small(input.as_chunks().0)
+                    }));
+                }
                 let pack_q8 = q8_packer::<32, false>();
                 let mut out = Vec::with_capacity(row.blocks());
                 for block in input.as_chunks::<32>().0 {
@@ -919,6 +926,7 @@ mod tests {
                     if scheme == QuantScheme::Q8_0 {
                         // Signing a -128 activation in a byte would overflow.
                         assert!(tile.is_none());
+                        assert!(avx2::q8::pairs(packs.first_chunk().unwrap()).is_none());
                     } else {
                         assert_eq!(
                             tile.unwrap()(&row).map(f32::to_bits),
@@ -1123,6 +1131,24 @@ mod tests {
                 });
                 let tile = eight_dot::<true>(kind, &packs, GgmlBatch::Vector).unwrap()(&row);
                 assert_eq!(tile[0].to_bits(), expected, "striped {scheme:?}");
+                if scheme == QuantScheme::Q8_0 {
+                    // Distinct scales and signed codes on both axes of gemm4xN.
+                    let weights: [_; 4] = std::array::from_fn(|i| {
+                        let mut w = row.clone();
+                        w.rotate_left(i * bytes);
+                        w
+                    });
+                    let rows = weights.each_ref().map(Vec::as_slice);
+                    let pair = packs.first_chunk().unwrap();
+                    let dots = avx2::q8::pairs(pair).unwrap()(rows);
+                    assert_eq!(dots[0][0].to_bits(), expected);
+                    for (values, input) in dots.iter().zip(pair) {
+                        assert_eq!(
+                            values.map(f32::to_bits),
+                            rows.map(|row| dot_row_with_activation(kind, row, &[], input).to_bits())
+                        );
+                    }
+                }
                 assert_eq!(
                     tile.map(f32::to_bits),
                     packs
@@ -1341,6 +1367,28 @@ mod tests {
                 assert_eq!(blocks[0].s.to_bits(), 0);
                 assert_eq!(blocks[0].qs, [0; 32]);
             }
+        }
+    }
+
+    #[test]
+    fn small_activation_rounds_scale_and_sum_independently() {
+        // Signed cancellation, half subnormal and overflow, inverse overflow.
+        let input = [0.03125, 0.00001, 16384., f32::from_bits(1)]
+            .map(|peak| std::array::from_fn::<_, 32, _>(|j| if j < 12 { -peak } else { peak }));
+        let QuantizedActivation::Small(blocks) =
+            QuantizedActivation::prepare(ActivationEncoding::GgmlQ8_1, input.as_flattened())
+                .unwrap()
+        else {
+            unreachable!()
+        };
+        for (block, x) in blocks.iter().zip(input) {
+            let (d, inv) = q8_scales::<false>(x[31]);
+            let codes = q8_codes(&x, inv);
+            let sum = codes.iter().map(|&q| i32::from(q)).sum::<i32>();
+            let half = |v| f16_to_f32(f32_to_f16_rne(v)).to_bits();
+            assert_eq!(block.qs, codes);
+            assert_eq!(block.d.to_bits(), half(d));
+            assert_eq!(block.s.to_bits(), half(sum as f32 * d));
         }
     }
 
