@@ -2,6 +2,22 @@
 use crate::source_float::{correct_quotient, round_source, widen_source};
 use cubecl::prelude::*;
 
+pub(crate) fn ensure_integer_capability(
+    client: &cubecl::client::Client,
+) -> zerogravity_core::Result<()> {
+    for t in [
+        cubecl::ir::ElemType::UInt(cubecl::ir::UIntKind::U64),
+        cubecl::ir::ElemType::Int(cubecl::ir::IntKind::I64),
+    ] {
+        if !client.properties().features.supports_type(t) {
+            return Err(zerogravity_core::Error::Unsupported(
+                "source arithmetic requires shader Int64/UInt64".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cube]
 pub(crate) fn neg(x: f32) -> f32 {
     f32::reinterpret(u32::reinterpret(x) ^ 0x80000000u32)

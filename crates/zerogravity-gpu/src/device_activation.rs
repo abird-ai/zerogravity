@@ -282,7 +282,7 @@ impl DeviceActivation {
         } else if let Some(prepared) = &self.prepared_blocks {
             prepared.launch(client)?
         } else {
-            self.launch_staged(client)
+            self.launch_staged(client)?
         };
         if layout.composite_count == 0 {
             return Ok(dispatches);
@@ -323,80 +323,87 @@ impl DeviceActivation {
         Ok(dispatches + 1)
     }
 
-    fn launch_staged(&self, client: &Client) -> usize {
+    /// Word-per-code block stages. A fused binding can also run these
+    /// stages for differential qualification, never as an error fallback.
+    pub(crate) fn launch_staged(&self, client: &Client) -> Result<usize> {
+        if self.input.service != client.service_id() {
+            return Err(Error::State("staged activation service changed".into()));
+        }
         let layout = &self.layout;
+        let blocks = layout.blocks * self.batch;
+        let columns = layout.columns * self.batch;
         let grid = |n: usize| CubeCount::Static((n as u32).div_ceil(32), 1, 1);
         let threads = CubeDim::new_1d(32);
-        let parameter_count = layout.blocks * PARAMETER_WORDS;
+        let parameter_count = blocks * PARAMETER_WORDS;
         let mut dispatches = 0;
-        // SAFETY: only single-row bindings can select the staged path.
-        // The owner retains all handles across the ordered stores.
+        // SAFETY: cold validation covers every complete block. No stage
+        // crosses a block boundary; the owner retains all ordered stores.
         unsafe {
             crate::quantization::activation::block_parameters::launch_unchecked(
                 client,
-                grid(layout.blocks),
+                grid(blocks),
                 threads,
-                BufferArg::from_raw_parts(self.input.clone(), layout.columns),
+                BufferArg::from_raw_parts(self.input.clone(), columns),
                 BufferArg::from_raw_parts(self.parameters.clone(), parameter_count),
-                BufferArg::from_raw_parts(self.block_status.clone(), layout.blocks),
-                layout.blocks,
+                BufferArg::from_raw_parts(self.block_status.clone(), blocks),
+                blocks,
                 layout.block_width,
                 layout.signed_scale,
             );
             dispatches += 1;
             crate::quantization::activation::block_scales::launch_unchecked(
                 client,
-                grid(layout.blocks),
+                grid(blocks),
                 threads,
                 BufferArg::from_raw_parts(self.parameters.clone(), parameter_count),
-                BufferArg::from_raw_parts(self.block_status.clone(), layout.blocks),
-                layout.blocks,
+                BufferArg::from_raw_parts(self.block_status.clone(), blocks),
+                blocks,
                 layout.signed_scale,
             );
             dispatches += 1;
             crate::quantization::activation::scaled_inputs::launch_unchecked(
                 client,
-                grid(layout.columns),
+                grid(columns),
                 threads,
-                BufferArg::from_raw_parts(self.input.clone(), layout.columns),
+                BufferArg::from_raw_parts(self.input.clone(), columns),
                 BufferArg::from_raw_parts(self.parameters.clone(), parameter_count),
-                BufferArg::from_raw_parts(self.scaled.clone(), layout.columns),
-                layout.columns,
+                BufferArg::from_raw_parts(self.scaled.clone(), columns),
+                columns,
                 layout.block_width,
             );
             dispatches += 1;
             crate::quantization::activation::codes::launch_unchecked(
                 client,
-                grid(layout.columns),
+                grid(columns),
                 threads,
-                BufferArg::from_raw_parts(self.scaled.clone(), layout.columns),
-                BufferArg::from_raw_parts(self.codes.clone(), layout.columns),
-                layout.columns,
+                BufferArg::from_raw_parts(self.scaled.clone(), columns),
+                BufferArg::from_raw_parts(self.codes.clone(), columns),
+                columns,
             );
             dispatches += 1;
             if !layout.signed_scale {
                 crate::quantization::activation::sum_products::launch_unchecked(
                     client,
-                    grid(layout.blocks),
+                    grid(blocks),
                     threads,
-                    BufferArg::from_raw_parts(self.codes.clone(), layout.columns),
+                    BufferArg::from_raw_parts(self.codes.clone(), columns),
                     BufferArg::from_raw_parts(self.parameters.clone(), parameter_count),
-                    layout.blocks,
+                    blocks,
                 );
                 dispatches += 1;
                 crate::quantization::activation::sum_halves::launch_unchecked(
                     client,
-                    grid(layout.blocks),
+                    grid(blocks),
                     threads,
                     BufferArg::from_raw_parts(self.parameters.clone(), parameter_count),
-                    BufferArg::from_raw_parts(self.block_status.clone(), layout.blocks),
-                    layout.blocks,
+                    BufferArg::from_raw_parts(self.block_status.clone(), blocks),
+                    blocks,
                     layout.with_bias,
                 );
                 dispatches += 1;
             }
         }
-        dispatches
+        Ok(dispatches)
     }
 
     /// # Safety
@@ -410,26 +417,22 @@ impl DeviceActivation {
         mode: crate::source_accumulation::SourceAccumulation,
     ) -> Result<()> {
         let l = &self.layout;
-        if self.batch != 1 {
-            return Err(Error::State(
-                "single-row projection requires one activation".into(),
-            ));
-        }
+        let composites = l.composite_count * self.batch;
         // SAFETY: launch preparation validated these views. The caller
         // supplies the matching admitted weight and output extents.
         unsafe {
             crate::quantization::Gemv {
                 weights,
-                scales: BufferArg::from_raw_parts(self.scales.clone(), l.composite_count),
+                scales: BufferArg::from_raw_parts(self.scales.clone(), composites),
                 offsets: l
                     .with_bias
-                    .then(|| BufferArg::from_raw_parts(self.offsets.clone(), l.composite_count)),
-                codes: BufferArg::from_raw_parts(self.codes.clone(), l.columns),
+                    .then(|| BufferArg::from_raw_parts(self.offsets.clone(), composites)),
+                codes: BufferArg::from_raw_parts(self.codes.clone(), l.columns * self.batch),
                 output,
                 blocks: l.blocks,
                 rows: l.rows,
             }
-            .launch(client, l.kind, mode)
+            .launch(client, l.kind, self.batch, mode)
         }
     }
 

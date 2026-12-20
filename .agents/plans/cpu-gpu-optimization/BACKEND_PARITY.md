@@ -21,7 +21,7 @@ path, not native execution or proof of full-model parity.
 | Authenticated backing, tied head, bounded gathers | Direct and split windows; grouped PLE reads† | Resident aliases, BF16 staging† | Resident aliases, streamed BF16 | Staged backing; → qualify binding-sized windows |
 | Pack once per immutable input | Direct + windowed siblings, including suffixes; one live pack | Adjacent packed or word siblings, no mixing | Fused blocks shared in serial and request-batch schedules | Staged blocks shared across adjacent projections |
 | Share weight loads across positions | Stripes across GGUF and original float rows; 16/8/4-row AVX2, 4/2-row float, exact tails | 16/8 positions, four columns per packed dot | Independent requests only for GGUF; → prompt tile | → subgroup-appropriate stripes after serial parity |
-| Signed codes, sums, minima, high bits, IQ grids, ternary, FP4 | 24 unscaled GGML types, portable + selected SIMD | 16 native packed, eight single-row; → widen remaining types | Staged Q4_0/1, Q8_0, Q6_K; → native mixed K | Same staged four; → integer dots with actual subgroup limits |
+| Signed codes, sums, minima, high bits, IQ grids, ternary, FP4 | 24 unscaled GGML types, portable + selected SIMD | 16 native packed, eight single-row; → widen remaining types | Staged Q4_0/1, Q8_0, Q6_K; Q4_K/Q5_K†; → native mixed K | Same four and Q4_K/Q5_K†; → subgroup integer dots |
 | External scales and dynamic FP8 | Dense/routed post-dot scales; separate W8A8† | → bind scale pair before dispatch | → same | → same |
 | Group projections preserving observed role order | QKV, full K/V and index keys with cropped queries, GDN, gate/up; routed pairs† | Packed inputs, grouped BF16 outputs | Segmented/grouped BF16 projections | Shared input, separate matrix factors |
 | BF16 matrix transport and fragments | Ordered widening/casts† | WMMA, full-width tiles, rocBLAS | MMA, warp fragment reuse, K staging, cuBLAS | Transport/row candidates†; → full-K output tiling |
@@ -73,9 +73,11 @@ path, not native execution or proof of full-model parity.
   parameters, codes and a block certificate only for the same SSA input,
   codec, width and physical encoding. Any other operation ends the run.
   Recompute [composites](../../../crates/zerogravity-gpu/src/quantization/activation.rs)
-  and certify each consumer. The [portable launch](../../../crates/zerogravity-gpu/src/quantization/gemv.rs)
-  keeps the four existing dot kernels and accumulation policy. Shared
-  code does not share buffers across devices or widen device support.
+  and certify each consumer. The [word-per-code launch](../../../crates/zerogravity-gpu/src/quantization/gemv.rs)
+  now uses the same kernels for single and independent batched inputs.
+  Affine K batches are [diagnostic only](../../../crates/zerogravity-gpu/src/quantization/batch_qualification.rs);
+  they require signed Q8_K, not the CUDA GGML Q8_1 partner. No shared
+  buffers across devices or new model routes.
   See [host checks and outstanding device qualification](TODO.md#cross-backend-optimization-reuse).
 - **State → output demand.** [CausalTail](../../../crates/zerogravity-core/src/optimization.rs)
   keeps all rows through the last persistent write. Apply the requested

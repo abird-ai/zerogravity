@@ -329,7 +329,7 @@ pub fn run() {
     }
     if batch_q8_mode.is_some() {
         qualify_quantized_projection_batch(device).unwrap_or_else(|error| {
-            panic!("P12 physical B>1 original Q8 projection failed: {error}")
+            panic!("batched GGUF projection qualification failed: {error}")
         });
         return;
     }
@@ -921,6 +921,6 @@ pub fn run() {
 
 fn print_help() {
     println!(
-        "zerogravity-gpu-probe — explicit GPU qualification tool\n\nUse resident-qualify-BACKEND MODEL for source/physical qualification.\nUse resident-context-BACKEND MODEL PROMPT IDS for genuine512 qualification.\nUse rope-angles-cuda MODEL for physical angle differential qualification.\nUse rope-angles-model-cuda MODEL [PROVIDER_MiB DEVICE_MiB ROWS] for existing CPU/B1/native model gates.\nBACKEND: vulkan-amd, vulkan-nvidia, cuda or rocm when enabled.\nGPU text generation is provided by the zerogravity CLI run-BACKEND command.\nFault and checkpoint commands require their explicit diagnostic features."
+        "zerogravity-gpu-probe — explicit GPU qualification tool\n\nUse resident-qualify-BACKEND MODEL for source/physical qualification.\nUse resident-context-BACKEND MODEL PROMPT IDS for genuine512 qualification.\nUse batch-q8-projection-BACKEND to compare Q4_0, Q4_1, Q8_0 and Q4_K/Q5_K/Q6_K batches with single rows and the CPU reference.\nUse rope-angles-cuda MODEL for physical angle differential qualification.\nUse rope-angles-model-cuda MODEL [PROVIDER_MiB DEVICE_MiB ROWS] for existing CPU/B1/native model gates.\nBACKEND: vulkan-amd, vulkan-nvidia, cuda or rocm when enabled.\nGPU text generation is provided by the zerogravity CLI run-BACKEND command.\nFault and checkpoint commands require their explicit diagnostic features."
     );
 }

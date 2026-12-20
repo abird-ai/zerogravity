@@ -81,6 +81,12 @@ and remaining ports. Read the tables below for measured scope.
   ROCm, CUDA and Vulkan. It requires the same input, [codec and width](../crates/zerogravity-core/src/numerics.rs)
   and storage layout. A packed HIP dot cannot consume a word-per-code
   buffer. Weight scales, bias corrections and row checks stay per matrix.
+- **Share projection kernels across rows.** The [word-per-code launch](../crates/zerogravity-gpu/src/quantization/gemv.rs)
+  uses one matrix for independent inputs, with separate codes, factors
+  and outputs per input. Single rows compile without batch indexing.
+  Q4_K and Q5_K join Q4_0, Q4_1, Q8_0 and Q6_K in the
+  [batch diagnostic](../crates/zerogravity-gpu/src/quantization/batch_qualification.rs).
+  Only HIP gfx1151 admits affine K in resident execution.
 - **Share window reads.** [VerifiedMatrix](../crates/zerogravity-artifacts/src/source_weights/tensor_window.rs)
   visits authenticated row tiles, including expert planes. Use
   [VerifiedProjection](../crates/zerogravity-artifacts/src/source_weights/tensor_window/projection.rs)
@@ -175,7 +181,7 @@ partners. Q4_K_M is a file mix, not a dot type.
 | [Q5_0 × Q8_0 · Q5_1 × Q8_1][q5] | ◑ | — | — | ◑ |
 | Q1_0, Q2_0 × Q8_0 · grouped dots | ◑ | — | — | ◑ |
 | Q2_K, Q3_K × Q8_K · minima / high plane | ◑ | — | — | ◑ |
-| Q4_K, Q5_K × Q8_K · affine corrections | ◑ | — | — | ◑ |
+| [Q4_K, Q5_K × Q8_K](../crates/zerogravity-gpu/src/quantization/affine_k.rs) · affine corrections | ◑ | ○† | ○† | ◑ |
 | Q6_K × Q8_K · signed subscales | ◑ | ◔ | ◔ | ◑ |
 | IQ4_NL × Q8_0 · IQ4_XS × Q8_K · lookup | ◑ | — | — | ◑ |
 | [IQ1_S, IQ1_M × Q8_K][grids] | ◑ | — | — | ◑ |

@@ -218,7 +218,7 @@ impl PreparedStep {
                         blocks: p.blocks_per_row,
                         rows,
                     }
-                    .launch(client, source.kind, numeric_mode)?;
+                    .launch(client, source.kind, 1, numeric_mode)?;
                 }
             }
             Self::Mixed(p) => {
@@ -270,7 +270,7 @@ impl PreparedStep {
                             blocks: p.blocks,
                             rows,
                         }
-                        .launch(client, p.kind, numeric_mode)?;
+                        .launch(client, p.kind, 1, numeric_mode)?;
                     }
                 }
             }

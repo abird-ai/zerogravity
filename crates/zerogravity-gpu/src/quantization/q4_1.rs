@@ -1,5 +1,5 @@
 //! Source-exact Q4_1 weights and dynamic activation projection.
-use super::common::eight_lane_reduce;
+use super::common::{eight_lane_reduce, matrix_row};
 use crate::source_accumulation;
 use cubecl::prelude::*;
 
@@ -58,18 +58,20 @@ pub(crate) fn q4_1_q8_1_gemv(
     output: &mut [f32],
     #[comptime] blocks: usize,
     #[comptime] rows: usize,
+    #[comptime] batch: usize,
     #[comptime] wide_accumulate: bool,
 ) {
-    let row = ABSOLUTE_POS;
-    if row < rows {
-        output[row] = source_q4_1_dot(
+    let index = ABSOLUTE_POS;
+    if index < rows * batch {
+        let (request, row) = matrix_row(index, rows, batch);
+        output[index] = source_q4_1_dot(
             packed,
             scales,
             offsets,
             q8,
             row,
-            0usize,
-            0usize,
+            request * rows * blocks,
+            request * blocks * 32usize,
             blocks,
             wide_accumulate,
         );

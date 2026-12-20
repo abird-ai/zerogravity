@@ -143,6 +143,19 @@ impl BatchProgram {
                 "native source batch requires CUDA lowering".into(),
             ));
         }
+        // A shared dot does not widen CUDA request-batch admission.
+        for node in original.plan.nodes() {
+            if let PlanOperation::Project { tensor } = &node.operation
+                && matches!(tensor.kind, StoredTensorEncoding::Quantized(_))
+                && crate::quantization::ProjectionFormat::new(tensor.kind)?
+                    .dot
+                    .resident_only()
+            {
+                return Err(Error::Unsupported(
+                    "native resident batch source codec".into(),
+                ));
+            }
+        }
         for state in &preflight.states {
             crate::resident_state_transport::ensure_certified_capability(
                 client,
@@ -1427,78 +1440,17 @@ impl BatchProgram {
                 return Ok(1);
             }
             let layout = t.layout.expect("source quant layout");
-            let columns = self.rows * layout.columns;
-            let rows = self.rows * layout.rows;
-            let composite = self.rows * layout.composite_count;
-            let offsets = if layout.with_bias { composite } else { 1 };
             let binding = self.inner.legacy()?.projections[index]
                 .as_deref()
                 .ok_or_else(|| Error::State("native projection cold binding absent".into()))?
                 .words()?;
             let dispatches = binding.prepare(client, &layout, self.rows, &self.inner.status)?;
-            let dynamic = &binding.dynamic;
-            match tensor.kind {
-                StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_0) => crate::quantization::batch_projection::q4_0_batched::launch_unchecked(
-                    client,
-                    grid(rows),
-                    threads(),
-                    arg(&t.packed, t.elements),
-                    arg(&dynamic.scales, composite),
-                    arg(&dynamic.codes, columns),
-                    arg(&output.handle, rows),
-                    layout.blocks,
-                    layout.columns,
-                    layout.rows,
-                    self.rows,
-                    true,
-                ),
-                StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_1) => crate::quantization::batch_projection::q4_1_batched::launch_unchecked(
-                    client,
-                    grid(rows),
-                    threads(),
-                    arg(&t.packed, t.elements),
-                    arg(&dynamic.scales, composite),
-                    arg(&dynamic.offsets, offsets),
-                    arg(&dynamic.codes, columns),
-                    arg(&output.handle, rows),
-                    layout.blocks,
-                    layout.columns,
-                    layout.rows,
-                    self.rows,
-                    true,
-                ),
-                StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q8_0) => {
-                    crate::quantization::batch_projection::q8_source_batched_projection::launch_unchecked(
-                        client,
-                        grid(rows),
-                        threads(),
-                        arg(&t.packed, t.elements),
-                        arg(&dynamic.scales, composite),
-                        arg(&dynamic.codes, columns),
-                        arg(&output.handle, rows),
-                        layout.blocks,
-                        layout.columns,
-                        layout.rows,
-                        self.rows,
-                        true,
-                    )
-                }
-                StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q6K) => crate::quantization::batch_projection::q6_k_batched::launch_unchecked(
-                    client,
-                    grid(rows),
-                    threads(),
-                    arg(&t.packed, t.elements),
-                    arg(&dynamic.scales, composite),
-                    arg(&dynamic.codes, columns),
-                    arg(&output.handle, rows),
-                    layout.blocks,
-                    layout.columns,
-                    layout.rows,
-                    self.rows,
-                    true,
-                ),
-                _ => return Err(Error::Unsupported("native resident source codec".into())),
-            }
+            binding.dynamic.launch_gemv(
+                client,
+                arg(&t.packed, t.elements),
+                arg(&output.handle, output.elements),
+                SourceAccumulation::WideF64,
+            )?;
             Ok(dispatches + 1)
         }
     }

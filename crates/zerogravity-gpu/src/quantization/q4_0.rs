@@ -2,6 +2,7 @@
 //! This provider is opt-in. A region is completed only after device readback.
 //! This is NOT persistent residency or a full-model GPU backend.
 
+use super::common::matrix_row;
 use crate::source_accumulation;
 #[cfg(feature = "qualification")]
 use crate::source_accumulation::SourceAccumulation;
@@ -131,7 +132,7 @@ pub(crate) fn source_q4_q8_dot(
     }
     total
 }
-/// Previously accepted B1 projection uses that SAME source math.
+/// One independent input per request, with shared packed weights.
 #[cube(launch_unchecked)]
 pub(crate) fn source_q4_q8_gemv(
     weights: &[u8],
@@ -140,17 +141,19 @@ pub(crate) fn source_q4_q8_gemv(
     output: &mut [f32],
     #[comptime] blocks_per_row: usize,
     #[comptime] rows: usize,
+    #[comptime] batch: usize,
     #[comptime] wide_accumulate: bool,
 ) {
-    let row = ABSOLUTE_POS;
-    if row < rows {
-        output[row] = source_q4_q8_dot(
+    let index = ABSOLUTE_POS;
+    if index < rows * batch {
+        let (request, row) = matrix_row(index, rows, batch);
+        output[index] = source_q4_q8_dot(
             weights,
             scales,
             q8,
             row,
-            0usize,
-            0usize,
+            request * rows * blocks_per_row,
+            request * blocks_per_row * 32usize,
             blocks_per_row,
             wide_accumulate,
         );
@@ -210,7 +213,7 @@ impl MatVecKernel for CubeQ4Q8Provider {
                 blocks: prepared.blocks_per_row,
                 rows: prepared.rows,
             }
-            .launch(&client, region.kind, SourceAccumulation::WideF64)?;
+            .launch(&client, region.kind, 1, SourceAccumulation::WideF64)?;
         }
         // read_one waits for completed, host-visible GPU output.
         let raw = client

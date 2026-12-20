@@ -12,6 +12,7 @@
 //! `host_descriptor::StaticSource::dynamic`, `q4_q8::prepare_source` and
 //! `quantization::projection::prepare`. No external implementation dependency.
 
+use super::common::matrix_row;
 use crate::source_float::{round_source, widen_source};
 use cubecl::prelude::*;
 use zerogravity_core::Error;
@@ -481,12 +482,7 @@ pub(crate) fn composites(
 ) {
     let row = ABSOLUTE_POS;
     if row < rows * batch {
-        let mut request = 0usize;
-        let mut source_row = row;
-        if comptime!(batch > 1) {
-            request = row / rows;
-            source_row = row % rows;
-        }
+        let (request, source_row) = matrix_row(row, rows, batch);
         let mut flags = 0u32;
         for block in 0..blocks {
             let index = row * blocks + block;
@@ -639,6 +635,8 @@ mod tests {
         assert!(path(Q1_0).resident_only() && !path(Q1_0).has_packed());
         assert!(path(Q6K).has_packed() && !path(Q6K).resident_only());
         assert!(path(Q4K).has_packed() && path(Q4K).resident_only());
+        assert!(path(Q4K).has_word_rows() && path(Q6K).has_word_rows());
+        assert!(!path(Q3K).has_word_rows() && !path(Q5_0).has_word_rows());
         assert_eq!(path(Q5_0), DotPath::PackedOnly);
         assert!(path(Q5_0).has_packed() && path(Q5_0).resident_only());
         assert!(ProjectionFormat::new(Quantized(NvFp4)).is_err());

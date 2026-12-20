@@ -10,6 +10,23 @@ pub(crate) fn signed_byte(value: u32) -> i32 {
     result
 }
 
+/// Request-major outputs and composites, shared immutable weight rows.
+/// Compile away quotient and remainder on single-row launches.
+#[cube]
+pub(super) fn matrix_row(
+    index: usize,
+    #[comptime] rows: usize,
+    #[comptime] batch: usize,
+) -> (usize, usize) {
+    let mut request = 0usize;
+    let mut row = index;
+    if comptime!(batch > 1) {
+        request = index / rows;
+        row = index % rows;
+    }
+    (request, row)
+}
+
 /// GGML reduction in independent eight-lane groups. All lanes participate.
 #[cube]
 pub(crate) fn wave_sum8(value: f32, #[comptime] denormals: bool) -> f32 {

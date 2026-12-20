@@ -1,5 +1,5 @@
 //! Source-exact Q6_K weights and dynamic activation projection.
-use super::common::{eight_lane_reduce, signed_byte};
+use super::common::{eight_lane_reduce, matrix_row, signed_byte};
 use crate::source_accumulation;
 use cubecl::prelude::*;
 
@@ -81,17 +81,19 @@ pub(crate) fn q6_k_q8_k_gemv(
     output: &mut [f32],
     #[comptime] blocks: usize,
     #[comptime] rows: usize,
+    #[comptime] batch: usize,
     #[comptime] wide_accumulate: bool,
 ) {
-    let row = ABSOLUTE_POS;
-    if row < rows {
-        output[row] = source_q6_k_dot(
+    let index = ABSOLUTE_POS;
+    if index < rows * batch {
+        let (request, row) = matrix_row(index, rows, batch);
+        output[index] = source_q6_k_dot(
             packed,
             scales,
             q8,
             row,
-            0usize,
-            0usize,
+            request * rows * blocks,
+            request * blocks * 256usize,
             blocks,
             wide_accumulate,
         );

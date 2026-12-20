@@ -174,83 +174,6 @@ fn view(handle: &Handle, start: usize, words: usize) -> Handle {
         .offset_end(handle.size_in_used() - ((start + words) * 4) as u64)
 }
 
-/// Reference block stages are the original physical implementation unchanged.
-fn launch_reference(
-    client: &Client,
-    l: &ActivationLayout,
-    batch: usize,
-    input: &Handle,
-    w: &Workspace,
-) -> usize {
-    let blocks = batch * l.blocks;
-    let columns = batch * l.columns;
-    let parameters = blocks * 4;
-    let grid = |n: usize| CubeCount::Static((n as u32).div_ceil(32), 1, 1);
-    let threads = CubeDim::new_1d(32);
-    // SAFETY: the same canonical geometry is preflighted before submission;
-    // original owner pins every source and workspace throughout completion.
-    unsafe {
-        crate::quantization::activation::block_parameters::launch_unchecked(
-            client,
-            grid(blocks),
-            threads,
-            BufferArg::from_raw_parts(input.clone(), columns),
-            BufferArg::from_raw_parts(w.parameters.handle(), parameters),
-            BufferArg::from_raw_parts(w.block_status.handle(), blocks),
-            blocks,
-            l.block_width,
-            l.signed_scale,
-        );
-        crate::quantization::activation::block_scales::launch_unchecked(
-            client,
-            grid(blocks),
-            threads,
-            BufferArg::from_raw_parts(w.parameters.handle(), parameters),
-            BufferArg::from_raw_parts(w.block_status.handle(), blocks),
-            blocks,
-            l.signed_scale,
-        );
-        crate::quantization::activation::scaled_inputs::launch_unchecked(
-            client,
-            grid(columns),
-            threads,
-            BufferArg::from_raw_parts(input.clone(), columns),
-            BufferArg::from_raw_parts(w.parameters.handle(), parameters),
-            BufferArg::from_raw_parts(w.scaled.handle(), columns),
-            columns,
-            l.block_width,
-        );
-        crate::quantization::activation::codes::launch_unchecked(
-            client,
-            grid(columns),
-            threads,
-            BufferArg::from_raw_parts(w.scaled.handle(), columns),
-            BufferArg::from_raw_parts(w.codes.handle(), columns),
-            columns,
-        );
-        if !l.signed_scale {
-            crate::quantization::activation::sum_products::launch_unchecked(
-                client,
-                grid(blocks),
-                threads,
-                BufferArg::from_raw_parts(w.codes.handle(), columns),
-                BufferArg::from_raw_parts(w.parameters.handle(), parameters),
-                blocks,
-            );
-            crate::quantization::activation::sum_halves::launch_unchecked(
-                client,
-                grid(blocks),
-                threads,
-                BufferArg::from_raw_parts(w.parameters.handle(), parameters),
-                BufferArg::from_raw_parts(w.block_status.handle(), blocks),
-                blocks,
-                l.with_bias,
-            );
-        }
-    }
-    if l.signed_scale { 4 } else { 6 }
-}
-
 /// Serial reference: each request sees only its own parameter and output views.
 fn launch_composites(
     client: &Client,
@@ -308,12 +231,9 @@ async fn compare_case(
     batch: usize,
     case: &str,
 ) -> Result<usize> {
-    let width =
-        if kind == StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q6K) {
-            256
-        } else {
-            32
-        };
+    let width = zerogravity_core::numerics::ProjectionContract::Source
+        .activation(kind)?
+        .block_width();
     let blocks = match case {
         "irregular_blocks" => 33,
         "single_block" => 1,
@@ -437,22 +357,26 @@ async fn compare_case(
         .iter()
         .map(|l| l.readback(0, l.bytes()))
         .collect::<Result<Vec<_>>>()?;
-    let bound = crate::device_activation::DeviceActivation::from_bound(
-        client,
-        &l,
-        input_handle.clone(),
-        static_scales.handle(),
-        biases.handle(),
-        candidate.leases().map(|lease| lease.handle()),
-        batch,
-    )?;
+    let bind = |workspace: &Workspace| {
+        crate::device_activation::DeviceActivation::from_bound(
+            client,
+            &l,
+            input_handle.clone(),
+            static_scales.handle(),
+            biases.handle(),
+            workspace.leases().map(|lease| lease.handle()),
+            batch,
+        )
+    };
+    let staged_blocks = bind(&reference)?;
+    let bound = bind(&candidate)?;
     // For a ragged block count exercise the same producer/borrower boundary
     // as adjacent projections. A second pack would change the launch count.
     let prior = (case == "irregular_blocks")
         .then(|| PreparedBlocks::prepare(client, &l, batch, &binding))
         .transpose()?;
     let flight = service.submit(0, &accesses)?;
-    let reference_dispatches = launch_reference(client, &l, batch, &input_handle, &reference)
+    let reference_dispatches = staged_blocks.launch_staged(client)?
         + launch_composites(
             client,
             &l,
@@ -467,6 +391,7 @@ async fn compare_case(
     } else {
         bound.launch(client, &l, batch, false)?
     };
+    drop(staged_blocks);
     drop(bound);
     let (ready, bytes) = flight.complete_with_readback(&outputs, &readbacks, |read| {
         if read.len() != 14 { return Err(Error::State("fused preparation readback count".into())); }
@@ -484,7 +409,7 @@ async fn compare_case(
                 return Err(Error::State("fused activation omitted input finite status".into()));
             }
             if case == "unused_sum_overflow" {
-                let expected = if l.with_bias { crate::quantization::activation::SUM_NONFINITE } else { 0 };
+                let expected = if l.with_bias && !l.signed_scale { crate::quantization::activation::SUM_NONFINITE } else { 0 };
                 if flags != expected { return Err(Error::State("fused activation sum codec status".into())); }
             }
         }
@@ -568,7 +493,10 @@ fn compare_preparation(device: cubecl::Device, backend: &str) {
         let key = service.physical_key();
         let mut words = 0usize;
         let mut cases = 0usize;
-        for kind in [StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_0), StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_1), StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q8_0), StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q6K)] {
+        use zerogravity_core::encoding::QuantScheme::*;
+        let schemes = [Q4_0, Q4_1, Q8_0, Q6K, Q4K, Q5K];
+        for scheme in schemes {
+            let kind = StoredTensorEncoding::Quantized(scheme);
             for batch in [1, 2, 4, 8] {
                 for case in CASES {
                     words += compare_case(&service, kind, batch, case).await?;
@@ -583,7 +511,7 @@ fn compare_preparation(device: cubecl::Device, backend: &str) {
         if ResourceArbiter::process_shared().snapshot(&key)?.reserved != 0 {
             return Err(Error::State("fused preparation physical envelope remained reserved".into()));
         }
-        println!("{backend}_FUSED_ACTIVATION_PREPARATION_PASS codecs=4 batches=1,2,4,8 cases={cases} compared_words={words} all_intermediates_exact=1 original_queue_and_leases=1 published_roots=0 performance_qualified=0");
+        println!("{backend}_FUSED_ACTIVATION_PREPARATION_PASS codecs={} batches=1,2,4,8 cases={cases} compared_words={words} all_intermediates_exact=1 original_queue_and_leases=1 published_roots=0 performance_qualified=0", schemes.len());
         Ok::<(), Error>(())
     }).expect("physical activation preparation differential qualification");
 }

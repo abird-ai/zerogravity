@@ -4,7 +4,8 @@
 pub(crate) mod activation;
 pub(crate) mod activation_fused;
 pub(crate) mod affine_k;
-pub(crate) mod batch_projection;
+#[cfg(any(test, feature = "qualification"))]
+mod batch_projection;
 #[cfg(feature = "qualification")]
 pub(crate) mod batch_qualification;
 mod common;
@@ -43,6 +44,15 @@ pub(crate) enum DotPath {
 impl DotPath {
     pub fn resident_only(self) -> bool {
         matches!(self, Self::Wave32 | Self::Wave32OrPacked | Self::PackedOnly)
+    }
+
+    /// Independent word-per-code rows, not permission to run a model.
+    /// The affine K implementation still requires wave32 in production.
+    pub fn has_word_rows(self) -> bool {
+        matches!(
+            self,
+            Self::Portable | Self::PortableOrPacked | Self::Wave32OrPacked
+        )
     }
 
     #[cfg(any(test, all(feature = "hip-source", target_os = "linux")))]

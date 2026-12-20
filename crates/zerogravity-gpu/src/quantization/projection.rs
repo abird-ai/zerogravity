@@ -293,6 +293,7 @@ impl MatVecKernel for CubeMixedProvider {
                     .launch(
                         &client,
                         prepared.kind,
+                        1,
                         SourceAccumulation::WideF64,
                     )?;
                 }

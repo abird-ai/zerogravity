@@ -1491,16 +1491,7 @@ impl ResidentProgram {
     pub fn ensure_capability(client: &Client) -> Result<()> {
         source_accumulation::ensure_capability(client, SourceAccumulation::WideF64)?;
         crate::quantization::activation_fused::ensure_selected_capability(client)?;
-        for t in [
-            cubecl::ir::ElemType::UInt(cubecl::ir::UIntKind::U64),
-            cubecl::ir::ElemType::Int(cubecl::ir::IntKind::I64),
-        ] {
-            if !client.properties().features.supports_type(t) {
-                return Err(Error::Unsupported(
-                    "resident source arithmetic requires shader Int64/UInt64".into(),
-                ));
-            }
-        }
+        crate::source_arithmetic::ensure_integer_capability(client)?;
         let ty = cubecl::ir::Type::atomic(cubecl::ir::ElemType::UInt(cubecl::ir::UIntKind::U32));
         let usage = client.properties().atomic_type_usage(ty);
         if !usage.contains(cubecl::ir::features::AtomicUsage::LoadStore)
@@ -3051,21 +3042,6 @@ impl ResidentProgram {
                             l.blocks,
                             tensor.rows,
                             scheme == QuantScheme::Q3K,
-                        ),
-                        StoredTensorEncoding::Quantized(
-                            scheme @ (QuantScheme::Q4K | QuantScheme::Q5K),
-                        ) => crate::quantization::affine_k::affine_k_q8_k_gemv::launch_unchecked(
-                            client,
-                            grid(tensor.rows),
-                            threads(),
-                            arg(&t.packed, t.elements),
-                            arg(&dynamic.scales, l.composite_count),
-                            arg(&dynamic.offsets, l.composite_count),
-                            arg(&dynamic.codes, l.columns),
-                            arg(&out.handle, tensor.rows),
-                            l.blocks,
-                            tensor.rows,
-                            scheme == QuantScheme::Q5K,
                         ),
                         _ => dynamic.launch_gemv(
                             client,

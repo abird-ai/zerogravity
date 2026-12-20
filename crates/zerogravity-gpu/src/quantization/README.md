@@ -29,10 +29,17 @@ Shared owners:
 - [Dynamic activation coding](activation.rs) and [fused preparation](activation_fused.rs):
   one block check per pack; [matrix-local composites](../device_activation.rs)
   use the request's parameters and the original weight row.
-- [Portable GEMV launch](gemv.rs): Q4_0, Q4_1, Q8_0 and Q6_K share the
-  same dispatch for host- and device-prepared inputs. Preserve the owning
-  provider's admission, retention and [readback](projection.rs).
-- [Explicit batch layouts and kernels](batch_projection.rs)
+- [Word-per-code GEMV](gemv.rs): one launch per matrix for one or more
+  independent inputs. [Row mapping](common.rs) keeps matrix rows shared,
+  input codes and composites private. Q4_0, Q4_1, Q8_0 and Q6_K keep their
+  existing routes. Q4_K and Q5_K retain signed Q8_K and integer-emulated
+  FMA; only HIP gfx1151 admits them in resident execution.
+- [Batch diagnostic](batch_qualification.rs):
+  `zerogravity-gpu-probe batch-q8-projection-BACKEND` checks all six dots
+  with host-prepared inputs at
+  B2/4/8 against B1 and the CPU reference. [Storage limits](batch_projection.rs)
+  apply to the probe, not model admission. [Fused vs staged preparation](activation_fused/qualification.rs)
+  checks device coding and status separately on HIP and CUDA.
 - [Declared accumulation/capability policy](../source_accumulation.rs)
 
 Preserve the exact source binding, activation codec, reduction/cast schedule,

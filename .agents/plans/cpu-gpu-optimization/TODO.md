@@ -85,11 +85,23 @@ priority change or automatic port from a positive result on another device.
     and CUDA cuBLAS compiled separately and together (including tests in
     the combined build). Combined Clippy passed with existing warnings.
     No physical execution or speed claim on L5.
+- [x] **Shared GGUF row kernels, L5 host scope.** Single and independent
+  batched dots share row indexing and dispatch for Q4_0, Q4_1, Q8_0 and
+  Q6_K. Reused the HIP affine Q4_K/Q5_K body with request-private Q8_K
+  codes and corrections. No new production admission or temporal batching.
+  - [Original 0.8B Q4_K_M](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#original-q4_k_m):
+    two inputs through all 98 Q4_K and 36 Q5_K matrices. All 770,048
+    outputs matched CPU ReferenceV1 bits using the kernel's row and byte
+    helpers with host `mul_add`. Not device arithmetic or model logits.
+  - Host units, original cached source controls, individual and combined
+    provider checks, probe help and combined Clippy passed (existing
+    warnings). No physical execution or performance result.
 - [ ] **GPU reuse qualification:** compare serial and reused codes, matrix
   factors, block/row status, logits and continuation; check graph replay,
   cancellation and physical retirement. Exercise the extended [fused
   preparation comparison](../../../crates/zerogravity-gpu/src/quantization/activation_fused/qualification.rs)
-  on CUDA and HIP.
+  on CUDA and HIP. Run [single vs batched dots](../../../crates/zerogravity-gpu/src/quantization/batch_qualification.rs)
+  on each authorized backend. Check shader Int64/UInt64 for affine K.
 - [ ] **CPU:** measure pack reuse with the other projection work, including
   Q8_0 at long context. Keep window scratch and per-expert reductions
   distinct; do not copy the direct striped allocation into a single-pack lease.
@@ -98,8 +110,9 @@ priority change or automatic port from a positive result on another device.
   actual gfx1151 wave32 scratch, ordered recurrence and per-row status.
 - [ ] **CUDA:** qualify shared inputs on the four portable GGUF codecs.
   Bind consecutive prompt rows through the causal planner only with a
-  qualified temporal lowering. Do not reinterpret independent request
-  batches or graph replays as prompts.
+  qualified temporal lowering. Budget widened matrix composites and
+  block/row status separately from packed HIP scratch. Do not reinterpret
+  independent request batches or graph replays as prompts.
 - [ ] **Vulkan:** establish real-model serial parity first. Check shader
   arithmetic, subgroup and binding limits; verify staged input reuse and
   price retained pipelines. Then try output stripes and causal tiling.

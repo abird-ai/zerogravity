@@ -22,6 +22,14 @@ pub struct StaticSource {
     weight_scales: Arc<[f32]>,
     biases: Arc<[f32]>,
 }
+/// One host-coded input and its matrix-local composites, not a route grant.
+#[derive(Default)]
+pub(crate) struct WordInputs {
+    pub scales: Vec<f32>,
+    pub offsets: Vec<f32>,
+    pub codes: Vec<i32>,
+}
+
 pub enum DynamicStep {
     Q4(crate::quantization::q4_0::PreparedQ4Q8),
     Mixed(crate::quantization::projection::Prepared),
@@ -192,12 +200,8 @@ impl StaticSource {
                 "packed projection requires resident device preparation".into(),
             ));
         }
-        if activation.len() != self.cols || !activation.iter().all(|v| v.is_finite()) {
-            return Err(Error::Malformed(
-                "GPU live activation geometry/finite mismatch".into(),
-            ));
-        }
         if self.kind == StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::F32) {
+            self.validate_activation(activation)?;
             return Ok(DynamicStep::Mixed(
                 crate::quantization::projection::Prepared {
                     kind: self.kind,
@@ -215,65 +219,11 @@ impl StaticSource {
                 },
             ));
         }
-        let width = if self.kind
-            == StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q6K)
-        {
-            256
-        } else {
-            32
-        };
-        let mut input_scales = Vec::with_capacity(self.blocks);
-        let mut input_sums = Vec::with_capacity(self.blocks);
-        let mut q8 = Vec::with_capacity(self.cols);
-        for input in activation.chunks_exact(width) {
-            if self.kind
-                == StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q6K)
-            {
-                let mut largest = 0f32;
-                let mut signed = 0f32;
-                for &v in input {
-                    if v.abs() > largest {
-                        largest = v.abs();
-                        signed = v;
-                    }
-                }
-                let inv = if largest == 0.0 { 0.0 } else { -127.0 / signed };
-                input_scales.push(if largest == 0.0 { 0.0 } else { 1.0 / inv });
-                input_sums.push(0.0);
-                for &v in input {
-                    q8.push((v * inv).round_ties_even().clamp(-128.0, 127.0) as i32);
-                }
-            } else {
-                let largest = input.iter().map(|v| v.abs()).fold(0f32, f32::max);
-                let d = largest / 127.0;
-                let inv = if largest == 0.0 { 0.0 } else { 127.0 / largest };
-                let mut sum = 0i32;
-                for &v in input {
-                    let code = (v * inv).round_ties_even().clamp(-128.0, 127.0) as i32;
-                    q8.push(code);
-                    sum += code;
-                }
-                input_scales.push(f16_to_f32(f32_to_f16_rne(d)));
-                input_sums.push(f16_to_f32(f32_to_f16_rne(sum as f32 * d)));
-            }
-        }
-        let scales = self
-            .weight_scales
-            .iter()
-            .enumerate()
-            .map(|(idx, &s)| s * input_scales[idx % self.blocks])
-            .collect::<Vec<_>>();
-        let offsets = self
-            .biases
-            .iter()
-            .enumerate()
-            .map(|(idx, &s)| s * input_sums[idx % self.blocks])
-            .collect::<Vec<_>>();
-        if scales.iter().chain(offsets.iter()).any(|s| !s.is_finite()) {
-            return Err(Error::Malformed(
-                "GPU dynamic source scales nonfinite".into(),
-            ));
-        }
+        let WordInputs {
+            scales,
+            offsets,
+            codes: q8,
+        } = self.word_inputs(activation)?;
         if self.kind
             == StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_0)
         {
@@ -303,6 +253,87 @@ impl StaticSource {
                 },
             ))
         }
+    }
+
+    fn validate_activation(&self, activation: &[f32]) -> Result<()> {
+        if activation.len() != self.cols || !activation.iter().all(|v| v.is_finite()) {
+            return Err(Error::Malformed(
+                "GPU live activation geometry/finite mismatch".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn word_inputs(&self, activation: &[f32]) -> Result<WordInputs> {
+        use zerogravity_core::numerics::{ActivationEncoding, ProjectionContract};
+        self.validate_activation(activation)?;
+        let row = ProjectionContract::Source.activation_row(self.kind, self.cols)?;
+        let path = ProjectionFormat::new(self.kind)?.dot;
+        if row.blocks() != self.blocks || !path.has_word_rows() {
+            return Err(Error::Unsupported("GPU host word projection".into()));
+        }
+        let mut input_scales = Vec::with_capacity(self.blocks);
+        let with_bias = !self.biases.is_empty();
+        let mut corrections = Vec::with_capacity(if with_bias { self.blocks } else { 0 });
+        let mut q8 = Vec::with_capacity(self.cols);
+        for input in activation.chunks_exact(row.encoding().block_width()) {
+            if row.encoding() == ActivationEncoding::GgmlQ8K {
+                let mut largest = 0f32;
+                let mut signed = 0f32;
+                for &v in input {
+                    if v.abs() > largest {
+                        largest = v.abs();
+                        signed = v;
+                    }
+                }
+                let inv = if largest == 0.0 { 0.0 } else { -127.0 / signed };
+                let d = if largest == 0.0 { 0.0 } else { 1.0 / inv };
+                input_scales.push(d);
+                if with_bias {
+                    // Affine K uses integer group sums in the dot, never a Q8_1 sum.
+                    corrections.push(-d);
+                }
+                for &v in input {
+                    q8.push((v * inv).round_ties_even().clamp(-128.0, 127.0) as i32);
+                }
+            } else {
+                let largest = input.iter().map(|v| v.abs()).fold(0f32, f32::max);
+                let d = largest / 127.0;
+                let inv = if largest == 0.0 { 0.0 } else { 127.0 / largest };
+                let mut sum = 0i32;
+                for &v in input {
+                    let code = (v * inv).round_ties_even().clamp(-128.0, 127.0) as i32;
+                    q8.push(code);
+                    sum += code;
+                }
+                input_scales.push(f16_to_f32(f32_to_f16_rne(d)));
+                if with_bias {
+                    corrections.push(f16_to_f32(f32_to_f16_rne(sum as f32 * d)));
+                }
+            }
+        }
+        let scales = self
+            .weight_scales
+            .iter()
+            .enumerate()
+            .map(|(idx, &s)| s * input_scales[idx % self.blocks])
+            .collect::<Vec<_>>();
+        let offsets = self
+            .biases
+            .iter()
+            .enumerate()
+            .map(|(idx, &s)| s * corrections[idx % self.blocks])
+            .collect::<Vec<_>>();
+        if scales.iter().chain(offsets.iter()).any(|s| !s.is_finite()) {
+            return Err(Error::Malformed(
+                "GPU dynamic source scales nonfinite".into(),
+            ));
+        }
+        Ok(WordInputs {
+            scales,
+            offsets,
+            codes: q8,
+        })
     }
 }
 

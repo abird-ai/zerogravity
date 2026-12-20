@@ -126,7 +126,7 @@ pub mod physical_abort {
         qualify_invalid_quant,
     };
 }
-pub use crate::quantization::batch_projection::qualify as qualify_quantized_projection_batch;
+pub use crate::quantization::batch_qualification::qualify as qualify_quantized_projection_batch;
 pub use crate::quantization::projection::CubeMixedProvider;
 pub use crate::quantization::q4_0::{CubeQ4Q8Provider, qualification::run as qualify_q4_0_fixture};
 pub use crate::resident_inference::diagnostics as resident;

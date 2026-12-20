@@ -44,13 +44,17 @@ CubeCL body. This inventory does not revoke or expand earlier bounded evidence.
 | Q5_0, Q5_1 | 32 / 22, 24 | Portable and AVX2 × Q8_0, Q8_1 respectively | None | gfx1151 packed GEMV and matrix tiles | None | [Mixed diagnostic](../model-execution/evidence/ROCM_GGUF_Q5_2026-12-14.md) |
 | Q4_0 | Existing: 32 elements / 18 bytes | Portable and AVX2; distinct 8-row order | Shared body; qualify selected path | gfx1151 fused activation | Shared body; qualify selected path | [Qwen3.5 0.8B GGUF serve](../model-execution/evidence/ROCM_RESIDENT_GGUF_2026-12-14.md) |
 | Q4_1 | Existing: 32 / 20 | Portable and AVX2; explicit offset | Shared body; qualify selected path | Shared body; qualify selected path | Shared body; qualify selected path | Adapter/source/profile specific |
-| Q4_K | 256 / 144 | Portable and AVX2 × Q8_K, four minimum lanes | None | gfx1151 packed GEMV and matrix tiles | None | [Qwen3.5 0.8B Q4_K_M serve](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md) |
-| Q5_K | 256 / 176 | Portable and AVX2 × Q8_K, single minimum correction | None | gfx1151 packed GEMV and matrix tiles | None | [Qwen3.5 0.8B Q4_K_M serve](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md) |
+| Q4_K | 256 / 144 | Portable and AVX2 × Q8_K, four minimum lanes | Shared diagnostic only | gfx1151 packed GEMV and matrix tiles | Shared diagnostic only | [Qwen3.5 0.8B Q4_K_M serve](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md) |
+| Q5_K | 256 / 176 | Portable and AVX2 × Q8_K, single minimum correction | Shared diagnostic only | gfx1151 packed GEMV and matrix tiles | Shared diagnostic only | [Qwen3.5 0.8B Q4_K_M serve](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md) |
 | Q6_K | Existing: 256 / 210 | Portable and AVX2 × Q8_K | Shared body; qualify selected path | gfx1151 embedding, packed GEMV and matrix tiles | Shared body; qualify selected path | [Qwen3.5 0.8B Q4_K_M serve](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md) |
 | Q8_0 | Existing: 32 / 34 | Portable and AVX2; separate closed OpenBLAS F32 contract | Shared body; qualify selected path | gfx1151 packed GEMV and matrix tiles | Shared body; qualify selected path | [Qwen3.5 0.8B GGUF serve](../model-execution/evidence/ROCM_RESIDENT_GGUF_2026-12-14.md) |
 | F8_E4M3 | SafeTensors E4M3FN, 1 / 1 | 128×128 F32 inverse scales; ordered weight-only FMA or dynamic W8A8 | None | None | None | Qwen CPU diagnostic only |
 | [GGML NVFP4, F8_E4M3](#external-ggml-scales) | 64 / 36, 1 / 1 plus external F32 | [× Q8_0, × F32 respectively](../model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md) | None | None | None | Not granted |
 | BF16 precision | Existing: exact 16-bit decode | Explicit numerical bodies/windows | Native/shared bodies; qualify selected path | Shared bodies; qualify selected path | Shared bodies; qualify selected path | Adapter/source/profile specific |
+
+The [shared GPU row diagnostic](../../../crates/zerogravity-gpu/src/quantization/batch_qualification.rs)
+adds Q4_K/Q5_K × signed Q8_K to the four portable dots. It grants no
+device or model eligibility.
 
 [Native HIP packed rows](../model-execution/evidence/ROCM_PACKED_ROWS_2026-12-14.md):
 Q8_0 × Q8_0 and Q4_K/Q5_K/Q6_K × Q8_K on Linux gfx1151.
