@@ -88,7 +88,7 @@ recurrence and device holds remain in force.
 - [x] [CPU sibling KV reuse](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-sibling-kv-reuse--20-dec).
   Share keys across two heads and values across up to four. Exact replay
   and cancellation. 1.6% fewer user cycles; 2K mean −0.7%, 1K median
-  unchanged and mean +2.2%. Adjacent-query PV retained without selection.
+  unchanged and mean +2.2%. Kept adjacent-query PV for longer trials.
 - [x] [CPU paired stripes and parallel rows](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-paired-stripes-and-parallel-rows--20-dec).
   Pair Q8_K tokens, specialize 128-wide GDN and parallelize independent
   row operations. Mean 1,024 / 2,053-ID prefill fell 6.6% / 3.9% vs
@@ -97,7 +97,7 @@ recurrence and device holds remain in force.
   Block dense value attention by reduction lane, vectorize validation
   and share Q6_K blocks across eight tokens. Mean 1,024 / 2,053-ID
   prefill fell 7.5% / 6.0% vs `856eabb5`. Exact logits, state,
-  cancellation and retry. No adjacent-query selector.
+  cancellation and retry. Pairing alone gave mixed results at 2K.
 - [x] [CPU sixteen-token affine K](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-sixteen-token-affine-k--20-dec).
   Direct Q4_K/Q5_K shares block decode across two bands. Block output
   stores, vectorize Q8_K packing and validate completed GDN state per
@@ -111,10 +111,16 @@ recurrence and device holds remain in force.
   Share key blocks across causal queries, widen grouped PV and unroll
   both affine K bands. Mean time vs `0d29d0d0`: −0.1% / −1.4% / −23.0%
   at 1,024 / 2,053 / 8,192 IDs in both orders on four cores.
-- [~] **L5 Q4_K_M at 8K.** Mean 37.21 s vs 34.08 s Haswell-only.
-  Close the remaining 9.2% gap. Try sharing value panels by query pair
-  and splitting work by KV head too: four live readers at 8K give only
-  two pairs. Preserve exact reductions and short-context performance.
+- [x] [L5 Q4_K_M prefill parity at 8K](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-causal-value-panels--20-dec).
+  Share dense GGML value panels across query pairs, split KV groups and
+  reuse score storage. Mean 32.90 s vs 34.71 s Haswell-only at 8,192 IDs.
+  Faster in both orders at 1K/2K/8K. Exact logits, state, cancellation
+  and retry. Same CPU operator for all eligible GGUF weight encodings.
+- [ ] **Shared small-block projections.** Profile the remaining Q8_0
+  gap on L5. Compare the four-column path shared with Q4_0/Q4_1 and
+  Q5_0/Q5_1 against wider reuse, preserving each format's arithmetic.
+  In one Q8_0 trial shared attention cut 8K from 71.48 to 64.64 s
+  vs 48.74 s Haswell-only. Terminal logits matched exactly.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

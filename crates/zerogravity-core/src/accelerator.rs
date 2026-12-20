@@ -424,6 +424,11 @@ impl<Row: AsRef<[f32]>> AttentionQkRegion<'_, Row> {
 }
 
 impl AttentionQkRegion<'_> {
+    /// Validate a nonempty, exact prefix before sharing key loads across readers.
+    pub fn validate_retained(self, keys: &KvSlabs) -> Result<()> {
+        self.validate_with(|width| keys.covers(self.keys, width))
+    }
+
     /// Every query must borrow its own exact prefix of the same retained keys.
     pub fn compute_retained_batch(
         rows: &[Self],
@@ -431,7 +436,7 @@ impl AttentionQkRegion<'_> {
         f: impl FnOnce(&[Self]) -> Result<Vec<AttentionQkCompleted>>,
     ) -> Result<Vec<AttentionQkCompleted>> {
         for row in rows {
-            row.validate_with(|width| keys.covers(row.keys, width))?;
+            row.validate_retained(keys)?;
         }
         let outputs = f(rows)?;
         if outputs.len() != rows.len() {
@@ -449,7 +454,7 @@ impl AttentionQkRegion<'_> {
         keys: &KvSlabs,
         f: impl FnOnce(Self) -> AttentionQkCompleted,
     ) -> Result<AttentionQkCompleted> {
-        self.validate_with(|width| keys.covers(self.keys, width))?;
+        self.validate_retained(keys)?;
         self.compute_validated(f)
     }
 }

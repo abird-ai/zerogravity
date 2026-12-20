@@ -233,6 +233,36 @@ mod tests {
     }
 
     #[test]
+    fn source_exp_preserves_masked_and_scalar_tails() {
+        fn compare<const PADDED: bool>(row: &[f32]) {
+            let (blocks, tail) = row.as_chunks::<8>();
+            let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let mut expected = vec![1.];
+            let sum =
+                exp_sum::<PADDED>(blocks, tail, &mut expected, max, |x| x.map(ggml_source_exp));
+            let mut actual = vec![1.];
+            assert_eq!(
+                ggml_source_exp_sum::<PADDED>(row, &mut actual).to_bits(),
+                sum.to_bits()
+            );
+            assert!(
+                actual
+                    .iter()
+                    .map(|x| x.to_bits())
+                    .eq(expected.iter().map(|x| x.to_bits()))
+            );
+        }
+        let row = [
+            -0., -3., -2.25, -0.5, -0.3, -0.1, -1., 0., -90., -100., -0.31, -81., -1., -2., -3.,
+            -4., 0.2, -0.55,
+        ];
+        for n in [7, 8, 15, 16, 18] {
+            compare::<true>(&row[..n]);
+            compare::<false>(&row[..n]);
+        }
+    }
+
+    #[test]
     fn stable_softmax_and_tie_routing() {
         let probs = softmax(&[1000., 1000., 999.]).unwrap();
         assert!((probs.iter().sum::<f32>() - 1.).abs() < 1e-6);
@@ -435,37 +465,46 @@ fn exp_sum8(e: [f32; 8]) -> f64 {
 /// The caller validates the input row. Mask-padded attention completes
 /// the final vector with zeros; an unpadded router has a scalar expf tail.
 pub fn ggml_source_exp_sum<const PADDED: bool>(row: &[f32], out: &mut Vec<f32>) -> f64 {
-    let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let mut sum = 0.0;
+    let (blocks, tail) = row.as_chunks::<8>();
+    out.reserve(row.len());
     #[cfg(target_arch = "x86_64")]
-    let vector = source_f32::avx2_available();
-    for block in row.chunks(8) {
-        if !PADDED && block.len() < 8 {
-            for &x in block {
+    if !blocks.is_empty() && source_f32::avx2_available() {
+        // SAFETY: AVX2/FMA and the source FP controls checked for this row.
+        return unsafe { source_f32::exp_sum_avx2::<PADDED>(blocks, tail, out) };
+    }
+    let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    exp_sum::<PADDED>(blocks, tail, out, max, |x| x.map(ggml_source_exp))
+}
+
+#[inline(always)]
+fn exp_sum<const PADDED: bool>(
+    blocks: &[[f32; 8]],
+    tail: &[f32],
+    out: &mut Vec<f32>,
+    max: f32,
+    exp: impl Fn([f32; 8]) -> [f32; 8],
+) -> f64 {
+    let mut sum = 0.;
+    for block in blocks {
+        let e = exp(block.map(|v| v - max));
+        sum += exp_sum8(e);
+        out.extend_from_slice(&e);
+    }
+    if !tail.is_empty() {
+        if PADDED {
+            let mut e = [0.; 8];
+            for (dst, &x) in e.iter_mut().zip(tail) {
+                *dst = ggml_source_exp(x - max);
+                out.push(*dst);
+            }
+            sum += exp_sum8(e);
+        } else {
+            for &x in tail {
                 let value = (x - max).exp();
                 sum += f64::from(value);
                 out.push(value);
             }
-            break;
         }
-        let scalar = || {
-            let mut e = [0.; 8];
-            for (dst, &x) in e.iter_mut().zip(block) {
-                *dst = ggml_source_exp(x - max);
-            }
-            e
-        };
-        #[cfg(target_arch = "x86_64")]
-        let e = if vector && let Some(values) = block.first_chunk::<8>() {
-            // SAFETY: checked AVX2/FMA and the source FP environment once per row.
-            unsafe { source_f32::exp8(values.map(|v| v - max)) }
-        } else {
-            scalar()
-        };
-        #[cfg(not(target_arch = "x86_64"))]
-        let e = scalar();
-        sum += exp_sum8(e);
-        out.extend_from_slice(&e[..block.len()]);
     }
     sum
 }

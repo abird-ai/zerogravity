@@ -20,9 +20,12 @@ rounding. Final tails use row dots.
 the same scratch budget. Norms, residuals, gated SiLU and four-frame
 convolutions can run in parallel. Each recurrent head processes tokens
 in order. Parallel attention queries share [16-key blocks][cpu-extended]
-but see only their own causal prefixes. Dense value attention shares
-[64-token panels][cpu-panels] across sibling heads. A single query can
-read a 256-channel head in one pass without changing each lane’s FMA order.
+but see only their own causal prefixes. [Dense GGML attention][cpu-causal]
+reuses dot storage for scores and probabilities. Adjacent queries and
+sibling heads share [64-token value panels][cpu-panels]. Independent KV
+groups can run in parallel without changing each lane’s FMA order.
+Selection depends on geometry, scratch and arithmetic, not weight encoding.
+Selected KV and traced or provider-owned proposals keep their own paths.
 
 The tile size does not determine how products are summed.
 [Qwen3.5][cpu-ggml] and [Qwen4][logical-q4] use logical GGML batches
@@ -177,7 +180,7 @@ control differed. Projection timings predate the rounding fixes.
 | [GGUF · direct FP32 QK and PV][direct] | ● | — | — | — |
 | [GGUF · AVX2/FMA value reduction over KV slabs][cpu-pv] | — | — | — | ◕ |
 | [GGML · eight-lane prompt PV and 32-lane vector PV][cpu-ggml] | — | — | — | ◑ |
-| [GGUF · shared keys across two sibling heads and values across two or four][cpu-paired-pv] | — | — | — | ◕ |
+| GGUF · [shared KV across sibling heads][cpu-paired-pv] and [value panels across adjacent queries][cpu-causal] | — | — | — | ◕ |
 | [Qwen3.5 GGUF · immutable KV rows checked at retention, reused by QK/PV][cpu-kv-check] | — | — | — | ◕ |
 | [Qwen3.5 GGUF · shared RoPE phases and final-layer KV-only prefix][cpu-final-attn] | — | — | — | ◕ |
 | [GGUF · ordered FP32 softmax and causal masking][ordered] | ◕ | — | — | [◑][cpu-mv] |
@@ -294,6 +297,7 @@ large prefill gaps against llama.cpp HIP on quantized Qwen3.5.
 | [CUDA BF16][warploads] · 0.8B, 1,022+3 | 300.55 → 296.53 ms | Time to first token, warp loads |
 | [CPU UD-Q4_K_XL][dispatch-q4] · Qwen4-35B-A3B, 2,083 inputs | 446.1–448.4 → 263.8–264.6 s | Cross-tile expert dispatch, session setup to first readout. Full-request time down about 38% in both orders; feedback slightly slower |
 | [CPU UD-Q4_K_XL][retained-q4] · Qwen4-35B-A3B, 27 inputs through stop | 4.6–12.5% less time | Standalone opt-in readout, exact logits; 12% fewer logical feedback reads, +443 MB reserved, higher physical reads |
+| [CPU Q4_K_M][cpu-causal] · 0.8B, 1,024 / 2,053 / 8,192 inputs | 7.3% / 9.1% / 5.2% less time than Haswell-only llama.cpp | Paired value panels and score reuse. Mean direct prefill, both orders on four cores; 32.90 vs 34.71 s at 8K |
 | [CPU Q4_K_M][cpu-extended] · 0.8B, 8,192 inputs | 48.34 → 37.21 s | Shared key blocks, wide PV and fixed affine bands vs `0d29d0d0`. Mean direct prefill, both orders on four cores; Haswell-only llama.cpp 34.08 s |
 | [CPU Q4_K_M][cpu-k16] · 0.8B, 1,024 / 2,053 inputs | 7.4% / 10.2% less time | Sixteen-token affine K, blocked stores, activation packing and GDN validation vs `139f9aca`. Mean direct prefill, four orders on four cores |
 | [CPU Q4_K_M][cpu-panels] · 0.8B, 1,024 / 2,053 inputs | 7.5% / 6.0% less time | Attention panels, validation and Q6_K stripes vs paired affine stripes |
@@ -380,6 +384,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-medium]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#tuned-cpu-comparison
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-state-passes--18-dec
 [cpu-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads
+[cpu-causal]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-causal-value-panels--20-dec
 [cpu-extended]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-extended-prefill--20-dec
 [cpu-final-attn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-final-attention-crop--20-dec
 [cpu-k16]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-sixteen-token-affine-k--20-dec

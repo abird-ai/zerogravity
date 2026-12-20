@@ -726,6 +726,73 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU causal value panels — 20 Dec
+
+- `GgmlBatch::attention_batch_retained` consumes exact dense FP32
+  prefixes, independent of the weight codec. The model owns KV appends,
+  the padding multiple, gates and publication. Keep sparse positions,
+  traced intermediates, external proposals and other arithmetic separate.
+- Share each 64-token PV panel across adjacent readers and two or four
+  sibling heads on AVX2/FMA. Split independent KV groups across workers;
+  prefetch each next lane once. Only the later query sees its extra value.
+  Fall back to individual readers across padding boundaries, for unmatched
+  tails or when geometry or worker FP controls don't allow pairing.
+- Reuse the dot buffer for scaled scores then probabilities. Two live
+  planes instead of four fit eight readers at 8,192 keys × eight heads
+  in the same 4 MiB. Dispatch the finite maximum and exponential loop
+  once per row. Keep ordered eight-lane sums, FP64 reciprocal then FP32
+  inverse, masked zeros and unpadded router tails.
+
+L5, [four-core protocol](#cpu-causal-prefill-spans--19-dec) and
+[same inputs and settings](#cpu-extended-prefill--20-dec). Cached Unsloth
+Qwen3.5 0.8B Q4_K_M, raw engineering IDs, fresh sessions, through terminal
+logits. A = `f08c113c`, B = shared causal panels, H = Haswell-only
+llama.cpp 1.1.1. No change to 128-token publication or the 165 s run cap.
+
+| IDs | Order | A (s) | B (s) | H (s) |
+|---:|:---|---:|---:|---:|
+| 1,024 | ABH | 3.205 | 2.958 | 3.173 |
+| 1,024 | HBA | 3.185 | 2.943 | 3.190 |
+| 2,053 | ABH | 6.138 | 6.143 | 6.682 |
+| 2,053 | HBA | 7.117 | 6.046 | 6.730 |
+| 8,192 | ABH | 38.814 | 32.995 | 34.832 |
+| 8,192 | HBA | 42.165 | 32.806 | 34.592 |
+
+Mean time vs A: −7.7% / −8.0% / −18.7%. The last A ran slower
+on the shared host: the first pair was effectively tied at 2K and
+B cut 8K by 15.0% there. Rust user cycles fell 15.3% and instructions
+2.5% across the three lengths including first decode and state audit.
+
+B took 7.3% / 9.1% / 5.2% less time than H at 1K / 2K / 8K,
+winning in both orders. Every terminal FP32 logit (248,320 per prompt)
+matched H bitwise. B matched A at the first decode too (greedy inputs
+3032 / 7246 / 13340), including all 42 state domains before and after
+that step. No cross-engine state, serving or sustained decode comparison.
+
+On Q4_K_M, requested cancellation at 30 ms in slice two at 1K/2K and the final
+slice at 8K. Calls returned at 30.9 / 30.7 / 31.6 ms. Roots, positions
+128 / 128 / 8,064 and every domain were intact. After restore, commit
+rejected stale drafts. Retry matched A at both vectors and both states.
+
+Same protocol, cached Unsloth 0.8B Q8_0, one ABH order. A → B:
+7.050 → 6.834 / 14.804 → 13.955 / 71.478 → 64.636 s at 1K / 2K /
+8K. User cycles fell 7.0%. Both Rust vectors and both states matched
+bitwise at each length. All terminal logits matched H, but H still
+won at 4.904 / 10.049 / 48.744 s. At 8K, B improved 9.6% vs A and
+remained 32.6% slower than H. No separate attention kernel for this codec.
+
+At 2,053 IDs, B also matched A bitwise on the original 0.8B and 2B
+mixed Q4_0: both logit vectors and all 42 domains before and after
+first decode. All four GGUFs have 8 query heads, 2 KV heads and width
+256. The CPU test also compares width 128 against scalar PV across an
+odd reader tail. Qwen4's router matched its Haswell fixture; selected
+KV still uses its original mask schedule.
+
+Private-network checks passed: strict core/CPU/Qwen Clippy, release
+libraries, snapshot/rewind, chunk/trace replay, symbolic plans,
+matvec/RoPE/QK/softmax/PV rollback and `scripts/check.sh --phase source`.
+Full workspace gate deferred.
+
 ## CPU extended prefill — 20 Dec
 
 - On `0d29d0d0`, 8,192 IDs shifted the bottleneck: QK 33.6% and
@@ -769,8 +836,8 @@ No sustained decode, serving or shared-host guarantee.
 
 Separate 8K profiles (including first decode and audit): sampled user
 cycles fell from ~550G to ~442G. QK fell from ~184G to ~81G. PV still
-took ~92G (20.7%) and affine K ~125G (28.3%). Revisit sharing PV panels
-across queries at this length; the earlier mixed trials were at 2K.
+took ~92G (20.7%) and affine K ~125G (28.3%). The [longer PV
+trial](#cpu-causal-value-panels--20-dec) revisits the mixed 2K results.
 
 All 248,320 terminal FP32 logits per length matched H bitwise. B
 matched A at every word of all 42 Rust domains before and after first
@@ -902,7 +969,7 @@ rollback and `scripts/check.sh --phase source`. Full workspace gate deferred.
   No weight cache or change to scratch limits or publication.
 - Adjacent-query PV retained only as a CPU primitive. Pairing Qwen
   queries gave mixed 2K times (7.115 → 7.005 s and 7.065 → 7.221 s).
-  Keep independent queries and two-head QK.
+  This trial used independent queries and two-head QK.
 
 L5, same [four-core protocol](#cpu-causal-prefill-spans--19-dec), cached
 Unsloth 0.8B Q4_K_M. Mean prefill to terminal logits, four orders

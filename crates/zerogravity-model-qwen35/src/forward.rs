@@ -992,6 +992,12 @@ pub(super) struct AttentionInput<V, I> {
     pub valid_tokens: I,
 }
 
+impl<V, I> AttentionInput<V, I> {
+    pub fn scale(&self) -> f32 {
+        1.0 / (self.geometry.width as f32).sqrt()
+    }
+}
+
 pub(super) fn attention_output<B: MathematicalBackend>(
     math: &mut B,
     i: usize,
@@ -1005,21 +1011,6 @@ pub(super) fn attention_output<B: MathematicalBackend>(
         input.geometry,
         input.scale(),
     )?;
-    attention_from_qk(math, i, input, &qk)
-}
-
-impl<V, I> AttentionInput<V, I> {
-    pub fn scale(&self) -> f32 {
-        1.0 / (self.geometry.width as f32).sqrt()
-    }
-}
-
-pub(super) fn attention_from_qk<B: MathematicalBackend>(
-    math: &mut B,
-    i: usize,
-    input: &AttentionInput<B::Value, B::Index>,
-    qk: &crate::accelerator::program::QkValues<B::Value>,
-) -> Result<B::Value> {
     let geometry = input.geometry;
     let n_q = geometry.query_heads;
     let probabilities = math.attention_softmax(
@@ -1042,7 +1033,16 @@ pub(super) fn attention_from_qk<B: MathematicalBackend>(
         math.observe(i, "full_probs", &probabilities)?;
         math.observe(i, "full_pregate", &result)?;
     }
-    let gated = math.sigmoid_mul(&layer_tensor(i, "attn_gate"), &result, &input.gates)?;
+    attention_gate(math, i, input, &result)
+}
+
+pub(super) fn attention_gate<B: MathematicalBackend>(
+    math: &mut B,
+    i: usize,
+    input: &AttentionInput<B::Value, B::Index>,
+    result: &B::Value,
+) -> Result<B::Value> {
+    let gated = math.sigmoid_mul(&layer_tensor(i, "attn_gate"), result, &input.gates)?;
     #[cfg(feature = "diagnostic-gdn-trace")]
     math.observe(i, "full_gated", &gated)?;
     Ok(gated)

@@ -191,7 +191,6 @@ pub(super) struct HostMath<'engine, 'state, 'trace> {
     gguf_gdn_upstream_call: Option<gdn_upstream::UpstreamCall<'engine>>,
     engine: Option<&'engine QwenDenseCpu>,
     state: Option<&'state mut QwenState>,
-    prefix: Option<(KvDomain, usize, HostKvView<'state>)>,
     region_kernel: Option<&'engine dyn crate::accelerator::MatVecKernel>,
     trace: Option<&'trace mut Vec<LayerObservation>>,
     position: usize,
@@ -221,7 +220,6 @@ impl<'engine, 'state, 'trace> HostMath<'engine, 'state, 'trace> {
             gguf_gdn_upstream_call: None,
             engine: Some(engine),
             state: Some(state),
-            prefix: None,
             region_kernel: engine.kernel.as_deref(),
             trace,
             position,
@@ -248,7 +246,6 @@ impl<'engine, 'state, 'trace> HostMath<'engine, 'state, 'trace> {
             gguf_gdn_upstream_call: None,
             engine: None,
             state: None,
-            prefix: None,
             region_kernel: kernel,
             trace: None,
             position: 0,
@@ -277,7 +274,6 @@ impl<'engine, 'state, 'trace> HostMath<'engine, 'state, 'trace> {
             gguf_gdn_upstream_call: None,
             engine: None,
             state: None,
-            prefix: None,
             region_kernel: kernel,
             trace: None,
             position: 0,
@@ -423,16 +419,6 @@ impl<'engine, 'state, 'trace> HostMath<'engine, 'state, 'trace> {
         Ok(())
     }
     fn kv(&self, domain: KvDomain, tokens: usize) -> Result<HostKvView<'_>> {
-        if let Some((layer, visible, pair)) = self.prefix {
-            if domain != layer
-                || tokens != visible
-                || tokens > pair.0.len()
-                || tokens > pair.1.len()
-            {
-                return Err(Error::State("invalid causal attention prefix".into()));
-            }
-            return Ok(pair);
-        }
         match self.state()?.layers.get(domain.0) {
             Some(LayerState::Full { keys, values })
                 if keys.len() == tokens && values.len() == tokens =>
@@ -1475,11 +1461,13 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_
         let row = |r: usize| projected.map(|values| &values[r]);
         let batch = math.batch;
         let end = self.position + self.tokens.len();
-        // Four FP32 score planes per live reader. Leave half of the
-        // row-temporary allowance for other intermediates and metadata.
-        let heads = model.geometry.num_attention_heads as usize;
-        let words = QwenDenseCpu::SCRATCH_BYTES / 8 / size_of::<f32>();
-        let readers = (words / 4 / heads.max(1) / end).min(self.projection_rows);
+        // Reserve the other half of row scratch for intermediates and metadata.
+        let readers = GgmlBatch::attention_batch_rows(
+            model.geometry.num_attention_heads as usize,
+            end,
+            self.projection_rows,
+            QwenDenseCpu::SCRATCH_BYTES / 8,
+        );
         if readers < 2
             || self.tokens.len() < 8
             || batch != GgmlBatch::Tiled
@@ -1491,8 +1479,6 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_
             });
         }
         let engine = math.engine()?;
-        // Keep the binary row splits balanced even as history constrains scratch.
-        let readers = 1 << readers.ilog2();
         let mut result = Vec::with_capacity(self.tokens.len());
         for tile in self.tokens.chunks(readers) {
             QwenDenseCpu::check_cancelled(self.cancelled)?;
@@ -1520,17 +1506,14 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let qks = zerogravity_cpu::ops::source_attention_qk_batch_retained(&regions, kv.0)?
+            let attended = batch
+                .attention_batch_retained(&regions, kv.0, kv.1, 256)?
                 .into_iter()
-                .map(|q| QkValues {
-                    dots: HostValue::new(q.dots),
-                    scores: HostValue::new(q.scores),
-                })
+                .map(HostValue::new)
                 .collect::<Vec<_>>();
             result.extend(zerogravity_cpu::runtime::try_map_rows(&inputs, |j, x| {
                 let mut reader = HostMath::prompt_reader(engine, batch);
-                reader.prefix = Some((domain, x.valid_tokens, kv));
-                super::forward::attention_from_qk(&mut reader, i, x, &qks[j])
+                super::forward::attention_gate(&mut reader, i, x, &attended[j])
             })?);
         }
         Ok(result)

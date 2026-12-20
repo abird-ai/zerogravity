@@ -81,6 +81,31 @@ pub(super) fn avx2_available() -> bool {
         && zerogravity_core::numerics::source_f32_environment()
 }
 
+// Dispatch the whole row so the exponential and its ordered reduction
+// stay in the same AVX2 loop. Only the finite maximum is reassociated.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+pub(super) fn exp_sum_avx2<const PADDED: bool>(
+    blocks: &[[f32; 8]],
+    tail: &[f32],
+    out: &mut Vec<f32>,
+) -> f64 {
+    use std::arch::x86_64::*;
+    let mut lanes = _mm256_set1_ps(f32::NEG_INFINITY);
+    for block in blocks {
+        // SAFETY: one complete unaligned eight-word block.
+        lanes = _mm256_max_ps(lanes, unsafe { _mm256_loadu_ps(block.as_ptr()) });
+    }
+    let mut peaks = [0.; 8];
+    // SAFETY: eight contiguous words.
+    unsafe { _mm256_storeu_ps(peaks.as_mut_ptr(), lanes) };
+    let max = peaks
+        .into_iter()
+        .chain(tail.iter().copied())
+        .fold(f32::NEG_INFINITY, f32::max);
+    super::exp_sum::<PADDED>(blocks, tail, out, max, |x| exp8(x))
+}
+
 // GGML ggml_v_expf. |x| <= 80 guarantees |round(x * log2(e))| < 126.
 // A mixed block with extreme values uses the scalar scaling branches.
 #[cfg(target_arch = "x86_64")]
