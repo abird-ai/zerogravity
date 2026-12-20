@@ -347,7 +347,6 @@ impl Bf16TextCandidate {
         check_cancel(cancelled)?;
         let ready = initialization.complete_sync().await?;
         let program = pending.bind()?;
-        let preflight = program.budget().clone();
         let mut leases = program.bf16_text_accesses()?;
         let accesses = leases.clone();
         let greedy = [sampler[0].handle(), sampler[1].handle()];
@@ -358,28 +357,14 @@ impl Bf16TextCandidate {
             ));
         }
         slot.finish()?;
-        let model = Arc::new(ResidentModel {
-            service,
-            workspace: Mutex::new(Workspace {
-                program,
-                greedy: Some(greedy),
-                leases,
-                state_accesses: accesses.clone(),
-                logit_accesses: accesses,
-                batch: None,
-            }),
-            allocation: Mutex::new(()),
-            states: preflight.states,
-            state_bytes: preflight.prior_state_bytes,
-            capacity: 64,
-            vocab: 262144,
-            state_pool: std::sync::OnceLock::new(),
-            native_batch: false,
-            #[cfg(feature = "hardware-abort-probe")]
-            abort_after_launch: std::sync::atomic::AtomicUsize::new(0),
-            #[cfg(feature = "hardware-abort-probe")]
-            launch_seen: std::sync::atomic::AtomicUsize::new(0),
-        });
+        let model = Workspace {
+            greedy: Some(greedy),
+            leases,
+            state_accesses: accesses.clone(),
+            logit_accesses: accesses,
+            ..Workspace::new(program)
+        }
+        .bind(service, 64, 262144);
         model.install_window_root_pool(source.clone(), 6)?;
         let domains = model.allocate_state(true).await?;
         let inner = ResidentSession::new(model.clone(), authority, domains);

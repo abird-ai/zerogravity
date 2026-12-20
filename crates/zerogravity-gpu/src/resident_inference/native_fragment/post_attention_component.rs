@@ -277,32 +277,7 @@ where
     let program =
         ResidentProgram::prepare_component(service.clone(), recipe.clone(), cancelled).await?;
     slot.finish()?;
-    let states = program.budget().states.clone();
-    let state_bytes = program.budget().prior_state_bytes;
-    let model = Arc::new(ResidentModel {
-        service: service.clone(),
-        workspace: Mutex::new(Workspace {
-            program,
-            greedy: None,
-            leases: Vec::new(),
-            state_accesses: Vec::new(),
-            logit_accesses: Vec::new(),
-            batch: None,
-            #[cfg(all(feature = "cuda-cublas", target_os = "linux"))]
-            forward_cohort_values: None,
-        }),
-        allocation: Mutex::new(()),
-        states,
-        state_bytes,
-        capacity: 512,
-        vocab: 248320,
-        state_pool: std::sync::OnceLock::new(),
-        native_batch: false,
-        #[cfg(feature = "hardware-abort-probe")]
-        abort_after_launch: std::sync::atomic::AtomicUsize::new(0),
-        #[cfg(feature = "hardware-abort-probe")]
-        launch_seen: std::sync::atomic::AtomicUsize::new(0),
-    });
+    let model = Workspace::new(program).bind(service.clone(), 512, 248320);
     let session = model.session().await?;
     let base = session.binding();
     if base.frontier() != 0 {
@@ -420,7 +395,7 @@ where
         service.owner().clone(),
         &[AllocationRequest {
             kind: AllocationClass::Scratch,
-            bytes: state_bytes as u64,
+            bytes: model.state_bytes as u64,
         }],
         None,
     )?;

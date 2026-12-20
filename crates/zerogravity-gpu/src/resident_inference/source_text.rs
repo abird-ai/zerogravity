@@ -151,33 +151,15 @@ impl SourceTextCandidate {
                 "source shared initialization owner coverage".into(),
             ));
         }
-        let preflight = program.budget().clone();
         let vocab = crate::resident_program::bf16_text_source::vocabulary(bodies[0].recorded())?;
         slot.finish()?;
-        let model = Arc::new(ResidentModel {
-            state_pool: std::sync::OnceLock::new(),
-            service,
-            workspace: Mutex::new(Workspace {
-                program,
-                greedy: None,
-                leases: accesses.clone(),
-                state_accesses: accesses.clone(),
-                logit_accesses: accesses,
-                batch: None,
-                #[cfg(all(feature = "cuda-cublas", target_os = "linux"))]
-                forward_cohort_values: None,
-            }),
-            allocation: Mutex::new(()),
-            states: preflight.states,
-            state_bytes: preflight.prior_state_bytes,
-            capacity,
-            vocab: vocab as u64,
-            native_batch: false,
-            #[cfg(feature = "hardware-abort-probe")]
-            abort_after_launch: std::sync::atomic::AtomicUsize::new(0),
-            #[cfg(feature = "hardware-abort-probe")]
-            launch_seen: std::sync::atomic::AtomicUsize::new(0),
-        });
+        let model = Workspace {
+            leases: accesses.clone(),
+            state_accesses: accesses.clone(),
+            logit_accesses: accesses,
+            ..Workspace::new(program)
+        }
+        .bind(service, capacity, vocab as u64);
         model.install_window_root_pool(source.clone(), inventory.root_count)?;
         Ok(Arc::new(Self {
             model,

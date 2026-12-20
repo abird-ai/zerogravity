@@ -561,7 +561,6 @@ impl HipTextAdmission {
             cohort_width,
             expected_roots,
         )?;
-        let preflight = prepared.program.budget().clone();
         let vocabulary = prepared.program.plan().values()[prepared
             .program
             .plan()
@@ -569,30 +568,13 @@ impl HipTextAdmission {
             .ok_or_else(|| Error::State("resident-text readout absent".into()))?
             .0 as usize]
             .capacity_elements()?;
-        let model = Arc::new(ResidentModel {
-            state_pool: std::sync::OnceLock::new(),
-            service: prepared.service,
-            workspace: Mutex::new(Workspace {
-                program: prepared.program,
-                greedy: None,
-                state_accesses: prepared.accesses.clone(),
-                logit_accesses: prepared.accesses.clone(),
-                leases: prepared.accesses,
-                batch: None,
-                #[cfg(all(feature = "cuda-cublas", target_os = "linux"))]
-                forward_cohort_values: None,
-            }),
-            allocation: Mutex::new(()),
-            states: preflight.states,
-            state_bytes: preflight.prior_state_bytes,
-            capacity,
-            vocab: vocabulary as u64,
-            native_batch: false,
-            #[cfg(feature = "hardware-abort-probe")]
-            abort_after_launch: std::sync::atomic::AtomicUsize::new(0),
-            #[cfg(feature = "hardware-abort-probe")]
-            launch_seen: std::sync::atomic::AtomicUsize::new(0),
-        });
+        let model = Workspace {
+            state_accesses: prepared.accesses.clone(),
+            logit_accesses: prepared.accesses.clone(),
+            leases: prepared.accesses,
+            ..Workspace::new(prepared.program)
+        }
+        .bind(prepared.service, capacity, vocabulary as u64);
         if let Some(pool) = direct_pool {
             model.install_window_direct_state_pools(source.clone(), pool, contract)?;
         } else {

@@ -405,7 +405,6 @@ impl Bf16TextSourceCandidate {
         } else {
             None
         };
-        let preflight = program.budget().clone();
         let first_accesses = program.bf16_text_source_accesses()?;
         let mut leases = first_accesses.clone();
         leases.extend(cached.accesses().iter().cloned());
@@ -424,30 +423,14 @@ impl Bf16TextSourceCandidate {
             .ok_or_else(|| Error::State("source full vocabulary absent".into()))?
             .0 as usize]
             .capacity_elements()?;
-        let model = Arc::new(ResidentModel {
-            state_pool: std::sync::OnceLock::new(),
-            service,
-            workspace: Mutex::new(Workspace {
-                program,
-                greedy,
-                leases,
-                state_accesses: first_accesses.clone(),
-                logit_accesses: first_accesses,
-                batch: None,
-                #[cfg(all(feature = "cuda-cublas", target_os = "linux"))]
-                forward_cohort_values: None,
-            }),
-            allocation: Mutex::new(()),
-            states: preflight.states,
-            state_bytes: preflight.prior_state_bytes,
-            capacity: 2,
-            vocab: vocab as u64,
-            native_batch: false,
-            #[cfg(feature = "hardware-abort-probe")]
-            abort_after_launch: std::sync::atomic::AtomicUsize::new(0),
-            #[cfg(feature = "hardware-abort-probe")]
-            launch_seen: std::sync::atomic::AtomicUsize::new(0),
-        });
+        let model = Workspace {
+            greedy,
+            leases,
+            state_accesses: first_accesses.clone(),
+            logit_accesses: first_accesses,
+            ..Workspace::new(program)
+        }
+        .bind(service, 2, vocab as u64);
         model.install_window_root_pool(source.clone(), 6)?;
         Ok(Arc::new(Self {
             model,

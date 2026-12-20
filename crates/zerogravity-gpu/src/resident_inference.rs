@@ -146,6 +146,70 @@ struct Workspace {
     state_accesses: Vec<(ResidentLease, DeviceAccess)>,
     logit_accesses: Vec<(ResidentLease, DeviceAccess)>,
 }
+impl Workspace {
+    // A prepared program alone grants no additional leases, batching or
+    // CUDA cohort storage. Loaders supply the resources they actually own.
+    fn new(program: ResidentProgram) -> Self {
+        Self {
+            program,
+            greedy: None,
+            batch: None,
+            #[cfg(all(feature = "cuda-cublas", target_os = "linux"))]
+            forward_cohort_values: None,
+            leases: Vec::new(),
+            state_accesses: Vec::new(),
+            logit_accesses: Vec::new(),
+        }
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        any(
+            feature = "cuda-cublas",
+            feature = "cuda-native-qualification",
+            feature = "hip-source",
+            feature = "gemma-bf16-qualification"
+        )
+    ))]
+    fn bind(
+        self,
+        service: Arc<ResidentService>,
+        capacity: usize,
+        vocab: u64,
+    ) -> Arc<ResidentModel> {
+        let budget = self.program.budget();
+        let states = budget.states.clone();
+        let state_bytes = budget.prior_state_bytes;
+        self.bind_with_state(service, capacity, vocab, false, states, state_bytes)
+    }
+
+    fn bind_with_state(
+        self,
+        service: Arc<ResidentService>,
+        capacity: usize,
+        vocab: u64,
+        native_batch: bool,
+        states: Vec<StateRequirement>,
+        state_bytes: usize,
+    ) -> Arc<ResidentModel> {
+        Arc::new(ResidentModel {
+            service,
+            state_pool: std::sync::OnceLock::new(),
+            workspace: Mutex::new(self),
+            allocation: Mutex::new(()),
+            states,
+            state_bytes,
+            capacity,
+            vocab,
+            native_batch,
+            #[cfg(feature = "hardware-abort-probe")]
+            abort_after_launch: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(feature = "hardware-abort-probe")]
+            launch_seen: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+}
+
 struct BatchWorkspace {
     #[cfg(all(
         feature = "cuda",
@@ -957,8 +1021,6 @@ impl ResidentModel {
                 "CUDA forward bound resident model/preflight differs".into(),
             ));
         }
-        let states = program.budget().states.clone();
-        let state_bytes = program.budget().prior_state_bytes;
         let greedy = prepared.greedy;
         let forward_cohort_values = prepared.cohort_values;
         let mut leases = prepared.owned_accesses;
@@ -966,29 +1028,15 @@ impl ResidentModel {
         leases.extend(prepared.greedy_accesses);
 
         Ok((
-            Arc::new(Self {
-                service,
-                states,
-                state_bytes,
-                capacity,
-                vocab,
-                native_batch: false,
-                state_pool: std::sync::OnceLock::new(),
-                #[cfg(feature = "hardware-abort-probe")]
-                abort_after_launch: std::sync::atomic::AtomicUsize::new(0),
-                #[cfg(feature = "hardware-abort-probe")]
-                launch_seen: std::sync::atomic::AtomicUsize::new(0),
-                workspace: Mutex::new(Workspace {
-                    program,
-                    greedy: Some(greedy),
-                    forward_cohort_values,
-                    leases,
-                    state_accesses: prepared.state_accesses,
-                    logit_accesses: prepared.logit_accesses,
-                    batch: None,
-                }),
-                allocation: Mutex::new(()),
-            }),
+            Workspace {
+                greedy: Some(greedy),
+                forward_cohort_values,
+                leases,
+                state_accesses: prepared.state_accesses,
+                logit_accesses: prepared.logit_accesses,
+                ..Workspace::new(program)
+            }
+            .bind(service, capacity, vocab),
             inventory,
         ))
     }
@@ -1265,30 +1313,21 @@ impl ResidentModel {
             return Err(Error::State("incomplete source preparation".into()));
         }
         slot.finish()?;
-        Ok(Arc::new(Self {
+        Ok(Workspace {
+            greedy: Some(greedy),
+            leases,
+            state_accesses,
+            logit_accesses,
+            ..Workspace::new(program)
+        }
+        .bind_with_state(
             service,
-            states: preflight.states,
-            state_bytes: preflight.prior_state_bytes,
             capacity,
             vocab,
             native_batch,
-            state_pool: std::sync::OnceLock::new(),
-            #[cfg(feature = "hardware-abort-probe")]
-            abort_after_launch: std::sync::atomic::AtomicUsize::new(0),
-            #[cfg(feature = "hardware-abort-probe")]
-            launch_seen: std::sync::atomic::AtomicUsize::new(0),
-            workspace: Mutex::new(Workspace {
-                program,
-                greedy: Some(greedy),
-                #[cfg(all(feature = "cuda-cublas", target_os = "linux"))]
-                forward_cohort_values: None,
-                leases,
-                state_accesses,
-                logit_accesses,
-                batch: None,
-            }),
-            allocation: Mutex::new(()),
-        }))
+            preflight.states,
+            preflight.prior_state_bytes,
+        ))
     }
     pub async fn session(self: &Arc<Self>) -> Result<ResidentSession> {
         self.session_with(|_| Ok(())).await
