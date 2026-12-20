@@ -6,9 +6,10 @@ foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/mod
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 [L5 Q4_K_M prefill](#qwen35-cpu-gguf) beat Haswell-only llama.cpp
-at 1K/2K/8K on cached Unsloth Qwen3.5 0.8B. Next: profile the Q8_0
-projection gap. [Private FP8](#dynamic-fp8-cpu) now borrows KV for
-single-token attention. Full-model 8K parity remains open.
+at 1K/2K/8K on cached Unsloth Qwen3.5 0.8B. Q8_0 now wins at 2K
+in both orders; the 8K gap remains. [Private FP8](#dynamic-fp8-cpu)
+now borrows KV for single-token attention. Full-model 8K parity
+remains open.
 [Qwen4 Q8 state-only prefill](#qwen4-35b-a3b-text) is
 qualified on X2 CPU; public routes remain off.
 [Genuine scaled GGUF](#scaled-gguf) remains source-dependent.
@@ -207,10 +208,11 @@ the old checkpoint narratives here.
 - [Shared causal value panels](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-causal-value-panels--20-dec):
   0.8B Q4_K_M took 7.3% / 9.1% / 5.2% less time than Haswell-only
   at 1,024 / 2,053 / 8,192 IDs. Exact terminal logits in both orders.
-  Q8_0 still trailed at 8K (64.64 vs 48.74 s in one trial).
-  Profile the shared small-block projections. Preserve each codec's
-  arithmetic, 512-ID logical batches and 128-ID publication. Use the
-  same raw [engineering prefixes](../../tools/serve-workloads/engineering.md)
+- [Eight-input small blocks](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-small-block-stripes--20-dec):
+  Q8_0 vs Haswell-only: 1K mixed, 9.87 vs 10.40 s at 2K and 52.12 vs
+  47.54 s at 8K. Keep the four-code grouping, FP32 lane order, 512-ID
+  logical batches and 128-ID publication. Use the same raw
+  [engineering prefixes](../../tools/serve-workloads/engineering.md)
   (no BOS), four physical cores, opposed orders and the 165 s run cap.
   Haswell uses F32 KV, no BLAS, repack or flash.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
@@ -818,12 +820,13 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Profile cached Unsloth Qwen3.5 0.8B Q8_0 prefill against Haswell-only
-> llama.cpp. Check wider reuse in the shared small-block projection.
-> Preserve exact logits, state, cancellation and recovery. Compare the
-> same 1K/2K/8K raw IDs on four physical cores. Cap each run at 165 s
-> and sign the verified checkpoint. No new weights, GPU, route changes,
-> pushes, deploys, privilege changes or subagents.
+> Narrow the remaining 8K prefill gap on cached Unsloth Qwen3.5 0.8B
+> Q8_0. Compare Haswell tinyBLAS's four outputs × two inputs against
+> the new eight-input stripes, not the rejected whole-row layout.
+> Keep source bytes, reductions, state, cancellation and retry exact.
+> Use the same 1K/2K/8K IDs and four cores; 165 s per run. Sign locally.
+> No new weights, GPU, route changes, pushes, deploys, privilege changes
+> or subagents.
 
 Independent FP8 continuation: establish a bounded way to compare the
 8,188-ID full-model trajectory with ordered PyTorch before retrying.

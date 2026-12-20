@@ -272,7 +272,7 @@ impl PackedBatch<'_> {
         #[cfg(target_arch = "x86_64")]
         let (pairs, wide, narrow, paired, wide_len, tiled) = {
             use super::{
-                QuantScheme::{Q4K, Q5K, Q6K},
+                QuantScheme::{Q4K, Q5K},
                 StoredTensorEncoding::Quantized,
             };
             let mut groups = self.packs.as_chunks::<16>().0.iter();
@@ -285,10 +285,8 @@ impl PackedBatch<'_> {
                     .and_then(|p| quantization::sixteen_dot(matrix.kind, p, batch))
             });
             let paired = pairs.iter().take_while(|d| d.is_some()).count() * 16;
-            let groups = if batch == GgmlBatch::Tiled
-                && (matches!(matrix.kind, Quantized(Q4K | Q5K))
-                    || STRIPED && matrix.kind == Quantized(Q6K))
-            {
+            // Only affine K has an active eight-column borrowed layout.
+            let groups = if STRIPED || matches!(matrix.kind, Quantized(Q4K | Q5K)) {
                 self.packs[paired..].as_chunks::<8>().0
             } else {
                 &[]

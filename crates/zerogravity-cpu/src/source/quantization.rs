@@ -3,11 +3,12 @@
 
 // NVFP4, F8_E4M3, AVX2 activation packing and dots: llama.cpp 1.1.1,
 // ggml/src/ggml-cpu/{arch/x86/quants.c,arch/x86/repack.cpp,quants.c,
-// tiled/tiled.cpp,tiled/tiled-kernel.cpp}.
+// tiled/tiled.cpp,tiled/tiled-kernel.cpp,llamafile/sgemm.cpp}.
 /*
 MIT License
 
 Copyright (c) 2023-2026 The ggml authors
+Copyright 2024 Mozilla Foundation
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -874,7 +875,13 @@ mod tests {
         let QuantizedActivation::Small(blocks) = &activation else {
             unreachable!()
         };
-        for scheme in [QuantScheme::Q4_0, QuantScheme::Q4_1, QuantScheme::Q8_0] {
+        for scheme in [
+            QuantScheme::Q4_0,
+            QuantScheme::Q4_1,
+            QuantScheme::Q5_0,
+            QuantScheme::Q5_1,
+            QuantScheme::Q8_0,
+        ] {
             let kind = StoredTensorEncoding::Quantized(scheme);
             let bytes = kind.block().1 as usize;
             let mut row = vec![0u8; blocks.len() * bytes];
@@ -883,7 +890,7 @@ mod tests {
                     *b = if i == 0 { 128 } else { (53 * i + 29 * j) as u8 };
                 }
                 w[..2].copy_from_slice(&[0x3801u16, 1, 0xbba1, 0x2111][i % 4].to_le_bytes());
-                if scheme == QuantScheme::Q4_1 {
+                if matches!(scheme, QuantScheme::Q4_1 | QuantScheme::Q5_1) {
                     w[2..4].copy_from_slice(&0xbc01u16.to_le_bytes());
                 }
             }
@@ -901,10 +908,14 @@ mod tests {
                 );
                 #[cfg(target_arch = "x86_64")]
                 if avx2::available() {
-                    let packs = std::array::from_fn::<_, 4, _>(|_| {
-                        QuantizedActivation::Small(blocks.clone())
-                    });
-                    let tile = four_dot(kind, rows, [&[]; 4], &packs, GgmlBatch::Reference);
+                    let packs = std::array::from_fn(|_| QuantizedActivation::Small(blocks.clone()));
+                    if matches!(
+                        scheme,
+                        QuantScheme::Q4_0 | QuantScheme::Q5_0 | QuantScheme::Q8_0
+                    ) {
+                        assert!(eight_dot::<true>(kind, &packs, GgmlBatch::Vector).is_none());
+                    }
+                    let tile = four_dot(kind, rows, [&[]; 4], &packs[..4], GgmlBatch::Reference);
                     if scheme == QuantScheme::Q8_0 {
                         // Signing a -128 activation in a byte would overflow.
                         assert!(tile.is_none());
@@ -1015,6 +1026,8 @@ mod tests {
             (QuantScheme::Q1_0, 0x420d_a7f6),
             (QuantScheme::Q2_0, 0x416d_2f70),
             (QuantScheme::Q4_0, 0x4211_eafa),
+            (QuantScheme::Q4_1, 0xc0ec_756d),
+            (QuantScheme::Q8_0, 0xc50d_5e2a),
             (QuantScheme::Q2K, 0x43bb_7864),
             (QuantScheme::Q3K, 0xc434_9bb0),
             (QuantScheme::Iq4Nl, 0x443f_e8e3),
@@ -1063,7 +1076,11 @@ mod tests {
                 };
                 if matches!(
                     scheme,
-                    QuantScheme::Q2K | QuantScheme::Q4K | QuantScheme::Q5K | QuantScheme::Q5_1
+                    QuantScheme::Q2K
+                        | QuantScheme::Q4K
+                        | QuantScheme::Q5K
+                        | QuantScheme::Q4_1
+                        | QuantScheme::Q5_1
                 ) {
                     w[at + 2..at + 4].copy_from_slice(&(0x3041 + i as u16).to_le_bytes());
                 }
@@ -1083,6 +1100,36 @@ mod tests {
             let selected = row_dot(kind, 1, &input, &activation, GgmlBatch::Reference)(&row);
             assert_eq!(portable.to_bits(), expected, "portable {scheme:?}");
             assert_eq!(selected.to_bits(), expected, "selected {scheme:?}");
+            #[cfg(target_arch = "x86_64")]
+            if avx2::available()
+                && matches!(
+                    scheme,
+                    QuantScheme::Q4_0
+                        | QuantScheme::Q4_1
+                        | QuantScheme::Q5_0
+                        | QuantScheme::Q5_1
+                        | QuantScheme::Q8_0
+                )
+            {
+                // First column is the Haswell fixture. Rotate the rest to catch
+                // crossed four-code groups, scales and affine corrections.
+                let encoding = zerogravity_core::numerics::ProjectionContract::Source
+                    .activation(kind)
+                    .unwrap();
+                let packs = std::array::from_fn(|i| {
+                    let mut col = input.clone();
+                    col.rotate_left(i * 11);
+                    QuantizedActivation::prepare(encoding, &col).unwrap()
+                });
+                let tile = eight_dot::<true>(kind, &packs, GgmlBatch::Vector).unwrap()(&row);
+                assert_eq!(tile[0].to_bits(), expected, "striped {scheme:?}");
+                assert_eq!(
+                    tile.map(f32::to_bits),
+                    packs
+                        .each_ref()
+                        .map(|p| dot_row_with_activation(kind, &row, &[], p).to_bits())
+                );
+            }
             // Same bytes in GGML mul_mat and mul_mat_id with eight rows.
             let block = match scheme {
                 QuantScheme::Q3K => 0xc434_9bae,

@@ -1,6 +1,7 @@
 //! Direct GGUF blocks. Same integer groups and floating reduction as the
 //! portable source dots; no weight repack or widened weight cache.
 mod float;
+mod small;
 
 use super::{
     AffineKBlock, GgmlBatch, LowKBlock, LowKExtra, Q8KBlock, Q8SmallBlock, QuantizedActivation,
@@ -500,30 +501,42 @@ pub(in crate::source) fn eight_dot<'a, const STRIPED: bool>(
     packs: &'a [QuantizedActivation; 8],
     batch: GgmlBatch,
 ) -> Option<impl Fn(&[u8]) -> [f32; 8] + 'a> {
-    if batch != GgmlBatch::Tiled || !matches!(kind, Quantized(Q4K | Q5K | Q6K)) || !available() {
+    if !available() {
         return None;
     }
-    let [a, b, c, d, e, f, g, h] = packs.each_ref().map(|pack| match pack {
-        QuantizedActivation::Big(blocks) => Some(blocks.as_slice()),
-        _ => None,
-    });
-    let columns = [a?, b?, c?, d?, e?, f?, g?, h?];
     enum Slabs<'a> {
-        Borrowed(Vec<AffineSlab8<'a>>),
+        Small(Vec<small::Slab>),
+        Borrowed([&'a [Q8KBlock]; 8], Vec<AffineSlab8<'a>>),
         Affine(Vec<StripedSlab8<true, false>>),
         Six(Vec<Q6Slab8>),
     }
-    let blocks = (0..columns[0].len()).map(|b| columns.map(|col| &col[b]));
-    // SAFETY: AVX2 checked above. Only direct projections stage codes.
-    let slabs = match kind {
-        Quantized(Q6K) if STRIPED => Slabs::Six(blocks.map(|x| unsafe { stripe_q6(x) }).collect()),
-        Quantized(Q6K) => Slabs::Borrowed(Vec::new()),
-        _ if STRIPED => Slabs::Affine(
-            blocks
-                .map(|x| unsafe { stripe(AffineSlab8::new(x)) })
-                .collect(),
-        ),
-        _ => Slabs::Borrowed(blocks.map(AffineSlab8::new).collect()),
+    // Small blocks use the vector reduction even in dense prefill.
+    // Reference Q4_0 has its own row-count-dependent reduction.
+    let slabs = if STRIPED && batch == GgmlBatch::Vector {
+        Slabs::Small(small::prepare(kind, packs)?)
+    } else {
+        if batch != GgmlBatch::Tiled || !matches!(kind, Quantized(Q4K | Q5K | Q6K)) {
+            return None;
+        }
+        let [a, b, c, d, e, f, g, h] = packs.each_ref().map(|pack| match pack {
+            QuantizedActivation::Big(blocks) => Some(blocks.as_slice()),
+            _ => None,
+        });
+        let columns = [a?, b?, c?, d?, e?, f?, g?, h?];
+        let blocks = (0..columns[0].len()).map(|b| columns.map(|col| &col[b]));
+        // SAFETY: AVX2 checked above. Only direct projections stage codes.
+        match kind {
+            Quantized(Q6K) if STRIPED => {
+                Slabs::Six(blocks.map(|x| unsafe { stripe_q6(x) }).collect())
+            }
+            Quantized(Q6K) => Slabs::Borrowed(columns, Vec::new()),
+            _ if STRIPED => Slabs::Affine(
+                blocks
+                    .map(|x| unsafe { stripe(AffineSlab8::new(x)) })
+                    .collect(),
+            ),
+            _ => Slabs::Borrowed(columns, blocks.map(AffineSlab8::new).collect()),
+        }
     };
     // SAFETY: checked AVX2, FMA and F16C; each column has validated geometry.
     Some(move |row: &[u8]| unsafe {
@@ -532,7 +545,8 @@ pub(in crate::source) fn eight_dot<'a, const STRIPED: bool>(
                 striped_row(kind, row, striped.as_chunks::<1>().0, [[0.; 8]])[0]
             }
             Slabs::Six(six) => striped_q6_dot(row, six),
-            Slabs::Borrowed(plain) => k_columns::<8, true>(kind, row, columns, plain),
+            Slabs::Small(slabs) => small::dot(kind, row, slabs),
+            Slabs::Borrowed(columns, plain) => k_columns::<8, true>(kind, row, *columns, plain),
         }
     })
 }
@@ -602,6 +616,27 @@ fn k_columns<const N: usize, const TILED: bool>(
     }
 }
 
+#[target_feature(enable = "avx2,fma,f16c")]
+fn small_codes<const BYTES: usize>(w: &[u8; BYTES]) -> (__m256i, __m256i) {
+    let packed = w.last_chunk::<16>().unwrap();
+    // SAFETY: exactly 16 bytes, unaligned.
+    let v = unsafe { _mm_loadu_si128(packed.as_ptr().cast()) };
+    let both = _mm256_set_m128i(_mm_srli_epi16::<4>(v), v);
+    let bias = if matches!(BYTES, 20 | 24) {
+        0
+    } else if BYTES == 22 {
+        16
+    } else {
+        8
+    };
+    let mut codes = _mm256_and_si256(both, _mm256_set1_epi8(15));
+    if matches!(BYTES, 22 | 24) {
+        let high = clear_bits(w[BYTES - 20..BYTES - 16].try_into().unwrap());
+        codes = _mm256_or_si256(codes, _mm256_andnot_si256(high, _mm256_set1_epi8(16)));
+    }
+    (codes, _mm256_set1_epi8(bias))
+}
+
 // One weight block, N independent columns. The N=1 specialization is GEMV.
 #[target_feature(enable = "avx2,fma,f16c")]
 fn small_tile<const BYTES: usize, const SINGLE: bool, const SIGN_Q8: bool, const N: usize>(
@@ -631,23 +666,7 @@ fn small_tile<const BYTES: usize, const SINGLE: bool, const SIGN_Q8: bool, const
             let sign = _mm256_set1_epi8(i8::MIN);
             (_mm256_andnot_si256(sign, v), _mm256_and_si256(sign, v))
         } else {
-            let packed = w.last_chunk::<16>().unwrap();
-            // SAFETY: exactly 16 bytes, unaligned.
-            let v = unsafe { _mm_loadu_si128(packed.as_ptr().cast()) };
-            let both = _mm256_set_m128i(_mm_srli_epi16::<4>(v), v);
-            let bias = if matches!(BYTES, 20 | 24) {
-                0
-            } else if BYTES == 22 {
-                16
-            } else {
-                8
-            };
-            let mut codes = _mm256_and_si256(both, _mm256_set1_epi8(15));
-            if matches!(BYTES, 22 | 24) {
-                let high = clear_bits(w[BYTES - 20..BYTES - 16].try_into().unwrap());
-                codes = _mm256_or_si256(codes, _mm256_andnot_si256(high, _mm256_set1_epi8(16)));
-            }
-            (codes, _mm256_set1_epi8(bias))
+            small_codes(w)
         };
         for j in 0..N {
             let a = &blocks[j][b];

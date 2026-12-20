@@ -2,7 +2,11 @@
 
 Current owner: [source.rs](../../../source.rs).
 
-Q8_0 × dynamic Q8_0 source GEMV exists. The separately closed
+Q8_0 × dynamic Q8_0 uses ordered FP32 lanes. Direct GGML prefill
+[stripes eight inputs](../avx2/small.rs) by four-code group; a signed
+−128 activation keeps the exact fallback. See the
+[Q8_0 comparison](../../../../../../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-small-block-stripes--20-dec).
+The separately closed
 [OpenBLAS 0.3.33 ZEN arithmetic](../../../numerics/zen_blas_q8_f32.rs)
 is limited to its declared geometry and retained workspace; it is not a
 replacement for arbitrary Q8_0 GEMV.

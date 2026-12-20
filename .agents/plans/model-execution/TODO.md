@@ -137,11 +137,16 @@ recurrence and device holds remain in force.
   reuse score storage. Mean 32.90 s vs 34.71 s Haswell-only at 8,192 IDs.
   Faster in both orders at 1K/2K/8K. Exact logits, state, cancellation
   and retry. Same CPU operator for all eligible GGUF weight encodings.
-- [ ] **Shared small-block projections.** Profile the remaining Q8_0
-  gap on L5. Compare the four-column path shared with Q4_0/Q4_1 and
-  Q5_0/Q5_1 against wider reuse, preserving each format's arithmetic.
-  In one Q8_0 trial shared attention cut 8K from 71.48 to 64.64 s
-  vs 48.74 s Haswell-only. Terminal logits matched exactly.
+- [x] [Shared small-block projections](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-small-block-stripes--20-dec).
+  Stripe eight direct Q4_0/Q4_1/Q5_0/Q5_1/Q8_0 inputs. On L5, 0.8B
+  Q8_0 used 34.4% / 34.4% / 18.5% less time at 1K / 2K / 8K.
+  Exact terminal and first-decode logits, all 42 domains, cancellation
+  and retry. Terminal logits matched Haswell-only. Against Haswell,
+  1K mixed and 2K won both orders.
+- [ ] **Q8_0 extended prefill.** At 8K both orders still lost to
+  Haswell-only (mean 52.12 vs 47.54 s). Compare GGML's four-output
+  × two-input dot with the new stripes. Preserve 1K/2K gains and
+  verify the same terminal logits, first decode, state and recovery.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

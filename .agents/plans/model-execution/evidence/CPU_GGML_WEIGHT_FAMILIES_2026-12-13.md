@@ -726,6 +726,76 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU small-block stripes — 20 Dec
+
+- On `9eeb24b8`, four-input `small_columns` used 81% of sampled user
+  cycles at 2,053 Q8_0 IDs. GGML 1.1.1's llamafile `tinyBLAS_Q0_AVX`
+  supplies the signed products and lane order. The installed vLLM CPU
+  WNA16 kernel uses a different weight and activation contract.
+- [Eight-input AVX2 tile](../../../../crates/zerogravity-cpu/src/source/quantization/avx2/small.rs):
+  stripe dynamic Q8_0/Q8_1 inputs by four-code group. Each YMM holds
+  one partial per input. Broadcast the original weight group, share the
+  scale product vector and keep all eight FMA chains until the same
+  horizontal sum. Q4_1/Q5_1 add their separate FP32 correction last.
+  No weight repack, new pack lifetime or larger scratch limit.
+- Direct GGML Q4_0/Q4_1/Q5_0/Q5_1/Q8_0 only. ReferenceV1, windows,
+  small tails and signed −128 exceptions retain the existing four-
+  or one-input schedules. The Q4_0 reference repack rule is unchanged.
+- Across 1K+2K, two runs of the striped layout used 188–191 billion
+  user cycles vs 244–245 billion keeping eight whole activation rows.
+  Splitting off unused sums cost 193–197 billion. All outputs and
+  states matched. Keep one transposed layout and the generic unstriped
+  dot, not duplicate packing variants.
+
+L5, cached Unsloth Qwen3.5 0.8B Q8_0, [same four physical cores](#cpu-causal-prefill-spans--19-dec)
+and [raw engineering IDs](#cpu-extended-prefill--20-dec). Fresh sessions
+through terminal logits. A = `9eeb24b8`, B = small-block stripes,
+H = llama.cpp 1.1.1 Haswell only, F32 KV, 512-ID microbatch, no
+flash, BLAS, repacking or offload. Rust publishes every 128 IDs.
+Per-run cap 165 s.
+
+| IDs | Order | A (s) | B (s) | H (s) |
+|---:|:---|---:|---:|---:|
+| 1,024 | ABH | 7.302 | 4.805 | 4.609 |
+| 1,024 | HBA | 7.401 | 4.833 | 5.825 |
+| 2,053 | ABH | 15.000 | 9.608 | 10.326 |
+| 2,053 | HBA | 15.077 | 10.125 | 10.476 |
+| 8,192 | ABH | 63.172 | 53.696 | 50.158 |
+| 8,192 | HBA | 64.775 | 50.537 | 44.921 |
+
+Mean time vs A: 34.4% / 34.4% / 18.5% lower. Across the three
+lengths including first decode and state audit, user cycles fell
+27.9% and instructions 27.3%.
+
+Against H, B split the 1K runs and won both at 2K (5.1% less mean
+time). At 8K it still lost both: 52.12 vs 47.54 s, 9.6% more time.
+Shared-host timings, not a sustained decode or serving comparison.
+
+Every terminal logit (248,320 FP32 words per prompt) matched H.
+Both Rust orders matched at terminal and first decode (greedy IDs
+3032 / 7246 / 13340), including all 42 domains before and after
+feedback. Original 0.8B and 2B mixed Q4_0 at 2,053 IDs matched both
+Rust logit vectors and both sets of 42 domains too. No cross-engine
+state claim. The five small-block formats also have Haswell
+`from_float` / `vec_dot` controls on the same eleven blocks, plus
+portable comparisons for distinct input columns.
+
+Requested cancellation 30 ms into slice two (1K/2K) or the final slice
+(8K). Returns at 30.7 / 30.9 / 32.9 ms preserved the root, position
+128 / 128 / 8,064 and every domain. Restore rejected stale commits;
+retry matched A for both logit vectors and both states. Separate 8K
+sampling including recovery: striped dots 56.7%, grouped attention
+11.4%, QK 11.2%, GDN step 4.3% of user cycles. An 8K H sample
+with exact terminal logits spent 55.9% in Q8_0 `gemm4xN<2>` and
+17.1% in `ggml_vec_dot_f32`. These profiles identify candidates,
+not matched stage timings: recovery and concurrent host work differ.
+
+Private-network checks: strict all-target Clippy and release library
+tests for core, CPU and Qwen (586 passed, 13 ignored). All ten
+selected release `qwen_real_model` cases passed, including chunking,
+snapshot/trace replay and provider rollback. Isolated
+`scripts/check.sh --phase source` passed. Full workspace gate deferred.
+
 ## CPU causal value panels — 20 Dec
 
 - `GgmlBatch::attention_batch_retained` consumes exact dense FP32
