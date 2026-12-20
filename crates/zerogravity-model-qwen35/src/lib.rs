@@ -285,16 +285,13 @@ pub enum GgufArithmetic {
 
 #[cfg(feature = "cpu")]
 impl GgufArithmetic {
-    fn batch(self, offset: usize, total: usize) -> (GgmlBatch, usize) {
-        // llama.cpp's logical ubatch, not the physical CPU projection slab.
-        const UBATCH: usize = GgmlBatch::MICROBATCH_ROWS;
-        let within = offset % UBATCH;
-        let rows = (total - (offset - within)).min(UBATCH);
+    fn batch(self, offset: usize, total: usize) -> Result<(GgmlBatch, usize)> {
+        let (logical, available) = GgmlBatch::prompt_at(offset, total)?;
         let batch = match self {
-            Self::Ggml => GgmlBatch::for_rows(rows),
+            Self::Ggml => logical,
             Self::Vector(_) => GgmlBatch::Reference,
         };
-        (batch, rows - within)
+        Ok((batch, available))
     }
 }
 
@@ -1523,7 +1520,9 @@ impl QwenDenseCpu {
         let mut done = 0;
         while done < tokens.len() {
             Self::check_cancelled(cancelled)?;
-            let (batch, available) = self.arithmetic.batch(remaining.start + done, remaining.end);
+            let (batch, available) = self
+                .arithmetic
+                .batch(remaining.start + done, remaining.end)?;
             let count = span.min(available).min(tokens.len() - done);
             let tile = &tokens[done..done + count];
             done += count;
@@ -1828,17 +1827,6 @@ fn rope_text(v: &mut [f32], pos: usize, rotate: usize, theta: f32) -> Result<()>
 
 #[cfg(all(test, feature = "cpu"))]
 mod tests {
-    #[test]
-    fn ggml_batch_uses_the_logical_microbatch_even_on_a_single_row_tail() {
-        use super::{GgmlBatch::*, GgufArithmetic::Ggml};
-        assert_eq!(Ggml.batch(32, 33), (Tiled, 1));
-        assert_eq!(Ggml.batch(511, 513), (Tiled, 1));
-        assert_eq!(Ggml.batch(512, 513), (Vector, 1));
-        assert_eq!(Ggml.batch(513, 514), (Matrix, 1));
-        assert_eq!(Ggml.batch(512, 519), (Matrix, 7));
-        assert_eq!(Ggml.batch(512, 520), (Tiled, 8));
-    }
-
     #[test]
     fn diagnostic_state_domains_preserve_native_layout_and_zero_signs() {
         use super::*;

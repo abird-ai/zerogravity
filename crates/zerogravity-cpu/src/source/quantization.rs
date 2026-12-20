@@ -150,13 +150,11 @@ impl QuantizedActivation {
         if !zerogravity_core::numerics::all_finite_f32(input) {
             return Err(Error::Malformed("nonfinite GEMV input".into()));
         }
+        let row = encoding.row(input.len())?;
         match encoding {
             ActivationEncoding::GgmlQ8_0 | ActivationEncoding::GgmlQ8_1 => {
-                if !input.len().is_multiple_of(32) {
-                    return Err(Error::Malformed("Q8 activation width misaligned".into()));
-                }
                 let pack_q8 = q8_packer::<32, false>();
-                let mut out = Vec::with_capacity(input.len() / 32);
+                let mut out = Vec::with_capacity(row.blocks());
                 for block in input.as_chunks::<32>().0 {
                     let (d, qs) = pack_q8(block);
                     let sum = qs.iter().map(|&v| i32::from(v)).sum::<i32>();
@@ -171,11 +169,8 @@ impl QuantizedActivation {
                 Ok(Self::Small(out))
             }
             ActivationEncoding::GgmlQ8K => {
-                if !input.len().is_multiple_of(256) {
-                    return Err(Error::Malformed("Q8_K activation width misaligned".into()));
-                }
                 let pack_q8 = q8_packer::<256, true>();
-                let mut out = Vec::with_capacity(input.len() / 256);
+                let mut out = Vec::with_capacity(row.blocks());
                 for block in input.as_chunks::<256>().0 {
                     let (d, qs) = pack_q8(block);
                     let sums = q8_k_sums(&qs);

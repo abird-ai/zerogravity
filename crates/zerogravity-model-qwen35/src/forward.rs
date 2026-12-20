@@ -481,7 +481,19 @@ pub(super) trait ForwardRows<B: MathematicalBackend> {
         math: &mut B,
         role: QwenMatrixRole,
         input: &[B::Value],
-    ) -> Result<Self::Values>;
+    ) -> Result<Self::Values> {
+        let [out] = self.project_many(model, math, [role], input)?;
+        Ok(out)
+    }
+    // Siblings share exactly the same input rows, not necessarily a
+    // weight encoding, activation codec or reduction.
+    fn project_many<const N: usize>(
+        &self,
+        model: &LoadedQwenModel,
+        math: &mut B,
+        roles: [QwenMatrixRole; N],
+        input: &[B::Value],
+    ) -> Result<[Self::Values; N]>;
     fn gdn(
         &self,
         model: &LoadedQwenModel,
@@ -517,14 +529,18 @@ impl<B: MathematicalBackend> ForwardRows<B> for ForwardInputs<B::Index> {
     ) -> Result<Self::Values> {
         Ok([f(0, *self)?])
     }
-    fn project(
+    fn project_many<const N: usize>(
         &self,
         model: &LoadedQwenModel,
         math: &mut B,
-        role: QwenMatrixRole,
+        roles: [QwenMatrixRole; N],
         input: &[B::Value],
-    ) -> Result<Self::Values> {
-        Ok([project(model, math, role, &input[0])?])
+    ) -> Result<[Self::Values; N]> {
+        let mut outputs = [const { None }; N];
+        for (out, role) in outputs.iter_mut().zip(roles) {
+            *out = Some([project(model, math, role, &input[0])?]);
+        }
+        Ok(outputs.map(Option::unwrap))
     }
     fn advance(&self, math: &mut B) -> Result<()> {
         math.advance_frontier()
@@ -574,11 +590,13 @@ pub(super) fn forward_rows<'a, B: MathematicalBackend>(
         let crop = crop_last && i + 1 == model.layers.len();
         let attn = match kind {
             LayerKind::LinearAttention => {
-                let mut project_input = |role| rows.project(model, math, role, normal.as_ref());
-                let qkv = project_input(QwenMatrixRole::GdnQkv(i))?;
-                let z = project_input(QwenMatrixRole::GdnGate(i))?;
-                let alpha = project_input(QwenMatrixRole::GdnAlpha(i))?;
-                let beta = project_input(QwenMatrixRole::GdnBeta(i))?;
+                use QwenMatrixRole::{GdnAlpha, GdnBeta, GdnGate, GdnQkv};
+                let [qkv, z, alpha, beta] = rows.project_many(
+                    model,
+                    math,
+                    [GdnQkv(i), GdnGate(i), GdnAlpha(i), GdnBeta(i)],
+                    normal.as_ref(),
+                )?;
                 let gated = rows.gdn(model, math, i, [&qkv, &z, &alpha, &beta])?;
                 rows.project(model, math, QwenMatrixRole::GdnOutput(i), gated.as_ref())?
             }
@@ -592,9 +610,14 @@ pub(super) fn forward_rows<'a, B: MathematicalBackend>(
                 } else {
                     0
                 };
-                let q = rows.project(model, math, QwenMatrixRole::Query(i), &input[start..])?;
-                let k = rows.project(model, math, QwenMatrixRole::Key(i), input)?;
-                let v = rows.project(model, math, QwenMatrixRole::Value(i), input)?;
+                use QwenMatrixRole::{Key, Query, Value};
+                let [q, k, v] = if start == 0 {
+                    rows.project_many(model, math, [Query(i), Key(i), Value(i)], input)?
+                } else {
+                    let q = rows.project(model, math, Query(i), &input[start..])?;
+                    let [k, v] = rows.project_many(model, math, [Key(i), Value(i)], input)?;
+                    [q, k, v]
+                };
                 let gated = rows.attention(model, math, i, [&q, &k, &v])?;
                 rows.project(
                     model,
@@ -676,8 +699,12 @@ fn ffn_layer<B: MathematicalBackend, R: ForwardRows<B>>(
         math.observe(i, "ffn_input_norm", &norm)?;
         Ok(norm)
     })?;
-    let gate = rows.project(model, math, QwenMatrixRole::FfnGate(i), norm.as_ref())?;
-    let up = rows.project(model, math, QwenMatrixRole::FfnUp(i), norm.as_ref())?;
+    let [gate, up] = rows.project_many(
+        model,
+        math,
+        [QwenMatrixRole::FfnGate(i), QwenMatrixRole::FfnUp(i)],
+        norm.as_ref(),
+    )?;
     drop(norm);
     let name = layer_tensor(i, "ffn_silu");
     let fused = rows.map_inputs(math, [gate.as_ref(), up.as_ref()], |math, [gate, up]| {

@@ -101,6 +101,18 @@ fn scaled_dots_match_ggml_haswell_and_refuse_bare_execution() {
                 .unwrap(),
             [output, output.map(|v| -v)].concat()
         );
+        let inputs: [&[f32]; 2] = [&x, &negative];
+        let mut tile = SourceBatch::new(&weights, &inputs);
+        let expected_rows = [output, output.map(|v| -v)].concat();
+        assert_eq!(tile.project(GgmlBatch::Tiled, name).unwrap(), expected_rows);
+        let foreign = GgufScaledProjection::from_source(&*scalar, name)
+            .unwrap()
+            .unwrap();
+        assert!(tile.project_scaled(GgmlBatch::Vector, &foreign).is_err());
+        assert_eq!(
+            tile.project_scaled(GgmlBatch::Vector, &projection).unwrap(),
+            expected_rows
+        );
         assert!(projection.bind_source(&*scalar).is_err());
         assert!(weights.matvec_fp32_reference(name, &x).is_err());
         assert!(

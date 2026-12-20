@@ -65,6 +65,11 @@ pub(crate) mod cohort_rows;
 mod batch;
 #[cfg(all(feature = "hip-source", target_os = "linux"))]
 pub(crate) mod packed_prefill;
+#[cfg(any(
+    all(feature = "hip-source", target_os = "linux"),
+    all(test, feature = "qualification")
+))]
+mod row_schedule;
 pub(crate) use batch::BatchProgram;
 #[cfg(all(feature = "cuda-cublas", target_os = "linux"))]
 pub(crate) mod cuda_forward;
@@ -1482,12 +1487,16 @@ impl ResidentProgram {
             let PlanOperation::Project { tensor } = &node.operation else {
                 continue;
             };
-            if !wave32 && crate::quantization::resident_only(tensor.kind) {
+            if !matches!(tensor.kind, StoredTensorEncoding::Quantized(_)) {
+                continue;
+            }
+            let format = crate::quantization::ProjectionFormat::new(tensor.kind)?;
+            if !wave32 && format.dot.resident_only() {
                 return Err(Error::Unsupported(
                     "packed resident projection requires Linux HIP gfx1151 wave32".into(),
                 ));
             }
-            if crate::quantization::requires_packed_dot(tensor.kind) {
+            if format.dot == crate::quantization::DotPath::PackedOnly {
                 #[cfg(all(feature = "hip-source", target_os = "linux"))]
                 if crate::hip::packed_rows::Dot::select(client, tensor.kind).is_some() {
                     continue;
@@ -1737,7 +1746,7 @@ impl ResidentProgram {
         program.legacy_mut()?.projections = projections;
         #[cfg(all(feature = "hip-source", target_os = "linux"))]
         if let Some(layout) = tile {
-            let arena = allocation.empty(ResidentBufferRole::Workspace, layout.bytes)?;
+            let arena = allocation.empty(ResidentBufferRole::Workspace, layout.bytes())?;
             let prefill = packed_prefill::Tile::prepare(&program, client, arena, layout)?;
             program.legacy_mut()?.prefill = Some(prefill);
         }
@@ -1776,13 +1785,12 @@ impl ResidentProgram {
             // Only contiguous siblings: the same SSA input and activation
             // contract, with no intervening user of the shared scratch.
             let contract = zerogravity_core::numerics::ProjectionContract::Source;
-            let activation = contract.activation(tensor.kind)?;
+            let activation = contract.activation_row(tensor.kind, tensor.columns)?;
             let reuse = self.plan.nodes()[..index].last().is_some_and(|prior| {
                 matches!(&prior.operation, PlanOperation::Project { tensor: prev }
                     if prior.inputs == node.inputs
-                    && prev.columns == tensor.columns
                     && Dot::select(client, prev.kind).is_some()
-                    && contract.activation(prev.kind).ok() == Some(activation))
+                    && contract.activation_row(prev.kind, prev.columns).ok() == Some(activation))
             });
             let binding = BlockBindings {
                 input: &values[input.0 as usize].handle,
@@ -4454,9 +4462,58 @@ mod tests {
             let model = LoadedQwenModel::open(&path, &path.with_file_name("config.json")).unwrap();
             for cap in [256, 512] {
                 for logits in [false, true] {
-                    let plan = model.forward_plan(cap, logits, false).unwrap();
+                    let plan = Arc::new(model.forward_plan(cap, logits, false).unwrap());
                     let b = ResidentProgram::preflight(model.as_ref(), &plan).unwrap();
                     let aliases = contiguous_aliases(&plan).unwrap();
+                    // Exercise causal ordering and arena fit without asking
+                    // a device whether it can execute the wide operations.
+                    use row_schedule::{RowMode, RowSchedule};
+                    let classify = |node: &PlanNode| {
+                        Ok(match node.operation {
+                            PlanOperation::Project { .. } | PlanOperation::Add => RowMode::Wide,
+                            _ => RowMode::Ordered,
+                        })
+                    };
+                    let tile = RowSchedule::build(&plan, 8, usize::MAX, classify)
+                        .unwrap()
+                        .unwrap();
+                    assert!(Arc::ptr_eq(&tile.plan, &plan));
+                    assert_eq!(tile.rows, 8);
+                    assert!(tile.bytes > 0 && tile.bytes < tile.rows * b.value_bytes);
+                    assert!(
+                        RowSchedule::build(&plan, tile.rows, tile.bytes - 1, classify)
+                            .unwrap()
+                            .is_none()
+                    );
+                    assert!(
+                        RowSchedule::build(&plan, tile.rows, tile.bytes, |_| Ok(
+                            RowMode::Unsupported
+                        ))
+                        .unwrap()
+                        .is_none()
+                    );
+                    assert!(
+                        RowSchedule::build(&plan, tile.rows, tile.bytes, |_| Ok(RowMode::Wide))
+                            .unwrap()
+                            .is_none()
+                    );
+                    assert_eq!(!tile.readout.is_empty(), logits);
+                    for &v in &tile.readout {
+                        assert!(tile.offsets[v].is_some());
+                    }
+                    for span in &tile.spans {
+                        if span.wide {
+                            for node in &plan.state_nodes()[span.nodes.clone()] {
+                                assert!(node.state.is_none());
+                                for output in &node.outputs {
+                                    let offset = tile.offsets[output.0 as usize].unwrap();
+                                    for input in &node.inputs {
+                                        assert_ne!(tile.offsets[input.0 as usize], Some(offset));
+                                    }
+                                }
+                            }
+                        }
+                    }
                     let alias_count = aliases.iter().flatten().count();
                     let fused_views = plan
                         .nodes()

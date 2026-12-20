@@ -1,8 +1,12 @@
 # CPU source quantization
 
 CPU format homes document operators over authenticated immutable source bytes.
-Current arithmetic remains in [source.rs](../../source.rs); this layout
-does not duplicate or move its shared activation preparation and dot schedules.
+[Source operations](../../source.rs) bind each matrix and its scales.
+[Direct batches](../batch.rs) and [verified windows](../gguf.rs) share
+immutable row preparation and dot schedules. Group siblings inside one
+tile, not tiles inside each projection. Admit only one live activation pack;
+direct projections can also use a transient striped copy. Select reduction
+by the [logical operation](../../ops.rs), never by the tail length.
 
 - [q1](q1/README.md)
 - [q2](q2/README.md)

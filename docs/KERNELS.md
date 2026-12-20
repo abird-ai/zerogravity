@@ -1,7 +1,7 @@
 # Kernels & optimization
 
 [Models & supported checkpoints](MODELS.md) · [Quantization](#quantization) ·
-[Measurements](#measurements) · [Workload comparisons][baseline] ·
+[Cross-backend reuse](#cross-backend-reuse) · [Measurements](#measurements) · [Workload comparisons][baseline] ·
 [Roadmap](../README.md#roadmap)
 
 **[CPU GGUF prefill][cpu-batch].** Projection tiles hold up to 32 prompt
@@ -66,6 +66,30 @@ Linux results: mainly Radeon 8060S (gfx1151), RTX 3060 Laptop, RADV and
 Ryzen 7 5800H. [Vulkan serving][vk] has a 1-in/1-out smoke test,
 not full-model parity. [Ordinary GPU GGUF][serve] uses a 512-token context.
 
+## Cross-backend reuse
+
+The [transfer list](../.agents/plans/cpu-gpu-optimization/BACKEND_PARITY.md#reusable-optimizations-by-backend)
+maps each optimization to its CPU, ROCm/HIP, CUDA and Vulkan implementations
+and remaining ports. Read the tables below for measured scope.
+
+- **Share input work.** Qwen3.5 CPU prefill groups Q/K/V, GDN inputs
+  and gate/up. Cropped queries stay separate from the full K/V rows.
+  Direct and windowed CPU projections retain one compatible pack per
+  immutable tile. HIP packed dots can reuse it across adjacent operations
+  on the same device input. [Codec and width](../crates/zerogravity-core/src/numerics.rs)
+  must match, even when the weight types differ. Never share the matrix’s
+  scales, bias corrections or output checks.
+- **Share the schedule, not the tile size.** CPU Qwen3.5 and Qwen4 use
+  [one logical batch rule](../crates/zerogravity-cpu/src/ops.rs).
+  The [resident row planner](../crates/zerogravity-gpu/src/resident_program/row_schedule.rs)
+  keeps state updates and causal reads together, reuses temporary storage
+  only after the last reader and preserves values for final readout.
+  Packed HIP is its first consumer. CUDA request batching and Vulkan
+  single-row execution do not imply temporal prefill support.
+- **Select per backend.** [GPU projection formats](../crates/zerogravity-gpu/src/quantization.rs)
+  distinguish portable, restricted resident and packed-only dots.
+  A compatible activation alone never enables an unqualified kernel.
+
 ## 1 · Load & embed
 
 | Kernel family / optimization | ROCm | CUDA | Vulkan | CPU |
@@ -97,7 +121,7 @@ not full-model parity. [Ordinary GPU GGUF][serve] uses a 512-token context.
 | [BF16 GEMM][cuda] · WMMA / MMA, vector and warp loads | ● [★][tiles] | ● | — | — |
 | Vendor GEMM · rocBLAS / cuBLAS | ◑ | ○ | — | — |
 | [Fixed-order CPU dots][fixed] · Haswell F32, Zen Q8_0 × F32 | — | — | — | ○† |
-| Grouped QKV, gate/up · share inputs or pack outputs | ◕ | ◑ | — | — |
+| Grouped QKV, gate/up · share inputs or pack outputs | ◕ | ◑ | — | [◑](#cross-backend-reuse) |
 
 ### Quantization
 
@@ -136,7 +160,7 @@ partners. Q4_K_M is a file mix, not a dot type.
 | Activation scales, codes, sums, composite factors | ◑ | ◑ | ◑ | ◑ |
 | [Fused block preparation][pack] · 1/2/4/8 inputs | ◑ | ◑ | — | — |
 | [GGUF · packed activation bytes and Q8_K subgroup sums, up to 16 inputs][matrix] | ◑ | — | — | — |
-| [Packed integer dots + sibling activation reuse][rows] | ◕ | — | — | — |
+| Packed integer dots + sibling activation reuse | [◕][rows] | — | — | [◑](../crates/zerogravity-cpu/src/source/batch.rs) |
 | [Split GGUF][cpu-input] · reuse input packs across tiles and siblings | — | — | — | ◑† |
 | [SIMD packed dots][simd] · no expanded weight cache | — | — | — | ◕ |
 | [AVX2 · Q8 activation packing, signed Q8 dots and K-block scales][cpu-mv] | — | — | — | ◑ |

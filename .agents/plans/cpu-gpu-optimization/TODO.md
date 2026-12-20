@@ -31,6 +31,37 @@ Architecture: [Astra high shared/family/model boundary review](../pipeline-compo
 
 ## Uncommitted
 
+### Cross-backend optimization reuse
+
+[Transfer list by operation and backend](BACKEND_PARITY.md#reusable-optimizations-by-backend) ·
+[kernels and measured scope](../../../docs/KERNELS.md#cross-backend-reuse).
+Keep this in the existing operator owners. No new product routes, backend
+priority change or automatic port from a positive result on another device.
+
+- [x] **L5, shared projection and scheduling contracts.** CPU and GPU
+  use the same activation codec/width rule. Direct Qwen3.5 projections
+  share input packs across compatible siblings like windowed Qwen4;
+  both use the logical GGML batch rather than the physical tail. GPU
+  format facts drive host preparation, staging eligibility and native
+  selection. The resident causal span/arena planner is separate from
+  HIP tile selection. No device arithmetic, dispatch or admission expansion.
+- [ ] **CPU:** measure pack reuse with the other projection work, including
+  Q8_0 at long context. Keep window scratch and per-expert reductions
+  distinct; do not copy the direct striped allocation into a single-pack lease.
+- [ ] **ROCm/HIP:** extend packed prefill beyond the 16 native formats;
+  test panel reuse on direct causal KV and terminal-only crops. Check
+  actual gfx1151 wave32 scratch, ordered recurrence and per-row status.
+- [ ] **CUDA:** start with the staged four GGUF codecs. Separate reusable
+  input codes from matrix composites and status. Bind consecutive prompt
+  rows through the causal planner only with a qualified temporal lowering;
+  no reinterpretation of independent request batches or graph replays.
+- [ ] **Vulkan:** establish real-model serial parity first. Check shader
+  arithmetic, subgroup and binding limits; price retained pipelines. Then
+  try block reuse, output stripes and causal tiling on admitted devices.
+- [ ] Recheck affected hardware with real source, logits/state, cancellation,
+  fault retirement and matched workloads before selecting or crediting gains.
+  Reuse the same lease and completion owners. Keep BF16 tuning parked.
+
 ### Exact algebraic execution
 
 [Design and decision rules](EXACT_EXECUTION.md). Private CPU control only;
@@ -1956,6 +1987,26 @@ build or general model/backend grant. Historical failures keep their source scop
 - [x] No demonstrated cold-catalog contention justified left-right. Its uncommitted candidate was restored and no speedup is accepted. Immutable Arc/borrows stay direct; a delayed status view cannot authorize admission, launch, release, StateRoot publication or fence clearing.
 
 ## Tests and verification
+
+### Cross-backend reuse — L5, 20 Dec
+
+- Same working tree before/after, four physical cores, 128-ID publications,
+  existing engineering IDs. Cached Qwen3.5 0.8B Q4_K_M (2,053), Q8_0
+  (1,024) and mixed Q4_0 0.8B/2B (521 each): byte-identical terminal
+  and first-feedback logits and all 42 domains at both frontiers.
+  Cancelled second slice left the first intact; retry completed. These
+  are correctness checks, not timing or a new llama.cpp comparison.
+- Isolated, locked/offline `cargo test --release --lib` (core, CPU,
+  Qwen3.5 with CPU/cache/source-binding/text): 583 passed, 13 ignored.
+  Four selected `qwen_real_model` release tests passed: chunk transactions,
+  state-only prefill, recorded source/domain coverage and provider atomicity.
+  Strict owner Clippy passed after moving the logical-tail test with its API.
+- GPU **host only**: 13 layout/codec tests and real-source resident preflight
+  on both cached sizes passed, including span ordering, slab fit and live
+  readout. Separate `cargo check` for `hip-source`, `cuda-native`, `vulkan`
+  and combined Clippy with `qualification` passed with existing warnings.
+  Isolated `bash scripts/check.sh --phase source` passed. No physical GPU
+  execution, new performance claim or full workspace gate.
 
 - [ ] Assembled .8B host batch: authenticate immutable114-weight cohort once
   per binding, reuse exact cold allocation analysis/certificates, seal fresh

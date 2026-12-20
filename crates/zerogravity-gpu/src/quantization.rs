@@ -27,38 +27,73 @@ pub(crate) enum BlockScale {
     E8M0,
 }
 
-pub(crate) struct BlockFactors {
-    pub scale: BlockScale,
-    pub with_bias: bool,
+/// Available lowerings, not device permission. A mandatory packed dot has
+/// no staged fallback; an optional one never expands the staged device set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DotPath {
+    Portable,
+    PortableOrPacked,
+    Wave32,
+    Wave32OrPacked,
+    PackedOnly,
 }
 
-impl BlockFactors {
+impl DotPath {
+    pub fn resident_only(self) -> bool {
+        matches!(self, Self::Wave32 | Self::Wave32OrPacked | Self::PackedOnly)
+    }
+
+    #[cfg(any(test, all(feature = "hip-source", target_os = "linux")))]
+    pub fn has_packed(self) -> bool {
+        matches!(
+            self,
+            Self::PortableOrPacked | Self::Wave32OrPacked | Self::PackedOnly
+        )
+    }
+}
+
+pub(crate) struct ProjectionFormat {
+    pub scale: BlockScale,
+    pub with_bias: bool,
+    pub dot: DotPath,
+}
+
+impl ProjectionFormat {
     pub fn new(kind: StoredTensorEncoding) -> Result<Self> {
         use BlockScale::Half;
+        use DotPath::*;
         use QuantScheme::*;
         let StoredTensorEncoding::Quantized(scheme) = kind else {
             return Err(Error::Unsupported(
                 "GPU source encoding not implemented".into(),
             ));
         };
-        let (scale, with_bias) = match scheme {
-            Q1_0 | Q2_0 | Q4_0 | Q5_0 | Q8_0 | Iq4Nl | Iq4Xs | Iq1S | Iq2Xxs | Iq2Xs | Iq2S
-            | Iq3Xxs | Iq3S => (Half(0), false),
-            Q4_1 | Q5_1 | Q4K | Q5K => (Half(0), true),
-            Tq1_0 => (Half(52), false),
-            Tq2_0 => (Half(64), false),
-            Q2K => (Half(80), true),
-            Q3K => (Half(108), false),
-            Q6K => (Half(208), false),
-            Iq1M => (BlockScale::Iq1M, false),
-            MxFp4 => (BlockScale::E8M0, false),
+        let (scale, with_bias, dot) = match scheme {
+            Q4_0 => (Half(0), false, Portable),
+            Q4_1 => (Half(0), true, Portable),
+            Q8_0 => (Half(0), false, PortableOrPacked),
+            Q6K => (Half(208), false, PortableOrPacked),
+            Q1_0 | Q2_0 | Iq4Nl | Iq4Xs => (Half(0), false, Wave32),
+            Q2K => (Half(80), true, Wave32),
+            Q3K => (Half(108), false, Wave32),
+            Q4K | Q5K => (Half(0), true, Wave32OrPacked),
+            Q5_0 | Iq1S | Iq2Xxs | Iq2Xs | Iq2S | Iq3Xxs | Iq3S => (Half(0), false, PackedOnly),
+            Q5_1 => (Half(0), true, PackedOnly),
+            Tq1_0 => (Half(52), false, PackedOnly),
+            Tq2_0 => (Half(64), false, PackedOnly),
+            Iq1M => (BlockScale::Iq1M, false, PackedOnly),
+            MxFp4 => (BlockScale::E8M0, false, PackedOnly),
             NvFp4 => {
                 return Err(Error::Unsupported(
                     "GPU NVFP4 requires external scale binding".into(),
                 ));
             }
         };
-        Ok(Self { scale, with_bias })
+        Ok(Self {
+            scale,
+            with_bias,
+            dot,
+        })
     }
 
     /// Caller supplies a complete, layout-checked source block.
@@ -78,37 +113,6 @@ impl BlockFactors {
             BlockScale::E8M0 => (mx_scale(block[0]), None),
         }
     }
-}
-
-/// No staged fallback: a native packed dot is mandatory before upload.
-pub(crate) fn requires_packed_dot(kind: StoredTensorEncoding) -> bool {
-    use QuantScheme::*;
-    matches!(
-        kind,
-        StoredTensorEncoding::Quantized(
-            Q5_0 | Q5_1
-                | Tq1_0
-                | Tq2_0
-                | Iq1S
-                | Iq1M
-                | Iq2Xxs
-                | Iq2Xs
-                | Iq2S
-                | Iq3Xxs
-                | Iq3S
-                | MxFp4
-        )
-    )
-}
-
-/// Device-prepared resident projections; no standalone or host-prepared route.
-pub(crate) fn resident_only(kind: StoredTensorEncoding) -> bool {
-    use QuantScheme::*;
-    requires_packed_dot(kind)
-        || matches!(
-            kind,
-            StoredTensorEncoding::Quantized(Q1_0 | Q2_0 | Q2K | Q3K | Q4K | Q5K | Iq4Nl | Iq4Xs)
-        )
 }
 
 pub(crate) fn is_gfx1151(client: &cubecl::client::Client) -> bool {

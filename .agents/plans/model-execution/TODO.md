@@ -111,6 +111,11 @@ recurrence and device holds remain in force.
   Share key blocks across causal queries, widen grouped PV and unroll
   both affine K bands. Mean time vs `0d29d0d0`: −0.1% / −1.4% / −23.0%
   at 1,024 / 2,053 / 8,192 IDs in both orders on four cores.
+- [x] [Shared optimization contracts and device follow-ups](../cpu-gpu-optimization/TODO.md#cross-backend-optimization-reuse).
+  Group direct CPU projections over identical input rows; reuse the windowed
+  pack logic. Qwen3.5 and Qwen4 share the prompt reduction boundary.
+  [Cross-backend list](../cpu-gpu-optimization/BACKEND_PARITY.md#reusable-optimizations-by-backend)
+  separates implemented paths from transfers still requiring qualification.
 - [x] [L5 Q4_K_M prefill parity at 8K](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-causal-value-panels--20-dec).
   Share dense GGML value panels across query pairs, split KV groups and
   reuse score storage. Mean 32.90 s vs 34.71 s Haswell-only at 8,192 IDs.

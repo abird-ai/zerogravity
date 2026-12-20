@@ -1267,51 +1267,64 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_
             .collect()
     }
 
-    fn project(
+    fn project_many<const N: usize>(
         &self,
         model: &super::LoadedQwenModel,
         math: &mut HostMath<'_, '_, '_>,
-        role: crate::source::binding::QwenMatrixRole,
+        roles: [crate::source::binding::QwenMatrixRole; N],
         input: &[HostValue],
-    ) -> Result<Self::Values> {
+    ) -> Result<[Self::Values; N]> {
         use crate::source::binding::QwenMatrixRole::{FfnDown, FfnGate, FfnUp};
+        use zerogravity_cpu::source::SourceBatch;
         if model.projection_contract() != ProjectionContract::Source {
             return Err(Error::Unsupported(
                 "batched CPU projection requires direct GGUF".into(),
             ));
         }
-        // GGML gathers before the last FFN, not before attention. Even
-        // a cropped attention projection keeps its logical reduction.
-        let batch = match role {
-            FfnGate(i) | FfnUp(i) | FfnDown(i) if i + 1 == model.layers.len() => {
-                math.batch.single()
-            }
-            _ => math.batch,
-        };
-        let scaled = model.scaled_projection_descriptor(role)?;
-        let gemv = |tensor: &SourceTensor| {
-            !batch.uses_block_dot(tensor.kind) && !batch.uses_matrix_dot(tensor.kind, tensor.rows)
-        };
-        let bare;
-        let tensor = if let Some(projection) = &scaled {
-            if let [x] = input
-                && gemv(projection.weight())
-            {
-                return Ok(vec![math.project_gguf_scaled(projection.clone(), x)?]);
-            }
-            projection.weight()
-        } else {
-            bare = model.matrix_descriptor(role)?;
-            if let [x] = input
-                && gemv(&bare)
-            {
-                return Ok(vec![math.project(bare, x)?]);
-            }
-            math.tensor(&bare)?;
-            &bare
-        };
-        let rows = tensor.rows;
-        let mut output = Vec::with_capacity(input.len());
+        enum Weight {
+            Bare(String),
+            Scaled(GgufScaledProjection),
+        }
+        let mut outputs = roles.map(|_| Vec::with_capacity(input.len()));
+        let mut bindings = [const { None }; N];
+        for ((binding, out), role) in bindings.iter_mut().zip(&mut outputs).zip(roles) {
+            // GGML gathers before the last FFN, not before attention. Even
+            // a cropped attention projection keeps its logical reduction.
+            let batch = match role {
+                FfnGate(i) | FfnUp(i) | FfnDown(i) if i + 1 == model.layers.len() => {
+                    math.batch.single()
+                }
+                _ => math.batch,
+            };
+            let gemv = |tensor: &SourceTensor| {
+                !batch.uses_block_dot(tensor.kind)
+                    && !batch.uses_matrix_dot(tensor.kind, tensor.rows)
+            };
+            let (rows, weight) =
+                if let Some(projection) = model.scaled_projection_descriptor(role)? {
+                    if let [x] = input
+                        && gemv(projection.weight())
+                    {
+                        out.push(math.project_gguf_scaled(projection, x)?);
+                        continue;
+                    }
+                    (projection.weight().rows, Weight::Scaled(projection))
+                } else {
+                    let tensor = model.matrix_descriptor(role)?;
+                    if let [x] = input
+                        && gemv(&tensor)
+                    {
+                        out.push(math.project(tensor, x)?);
+                        continue;
+                    }
+                    math.tensor(&tensor)?;
+                    (tensor.rows, Weight::Bare(tensor.name))
+                };
+            *binding = Some((batch, rows, weight));
+        }
+        if bindings.iter().all(Option::is_none) {
+            return Ok(outputs);
+        }
         for tile in input.chunks(self.projection_rows) {
             QwenDenseCpu::check_cancelled(self.cancelled)?;
             let inputs = tile
@@ -1321,17 +1334,22 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_
                     x.as_slice()
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let slab = HostValue::new(match &scaled {
-                Some(projection) => {
-                    batch.matmul_gguf_scaled(&model.weights, projection, &inputs)?
+            let mut source = SourceBatch::new(&model.weights, &inputs);
+            for (binding, out) in bindings.iter().zip(&mut outputs) {
+                let Some((batch, rows, weight)) = binding else {
+                    continue;
+                };
+                QwenDenseCpu::check_cancelled(self.cancelled)?;
+                let slab = HostValue::new(match weight {
+                    Weight::Scaled(projection) => source.project_scaled(*batch, projection)?,
+                    Weight::Bare(name) => source.project(*batch, name)?,
+                });
+                for r in 0..tile.len() {
+                    out.push(math.view(&slab, TensorView::vector(r * rows, *rows))?);
                 }
-                None => batch.matmul_with_source(&model.weights, &tensor.name, &inputs)?,
-            });
-            for r in 0..tile.len() {
-                output.push(math.view(&slab, TensorView::vector(r * rows, rows))?);
             }
         }
-        Ok(output)
+        Ok(outputs)
     }
 
     fn gdn(

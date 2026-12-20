@@ -6,6 +6,7 @@ use super::{
 };
 use crate::ops::GgmlBatch;
 use rayon::prelude::*;
+use zerogravity_core::numerics::ActivationRow;
 
 const MAX_ROWS: usize = 32;
 
@@ -82,13 +83,7 @@ impl GgmlBatch {
         name: &str,
         inputs: &[&[f32]],
     ) -> Result<Vec<f32>> {
-        let first = inputs
-            .first()
-            .ok_or_else(|| Error::Malformed("empty projection batch".into()))?;
-        let cpu = SourceCpu::new(source);
-        let scale = cpu.gguf_projection_scale(name);
-        let matrix = cpu.projection(name, first, scale.is_some())?;
-        self.matmul_region(matrix, scale, inputs)
+        SourceBatch::new(source, inputs).project(self, name)
     }
 
     pub fn matmul_gguf_scaled(
@@ -97,61 +92,103 @@ impl GgmlBatch {
         projection: &zerogravity_core::accelerator::program::GgufScaledProjection,
         inputs: &[&[f32]],
     ) -> Result<Vec<f32>> {
-        let first = inputs
-            .first()
-            .ok_or_else(|| Error::Malformed("empty projection batch".into()))?;
-        let (matrix, scale) = scaled_projection_region(source, projection, first)?;
-        self.matmul_region(matrix, Some(scale), inputs)
+        SourceBatch::new(source, inputs).project_scaled(self, projection)
+    }
+}
+
+/// One immutable tile for sibling projections over a direct source. Only the
+/// activation pack can survive a call. Scale, reduction and output are per
+/// matrix; the caller admits the live results and one temporary striped copy.
+pub struct SourceBatch<'a> {
+    source: &'a SourceWeights,
+    tile: BatchInputs<'a>,
+}
+
+impl<'a> SourceBatch<'a> {
+    pub fn new(source: &'a SourceWeights, inputs: &'a [&'a [f32]]) -> Self {
+        Self {
+            source,
+            tile: BatchInputs::new(inputs),
+        }
     }
 
-    fn matmul_region(
-        self,
-        matrix: MatVecRegion<'_>,
-        scale: Option<&[[u8; 4]]>,
-        inputs: &[&[f32]],
+    pub fn project(&mut self, batch: GgmlBatch, name: &str) -> Result<Vec<f32>> {
+        let cpu = SourceCpu::new(self.source);
+        let scale = cpu.gguf_projection_scale(name);
+        let matrix = cpu.projection(name, self.tile.first()?, scale.is_some())?;
+        self.tile.matmul_region(batch, matrix, scale)
+    }
+
+    pub fn project_scaled(
+        &mut self,
+        batch: GgmlBatch,
+        projection: &zerogravity_core::accelerator::program::GgufScaledProjection,
     ) -> Result<Vec<f32>> {
-        let encoding =
-            activation_encoding(matrix.kind, ProjectionContract::Source, scale.is_some())?;
-        let mut packs = None;
-        let batch =
-            PackedBatch::prepare(inputs, encoding, matrix.columns, matrix.rows, &mut packs)?;
-        let mut output = vec![0.; matrix.rows * inputs.len()];
-        let reduction = self.projection(matrix.kind, matrix.rows, false);
-        // Direct dense scratch holds the activation pack and one striped copy.
-        batch.project_into::<true>(matrix, scale, &mut output, reduction)?;
-        Ok(output)
+        let (matrix, scale) =
+            scaled_projection_region(self.source, projection, self.tile.first()?)?;
+        self.tile.matmul_region(batch, matrix, Some(scale))
     }
 }
 
 pub(super) fn compatible<T>(
-    slot: &mut Option<(ActivationEncoding, T)>,
-    encoding: ActivationEncoding,
+    slot: &mut Option<(ActivationRow, T)>,
+    row: ActivationRow,
     prepare: impl FnOnce() -> Result<T>,
 ) -> Result<&T> {
     // Release before allocating a different codec, even on error.
-    if slot.as_ref().is_some_and(|(have, _)| *have != encoding) {
+    if slot.as_ref().is_some_and(|(have, _)| *have != row) {
         *slot = None;
     }
     match slot {
         Some((_, pack)) => Ok(pack),
-        None => Ok(&slot.insert((encoding, prepare()?)).1),
+        None => Ok(&slot.insert((row, prepare()?)).1),
     }
 }
 
-pub(super) struct PackedBatch<'a> {
+// Keep the slot inseparable from the immutable inputs on both direct and
+// windowed paths. Equal codecs on a different tile never imply reuse.
+pub(super) struct BatchInputs<'a> {
     inputs: &'a [&'a [f32]],
-    packs: &'a [QuantizedActivation],
-    stride: usize,
+    packs: Option<(ActivationRow, Vec<QuantizedActivation>)>,
 }
 
-impl<'a> PackedBatch<'a> {
+impl<'a> BatchInputs<'a> {
+    pub(super) fn new(inputs: &'a [&'a [f32]]) -> Self {
+        Self {
+            inputs,
+            packs: None,
+        }
+    }
+
+    fn first(&self) -> Result<&'a [f32]> {
+        self.inputs
+            .first()
+            .copied()
+            .ok_or_else(|| Error::Malformed("empty projection batch".into()))
+    }
+
+    fn matmul_region(
+        &mut self,
+        batch: GgmlBatch,
+        matrix: MatVecRegion<'_>,
+        scale: Option<&[[u8; 4]]>,
+    ) -> Result<Vec<f32>> {
+        let encoding =
+            activation_encoding(matrix.kind, ProjectionContract::Source, scale.is_some())?;
+        let packed = self.prepare(encoding, matrix.columns, matrix.rows)?;
+        let mut output = vec![0.; matrix.rows * packed.inputs.len()];
+        let reduction = batch.projection(matrix.kind, matrix.rows, false);
+        packed.project_into::<true>(matrix, scale, &mut output, reduction)?;
+        Ok(output)
+    }
+
     pub(super) fn prepare(
-        inputs: &'a [&'a [f32]],
+        &mut self,
         encoding: ActivationEncoding,
         columns: usize,
         rows: usize,
-        cache: &'a mut Option<(ActivationEncoding, Vec<QuantizedActivation>)>,
-    ) -> Result<Self> {
+    ) -> Result<PackedBatch<'_>> {
+        let inputs = self.inputs;
         if inputs.is_empty() || rows == 0 || columns == 0 {
             return Err(Error::Malformed("GGUF projection batch geometry".into()));
         }
@@ -161,19 +198,27 @@ impl<'a> PackedBatch<'a> {
         if inputs.iter().any(|x| x.len() != columns) {
             return Err(Error::Malformed("GGUF projection batch width".into()));
         }
-        let packs = compatible(cache, encoding, || {
+        let packs = compatible(&mut self.packs, encoding.row(columns)?, || {
             inputs
                 .iter()
                 .map(|input| QuantizedActivation::prepare(encoding, input))
                 .collect::<Result<_>>()
         })?;
-        Ok(Self {
+        Ok(PackedBatch {
             inputs,
             packs,
             stride: rows,
         })
     }
+}
 
+pub(super) struct PackedBatch<'a> {
+    pub(super) inputs: &'a [&'a [f32]],
+    packs: &'a [QuantizedActivation],
+    stride: usize,
+}
+
+impl PackedBatch<'_> {
     // The caller offsets the destination by the first row in this weight window.
     // Only the legacy Q4_0 reference depends on the physical window.
     pub(super) fn project_into<const STRIPED: bool>(

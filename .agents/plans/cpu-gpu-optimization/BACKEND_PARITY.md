@@ -1,10 +1,89 @@
-# Vulkan / CUDA / HIP parity
+# CPU / ROCm (HIP) / CUDA / Vulkan optimization reuse
 
 Owner directive,23Oct: Vulkan reaches CUDA parity; AMD uses ROCm/HIP.
 Live source/tests/results outrank this implementation map. No backend parity
 or new model qualification is established by this document.
 
-24Oct current: approved Qwen/Gemma HF sources and original references are now
+## Reusable optimizations by backend
+
+Read alongside the [kernel and measurement inventory](../../../docs/KERNELS.md)
+and [format matrix](../pipeline-composition/FORMATS.md). The inventory owns
+the evidence level. This list tracks **what to share and where it stops**.
+Named implementations apply only to their own source, profile and shape.
+**†** diagnostic or dormant; **→** next transfer, not enabled; **—** no
+corresponding implementation identified. “Staged” means the shared CubeCL
+path, not native execution or proof of full-model parity.
+
+### Inputs, projections and arithmetic
+
+| Reuse unit | CPU | ROCm / HIP | CUDA | Vulkan |
+|---|---|---|---|---|
+| Authenticated backing, tied head, bounded gathers | Direct and split windows; grouped PLE reads† | Resident aliases, BF16 staging† | Resident aliases, streamed BF16 | Staged backing; → qualify binding-sized windows |
+| Pack once per immutable input | Direct + windowed siblings; one live pack | Adjacent packed SSA siblings | Fused blocks per projection; → sibling reuse | Staged blocks; → reuse codes before composites |
+| Share weight loads across positions | 16/8/4-row AVX2 stripes; 4/2-row float, exact tails | 16/8 positions, four columns per packed dot | Independent requests only for GGUF; → prompt tile | → subgroup-appropriate stripes after serial parity |
+| Signed codes, sums, minima, high bits, IQ grids, ternary, FP4 | 24 unscaled GGML types, portable + selected SIMD | 16 native packed, eight single-row; → widen remaining types | Staged Q4_0/1, Q8_0, Q6_K; → native mixed K | Same staged four; → integer dots with actual subgroup limits |
+| External scales and dynamic FP8 | Dense/routed post-dot scales; separate W8A8† | → bind scale pair before dispatch | → same | → same |
+| Group projections without changing role order | QKV, full K/V with cropped Q, GDN, gate/up; routed pairs† | Packed inputs, grouped BF16 outputs | Segmented/grouped BF16 projections | → share input, not matrix factors |
+| BF16 matrix transport and fragments | Ordered widening/casts† | WMMA, full-width tiles, rocBLAS | MMA, warp fragment reuse, K staging, cuBLAS | Transport/row candidates†; → full-K output tiling |
+| Norm, residual, activation and finite-check fusion | Parallel rows, vector SiLU, grouped RMS | Producer checks, fused RMS/pack, compact gate | Packed BF16 inputs, compact FFN, staged checks | Staged checks; → fuse only with equivalent diagnostics |
+
+### Prompt, state and readout
+
+| Reuse unit | CPU | ROCm / HIP | CUDA | Vulkan |
+|---|---|---|---|---|
+| Separate logical reduction from physical tile and publication | Shared GGML microbatch; bounded layer span and projection slab | ReferenceV1 causal spans, serial tails | BF16 ordered/ragged prefill; → GGUF causal spans | Serial GGUF; → causal spans |
+| Skip dead outputs, never state | Last-layer KV-only prefix, requested query and final FFN/head | State prefix, terminal readout | State prefix and optional readout | Staged prefix; → verify final-row crop |
+| Position tables and rotary pairs | Shared phases, partial rotation | Shared tables, direct partial RoPE | Batched positions, tables | Staged RoPE |
+| Compact or paged KV, no dense rebuild | Immutable slabs, validation on retention | Direct QK/PV, private append, paged reads | Paged reads; optional attention providers | Staged; → exact-page readers |
+| Group heads, then neighboring causal queries | Shared key blocks and value panels | Grouped heads; → adjacent-query panels | Grouped heads; → adjacent-query panels | → grouped heads first |
+| Ordered scores, mask, softmax and PV | In-place scores, 8/32-lane reductions | Ordered exp/sum, padded PV | Staged GGUF; distinct BF16 kernels | Staged; → verify FP64 and mask/padding behavior |
+| Sparse selection, sliding and shared KV | QSA, absolute mask lanes, cutoff ties† | Sliding primitives†; → QSA | Sliding primitives†; → QSA | Sliding primitives†; → QSA |
+| Conv history, coefficients, recurrent update and gate | Parallel Conv4, sequential per-head recurrence | Register columns, fused checks; BF16 chunk solve | Packed/segmented GDN, private-lane schedules | Staged; → fused columns with ordered decay |
+| Expert grouping, scale indexing, early row retirement | Cross-tile dispatch and rank-order combine† | → grouped resident hits and bounded misses | → grouped projection with lane-local rank | → bounded gathers and scatter |
+| Vocabulary projection, greedy tie and feedback | Full logits; retained output tiles† | Batched independent winners | Batched winners, token feedback | Staged winner; → verify feedback |
+
+### Lifetime and submission
+
+| Reuse unit | CPU | ROCm / HIP | CUDA | Vulkan |
+|---|---|---|---|---|
+| Cold bindings, layout, aliases, live-interval reuse | Borrowed views, bounded scratch | Resident bindings, prompt slab coloring, static source hashes | Prepared images/functions, bindings, views | Staged bindings; → price retained pipelines and range limits |
+| Private updates and state transport | Tentative frontier, rollback, independent sessions | Private banks, grouped copies, paged append | Independent lane state, gather/scatter, control uploads | Staged copies; → grouped transport |
+| Prefix retention and tiering | Session snapshots; not a GPU prefix cache | Shared pages, private tails, RAM/SSD spill/promotion | Prefix reuse; → qualify tiers | → shared pages after state parity |
+| Coalesce compatible work | Rayon rows/heads, per-expert counts | Chunk prefill and decode cohorts | Compatible cohorts, GGUF graph replay | → batch only after single-request qualification |
+| Admission, cancellation, completion | Host budget, poll between tiles, discard proposal | Physical queue, leases, completion/quarantine | Same; graph pins, replay identity | Same physical budget as HIP on one PCI GPU; retain through fence |
+
+### Composition rules
+
+- **Model → operation.** Bind authenticated roles, axes, scales, state
+  effects and requested outputs once. Never key a reusable optimization on
+  a model name, a file mix such as Q4_K_M or a particular benchmark case.
+- **Operation → numerical contract.** [ActivationRow](../../../crates/zerogravity-core/src/numerics.rs)
+  describes codec and width, not data identity. [CPU tiles](../../../crates/zerogravity-cpu/src/source/batch.rs)
+  borrow the same rows; [resident bindings](../../../crates/zerogravity-gpu/src/resident_program.rs)
+  also require the same SSA operands, compatible producer and live scratch.
+  Keep scales, composites, finite/status outputs and reductions per matrix.
+  Distinguish GGML logical groups, ReferenceV1 and BF16 chunk arithmetic.
+- **Schedule → lowerer.** [RowSchedule](../../../crates/zerogravity-gpu/src/resident_program/row_schedule.rs)
+  separates independent work from position-ordered spans, rejects split
+  append/read dependencies, pins readout and accounts live F32 slabs.
+  Only [packed HIP](../../../crates/zerogravity-gpu/src/resident_program/packed_prefill.rs)
+  binds it today. Keep device capabilities, tile sizes, fallback and scratch
+  fit in the lowerer. A CUDA request cohort is not a temporal prompt.
+- **Lowerer → physical owner.** [ProjectionFormat](../../../crates/zerogravity-gpu/src/quantization.rs)
+  separates staged, resident and mandatory packed implementations. A known
+  codec, a successful build or a shared PCI identity grants no execution.
+  Recheck ISA/subgroup, compiler/image/ABI, shader indexing, ranges, memory
+  and actual completion. Never retag a wave32 layout as a warp or subgroup.
+- **Acceptance.** Reuse upstream GGML/llama.cpp or vLLM work when compatible.
+  Check exact outputs, every changed state domain, cancellation/retry and
+  physical fault retirement before matched timing. Select by measured regime;
+  keep correct reusable primitives dormant when a selector loses. Record new
+  transfers here and evidence with the [owning tasks](TODO.md#cross-backend-optimization-reuse),
+  not in a runtime feature checklist.
+
+## Earlier implementation map — October
+
+24Oct: approved Qwen/Gemma HF sources and original references are now
 imported on x2. Source20's actual shared HIP full64/full35 lifecycle unit passes;
 natural Qwen comparison and learned Gemma PLE-hit coverage advance separately.
 The earlier inventory/cache and whole-model blockers below retain their dates.
@@ -14,7 +93,7 @@ preparation/retirement, full-K output-row tiling and effective binding limits.
 Pi implements in a MAIN-readonly isolated candidate; no new Vulkan model or
 performance qualification yet, and no heavy local build during quiet timing.
 
-## Shared components and remaining implementations
+### Shared components and remaining implementations
 
 | Component | Current shared scope | Remaining backend work |
 |---|---|---|

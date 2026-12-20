@@ -3,7 +3,7 @@
 //! once per SourceIdentity cache miss. Later token preparation touches only
 //! live activation plus retained small metadata, never walks/copied weights.
 //! Numeric order is source-compatible with P07-A/B.
-use crate::quantization::BlockFactors;
+use crate::quantization::ProjectionFormat;
 use std::sync::Arc;
 use zerogravity_artifacts::codecs::{f16_to_f32, f32_to_f16_rne};
 use zerogravity_core::Error;
@@ -55,7 +55,7 @@ impl StaticSource {
             StoredTensorEncoding::Quantized(_)
             | StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::F32) => {
                 if matches!(region.kind, StoredTensorEncoding::Quantized(_)) {
-                    BlockFactors::new(region.kind)?;
+                    ProjectionFormat::new(region.kind)?;
                 }
                 let block = (region.kind.block().0 as usize).max(32);
                 if !region.columns.is_multiple_of(block) {
@@ -94,7 +94,7 @@ impl StaticSource {
             }
             gpu.extend_from_slice(region.packed_weights);
         } else {
-            let factors = BlockFactors::new(region.kind)?;
+            let factors = ProjectionFormat::new(region.kind)?;
             scales.reserve_exact(count);
             if factors.with_bias {
                 biases.reserve_exact(count);
@@ -185,7 +185,9 @@ impl StaticSource {
     }
 
     pub fn dynamic(&self, activation: &[f32]) -> Result<DynamicStep> {
-        if crate::quantization::resident_only(self.kind) {
+        if matches!(self.kind, StoredTensorEncoding::Quantized(_))
+            && ProjectionFormat::new(self.kind)?.dot.resident_only()
+        {
             return Err(Error::Unsupported(
                 "packed projection requires resident device preparation".into(),
             ));
@@ -544,7 +546,11 @@ mod layout_tests {
                 assert_eq!(bytes, packed);
             }
             assert_eq!(descriptor.gpu_bytes, bytes.len());
-            if crate::quantization::resident_only(kind) {
+            if crate::quantization::ProjectionFormat::new(kind)
+                .unwrap()
+                .dot
+                .resident_only()
+            {
                 assert_eq!(
                     descriptor.biases(),
                     if has_min { &[0.25, 0.25][..] } else { &[] }

@@ -63,7 +63,7 @@ async fn compare(
     let mut w = (0..l.weight_count * stride as usize)
         .map(|i| (i * 197 + i / 7) as u8)
         .collect::<Vec<_>>();
-    let factors = crate::quantization::BlockFactors::new(kind)?;
+    let factors = crate::quantization::ProjectionFormat::new(kind)?;
     for (i, block) in w.chunks_exact_mut(stride as usize).enumerate() {
         use crate::quantization::BlockScale;
         let scale = if i % 2 == 0 { 0xb300 } else { 0x3b00 } | i as u16;

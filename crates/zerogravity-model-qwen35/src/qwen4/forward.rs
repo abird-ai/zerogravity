@@ -248,15 +248,10 @@ impl<'m> TextSession<'m> {
         let c = model.config();
         let mut remaining = tokens.len();
         let hidden = loop {
-            let logical = if self.ggml {
-                remaining.min(gather)
+            let (batch, logical) = if self.ggml {
+                GgmlBatch::prompt_at(tokens.len() - remaining, tokens.len())?
             } else {
-                tiles.projection
-            };
-            let batch = if self.ggml {
-                GgmlBatch::for_rows(logical)
-            } else {
-                GgmlBatch::Reference
+                (GgmlBatch::Reference, tiles.projection)
             };
             let (count, last) = residuals.step_rows(
                 logical,

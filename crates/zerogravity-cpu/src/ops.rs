@@ -41,6 +41,17 @@ impl GgmlBatch {
     /// Default logical extent used by llama.cpp, not a worker tile size.
     pub const MICROBATCH_ROWS: usize = 512;
 
+    /// Reduction and remaining rows of the logical prompt microbatch.
+    /// Starting a new scheduler slice or physical tile must not reset either.
+    pub fn prompt_at(offset: usize, total: usize) -> Result<(Self, usize)> {
+        if offset >= total {
+            return Err(Error::Malformed("GGML prompt offset outside input".into()));
+        }
+        let within = offset % Self::MICROBATCH_ROWS;
+        let rows = (total - (offset - within)).min(Self::MICROBATCH_ROWS);
+        Ok((Self::for_rows(rows), rows - within))
+    }
+
     pub fn is_vector(self) -> bool {
         matches!(self, Self::Reference | Self::Vector)
     }
@@ -218,6 +229,18 @@ pub fn attention_one(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ggml_batch_uses_the_logical_microbatch_even_on_a_single_row_tail() {
+        use GgmlBatch::{Matrix, Tiled, Vector};
+        assert_eq!(GgmlBatch::prompt_at(32, 33).unwrap(), (Tiled, 1));
+        assert_eq!(GgmlBatch::prompt_at(511, 513).unwrap(), (Tiled, 1));
+        assert_eq!(GgmlBatch::prompt_at(512, 513).unwrap(), (Vector, 1));
+        assert_eq!(GgmlBatch::prompt_at(513, 514).unwrap(), (Matrix, 1));
+        assert_eq!(GgmlBatch::prompt_at(512, 519).unwrap(), (Matrix, 7));
+        assert_eq!(GgmlBatch::prompt_at(512, 520).unwrap(), (Tiled, 8));
+        assert!(GgmlBatch::prompt_at(520, 520).is_err());
+    }
 
     #[test]
     fn matvec_and_norm() {

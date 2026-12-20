@@ -39,11 +39,8 @@ impl Dot {
         let StoredTensorEncoding::Quantized(scheme) = kind else {
             return None;
         };
-        use QuantScheme::*;
-        (super::gfx1151_wave32(client, THREADS)
-            && (crate::quantization::requires_packed_dot(kind)
-                || matches!(scheme, Q8_0 | Q4K | Q5K | Q6K)))
-        .then_some(Self(scheme))
+        let format = crate::quantization::ProjectionFormat::new(kind).ok()?;
+        (format.dot.has_packed() && super::gfx1151_wave32(client, THREADS)).then_some(Self(scheme))
     }
 
     fn table(self) -> &'static [i8] {

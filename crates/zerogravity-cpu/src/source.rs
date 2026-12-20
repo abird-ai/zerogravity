@@ -1,7 +1,7 @@
 //! CPU access and operations over an immutable source owner.
 
 mod batch;
-pub use batch::{matmul_with_source, projection_batch_rows};
+pub use batch::{SourceBatch, matmul_with_source, projection_batch_rows};
 pub mod fp8;
 #[cfg(all(
     feature = "cache",

@@ -18,6 +18,13 @@ BF16 has a separate [precision home](../precision/bf16/README.md).
 
 Shared owners:
 
+- [Source factors and available dot paths](../quantization.rs): portable,
+  resident wave32, optional or mandatory packed. Check the actual client,
+  subgroup and launch limits separately. No staged fallback for packed-only.
+- [Activation row](../../../zerogravity-core/src/numerics.rs): codec and
+  columns, distinct from weight blocks. Only reuse on the same live input;
+  [resident bindings](../resident_program.rs) also require adjacent packed
+  operations without a scratch overwrite.
 - [Projection host preparation and physical readback](projection.rs)
 - [Dynamic activation coding](activation.rs) and [fused preparation](activation_fused.rs)
 - [Explicit batch layouts and kernels](batch_projection.rs)

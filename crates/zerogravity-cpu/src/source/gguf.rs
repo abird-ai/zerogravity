@@ -1,8 +1,8 @@
 //! Source-bound GGUF projections over authenticated windows.
 use super::{
-    ActivationEncoding, Error, MAX_MATRIX_ROWS, MatVecRegion, ProjectionContract,
-    QuantizedActivation, Result, activation_encoding,
-    batch::{PackedBatch, compatible},
+    Error, MAX_MATRIX_ROWS, MatVecRegion, ProjectionContract, QuantizedActivation, Result,
+    activation_encoding,
+    batch::{BatchInputs, compatible},
     checked_row_bytes, project_into, source_reference_projection,
 };
 use crate::ops::GgmlBatch;
@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use zerogravity_artifacts::source_weights::{
     TensorWindow, VerifiedMatrix, VerifiedProjection, VerifiedTensorSource,
 };
+use zerogravity_core::numerics::ActivationRow;
 
 /// Immutable rows for sibling projections, including expert planes. Reuse
 /// compatible packs, never weight windows or scales. The caller admits the
@@ -24,13 +25,9 @@ enum InputRows<'a> {
     One(
         &'a [f32],
         GgmlBatch,
-        Option<(ActivationEncoding, QuantizedActivation)>,
+        Option<(ActivationRow, QuantizedActivation)>,
     ),
-    Many(
-        &'a [&'a [f32]],
-        GgmlBatch,
-        Option<(ActivationEncoding, Vec<QuantizedActivation>)>,
-    ),
+    Many(BatchInputs<'a>, GgmlBatch),
 }
 
 impl<'a> GgufInput<'a> {
@@ -68,7 +65,7 @@ impl<'a> GgufInput<'a> {
             cancelled,
             rows: match inputs {
                 [input] if reduction == GgmlBatch::Vector => InputRows::One(input, reduction, None),
-                _ => InputRows::Many(inputs, reduction, None),
+                _ => InputRows::Many(BatchInputs::new(inputs), reduction),
             },
         }
     }
@@ -91,7 +88,7 @@ impl<'a> GgufInput<'a> {
                 if width != input.len() {
                     return Err(Error::Malformed("GGUF projection geometry".into()));
                 }
-                let activation = compatible(slot, encoding, || {
+                let activation = compatible(slot, encoding.row(width)?, || {
                     QuantizedActivation::prepare(encoding, input)
                 })?;
                 let mut result = vec![0.; count];
@@ -114,10 +111,11 @@ impl<'a> GgufInput<'a> {
                 )?;
                 Ok(result)
             }
-            InputRows::Many(inputs, reduction, slot) => {
+            InputRows::Many(tile, reduction) => {
                 let routed = projection.tensor().shape.len() == 3;
                 let reduction = reduction.projection(kind, count, routed);
-                let batch = PackedBatch::prepare(inputs, encoding, width, count, slot)?;
+                let batch = tile.prepare(encoding, width, count)?;
+                let inputs = batch.inputs;
                 let mut result = vec![0.; inputs.len() * count];
                 visit_windows(
                     source,

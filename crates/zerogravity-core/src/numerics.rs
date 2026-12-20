@@ -175,7 +175,57 @@ pub enum ActivationEncoding {
     GgmlQ8K,
 }
 
+/// Numerical compatibility of one activation row. Reuse also requires the
+/// same immutable input rows and live, compatible backend storage. Weight
+/// scales, output extent and reduction are not part of an activation pack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActivationRow {
+    encoding: ActivationEncoding,
+    columns: usize,
+}
+
+impl ActivationEncoding {
+    /// Activation groups need not match the source weight block width.
+    pub const fn block_width(self) -> usize {
+        match self {
+            Self::Scalar(_) => 1,
+            Self::GgmlQ8_0 | Self::GgmlQ8_1 => 32,
+            Self::GgmlQ8K => 256,
+        }
+    }
+
+    pub fn row(self, columns: usize) -> Result<ActivationRow> {
+        if columns == 0 || !columns.is_multiple_of(self.block_width()) {
+            return Err(Error::Malformed(
+                "invalid projection activation width".into(),
+            ));
+        }
+        Ok(ActivationRow {
+            encoding: self,
+            columns,
+        })
+    }
+}
+
+impl ActivationRow {
+    pub const fn encoding(self) -> ActivationEncoding {
+        self.encoding
+    }
+
+    pub const fn blocks(self) -> usize {
+        self.columns / self.encoding.block_width()
+    }
+}
+
 impl ProjectionContract {
+    pub fn activation_row(
+        self,
+        weights: StoredTensorEncoding,
+        columns: usize,
+    ) -> Result<ActivationRow> {
+        self.activation(weights)?.row(columns)
+    }
+
     /// Source pairing only. Shape, source ownership, backend and implementation
     /// checks remain mandatory; a known pairing does not grant kernel support.
     pub fn activation(self, weights: StoredTensorEncoding) -> Result<ActivationEncoding> {

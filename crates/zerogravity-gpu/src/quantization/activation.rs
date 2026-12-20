@@ -53,20 +53,13 @@ pub(crate) struct ActivationLayout {
 
 impl ActivationLayout {
     pub fn new(kind: StoredTensorEncoding, columns: usize, rows: usize) -> Result<Self> {
-        let factors = super::BlockFactors::new(kind)?;
-        let signed_scale = match ProjectionContract::Source.activation(kind)? {
-            ActivationEncoding::GgmlQ8_0 | ActivationEncoding::GgmlQ8_1 => false,
-            ActivationEncoding::GgmlQ8K => true,
-            ActivationEncoding::Scalar(_) => {
-                unreachable!("quantized source implementation checked")
-            }
-        };
-        let with_bias = factors.with_bias;
-        let block_width = if signed_scale { 256 } else { 32 };
+        let format = super::ProjectionFormat::new(kind)?;
+        let row = ProjectionContract::Source.activation_row(kind, columns)?;
+        let signed_scale = row.encoding() == ActivationEncoding::GgmlQ8K;
+        let with_bias = format.with_bias;
+        let block_width = row.encoding().block_width();
         let weight_width = kind.block().0 as usize;
         if rows == 0
-            || columns == 0
-            || !columns.is_multiple_of(block_width)
             || !columns.is_multiple_of(weight_width)
             || u32::try_from(rows).is_err()
             || u32::try_from(columns).is_err()
@@ -75,7 +68,7 @@ impl ActivationLayout {
                 "device activation preparation geometry invalid".into(),
             ));
         }
-        let blocks = columns / block_width;
+        let blocks = row.blocks();
         let weight_count = rows
             .checked_mul(columns / weight_width)
             .ok_or_else(|| Error::Limit("device weight count overflow".into()))?;
@@ -86,7 +79,7 @@ impl ActivationLayout {
                 StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Iq4Nl)
             );
         // K and direct kernels index packed bytes, not just block IDs.
-        let stride = if signed_scale || direct || super::requires_packed_dot(kind) {
+        let stride = if signed_scale || direct || format.dot == super::DotPath::PackedOnly {
             kind.block().1 as usize
         } else {
             1
@@ -615,6 +608,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn activation_compatibility_is_not_a_dot_or_device_permit() {
+        use crate::quantization::{DotPath, ProjectionFormat};
+        use QuantScheme::*;
+        use StoredTensorEncoding::Quantized;
+        let row = |scheme, columns| {
+            ProjectionContract::Source
+                .activation_row(Quantized(scheme), columns)
+                .unwrap()
+        };
+        let path = |scheme| ProjectionFormat::new(Quantized(scheme)).unwrap().dot;
+        assert_eq!(row(Q4_0, 256), row(Q1_0, 256));
+        assert_eq!(row(Q1_0, 256).blocks(), 8);
+        assert_ne!(row(Q4_0, 256), row(Q4_1, 256));
+        assert_eq!(row(Q4K, 256), row(Q6K, 256));
+        assert_ne!(row(Q4K, 256), row(Q4K, 512));
+        assert!(!path(Q4_0).has_packed());
+        assert!(path(Q1_0).resident_only() && !path(Q1_0).has_packed());
+        assert!(path(Q6K).has_packed() && !path(Q6K).resident_only());
+        assert!(path(Q4K).has_packed() && path(Q4K).resident_only());
+        assert_eq!(path(Q5_0), DotPath::PackedOnly);
+        assert!(path(Q5_0).has_packed() && path(Q5_0).resident_only());
+        assert!(ProjectionFormat::new(Quantized(NvFp4)).is_err());
     }
 
     #[test]
