@@ -34,9 +34,12 @@ whole layer span in order, without stopping at projection boundaries.
 [Dense GGML attention][cpu-direct-qk] splits work by KV head and key
 range. Each worker shares [16-key blocks][cpu-extended] across
 queries and writes only each reader’s causal prefix, directly in head
-order. [Softmax][cpu-causal] reuses the dots for scores and probabilities.
-Adjacent queries and sibling heads share [64-token value panels][cpu-panels].
-Independent KV groups run in parallel without changing each lane’s FMA order.
+order. With at least eight pairs of 256-wide query heads, the AVX2
+kernel gathers the current key head into an [aligned block][cpu-locality].
+[Softmax][cpu-causal] reuses the dots for scores and probabilities.
+One task normalizes adjacent queries and dispatches their shared
+[64-token value panels][cpu-panels] without waiting for other pairs.
+KV groups can still split across workers. Each lane keeps its FMA order.
 Selection depends on geometry, scratch and arithmetic, not weight encoding.
 Qwen3.5 and Qwen4 both validate immutable KV rows on append. Qwen4’s
 indexer selects rows; the model keeps absolute mask lanes for GGML.
@@ -382,6 +385,7 @@ large prefill gaps against llama.cpp HIP on quantized Qwen3.5.
 | [CUDA BF16][warploads] · 0.8B, 1,022+3 | 300.55 → 296.53 ms | Time to first token, warp loads |
 | [CPU UD-Q4_K_XL][dispatch-q4] · Qwen4-35B-A3B, 2,083 inputs | 446.1–448.4 → 263.8–264.6 s | Cross-tile expert dispatch, session setup to first readout. Full-request time down about 38% in both orders; feedback slightly slower |
 | [CPU UD-Q4_K_XL][retained-q4] · Qwen4-35B-A3B, 27 inputs through stop | 4.6–12.5% less time | Standalone opt-in readout, exact logits; 12% fewer logical feedback reads, +443 MB reserved, higher physical reads |
+| [CPU Q8_0][cpu-locality] · 0.8B, 1,024 / 2,053 / 8,192 inputs | 4.27 / 8.71 / 43.50 s | Mean direct prefill on four cores. Paired softmax and PV, aligned keys and sums. Against Haswell-only: split 1K and 8K, 3.5% less time at 2K (both orders faster) |
 | [CPU Q8_0][cpu-workers] · 0.8B, 1,024 / 2,053 / 8,192 inputs | 60–72% fewer voluntary switches | Overlap direct tiles and run recurrent heads through the layer span. Faster than prior Rust in both 1K and 2K orders; slower at 8K under varying load. Haswell-only won both 8K runs |
 | [CPU Q8_0][cpu-small] · 0.8B, 1,024 / 2,053 / 8,192 inputs | 34.4% / 34.4% / 18.5% less time | Eight-input stripes vs four inputs. Mean direct prefill on four cores; vs Haswell-only llama.cpp 1K mixed, 2K 5.1% less time, 8K 9.6% more |
 | [CPU Q4_K_M][cpu-causal] · 0.8B, 1,024 / 2,053 / 8,192 inputs | 7.3% / 9.1% / 5.2% less time than Haswell-only llama.cpp | Paired value panels and score reuse. Mean direct prefill, both orders on four cores; 32.90 vs 34.71 s at 8K |
@@ -473,6 +477,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-state-passes--18-dec
 [cpu-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads
 [cpu-pack]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q8_0-tiles-and-activation-packing--20-dec
+[cpu-locality]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-locality--20-dec
 [cpu-workers]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-worker-balance--20-dec
 [cpu-direct-qk]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-direct-causal-scores--20-dec
 [cpu-small]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-small-block-stripes--20-dec

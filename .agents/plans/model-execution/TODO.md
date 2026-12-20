@@ -159,10 +159,18 @@ recurrence and device holds remain in force.
   vs Haswell-only, split 2K and lost both 8K. QK + grouped PV account
   for ~74–84% of cycles above linear growth. No sustained worker skew
   large enough to explain the gap; runnable delay varied sharply.
-- [ ] **Shared CPU attention locality.** Test keeping softmax and paired
-  PV together after QK. Preserve scratch, causal tails, reduction order
-  and publication. Compare both orders at 1K/2K/8K including worker
-  occupancy. Do not repeat the deeper PV panel or 4×2 Q8 trials.
+- [x] [Shared CPU attention locality](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-locality--20-dec).
+  Pair normalization with PV and stage reused key heads in aligned
+  blocks. At 2K Q8_0 took 3.5% less time than Haswell-only. Split
+  1K and 8K. Q4_K_M 8K lost 1.1% wall time vs prior Rust despite
+  lower CPU time. Preserve causal tails and the 4 MiB score budget.
+- [ ] **Dense CPU reader sizing.** Test balanced even groups instead of
+  rounding down to a power of two. At eight heads × 8,192 keys, 14
+  readers plus seven softmax heads need 3.72 MiB vs the current eight
+  readers. Including stripe views, the modeled batch count per full
+  attention layer falls from 464 to 362 at 8K (128-ID publications);
+  not a speed result. Compare 8K and the original Long prompt as the
+  165 s cap permits, with 1K/2K controls.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

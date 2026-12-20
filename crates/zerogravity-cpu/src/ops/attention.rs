@@ -42,6 +42,10 @@ pub fn source_attention_qk_batch_retained(
     })
 }
 
+#[cfg(target_arch = "x86_64")]
+#[repr(align(64))]
+struct Aligned<T>(T);
+
 const QK_BLOCK: usize = 16;
 // Split the key axis coarsely for scheduling, then keep one KV head's
 // short block hot across every reader. Columns point into the final dots.
@@ -135,12 +139,37 @@ fn qk_group(keys: &[impl AsRef<[f32]>], start: usize, group: usize, columns: &mu
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
 fn qk_avx2(keys: &[impl AsRef<[f32]>], start: usize, group: usize, columns: &mut [Column<'_>]) {
-    if group.is_multiple_of(2) && columns[0].query.len() == 256 {
-        qk(keys, start, columns, |[a, b], k| {
-            source_f32::dots_avx2([&a[..256], &b[..256]], &k[..256])
-        })
-    } else {
-        qk(keys, start, columns, |[q], k| [source_f32::dot_avx2(q, k)])
+    if !group.is_multiple_of(2) || columns[0].query.len() != 256 {
+        return qk(keys, start, columns, |[q], k| [source_f32::dot_avx2(q, k)]);
+    }
+    let paired =
+        |[a, b]: [&[f32]; 2], k: &[f32]| source_f32::dots_avx2([&a[..256], &b[..256]], &k[..256]);
+    if columns.len() < 16 {
+        return qk(keys, start, columns, paired);
+    }
+    // Amortize the gather over at least eight pairs. Reuse one 16 KiB
+    // block per worker stripe, copying cache lines rather than calling
+    // memcpy for each head. No change to the retained KV layout.
+    let mut panel = Aligned([[0.; 256]; QK_BLOCK]);
+    for (block, keys) in keys.chunks(QK_BLOCK).enumerate() {
+        for (x, k) in panel.0.iter_mut().zip(keys) {
+            let k = &k.as_ref()[start..start + 256];
+            for (dst, src) in x
+                .as_chunks_mut::<16>()
+                .0
+                .iter_mut()
+                .zip(k.as_chunks::<16>().0)
+            {
+                *dst = *src;
+            }
+        }
+        qk_block(
+            &panel.0[..keys.len()],
+            0,
+            block * QK_BLOCK,
+            columns,
+            &paired,
+        );
     }
 }
 
@@ -151,18 +180,28 @@ fn qk<const N: usize>(
     columns: &mut [Column<'_>],
     dot: impl Fn([&[f32]; N], &[f32]) -> [f32; N],
 ) {
-    let width = columns[0].query.len();
     for (block, keys) in keys.chunks(QK_BLOCK).enumerate() {
-        let first = block * QK_BLOCK;
-        // Only siblings from the same reader are paired, so their causal extents agree.
-        for cols in columns.as_chunks_mut::<N>().0 {
-            let queries = cols.each_ref().map(|c| c.query);
-            let n = cols[0].dots.len().saturating_sub(first).min(keys.len());
-            for (j, key) in keys[..n].iter().enumerate() {
-                let dots = dot(queries, &key.as_ref()[start..start + width]);
-                for (c, x) in cols.iter_mut().zip(dots) {
-                    c.dots[first + j] = x;
-                }
+        qk_block(keys, start, block * QK_BLOCK, columns, &dot);
+    }
+}
+
+#[inline(always)]
+fn qk_block<const N: usize>(
+    keys: &[impl AsRef<[f32]>],
+    start: usize,
+    first: usize,
+    columns: &mut [Column<'_>],
+    dot: &impl Fn([&[f32]; N], &[f32]) -> [f32; N],
+) {
+    let width = columns[0].query.len();
+    // Only siblings from the same reader are paired, so their causal extents agree.
+    for cols in columns.as_chunks_mut::<N>().0 {
+        let queries = cols.each_ref().map(|c| c.query);
+        let n = cols[0].dots.len().saturating_sub(first).min(keys.len());
+        for (j, key) in keys[..n].iter().enumerate() {
+            let dots = dot(queries, &key.as_ref()[start..start + width]);
+            for (c, x) in cols.iter_mut().zip(dots) {
+                c.dots[first + j] = x;
             }
         }
     }
@@ -256,6 +295,52 @@ fn softmax(
     Ok(ready)
 }
 
+// This private path needs only probabilities. Reuse each complete head
+// for scores and then weights, preserving the source reduction and mask.
+fn normalize_for_value<'a>(
+    q: AttentionQkRegion<'a>,
+    scores: &'a mut [f32],
+    values: &'a KvSlabs,
+    pad_to: usize,
+    exp: &mut Vec<f32>,
+) -> Result<AttentionValueRegion<'a>> {
+    let n = q.keys.len();
+    for x in &mut *scores {
+        *x *= q.scale;
+    }
+    // A positive finite scale cannot hide a nonfinite dot.
+    AttentionSoftmaxRegion {
+        source_identity: q.source_identity,
+        operation: q.operation,
+        scores,
+        heads: q.query_heads,
+        width: n,
+    }
+    .validate()?;
+    for head in scores.chunks_exact_mut(n) {
+        exp.clear();
+        let sum = super::ggml_source_exp_sum::<true>(head, exp);
+        let (_, inv) = normalizer(sum)?;
+        for (dst, &e) in head.iter_mut().zip(exp.iter()) {
+            *dst = e * inv;
+        }
+    }
+    Ok(AttentionValueRegion {
+        source_identity: q.source_identity,
+        operation: q.operation,
+        probabilities: scores,
+        values: values
+            .get(..n)
+            .ok_or_else(|| crate::Error::State("missing causal values".into()))?,
+        head_width: q.head_width,
+        query_heads: q.query_heads,
+        kv_heads: q.kv_heads,
+        padded_tokens: n
+            .checked_next_multiple_of(pad_to)
+            .ok_or_else(|| crate::Error::Limit("attention padding overflow".into()))?,
+    })
+}
+
 /// Multiply each query head's probabilities by its grouped value head.
 /// Slabs and probabilities must be in the same order, dense or selected.
 pub fn source_attention_value(
@@ -321,67 +406,33 @@ impl super::GgmlBatch {
             row.validate_retained(keys)?;
         }
         let mut weights = qk_rows(rows)?;
-        // No proposal or trace consumes these intermediates. Reuse the dots
-        // for scaled scores, then probabilities, with one head of scratch.
+        // Normalize adjacent readers and immediately consume their scores.
+        // Share one head of scratch across the pair and keep each causal tail.
         let width = rows.iter().map(|q| q.keys.len()).max().unwrap_or(0);
-        weights.par_iter_mut().zip(rows).try_for_each_init(
-            || Vec::with_capacity(width),
-            |exp, (dots, q)| -> Result<()> {
-                for x in &mut *dots {
-                    *x *= q.scale;
-                }
-                // A positive finite scale cannot hide a nonfinite dot.
-                AttentionSoftmaxRegion {
-                    source_identity: q.source_identity,
-                    operation: q.operation,
-                    scores: dots,
-                    heads: q.query_heads,
-                    width: q.keys.len(),
-                }
-                .validate()?;
-                for head in dots.chunks_exact_mut(q.keys.len()) {
-                    exp.clear();
-                    let sum = super::ggml_source_exp_sum::<true>(head, exp);
-                    let (_, inv) = normalizer(sum)?;
-                    for (dst, &e) in head.iter_mut().zip(exp.iter()) {
-                        *dst = e * inv;
-                    }
-                }
-                Ok(())
-            },
-        )?;
-        let pv = rows
-            .iter()
-            .zip(&weights)
-            .map(|(r, probabilities)| {
-                let n = r.keys.len();
-                Ok(AttentionValueRegion {
-                    source_identity: r.source_identity,
-                    operation: r.operation,
-                    probabilities,
-                    values: values
-                        .get(..n)
-                        .ok_or_else(|| crate::Error::State("missing causal values".into()))?,
-                    head_width: r.head_width,
-                    query_heads: r.query_heads,
-                    kv_heads: r.kv_heads,
-                    padded_tokens: n
-                        .checked_next_multiple_of(pad_to)
-                        .ok_or_else(|| crate::Error::Limit("attention padding overflow".into()))?,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
         let mut out = vec![Vec::new(); rows.len()];
-        out.par_chunks_mut(2)
-            .zip(pv.par_chunks(2))
-            .try_for_each(|(dst, src)| -> Result<()> {
-                if let ([a, b], [x, y]) = (&mut *dst, src) {
-                    [*a, *b] = self.attention_value_pair_retained([*x, *y], values)?;
-                } else {
-                    dst[0] = self.attention_value_retained(src[0], values)?;
-                }
-                Ok(())
-            })?;
+        (
+            rows.par_chunks(2),
+            weights.par_chunks_mut(2),
+            out.par_chunks_mut(2),
+        )
+            .into_par_iter()
+            .try_for_each_init(
+                || Vec::with_capacity(width),
+                |exp, (queries, dots, dst)| -> Result<()> {
+                    let mut pair = queries
+                        .iter()
+                        .zip(dots)
+                        .map(|(&q, scores)| normalize_for_value(q, scores, values, pad_to, exp));
+                    let first = pair.next().unwrap()?;
+                    if let Some(second) = pair.next() {
+                        [dst[0], dst[1]] =
+                            self.attention_value_pair_retained([first, second?], values)?;
+                    } else {
+                        dst[0] = self.attention_value_retained(first, values)?;
+                    }
+                    Ok(())
+                },
+            )?;
         Ok(out)
     }
 
@@ -632,7 +683,8 @@ fn dense_tile<const HEADS: usize, const C: usize>(
     start: usize,
 ) -> [[f32; C]; HEADS] {
     const PANEL: usize = 64;
-    let mut sums = [[[0.; C]; 8]; HEADS];
+    let mut storage = Aligned([[[0.; C]; 8]; HEADS]);
+    let sums = &mut storage.0;
     let common = probabilities[0].len();
     let (panels, tail) = r.values[..common].as_chunks::<PANEL>();
     for (p, rows) in panels.iter().enumerate() {
@@ -675,7 +727,7 @@ fn dense_tile<const HEADS: usize, const C: usize>(
             probabilities.map(|h| h[p]),
         );
     }
-    finish_tile(r, None, probabilities, start, &mut sums)
+    finish_tile(r, None, probabilities, start, sums)
 }
 
 #[inline(always)]
@@ -858,10 +910,16 @@ mod tests {
 
     #[test]
     fn dense_batch_preserves_each_prefix_across_kv_heads_and_an_odd_tail() {
+        for width in [128, 256] {
+            check_dense_batch(width);
+        }
+    }
+
+    fn check_dense_batch(width: usize) {
         use crate::ops::GgmlBatch;
         let mut rows = KvSlabs::default();
         for t in 0..515 {
-            let row: Vec<_> = (0..256)
+            let row: Vec<_> = (0..2 * width)
                 .map(|i| ((t * 7 + i * 13) % 47) as f32 / 23. - 1.)
                 .collect();
             rows.append(&row).unwrap();
@@ -871,13 +929,14 @@ mod tests {
             .take(6)
             .flat_map(|x| x.iter().copied())
             .collect();
-        // Unsorted, with a partial stripe and a whole stripe invisible to one reader.
-        let regions = [514, 515, 255].map(|n| AttentionQkRegion {
+        // A paired prefix, a pair crossing a padding boundary and a short
+        // odd tail. Later stripes exclude the short reader entirely.
+        let regions = [514, 515, 512, 513, 255].map(|n| AttentionQkRegion {
             source_identity: SourceIdentity::unbound(),
             operation: "dense attention",
             keys: &rows[..n],
-            query: &queries[n % 256..][..1024],
-            head_width: 128,
+            query: &queries[n % 256..][..8 * width],
+            head_width: width,
             query_heads: 8,
             kv_heads: 2,
             scale: 0.125,

@@ -5,10 +5,10 @@ execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#original-2b-q4_0-at-16k--19-dec)
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
-[L5 Q4_K_M prefill](#qwen35-cpu-gguf) beat Haswell-only llama.cpp
-at 1K/2K/8K on cached Unsloth Qwen3.5 0.8B. Shared dense attention
-uses one score plane. Overlapping direct projection tiles reduced
-worker handoffs. Q8_0 still lost at 8K.
+Earlier [L5 Q4_K_M prefill](#qwen35-cpu-gguf) beat Haswell-only llama.cpp
+at 1K/2K/8K on cached Unsloth Qwen3.5 0.8B. With paired softmax and
+value work, Q8_0 beat Haswell-only twice at 2K and split 1K and 8K.
+No new Q4_K_M comparison against llama.cpp.
 [Private FP8](#dynamic-fp8-cpu)
 now borrows KV for single-token attention. Full-model 8K parity
 remains open.
@@ -233,6 +233,12 @@ the old checkpoint narratives here.
   QK + PV explain ~74–84% of cycles above linear scaling. Runnable
   delay and lower occupancy still matter; do not equate time on CPU
   with useful work.
+- [Shared CPU attention locality](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-locality--20-dec):
+  normalize and consume each reader pair in one task, keeping KV
+  groups parallel. Stage aligned key heads for at least eight AVX2
+  pairs of width 256. At 8K, Q8_0 took 41.90 / 45.09 s vs Haswell-only
+  43.94 / 43.64. No repeatable 8K lead. Q4_K_M used less CPU time
+  at 8K but lost 1.1% wall time against prior Rust across both orders.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -838,14 +844,14 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Target long-context dense CPU attention on cached Unsloth Qwen3.5
-> 0.8B Q8_0. Test keeping softmax and paired value work on the same
-> workers after QK. Preserve the score budget and causal mask lanes.
-> Compare Rust and Haswell-only llama.cpp in both orders; separate
-> run-queue delay from QK and PV cycles. Skip the losing 4×2 Q8
-> selector and deeper PV panels.
-> Keep source bytes, reductions, state, cancellation and retry exact.
-> Use the same 1K/2K/8K IDs and four cores; 165 s per run. Sign locally.
+> Test whether dense attention can use more readers within the same
+> 4 MiB score budget. Price stripe views and actual per-pair scratch;
+> compare balanced even groups with the current power-of-two split.
+> Use cached Unsloth Qwen3.5 0.8B Q8_0, four cores, 1K/2K/8K controls
+> and the original 16,389-ID Long prompt as the 165 s run cap permits.
+> Compare to prior Rust and Haswell-only llama.cpp in both orders.
+> Keep source bytes, reductions, mask lanes, state, cancellation and
+> retry exact. No deeper PV panels or 4×2 Q8 selector. Sign locally.
 > No new weights, GPU, route changes, pushes, deploys, privilege changes
 > or subagents.
 

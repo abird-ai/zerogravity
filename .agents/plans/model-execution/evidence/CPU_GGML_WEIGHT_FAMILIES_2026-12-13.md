@@ -726,6 +726,96 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU attention locality — 20 Dec
+
+L5, cached Unsloth Qwen3.5 0.8B Q8_0. Same [fresh sessions, raw
+IDs, four cores and 165 s cap](#cpu-worker-balance--20-dec).
+A = `54482c51`, B = [shared CPU attention](../../../../crates/zerogravity-cpu/src/ops/attention.rs),
+H = llama.cpp 1.1.1 Haswell only, F32 KV, no repack, BLAS or flash.
+
+- GGML tiled flash and vLLM CPU attention (`35e920d`) keep softmax
+  near the value product but update running maxima and sums. Preserve
+  GGML's ordinary complete-head normalization instead. After QK,
+  each adjacent pair shares exponential scratch and dispatches PV
+  immediately. No batch-wide softmax join or vector of PV descriptors.
+  KV groups remain stealable. Odd readers and incompatible padding
+  use the existing independent reductions.
+- For at least eight pairs of 256-wide AVX2 dots, gather one KV
+  head at a time into an aligned 16-key stack block (16 KiB).
+  Copy in cache lines. Retain each reader's own causal extent and
+  the original 64-token PV panels; align the existing accumulators.
+  No additional score plane, persistent KV copy or model selector.
+  Qwen4 still uses single-reader attention, not the dense batch.
+- Exploratory 8K profiles, estimated billions of user cycles: paired
+  dispatch alone 52.5 QK, borrowed head pointers 54.0. An aligned
+  key block took 39.5 in QK but moved ~9 more into memmove. Explicit
+  line copies with a reusable block took 45–49 in QK. Also copying
+  queries took 44.9 and needed another allocation. Padding every PV
+  accumulator bank took 50.8 in grouped PV vs 51.2 for alignment
+  alone. Keep the simpler layout. These are not isolated wall gains.
+
+Wall seconds to terminal logits. Queue = aggregate runnable thread-s
+from Linux `schedstat`. Delay can overlap useful work.
+
+| IDs | Order | A | B | H | Queue A → B |
+|---:|:---|---:|---:|---:|---:|
+| 1,024 | ABH | 4.201 | 4.182 | 4.260 | 0.052 → 0.119 |
+| 1,024 | HBA | 4.451 | 4.361 | 4.331 | 0.440 → 0.597 |
+| 2,053 | ABH | 8.638 | 8.581 | 9.011 | 0.402 → 0.424 |
+| 2,053 | HBA | 9.629 | 8.837 | 9.045 | 2.460 → 0.892 |
+| 8,192 | ABH | 42.616 | 41.899 | 43.943 | 3.203 → 3.036 |
+| 8,192 | HBA | 43.149 | 45.094 | 43.637 | 2.571 → 6.991 |
+
+- B beat A twice each at 1K/2K (mean −1.26% / −4.65%). Split 8K
+  (+1.4%). Against H, 2K won both (−3.5%); 1K and 8K split.
+  8K mean 43.50 vs 43.79 s. No repeatable Q8_0 8K lead.
+- 433 Hz samples within prefill, ABH / HBA. At 8K QK fell from
+  51.5 / 51.5G cycles to **45.9 / 48.5G**. Grouped PV was mixed:
+  53.2 / 54.8 → 50.6 / 55.2G. Q8 dots were 296 / 301G for B.
+  From 2K to 8K, QK + PV still explain ~91% / 86% of B's sampled
+  cycles above linear growth. The number of causal pairs grows 15.9×.
+- B used 3.75 / 3.65 cores vs H 3.99 / 4.00 at 8K. H spent
+  16 / 13G cycles in OpenMP barrier waits. In HBA, B used 9.9
+  fewer CPU seconds than H but took 1.46 s longer. Against A it
+  used 2.4 more CPU seconds and had 4.4 more thread-s of runnable
+  delay. Neither occupancy nor operator samples isolate waiting.
+- Both orders matched every one of H's 248,320 terminal logits at
+  each length. B matched A on both full vectors and all 42 state
+  domains before and after the first decode (3032 / 7246 / 13340).
+- Q8_0 cancellation requested at 30 ms returned at 31.9 / 30.3 /
+  38.9 ms. Prior roots, positions 128 / 128 / 8,064 and domain
+  bits stayed intact. Restore rejected stale drafts and retry
+  reproduced both logit vectors and both states.
+
+An 8K Q8_0 BA repeat without sampling took 42.057 s (B) vs
+43.059 s (A), with 2.109 vs 2.385 thread-s of run-queue delay.
+Including first decode and state audit: 1.5297T vs 1.5302T user
+instructions. Both repeated the same logits and state bits.
+
+Unsloth 0.8B Q4_K_M, separate AB / BA without sampling. Exact Rust
+logits and all domains at both boundaries. No new H comparison.
+
+- 2,053 IDs: 5.327 → 5.914 s / 5.440 → 5.288 s (mean +4.0%).
+- 8,192 IDs: 28.736 → 28.970 s / 29.675 → 30.071 s (+1.1%).
+  CPU time fell 0.9% / 1.7%, but runnable delay rose 2.32 → 4.07
+  and 4.35 → 7.36 thread-s. Both wall comparisons lost.
+- Keep the shared path for repeatably lower QK work, lower 8K Q4_K_M
+  CPU time and the Q8_0 1K/2K gains. Identical attention geometry
+  and variable waiting do not justify a weight-specific selector.
+
+At 2,053 IDs the original mixed 0.8B and 2B Q4_0 matched A on both
+logit vectors and both sets of 42 domains. These controls overlapped
+the validation build. No cross-engine state, serving or decode speed
+claim.
+
+Strict all-target Clippy and release libraries for core, CPU and Qwen
+passed under private-network isolation (588 passed, 13 ignored).
+The scalar comparison covers 128- and 256-wide heads, both sides of a
+padding boundary, uneven causal stripes and a short final reader.
+All ten selected real-model tests passed, including chunking, trace,
+snapshot and failure rollback. `scripts/check.sh --phase source`
+passed. No full workspace gate or GPU run.
+
 ## CPU worker balance — 20 Dec
 
 L5, cached Unsloth Qwen3.5 0.8B Q8_0, [same raw IDs and four
