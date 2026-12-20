@@ -1330,35 +1330,46 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_
         if bindings.iter().all(Option::is_none) {
             return Ok(outputs);
         }
-        let tiles = input.chunks(self.projection_rows);
-        let tile_count = tiles.len();
-        for (index, tile) in tiles.enumerate() {
-            QwenDenseCpu::check_cancelled(self.cancelled)?;
-            let inputs = tile
-                .iter()
-                .map(|x| {
-                    math.legacy_precision(&[x])?;
-                    x.as_slice()
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let mut source = SourceBatch::new(&model.weights, &inputs);
-            for (binding, out) in bindings.iter().zip(&mut outputs) {
-                let Some((batch, rows, weight, demand)) = binding else {
-                    continue;
-                };
-                let first = demand.for_tile(index + 1 == tile_count).start(tile.len());
-                if first == tile.len() {
-                    continue;
-                }
+        let inputs = input
+            .iter()
+            .map(|x| {
+                math.legacy_precision(&[x])?;
+                x.as_slice()
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let ready = SourceBatch::map_tiles(
+            &model.weights,
+            &inputs,
+            self.projection_rows,
+            |source, tile| {
                 QwenDenseCpu::check_cancelled(self.cancelled)?;
-                let slab = HostValue::new(match weight {
-                    Weight::Scaled(projection) => {
-                        source.project_scaled_suffix(*batch, projection, first)?
+                let mut slabs = [const { None }; N];
+                for (binding, slab) in bindings.iter().zip(&mut slabs) {
+                    let Some((batch, rows, weight, demand)) = binding else {
+                        continue;
+                    };
+                    let first = demand.for_tile(tile.end == inputs.len()).start(tile.len());
+                    if first == tile.len() {
+                        continue;
                     }
-                    Weight::Bare(name) => source.project_suffix(*batch, name, first)?,
-                });
-                for r in 0..tile.len() - first {
-                    out.push(math.view(&slab, TensorView::vector(r * rows, *rows))?);
+                    QwenDenseCpu::check_cancelled(self.cancelled)?;
+                    let values = HostValue::new(match weight {
+                        Weight::Scaled(projection) => {
+                            source.project_scaled_suffix(*batch, projection, first)?
+                        }
+                        Weight::Bare(name) => source.project_suffix(*batch, name, first)?,
+                    });
+                    *slab = Some((values, tile.len() - first, *rows));
+                }
+                Ok(slabs)
+            },
+        )?;
+        for slabs in ready {
+            for (slab, out) in slabs.into_iter().zip(&mut outputs) {
+                if let Some((slab, count, rows)) = slab {
+                    for r in 0..count {
+                        out.push(math.view(&slab, TensorView::vector(r * rows, rows))?);
+                    }
                 }
             }
         }
@@ -1384,71 +1395,69 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_
         math.vector(weights)?;
         let engine = math.engine()?;
         let batch = math.batch;
-        let mut result = Vec::with_capacity(self.tokens.len());
-        for tile in self.tokens.chunks(self.projection_rows) {
-            QwenDenseCpu::check_cancelled(self.cancelled)?;
-            let start = result.len();
-            let frames = (start..start + tile.len())
-                .map(|r| {
-                    gdn_frame(model, math, i, row(r))?;
-                    let frame = &projected[0][r];
-                    math.legacy_precision(&[frame])?;
-                    frame.as_slice()
+        // Convolution and the ordered head bank consume a whole layer span.
+        // They need no live projection packs or per-tile worker barriers.
+        QwenDenseCpu::check_cancelled(self.cancelled)?;
+        let frames = (0..self.tokens.len())
+            .map(|r| {
+                gdn_frame(model, math, i, row(r))?;
+                let frame = &projected[0][r];
+                math.legacy_precision(&[frame])?;
+                frame.as_slice()
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let Some(LayerState::Delta { conv, state }) = math.state_mut()?.layers.get_mut(i) else {
+            return Err(Error::State("invalid private recurrent domain".into()));
+        };
+        let inputs = gdn_conv_sequence(
+            &frames,
+            weights.values,
+            Arc::make_mut(conv).as_mut_slice(),
+            |r, raw| {
+                let x = gdn_input(
+                    model,
+                    &mut HostMath::prompt_reader(engine, batch),
+                    i,
+                    row(r),
+                    HostValue::new(raw),
+                )?;
+                let coeffs = unpack_coefficients(x.coefficients.packed.as_slice()?);
+                Ok((x, coeffs))
+            },
+        )?;
+        let rows = inputs
+            .iter()
+            .map(|(x, coefficients)| {
+                Ok(GdnRow {
+                    q: x.q.as_slice()?,
+                    k: x.k.as_slice()?,
+                    v: x.v.as_slice()?,
+                    coefficients,
                 })
-                .collect::<Result<Vec<_>>>()?;
-            let Some(LayerState::Delta { conv, state }) = math.state_mut()?.layers.get_mut(i)
-            else {
-                return Err(Error::State("invalid private recurrent domain".into()));
-            };
-            let inputs = gdn_conv_sequence(
-                &frames,
-                weights.values,
-                Arc::make_mut(conv).as_mut_slice(),
-                |r, raw| {
-                    let x = gdn_input(
-                        model,
-                        &mut HostMath::prompt_reader(engine, batch),
-                        i,
-                        row(start + r),
-                        HostValue::new(raw),
-                    )?;
-                    let coeffs = unpack_coefficients(x.coefficients.packed.as_slice()?);
-                    Ok((x, coeffs))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        QwenDenseCpu::check_cancelled(self.cancelled)?;
+        let mut core = vec![0.; rows.len() * rows[0].v.len()];
+        gdn_sequence(width, &rows, Arc::make_mut(state).as_mut_slice(), &mut core)?;
+        let slab = HostValue::new(core);
+        let stride = rows.len() * width;
+        let heads = rows[0].coefficients.len();
+        drop(inputs);
+        QwenDenseCpu::check_cancelled(self.cancelled)?;
+        zerogravity_cpu::runtime::try_map_rows(projected[1], |r, z| {
+            let mut math = HostMath::prompt_reader(engine, batch);
+            let view = math.view(
+                &slab,
+                TensorView {
+                    offset: r * width,
+                    rows: heads,
+                    width,
+                    row_stride: stride,
                 },
             )?;
-            let rows = inputs
-                .iter()
-                .map(|(x, coefficients)| {
-                    Ok(GdnRow {
-                        q: x.q.as_slice()?,
-                        k: x.k.as_slice()?,
-                        v: x.v.as_slice()?,
-                        coefficients,
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let mut core = vec![0.; rows.len() * rows[0].v.len()];
-            gdn_sequence(width, &rows, Arc::make_mut(state).as_mut_slice(), &mut core)?;
-            let slab = HostValue::new(core);
-            let stride = rows.len() * width;
-            let heads = rows[0].coefficients.len();
-            let gates = &projected[1][start..start + tile.len()];
-            result.extend(zerogravity_cpu::runtime::try_map_rows(gates, |r, z| {
-                let mut math = HostMath::prompt_reader(engine, batch);
-                let view = math.view(
-                    &slab,
-                    TensorView {
-                        offset: r * width,
-                        rows: heads,
-                        width,
-                        row_stride: stride,
-                    },
-                )?;
-                let core = math.contiguous(&view)?;
-                gdn_output(model, &mut math, i, z, &core)
-            })?);
-        }
-        Ok(result)
+            let core = math.contiguous(&view)?;
+            gdn_output(model, &mut math, i, z, &core)
+        })
     }
 
     fn attention(

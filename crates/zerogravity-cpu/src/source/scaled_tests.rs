@@ -105,6 +105,16 @@ fn scaled_dots_match_ggml_haswell_and_refuse_bare_execution() {
         let mut tile = SourceBatch::new(&weights, &inputs);
         let expected_rows = [output, output.map(|v| -v)].concat();
         let tail = output.map(|v| -v);
+        // A short final tile keeps its input position and its own pack.
+        let tiled =
+            SourceBatch::map_tiles(&weights, &[&x, &negative, &negative], 2, |tile, range| {
+                Ok((range, tile.project_scaled(GgmlBatch::Tiled, &projection)?))
+            })
+            .unwrap();
+        assert_eq!(
+            tiled,
+            [(0..2, expected_rows.clone()), (2..3, tail.to_vec())]
+        );
         assert_eq!(
             tile.project_suffix(GgmlBatch::Tiled, name, 1).unwrap(),
             tail

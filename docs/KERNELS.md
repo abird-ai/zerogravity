@@ -5,7 +5,11 @@
 [Roadmap](../README.md#roadmap)
 
 **[CPU GGUF prefill][cpu-batch].** Projection tiles hold up to 32 prompt
-tokens. On AVX2/FMA/F16C, [16 tokens share each Q4_K/Q5_K weight
+tokens. [Direct projections][cpu-workers] can run independent tiles
+on the same CPU pool as their output stripes. Each tile packs its
+inputs once for compatible sibling matrices. If the inputs together
+exceed one 2 MiB F32 plane, tiles run one at a time.
+On AVX2/FMA/F16C, [16 tokens share each Q4_K/Q5_K weight
 block][cpu-k16] in direct dense projections. Two eight-token groups
 reuse the same codes and scales. Each group uses its own [activation
 scales and sums][cpu-k8]. Eight-token tails use
@@ -25,9 +29,10 @@ across four dense or two vector-reduction inputs without changing GGML
 rounding. Final tails use row dots.
 [Qwen3.5][cpu-spans] can traverse up to 128 tokens per layer within
 the same scratch budget. Norms, residuals, gated SiLU and four-frame
-convolutions can run in parallel. Each recurrent head processes tokens
-in order. [Dense GGML attention][cpu-direct-qk] splits work by KV head
-and key range. Each worker shares [16-key blocks][cpu-extended] across
+convolutions can run in parallel. Each recurrent head processes the
+whole layer span in order, without stopping at projection boundaries.
+[Dense GGML attention][cpu-direct-qk] splits work by KV head and key
+range. Each worker shares [16-key blocks][cpu-extended] across
 queries and writes only each reader’s causal prefix, directly in head
 order. [Softmax][cpu-causal] reuses the dots for scores and probabilities.
 Adjacent queries and sibling heads share [64-token value panels][cpu-panels].
@@ -377,6 +382,7 @@ large prefill gaps against llama.cpp HIP on quantized Qwen3.5.
 | [CUDA BF16][warploads] · 0.8B, 1,022+3 | 300.55 → 296.53 ms | Time to first token, warp loads |
 | [CPU UD-Q4_K_XL][dispatch-q4] · Qwen4-35B-A3B, 2,083 inputs | 446.1–448.4 → 263.8–264.6 s | Cross-tile expert dispatch, session setup to first readout. Full-request time down about 38% in both orders; feedback slightly slower |
 | [CPU UD-Q4_K_XL][retained-q4] · Qwen4-35B-A3B, 27 inputs through stop | 4.6–12.5% less time | Standalone opt-in readout, exact logits; 12% fewer logical feedback reads, +443 MB reserved, higher physical reads |
+| [CPU Q8_0][cpu-workers] · 0.8B, 1,024 / 2,053 / 8,192 inputs | 60–72% fewer voluntary switches | Overlap direct tiles and run recurrent heads through the layer span. Faster than prior Rust in both 1K and 2K orders; slower at 8K under varying load. Haswell-only won both 8K runs |
 | [CPU Q8_0][cpu-small] · 0.8B, 1,024 / 2,053 / 8,192 inputs | 34.4% / 34.4% / 18.5% less time | Eight-input stripes vs four inputs. Mean direct prefill on four cores; vs Haswell-only llama.cpp 1K mixed, 2K 5.1% less time, 8K 9.6% more |
 | [CPU Q4_K_M][cpu-causal] · 0.8B, 1,024 / 2,053 / 8,192 inputs | 7.3% / 9.1% / 5.2% less time than Haswell-only llama.cpp | Paired value panels and score reuse. Mean direct prefill, both orders on four cores; 32.90 vs 34.71 s at 8K |
 | [CPU Q4_K_M][cpu-extended] · 0.8B, 8,192 inputs | 48.34 → 37.21 s | Shared key blocks, wide PV and fixed affine bands vs `0d29d0d0`. Mean direct prefill, both orders on four cores; Haswell-only llama.cpp 34.08 s |
@@ -467,6 +473,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-state-passes--18-dec
 [cpu-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads
 [cpu-pack]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q8_0-tiles-and-activation-packing--20-dec
+[cpu-workers]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-worker-balance--20-dec
 [cpu-direct-qk]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-direct-causal-scores--20-dec
 [cpu-small]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-small-block-stripes--20-dec
 [cpu-causal]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-causal-value-panels--20-dec

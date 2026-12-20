@@ -726,6 +726,96 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU worker balance — 20 Dec
+
+L5, cached Unsloth Qwen3.5 0.8B Q8_0, [same raw IDs and four
+cores](#cpu-q8_0-tiles-and-activation-packing--20-dec), 165 s per run.
+Fresh session through terminal logits; no model open, first decode
+or state audit in the interval. A = `0735a4c0`, B = shared tile
+scheduling and full-span recurrence, H = llama.cpp 1.1.1 Haswell only.
+All use 512-ID logical batches. Rust publishes every 128 IDs.
+
+- Scheduling references: GGML's generic `mul_mat` distributes blocks
+  over both axes. vLLM CPU WNA16 (`35e920d`) partitions output work
+  with per-thread scratch. Reuse independent output work, not either
+  thread pool or vLLM's four-bit layout. No vLLM timing here.
+- [Direct GGUF](../../../../crates/zerogravity-cpu/src/source/batch.rs):
+  submit independent projection tiles to the existing Rayon pool.
+  Keep compatible siblings on the same pack, with nested output stripes.
+  Only overlap tiles when the inputs together fit one 2 MiB F32 plane.
+  Collect in prompt order. Preserve each reduction and final-row crop.
+  No change to the one-pack windowed path.
+- [Qwen3.5](../../../../crates/zerogravity-model-qwen35/src/host_math.rs):
+  on a full 128-ID span, four GDN input projections × four tiles now
+  join the caller once, not 16 times. Use the [shared convolution
+  and head bank](../../../../crates/zerogravity-cpu/src/ops/gdn.rs)
+  once per span, not per projection tile. Each head still
+  sees every token in order. Release mixed and normalized inputs
+  before gating. No change to the 32 MiB scratch allowance.
+- Exploratory 8K: overlapping projection tiles alone reduced voluntary
+  switches from 209–211k to 94k; adding a 64-row GDN sweep gave 73k,
+  the full span 66k. Coarser inner splitting at 64 rows did not help
+  (44.48 vs 42.82 s); keep the original weight bands. Earlier,
+  lighter-load 8K profiles took 45.76 / 44.43 s (A), 43.95 s (B)
+  and 41.38 s (H). These were not interleaved comparisons.
+
+| IDs | Order | A (s) | B (s) | H (s) | Voluntary switches A → B |
+|---:|:---|---:|---:|---:|---:|
+| 1,024 | ABH | 4.958 | 4.477 | 5.593 | 24,240 → 7,019 |
+| 1,024 | HBA | 6.727 | 4.205 | 4.413 | 20,452 → 6,809 |
+| 2,053 | ABH | 10.490 | 8.540 | 10.095 | 48,799 → 13,580 |
+| 2,053 | HBA | 12.204 | 10.793 | 9.596 | 49,002 → 16,819 |
+| 8,192 | ABH | 49.125 | 49.643 | 44.436 | 202,655 → 66,972 |
+| 8,192 | HBA | 53.325 | 63.779 | 47.951 | 208,550 → 82,579 |
+
+- Keep B for fewer handoffs and the 1K/2K wins vs A, not an
+  8K win. At 2K process CPU seconds fell 35.24 → 32.35 and
+  39.46 → 37.02. At 8K B lost both comparisons to A. Host load
+  rose during the sequence. B had 8.18 / 14.64 more thread-s of
+  run-queue delay than A at 8K. The second loss also included
+  **29 extra CPU seconds**; it was not just waiting for a core.
+- Filter 433 Hz user-cycle samples to each prefill. B, 2,053 →
+  8,192 IDs, in order ABH / HBA: Q8 dots **74 / 78 → 302 / 332G**,
+  QK **3.2 / 3.3 → 57 / 67G**, grouped PV **2.2 / 2.9 → 63 / 79G**.
+  QK + PV account for ~84% / 74% of cycles beyond linear growth.
+  At 8K the four workers each took 23.9–25.7% of sampled Q8 cycles,
+  23.6–26.2% of grouped PV and 22.6–26.5% of QK. No large sustained
+  imbalance in those kernels; this cannot exclude short stalls.
+- B took **5.21 / 15.83 s more** than H at 8K. Split the difference
+  into process CPU time ÷ 4 (−1.90 / +5.23 s) and remaining wall
+  time (+7.11 / +10.60 s). B occupied 3.42 / 3.32 cores vs H
+  4.00 / 3.98. H spent ~20 / 30G cycles in OpenMP barrier waits;
+  occupancy includes spinning. B accumulated 20.94 / 28.51 thread-s
+  of runnable delay (`schedstat` deltas across process threads).
+  Delay overlaps other work. Neither it nor voluntary switches
+  (`status` deltas) directly measures time at operator boundaries.
+
+A separate 8K BA pair without cycle sampling took 50.601 s (B) vs
+47.770 s (A), with 19.135 vs 6.246 thread-s of run-queue delay.
+Including first decode and state audit: 1.5305T vs 1.5402T user
+instructions. Both repeated the same logits and state bits.
+
+Both orders matched H on all 248,320 terminal logits at each length.
+B matched A bit for bit on terminal and first-decode logits and all
+42 state domains before and after decode (greedy 3032 / 7246 / 13340).
+Cancellation requested at 30 ms returned after 32.1 / 30.2 / 35.5 ms.
+Roots, positions 128 / 128 / 8,064 and domain bits stayed intact;
+restore rejected stale drafts and retry reproduced both vectors and
+states. No cross-engine state, decode speed or serving claim.
+
+Original mixed 0.8B and 2B Q4_0 at 2,053 IDs and Unsloth 0.8B
+Q4_K_M at 8,192 IDs matched A on both full vectors and both sets
+of 42 domains. Q4_K_M used 897G vs 905G user instructions including
+first decode and audit. These runs overlapped validation, not timing
+controls. Qwen4 kept its original windowed path.
+
+Private-network checks passed: strict all-target Clippy and release
+libraries for core, CPU and Qwen (588 passed, 13 ignored), including
+ordered scaled tails and synthetic Qwen4 transactions. Ten selected
+real-model tests passed, covering both sizes, chunking, trace, snapshots
+and failure rollback. `scripts/check.sh --phase source` passed. No full
+workspace gate or GPU run.
+
 ## CPU direct causal scores — 20 Dec
 
 L5, cached Unsloth Qwen3.5 0.8B Q8_0. Same [four-core inputs and

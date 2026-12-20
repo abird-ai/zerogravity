@@ -153,9 +153,16 @@ recurrence and device holds remain in force.
   16 readers fit instead of eight. Less scratch and copying, but no
   latency win over the previous Rust path. Qwen4 shares retained KV
   validation for dense and sparse queries; no new real-weight run.
-- [ ] **Shared CPU worker balance.** Isolate handoffs and serial work
-  from host contention. Check projection and value-panel costs at 8K
-  with 1K/2K controls, both orders and unchanged numerical boundaries.
+- [x] [Shared CPU worker balance](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-worker-balance--20-dec).
+  Overlap independent direct projection tiles within the pack budget.
+  Keep each GDN head on the full ordered span. Q8_0 won both 1K orders
+  vs Haswell-only, split 2K and lost both 8K. QK + grouped PV account
+  for ~74–84% of cycles above linear growth. No sustained worker skew
+  large enough to explain the gap; runnable delay varied sharply.
+- [ ] **Shared CPU attention locality.** Test keeping softmax and paired
+  PV together after QK. Preserve scratch, causal tails, reduction order
+  and publication. Compare both orders at 1K/2K/8K including worker
+  occupancy. Do not repeat the deeper PV panel or 4×2 Q8 trials.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

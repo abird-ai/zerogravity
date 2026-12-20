@@ -7,7 +7,8 @@ passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 [L5 Q4_K_M prefill](#qwen35-cpu-gguf) beat Haswell-only llama.cpp
 at 1K/2K/8K on cached Unsloth Qwen3.5 0.8B. Shared dense attention
-uses one score plane. Q8_0 8K parity remains unproven.
+uses one score plane. Overlapping direct projection tiles reduced
+worker handoffs. Q8_0 still lost at 8K.
 [Private FP8](#dynamic-fp8-cpu)
 now borrows KV for single-token attention. Full-model 8K parity
 remains open.
@@ -223,6 +224,15 @@ the old checkpoint narratives here.
   KV head and key range; avoid the blocked score copy. Qwen4 shares
   retained validation for dense and selected KV, not the dense batch
   schedule. Its new wiring has local fixture coverage, not a new X2 run.
+- [Worker balance](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-worker-balance--20-dec):
+  overlap independent direct projection tiles on the same pool and
+  run each GDN head through the full admitted layer span. Keep the
+  windowed pack limit. Against Haswell-only: Q8_0 won both 1K
+  orders, split 2K and lost both 8K (49.64 / 63.78 vs 44.44 /
+  47.95 s). No large sustained skew across Q8, QK or PV workers.
+  QK + PV explain ~74–84% of cycles above linear scaling. Runnable
+  delay and lower occupancy still matter; do not equate time on CPU
+  with useful work.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -828,10 +838,12 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Reduce worker handoffs in shared CPU prefill on cached Unsloth
-> Qwen3.5 0.8B Q8_0. Separate projection and PV work from run-queue
-> delay. Compare with Haswell-only llama.cpp in both orders; avoid
-> repeating the 4×2 selector or deeper PV panel trials.
+> Target long-context dense CPU attention on cached Unsloth Qwen3.5
+> 0.8B Q8_0. Test keeping softmax and paired value work on the same
+> workers after QK. Preserve the score budget and causal mask lanes.
+> Compare Rust and Haswell-only llama.cpp in both orders; separate
+> run-queue delay from QK and PV cycles. Skip the losing 4×2 Q8
+> selector and deeper PV panels.
 > Keep source bytes, reductions, state, cancellation and retry exact.
 > Use the same 1K/2K/8K IDs and four cores; 165 s per run. Sign locally.
 > No new weights, GPU, route changes, pushes, deploys, privilege changes

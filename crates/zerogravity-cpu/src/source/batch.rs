@@ -9,10 +9,11 @@ use rayon::prelude::*;
 use zerogravity_core::numerics::ActivationRow;
 
 pub(super) const MAX_ROWS: usize = 32;
+const PLANE_WORDS: usize = 512 * 1024;
 
 /// Up to 2 MiB per live F32 plane. Wider matrices can still use GEMV.
 pub fn projection_batch_rows(max_width: usize) -> usize {
-    (512 * 1024usize)
+    PLANE_WORDS
         .checked_div(max_width)
         .unwrap_or(0)
         .min(MAX_ROWS)
@@ -110,6 +111,30 @@ impl<'a> SourceBatch<'a> {
             source,
             tile: BatchInputs::new(inputs),
         }
+    }
+
+    /// Project independent tiles on the same pool as their output stripes.
+    /// Keep siblings on one tile to reuse its pack. Return in input order.
+    /// The caller owns all results; concurrent packs and their striped
+    /// copies together cover at most one input plane's worth of rows.
+    pub fn map_tiles<T: Send>(
+        source: &'a SourceWeights,
+        inputs: &'a [&'a [f32]],
+        rows: usize,
+        project: impl Fn(&mut Self, std::ops::Range<usize>) -> Result<T> + Sync,
+    ) -> Result<Vec<T>> {
+        if !(1..=MAX_ROWS).contains(&rows) {
+            return Err(Error::Limit("GGUF projection tile size".into()));
+        }
+        let run = |(index, tile): (usize, &'a [&'a [f32]])| {
+            let start = index * rows;
+            project(&mut Self::new(source, tile), start..start + tile.len())
+        };
+        if inputs.len() <= rows || inputs.iter().any(|x| x.len() > PLANE_WORDS / inputs.len()) {
+            return inputs.chunks(rows).enumerate().map(run).collect();
+        }
+        crate::runtime::record_generic_rayon();
+        inputs.par_chunks(rows).enumerate().map(run).collect()
     }
 
     pub fn project(&mut self, batch: GgmlBatch, name: &str) -> Result<Vec<f32>> {
