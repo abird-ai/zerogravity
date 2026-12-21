@@ -11,7 +11,7 @@
 //! errors and invalid output must fail the entire prepared state.
 
 use crate::encoding::StoredTensorEncoding;
-use crate::numerics::all_finite_f32;
+use crate::numerics::{all_finite_f32, all_probabilities_f32, finite_bits, valid_probability};
 use crate::{Error, Result};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -507,15 +507,7 @@ impl AttentionQkCompleted {
         let n = region.query_heads * region.keys.len();
         if self.dots.len() != n
             || self.scores.len() != n
-            || !self
-                .dots
-                .iter()
-                .zip(&self.scores)
-                .fold(true, |ok, (&dot, &score)| {
-                    ok & dot.is_finite()
-                        & score.is_finite()
-                        & ((dot * region.scale).to_bits() == score.to_bits())
-                })
+            || !valid_scaled_pairs(&self.dots, &self.scores, region.scale, finite_bits)
         {
             return Err(Error::State(
                 "incomplete/nonfinite QK proposal or wrong source scale".into(),
@@ -554,10 +546,35 @@ impl AttentionSoftmaxRegion<'_> {
     }
 }
 
-// Positive IEEE encodings are ordered. This also rejects -0, infinities
-// and either sign of NaN, without branches in the dense row checks.
-fn valid_probability(x: f32) -> bool {
-    x.to_bits() <= 1.0f32.to_bits()
+// Callers check both lengths before comparing any elements. Keep both
+// range checks: a finite dot can overflow, and a small inverse can hide
+// an invalid exponential.
+fn valid_scaled_pairs(
+    input: &[f32],
+    output: &[f32],
+    scale: f32,
+    valid: impl Fn(f32) -> bool,
+) -> bool {
+    #[inline(always)]
+    fn check(input: &[f32], output: &[f32], scale: f32, valid: impl Fn(f32) -> bool) -> bool {
+        input.iter().zip(output).fold(true, |ok, (&x, &y)| {
+            ok & valid(x) & valid(y) & ((x * scale).to_bits() == y.to_bits())
+        })
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    if input.len() >= 1024
+        && std::is_x86_feature_detected!("avx2")
+        && crate::numerics::source_f32_environment()
+    {
+        #[target_feature(enable = "avx2")]
+        fn avx2(input: &[f32], output: &[f32], scale: f32, valid: impl Fn(f32) -> bool) -> bool {
+            check(input, output, scale, valid)
+        }
+        // SAFETY: AVX2 checked on this thread.
+        return unsafe { avx2(input, output, scale, valid) };
+    }
+    check(input, output, scale, valid)
 }
 
 #[derive(Debug)]
@@ -596,15 +613,12 @@ impl AttentionSoftmaxCompleted {
                 ));
             }
             let row = h * region.width..(h + 1) * region.width;
-            if !self.exponentials[row.clone()]
-                .iter()
-                .zip(&self.probabilities[row])
-                .fold(true, |ok, (&exp, &prob)| {
-                    ok & valid_probability(exp)
-                        & valid_probability(prob)
-                        & (prob.to_bits() == (exp * inv).to_bits())
-                })
-            {
+            if !valid_scaled_pairs(
+                &self.exponentials[row.clone()],
+                &self.probabilities[row],
+                inv,
+                valid_probability,
+            ) {
                 return Err(Error::State("invalid source softmax probability".into()));
             }
         }
@@ -656,10 +670,7 @@ impl<Row: AsRef<[f32]>> AttentionValueRegion<'_, Row> {
             || self.query_heads.checked_mul(self.values.len()) != Some(self.probabilities.len())
             || self.padded_tokens < self.values.len()
             || !self.padded_tokens.is_multiple_of(32)
-            || !self
-                .probabilities
-                .iter()
-                .fold(true, |ok, &x| ok & valid_probability(x))
+            || !all_probabilities_f32(self.probabilities)
             || !self
                 .kv_heads
                 .checked_mul(self.head_width)
@@ -1358,6 +1369,31 @@ mod rope_tests {
 #[cfg(test)]
 mod attention_tests {
     use super::*;
+    #[test]
+    fn scaled_pairs_check_both_planes_and_the_tail() {
+        for n in [17, 1025] {
+            let (x, y) = (&mut [0.; 1025][..n], &mut [0.; 1025][..n]);
+            x[n - 1] = -0.;
+            y[n - 1] = -0.;
+            assert!(valid_scaled_pairs(x, y, 2., finite_bits));
+            assert!(!valid_scaled_pairs(x, y, 0.5, valid_probability));
+            assert!(!all_probabilities_f32(y));
+            y[n - 1] = 0.;
+            assert!(!valid_scaled_pairs(x, y, 2., finite_bits));
+            x[n - 1] = 0.;
+            x[3] = -f32::MAX;
+            y[3] = f32::NEG_INFINITY;
+            assert!(!valid_scaled_pairs(x, y, 2., finite_bits));
+            x[3] = 1.5;
+            y[3] = 0.75;
+            assert!(!valid_scaled_pairs(x, y, 0.5, valid_probability));
+            assert!(all_probabilities_f32(y));
+            x[3] = 1.;
+            y[3] = 0.5;
+            assert!(valid_scaled_pairs(x, y, 0.5, valid_probability));
+        }
+    }
+
     #[test]
     fn qk_validates_complete_shape_and_original_scale_bits() {
         let query = [1.0f32; 64];

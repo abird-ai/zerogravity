@@ -142,6 +142,13 @@ shifting out each sign bit. Both paths reject infinities and
 NaNs without floating-point comparisons. The prior-state and
 publication checks remain separate.
 
+[Attention validation][cpu-attention-checks] checks each QK dot
+and score for finiteness, each exponential and probability for
+range, and both products for exact scale bits. With source FP
+controls and AVX2, planes or heads of at least 1,024 elements
+use wider comparisons. The separate PV check uses an unsigned
+maximum at that size on AVX2. It keeps the sign bit to reject −0.
+
 [Parallel validation][cpu-state-checks] remains opt-in. The shared
 GDN proposal can check banks ≥256 KiB in 128 KiB chunks before
 allocation. `runtime::check_rows` returns the earliest input error
@@ -625,6 +632,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-mid-k]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-mid-width-k-rows--22-dec
 [cpu-append]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-exclusive-kv-append--22-dec
 [cpu-finite]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-serial-finite-checks--22-dec
+[cpu-attention-checks]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-validation--22-dec
 [cpu-siblings]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-sibling-gemv--21-dec
 [cpu-state-checks]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-validation--21-dec
 [cpu-gdn-columns]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-gdn-columns--22-dec

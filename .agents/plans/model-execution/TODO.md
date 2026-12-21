@@ -313,12 +313,24 @@ recurrence and device holds remain in force.
   a local column and write only the final proposal. On live inputs
   this won 509/512 paired proposal timings across two rotations.
   Decode means won 2/8 vs `5bbae14a`, 4/6 on adjacent raw
-  comparisons. Both series tracked runnable delay. Recheck
-  prefill and decode losses under comparable load.
-- [ ] **Profile dense attention validation.** Measure QK scaled
-  pairs, softmax exponential/probability pairs and PV probability
-  checks at 1K–16K. Preserve the exact scale, rounded normalizer,
-  signed zeros, output planes, validation order and retained roots.
+  comparisons. New adjacent runs split at each raw length.
+  Both Long wins had much less runnable delay. No consistent
+  whole-token gain or isolated prefill regression.
+- [x] [CPU attention validation](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-validation--22-dec).
+  Share the exact QK and softmax scaled-pair check. At ≥1,024
+  elements use guarded AVX2 comparisons and a separate unsigned
+  max for PV. On live inputs at 1K–16K the checks won 255/256,
+  246/256 and 252/256 paired per-token scan totals respectively.
+  At Long, first-visit means together fell 513 → 342 µs/token.
+  Decode won 3/8 vs `831032b2`. Recheck both 8K decode losses
+  (+3.47 / +2.80 CPU ms/call) and Long prefill at similar load.
+- [ ] **Profile the serial GDN front end.** `AppendDraft` shares
+  convolution history, then `HostMath::conv_step` copies it for
+  mutation (18 × 6,144 × 3 FP32 = 1.27 MiB/token here). Measure
+  that copy, raw output allocation, arithmetic, SiLU and grouped
+  normalization on live rows. If material, try a direct four-tap
+  proposal. Preserve snapshots, channel-major history, FP32
+  product and addition order, checks and rollback.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

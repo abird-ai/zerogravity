@@ -727,6 +727,144 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU attention validation — 22 Dec
+
+L5, cached Unsloth Qwen3.5 0.8B Q4_K_M. [Same four
+physical cores, FP32 KV](#cpu-single-reader-attention--21-dec).
+A = `831032b2`, H = Haswell-only llama.cpp 1.1.1.
+
+**Live checks.** At each validation boundary during 64 greedy
+calls, time four full scans on the same inputs, then run the
+original validation. Rotate 0, 1, 3, 2 modulo four by layer
+and head. Six QK pairs of planes, 48 softmax head pairs and
+six PV input planes per token. No change to scale placement:
+GGML CPU `ops.cpp` scales after the FP64 softmax sum. vLLM
+CPU `35e920d` `cpu_attn_impl.hpp` rescales partials across
+tiles, not the same reduction.
+
+- QK and softmax: compare A, portable predicates, the same
+  predicates with AVX2, and a maximum plus bitwise product
+  mismatch reduction. Check both operands and every FP32
+  product bit. QK uses an exponent mask instead of `is_finite`;
+  softmax retains the unsigned range check. The fourth variant
+  called an out-of-line scalar zip fold and lost every token.
+- PV: compare A, portable unsigned maximum, AVX2 comparisons
+  and AVX2 maximum. Portable max lost at every length. AVX2
+  max beat AVX2 comparisons on 236/256 tokens.
+
+First visits only, mean µs/token, A → selected (AVX2
+comparisons on pairs, AVX2 max on PV). Each arm went first
+96 times per prompt per plane check and 768 times per prompt
+for softmax. Includes timer overhead (HPET clocksource),
+especially significant on short heads. Last column: paired
+wins over A, summing each method's visits on the same token,
+including later, warmer visits.
+
+| IDs | QK | Softmax | PV | Wins out of 64, QK / softmax / PV |
+|---:|---:|---:|---:|---:|
+| 1,024 | 24.85 → 17.59 | 87.35 → 82.80 | 13.69 → 12.69 | 64 / 57 / 63 |
+| 2,053 | 35.49 → 23.11 | 102.75 → 96.26 | 19.41 → 15.91 | 63 / 61 / 62 |
+| 8,192 | 118.44 → 84.78 | 182.15 → 162.02 | 49.56 → 36.83 | 64 / 64 / 63 |
+| 16,389 | 209.40 → 113.84 | 236.82 → 178.52 | 66.41 → 49.19 | 64 / 64 / 64 |
+
+**B: [shared validation](../../../../crates/zerogravity-core/src/accelerator.rs).**
+Keep shape and source checks, per-head FP64 sum/reciprocal
+and FP32 inverse checks, retained slab identity and error order.
+Use AVX2 for at least 1,024 elements, requiring source FP
+controls for the products. Portable folds otherwise. In B's
+release binary both pair checks use YMM `vmulps` and
+`vpcmpeqd`; LLVM lowers some QK predicates to floating
+comparisons. PV shares the finite scan's `vpmaxud` reduction
+but keeps sign bits, rejecting even −0. Batched private prefill
+also checks PV inputs; it doesn't materialize both pairs of
+output planes. No change to numerical kernels or publication.
+
+**Adjacent GDN recheck.** O = rebuild with
+[`5bbae14a` GDN](#cpu-private-gdn-columns--22-dec), the only
+source difference in the crates. Same release dependencies;
+rebuilt CPU and Qwen with rustc for O. Run A–O–O–A on raw
+prompts. First and last pairs compare whole processes, not
+the same input in cache. Means in ms per call, CPU includes
+spinning, delay in runnable thread-seconds per 64 calls.
+
+| IDs | Order | Decode O / A | CPU O / A | Delay O / A |
+|---:|---|---:|---:|---:|
+| 1,024 | A–O | 26.40 / 26.50 | 77.81 / 88.36 | 1.39 / 0.68 |
+| 1,024 | O–A | 26.50 / 23.35 | 86.29 / 82.73 | 0.80 / 0.23 |
+| 2,053 | A–O | 29.93 / 25.58 | 96.31 / 89.89 | 0.93 / 0.25 |
+| 2,053 | O–A | 26.03 / 28.50 | 88.03 / 92.28 | 0.52 / 0.87 |
+| 8,192 | A–O | 34.22 / 30.50 | 110.97 / 112.75 | 1.12 / 0.06 |
+| 8,192 | O–A | 30.55 / 30.83 | 113.29 / 113.42 | 0.03 / 0.09 |
+
+- A won 5/6 medians, 3/6 means and 2/6 CPU comparisons.
+  At 8K with little delay, busy cores averaged 3.71 / 3.68.
+  Raw prefill won only once; the winner always had less delay.
+  At 8K A took 28.08 / 30.94 s vs 27.65 / 27.47 for O.
+  The in-place loop still has 135 vs 134 instructions per
+  128-wide column, 16 packed multiplies and 48 packed FMAs
+  each. This isn't the private proposal measured in decode.
+- At Long A won both prefills and both decode means. O took
+  98.10 and 67.49 ms/call vs 42.52 and 43.14 for A. But O's
+  decode delays were 6.83 and 5.98 s vs 0.50 and 0.41.
+  Neither these wins nor the earlier losses isolate GDN.
+
+**Release.** Raw IDs in one process per arm, formatted Long
+separately. A → H → B then B → H → A per length, with the
+extra GDN controls above (Long A–O and O–A) and diagnostic
+runs between timings. No overlapping builds or timings of ours.
+128-token Rust prefill slices. Decode = mean wall per forward
+including publication, excluding greedy selection and capture.
+Same CPU and delay units as above.
+
+| IDs | Order | Prefill s A / B / H | Decode ms A / B / H | CPU ms A / B | Delay A / B |
+|---:|---|---:|---:|---:|---:|
+| 1,024 | Forward | 3.39 / 2.53 / 3.26 | 26.50 / 23.86 / 20.26 | 88.36 / 79.50 | 0.68 / 0.61 |
+| 1,024 | Reverse | 2.72 / 3.06 / 3.41 | 21.27 / 25.62 / 20.45 | 78.00 / 84.95 | 0.04 / 0.70 |
+| 2,053 | Forward | 5.86 / 5.18 / 6.80 | 25.58 / 23.08 / 20.70 | 89.89 / 84.28 | 0.25 / 0.07 |
+| 2,053 | Reverse | 5.20 / 6.12 / 6.89 | 22.65 / 24.40 / 20.58 | 82.74 / 85.20 | 0.05 / 0.35 |
+| 8,192 | Forward | 28.08 / 27.04 / 37.92 | 30.50 / 31.35 / 27.91 | 112.75 / 116.22 | 0.06 / 0.05 |
+| 8,192 | Reverse | 28.29 / 27.98 / 35.21 | 31.27 / 33.06 / 27.14 | 114.97 / 117.77 | 0.09 / 0.36 |
+| 16,389 | Forward | 74.86 / 84.95 / 110.64 | 42.52 / 57.44 / 37.01 | 151.04 / 182.52 | 0.50 / 1.82 |
+| 16,389 | Reverse | 85.93 / 106.42 / 99.76 | 43.14 / 41.26 / 46.41 | 154.29 / 153.60 | 0.41 / 0.05 |
+
+- B vs A: 4/8 prefills and combined times, 3/8 decode means,
+  first calls, p95s and CPU means, 4/8 medians. Delay favored
+  the faster build for all prefills and seven decode means.
+  At Long B's prefill delay rose from 5.52 to 20.43 s and
+  16.81 to 63.63 s. B also spent 18.39 and 28.16 more CPU s.
+  Don't subtract summed delay from wall time.
+- At 8K B lost both decode means and used 3.47 / 2.80 more
+  CPU ms/call, even with slightly less delay forward. Medians
+  changed by −0.10 / +1.18 ms. Keep the measured scan wins;
+  recheck 8K decode and Long prefill under comparable load.
+  No consistent whole-call gain. Including prefill and capture,
+  B retired ~0.2% fewer user instructions on raw runs and
+  ~0.36% fewer at Long. No perf throttling reported; user
+  cycles per task-clock ns ranged from 3.23 to 3.44.
+- Against H, B won prefill and combined time in 7/8 but only
+  reverse Long on decode. B averaged 3.18–3.72 busy cores in
+  feedback vs H's ~4. H also varied (37.01 → 46.41 ms at
+  Long despite negligible delay). Not serving measurements.
+
+**Parity and recovery.** Every release order, GDN control
+and diagnostic matched A bit for bit on all 65 × 248,320
+FP32 logits per prompt and all 64 greedy IDs. Rust also
+matched all 42 domains after prefill, +1 and +64. Cancelled
+B during the chunk after 128 / 128 / 8,064 / 16,256 IDs.
+Position, root, fingerprint and domain bits stayed intact;
+restore rejected stale commits. Retry through +64 matched A.
+Recovery overlapped checks and isn't used for timing.
+
+**Private-network checks.** Core, CPU and Qwen3.5: strict
+all-target Clippy, 76 focused debug tests (three ignored)
+and 597 release library tests (14 ignored) passed. Includes
+signed-zero tails, overflow despite matching product bits,
+invalid exponentials with in-range probabilities and retained
+slab identity. Both ignored Qwen root and portable checkpoint
+tests passed separately on the original 0.8B and 2B. Seven
+real-model tests and `scripts/check.sh --phase source` passed.
+No full workspace, serving or GPU qualification.
+
 ## CPU private GDN columns — 22 Dec
 
 L5, cached Unsloth Qwen3.5 0.8B Q4_K_M. [Four physical

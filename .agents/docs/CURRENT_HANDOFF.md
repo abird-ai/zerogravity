@@ -6,14 +6,13 @@ foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/mod
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 [Q4_K_M](#qwen35-cpu-gguf) on L5, cached Unsloth Qwen3.5 0.8B:
-[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-gdn-columns--22-dec)
-beat Haswell-only llama.cpp in all four forward runs but
-only at Long in reverse. Haswell-only won every decode mean.
-Sibling GEMVs share packs and workers. Exclusive appends
-reuse KV lists. Serial finite checks use integer operations.
-Private GDN updates work one column at a time on AVX2/FMA.
-Faster proposals, no consistent whole-call win under changing
-host load. Recheck the release gap to `5bbae14a`.
+[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-validation--22-dec)
+beat Haswell-only llama.cpp on all six raw runs, but Haswell-only
+won all six decode means. Long split both ways under variable
+load. Sibling GEMVs share packs and workers. Exclusive appends
+reuse KV lists. AVX2 speeds up private GDN proposals and dense
+attention validation in paired measurements. No consistent
+whole-call gain. Next: measure serial GDN convolution and setup.
 Q8_0 prefill beat Haswell-only at 8K and Long in both orders,
 split 1K and 2K.
 Only the reverse Q8_0 order had no overlapping work of our own.
@@ -417,7 +416,18 @@ the old checkpoint narratives here.
   checks. Median paired proposal time fell ~0.25 ms/token.
   Against `5bbae14a` decode means won 2/8; adjacent Rust
   comparisons split at 1K and 2K, won twice at 8K. Every
-  decode win also had lower runnable delay.
+  decode win also had lower runnable delay. On recheck the
+  adjacent raw orders split at every length. Both Long wins
+  coincided with much lower delay. Raw prefill lost 5/6,
+  always with more delay.
+- [Attention validation](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-validation--22-dec):
+  Share one bit-exact scaled-pair check for both QK and softmax.
+  PV separately checks the unsigned maximum on AVX2. At Long the
+  three checks together fell 513 → 342 µs/token on first visits.
+  Keep both planes and the two-round normalizer. Mean decode
+  time improved in 3/8 runs vs `831032b2`. At 8K, decode wall
+  and CPU time rose in both orders despite both prefill wins.
+  Long prefill lost twice with much higher runnable delay.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -1024,20 +1034,19 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
 > Close more of the CPU GGML decode gap. Review GGML and vLLM CPU.
-> Recheck against `5bbae14a` with adjacent runs under similar load.
-> Separate the private GDN gain from changes in in-place prefill.
-> Check worker occupancy, runnable delay and whole-call CPU.
-> Preserve rounded decay, ordered dots with empty-tail +0,
-> rank-one FMA and all prior, output and completed-state checks.
-> Measure retained attention validation on real feedback.
-> In the release probe QK still checks two FP32 arrays with XMM
-> floating comparisons. Softmax checks scaled pairs using XMM
-> integer comparisons; PV separately checks probabilities.
-> Measure each stage before specializing. Try one shared
-> scaled-pair check with exact exponent/range predicates and
-> guarded AVX2 only where warranted. Keep both QK planes,
-> source-scale bits, positive-zero probability rules, FP controls,
-> head order, retained-slab identity and every validation boundary.
+> Recheck 8K decode and Long prefill vs `831032b2` at comparable
+> load. Separate scan times, whole-call CPU and runnable delay.
+> Measure the serial GDN front end on live feedback. Separate
+> convolution history copy and output allocation, the four taps,
+> SiLU and grouped Q/K normalization. Check worker occupancy.
+> If material, compare the shared step with a proposal writing
+> the next history directly from the validated prior. Keep the
+> channel-major three-frame layout, original FP32 products and
+> left-to-right additions, signed zeros and all finite checks.
+> Don't change the distinct widened-F16 schedule. Preserve rounded
+> decay, ordered dots with empty-tail +0 and rank-one FMA.
+> Keep both QK planes, source-scale bits, positive-zero probability
+> rules, FP controls, head order and every validation boundary.
 > Preserve exclusive append rollback, overflow refusal, the
 > 1 GiB bound, snapshots, independent proposals and retained
 > reader identity.

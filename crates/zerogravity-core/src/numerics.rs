@@ -4,29 +4,47 @@ pub use crate::accelerator::program::StandaloneExpProfile;
 use crate::encoding::{QuantScheme, ScalarDType, StoredTensorEncoding};
 use crate::{Error, Result};
 
+#[inline]
+pub(crate) fn finite_bits(x: f32) -> bool {
+    const EXPONENT: u32 = f32::INFINITY.to_bits();
+    x.to_bits() & EXPONENT != EXPONENT
+}
+
+// Unsigned order also rejects -0, infinities and either sign of NaN.
+#[inline]
+pub(crate) fn valid_probability(x: f32) -> bool {
+    x.to_bits() <= 1.0f32.to_bits()
+}
+
 /// Full finite check for dense FP32 slices. Neither fold short-circuits.
 #[inline]
 pub fn all_finite_f32(values: &[f32]) -> bool {
-    const EXPONENT: u32 = f32::INFINITY.to_bits();
-
     // Amortize dispatch and the horizontal reduction over at least 4 KiB.
     #[cfg(target_arch = "x86_64")]
     if values.len() >= 1024 && std::is_x86_feature_detected!("avx2") {
+        // Shift out the sign so all nonfinite encodings sort above finite ones.
         // SAFETY: AVX2 checked above.
-        return unsafe { all_finite_avx2(values) };
+        let largest = unsafe { max_key_avx2(values, |x| x.to_bits() << 1) };
+        return largest < (f32::INFINITY.to_bits() << 1);
     }
-    values
-        .iter()
-        .fold(true, |ok, x| ok & (x.to_bits() & EXPONENT != EXPONENT))
+    values.iter().fold(true, |ok, &x| ok & finite_bits(x))
+}
+
+#[inline]
+pub(crate) fn all_probabilities_f32(values: &[f32]) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    if values.len() >= 1024 && std::is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 checked above.
+        let largest = unsafe { max_key_avx2(values, f32::to_bits) };
+        return largest <= 1.0f32.to_bits();
+    }
+    values.iter().fold(true, |ok, &x| ok & valid_probability(x))
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-fn all_finite_avx2(values: &[f32]) -> bool {
-    // Shift out the sign. In unsigned order both infinities and every
-    // NaN then sort above all finite values. AVX2 has a packed u32 max.
-    let largest = values.iter().map(|x| x.to_bits() << 1).fold(0, u32::max);
-    largest < (f32::INFINITY.to_bits() << 1)
+fn max_key_avx2(values: &[f32], key: impl Fn(f32) -> u32) -> u32 {
+    values.iter().copied().map(key).fold(0, u32::max)
 }
 
 /// This thread has masked exceptions, nearest-even rounding and gradual underflow.
