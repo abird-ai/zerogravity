@@ -305,6 +305,12 @@ the old checkpoint narratives here.
   of 1K/2K, with varying load. Sharing keys across four siblings
   lost at 8K. At 2K, copying recurrent banks and checking state
   at publication cost ~3.2 ms per token.
+- [CPU private recurrent proposals](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-recurrent-proposals--21-dec):
+  On shared banks, workers decay the prior into a disjoint private
+  bank without a serial copy or clear. Three of four adjacent 2K
+  comparisons improved; 1K and 8K split; Long lost both orders.
+  The tied Q6_K readout took ~6.2 ms of the ~7.6 ms of Q6_K work
+  in a separate 2K run.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -911,12 +917,12 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
 > Close more of the CPU GGML decode gap. Review GGML and vLLM CPU.
-> Test removing the serial recurrent copy in native GGML token drafts.
-> Can the existing head split read the immutable prior bank and write
-> the rounded decay directly to a disjoint private proposal? Preserve
-> all finite checks, ownership, admission and the exact dot trees.
-> Check snapshot readers, failures and cancellation before publication.
-> Separately inspect Q6_K vector projection costs, especially readout.
+> Focus on Q6_K vector readout (~6.2 ms/token at 2K). Inspect
+> `for_q6_groups` and the release `dot_k` loop. Test reusing the
+> signed 16-bit subscales already needed for the Q8_K correction
+> instead of widening eight shuffled pairs again. Check generated
+> code, readout, prefill and full-token costs, not dispatch alone.
+> Preserve all integer lanes, reductions, finite checks and state.
 > Keep paired QK, the 128-channel PV strip, all 32 lanes, signed zero
 > padding and absolute sparse positions.
 > Leave V packing off.

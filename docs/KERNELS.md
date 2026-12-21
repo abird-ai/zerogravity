@@ -83,9 +83,11 @@ divisible by 128. Other shapes and sparse masks keep their existing
 value paths. Native Qwen3.5 GGML token drafts enter the existing
 CPU pool once for the dependent operators. In a multi-worker
 pool, [untraced recurrence][cpu-decode-heads] splits independent
-value heads across workers. Each owns a private state matrix and
-output slice. Provider callbacks, reference sessions and publication
-stay outside that scope.
+value heads across workers. When snapshots or the committed root
+share the prior bank, workers [write the rounded decay][cpu-private-gdn]
+straight into disjoint proposal matrices. Unique private banks
+still update in place. Provider callbacks, reference sessions and
+publication stay outside that scope.
 
 The tile size does not determine how products are summed.
 [Qwen3.5][cpu-ggml] and [Qwen4][logical-q4] use logical GGML batches
@@ -535,6 +537,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads
 [cpu-pack]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q8_0-tiles-and-activation-packing--20-dec
 [cpu-k-sums]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q8_k-correction-reuse--21-dec
+[cpu-private-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-recurrent-proposals--21-dec
 [cpu-decode-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-decode-head-scheduling--21-dec
 [cpu-single-reader]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-single-reader-attention--21-dec
 [cpu-q4-feedback]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q4_k_m-prefill-and-feedback--21-dec

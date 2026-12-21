@@ -215,14 +215,17 @@ recurrence and device holds remain in force.
   Reuse signed sums across output rows in the existing x86-64 pack.
   Won three of four adjacent 1K and 2K decode pairs per length.
   Host delay varied. Keep paired QK dots; both alternatives lost at 8K.
-- [ ] **Reduce CPU decode state traffic.** On 0.8B Q4_K_M at 2K,
-  copying private recurrent banks and validating at publication took
-  ~3.2 ms per token. In `host_math.rs`, test whether `recurrent_step`
-  can replace `Arc::make_mut` on shared banks with a decay from the
-  prior into disjoint proposals. Reuse `GdnRecurrentHeads`; keep
-  unique banks in place. Preserve every finite check, root, snapshot,
-  admission, provider and retry contract. Separately inspect Q6_K:
-  17 projections cost almost as much as 134 affine K.
+- [x] [CPU private recurrent proposals](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-recurrent-proposals--21-dec).
+  On shared banks, initialize the private proposal with decay across
+  value heads. Keep unique banks in place. At 2K, three of four
+  adjacent pairs improved (27.70 → 26.60 ms mean). 1K and 8K
+  split. Long decode lost both orders (+1.59 / +2.95 ms).
+- [ ] **Reduce Q6_K vector readout cost.** On 0.8B Q4_K_M at 2K,
+  the tied 208.6 MB readout took ~6.2 ms/token. Compare expanding
+  signed subscales once per block and shuffling the widened pairs
+  against the existing AVX2 kernel. Check actual code generation
+  and both readout and full-token cost. Preserve the signed Q8_K
+  correction, lane assignments, reduction tree and all logits.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

@@ -2,7 +2,7 @@
 use super::source_f32;
 use crate::{
     Error, Result,
-    accelerator::{GdnCoefficients, validate_gdn_recurrent_heads},
+    accelerator::{GdnCoefficients, GdnRecurrentCompleted, validate_gdn_recurrent_heads},
 };
 use rayon::prelude::*;
 use zerogravity_core::numerics::all_finite_f32;
@@ -202,7 +202,7 @@ pub fn gdn_sequence_tiled(
                 let value = h * width;
                 for (row, dst) in rows.iter().zip(out.chunks_exact_mut(width)) {
                     let key = value % row.q.len();
-                    step_head(
+                    step_head::<true>(
                         tile,
                         &row.q[key..key + width],
                         &row.k[key..key + width],
@@ -259,6 +259,39 @@ impl<'a> GdnRecurrentHeads<'a> {
         self.run::<true>(output)
     }
 
+    /// Decay the immutable prior straight into each worker's private
+    /// matrix. Neither result escapes until every head succeeds.
+    pub fn par_propose(
+        width: usize,
+        row: GdnRow<'_>,
+        prior: &[f32],
+    ) -> Result<GdnRecurrentCompleted> {
+        validate_gdn_recurrent_heads(width, row.q, row.k, row.v, row.coefficients, prior)?;
+        let plane = width * width;
+        let mut state = Vec::with_capacity(prior.len());
+        let mut output = vec![0.; row.v.len()];
+        crate::runtime::record_generic_rayon();
+        state.spare_capacity_mut()[..prior.len()]
+            .par_chunks_mut(plane)
+            .zip_eq(prior.par_chunks(plane))
+            .zip_eq(output.par_chunks_mut(width))
+            .enumerate()
+            .try_for_each(|(h, ((dst, src), out))| {
+                let gain = row.coefficients[h].gain;
+                assert_eq!(dst.len(), src.len());
+                for (slot, &x) in dst.iter_mut().zip(src) {
+                    slot.write(x * gain);
+                }
+                // SAFETY: equal lengths; every slot was just initialized.
+                let matrix = unsafe { dst.assume_init_mut() };
+                row.update_head::<false>(h, matrix, out)
+            })?;
+        // SAFETY: zip_eq covered every spare slot in the requested prefix.
+        // Each worker initialized its entire chunk before returning success.
+        unsafe { state.set_len(prior.len()) };
+        Ok(GdnRecurrentCompleted { state, output })
+    }
+
     fn run<const PARALLEL: bool>(self, output: &mut [f32]) -> Result<()> {
         let Self {
             width,
@@ -271,18 +304,14 @@ impl<'a> GdnRecurrentHeads<'a> {
         if output.len() != v.len() {
             return Err(Error::Malformed("GDN recurrent output geometry".into()));
         }
+        let row = GdnRow {
+            q,
+            k,
+            v,
+            coefficients,
+        };
         let head = |(h, (matrix, out)): (usize, (&mut [f32], &mut [f32]))| {
-            let value = h * width;
-            let key = value % q.len();
-            step_head(
-                matrix,
-                &q[key..key + width],
-                &k[key..key + width],
-                &v[value..value + width],
-                coefficients[h],
-                out,
-            )?;
-            check_recurrence(matrix)
+            row.update_head::<true>(h, matrix, out)
         };
         let plane = width * width;
         if PARALLEL && coefficients.len() > 1 {
@@ -302,7 +331,29 @@ impl<'a> GdnRecurrentHeads<'a> {
     }
 }
 
-fn step_head(
+impl GdnRow<'_> {
+    fn update_head<const DECAY: bool>(
+        &self,
+        h: usize,
+        matrix: &mut [f32],
+        out: &mut [f32],
+    ) -> Result<()> {
+        let width = out.len();
+        let value = h * width;
+        let key = value % self.q.len();
+        step_head::<DECAY>(
+            matrix,
+            &self.q[key..key + width],
+            &self.k[key..key + width],
+            &self.v[value..value + width],
+            self.coefficients[h],
+            out,
+        )?;
+        check_recurrence(matrix)
+    }
+}
+
+fn step_head<const DECAY: bool>(
     state: &mut [f32],
     q: &[f32],
     k: &[f32],
@@ -313,14 +364,14 @@ fn step_head(
     #[cfg(target_arch = "x86_64")]
     if q.len() >= 32 && source_f32::avx2_available() {
         // SAFETY: AVX2, FMA and FP controls checked on the executing thread.
-        return unsafe { step_avx2(state, q, k, v, coeff, output) };
+        return unsafe { step_avx2::<DECAY>(state, q, k, v, coeff, output) };
     }
-    step(state, q, k, v, coeff, output, source_f32::dot)
+    step::<DECAY>(state, q, k, v, coeff, output, source_f32::dot)
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
-fn step_avx2(
+fn step_avx2<const DECAY: bool>(
     state: &mut [f32],
     q: &[f32],
     k: &[f32],
@@ -329,12 +380,16 @@ fn step_avx2(
     output: &mut [f32],
 ) -> Result<()> {
     if !q.len().is_multiple_of(32) {
-        return step(state, q, k, v, coeff, output, |a, b| {
+        return step::<DECAY>(state, q, k, v, coeff, output, |a, b| {
             source_f32::dot_avx2(a, b)
         });
     }
     let update = |col: &mut [f32], value: f32| {
-        let prediction = update_dot_avx2::<true>(col, k, k, coeff.gain);
+        let prediction = if DECAY {
+            update_dot_avx2::<true>(col, k, k, coeff.gain)
+        } else {
+            source_f32::dot_avx2(col, k)
+        };
         let delta = (value - prediction) * coeff.beta;
         update_dot_avx2::<false>(col, k, q, delta) * coeff.scale
     };
@@ -390,7 +445,7 @@ fn update_dot_avx2<const DECAY: bool>(col: &mut [f32], k: &[f32], rhs: &[f32], f
 // GGML gated_delta_net (see source_f32 for provenance). Columns are
 // independent: finish each in place, without a delta scratch vector.
 #[inline(always)]
-fn step(
+fn step<const DECAY: bool>(
     state: &mut [f32],
     q: &[f32],
     k: &[f32],
@@ -400,8 +455,10 @@ fn step(
     dot: impl Fn(&[f32], &[f32]) -> f32,
 ) -> Result<()> {
     step_columns(state, q.len(), v, output, |col, value| {
-        for s in col.iter_mut() {
-            *s *= coeff.gain;
+        if DECAY {
+            for s in col.iter_mut() {
+                *s *= coeff.gain;
+            }
         }
         let delta = (value - dot(col, k)) * coeff.beta;
         for (s, &ki) in col.iter_mut().zip(k) {
@@ -473,8 +530,19 @@ mod tests {
         assert_eq!(state, prior);
 
         v[D - 1] = 0.;
+        let proposal = GdnRecurrentHeads::par_propose(
+            D,
+            GdnRow {
+                q: &q,
+                k: &k,
+                v: &v,
+                coefficients: &[coeff],
+            },
+            &state,
+        )
+        .unwrap();
         let mut expected = [0.; D];
-        step(
+        step::<true>(
             &mut prior,
             &q,
             &k,
@@ -492,6 +560,14 @@ mod tests {
                 .eq(prior.iter().map(|x| x.to_bits()))
         );
         assert_eq!(output.map(f32::to_bits), expected.map(f32::to_bits));
+        assert!(
+            proposal
+                .state
+                .iter()
+                .chain(&proposal.output)
+                .map(|x| x.to_bits())
+                .eq(state.iter().chain(&output).map(|x| x.to_bits()))
+        );
         assert_eq!(state[0].to_bits(), 0xbe6740a1);
         if D == 35 {
             assert_eq!(output[1], 0.125);
@@ -508,7 +584,7 @@ mod tests {
         let k = [2., -1.];
         let v = [1., 2., 3., 4.];
         let coefficients = [GdnCoefficients {
-            gain: 1.,
+            gain: 0.75,
             beta: 1.,
             scale: 1.,
         }; 4];
@@ -532,6 +608,8 @@ mod tests {
             v,
             coefficients: &coefficients,
         };
+        assert!(GdnRecurrentHeads::par_propose(1, row(&v), &prior).is_err());
+        let proposal = GdnRecurrentHeads::par_propose(1, row(&v), &state).unwrap();
         let mut bank = [0.; 4];
         let mut sequence = [0.; 8];
         let bad = [0., 0., 0., f32::NAN];
@@ -544,6 +622,8 @@ mod tests {
             .step(&mut second)
             .unwrap();
         assert_eq!(bank, state);
+        assert_eq!(proposal.state, state);
+        assert_eq!(proposal.output, second);
         for (h, pair) in sequence.chunks_exact(2).enumerate() {
             assert_eq!(pair, [output[h], second[h]]);
         }
@@ -555,6 +635,7 @@ mod tests {
             v: &[f32::MAX],
             coefficients: &coefficients[..1],
         };
+        assert!(GdnRecurrentHeads::par_propose(1, overflow(), &[0.]).is_err());
         let mut out = [0.; 2];
         assert!(gdn_sequence(1, &[overflow(), overflow()], &mut [0.], &mut out).is_err());
         assert!(out[0].is_nan());

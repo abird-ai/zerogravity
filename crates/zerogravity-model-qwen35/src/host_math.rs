@@ -1006,6 +1006,19 @@ impl MathematicalBackend for HostMath<'_, '_, '_> {
         else {
             return Err(Error::State("invalid private recurrent domain".into()));
         };
+        if parallel && Arc::get_mut(state).is_none() {
+            // Native GGML has no provider. Keep the published bank immutable
+            // and install the new private bank only after all heads succeed.
+            let row = zerogravity_cpu::ops::GdnRow {
+                q,
+                k,
+                v,
+                coefficients: &coefficients,
+            };
+            let ready = zerogravity_cpu::ops::GdnRecurrentHeads::par_propose(width, row, state)?;
+            *state = Arc::new(ready.state);
+            return Ok(HostValue::new(ready.output));
+        }
         let recurrent = Arc::make_mut(state).as_mut_slice();
         let result = engine.gdn_recurrent_region(GdnRecurrentRegion {
             source_identity,
