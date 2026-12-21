@@ -194,6 +194,19 @@ fn qk_avx2(keys: &[impl AsRef<[f32]>], start: usize, group: usize, columns: &mut
     }
     let paired =
         |[a, b]: [&[f32]; 2], k: &[f32]| source_f32::dots_avx2([&a[..256], &b[..256]], &k[..256]);
+    if columns.len() == group && columns.len() < 16 {
+        // One reader: overlap the next indirect key block with these dots.
+        let mut next = keys.chunks(QK_BLOCK).skip(1);
+        for (block, rows) in keys.chunks(QK_BLOCK).enumerate() {
+            if let Some(upcoming) = next.next() {
+                for key in upcoming {
+                    prefetch_row::<256>(key.as_ref(), start);
+                }
+            }
+            qk_block(rows, start, block * QK_BLOCK, columns, &paired);
+        }
+        return;
+    }
     if columns.len() < 16 {
         return qk(keys, start, columns, paired);
     }
@@ -820,13 +833,29 @@ fn vector_groups(r: AttentionValueRegion<'_>) -> Option<Vec<f32>> {
 }
 
 #[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[inline]
+fn prefetch_row<const C: usize>(row: &[f32], start: usize) {
+    use std::arch::x86_64::*;
+    for line in row[start..start + C].as_chunks::<16>().0 {
+        _mm_prefetch(line.as_ptr().cast(), _MM_HINT_T0);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
 fn vector_tile<const C: usize>(
     r: AttentionValueRegion<'_>,
     weights: [&[f32]; 4],
     start: usize,
 ) -> [[f32; C]; 4] {
-    value_tile::<C, 32, 4>(r, None, weights, start, |s, x, w| accumulate_avx2(s, x, w))
+    let mut next = r.values.iter().skip(4);
+    value_tile::<C, 32, 4>(r, None, weights, start, |s, x, w| {
+        if let Some(row) = next.next() {
+            prefetch_row::<C>(row.as_ref(), start);
+        }
+        accumulate_avx2(s, x, w);
+    })
 }
 
 // Four adjacent queries, four siblings each. The 128 KiB of accumulators
@@ -1083,7 +1112,7 @@ fn value_tile<const C: usize, const LANES: usize, const HEADS: usize>(
     positions: Option<&[usize]>,
     probabilities: [&[f32]; HEADS],
     start: usize,
-    update: impl Fn([&mut [f32; C]; HEADS], &[f32; C], [f32; HEADS]),
+    mut update: impl FnMut([&mut [f32; C]; HEADS], &[f32; C], [f32; HEADS]),
 ) -> [[f32; C]; HEADS] {
     let mut sums = [[[0.0; C]; LANES]; HEADS];
     let common = probabilities[0].len();

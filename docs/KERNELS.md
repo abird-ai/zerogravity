@@ -16,6 +16,9 @@ scales and sums][cpu-k8]. Eight-token tails use
 [paired Q8_K stripes][cpu-paired-stripes].
 On x86-64, the activation pack also holds [32-code sums][cpu-k-sums]
 in its existing padding. AVX2 affine dots reuse them across output rows.
+For both prefill and decode, Q4_K/Q5_K [broadcast eight scale
+bytes together][cpu-affine-scales]. Each byte shuffle selects one
+scale and zero-extends it for all sixteen product lanes.
 Q6_K keeps the original 16-code sums. Its AVX2 dots [widen signed
 scales once per block][cpu-q6-scales] for both the correction and
 the products.
@@ -81,8 +84,11 @@ and key stripes as prefill. For dense values from 512 rows, AVX2/FMA
 workers share each load across four sibling queries. Each task owns
 128 channels and all 32 reduction lanes for those four outputs (64 KiB
 of sums). This requires whole groups of four per KV head and a width
-divisible by 128. Other shapes and sparse masks keep their existing
-value paths. Native Qwen3.5 GGML token drafts enter the existing
+divisible by 128. [AVX2 lookahead][cpu-affine-scales] fetches
+the next 16 keys for a single reader on the paired 256-wide path
+below eight pairs. Each four-sibling value task prefetches its
+strip four rows ahead. Other shapes and sparse masks keep their
+existing value paths. Native Qwen3.5 GGML token drafts enter the existing
 CPU pool once for the dependent operators. In a multi-worker
 pool, [untraced recurrence][cpu-decode-heads] splits independent
 value heads across workers. When snapshots or the committed root
@@ -540,6 +546,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-pack]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q8_0-tiles-and-activation-packing--20-dec
 [cpu-k-sums]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q8_k-correction-reuse--21-dec
 [cpu-q6-scales]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q6_k-scale-reuse--21-dec
+[cpu-affine-scales]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-packed-affine-k-scales--21-dec
 [cpu-private-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-recurrent-proposals--21-dec
 [cpu-decode-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-decode-head-scheduling--21-dec
 [cpu-single-reader]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-single-reader-attention--21-dec

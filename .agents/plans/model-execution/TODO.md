@@ -229,10 +229,13 @@ recurrence and device holds remain in force.
   from widening once in the separate head timings. Before further
   changes, separate the cost of reading 208.6 MB per token from
   dot arithmetic and worker waits on the same real activations.
-- [ ] **Compare Q4_K/Q5_K scale shuffles.** Release `dot_k` moves
-  each scale to SIMD separately. Test GGML's packed broadcast
-  over the existing scale bytes. Check register pressure, prefill
-  tails and end-to-end costs. Keep both minimum reductions exact.
+- [x] [CPU packed affine K scales](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-packed-affine-k-scales--21-dec).
+  Byte shuffles cut 1K+2K user instructions 2.0% including prefill.
+  With KV lookahead, 8K / Long decode CPU fell 5.0% / 10.1%.
+  Wall time barely changed at Long and rose 5.1% at 2K.
+- [ ] **Close the direct CPU decode gap.** Haswell-only won all
+  eight comparisons against the combined path. Isolate QK and PV
+  at 8K and Long. Recheck slower 8K prefill at comparable load.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

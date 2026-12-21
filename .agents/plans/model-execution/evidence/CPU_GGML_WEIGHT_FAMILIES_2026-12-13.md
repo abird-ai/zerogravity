@@ -727,6 +727,130 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU packed affine K scales — 21 Dec
+
+L5 (Ryzen 7 5800H), cached Unsloth Qwen3.5 0.8B Q4_K_M,
+[same four-core protocol](#cpu-single-reader-attention--21-dec).
+A = `7f06dc8e`, H = Haswell-only llama.cpp 1.1.1, B = packed
+scales, C = B + lookahead. Fresh sessions. No concurrent builds
+or timings of ours. Process CPU includes spinning. Runnable
+delay is summed over threads and can overlap other work.
+
+**Packed scales.** GGML x86 `get_scale_shuffle_k4` selects
+already widened words. [Broadcast one packed word](../../../../crates/zerogravity-cpu/src/source/quantization/avx2.rs)
+containing all eight scale bytes instead. Each `vpshufb` selects a
+byte and clears the high byte in every word. Same vector dots,
+four-, eight- and sixteen-token kernels, prepacked Q8_K sums and
+distinct Q4_K (four lanes) / Q5_K (scalar) minimum reductions.
+
+- Release `dot_k`, per vector block: eight scale transfers and
+  `vpbroadcastw` replaced by one scale `vpbroadcastq` and eight
+  `vpshufb`. Q4_K 109 → 89 instructions, Q5_K 136 → 127 on the
+  high-plane path, including a new presence check. No stack
+  accesses in those loops. B and C had the same counts.
+- Standalone 1K+2K processes retired 335.06–335.18 → 328.41–328.44
+  billion user instructions (−2.0%). Includes prefill, 64 calls
+  per prompt and audits. Not a decode speed measurement.
+
+**Precision.** vLLM CPU `35e920d` `cpu_wna16.cpp` accepts
+four-bit weights and FP16/BF16 inputs. It expands weights into
+per-worker 16-bit tiles for reuse across input rows. Its vector
+microkernel widens to FP32; AMX uses BF16 products with FP32 sums.
+L5 has F16C conversion, not native FP16 arithmetic or AMX.
+Our GGML K dots quantize activations to Q8_K, use packed integer
+products and FP32 scaling and accumulation. Replacing that with
+W4A16 would change the numerical contract. No matched vLLM
+timing or quality comparison.
+
+**Lookahead.** [Prefetch](../../../../crates/zerogravity-cpu/src/ops/attention.rs)
+the next block of 16 keys for one reader on the paired 256-wide
+path below eight pairs. Fetch the same 128-channel strip four rows
+ahead for dense four-sibling vector PV. AVX2 T0 hints only.
+No KV layout, panel, reduction or scheduling changes.
+
+**Adjacent pairs, scales only.** B–A, A–B, A–B, B–A. Mean ms
+per decode call, A → B, pooled over 256 calls per arm and length.
+Pair 2's B continues through 8K in the first sweep below.
+
+| IDs | Pair 1 | Pair 2 | Pair 3 | Pair 4 | Mean | Median | p95 |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 | 30.66 → 30.18 | 37.57 → 43.41 | 23.34 → 24.36 | 26.31 → 26.16 | 29.47 → 31.03 | 28.65 → 28.40 | 43.13 → 54.06 |
+| 2,053 | 27.39 → 38.53 | 27.46 → 28.98 | 25.97 → 25.54 | 29.33 → 25.79 | 27.54 → 29.71 | 26.82 → 26.93 | 33.22 → 44.04 |
+
+- Split both lengths. Means rose 5.3% / 7.9%, with worse tails.
+  Process CPU ms/call 85.24 → 94.25 / 92.58 → 97.45. Runnable
+  delay per loop 1.546 → 1.258 / 0.443 → 0.619 thread-seconds.
+  Mean prefill seconds 3.18 → 3.08 / 5.91 → 6.32.
+
+**Full sweeps.** A → H → B → C then C → B → H → A at
+each length. Mean ms per call over 64 greedy steps. First /
+second measurement, including computation through all logits
+but not selection or audits.
+
+| IDs | A wall | B wall | C wall | H wall | A CPU | B CPU | C CPU | H CPU |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 | 23.01 / 28.61 | 43.41 / 47.60 | 25.32 / 25.80 | 21.53 / 19.86 | 81.7 / 96.6 | 117.2 / 100.4 | 81.9 / 83.3 | 85.8 / 79.7 |
+| 2,053 | 24.71 / 25.30 | 28.98 / 29.93 | 25.46 / 27.11 | 21.55 / 20.39 | 88.0 / 89.4 | 93.6 / 85.6 | 90.5 / 92.6 | 86.5 / 81.4 |
+| 8,192 | 40.79 / 41.32 | 39.90 / 45.12 | 40.17 / 40.54 | 28.63 / 39.93 | 139.3 / 139.6 | 136.6 / 134.4 | 132.1 / 132.9 | 114.6 / 160.0 |
+| 16,389 | 60.89 / 66.53 | 59.80 / 63.58 | 60.76 / 66.27 | 39.22 / 45.66 | 205.2 / 210.8 | 201.8 / 203.7 | 178.9 / 195.0 | 156.5 / 182.1 |
+
+Seconds for prefill and prefill + 64 calls. Not endpoint latency.
+
+| IDs | A prefill | B prefill | C prefill | H prefill | A sum | B sum | C sum | H sum |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 | 2.33 / 3.45 | 3.18 / 6.23 | 2.95 / 3.16 | 3.32 / 3.28 | 3.81 / 5.28 | 5.96 / 9.27 | 4.57 / 4.81 | 4.69 / 4.55 |
+| 2,053 | 4.86 / 6.23 | 7.80 / 9.42 | 6.33 / 7.33 | 6.43 / 6.92 | 6.44 / 7.85 | 9.66 / 11.34 | 7.96 / 9.07 | 7.81 / 8.23 |
+| 8,192 | 24.92 / 28.58 | 31.66 / 31.26 | 36.19 / 38.07 | 33.89 / 36.99 | 27.53 / 31.22 | 34.21 / 34.15 | 38.76 / 40.67 | 35.72 / 39.55 |
+| 16,389 | 76.89 / 92.09 | 76.32 / 81.99 | 92.49 / 90.72 | 96.38 / 112.39 | 80.79 / 96.35 | 80.14 / 86.06 | 96.38 / 94.96 | 98.89 / 115.31 |
+
+Runnable delay over the 64-call loop, thread-seconds:
+
+| IDs | A | B | C | H |
+|---:|---:|---:|---:|---:|
+| 1,024 | 0.087 / 0.417 | 2.720 / 5.157 | 0.713 / 0.715 | 0.001 / 0.001 |
+| 2,053 | 0.042 / 0.090 | 0.752 / 1.617 | 0.042 / 0.327 | 0.001 / 0.000 |
+| 8,192 | 0.297 / 0.325 | 0.270 / 1.540 | 0.549 / 0.575 | 0.001 / 0.001 |
+| 16,389 | 0.246 / 1.008 | 0.244 / 0.817 | 1.645 / 1.739 | 0.001 / 0.006 |
+
+**Decision.** Keep C for the lower instruction count and repeated
+8K and Long decode CPU savings. No consistent latency gain.
+
+- A → C: 1K wall split. Both 2K means rose (+5.1% pooled).
+  Both 8K means fell (−1.7% pooled), as did both Long means
+  (−0.3%, effectively flat). Process CPU per call fell 5.0% at
+  8K and 10.1% at Long despite greater runnable delay.
+- B → C: 8K and Long CPU fell in both orders. Wall at 8K split;
+  Long **lost** both orders (+0.96 / +2.69 ms). B had much more
+  runnable delay during both 1K and 2K loops. Do not credit the
+  short wall differences to the hints.
+- C lost six of eight prefills to A. At 8K, prefill runnable
+  delay was 1.34 / 3.57 → 15.15 / 19.81 thread-seconds and CPU
+  time rose 91.30 / 102.66 → 119.00 / 121.55 s. The new hints
+  target single readers, not the multi-reader prefill kernels.
+  Recheck this loss under comparable load. No counter throttling
+  reported.
+- H won all eight decode comparisons against C. C beat H on
+  five prefills and three prefill + 64 totals, including both
+  Long totals. Direct CPU only; no serving claim.
+
+**Parity.** All 46 prompt runs matched A on 64 greedy IDs and
+all 65 × 248,320 FP32 logits bit-for-bit per run. All 38 Rust runs matched
+the bytes of all 42 domains after prefill, step 1 and step 64.
+No cross-engine state comparison.
+
+- On C, requested cancellation 30 ms into prefill with 128 / 128 /
+  8,064 / 16,256 committed IDs. Returned after 31.3 / 31.0 / 36.0 / 34.8
+  ms. Exact root, position, fingerprint and domain bytes. Restore
+  rejected the stale draft. Retry matched A at all four lengths.
+- Original mixed 0.8B and 2B GGUFs at 2,053 IDs matched A on
+  every token, vector and state comparison. These and recovery
+  overlapped checks, not timings.
+- Private network: strict all-target core/CPU/Qwen3.5 Clippy,
+  10 debug quantization tests, 588 release library tests (13
+  ignored), 7 real Qwen transaction, source and fault tests and
+  `scripts/check.sh --phase source` passed. No new full workspace,
+  serving or GPU gate.
+
 ## CPU Q6_K scale reuse — 21 Dec
 
 L5, cached Unsloth Qwen3.5 0.8B Q4_K_M, [same four-core
@@ -845,13 +969,7 @@ step 64. No cross-engine state comparison.
   `scripts/check.sh --phase source` passed. No new full workspace,
   serving or GPU gate.
 
-**Next measurement.** In the same release `dot_k`, Q4_K and Q5_K
-each use eight scalar transfers and `vpbroadcastw` per vector block.
-GGML x86 `get_scale_shuffle_k4` shuffles from a repeated scale
-vector. Test that against the [existing shared group iterator](../../../../crates/zerogravity-cpu/src/source/quantization/avx2.rs)
-using `AffineKBlock`'s unpacked bytes. Keep the prepacked Q8_K sums
-and distinct Q4_K/Q5_K minimum reductions. Check the eight-token
-prefill tail as well. No measured result yet.
+Follow-up: [packed Q4_K/Q5_K scales](#cpu-packed-affine-k-scales--21-dec).
 
 ## CPU private recurrent proposals — 21 Dec
 

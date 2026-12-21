@@ -1123,6 +1123,7 @@ fn low_k<'a>(
 #[inline]
 fn for_affine_groups(w: &AffineKBlock<'_>, mut visit: impl FnMut(usize, __m256i, __m256i)) {
     let mask = _mm256_set1_epi8(15);
+    let scales = _mm256_set1_epi64x(i64::from_le_bytes(w.scales));
     let mut high = w.high.map_or(_mm256_setzero_si256(), |h| load(h));
     for (pair, bytes) in w.low.as_chunks::<32>().0.iter().enumerate() {
         let v = load(bytes);
@@ -1134,7 +1135,9 @@ fn for_affine_groups(w: &AffineKBlock<'_>, mut visit: impl FnMut(usize, __m256i,
                 codes = _mm256_or_si256(codes, _mm256_slli_epi16::<4>(bit));
                 high = _mm256_srli_epi16::<1>(high);
             }
-            visit(group, codes, _mm256_set1_epi16(i16::from(w.scales[group])));
+            // VPSHUFB selects the scale byte and zeros each word's high byte.
+            let index = _mm256_set1_epi16(i16::from_le_bytes([group as u8, 0x80]));
+            visit(group, codes, _mm256_shuffle_epi8(scales, index));
         }
     }
 }

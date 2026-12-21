@@ -6,10 +6,10 @@ foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/mod
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 [Q4_K_M](#qwen35-cpu-gguf) on L5, cached Unsloth Qwen3.5 0.8B:
-direct CPU prefill beat Haswell-only llama.cpp in both orders at
-1K, 2K, 8K and Long. [Decode](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q6_k-scale-reuse--21-dec)
-split at 1K and 2K under varying load; Haswell-only led in both
-orders at 8K and Long. Q8_0 prefill beat Haswell-only at 8K and Long
+[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-packed-affine-k-scales--21-dec)
+beat Haswell-only llama.cpp twice at 1K and Long, split at 2K and
+lost both 8K runs under uneven load. Haswell-only won every decode
+comparison. Q8_0 prefill beat Haswell-only at 8K and Long
 in both orders, split 1K and 2K.
 Only the reverse Q8_0 order had no overlapping work of our own.
 [Private FP8](#dynamic-fp8-cpu)
@@ -318,6 +318,11 @@ the old checkpoint narratives here.
   2K split. Long prefill + 64 took 90.16 / 88.46 s vs 105.10 /
   91.55 s before. Contention affected both orders. No isolated
   readout gain: head timers showed slower 1K with heavier load.
+- [CPU packed affine K scales](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-packed-affine-k-scales--21-dec):
+  AVX2 byte shuffles plus single-reader key and value lookahead.
+  Against `7f06dc8e`, mean decode CPU fell 5.0% at 8K and 10.1%
+  at Long. Wall time fell 1.7% / 0.3%, but rose 5.1% at 2K.
+  Recheck 8K prefill under comparable load. No decode parity.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -924,14 +929,14 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
 > Close more of the CPU GGML decode gap. Review GGML and vLLM CPU.
-> Focus on the Q4_K/Q5_K vector dots (~10–12 ms/token combined
-> in earlier profiles). Inspect `for_affine_groups` and release
-> `dot_k`. Compare GGML's repeated scale vector and byte shuffles
-> to the eight scalar transfers and broadcasts. Reuse `AffineKBlock`
-> and Q8_K sums. Preserve both distinct minimum reductions, all
-> integer lanes, finite checks and state. Check generated code,
-> eight-token prefill tails, full prefill and full-token costs.
-> Treat readout timing separately from full-token performance.
+> Separate the tied 208.6 MB Q6_K readout's weight traffic, dot
+> arithmetic and worker waits using the same real packed inputs.
+> Compare coarser row ranges with the current 32 KiB minimum.
+> Check full-token costs and CPU, not only retired instructions.
+> At 8K and Long, isolate QK and PV before revisiting KV locality.
+> Compare on a quieter host window: runnable delay varied sharply.
+> Preserve Q8_K sums, distinct minimum reductions, integer lanes,
+> finite checks and independent draft state.
 > Keep paired QK, the 128-channel PV strip, all 32 lanes, signed zero
 > padding and absolute sparse positions.
 > Leave V packing off.
