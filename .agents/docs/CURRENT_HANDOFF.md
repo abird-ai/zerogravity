@@ -7,8 +7,10 @@ passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 [Q4_K_M](#qwen35-cpu-gguf) on L5, cached Unsloth Qwen3.5 0.8B:
 direct CPU prefill beat Haswell-only llama.cpp in both orders at
-1K, 2K, 8K and Long. Decode was slower on all four prompts. Q8_0
-prefill beat Haswell-only at 8K and Long in both orders, split 1K and 2K.
+1K, 2K, 8K and Long. Sharing KV reads and keeping token drafts
+inside the CPU pool cut decode time, but Haswell-only still led
+at all four lengths. Q8_0 prefill beat Haswell-only at 8K and Long
+in both orders, split 1K and 2K.
 Only the reverse Q8_0 order had no overlapping work of our own.
 [Private FP8](#dynamic-fp8-cpu)
 now borrows KV for single-token attention. Full-model 8K parity
@@ -284,6 +286,13 @@ the old checkpoint narratives here.
   vs 97.785 / 97.598 s. Above-linear growth split. Decode was
   slower at every length. At 8K, 64 calls averaged 94.5 / 81.1 ms
   vs 27.5 / 27.3 ms. All logits matched; Rust recovery was exact.
+- [CPU single-reader attention](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-single-reader-attention--21-dec):
+  Four siblings share each dense value load, with 32 lanes per
+  output. Enter the CPU pool once per native GGML token draft.
+  Mean ms per step over 64 feedback calls at Long: 168.34 / 190.75
+  before, 66.58 / 65.80 with attention alone, 59.12 / 74.48 with
+  both changes. Adding the worker scope split at Long. Haswell-only:
+  37.27 / 39.24. All logits matched.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -889,11 +898,14 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Optimize shared CPU single-reader GGML value attention. Consult
-> GGML and vLLM CPU first. Test reusing each slab across sibling
-> heads and distributing independent outputs on the existing pool.
-> Keep the vector path’s 32 lanes, causal tails and signed zero
-> padding; don’t substitute the eight-lane prefill tree. Leave V packing off.
+> Close more of the CPU GGML decode gap. Review GGML and vLLM CPU.
+> Profile 64-step feedback, not prefill. Separate per-token serial
+> work from CPU time and waiting. Revisit GDN `par_step` inside
+> the token's existing worker scope. The earlier negative measured
+> prefill under load, not this path. For the context-dependent gap,
+> compare narrower value strips if profiles still implicate PV.
+> Keep all 32 lanes, signed zero padding and absolute sparse positions.
+> Leave V packing off.
 > Use cached Unsloth Qwen3.5 0.8B Q4_K_M and four physical cores.
 > Compare 64 greedy feedback calls after 1,024 / 2,053 / 8,192 raw
 > IDs and the formatted 16,389-ID Long prompt as the 165 s cap permits.

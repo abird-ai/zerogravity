@@ -25,6 +25,12 @@ pub fn source_attention_qk_retained(
     region: AttentionQkRegion<'_>,
     keys: &KvSlabs,
 ) -> Result<AttentionQkCompleted> {
+    // A long single reader can use the same KV-head × key stripes as
+    // prefill. Keep short reads local, without a work list.
+    if region.keys.len() >= 512 && region.head_width >= 64 {
+        let mut out = source_attention_qk_batch_retained(&[region], keys)?;
+        return Ok(out.pop().expect("one validated QK output"));
+    }
     region.compute_retained(keys, qk_dispatch)
 }
 
@@ -158,7 +164,6 @@ fn qk_dispatch(r: AttentionQkRegion<'_, impl AsRef<[f32]>>) -> AttentionQkComple
         .chunks_exact(r.head_width)
         .zip(dots.chunks_exact_mut(r.keys.len()))
         .map(|(query, dots)| Column { query, dots });
-    // Single readers (including decode) need no heap of work descriptors.
     for h in 0..r.kv_heads {
         let mut siblings = columns.by_ref().take(group);
         while siblings.len() != 0 {
@@ -429,7 +434,15 @@ impl super::GgmlBatch {
         region: AttentionValueRegion<'_>,
         values: &KvSlabs,
     ) -> Result<Vec<f32>> {
-        region.compute_retained(values, |r| self.value_dispatch(r, None, 0))
+        region.compute_retained(values, |r| {
+            #[cfg(target_arch = "x86_64")]
+            if self.is_vector()
+                && let Some(out) = vector_groups(r)
+            {
+                return out;
+            }
+            self.value_dispatch(r, None, 0)
+        })
     }
 
     /// (Readers, KV heads per pass) for each balanced causal batch.
@@ -630,7 +643,7 @@ impl super::GgmlBatch {
                     && a.kv_heads == b.kv_heads
                     && a.padded_tokens == b.padded_tokens
                     && a.values.len() + 1 == b.values.len()
-                    && paired_heads(a)
+                    && grouped_shape(a, 2, 64)
                     && source_f32::avx2_available()
                 {
                     let paired = if (a.query_heads / a.kv_heads).is_multiple_of(4) {
@@ -691,7 +704,7 @@ fn attention_value<const LANES: usize>(
         // SAFETY: checked AVX2, FMA and the thread's FP controls.
         // Read more of each slab per visit, keeping the sums in L1.
         return unsafe {
-            if LANES == 8 && positions.is_none() && paired_heads(r) {
+            if LANES == 8 && positions.is_none() && grouped_shape(r, 2, 64) {
                 if (r.query_heads / r.kv_heads).is_multiple_of(4) {
                     values_grouped_avx2::<4>(r, first_kv)
                 } else {
@@ -746,10 +759,14 @@ fn accumulate_avx2<const C: usize, const HEADS: usize>(
 }
 
 #[cfg(target_arch = "x86_64")]
-fn paired_heads(r: AttentionValueRegion<'_, impl AsRef<[f32]>>) -> bool {
+fn grouped_shape(
+    r: AttentionValueRegion<'_, impl AsRef<[f32]>>,
+    heads: usize,
+    channels: usize,
+) -> bool {
     r.values.len() >= 512
-        && r.head_width.is_multiple_of(64)
-        && (r.query_heads / r.kv_heads).is_multiple_of(2)
+        && r.head_width.is_multiple_of(channels)
+        && (r.query_heads / r.kv_heads).is_multiple_of(heads)
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -763,6 +780,54 @@ fn values_grouped_avx2<const HEADS: usize>(
         grouped_head::<1, HEADS>([r], first_kv, i * HEADS, [dst]);
     }
     out
+}
+
+// One reader, four siblings. Split channels, never the token reduction:
+// each task owns all 32 vector lanes and shares every value load.
+#[cfg(target_arch = "x86_64")]
+fn vector_groups(r: AttentionValueRegion<'_>) -> Option<Vec<f32>> {
+    use rayon::prelude::*;
+    const CHANNELS: usize = 128;
+    if !grouped_shape(r, 4, CHANNELS) || !source_f32::avx2_available() {
+        return None;
+    }
+    let mut out = vec![0.; r.query_heads * r.head_width];
+    let group = r.query_heads / r.kv_heads;
+    crate::runtime::record_generic_rayon();
+    out.par_chunks_exact_mut(4 * r.head_width)
+        .enumerate()
+        .try_for_each(|(i, dst)| {
+            let weights = group_weights::<1, 4>([r], 4 * i);
+            let start = (4 * i / group) * r.head_width;
+            let mut heads = dst.chunks_exact_mut(r.head_width);
+            let [a, b, c, d] =
+                std::array::from_fn(|_| heads.next().unwrap().par_chunks_exact_mut(CHANNELS));
+            (a, b, c, d)
+                .into_par_iter()
+                .enumerate()
+                .try_for_each(|(j, (a, b, c, d))| {
+                    if !source_f32::avx2_available() {
+                        return None;
+                    }
+                    // SAFETY: checked AVX2, FMA and FP controls on this worker.
+                    let tile = unsafe { vector_tile::<CHANNELS>(r, weights, start + j * CHANNELS) };
+                    for (dst, src) in [a, b, c, d].into_iter().zip(&tile) {
+                        dst.copy_from_slice(src);
+                    }
+                    Some(())
+                })
+        })?;
+    Some(out)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn vector_tile<const C: usize>(
+    r: AttentionValueRegion<'_>,
+    weights: [&[f32]; 4],
+    start: usize,
+) -> [[f32; C]; 4] {
+    value_tile::<C, 32, 4>(r, None, weights, start, |s, x, w| accumulate_avx2(s, x, w))
 }
 
 // Four adjacent queries, four siblings each. The 128 KiB of accumulators
@@ -1191,9 +1256,11 @@ mod tests {
         use crate::ops::GgmlBatch;
         let mut rows = KvSlabs::default();
         for t in 0..577 {
-            let row: Vec<_> = (0..2 * width)
+            let mut row: Vec<_> = (0..2 * width)
                 .map(|i| ((t * 7 + i * 13) % 47) as f32 / 23. - 1.)
                 .collect();
+            // Negative underflow distinguishes padded and unpadded lanes.
+            row[0] = -f32::from_bits(1);
             rows.append(&row).unwrap();
         }
         let queries: Vec<_> = rows
@@ -1267,6 +1334,14 @@ mod tests {
         }
         for (r, out) in regions.into_iter().zip(got) {
             let qk = source_attention_qk(r).unwrap();
+            let retained = source_attention_qk_retained(r, &rows).unwrap();
+            assert!(
+                retained
+                    .dots
+                    .iter()
+                    .map(|x| x.to_bits())
+                    .eq(qk.dots.iter().map(|x| x.to_bits()))
+            );
             let probabilities = source_attention_softmax(AttentionSoftmaxRegion {
                 source_identity: r.source_identity,
                 operation: r.operation,
@@ -1276,26 +1351,31 @@ mod tests {
             })
             .unwrap()
             .probabilities;
-            let expected = values::<1, 8>(
-                AttentionValueRegion {
-                    source_identity: r.source_identity,
-                    operation: r.operation,
-                    probabilities: &probabilities,
-                    values: r.keys,
-                    head_width: r.head_width,
-                    query_heads: r.query_heads,
-                    kv_heads: r.kv_heads,
-                    padded_tokens: r.keys.len().next_multiple_of(256),
-                },
-                None,
-                0,
-                scalar,
-            );
-            assert!(
-                out.iter()
-                    .map(|x| x.to_bits())
-                    .eq(expected.iter().map(|x| x.to_bits()))
-            );
+            let pv = AttentionValueRegion {
+                source_identity: r.source_identity,
+                operation: r.operation,
+                probabilities: &probabilities,
+                values: r.keys,
+                head_width: r.head_width,
+                query_heads: r.query_heads,
+                kv_heads: r.kv_heads,
+                padded_tokens: r.keys.len().next_multiple_of(256),
+            };
+            // The same retained slabs use a different reduction at decode.
+            let decoded = GgmlBatch::Vector
+                .attention_value_retained(pv, &rows)
+                .unwrap();
+            for (actual, expected) in [
+                (out, values::<1, 8>(pv, None, 0, scalar)),
+                (decoded, values::<1, 32>(pv, None, 0, scalar)),
+            ] {
+                assert!(
+                    actual
+                        .iter()
+                        .map(|x| x.to_bits())
+                        .eq(expected.iter().map(|x| x.to_bits()))
+                );
+            }
         }
         // The active head fits, but the full retained geometry does not.
         let mut narrow = KvSlabs::default();
@@ -1394,7 +1474,7 @@ mod tests {
                 ];
                 let dots = source_attention_qk_batch_retained(&qs, &rows).unwrap();
                 for (region, got) in qs.into_iter().zip(dots) {
-                    let expected = source_attention_qk_retained(region, &rows).unwrap();
+                    let expected = source_attention_qk(region).unwrap();
                     assert!(
                         got.scores
                             .iter()

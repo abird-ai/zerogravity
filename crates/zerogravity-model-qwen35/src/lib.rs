@@ -1314,7 +1314,14 @@ impl QwenDenseCpu {
         let attempt = self.authority.begin_advance(1)?;
         let mut draft = self.state.clone();
         draft.attempt = Some(attempt);
-        let logits = self.forward_token(token, &mut draft, true, None)?;
+        // Keep the dependent CPU projections on the pool for the whole
+        // token. Provider callbacks and reference sessions stay on the caller.
+        let mut run = || self.forward_token(token, &mut draft, true, None);
+        let logits = if self.arithmetic == GgufArithmetic::Ggml && self.kernel.is_none() {
+            zerogravity_cpu::runtime::in_worker(run)
+        } else {
+            run()
+        }?;
         if !all_finite_f32(&logits) {
             return Err(Error::Malformed("decoder produced nonfinite logits".into()));
         }

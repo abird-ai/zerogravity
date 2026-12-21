@@ -202,12 +202,17 @@ recurrence and device holds remain in force.
   vs 97.785 / 97.598 s. Above-linear growth split. Decode was
   slower at every length. At 8K, 64 calls averaged 94.5 / 81.1 ms
   vs 27.5 / 27.3 ms. All logits matched; Rust recovery was exact.
-- [ ] **Share value loads across sibling heads during CPU decode.**
-  Measure the 32-lane vector path separately from eight-lane
-  prefill. Reuse the shared value tile and test independent work
-  across the existing pool. Preserve FP32 reduction order, signed
-  zeros, padding, retained KV and sparse mask positions. Compare
-  actual feedback latency and full logits, state and recovery.
+- [x] [CPU single-reader attention](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-single-reader-attention--21-dec).
+  Stripe QK, share value loads across four siblings and enter the
+  pool once per GGML token draft. On L5 Q4_K_M, Long decode fell
+  from 168–191 to 59–74 ms per call. Haswell-only llama.cpp stayed
+  ahead at every length. Full logits, Rust state and recovery matched.
+- [ ] **Reduce the remaining CPU feedback gap.** Profile current
+  per-token work and compare the existing [parallel GDN heads](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads)
+  from inside the worker scope. The previous test measured prefill.
+  If value attention still dominates growth, compare narrower strips
+  that leave room for inputs in L1. Keep the 32-lane tree and all
+  state, provider, cancellation and recovery checks.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

@@ -70,6 +70,17 @@ The same CPU QK and value kernels read those rows without rescanning
 history. Traces, external proposals and BF16 rounding boundaries
 remain explicit.
 
+**[CPU GGUF decode][cpu-single-reader].** A single reader with at
+least 512 retained keys and head width ≥64 can use the same KV-head
+and key stripes as prefill. For dense values from 512 rows, AVX2/FMA
+workers share each load across four sibling queries. Each task owns
+128 channels and all 32 reduction lanes for those four outputs (64 KiB
+of sums). This requires whole groups of four per KV head and a width
+divisible by 128. Other shapes and sparse masks keep their existing
+value paths. Native Qwen3.5 GGML token drafts enter the existing
+CPU pool once for the dependent operators. Provider callbacks,
+reference sessions and publication stay outside that scope.
+
 The tile size does not determine how products are summed.
 [Qwen3.5][cpu-ggml] and [Qwen4][logical-q4] use logical GGML batches
 of up to 512 tokens. For Qwen4, each expert's reduction depends on its
@@ -418,6 +429,7 @@ layout before attributing a change to arithmetic. Keep losses visible.
 | [CUDA BF16][warploads] · 0.8B, 1,022+3 | 300.55 → 296.53 ms | Time to first token, warp loads |
 | [CPU UD-Q4_K_XL][dispatch-q4] · Qwen4-35B-A3B, 2,083 inputs | 446.1–448.4 → 263.8–264.6 s | Cross-tile expert dispatch, session setup to first readout. Full-request time down about 38% in both orders; feedback slightly slower |
 | [CPU UD-Q4_K_XL][retained-q4] · Qwen4-35B-A3B, 27 inputs through stop | 4.6–12.5% less time | Standalone opt-in readout, exact logits; 12% fewer logical feedback reads, +443 MB reserved, higher physical reads |
+| [CPU Q4_K_M decode][cpu-single-reader] · 0.8B, 8,192 inputs | 75.64 / 88.21 → 40.09 / 40.83 ms per step | Four cores, 64 greedy steps. Shared attention plus one pool entry per token. Haswell-only llama.cpp still faster at 27.20 / 27.25 ms |
 | [CPU Q4_K_M][cpu-q4-feedback] · 0.8B, 1,024 to 16,389 inputs | 10.6–27.5% less prefill time than Haswell-only llama.cpp | Both orders on four cores. Single-token decode lost in both orders at every length; prefill gains do not imply faster generation |
 | [CPU Q8_0][cpu-channel-waves] · 0.8B, 8,192 / 16,389 inputs | 46.38 / 105.23 s, then 42.49 / 105.40 s | One group per worker uses full channels. Long beat Haswell-only by 15.7% and 8.8%; first order overlapped other work. Schedule unchanged at 8K on four workers |
 | [CPU Q8_0][cpu-score-rows] · 0.8B, 8,192 / 16,389 inputs | 40.91 / 117.28 s, then 53.35 / 119.90 s | Reuse score rows across batches. At 16K, QK setup fell 13.93 → 3.39 ms. Split 8K vs Haswell-only, lost Long by 2.2% and 1.9% under varying load |
@@ -516,6 +528,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-state-passes--18-dec
 [cpu-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads
 [cpu-pack]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q8_0-tiles-and-activation-packing--20-dec
+[cpu-single-reader]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-single-reader-attention--21-dec
 [cpu-q4-feedback]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q4_k_m-prefill-and-feedback--21-dec
 [cpu-channel-waves]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-value-channel-waves--21-dec
 [cpu-score-rows]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-score-rows--21-dec

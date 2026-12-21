@@ -726,6 +726,114 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU single-reader attention — 21 Dec
+
+L5, cached Unsloth Qwen3.5 0.8B Q4_K_M. [Same four-core
+protocol and prompts](#cpu-q4_k_m-prefill-and-feedback--21-dec).
+Fresh sessions, 128-ID Rust transactions, 512-ID logical batches,
+FP32 KV. Wall time per call through all logits; selection, output
+collection and state audits excluded. Each Rust session kept snapshots
+at prefill and after the first of 64 greedy steps. Private network,
+165 s per process. Counters only, no overlapping benchmarks or
+builds of our own during timings.
+
+- A = `71b71bf8`; H = llama.cpp 1.1.1 Haswell-only, no BLAS,
+  repacking, flash attention or offload.
+- B = [shared attention](../../../../crates/zerogravity-cpu/src/ops/attention.rs).
+  From 512 keys at width ≥64, schedule a single retained reader
+  across the existing KV-head × 256-key stripes. For dense vector
+  PV from 512 values, use four siblings × 128 channels when both
+  dimensions divide evenly. Each AVX2/FMA task owns all 32 lanes
+  (64 KiB of sums). Same FMA and padding order, unchanged sparse
+  mask lanes. No transposition, new pool or eight-lane substitution.
+- C = B plus [one pool entry](../../../../crates/zerogravity-model-qwen35/src/lib.rs)
+  around the dependent operators in a native GGML token draft.
+  No change to provider invocation, traces, reference-session
+  dispatch, root validation or publication.
+
+**Attention.** A → H → B, then B → H → A. Mean ms per decode;
+process CPU includes any spinning. Paired values follow run order.
+
+| IDs | A wall | B wall | H wall | A CPU | B CPU | H CPU |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 | 30.46 / 35.12 | 33.14 / 29.04 | 20.15 / 20.14 | 85.7 / 95.7 | 97.2 / 88.9 | 80.6 / 80.7 |
+| 2,053 | 39.69 / 39.11 | 31.77 / 30.12 | 20.52 / 20.58 | 95.6 / 96.9 | 96.9 / 93.9 | 82.4 / 82.7 |
+| 8,192 | 75.64 / 88.21 | 45.41 / 56.71 | 27.20 / 27.25 | 130.3 / 147.2 | 141.0 / 144.1 | 108.6 / 109.0 |
+| 16,389 | 168.34 / 190.75 | 66.58 / 65.80 | 37.27 / 39.24 | 224.5 / 249.3 | 207.3 / 205.9 | 149.2 / 156.8 |
+
+B split 1K (+8.8% / −17.3%) and cut wall time in both orders
+from 2K up: 20–23%, 36–40%, then 60–66%. Not all of that is
+less CPU work. At Long, B averaged 3.11 / 3.13 occupied cores
+vs A 1.33 / 1.31. At 8K, B's second run spent 4.04 aggregate
+thread-seconds runnable but not running vs 1.11 in the first.
+H's queue delay stayed below 0.002 s per feedback loop. Delay can
+overlap work. B still incurred 20,554–24,481 voluntary switches
+per 64 calls. H had none.
+
+**Worker entry.** C → B → C, a separate comparison. Mean,
+median, nearest-rank p95 and process CPU in ms per step. Cores =
+CPU / wall. Queue and voluntary switches cover the whole loop.
+
+| IDs | Mean | Median | p95 | CPU | Cores | Queue (s) | Voluntary |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 | 26.51 / 29.23 / 27.24 | 25.5 / 28.5 / 26.1 | 31.7 / 36.2 / 32.0 | 82.8 / 87.4 / 83.0 | 3.12 / 2.99 / 3.05 | 0.38 / 1.15 / 0.57 | 5932 / 22285 / 5859 |
+| 2,053 | 27.32 / 31.46 / 27.95 | 26.4 / 31.0 / 26.6 | 31.5 / 36.3 / 34.8 | 88.3 / 93.6 / 89.8 | 3.23 / 2.98 / 3.21 | 0.13 / 1.36 / 0.22 | 6628 / 21683 / 6436 |
+| 8,192 | 40.09 / 46.76 / 40.83 | 39.7 / 45.6 / 40.0 | 42.6 / 52.7 / 43.8 | 132.8 / 144.1 / 135.2 | 3.31 / 3.08 / 3.31 | 0.02 / 1.27 / 0.08 | 7576 / 24201 / 7669 |
+| 16,389 | 59.12 / 66.47 / 74.48 | 58.9 / 64.8 / 71.2 | 59.9 / 78.6 / 93.9 | 197.0 / 207.2 / 229.8 | 3.33 / 3.12 / 3.09 | 0.01 / 1.39 / 1.14 | 8214 / 24240 / 8426 |
+
+Keep the single entry. Versus B, C cut voluntary switches by
+65–74% overall. Mean latency fell by 6.8–14.3% in all six 1K–8K comparisons.
+Long split (−11.1% / +12.0%). The second C run also used more CPU
+time; even its prefill, outside the change, saw 22.03 s of queue
+delay vs 3.82 in the first. Do not attribute the Long difference
+to handoffs alone. Counters reported no throttling.
+
+**Comparison with the original engines.** A and H above precede
+both C runs; these are not interleaved C/H timings. Seconds per
+session. Sum = prefill + 64 timed calls. Not endpoint latency.
+
+| IDs | A prefill | H prefill | C prefill | A sum | H sum | C sum |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 | 2.35 / 2.82 | 3.21 / 3.33 | 2.55 / 2.59 | 4.30 / 5.07 | 4.50 / 4.62 | 4.24 / 4.33 |
+| 2,053 | 4.89 / 5.49 | 6.62 / 6.91 | 5.18 / 5.16 | 7.43 / 7.99 | 7.93 / 8.23 | 6.93 / 6.95 |
+| 8,192 | 26.10 / 28.98 | 34.97 / 36.58 | 27.01 / 28.29 | 30.94 / 34.63 | 36.71 / 38.32 | 29.57 / 30.90 |
+| 16,389 | 74.48 / 86.10 | 96.32 / 104.74 | 74.13 / 86.84 | 85.25 / 98.30 | 98.70 / 107.25 | 77.92 / 91.60 |
+
+- C beat A on decode at every length. H still won decode,
+  but C finished prefill plus 64 calls sooner on all four prompts.
+  Prefill vs A varied; no prefill gain claimed.
+- Mean C − H decode gap at 1K: 6.73 ms, only 0.55 ms of it
+  process CPU time ÷ 4. At 8K: 13.23 ms, of which 6.29 ms
+  was CPU/4. The remainder includes serial work and waits.
+  Revisit [GDN head scheduling](#cpu-gdn-heads) inside the worker
+  scope. For the growing CPU cost, profile attention again before
+  trying narrower strips. Release disassembly confirms one value
+  vector feeds four FMAs, but 64 KiB of sums exceed L5's 32 KiB
+  L1D per core.
+
+**Correctness.** All four prompts ran 64 steps without EOG.
+Every greedy ID and every FP32 logit matched H: 65 vectors ×
+248,320 words × four prompts = 64,563,200 words per sweep.
+All Rust arms matched A on all 42 state domains at prefill,
+after one step and after 64. No cross-engine state comparison.
+
+Cancellation requested at 30 ms during C prefill with 128 / 128 /
+8,064 / 16,256 IDs committed returned after 31.4 / 30.3 / 32.3 /
+35.1 ms. Position, root, fingerprint and domain bits held. Restore
+rejected stale proposals; retry matched A on all 65 vectors and
+three sets of domains. Recovery and other correctness runs could
+overlap builds or checks; not timing comparisons.
+
+On cached 0.8B Q8_0 at 8,192 IDs and the original mixed 0.8B
+and 2B GGUFs at 2,053, A and C matched on 64 greedy IDs, all
+65 logit vectors and the same three sets of 42 domains.
+
+Passed: strict all-target Clippy for core, CPU and Qwen3.5, four
+debug attention tests, 588 release library tests (13 ignored),
+ten real Qwen transaction, trace and fault tests, and
+`scripts/check.sh --phase source`. No new full workspace,
+serving or GPU qualification.
+
 ## CPU Q4_K_M prefill and feedback — 21 Dec
 
 L5, Rust `c6177579` (R) vs llama.cpp 1.1.1 Haswell-only (H).
@@ -829,15 +937,11 @@ the relative costs as leads, not exact cycle or wall fractions.
   accounted for 46.4% of sampled cycles, K-block dots 26.1%
   and query/key dots 18.7%. The value pass is the first target.
 
-**Next.** [Shared CPU attention](../../../../crates/zerogravity-cpu/src/ops/attention.rs)
-uses grouped values for the eight-lane matrix path. Single-token
-decode uses the 32-lane vector tree. It currently walks the same
-V slabs independently for each sibling. With six attention layers,
-eight query and two KV heads of width 256, that is ~768 MiB of
-logical FP32 value reads per Long decode vs ~192 MiB for one pass
-per KV head. Not DRAM measurements. Test sibling reuse and
-parallel independent outputs first. Keep the 32 lanes, signed
-zero padding, sparse positions and retained layout.
+**Target for the [next comparison](#cpu-single-reader-attention--21-dec).**
+Before grouping, the 32-lane vector tree walked V independently for
+each sibling. Six layers, eight query heads and two KV heads of
+width 256 imply ~768 MiB of logical FP32 value reads per Long step
+vs ~192 MiB for one pass per KV head. Not DRAM measurements.
 
 Direct CPU only. No runtime changes, serving or GPU results.
 No new full workspace gate.
