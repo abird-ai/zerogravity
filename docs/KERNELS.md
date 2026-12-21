@@ -15,7 +15,12 @@ reuse the same codes and scales. Each group uses its own [activation
 scales and sums][cpu-k8]. Eight-token tails use
 [paired Q8_K stripes][cpu-paired-stripes].
 On x86-64, the activation pack also holds [32-code sums][cpu-k-sums]
-in its existing padding. AVX2 affine dots reuse them across output rows.
+in its existing padding. Affine K, IQ1_S and both ternary formats
+reuse them across output rows. [All 15 Q8_K-backed formats][cpu-shared-k]
+can decode each weight block once for four inputs. Single-token
+decode uses the same kernels with one input. Q2_K and Q3_K share
+Q6_K’s 16-code scale shuffles. IQ2 and IQ3 unpack signs with the
+same SIMD operation as Q1_0, with opposite bit polarity.
 For both prefill and decode, Q4_K/Q5_K [broadcast eight scale
 bytes together][cpu-affine-scales]. Each byte shuffle selects one
 scale and zero-extends it for all sixteen product lanes.
@@ -546,6 +551,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-pack]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q8_0-tiles-and-activation-packing--20-dec
 [cpu-k-sums]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q8_k-correction-reuse--21-dec
 [cpu-q6-scales]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q6_k-scale-reuse--21-dec
+[cpu-shared-k]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-shared-q8_k-projections--21-dec
 [cpu-affine-scales]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-packed-affine-k-scales--21-dec
 [cpu-private-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-recurrent-proposals--21-dec
 [cpu-decode-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-decode-head-scheduling--21-dec

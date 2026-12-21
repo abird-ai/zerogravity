@@ -727,6 +727,76 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU shared Q8_K projections — 21 Dec
+
+[Shared AVX2 dots](../../../../crates/zerogravity-cpu/src/source/quantization/avx2.rs)
+decode a weight block once per four inputs for **all 15** Q8_K-backed
+formats, up from Q4_K/Q5_K/Q6_K. Direct and windowed batches use the
+same selector. Wider tiles still take priority. Single inputs use the
+same kernels with one column. No new pack, repack or model switch.
+
+- Q2_K and Q3_K share Q6_K’s word shuffles for 16-code scales.
+  Q2_K needs 16-code minimum corrections; Q3_K subtracts four for
+  clear high bits before scaling. Both share unpacking with TQ2_0.
+  Release loops: eight scale shuffles for either one or four
+  columns, no out-of-line block decoder.
+- IQ4_XS expands eight signed six-bit scales together. IQ2/IQ3
+  reuse Q1_0 sign expansion, with inverse masks. IQ1_M keeps
+  per-lane shifts. IQ1_S, both TQ types and affine K reuse the
+  32-code sums. Keep distinct vector and block reductions.
+
+**L5 direct Qwen3.5 0.8B**, [four physical cores](#cpu-single-reader-attention--21-dec).
+Q2_K and IQ4_XS mixes as [above](#scope). Grid = Q8_0 with
+`blk.3`–`blk.20` FFN up projections replaced by two passes of
+IQ2_XXS, IQ2_XS, IQ3_XXS, IQ1_S, IQ3_S, IQ2_S, IQ1_M, TQ1_0,
+TQ2_0. One 128-token engineering chunk for calibration. All three
+are disposable requantizations, not quality comparisons. Control =
+unmodified Unsloth Q4_K_M, already using wider tiles.
+
+Mean wall time in H → A → C and C → A → H order. A = `30a3c6b4`,
+C = shared path, H = Haswell-only llama.cpp 1.1.1. Raw engineering
+prefixes, 64 greedy forwards each. No concurrent builds or timings
+of ours. Shared-host contention varied.
+
+| Mix | IDs | Prefill s A / C / H | Decode ms/call A / C / H |
+|---|---:|---:|---:|
+| Q2_K | 1,024 | 8.22 / 4.26 / 3.34 | 25.91 / 27.95 / 17.22 |
+| Q2_K | 2,053 | 18.10 / 9.78 / 7.20 | 32.97 / 23.72 / 18.29 |
+| IQ4_XS | 1,024 | 6.13 / 4.81 / 3.35 | 23.12 / 28.67 / 19.48 |
+| IQ4_XS | 2,053 | 12.48 / 9.72 / 7.16 | 23.71 / 28.06 / 20.15 |
+| Grid | 1,024 | 11.79 / 5.02 / 4.46 | 41.36 / 31.85 / 29.08 |
+| Grid | 2,053 | 26.07 / 10.23 / 9.65 | 47.70 / 33.32 / 31.19 |
+| Control | 1,024 | 2.83 / 3.60 / 3.21 | 24.32 / 31.55 / 19.63 |
+| Control | 2,053 | 5.84 / 6.95 / 6.78 | 26.55 / 34.54 / 21.84 |
+
+- All three derived mixes improved prefill and prefill + 64 calls
+  in both orders at each length. Grid decode also improved in both.
+  Q2_K decode split at 1K. At 2K one A run hit 103 ms p95;
+  do not attribute the full difference to the kernel.
+- Retired user instructions across both prompts, decode and audits
+  fell 57% / 46% / 64% respectively. Control +0.2%. Before inlining
+  low-bit decoders and vectorizing IQ signs and scales, the same
+  four-input design took 552 / 608 / 998 billion instructions vs
+  507 / 565 / 718 billion after.
+- IQ4_XS and control lost both decode orders. Repeated A → C → C → A:
+  IQ4_XS 2K prefill 13.74 → 8.41 s, control 6.97 → 6.24 s. Decode
+  split for both at both lengths. Across all four pairs, 2K decode
+  rose 26.28 → 27.68 and 28.98 → 32.32 ms respectively. Summed
+  runnable delay over 64 calls rose 0.30 → 0.57 and 0.55 → 1.33
+  thread-seconds. Recheck both on a quieter host. No decode parity.
+
+**Verification.** All four files at both lengths matched H and A
+bit for bit on 65 × 248,320 logits and 64 IDs per prompt. Rust
+matched all 42 state domains after prefill, +1 and +64. Cancellation
+in the second transaction preserved the first 128 IDs, root and
+domains. Restore rejected the stale draft; retry matched throughout.
+Original 0.8B and 2B also matched A at 2,053 IDs through +64.
+
+Private network: strict four-crate Clippy, ten debug quantization
+tests, 659 release library tests (13 ignored), seven selected real
+model cases and `scripts/check.sh --phase source` passed. No full
+workspace, serving, Qwen4 timing or GPU qualification.
+
 ## CPU packed affine K scales — 21 Dec
 
 L5 (Ryzen 7 5800H), cached Unsloth Qwen3.5 0.8B Q4_K_M,

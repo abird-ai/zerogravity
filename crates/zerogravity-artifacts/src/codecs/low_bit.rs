@@ -56,6 +56,7 @@ pub enum LowKExtra<'a> {
 }
 
 impl<'a> LowKBlock<'a> {
+    #[inline]
     pub fn q2(w: &'a [u8; 84]) -> Self {
         let packed = w.first_chunk::<16>().unwrap();
         Self {
@@ -69,15 +70,21 @@ impl<'a> LowKBlock<'a> {
         }
     }
 
+    #[inline]
     pub fn q3(w: &'a [u8; 110]) -> Self {
-        let packed = &w[96..108];
+        // The high bits are interleaved across four groups of four scales.
+        let word = |i| u32::from_le_bytes(w[i..i + 4].try_into().unwrap());
+        let low = [word(96), word(100)];
+        let high = word(104);
+        let mut scales = [0; 16];
+        for (g, group) in scales.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let lo = (low[g % 2] >> (4 * (g / 2))) & 0x0f0f_0f0f;
+            let hi = (high >> (2 * g)) & 0x0303_0303;
+            *group = (lo | (hi << 4)).to_le_bytes().map(|v| v as i8 - 32);
+        }
         Self {
             d: u16::from_le_bytes([w[108], w[109]]),
-            scales: std::array::from_fn(|i| {
-                let lo = (packed[i % 8] >> (4 * (i / 8))) & 15;
-                let hi = (packed[8 + i % 4] >> (2 * (i / 4))) & 3;
-                (lo | (hi << 4)) as i8 - 32
-            }),
+            scales,
             low: w[32..96].try_into().unwrap(),
             extra: LowKExtra::High(w.first_chunk().unwrap()),
         }

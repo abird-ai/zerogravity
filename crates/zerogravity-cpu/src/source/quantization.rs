@@ -62,7 +62,7 @@ pub(super) struct Q8SmallBlock {
 pub(super) struct Q8KBlock {
     qs: [i8; 256],
     sums: [i16; 16], // one signed sum per 16, shared by all rows
-    // Use the aligned block's tail padding for the affine 32-code sums.
+    // Pair sums in the aligned tail padding for affine K, IQ1_S and ternary.
     #[cfg(target_arch = "x86_64")]
     sums32: [i16; 8],
     d: f32, // GGUF Q8_K signed dynamic f32 scale
@@ -232,7 +232,9 @@ pub(super) fn row_dot<'a>(
                     QuantizedActivation::Small(blocks) => {
                         avx2::dot(kind, repacked, row, blocks, sign_q8)
                     }
-                    QuantizedActivation::Big(blocks) => avx2::dot_k(kind, row, blocks, tiled_k),
+                    QuantizedActivation::Big(blocks) => {
+                        avx2::dot_k(kind, row, [blocks], tiled_k)[0]
+                    }
                     QuantizedActivation::Direct => match float {
                         Some(dtype) => avx2::float_dot(dtype, row, input, batch),
                         None => avx2::f8_e4m3(row, input),
@@ -1190,55 +1192,56 @@ mod tests {
             }
             #[cfg(target_arch = "x86_64")]
             if avx2::available()
-                && matches!(
-                    scheme,
-                    QuantScheme::Q4K
-                        | QuantScheme::Q5K
-                        | QuantScheme::Q6K
-                        | QuantScheme::Q5_0
-                        | QuantScheme::Q5_1
-                )
+                && (matches!(activation, QuantizedActivation::Big(_))
+                    || matches!(scheme, QuantScheme::Q5_0 | QuantScheme::Q5_1))
             {
                 let encoding = zerogravity_core::numerics::ProjectionContract::Source
                     .activation(kind)
                     .unwrap();
-                let packs = std::array::from_fn::<_, 4, _>(|_| {
-                    QuantizedActivation::prepare(encoding, &input).unwrap()
+                // Preserve the Haswell first column; cross signs, scales and
+                // group boundaries in the others, including vector-only TQ.
+                let columns: [_; 32] = std::array::from_fn(|c| {
+                    let mut col = input.clone();
+                    col.rotate_left(11 * c);
+                    if c % 2 != 0 {
+                        col.iter_mut().for_each(|x| *x *= -0.5);
+                    }
+                    col
                 });
-                assert_eq!(
-                    four_dot(kind, 1, [&input; 4], &packs, GgmlBatch::Reference).unwrap()(&row)
-                        .map(f32::to_bits),
-                    [expected; 4],
-                    "tile {scheme:?}"
-                );
-                if crate::ops::GgmlBatch::Tiled.uses_block_dot(kind) {
-                    let columns: [_; 32] = std::array::from_fn(|c| {
-                        let mut col = input.clone();
-                        col.rotate_left(11 * c);
-                        if c % 2 != 0 {
-                            col.iter_mut().for_each(|x| *x *= -0.5);
-                        }
-                        col
-                    });
-                    let packs = columns
-                        .each_ref()
-                        .map(|col| QuantizedActivation::prepare(encoding, col).unwrap());
+                let packs = columns
+                    .each_ref()
+                    .map(|col| QuantizedActivation::prepare(encoding, col).unwrap());
+                for mode in [GgmlBatch::Reference, batch] {
+                    let tile = four_dot(
+                        kind,
+                        1,
+                        std::array::from_fn(|c| columns[c].as_slice()),
+                        &packs[..4],
+                        mode,
+                    )
+                    .unwrap()(&row);
+                    let tiled = mode == GgmlBatch::Tiled;
+                    assert_eq!(tile[0].to_bits(), if tiled { block } else { expected });
+                    assert_eq!(
+                        tile.map(f32::to_bits),
+                        std::array::from_fn(|c| portable_dot(
+                            kind,
+                            &row,
+                            &columns[c],
+                            &packs[c],
+                            tiled
+                        )
+                        .to_bits()),
+                        "four-column tile {scheme:?} {mode:?}"
+                    );
+                }
+                if matches!(
+                    scheme,
+                    QuantScheme::Q4K | QuantScheme::Q5K | QuantScheme::Q6K
+                ) {
                     let expected = std::array::from_fn::<_, 8, _>(|c| {
                         portable_dot(kind, &row, &columns[c], &packs[c], true).to_bits()
                     });
-                    assert_eq!(
-                        four_dot(
-                            kind,
-                            1,
-                            std::array::from_fn(|c| columns[c].as_slice()),
-                            &packs[..4],
-                            GgmlBatch::Tiled,
-                        )
-                        .unwrap()(&row)
-                        .map(f32::to_bits),
-                        expected[..4],
-                        "four-column block tile {scheme:?}"
-                    );
                     assert_eq!(
                         avx2::eight_dot::<false>(
                             kind,

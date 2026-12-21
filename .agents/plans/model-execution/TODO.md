@@ -233,6 +233,13 @@ recurrence and device holds remain in force.
   Byte shuffles cut 1K+2K user instructions 2.0% including prefill.
   With KV lookahead, 8K / Long decode CPU fell 5.0% / 10.1%.
   Wall time barely changed at Long and rose 5.1% at 2K.
+- [x] [Shared CPU Q8_K projections](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-shared-q8_k-projections--21-dec).
+  Direct and windowed AVX2 batches share block decoding across
+  four inputs for all 15 formats. Both 1K and 2K prefill improved
+  in both orders on three derived mixes. Full logits and retry exact.
+- [ ] **Extend weight reuse beyond Q8_K.** Check four-input Q1_0,
+  Q2_0, IQ4_NL and MXFP4 with their own packs and reductions.
+  Recheck IQ4_XS and Q4_K_M decode under comparable load.
 - [ ] **Close the direct CPU decode gap.** Haswell-only won all
   eight comparisons against the combined path. Isolate QK and PV
   at 8K and Long. Recheck slower 8K prefill at comparable load.

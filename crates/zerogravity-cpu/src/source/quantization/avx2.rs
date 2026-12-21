@@ -124,8 +124,7 @@ pub(super) fn pack_small(input: &[[f32; 32]]) -> Vec<Q8SmallBlock> {
 pub(super) fn q8_k_sums(qs: &[i8; 256]) -> [i16; 16] {
     let [a, b, c, d, e, f, g, h] = std::array::from_fn(|i| {
         let x = &qs.as_chunks::<32>().0[i];
-        // SAFETY: 32 consecutive signed codes.
-        let codes = unsafe { _mm256_loadu_si256(x.as_ptr().cast()) };
+        let codes = load_input(x);
         _mm256_maddubs_epi16(_mm256_set1_epi8(1), codes)
     });
     let add = |a, b| _mm256_hadd_epi16(a, b);
@@ -183,6 +182,12 @@ fn clear_bits(bytes: [u8; 4]) -> __m256i {
     _mm256_cmpeq_epi8(_mm256_and_si256(repeated, bits), _mm256_setzero_si256())
 }
 
+// One bit per code, set for +1. IQ grids store the inverse polarity.
+#[target_feature(enable = "avx2,fma,f16c")]
+fn packed_signs(positive: [u8; 4]) -> __m256i {
+    _mm256_or_si256(clear_bits(positive), _mm256_set1_epi8(1))
+}
+
 #[target_feature(enable = "avx2,fma,f16c")]
 fn q1_0(row: &[u8], blocks: &[Q8SmallBlock]) -> f32 {
     let ones = _mm256_set1_epi8(1);
@@ -196,10 +201,7 @@ fn q1_0(row: &[u8], blocks: &[Q8SmallBlock]) -> f32 {
         let d = half(u16::from_le_bytes([w[0], w[1]]));
         let mut sub = _mm256_setzero_ps();
         for (&bytes, a) in w[2..].as_chunks::<4>().0.iter().zip(group) {
-            let neg = clear_bits(bytes);
-            // SAFETY: one complete unaligned 32-byte activation group.
-            let input = unsafe { _mm256_loadu_si256(a.qs.as_ptr().cast()) };
-            let signed = _mm256_sign_epi8(input, _mm256_or_si256(neg, ones));
+            let signed = _mm256_sign_epi8(load_input(&a.qs), packed_signs(bytes));
             let dot = _mm256_madd_epi16(_mm256_maddubs_epi16(ones, signed), _mm256_set1_epi16(1));
             sub = _mm256_fmadd_ps(_mm256_set1_ps(a.d), _mm256_cvtepi32_ps(dot), sub);
         }
@@ -264,9 +266,8 @@ pub(in crate::source) fn four_dot<'a>(
         (Quantized(Q4_0 | Q4_1 | Q5_0 | Q5_1 | Q8_0), [Small(a), Small(b), Small(c), Small(d)]) => {
             Columns::Short([a, b, c, d])
         }
-        (Quantized(Q4K | Q5K | Q6K), [Big(a), Big(b), Big(c), Big(d)]) => {
-            Columns::Long([a, b, c, d])
-        }
+        // The validated Q8_K pack selects the same formats as a single row.
+        (Quantized(_), [Big(a), Big(b), Big(c), Big(d)]) => Columns::Long([a, b, c, d]),
         _ => return None,
     };
     if !available() {
@@ -283,7 +284,7 @@ pub(in crate::source) fn four_dot<'a>(
     Some(move |row: &[u8]| unsafe {
         match columns {
             Columns::Short(xs) => small_columns(kind, repacked, row, xs),
-            Columns::Long(xs) => k_tile(kind, row, xs, tiled_k),
+            Columns::Long(xs) => dot_k(kind, row, xs, tiled_k),
             Columns::Float(dtype, xs) if batch == GgmlBatch::Matrix => {
                 float::columns(dtype, row, xs, batch)
             }
@@ -363,11 +364,8 @@ fn stripe<const PAIRS: bool, const XOR: bool>(slab: AffineSlab8<'_>) -> StripedS
     let AffineSlab8 { columns, meta } = slab;
     let codes = std::array::from_fn(|g| {
         std::array::from_fn(|part| {
-            let [a, b, c, d] = [0, 1, 4, 5].map(|i| {
-                let x = &columns[2 * part + i].qs.as_chunks::<32>().0[g];
-                // SAFETY: complete 32-byte activation group.
-                unsafe { _mm256_loadu_si256(x.as_ptr().cast()) }
-            });
+            let [a, b, c, d] =
+                [0, 1, 4, 5].map(|i| load_input(&columns[2 * part + i].qs.as_chunks::<32>().0[g]));
             if PAIRS {
                 // Pair tokens four apart. The first vector matches the
                 // original weights; the second swaps 128-bit halves.
@@ -602,17 +600,44 @@ fn small_columns<const N: usize>(
     }
 }
 
+// A column is one independent input. Decode each block once for the
+// whole tile; one column uses the same kernel for GEMV and short tails.
 #[target_feature(enable = "avx2,fma,f16c")]
-fn k_tile<const N: usize>(
+pub(super) fn dot_k<const C: usize>(
     kind: StoredTensorEncoding,
     row: &[u8],
-    xs: [&[Q8KBlock]; N],
+    blocks: [&[Q8KBlock]; C],
     tiled: bool,
-) -> [f32; N] {
-    if tiled {
-        k_columns::<N, true>(kind, row, xs, &[])
-    } else {
-        k_columns::<N, false>(kind, row, xs, &[])
+) -> [f32; C] {
+    match kind {
+        Quantized(Iq2Xxs) => grid(iq::Iq2Xxs, row, blocks, tiled),
+        Quantized(Iq2Xs) => grid(iq::Iq2Xs, row, blocks, tiled),
+        Quantized(Iq3Xxs) => grid(iq::Iq3Xxs, row, blocks, tiled),
+        Quantized(Iq1S) => grid(iq::Iq1S, row, blocks, tiled),
+        Quantized(Iq3S) => grid(iq::Iq3S, row, blocks, tiled),
+        Quantized(Iq2S) => grid(iq::Iq2S, row, blocks, tiled),
+        Quantized(Iq1M) => grid(iq::Iq1M, row, blocks, tiled),
+        Quantized(Iq4Xs) => iq4_xs(row, blocks, tiled),
+        Quantized(Tq1_0) => ternary::<54, C>(row, blocks),
+        Quantized(Tq2_0) => ternary::<66, C>(row, blocks),
+        Quantized(Q2K) => low_k(
+            row.as_chunks::<84>().0.iter().map(LowKBlock::q2),
+            blocks,
+            tiled,
+        ),
+        Quantized(Q3K) => low_k(
+            row.as_chunks::<110>().0.iter().map(LowKBlock::q3),
+            blocks,
+            tiled,
+        ),
+        Quantized(Q4K | Q5K | Q6K) => {
+            if tiled {
+                k_columns::<C, true>(kind, row, blocks, &[])
+            } else {
+                k_columns::<C, false>(kind, row, blocks, &[])
+            }
+        }
+        _ => unreachable!("validated Q8_K activation"),
     }
 }
 
@@ -752,37 +777,9 @@ fn sum4(lanes: __m128) -> f32 {
     }
 }
 
-#[target_feature(enable = "avx2,fma,f16c")]
-pub(super) fn dot_k(
-    kind: StoredTensorEncoding,
-    row: &[u8],
-    blocks: &[Q8KBlock],
-    tiled: bool,
-) -> f32 {
-    match kind {
-        Quantized(Iq2Xxs) => grid(iq::Iq2Xxs, row, blocks, tiled),
-        Quantized(Iq2Xs) => grid(iq::Iq2Xs, row, blocks, tiled),
-        Quantized(Iq3Xxs) => grid(iq::Iq3Xxs, row, blocks, tiled),
-        Quantized(Iq1S) => grid(iq::Iq1S, row, blocks, tiled),
-        Quantized(Iq3S) => grid(iq::Iq3S, row, blocks, tiled),
-        Quantized(Iq2S) => grid(iq::Iq2S, row, blocks, tiled),
-        Quantized(Iq1M) => grid(iq::Iq1M, row, blocks, tiled),
-        Quantized(Iq4Xs) => iq4_xs(row, blocks, tiled),
-        Quantized(Tq1_0) => ternary::<54>(row, blocks),
-        Quantized(Tq2_0) => ternary::<66>(row, blocks),
-        Quantized(Q2K) => low_k(
-            row.as_chunks::<84>().0.iter().map(LowKBlock::q2),
-            blocks,
-            tiled,
-        ),
-        Quantized(Q3K) => low_k(
-            row.as_chunks::<110>().0.iter().map(LowKBlock::q3),
-            blocks,
-            tiled,
-        ),
-        Quantized(Q4K | Q5K | Q6K) => k_tile(kind, row, [blocks], tiled)[0],
-        _ => unreachable!("validated Q8_K activation"),
-    }
+#[target_feature(enable = "avx2,fma")]
+fn add_scaled(lanes: __m256, d: f32, dot: __m256i) -> __m256 {
+    _mm256_fmadd_ps(_mm256_set1_ps(d), _mm256_cvtepi32_ps(dot), lanes)
 }
 
 #[target_feature(enable = "avx2")]
@@ -798,21 +795,49 @@ fn sums(a: &Q8KBlock) -> __m256i {
 }
 
 #[target_feature(enable = "avx2")]
-fn products(codes: __m256i, x: &[i8; 32], scale: __m256i) -> __m256i {
-    // SAFETY: one complete group. Two 6-bit codes times signed bytes
-    // fit i16 before multiplying by the subscale and widening to i32.
-    let q = unsafe { _mm256_loadu_si256(x.as_ptr().cast()) };
-    _mm256_madd_epi16(_mm256_maddubs_epi16(codes, q), scale)
+fn sums32(a: &Q8KBlock) -> __m128i {
+    // SAFETY: eight consecutive signed sums, no alignment requirement.
+    unsafe { _mm_loadu_si128(a.sums32.as_ptr().cast()) }
+}
+
+// Q2_K, Q3_K and Q6_K: duplicate each half for lane-local shuffles.
+#[target_feature(enable = "avx2")]
+fn scale_banks(scales: __m256i) -> [__m256i; 2] {
+    [
+        _mm256_permute4x64_epi64::<0x44>(scales),
+        _mm256_permute4x64_epi64::<0xee>(scales),
+    ]
+}
+
+// One signed word per 128-bit lane, repeated for eight product pairs.
+#[target_feature(enable = "avx2")]
+fn scale_words(scales: __m256i, lo: usize, hi: usize) -> __m256i {
+    let repeat = |i: usize| {
+        let byte = 2 * i as u8;
+        _mm_set1_epi16(i16::from_le_bytes([byte, byte + 1]))
+    };
+    _mm256_shuffle_epi8(scales, _mm256_set_m128i(repeat(hi), repeat(lo)))
 }
 
 #[target_feature(enable = "avx2")]
-fn lookup_pairs<const GROUP16: bool>(qs: &[u8; 16], x: &[i8; 32], levels: &[i8; 16]) -> __m256i {
+fn load_input(x: &[i8; 32]) -> __m256i {
+    // SAFETY: one complete 32-byte activation group, unaligned.
+    unsafe { _mm256_loadu_si256(x.as_ptr().cast()) }
+}
+
+#[target_feature(enable = "avx2")]
+fn products(codes: __m256i, x: &[i8; 32], scale: __m256i) -> __m256i {
+    // Two 6-bit codes times signed bytes fit i16 before scaling and widening.
+    _mm256_madd_epi16(_mm256_maddubs_epi16(codes, load_input(x)), scale)
+}
+
+#[target_feature(enable = "avx2")]
+fn lookup_codes<const GROUP16: bool>(qs: &[u8; 16], levels: &[i8; 16]) -> __m256i {
     // SAFETY: fixed-size groups, all loads unaligned.
-    let (packed, table, input) = unsafe {
+    let (packed, table) = unsafe {
         (
             _mm_loadu_si128(qs.as_ptr().cast()),
             _mm_loadu_si128(levels.as_ptr().cast()),
-            _mm256_loadu_si256(x.as_ptr().cast()),
         )
     };
     let both = _mm256_set_m128i(_mm_srli_epi16::<4>(packed), packed);
@@ -823,9 +848,18 @@ fn lookup_pairs<const GROUP16: bool>(qs: &[u8; 16], x: &[i8; 32], levels: &[i8; 
     } else {
         codes
     };
-    let w = _mm256_shuffle_epi8(_mm256_broadcastsi128_si256(table), codes);
+    _mm256_shuffle_epi8(_mm256_broadcastsi128_si256(table), codes)
+}
+
+#[target_feature(enable = "avx2")]
+fn signed_pairs(w: __m256i, input: __m256i) -> __m256i {
     // Put the sign on the weight (never -128). Pairs fit i16.
     _mm256_maddubs_epi16(_mm256_abs_epi8(input), _mm256_sign_epi8(w, input))
+}
+
+#[target_feature(enable = "avx2")]
+fn lookup_pairs<const GROUP16: bool>(qs: &[u8; 16], x: &[i8; 32], levels: &[i8; 16]) -> __m256i {
+    signed_pairs(lookup_codes::<GROUP16>(qs, levels), load_input(x))
 }
 
 #[target_feature(enable = "avx2,fma,f16c")]
@@ -888,104 +922,128 @@ fn lookup4<const N: usize>(row: &[u8], blocks: &[Q8SmallBlock], levels: &[i8; 16
     }
 }
 
-#[target_feature(enable = "avx2,fma,f16c")]
-fn iq4_xs(row: &[u8], blocks: &[Q8KBlock], tiled: bool) -> f32 {
-    let mut out = 0.;
-    let mut lanes = _mm256_setzero_ps();
-    for (w, a) in row.as_chunks::<136>().0.iter().zip(blocks) {
-        let mut dot = _mm256_setzero_si256();
-        for (g, (qs, input)) in w[8..]
-            .as_chunks()
-            .0
-            .iter()
-            .zip(a.qs.as_chunks().0)
-            .enumerate()
-        {
-            let factors = _mm256_set1_epi16(i16::from(low_bit::iq4_scale(w, g)));
-            dot = _mm256_add_epi32(
-                dot,
-                _mm256_madd_epi16(
-                    lookup_pairs::<false>(qs, input, &low_bit::IQ4_LEVELS),
-                    factors,
-                ),
-            );
-        }
-        let d = half(u16::from_le_bytes([w[0], w[1]]));
-        if tiled {
-            out = (d * sum_i32(dot) as f32).mul_add(a.d, out);
-        } else {
-            lanes = _mm256_fmadd_ps(_mm256_set1_ps(a.d * d), _mm256_cvtepi32_ps(dot), lanes);
-        }
-    }
-    if tiled { out } else { sum8(lanes) }
+// IQ4_XS packs eight signed six-bit scales as four nibble pairs
+// and one word of two-bit fields. Expand all eight in parallel.
+#[target_feature(enable = "avx2")]
+fn iq4_scales(w: &[u8; 136]) -> __m256i {
+    let nibbles = _mm_cvtsi32_si128(i32::from_le_bytes(w[4..8].try_into().unwrap()));
+    let pairs = _mm_cvtepu8_epi16(nibbles);
+    let lo = _mm_or_si128(pairs, _mm_slli_epi16::<4>(pairs));
+    let lo = _mm_cvtepu8_epi16(_mm_and_si128(lo, _mm_set1_epi8(15)));
+
+    // Shift each field to bits 14..15, then down to bits 4..5.
+    let high = _mm_set1_epi16(i16::from_le_bytes([w[2], w[3]]));
+    let shifts = _mm_setr_epi16(1 << 14, 1 << 12, 1 << 10, 1 << 8, 64, 16, 4, 1);
+    let hi = _mm_srli_epi16::<10>(_mm_mullo_epi16(high, shifts));
+    let raw = _mm_or_si128(lo, _mm_and_si128(hi, _mm_set1_epi16(0x30)));
+    _mm256_broadcastsi128_si256(_mm_sub_epi16(raw, _mm_set1_epi16(32)))
 }
 
 #[target_feature(enable = "avx2,fma,f16c")]
-fn grid<const N: usize, G: Grid<N>>(_: G, row: &[u8], blocks: &[Q8KBlock], tiled: bool) -> f32 {
-    let mut lanes = _mm256_setzero_ps();
-    let mut delta = _mm256_setzero_ps();
-    let mut scalar = 0.;
-    for (w, a) in row.as_chunks::<N>().0.iter().zip(blocks) {
-        let mut dot = _mm256_setzero_si256();
-        let mut shifts = _mm256_setzero_si256();
-        let mut shift = 0i32;
-        for (g, x) in a.qs.as_chunks::<32>().0.iter().enumerate() {
-            let group = G::group(w, g);
+fn iq4_xs<const C: usize>(row: &[u8], blocks: [&[Q8KBlock]; C], tiled: bool) -> [f32; C] {
+    let mut out = [0.; C];
+    let mut lanes = [_mm256_setzero_ps(); C];
+    for (b, w) in row.as_chunks::<136>().0.iter().enumerate() {
+        let inputs = blocks.map(|x| &x[b]);
+        let scales = iq4_scales(w);
+        let mut dot = [_mm256_setzero_si256(); C];
+        for (g, qs) in w[8..].as_chunks().0.iter().enumerate() {
+            let weights = lookup_codes::<false>(qs, &low_bit::IQ4_LEVELS);
+            let factors = scale_words(scales, g, g);
+            for j in 0..C {
+                let input = load_input(&inputs[j].qs.as_chunks::<32>().0[g]);
+                let pairs = signed_pairs(weights, input);
+                dot[j] = _mm256_add_epi32(dot[j], _mm256_madd_epi16(pairs, factors));
+            }
+        }
+        let d = half(u16::from_le_bytes([w[0], w[1]]));
+        for j in 0..C {
+            let a = inputs[j];
+            if tiled {
+                out[j] = (d * sum_i32(dot[j]) as f32).mul_add(a.d, out[j]);
+            } else {
+                lanes[j] = add_scaled(lanes[j], a.d * d, dot[j]);
+            }
+        }
+    }
+    if tiled { out } else { lanes.map(|v| sum8(v)) }
+}
+
+#[target_feature(enable = "avx2,fma,f16c")]
+fn grid<const N: usize, G: Grid<N>, const C: usize>(
+    _: G,
+    row: &[u8],
+    blocks: [&[Q8KBlock]; C],
+    tiled: bool,
+) -> [f32; C] {
+    let mut lanes = [_mm256_setzero_ps(); C];
+    let mut delta = [_mm256_setzero_ps(); C];
+    let mut scalar = [0.; C];
+    for (b, w) in row.as_chunks::<N>().0.iter().enumerate() {
+        let inputs = blocks.map(|x| &x[b]);
+        let mut dot = [_mm256_setzero_si256(); C];
+        let mut shifts = [_mm256_setzero_si256(); C];
+        let mut shift = [0i32; C];
+        for g in 0..8 {
+            let (group, negative) = G::packed_group(w, g);
             let factors = _mm256_set_m128i(
                 _mm_set1_epi16(group.scales[1]),
                 _mm_set1_epi16(group.scales[0]),
             );
-            // SAFETY: complete 32-byte input and four 8-byte grid entries.
-            let (input, weights) = unsafe {
-                (
-                    _mm256_loadu_si256(x.as_ptr().cast()),
-                    _mm256_loadu_si256(group.codes.as_ptr().cast()),
-                )
-            };
-            let pairs =
-                _mm256_maddubs_epi16(_mm256_abs_epi8(input), _mm256_sign_epi8(weights, input));
-            dot = _mm256_add_epi32(dot, _mm256_madd_epi16(pairs, factors));
-            match G::CORRECTION {
-                Correction::None => {}
-                Correction::PerBlock => {
-                    let sum = i32::from(a.sums32[g]);
-                    shift += sum * i32::from(group.scales[0]) * i32::from(group.shifts[0]);
-                }
-                Correction::PerLane => {
-                    let signs = _mm256_cvtepi8_epi64(_mm_cvtsi32_si128(i32::from_le_bytes(
-                        group.shifts.map(|v| v as u8),
-                    )));
-                    let signed =
-                        _mm256_sign_epi8(input, _mm256_or_si256(signs, _mm256_set1_epi8(1)));
-                    let pairs = _mm256_maddubs_epi16(_mm256_set1_epi8(1), signed);
-                    shifts = _mm256_add_epi32(shifts, _mm256_madd_epi16(pairs, factors));
+            // SAFETY: four 8-byte grid entries, shared across input columns.
+            let entries = unsafe { _mm256_loadu_si256(group.codes.as_ptr().cast()) };
+            let weights = _mm256_sign_epi8(entries, packed_signs(negative.map(|x| !x)));
+            for j in 0..C {
+                let input = load_input(&inputs[j].qs.as_chunks::<32>().0[g]);
+                let pairs = signed_pairs(weights, input);
+                dot[j] = _mm256_add_epi32(dot[j], _mm256_madd_epi16(pairs, factors));
+                match G::CORRECTION {
+                    Correction::None => {}
+                    Correction::PerBlock => {
+                        let sum = i32::from(inputs[j].sums32[g]);
+                        shift[j] += sum * i32::from(group.scales[0]) * i32::from(group.shifts[0]);
+                    }
+                    Correction::PerLane => {
+                        let signs = _mm256_cvtepi8_epi64(_mm_cvtsi32_si128(i32::from_le_bytes(
+                            group.shifts.map(|v| v as u8),
+                        )));
+                        let signed =
+                            _mm256_sign_epi8(input, _mm256_or_si256(signs, _mm256_set1_epi8(1)));
+                        let pairs = _mm256_maddubs_epi16(_mm256_set1_epi8(1), signed);
+                        shifts[j] = _mm256_add_epi32(shifts[j], _mm256_madd_epi16(pairs, factors));
+                    }
                 }
             }
         }
         let scale = half(G::scale(w));
-        if tiled {
-            let block = super::grid_block::<N, G>(scale, sum_i32(dot), shift + sum_i32(shifts));
-            scalar = block.mul_add(a.d, scalar);
-            continue;
-        }
-        let d = a.d * scale;
-        lanes = _mm256_fmadd_ps(_mm256_set1_ps(d), _mm256_cvtepi32_ps(dot), lanes);
-        match G::CORRECTION {
-            Correction::None => {}
-            Correction::PerBlock => scalar = d.mul_add(shift as f32, scalar),
-            Correction::PerLane => {
-                delta = _mm256_fmadd_ps(_mm256_set1_ps(d), _mm256_cvtepi32_ps(shifts), delta)
+        for j in 0..C {
+            let a = inputs[j];
+            if tiled {
+                let block = super::grid_block::<N, G>(
+                    scale,
+                    sum_i32(dot[j]),
+                    shift[j] + sum_i32(shifts[j]),
+                );
+                scalar[j] = block.mul_add(a.d, scalar[j]);
+                continue;
+            }
+            let d = a.d * scale;
+            lanes[j] = add_scaled(lanes[j], d, dot[j]);
+            match G::CORRECTION {
+                Correction::None => {}
+                Correction::PerBlock => scalar[j] = d.mul_add(shift[j] as f32, scalar[j]),
+                Correction::PerLane => delta[j] = add_scaled(delta[j], d, shifts[j]),
             }
         }
     }
     if tiled {
         return scalar;
     }
-    match G::CORRECTION {
-        Correction::None => sum8(lanes) * G::FACTOR,
-        Correction::PerBlock => sum8(lanes) + 0.125 * scalar,
-        Correction::PerLane => sum8(lanes) + 0.125 * sum8(delta),
-    }
+    std::array::from_fn(|j| match G::CORRECTION {
+        Correction::None => sum8(lanes[j]) * G::FACTOR,
+        Correction::PerBlock => sum8(lanes[j]) + 0.125 * scalar[j],
+        Correction::PerLane => sum8(lanes[j]) + 0.125 * sum8(delta[j]),
+    })
 }
 
 #[target_feature(enable = "avx2")]
@@ -1026,97 +1084,115 @@ fn tq1_groups(w: &[u8]) -> [__m256i; 8] {
 }
 
 #[target_feature(enable = "avx2,fma,f16c")]
-fn ternary<const N: usize>(row: &[u8], blocks: &[Q8KBlock]) -> f32 {
-    let mut lanes = _mm256_setzero_ps();
+fn ternary<const N: usize, const C: usize>(row: &[u8], blocks: [&[Q8KBlock]; C]) -> [f32; C] {
+    let mut lanes = [_mm256_setzero_ps(); C];
     let ones = _mm256_set1_epi16(1);
-    for (w, a) in row.as_chunks::<N>().0.iter().zip(blocks) {
-        let mut dot = _mm256_sub_epi32(_mm256_setzero_si256(), _mm256_madd_epi16(sums(a), ones));
-        let inputs = a.qs.as_chunks::<32>().0;
-        if N == 54 {
-            for (codes, x) in tq1_groups(w).into_iter().zip(inputs) {
-                dot = _mm256_add_epi32(dot, products(codes, x, ones));
-            }
+    for (b, w) in row.as_chunks::<N>().0.iter().enumerate() {
+        let inputs = blocks.map(|x| &x[b]);
+        // A trit is stored as value + 1. Each correction lane pairs two
+        // neighboring 16-code sums, already available in the activation.
+        let mut dot = inputs
+            .map(|a| _mm256_sub_epi32(_mm256_setzero_si256(), _mm256_cvtepi16_epi32(sums32(a))));
+        let groups = if N == 54 {
+            tq1_groups(w)
         } else {
-            for (stripe, groups) in w[..64].as_chunks().0.iter().zip(inputs.chunks_exact(4)) {
-                let mut v = load(stripe);
-                for x in groups {
-                    let codes = _mm256_and_si256(v, _mm256_set1_epi8(3));
-                    dot = _mm256_add_epi32(dot, products(codes, x, ones));
-                    v = _mm256_srli_epi16::<2>(v);
-                }
+            two_bit_groups(w.first_chunk().unwrap())
+        };
+        for (g, codes) in groups.into_iter().enumerate() {
+            for j in 0..C {
+                let x = &inputs[j].qs.as_chunks::<32>().0[g];
+                dot[j] = _mm256_add_epi32(dot[j], products(codes, x, ones));
             }
         }
-        let scale = a.d * half(u16::from_le_bytes(*w.last_chunk().unwrap()));
-        lanes = _mm256_fmadd_ps(_mm256_set1_ps(scale), _mm256_cvtepi32_ps(dot), lanes);
+        let d = half(u16::from_le_bytes(*w.last_chunk().unwrap()));
+        for j in 0..C {
+            let scale = inputs[j].d * d;
+            lanes[j] = add_scaled(lanes[j], scale, dot[j]);
+        }
     }
-    sum8(lanes)
+    lanes.map(|v| sum8(v))
+}
+
+// TQ2_0 and the low planes of Q2_K and Q3_K use the same two stripes.
+#[target_feature(enable = "avx2")]
+fn two_bit_groups(bytes: &[u8; 64]) -> [__m256i; 8] {
+    let mut groups = [_mm256_setzero_si256(); 8];
+    for (stripe, out) in bytes.as_chunks().0.iter().zip(groups.chunks_exact_mut(4)) {
+        let mut packed = load(stripe);
+        for codes in out {
+            *codes = _mm256_and_si256(packed, _mm256_set1_epi8(3));
+            packed = _mm256_srli_epi16::<2>(packed);
+        }
+    }
+    groups
 }
 
 #[target_feature(enable = "avx2,fma,f16c")]
-fn low_k<'a>(
+fn low_k<'a, const C: usize>(
     weights: impl Iterator<Item = LowKBlock<'a>>,
-    blocks: &[Q8KBlock],
+    blocks: [&[Q8KBlock]; C],
     tiled: bool,
-) -> f32 {
-    let mut out = 0.;
-    let mut lanes = _mm256_setzero_ps();
-    for (w, a) in weights.zip(blocks) {
+) -> [f32; C] {
+    let mut out = [0.; C];
+    let mut lanes = [_mm256_setzero_ps(); C];
+    for (b, w) in weights.enumerate() {
+        let inputs = blocks.map(|x| &x[b]);
         let mut minimum = None;
         let mut high = match w.extra {
             LowKExtra::Minima { d, mins } => {
                 // SAFETY: sixteen one-byte minimum factors, unaligned.
                 let m = unsafe { _mm_loadu_si128(mins.as_ptr().cast()) };
-                let offsets = _mm256_madd_epi16(sums(a), _mm256_cvtepu8_epi16(m));
+                let factors = _mm256_cvtepu8_epi16(m);
+                let offsets = inputs.map(|a| _mm256_madd_epi16(sums(a), factors));
+                let dm = half(d);
                 if tiled {
-                    minimum = Some((half(d), sum_i32(offsets)));
+                    minimum = Some((dm, offsets.map(|v| sum_i32(v))));
                 } else {
-                    lanes = _mm256_fmadd_ps(
-                        _mm256_set1_ps(-a.d * half(d)),
-                        _mm256_cvtepi32_ps(offsets),
-                        lanes,
-                    );
+                    for j in 0..C {
+                        lanes[j] = add_scaled(lanes[j], -inputs[j].d * dm, offsets[j]);
+                    }
                 }
                 None
             }
             LowKExtra::High(bits) => Some(load(bits)),
         };
-        let mut dot = _mm256_setzero_si256();
-        let inputs = a.qs.as_chunks::<32>().0;
-        for (part, bytes) in w.low.as_chunks::<32>().0.iter().enumerate() {
-            let mut packed = load(bytes);
-            for j in 0..4 {
-                let g = part * 4 + j;
-                let codes = _mm256_and_si256(packed, _mm256_set1_epi8(3));
-                packed = _mm256_srli_epi16::<2>(packed);
-                let factors = _mm256_set_m128i(
-                    _mm_set1_epi16(i16::from(w.scales[2 * g + 1])),
-                    _mm_set1_epi16(i16::from(w.scales[2 * g])),
-                );
-                // SAFETY: one complete 32-byte group. Products and the
-                // Q3_K high-bit correction both fit before widening.
-                let x = unsafe { _mm256_loadu_si256(inputs[g].as_ptr().cast()) };
+        // SAFETY: sixteen signed subscales, one per 16 codes.
+        let sub = unsafe { _mm_loadu_si128(w.scales.as_ptr().cast()) };
+        let banks = scale_banks(_mm256_cvtepi8_epi16(sub));
+        let mut dot = [_mm256_setzero_si256(); C];
+        for (g, codes) in two_bit_groups(w.low).into_iter().enumerate() {
+            let i = 2 * (g % 4);
+            let factors = scale_words(banks[g / 4], i, i + 1);
+            let bias = high.as_mut().map(|bits| {
+                let clear = _mm256_andnot_si256(*bits, _mm256_set1_epi8(1));
+                *bits = _mm256_srli_epi16::<1>(*bits);
+                _mm256_slli_epi16::<2>(clear)
+            });
+            for j in 0..C {
+                let x = load_input(&inputs[j].qs.as_chunks::<32>().0[g]);
                 let mut pairs = _mm256_maddubs_epi16(codes, x);
-                if let Some(bits) = &mut high {
-                    let clear = _mm256_andnot_si256(*bits, _mm256_set1_epi8(1));
-                    *bits = _mm256_srli_epi16::<1>(*bits);
-                    let bias = _mm256_slli_epi16::<2>(clear);
+                if let Some(bias) = bias {
+                    // Q3_K: subtract four for each clear high bit before scaling.
                     pairs = _mm256_sub_epi16(pairs, _mm256_maddubs_epi16(bias, x));
                 }
-                dot = _mm256_add_epi32(dot, _mm256_madd_epi16(pairs, factors));
+                dot[j] = _mm256_add_epi32(dot[j], _mm256_madd_epi16(pairs, factors));
             }
         }
         let d = half(w.d);
-        if tiled {
-            let mut block = d * sum_i32(dot) as f32;
-            if let Some((dm, offsets)) = minimum {
-                block = (-dm).mul_add(offsets as f32, block);
+        for j in 0..C {
+            let a = inputs[j];
+            if tiled {
+                let mut block = d * sum_i32(dot[j]) as f32;
+                if let Some((dm, offsets)) = minimum {
+                    block = (-dm).mul_add(offsets[j] as f32, block);
+                }
+                out[j] = block.mul_add(a.d, out[j]);
+            } else {
+                lanes[j] = add_scaled(lanes[j], a.d * d, dot[j]);
             }
-            out = block.mul_add(a.d, out);
-        } else {
-            lanes = _mm256_fmadd_ps(_mm256_set1_ps(a.d * d), _mm256_cvtepi32_ps(dot), lanes);
         }
     }
-    if tiled { out } else { sum8(lanes) }
+    if tiled { out } else { lanes.map(|v| sum8(v)) }
 }
 
 #[target_feature(enable = "avx2")]
@@ -1178,11 +1254,7 @@ fn affine_k<'a, const N: usize, const TILED: bool>(
             continue;
         }
         let m = _mm_cvtepu8_epi16(_mm_cvtsi64_si128(i64::from_le_bytes(w.mins)));
-        let correction = |a: &Q8KBlock| {
-            // SAFETY: eight consecutive signed sums, no alignment requirement.
-            let pairs = unsafe { _mm_loadu_si128(a.sums32.as_ptr().cast()) };
-            _mm_madd_epi16(pairs, m)
-        };
+        let correction = |a: &Q8KBlock| _mm_madd_epi16(sums32(a), m);
         for j in 0..N {
             let a = inputs[j];
             let correction = correction(a);
@@ -1192,11 +1264,7 @@ fn affine_k<'a, const N: usize, const TILED: bool>(
                 out[j] = block.mul_add(a.d, out[j]);
                 continue;
             }
-            lanes[j] = _mm256_fmadd_ps(
-                _mm256_set1_ps(a.d * d),
-                _mm256_cvtepi32_ps(dot[j]),
-                lanes[j],
-            );
+            lanes[j] = add_scaled(lanes[j], a.d * d, dot[j]);
             let dm = -a.d * dm;
             if w.high.is_some() {
                 let total = _mm_cvtsi32_si128(sum_i32x4(correction));
@@ -1279,13 +1347,8 @@ fn for_q6_groups(w: &[u8; 210], mut visit: impl FnMut(usize, __m256i, __m256i)) 
     // SAFETY: sixteen signed subscales, one per 16 codes.
     let sub = unsafe { _mm_loadu_si128(scales.as_ptr().cast()) };
     let sub16 = _mm256_cvtepi8_epi16(sub);
-    // Duplicate each half of the correction scales for lane-local byte shuffles.
-    let halves = [
-        _mm256_permute4x64_epi64::<0x44>(sub16),
-        _mm256_permute4x64_epi64::<0xee>(sub16),
-    ];
     let planes = w.as_chunks::<32>().0;
-    for (half, scales) in halves.into_iter().enumerate() {
+    for (half, scales) in scale_banks(sub16).into_iter().enumerate() {
         let mut high = load(&planes[4 + half]);
         let x = load(&planes[2 * half]);
         let y = load(&planes[2 * half + 1]);
@@ -1297,11 +1360,7 @@ fn for_q6_groups(w: &[u8; 210], mut visit: impl FnMut(usize, __m256i, __m256i)) 
             let hi = _mm256_and_si256(high, _mm256_set1_epi8(3));
             high = _mm256_srli_epi16::<2>(high);
             let codes = _mm256_or_si256(lo, _mm256_slli_epi16::<4>(hi));
-            // One signed scale per 128-bit lane, repeated for eight product pairs.
-            let repeat = |i| _mm_set1_epi16(i16::from_le_bytes([i, i + 1]));
-            let start = 4 * j as u8;
-            let index = _mm256_set_m128i(repeat(start + 2), repeat(start));
-            visit(4 * half + j, codes, _mm256_shuffle_epi8(scales, index));
+            visit(4 * half + j, codes, scale_words(scales, 2 * j, 2 * j + 1));
         }
     }
     (d, sub16)
@@ -1319,11 +1378,8 @@ struct Q6Slab8 {
 fn stripe_q6(columns: [&Q8KBlock; 8]) -> Q6Slab8 {
     let codes = std::array::from_fn(|g| {
         std::array::from_fn(|i| {
-            let [a, b] = [2 * i, 2 * i + 1].map(|j| {
-                let x = &columns[j].qs.as_chunks::<32>().0[g];
-                // SAFETY: a complete group of 32 activation codes.
-                unsafe { _mm256_loadu_si256(x.as_ptr().cast()) }
-            });
+            let [a, b] =
+                [2 * i, 2 * i + 1].map(|j| load_input(&columns[j].qs.as_chunks::<32>().0[g]));
             [
                 _mm256_blend_epi32::<0xcc>(a, b),
                 _mm256_shuffle_epi32::<0x4e>(_mm256_blend_epi32::<0xcc>(b, a)),
@@ -1390,11 +1446,7 @@ fn q6_k<const N: usize, const TILED: bool>(row: &[u8], blocks: [&[Q8KBlock]; N])
                 out[j] = block.mul_add(inputs[j].d, out[j]);
                 continue;
             }
-            lanes[j] = _mm256_fmadd_ps(
-                _mm256_set1_ps(inputs[j].d * d),
-                _mm256_cvtepi32_ps(corrected),
-                lanes[j],
-            );
+            lanes[j] = add_scaled(lanes[j], inputs[j].d * d, corrected);
         }
     }
     if TILED {

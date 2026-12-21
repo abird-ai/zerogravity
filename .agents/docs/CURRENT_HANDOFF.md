@@ -323,6 +323,12 @@ the old checkpoint narratives here.
   Against `7f06dc8e`, mean decode CPU fell 5.0% at 8K and 10.1%
   at Long. Wall time fell 1.7% / 0.3%, but rose 5.1% at 2K.
   Recheck 8K prefill under comparable load. No decode parity.
+- [Shared Q8_K projections](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-shared-q8_k-projections--21-dec):
+  Four-token weight reuse across all 15 Q8_K-backed formats.
+  Against `30a3c6b4`, 2K prefill fell 46% / 22% / 61% on derived
+  Q2_K, IQ4_XS and grid/ternary mixes respectively. Grid decode
+  improved. Recheck IQ4_XS and the Q4_K_M control: decode losses
+  varied with host load. No per-format or model-wide speed claim.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)

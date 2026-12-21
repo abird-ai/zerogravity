@@ -43,7 +43,18 @@ pub trait Grid<const N: usize>: Copy {
         u16::from_le_bytes([w[0], w[1]])
     }
 
-    fn group(w: &[u8; N], g: usize) -> Group;
+    /// Codebook entries and the four sign masks, still packed. IQ1
+    /// already has signed entries and supplies zero masks.
+    fn packed_group(w: &[u8; N], g: usize) -> (Group, [u8; 4]);
+
+    #[inline]
+    fn group(w: &[u8; N], g: usize) -> Group {
+        let (mut group, masks) = Self::packed_group(w, g);
+        for (codes, mask) in group.codes.iter_mut().zip(masks) {
+            *codes = signed(*codes, mask);
+        }
+        group
+    }
 
     fn values(self, blocks: &[[u8; N]]) -> impl Iterator<Item = f32> {
         blocks.iter().flat_map(|w| {
@@ -91,17 +102,20 @@ fn word(bytes: &[u8], at: usize) -> u16 {
 impl Grid<50> for Iq1S {
     const CORRECTION: Correction = Correction::PerBlock;
     #[inline]
-    fn group(w: &[u8; 50], g: usize) -> Group {
+    fn packed_group(w: &[u8; 50], g: usize) -> (Group, [u8; 4]) {
         let meta = word(w, 34 + 2 * g);
         let codes = std::array::from_fn(|j| {
             let hi = usize::from((meta >> (3 * j)) & 7);
             IQ1S[usize::from(w[2 + 4 * g + j]) | (hi << 8)]
         });
-        Group {
-            codes,
-            scales: [odd(((meta >> 12) & 7) as u8); 2],
-            shifts: [shift(meta & 0x8000 != 0); 4],
-        }
+        (
+            Group {
+                codes,
+                scales: [odd(((meta >> 12) & 7) as u8); 2],
+                shifts: [shift(meta & 0x8000 != 0); 4],
+            },
+            [0; 4],
+        )
     }
 }
 
@@ -115,7 +129,7 @@ impl Grid<56> for Iq1M {
             | (word(w, 54) & 0xf000)
     }
     #[inline]
-    fn group(w: &[u8; 56], g: usize) -> Group {
+    fn packed_group(w: &[u8; 56], g: usize) -> (Group, [u8; 4]) {
         let bits = word(w, 48 + 2 * (g / 2)) >> (6 * (g % 2));
         let meta = word(w, 32 + 2 * g);
         let codes = std::array::from_fn(|j| {
@@ -123,11 +137,14 @@ impl Grid<56> for Iq1M {
             IQ1S[usize::from(w[4 * g + j]) | (hi << 8)]
         });
         let shifts = std::array::from_fn(|j| shift(meta & (8 << (4 * j)) != 0));
-        Group {
-            codes,
-            scales: [odd((bits & 7) as u8), odd(((bits >> 3) & 7) as u8)],
-            shifts,
-        }
+        (
+            Group {
+                codes,
+                scales: [odd((bits & 7) as u8), odd(((bits >> 3) & 7) as u8)],
+                shifts,
+            },
+            [0; 4],
+        )
     }
 }
 
@@ -154,20 +171,23 @@ fn pair(a: [i8; 4], b: [i8; 4]) -> [i8; 8] {
 }
 
 #[inline]
-fn xxs(meta: &[u8], grid: impl Fn(usize) -> [i8; 8]) -> Group {
+fn xxs(meta: &[u8], grid: impl Fn(usize) -> [i8; 8]) -> (Group, [u8; 4]) {
     let bits = u32::from_le_bytes(*meta.first_chunk().unwrap());
-    let codes = std::array::from_fn(|j| signed(grid(j), even_signs((bits >> (7 * j)) as u8)));
-    Group {
-        codes,
-        scales: [odd((bits >> 28) as u8); 2],
-        shifts: [0; 4],
-    }
+    let signs = std::array::from_fn(|j| even_signs((bits >> (7 * j)) as u8));
+    (
+        Group {
+            codes: std::array::from_fn(grid),
+            scales: [odd((bits >> 28) as u8); 2],
+            shifts: [0; 4],
+        },
+        signs,
+    )
 }
 
 impl Grid<66> for Iq2Xxs {
     const FACTOR: f32 = 0.125;
     #[inline]
-    fn group(w: &[u8; 66], g: usize) -> Group {
+    fn packed_group(w: &[u8; 66], g: usize) -> (Group, [u8; 4]) {
         let b = &w[2 + 8 * g..];
         xxs(&b[4..], |j| IQ2XXS[usize::from(b[j])])
     }
@@ -176,40 +196,45 @@ impl Grid<66> for Iq2Xxs {
 impl Grid<74> for Iq2Xs {
     const FACTOR: f32 = 0.125;
     #[inline]
-    fn group(w: &[u8; 74], g: usize) -> Group {
-        let codes = std::array::from_fn(|j| {
-            let v = word(w, 2 + 8 * g + 2 * j);
-            signed(IQ2XS[usize::from(v & 511)], even_signs((v >> 9) as u8))
-        });
-        Group {
-            codes,
-            scales: scales(w[66 + g]),
-            shifts: [0; 4],
-        }
+    fn packed_group(w: &[u8; 74], g: usize) -> (Group, [u8; 4]) {
+        let words = std::array::from_fn(|j| word(w, 2 + 8 * g + 2 * j));
+        let signs = words.map(|v| even_signs((v >> 9) as u8));
+        (
+            Group {
+                codes: words.map(|v| IQ2XS[usize::from(v & 511)]),
+                scales: scales(w[66 + g]),
+                shifts: [0; 4],
+            },
+            signs,
+        )
     }
 }
 
 impl Grid<82> for Iq2S {
     const FACTOR: f32 = 0.125;
     #[inline]
-    fn group(w: &[u8; 82], g: usize) -> Group {
+    fn packed_group(w: &[u8; 82], g: usize) -> (Group, [u8; 4]) {
         let codes = std::array::from_fn(|j| {
             let i = 4 * g + j;
             let hi = usize::from((w[66 + g] >> (2 * j)) & 3);
-            signed(IQ2S[usize::from(w[2 + i]) | (hi << 8)], w[34 + i])
+            IQ2S[usize::from(w[2 + i]) | (hi << 8)]
         });
-        Group {
-            codes,
-            scales: scales(w[74 + g]),
-            shifts: [0; 4],
-        }
+        let signs = std::array::from_fn(|j| w[34 + 4 * g + j]);
+        (
+            Group {
+                codes,
+                scales: scales(w[74 + g]),
+                shifts: [0; 4],
+            },
+            signs,
+        )
     }
 }
 
 impl Grid<98> for Iq3Xxs {
     const FACTOR: f32 = 0.25;
     #[inline]
-    fn group(w: &[u8; 98], g: usize) -> Group {
+    fn packed_group(w: &[u8; 98], g: usize) -> (Group, [u8; 4]) {
         let grid = |i| IQ3XXS[usize::from(w[2 + 8 * g + i])];
         xxs(&w[66 + 4 * g..], |j| pair(grid(2 * j), grid(2 * j + 1)))
     }
@@ -217,18 +242,21 @@ impl Grid<98> for Iq3Xxs {
 
 impl Grid<110> for Iq3S {
     #[inline]
-    fn group(w: &[u8; 110], g: usize) -> Group {
+    fn packed_group(w: &[u8; 110], g: usize) -> (Group, [u8; 4]) {
         let grid = |i: usize| {
             let hi = usize::from((w[66 + g] >> i) & 1);
             IQ3S[usize::from(w[2 + 8 * g + i]) | (hi << 8)]
         };
-        let codes =
-            std::array::from_fn(|j| signed(pair(grid(2 * j), grid(2 * j + 1)), w[74 + 4 * g + j]));
+        let codes = std::array::from_fn(|j| pair(grid(2 * j), grid(2 * j + 1)));
+        let signs = std::array::from_fn(|j| w[74 + 4 * g + j]);
         let scale = odd((w[106 + g / 2] >> (4 * (g % 2))) & 15);
-        Group {
-            codes,
-            scales: [scale; 2],
-            shifts: [0; 4],
-        }
+        (
+            Group {
+                codes,
+                scales: [scale; 2],
+                shifts: [0; 4],
+            },
+            signs,
+        )
     }
 }
