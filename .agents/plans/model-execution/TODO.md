@@ -276,10 +276,18 @@ recurrence and device holds remain in force.
   sharing and to 8.38 ms with concurrent siblings. Full-token
   means improved at 1K and 2K, split at 8K and rose at Long.
   Runnable delay varied in the same direction.
-- [ ] **Close the direct CPU decode gap.** Isolate weight reads,
-  arithmetic and worker skew on packed sibling matrices. Compare
-  output stripes, range-local checks and readout-style prefetch
-  against the joined path. Distinguish hot repeats from first use.
+- [x] [CPU packed sibling rows](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-packed-sibling-rows--22-dec).
+  For narrow Q4_K/Q5_K/Q6_K rows use 128 KiB ranges, local
+  finite checks and T1 four rows ahead. First-visit elapsed
+  and process CPU time fell in all 32 matched rotations across
+  1K–Long. At 8K: 7.475 → 7.268 ms per token. Whole-token
+  means and CPU improved at 1K–8K in both orders.
+- [ ] **Resolve the Long decode loss.** Narrow K streaming lost
+  all three whole-token comparisons, including one at similar
+  runnable delay. Compare matched 16K roots with alternating
+  schedules. Separate projections from downstream effects.
+  Then isolate wider FFN down, GDN and attention outputs
+  (93.93 MB per token). Do not widen on hot replays alone.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

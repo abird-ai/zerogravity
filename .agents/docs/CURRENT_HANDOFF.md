@@ -1,15 +1,16 @@
 # ZeroGravity — current handoff
 
-Updated: 21 December 2026 (Singapore). **Stage 3a — native quantized
+Updated: 22 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#original-2b-q4_0-at-16k--19-dec)
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 [Q4_K_M](#qwen35-cpu-gguf) on L5, cached Unsloth Qwen3.5 0.8B:
-[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-sibling-gemv--21-dec)
-beat Haswell-only llama.cpp in seven of eight comparisons.
-Haswell-only won seven of eight for decode. Sibling GEMVs share
-activation packs and workers. Keep recurrent checks serial.
+[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-packed-sibling-rows--22-dec)
+beat Haswell-only llama.cpp in both orders at all four lengths.
+Haswell-only won every decode comparison. Sibling GEMVs share
+packs and workers. Narrow K rows use four-row lookahead.
+Keep recurrent checks serial.
 Q8_0 prefill beat Haswell-only at 8K and Long in both orders,
 split 1K and 2K.
 Only the reverse Q8_0 order had no overlapping work of our own.
@@ -377,6 +378,11 @@ the old checkpoint narratives here.
   with less runnable delay. 8K split. At Long both medians fell
   but means rose 2.82 / 0.56 ms with more delay. Recheck under
   lighter load.
+- [Narrow K rows](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-packed-sibling-rows--22-dec):
+  128 KiB ranges and four-row T1 reduced projection wall and CPU
+  in all 32 rotations. Full decode beat `875d2a98` in both orders
+  at 1K–8K but **lost all three Long comparisons**. The adjacent
+  repeat took 49.77 → 53.86 ms. Recheck before widening.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -983,15 +989,15 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
 > Close more of the CPU GGML decode gap. Review GGML and vLLM CPU.
-> Keep the sibling GEMV packs and measure the remaining matrix
-> work. Profile packed Q4_K/Q5_K/Q6_K rows in the GDN, attention
-> and FFN sibling groups. Compare the normal dot with a streaming
-> read control and the same dots on hot rows. Separate work from
-> worker skew and joins. Try coarser output ranges or local output
-> validation where measurements point to handoff overhead. Check
-> whether the readout's T1 lookahead helps smaller matrices before
-> changing its selector. Keep the original row reduction, source
-> identity, scale binding, error and provider order, traces and
+> First resolve the three Long losses with narrow K streaming.
+> Compare the old and new schedules on matched 16K state in
+> one diagnostic build. Alternate first visits across whole
+> tokens. Separate sibling time from attention, recurrent
+> updates, readout and worker waits. Preserve the 1K–8K gains.
+> Check whether the larger ranges or hints cost time elsewhere.
+> Then profile the 48 wider FFN down and GDN/attention outputs
+> (93.93 MB/token) before widening the selector. Keep row reduction,
+> source identity, scale binding, error and provider order, traces and
 > publication on the caller. Keep prior and draft checks serial.
 > Keep padded softmax tails, FP64 sums and two-round normalization.
 > Measure first executions, whole tokens and CPU at comparable load.

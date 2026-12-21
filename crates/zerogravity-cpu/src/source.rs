@@ -449,6 +449,8 @@ fn validate_projection(region: MatVecRegion<'_>, profile: ProjectionContract) ->
     checked_row_bytes(region)
 }
 
+const GEMV_GRAIN_BYTES: usize = 32 * 1024;
+
 fn project_into(
     region: MatVecRegion<'_>,
     row_bytes: usize,
@@ -468,9 +470,8 @@ fn project_into(
     );
     // Each sibling splits at most MAX_MATRIX_ROWS rows on the same pool.
     // A cache-sized packed matrix costs less than a pool round trip.
-    const GRAIN_BYTES: usize = 32 * 1024;
     let packed = !matches!(activation, QuantizedActivation::Direct);
-    if packed && region.packed_weights.len() <= GRAIN_BYTES {
+    if packed && region.packed_weights.len() <= GEMV_GRAIN_BYTES {
         for (dst, row) in output
             .iter_mut()
             .zip(region.packed_weights.chunks_exact(row_bytes))
@@ -479,20 +480,16 @@ fn project_into(
         }
     } else {
         crate::runtime::record_generic_rayon();
-        // Stream beyond a typical 16 MiB last-level cache. Limit the
-        // two-row lookahead to 8 KiB and keep scaled epilogues intact.
         #[cfg(target_arch = "x86_64")]
         if packed
             && scale.is_none()
-            && region.packed_weights.len() >= 16 * 1024 * 1024
-            && row_bytes <= 4 * 1024
+            && let Some((rows, ahead)) = streaming_ranges(region, row_bytes)
         {
-            let rows = GRAIN_BYTES / row_bytes;
             return output
                 .par_chunks_mut(rows)
                 .zip(region.packed_weights.par_chunks(rows * row_bytes))
                 .try_for_each(|(dst, weights)| {
-                    stream_packed_rows(dst, weights, row_bytes, &dot);
+                    stream_packed_rows(dst, weights, row_bytes, ahead, &dot);
                     // Validate the range while it is still local to this worker.
                     finish_projection(region.tensor_name, None, dst)
                 });
@@ -501,7 +498,7 @@ fn project_into(
             .par_iter_mut()
             .zip(region.packed_weights.par_chunks_exact(row_bytes))
             .with_min_len(if packed {
-                (GRAIN_BYTES / row_bytes).max(1)
+                (GEMV_GRAIN_BYTES / row_bytes).max(1)
             } else {
                 1
             })
@@ -517,16 +514,39 @@ fn project_into(
 }
 
 #[cfg(target_arch = "x86_64")]
+fn streaming_ranges(region: MatVecRegion<'_>, row_bytes: usize) -> Option<(usize, usize)> {
+    let bytes = region.packed_weights.len();
+    if bytes >= 16 * 1024 * 1024 && row_bytes <= 4 * 1024 {
+        // Beyond a typical last-level cache, keep the lookahead within 8 KiB.
+        return Some((GEMV_GRAIN_BYTES / row_bytes, 2));
+    }
+    // Narrow K rows: amortize each range over 128–256 rows. Keep at
+    // least two ranges and hint at most 4 KiB ahead within each one.
+    const RANGE: usize = 128 * 1024;
+    if bytes >= 2 * RANGE
+        && (512..=1024).contains(&row_bytes)
+        && matches!(
+            region.kind,
+            StoredTensorEncoding::Quantized(QuantScheme::Q4K | QuantScheme::Q5K | QuantScheme::Q6K)
+        )
+    {
+        return Some((RANGE / row_bytes, 4));
+    }
+    None
+}
+
+#[cfg(target_arch = "x86_64")]
 fn stream_packed_rows(
     output: &mut [f32],
     weights: &[u8],
     row_bytes: usize,
+    ahead: usize,
     dot: &impl Fn(&[u8]) -> f32,
 ) {
     use std::arch::x86_64::{_MM_HINT_T1, _mm_prefetch};
 
     let rows = weights.chunks_exact(row_bytes);
-    let mut lookahead = rows.clone().skip(2);
+    let mut lookahead = rows.clone().skip(ahead);
     for (value, row) in output.iter_mut().zip(rows) {
         if let Some(next) = lookahead.next() {
             for line in next.chunks(64) {
@@ -909,22 +929,26 @@ mod tests {
 
     #[test]
     fn streamed_projection_rejects_nonfinite_last_row() {
-        let rows = (16 * 1024 * 1024) / 210 + 1;
-        let mut weights = vec![0; rows * 210];
-        // Q6_K stores the half scale at the end of each block.
-        weights[rows * 210 - 2..].copy_from_slice(&0x7e00u16.to_le_bytes());
-        let region = MatVecRegion {
-            source_identity: SourceIdentity::unbound(),
-            tensor_name: "projection.weight",
-            kind: StoredTensorEncoding::Quantized(QuantScheme::Q6K),
-            columns: 256,
-            rows,
-            packed_weights: &weights,
-            activation: &[1.; 256],
-        };
-        assert!(
-            matches!(source_reference_projection(region), Err(Error::Malformed(reason)) if reason.contains("nonfinite result"))
-        );
+        for (bytes, blocks) in [(16 * 1024 * 1024, 1), (256 * 1024, 4)] {
+            let row_bytes = blocks * 210;
+            let rows = bytes / row_bytes + 1;
+            let mut weights = vec![0; rows * row_bytes];
+            // Q6_K stores the half scale at the end of each block.
+            weights[rows * row_bytes - 2..].copy_from_slice(&0x7e00u16.to_le_bytes());
+            let columns = blocks * 256;
+            let region = MatVecRegion {
+                source_identity: SourceIdentity::unbound(),
+                tensor_name: "projection.weight",
+                kind: StoredTensorEncoding::Quantized(QuantScheme::Q6K),
+                columns,
+                rows,
+                packed_weights: &weights,
+                activation: &[1.; 1024][..columns],
+            };
+            assert!(
+                matches!(source_reference_projection(region), Err(Error::Malformed(reason)) if reason.contains("nonfinite result"))
+            );
+        }
     }
 
     #[test]

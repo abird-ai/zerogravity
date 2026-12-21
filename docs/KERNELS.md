@@ -139,11 +139,15 @@ scales, checks and result order stay matrix-local. Native untraced
 Qwen3.5 uses this for GDN inputs, Q/K/V and FFN gate/up on unscaled
 GGUF. Traces, reference sessions and providers keep their call order.
 
-For [large packed GEMV][cpu-streaming], x86-64 workers prefetch weights
-two rows ahead with an L2 hint and check each output range while it is local.
-This applies to unscaled matrices of at least 16 MiB with rows up to
-4 KiB. Each range covers at most 32 KiB of whole weight rows.
-The dot and its reduction still use the original matrix geometry.
+For the following unscaled packed GEMVs, x86-64 workers prefetch
+weights with an L2 hint and check each range while it is local.
+Ranges contain whole rows and never change the logical reduction.
+
+- [Large matrices][cpu-streaming] (≥16 MiB, rows ≤4 KiB): two rows
+  ahead in ranges up to 32 KiB.
+- [Narrow K rows][cpu-narrow-k] (Q4_K/Q5_K/Q6_K, 512–1,024 B per row,
+  256 KiB to <16 MiB per matrix or window): four rows ahead in ranges
+  up to 128 KiB.
 
 The tile size does not determine how products are summed.
 [Qwen3.5][cpu-ggml] and [Qwen4][logical-q4] use logical GGML batches
@@ -598,6 +602,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-streaming]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-streaming-packed-readout--21-dec
 [cpu-small-four]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-shared-small-block-projections--21-dec
 [cpu-affine-scales]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-packed-affine-k-scales--21-dec
+[cpu-narrow-k]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-packed-sibling-rows--22-dec
 [cpu-siblings]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-sibling-gemv--21-dec
 [cpu-state-checks]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-validation--21-dec
 [cpu-private-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-recurrent-proposals--21-dec

@@ -727,6 +727,143 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU packed sibling rows — 22 Dec
+
+L5 Ryzen 7 5800H, cached Unsloth Qwen3.5 0.8B Q4_K_M.
+[Same four-core protocol](#cpu-single-reader-attention--21-dec).
+A = `875d2a98`, H = Haswell-only llama.cpp 1.1.1.
+
+**Question.** A already shares activation packs. Its 48 Q8_K
+groups read 216,416,256 logical bytes per token: GDN QKV/gate
+(Q5_K/Q4_K), Q/K/V (Q4_K or Q6_K) and gate/up (Q4_K).
+Exclude Q8_0 alpha/beta and the tied readout.
+
+- GGML `ggml-cpu.c` normally hands out 64 rows per GEMV task,
+  switching to thread partitions for low task counts or NUMA.
+  vLLM `35e920d` CPU WNA16 partitions output channels by
+  L2 capacity and worker count. Its 16-bit activations and
+  four-bit weights do not implement these reductions. Reuse
+  Rust's row dots, pool and [readout lookahead](#cpu-streaming-packed-readout--21-dec).
+- Rotate eight schedules on each live input. Time allocation
+  through worker joins and output checks after packing. Compare
+  full results bitwise. Two controls: XOR all weight bytes with
+  AVX2 instead of dots; or do all dots cycling through the
+  first 64 rows of each matrix. These times are **not additive**.
+- First visit: 48 steps per prompt. Six groups per schedule
+  per step, balanced over eight steps so each schedule sees
+  all 48 groups once. Mean wall ms per token, not
+  a sum of repeated passes through warm weights. L = local
+  finite checks on 32 KiB whole-row ranges, T = L plus T1
+  two rows ahead. C = 128 KiB without hints. D = L with
+  Rayon max length two ranges, E = D plus T1.
+
+| IDs | A | L | T | C | D | E | Read | Hot |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 | 8.248 | 8.364 | 8.091 | 8.354 | 8.249 | 8.146 | 7.972 | 4.155 |
+| 2,053 | 14.222 | 14.065 | 15.279 | 13.286 | 13.925 | 13.329 | 12.486 | 11.080 |
+| 8,192 | 8.350 | 8.380 | 8.231 | 8.297 | 8.452 | 8.198 | 8.054 | 4.262 |
+| 16,389 | 7.633 | 7.657 | 7.515 | 7.632 | 7.669 | 7.562 | 7.441 | 3.886 |
+
+- At 8K the checksum alone cost 96% of A. Hot dots took 51%.
+  Across all replay positions C beat A on 55/64 tokens at 8K,
+  but only two of six matched first-visit rotations. T won
+  five of six on first use. No DRAM counter or cache-hit claim.
+- Last 16 steps: measure A's worker leaves first. At 8K, of
+  10.22 ms per token, 6.81 ms were inside leaves, 0.92 before
+  the first, 0.54 after the last and 1.96 between, averaged
+  over four workers. Busiest worker bytes / mean: 1.27 GDN,
+  1.45 Q/K/V, 1.30 FFN. Gaps include timer cost, preemption,
+  allocation, validation and joins, not just idle time.
+- The 2K loop had 21.66 thread-seconds of runnable delay vs
+  1.57 / 1.62 / 0.37 at 1K / 8K / Long. Repeating 1K and 2K
+  gave 1.12 / 0.82 seconds of delay. A → T fell 8.223 → 8.034
+  and 8.153 → 7.713 ms; the 2K read and hot controls fell to
+  7.778 and 4.110 ms. Do not treat the first 2K run as scaling.
+
+**One visit per matrix.** Separate diagnostic, no hot replays
+or leaf timers. Rotate eight schedules over 64 feedback steps
+per length, timing the same region. Every eight-step block
+covers all 48 groups exactly once per schedule: same matrices,
+different tokens. Mean ms per token. Hints every 64 bytes.
+B = T1 four rows ahead with 128 KiB ranges. Process CPU
+includes time spent spinning.
+
+| IDs | A | No hint, 128 KiB | T1 two ahead, 32 / 64 / 128 KiB | T0 two / four ahead, 128 KiB | B | CPU A / B |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 | 7.232 | 7.238 | 7.116 / 7.101 / 7.053 | 7.074 / 7.074 | 7.052 | 29.061 / 28.327 |
+| 2,053 | 7.330 | 7.292 | 7.187 / 7.157 / 7.144 | 7.153 / 7.111 | 7.131 | 29.400 / 28.744 |
+| 8,192 | 7.475 | 7.451 | 7.360 / 7.324 / 7.301 | 7.299 / 7.316 | 7.268 | 30.375 / 29.600 |
+| 16,389 | 7.855 | 7.885 | 7.704 / 7.623 / 7.625 | 7.631 / 7.571 | 7.533 | 30.041 / 28.702 |
+
+- B beat A on wall and process CPU in all 32 blocks. Without
+  hints, 128 KiB won only 15 on wall. T0 four ahead won at
+  2K but did not justify a separate implementation. Runnable
+  delay over 64 calls: 0.16 / 0.16 / 0.07 / 0.78 thread-seconds.
+- [Selection](../../../../crates/zerogravity-cpu/src/source.rs):
+  unscaled x86-64 GEMV, Q4_K / Q5_K / Q6_K, 512–1,024 B per
+  row and 256 KiB to <16 MiB per matrix or source window.
+  128–256 whole rows per full range, up to 4 KiB lookahead,
+  local finite check. Keep 32 KiB ranges and two-row lookahead
+  for ≥16 MiB with rows ≤4 KiB. No change to dots, scales,
+  packing, weight layout, provider calls or publication.
+
+**Whole calls.** Uninstrumented release at each length: A → H → B,
+then B → H → A, not all adjacent. No overlapping builds or timings
+of ours. Mean wall and process CPU ms per decode call. Delay =
+runnable thread-seconds summed over 64 calls.
+
+| IDs | Order | Prefill s A / B / H | Decode ms A / B / H | CPU ms A / B | Delay A / B |
+|---:|---|---:|---:|---:|---:|
+| 1,024 | Forward | 2.87 / 2.76 / 2.97 | 26.60 / 24.95 / 19.60 | 90.53 / 83.20 | 0.40 / 0.51 |
+| 1,024 | Reverse | 3.56 / 2.50 / 3.20 | 30.35 / 22.40 / 21.22 | 91.36 / 79.93 | 1.35 / 0.08 |
+| 2,053 | Forward | 5.40 / 5.69 / 6.19 | 36.34 / 23.93 / 20.66 | 93.52 / 85.26 | 2.69 / 0.05 |
+| 2,053 | Reverse | 7.10 / 5.28 / 7.26 | 31.82 / 25.25 / 21.14 | 103.76 / 87.19 | 0.72 / 0.25 |
+| 8,192 | Forward | 25.95 / 28.23 / 33.43 | 35.07 / 33.97 / 28.57 | 119.05 / 117.87 | 0.37 / 0.18 |
+| 8,192 | Reverse | 33.63 / 28.85 / 36.39 | 45.26 / 41.71 / 30.26 | 139.21 / 132.87 | 1.29 / 0.91 |
+| 16,389 | Forward | 75.49 / 83.44 / 93.12 | 48.37 / 79.20 / 37.11 | 163.38 / 225.23 | 0.21 / 2.28 |
+| 16,389 | Reverse | 88.96 / 100.27 / 108.44 | 53.50 / 56.53 / 45.31 | 172.21 / 179.01 | 0.72 / 0.72 |
+
+- Against A, B lowered mean, median and process CPU at 1K,
+  2K and 8K in both orders. At 8K p95 rose 40.34 → 41.78 ms
+  then fell 72.27 → 52.01. The first 2K baseline saw 2.69
+  thread-seconds of runnable delay. Do not attribute the full
+  differences to the selector.
+- At Long, B lost both orders on mean, median, CPU and p95.
+  P95 rose 51.50 → 106.51 and 58.50 → 67.78 ms. The first
+  comparison had 0.21 → 2.28 thread-seconds of delay, but
+  the reverse lost 3.03 ms per call with similar delay.
+  No perf throttling reported. A/B user cycles per task-clock
+  ns ranged from 3.26 to 3.63 over whole processes.
+- B beat H on prefill in all eight comparisons and on prefill
+  plus 64 calls in seven (lost the first 1K). H won all eight
+  on decode. No change targeted prefill. No serving claim.
+- Adjacent Long repeat, A → B: prefill 81.70 → 78.11 s,
+  decode 49.77 → 53.86 ms, CPU 166.22 → 168.10 ms, median
+  48.45 → 50.59 ms, p95 57.03 → 65.98 ms. Runnable delay
+  0.31 → 1.07 thread-seconds. All three Long comparisons
+  lost. Contention varied but does not explain away the loss.
+- Retain the bounded selector for the repeated first-visit
+  savings and both orders through 8K. Resolve Long before
+  widening. GGUF directory check: exactly the 102 sibling
+  matrices selected. The 48 remaining output projections
+  read 93,929,472 B per token: 1,152 B attention rows, 1,408 B
+  GDN rows, and 2,016 / 2,940 B FFN down rows.
+
+**Verification.** B, A and H matched bit for bit at all four
+lengths in both orders: 65 × 248,320 F32 logits per prompt
+and all 64 feedback IDs. The diagnostic runs and adjacent pair
+also matched. All 42 Rust domains agreed at prefill, +1 and
++64. Cancelling B after 128 / 128 / 8,064 / 16,256 IDs left
+the root, position, fingerprint and domain bits unchanged.
+Restore rejected stale commits and retry matched A.
+
+Private network: strict all-target Clippy, 101 focused debug
+and 592 release library tests (13 ignored in release) across
+core, CPU and Qwen3.5, the separate original 0.8B/2B root test,
+seven real-model cases and `scripts/check.sh --phase source`
+passed. Both streaming ranges rejected a nonfinite final row.
+Not the full workspace gate. No GPU run.
+
 ## CPU sibling GEMV — 21 Dec
 
 L5 Ryzen 7 5800H, cached Unsloth Qwen3.5 0.8B Q4_K_M.
