@@ -727,6 +727,129 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU sibling GEMV — 21 Dec
+
+L5 Ryzen 7 5800H, cached Unsloth Qwen3.5 0.8B Q4_K_M.
+[Same four-core protocol](#cpu-single-reader-attention--21-dec).
+A = `844ba441`, H = Haswell-only llama.cpp 1.1.1,
+B = shared packs and concurrent sibling projections.
+
+**Schedule.** GGML `ggml-cpu.c` converts the input by block for
+each mul_mat and normally partitions GEMV into 64-row chunks.
+vLLM `35e920d` groups QKV and gate/up outputs. Its CPU WNA16
+partitions output channels for L2 and thread count, but requires
+four-bit weights and a different activation contract. Reuse the
+existing Rust row kernels without merging or repacking weights.
+
+- [Shared CPU](../../../../crates/zerogravity-cpu/src/source/batch.rs):
+  `GgmlBatch::matvec_siblings` binds one input and one direct
+  source. Prepare a pack per consecutive encoding run; drop it
+  before switching. Within an existing multi-worker pool, let
+  siblings split their own output ranges concurrently. Preserve
+  each matrix's reduction, scales, finite checks and first
+  execution error in input order. No intermediate output copies.
+- [Qwen3.5](../../../../crates/zerogravity-model-qwen35/src/host_math.rs):
+  a single-row adapter in the same layer traversal. Native
+  untraced GGML on unscaled weights only. Keep signed Q8_K
+  codes, sums and minimum corrections. No change to providers,
+  symbolic recording, traces, scaled model dispatch, reference
+  sessions or state publication.
+- Per token: 24 FFN gate/up pairs, six Q/K/V triples and 18 GDN
+  groups (QKV/gate then alpha/beta). 217,042,944 packed weight
+  bytes across 138 matrices. Q4_K/Q5_K/Q6_K use 48 instead of
+  102 Q8_K packs, alpha/beta 18 instead of 36 Q8_0 packs.
+  Weight traffic here means logical source bytes, not DRAM counters.
+
+**Live inputs.** Separate diagnostic. Compare three schedules
+inside each projection group: independent preparations (I),
+shared pack only (P), and shared pack with sibling joins (J).
+Rotate the order by group and token. Time from matrix binding
+through checked outputs, including worker waits, not the outer
+role lookup. Compare each result bitwise before proceeding.
+First-execution estimates use 16 groups per schedule per token
+(8 FFN, 6 GDN, 2 Q/K/V), scaled by three. Different layers,
+not repeated measurements of a cold matrix. Means in ms/token:
+
+| IDs | First wall I / P / J | First CPU I / P / J | All positions wall I / P / J |
+|---:|---:|---:|---:|
+| 1,024 | 9.376 / 9.119 / 8.579 | 33.26 / 32.62 / 30.86 | 7.421 / 7.141 / 6.567 |
+| 2,053 | 8.743 / 8.487 / 8.077 | 34.15 / 33.25 / 31.89 | 6.726 / 6.445 / 6.019 |
+| 8,192 | 9.027 / 8.754 / 8.380 | 35.17 / 34.24 / 32.87 | 6.868 / 6.609 / 6.165 |
+| 16,389 | 9.427 / 9.157 / 8.719 | 35.58 / 34.69 / 33.23 | 7.123 / 6.843 / 6.389 |
+
+- At 8K, I → P first preparations took 0.326 → 0.173 ms;
+  dots including splits and joins 7.844 → 7.822 ms;
+  output checks 0.246 → 0.245 ms. The larger gain came
+  from joining independent projections, not just packing.
+- Separate fourth replay of I, timing each worker leaf.
+  At 8K, summed leaf wall divided by four was 4.76 ms vs
+  7.65 ms in the row kernels. The gap includes dispatch,
+  imbalance, join waits and timer overhead; not idle CPU.
+- J beat I on wall in 255/256 first-execution estimates and
+  on process CPU in all 256. Across all positions J also beat
+  P on both measures for every token. The 64-step loops had
+  1.59 / 0.14 / 0.11 / 0.77 thread-seconds of runnable delay.
+- The first Long diagnostic reached 14,336 IDs before the
+  165 s limit interrupted prefill. Rebuilt the same diagnostic
+  with one codegen unit as in release. The full Long replay
+  above completed under the same limit. Compare schedules
+  within a build, not compiler settings across lengths.
+
+**Whole calls.** Uninstrumented release. Per length A → H → B,
+then B → H → A, not all adjacent. No overlapping builds or
+benchmarks of ours. Mean decode ms for each 64-step loop.
+Runnable delay sums thread-seconds over the loop.
+
+| IDs | Order | Prefill s A / B / H | Decode ms A / B / H | Decode CPU ms A / B | Delay A / B |
+|---:|---|---:|---:|---:|---:|
+| 1,024 | Forward | 2.70 / 2.86 / 3.89 | 28.71 / 24.94 / 22.06 | 82.45 / 85.95 | 1.61 / 0.30 |
+| 1,024 | Reverse | 6.37 / 2.65 / 4.81 | 46.54 / 25.25 / 24.85 | 104.13 / 84.60 | 4.41 / 0.46 |
+| 2,053 | Forward | 6.27 / 5.61 / 6.98 | 29.93 / 27.07 / 21.65 | 94.38 / 91.33 | 0.95 / 0.43 |
+| 2,053 | Reverse | 12.60 / 5.82 / 10.10 | 39.46 / 25.42 / 30.53 | 110.59 / 88.67 | 2.13 / 0.19 |
+| 8,192 | Forward | 35.15 / 29.43 / 33.39 | 57.76 / 39.64 / 27.43 | 131.48 / 125.52 | 5.26 / 0.91 |
+| 8,192 | Reverse | 44.33 / 46.07 / 51.99 | 48.39 / 50.89 / 34.12 | 138.26 / 143.97 | 1.86 / 2.05 |
+| 16,389 | Forward | 77.32 / 76.61 / 92.34 | 48.33 / 51.15 / 38.84 | 161.93 / 163.43 | 0.13 / 0.75 |
+| 16,389 | Reverse | 101.79 / 117.08 / 109.33 | 54.99 / 55.54 / 45.16 | 169.67 / 164.11 | 1.06 / 1.68 |
+
+- B beat A at 1K and 2K in both orders. Runnable delay was
+  lower in all four wins; process CPU rose on the first 1K.
+  At 8K wall, CPU and p95 split (p95 65.76 → 45.89 and
+  55.08 → 58.20 ms). At Long the first median fell 47.92 →
+  47.54 ms and the reverse median fell 53.14 → 51.72.
+  Means rose in both orders with more runnable delay. Long
+  p95 rose 52.54 → 65.04 and fell 66.08 → 65.55.
+- B beat H for prefill and prefill + 64 calls seven times
+  and lost seven on decode. Exceptions: reverse Long prefill
+  (50.50 vs 2.13 thread-seconds of runnable delay) and reverse 2K
+  decode. Neither establishes parity. No prefill change is
+  targeted by the sibling schedule.
+- Keep B for repeated first-execution savings on real sibling
+  groups and the lower packing count. Independent host load
+  varied sharply. Do not assign the full elapsed deltas to
+  this change. No perf throttling reported. Whole-process
+  A/B user instructions differed by <0.05% in both orders
+  (raw prompts together, Long separately). User cycles per
+  task-clock ns varied from 2.96 to 3.57 for A/B.
+  Recheck 8K and Long with less contention.
+  No serving or throughput claim.
+
+**Verification.** B and Haswell-only llama.cpp matched A in both
+orders at all four lengths: 65 × 248,320 bit-exact F32 logits
+per prompt and all 64 feedback IDs. Completed diagnostics also
+matched. All 42 Rust state domains matched A at prefill, +1 and
++64. No cross-engine state comparison. Cancelling B during
+prefill after 128 / 128 / 8,064 / 16,256 IDs preserved root,
+position, fingerprint and every domain bit. After restore,
+stale commits failed and retry matched A.
+
+Private-network checks passed: strict all-target Clippy, 101 focused
+debug and 592 release library tests (13 ignored in release) across
+core, CPU and Qwen3.5, the separate original 0.8B/2B root test,
+seven real-model cases and `scripts/check.sh --phase source`.
+The mixed-scale fixture placed each of scaled NVFP4, E4M3 and
+Q8_0 between plain Q8_0 projections. All outputs matched with
+matrix-local scales. Not the full workspace gate. No GPU run.
+
 ## CPU recurrent validation — 21 Dec
 
 L5 Ryzen 7 5800H, cached Unsloth Qwen3.5 0.8B Q4_K_M,

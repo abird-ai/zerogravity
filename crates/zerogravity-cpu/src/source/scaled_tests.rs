@@ -3,11 +3,17 @@ use crate::codecs::f32_to_f16_rne;
 use std::io::Write;
 use zerogravity_core::{accelerator::program::GgufScaledProjection, source::TensorSource};
 
-// Two dense rows, optionally preceded by a scale in the same GGUF.
+fn q8_block() -> [u8; 34] {
+    let mut block = [1; 34];
+    block[..2].copy_from_slice(&0x3c00u16.to_le_bytes());
+    block
+}
+
+// One unscaled sibling and two dense rows with an optional scale.
 fn open(tag: u32, weights: &[u8], companion: &str, scales: &[f32]) -> Result<CpuWeights> {
     let mut bytes = b"GGUF".to_vec();
     bytes.extend(3u32.to_le_bytes());
-    bytes.extend((1 + u64::from(!scales.is_empty())).to_le_bytes());
+    bytes.extend((2 + u64::from(!scales.is_empty())).to_le_bytes());
     bytes.extend(0u64.to_le_bytes());
     let mut tensor = |name: &str, shape: &[u64], kind: u32, offset: u64| {
         bytes.extend((name.len() as u64).to_le_bytes());
@@ -20,11 +26,14 @@ fn open(tag: u32, weights: &[u8], companion: &str, scales: &[f32]) -> Result<Cpu
     if !scales.is_empty() {
         tensor(companion, &[scales.len() as u64], 0, 0);
     }
-    tensor("w.weight", &[64, 2], tag, 32);
+    tensor("plain.weight", &[64, 1], 8, 32);
+    tensor("w.weight", &[64, 2], tag, 128);
     bytes.resize(bytes.len().next_multiple_of(32), 0);
     let start = bytes.len() + 32;
     bytes.extend(scales.iter().flat_map(|v| v.to_le_bytes()));
     bytes.resize(start, 0);
+    bytes.extend(q8_block().repeat(2));
+    bytes.resize(start + 96, 0);
     bytes.extend(weights);
     let path = std::env::temp_dir().join(format!("zg-scaled-{}-{tag}.gguf", std::process::id()));
     std::fs::File::create_new(&path)?.write_all(&bytes)?;
@@ -47,8 +56,7 @@ fn scaled_dots_match_ggml_haswell_and_refuse_bare_execution() {
     let x: [f32; 64] = std::array::from_fn(|i| [127., 1., 63., 2., 23., 3., 7., 4.][i / 8]);
     let mut nv = [0x21; 36];
     nv[..4].copy_from_slice(&[0x38, 0x40, 0x44, 0x48]);
-    let mut q8 = [1; 34];
-    q8[..2].copy_from_slice(&0x3c00u16.to_le_bytes());
+    let q8 = q8_block();
     let d = f16_to_f32(f32_to_f16_rne(23. / 127.));
     for (tag, row, encoding, expected) in [
         (
@@ -89,6 +97,14 @@ fn scaled_dots_match_ggml_haswell_and_refuse_bare_execution() {
             .unwrap();
         let output = [expected * 1.1, expected * 0.2];
         let negative = x.map(|v| -v);
+        // Q8_0 and scaled NVFP4 share one pack. E4M3 needs the original
+        // input. Neither the scale nor the output extent crosses a boundary.
+        let plain = vec![1544. + 1640. * d];
+        let names = ["plain.weight", name, "plain.weight"];
+        let siblings =
+            crate::runtime::in_worker(|| GgmlBatch::Vector.matvec_siblings(&weights, names, &x))
+                .unwrap();
+        assert_eq!(siblings, [plain.clone(), output.to_vec(), plain]);
         assert_eq!(
             GgmlBatch::Vector
                 .matvec_gguf_scaled(&weights, &projection, &x)

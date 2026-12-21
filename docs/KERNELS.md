@@ -130,6 +130,15 @@ allocation. `runtime::check_rows` returns the earliest input error
 in slice order. Qwen3.5 keeps both prior and draft scans serial:
 shorter scans cost more CPU and did not reliably shorten decode.
 
+For [single-row siblings][cpu-siblings], `GgmlBatch::matvec_siblings`
+binds the matrices to one direct source and one immutable input.
+Adjacent matrices with the same activation encoding share a pack.
+Inside a multi-worker pool, each sibling can split its own output
+rows without waiting for the previous matrix. The dot geometry,
+scales, checks and result order stay matrix-local. Native untraced
+Qwen3.5 uses this for GDN inputs, Q/K/V and FFN gate/up on unscaled
+GGUF. Traces, reference sessions and providers keep their call order.
+
 For [large packed GEMV][cpu-streaming], x86-64 workers prefetch weights
 two rows ahead with an L2 hint and check each output range while it is local.
 This applies to unscaled matrices of at least 16 MiB with rows up to
@@ -226,7 +235,7 @@ and readout. Reuse the shared operation wherever those contracts match.
 |---|---|---|
 | Independent rows of an original floating-point `[out,in]` matrix | [`output_first_rows_into`](../crates/zerogravity-cpu/src/source/projection.rs) stripes weights over bounded input tiles; contiguous or strided output | [BERT](../crates/zerogravity-model-bert/src/source.rs) adds bias; [Gemma4 audio](../crates/zerogravity-model-gemma4/src/audio/source.rs) clips around authenticated BF16 windows. Source reductions only, not Torch rounding. |
 | Authenticated original `[out,in]` windows | [`project_output_first`](../crates/zerogravity-cpu/src/source/window_projection.rs) assembles token-major outputs across tiles | Gemma4 text and audio keep their casts and clipping. Qwen uses the same row visitor with `project_bf16_window` for single-row Torch arithmetic and per-window identity. |
-| Identical input rows for multiple GGUF projections | [`SourceBatch`](../crates/zerogravity-cpu/src/source/batch.rs) or [`GgufInput`](../crates/zerogravity-cpu/src/source/gguf.rs) for windows; shared weight stripes and compatible activation packs | Qwen3.5 groups dense siblings; Qwen4 preserves routed expert counts. A physical tail does not change the logical reduction. |
+| Identical input rows for multiple GGUF projections | [`matvec_siblings` or `SourceBatch`](../crates/zerogravity-cpu/src/source/batch.rs) or [`GgufInput`](../crates/zerogravity-cpu/src/source/gguf.rs) for windows; shared weight stripes and compatible activation packs | Qwen3.5 groups dense siblings; Qwen4 preserves routed expert counts. A physical tail does not change the logical reduction. |
 | Dense GGML attention over immutable FP32 KV prefixes | [`GgmlBatch::attention_batches` and `attention_batch_retained_in`](../crates/zerogravity-cpu/src/ops/attention.rs) share keys and values across readers. Pass one `AttentionScores::new(tokens)` per plan, or use `attention_batch_retained` for a single batch. | Plan inside the existing worker pool for wave sizing. The model owns append order, visible prefixes, padding and gates. Use the single-reader or selected-position operators for other access patterns. |
 | Causal layers with row-local work after the final persistent update | [`CausalTail` and `OutputRows`](../crates/zerogravity-core/src/optimization.rs) separate required writes from all, last or no residual rows | [Qwen3.5](../crates/zerogravity-model-qwen35/src/forward.rs) advances KV or recurrence in every layer. [Qwen4](../crates/zerogravity-model-qwen35/src/qwen4/residual.rs) also advances index and lookup history. [Gemma4 text](../crates/zerogravity-model-gemma4/src/text/original.rs) derives KV owners from the source geometry. |
 
@@ -589,6 +598,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-streaming]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-streaming-packed-readout--21-dec
 [cpu-small-four]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-shared-small-block-projections--21-dec
 [cpu-affine-scales]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-packed-affine-k-scales--21-dec
+[cpu-siblings]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-sibling-gemv--21-dec
 [cpu-state-checks]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-validation--21-dec
 [cpu-private-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-recurrent-proposals--21-dec
 [cpu-decode-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-decode-head-scheduling--21-dec

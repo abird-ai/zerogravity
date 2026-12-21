@@ -29,6 +29,14 @@ pub fn matmul_with_source(
     GgmlBatch::Reference.matmul_with_source(source, name, inputs)
 }
 
+struct VectorProjection<'a> {
+    matrix: MatVecRegion<'a>,
+    row_bytes: usize,
+    scale: Option<&'a [[u8; 4]]>,
+    encoding: ActivationEncoding,
+    output: Vec<f32>,
+}
+
 impl GgmlBatch {
     /// GGML tiled matmul is selected per dense operation or per expert.
     pub fn uses_block_dot(self, kind: StoredTensorEncoding) -> bool {
@@ -81,6 +89,58 @@ impl GgmlBatch {
         } else {
             self.single()
         }
+    }
+
+    /// Bind all GEMVs on one immutable input, then evaluate in compatible
+    /// groups. Return results and report execution errors in matrix order.
+    /// Admit all outputs and one live pack. Only consecutive compatible
+    /// matrices share it; the dot, scale and finite check are matrix-local.
+    pub fn matvec_siblings<const N: usize>(
+        self,
+        source: &SourceWeights,
+        names: [&str; N],
+        input: &[f32],
+    ) -> Result<[Vec<f32>; N]> {
+        let cpu = SourceCpu::new(source);
+        let mut jobs = [const { None }; N];
+        for (job, name) in jobs.iter_mut().zip(names) {
+            let scale = cpu.gguf_projection_scale(name);
+            let matrix = cpu.projection(name, input, scale.is_some())?;
+            let row_bytes = super::validate_projection(matrix, ProjectionContract::Source)?;
+            let encoding =
+                activation_encoding(matrix.kind, ProjectionContract::Source, scale.is_some())?;
+            *job = Some(VectorProjection {
+                matrix,
+                row_bytes,
+                scale,
+                encoding,
+                output: Vec::new(),
+            });
+        }
+        let mut jobs = jobs.map(Option::unwrap);
+        for group in jobs.chunk_by_mut(|a, b| a.encoding == b.encoding) {
+            let pack = QuantizedActivation::prepare(group[0].encoding, input)?;
+            let run = |job: &mut VectorProjection<'_>| {
+                job.output.resize(job.matrix.rows, 0.);
+                super::project_into(
+                    job.matrix,
+                    job.row_bytes,
+                    ProjectionContract::Source,
+                    self.single(),
+                    job.scale,
+                    &pack,
+                    &mut job.output,
+                )
+            };
+            // Join siblings only inside a caller's pool. A large standalone
+            // matrix can still split its output rows as usual.
+            if group.len() == 1 || crate::runtime::current_workers() == 1 {
+                group.iter_mut().try_for_each(run)?;
+            } else if let Some(error) = group.par_iter_mut().find_map_first(|job| run(job).err()) {
+                return Err(error);
+            }
+        }
+        Ok(jobs.map(|job| job.output))
     }
 
     /// Execute a bounded slice with the reduction of the full operation.

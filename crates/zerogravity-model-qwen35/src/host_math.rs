@@ -4,9 +4,9 @@
 use super::{LayerObservation, LayerState, QwenDenseCpu, QwenState, observe};
 use crate::accelerator::program::{
     ActivationPrecision, AttentionGeometry, CoefficientValues, ConvDomain, EmbeddingContract,
-    GgufScaledProjection, KvDomain, MathematicalBackend, NumericalProfile, ProjectionContract,
-    QkValues, RecurrentDomain, RopeGeometry, RopeValues, SourceParameter, SourceTensor,
-    SourceVector, StateSlot, TensorView, ZeroCenteredRmsContract,
+    ForwardInputs, GgufScaledProjection, KvDomain, MathematicalBackend, NumericalProfile,
+    ProjectionContract, QkValues, RecurrentDomain, RopeGeometry, RopeValues, SourceParameter,
+    SourceTensor, SourceVector, StateSlot, TensorView, ZeroCenteredRmsContract,
 };
 use crate::accelerator::{
     AttentionQkRegion, AttentionSoftmaxRegion, AttentionValueRegion, BinaryOperation, BinaryRegion,
@@ -1235,6 +1235,59 @@ fn unpack_coefficients(packed: &[f32]) -> Vec<GdnCoefficients> {
             scale: c[2],
         })
         .collect()
+}
+
+/// Single host row. Only native, unobserved GEMVs may share input work.
+pub(super) struct Token(pub ForwardInputs<usize>);
+
+impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Token {
+    type Values = [HostValue; 1];
+
+    fn map(
+        &self,
+        mut f: impl FnMut(usize, ForwardInputs<usize>) -> Result<HostValue>,
+    ) -> Result<Self::Values> {
+        Ok([f(0, self.0)?])
+    }
+
+    fn project_outputs<const N: usize>(
+        &self,
+        model: &super::LoadedQwenModel,
+        math: &mut HostMath<'e, 's, 't>,
+        roles: [(crate::source::binding::QwenMatrixRole, OutputRows); N],
+        input: &[HostValue],
+    ) -> Result<[Self::Values; N]> {
+        if N < 2
+            || math.trace.is_some()
+            || !math.engine()?.native_ggml()
+            || model.projection_contract() != ProjectionContract::Source
+            || model.weights.has_gguf_scales()
+            || roles.iter().any(|(_, demand)| *demand != OutputRows::All)
+        {
+            return self.0.project_outputs(model, math, roles, input);
+        }
+        math.legacy_precision(&[&input[0]])?;
+        let mut names = [const { String::new() }; N];
+        for (name, (role, _)) in names.iter_mut().zip(roles) {
+            let tensor = model.matrix_descriptor(role)?;
+            math.tensor(&tensor)?;
+            *name = tensor.name;
+        }
+        let outputs = GgmlBatch::Vector.matvec_siblings(
+            &model.weights,
+            names.each_ref().map(String::as_str),
+            input[0].as_slice()?,
+        )?;
+        Ok(outputs.map(|values| [HostValue::new(values)]))
+    }
+
+    fn advance(&self, math: &mut HostMath<'_, '_, '_>) -> Result<()> {
+        math.advance_frontier()
+    }
+
+    fn tail(&self) -> ForwardInputs<usize> {
+        self.0
+    }
 }
 
 pub(super) struct Prompt<'a> {

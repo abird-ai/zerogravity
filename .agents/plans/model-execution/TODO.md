@@ -269,11 +269,17 @@ recurrence and device holds remain in force.
   draft-only lost three of four. Keep both primitives available,
   both scans serial in Qwen3.5. Revisit at comparable runnable
   delay if the worker schedule changes.
-- [ ] **Close the direct CPU decode gap.** Profile sibling GEMV
-  inputs, weight reads, pool handoffs and output checks in native
-  single-token GGML. Compare reusing compatible packs and grouping
-  output work for FFN gate/up, Q/K/V and GDN inputs. Keep each
-  matrix's reduction, finite checks, source and provider order.
+- [x] [CPU sibling GEMV](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-sibling-gemv--21-dec).
+  One immutable input across consecutive compatible matrices.
+  GDN, Q/K/V and FFN gate/up need 66 instead of 138 preparations.
+  At 8K first-execution estimates fell 9.03 → 8.75 ms with pack
+  sharing and to 8.38 ms with concurrent siblings. Full-token
+  means improved at 1K and 2K, split at 8K and rose at Long.
+  Runnable delay varied in the same direction.
+- [ ] **Close the direct CPU decode gap.** Isolate weight reads,
+  arithmetic and worker skew on packed sibling matrices. Compare
+  output stripes, range-local checks and readout-style prefetch
+  against the joined path. Distinguish hot repeats from first use.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

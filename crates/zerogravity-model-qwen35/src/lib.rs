@@ -1635,7 +1635,13 @@ impl QwenDenseCpu {
             valid_tokens,
         };
         let mut math = host_math::HostMath::new(self, state, trace);
-        match forward::forward_token(self.model.as_ref(), &mut math, inputs, need_logits)? {
+        match forward::forward_rows(
+            self.model.as_ref(),
+            &mut math,
+            host_math::Token(inputs),
+            need_logits,
+            false,
+        )? {
             Some(value) => value.into_vec(),
             None => Ok(Vec::new()),
         }

@@ -403,6 +403,23 @@ fn project_rows(
     batch: GgmlBatch,
     scale: Option<&[[u8; 4]]>,
 ) -> Result<Vec<f32>> {
+    let row_bytes = validate_projection(region, profile)?;
+    let encoding = activation_encoding(region.kind, profile, scale.is_some())?;
+    let activation = QuantizedActivation::prepare(encoding, region.activation)?;
+    let mut output = vec![0.; region.rows];
+    project_into(
+        region,
+        row_bytes,
+        profile,
+        batch,
+        scale,
+        &activation,
+        &mut output,
+    )?;
+    Ok(output)
+}
+
+fn validate_projection(region: MatVecRegion<'_>, profile: ProjectionContract) -> Result<usize> {
     if region.rows == 0
         || region.rows as u64 > MAX_MATRIX_ROWS
         || region.columns == 0
@@ -429,20 +446,7 @@ fn project_rows(
             ));
         }
     }
-    let row_bytes = checked_row_bytes(region)?;
-    let encoding = activation_encoding(region.kind, profile, scale.is_some())?;
-    let activation = QuantizedActivation::prepare(encoding, region.activation)?;
-    let mut output = vec![0.; region.rows];
-    project_into(
-        region,
-        row_bytes,
-        profile,
-        batch,
-        scale,
-        &activation,
-        &mut output,
-    )?;
-    Ok(output)
+    checked_row_bytes(region)
 }
 
 fn project_into(
@@ -462,8 +466,7 @@ fn project_into(
         activation,
         batch,
     );
-    // Bounded Rayon split: <= MAX_MATRIX_ROWS rows, depth <= 20, no nested
-    // Rayon and no per-worker deque growth beyond the splitter.
+    // Each sibling splits at most MAX_MATRIX_ROWS rows on the same pool.
     // A cache-sized packed matrix costs less than a pool round trip.
     const GRAIN_BYTES: usize = 32 * 1024;
     let packed = !matches!(activation, QuantizedActivation::Direct);

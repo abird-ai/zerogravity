@@ -6,10 +6,10 @@ foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/mod
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 [Q4_K_M](#qwen35-cpu-gguf) on L5, cached Unsloth Qwen3.5 0.8B:
-[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-validation--21-dec)
-beat Haswell-only llama.cpp in both orders at all four lengths.
-Haswell-only won every decode comparison. Parallel state checks
-shortened validation but not overall decode. Keep serial checks.
+[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-sibling-gemv--21-dec)
+beat Haswell-only llama.cpp in seven of eight comparisons.
+Haswell-only won seven of eight for decode. Sibling GEMVs share
+activation packs and workers. Keep recurrent checks serial.
 Q8_0 prefill beat Haswell-only at 8K and Long in both orders,
 split 1K and 2K.
 Only the reverse Q8_0 order had no overlapping work of our own.
@@ -370,6 +370,13 @@ the old checkpoint narratives here.
   in seven of eight orders and lost six on whole-token latency.
   Runnable delay varied. Keep the shared primitives without
   enabling them in Qwen3.5.
+- [Sibling GEMV](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-sibling-gemv--21-dec):
+  GDN, Q/K/V and FFN gate/up share compatible activation packs.
+  At 8K, first projection estimates fell 9.03 → 8.38 ms per token.
+  Whole-token decode beat `844ba441` in both orders at 1K and 2K,
+  with less runnable delay. 8K split. At Long both medians fell
+  but means rose 2.82 / 0.56 ms with more delay. Recheck under
+  lighter load.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -957,7 +964,7 @@ Real 0.8B/2B CPU checkpoint and provider rollback checks passed.
 GPU checks were compile-only. No owned qualification worker remains.
 A missed session wake does not mean the run failed: inspect the bounded
 unit and its logs before retrying.
-The authorized push reached `c6177579` on `origin/main`.
+The authorized push reached `844ba441` on `origin/main`.
 Recheck live ancestry; further pushes need approval.
 On L5 use `nix develop -f dev.nix default`, the warm main `target/` and
 `PYTHONDONTWRITEBYTECODE=1`. Follow AGENTS.md for ordinary check resources;
@@ -976,17 +983,16 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
 > Close more of the CPU GGML decode gap. Review GGML and vLLM CPU.
-> Keep streaming QK, paired PV and whole-head dense softmax. Next,
-> profile sibling projections in native one-token GGML decode.
-> `ForwardInputs::project_outputs` issues the GDN input, Q/K/V
-> and FFN gate/up groups one matrix at a time. Separate repeated
-> input packing from dot work, output checks and pool handoffs.
-> Compare sharing a compatible activation pack and scheduling
-> independent output ranges together. Reuse existing GGUF batch
-> and input primitives where suitable. Keep one mathematical
-> traversal. Don't concatenate weights or change dot geometry.
-> Preserve provider and trace order, ordered state errors, prior
-> validation before mutation and publication on the caller.
+> Keep the sibling GEMV packs and measure the remaining matrix
+> work. Profile packed Q4_K/Q5_K/Q6_K rows in the GDN, attention
+> and FFN sibling groups. Compare the normal dot with a streaming
+> read control and the same dots on hot rows. Separate work from
+> worker skew and joins. Try coarser output ranges or local output
+> validation where measurements point to handoff overhead. Check
+> whether the readout's T1 lookahead helps smaller matrices before
+> changing its selector. Keep the original row reduction, source
+> identity, scale binding, error and provider order, traces and
+> publication on the caller. Keep prior and draft checks serial.
 > Keep padded softmax tails, FP64 sums and two-round normalization.
 > Measure first executions, whole tokens and CPU at comparable load.
 > Preserve Q8_K sums, distinct minimum reductions, integer lanes,
