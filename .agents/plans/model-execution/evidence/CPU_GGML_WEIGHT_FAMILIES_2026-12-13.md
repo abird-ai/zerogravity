@@ -726,6 +726,148 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU value channel waves — 21 Dec
+
+[Same L5 comparison and inputs](#cpu-attention-score-rows--21-dec).
+A = `2404f72d`, B = whole channels for a single wave of groups,
+H = llama.cpp 1.1.1 Haswell-only. Four physical cores.
+
+**Where time went.** Instrument A on one deterministic 128-query
+layer, eight 256-wide query heads and two KV heads. One warmup and
+eight observations. Look at the last group to finish in each 16K
+value pass. All were quartets. Times include descheduling.
+
+| Mean µs | Pass | Normalize four | Validate and prepare | Low start / work | High start / work | Join |
+|---|---:|---:|---:|---:|---:|---:|
+| 14 readers, 128 passes | 4,908 | 407 | 96 | 2 / 2,221 | 2,213 / 2,144 | 30 |
+| 8 readers, 32 passes | 2,664 | 338 | 47 | 3 / 2,251 | 9 / 2,245 | 9 |
+
+Starts are relative to dispatch of the two channel strips. Join
+counts only time from the later finish to return. With three
+quartets and one pair, all workers were busy. The second strip
+started a full strip late, not because it needed more arithmetic.
+With two quartets the split kept all four workers busy.
+
+**[Shared CPU selection](../../../../crates/zerogravity-cpu/src/ops/attention.rs).**
+GGML redistributes small grids over workers; vLLM CPU
+`35e920d` assigns groups by KV head and worker. Here the unit is a
+group of up to four adjacent readers over one retained KV head.
+When the number of groups equals the pool size, each full quartet
+uses the existing grouped kernel for all 256 channels. Otherwise
+keep two stealable 128-channel strips. No change to incomplete
+groups, per-reader causal tails, reduction lanes or 64-token panels.
+
+- Traverse the panels once instead of twice. Same value elements
+  and FMAs. Stack accumulators: 128 KiB on one worker instead of
+  64 KiB per half. The new L5 release grouped kernel frame reserved
+  about 163 KiB, not a total stack bound. No tile heap allocation.
+  Same 4 MiB score plan and pass count.
+- At four workers with 128 queries per layer and a 32-reader cap,
+  the first eligible span ends at 9,088 IDs. Through 16,384,
+  4,848 readers per fully queried layer use the new path. They
+  cover about 49% of causal query/key pairs. Logical count, not
+  measured traffic. No change of schedule through 8K.
+
+**Alternatives.** Five observations per direction, one warmup per
+size. All warmup outputs matched A bitwise. At 16K, mean value
+time was 98.96 ms with two strips, 108.84 ms running them serially,
+94.65 / 99.76 ms with four / eight strips including next-lane
+prefetch, 74.35 ms always using full width. Full width lost 8K
+(42.12 vs 38.41 ms), and the eight-reader passes at 16K lost
+parallelism. These runs overlapped other work on separate cores.
+
+**Paired check.** In one binary alternate split vs whole when the
+group count is a multiple of the pool size. Ten pairs per size,
+alternating first position after warmup. Every output matched
+bitwise. Repeat on the measurement cores with no other owned
+work. Mean ms, including softmax in the value phase.
+
+| IDs | Values, first | Values, repeat | Value CPU, repeat | Full attention, repeat |
+|---:|---:|---:|---:|---:|
+| 4,096 | 20.20 → 20.97 | 14.36 → 15.52 | 48.22 → 47.01 | 29.83 → 31.55 |
+| 6,144 | 30.12 → 32.71 | 18.32 → 18.50 | 73.20 → 73.69 | 36.37 → 36.71 |
+| 12,288 | 64.43 → 53.94 | 49.22 → 43.47 | 188.99 → 161.78 | 86.23 → 81.31 |
+| 14,336 | 82.59 → 64.49 | 57.57 → 49.01 | 227.53 → 189.35 | 101.63 → 93.13 |
+| 16,384 | 103.65 → 79.84 | 77.54 → 61.07 | 271.20 → 231.37 | 132.21 → 115.37 |
+
+The two-wave cases (4K / 6K) lost both wall-time means, so B
+keeps them split. The single-wave cases won 28/30 full attention
+pairs on repeat. At 8K and 10K both variants chose identical
+schedules; repeat means still moved 3.5% and 1.3%.
+
+**Direct Q8_0 prefill.** Cached Unsloth Qwen3.5 0.8B. Same raw
+prefixes through 8K and formatted 16,389-ID Long request (both
+tokenizers agreed). F32 KV, 165 s cap per process. Seconds through
+terminal logits; exclude load, decode and audit. Queue = aggregate
+runnable thread-seconds, not additive wall time. Unsampled perf
+counters, no reported throttling. AHB overlapped some operator
+checks and compilation on other cores, particularly during H.
+No concurrent work of our own in BHA.
+
+| IDs | Order | A | B | H | Queue A → B |
+|---:|:---|---:|---:|---:|---:|
+| 1,024 | AHB | 4.119 | 4.503 | 4.222 | 0.099 → 0.404 |
+| 1,024 | BHA | 4.413 | 4.519 | 4.582 | 0.102 → 0.615 |
+| 2,053 | AHB | 8.809 | 9.305 | 9.048 | 1.403 → 0.967 |
+| 2,053 | BHA | 9.257 | 8.996 | 9.684 | 1.331 → 0.736 |
+| 8,192 | AHB | 40.313 | 46.382 | 48.164 | 3.674 → 9.024 |
+| 8,192 | BHA | 42.645 | 42.493 | 47.340 | 3.428 → 3.593 |
+| 16,389 | AHB | 104.210 | 105.227 | 124.861 | 9.074 → 6.663 |
+| 16,389 | BHA | 108.588 | 105.399 | 115.533 | 7.402 → 7.563 |
+
+- Against H, B split 1K and 2K, won 8K by 3.7% / 10.2% and
+  Long by 15.7% / 8.8%. Do not attribute the short or 8K
+  differences to channel scheduling. A also beat H at Long.
+- Long B took 1.0% more time than A in AHB, 2.9% less in BHA
+  with similar runnable delay. Mean time fell 1.0%, not a repeatable
+  wall-time win. Within Long, A → B elapsed after ID 8,192 was
+  61.42 → 62.50 s then 65.73 → 63.03 s.
+- Long prefill CPU seconds: 383.40 → 390.04 then 402.15 → 391.66.
+  Whole-process user cycles (including load, decode and audit) fell
+  2.6% then 1.8%. Instructions fell 0.17% in both. The execution
+  rate also varied: user cycles per task-clock ns were 3.67 → 3.51
+  then 3.49 → 3.51. Keep the single-wave choice for its lower cycle
+  cost and repeatable layer gain.
+
+Subtract 8K × 16,389/8,192 from Long. These are separate prompts.
+Residual = wall − CPU/4, including waits and serial work.
+
+| Above linear, seconds | Wall A / B / H | CPU/4 A / B / H | Residual A / B / H |
+|---|---:|---:|---:|
+| AHB | 23.56 / 12.43 / 28.50 | 20.79 / 14.02 / 28.37 | 2.77 / −1.59 / 0.14 |
+| BHA | 23.27 / 20.39 / 20.82 | 20.84 / 18.67 / 21.12 | 2.43 / 1.72 / −0.30 |
+
+B’s above-linear wall growth was lower than H’s in both orders,
+but only by 0.44 s in BHA. B’s unaffected 8K control differed
+by 3.89 s between orders. No stable scaling margin.
+
+**Parity.** In both orders all 248,320 terminal FP32 logits matched
+A, B and H bitwise at every length. Greedy IDs: 3032, 7246, 13340,
+760. Rust also matched all first-decode logits and the bits of
+all 42 state domains before and after that decode.
+
+**Recovery.** Request cancellation at 30 ms on B with 128, 128,
+8,064 and 16,256 committed IDs respectively. The calls returned at
+31.9 / 32.3 / 33.1 / 33.3 ms. Position, root, fingerprint and domain
+bits held; restore rejected stale proposals. Retry matched A on
+both complete logit vectors and all 42 domains at both boundaries.
+
+The dense batch regression now checks both channel schedules on
+the second KV head across a panel boundary, against full-plane
+and scalar output. Debug and release passed on L5.
+
+**Other weights.** A and B matched both logit vectors and both sets
+of 42 domains on 0.8B Q4_K_M (first 12,288 Long IDs, four workers)
+and original mixed Q4_0 on 0.8B and 2B (4,112 raw IDs, eight workers
+on four physical cores). At eight workers a 32-reader batch covers
+one wave, exercising full channels at 3,968 and 4,096 IDs. One
+order with concurrent tests, not a speed comparison.
+
+Private network: strict all-target Clippy and release libraries for
+core, CPU and Qwen (588 passed, 13 ignored), ten real Qwen trace,
+transaction and fault tests and `scripts/check.sh --phase source`
+passed. No full workspace gate, GPU or serving run.
+
 ## CPU attention score rows — 21 Dec
 
 [Same L5 setup and inputs](#cpu-attention-worker-waves--21-dec).

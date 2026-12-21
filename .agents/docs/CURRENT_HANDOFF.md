@@ -6,11 +6,10 @@ foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/mod
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 Earlier [L5 Q4_K_M prefill](#qwen35-cpu-gguf) beat Haswell-only llama.cpp
-at 1K/2K/8K on cached Unsloth Qwen3.5 0.8B. Reusing score storage
-across reader batches cut 16K QK setup by 76% in isolation.
-Q8_0 prefill split the two orders through 8K and lost Long to
-Haswell-only by 2.2% / 1.9%. Unequal load; no consistent scaling
-lead. No new Q4_K_M comparison with llama.cpp.
+at 1K/2K/8K on cached Unsloth Qwen3.5 0.8B. Current Q8_0 prefill
+beat Haswell-only in both orders at 8K and Long, split 1K and 2K.
+At Long the lead was 15.7% / 8.8%. Only the reverse order had no
+overlapping work of our own. No new Q4_K_M comparison with llama.cpp.
 [Private FP8](#dynamic-fp8-cpu)
 now borrows KV for single-token attention. Full-model 8K parity
 remains open.
@@ -273,6 +272,12 @@ the old checkpoint narratives here.
   117.69 s. Both new Rust runs had more runnable delay than prior
   Rust. Reuse won 16/16 isolated 16K layers but lost both 4K and
   8K means. No whole-prompt speedup established.
+- [CPU value channel waves](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-value-channel-waves--21-dec):
+  in a single wave of reader groups the second strip usually waited
+  for the first. Keep all 256 channels together for full quartets
+  in that case only. Long Q8_0 took 105.23 / 105.40 s vs Haswell
+  124.86 / 115.53 s. Long split vs prior Rust
+  (+1.0% / −2.9% time); user cycles fell in both orders.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -878,15 +883,14 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Check the full four-reader groups, not the trailing pair. At 16K,
-> separate softmax, start and finish of each half-width value strip
-> and time spent joining. Balance work if late starts dominate.
-> Preserve pass count and 4 MiB. Recheck whole-prompt Long with
-> comparable runnable delay before attributing a gain or regression.
-> Compare wall and CPU growth above linear; leave V packing off.
-> Use cached Unsloth Qwen3.5 0.8B Q8_0, four cores, 1K/2K/8K controls
-> and the original 16,389-ID Long prompt as the 165 s run cap permits.
-> Compare to prior Rust and Haswell-only llama.cpp in both orders.
+> Recheck cached Unsloth Qwen3.5 0.8B Q4_K_M after the shared
+> CPU attention changes. Earlier 1K/2K/8K wins predate them.
+> Compare direct prefill to Haswell-only llama.cpp in both orders
+> on four physical cores, with no overlapping builds. Use the same
+> 1,024 / 2,053 / 8,192 raw IDs and formatted 16,389-ID Long
+> prompt, 165 s per run. Separate prefill, first decode and audit.
+> Compare absolute and above-linear growth. Use the real gap
+> to choose the next shared improvement; leave V packing off.
 > Check runnable delay and perf throttling. Separate host contention
 > from the change; report mixed or slower orders as well.
 > Keep source bytes, reductions, mask lanes, state, cancellation and

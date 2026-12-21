@@ -55,9 +55,11 @@ to this layer call, not to retained KV or a global pool.
 One task normalizes adjacent queries and dispatches their shared
 [64-token value panels][cpu-panels] without waiting for other readers.
 When a pass has one KV head and four 256-wide siblings, AVX2 can
-[share panels across four readers][cpu-pv-scaling]. Split the channel
-axis in half to keep the same accumulator size per worker. Each
-reader keeps its own causal suffix and each lane keeps its FMA order.
+[share panels across four readers][cpu-pv-scaling]. If there is
+[one group per worker][cpu-channel-waves], a full quartet computes
+all 256 channels in one pass (128 KiB of stack accumulators).
+Otherwise two 128-channel strips let idle workers share the work.
+Each reader keeps its causal suffix and each lane keeps its FMA order.
 The [token-axis FP32 tile][cpu-waves] shares its AVX2 transpose
 with quantized projection kernels. It is not selected: including
 packing, it used more CPU time at every tested length.
@@ -416,6 +418,7 @@ layout before attributing a change to arithmetic. Keep losses visible.
 | [CUDA BF16][warploads] · 0.8B, 1,022+3 | 300.55 → 296.53 ms | Time to first token, warp loads |
 | [CPU UD-Q4_K_XL][dispatch-q4] · Qwen4-35B-A3B, 2,083 inputs | 446.1–448.4 → 263.8–264.6 s | Cross-tile expert dispatch, session setup to first readout. Full-request time down about 38% in both orders; feedback slightly slower |
 | [CPU UD-Q4_K_XL][retained-q4] · Qwen4-35B-A3B, 27 inputs through stop | 4.6–12.5% less time | Standalone opt-in readout, exact logits; 12% fewer logical feedback reads, +443 MB reserved, higher physical reads |
+| [CPU Q8_0][cpu-channel-waves] · 0.8B, 8,192 / 16,389 inputs | 46.38 / 105.23 s, then 42.49 / 105.40 s | One group per worker uses full channels. Long beat Haswell-only by 15.7% and 8.8%; first order overlapped other work. Schedule unchanged at 8K on four workers |
 | [CPU Q8_0][cpu-score-rows] · 0.8B, 8,192 / 16,389 inputs | 40.91 / 117.28 s, then 53.35 / 119.90 s | Reuse score rows across batches. At 16K, QK setup fell 13.93 → 3.39 ms. Split 8K vs Haswell-only, lost Long by 2.2% and 1.9% under varying load |
 | [CPU Q8_0][cpu-waves] · 0.8B, 8,192 / 16,389 inputs | 40.73 / 104.30 s, then 42.73 / 107.36 s | Worker waves and score reuse. Faster than Haswell-only in both orders at these lengths. Load varied; no consistent scaling lead. Packing V stayed off |
 | [CPU Q8_0][cpu-pv-scaling] · 0.8B, 8,192 / 16,389 inputs | 50.03 / 120.87 s, then 51.65 / 127.87 s | Four readers per value panel. Split vs prior Rust at both lengths under varying load. Against Haswell-only, split 8K and lost Long by 11.4% and 2.0% |
@@ -512,6 +515,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-state-passes--18-dec
 [cpu-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads
 [cpu-pack]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q8_0-tiles-and-activation-packing--20-dec
+[cpu-channel-waves]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-value-channel-waves--21-dec
 [cpu-score-rows]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-score-rows--21-dec
 [cpu-waves]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-worker-waves--21-dec
 [cpu-pv-scaling]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-value-panels-and-scaling--20-dec

@@ -521,7 +521,7 @@ impl super::GgmlBatch {
         )?;
         let width = rows.iter().map(|q| q.keys.len()).max().unwrap_or(0);
         // A single KV group leaves no group axis to split across workers.
-        // Trade half the channel width for twice as many causal readers.
+        // Four readers share each panel and can split the channel axis.
         let readers = if matches!(self, Self::Matrix | Self::Tiled)
             && kv_tile == 1
             && r.query_heads / r.kv_heads == 4
@@ -537,6 +537,11 @@ impl super::GgmlBatch {
         for first_kv in (0..r.kv_heads).step_by(kv_tile) {
             qk_rows(rows, first_kv, kv_tile, scores)?;
             let window = (kv_tile != r.kv_heads).then_some((first_kv, r.kv_heads));
+            // With one group per worker the second strip usually waits
+            // for the first. Otherwise leave strips available to steal.
+            #[cfg(target_arch = "x86_64")]
+            let whole =
+                readers == 4 && rows.len().div_ceil(readers) == rayon::current_num_threads();
             // Consume the score plane before staging the next group.
             (
                 rows.par_chunks(readers),
@@ -570,7 +575,7 @@ impl super::GgmlBatch {
                                 values,
                                 window,
                                 |rows| {
-                                    shared_channels(rows, first_kv).unwrap_or_else(|| {
+                                    shared_channels(rows, first_kv, whole).unwrap_or_else(|| {
                                         rows.map(|r| self.value_dispatch(r, None, first_kv))
                                     })
                                 },
@@ -760,15 +765,30 @@ fn values_grouped_avx2<const HEADS: usize>(
     out
 }
 
-// Four adjacent queries, four siblings each. Each half owns 16 × 8 × 128
-// accumulators, the same 64 KiB as two queries over all 256 channels.
+// Four adjacent queries, four siblings each. The 128 KiB of accumulators
+// stay on one worker or split into independent 64 KiB channel strips.
 #[cfg(target_arch = "x86_64")]
-fn shared_channels(rows: [AttentionValueRegion<'_>; 4], first_kv: usize) -> Option<[Vec<f32>; 4]> {
+fn shared_channels(
+    rows: [AttentionValueRegion<'_>; 4],
+    first_kv: usize,
+    whole: bool,
+) -> Option<[Vec<f32>; 4]> {
     let last = rows[3];
     if !rows.iter().enumerate().all(|(i, r)| {
         r.values.len() == rows[0].values.len() + i && r.padded_tokens == last.padded_tokens
     }) {
         return None;
+    }
+    if whole {
+        if !source_f32::avx2_available() {
+            return None;
+        }
+        let mut out = rows.map(|r| vec![0.; r.query_heads * r.head_width]);
+        // SAFETY: checked AVX2, FMA and FP controls on this worker.
+        unsafe {
+            grouped_head::<4, 16>(rows, first_kv, 0, out.each_mut().map(Vec::as_mut_slice));
+        }
+        return Some(out);
     }
     let weights = group_weights::<4, 16>(rows, 0);
     let half = |c| {
@@ -1223,6 +1243,16 @@ mod tests {
                 normalize_for_value(r, scores, &rows, 256, 1, &mut exp).unwrap()
             });
             let group = std::array::from_fn(|_| readers.next().unwrap());
+            for whole in [false, true] {
+                let parts = shared_channels(group, 1, whole).unwrap();
+                for (part, expected) in parts.iter().zip(&full) {
+                    assert!(
+                        part.iter()
+                            .map(|x| x.to_bits())
+                            .eq(expected[4 * width..].iter().map(|x| x.to_bits()))
+                    );
+                }
+            }
             let weights = group_weights::<4, 16>(group, 0);
             // SAFETY: checked AVX2 and FMA above.
             let strip = unsafe { packed::tile::<16, 64>(group[3], weights, width) };

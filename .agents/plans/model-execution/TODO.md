@@ -190,12 +190,18 @@ recurrence and device holds remain in force.
   only 5/192 passes. Do not split it. Reuse won all 16 isolated
   16K pairs but lost both 4K and 8K means. Long Q8_0 lost both
   orders to prior Rust and Haswell-only under unequal load.
-- [ ] **Balance full value groups and verify Long scaling.** Separate
-  softmax, channel work and join delay for each four-reader group.
-  Check whether the last strip starts late or simply runs longer.
-  Preserve pass count, 4 MiB, masks, reductions, state and retry.
-  Compare absolute and above-linear latency with prior Rust and
-  Haswell-only in both orders with comparable runnable delay.
+- [x] [CPU value channel waves](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-value-channel-waves--21-dec).
+  At one group per worker, keep each full quartet on one worker.
+  Use two channel strips otherwise. At 16K, value time fell
+  77.54 → 61.07 ms in the isolated repeat. Q8_0 Long beat
+  Haswell-only by 15.7% / 8.8%. Long split vs prior Rust
+  (+1.0% / −2.9% time); user cycles fell in both orders.
+- [ ] **Check current Q4_K_M prefill through Long.** Earlier wins
+  through 8K predate shared changes measured mostly on Q8_0.
+  Compare current Rust to Haswell-only on four cores in both orders.
+  Include 1K, 2K, 8K and the same formatted Long request. Check
+  queue delay, exact terminal logits, first decode and Rust recovery.
+  Use the measured gap to choose any further shared optimization.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.
