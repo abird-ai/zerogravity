@@ -443,7 +443,8 @@ gains and the 2K regression as inconclusive.
   did not show a reliable advantage under competing builds. At 1K,
   serial vs parallel was 22.06 vs 47.38 s on Q4_K_M and 13.53 vs
   17.97 s on Q8_0. Load varied sharply; these are not isolated
-  scheduling costs. The model paths use serial head order.
+  scheduling costs. The model paths then used serial head order; see
+  the later [decode comparison](#cpu-decode-head-scheduling--21-dec).
 - Isolated rustfmt, strict Clippy and 53 focused release tests passed:
   invalid last-head input, provider refusals and malformed completions,
   the 32,768-step FP64 oracle, synthetic Qwen4, original BF16 controls,
@@ -725,6 +726,132 @@ quieter window. Performance parity remains open.
 Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
+
+## CPU decode head scheduling — 21 Dec
+
+L5, [same four-core Q4_K_M protocol](#cpu-single-reader-attention--21-dec).
+A = `2f9fed42` (serial GDN heads); B = parallel heads; H = Haswell-only
+llama.cpp 1.1.1. Fresh sessions, 64 greedy calls per prompt. No
+overlapping builds or other benchmarks of ours during timings.
+
+**Profile.** Separate A run. Period-weighted `cycles:u` inside the
+individual forward calls only (433 Hz requested). Linux throttled
+sampling. Use these as leads, not wall fractions. At 8K the profiled
+loop had 1.735 thread-seconds of runnable delay vs 0.036 without
+sampling. Do not use the profiled run for timings.
+
+| IDs | Samples | K-block dots | QK | PV | GDN step AVX2 |
+|---:|---:|---:|---:|---:|---:|
+| 1,024 | 2,293 | 79.4% | 3.6% | 4.1% | 1.1% |
+| 2,053 | 2,391 | 75.3% | 6.8% | 5.5% | 1.1% |
+| 8,192 | 3,539 | 44.5% | 21.7% | 23.5% | 0.5% |
+
+**GDN.** A serial step can idle other cores. Its symbol excludes
+copy-on-write, bank validation and waits. GGML `ops.cpp` splits value
+heads × sequences; vLLM CPU `35e920d` `sgl-kernels/fla.cpp` also
+splits heads × batch, with different state and arithmetic. Reuse
+[our own head split](../../../../crates/zerogravity-cpu/src/ops/gdn.rs)
+only in untraced native Qwen3.5 GGML single-token work already on a
+multi-worker pool. No new pool or change to multi-row prefill.
+Validate the bank before mutation; workers own disjoint proposal
+matrices and outputs. No change to reductions, provider calls,
+finite checks or publication.
+
+Adjacent B–A, A–B, then A–B, B–A pairs. Mean ms per call, A → B.
+The second B also opens the strip comparison below.
+
+| IDs | Pair 1 | Pair 2 | Pair 3 | Pair 4 |
+|---:|---:|---:|---:|---:|
+| 1,024 | 26.36 → 23.85 | 24.78 → 25.77 | 27.11 → 25.91 | 24.95 → 27.09 |
+| 2,053 | 26.63 → 26.10 | 27.28 → 26.48 | 29.10 → 26.44 | 27.19 → 25.63 |
+
+- Keep B for the repeated 2K latency win. Pooled 256 calls per
+  arm: mean 27.55 → 26.16 ms (−5.0%), median 26.37 → 25.60,
+  p95 34.54 → 28.81. Process CPU 88.62 → 89.03 ms. Mean runnable
+  delay per loop fell 0.203 → 0.071 thread-seconds, though it
+  rose in pair 1. Don't attribute the full gain to the change.
+- 1K split. Mean 25.80 → 25.66 ms, median 24.84 → 24.05,
+  p95 **31.24 → 33.26**. CPU 82.59 → 83.90 ms. Mean runnable
+  delay rose 0.162 → 0.288 s. No CPU or tail-latency win at 1K.
+
+**PV locality.** Hold parallel GDN fixed. Test 128 → 32 → 64,
+then 64 → 32 → 128 channels. Separately visit eight lanes at a
+time with 128 channels. Same 32-lane FMA tree and four siblings.
+Mean ms per call at 8,192 IDs:
+
+| Strip | Wall | CPU | Voluntary switches per loop |
+|---|---:|---:|---:|
+| 128 | 40.26 / 39.52 | 136.1 / 134.4 | 7,516 / 7,451 |
+| 32 | 40.92 / 41.69 | 139.3 / 140.7 | 9,116 / 9,123 |
+| 64 | 40.26 / 39.52 | 138.0 / 134.7 | 8,156 / 8,092 |
+| 128, blocked lanes | 40.85 / 42.46 | 136.9 / 140.2 | 7,657 / 7,643 |
+
+Keep the original 128. At 1K, 32 beat 128 on both means
+(24.29 / 24.26 vs 25.77 / 24.89), with less runnable delay;
+at 2K it lost both (28.97 / 28.04 vs 26.48 / 26.57). At 8K,
+64 tied on wall time but used more CPU. Blocking lost both
+8K means, also with more runnable delay. No new selector.
+
+**Full sweeps.** A → H → B, then B → H → A by length, with the
+profile, strip trials, builds and short pairs between runs, not
+overlapping them. The first B at 1K/2K is also in pair 2 above.
+Mean ms per feedback call. CPU includes any spinning.
+
+| IDs | A wall | B wall | H wall | A CPU | B CPU | H CPU |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 | 24.68 / 26.15 | 25.77 / 24.89 | 19.67 / 20.10 | 80.0 / 83.4 | 84.2 / 83.4 | 78.5 / 80.1 |
+| 2,053 | 26.53 / 26.60 | 26.48 / 26.57 | 20.37 / 20.50 | 86.4 / 87.3 | 89.9 / 90.3 | 81.5 / 82.0 |
+| 8,192 | 39.92 / 45.16 | 40.26 / 39.52 | 27.76 / 27.13 | 132.6 / 143.5 | 136.1 / 134.4 | 111.1 / 108.4 |
+| 16,389 | 58.75 / 62.81 | 58.86 / 58.89 | 36.89 / 38.99 | 195.3 / 200.9 | 198.1 / 198.0 | 147.5 / 156.1 |
+
+The wider comparison shows much less separation at 2K (under
+0.2% in both orders). Wall minus CPU/4 fell from 4.93 / 4.79 to
+4.00 / 3.98 ms, but CPU/4 rose by 0.88 / 0.77 ms. More of the
+cores were busy, not necessarily doing useful work.
+
+1K and 8K split. At 8K, A had 0.036 / 0.502 s of runnable delay
+over 64 steps vs B 0.128 / 0.057 s.
+Long also split. A's reverse prefill alone saw 28.32 s of
+runnable delay vs 4.38 in the first run. Its decode loop saw
+0.457 vs 0.047 s; B saw 0.033 / 0.080 s. Don't read the reverse
+8K and Long wins as isolated gains.
+
+Seconds for prefill and prefill + 64 timed calls, excluding token
+selection and audits. Not endpoint latency.
+
+| IDs | A prefill | B prefill | H prefill | A sum | B sum | H sum |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 | 2.29 / 2.88 | 2.40 / 2.47 | 3.17 / 3.22 | 3.87 / 4.55 | 4.05 / 4.07 | 4.43 / 4.51 |
+| 2,053 | 4.73 / 5.54 | 5.05 / 5.23 | 6.62 / 6.70 | 6.43 / 7.24 | 6.75 / 6.93 | 7.92 / 8.01 |
+| 8,192 | 24.84 / 26.95 | 26.40 / 26.95 | 34.10 / 34.98 | 27.40 / 29.84 | 28.97 / 29.48 | 35.88 / 36.72 |
+| 16,389 | 71.97 / 85.43 | 72.81 / 73.30 | 92.21 / 94.08 | 75.73 / 89.45 | 76.57 / 77.07 | 94.57 / 96.58 |
+
+B lost every decode comparison with H but still finished prefill
+plus 64 calls sooner at all four lengths. No prefill improvement
+claimed over A. At 2K, B used 3.40 cores vs H ~4; at Long,
+3.36–3.37 vs ~4. B − H at Long averaged 20.93 ms per call:
+11.58 ms in process CPU time ÷ 4, the rest including serial work
+and waits. No throttling reported on counter-only runs.
+
+**Correctness.** Q4_K_M: every greedy ID and every FP32 logit
+matched, including H (65 × 248,320 words per prompt). All Rust
+arms matched A on all 42 state domains at prefill, step 1 and
+step 64. No cross-engine state comparison.
+
+Requested cancellation after 30 ms during B prefill with
+128 / 128 / 8,064 / 16,256 committed IDs. Returned after
+31.4 / 31.4 / 32.2 / 36.1 ms. Position, root, fingerprint
+and domains held. Restore rejected stale proposals; retry
+matched A on all IDs, vectors and three sets of domains.
+Same A/B parity on 0.8B Q8_0 at 8,192 and the original mixed
+0.8B and 2B GGUFs at 2,053. These runs could overlap checks;
+no timing comparisons.
+
+Passed under private-network isolation: strict all-target Clippy
+for core, CPU and Qwen3.5; nine debug worker, attention and GDN
+tests; 588 release library tests (13 ignored); 14 real Qwen
+transaction, trace and fault tests; `scripts/check.sh --phase source`.
+No new full workspace, serving or GPU gate.
 
 ## CPU single-reader attention — 21 Dec
 

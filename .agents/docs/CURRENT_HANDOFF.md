@@ -293,6 +293,12 @@ the old checkpoint narratives here.
   before, 66.58 / 65.80 with attention alone, 59.12 / 74.48 with
   both changes. Adding the worker scope split at Long. Haswell-only:
   37.27 / 39.24. All logits matched.
+- [CPU decode head scheduling](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-decode-head-scheduling--21-dec):
+  Reuse the active pool for independent GDN heads. On four cores,
+  all four adjacent 2K pairs improved (mean 27.55 → 26.16 ms);
+  the wider sweeps were nearly tied there. At 1K p95 rose.
+  Keep 128-channel PV. K-block dots took ~75% of sampled cycles
+  at 2K; QK and PV together took ~45% at 8K.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -899,12 +905,14 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
 > Close more of the CPU GGML decode gap. Review GGML and vLLM CPU.
-> Profile 64-step feedback, not prefill. Separate per-token serial
-> work from CPU time and waiting. Revisit GDN `par_step` inside
-> the token's existing worker scope. The earlier negative measured
-> prefill under load, not this path. For the context-dependent gap,
-> compare narrower value strips if profiles still implicate PV.
-> Keep all 32 lanes, signed zero padding and absolute sparse positions.
+> At 1K/2K most sampled cycles are in vector K-block dots. Inspect
+> the single-input affine K path and compare pairing the Q8_K
+> correction sums once per input instead of once per output row.
+> Keep the exact vector correction and FMA order.
+> Separate serial state copies and validation from dot time and waits.
+> For the growing cost, test sharing keys across sibling QK pairs
+> without changing their reductions. Keep the 128-channel PV strip,
+> all 32 lanes, signed zero padding and absolute sparse positions.
 > Leave V packing off.
 > Use cached Unsloth Qwen3.5 0.8B Q4_K_M and four physical cores.
 > Compare 64 greedy feedback calls after 1,024 / 2,053 / 8,192 raw

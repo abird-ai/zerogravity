@@ -207,12 +207,16 @@ recurrence and device holds remain in force.
   pool once per GGML token draft. On L5 Q4_K_M, Long decode fell
   from 168–191 to 59–74 ms per call. Haswell-only llama.cpp stayed
   ahead at every length. Full logits, Rust state and recovery matched.
-- [ ] **Reduce the remaining CPU feedback gap.** Profile current
-  per-token work and compare the existing [parallel GDN heads](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads)
-  from inside the worker scope. The previous test measured prefill.
-  If value attention still dominates growth, compare narrower strips
-  that leave room for inputs in L1. Keep the 32-lane tree and all
-  state, provider, cancellation and recovery checks.
+- [x] [CPU decode head scheduling](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-decode-head-scheduling--21-dec).
+  Split private GDN matrices inside the native GGML worker scope.
+  At 2K, four adjacent pairs averaged 27.55 → 26.16 ms per call.
+  1K split with a higher p95. Keep 128-channel value strips.
+- [ ] **Reduce the CPU feedback gap.** At 1K/2K, separate serial
+  recurrent bank copy and validation from vector K-block dots.
+  Test reusing paired Q8_K sums across output rows without changing
+  GGML vector reductions. At 8K/Long, measure QK key reuse
+  across sibling pairs. Preserve all finite checks, mask lanes,
+  state, provider, cancellation and recovery contracts.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

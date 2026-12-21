@@ -998,6 +998,10 @@ impl MathematicalBackend for HostMath<'_, '_, '_> {
         let coefficients = unpack_coefficients(packed);
         let engine = self.engine()?;
         let source_identity = self.source.source_identity();
+        // Share independent matrices only inside an existing CPU worker scope.
+        let parallel = engine.native_ggml()
+            && self.trace.is_none()
+            && zerogravity_cpu::runtime::current_workers() > 1;
         let Some(LayerState::Delta { state, .. }) = self.state_mut()?.layers.get_mut(domain.0)
         else {
             return Err(Error::State("invalid private recurrent domain".into()));
@@ -1028,7 +1032,11 @@ impl MathematicalBackend for HostMath<'_, '_, '_> {
                     recurrent,
                 )?;
                 let mut output = vec![0.0; q.len()];
-                heads.step(&mut output)?;
+                if parallel {
+                    heads.par_step(&mut output)?;
+                } else {
+                    heads.step(&mut output)?;
+                }
                 Ok(HostValue::new(output))
             }
         }

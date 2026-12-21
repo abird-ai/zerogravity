@@ -483,10 +483,9 @@ impl super::GgmlBatch {
             return None;
         }
 
-        // Only count an existing pool. Planning must not initialize global
-        // Rayon ahead of admission. Multiple KV groups already split work.
-        let workers = if kv_tile == 1 && rayon::current_thread_index().is_some() {
-            rayon::current_num_threads()
+        // Multiple KV groups already split work.
+        let workers = if kv_tile == 1 {
+            crate::runtime::current_workers()
         } else {
             1
         };

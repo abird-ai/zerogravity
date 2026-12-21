@@ -892,6 +892,10 @@ impl QwenDenseCpu {
         Ok(model.new_reference_session()?.with_kernel(kernel))
     }
 
+    fn native_ggml(&self) -> bool {
+        self.arithmetic == GgufArithmetic::Ggml && self.kernel.is_none()
+    }
+
     fn gemv_batch(&self) -> GgmlBatch {
         match self.arithmetic {
             GgufArithmetic::Ggml => GgmlBatch::Vector,
@@ -1317,7 +1321,7 @@ impl QwenDenseCpu {
         // Keep the dependent CPU projections on the pool for the whole
         // token. Provider callbacks and reference sessions stay on the caller.
         let mut run = || self.forward_token(token, &mut draft, true, None);
-        let logits = if self.arithmetic == GgufArithmetic::Ggml && self.kernel.is_none() {
+        let logits = if self.native_ggml() {
             zerogravity_cpu::runtime::in_worker(run)
         } else {
             run()
@@ -1522,8 +1526,7 @@ impl QwenDenseCpu {
             } else {
                 self.prompt_tiles()
             };
-        let crop_last =
-            self.arithmetic == GgufArithmetic::Ggml && self.kernel.is_none() && !last_token_trace;
+        let crop_last = self.native_ggml() && !last_token_trace;
         let mut done = 0;
         while done < tokens.len() {
             Self::check_cancelled(cancelled)?;

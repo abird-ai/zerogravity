@@ -332,6 +332,15 @@ pub fn try_map_rows<T: Sync, R: Send>(
     rows.par_iter().enumerate().map(|(i, x)| f(i, x)).collect()
 }
 
+/// Available workers in the current pool. Never initialize one for planning.
+pub fn current_workers() -> usize {
+    if rayon::current_thread_index().is_some() {
+        rayon::current_num_threads()
+    } else {
+        1
+    }
+}
+
 /// Enter the projection pool once for a chain of dependent parallel operators.
 pub fn in_worker<R: Send>(work: impl FnOnce() -> R + Send) -> R {
     record_generic_rayon();
@@ -711,6 +720,7 @@ mod production_tests {
         if reexec("ZG_RAYON_LOCAL_CHILD", test, "LOCAL_CHILD_OK") {
             return;
         }
+        assert_eq!(current_workers(), 1);
         let root = fixture("local");
         let source = source::CpuWeights::open(&root.join("w.gguf")).unwrap();
         let pool = rayon::ThreadPoolBuilder::new()
@@ -719,11 +729,7 @@ mod production_tests {
             .unwrap();
         let (out, index, threads) = pool.install(|| {
             let out = source::matvec_with_source(&source, "w", &input(), None).unwrap();
-            (
-                out,
-                rayon::current_thread_index(),
-                rayon::current_num_threads(),
-            )
+            (out, rayon::current_thread_index(), current_workers())
         });
         assert_eq!(pool.current_num_threads(), 2);
         assert!(index.is_some(), "projection ran on a pool worker");
