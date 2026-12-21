@@ -6,14 +6,14 @@ foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/mod
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 [Q4_K_M](#qwen35-cpu-gguf) on L5, cached Unsloth Qwen3.5 0.8B:
-[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-serial-finite-checks--22-dec)
-beat Haswell-only llama.cpp in both orders at all four lengths.
-Haswell-only won every decode comparison. Sibling GEMVs share
-packs and workers. Mid-width K rows use two-row lookahead.
-Exclusive appends reuse KV lists. Serial finite checks now use
-integer operations. Against prior Rust prefill won seven of
-eight comparisons. Mean decode improved in both orders only at
-2K, with more CPU per call.
+[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-gdn-columns--22-dec)
+beat Haswell-only llama.cpp in all four forward runs but
+only at Long in reverse. Haswell-only won every decode mean.
+Sibling GEMVs share packs and workers. Exclusive appends
+reuse KV lists. Serial finite checks use integer operations.
+Private GDN updates work one column at a time on AVX2/FMA.
+Faster proposals, no consistent whole-call win under changing
+host load. Recheck the release gap to `5bbae14a`.
 Q8_0 prefill beat Haswell-only at 8K and Long in both orders,
 split 1K and 2K.
 Only the reverse Q8_0 order had no overlapping work of our own.
@@ -411,6 +411,13 @@ the old checkpoint narratives here.
   First decode improved in all eight comparisons but CPU
   per call rose in six. Long decode still trails Haswell-only
   (41.64 vs 36.77 ms).
+- [Private GDN columns](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-gdn-columns--22-dec):
+  AVX2/FMA workers finish one 128-wide local column before
+  writing proposal storage. No change to prior or publication
+  checks. Median paired proposal time fell ~0.25 ms/token.
+  Against `5bbae14a` decode means won 2/8; adjacent Rust
+  comparisons split at 1K and 2K, won twice at 8K. Every
+  decode win also had lower runnable delay.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -1017,15 +1024,20 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
 > Close more of the CPU GGML decode gap. Review GGML and vLLM CPU.
-> Profile private GDN proposals on real feedback. In the current
-> x86-64 release probe the already-decayed 128-wide path calls
-> a dynamic-width closure per column. Measure keeping that width
-> visible through the K dot and update. Compare initializing
-> the proposal during the rounded decay/K dot without a serial
-> clear. Separate arithmetic from validation, allocation and waits.
-> Keep the full prior check before allocation, ordered four-register
-> dots, empty-tail +0, rank-one FMA, output and state checks.
-> Check unique and shared banks. Leave provider and trace paths alone.
+> Recheck against `5bbae14a` with adjacent runs under similar load.
+> Separate the private GDN gain from changes in in-place prefill.
+> Check worker occupancy, runnable delay and whole-call CPU.
+> Preserve rounded decay, ordered dots with empty-tail +0,
+> rank-one FMA and all prior, output and completed-state checks.
+> Measure retained attention validation on real feedback.
+> In the release probe QK still checks two FP32 arrays with XMM
+> floating comparisons. Softmax checks scaled pairs using XMM
+> integer comparisons; PV separately checks probabilities.
+> Measure each stage before specializing. Try one shared
+> scaled-pair check with exact exponent/range predicates and
+> guarded AVX2 only where warranted. Keep both QK planes,
+> source-scale bits, positive-zero probability rules, FP controls,
+> head order, retained-slab identity and every validation boundary.
 > Preserve exclusive append rollback, overflow refusal, the
 > 1 GiB bound, snapshots, independent proposals and retained
 > reader identity.

@@ -308,12 +308,17 @@ recurrence and device holds remain in force.
   Prefill won 7/8 vs `0bf48290`, decode means 5/8 with higher
   CPU in six. The separate 2K/8K prefill losses of `0bf48290`
   vs the old clone path remain unexplained.
-- [ ] **Measure private GDN proposal traffic.** The 128-wide
-  already-decayed AVX2 path still calls a variable-width closure
-  per column. Compare a fixed-width loop and initializing private
-  columns during the K dot without the [earlier serial clear](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-recurrent-proposals--21-dec).
-  Preserve the prior read check before allocation, decay rounding,
-  dot trees and completed matrix validation.
+- [x] [CPU private GDN columns](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-gdn-columns--22-dec).
+  At width 128 with AVX2/FMA, combine rounded decay and K dot on
+  a local column and write only the final proposal. On live inputs
+  this won 509/512 paired proposal timings across two rotations.
+  Decode means won 2/8 vs `5bbae14a`, 4/6 on adjacent raw
+  comparisons. Both series tracked runnable delay. Recheck
+  prefill and decode losses under comparable load.
+- [ ] **Profile dense attention validation.** Measure QK scaled
+  pairs, softmax exponential/probability pairs and PV probability
+  checks at 1K–16K. Preserve the exact scale, rounded normalizer,
+  signed zeros, output planes, validation order and retained roots.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

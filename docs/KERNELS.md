@@ -119,10 +119,14 @@ Native Qwen3.5 GGML token drafts enter the existing CPU pool once
 for the dependent operators. In a multi-worker
 pool, [untraced recurrence][cpu-decode-heads] splits independent
 value heads across workers. When snapshots or the committed root
-share the prior bank, workers [write the rounded decay][cpu-private-gdn]
-straight into disjoint proposal matrices. Unique private banks
-still update in place. Provider callbacks, reference sessions and
-publication stay outside that scope.
+share the prior bank, workers initialize [disjoint proposals][cpu-private-gdn].
+For [128-wide columns][cpu-gdn-columns] on x86-64 with AVX2/FMA
+and source FP controls, each worker combines rounded decay and the
+K dot on a local column. Only the final rank-one update reaches
+proposal storage. Other widths and fallback workers decay the
+whole head first. Both check the output and completed matrix.
+Unique private banks still update in place. Provider callbacks,
+reference sessions and publication stay outside that scope.
 
 [Exclusive Qwen3.5 appends][cpu-append] move the existing KV row
 lists into a private draft for immediate forward and transactional
@@ -623,6 +627,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-finite]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-serial-finite-checks--22-dec
 [cpu-siblings]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-sibling-gemv--21-dec
 [cpu-state-checks]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-validation--21-dec
+[cpu-gdn-columns]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-gdn-columns--22-dec
 [cpu-private-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-recurrent-proposals--21-dec
 [cpu-decode-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-decode-head-scheduling--21-dec
 [cpu-single-reader]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-single-reader-attention--21-dec

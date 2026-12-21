@@ -291,8 +291,13 @@ impl<'a> GdnRecurrentHeads<'a> {
             .zip_eq(output.par_chunks_mut(width))
             .enumerate()
             .try_for_each(|(h, ((dst, src), out))| {
-                let gain = row.coefficients[h].gain;
                 assert_eq!(dst.len(), src.len());
+                #[cfg(target_arch = "x86_64")]
+                if width == 128 && source_f32::avx2_available() {
+                    // SAFETY: AVX2, FMA and FP controls checked on this worker.
+                    return unsafe { row.propose_avx2(h, src, dst, out) };
+                }
+                let gain = row.coefficients[h].gain;
                 for (slot, &x) in dst.iter_mut().zip(src) {
                     slot.write(x * gain);
                 }
@@ -346,23 +351,51 @@ impl<'a> GdnRecurrentHeads<'a> {
 }
 
 impl GdnRow<'_> {
+    fn head(&self, h: usize, width: usize) -> (&[f32], &[f32], &[f32]) {
+        let value = h * width;
+        let key = value % self.q.len();
+        (
+            &self.q[key..key + width],
+            &self.k[key..key + width],
+            &self.v[value..value + width],
+        )
+    }
+
+    // Keep one column local through both dots. Only the finished column
+    // reaches the proposal, with no readback of the decayed head.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,fma")]
+    fn propose_avx2(
+        &self,
+        h: usize,
+        src: &[f32],
+        dst: &mut [std::mem::MaybeUninit<f32>],
+        out: &mut [f32],
+    ) -> Result<()> {
+        const WIDTH: usize = 128;
+        let (q, k, v) = self.head(h, WIDTH);
+        let coeff = self.coefficients[h];
+        assert_eq!(dst.len(), WIDTH * WIDTH);
+        assert_eq!(out.len(), WIDTH);
+        let (prior, _) = src.as_chunks::<WIDTH>();
+        for (j, slot) in dst.chunks_exact_mut(WIDTH).enumerate() {
+            let mut col = prior[j];
+            out[j] = column_avx2::<true>(&mut col, q, k, v[j], coeff);
+            slot.write_copy_of_slice(&col);
+        }
+        check_recurrence(out)?;
+        // SAFETY: exactly WIDTH full columns, all copied above.
+        check_recurrence(unsafe { dst.assume_init_ref() })
+    }
+
     fn update_head<const DECAY: bool>(
         &self,
         h: usize,
         matrix: &mut [f32],
         out: &mut [f32],
     ) -> Result<()> {
-        let width = out.len();
-        let value = h * width;
-        let key = value % self.q.len();
-        step_head::<DECAY>(
-            matrix,
-            &self.q[key..key + width],
-            &self.k[key..key + width],
-            &self.v[value..value + width],
-            self.coefficients[h],
-            out,
-        )?;
+        let (q, k, v) = self.head(h, out.len());
+        step_head::<DECAY>(matrix, q, k, v, self.coefficients[h], out)?;
         check_recurrence(matrix)
     }
 }
@@ -398,15 +431,7 @@ fn step_avx2<const DECAY: bool>(
             source_f32::dot_avx2(a, b)
         });
     }
-    let update = |col: &mut [f32], value: f32| {
-        let prediction = if DECAY {
-            update_dot_avx2::<true>(col, k, k, coeff.gain)
-        } else {
-            source_f32::dot_avx2(col, k)
-        };
-        let delta = (value - prediction) * coeff.beta;
-        update_dot_avx2::<false>(col, k, q, delta) * coeff.scale
-    };
+    let update = |col: &mut [f32], value| column_avx2::<DECAY>(col, q, k, value, coeff);
     // Expose the full four-chunk column to the optimizer without changing
     // the recurrence or reduction tree for other widths.
     if q.len() == 128 && k.len() == 128 {
@@ -414,6 +439,25 @@ fn step_avx2<const DECAY: bool>(
     } else {
         step_columns(state, q.len(), v, output, update)
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2,fma")]
+fn column_avx2<const DECAY: bool>(
+    col: &mut [f32],
+    q: &[f32],
+    k: &[f32],
+    value: f32,
+    coeff: GdnCoefficients,
+) -> f32 {
+    let prediction = if DECAY {
+        update_dot_avx2::<true>(col, k, k, coeff.gain)
+    } else {
+        source_f32::dot_avx2(col, k)
+    };
+    let delta = (value - prediction) * coeff.beta;
+    update_dot_avx2::<false>(col, k, q, delta) * coeff.scale
 }
 
 // Consume each updated vector in the original four-register dot before
@@ -593,13 +637,52 @@ mod tests {
     }
 
     #[test]
+    fn grouped_proposal_matches_in_place_with_distinct_decays() {
+        let width = 128;
+        let values = |len: usize, period: usize| {
+            (0..len)
+                .map(|i| (i % period) as f32 / period as f32 - 0.5)
+                .collect::<Vec<_>>()
+        };
+        let q = values(2 * width, 17);
+        let k = values(2 * width, 19);
+        let v = values(4 * width, 13);
+        let coefficients = [0.0, 0.83, 0.97, 1.0].map(|gain| GdnCoefficients {
+            gain,
+            beta: 0.41,
+            scale: 0.125,
+        });
+        let row = GdnRow {
+            q: &q,
+            k: &k,
+            v: &v,
+            coefficients: &coefficients,
+        };
+        let mut state = values(v.len() * width, 23);
+        let proposal = GdnRecurrentHeads::par_propose(width, row, &state).unwrap();
+        let mut output = vec![0.; v.len()];
+        GdnRecurrentHeads::new(width, &q, &k, &v, &coefficients, &mut state)
+            .unwrap()
+            .par_step(&mut output)
+            .unwrap();
+        assert!(
+            proposal
+                .state
+                .iter()
+                .chain(&proposal.output)
+                .map(|x| x.to_bits())
+                .eq(state.iter().chain(&output).map(|x| x.to_bits()))
+        );
+    }
+
+    #[test]
     fn parallel_proposal_rejects_a_nonfinite_final_chunk_before_arithmetic() {
         let width = 128;
         let mut prior = vec![0.; 5 * width * width];
         *prior.last_mut().unwrap() = f32::INFINITY;
         let mut v = vec![0.; 5 * width];
         v[0] = f32::MAX;
-        let row = GdnRow {
+        let row = || GdnRow {
             q: &[0.; 128],
             k: &[2.; 128],
             v: &v,
@@ -614,10 +697,18 @@ mod tests {
             .num_threads(2)
             .build()
             .unwrap();
-        let result = pool
-            .install(|| GdnRecurrentHeads::par_propose_with_prior_scan::<true>(width, row, &prior));
+        let result = pool.install(|| {
+            GdnRecurrentHeads::par_propose_with_prior_scan::<true>(width, row(), &prior)
+        });
         assert!(
             matches!(result, Err(Error::Malformed(msg)) if msg == "nonfinite source GDN state")
+        );
+
+        // With a valid prior, the zero query must not hide the failed update.
+        *prior.last_mut().unwrap() = 0.;
+        let result = pool.install(|| GdnRecurrentHeads::par_propose(width, row(), &prior));
+        assert!(
+            matches!(result, Err(Error::Malformed(msg)) if msg == "nonfinite Gated DeltaNet recurrence")
         );
     }
 

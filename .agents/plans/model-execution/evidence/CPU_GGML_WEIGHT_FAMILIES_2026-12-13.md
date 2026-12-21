@@ -727,6 +727,161 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU private GDN columns — 22 Dec
+
+L5, cached Unsloth Qwen3.5 0.8B Q4_K_M. [Four physical
+cores, FP32 KV](#cpu-single-reader-attention--21-dec).
+A = `5bbae14a`. H = Haswell-only llama.cpp 1.1.1.
+
+**Work per feedback call.** GGML `ops.cpp` copies a head
+before decay. vLLM CPU `35e920d` `sgl-kernels/fla.cpp`
+reads the prior for prediction and again for the update;
+different layout and reduction order. A already avoids a serial
+copy or clear. Its workers decay 18 × 16 complete 64 KiB
+matrices into proposal storage. The release AVX2 code then
+calls a variable-width closure for each of 36,864 columns.
+
+**Matched proposals.** Each live prior and input row goes
+through four schedules. Rotate 0, 1, 3, 2 modulo four by
+layer and step. Compare all returned state and output bits,
+retain the first result. First visits: 288 banks per arm per
+prompt, scaled to 18 banks/token. Paired comparisons: sum each
+arm's 18 visits on the same token, 64 pairs per prompt. Later
+visits see a warmer prior and different allocator reuse.
+Comparisons and result disposal outside timers.
+
+- W: decay the full head, then update at fixed width.
+- F: take one 128-word local column, combine decay and K dot,
+  then rank-one update and Q dot. Store the final column.
+- I: decay straight into each destination column before the dots.
+  All three specialize 128 on AVX2/FMA.
+
+First-visit means, ms/token. Parallel wall includes head
+scheduling, computation, output and completed-state checks.
+Full adds serial checks and allocation. Last columns: paired
+median full change vs A and wins.
+
+| IDs | Parallel A / W / F / I | Full A → F | CPU A → F | Δ W | Δ F | Δ I |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 | 1.42 / 1.29 / 1.17 / 1.19 | 2.26 → 2.01 | 6.17 → 5.15 | −0.148 (53) | −0.255 (64) | −0.221 (63) |
+| 2,053 | 1.31 / 1.18 / 1.05 / 1.07 | 2.21 → 1.95 | 5.86 → 4.81 | −0.122 (52) | −0.254 (64) | −0.224 (63) |
+| 8,192 | 1.26 / 1.15 / 0.98 / 1.02 | 2.09 → 1.81 | 5.61 → 4.47 | −0.097 (51) | −0.245 (62) | −0.204 (63) |
+| 16,389 | 1.35 / 1.22 / 1.10 / 1.12 | 2.19 → 1.94 | 5.98 → 4.95 | −0.085 (48) | −0.238 (64) | −0.210 (62) |
+
+- Serial row + prior validation 0.79–0.84 ms, allocation
+  0.04–0.07. Summed head time for initialization, arithmetic
+  and output checks fell from 2.59–3.03 to 1.52–2.07 ms.
+  A includes an extra clock read per head to isolate decay
+  (1.39–1.79 ms). Completed-state checks 0.56–0.58 ms summed.
+  Parallel wall minus one quarter of summed work stayed near
+  0.45–0.52 ms: includes waits, instrumentation and imbalance,
+  not a scheduler measurement.
+
+**Register pressure.** The instrumented fixed loops eliminated
+the variable-width call but spilled vectors. In a second rotation
+retain A and F. Replace W and I with out-of-line fixed-width
+columns. One copies the input to the proposal first (a `memcpy`
+per column in this build); the other works on a local copy.
+Despite fewer stack references, both lost to F in first-visit
+means at every length. F won 223/256 and 198/256 paired full
+proposal times respectively. Against A, F won 254/256 in the
+first rotation and 255/256 in the second. This isolates the
+operator; it doesn't measure end-to-end decode.
+
+**B: [shared CPU GDN](../../../../crates/zerogravity-cpu/src/ops/gdn.rs).**
+Use F on 128-wide private proposals after the worker's AVX2,
+FMA and FP environment checks. Reuse the in-place column
+arithmetic: rounded gain, four-register ordered dots with
+empty-tail +0 and one rank-one FMA per element. The release
+loop has 16 packed multiplies and 48 packed FMAs per column,
+with spills but no inner calls. Retain the whole-head path for
+other proposals, the prior check before allocation and the
+output and completed-matrix checks before publication. No
+provider, trace, unique-bank or prefill policy change.
+
+**Release.** A → H → B, B → H → A per prompt. Raw
+1,024 / 2,053 / 8,192 IDs, formatted 16,389-ID Long, 64
+greedy feedback calls. Same cached source and four physical
+cores. No overlapping builds or benchmarks of ours. In the
+instrumented runs every prompt made 18 × 64 private proposals
+during decode and none during prefill. The shared in-place
+128-wide loop still executes during prefill (134 → 135
+instructions per column in the two release binaries).
+
+Decode includes publication, not greedy selection or output
+capture. CPU ms/call includes spinning. Delay = summed runnable
+thread-seconds over 64 steps. First A and H ran before the
+diagnostics and B build. Host contention changed materially.
+
+| IDs | Order | Prefill s A / B / H | Decode ms A / B / H | CPU ms A / B | Delay A / B |
+|---:|---|---:|---:|---:|---:|
+| 1,024 | Forward | 2.39 / 2.50 / 3.03 | 22.52 / 23.47 / 19.79 | 81.20 / 82.21 | 0.14 / 0.31 |
+| 1,024 | Reverse | 2.99 / 3.69 / 3.39 | 23.49 / 36.60 / 20.92 | 83.61 / 101.57 | 0.20 / 2.17 |
+| 2,053 | Forward | 4.94 / 5.16 / 6.38 | 23.17 / 22.82 / 20.57 | 84.57 / 83.65 | 0.05 / 0.04 |
+| 2,053 | Reverse | 5.85 / 11.00 / 7.74 | 25.74 / 28.99 / 24.42 | 90.05 / 90.46 | 0.32 / 1.16 |
+| 8,192 | Forward | 25.28 / 26.39 / 33.34 | 30.53 / 31.24 / 27.25 | 112.93 / 114.16 | 0.06 / 0.14 |
+| 8,192 | Reverse | 33.12 / 45.44 / 39.72 | 36.34 / 40.18 / 37.68 | 127.47 / 107.25 | 0.43 / 2.77 |
+| 16,389 | Forward | 70.57 / 73.08 / 92.00 | 40.91 / 41.48 / 37.46 | 151.97 / 153.70 | 0.05 / 0.10 |
+| 16,389 | Reverse | 105.17 / 74.47 / 94.49 | 52.06 / 45.14 / 36.97 | 160.88 / 162.20 | 2.04 / 0.39 |
+
+- B won only 2/8 decode means vs A and 1/8 prefill and combined
+  runs. The two decode wins and the single prefill win coincide
+  with lower runnable delay; the losses coincide with higher
+  delay. At Long in reverse, A had 43.72 vs B 6.31 thread-s of
+  prefill delay. At 8K in reverse, A had 6.38 vs B 37.40.
+  CPU time also varied. Do not subtract summed delay from wall
+  or attribute these changes entirely to contention.
+- H won all eight decode means. B beat H on prefill and combined
+  time in all forward runs and only Long in reverse. Forward,
+  B's decode gap to H was 3.68 / 2.24 / 3.99 / 4.02 ms.
+  The CPU difference divided by four was 0.77 / 0.25 / 1.30 /
+  1.05 ms. The remainder includes serial work and waits; this
+  is occupancy accounting, not attribution.
+
+**Adjacent raw runs.** Continue from the last A above, then
+run B, B, A. First pair reuses reverse A, not independent.
+
+| IDs | Order | Prefill s A / B | Decode ms A / B | CPU ms A / B | Delay A / B |
+|---:|---|---:|---:|---:|---:|
+| 1,024 | A–B | 2.99 / 3.44 | 23.49 / 27.64 | 83.61 / 90.84 | 0.20 / 0.74 |
+| 1,024 | B–A | 2.78 / 2.66 | 25.02 / 23.37 | 86.48 / 82.51 | 0.38 / 0.26 |
+| 2,053 | A–B | 5.85 / 6.19 | 25.74 / 25.04 | 90.05 / 87.52 | 0.32 / 0.31 |
+| 2,053 | B–A | 6.01 / 5.57 | 24.15 / 25.76 | 86.84 / 88.60 | 0.15 / 0.44 |
+| 8,192 | A–B | 33.12 / 28.54 | 36.34 / 30.94 | 127.47 / 114.02 | 0.43 / 0.08 |
+| 8,192 | B–A | 37.91 / 30.01 | 59.18 / 43.88 | 168.86 / 133.93 | 2.80 / 1.87 |
+
+- B won four adjacent decode means and four prefills, again
+  matching the direction of runnable delay. Even consecutive
+  B runs varied from 30.94 to 43.88 ms at 8K. Across release
+  processes user cycles per task-clock ns ranged 3.10–3.62.
+  No perf throttling reported.
+- Keep the measured private-column improvement. No consistent
+  whole-token gain. Recheck the losses under comparable load
+  before attributing them to the change.
+- Next: the release QK output check still uses XMM `cmpneqps`
+  and `cmpordps` for dots and scores. The softmax scaled-pair
+  check uses XMM integer comparisons. Measure these and the PV
+  probability check before changing them. Keep all output planes.
+
+**Parity.** Both release orders, adjacent repeats and both
+diagnostics matched A: 65 × 248,320 FP32 logits bit for bit,
+64 greedy IDs and, for Rust, all 42 domains after prefill,
++1 and +64. B cancelled during the chunk following 128 /
+128 / 8,064 / 16,256 IDs respectively. Position, root,
+fingerprint and domain bits stayed intact. After restore,
+commit rejected the stale draft. Retry through +64 matched A.
+Recovery ran alongside checks, not for timing.
+
+**Private-network checks.** Core, CPU and Qwen3.5: strict
+all-target Clippy, 64 focused debug tests (six ignored) and
+596 release library tests (14 ignored) passed. Includes
+grouped heads with distinct decays against in-place updates,
+nonfinite prior precedence and overflow under a zero query.
+Both ignored Qwen tests passed separately on original 0.8B
+and 2B (root rollback and portable checkpoint import).
+Seven real-model tests and `scripts/check.sh --phase source`
+passed. No full workspace, GPU or serving qualification.
+
 ## CPU serial finite checks — 22 Dec
 
 L5, cached Unsloth Qwen3.5 0.8B Q4_K_M,
