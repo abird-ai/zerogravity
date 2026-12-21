@@ -141,28 +141,6 @@ pub(super) fn can_sign(blocks: &[Q8SmallBlock]) -> bool {
     !blocks.iter().any(|b| b.qs.contains(&i8::MIN))
 }
 
-#[target_feature(enable = "avx2,fma,f16c")]
-pub(super) fn dot(
-    kind: StoredTensorEncoding,
-    repacked: bool,
-    row: &[u8],
-    blocks: &[Q8SmallBlock],
-    sign_q8: bool,
-) -> f32 {
-    match kind {
-        Quantized(Iq4Nl) => lookup4::<18>(row, blocks, &low_bit::IQ4_LEVELS),
-        Quantized(MxFp4) => lookup4::<17>(row, blocks, &low_bit::FP4_LEVELS),
-        Quantized(NvFp4) => nvfp4(row, blocks),
-        Quantized(Q1_0) => q1_0(row, blocks),
-        Quantized(Q2_0) => q2_0(row, blocks),
-        Quantized(Q8_0) if !sign_q8 => small_tile::<34, false, false, 1>(row, [blocks])[0],
-        Quantized(Q4_0 | Q4_1 | Q5_0 | Q5_1 | Q8_0) => {
-            small_columns(kind, repacked, row, [blocks])[0]
-        }
-        _ => unreachable!("validated small-block activation"),
-    }
-}
-
 #[target_feature(enable = "f16c")]
 fn half(bits: u16) -> f32 {
     _mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128(i32::from(bits))))
@@ -189,56 +167,71 @@ fn packed_signs(positive: [u8; 4]) -> __m256i {
 }
 
 #[target_feature(enable = "avx2,fma,f16c")]
-fn q1_0(row: &[u8], blocks: &[Q8SmallBlock]) -> f32 {
-    let ones = _mm256_set1_epi8(1);
-    let mut lanes = _mm256_setzero_ps();
-    for (w, group) in row
-        .as_chunks::<18>()
-        .0
-        .iter()
-        .zip(blocks.as_chunks::<4>().0)
-    {
-        let d = half(u16::from_le_bytes([w[0], w[1]]));
-        let mut sub = _mm256_setzero_ps();
-        for (&bytes, a) in w[2..].as_chunks::<4>().0.iter().zip(group) {
-            let signed = _mm256_sign_epi8(load_input(&a.qs), packed_signs(bytes));
-            let dot = _mm256_madd_epi16(_mm256_maddubs_epi16(ones, signed), _mm256_set1_epi16(1));
-            sub = _mm256_fmadd_ps(_mm256_set1_ps(a.d), _mm256_cvtepi32_ps(dot), sub);
+fn q1_0<const C: usize>(row: &[u8], blocks: [&[Q8SmallBlock]; C]) -> [f32; C] {
+    let mut lanes = [_mm256_setzero_ps(); C];
+    for (b, w) in row.as_chunks::<18>().0.iter().enumerate() {
+        let inputs = blocks.map(|col| &col.as_chunks::<4>().0[b]);
+        let d = _mm256_set1_ps(half(u16::from_le_bytes([w[0], w[1]])));
+        // Combine all four Q8_0 groups before applying the weight scale.
+        let mut sub = [_mm256_setzero_ps(); C];
+        for (g, &bytes) in w[2..].as_chunks::<4>().0.iter().enumerate() {
+            let signs = packed_signs(bytes);
+            for j in 0..C {
+                let a = &inputs[j][g];
+                // GGML signs the activation here, including wrapping -128.
+                let signed = _mm256_sign_epi8(load_input(&a.qs), signs);
+                let pairs = _mm256_maddubs_epi16(_mm256_set1_epi8(1), signed);
+                let dot = _mm256_madd_epi16(pairs, _mm256_set1_epi16(1));
+                sub[j] = add_scaled(sub[j], a.d, dot);
+            }
         }
-        lanes = _mm256_fmadd_ps(_mm256_set1_ps(d), sub, lanes);
+        for j in 0..C {
+            lanes[j] = _mm256_fmadd_ps(d, sub[j], lanes[j]);
+        }
     }
-    sum8(lanes)
+    lanes.map(|v| sum8(v))
+}
+
+// GGML keeps independent even/odd FMA chains. Pass only complete
+// pairs for formats whose last block follows the horizontal reduction.
+#[target_feature(enable = "avx2,fma,f16c")]
+fn alternating<const C: usize, const N: usize>(
+    weights: &[[u8; N]],
+    mut add: impl FnMut(&mut [__m256; C], usize, &[u8; N]),
+) -> [f32; C] {
+    let mut even = [_mm256_setzero_ps(); C];
+    let mut odd = [_mm256_setzero_ps(); C];
+    let (pairs, tail) = weights.as_chunks::<2>();
+    for (i, [a, b]) in pairs.iter().enumerate() {
+        add(&mut even, 2 * i, a);
+        add(&mut odd, 2 * i + 1, b);
+    }
+    if let [last] = tail {
+        add(&mut even, 2 * pairs.len(), last);
+    }
+    std::array::from_fn(|j| sum8(_mm256_add_ps(even[j], odd[j])))
 }
 
 #[target_feature(enable = "avx2,fma,f16c")]
-fn q2_0(row: &[u8], blocks: &[Q8SmallBlock]) -> f32 {
-    let mut acc = [_mm256_setzero_ps(); 2];
-    for (b, (w, group)) in row
-        .as_chunks::<18>()
-        .0
-        .iter()
-        .zip(blocks.as_chunks::<2>().0)
-        .enumerate()
-    {
+fn q2_0<const C: usize>(row: &[u8], blocks: [&[Q8SmallBlock]; C]) -> [f32; C] {
+    alternating(row.as_chunks::<18>().0, |acc, b, w| {
+        let inputs = blocks.map(|col| &col.as_chunks::<2>().0[b]);
         let d = half(u16::from_le_bytes([w[0], w[1]]));
-        for (&bytes, a) in w[2..].as_chunks::<8>().0.iter().zip(group) {
+        for (g, &bytes) in w[2..].as_chunks::<8>().0.iter().enumerate() {
             // Spread each byte's four consecutive codes into an i32 lane.
             let v = _mm256_cvtepu8_epi32(_mm_cvtsi64_si128(i64::from_le_bytes(bytes)));
             let v = _mm256_or_si256(v, _mm256_slli_epi32::<12>(v));
             let v = _mm256_or_si256(v, _mm256_slli_epi32::<6>(v));
             let codes = _mm256_and_si256(v, _mm256_set1_epi8(3));
-            // SAFETY: one complete unaligned 32-byte activation group.
-            let input = unsafe { _mm256_loadu_si256(a.qs.as_ptr().cast()) };
-            let pairs = _mm256_sub_epi16(
-                _mm256_maddubs_epi16(codes, input),
-                _mm256_maddubs_epi16(_mm256_set1_epi8(1), input),
-            );
-            let dot = _mm256_madd_epi16(pairs, _mm256_set1_epi16(1));
-            acc[b % 2] =
-                _mm256_fmadd_ps(_mm256_set1_ps(d * a.d), _mm256_cvtepi32_ps(dot), acc[b % 2]);
+            // Center once, not once per activation. Keep -128 on the
+            // unsigned side of the product, just like the lookup formats.
+            let weights = _mm256_sub_epi8(codes, _mm256_set1_epi8(1));
+            for j in 0..C {
+                let a = &inputs[j][g];
+                acc[j] = add_scaled(acc[j], d * a.d, signed_dot(weights, a));
+            }
         }
-    }
-    sum8(_mm256_add_ps(acc[0], acc[1]))
+    })
 }
 
 // Four token rows share each unpacked block. Keep the caller's GGML
@@ -263,10 +256,8 @@ pub(in crate::source) fn four_dot<'a>(
         {
             Columns::Float(dtype, inputs)
         }
-        (Quantized(Q4_0 | Q4_1 | Q5_0 | Q5_1 | Q8_0), [Small(a), Small(b), Small(c), Small(d)]) => {
-            Columns::Short([a, b, c, d])
-        }
-        // The validated Q8_K pack selects the same formats as a single row.
+        // Validated packs select the same formats as a single row.
+        (Quantized(_), [Small(a), Small(b), Small(c), Small(d)]) => Columns::Short([a, b, c, d]),
         (Quantized(_), [Big(a), Big(b), Big(c), Big(d)]) => Columns::Long([a, b, c, d]),
         _ => return None,
     };
@@ -279,11 +270,10 @@ pub(in crate::source) fn four_dot<'a>(
     {
         return None;
     }
-    let repacked = batch == GgmlBatch::Reference && rows.is_multiple_of(8);
     // SAFETY: checked all three features before handing out the closure.
     Some(move |row: &[u8]| unsafe {
         match columns {
-            Columns::Short(xs) => small_columns(kind, repacked, row, xs),
+            Columns::Short(xs) => dot_small(kind, batch, rows, row, xs, true),
             Columns::Long(xs) => dot_k(kind, row, xs, tiled_k),
             Columns::Float(dtype, xs) if batch == GgmlBatch::Matrix => {
                 float::columns(dtype, row, xs, batch)
@@ -583,18 +573,30 @@ pub(in crate::source) use paired_affine::sixteen_dot;
 pub(super) mod paired_affine;
 
 #[target_feature(enable = "avx2,fma,f16c")]
-fn small_columns<const N: usize>(
+pub(super) fn dot_small<const N: usize>(
     kind: StoredTensorEncoding,
-    repacked: bool,
+    batch: GgmlBatch,
+    rows: usize,
     row: &[u8],
     xs: [&[Q8SmallBlock]; N],
+    sign_q8: bool,
 ) -> [f32; N] {
     match kind {
+        Quantized(Q1_0) => q1_0(row, xs),
+        Quantized(Q2_0) => q2_0(row, xs),
+        // tinyBLAS runs a single chain, not the vector dot's alternating pair.
+        Quantized(Iq4Nl) if batch == GgmlBatch::Matrix => small_tile::<18, false, true, N>(row, xs),
+        Quantized(Iq4Nl) => lookup4::<18, N>(row, xs, &low_bit::IQ4_LEVELS),
+        Quantized(MxFp4) => lookup4::<17, N>(row, xs, &low_bit::FP4_LEVELS),
+        Quantized(NvFp4) => nvfp4(row, xs),
         Quantized(Q5_0) => small_tile::<22, false, false, N>(row, xs),
         Quantized(Q5_1) => small_tile::<24, false, false, N>(row, xs),
-        Quantized(Q4_0) if repacked => small_tile::<18, true, false, N>(row, xs),
+        Quantized(Q4_0) if batch == GgmlBatch::Reference && rows.is_multiple_of(8) => {
+            small_tile::<18, true, false, N>(row, xs)
+        }
         Quantized(Q4_0) => small_tile::<18, false, false, N>(row, xs),
         Quantized(Q4_1) => small_tile::<20, false, false, N>(row, xs),
+        Quantized(Q8_0) if !sign_q8 => small_tile::<34, false, false, N>(row, xs),
         Quantized(Q8_0) => small_tile::<34, false, true, N>(row, xs),
         _ => unreachable!("validated small-block columns"),
     }
@@ -687,7 +689,7 @@ fn small_codes<const BYTES: usize>(w: &[u8; BYTES]) -> (__m256i, __m256i) {
 
 // One weight block, N independent columns. The N=1 specialization is GEMV.
 #[target_feature(enable = "avx2,fma,f16c")]
-fn small_tile<const BYTES: usize, const SINGLE: bool, const SIGN_Q8: bool, const N: usize>(
+fn small_tile<const BYTES: usize, const SINGLE: bool, const SIGN_INPUT: bool, const N: usize>(
     row: &[u8],
     blocks: [&[Q8SmallBlock]; N],
 ) -> [f32; N] {
@@ -703,8 +705,12 @@ fn small_tile<const BYTES: usize, const SINGLE: bool, const SIGN_Q8: bool, const
             i32::from(u16::from_le_bytes([w[0], w[1]]))
         };
         let scales = _mm_cvtph_ps(_mm_cvtsi32_si128(header));
-        let (codes, bias) = if SIGN_Q8 {
-            let w = load(w.last_chunk::<32>().unwrap());
+        let (codes, bias) = if SIGN_INPUT {
+            let w = if BYTES == 34 {
+                load(w.last_chunk::<32>().unwrap())
+            } else {
+                lookup_codes::<false>(w.last_chunk().unwrap(), &low_bit::IQ4_LEVELS)
+            };
             (_mm256_abs_epi8(w), w)
         } else if BYTES == 34 {
             // Signed w = (w & 127) - (w & 128). Both unsigned parts
@@ -722,11 +728,10 @@ fn small_tile<const BYTES: usize, const SINGLE: bool, const SIGN_Q8: bool, const
             if matches!(BYTES, 20 | 24) {
                 offset[j] += _mm_cvtss_f32(_mm_shuffle_ps::<0x55>(scales, scales)) * a.s;
             }
-            // SAFETY: exactly 32 activation bytes; loads tolerate any alignment.
-            let x = unsafe { _mm256_loadu_si256(a.qs.as_ptr().cast()) };
-            let dot = if SIGN_Q8 {
-                // Selection excluded -128 activations. Even
-                // two weights of magnitude 128 give at most 2*128*127.
+            let x = load_input(&a.qs);
+            let dot = if SIGN_INPUT {
+                // Q8_0 excludes -128 activations here. IQ4_NL weights
+                // have magnitude <= 127. Both pairs fit signed words.
                 let signed = _mm256_sign_epi8(x, bias);
                 _mm256_madd_epi16(_mm256_maddubs_epi16(codes, signed), ones)
             } else {
@@ -858,8 +863,11 @@ fn signed_pairs(w: __m256i, input: __m256i) -> __m256i {
 }
 
 #[target_feature(enable = "avx2")]
-fn lookup_pairs<const GROUP16: bool>(qs: &[u8; 16], x: &[i8; 32], levels: &[i8; 16]) -> __m256i {
-    signed_pairs(lookup_codes::<GROUP16>(qs, levels), load_input(x))
+fn signed_dot(weights: __m256i, a: &Q8SmallBlock) -> __m256i {
+    _mm256_madd_epi16(
+        signed_pairs(weights, load_input(&a.qs)),
+        _mm256_set1_epi16(1),
+    )
 }
 
 #[target_feature(enable = "avx2,fma,f16c")]
@@ -877,49 +885,59 @@ pub(super) fn f8_e4m3(row: &[u8], input: &[f32]) -> f32 {
 }
 
 #[target_feature(enable = "avx2,fma,f16c")]
-fn nvfp4(row: &[u8], blocks: &[Q8SmallBlock]) -> f32 {
-    let mut lanes = _mm256_setzero_ps();
-    for (w, pair) in row
-        .as_chunks::<36>()
-        .0
-        .iter()
-        .zip(blocks.as_chunks::<2>().0)
-    {
-        for (i, (qs, a)) in w[4..].as_chunks::<16>().0.iter().zip(pair).enumerate() {
-            let pairs = lookup_pairs::<true>(qs, &a.qs, &low_bit::FP4_LEVELS);
-            let dot = _mm256_madd_epi16(pairs, _mm256_set1_epi16(1));
+fn nvfp4<const C: usize>(row: &[u8], blocks: [&[Q8SmallBlock]; C]) -> [f32; C] {
+    let mut lanes = [_mm256_setzero_ps(); C];
+    for (b, w) in row.as_chunks::<36>().0.iter().enumerate() {
+        let inputs = blocks.map(|col| &col.as_chunks::<2>().0[b]);
+        for (g, qs) in w[4..].as_chunks::<16>().0.iter().enumerate() {
+            let weights = lookup_codes::<true>(qs, &low_bit::FP4_LEVELS);
             let scales = _mm256_set_m128(
-                _mm_set1_ps(low_bit::nv_scale(w[2 * i + 1]) * a.d),
-                _mm_set1_ps(low_bit::nv_scale(w[2 * i]) * a.d),
+                _mm_set1_ps(low_bit::nv_scale(w[2 * g + 1])),
+                _mm_set1_ps(low_bit::nv_scale(w[2 * g])),
             );
-            lanes = _mm256_fmadd_ps(scales, _mm256_cvtepi32_ps(dot), lanes);
+            for j in 0..C {
+                let a = &inputs[j][g];
+                let scale = _mm256_mul_ps(scales, _mm256_set1_ps(a.d));
+                let dot = signed_dot(weights, a);
+                lanes[j] = _mm256_fmadd_ps(scale, _mm256_cvtepi32_ps(dot), lanes[j]);
+            }
         }
     }
-    sum8(lanes)
+    lanes.map(|v| sum8(v))
 }
 
 #[target_feature(enable = "avx2,fma,f16c")]
-fn lookup4<const N: usize>(row: &[u8], blocks: &[Q8SmallBlock], levels: &[i8; 16]) -> f32 {
+fn lookup4<const N: usize, const C: usize>(
+    row: &[u8],
+    blocks: [&[Q8SmallBlock]; C],
+    levels: &[i8; 16],
+) -> [f32; C] {
     let weights = row.as_chunks::<N>().0;
-    let even = blocks.len() & !1;
-    let mut acc = [_mm256_setzero_ps(); 2];
-    for (b, (w, a)) in weights.iter().zip(blocks).take(even).enumerate() {
-        let scale = a.d
-            * if N == 17 {
-                low_bit::mx_scale(w[0])
-            } else {
-                half(u16::from_le_bytes([w[0], w[1]]))
-            };
-        let pairs = lookup_pairs::<false>(w.last_chunk().unwrap(), &a.qs, levels);
-        let dot = _mm256_madd_epi16(pairs, _mm256_set1_epi16(1));
-        acc[b % 2] = _mm256_fmadd_ps(_mm256_set1_ps(scale), _mm256_cvtepi32_ps(dot), acc[b % 2]);
+    let even = weights.len() & !1;
+    let decode = |w: &[u8; N]| {
+        let d = if N == 17 {
+            low_bit::mx_scale(w[0])
+        } else {
+            half(u16::from_le_bytes([w[0], w[1]]))
+        };
+        (d, lookup_codes::<false>(w.last_chunk().unwrap(), levels))
+    };
+    let mut sum = alternating(&weights[..even], |acc, b, w| {
+        let (d, codes) = decode(w);
+        for j in 0..C {
+            let a = &blocks[j][b];
+            acc[j] = add_scaled(acc[j], a.d * d, signed_dot(codes, a));
+        }
+    });
+    if let Some(last) = weights.get(even) {
+        let (d, codes) = decode(last);
+        for j in 0..C {
+            let a = &blocks[j][even];
+            let dot = sum_i32(signed_dot(codes, a));
+            sum[j] = (a.d * d).mul_add(dot as f32, sum[j]);
+        }
     }
-    let sum = sum8(_mm256_add_ps(acc[0], acc[1]));
-    if even == blocks.len() {
-        sum
-    } else {
-        super::lookup_tail(sum, &weights[even], &blocks[even], levels)
-    }
+    sum
 }
 
 // IQ4_XS packs eight signed six-bit scales as four nibble pairs

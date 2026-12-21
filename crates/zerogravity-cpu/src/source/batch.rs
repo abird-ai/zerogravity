@@ -53,13 +53,19 @@ impl GgmlBatch {
             )
     }
 
-    /// Haswell tinyBLAS accepts dense float matrices in multiples of
-    /// four outputs. MUL_MAT_ID never dispatches to tinyBLAS.
+    /// Haswell tinyBLAS accepts dense IQ4_NL at any output width,
+    /// floats at multiples of four. MUL_MAT_ID never uses tinyBLAS.
     pub fn uses_matrix_dot(self, kind: StoredTensorEncoding, outputs: usize) -> bool {
-        use zerogravity_core::encoding::ScalarDType::{Bf16, F16, F32};
+        use zerogravity_core::encoding::{
+            QuantScheme::Iq4Nl,
+            ScalarDType::{Bf16, F16, F32},
+        };
         !self.is_vector()
-            && outputs.is_multiple_of(4)
-            && matches!(kind, StoredTensorEncoding::Scalar(Bf16 | F16 | F32))
+            && match kind {
+                StoredTensorEncoding::Quantized(Iq4Nl) => true,
+                StoredTensorEncoding::Scalar(Bf16 | F16 | F32) => outputs.is_multiple_of(4),
+                _ => false,
+            }
     }
 
     pub(super) fn projection(

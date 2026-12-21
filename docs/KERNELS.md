@@ -33,6 +33,10 @@ by four-code group without changing the per-token reduction.
 [Q8_0/Q8_1 packing][cpu-pack] rounds the block scale and Q8_1
 correction together. The transpose checks for signed −128 while
 loading the input codes.
+[Four-input sharing][cpu-small-four] also covers Q1_0, Q2_0, IQ4_NL,
+MXFP4 and externally scaled NVFP4. Dense IQ4_NL uses one accumulation
+chain from two logical inputs, even on a one-input tail. Vector and
+routed IQ4_NL alternate two chains before adding any odd block.
 Direct and windowed projections share [activation packs and dot
 selection](../crates/zerogravity-cpu/src/source/batch.rs). Windows
 admit only the original pack: the [four-token path][cpu-mm] handles
@@ -552,6 +556,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-k-sums]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q8_k-correction-reuse--21-dec
 [cpu-q6-scales]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q6_k-scale-reuse--21-dec
 [cpu-shared-k]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-shared-q8_k-projections--21-dec
+[cpu-small-four]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-shared-small-block-projections--21-dec
 [cpu-affine-scales]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-packed-affine-k-scales--21-dec
 [cpu-private-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-recurrent-proposals--21-dec
 [cpu-decode-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-decode-head-scheduling--21-dec

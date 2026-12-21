@@ -237,9 +237,13 @@ recurrence and device holds remain in force.
   Direct and windowed AVX2 batches share block decoding across
   four inputs for all 15 formats. Both 1K and 2K prefill improved
   in both orders on three derived mixes. Full logits and retry exact.
-- [ ] **Extend weight reuse beyond Q8_K.** Check four-input Q1_0,
-  Q2_0, IQ4_NL and MXFP4 with their own packs and reductions.
-  Recheck IQ4_XS and Q4_K_M decode under comparable load.
+- [x] [Shared CPU small-block projections](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-shared-small-block-projections--21-dec).
+  Four-input Q1_0, Q2_0, IQ4_NL, MXFP4 and scaled NVFP4. Fixed
+  dense IQ4_NL vs vector/routed rounding. Q1_0, Q2_0 and MXFP4
+  beat Haswell for prefill + 64 steps at 1K/2K in both orders.
+- [ ] **Isolate CPU decode losses.** Q1_0 lost 3–4% against
+  `6b66930f`; Q2_0 split. Repeat IQ4_XS and Q4_K_M with matched
+  runnable delay and clock rates before attributing the 2K losses.
 - [ ] **Close the direct CPU decode gap.** Haswell-only won all
   eight comparisons against the combined path. Isolate QK and PV
   at 8K and Long. Recheck slower 8K prefill at comparable load.

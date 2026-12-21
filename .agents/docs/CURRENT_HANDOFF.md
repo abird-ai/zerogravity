@@ -327,8 +327,15 @@ the old checkpoint narratives here.
   Four-token weight reuse across all 15 Q8_K-backed formats.
   Against `30a3c6b4`, 2K prefill fell 46% / 22% / 61% on derived
   Q2_K, IQ4_XS and grid/ternary mixes respectively. Grid decode
-  improved. Recheck IQ4_XS and the Q4_K_M control: decode losses
-  varied with host load. No per-format or model-wide speed claim.
+  improved. IQ4_XS and Q4_K_M decode varied with host load.
+- [Shared small-block projections](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-shared-small-block-projections--21-dec):
+  Four-input coverage now includes all 24 unscaled GGML formats
+  and externally scaled NVFP4. Fixed dense IQ4_NL rounding: exact
+  Haswell logits through 64 steps at 1K/2K. At 2K, Q1_0, Q2_0 and
+  MXFP4 prefill fell 28% / 32% / 59% vs `6b66930f`. All three beat
+  Haswell for prefill + 64, none for decode alone. The quieter
+  2K rerun of `30a3c6b4` vs `6b66930f` did not reproduce the earlier
+  decode losses. The new path still needs quieter controls.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)

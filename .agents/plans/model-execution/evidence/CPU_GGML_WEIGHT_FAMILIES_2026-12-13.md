@@ -727,6 +727,102 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU shared small-block projections — 21 Dec
+
+[Four-input AVX2 kernels](../../../../crates/zerogravity-cpu/src/source/quantization/avx2.rs)
+now cover all 24 unscaled GGML weight formats plus externally scaled
+NVFP4. Same validated packs and dispatch for one or four inputs.
+No additional weight storage. Direct and windowed callers retain
+wider tiles where selected.
+
+- Share Q1_0 signs across inputs, not the Q8_0 scales. Center Q2_0
+  once and use the same signed products as the lookup formats.
+  Q2_0, MXFP4 and vector IQ4_NL share even/odd FMA chains. Only
+  the latter two apply a single odd block after the horizontal sum.
+  NVFP4 keeps two 16-code scales per activation group and the
+  external multiplier after reduction. In release code, moving from
+  one to four inputs kept four sign shuffles per Q1_0 block and
+  one table shuffle per dense IQ4_NL block.
+- GGML 1.1.1 `arch/x86/quants.c` supplies the vector schedules.
+  Dense IQ4_NL uses `llamafile/sgemm.cpp::tinyBLAS_Q0_AVX` instead:
+  one chain from two logical inputs, regardless of output width.
+  The [batch selector](../../../../crates/zerogravity-cpu/src/source/batch.rs)
+  preserves this across windows and short tails. Single-input,
+  reference and routed projections keep the vector schedule.
+  vLLM CPU WNA16 shares decoded weights too but changes precision
+  and packing; [not a compatible dot](#cpu-packed-affine-k-scales--21-dec).
+- **Pre-existing IQ4_NL error.** Haswell graph, 11-block test row:
+  dense 2/4/8 inputs → `443fe8e0`; dense 1 and routed 1/2/4/8
+  → `443fe8e3`, at both 1 and 16 outputs. Prior Rust used
+  the latter for dense prompts. The 2K run differed on all terminal
+  logits and first diverged at step 31 (2107 instead of 866).
+  Corrected both portable and SIMD paths. The old IQ4_NL timings
+  are not equivalent work.
+
+**L5, Qwen3.5 0.8B**, [same four-core protocol](#cpu-single-reader-attention--21-dec).
+[Derived Q1_0, Q2_0, IQ4_NL, IQ4_XS](#scope), plus Q8_0 with all
+186 quantized transformer matrices overridden to MXFP4. Diagnostic
+copies only. Original Unsloth Q4_K_M control. No quality claim.
+Per file, A → H → B then B → H → A, not all runs adjacent.
+A = `6b66930f`, H = Haswell-only llama.cpp 1.1.1, B = shared path.
+Wall means over both orders; 64 greedy calls after each prefix.
+
+| Mix | IDs | Prefill s A / B / H | Decode ms/call A / B / H |
+|---|---:|---:|---:|
+| Q1_0 | 1,024 | 5.80 / 4.26 / 5.45 | 18.39 / 19.00 / 14.88 |
+| Q1_0 | 2,053 | 11.84 / 8.54 / 11.51 | 19.93 / 20.72 / 16.45 |
+| Q2_0 | 1,024 | 7.76 / 5.52 / 7.24 | 21.87 / 21.76 / 17.85 |
+| Q2_0 | 2,053 | 16.47 / 11.18 / 14.22 | 22.26 / 23.35 / 17.64 |
+| IQ4_NL | 1,024 | 8.93 / 5.28 / 4.57 | 25.79 / 26.88 / 19.36 |
+| IQ4_NL | 2,053 | 18.55 / 10.70 / 9.92 | 26.20 / 25.08 / 20.62 |
+| MXFP4 | 1,024 | 13.70 / 5.21 / 7.47 | 28.46 / 23.43 / 22.17 |
+| MXFP4 | 2,053 | 26.04 / 10.58 / 15.50 | 33.09 / 27.77 / 21.07 |
+| IQ4_XS | 1,024 | 4.19 / 4.19 / 3.78 | 25.48 / 25.38 / 22.60 |
+| IQ4_XS | 2,053 | 8.12 / 8.91 / 7.57 | 25.13 / 32.08 / 24.74 |
+| Q4_K_M | 1,024 | 2.96 / 3.21 / 3.20 | 27.87 / 28.09 / 21.48 |
+| Q4_K_M | 2,053 | 5.67 / 6.37 / 7.37 | 28.09 / 33.22 / 25.10 |
+
+- Q1_0, Q2_0 and MXFP4 beat A and H in **both** orders at both
+  lengths for prefill and prefill + 64. At 2K, prefill fell 28% /
+  32% / 59% against A and 26% / 21% / 32% against H. Retired user
+  instructions across both prompts, decode and audits fell 30% /
+  34% / 66% against A. At 2K, IQ4_NL prefill trailed H by 8%.
+- H won every decode comparison against B. MXFP4 beat A in both
+  orders at both lengths. Q1_0 lost all four (3–4% on average).
+  Q2_0 split at each length; process CPU per call rose 6–7%.
+  Keep the shared kernels for the net gains at 64 steps, not
+  as a decode win for long generations.
+- Neither control contains the five new formats. IQ4_XS and
+  Q4_K_M lost both 2K orders against A. Retired instructions
+  rose ~0.1% overall but decode CPU rose 13% / 11%. Summed
+  runnable delay over 64 calls rose 0.21 → 1.16 / 0.26 → 0.83
+  thread-seconds. Host conditions varied: H itself ranged from
+  21.36 to 28.84 ms/call on Q4_K_M. Cannot isolate the cause.
+
+**Recheck of the preceding Q8_K change.** Separate 2,053-ID runs
+of `30a3c6b4` → `6b66930f` → `6b66930f` → `30a3c6b4`.
+Rebuilt both with the same rustc options (opt-level 3, one codegen
+unit for libraries) and dependencies. Do not pool with the table.
+All eight matched A on logits, IDs and state.
+
+- IQ4_XS prefill 11.83 → 7.91 s; decode 24.42 → 23.72 ms.
+- Q4_K_M prefill 5.17 → 5.09 s; decode 24.98 → 24.54 ms.
+- Neither prior decode regression repeated in either order. Runnable
+  delay ≤0.22 thread-seconds per 64 calls. This does not clear B.
+
+**Verification.** For each file and length B matched H bit for
+bit on 65 × 248,320 F32 logits and all 64 greedy IDs. Rust repeated
+all 42 state domains after prefill, +1 and +64. B also matched A
+except for IQ4_NL. In all 12 cancellation runs the first 128 IDs,
+root and domains survived interruption of the next transaction.
+Restore rejected a stale draft; retry matched uninterrupted B.
+
+Private network: strict three-crate Clippy, ten debug quantization tests,
+588 release library tests (13 ignored), seven selected original
+0.8B/2B cases and `scripts/check.sh --phase source` passed. Scaled
+NVFP4: synthetic nine-input and single-row checks, not checkpoint
+timing. No full workspace, serving or GPU qualification.
+
 ## CPU shared Q8_K projections — 21 Dec
 
 [Shared AVX2 dots](../../../../crates/zerogravity-cpu/src/source/quantization/avx2.rs)

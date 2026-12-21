@@ -209,7 +209,6 @@ pub(super) fn row_dot<'a>(
     batch: GgmlBatch,
 ) -> impl Fn(&[u8]) -> f32 + 'a {
     let repacked = batch == GgmlBatch::Reference && rows.is_multiple_of(8);
-    let tiled_k = batch == GgmlBatch::Tiled;
     let float = match kind {
         StoredTensorEncoding::Scalar(dtype) if batch != GgmlBatch::Reference => Some(dtype),
         _ => None,
@@ -230,10 +229,10 @@ pub(super) fn row_dot<'a>(
             return unsafe {
                 match activation {
                     QuantizedActivation::Small(blocks) => {
-                        avx2::dot(kind, repacked, row, blocks, sign_q8)
+                        avx2::dot_small(kind, batch, rows, row, [blocks], sign_q8)[0]
                     }
                     QuantizedActivation::Big(blocks) => {
-                        avx2::dot_k(kind, row, [blocks], tiled_k)[0]
+                        avx2::dot_k(kind, row, [blocks], batch == GgmlBatch::Tiled)[0]
                     }
                     QuantizedActivation::Direct => match float {
                         Some(dtype) => avx2::float_dot(dtype, row, input, batch),
@@ -252,7 +251,7 @@ pub(super) fn row_dot<'a>(
         {
             return dot_q4_0_repacked_8x8_source_row(row, blocks);
         }
-        portable_dot(kind, row, input, activation, tiled_k)
+        portable_dot(kind, row, input, activation, batch)
     }
 }
 
@@ -295,7 +294,7 @@ pub(super) fn dot_row_with_activation(
     original: &[f32],
     activation: &QuantizedActivation,
 ) -> f32 {
-    portable_dot(kind, row, original, activation, false)
+    portable_dot(kind, row, original, activation, GgmlBatch::Reference)
 }
 
 fn portable_dot(
@@ -303,17 +302,21 @@ fn portable_dot(
     row: &[u8],
     original: &[f32],
     activation: &QuantizedActivation,
-    tiled_k: bool,
+    batch: GgmlBatch,
 ) -> f32 {
+    let tiled_k = batch == GgmlBatch::Tiled;
     use zerogravity_core::encoding::{QuantScheme::*, StoredTensorEncoding::Quantized};
     match (kind, activation) {
         (StoredTensorEncoding::F8E4M3, QuantizedActivation::Direct) => dot_f8_e4m3(row, original),
         (Quantized(NvFp4), QuantizedActivation::Small(blocks)) => dot_nvfp4(row, blocks),
-        (Quantized(Iq4Nl), QuantizedActivation::Small(blocks)) => {
-            dot_lookup4::<18>(row, blocks, &low_bit::IQ4_LEVELS)
-        }
+        (Quantized(Iq4Nl), QuantizedActivation::Small(blocks)) => dot_lookup4::<18>(
+            row,
+            blocks,
+            &low_bit::IQ4_LEVELS,
+            batch == GgmlBatch::Matrix,
+        ),
         (Quantized(MxFp4), QuantizedActivation::Small(blocks)) => {
-            dot_lookup4::<17>(row, blocks, &low_bit::FP4_LEVELS)
+            dot_lookup4::<17>(row, blocks, &low_bit::FP4_LEVELS, false)
         }
         (Quantized(Q5_0), QuantizedActivation::Small(blocks)) => dot_q5::<22>(row, blocks),
         (Quantized(Q5_1), QuantizedActivation::Small(blocks)) => dot_q5::<24>(row, blocks),
@@ -624,10 +627,20 @@ fn dot_nvfp4(row: &[u8], blocks: &[Q8SmallBlock]) -> f32 {
     sum8(lanes)
 }
 
-fn lookup_products(qs: &[u8; 16], input: &[i8; 32], levels: &[i8; 16]) -> [i32; 8] {
+fn lookup_products(
+    qs: &[u8; 16],
+    input: &[i8; 32],
+    levels: &[i8; 16],
+    sign_input: bool,
+) -> [i32; 8] {
     let mut sums = [0; 8];
     for (i, &x) in input.iter().enumerate() {
-        sums[i / 4] += i32::from(low_bit::lookup4(qs, i, levels)) * i32::from(x);
+        let w = low_bit::lookup4(qs, i, levels);
+        sums[i / 4] += if sign_input {
+            i32::from(w.abs()) * i32::from(x.wrapping_mul(w.signum()))
+        } else {
+            i32::from(w) * i32::from(x)
+        };
     }
     sums
 }
@@ -644,28 +657,42 @@ fn lookup_scale<const N: usize>(w: &[u8; N]) -> f32 {
 
 fn lookup_tail<const N: usize>(sum: f32, w: &[u8; N], a: &Q8SmallBlock, levels: &[i8; 16]) -> f32 {
     let scale = a.d * lookup_scale(w);
-    let dot: i32 = lookup_products(w.last_chunk().unwrap(), &a.qs, levels)
+    let dot: i32 = lookup_products(w.last_chunk().unwrap(), &a.qs, levels, false)
         .iter()
         .sum();
     scale.mul_add(dot as f32, sum)
 }
 
-fn dot_lookup4<const N: usize>(row: &[u8], blocks: &[Q8SmallBlock], levels: &[i8; 16]) -> f32 {
+fn dot_lookup4<const N: usize>(
+    row: &[u8],
+    blocks: &[Q8SmallBlock],
+    levels: &[i8; 16],
+    matrix: bool,
+) -> f32 {
     let weights = row.as_chunks::<N>().0;
-    let even = blocks.len() & !1;
+    // Dense IQ4_NL tinyBLAS uses one chain, including any odd last block.
+    let count = if matrix {
+        blocks.len()
+    } else {
+        blocks.len() & !1
+    };
     let mut acc = [[0.; 8]; 2];
-    for (b, (w, a)) in weights.iter().zip(blocks).take(even).enumerate() {
+    for (b, (w, a)) in weights.iter().zip(blocks).take(count).enumerate() {
         let scale = a.d * lookup_scale(w);
-        let dot = lookup_products(w.last_chunk().unwrap(), &a.qs, levels);
-        for (lane, v) in acc[b % 2].iter_mut().zip(dot) {
+        let dot = lookup_products(w.last_chunk().unwrap(), &a.qs, levels, matrix);
+        let bank = if matrix { 0 } else { b % 2 };
+        for (lane, v) in acc[bank].iter_mut().zip(dot) {
             *lane = scale.mul_add(v as f32, *lane);
         }
     }
+    if matrix {
+        return sum8(acc[0]);
+    }
     let sum = sum8(std::array::from_fn(|i| acc[0][i] + acc[1][i]));
-    if even == blocks.len() {
+    if count == blocks.len() {
         sum
     } else {
-        lookup_tail(sum, &weights[even], &blocks[even], levels)
+        lookup_tail(sum, &weights[count], &blocks[count], levels)
     }
 }
 
@@ -681,9 +708,9 @@ fn dot_iq4_xs(row: &[u8], blocks: &[Q8KBlock], tiled: bool) -> f32 {
             .enumerate()
         {
             let scale = i32::from(low_bit::iq4_scale(w, g));
-            for (lane, prod) in dot
-                .iter_mut()
-                .zip(lookup_products(qs, input, &low_bit::IQ4_LEVELS))
+            for (lane, prod) in
+                dot.iter_mut()
+                    .zip(lookup_products(qs, input, &low_bit::IQ4_LEVELS, false))
             {
                 *lane += prod * scale;
             }
@@ -889,11 +916,12 @@ mod tests {
                 }),
             })
             .collect();
-        let activation = QuantizedActivation::Small(blocks);
-        let QuantizedActivation::Small(blocks) = &activation else {
-            unreachable!()
-        };
         for scheme in [
+            QuantScheme::Q1_0,
+            QuantScheme::Q2_0,
+            QuantScheme::Iq4Nl,
+            QuantScheme::MxFp4,
+            QuantScheme::NvFp4,
             QuantScheme::Q4_0,
             QuantScheme::Q4_1,
             QuantScheme::Q5_0,
@@ -901,13 +929,26 @@ mod tests {
             QuantScheme::Q8_0,
         ] {
             let kind = StoredTensorEncoding::Quantized(scheme);
-            let bytes = kind.block().1 as usize;
-            let mut row = vec![0u8; blocks.len() * bytes];
+            let (width, bytes) = kind.block();
+            let group = width as usize / 32;
+            let count = blocks.len() / group;
+            let activation = QuantizedActivation::Small(blocks[..count * group].to_vec());
+            let QuantizedActivation::Small(blocks) = &activation else {
+                unreachable!()
+            };
+            let bytes = bytes as usize;
+            let mut row = vec![0u8; count * bytes];
             for (i, w) in row.chunks_exact_mut(bytes).enumerate() {
                 for (j, b) in w.iter_mut().enumerate() {
                     *b = if i == 0 { 128 } else { (53 * i + 29 * j) as u8 };
                 }
-                w[..2].copy_from_slice(&[0x3801u16, 1, 0xbba1, 0x2111][i % 4].to_le_bytes());
+                match scheme {
+                    QuantScheme::NvFp4 => w[..4].copy_from_slice(&[0x38, 0x40, 0x44, 0x48]),
+                    QuantScheme::MxFp4 => w[0] = 120 + (i % 7) as u8,
+                    _ => {
+                        w[..2].copy_from_slice(&[0x3801u16, 1, 0xbba1, 0x2111][i % 4].to_le_bytes())
+                    }
+                }
                 if matches!(scheme, QuantScheme::Q4_1 | QuantScheme::Q5_1) {
                     w[2..4].copy_from_slice(&0xbc01u16.to_le_bytes());
                 }
@@ -1186,15 +1227,29 @@ mod tests {
             assert_eq!(tail.to_bits(), block, "block {scheme:?}");
             if batch == GgmlBatch::Tiled {
                 assert_eq!(
-                    portable_dot(kind, &row, &input, &activation, true).to_bits(),
+                    portable_dot(kind, &row, &input, &activation, batch).to_bits(),
                     block
                 );
             }
+            // Dense IQ4_NL uses tinyBLAS at two inputs, even for one
+            // output. MUL_MAT_ID above still has the vector reduction.
+            let dense = GgmlBatch::for_rows(2).projection(kind, 1, false);
+            let dense_bits = if scheme == QuantScheme::Iq4Nl {
+                0x443f_e8e0
+            } else {
+                expected
+            };
+            assert_eq!(
+                row_dot(kind, 1, &input, &activation, dense)(&row).to_bits(),
+                dense_bits,
+                "dense {scheme:?}"
+            );
+            assert_eq!(
+                portable_dot(kind, &row, &input, &activation, dense).to_bits(),
+                dense_bits
+            );
             #[cfg(target_arch = "x86_64")]
-            if avx2::available()
-                && (matches!(activation, QuantizedActivation::Big(_))
-                    || matches!(scheme, QuantScheme::Q5_0 | QuantScheme::Q5_1))
-            {
+            if avx2::available() {
                 let encoding = zerogravity_core::numerics::ProjectionContract::Source
                     .activation(kind)
                     .unwrap();
@@ -1211,7 +1266,11 @@ mod tests {
                 let packs = columns
                     .each_ref()
                     .map(|col| QuantizedActivation::prepare(encoding, col).unwrap());
-                for mode in [GgmlBatch::Reference, batch] {
+                for (mode, bits) in [
+                    (GgmlBatch::Reference, expected),
+                    (batch, block),
+                    (dense, dense_bits),
+                ] {
                     let tile = four_dot(
                         kind,
                         1,
@@ -1220,8 +1279,7 @@ mod tests {
                         mode,
                     )
                     .unwrap()(&row);
-                    let tiled = mode == GgmlBatch::Tiled;
-                    assert_eq!(tile[0].to_bits(), if tiled { block } else { expected });
+                    assert_eq!(tile[0].to_bits(), bits);
                     assert_eq!(
                         tile.map(f32::to_bits),
                         std::array::from_fn(|c| portable_dot(
@@ -1229,7 +1287,7 @@ mod tests {
                             &row,
                             &columns[c],
                             &packs[c],
-                            tiled
+                            mode
                         )
                         .to_bits()),
                         "four-column tile {scheme:?} {mode:?}"
@@ -1240,7 +1298,7 @@ mod tests {
                     QuantScheme::Q4K | QuantScheme::Q5K | QuantScheme::Q6K
                 ) {
                     let expected = std::array::from_fn::<_, 8, _>(|c| {
-                        portable_dot(kind, &row, &columns[c], &packs[c], true).to_bits()
+                        portable_dot(kind, &row, &columns[c], &packs[c], batch).to_bits()
                     });
                     assert_eq!(
                         avx2::eight_dot::<false>(
@@ -1267,7 +1325,7 @@ mod tests {
                     if matches!(scheme, QuantScheme::Q4K | QuantScheme::Q5K) {
                         let paired = packs[..16].try_into().unwrap();
                         let expected = std::array::from_fn(|c| {
-                            portable_dot(kind, &row, &columns[c], &packs[c], true).to_bits()
+                            portable_dot(kind, &row, &columns[c], &packs[c], batch).to_bits()
                         });
                         for actual in [
                             avx2::paired_affine::dot(kind, paired, GgmlBatch::Tiled).unwrap()(&row),
@@ -1310,7 +1368,7 @@ mod tests {
                             for c in 0..n {
                                 for (r, row) in weights.chunks_exact(row.len()).enumerate() {
                                     let expected =
-                                        portable_dot(kind, row, &columns[c], &packs[c], true);
+                                        portable_dot(kind, row, &columns[c], &packs[c], batch);
                                     if n == 16 {
                                         assert_eq!(panel[r][c].to_bits(), expected.to_bits());
                                     }
