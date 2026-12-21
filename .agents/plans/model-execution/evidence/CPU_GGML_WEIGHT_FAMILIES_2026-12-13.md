@@ -727,6 +727,137 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU Q8_K correction reuse — 21 Dec
+
+L5, cached Qwen3.5 0.8B Q4_K_M, [same four-core protocol](#cpu-single-reader-attention--21-dec).
+64 greedy feedback calls per prompt. A = `d861ca71`, H = llama.cpp
+1.1.1 Haswell-only. No overlapping builds or other benchmarks of
+ours during timing. Process CPU includes spinning. Runnable delay
+can overlap work. No perf counter throttling reported.
+
+**B: pair once per activation.** GGML x86 `quants.c` pairs the
+16-code Q8_K sums inside each Q4_K/Q5_K dot. vLLM CPU `35e920d`
+`sgl-kernels/gemm.cpp` prepares compensation during packing, but
+for a different AVX-512 weight layout. Keep the GGUF bytes and GGML arithmetic:
+[pack eight signed sums](../../../../crates/zerogravity-cpu/src/source/quantization.rs)
+of 32 codes in existing x86-64 padding (320 bytes per block,
+unchanged). The original 16-code sums remain available to Q6_K
+and other consumers. [AVX2](../../../../crates/zerogravity-cpu/src/source/quantization/avx2.rs)
+reuses the pairs for affine dots, tiled metadata and per-block
+grid corrections. No change to integer lanes, FP32 corrections
+or FMA order.
+
+- Release `dot_k`: four static `vphaddw` sites → zero. Across
+  standalone 1K+2K runs, 342.14–342.19 → 341.61–341.70 billion
+  retired user instructions **including prefill**. Not a decode
+  speed estimate.
+- Adjacent B–A, A–B, then A–B, B–A. Mean ms per call A → B;
+  pooled 256 calls per arm. Pair 2's B continues through 8K and
+  also appears in the first sweep below.
+
+| IDs | Pair 1 | Pair 2 | Pair 3 | Pair 4 | Pooled mean | Pooled p95 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 | 24.13 → 25.62 | 29.87 → 24.05 | 26.26 → 25.61 | 25.92 → 25.90 | 26.54 → 25.29 | 34.14 → 31.06 |
+| 2,053 | 28.03 → 31.65 | 30.39 → 26.66 | 28.67 → 28.46 | 32.57 → 29.79 | 29.91 → 29.14 | 38.06 → 37.54 |
+
+Keep B. Mean latency fell in three pairs per length (pooled
+−4.7% / −2.6%). One slow A drives the 1K mean; pooled medians
+25.09 → 24.89 and 28.60 → 27.57 ms. Mean runnable delay per
+loop 0.245 → 0.119 and 0.355 → 0.413 thread-seconds. Neither
+percentage isolates the effect of pairing.
+
+**Where time goes.** Separate instrumented B run, same 64
+calls. Mean wall ms per token, including waits within each region.
+These are not CPU-cycle shares. Timers removed before qualification.
+
+| IDs | Q4_K/Q5_K | Q6_K | Copy | Prepare | GDN | Validate | QK | Softmax | PV | Total |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 | 11.94 | 9.37 | 2.19 | 0.67 | 0.81 | 1.16 | 1.16 | 0.12 | 1.25 | 31.30 |
+| 2,053 | 11.45 | 8.98 | 2.02 | 0.56 | 0.75 | 1.18 | 2.25 | 0.22 | 2.29 | 32.56 |
+| 8,192 | 9.97 | 7.99 | 2.11 | 0.67 | 0.71 | 1.09 | 7.70 | 0.86 | 9.26 | 44.91 |
+
+- Projection calls include packing and scheduling. Just 17 Q6_K
+  calls took ~80% as long as the 134 affine K projections together.
+  Total includes other work. Runnable delay over the loops was
+  1.12 / 0.79 / 0.40 thread-seconds. No scaling inference for GEMV.
+- Copy = 18 recurrent `Arc::make_mut` calls. Prepare = input and
+  bank validation plus output allocation. GDN = parallel update
+  and checks. Validate = full state check at publication. At 2K,
+  copy and publication validation alone cost ~3.2 ms.
+
+**QK.** GGML `vec.cpp` preserves four-register FP32 reductions.
+vLLM `cpu_attn_impl.hpp` groups queries sharing a KV head when
+the tile fits. For one reader with four siblings of width 256,
+try one four-dot call per key (C) or two pair calls back-to-back
+per key (D), both on B. Original B traverses a 16-key block per
+pair. B → C → D, then D → C → B. Mean ms per call at 8K:
+
+| Schedule | Wall | CPU | Runnable delay per loop (s) |
+|---|---:|---:|---:|
+| B | 47.32 / 39.99 | 147.5 / 136.8 | 0.967 / 0.056 |
+| C | 54.75 / 41.87 | 164.6 / 137.1 | 1.416 / 0.312 |
+| D | 49.08 / 41.08 | 152.6 / 138.0 | 1.019 / 0.179 |
+
+Keep the existing selector and generic dot. Both alternatives
+lost both 8K means. Release `qk_avx2` had 0 / 10 / 44 static YMM
+stack accesses in B / C / D. Runnable delay also rose. At Long,
+B → D → B gave 68.49 → 91.61 → 71.46 ms per call. External
+load rose during D: even its unchanged prefill saw 91.2 s
+runnable delay vs 17.4 / 28.0 s. Not an isolated Long loss.
+
+**Full sweeps.** A → H → B, then B → H → A by length, with
+the other comparisons and builds between runs. Mean ms per
+feedback call, first / reverse.
+
+| IDs | A wall | B wall | H wall | A CPU | B CPU | H CPU |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 | 24.40 / 32.30 | 24.05 / 24.19 | 20.57 / 20.53 | 82.2 / 88.9 | 82.2 / 82.2 | 81.9 / 81.8 |
+| 2,053 | 25.81 / 34.74 | 26.66 / 25.58 | 21.02 / 25.77 | 87.9 / 103.6 | 90.0 / 87.9 | 84.2 / 100.7 |
+| 8,192 | 46.17 / 46.53 | 47.32 / 39.99 | 32.19 / 49.91 | 144.1 / 147.4 | 147.5 / 136.8 | 128.6 / 171.0 |
+| 16,389 | 64.58 / 120.55 | 68.49 / 71.46 | 36.41 / 43.20 | 213.5 / 294.9 | 217.5 / 213.4 | 145.9 / 172.8 |
+
+- Against A, B won both 1K means but lost the first 2K, 8K
+  and Long comparisons. A's reverse runs saw much more runnable
+  delay, especially at Long (7.055 vs B's 1.761 thread-seconds).
+  No reliable long-context speedup.
+- H won six of eight decode means and **all eight medians**.
+  In reverse order at 8K, H had 1.797 s of runnable delay vs
+  B's 0.056 s. Its median was still lower (36.15 vs 39.15 ms).
+  At 2K in reverse, B won the mean by only 0.20 ms. No decode
+  parity claim.
+
+Seconds for prefill and prefill + 64 calls, excluding selection
+and audits. B beat H on both measures in all eight comparisons.
+Against A, B lost every first-order prefill and won every reverse
+prefill. Not endpoint latency.
+
+| IDs | A prefill | B prefill | H prefill | A sum | B sum | H sum |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 | 2.35 / 3.63 | 2.48 / 2.49 | 4.05 / 3.57 | 3.91 / 5.70 | 4.02 / 4.04 | 5.37 / 4.89 |
+| 2,053 | 4.83 / 6.84 | 5.19 / 5.09 | 7.79 / 8.90 | 6.48 / 9.06 | 6.90 / 6.73 | 9.14 / 10.55 |
+| 8,192 | 25.62 / 33.69 | 28.15 / 27.67 | 42.02 / 46.58 | 28.57 / 36.67 | 31.18 / 30.23 | 44.08 / 49.77 |
+| 16,389 | 79.63 / 107.34 | 81.82 / 91.08 | 100.94 / 120.76 | 83.77 / 115.05 | 86.21 / 95.65 | 103.27 / 123.53 |
+
+**Correctness.** All 54 Q4_K_M prompt runs above, including H,
+matched A on all 64 greedy IDs and all 65 × 248,320 FP32 logits.
+Every Rust run also matched all 42 state domains after prefill,
+step 1 and step 64. No cross-engine state comparison.
+
+Requested cancellation after 30 ms during B prefill with
+128 / 128 / 8,064 / 16,256 committed IDs. Returned after
+36.4 / 33.0 / 35.3 / 35.4 ms. Position, root, fingerprint and
+domains held. Restore rejected stale proposals; retry matched A
+on all IDs, logits and three sets of domains. Same A/B parity
+on 0.8B Q8_0 at 8,192 IDs and both original mixed GGUFs
+(0.8B and 2B) at 2,053. Some controls overlapped checks;
+none used for speed comparisons.
+
+Passed in private-network isolation: strict all-target Clippy
+for core, CPU and Qwen3.5; 14 debug quantization and attention
+tests; 588 release library tests (13 ignored); 14 real Qwen
+transaction, trace and fault tests; `scripts/check.sh --phase source`.
+No new full workspace, serving or GPU gate.
+
 ## CPU decode head scheduling — 21 Dec
 
 L5, [same four-core Q4_K_M protocol](#cpu-single-reader-attention--21-dec).

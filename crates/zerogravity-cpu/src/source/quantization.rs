@@ -62,7 +62,10 @@ pub(super) struct Q8SmallBlock {
 pub(super) struct Q8KBlock {
     qs: [i8; 256],
     sums: [i16; 16], // one signed sum per 16, shared by all rows
-    d: f32,          // GGUF Q8_K signed dynamic f32 scale
+    // Use the aligned block's tail padding for the affine 32-code sums.
+    #[cfg(target_arch = "x86_64")]
+    sums32: [i16; 8],
+    d: f32, // GGUF Q8_K signed dynamic f32 scale
 }
 
 pub(super) enum QuantizedActivation {
@@ -182,7 +185,13 @@ impl QuantizedActivation {
                 for block in input.as_chunks::<256>().0 {
                     let (d, qs) = pack_q8(block);
                     let sums = q8_k_sums(&qs);
-                    out.push(Q8KBlock { d, qs, sums });
+                    out.push(Q8KBlock {
+                        d,
+                        qs,
+                        sums,
+                        #[cfg(target_arch = "x86_64")]
+                        sums32: std::array::from_fn(|i| sums[2 * i] + sums[2 * i + 1]),
+                    });
                 }
                 Ok(Self::Big(out))
             }
@@ -1397,10 +1406,17 @@ mod tests {
         // Check byte order across both 128-bit halves and every 32-code pack.
         let input = std::array::from_fn::<_, 256, _>(|i| i as f32 - 127.5);
         let inv = 127. / 127.5;
-        assert_eq!(
-            q8_packer::<256, true>()(&input).1,
-            input.map(|x| (x * inv).round_ties_even() as i8)
-        );
+        let QuantizedActivation::Big(blocks) =
+            QuantizedActivation::prepare(ActivationEncoding::GgmlQ8K, &input).unwrap()
+        else {
+            panic!("expected Q8_K activation");
+        };
+        let expected = input.map(|x| (x * inv).round_ties_even() as i8);
+        assert_eq!(blocks[0].qs, expected);
+        #[cfg(target_arch = "x86_64")]
+        for (group, sum) in expected.chunks_exact(32).zip(blocks[0].sums32) {
+            assert_eq!(sum, group.iter().map(|&x| i16::from(x)).sum::<i16>());
+        }
         // The first maximum is in a later vector and a higher lane than the tie.
         let mut tied = [0.; 256];
         tied[119] = -127.;

@@ -299,6 +299,12 @@ the old checkpoint narratives here.
   the wider sweeps were nearly tied there. At 1K p95 rose.
   Keep 128-channel PV. K-block dots took ~75% of sampled cycles
   at 2K; QK and PV together took ~45% at 8K.
+- [CPU Q8_K correction reuse](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q8_k-correction-reuse--21-dec):
+  Pair signed 16-code sums once in existing x86-64 padding.
+  Mean decode time fell in three of four adjacent pairs at each
+  of 1K/2K, with varying load. Sharing keys across four siblings
+  lost at 8K. At 2K, copying recurrent banks and checking state
+  at publication cost ~3.2 ms per token.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -905,14 +911,14 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
 > Close more of the CPU GGML decode gap. Review GGML and vLLM CPU.
-> At 1K/2K most sampled cycles are in vector K-block dots. Inspect
-> the single-input affine K path and compare pairing the Q8_K
-> correction sums once per input instead of once per output row.
-> Keep the exact vector correction and FMA order.
-> Separate serial state copies and validation from dot time and waits.
-> For the growing cost, test sharing keys across sibling QK pairs
-> without changing their reductions. Keep the 128-channel PV strip,
-> all 32 lanes, signed zero padding and absolute sparse positions.
+> Test removing the serial recurrent copy in native GGML token drafts.
+> Can the existing head split read the immutable prior bank and write
+> the rounded decay directly to a disjoint private proposal? Preserve
+> all finite checks, ownership, admission and the exact dot trees.
+> Check snapshot readers, failures and cancellation before publication.
+> Separately inspect Q6_K vector projection costs, especially readout.
+> Keep paired QK, the 128-channel PV strip, all 32 lanes, signed zero
+> padding and absolute sparse positions.
 > Leave V packing off.
 > Use cached Unsloth Qwen3.5 0.8B Q4_K_M and four physical cores.
 > Compare 64 greedy feedback calls after 1,024 / 2,053 / 8,192 raw

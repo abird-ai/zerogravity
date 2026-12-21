@@ -312,13 +312,8 @@ struct AffineMeta8 {
 
 impl<'a> AffineSlab8<'a> {
     fn new(columns: [&'a Q8KBlock; 8]) -> Self {
-        let pairs = std::array::from_fn(|p| {
-            std::array::from_fn(|i| {
-                let sums = &columns[i / 2].sums;
-                let g = p * 4 + (i % 2) * 2;
-                sums[g] + sums[g + 1]
-            })
-        });
+        let pairs =
+            std::array::from_fn(|p| std::array::from_fn(|i| columns[i / 2].sums32[2 * p + i % 2]));
         Self {
             columns,
             meta: AffineMeta8 {
@@ -953,7 +948,7 @@ fn grid<const N: usize, G: Grid<N>>(_: G, row: &[u8], blocks: &[Q8KBlock], tiled
             match G::CORRECTION {
                 Correction::None => {}
                 Correction::PerBlock => {
-                    let sum = i32::from(a.sums[2 * g] + a.sums[2 * g + 1]);
+                    let sum = i32::from(a.sums32[g]);
                     shift += sum * i32::from(group.scales[0]) * i32::from(group.shifts[0]);
                 }
                 Correction::PerLane => {
@@ -1181,9 +1176,9 @@ fn affine_k<'a, const N: usize, const TILED: bool>(
         }
         let m = _mm_cvtepu8_epi16(_mm_cvtsi64_si128(i64::from_le_bytes(w.mins)));
         let correction = |a: &Q8KBlock| {
-            let s = sums(a);
-            let pair = _mm_hadd_epi16(_mm256_castsi256_si128(s), _mm256_extracti128_si256::<1>(s));
-            _mm_madd_epi16(pair, m)
+            // SAFETY: eight consecutive signed sums, no alignment requirement.
+            let pairs = unsafe { _mm_loadu_si128(a.sums32.as_ptr().cast()) };
+            _mm_madd_epi16(pairs, m)
         };
         for j in 0..N {
             let a = inputs[j];

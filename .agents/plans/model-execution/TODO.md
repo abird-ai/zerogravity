@@ -211,12 +211,18 @@ recurrence and device holds remain in force.
   Split private GDN matrices inside the native GGML worker scope.
   At 2K, four adjacent pairs averaged 27.55 → 26.16 ms per call.
   1K split with a higher p95. Keep 128-channel value strips.
-- [ ] **Reduce the CPU feedback gap.** At 1K/2K, separate serial
-  recurrent bank copy and validation from vector K-block dots.
-  Test reusing paired Q8_K sums across output rows without changing
-  GGML vector reductions. At 8K/Long, measure QK key reuse
-  across sibling pairs. Preserve all finite checks, mask lanes,
-  state, provider, cancellation and recovery contracts.
+- [x] [CPU Q8_K correction reuse](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q8_k-correction-reuse--21-dec).
+  Reuse signed sums across output rows in the existing x86-64 pack.
+  Won three of four adjacent 1K and 2K decode pairs per length.
+  Host delay varied. Keep paired QK dots; both alternatives lost at 8K.
+- [ ] **Reduce CPU decode state traffic.** On 0.8B Q4_K_M at 2K,
+  copying private recurrent banks and validating at publication took
+  ~3.2 ms per token. In `host_math.rs`, test whether `recurrent_step`
+  can replace `Arc::make_mut` on shared banks with a decay from the
+  prior into disjoint proposals. Reuse `GdnRecurrentHeads`; keep
+  unique banks in place. Preserve every finite check, root, snapshot,
+  admission, provider and retry contract. Separately inspect Q6_K:
+  17 projections cost almost as much as 134 affine K.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.
