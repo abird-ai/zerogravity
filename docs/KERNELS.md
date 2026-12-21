@@ -418,6 +418,7 @@ layout before attributing a change to arithmetic. Keep losses visible.
 | [CUDA BF16][warploads] · 0.8B, 1,022+3 | 300.55 → 296.53 ms | Time to first token, warp loads |
 | [CPU UD-Q4_K_XL][dispatch-q4] · Qwen4-35B-A3B, 2,083 inputs | 446.1–448.4 → 263.8–264.6 s | Cross-tile expert dispatch, session setup to first readout. Full-request time down about 38% in both orders; feedback slightly slower |
 | [CPU UD-Q4_K_XL][retained-q4] · Qwen4-35B-A3B, 27 inputs through stop | 4.6–12.5% less time | Standalone opt-in readout, exact logits; 12% fewer logical feedback reads, +443 MB reserved, higher physical reads |
+| [CPU Q4_K_M][cpu-q4-feedback] · 0.8B, 1,024 to 16,389 inputs | 10.6–27.5% less prefill time than Haswell-only llama.cpp | Both orders on four cores. Single-token decode lost in both orders at every length; prefill gains do not imply faster generation |
 | [CPU Q8_0][cpu-channel-waves] · 0.8B, 8,192 / 16,389 inputs | 46.38 / 105.23 s, then 42.49 / 105.40 s | One group per worker uses full channels. Long beat Haswell-only by 15.7% and 8.8%; first order overlapped other work. Schedule unchanged at 8K on four workers |
 | [CPU Q8_0][cpu-score-rows] · 0.8B, 8,192 / 16,389 inputs | 40.91 / 117.28 s, then 53.35 / 119.90 s | Reuse score rows across batches. At 16K, QK setup fell 13.93 → 3.39 ms. Split 8K vs Haswell-only, lost Long by 2.2% and 1.9% under varying load |
 | [CPU Q8_0][cpu-waves] · 0.8B, 8,192 / 16,389 inputs | 40.73 / 104.30 s, then 42.73 / 107.36 s | Worker waves and score reuse. Faster than Haswell-only in both orders at these lengths. Load varied; no consistent scaling lead. Packing V stayed off |
@@ -515,6 +516,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-state-passes--18-dec
 [cpu-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads
 [cpu-pack]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q8_0-tiles-and-activation-packing--20-dec
+[cpu-q4-feedback]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q4_k_m-prefill-and-feedback--21-dec
 [cpu-channel-waves]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-value-channel-waves--21-dec
 [cpu-score-rows]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-score-rows--21-dec
 [cpu-waves]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-worker-waves--21-dec

@@ -5,11 +5,11 @@ execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#original-2b-q4_0-at-16k--19-dec)
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
-Earlier [L5 Q4_K_M prefill](#qwen35-cpu-gguf) beat Haswell-only llama.cpp
-at 1K/2K/8K on cached Unsloth Qwen3.5 0.8B. Current Q8_0 prefill
-beat Haswell-only in both orders at 8K and Long, split 1K and 2K.
-At Long the lead was 15.7% / 8.8%. Only the reverse order had no
-overlapping work of our own. No new Q4_K_M comparison with llama.cpp.
+[Q4_K_M](#qwen35-cpu-gguf) on L5, cached Unsloth Qwen3.5 0.8B:
+direct CPU prefill beat Haswell-only llama.cpp in both orders at
+1K, 2K, 8K and Long. Decode was slower on all four prompts. Q8_0
+prefill beat Haswell-only at 8K and Long in both orders, split 1K and 2K.
+Only the reverse Q8_0 order had no overlapping work of our own.
 [Private FP8](#dynamic-fp8-cpu)
 now borrows KV for single-token attention. Full-model 8K parity
 remains open.
@@ -278,6 +278,12 @@ the old checkpoint narratives here.
   in that case only. Long Q8_0 took 105.23 / 105.40 s vs Haswell
   124.86 / 115.53 s. Long split vs prior Rust
   (+1.0% / −2.9% time); user cycles fell in both orders.
+- [Q4_K_M prefill and feedback](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q4_k_m-prefill-and-feedback--21-dec):
+  On four cores, 0.8B Q4_K_M beat Haswell-only llama.cpp in
+  all eight direct prefill comparisons. Long took 83.708 / 76.505 s
+  vs 97.785 / 97.598 s. Above-linear growth split. Decode was
+  slower at every length. At 8K, 64 calls averaged 94.5 / 81.1 ms
+  vs 27.5 / 27.3 ms. All logits matched; Rust recovery was exact.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -865,8 +871,8 @@ Real 0.8B/2B CPU checkpoint and provider rollback checks passed.
 GPU checks were compile-only. No owned qualification worker remains.
 A missed session wake does not mean the run failed: inspect the bounded
 unit and its logs before retrying.
-The earlier divergence was reconciled. The authorized push reached
-`09c3d71d`. Recheck live ancestry; further pushes need approval.
+The authorized push reached `c6177579` on `origin/main`.
+Recheck live ancestry; further pushes need approval.
 On L5 use `nix develop -f dev.nix default`, the warm main `target/` and
 `PYTHONDONTWRITEBYTECODE=1`. Follow AGENTS.md for ordinary check resources;
 leave pre-push hook parallelism unrestricted. Use
@@ -883,14 +889,16 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Recheck cached Unsloth Qwen3.5 0.8B Q4_K_M after the shared
-> CPU attention changes. Earlier 1K/2K/8K wins predate them.
-> Compare direct prefill to Haswell-only llama.cpp in both orders
-> on four physical cores, with no overlapping builds. Use the same
-> 1,024 / 2,053 / 8,192 raw IDs and formatted 16,389-ID Long
-> prompt, 165 s per run. Separate prefill, first decode and audit.
-> Compare absolute and above-linear growth. Use the real gap
-> to choose the next shared improvement; leave V packing off.
+> Optimize shared CPU single-reader GGML value attention. Consult
+> GGML and vLLM CPU first. Test reusing each slab across sibling
+> heads and distributing independent outputs on the existing pool.
+> Keep the vector path’s 32 lanes, causal tails and signed zero
+> padding; don’t substitute the eight-lane prefill tree. Leave V packing off.
+> Use cached Unsloth Qwen3.5 0.8B Q4_K_M and four physical cores.
+> Compare 64 greedy feedback calls after 1,024 / 2,053 / 8,192 raw
+> IDs and the formatted 16,389-ID Long prompt as the 165 s cap permits.
+> Time prefill separately. Check against prior Rust and Haswell-only
+> llama.cpp in both orders without overlapping builds.
 > Check runnable delay and perf throttling. Separate host contention
 > from the change; report mixed or slower orders as well.
 > Keep source bytes, reductions, mask lanes, state, cancellation and

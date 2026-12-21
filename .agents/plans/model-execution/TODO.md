@@ -196,12 +196,18 @@ recurrence and device holds remain in force.
   77.54 → 61.07 ms in the isolated repeat. Q8_0 Long beat
   Haswell-only by 15.7% / 8.8%. Long split vs prior Rust
   (+1.0% / −2.9% time); user cycles fell in both orders.
-- [ ] **Check current Q4_K_M prefill through Long.** Earlier wins
-  through 8K predate shared changes measured mostly on Q8_0.
-  Compare current Rust to Haswell-only on four cores in both orders.
-  Include 1K, 2K, 8K and the same formatted Long request. Check
-  queue delay, exact terminal logits, first decode and Rust recovery.
-  Use the measured gap to choose any further shared optimization.
+- [x] [Q4_K_M prefill and feedback](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q4_k_m-prefill-and-feedback--21-dec).
+  On four cores, 0.8B Q4_K_M beat Haswell-only llama.cpp in
+  all eight direct prefill comparisons. Long took 83.708 / 76.505 s
+  vs 97.785 / 97.598 s. Above-linear growth split. Decode was
+  slower at every length. At 8K, 64 calls averaged 94.5 / 81.1 ms
+  vs 27.5 / 27.3 ms. All logits matched; Rust recovery was exact.
+- [ ] **Share value loads across sibling heads during CPU decode.**
+  Measure the 32-lane vector path separately from eight-lane
+  prefill. Reuse the shared value tile and test independent work
+  across the existing pool. Preserve FP32 reduction order, signed
+  zeros, padding, retained KV and sparse mask positions. Compare
+  actual feedback latency and full logits, state and recovery.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.
