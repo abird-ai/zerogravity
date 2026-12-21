@@ -6,9 +6,11 @@ foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/mod
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 [Q4_K_M](#qwen35-cpu-gguf) on L5, cached Unsloth Qwen3.5 0.8B:
-[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-streaming-paired-qk--21-dec)
-beat Haswell-only llama.cpp in both orders at 1K, 2K, 8K and Long.
-Haswell-only won all eight decode comparisons. Q8_0 prefill beat
+[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-paired-pv-lane-updates--21-dec)
+beat Haswell-only llama.cpp in four of eight orders, down from
+eight in the preceding sweep. Runnable delay varied sharply.
+Paired PV updates reduced operator time. Haswell-only still
+won all eight decode comparisons. Q8_0 prefill beat
 Haswell-only at 8K and Long in both orders, split 1K and 2K.
 Only the reverse Q8_0 order had no overlapping work of our own.
 [Private FP8](#dynamic-fp8-cpu)
@@ -346,7 +348,14 @@ the old checkpoint narratives here.
   KV heads when enough stripes remain. Mean QK time in paired
   trials fell 7.87 → 6.61 ms at 8K and 12.73 → 10.51 at Long.
   The second call always won at 1K/2K. No consistent whole-token
-  win against `b93cf120`; compare again at matched load.
+  win against `b93cf120`. The matched-load 8K prefill recheck
+  below still lost 0.9%, much less than the first sweep.
+- [Paired PV lane updates](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-paired-pv-lane-updates--21-dec):
+  Two rows 32 apart share one accumulator visit. Same 128-channel
+  strips and 32 lanes. PV took 5.48 → 4.94 ms at 8K and 12.68 →
+  12.07 at Long in paired trials. Only Long won both order means.
+  Full decode split at Long. A quieter repeat still lost
+  0.15–0.24 ms per step at 1K–8K; recheck with the next change.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -953,16 +962,15 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
 > Close more of the CPU GGML decode gap. Review GGML and vLLM CPU.
-> Keep paired QK streaming one key at a time. At 8K and Long
-> the QK operator itself got faster. Keep the score checks.
-> Profile dense vector PV on the same live 8K / Long inputs.
-> At width 256 and eight queries there are four 128-channel tasks,
-> each updating 64 KiB of sums. Separate the cost of value reads,
-> lane updates, reduction and the last worker's tail before changing
-> locality. Narrower strips and blocked lanes did not win at 8K.
-> Check first execution separately: replay warms the short inputs.
-> Check full-token costs and CPU, not only retired instructions.
-> Compare on a quieter host window: runnable delay varied sharply.
+> Keep streaming QK, score checks and paired PV updates. Next,
+> isolate the serial dense softmax on the same live 8K / Long
+> decode calls. Separate input/output checks and allocation from
+> max, exp, ordered sum and scaling. Compare scheduling complete
+> heads on the existing workers without splitting a reduction.
+> Keep all exponentials, sums, reciprocals, inverses and probability
+> bits exact. Check padded tails and fallback; do not substitute
+> online softmax. Keep provider, trace and validation boundaries.
+> Measure first executions, whole tokens and CPU at comparable load.
 > Preserve Q8_K sums, distinct minimum reductions, integer lanes,
 > finite checks and independent draft state.
 > Keep paired QK, the 128-channel PV strip, all 32 lanes, signed zero

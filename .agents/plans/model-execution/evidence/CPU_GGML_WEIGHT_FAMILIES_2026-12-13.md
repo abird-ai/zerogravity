@@ -727,6 +727,141 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU paired PV lane updates — 21 Dec
+
+L5 Ryzen 7 5800H, cached Unsloth Qwen3.5 0.8B Q4_K_M.
+[Same four-core protocol](#cpu-single-reader-attention--21-dec).
+A = `fa0699f2`, B = [paired lane updates](../../../../crates/zerogravity-cpu/src/ops/attention.rs),
+H = llama.cpp 1.1.1 Haswell-only. Six dense layers per token,
+eight queries, two KV heads, width 256. Four 128-channel tasks.
+
+**Cost of dense vector PV.** Rotate nine schedules on each live
+input over 64 decode calls. First execution only (42–43 layer
+calls per cell, not necessarily the same layers). Mean wall ms
+per layer × six. Time inside the four tasks is averaged, not
+summed. Finish skew = last task end minus mean task end, relative
+to dispatch. Total includes dispatch and return. Excludes region
+validation. All full schedules matched every output bit.
+
+| IDs | Total A | Start delay | Zero sums | Stream and update | Pad and reduce | Finish skew | Return |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 8,192 | 4.551 | 0.103 | 0.030 | 4.353 | 0.044 | <0.001 | 0.022 |
+| 16,389 | 13.973 | 0.878 | 0.040 | 11.351 | 0.045 | 1.589 | 0.072 |
+
+- Isolate the stream loop: scan the same strips with four vector
+  XOR chains and the same lookahead, **3.29 / 7.95 ms** at 8K /
+  Long. Run full FMA updates with real weights but cycle eight hot
+  rows without hints, **2.40 / 5.21 ms**. These controls overlap
+  costs; neither produces model outputs. Keep the real value reads.
+- Many task timestamps tied at 8K. Including replays, A's finish
+  skew was 0.14 / 1.53 ms. Runnable delay over the instrumented
+  feedback loops was 0.24 / 3.41 thread-seconds. Do not attribute
+  Long's larger tail to unequal work alone.
+
+**Locality.** GGML `llama-graph.cpp` uses transposed V for non-flash
+PV and `vec.cpp` defines the dot tree. vLLM CPU `35e920d`
+`cpu_attn_vec.hpp` reuses value vectors across queries and keeps
+sums in registers, but accumulates successive tokens into one
+sum. Use our existing shared AVX2/FMA update with two value rows
+32 apart. One load and store per accumulator instead of two,
+both FMAs in the original lane order. Align the same 64 KiB of
+sums. Prefetch both streams four pairs ahead inside each 64-row
+span. No V packing, new allocation, wider panel, lane blocking
+or change to absolute sparse positions. Share the single-row tail
+with prompt PV. Same padding, signed zero and final reduction.
+
+First execution as above, 8K / Long: aligning A alone took
+4.46 / 12.98 ms; pairing with separate updates 4.84 / 14.37;
+combined updates 4.32 / 11.78. With two-pair hints instead,
+4.54 / 14.15; without hints, 6.11 / 17.98. Long skew varied;
+check the actual implementation separately below.
+
+**Paired A/B.** Separate build. Alternate which implementation goes
+first every token. Identical live inputs and output bits on all
+1,536 layer calls. Mean ms per token across its six calls; 64
+tokens per arm, 32 first per arm. CPU includes spinning. These
+timers cover the dense task group, not region validation or
+logit generation.
+
+| IDs | Wall A → B | CPU A → B | First only A → B | B faster |
+|---:|---:|---:|---:|---:|
+| 1,024 | 0.875 → 0.677 | 2.596 → 2.081 | 0.971 → 0.837 | 38/64 |
+| 2,053 | 1.620 → 1.224 | 4.330 → 3.303 | 1.810 → 1.461 | 46/64 |
+| 8,192 | 5.477 → 4.941 | 17.544 → 15.846 | 5.975 → 5.331 | 40/64 |
+| 16,389 | 12.678 → 12.069 | 44.174 → 41.308 | 12.775 → 12.165 | 53/64 |
+
+- Through 8K the second arm won on mean wall time in either
+  order. At 8K, 5.98 → 4.55 ms with A first but 4.98 → 5.33
+  with B first. First-only compares different steps. Taking adjacent
+  pairs of steps and counting only first executions, B won
+  28 / 28 / 29 / 21 of 32 pairs respectively. The first-execution
+  mean fell at every layer for all four lengths.
+- At Long, B won both order means (12.775 → 11.972 and
+  12.581 → 12.165) and 309/384 layer calls. Release assembly
+  for eight channels: two value loads, four accumulator reads,
+  eight vector FMAs
+  and four aligned stores. No intermediate sum spills.
+
+**Whole calls.** Uninstrumented A → H → B, then B → H → A per
+length, not all adjacent. No overlapping builds or timings of
+ours. Raw prefixes plus [formatted Long](#16k-cpu-q4_k_m--18-dec).
+Mean over the two orders, 64 greedy feedback calls per order.
+
+| IDs | Prefill s A / B / H | Decode ms A / B / H | Decode CPU ms A / B / H |
+|---:|---:|---:|---:|
+| 1,024 | 2.47 / 4.50 / 3.50 | 23.10 / 31.58 / 20.86 | 82.20 / 85.24 / 83.45 |
+| 2,053 | 5.61 / 6.95 / 7.18 | 26.12 / 29.10 / 22.14 | 89.74 / 91.43 / 88.54 |
+| 8,192 | 27.79 / 34.54 / 35.85 | 35.30 / 39.07 / 28.67 | 122.01 / 126.66 / 114.68 |
+| 16,389 | 77.30 / 88.39 / 110.23 | 59.09 / 58.90 / 43.52 | 182.45 / 183.39 / 174.18 |
+
+- B lost all eight prefill comparisons to A. At 8K, prefill
+  runnable delay across threads went 2.20 → 19.54 and 2.97 →
+  15.27 s. CPU rose 97.29 → 112.15 and 104.66 → 111.71 s.
+  Delay can overlap work. Whole-process retired user instructions,
+  including audits, rose 0.2% for raw and 0.4% for Long. User
+  cycles per task ns ranged 3.17–3.68. No perf throttling reported.
+- Decode lost both orders to A at 1K and 8K. At 1K runnable
+  delay rose 0.05 → 0.93 and 0.16 → 3.49 thread-seconds over
+  64 steps. 2K split: 25.60 → 25.42 and 26.65 → 32.78 ms.
+- Long decode split: 69.23 → 69.77 ms and 48.96 → 48.03 ms.
+  In the quieter reverse order (delay 0.12 → 0.14 s), CPU fell
+  163.73 → 159.13 ms and p95 fell 52.86 → 49.05 ms. CPU rose
+  in the other order, 201.16 → 207.66 ms.
+- B beat H on prefill and prefill + 64 in four of eight orders:
+  neither at 1K, first at 2K, reverse at 8K and both at Long.
+  H won every decode comparison. No whole-call speedup claim.
+
+**Quieter repeat.** Adjacent A → B, user cycles per task ns
+3.42 → 3.41. Mean decode at 1K / 2K / 8K still rose slightly:
+22.52 → 22.76, 23.84 → 23.99 and 33.74 → 33.91 ms. At 8K,
+CPU fell 117.48 → 117.07 ms and delay was 0.098 → 0.099 s.
+Prefill took 26.77 → 27.24 s with CPU 99.23 → 99.88 s and
+delay 1.04 → 2.07 s. The large losses did not repeat. Keep
+the paired kernel for lower PV cost and the quieter Long gain;
+do not dismiss the smaller losses through 8K.
+
+**Earlier 8K prefill loss.** Separate matched optimized rebuilds,
+`b93cf120` → `fa0699f2`, same 8K trajectory. One adjacent pair,
+3.44 user cycles per task ns on both. Prefill still rose, but by
+0.9% (27.33 → 27.57 s), CPU 101.22 → 101.95 s with 1.23 →
+1.09 s of delay. Decode CPU fell 121.70 → 117.41 ms, median wall
+34.90 → 34.81 ms. Mean wall rose 35.13 → 37.72 ms as runnable
+delay rose 0.07 → 0.95 s. Not a clean decode comparison.
+
+**Verification.** Both orders at all four lengths: A, B and H
+matched bitwise on every logit (65 × 248,320) and all 64 greedy
+IDs. All 42 Rust state domains matched at prefill, +1 and +64.
+Cancelled after 128 / 128 / 8,064 / 16,256 IDs. Position, root,
+fingerprint and domain contents unchanged. Restore refused the
+stale proposal. Retry matched through +64.
+
+Isolated strict all-target Clippy on core, CPU and Qwen3.5,
+28 debug attention tests (two ignored), 589 release library
+tests (13 ignored), seven real Qwen cases and
+`scripts/check.sh --phase source` passed. The retained versus
+scalar test covers complete pairs, 1/62/63-row tails and negative
+underflow. No full workspace, serving or GPU qualification.
+
 ## CPU streaming paired QK — 21 Dec
 
 L5, Ryzen 7 5800H, cached Unsloth Qwen3.5 0.8B Q4_K_M,

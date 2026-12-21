@@ -786,19 +786,34 @@ fn values_avx2<const C: usize, const LANES: usize>(
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
 fn accumulate_avx2<const C: usize, const HEADS: usize>(
-    mut sums: [&mut [f32; C]; HEADS],
+    sums: [&mut [f32; C]; HEADS],
     row: &[f32; C],
     probabilities: [f32; HEADS],
 ) {
+    accumulate_rows_avx2(sums, [row], [probabilities]);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+#[inline]
+fn accumulate_rows_avx2<const C: usize, const HEADS: usize, const ROWS: usize>(
+    mut sums: [&mut [f32; C]; HEADS],
+    rows: [&[f32; C]; ROWS],
+    probabilities: [[f32; HEADS]; ROWS],
+) {
     use std::arch::x86_64::*;
-    let weights = probabilities.map(|p| _mm256_set1_ps(p));
-    for (i, x) in row.as_chunks::<8>().0.iter().enumerate() {
+    let weights = probabilities.map(|ps| ps.map(|p| _mm256_set1_ps(p)));
+    for i in 0..C / 8 {
         // SAFETY: each tile and each accumulator has C contiguous words.
         unsafe {
-            let x = _mm256_loadu_ps(x.as_ptr());
-            for (sum, weight) in sums.iter_mut().zip(weights) {
+            let values = rows.map(|x| _mm256_loadu_ps(x.as_ptr().add(i * 8)));
+            for (h, sum) in sums.iter_mut().enumerate() {
                 let dst = sum.as_mut_ptr().add(i * 8);
-                _mm256_storeu_ps(dst, _mm256_fmadd_ps(x, weight, _mm256_loadu_ps(dst)));
+                let mut acc = _mm256_loadu_ps(dst);
+                for (x, w) in values.into_iter().zip(weights) {
+                    acc = _mm256_fmadd_ps(x, w[h], acc);
+                }
+                _mm256_storeu_ps(dst, acc);
             }
         }
     }
@@ -883,13 +898,29 @@ fn vector_tile<const C: usize>(
     weights: [&[f32]; 4],
     start: usize,
 ) -> [[f32; C]; 4] {
-    let mut next = r.values.iter().skip(4);
-    value_tile::<C, 32, 4>(r, None, weights, start, |s, x, w| {
-        if let Some(row) = next.next() {
-            prefetch_row::<C>(row.as_ref(), start);
+    // Two successive visits to each lane share one accumulator load and store.
+    // Independent lanes may interleave; each lane keeps its original FMA order.
+    const LANES: usize = 32;
+    let mut storage = Aligned([[[0.; C]; LANES]; 4]);
+    let sums = &mut storage.0;
+    let (pairs, tail) = r.values.as_chunks::<{ 2 * LANES }>();
+    for (i, rows) in pairs.iter().enumerate() {
+        let weights = weights.map(|h| &h.as_chunks::<{ 2 * LANES }>().0[i]);
+        for lane in 0..LANES {
+            let tokens = [lane, lane + LANES];
+            let values = tokens.map(|p| rows[p].as_ref()[start..].first_chunk::<C>().unwrap());
+            if lane + 4 < LANES {
+                prefetch_row::<C>(rows[lane + 4].as_ref(), start);
+                prefetch_row::<C>(rows[lane + LANES + 4].as_ref(), start);
+            }
+            accumulate_rows_avx2(
+                sums.each_mut().map(|h| &mut h[lane]),
+                values,
+                tokens.map(|p| weights.map(|h| h[p])),
+            );
         }
-        accumulate_avx2(s, x, w);
-    })
+    }
+    finish_dense_tile(r, weights, start, tail.len(), sums)
 }
 
 // Four adjacent queries, four siblings each. The 128 KiB of accumulators
@@ -1086,11 +1117,24 @@ fn dense_tile<const HEADS: usize, const C: usize>(
             }
         }
     }
-    for (j, slab) in tail.iter().enumerate() {
-        let p = common - tail.len() + j;
-        let row = slab.as_ref()[start..].first_chunk::<C>().unwrap();
+    finish_dense_tile(r, probabilities, start, tail.len(), sums)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+#[inline]
+fn finish_dense_tile<const C: usize, const LANES: usize, const HEADS: usize>(
+    r: AttentionValueRegion<'_, impl AsRef<[f32]>>,
+    probabilities: [&[f32]; HEADS],
+    start: usize,
+    tail: usize,
+    sums: &mut [[[f32; C]; LANES]; HEADS],
+) -> [[f32; C]; HEADS] {
+    let common = probabilities[0].len();
+    for p in common - tail..common {
+        let row = r.values[p].as_ref()[start..].first_chunk::<C>().unwrap();
         accumulate_avx2(
-            sums.each_mut().map(|h| &mut h[p % 8]),
+            sums.each_mut().map(|h| &mut h[p % LANES]),
             row,
             probabilities.map(|h| h[p]),
         );

@@ -101,10 +101,14 @@ and prefetches four keys ahead on the AVX2/FMA single-reader path
 query with this geometry and an even KV tile can share each stripe
 across two adjacent KV heads when there are at least two key stripes
 per worker. The dot tree and separate score scaling do not change.
-Each four-sibling [value task][cpu-affine-scales] prefetches its
-strip four rows ahead. Other shapes and sparse masks keep their
-existing value paths. Native Qwen3.5 GGML token drafts enter the existing
-CPU pool once for the dependent operators. In a multi-worker
+Each four-sibling [value task][cpu-pv-pairs] visits rows 32 apart
+in pairs. Each lane keeps a sum in a register for both FMAs, then
+stores it once. Both streams prefetch four pairs ahead within the
+64-row span. The shorter tail uses single updates. No V transpose
+or change to sparse mask positions.
+
+Native Qwen3.5 GGML token drafts enter the existing CPU pool once
+for the dependent operators. In a multi-worker
 pool, [untraced recurrence][cpu-decode-heads] splits independent
 value heads across workers. When snapshots or the committed root
 share the prior bank, workers [write the rounded decay][cpu-private-gdn]
@@ -574,6 +578,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-private-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-recurrent-proposals--21-dec
 [cpu-decode-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-decode-head-scheduling--21-dec
 [cpu-single-reader]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-single-reader-attention--21-dec
+[cpu-pv-pairs]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-paired-pv-lane-updates--21-dec
 [cpu-stream-qk]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-streaming-paired-qk--21-dec
 [cpu-q4-feedback]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q4_k_m-prefill-and-feedback--21-dec
 [cpu-channel-waves]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-value-channel-waves--21-dec

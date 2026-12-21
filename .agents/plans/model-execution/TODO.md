@@ -250,12 +250,17 @@ recurrence and device holds remain in force.
   Finish sibling pairs per key and share adjacent KV heads when
   stripes suffice. QK won 125/128 paired tokens at 8K and Long.
   Dots and scores stayed exact. Keep separate score storage.
-- [ ] **Close the direct CPU decode gap.** At 8K / Long, isolate
-  shared PV reads, 32-lane updates, reduction and worker tails
-  on the same live inputs. Keep 128-channel strips, masks, signed
-  zero padding, admission and trace outputs. Compare whole tokens.
-  Recheck higher 8K prefill CPU and mixed short decode at
-  comparable clocks and runnable delay.
+- [x] [CPU paired PV lane updates](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-paired-pv-lane-updates--21-dec).
+  Value reads and lane updates dominate; reduction took <0.05 ms
+  per token at 8K / Long. Two updates per accumulator visit cut
+  mean paired PV time 9.8% / 4.8%. Only Long won both orders.
+  In a quieter repeat, full decode still cost 0.15–0.24 ms more
+  at 1K–8K. Track these small losses separately from contention.
+- [ ] **Close the direct CPU decode gap.** Profile dense single-reader
+  softmax on the same live inputs. Compare whole-head parallelism
+  with the existing ordered rows, including allocation and validation.
+  Keep the padded eight-lane tree, FP64 sums, two-round normalization,
+  finite checks, exact intermediates and absolute sparse positions.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.
