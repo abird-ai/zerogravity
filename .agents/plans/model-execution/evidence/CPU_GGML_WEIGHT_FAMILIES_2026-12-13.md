@@ -727,6 +727,136 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU serial finite checks — 22 Dec
+
+L5, cached Unsloth Qwen3.5 0.8B Q4_K_M,
+[four physical cores, FP32 KV](#cpu-single-reader-attention--21-dec).
+A = `0bf48290`. H = Haswell-only llama.cpp 1.1.1.
+
+**Recheck the [prefill losses](#cpu-exclusive-kv-append--22-dec).**
+Instrument one Rust binary. C uses the `d0304580` byte walk and
+cloned draft, T counts uniform rows and transfers KV lists.
+Both use A's math and publication. Run every raw chunk both ways
+in independent sessions. First visits C T T C T C C T; invert
+in a second run. Compare final logits, root counts and all
+domains. At Long, replay 32 full chunks in the second half
+from snapshots, 16 per order. Check every replay's state;
+snapshot, restore and comparisons outside timing.
+
+Paired median T − C, ms per chunk. Outside = admission, draft
+setup and publication including validation/drop. Math includes
+worker handoff and any readout. CPU = process time. Last column
+restricts to ≤5 ms absolute difference in summed runnable delay.
+
+| IDs | Outside | Math | Full | CPU | Full wins | Wins at ≤5 ms delay difference |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 | −0.099 | −4.092 | −4.320 | −2.952 | 11/16 | 5/7 |
+| 2,053 | −0.251 | +0.522 | +0.245 | +0.661 | 14/34 | 11/25 |
+| 8,192 | −0.975 | +0.054 | −0.799 | −0.658 | 86/128 | 57/76 |
+| 16,389 subset | −3.677 | −1.425 | −5.363 | −4.080 | 21/32 | 9/12 |
+
+- T won outside time on 207/210 pairs. Full 8K medians fell
+  0.799 / 0.788 ms when T ran second / first. At 2K total
+  time rose 14 / 5 ms on ~5 s. No consistent math win.
+- Across the 32 Long pairs T saved 309 ms. At offset 16,128
+  alone, C had 1.192 vs T 0.002 thread-s of runnable delay.
+  Excluding that pair leaves 25 ms saved, **81 ms more** for
+  math. Don't infer a 16K throughput gain from these replays.
+
+**Serial state scans.** GGML `ops.cpp` assigns gated-delta work
+by sequence × value head, as does vLLM CPU `35e920d`
+`sgl-kernels/fla.cpp`. Neither replaces the ordered
+[prior and publication checks](#cpu-recurrent-validation--21-dec).
+Keep every boundary and the first failing layer.
+
+On each live feedback draft scan the 18 convolution and recurrent
+pairs before normal publication validation. Rotate the order
+0, 1, 3, 2 modulo four each step: A's floating-point fold, portable
+exponent mask, AVX2 mask, AVX2 unsigned max. First-visit means
+in ms for distinct steps (32 per method at 1K–8K, 16 at Long).
+Last columns compare max with A on the same drafts, all visits.
+
+| IDs | A | Mask | AVX2 mask | AVX2 max | Median Δ ms | Wins |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 | 0.973 | 0.919 | 0.903 | 0.785 | −0.217 | 128/128 |
+| 2,053 | 0.974 | 0.925 | 0.892 | 0.774 | −0.224 | 128/128 |
+| 8,192 | 0.958 | 0.913 | 0.891 | 0.778 | −0.215 | 128/128 |
+| 16,389 | 0.972 | 0.917 | 0.892 | 0.793 | −0.217 | 63/64 |
+
+- Max also beat the portable mask 434/448 and AVX2 mask 429/448.
+  First visits averaged 0.969 → 0.781 ms vs A. These are scan
+  times, not estimates of full-call improvement.
+- B = [shared finite check](../../../../crates/zerogravity-core/src/numerics.rs).
+  Use the portable mask, or AVX2 max for ≥4 KiB on x86-64
+  to amortize dispatch. Shift out the sign; all nonfinite
+  encodings compare at or above shifted infinity. Release
+  `validate_state` switched from XMM `cmpneqps` + `cmpordps`
+  to `pand` + `pcmpeqd` or a guarded call with four YMM
+  `vpaddd` + `vpmaxud` accumulators. No manual tail reads.
+
+**Release.** A → H → B, then B → H → A per prompt. First
+A and H before the diagnostic and B builds. Fresh sessions; no
+overlapping timings or builds of ours. Include publication,
+exclude token choice and output capture. CPU ms per call;
+delay = summed runnable thread-seconds over 64 steps.
+
+Bracket the reverse raw A with O: the uninstrumented Qwen
+sources from `d0304580` built separately with A's Cargo
+dependencies and the same driver. The extra slab byte helper in
+core is unused by O. This checks the prior implementation, not
+a rebuild of the entire historical tree.
+
+| IDs | Order | Prefill s A / B / H | Decode ms A / B / H | CPU ms A / B | Delay A / B |
+|---:|---|---:|---:|---:|---:|
+| 1,024 | Forward | 2.35 / 2.32 / 3.01 | 22.08 / 21.69 / 20.13 | 79.56 / 79.04 | 0.06 / 0.08 |
+| 1,024 | Reverse | 2.49 / 2.47 / 3.14 | 22.01 / 22.50 / 19.91 | 79.04 / 79.73 | 0.08 / 0.26 |
+| 2,053 | Forward | 4.89 / 4.81 / 6.50 | 23.66 / 23.56 / 20.98 | 84.98 / 85.93 | 0.07 / 0.08 |
+| 2,053 | Reverse | 5.19 / 5.08 / 6.64 | 24.37 / 22.82 / 21.08 | 80.75 / 83.69 | 0.59 / 0.05 |
+| 8,192 | Forward | 25.49 / 25.64 / 33.19 | 30.83 / 30.86 / 27.62 | 112.78 / 114.20 | 0.06 / 0.05 |
+| 8,192 | Reverse | 27.35 / 26.44 / 34.62 | 31.26 / 30.52 / 27.22 | 113.78 / 113.29 | 0.10 / 0.03 |
+| 16,389 | Forward | 71.46 / 70.61 / 91.68 | 41.21 / 41.35 / 36.82 | 151.99 / 153.03 | 0.06 / 0.05 |
+| 16,389 | Reverse | 73.55 / 71.51 / 91.95 | 42.30 / 41.94 / 36.71 | 154.22 / 154.44 | 0.11 / 0.12 |
+
+- O / A / O prefill seconds: 2.507 / 2.491 / 2.481 at 1K,
+  5.063 / 5.188 / 5.011 at 2K, 26.907 / 27.353 / 26.562 at 8K.
+  A also used more prefill CPU at 2K and 8K. At 8K A decoded
+  faster (33.21 / 31.26 / 33.06 ms) but lost prefill + 64.
+  The separate-build losses are real; matched chunks did not
+  reproduce a penalty of that size from moving the lists.
+  Both B runs beat both O runs on 8K prefill; 2K split.
+  Keep one append policy. The remaining difference is unexplained.
+- B beat A on prefill 7/8 and prefill + 64 calls 6/8. Forward
+  8K lost both; reverse 1K lost the combined comparison by 9 ms.
+  First decode improved in all eight comparisons but mean decode
+  won only five. CPU per call rose in six. Only 2K won both
+  means, with far less runnable delay in reverse.
+- At 8K p95 rose 32.34 → 34.67 ms then fell 34.32 → 32.81.
+  Long prefill won both with **more** runnable delay
+  (2.35 → 2.61 and 3.38 → 4.22 thread-s). Whole-process
+  instructions including audits fell 3.5% raw and 2.9% Long.
+  User cycles/task-clock ns 3.41–3.59 for A/B. No perf
+  throttling reported. No uniform decode gain.
+- B beat H on prefill and prefill + 64 every time. H won
+  every decode comparison. Long averaged 41.64 vs 36.77 ms.
+  Direct CPU only, not serving.
+
+**Parity.** Both release orders including H, the O runs and
+diagnostics matched A bit for bit: 65 × 248,320 FP32 logits
+and 64 greedy IDs. Rust matched all 42 domains after prefill,
++1 and +64. We cancelled B during the chunk following 128 /
+128 / 8,064 / 16,256 IDs respectively. Position, root,
+fingerprint and domain bits stayed intact. After restore,
+commit rejected the stale draft. Retry through +64 matched A.
+Recovery ran alongside checks, not for timing.
+
+**Private-network checks.** Core, CPU and Qwen3.5: strict
+all-target Clippy, 43 focused debug tests and 595 release
+library tests passed (14 ignored). Both ignored Qwen tests
+passed separately on the original 0.8B and 2B: root rollback
+and portable checkpoint import. Seven real-model tests and
+`scripts/check.sh --phase source` passed. No full workspace
+gate, GPU or serving qualification.
+
 ## CPU exclusive KV append — 22 Dec
 
 L5, cached Unsloth Qwen3.5 0.8B Q4_K_M.

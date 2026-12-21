@@ -131,6 +131,13 @@ prefix to the session. Snapshots and independently returned drafts
 still own separate lists. `KvSlabs::logical_bytes` counts even shared
 rows without scanning history.
 
+[Serial finite checks][cpu-finite] scan the whole FP32 slice.
+The portable fold rejects all-ones exponents. On x86-64 with
+AVX2, slices of at least 4 KiB use the unsigned maximum after
+shifting out each sign bit. Both paths reject infinities and
+NaNs without floating-point comparisons. The prior-state and
+publication checks remain separate.
+
 [Parallel validation][cpu-state-checks] remains opt-in. The shared
 GDN proposal can check banks ≥256 KiB in 128 KiB chunks before
 allocation. `runtime::check_rows` returns the earliest input error
@@ -613,6 +620,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-narrow-k]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-packed-sibling-rows--22-dec
 [cpu-mid-k]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-mid-width-k-rows--22-dec
 [cpu-append]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-exclusive-kv-append--22-dec
+[cpu-finite]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-serial-finite-checks--22-dec
 [cpu-siblings]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-sibling-gemv--21-dec
 [cpu-state-checks]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-validation--21-dec
 [cpu-private-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-recurrent-proposals--21-dec

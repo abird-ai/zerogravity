@@ -6,13 +6,14 @@ foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/mod
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 [Q4_K_M](#qwen35-cpu-gguf) on L5, cached Unsloth Qwen3.5 0.8B:
-[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-exclusive-kv-append--22-dec)
+[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-serial-finite-checks--22-dec)
 beat Haswell-only llama.cpp in both orders at all four lengths.
 Haswell-only won every decode comparison. Sibling GEMVs share
 packs and workers. Mid-width K rows use two-row lookahead.
-Exclusive appends reuse KV lists. Against prior Rust, decode
-means split at every length; prefill lost seven of eight.
-Keep recurrent checks serial.
+Exclusive appends reuse KV lists. Serial finite checks now use
+integer operations. Against prior Rust prefill won seven of
+eight comparisons. Mean decode improved in both orders only at
+2K, with more CPU per call.
 Q8_0 prefill beat Haswell-only at 8K and Long in both orders,
 split 1K and 2K.
 Only the reverse Q8_0 order had no overlapping work of our own.
@@ -400,7 +401,16 @@ the old checkpoint narratives here.
   drafts and snapshots keep separate lists. Alternating at Long,
   setup + publication fell 6.48 → 1.06 ms. Full decode calls
   won 32/32 adjacent pairs but prefill chunks only 30/64.
-  Recheck the prefill losses before choosing a separate policy.
+  On identical chunks reuse won 86/128 at 8K and 21/32 Long
+  replays. The larger separate-build prefill losses at 2K and
+  8K vs the old clone path remain unexplained. Keep one policy.
+- [Serial finite checks](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-serial-finite-checks--22-dec):
+  The portable exponent mask beat the old fold on 396/448
+  drafts. The AVX2 unsigned max won 447/448. First-visit
+  means fell 0.969 → 0.781 ms. Keep both state checks.
+  First decode improved in all eight comparisons but CPU
+  per call rose in six. Long decode still trails Haswell-only
+  (41.64 vs 36.77 ms).
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -1007,14 +1017,15 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
 > Close more of the CPU GGML decode gap. Review GGML and vLLM CPU.
-> Recheck the prefill losses vs `d0304580` under comparable
-> load. Separate setup and publication from the math on
-> matching chunks; don't infer a cause from runnable delay.
-> Measure serial finite checks on real feedback after KV reuse.
-> Inspect the shared `all_finite_f32` fold and generated code.
-> Try a portable exponent mask first; consider a bounded AVX2
-> path only if warranted. Check exact tails, signed zeros,
-> subnormals, infinities and NaNs. Keep every validation boundary.
+> Profile private GDN proposals on real feedback. In the current
+> x86-64 release probe the already-decayed 128-wide path calls
+> a dynamic-width closure per column. Measure keeping that width
+> visible through the K dot and update. Compare initializing
+> the proposal during the rounded decay/K dot without a serial
+> clear. Separate arithmetic from validation, allocation and waits.
+> Keep the full prior check before allocation, ordered four-register
+> dots, empty-tail +0, rank-one FMA, output and state checks.
+> Check unique and shared banks. Leave provider and trace paths alone.
 > Preserve exclusive append rollback, overflow refusal, the
 > 1 GiB bound, snapshots, independent proposals and retained
 > reader identity.

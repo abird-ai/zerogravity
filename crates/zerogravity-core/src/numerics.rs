@@ -4,11 +4,29 @@ pub use crate::accelerator::program::StandaloneExpProfile;
 use crate::encoding::{QuantScheme, ScalarDType, StoredTensorEncoding};
 use crate::{Error, Result};
 
-/// Full finite check for dense FP32 slices. No short circuit inside a
-/// slice: the bitwise fold lets the compiler vectorize long state scans.
+/// Full finite check for dense FP32 slices. Neither fold short-circuits.
 #[inline]
 pub fn all_finite_f32(values: &[f32]) -> bool {
-    values.iter().fold(true, |ok, x| ok & x.is_finite())
+    const EXPONENT: u32 = f32::INFINITY.to_bits();
+
+    // Amortize dispatch and the horizontal reduction over at least 4 KiB.
+    #[cfg(target_arch = "x86_64")]
+    if values.len() >= 1024 && std::is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 checked above.
+        return unsafe { all_finite_avx2(values) };
+    }
+    values
+        .iter()
+        .fold(true, |ok, x| ok & (x.to_bits() & EXPONENT != EXPONENT))
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn all_finite_avx2(values: &[f32]) -> bool {
+    // Shift out the sign. In unsigned order both infinities and every
+    // NaN then sort above all finite values. AVX2 has a packed u32 max.
+    let largest = values.iter().map(|x| x.to_bits() << 1).fold(0, u32::max);
+    largest < (f32::INFINITY.to_bits() << 1)
 }
 
 /// This thread has masked exceptions, nearest-even rounding and gradual underflow.
@@ -312,6 +330,37 @@ pub fn greedy_finite(logits: &[f32]) -> Result<(u32, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finite_scan_covers_signed_extremes_and_unaligned_tails() {
+        assert!(all_finite_f32(&[]));
+        let mut values = [
+            0.0,
+            -0.0,
+            f32::MAX,
+            f32::MIN,
+            f32::from_bits(1),
+            -f32::from_bits(1),
+        ]
+        .repeat(176);
+        for len in [33, 1024, values.len() - 1] {
+            let row = &mut values[1..=len];
+            assert!(all_finite_f32(row));
+            for i in [0, len / 2, len - 1] {
+                let saved = row[i];
+                for bad in [
+                    f32::INFINITY,
+                    f32::NEG_INFINITY,
+                    f32::NAN,
+                    f32::from_bits(0xff80_0001),
+                ] {
+                    row[i] = bad;
+                    assert!(!all_finite_f32(row));
+                }
+                row[i] = saved;
+            }
+        }
+    }
 
     #[test]
     fn finite_greedy_preserves_first_numeric_tie_and_source_bits() {

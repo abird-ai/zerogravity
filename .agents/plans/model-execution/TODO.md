@@ -299,13 +299,21 @@ recurrence and device holds remain in force.
   appends. In one alternating Long run, setup + publication fell
   6.48 → 1.06 ms. Full calls won all 32 adjacent pairs. Separate
   release decode orders split at every length.
-- [ ] **Resolve prefill losses and measure serial finite checks.**
-  Prefill lost 7/8 release comparisons with `d0304580`. Setup and
-  release got cheaper in 63/64 adjacent pairs but full chunks
-  won only 30/64. Compare matching chunks at similar load before
-  changing prefill policy. For decode, measure the shared FP32
-  scan on live state. Preserve boundaries, tails, nonfinite
-  rejection, layer error order and rollback.
+- [x] [CPU serial finite checks](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-serial-finite-checks--22-dec).
+  On identical prefill chunks KV reuse won 86/128 at 8K and
+  21/32 Long replays. At 2K total time rose 5–14 ms. Keep one
+  append path. The shared finite scan uses an exponent mask
+  or AVX2 unsigned max for ≥4 KiB. Max won 447/448 paired
+  draft scans. All validation boundaries stay in place.
+  Prefill won 7/8 vs `0bf48290`, decode means 5/8 with higher
+  CPU in six. The separate 2K/8K prefill losses of `0bf48290`
+  vs the old clone path remain unexplained.
+- [ ] **Measure private GDN proposal traffic.** The 128-wide
+  already-decayed AVX2 path still calls a variable-width closure
+  per column. Compare a fixed-width loop and initializing private
+  columns during the K dot without the [earlier serial clear](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-recurrent-proposals--21-dec).
+  Preserve the prior read check before allocation, decay rounding,
+  dot trees and completed matrix validation.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.
