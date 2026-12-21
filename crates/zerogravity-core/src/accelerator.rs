@@ -355,6 +355,13 @@ impl KvSlabs {
         self.first().map(|row| row.len())
     }
 
+    /// Logical payload, including shared rows. Uniform width is checked on entry.
+    pub fn logical_bytes(&self) -> usize {
+        self.len()
+            .saturating_mul(self.width().unwrap_or(0))
+            .saturating_mul(size_of::<f32>())
+    }
+
     fn validate_row(row: &[f32], width: usize) -> Result<()> {
         if width == 0 || row.len() != width || !all_finite_f32(row) {
             return Err(Error::Malformed("invalid immutable KV slab".into()));
@@ -1066,11 +1073,13 @@ mod tests {
     #[test]
     fn retained_attention_reuses_only_its_own_validated_slabs() {
         let mut values = KvSlabs::default();
+        assert_eq!(values.logical_bytes(), 0);
         values.append(&[0.5, -0.0]).unwrap();
         assert!(values.append(&[1.0, f32::NAN]).is_err());
         assert!(values.append(&[1.0]).is_err());
         assert!(KvSlabs::try_from_rows(vec![Arc::from([f32::INFINITY])]).is_err());
         values.append(&[1.0, 2.0]).unwrap();
+        assert_eq!(values.logical_bytes(), 16);
         let r = AttentionValueRegion {
             source_identity: SourceIdentity::unbound(),
             operation: "pv",

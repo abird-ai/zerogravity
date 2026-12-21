@@ -727,6 +727,138 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU exclusive KV append — 22 Dec
+
+L5, cached Unsloth Qwen3.5 0.8B Q4_K_M.
+[Four physical cores, FP32 KV](#cpu-single-reader-attention--21-dec).
+A = `d0304580`; H = Haswell-only llama.cpp 1.1.1.
+
+**State costs.** Instrument A's full `forward` on the four live
+prompts. Mean wall ms per call, 64 greedy steps, no replays.
+Clone includes KV and recurrent handle copies. Handoff combines
+entry and return. Publish includes validation, root replacement
+and release of the previous payload. Outside = total less
+`forward_token`, including the logits finite check.
+
+| IDs | Admit | Clone | Of which KV | Handoff | Validate state | Replace/drop | Publish | Outside |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 | 0.014 | 0.143 | 0.077 | 0.046 | 1.054 | 0.140 | 1.202 | 1.467 |
+| 2,053 | 0.023 | 0.215 | 0.148 | 0.044 | 1.061 | 0.251 | 1.320 | 1.663 |
+| 8,192 | 0.101 | 1.381 | 1.311 | 0.054 | 1.135 | 1.254 | 2.397 | 4.009 |
+| 16,389 | 0.290 | 3.943 | 3.868 | 0.085 | 1.489 | 3.378 | 4.876 | 9.282 |
+
+- At Long, the first call spent 4.26 ms copying KV handles
+  and 5.76 ms replacing the old root. Medians: 3.59 and 3.37.
+  Recurrent handle copies averaged 0.027–0.032 ms across lengths.
+  Timers add overhead. Long saw 2.145 runnable thread-seconds
+  in the decode loop and averaged 74.21 ms vs 49.90 uninstrumented.
+  Do not subtract the measured components from release latency.
+- llama.cpp `llama-kv-cache.cpp` prepares slots with a recovery
+  stack for the affected cells. vLLM `35e920d` counts blocks
+  before allocation; CPU attention uses slot mappings and
+  block tables. Neither requires Rust to change the row layout
+  or replace independent proposals with a mutable shared cache.
+
+**B.** Six full attention layers hold 196,668 immutable K/V
+row handles at 16,389 IDs. Stop visiting each handle to count
+bytes, clone the draft and release the old list on every step.
+
+- [Uniform slabs](../../../../crates/zerogravity-core/src/accelerator.rs)
+  charge logical rows × validated width, even for shared rows.
+  Saturating byte counts cannot wrap under the 1 GiB admission
+  limit. Growth and context checks still precede preparation.
+- [Exclusive append](../../../../crates/zerogravity-model-qwen35/src/lib.rs)
+  lends the lists to one private draft for immediate forward
+  or transactional prefill. Only append; truncate both suffixes
+  to the original position on error, cancellation or unwind.
+  Keep recurrent copy-on-write and the imported lease. Validate
+  before swapping and committing through the session authority.
+  Snapshots, traces returning drafts and `next_logits` still
+  own separate lists. No arithmetic or provider change.
+
+**Release.** Per prompt, A → H → B then B → H → A. First
+A and H before instrumentation and B's build. Fresh sessions;
+no overlapping builds or timings of ours. Mean wall and process
+CPU ms per full feedback call, including publication. Delay =
+summed runnable thread-seconds over the 64-step loop. Greedy
+selection, snapshots and output capture outside timed calls.
+
+| IDs | Order | Prefill s A / B / H | Decode ms A / B / H | CPU ms A / B | Delay A / B |
+|---:|---|---:|---:|---:|---:|
+| 1,024 | Forward | 2.43 / 2.63 / 3.15 | 22.59 / 22.38 / 21.12 | 80.84 / 80.07 | 0.03 / 0.10 |
+| 1,024 | Reverse | 2.48 / 2.60 / 3.18 | 22.54 / 24.28 / 20.41 | 80.83 / 85.38 | 0.05 / 0.20 |
+| 2,053 | Forward | 5.06 / 5.20 / 6.89 | 25.52 / 23.44 / 22.43 | 83.76 / 84.75 | 0.59 / 0.05 |
+| 2,053 | Reverse | 5.17 / 5.68 / 6.78 | 24.24 / 25.65 / 20.99 | 86.17 / 90.23 | 0.05 / 0.13 |
+| 8,192 | Forward | 27.18 / 28.43 / 37.24 | 38.31 / 39.77 / 31.54 | 124.20 / 134.61 | 0.72 / 0.77 |
+| 8,192 | Reverse | 27.41 / 28.34 / 34.72 | 33.01 / 31.57 / 28.59 | 116.98 / 115.24 | 0.05 / 0.08 |
+| 16,389 | Forward | 70.19 / 79.06 / 90.57 | 49.90 / 45.81 / 37.39 | 161.73 / 160.76 | 0.67 / 0.53 |
+| 16,389 | Reverse | 74.75 / 74.33 / 95.21 | 47.18 / 49.05 / 37.43 | 160.61 / 180.35 | 0.08 / 0.12 |
+
+- Decode means split at **every** length. Long first tokens
+  improved 52.78 → 43.50 / 47.99 → 40.73 ms. In reverse B
+  went from 42.2–42.3 ms per call in the first two eight-step
+  blocks to 53.7–54.8 in blocks 4–6 (199–203 CPU ms), then
+  44.2 in the last block. Little runnable delay in that order.
+  At 8K p95 improved both ways but mean CPU across orders rose
+  3.6%. At 2K CPU rose both times.
+- B lost prefill and prefill + 64 calls to A **seven of eight**
+  times. Prefill also used more CPU and had more runnable delay
+  on all seven losses. At Long, delay rose 2.85 → 7.08 thread-s
+  then fell 4.80 → 4.46. No perf throttling reported. Whole
+  process user cycles/task-clock ns: A 3.39–3.66, B 3.37–3.48.
+  Neither delay nor these counters isolate the cause.
+- B beat H on prefill and prefill + 64 calls all eight times.
+  H won every decode comparison. Long means B 47.43 vs H
+  37.41 ms. Direct CPU only; no serving speed claim.
+
+**Within one Long run.** Instrument B. C clones the lists;
+T transfers them. Both count uniform rows and run identical
+math. Compare adjacent inputs, not replays of the same input.
+
+- Prefill: repeat C T T C T C C T, balancing mean position and
+  slot in each 512-ID batch across the 128 full 128-ID chunks.
+  Both use the same publication guard. Include the last five
+  IDs in parity, not timing pairs.
+- Decode: repeat C T T C on 64 greedy steps. C uses public
+  commit, T uses private publication. Setup includes admission
+  for decode only. Run includes worker entry/return and logits
+  checks. Publish includes validation and old-root release.
+
+| Mean ms, C → T | Setup | Run | Publish | Complete | Paired median Δ | T wins |
+|---|---:|---:|---:|---:|---:|---:|
+| Prefill chunk | 1.409 → 0.003 | 603.52 → 612.05 | 2.486 → 1.218 | 607.41 → 613.27 | +1.47 | 30/64 |
+| Feedback call | 2.827 → 0.005 | 43.43 → 41.78 | 3.654 → 1.052 | 49.92 → 42.84 | −6.71 | 32/32 |
+
+- Feedback setup + publication fell 6.48 → 1.06 ms, winning
+  all pairs. Whole-call median deltas −6.76 ms when T ran
+  first, −6.61 when second. CPU 164.13 → 157.24 ms, 30/32
+  wins. Keep exclusive reuse for this measured reduction;
+  don't apply that delta to uninstrumented release timings.
+- Prefill setup + publication fell 3.89 → 1.22 ms (63/64),
+  but run time rose more. Including both, T won only 6/16
+  balanced eight-chunk blocks. Summed runnable delay 5.92
+  thread-s for the prefill. **Prefill loss unresolved.** Check
+  matching chunks at comparable load before attributing the
+  difference or selecting a separate prefill policy.
+
+**Parity.** All four lengths, both orders and diagnostics:
+every FP32 logit bit (65 × 248,320) and all 64 choices matched
+A, including H. Rust matched all 42 state domains after prefill,
++1 and +64. Cancel B during the slice after 128 / 128 / 8,064 /
+16,256 IDs. Root, position, fingerprint and domain bits intact;
+after restore, stale draft refused. Retry and feedback exact.
+Cancellation ran alongside qualification, not for timing.
+
+**Private-network checks.** Strict all-target Clippy and 594
+release library tests passed across core, CPU and Qwen3.5
+(14 ignored). Ran both ignored Qwen tests separately: original
+0.8B/2B partial append rollback, late cancellation, root and
+snapshot authority, portable checkpoint import. Seven real-model
+tests passed, including chunk equivalence, traces, replay,
+recurrent proposal rejection and provider failures.
+`scripts/check.sh --phase source` passed. Not the full gate;
+no GPU run.
+
 ## CPU mid-width K rows — 22 Dec
 
 L5, cached Unsloth Qwen3.5 0.8B Q4_K_M.

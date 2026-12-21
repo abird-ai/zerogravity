@@ -292,12 +292,20 @@ recurrence and device holds remain in force.
   With just the selected change, projections won 133/192 pairs
   at 1K–8K. Full decode split there; 8K used more CPU in both
   orders. Long improved in both with less runnable delay.
-- [ ] **Profile CPU state costs per decode.** At 16K the validated
-  draft spent 4.23–4.74 ms outside the worker forward, excluding
-  publication and old-root release. Separate admission, KV handle
-  and recurrent clones, worker handoff, validation and publication.
-  Check uniform slab byte accounting without weakening admission,
-  retained prefix identity or snapshot isolation.
+- [x] [CPU exclusive KV append](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-exclusive-kv-append--22-dec).
+  At Long KV handle copies averaged 3.87 ms and root replacement
+  and release 3.38 ms in the instrumented baseline. Count uniform
+  rows without scanning. Transfer the lists only for exclusive
+  appends. In one alternating Long run, setup + publication fell
+  6.48 → 1.06 ms. Full calls won all 32 adjacent pairs. Separate
+  release decode orders split at every length.
+- [ ] **Resolve prefill losses and measure serial finite checks.**
+  Prefill lost 7/8 release comparisons with `d0304580`. Setup and
+  release got cheaper in 63/64 adjacent pairs but full chunks
+  won only 30/64. Compare matching chunks at similar load before
+  changing prefill policy. For decode, measure the shared FP32
+  scan on live state. Preserve boundaries, tails, nonfinite
+  rejection, layer error order and rollback.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

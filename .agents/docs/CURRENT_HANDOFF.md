@@ -6,12 +6,12 @@ foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/mod
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 [Q4_K_M](#qwen35-cpu-gguf) on L5, cached Unsloth Qwen3.5 0.8B:
-[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-mid-width-k-rows--22-dec)
+[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-exclusive-kv-append--22-dec)
 beat Haswell-only llama.cpp in both orders at all four lengths.
 Haswell-only won every decode comparison. Sibling GEMVs share
 packs and workers. Mid-width K rows use two-row lookahead.
-Against prior Rust, Long decode improved in both orders with
-less runnable delay. The 1K–8K orders split.
+Exclusive appends reuse KV lists. Against prior Rust, decode
+means split at every length; prefill lost seven of eight.
 Keep recurrent checks serial.
 Q8_0 prefill beat Haswell-only at 8K and Long in both orders,
 split 1K and 2K.
@@ -394,6 +394,13 @@ the old checkpoint narratives here.
   output time in both visit orders. Leave FFN down unchanged.
   Against `78e9dbbd`, Long means fell 51.65 → 47.54 and
   56.80 → 46.93 ms. At 8K both orders used more CPU.
+- [Exclusive KV append](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-exclusive-kv-append--22-dec):
+  Count uniform rows without scanning. Move the lists into
+  immediate drafts and restore the prefix on failure. Escaping
+  drafts and snapshots keep separate lists. Alternating at Long,
+  setup + publication fell 6.48 → 1.06 ms. Full decode calls
+  won 32/32 adjacent pairs but prefill chunks only 30/64.
+  Recheck the prefill losses before choosing a separate policy.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -1000,14 +1007,17 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
 > Close more of the CPU GGML decode gap. Review GGML and vLLM CPU.
-> Profile CPU state overhead on the real feedback path.
-> Separate admission, draft clone, pool handoff, validation,
-> publication and old-root drop. At 16,389 IDs, six K/V pairs
-> hold 196,668 immutable row handles. Admission currently walks
-> them to count bytes; the draft clones them. Measure both
-> before choosing a change. Count uniform rows without a scan
-> if useful. Preserve overflow refusal, the 1 GiB bound,
-> snapshots, independent proposals and retained-reader identity.
+> Recheck the prefill losses vs `d0304580` under comparable
+> load. Separate setup and publication from the math on
+> matching chunks; don't infer a cause from runnable delay.
+> Measure serial finite checks on real feedback after KV reuse.
+> Inspect the shared `all_finite_f32` fold and generated code.
+> Try a portable exponent mask first; consider a bounded AVX2
+> path only if warranted. Check exact tails, signed zeros,
+> subnormals, infinities and NaNs. Keep every validation boundary.
+> Preserve exclusive append rollback, overflow refusal, the
+> 1 GiB bound, snapshots, independent proposals and retained
+> reader identity.
 > Keep FFN down unchanged. Preserve row reductions, source
 > identity, scale binding and error order. Keep providers, traces and
 > publication on the caller. Keep prior and draft checks serial.

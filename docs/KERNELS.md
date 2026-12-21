@@ -124,6 +124,13 @@ straight into disjoint proposal matrices. Unique private banks
 still update in place. Provider callbacks, reference sessions and
 publication stay outside that scope.
 
+[Exclusive Qwen3.5 appends][cpu-append] move the existing KV row
+lists into a private draft for immediate forward and transactional
+prefill. Until publication, errors or cancellation return the original
+prefix to the session. Snapshots and independently returned drafts
+still own separate lists. `KvSlabs::logical_bytes` counts even shared
+rows without scanning history.
+
 [Parallel validation][cpu-state-checks] remains opt-in. The shared
 GDN proposal can check banks ≥256 KiB in 128 KiB chunks before
 allocation. `runtime::check_rows` returns the earliest input error
@@ -605,6 +612,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-affine-scales]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-packed-affine-k-scales--21-dec
 [cpu-narrow-k]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-packed-sibling-rows--22-dec
 [cpu-mid-k]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-mid-width-k-rows--22-dec
+[cpu-append]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-exclusive-kv-append--22-dec
 [cpu-siblings]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-sibling-gemv--21-dec
 [cpu-state-checks]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-validation--21-dec
 [cpu-private-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-recurrent-proposals--21-dec

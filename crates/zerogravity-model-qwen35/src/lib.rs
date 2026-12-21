@@ -160,6 +160,12 @@ impl QwenState {
     pub fn approximate_bytes(&self) -> usize {
         state_bytes(&self.layers)
     }
+
+    fn take_attempt(&mut self) -> Result<RootAttempt> {
+        self.attempt
+            .take()
+            .ok_or_else(|| Error::State("CPU decoder state is not a prepared proposal".into()))
+    }
 }
 
 #[cfg(any(feature = "cpu", feature = "diagnostic-cpu-checkpoint"))]
@@ -222,12 +228,15 @@ fn state_bytes(layers: &[LayerState]) -> usize {
     layers
         .iter()
         .map(|layer| match layer {
-            LayerState::Delta { conv, state } => (conv.len() + state.len()) * 4,
+            LayerState::Delta { conv, state } => conv
+                .len()
+                .saturating_add(state.len())
+                .saturating_mul(size_of::<f32>()),
             LayerState::Full { keys, values } => {
-                keys.iter().chain(values.iter()).map(|v| v.len() * 4).sum()
+                keys.logical_bytes().saturating_add(values.logical_bytes())
             }
         })
-        .sum()
+        .fold(0, usize::saturating_add)
 }
 
 /// One immutable, original-checkpoint-backed model allocation shared by
@@ -304,6 +313,70 @@ pub struct QwenDenseCpu {
     arithmetic: GgufArithmetic,
     state: QwenState,
     authority: SessionAuthority,
+}
+
+/// An exclusive append can move the KV lists into the draft. Only the
+/// suffix changes; snapshots and escaping proposals own independent lists.
+#[cfg(feature = "cpu")]
+struct AppendDraft<'a> {
+    session: &'a mut QwenDenseCpu,
+    state: QwenState,
+    published: bool,
+}
+
+#[cfg(feature = "cpu")]
+impl<'a> AppendDraft<'a> {
+    fn new(session: &'a mut QwenDenseCpu, attempt: RootAttempt) -> Self {
+        let state = QwenState {
+            layers: Vec::with_capacity(session.state.layers.len()),
+            position: session.state.position,
+            binding: session.state.binding,
+            attempt: Some(attempt),
+            #[cfg(feature = "state-checkpoint")]
+            imported: session.state.imported.clone(),
+        };
+        let mut draft = Self {
+            session,
+            state,
+            published: false,
+        };
+        for layer in &mut draft.session.state.layers {
+            draft.state.layers.push(match layer {
+                LayerState::Delta { .. } => layer.clone(),
+                LayerState::Full { keys, values } => LayerState::Full {
+                    keys: std::mem::take(keys),
+                    values: std::mem::take(values),
+                },
+            });
+        }
+        draft
+    }
+
+    fn publish(mut self, cancelled: Option<&AtomicBool>) -> Result<()> {
+        let attempt = self.state.take_attempt()?;
+        self.session
+            .publish_state_cancellable(&mut self.state, attempt, cancelled)?;
+        self.published = true;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "cpu")]
+impl Drop for AppendDraft<'_> {
+    fn drop(&mut self) {
+        if self.published {
+            return;
+        }
+        // Also restore a partial layer on error, cancellation or unwind.
+        let prior = &mut self.session.state;
+        for (layer, draft) in prior.layers.iter_mut().zip(&mut self.state.layers) {
+            if let LayerState::Full { keys, values } = draft {
+                keys.truncate(prior.position);
+                values.truncate(prior.position);
+                std::mem::swap(layer, draft);
+            }
+        }
+    }
 }
 
 #[cfg(feature = "cpu")]
@@ -1249,14 +1322,14 @@ impl QwenDenseCpu {
         self.publish_state(candidate, attempt)
     }
 
-    fn publish_state(&mut self, state: QwenState, attempt: RootAttempt) -> Result<()> {
-        self.publish_state_cancellable(state, attempt, None)
+    fn publish_state(&mut self, mut state: QwenState, attempt: RootAttempt) -> Result<()> {
+        self.publish_state_cancellable(&mut state, attempt, None)
     }
 
     /// Complete validation and the cancellation fence precede the root swap.
     fn publish_state_cancellable(
         &mut self,
-        mut state: QwenState,
+        state: &mut QwenState,
         attempt: RootAttempt,
         cancelled: Option<&AtomicBool>,
     ) -> Result<()> {
@@ -1270,11 +1343,11 @@ impl QwenDenseCpu {
         // validation to the current attempt without changing numerical values.
         state.binding = attempt.base();
         state.attempt = Some(attempt.clone());
-        self.validate_state(&state)?;
+        self.validate_state(state)?;
         Self::check_cancelled(cancelled)?;
         let transition = self.authority.prepare_publish(attempt)?;
         state.attempt = None;
-        self.state = state;
+        std::mem::swap(&mut self.state, state);
         self.state.binding = transition.commit();
         Ok(())
     }
@@ -1306,21 +1379,20 @@ impl QwenDenseCpu {
 
     /// A candidate has no visible effect until commit succeeds.
     pub fn next_logits(&self, token: u32) -> Result<(Vec<f32>, QwenState)> {
-        let (logits, draft) = self.draft_token(token)?;
-        self.validate_state(&draft)?;
-        Ok((logits, draft))
-    }
-
-    // Validate the state at its first boundary: return to the caller above
-    // or publication in commit, not twice during an immediate forward.
-    fn draft_token(&self, token: u32) -> Result<(Vec<f32>, QwenState)> {
         self.check_admission(1)?;
         let attempt = self.authority.begin_advance(1)?;
         let mut draft = self.state.clone();
         draft.attempt = Some(attempt);
+        let logits = self.run_token(token, &mut draft)?;
+        self.validate_state(&draft)?;
+        Ok((logits, draft))
+    }
+
+    // Validate the draft at its first boundary: escape or publication.
+    fn run_token(&self, token: u32, draft: &mut QwenState) -> Result<Vec<f32>> {
         // Keep the dependent CPU projections on the pool for the whole
         // token. Provider callbacks and reference sessions stay on the caller.
-        let mut run = || self.forward_token(token, &mut draft, true, None);
+        let mut run = || self.forward_token(token, draft, true, None);
         let logits = if self.native_ggml() {
             zerogravity_cpu::runtime::in_worker(run)
         } else {
@@ -1329,7 +1401,7 @@ impl QwenDenseCpu {
         if !all_finite_f32(&logits) {
             return Err(Error::Malformed("decoder produced nonfinite logits".into()));
         }
-        Ok((logits, draft))
+        Ok(logits)
     }
 
     const MAX_CPU_SESSION_BYTES: usize = MAX_QWEN_STATE_BYTES;
@@ -1515,22 +1587,23 @@ impl QwenDenseCpu {
                 "prefill contains out-of-vocabulary token ID".into(),
             ));
         }
-        let mut prepared = self.state.clone();
-        prepared.attempt = Some(attempt.clone());
+        let mut draft = AppendDraft::new(self, attempt);
+        let session = &*draft.session;
+        let prepared = &mut draft.state;
         let mut logits = Vec::new();
         let mut observations = Vec::new();
         // Preserve the exact order of provider calls and trace observations.
         let (span, projection_rows) =
-            if self.kernel.is_some() || last_token_trace || tokens.len() == 1 {
+            if session.kernel.is_some() || last_token_trace || tokens.len() == 1 {
                 (1, 1)
             } else {
-                self.prompt_tiles()
+                session.prompt_tiles()
             };
-        let crop_last = self.native_ggml() && !last_token_trace;
+        let crop_last = session.native_ggml() && !last_token_trace;
         let mut done = 0;
         while done < tokens.len() {
             Self::check_cancelled(cancelled)?;
-            let (batch, available) = self
+            let (batch, available) = session
                 .arithmetic
                 .batch(remaining.start + done, remaining.end)?;
             let count = span.min(available).min(tokens.len() - done);
@@ -1542,7 +1615,7 @@ impl QwenDenseCpu {
             if batch.is_vector()
                 && let &[token] = tile
             {
-                logits = self.forward_token(token, &mut prepared, readout, trace)?;
+                logits = session.forward_token(token, prepared, readout, trace)?;
             } else {
                 let rows = host_math::Prompt {
                     position: prepared.position,
@@ -1550,10 +1623,16 @@ impl QwenDenseCpu {
                     projection_rows,
                     cancelled,
                 };
-                let mut math = host_math::HostMath::new(self, &mut prepared, trace);
+                let mut math = host_math::HostMath::new(session, prepared, trace);
                 math.batch = batch;
                 let run = || {
-                    forward::forward_rows(self.model.as_ref(), &mut math, rows, readout, crop_last)
+                    forward::forward_rows(
+                        session.model.as_ref(),
+                        &mut math,
+                        rows,
+                        readout,
+                        crop_last,
+                    )
                 };
                 let result = if crop_last && count >= 8 {
                     zerogravity_cpu::runtime::in_worker(run)
@@ -1570,7 +1649,7 @@ impl QwenDenseCpu {
                 "prefill did not produce valid final logits".into(),
             ));
         }
-        self.publish_state_cancellable(prepared, attempt, cancelled)?;
+        draft.publish(cancelled)?;
         Ok((logits, observations))
     }
 
@@ -1597,10 +1676,7 @@ impl QwenDenseCpu {
     }
 
     pub fn commit(&mut self, mut state: QwenState) -> Result<()> {
-        let attempt = state
-            .attempt
-            .take()
-            .ok_or_else(|| Error::State("CPU decoder state is not a prepared proposal".into()))?;
+        let attempt = state.take_attempt()?;
         if state.binding != self.authority.binding()
             || attempt.base() != state.binding
             || self.state.position.checked_add(1) != Some(state.position)
@@ -1613,8 +1689,11 @@ impl QwenDenseCpu {
     }
 
     pub fn forward(&mut self, token: u32) -> Result<Vec<f32>> {
-        let (logits, state) = self.draft_token(token)?;
-        self.commit(state)?;
+        self.check_admission(1)?;
+        let attempt = self.authority.begin_advance(1)?;
+        let mut draft = AppendDraft::new(self, attempt);
+        let logits = draft.session.run_token(token, &mut draft.state)?;
+        draft.publish(None)?;
         Ok(logits)
     }
 
@@ -1877,6 +1956,7 @@ mod tests {
             imported: None,
         };
         let before = state.fingerprint();
+        assert_eq!(state.approximate_bytes(), 48);
         let domains = state.domain_values();
         assert_eq!(domains.len(), 3);
         assert_eq!(domains[0].0, StateSlot::Conv(ConvDomain(0)));
@@ -1907,6 +1987,34 @@ mod tests {
             let (_, draft) = session.next_logits(17).unwrap();
             let draft_hash = draft.fingerprint();
             let stable = session.authority.binding();
+
+            // Drop an incomplete K/V append, then cancel a complete advance
+            // at the publication fence. Neither may disturb the live prefix.
+            {
+                let attempt = session.authority.begin_advance(1).unwrap();
+                let mut pending = AppendDraft::new(&mut session, attempt);
+                let keys = pending
+                    .state
+                    .layers
+                    .iter_mut()
+                    .find_map(|layer| match layer {
+                        LayerState::Full { keys, .. } => Some(keys),
+                        _ => None,
+                    })
+                    .unwrap();
+                keys.append(&vec![1.; keys.width().unwrap()]).unwrap();
+            }
+            assert_eq!(session.state_fingerprint(), future.fingerprint());
+            let attempt = session.authority.begin_advance(1).unwrap();
+            let mut pending = AppendDraft::new(&mut session, attempt);
+            pending.session.run_token(17, &mut pending.state).unwrap();
+            assert_eq!(pending.state.fingerprint(), draft_hash);
+            assert!(matches!(pending.publish(Some(&AtomicBool::new(true))),
+                Err(Error::State(msg)) if msg == "Qwen CPU prefill cancelled"));
+            assert_eq!(session.authority.binding(), stable);
+            assert_eq!(session.state_fingerprint(), future.fingerprint());
+            assert_eq!(session.state_bytes(), future.approximate_bytes());
+
             // Report the first invalid layer in model order and publish neither.
             let mut bad = draft.clone();
             for i in [0, 22] {
