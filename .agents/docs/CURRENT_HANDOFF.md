@@ -6,10 +6,12 @@ foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/mod
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 [Q4_K_M](#qwen35-cpu-gguf) on L5, cached Unsloth Qwen3.5 0.8B:
-[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-packed-sibling-rows--22-dec)
+[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-mid-width-k-rows--22-dec)
 beat Haswell-only llama.cpp in both orders at all four lengths.
 Haswell-only won every decode comparison. Sibling GEMVs share
-packs and workers. Narrow K rows use four-row lookahead.
+packs and workers. Mid-width K rows use two-row lookahead.
+Against prior Rust, Long decode improved in both orders with
+less runnable delay. The 1K–8K orders split.
 Keep recurrent checks serial.
 Q8_0 prefill beat Haswell-only at 8K and Long in both orders,
 split 1K and 2K.
@@ -382,7 +384,16 @@ the old checkpoint narratives here.
   128 KiB ranges and four-row T1 reduced projection wall and CPU
   in all 32 rotations. Full decode beat `875d2a98` in both orders
   at 1K–8K but **lost all three Long comparisons**. The adjacent
-  repeat took 49.77 → 53.86 ms. Recheck before widening.
+  repeat took 49.77 → 53.86 ms.
+- [Matched Long drafts](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-mid-width-k-rows--22-dec):
+  Narrow streaming won sibling time on 105/128 matched drafts.
+  Median paired draft time fell ~0.17 ms in both rotations.
+  Means split. One eight-step block lost time across several
+  operators while runnable delay rose. That loss did not repeat.
+  For mid-width rows, two-row T1 improved GDN and attention
+  output time in both visit orders. Leave FFN down unchanged.
+  Against `78e9dbbd`, Long means fell 51.65 → 47.54 and
+  56.80 → 46.93 ms. At 8K both orders used more CPU.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -989,15 +1000,16 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
 > Close more of the CPU GGML decode gap. Review GGML and vLLM CPU.
-> First resolve the three Long losses with narrow K streaming.
-> Compare the old and new schedules on matched 16K state in
-> one diagnostic build. Alternate first visits across whole
-> tokens. Separate sibling time from attention, recurrent
-> updates, readout and worker waits. Preserve the 1K–8K gains.
-> Check whether the larger ranges or hints cost time elsewhere.
-> Then profile the 48 wider FFN down and GDN/attention outputs
-> (93.93 MB/token) before widening the selector. Keep row reduction,
-> source identity, scale binding, error and provider order, traces and
+> Profile CPU state overhead on the real feedback path.
+> Separate admission, draft clone, pool handoff, validation,
+> publication and old-root drop. At 16,389 IDs, six K/V pairs
+> hold 196,668 immutable row handles. Admission currently walks
+> them to count bytes; the draft clones them. Measure both
+> before choosing a change. Count uniform rows without a scan
+> if useful. Preserve overflow refusal, the 1 GiB bound,
+> snapshots, independent proposals and retained-reader identity.
+> Keep FFN down unchanged. Preserve row reductions, source
+> identity, scale binding and error order. Keep providers, traces and
 > publication on the caller. Keep prior and draft checks serial.
 > Keep padded softmax tails, FP64 sums and two-round normalization.
 > Measure first executions, whole tokens and CPU at comparable load.

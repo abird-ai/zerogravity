@@ -282,12 +282,22 @@ recurrence and device holds remain in force.
   and process CPU time fell in all 32 matched rotations across
   1K–Long. At 8K: 7.475 → 7.268 ms per token. Whole-token
   means and CPU improved at 1K–8K in both orders.
-- [ ] **Resolve the Long decode loss.** Narrow K streaming lost
-  all three whole-token comparisons, including one at similar
-  runnable delay. Compare matched 16K roots with alternating
-  schedules. Separate projections from downstream effects.
-  Then isolate wider FFN down, GDN and attention outputs
-  (93.93 MB per token). Do not widen on hot replays alone.
+- [x] [Recheck Long and isolate wider K rows](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-mid-width-k-rows--22-dec).
+  Narrow streaming won sibling time on 105/128 matched Long
+  drafts. Draft means split, paired medians improved in both
+  rotations. The slow block did not repeat. No consistent
+  downstream loss; the three earlier release losses still stand.
+  Two-row T1 in 128 KiB ranges won on 226/320 paired GDN and
+  attention output groups. Keep FFN down on the prior schedule.
+  With just the selected change, projections won 133/192 pairs
+  at 1K–8K. Full decode split there; 8K used more CPU in both
+  orders. Long improved in both with less runnable delay.
+- [ ] **Profile CPU state costs per decode.** At 16K the validated
+  draft spent 4.23–4.74 ms outside the worker forward, excluding
+  publication and old-root release. Separate admission, KV handle
+  and recurrent clones, worker handoff, validation and publication.
+  Check uniform slab byte accounting without weakening admission,
+  retained prefix identity or snapshot isolation.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

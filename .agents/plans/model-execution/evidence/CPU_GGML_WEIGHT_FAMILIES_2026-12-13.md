@@ -727,6 +727,151 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU mid-width K rows — 22 Dec
+
+L5, cached Unsloth Qwen3.5 0.8B Q4_K_M.
+[Same four-core protocol](#cpu-single-reader-attention--21-dec).
+A = `78e9dbbd`, H = Haswell-only llama.cpp 1.1.1. GGML
+`ggml-cpu.c` and vLLM `35e920d` CPU WNA16 still use the
+[output partitions reviewed here](#cpu-packed-sibling-rows--22-dec).
+WNA16 is not a Q8_K arithmetic control.
+
+**Recheck the three Long losses.** In one diagnostic binary,
+run eight complete `next_logits` drafts per token on the same
+unchanged root. Check every logit and all 42 state domains
+(shared immutable rows or equal bits). Commit only the first.
+Visit offsets 0, 1, 7, 2, 6, 3, 5, 4 modulo eight. Rotate
+the first schedule one place per step. Reverse that rotation
+at Long. Time through validation, not commit, comparison or
+drop. Process CPU includes spinning.
+Delay = runnable thread-seconds summed over calls, not wall time.
+
+- O = old narrow schedule (32 KiB minimum, no hints, check
+  after join). A = local 128 KiB ranges, T1 four rows ahead.
+  Two controls: A without hints, or with 32 KiB ranges.
+  Four other arms keep A and vary the wider rows below.
+- Mean ms over 64 matched 16,389-ID feedback steps.
+  Siblings include packing and joins. Attention and recurrent
+  work exclude their output projections. Host includes draft
+  creation, worker entry/exit and validation. Draft totals
+  include 0.66–0.69 ms of other forward work.
+
+| Rotation | Arm | Siblings | Recurrent | Attention | Outputs | Readout | Host | Draft | CPU | Delay |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Forward | O | 8.89 | 5.37 | 28.36 | 4.08 | 6.56 | 4.70 | 58.64 | 178.02 | 1.47 |
+| Forward | A | 8.69 | 5.68 | 29.35 | 4.31 | 6.71 | 4.74 | 60.17 | 177.27 | 1.90 |
+| Reverse | O | 8.40 | 5.76 | 27.41 | 3.77 | 6.54 | 4.33 | 56.88 | 182.74 | 0.62 |
+| Reverse | A | 7.95 | 5.63 | 26.56 | 3.67 | 6.53 | 4.23 | 55.23 | 180.57 | 0.35 |
+
+- A won sibling time on 50 and 55 of 64 tokens. Paired
+  median changes −0.285 / −0.169 ms; first-visit means
+  9.19 → 8.31 / 8.56 → 8.23 ms. A beat no hints on 54/64
+  in both rotations. Against 32 KiB with hints the advantage
+  was smaller (34 / 41 wins).
+- Whole draft: 34 / 39 wins, paired medians −0.162 / −0.169 ms.
+  The forward mean loss concentrated in steps 25–32: +13.50 ms
+  per draft, including +6.48 attention (+2.21 QK, +3.99 PV),
+  +2.06 siblings and +2.02 recurrence, with +35.45 ms summed
+  runnable delay. The same block reversed to −1.53 ms.
+  With absolute delay differences ≤2 ms, median draft deltas
+  were −0.492 / −0.145 ms (19 / 30 pairs). No repeatable
+  downstream penalty isolated. Keep A; this does not explain
+  away the earlier uninstrumented losses.
+
+**Wider rows.** Change all 48 output projections together
+(93.93 MB/token). Compare local 128 KiB ranges without hints
+and T1 two rows ahead at 32 / 64 / 128 KiB. M = six Q4_K
+attention and 18 Q5_K GDN outputs (1,152 / 1,408 B per row).
+D = 24 FFN down (2,016 / 2,940 B). Paired median deltas vs A, ms.
+First visits are means of eight distinct tokens per schedule,
+not matched pairs.
+
+| IDs | M no hint | M T1 32 / 64 / 128 | M wins at 128 | M first A → T1 128 | D T1 128 |
+|---:|---:|---:|---:|---:|---:|
+| 1,024 | −0.021 | −0.136 / −0.247 / −0.231 | 44 | 2.519 → 2.256 | −0.281 |
+| 2,053 | −0.023 | +0.034 / −0.092 / −0.168 | 44 | 1.812 → 1.817 | −0.152 |
+| 8,192 | −0.017 | −0.052 / −0.051 / −0.059 | 49 | 1.577 → 1.557 | −0.032 |
+| 16,389 | −0.036 | −0.029 / −0.048 / −0.108 | 49 | 1.746 → 1.474 | −0.082 |
+| 16,389 reverse | +0.020 | −0.007 / −0.023 / −0.019 | 40 | 1.433 → 1.443 | +0.032 |
+
+- M at 128 KiB won 226/320 pairs and 34/40 eight-step blocks.
+  Median improved whether visited earlier or later than A.
+  M still won 64/90 pairs with ≤2 ms difference in summed
+  runnable delay. Only six and seven such pairs at 1K and 2K.
+  D won only 18/64 on the quieter Long repeat. All 48 together
+  lost 0.021 ms there (paired median). Do not extend to D.
+- B = [shared x86-64 selector](../../../../crates/zerogravity-cpu/src/source.rs).
+  Extend A to unscaled Q4_K/Q5_K/Q6_K rows over 1 KiB through
+  1.5 KiB with two-row T1 (≤3 KiB). On this model that adds
+  only M, 33,030,144 B per token. No changes to arithmetic,
+  activation packing, scale binding or large-matrix readout.
+
+**Release.** A → H → B, then B → H → A, per prompt.
+First A and H before diagnostics and B's build, not adjacent
+to B. No overlapping timings or builds of ours. Fresh sessions.
+Mean wall and process CPU ms per full feedback call including
+publication, delay over the 64-step loop. Greedy selection
+and diagnostic output capture outside the timed calls.
+
+| IDs | Order | Prefill s A / B / H | Decode ms A / B / H | CPU ms A / B | Delay A / B |
+|---:|---|---:|---:|---:|---:|
+| 1,024 | Forward | 2.45 / 2.49 / 3.22 | 22.70 / 23.42 / 19.87 | 80.81 / 81.95 | 0.09 / 0.17 |
+| 1,024 | Reverse | 2.54 / 2.47 / 3.16 | 22.64 / 22.52 / 19.82 | 80.87 / 80.65 | 0.07 / 0.04 |
+| 2,053 | Forward | 5.12 / 5.70 / 6.65 | 24.77 / 34.90 / 21.19 | 85.85 / 104.69 | 0.20 / 1.46 |
+| 2,053 | Reverse | 5.47 / 5.13 / 6.71 | 24.21 / 24.04 / 20.49 | 85.83 / 85.47 | 0.07 / 0.06 |
+| 8,192 | Forward | 26.96 / 28.05 / 34.86 | 33.50 / 35.42 / 27.20 | 117.67 / 121.78 | 0.11 / 0.27 |
+| 8,192 | Reverse | 27.17 / 27.72 / 34.45 | 35.02 / 33.32 / 27.98 | 113.26 / 116.36 | 0.80 / 0.15 |
+| 16,389 | Forward | 74.44 / 73.59 / 92.87 | 51.65 / 47.54 / 37.58 | 168.70 / 160.22 | 0.56 / 0.15 |
+| 16,389 | Reverse | 80.07 / 72.66 / 95.29 | 56.80 / 46.93 / 39.75 | 184.47 / 160.33 | 0.60 / 0.10 |
+
+- At Long, B beat A on mean, median, p95 and process CPU in
+  both orders. P95 fell 71.82 → 50.57 / 66.59 → 49.42 ms.
+  B also had less runnable delay both times. The 12.9% lower
+  two-run mean is **not** an isolated selector gain.
+- At 1K–8K, B lost the forward order on mean, median and p95
+  and won the reverse. The 2K loss included 1.46 vs 0.20
+  thread-seconds of delay. At 8K B used more CPU both times
+  and prefill plus 64 calls took longer than A both times.
+  No perf throttling reported; A/B user cycles per task-clock
+  ns ranged from 3.39 to 3.59 over whole processes.
+- B beat H on prefill and prefill plus 64 calls in all eight
+  comparisons. H won every decode comparison. At Long B averaged
+  47.23 vs H 38.67 ms per token. No serving speed claim.
+
+**Isolate B after the split orders.** Same draft protocol,
+only A and B, alternating first visit every token. Leave FFN
+down on A. Paired medians for M fell even when B went second.
+First-visit means cover 32 steps per arm. Times in ms.
+
+| IDs | M first A / B | M paired Δ | M wins / 64 | Draft mean A / B | CPU mean A / B |
+|---:|---:|---:|---:|---:|---:|
+| 1,024 | 1.581 / 1.447 | −0.109 | 48 | 29.30 / 28.93 | 93.41 / 95.43 |
+| 2,053 | 1.561 / 1.489 | −0.058 | 44 | 29.50 / 29.35 | 97.35 / 96.42 |
+| 8,192 | 1.714 / 1.613 | −0.058 | 41 | 39.02 / 38.98 | 130.45 / 130.89 |
+
+- M won 53/77 pairs within 2 ms of summed runnable delay.
+  Paired median draft deltas were +0.218 / −0.368 / +0.016 ms;
+  the first draft won 159/192 pairs across schedules. Retain
+  the small projection gain, not a general decode speedup.
+  Next separate admission, draft copying, validation and old
+  root release. The Long draft excluded that last cost.
+
+**Verification.** All four prompts in both orders: A, B and H
+matched bitwise on 65 × 248,320 F32 logits and all 64 feedback
+IDs per prompt. Diagnostics also matched. All 42 Rust domains
+agreed after prefill, +1 and +64. Cancellation after 128 /
+128 / 8,064 / 16,256 IDs preserved position, root, fingerprint
+and domain bits. Restore rejected stale commits; retry replayed
+the reference exactly.
+
+Private network: strict all-target Clippy, 101 focused debug
+and 592 release library tests (13 ignored in release) across
+core, CPU and Qwen3.5, the separate original 0.8B/2B root test,
+seven real-model cases and `scripts/check.sh --phase source`
+passed. A nonfinite final Q6_K row in a partial range was
+rejected under all three schedules. Not the full workspace gate
+or a GPU run.
+
 ## CPU packed sibling rows — 22 Dec
 
 L5 Ryzen 7 5800H, cached Unsloth Qwen3.5 0.8B Q4_K_M.

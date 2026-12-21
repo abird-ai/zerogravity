@@ -520,17 +520,18 @@ fn streaming_ranges(region: MatVecRegion<'_>, row_bytes: usize) -> Option<(usize
         // Beyond a typical last-level cache, keep the lookahead within 8 KiB.
         return Some((GEMV_GRAIN_BYTES / row_bytes, 2));
     }
-    // Narrow K rows: amortize each range over 128–256 rows. Keep at
-    // least two ranges and hint at most 4 KiB ahead within each one.
+    // Keep at least two K ranges. Hint up to 4 KiB ahead on narrow rows
+    // and 3 KiB ahead on wider rows.
     const RANGE: usize = 128 * 1024;
     if bytes >= 2 * RANGE
-        && (512..=1024).contains(&row_bytes)
+        && (512..=1536).contains(&row_bytes)
         && matches!(
             region.kind,
             StoredTensorEncoding::Quantized(QuantScheme::Q4K | QuantScheme::Q5K | QuantScheme::Q6K)
         )
     {
-        return Some((RANGE / row_bytes, 4));
+        let ahead = if row_bytes <= 1024 { 4 } else { 2 };
+        return Some((RANGE / row_bytes, ahead));
     }
     None
 }
@@ -929,7 +930,7 @@ mod tests {
 
     #[test]
     fn streamed_projection_rejects_nonfinite_last_row() {
-        for (bytes, blocks) in [(16 * 1024 * 1024, 1), (256 * 1024, 4)] {
+        for (bytes, blocks) in [(16 * 1024 * 1024, 1), (256 * 1024, 4), (256 * 1024, 6)] {
             let row_bytes = blocks * 210;
             let rows = bytes / row_bytes + 1;
             let mut weights = vec![0; rows * row_bytes];
@@ -943,7 +944,7 @@ mod tests {
                 columns,
                 rows,
                 packed_weights: &weights,
-                activation: &[1.; 1024][..columns],
+                activation: &[1.; 1536][..columns],
             };
             assert!(
                 matches!(source_reference_projection(region), Err(Error::Malformed(reason)) if reason.contains("nonfinite result"))

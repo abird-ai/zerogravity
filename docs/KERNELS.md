@@ -145,9 +145,10 @@ Ranges contain whole rows and never change the logical reduction.
 
 - [Large matrices][cpu-streaming] (≥16 MiB, rows ≤4 KiB): two rows
   ahead in ranges up to 32 KiB.
-- [Narrow K rows][cpu-narrow-k] (Q4_K/Q5_K/Q6_K, 512–1,024 B per row,
-  256 KiB to <16 MiB per matrix or window): four rows ahead in ranges
-  up to 128 KiB.
+- Q4_K/Q5_K/Q6_K (256 KiB to <16 MiB per matrix or window): ranges
+  up to 128 KiB. Hint four [narrow rows][cpu-narrow-k] ahead at
+  512–1,024 B per row and two [mid-width rows][cpu-mid-k] ahead at
+  1,025–1,536 B.
 
 The tile size does not determine how products are summed.
 [Qwen3.5][cpu-ggml] and [Qwen4][logical-q4] use logical GGML batches
@@ -603,6 +604,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-small-four]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-shared-small-block-projections--21-dec
 [cpu-affine-scales]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-packed-affine-k-scales--21-dec
 [cpu-narrow-k]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-packed-sibling-rows--22-dec
+[cpu-mid-k]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-mid-width-k-rows--22-dec
 [cpu-siblings]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-sibling-gemv--21-dec
 [cpu-state-checks]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-validation--21-dec
 [cpu-private-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-recurrent-proposals--21-dec
