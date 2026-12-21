@@ -88,7 +88,7 @@ pub(super) fn avx2_available() -> bool {
 pub(super) fn exp_sum_avx2<const PADDED: bool>(
     blocks: &[[f32; 8]],
     tail: &[f32],
-    out: &mut Vec<f32>,
+    emit: impl FnMut(&[f32]),
 ) -> f64 {
     use std::arch::x86_64::*;
     let mut lanes = _mm256_set1_ps(f32::NEG_INFINITY);
@@ -103,7 +103,7 @@ pub(super) fn exp_sum_avx2<const PADDED: bool>(
         .into_iter()
         .chain(tail.iter().copied())
         .fold(f32::NEG_INFINITY, f32::max);
-    super::exp_sum::<PADDED>(blocks, tail, out, max, |x| exp8(x))
+    super::exp_sum::<PADDED>(blocks, tail, emit, max, |x| exp8(x))
 }
 
 // GGML ggml_v_expf. |x| <= 80 guarantees |round(x * log2(e))| < 126.

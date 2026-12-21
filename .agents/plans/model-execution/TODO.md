@@ -256,11 +256,18 @@ recurrence and device holds remain in force.
   mean paired PV time 9.8% / 4.8%. Only Long won both orders.
   In a quieter repeat, full decode still cost 0.15–0.24 ms more
   at 1K–8K. Track these small losses separately from contention.
-- [ ] **Close the direct CPU decode gap.** Profile dense single-reader
-  softmax on the same live inputs. Compare whole-head parallelism
-  with the existing ordered rows, including allocation and validation.
-  Keep the padded eight-lane tree, FP64 sums, two-round normalization,
-  finite checks, exact intermediates and absolute sparse positions.
+- [x] [CPU whole-head softmax](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-whole-head-softmax--21-dec).
+  Direct writes across whole heads cut paired wall time 30% / 41%
+  at 8K / Long with higher CPU. All five intermediate arrays
+  matched across 1,536 layer inputs. Keep small regions serial.
+  Long decode won both orders; 8K split and the adjacent repeat
+  lost 0.64 ms per step. Recheck 8K CPU and p95 with the next change.
+- [ ] **Close the direct CPU decode gap.** Measure the serial GDN
+  prior scans and the publication scan separately from the head
+  updates at 1K through Long. Earlier [publication checks](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q8_k-correction-reuse--21-dec)
+  cost ~1.1 ms per token. Compare splitting the reads across
+  existing workers without skipping any validation, delaying
+  input refusal, changing error order or moving publication.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

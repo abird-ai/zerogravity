@@ -107,6 +107,14 @@ stores it once. Both streams prefetch four pairs ahead within the
 64-row span. The shorter tail uses single updates. No V transpose
 or change to sparse mask positions.
 
+[Dense softmax][cpu-head-softmax] splits at head boundaries on
+x86-64 in an existing multi-worker pool with at least two heads
+and 32,768 scores. Each worker checks AVX2/FMA and FP controls,
+then writes complete exponential and probability rows directly
+into private output buffers. Publish only after all rows finish.
+Keep the ordered eight-lane groups, FP64 sum and reciprocal, F32
+inverse and serial fallback. Sparse masks stay on their own path.
+
 Native Qwen3.5 GGML token drafts enter the existing CPU pool once
 for the dependent operators. In a multi-worker
 pool, [untraced recurrence][cpu-decode-heads] splits independent
@@ -578,6 +586,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-private-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-recurrent-proposals--21-dec
 [cpu-decode-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-decode-head-scheduling--21-dec
 [cpu-single-reader]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-single-reader-attention--21-dec
+[cpu-head-softmax]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-whole-head-softmax--21-dec
 [cpu-pv-pairs]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-paired-pv-lane-updates--21-dec
 [cpu-stream-qk]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-streaming-paired-qk--21-dec
 [cpu-q4-feedback]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q4_k_m-prefill-and-feedback--21-dec

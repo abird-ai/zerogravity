@@ -308,7 +308,74 @@ fn qk_block<const N: usize>(
 pub fn source_attention_softmax(
     r: AttentionSoftmaxRegion<'_>,
 ) -> Result<AttentionSoftmaxCompleted> {
+    #[cfg(target_arch = "x86_64")]
+    if r.scores.len() >= 32 * 1024
+        && r.heads > 1
+        && crate::runtime::current_workers() > 1
+        && source_f32::avx2_available()
+    {
+        r.validate()?;
+        if let Some(ready) = softmax_heads(r) {
+            ready.validate(r)?;
+            return Ok(ready);
+        }
+    }
     softmax(r, super::ggml_source_exp_sum::<true>)
+}
+
+// Split complete rows only. A worker with unsuitable FP controls leaves
+// the private planes unpublished; the caller retries the serial path.
+#[cfg(target_arch = "x86_64")]
+fn softmax_heads(r: AttentionSoftmaxRegion<'_>) -> Option<AttentionSoftmaxCompleted> {
+    use rayon::prelude::*;
+    let n = r.scores.len();
+    let mut ready = AttentionSoftmaxCompleted {
+        exponentials: Vec::with_capacity(n),
+        probabilities: Vec::with_capacity(n),
+        sums: vec![0.; r.heads],
+        reciprocals: vec![0.; r.heads],
+        inverse: vec![0.; r.heads],
+    };
+    let heads = (
+        r.scores.par_chunks(r.width),
+        ready.exponentials.spare_capacity_mut()[..n].par_chunks_mut(r.width),
+        ready.probabilities.spare_capacity_mut()[..n].par_chunks_mut(r.width),
+        &mut ready.sums,
+        &mut ready.reciprocals,
+        &mut ready.inverse,
+    )
+        .into_par_iter();
+    assert_eq!(heads.len(), n.div_ceil(r.width));
+    heads.try_for_each(|(row, exp, prob, sum, reciprocal, inv)| {
+        if !source_f32::avx2_available() {
+            return None;
+        }
+        let (blocks, tail) = row.as_chunks::<8>();
+        let mut written = 0;
+        let emit = |values: &[f32]| {
+            let end = written + values.len();
+            exp[written..end].write_copy_of_slice(values);
+            written = end;
+        };
+        // SAFETY: AVX2/FMA and FP controls checked on this worker.
+        *sum = unsafe { source_f32::exp_sum_avx2::<true>(blocks, tail, emit) };
+        (*reciprocal, *inv) = normalizer(*sum).ok()?;
+        assert_eq!(written, exp.len());
+        assert_eq!(prob.len(), exp.len());
+        // SAFETY: emit initialized the full row, in order.
+        let exp = unsafe { exp.assume_init_ref() };
+        for (dst, &e) in prob.iter_mut().zip(exp) {
+            dst.write(e * *inv);
+        }
+        Some(())
+    })?;
+    // SAFETY: the iterator covered both n-element planes. Every worker
+    // initialized its complete exponential and probability rows.
+    unsafe {
+        ready.exponentials.set_len(n);
+        ready.probabilities.set_len(n);
+    }
+    Some(ready)
 }
 
 /// Missing scores contribute zero in their original eight-lane group.
@@ -1241,6 +1308,48 @@ mod tests {
     use super::*;
     use crate::accelerator::SourceIdentity;
     use std::sync::Arc;
+
+    #[test]
+    fn dense_softmax_preserves_each_head_and_padded_tail() {
+        // Uneven worker split, partial last vector and mixed exp ranges.
+        let (heads, width) = (5, 8199);
+        let scores: Vec<_> = (0..heads * width)
+            .map(|i| match i % 127 {
+                0 => -f32::MAX,
+                1 => -91.,
+                _ => ((i * 31 % 251) as f32 - 125.) / 17.,
+            })
+            .collect();
+        let r = AttentionSoftmaxRegion {
+            source_identity: SourceIdentity::unbound(),
+            operation: "dense softmax",
+            scores: &scores,
+            heads,
+            width,
+        };
+        let serial = source_attention_softmax(r).unwrap();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        let parallel = pool.install(|| source_attention_softmax(r)).unwrap();
+        macro_rules! same_bits {
+            ($field:ident) => {
+                assert!(
+                    parallel
+                        .$field
+                        .iter()
+                        .map(|x| x.to_bits())
+                        .eq(serial.$field.iter().map(|x| x.to_bits()))
+                );
+            };
+        }
+        same_bits!(exponentials);
+        same_bits!(sums);
+        same_bits!(reciprocals);
+        same_bits!(inverse);
+        same_bits!(probabilities);
+    }
 
     #[test]
     fn selected_attention_retains_masked_ggml_lanes() {

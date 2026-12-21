@@ -727,6 +727,146 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU whole-head softmax — 21 Dec
+
+L5 Ryzen 7 5800H, cached Unsloth Qwen3.5 0.8B Q4_K_M.
+[Same four-core protocol](#cpu-single-reader-attention--21-dec).
+A = `c4633efe`, B = [whole-head dispatch](../../../../crates/zerogravity-cpu/src/ops/attention.rs),
+H = Haswell-only llama.cpp 1.1.1. Eight query heads, six dense
+layers per token. Compare 64 greedy steps after each prefill.
+
+**Profile.** Rotate 11 schedules on the live score rows. Mean
+wall ms per layer × six, first execution only (34–35 layer
+calls per cell). All five intermediate arrays matched bitwise.
+A includes per-row timing overhead. Allocation here reserves
+capacity; first writes are in the kernel. Final checks include
+rechecking scores and all normalizers and probabilities.
+
+| IDs | Input checks | Allocate | Max + exp + sum | Normalize + scale | Final checks | Total A |
+|---:|---:|---:|---:|---:|---:|---:|
+| 8,192 | 0.051 | 0.026 | 0.604 | 0.233 | 0.152 | 1.167 |
+| 16,389 | 0.086 | 0.038 | 1.045 | 0.357 | 0.245 | 1.873 |
+
+- To time the fused work separately, write all exponentials
+  before reading them back in the original eight-lane groups.
+  Max / exp and write / ordered sum: 0.095 / 0.540 / 0.118 ms
+  at 8K and 0.115 / 0.981 / 0.161 at Long. Extra pass and timers;
+  not additive costs of A.
+- GGML `ops.cpp` distributes rows within each head. Keep its
+  `vec.cpp` Haswell tree, FP64 sum and reciprocal, then F32 inverse
+  and scaling. vLLM CPU `35e920d` `cpu_attn_impl.hpp` keeps tile
+  maxima and rescales partials; not the same reduction.
+
+**Scheduling.** Same first-execution protocol. No per-row timers
+in these prototypes. One head per task vs serial, same direct
+slice writes. Reserve both output planes without clearing them.
+
+| IDs | Wall serial → parallel | Process CPU serial → parallel |
+|---:|---:|---:|
+| 1,024 | 0.168 → 0.158 | 0.447 → 0.654 |
+| 2,053 | 0.257 → 0.227 | 0.435 → 0.825 |
+| 8,192 | 0.936 → 0.548 | 1.010 → 1.690 |
+| 16,389 | 1.809 → 0.935 | 1.828 → 2.750 |
+
+- Zero-initializing both planes first took allocation to 0.225 /
+  0.629 ms at 8K / Long. Total parallel time rose to 0.718 /
+  1.408 ms, or 0.773 / 1.402 with two heads per task.
+  Forcing the exp polynomial inline without clearing took
+  0.551 / 0.933 ms. Leave the shared exp implementation alone.
+- The small short-input wall gains cost 46–90% more process
+  CPU. Keep those serial. B starts at 32,768 scores and two
+  heads inside an existing multi-worker pool on x86-64 AVX2/FMA.
+  Check FP controls on the caller and each worker. Fill disjoint
+  rows, publish lengths only after all succeed; otherwise retry
+  serially. No extra plane or change to sparse positions, padded
+  tails, scalar router tails, provider checks or trace outputs.
+
+**Paired A/B.** Separate diagnostic. Alternate the first arm by
+token; 32 first per arm. All five arrays identical on all 1,536
+layer inputs. Wall and process CPU ms per token over six calls
+including allocation and validation. CPU includes spinning.
+
+| IDs | Wall A → B | CPU A → B | First only, wall A → B | B faster |
+|---:|---:|---:|---:|---:|
+| 1,024 | 0.106 → 0.122 | 0.243 → 0.276 | 0.104 → 0.130 | 9/64 |
+| 2,053 | 0.184 → 0.221 | 0.273 → 0.311 | 0.182 → 0.221 | 4/64 |
+| 8,192 | 0.616 → 0.434 | 0.678 → 1.446 | 0.579 → 0.429 | 64/64 |
+| 16,389 | 1.497 → 0.877 | 1.526 → 2.665 | 1.257 → 0.769 | 63/64 |
+
+- At 8K and Long B won both order means and 32/32 adjacent
+  first-only comparisons each (different steps). First-only means fell
+  for every layer at both lengths. At Long:
+  1.257 → 0.985 ms with A first, 1.737 → 0.769 with B first.
+  First-only CPU rose 0.629 → 1.420 and 1.298 → 2.314 ms.
+- Both short cases stayed serial. Disassembly shows the compiler
+  inlined the vector exp polynomial in this diagnostic's copy of
+  A but not B. In the actual release binaries both A and B call
+  `exp8` in the vector loop. The paired losses at 1K/2K and gains
+  at 8K/Long are not isolated measurements of the dispatch change.
+  Check whole calls separately.
+
+**Whole calls.** Release builds without operator timers. A → H → B
+and B → H → A per length, not all adjacent. No overlapping builds
+or timings of ours. Mean across the two orders.
+
+| IDs | Prefill s A / B / H | Decode ms A / B / H | Decode CPU ms A / B / H |
+|---:|---:|---:|---:|
+| 1,024 | 2.51 / 2.46 / 3.26 | 22.84 / 22.55 / 26.10 | 80.74 / 80.87 / 103.22 |
+| 2,053 | 5.02 / 5.13 / 7.40 | 24.70 / 24.46 / 21.68 | 86.50 / 86.71 / 87.02 |
+| 8,192 | 26.85 / 27.32 / 35.06 | 39.44 / 34.52 / 27.16 | 121.72 / 118.30 / 108.63 |
+| 16,389 | 78.89 / 72.44 / 101.78 | 54.17 / 47.30 / 40.30 | 161.53 / 160.96 / 161.42 |
+
+- 1K decode mean wall fell slightly in both orders; CPU split.
+  2K split 24.45 → 25.06 and 24.94 → 23.85 ms. Neither uses
+  parallel softmax. At 1K, H ran at 32.34 then 19.85 ms with
+  127.15 then 79.29 ms CPU. Only the slower H lost to B.
+- 8K decode split: 45.56 → 33.73 and 33.32 → 35.31 ms.
+  Runnable delay across threads went 2.22 → 0.12 and 0.06 →
+  0.41 s per feedback loop. In reverse, the median still rose
+  33.05 → 33.38 ms and p95 rose 36.24 → 45.59. Both 8K
+  prefills lost to A; CPU rose by <0.4 s each. Delay went
+  2.669 → 5.715 and 0.649 → 1.201 s. Delay can overlap work.
+- Long decode improved in both orders. With similar runnable
+  delay (0.26 → 0.24 s), wall fell 51.36 → 47.96 ms, p95
+  58.42 → 53.67 and CPU 169.02 → 162.20. In reverse, wall
+  fell 56.97 → 46.65 ms but delay fell 2.46 → 0.16 s and
+  CPU rose 154.04 → 159.73 ms. Even prefill delay fell
+  18.94 → 3.01 s. Do not attribute the whole gain to softmax.
+- B beat H on prefill and prefill + 64 in all eight comparisons.
+  H won seven of eight on decode. At Long, similar mean CPU,
+  but 3.40 occupied cores for B vs 4.00 for H (CPU / wall,
+  includes spinning). B incurred ~137 voluntary switches per
+  step in the feedback loop. Profile serial work and waits.
+- Whole-process user cycles per task ns ranged 3.37–3.57.
+  A and B differed by <0.02% in retired user instructions per
+  order on both raw and Long, including prefill and audits. No
+  perf throttling reported. No prefill speedup claim.
+
+**Adjacent A → B repeat.** At 8K, comparable decode delay
+(0.217 → 0.270 s) but a loss: 34.33 → 34.97 ms, median
+33.345 → 33.389, p95 37.44 → 42.39 and CPU 117.76 → 120.34.
+Prefill took 31.17 → 27.97 s with delay 9.22 → 3.55 s.
+At 1K and 2K, decode fell 34.36 → 22.79 and 40.42 → 32.58 ms
+with much less delay (2.51 → 0.09 and 3.95 → 0.95 s).
+Whole-process user cycles per task ns rose 3.23 → 3.37.
+All logits, IDs and Rust state matched. Keep the split for
+repeatable operator savings and lower Long latency. Track
+8K CPU and tail latency; no general decode speedup claim.
+
+**Verification.** Both orders at all four lengths: A, B and H
+matched all 65 × 248,320 FP32 logits bitwise and all 64 greedy
+IDs. Rust matched 42 state domains after prefill, +1 and +64.
+Cancelled the next 128-ID transaction after 128 / 128 / 8,064 /
+16,256 IDs. Prior root, position, fingerprint and domain bits
+held. Restore rejected stale drafts. All retries matched.
+
+Private network: strict all-target Clippy for core, CPU and
+Qwen3.5, 29 debug attention tests (2 ignored), 590 release
+library tests (13 ignored), seven real 0.8B/2B cases and
+`scripts/check.sh --phase source` passed. Includes uneven
+heads, padded and scalar tails, extreme scores, serial fallback
+and sparse masks. No full workspace, serving or device gate.
+
 ## CPU paired PV lane updates — 21 Dec
 
 L5 Ryzen 7 5800H, cached Unsloth Qwen3.5 0.8B Q4_K_M.

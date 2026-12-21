@@ -6,11 +6,11 @@ foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/mod
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 [Q4_K_M](#qwen35-cpu-gguf) on L5, cached Unsloth Qwen3.5 0.8B:
-[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-paired-pv-lane-updates--21-dec)
-beat Haswell-only llama.cpp in four of eight orders, down from
-eight in the preceding sweep. Runnable delay varied sharply.
-Paired PV updates reduced operator time. Haswell-only still
-won all eight decode comparisons. Q8_0 prefill beat
+[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-whole-head-softmax--21-dec)
+beat Haswell-only llama.cpp in all eight orders. Whole-head
+softmax cut 8K and Long operator time at higher CPU cost.
+Haswell-only still won seven of eight decode comparisons,
+losing only its slower 1K run. Q8_0 prefill beat
 Haswell-only at 8K and Long in both orders, split 1K and 2K.
 Only the reverse Q8_0 order had no overlapping work of our own.
 [Private FP8](#dynamic-fp8-cpu)
@@ -355,7 +355,15 @@ the old checkpoint narratives here.
   strips and 32 lanes. PV took 5.48 → 4.94 ms at 8K and 12.68 →
   12.07 at Long in paired trials. Only Long won both order means.
   Full decode split at Long. A quieter repeat still lost
-  0.15–0.24 ms per step at 1K–8K; recheck with the next change.
+  0.15–0.24 ms per step at 1K–8K vs `fa0699f2`.
+- [Whole-head softmax](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-whole-head-softmax--21-dec):
+  From 32,768 dense scores and two heads on an existing AVX2/FMA
+  worker pool, fill disjoint rows without a serial clear. Paired
+  wall fell 0.616 → 0.434 ms at 8K and 1.497 → 0.877 ms at Long.
+  CPU rose 0.77 / 1.14 ms. Both short cases stayed serial.
+  Long decode beat `c4633efe` in both orders, one with much
+  less runnable delay. 8K split. In the adjacent repeat, mean
+  rose 34.33 → 34.97 ms and p95 rose 37.44 → 42.39 ms.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -962,14 +970,16 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
 > Close more of the CPU GGML decode gap. Review GGML and vLLM CPU.
-> Keep streaming QK, score checks and paired PV updates. Next,
-> isolate the serial dense softmax on the same live 8K / Long
-> decode calls. Separate input/output checks and allocation from
-> max, exp, ordered sum and scaling. Compare scheduling complete
-> heads on the existing workers without splitting a reduction.
-> Keep all exponentials, sums, reciprocals, inverses and probability
-> bits exact. Check padded tails and fallback; do not substitute
-> online softmax. Keep provider, trace and validation boundaries.
+> Keep streaming QK, paired PV and whole-head dense softmax. Next,
+> profile recurrent state validation during direct decode. Separate
+> the serial prior scans in `GdnRecurrentHeads::par_propose` from
+> head updates and the final scan in `validate_numerical_state`.
+> Compare parallel read-only checks on the existing workers where
+> they pay, including dispatch and waits. Do not drop or move a
+> check past its boundary. Preserve first error, invalid-input
+> refusal before mutation, provider and trace paths, and publication
+> on the caller. Keep every softmax intermediate exact, including
+> padded tails, FP64 sums and two-round normalization.
 > Measure first executions, whole tokens and CPU at comparable load.
 > Preserve Q8_K sums, distinct minimum reductions, integer lanes,
 > finite checks and independent draft state.

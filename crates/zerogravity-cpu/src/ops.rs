@@ -259,11 +259,23 @@ mod tests {
     #[test]
     fn source_exp_preserves_masked_and_scalar_tails() {
         fn compare<const PADDED: bool>(row: &[f32]) {
-            let (blocks, tail) = row.as_chunks::<8>();
             let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
             let mut expected = vec![1.];
-            let sum =
-                exp_sum::<PADDED>(blocks, tail, &mut expected, max, |x| x.map(ggml_source_exp));
+            let mut sum = 0.;
+            let end = if PADDED { row.len() } else { row.len() / 8 * 8 };
+            for group in row[..end].chunks(8) {
+                let mut lanes = [0.; 8];
+                for (lane, &x) in lanes.iter_mut().zip(group) {
+                    *lane = ggml_source_exp(x - max);
+                    expected.push(*lane);
+                }
+                sum += exp_sum8(lanes);
+            }
+            for &x in &row[end..] {
+                let e = (x - max).exp();
+                expected.push(e);
+                sum += f64::from(e);
+            }
             let mut actual = vec![1.];
             assert_eq!(
                 ggml_source_exp_sum::<PADDED>(row, &mut actual).to_bits(),
@@ -491,20 +503,21 @@ fn exp_sum8(e: [f32; 8]) -> f64 {
 pub fn ggml_source_exp_sum<const PADDED: bool>(row: &[f32], out: &mut Vec<f32>) -> f64 {
     let (blocks, tail) = row.as_chunks::<8>();
     out.reserve(row.len());
+    let append = |e: &[f32]| out.extend_from_slice(e);
     #[cfg(target_arch = "x86_64")]
     if !blocks.is_empty() && source_f32::avx2_available() {
         // SAFETY: AVX2/FMA and the source FP controls checked for this row.
-        return unsafe { source_f32::exp_sum_avx2::<PADDED>(blocks, tail, out) };
+        return unsafe { source_f32::exp_sum_avx2::<PADDED>(blocks, tail, append) };
     }
     let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    exp_sum::<PADDED>(blocks, tail, out, max, |x| x.map(ggml_source_exp))
+    exp_sum::<PADDED>(blocks, tail, append, max, |x| x.map(ggml_source_exp))
 }
 
 #[inline(always)]
 fn exp_sum<const PADDED: bool>(
     blocks: &[[f32; 8]],
     tail: &[f32],
-    out: &mut Vec<f32>,
+    mut emit: impl FnMut(&[f32]),
     max: f32,
     exp: impl Fn([f32; 8]) -> [f32; 8],
 ) -> f64 {
@@ -512,23 +525,22 @@ fn exp_sum<const PADDED: bool>(
     for block in blocks {
         let e = exp(block.map(|v| v - max));
         sum += exp_sum8(e);
-        out.extend_from_slice(&e);
+        emit(&e);
     }
     if !tail.is_empty() {
-        if PADDED {
-            let mut e = [0.; 8];
-            for (dst, &x) in e.iter_mut().zip(tail) {
+        let mut e = [0.; 8];
+        for (dst, &x) in e.iter_mut().zip(tail) {
+            if PADDED {
                 *dst = ggml_source_exp(x - max);
-                out.push(*dst);
-            }
-            sum += exp_sum8(e);
-        } else {
-            for &x in tail {
-                let value = (x - max).exp();
-                sum += f64::from(value);
-                out.push(value);
+            } else {
+                *dst = (x - max).exp();
+                sum += f64::from(*dst);
             }
         }
+        if PADDED {
+            sum += exp_sum8(e);
+        }
+        emit(&e[..tail.len()]);
     }
     sum
 }
