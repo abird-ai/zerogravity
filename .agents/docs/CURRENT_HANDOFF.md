@@ -6,12 +6,12 @@ foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/mod
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 [Q4_K_M](#qwen35-cpu-gguf) on L5, cached Unsloth Qwen3.5 0.8B:
-[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-whole-head-softmax--21-dec)
-beat Haswell-only llama.cpp in all eight orders. Whole-head
-softmax cut 8K and Long operator time at higher CPU cost.
-Haswell-only still won seven of eight decode comparisons,
-losing only its slower 1K run. Q8_0 prefill beat
-Haswell-only at 8K and Long in both orders, split 1K and 2K.
+[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-validation--21-dec)
+beat Haswell-only llama.cpp in both orders at all four lengths.
+Haswell-only won every decode comparison. Parallel state checks
+shortened validation but not overall decode. Keep serial checks.
+Q8_0 prefill beat Haswell-only at 8K and Long in both orders,
+split 1K and 2K.
 Only the reverse Q8_0 order had no overlapping work of our own.
 [Private FP8](#dynamic-fp8-cpu)
 now borrows KV for single-token attention. Full-model 8K parity
@@ -364,6 +364,12 @@ the old checkpoint narratives here.
   Long decode beat `c4633efe` in both orders, one with much
   less runnable delay. 8K split. In the adjacent repeat, mean
   rose 34.33 → 34.97 ms and p95 rose 37.44 → 42.39 ms.
+- [Recurrent validation](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-validation--21-dec):
+  Parallel draft checks won 256/256 paired calls. Splitting prior
+  checks also cut scan time, but the combined path used more CPU
+  in seven of eight orders and lost six on whole-token latency.
+  Runnable delay varied. Keep the shared primitives without
+  enabling them in Qwen3.5.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -971,15 +977,17 @@ unchanged model/GPU qualification.
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
 > Close more of the CPU GGML decode gap. Review GGML and vLLM CPU.
 > Keep streaming QK, paired PV and whole-head dense softmax. Next,
-> profile recurrent state validation during direct decode. Separate
-> the serial prior scans in `GdnRecurrentHeads::par_propose` from
-> head updates and the final scan in `validate_numerical_state`.
-> Compare parallel read-only checks on the existing workers where
-> they pay, including dispatch and waits. Do not drop or move a
-> check past its boundary. Preserve first error, invalid-input
-> refusal before mutation, provider and trace paths, and publication
-> on the caller. Keep every softmax intermediate exact, including
-> padded tails, FP64 sums and two-round normalization.
+> profile sibling projections in native one-token GGML decode.
+> `ForwardInputs::project_outputs` issues the GDN input, Q/K/V
+> and FFN gate/up groups one matrix at a time. Separate repeated
+> input packing from dot work, output checks and pool handoffs.
+> Compare sharing a compatible activation pack and scheduling
+> independent output ranges together. Reuse existing GGUF batch
+> and input primitives where suitable. Keep one mathematical
+> traversal. Don't concatenate weights or change dot geometry.
+> Preserve provider and trace order, ordered state errors, prior
+> validation before mutation and publication on the caller.
+> Keep padded softmax tails, FP64 sums and two-round normalization.
 > Measure first executions, whole tokens and CPU at comparable load.
 > Preserve Q8_K sums, distinct minimum reductions, integer lanes,
 > finite checks and independent draft state.

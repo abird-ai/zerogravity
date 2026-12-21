@@ -1901,6 +1901,20 @@ mod tests {
             let (_, draft) = session.next_logits(17).unwrap();
             let draft_hash = draft.fingerprint();
             let stable = session.authority.binding();
+            // Report the first invalid layer in model order and publish neither.
+            let mut bad = draft.clone();
+            for i in [0, 22] {
+                let LayerState::Delta { state, .. } = &mut bad.layers[i] else {
+                    panic!("expected a recurrent layer");
+                };
+                *Arc::make_mut(state).last_mut().unwrap() = f32::NAN;
+            }
+            assert!(matches!(
+                session.commit(bad),
+                Err(Error::State(msg)) if msg == "invalid recurrent layer domain 0"
+            ));
+            assert_eq!(session.authority.binding(), stable);
+            assert_eq!(session.state_fingerprint(), future.fingerprint());
             assert!(session.prefill_transaction(&[42, u32::MAX]).is_err());
             assert_eq!(session.authority.binding(), stable);
             assert_eq!(session.state_fingerprint(), future.fingerprint());

@@ -124,6 +124,12 @@ straight into disjoint proposal matrices. Unique private banks
 still update in place. Provider callbacks, reference sessions and
 publication stay outside that scope.
 
+[Parallel validation][cpu-state-checks] remains opt-in. The shared
+GDN proposal can check banks ≥256 KiB in 128 KiB chunks before
+allocation. `runtime::check_rows` returns the earliest input error
+in slice order. Qwen3.5 keeps both prior and draft scans serial:
+shorter scans cost more CPU and did not reliably shorten decode.
+
 For [large packed GEMV][cpu-streaming], x86-64 workers prefetch weights
 two rows ahead with an L2 hint and check each output range while it is local.
 This applies to unscaled matrices of at least 16 MiB with rows up to
@@ -583,6 +589,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-streaming]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-streaming-packed-readout--21-dec
 [cpu-small-four]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-shared-small-block-projections--21-dec
 [cpu-affine-scales]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-packed-affine-k-scales--21-dec
+[cpu-state-checks]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-validation--21-dec
 [cpu-private-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-recurrent-proposals--21-dec
 [cpu-decode-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-decode-head-scheduling--21-dec
 [cpu-single-reader]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-single-reader-attention--21-dec

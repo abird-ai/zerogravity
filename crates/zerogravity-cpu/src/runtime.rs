@@ -332,6 +332,24 @@ pub fn try_map_rows<T: Sync, R: Send>(
     rows.par_iter().enumerate().map(|(i, x)| f(i, x)).collect()
 }
 
+/// Check independent inputs on the projection pool. Return the first
+/// error in slice order, regardless of which worker finishes first.
+pub fn check_rows<T: Sync>(
+    rows: &[T],
+    check: impl Fn(usize, &T) -> crate::Result<()> + Sync + Send,
+) -> crate::Result<()> {
+    use rayon::prelude::*;
+    record_generic_rayon();
+    match rows
+        .par_iter()
+        .enumerate()
+        .find_map_first(|(i, row)| check(i, row).err())
+    {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
 /// Available workers in the current pool. Never initialize one for planning.
 pub fn current_workers() -> usize {
     if rayon::current_thread_index().is_some() {
@@ -472,6 +490,17 @@ fn admit_global_rayon_with(
 #[cfg(all(test, feature = "cache"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_validation_reports_first_error_in_input_order() {
+        let result = check_rows(&[true, false, true, false], |i, &valid| {
+            if !valid {
+                return Err(crate::Error::State(format!("row {i}")));
+            }
+            Ok(())
+        });
+        assert!(matches!(result, Err(crate::Error::State(msg)) if msg == "row 1"));
+    }
 
     #[test]
     fn rayon_thread_count_matches_pinned_rayon_core_resolution() {

@@ -858,6 +858,11 @@ pub fn validate_gdn_recurrent_heads(
     state: &[f32],
 ) -> Result<()> {
     validate_gdn_recurrent_row(width, q, k, v, coefficients, state.len())?;
+    validate_gdn_state_values(state)
+}
+
+/// Finiteness of a bank or a disjoint part of it. The row check owns geometry.
+pub fn validate_gdn_state_values(state: &[f32]) -> Result<()> {
     if !all_finite_f32(state) {
         return Err(Error::Malformed("nonfinite source GDN state".into()));
     }

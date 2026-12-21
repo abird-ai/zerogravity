@@ -262,12 +262,18 @@ recurrence and device holds remain in force.
   matched across 1,536 layer inputs. Keep small regions serial.
   Long decode won both orders; 8K split and the adjacent repeat
   lost 0.64 ms per step. Recheck 8K CPU and p95 with the next change.
-- [ ] **Close the direct CPU decode gap.** Measure the serial GDN
-  prior scans and the publication scan separately from the head
-  updates at 1K through Long. Earlier [publication checks](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q8_k-correction-reuse--21-dec)
-  cost ~1.1 ms per token. Compare splitting the reads across
-  existing workers without skipping any validation, delaying
-  input refusal, changing error order or moving publication.
+- [x] [CPU recurrent validation](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-validation--21-dec).
+  Parallel prior checks cut scan + update time in 50/62 rotations.
+  Parallel draft checks won all 256 pairs but more than doubled
+  first-pass CPU. Combined decode lost six of eight orders;
+  draft-only lost three of four. Keep both primitives available,
+  both scans serial in Qwen3.5. Revisit at comparable runnable
+  delay if the worker schedule changes.
+- [ ] **Close the direct CPU decode gap.** Profile sibling GEMV
+  inputs, weight reads, pool handoffs and output checks in native
+  single-token GGML. Compare reusing compatible packs and grouping
+  output work for FFN gate/up, Q/K/V and GDN inputs. Keep each
+  matrix's reduction, finite checks, source and provider order.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

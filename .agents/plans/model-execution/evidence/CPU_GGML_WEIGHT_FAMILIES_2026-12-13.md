@@ -727,6 +727,143 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU recurrent validation — 21 Dec
+
+L5 Ryzen 7 5800H, cached Unsloth Qwen3.5 0.8B Q4_K_M,
+[same four-core protocol](#cpu-single-reader-attention--21-dec).
+A = `b4539210`, H = Haswell-only llama.cpp 1.1.1. B splits
+recurrent prior and draft checks. C splits only draft checks.
+
+**Where the scans run.** GGML `ops.cpp` and vLLM CPU `35e920d`
+`sgl-kernels/fla.cpp` distribute recurrence by sequence and
+value head. Neither supplies our ordered draft validation.
+One token reads 18 × 1 MiB of recurrent matrices for input
+validation, then the same volume of new matrices at publication.
+Keep both passes as well as the arithmetic kernel's own checks.
+
+**Prior.** Separate instrumented build. Rotate serial and
+64 / 128 / 256 KiB parallel chunks over 64 live calls, 16
+different steps per schedule. Sum over 18 layers, ms per
+token. Time the scan and then the private decay, head updates
+and output checks, including worker waits. Row and coefficient
+checks (0.04–0.05 ms) and allocation (0.04–0.07) timed separately.
+CPU is process time, including spinning.
+
+| IDs | Prior wall serial / 64 / 128 / 256 KiB | Update serial → 128 | Both wall | Both CPU |
+|---:|---:|---:|---:|---:|
+| 1,024 | 1.040 / 0.813 / 0.807 / 0.834 | 1.163 → 1.362 | 2.203 → 2.169 | 5.39 → 8.05 |
+| 2,053 | 1.013 / 0.812 / 0.987 / 0.819 | 1.536 → 1.329 | 2.549 → 2.316 | 6.78 → 7.63 |
+| 8,192 | 1.146 / 0.888 / 0.873 / 0.918 | 1.568 → 1.511 | 2.714 → 2.384 | 6.84 → 8.50 |
+| 16,389 | 1.236 / 0.913 / 0.905 / 0.961 | 1.735 → 1.169 | 2.972 → 2.073 | 7.63 → 7.73 |
+
+The last three columns compare serial prior checks with
+128 KiB. Head updates stay parallel in all schedules. B uses
+128 KiB: lowest mean scan in three of four cases, with lower
+median scan + update at all four lengths. At 2K and 8K, 256 KiB
+won on combined mean (1.84 and 2.17 ms) but lost at 1K (2.28)
+and trailed 128 KiB at Long (2.23). Queue delay across the
+instrumented 64-step loops was 0.44 / 0.52 / 0.93 / 0.95
+thread-seconds. Don't infer a context threshold.
+
+Within complete four-step rotations aligned to absolute position,
+128 KiB beat serial wall in 61/62 prior scans and 50/62 scans
+plus updates, but won just 7/62 on combined CPU. Median combined
+wall deltas: −0.28 / −0.37 / −0.63 / −0.70 ms. Different
+tokens; compare uninstrumented trajectories separately.
+
+**Draft.** Same diagnostic. Each layer check includes geometry
+and either both finite scans or KV coverage. Run both schedules
+on the same draft, alternating which goes first in balanced
+groups (32 first each). Include pool entry, checks and join.
+Parallel won all 256 paired calls. Mean ms per validation:
+
+| IDs | Wall serial → parallel | CPU | Wall, first only | CPU, first only |
+|---:|---:|---:|---:|---:|
+| 1,024 | 1.009 → 0.622 | 1.07 → 2.12 | 1.037 → 0.701 | 1.07 → 2.35 |
+| 2,053 | 0.980 → 0.576 | 1.04 → 2.03 | 1.009 → 0.657 | 1.06 → 2.34 |
+| 8,192 | 1.092 → 0.688 | 1.13 → 2.41 | 1.123 → 0.719 | 1.14 → 2.54 |
+| 16,389 | 1.188 → 0.729 | 1.23 → 2.53 | 1.202 → 0.751 | 1.22 → 2.62 |
+
+- At Long the parallel mean was lower when run second:
+  1.202 → 0.708 ms with serial first vs 1.174 → 0.751 with
+  parallel first.
+  First-only compares different tokens.
+- [Prior](../../../../crates/zerogravity-cpu/src/ops/gdn.rs):
+  split banks ≥256 KiB inside an existing multi-worker pool.
+  Check the row, then the entire bank before proposal allocation
+  or writes. Same error for every nonfinite chunk. The diagnostic
+  reduced boolean checks; B propagates the shared input error.
+- [Native token commit](../../../../crates/zerogravity-model-qwen35/src/lib.rs):
+  B and C checked layers on the pool, reporting the first error
+  in model order. Binding checks, cancellation fence and root
+  swap stay on the caller. No change to provider, reference,
+  trace generation, checkpoint, restore or prompt dispatch.
+
+**Whole calls.** Release without internal timers. A → H → C → B
+then B → H → A per length, not all adjacent. No overlapping
+builds or timings of ours. Means across orders; 64 greedy
+calls per run.
+
+| IDs | Prefill s A / B / H | Decode ms A / B / H | Decode CPU ms A / B / H |
+|---:|---:|---:|---:|
+| 1,024 | 2.43 / 2.67 / 4.06 | 23.01 / 24.77 / 21.67 | 80.89 / 87.81 / 86.54 |
+| 2,053 | 5.14 / 5.20 / 6.87 | 24.75 / 25.33 / 20.91 | 85.94 / 87.51 / 83.74 |
+| 8,192 | 26.65 / 28.80 / 33.26 | 34.76 / 43.77 / 27.79 | 117.44 / 120.33 / 111.23 |
+| 16,389 | 73.69 / 82.52 / 92.68 | 49.05 / 50.43 / 39.94 | 164.87 / 171.68 / 159.94 |
+
+- B beat H for prefill and prefill + 64 calls in all eight
+  comparisons. H won every decode comparison against A and B.
+  Neither validation candidate targets prompt processing.
+- Against A, B won mean decode only at 2K in the first order
+  (25.11 → 24.24 ms) and Long in reverse (51.07 → 51.01).
+  Long medians rose in both orders (46.43 → 48.73 and
+  47.50 → 49.24). Decode CPU rose in seven of eight comparisons.
+- At 8K, A → B mean 32.96 → 36.17 and 36.55 → 51.36 ms.
+  P95 rose 35.26 → 46.88 and 43.81 → 56.10. Summed runnable
+  delay over the 64-step loops rose 0.08 → 0.98 and 0.81 →
+  4.59 thread-seconds. First-order medians differed by only
+  0.30 ms. Reverse Long prefill alone saw 2.79 → 40.46 s of
+  runnable delay. Do not attribute all the losses to B.
+- No perf counter throttling reported. Whole-process A/B
+  instructions differed by <0.03% (raw prompts together and
+  Long separately). User cycles per task-clock ns across
+  those runs varied from 3.35 to 3.64.
+
+**Publication only.** C, one run between H and B. Mean decode
+22.59 → 24.49 ms at 1K vs first A, 25.11 → 24.61 at 2K,
+32.96 → 33.44 at 8K and 47.03 → 47.11 at Long. Process CPU
+increased in all four cases. At 1K runnable delay rose 0.07 →
+0.46 s; at 8K the median was nearly flat (32.78 → 32.79 ms).
+The first-execution savings did not translate uniformly.
+
+**Decision.** Keep both scans serial for Qwen3.5. Neither
+candidate demonstrated a repeatable whole-token gain at these
+CPU costs. Retain the shared opt-in `par_propose_with_prior_scan`
+and [ordered row checks](../../../../crates/zerogravity-cpu/src/runtime.rs)
+without a production selector. Recheck at lower runnable delay
+if worker handoffs change. No serving or throughput claim.
+
+**Verification.** Across all four contexts, B, C, the diagnostic
+and both A/H orders agreed bitwise on all 65 × 248,320 logits
+per prompt and chose the same 64 feedback IDs. All 42 Rust domains
+matched A after prefill, +1 and +64. No cross-engine state claim.
+
+Rebuilt with the final serial selection. Cancellation after 128 /
+128 / 8,064 / 16,256 IDs preserved position, root, fingerprint
+and all domain bits. Restore rejected stale drafts on commit;
+retry matched the same full logits, IDs and state. Untimed for
+comparison. In the original 0.8B and 2B root tests, damaged
+banks at layers 0 and 22 reported layer 0 without publishing.
+The partial final chunk and ordered row regressions passed in
+debug and release.
+
+Private-network checks passed: strict all-target Clippy and
+592 release library tests (13 ignored) across core, CPU and
+Qwen3.5, focused debug tests, CPU-disabled diagnostic checkpoint
+build check, the separate root test, seven real-model cases and
+`scripts/check.sh --phase source`. Not the full workspace gate.
+No GPU run.
+
 ## CPU whole-head softmax — 21 Dec
 
 L5 Ryzen 7 5800H, cached Unsloth Qwen3.5 0.8B Q4_K_M.

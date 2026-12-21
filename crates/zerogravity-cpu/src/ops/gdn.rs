@@ -2,7 +2,10 @@
 use super::source_f32;
 use crate::{
     Error, Result,
-    accelerator::{GdnCoefficients, GdnRecurrentCompleted, validate_gdn_recurrent_heads},
+    accelerator::{
+        GdnCoefficients, GdnRecurrentCompleted, validate_gdn_recurrent_heads,
+        validate_gdn_recurrent_row, validate_gdn_state_values,
+    },
 };
 use rayon::prelude::*;
 use zerogravity_core::numerics::all_finite_f32;
@@ -179,14 +182,7 @@ pub fn gdn_sequence_tiled(
     }
     let columns = columns.min(width);
     for row in rest {
-        crate::accelerator::validate_gdn_recurrent_row(
-            width,
-            row.q,
-            row.k,
-            row.v,
-            row.coefficients,
-            state.len(),
-        )?;
+        validate_gdn_recurrent_row(width, row.q, row.k, row.v, row.coefficients, state.len())?;
     }
     crate::runtime::record_generic_rayon();
     state
@@ -266,7 +262,25 @@ impl<'a> GdnRecurrentHeads<'a> {
         row: GdnRow<'_>,
         prior: &[f32],
     ) -> Result<GdnRecurrentCompleted> {
-        validate_gdn_recurrent_heads(width, row.q, row.k, row.v, row.coefficients, prior)?;
+        Self::par_propose_with_prior_scan::<false>(width, row, prior)
+    }
+
+    /// Opt into splitting large input scans independently of the head updates.
+    pub fn par_propose_with_prior_scan<const PARALLEL_PRIOR: bool>(
+        width: usize,
+        row: GdnRow<'_>,
+        prior: &[f32],
+    ) -> Result<GdnRecurrentCompleted> {
+        validate_gdn_recurrent_row(width, row.q, row.k, row.v, row.coefficients, prior.len())?;
+        // Finish the whole read check before allocating or writing the proposal.
+        const CHUNK: usize = 32 * 1024; // 128 KiB
+        if PARALLEL_PRIOR && prior.len() >= 2 * CHUNK && crate::runtime::current_workers() > 1 {
+            prior
+                .par_chunks(CHUNK)
+                .try_for_each(validate_gdn_state_values)?;
+        } else {
+            validate_gdn_state_values(prior)?;
+        }
         let plane = width * width;
         let mut state = Vec::with_capacity(prior.len());
         let mut output = vec![0.; row.v.len()];
@@ -576,6 +590,35 @@ mod tests {
                 1.
             );
         }
+    }
+
+    #[test]
+    fn parallel_proposal_rejects_a_nonfinite_final_chunk_before_arithmetic() {
+        let width = 128;
+        let mut prior = vec![0.; 5 * width * width];
+        *prior.last_mut().unwrap() = f32::INFINITY;
+        let mut v = vec![0.; 5 * width];
+        v[0] = f32::MAX;
+        let row = GdnRow {
+            q: &[0.; 128],
+            k: &[2.; 128],
+            v: &v,
+            coefficients: &[GdnCoefficients {
+                gain: 1.,
+                beta: 1.,
+                scale: 1.,
+            }; 5],
+        };
+        // The first head would overflow. The prior error takes precedence.
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        let result = pool
+            .install(|| GdnRecurrentHeads::par_propose_with_prior_scan::<true>(width, row, &prior));
+        assert!(
+            matches!(result, Err(Error::Malformed(msg)) if msg == "nonfinite source GDN state")
+        );
     }
 
     #[test]
