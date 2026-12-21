@@ -6,11 +6,10 @@ foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/mod
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 [Q4_K_M](#qwen35-cpu-gguf) on L5, cached Unsloth Qwen3.5 0.8B:
-[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-packed-affine-k-scales--21-dec)
-beat Haswell-only llama.cpp twice at 1K and Long, split at 2K and
-lost both 8K runs under uneven load. Haswell-only won every decode
-comparison. Q8_0 prefill beat Haswell-only at 8K and Long
-in both orders, split 1K and 2K.
+[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-streaming-packed-readout--21-dec)
+beat Haswell-only llama.cpp in both orders at 1K, 2K, 8K and Long.
+Haswell-only won all eight decode comparisons. Q8_0 prefill beat
+Haswell-only at 8K and Long in both orders, split 1K and 2K.
 Only the reverse Q8_0 order had no overlapping work of our own.
 [Private FP8](#dynamic-fp8-cpu)
 now borrows KV for single-token attention. Full-model 8K parity
@@ -335,7 +334,13 @@ the old checkpoint narratives here.
   MXFP4 prefill fell 28% / 32% / 59% vs `6b66930f`. All three beat
   Haswell for prefill + 64, none for decode alone. The quieter
   2K rerun of `30a3c6b4` vs `6b66930f` did not reproduce the earlier
-  decode losses. The new path still needs quieter controls.
+  decode losses. On the subsequent `6b66930f` → `9b59c6fa` repeat,
+  Q4_K_M still lost 2.7% at 2K and IQ4_XS split.
+- [Streaming packed readout](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-streaming-packed-readout--21-dec):
+  two-row lookahead and worker-local checks reduced mean Q6_K
+  readout time 2–4% at 1K through Long. Won 228/256 paired calls.
+  No consistent whole-token gain. At Long, QK alone took 12.59 ms
+  per token, about twice the readout time.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -942,11 +947,13 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
 > Close more of the CPU GGML decode gap. Review GGML and vLLM CPU.
-> Separate the tied 208.6 MB Q6_K readout's weight traffic, dot
-> arithmetic and worker waits using the same real packed inputs.
-> Compare coarser row ranges with the current 32 KiB minimum.
+> The 208.6 MB readout is traffic-limited. Keep the bounded
+> two-row hint and local checks; larger Rayon minima did not help.
+> At 8K / Long, QK took 6.64 / 12.59 ms per token vs 5.09 / 9.61
+> for PV. Separate QK row setup, paired dots and score writes.
+> Check whether untraced decode can reuse score storage without
+> changing visible intermediates, reductions or scratch admission.
 > Check full-token costs and CPU, not only retired instructions.
-> At 8K and Long, isolate QK and PV before revisiting KV locality.
 > Compare on a quieter host window: runnable delay varied sharply.
 > Preserve Q8_K sums, distinct minimum reductions, integer lanes,
 > finite checks and independent draft state.

@@ -225,10 +225,11 @@ recurrence and device holds remain in force.
   adjacent 1K decode wins, 2K split. Retired instructions fell 2.1%
   across both prompts including prefill. Long prefill improved in
   both orders, with or without 64 decode calls. Host load varied.
-- [ ] **Reduce Q6_K vector readout cost.** No measured improvement
-  from widening once in the separate head timings. Before further
-  changes, separate the cost of reading 208.6 MB per token from
-  dot arithmetic and worker waits on the same real activations.
+- [x] [CPU streaming packed readout](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-streaming-packed-readout--21-dec).
+  At 2K, full dots took 5.99 ms median vs 5.85 ms for the 208.6 MB
+  scan and 2.51 ms with hot rows. Coarser minima lost. Two-row T1
+  lookahead and worker-local checks improved 228/256 paired heads
+  across 1K–Long. Full-token results mixed.
 - [x] [CPU packed affine K scales](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-packed-affine-k-scales--21-dec).
   Byte shuffles cut 1K+2K user instructions 2.0% including prefill.
   With KV lookahead, 8K / Long decode CPU fell 5.0% / 10.1%.
@@ -242,11 +243,13 @@ recurrence and device holds remain in force.
   dense IQ4_NL vs vector/routed rounding. Q1_0, Q2_0 and MXFP4
   beat Haswell for prefill + 64 steps at 1K/2K in both orders.
 - [ ] **Isolate CPU decode losses.** Q1_0 lost 3–4% against
-  `6b66930f`; Q2_0 split. Repeat IQ4_XS and Q4_K_M with matched
-  runnable delay and clock rates before attributing the 2K losses.
-- [ ] **Close the direct CPU decode gap.** Haswell-only won all
-  eight comparisons against the combined path. Isolate QK and PV
-  at 8K and Long. Recheck slower 8K prefill at comparable load.
+  `6b66930f`; Q2_0 split. The quieter 2K control repeat still
+  lost 2.7% on Q4_K_M. IQ4_XS split; delay varied.
+- [ ] **Close the direct CPU decode gap.** At 8K / Long, six
+  retained QK calls took 6.64 / 12.59 ms per token, PV took
+  5.09 / 9.61 ms. Separate QK setup, paired dots and score
+  materialization before changing KV layout. Keep observable
+  traces, vector lane order, padding, masks and admission.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

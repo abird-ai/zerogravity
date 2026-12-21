@@ -727,6 +727,129 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU streaming packed readout — 21 Dec
+
+L5, Ryzen 7 5800H, 16 MiB L3. Unsloth Qwen3.5 0.8B Q4_K_M,
+[same four-core protocol](#cpu-single-reader-attention--21-dec).
+A = `9b59c6fa`, B = [streaming GEMV](../../../../crates/zerogravity-cpu/src/source.rs),
+H = Haswell-only llama.cpp 1.1.1. All logits required; no repacking,
+selection shortcut or additional weight storage.
+
+**What limits the tied head?** 248,320 rows × 840 B = 208.59 MB
+per token. Same live Q8_K activation, rotating replay order within
+each of 64 greedy calls. Median wall ms, including output checks.
+The controls isolate costs; they do **not** add up.
+
+| Replay, 1,024 rows per timed range | 1K | 2K |
+|---|---:|---:|
+| Stream all weight bytes, SIMD checksum per row | 5.849 | 5.849 |
+| Full dot count, cycle over 128 real rows (105 KiB) | 2.496 | 2.509 |
+| Full matrix, normal dots | 5.999 | 5.990 |
+| Full dots, T1 hint every 64 bytes two rows ahead | 5.897 | 5.864 |
+| Full dots, T0 every 256 bytes two rows ahead | 7.948 | 7.954 |
+
+- Weight traffic dominates: full dots reached ~34.8 GB/s of useful
+  source bytes vs ~35.7 for the checksum. Not DRAM counters.
+  T1 beat normal dots 52/64 and 56/64 times. T0 every 64 bytes
+  also helped at one, two and four rows ahead. Sparse hints lost.
+- At 2K the normal 6.272 ms **mean** contained 5.543 ms of range
+  thread CPU divided by four, 0.343 off CPU inside ranges, 0.237
+  before first / after last range per worker, 0.098 between ranges
+  and 0.051 serial validation. Per-range timers included. Gaps
+  include scheduling overhead and preemption, not just pool waits.
+- Raising Rayon's 32 KiB minimum to 256/1,024/4,096 KiB took
+  5.955/5.969/6.000 ms median vs 5.946 at 2K. No win at 1K either.
+  GGML `ggml-cpu.c` typically hands out 64 rows for one reader;
+  vLLM CPU `35e920d` WNA16 sizes partitions by L2 and workers,
+  but uses different four-bit arithmetic and weight packing.
+
+**Choice.** For unscaled x86-64 packed GEMV ≥16 MiB with rows
+≤4 KiB, split into whole-row ranges of at most 32 KiB. Hint every
+64 bytes two rows ahead within the range; check finite results while
+local. Reuse the selected dot. Scaled outputs, small or wide
+matrices and matrix batches retain their paths.
+
+**Paired head timings.** Separate instrumented build. Both paths
+used the same activation and weights, alternating order every token.
+Dot selection through output checks, excluding allocation and packing.
+Mean ms per call, 64 per cell. Process CPU includes spinning.
+All paired output bits matched.
+
+| IDs | Wall A → B | CPU A → B | B faster |
+|---:|---:|---:|---:|
+| 1,024 | 6.346 → 6.159 | 24.575 → 24.118 | 50/64 |
+| 2,053 | 6.323 → 6.142 | 24.563 → 23.833 | 60/64 |
+| 8,192 | 6.287 → 6.041 | 24.591 → 23.669 | 62/64 |
+| 16,389 | 6.004 → 5.881 | 23.669 → 23.370 | 56/64 |
+
+B won 228/256 calls and improved mean wall in both orders at each length.
+Not all of the gain survives changing order: at Long, 0.015 ms
+with B first vs 0.231 ms with A first. Keep the bounded path.
+
+**Decode attention in those same drafts.** Six retained layers per
+token, including validation and scheduling. 8,192 → 16,389 prefix,
+mean wall ms per token: QK 6.64 → 12.59, softmax 0.74 → 1.87,
+PV 5.09 → 9.61. Process CPU: 24.58 → 47.43, 0.79 → 1.88,
+18.38 → 37.38. These are region costs, not the gap to H.
+Do not use the double-readout runs for full-token comparisons.
+
+**Full calls without internal timers.** A → H → B, then B → H → A by
+context, not all adjacent. Means over orders. Raw 1K/2K/8K and
+[formatted Long](#16k-cpu-q4_k_m--18-dec), 64 greedy calls.
+No concurrent builds or timed runs of ours. CPU includes spinning;
+runnable delay sums across threads and can overlap work. No perf
+throttling reported. Whole-process user cycles per task ns varied
+from 3.43 to 3.56, not a per-step measurement.
+
+| IDs | Prefill s A / B / H | Decode ms A / B / H | Decode CPU ms A / B / H |
+|---:|---:|---:|---:|
+| 1,024 | 2.46 / 2.52 / 3.18 | 22.66 / 25.96 / 19.91 | 81.13 / 85.36 / 79.72 |
+| 2,053 | 5.11 / 5.59 / 6.56 | 24.45 / 29.77 / 20.76 | 87.09 / 94.14 / 83.19 |
+| 8,192 | 27.59 / 26.82 / 34.12 | 39.96 / 37.25 / 27.68 | 130.87 / 125.81 / 110.69 |
+| 16,389 | 72.57 / 73.02 / 92.80 | 50.21 / 50.81 / 38.84 | 169.02 / 167.32 / 155.36 |
+
+- B lost both 1K and 2K decode orders. First 2K run:
+  0.04 → 1.72 thread-seconds of runnable delay; reverse
+  0.01 → 0.05, wall 24.17 → 24.32 ms. At 8K, means split,
+  medians improved in both orders. Long decode lost both orders:
+  1.2% more mean wall, 1.0% less mean CPU; runnable delay rose
+  from 0.01 to 0.26 thread-seconds per loop.
+- B beat H on prefill but trailed on decode in both orders at
+  all four lengths. Do not attribute the prefill lead to GEMV.
+- Additional A → B → B → A: 1K decode 27.25 → 23.10 ms,
+  this time with more delay on A (0.58 → 0.08 thread-seconds).
+  At 2K, 24.33 → 24.36 and 27.11 → 25.96 ms. Retired user
+  instructions across both prompts and audits rose 1.3%.
+  Select for the paired head gain, not a whole-token speed claim.
+
+**Earlier controls.** Rebuilt `6b66930f` and A with matching
+release options and dependencies. Previous → A → A → previous,
+1,024 / 2,053 IDs and 64 calls each. No repeat of the prior
+[18% / 28% 2K decode losses](#cpu-shared-small-block-projections--21-dec)
+in the quieter comparisons:
+
+- Q4_K_M decode still lost both orders. At 2K the mean rose
+  24.56 → 25.23 ms, median 24.35 → 24.40 ms (mean of run medians);
+  runnable delay 0.04 → 0.13 thread-seconds per loop. Both builds
+  averaged 3.45 user cycles per task ns over both prompts and audits.
+- Derived IQ4_XS split at 2K. Quieter pair 23.80 → 23.91 ms,
+  reverse 29.29 → 23.72 with higher delay for the old build.
+  Do not attribute the large swing to either implementation.
+
+**Verification.** Both orders, each length: B matched A and H on
+65 × 248,320 F32 logits bit for bit and all 64 greedy IDs. Rust
+matched all 42 state domains after prefill, +1 and +64. Cancelled
+the next 128-ID transaction after 128 / 128 / 8,064 / 16,256 IDs,
+plus both short IQ4_XS controls after 128 IDs. Root, position,
+fingerprint and domains unchanged; restore rejected the stale draft.
+All six retries reproduced logits, decisions and state.
+
+Private network: strict all-target Clippy for core, CPU and Qwen3.5,
+78 debug source tests, 589 release library tests (13 ignored),
+seven real Qwen 0.8B/2B cases and `scripts/check.sh --phase source`
+passed. Includes nonfinite rejection in a partial final range.
+No full workspace gate, serving or device qualification.
+
 ## CPU shared small-block projections — 21 Dec
 
 [Four-input AVX2 kernels](../../../../crates/zerogravity-cpu/src/source/quantization/avx2.rs)

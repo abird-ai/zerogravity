@@ -106,6 +106,12 @@ straight into disjoint proposal matrices. Unique private banks
 still update in place. Provider callbacks, reference sessions and
 publication stay outside that scope.
 
+For [large packed GEMV][cpu-streaming], x86-64 workers prefetch weights
+two rows ahead with an L2 hint and check each output range while it is local.
+This applies to unscaled matrices of at least 16 MiB with rows up to
+4 KiB. Each range covers at most 32 KiB of whole weight rows.
+The dot and its reduction still use the original matrix geometry.
+
 The tile size does not determine how products are summed.
 [Qwen3.5][cpu-ggml] and [Qwen4][logical-q4] use logical GGML batches
 of up to 512 tokens. For Qwen4, each expert's reduction depends on its
@@ -556,6 +562,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-k-sums]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q8_k-correction-reuse--21-dec
 [cpu-q6-scales]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q6_k-scale-reuse--21-dec
 [cpu-shared-k]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-shared-q8_k-projections--21-dec
+[cpu-streaming]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-streaming-packed-readout--21-dec
 [cpu-small-four]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-shared-small-block-projections--21-dec
 [cpu-affine-scales]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-packed-affine-k-scales--21-dec
 [cpu-private-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-recurrent-proposals--21-dec

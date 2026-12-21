@@ -476,6 +476,24 @@ fn project_into(
         }
     } else {
         crate::runtime::record_generic_rayon();
+        // Stream beyond a typical 16 MiB last-level cache. Limit the
+        // two-row lookahead to 8 KiB and keep scaled epilogues intact.
+        #[cfg(target_arch = "x86_64")]
+        if packed
+            && scale.is_none()
+            && region.packed_weights.len() >= 16 * 1024 * 1024
+            && row_bytes <= 4 * 1024
+        {
+            let rows = GRAIN_BYTES / row_bytes;
+            return output
+                .par_chunks_mut(rows)
+                .zip(region.packed_weights.par_chunks(rows * row_bytes))
+                .try_for_each(|(dst, weights)| {
+                    stream_packed_rows(dst, weights, row_bytes, &dot);
+                    // Validate the range while it is still local to this worker.
+                    finish_projection(region.tensor_name, None, dst)
+                });
+        }
         output
             .par_iter_mut()
             .zip(region.packed_weights.par_chunks_exact(row_bytes))
@@ -493,6 +511,29 @@ fn project_into(
             });
     }
     finish_projection(region.tensor_name, scale, output)
+}
+
+#[cfg(target_arch = "x86_64")]
+fn stream_packed_rows(
+    output: &mut [f32],
+    weights: &[u8],
+    row_bytes: usize,
+    dot: &impl Fn(&[u8]) -> f32,
+) {
+    use std::arch::x86_64::{_MM_HINT_T1, _mm_prefetch};
+
+    let rows = weights.chunks_exact(row_bytes);
+    let mut lookahead = rows.clone().skip(2);
+    for (value, row) in output.iter_mut().zip(rows) {
+        if let Some(next) = lookahead.next() {
+            for line in next.chunks(64) {
+                // SAFETY: SSE is baseline on x86-64. Each hint points
+                // inside a live, immutable weight row in this range.
+                unsafe { _mm_prefetch(line.as_ptr().cast(), _MM_HINT_T1) };
+            }
+        }
+        *value = dot(row);
+    }
 }
 
 fn finish_projection(name: &str, scale: Option<&[[u8; 4]]>, output: &mut [f32]) -> Result<()> {
@@ -861,6 +902,26 @@ mod tests {
         };
         assert_eq!(source_reference_projection(region).unwrap(), [46.5]);
         assert_eq!(dot_row(kind, &packed, &input), 332.25);
+    }
+
+    #[test]
+    fn streamed_projection_rejects_nonfinite_last_row() {
+        let rows = (16 * 1024 * 1024) / 210 + 1;
+        let mut weights = vec![0; rows * 210];
+        // Q6_K stores the half scale at the end of each block.
+        weights[rows * 210 - 2..].copy_from_slice(&0x7e00u16.to_le_bytes());
+        let region = MatVecRegion {
+            source_identity: SourceIdentity::unbound(),
+            tensor_name: "projection.weight",
+            kind: StoredTensorEncoding::Quantized(QuantScheme::Q6K),
+            columns: 256,
+            rows,
+            packed_weights: &weights,
+            activation: &[1.; 256],
+        };
+        assert!(
+            matches!(source_reference_projection(region), Err(Error::Malformed(reason)) if reason.contains("nonfinite result"))
+        );
     }
 
     #[test]
