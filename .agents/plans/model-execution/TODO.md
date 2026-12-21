@@ -220,12 +220,19 @@ recurrence and device holds remain in force.
   value heads. Keep unique banks in place. At 2K, three of four
   adjacent pairs improved (27.70 → 26.60 ms mean). 1K and 8K
   split. Long decode lost both orders (+1.59 / +2.95 ms).
-- [ ] **Reduce Q6_K vector readout cost.** On 0.8B Q4_K_M at 2K,
-  the tied 208.6 MB readout took ~6.2 ms/token. Compare expanding
-  signed subscales once per block and shuffling the widened pairs
-  against the existing AVX2 kernel. Check actual code generation
-  and both readout and full-token cost. Preserve the signed Q8_K
-  correction, lane assignments, reduction tree and all logits.
+- [x] [CPU Q6_K scale reuse](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q6_k-scale-reuse--21-dec).
+  Share the widened correction scales with the AVX2 products. Four
+  adjacent 1K decode wins, 2K split. Retired instructions fell 2.1%
+  across both prompts including prefill. Long prefill improved in
+  both orders, with or without 64 decode calls. Host load varied.
+- [ ] **Reduce Q6_K vector readout cost.** No measured improvement
+  from widening once in the separate head timings. Before further
+  changes, separate the cost of reading 208.6 MB per token from
+  dot arithmetic and worker waits on the same real activations.
+- [ ] **Compare Q4_K/Q5_K scale shuffles.** Release `dot_k` moves
+  each scale to SIMD separately. Test GGML's packed broadcast
+  over the existing scale bytes. Check register pressure, prefill
+  tails and end-to-end costs. Keep both minimum reductions exact.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

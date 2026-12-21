@@ -1276,8 +1276,13 @@ fn for_q6_groups(w: &[u8; 210], mut visit: impl FnMut(usize, __m256i, __m256i)) 
     // SAFETY: sixteen signed subscales, one per 16 codes.
     let sub = unsafe { _mm_loadu_si128(scales.as_ptr().cast()) };
     let sub16 = _mm256_cvtepi8_epi16(sub);
+    // Duplicate each half of the correction scales for lane-local byte shuffles.
+    let halves = [
+        _mm256_permute4x64_epi64::<0x44>(sub16),
+        _mm256_permute4x64_epi64::<0xee>(sub16),
+    ];
     let planes = w.as_chunks::<32>().0;
-    for half in 0..2 {
+    for (half, scales) in halves.into_iter().enumerate() {
         let mut high = load(&planes[4 + half]);
         let x = load(&planes[2 * half]);
         let y = load(&planes[2 * half + 1]);
@@ -1289,12 +1294,11 @@ fn for_q6_groups(w: &[u8; 210], mut visit: impl FnMut(usize, __m256i, __m256i)) 
             let hi = _mm256_and_si256(high, _mm256_set1_epi8(3));
             high = _mm256_srli_epi16::<2>(high);
             let codes = _mm256_or_si256(lo, _mm256_slli_epi16::<4>(hi));
-            let g = 4 * half + j;
-            // Two signed scales per 32 codes, eight i16 products each.
-            let repeat = |i| i64::from_le_bytes([i; 8]);
-            let index = _mm_set_epi64x(repeat((2 * g + 1) as u8), repeat((2 * g) as u8));
-            let subscales = _mm256_cvtepi8_epi16(_mm_shuffle_epi8(sub, index));
-            visit(g, codes, subscales);
+            // One signed scale per 128-bit lane, repeated for eight product pairs.
+            let repeat = |i| _mm_set1_epi16(i16::from_le_bytes([i, i + 1]));
+            let start = 4 * j as u8;
+            let index = _mm256_set_m128i(repeat(start + 2), repeat(start));
+            visit(4 * half + j, codes, _mm256_shuffle_epi8(scales, index));
         }
     }
     (d, sub16)

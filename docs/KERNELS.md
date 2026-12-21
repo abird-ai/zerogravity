@@ -16,7 +16,9 @@ scales and sums][cpu-k8]. Eight-token tails use
 [paired Q8_K stripes][cpu-paired-stripes].
 On x86-64, the activation pack also holds [32-code sums][cpu-k-sums]
 in its existing padding. AVX2 affine dots reuse them across output rows.
-Q6_K keeps the original 16-code sums.
+Q6_K keeps the original 16-code sums. Its AVX2 dots [widen signed
+scales once per block][cpu-q6-scales] for both the correction and
+the products.
 Direct Q6_K shares weights across [eight tokens][cpu-panels].
 [Direct Q4_0/Q4_1/Q5_0/Q5_1/Q8_0][cpu-small] stripe eight inputs
 by four-code group without changing the per-token reduction.
@@ -537,6 +539,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-gdn-heads
 [cpu-pack]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q8_0-tiles-and-activation-packing--20-dec
 [cpu-k-sums]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q8_k-correction-reuse--21-dec
+[cpu-q6-scales]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q6_k-scale-reuse--21-dec
 [cpu-private-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-recurrent-proposals--21-dec
 [cpu-decode-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-decode-head-scheduling--21-dec
 [cpu-single-reader]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-single-reader-attention--21-dec
