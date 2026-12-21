@@ -110,8 +110,22 @@ fn qk_rows(
     let group = r.query_heads / r.kv_heads;
     let heads = kv_heads * group;
     let stripes = r.keys.len().div_ceil(KEY_STRIPE);
-    let mut work: Vec<_> = (0..kv_heads * stripes)
-        .map(|_| Vec::with_capacity(group * rows.len()))
+    // Share adjacent halves of the same indirect key row once there
+    // are enough stripes to feed the pool without splitting those heads.
+    let span = if cfg!(target_arch = "x86_64")
+        && rows.len() == 1
+        && r.head_width == 256
+        && group.is_multiple_of(2)
+        && group < 16
+        && kv_heads.is_multiple_of(2)
+        && stripes >= 2 * rayon::current_num_threads()
+    {
+        2
+    } else {
+        1
+    };
+    let mut work: Vec<_> = (0..kv_heads / span * stripes)
+        .map(|_| Vec::with_capacity(span * group * rows.len()))
         .collect();
     dots.rows.resize_with(rows.len(), Vec::new);
     for (q, out) in rows.iter().zip(&mut dots.rows) {
@@ -134,7 +148,7 @@ fn qk_rows(
             .zip(out.chunks_exact_mut(q.keys.len()))
             .enumerate()
         {
-            let first = h / group * stripes;
+            let first = h / (span * group) * stripes;
             for (strip, dots) in work[first..].iter_mut().zip(dst.chunks_mut(KEY_STRIPE)) {
                 strip.push(Column { query, dots });
             }
@@ -148,8 +162,9 @@ fn qk_rows(
             let keys = &r.keys[begin..r.keys.len().min(begin + KEY_STRIPE)];
             qk_group(
                 keys,
-                (first_kv + i / stripes) * r.head_width,
+                (first_kv + i / stripes * span) * r.head_width,
                 group,
+                span,
                 &mut columns,
             );
         });
@@ -169,41 +184,60 @@ fn qk_dispatch(r: AttentionQkRegion<'_, impl AsRef<[f32]>>) -> AttentionQkComple
         while siblings.len() != 0 {
             let n = siblings.len().min(8);
             let mut tile: [_; 8] = std::array::from_fn(|_| siblings.next().unwrap_or_default());
-            qk_group(r.keys, h * r.head_width, n, &mut tile[..n]);
+            qk_group(r.keys, h * r.head_width, n, 1, &mut tile[..n]);
         }
     }
     let scores = dots.iter().map(|x| x * r.scale).collect();
     AttentionQkCompleted { dots, scores }
 }
 
-fn qk_group(keys: &[impl AsRef<[f32]>], start: usize, group: usize, columns: &mut [Column<'_>]) {
-    debug_assert!(columns.len().is_multiple_of(group));
+fn qk_group(
+    keys: &[impl AsRef<[f32]>],
+    start: usize,
+    group: usize,
+    span: usize,
+    columns: &mut [Column<'_>],
+) {
+    debug_assert!(columns.len().is_multiple_of(group * span));
     #[cfg(target_arch = "x86_64")]
     if columns[0].query.len() >= 32 && source_f32::avx2_available() {
         // SAFETY: checked AVX2, FMA and this thread's FP controls once.
-        return unsafe { qk_avx2(keys, start, group, columns) };
+        return unsafe { qk_avx2(keys, start, group, span, columns) };
     }
-    qk(keys, start, columns, |[q], k| [source_f32::dot(q, k)])
+    let width = columns[0].query.len();
+    for (h, cols) in columns.chunks_mut(columns.len() / span).enumerate() {
+        qk(keys, start + h * width, cols, |[q], k| {
+            [source_f32::dot(q, k)]
+        });
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
-fn qk_avx2(keys: &[impl AsRef<[f32]>], start: usize, group: usize, columns: &mut [Column<'_>]) {
+fn qk_avx2(
+    keys: &[impl AsRef<[f32]>],
+    start: usize,
+    group: usize,
+    span: usize,
+    columns: &mut [Column<'_>],
+) {
     if !group.is_multiple_of(2) || columns[0].query.len() != 256 {
         return qk(keys, start, columns, |[q], k| [source_f32::dot_avx2(q, k)]);
     }
     let paired =
         |[a, b]: [&[f32]; 2], k: &[f32]| source_f32::dots_avx2([&a[..256], &b[..256]], &k[..256]);
-    if columns.len() == group && columns.len() < 16 {
-        // One reader: overlap the next indirect key block with these dots.
-        let mut next = keys.chunks(QK_BLOCK).skip(1);
-        for (block, rows) in keys.chunks(QK_BLOCK).enumerate() {
+    if columns.len() == group * span && group < 16 {
+        // One reader: finish all sibling pairs while the key is hot.
+        let mut next = keys.iter().skip(4);
+        for (i, key) in keys.iter().enumerate() {
             if let Some(upcoming) = next.next() {
-                for key in upcoming {
-                    prefetch_row::<256>(key.as_ref(), start);
+                for h in 0..span {
+                    prefetch_row::<256>(upcoming.as_ref(), start + h * 256);
                 }
             }
-            qk_block(rows, start, block * QK_BLOCK, columns, &paired);
+            for (h, cols) in columns.chunks_exact_mut(group).enumerate() {
+                qk_block(std::slice::from_ref(key), start + h * 256, i, cols, &paired);
+            }
         }
         return;
     }
@@ -1275,9 +1309,15 @@ mod tests {
 
     #[test]
     fn dense_batch_preserves_each_prefix_across_kv_heads_and_an_odd_tail() {
-        for width in [65, 128, 256] {
+        for width in [65, 128] {
             check_dense_batch(width);
         }
+        // Three key stripes suffice to pair KV heads on one worker.
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap()
+            .install(|| check_dense_batch(256));
     }
 
     fn check_dense_batch(width: usize) {
@@ -1363,6 +1403,17 @@ mod tests {
         for (r, out) in regions.into_iter().zip(got) {
             let qk = source_attention_qk(r).unwrap();
             let retained = source_attention_qk_retained(r, &rows).unwrap();
+            if width == 256 && r.keys.len() == 513 {
+                for (h, query) in r.query.chunks_exact(width).enumerate() {
+                    let start = h / 4 * width;
+                    for (j, key) in r.keys.iter().enumerate() {
+                        let dot = source_f32::dot(query, &key[start..start + width]);
+                        let i = h * r.keys.len() + j;
+                        assert_eq!(retained.dots[i].to_bits(), dot.to_bits());
+                        assert_eq!(retained.scores[i].to_bits(), (dot * r.scale).to_bits());
+                    }
+                }
+            }
             assert!(
                 retained
                     .dots

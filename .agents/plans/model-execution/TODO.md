@@ -245,11 +245,17 @@ recurrence and device holds remain in force.
 - [ ] **Isolate CPU decode losses.** Q1_0 lost 3–4% against
   `6b66930f`; Q2_0 split. The quieter 2K control repeat still
   lost 2.7% on Q4_K_M. IQ4_XS split; delay varied.
-- [ ] **Close the direct CPU decode gap.** At 8K / Long, six
-  retained QK calls took 6.64 / 12.59 ms per token, PV took
-  5.09 / 9.61 ms. Separate QK setup, paired dots and score
-  materialization before changing KV layout. Keep observable
-  traces, vector lane order, padding, masks and admission.
+- [x] [CPU streaming paired QK](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-streaming-paired-qk--21-dec).
+  At 8K and Long ~93% of first QK time was in worker stripes.
+  Finish sibling pairs per key and share adjacent KV heads when
+  stripes suffice. QK won 125/128 paired tokens at 8K and Long.
+  Dots and scores stayed exact. Keep separate score storage.
+- [ ] **Close the direct CPU decode gap.** At 8K / Long, isolate
+  shared PV reads, 32-lane updates, reduction and worker tails
+  on the same live inputs. Keep 128-channel strips, masks, signed
+  zero padding, admission and trace outputs. Compare whole tokens.
+  Recheck higher 8K prefill CPU and mixed short decode at
+  comparable clocks and runnable delay.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

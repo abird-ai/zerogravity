@@ -49,10 +49,10 @@ the same scratch budget. Norms, residuals, gated SiLU and four-frame
 convolutions can run in parallel. Each recurrent head processes the
 whole layer span in order, without stopping at projection boundaries.
 [Dense GGML attention][cpu-direct-qk] splits work by KV head and key
-range. Each worker shares [16-key blocks][cpu-extended] across
-queries and writes only each reader’s causal prefix, directly in head
-order. With at least eight pairs of 256-wide query heads, the AVX2
-kernel gathers the current key head into an [aligned block][cpu-locality].
+range. Workers share [16-key blocks][cpu-extended] across readers
+and write only each causal prefix, directly in head order.
+With at least eight pairs of 256-wide queries per KV head in
+a stripe, AVX2 gathers that head into an [aligned block][cpu-locality].
 [Reader sizing][cpu-readers] uses the fewest batches that fit.
 Reserve the score plane plus whichever needs more temporary space:
 stripe views or one softmax head per pair.
@@ -93,9 +93,15 @@ and key stripes as prefill. For dense values from 512 rows, AVX2/FMA
 workers share each load across four sibling queries. Each task owns
 128 channels and all 32 reduction lanes for those four outputs (64 KiB
 of sums). This requires whole groups of four per KV head and a width
-divisible by 128. [AVX2 lookahead][cpu-affine-scales] fetches
-the next 16 keys for a single reader on the paired 256-wide path
-below eight pairs. Each four-sibling value task prefetches its
+divisible by 128.
+
+[Streaming QK][cpu-stream-qk] finishes all sibling pairs per key
+and prefetches four keys ahead on the AVX2/FMA single-reader path
+(width 256, fewer than eight pairs). On x86-64, a single retained
+query with this geometry and an even KV tile can share each stripe
+across two adjacent KV heads when there are at least two key stripes
+per worker. The dot tree and separate score scaling do not change.
+Each four-sibling [value task][cpu-affine-scales] prefetches its
 strip four rows ahead. Other shapes and sparse masks keep their
 existing value paths. Native Qwen3.5 GGML token drafts enter the existing
 CPU pool once for the dependent operators. In a multi-worker
@@ -568,6 +574,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-private-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-recurrent-proposals--21-dec
 [cpu-decode-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-decode-head-scheduling--21-dec
 [cpu-single-reader]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-single-reader-attention--21-dec
+[cpu-stream-qk]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-streaming-paired-qk--21-dec
 [cpu-q4-feedback]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-q4_k_m-prefill-and-feedback--21-dec
 [cpu-channel-waves]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-value-channel-waves--21-dec
 [cpu-score-rows]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-score-rows--21-dec

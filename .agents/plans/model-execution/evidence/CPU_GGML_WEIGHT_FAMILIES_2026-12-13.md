@@ -727,6 +727,138 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU streaming paired QK — 21 Dec
+
+L5, Ryzen 7 5800H, cached Unsloth Qwen3.5 0.8B Q4_K_M,
+[same four-core protocol](#cpu-single-reader-attention--21-dec).
+A = `b93cf120`, B = [streaming QK](../../../../crates/zerogravity-cpu/src/ops/attention.rs),
+H = Haswell-only llama.cpp 1.1.1. Six dense layers per token,
+eight query heads, two KV heads, width 256, F32 slabs.
+
+**Where time goes.** Diagnostic build: rotate 12 schedules within
+each retained QK call during 64 greedy steps. Same live query and
+keys, compare both dot and score bits. Below, only the first
+schedule to see each input, before replay warms the keys:
+31–33 samples per cell, mean wall ms per layer × six. A includes
+per-phase timers; stripes include lookahead, dots, stores and waits.
+
+| IDs | Input checks | Allocate / set up | Stripes | Scale and write scores | Output checks | A total |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 | 0.011 | 0.031 | 0.888 | 0.031 | 0.022 | 0.983 |
+| 2,053 | 0.013 | 0.058 | 1.832 | 0.034 | 0.033 | 1.971 |
+| 8,192 | 0.012 | 0.178 | 6.037 | 0.117 | 0.112 | 6.456 |
+| 16,389 | 0.012 | 0.403 | 11.719 | 0.279 | 0.229 | 12.641 |
+
+The parallel work accounted for 93–94% at 8K and Long. Do not
+specialize the untraced output contract to remove the score plane.
+The backend returns both dots and separately rounded scores;
+the core checks finiteness and the exact scale, even without traces.
+
+**Key locality.** GGML `ggml-cpu.c` uses 16-row tiles and
+`vec.cpp` preserves the FP32 dot tree. vLLM CPU `35e920d`
+`cpu_attn_vec.hpp` uses groups of 32 in a transposed key layout.
+Here, keep token-major immutable slabs and the same paired dots.
+
+| Schedule, first execution as above | 1K | 2K | 8K | Long |
+|---|---:|---:|---:|---:|
+| A: hint 16 keys, then visit 16 keys per pair | 0.983 | 1.971 | 6.456 | 12.641 |
+| All sibling pairs per key, hint four keys ahead | 0.953 | 1.580 | 5.503 | 10.941 |
+| Same, both KV heads per stripe | 0.895 | 1.598 | 5.469 | 10.260 |
+
+- Including warmed replays, A / per-key / both-heads took
+  4.95 / 3.72 / 3.79 ms at 8K and 11.03 / 9.19 / 8.61 at Long.
+  With both heads, four- and eight-key blocks took 9.54 and
+  9.76 at Long. Four keys without hints took 10.46.
+- Revisit the [earlier per-key loss](#cpu-q8_k-correction-reuse--21-dec)
+  with four-key lookahead. Spread hints across the stripe instead
+  of A's 16 KiB bursts per head. B's release single-reader loop had
+  64 vector FMAs per pair and no YMM stack traffic.
+- B pairs adjacent KV heads for a single reader on x86-64 when
+  the 256-wide tile has an even KV count, even sibling count
+  below 16 and at least two 256-key stripes per worker. Hence
+  separate heads at 1K, paired from 2K here. Same column count,
+  half as many stripe vectors. Worker-local AVX2/FMA checks,
+  scalar fallback, causal tails and score budget unchanged.
+
+**A/B within each token.** Separate instrumented build. Alternate
+which implementation goes first every token, same order for all
+six layers. Wall and process CPU ms summed across the six retained
+QK calls, through output checks. Every dot and score bit matched.
+First-only means compare different steps (32 per arm); the paired
+means include both orders (64 per arm).
+
+| IDs | Wall A → B | CPU A → B | First only A → B | Faster tokens |
+|---:|---:|---:|---:|---:|
+| 1,024 | 0.664 → 0.607 | 2.432 → 2.218 | 0.943 → 0.851 | 32/64 |
+| 2,053 | 1.225 → 1.080 | 4.570 → 3.988 | 1.728 → 1.576 | 32/64 |
+| 8,192 | 7.866 → 6.608 | 26.267 → 21.562 | 8.289 → 6.802 | 62/64 |
+| 16,389 | 12.727 → 10.508 | 47.361 → 38.499 | 12.571 → 10.549 | 63/64 |
+
+- At 1K/2K the second call **always** won on total QK time
+  per token. Do not extrapolate the warm numbers to ordinary decode.
+- At 8K/Long, B won 125/128 tokens, 716/768 layer calls and both
+  order means at each length. At Long, 12.57 → 10.47 ms with A
+  first and 12.88 → 10.55 with B first. At 8K the loop incurred
+  1.37 thread-seconds of runnable delay, vs 0.17 at Long.
+- Use only uninstrumented paths for full-token decisions.
+
+**Full calls.** A → H → B, then B → H → A by length, not all
+runs adjacent. Release builds without internal timers. Raw
+1,024 / 2,053 / 8,192 IDs and [formatted Long](#16k-cpu-q4_k_m--18-dec).
+64 greedy calls each, mean across orders. No overlapping builds
+or timing runs of ours. CPU includes spinning; summed runnable
+delay across threads can overlap work.
+
+| IDs | Prefill s A / B / H | Decode ms A / B / H | Decode CPU ms A / B / H |
+|---:|---:|---:|---:|
+| 1,024 | 2.42 / 2.53 / 3.29 | 23.27 / 25.16 / 21.75 | 80.72 / 83.75 / 86.88 |
+| 2,053 | 5.51 / 5.69 / 6.56 | 24.50 / 26.85 / 20.54 | 86.42 / 90.88 / 82.32 |
+| 8,192 | 26.38 / 29.08 / 33.96 | 35.04 / 34.42 / 27.14 | 121.39 / 119.42 / 108.56 |
+| 16,389 | 73.50 / 77.74 / 94.52 | 50.67 / 55.95 / 36.96 | 169.46 / 162.37 / 147.72 |
+
+- Against A, 1K decode lost both orders. 2K went 24.47 → 24.20
+  and 24.53 → 29.50 ms. Reverse-order runnable delay over 64
+  steps rose 0.43 → 0.93 thread-seconds at 1K and 0.08 → 0.70
+  at 2K. The second B at 2K also used more CPU.
+- 8K decode split, 34.18 → 34.69 and 35.91 → 34.15 ms. Both
+  prefills lost to A. Delay during prefill rose 0.68 → 2.42 and
+  2.52 → 7.36 thread-seconds; process CPU rose in both as well.
+- At Long, first order: 50.24 → 63.76 ms despite CPU falling
+  168.71 → 162.79 ms. Delay rose 0.12 → 3.11 thread-seconds.
+  Reverse order: 51.10 → 48.15 ms, CPU 170.20 → 161.95,
+  delay 0.24 → 0.10. Long used 4.2% less mean decode CPU, not
+  consistently less wall time. Prefill split 70.80 → 82.59 and
+  76.19 → 72.89 s.
+- B beat H on prefill in all eight comparisons, and on prefill
+  plus 64 calls in seven (lost reverse 2K). H won all eight
+  decode comparisons. Whole-process user cycles per task ns
+  varied from 3.35 to 3.63; perf reported no counter throttling.
+  Retired user instructions rose <0.1% vs A over both orders
+  for raw and Long separately, including prefill and audits.
+
+**Adjacent short repeats.** A → B → B → A, separate from the
+sweeps. 1K decode split 26.68 → 22.95 and 22.74 → 23.09 ms.
+2K improved 28.62 → 24.10 and 25.77 → 25.15 ms; mean CPU
+89.89 → 87.12 ms. Delay also fell in both 2K pairs, from 0.92
+to 0.06 and 0.30 to 0.19 thread-seconds. Do not infer a repeatable
+short-input gain or clear the earlier losses. Keep B for the
+isolated QK win and lower Long decode CPU. Recheck whole calls,
+especially 8K prefill, at comparable load.
+
+**Verification.** B matched A and H at each length in both orders:
+65 × 248,320 F32 logits bit for bit, all 64 greedy IDs. Rust
+matched on all 42 state domains after prefill, +1 and +64.
+Cancelled the next transaction after 128 / 128 / 8,064 / 16,256
+IDs. Prior position, root, fingerprint and every domain unchanged;
+restore rejected the stale draft. Exact replay through +64.
+
+Private network: strict all-target Clippy for core, CPU and Qwen3.5,
+28 debug attention tests (two ignored), 589 release library
+tests (13 ignored), seven real Qwen 0.8B/2B cases and
+`scripts/check.sh --phase source` passed. The 513-key scalar comparison
+checks both KV heads across a stripe tail. No full workspace gate,
+serving or GPU qualification.
+
 ## CPU streaming packed readout — 21 Dec
 
 L5, Ryzen 7 5800H, 16 MiB L3. Unsloth Qwen3.5 0.8B Q4_K_M,

@@ -6,7 +6,7 @@ foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/mod
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 [Q4_K_M](#qwen35-cpu-gguf) on L5, cached Unsloth Qwen3.5 0.8B:
-[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-streaming-packed-readout--21-dec)
+[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-streaming-paired-qk--21-dec)
 beat Haswell-only llama.cpp in both orders at 1K, 2K, 8K and Long.
 Haswell-only won all eight decode comparisons. Q8_0 prefill beat
 Haswell-only at 8K and Long in both orders, split 1K and 2K.
@@ -341,6 +341,12 @@ the old checkpoint narratives here.
   readout time 2–4% at 1K through Long. Won 228/256 paired calls.
   No consistent whole-token gain. At Long, QK alone took 12.59 ms
   per token, about twice the readout time.
+- [Streaming paired QK](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-streaming-paired-qk--21-dec):
+  finish all pairs per key, hint four keys ahead, share adjacent
+  KV heads when enough stripes remain. Mean QK time in paired
+  trials fell 7.87 → 6.61 ms at 8K and 12.73 → 10.51 at Long.
+  The second call always won at 1K/2K. No consistent whole-token
+  win against `b93cf120`; compare again at matched load.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -947,12 +953,14 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
 > Close more of the CPU GGML decode gap. Review GGML and vLLM CPU.
-> The 208.6 MB readout is traffic-limited. Keep the bounded
-> two-row hint and local checks; larger Rayon minima did not help.
-> At 8K / Long, QK took 6.64 / 12.59 ms per token vs 5.09 / 9.61
-> for PV. Separate QK row setup, paired dots and score writes.
-> Check whether untraced decode can reuse score storage without
-> changing visible intermediates, reductions or scratch admission.
+> Keep paired QK streaming one key at a time. At 8K and Long
+> the QK operator itself got faster. Keep the score checks.
+> Profile dense vector PV on the same live 8K / Long inputs.
+> At width 256 and eight queries there are four 128-channel tasks,
+> each updating 64 KiB of sums. Separate the cost of value reads,
+> lane updates, reduction and the last worker's tail before changing
+> locality. Narrower strips and blocked lanes did not win at 8K.
+> Check first execution separately: replay warms the short inputs.
 > Check full-token costs and CPU, not only retired instructions.
 > Compare on a quieter host window: runnable delay varied sharply.
 > Preserve Q8_K sums, distinct minimum reductions, integer lanes,
