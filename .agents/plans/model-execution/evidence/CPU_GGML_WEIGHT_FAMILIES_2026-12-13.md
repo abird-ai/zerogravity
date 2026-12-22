@@ -727,6 +727,162 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU decode gap — 22 Dec
+
+L5, cached Unsloth 0.8B Q4_K_M on four physical cores.
+[Same prompts and release baseline](#cpu-silu-and-long-recheck--22-dec).
+Rust = `c82610c8`, H = Haswell-only llama.cpp 1.1.1, F32 KV,
+no flash or repacking. Real first visits, 64 greedy steps per
+prompt. No overlapping builds or model runs of ours; 165 s per run.
+Temporary diagnostics only.
+
+- First profile: HPET wall and per-region process CPU, with
+  thread CPU inside worker tasks on alternate pairs of steps.
+  Perf recorded as many throttles as samples. Use these to
+  locate hot code (packed dots, QK, PV, H's OpenMP barriers),
+  not to estimate time shares. At Long the instrumented Rust mean
+  reached 43.82 / 43.69 ms vs 40.20 without probes.
+- Repeat with fenced RDTSCP for local intervals, calibrated
+  against monotonic forward times. A scratch run stopped when
+  worker timestamps fell outside a parent interval. Discard it.
+  Use monotonic time for pool entry and return, not differences
+  between cores' TSCs. Keep process CPU and monotonic wall
+  around every complete forward, including publication.
+  The first H raw run preceded the probe fix. No throttling
+  reported by the lighter runs' counting-only perf stat.
+- H: scheduler callback requests no graph splits. Use the
+  non-aborting callback on thread zero after each compute node.
+  Checked all 839 intervals in each 1,570-node graph after
+  skips and RMS/multiply fusion. A node's interval can include
+  the previous barrier. Compare groups, not isolated kernel latency.
+
+**Lighter probes.** F = H then Rust, B = Rust then H.
+All cells Rust / H. Prefill through terminal logits. Decode
+ms per call, excluding greedy selection and diagnostic work
+between calls. Total = prefill + sum of forwards, not serving.
+Delay = summed thread-seconds runnable but not running in
+the feedback loop; not additive latency.
+
+| IDs | Order | Prefill s | Decode ms | Total s | CPU ms | Delay s |
+|---:|:---:|---:|---:|---:|---:|---:|
+| 1,024 | F | 2.38 / 2.96 | 21.35 / 19.14 | 3.75 / 4.19 | 78.41 / 76.46 | 0.051 / 0.000 |
+| 1,024 | B | 2.30 / 3.00 | 21.06 / 19.18 | 3.65 / 4.23 | 77.81 / 76.81 | 0.025 / 0.001 |
+| 2,053 | F | 4.79 / 6.37 | 22.38 / 19.85 | 6.22 / 7.64 | 82.24 / 79.26 | 0.051 / 0.000 |
+| 2,053 | B | 4.98 / 6.55 | 22.91 / 19.99 | 6.44 / 7.83 | 83.40 / 79.82 | 0.059 / 0.001 |
+| 8,192 | F | 25.40 / 33.06 | 30.34 / 30.60 | 27.34 / 35.02 | 112.71 / 122.34 | 0.072 / 0.001 |
+| 8,192 | B | 25.25 / 32.90 | 33.41 / 26.68 | 27.39 / 34.60 | 101.53 / 106.61 | 1.586 / 0.001 |
+| 16,389 | F | 75.81 / 89.34 | 41.65 / 35.93 | 78.47 / 91.64 | 154.14 / 143.78 | 0.133 / 0.001 |
+| 16,389 | B | 85.31 / 95.36 | 63.74 / 36.77 | 89.39 / 97.71 | 193.56 / 147.06 | 2.608 / 0.001 |
+
+- The separate **unprobed Rust** mean was 20.97 / 22.29 /
+  30.54 / 40.20 ms. Use the [unmodified release comparison](#cpu-silu-and-long-recheck--22-dec)
+  for speed claims; these are diagnostics, not a new selector.
+- 8K split. H forward used 122.34 vs 106.61 CPU ms in reverse
+  with <1 ms total delay in each feedback loop. Its forward
+  median beat Rust 29.44 vs 30.00 ms despite losing the mean.
+  Reverse Rust fell to 3.04 cores with 1.586 s of queue delay.
+  Neither order alone represents a steady 8K gap.
+- Long reverse: unrelated compiler and filesystem activity
+  overlapped the end of Rust and start of H. Rust prefill
+  accumulated 23.76 thread-seconds of runnable delay, then
+  2.61 in feedback. Its 63.74 ms mean also used 193.56 CPU ms
+  vs 154.14 forward. Don't attribute the loss just to queueing
+  or rank optimizations from that reverse run.
+
+**Breakdown.** Mean Rust − H wall ms/token on the same step
+indices. Require ≤2 ms summed runnable delay per forward in
+each engine. For local timings also require stable TSC calibration
+(3.190–3.197 GHz) and no observed migration inside a measured
+interval. N = retained pairs of 64; all calls remain above.
+Positive means Rust slower. Probe overhead, cache and CPU
+variation remain.
+
+| IDs | Order | N | Total | Siblings | Down | Out | Readout | State | Conv | QK | Softmax | PV | Other |
+|---:|:---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 | F | 20 | +2.06 | +0.35 | +0.12 | 0.00 | -0.02 | +1.51 | 0.00 | +0.19 | +0.03 | -0.10 | -0.02 |
+| 1,024 | B | 23 | +1.83 | +0.35 | +0.10 | +0.01 | -0.04 | +1.37 | -0.04 | +0.17 | +0.01 | -0.08 | -0.02 |
+| 2,053 | F | 27 | +2.50 | +0.41 | +0.14 | 0.00 | +0.01 | +1.41 | -0.02 | +0.50 | +0.03 | +0.07 | -0.06 |
+| 2,053 | B | 21 | +3.03 | +0.33 | +0.09 | +0.10 | +0.21 | +1.75 | -0.02 | +0.36 | +0.04 | +0.20 | -0.03 |
+| 8,192 | F | 24 | -1.15 | -1.27 | -0.06 | +0.02 | -0.52 | +1.23 | -0.09 | +1.04 | -0.04 | -0.80 | -0.67 |
+| 8,192 | B | 11 | +2.85 | +0.45 | +0.09 | +0.15 | +0.09 | +1.19 | -0.03 | +1.43 | -0.03 | -0.25 | -0.24 |
+| 16,389 | F | 12 | +5.55 | +0.59 | +0.09 | +0.32 | +0.61 | +1.46 | -0.04 | +2.55 | -0.08 | -0.22 | +0.28 |
+| 16,389 | B | 9 | +17.66 | +1.77 | +0.70 | +0.67 | +2.00 | +2.55 | +0.07 | +6.11 | +0.23 | +3.08 | +0.49 |
+
+- Siblings = gate/up, Q/K/V and GDN inputs. Out = recurrent
+  and attention outputs. Readout includes return from the pool
+  and logits check, or H's tail after the tied projection.
+  State = recurrent step plus Rust publication vs H's gated
+  delta plus recurrent cache operations. Conv includes H's
+  history movement and concat. Everything else in Other.
+- **Short-context cost: serial checks.** At 1K/2K prior scans
+  plus draft validation took 1.52–1.57 ms. State trailed by
+  1.37–1.75 ms. Entry plus return cost 0.04 ms, not the gap.
+  Wall − process CPU/4 was 1.55–1.93 ms for Rust; that includes
+  serial execution, not just waiting. The heavier profile
+  independently saw the two checks consume 1.52–1.58 ms wall
+  and 1.57–1.63 ms CPU over all lengths. Keep both ordered scans.
+- **Worker split.** On steps 0 and 3 modulo four, sum the
+  elapsed times inside Rayon work items and divide by four.
+  This includes memory stalls, not just arithmetic. The gap
+  to region wall includes setup, checks, imbalance, scheduling
+  and joins. Not pure wait. At 1K/2K, sibling work took
+  6.31–6.33 of 6.85–6.88 ms. Of the 0.53–0.55 ms difference,
+  ~0.20 was the busiest lane above the mean, summed by group.
+  Down took 1.72–1.75 of 1.88–1.92 ms in worker items;
+  readout 5.83–5.85 of 5.91–6.36 ms. No case here for
+  changing FFN down or moving publication off the caller.
+- **Context cost: QK.** Long forward, 10.55 vs 8.01 ms.
+  On the five retained steps with worker timing, 9.61 of
+  10.51 ms was inside the key stripes, just 0.07 ms of lane
+  imbalance. Look there before adding worker splits. The
+  earlier HPET runs corroborate this on steps without worker
+  clocks and ≤2 ms delay (28 / 30 pairs): QK trailed by
+  2.66 / 2.32 ms, while value attention led by 0.58 / 0.62 ms.
+
+**Single-reader key hints.** GGML `ggml-cpu.c` normally
+distributes 64 output rows per GEMV task. vLLM CPU `35e920d`
+`cpu_wna16.cpp` partitions by L2 capacity and worker count;
+neither its WNA16 arithmetic nor its transposed 32-token
+`cpu_attn_vec.hpp` keys are drop-in controls. No matched vLLM
+GGUF path. Keep [paired QK](#cpu-streaming-paired-qk--21-dec)
+and retained rows. Vary only key-row lookahead.
+
+On each of the six live layers rotate eight schedules, starting
+at (step + 3 × attention layer ordinal) modulo eight. Time the
+full validated QK operation. Compare all dots and scores by
+bits before returning the first result. First-visit means,
+48 distinct layer calls per schedule × six to express ms/token.
+T0/4 = current hint for every 64-byte line four keys ahead.
+Half = every other line at that distance. No replay in the
+whole-model comparison above.
+
+| IDs | T0/4 | T0/2 | T0/8 | T0/12 | T1/4 | T1/8 | Half | None |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 | 1.051 | 1.014 | 1.021 | 1.019 | 1.011 | 1.012 | 1.127 | 1.319 |
+| 2,053 | 1.665 | 1.659 | 1.656 | 1.616 | 1.632 | 1.629 | 1.975 | 1.979 |
+| 8,192 | 5.570 | 5.674 | 5.529 | 5.636 | 5.620 | 5.614 | 6.476 | 6.778 |
+| 16,389 | 10.833 | 10.981 | 10.669 | 10.914 | 10.853 | 10.684 | 12.894 | 13.205 |
+
+At 8K T0/8 beat T0/4 in six of eight balanced eight-step
+blocks on first visits. CPU fell from 21.24 to 21.00 ms.
+Summing all six layers on the same token, including warmer
+visits, T0/8 won 36/64 by wall and 37/64 by CPU, median wall
+change −0.063 ms. At 1K/2K paired medians were −0.003 / −0.006 ms.
+
+At Long T0/8 again won six first-visit blocks. CPU fell
+40.92 → 40.23 ms. Paired median −0.194 ms, 43/64 wall and
+49/64 CPU wins. T1/8 was close at Long but lost the paired
+median at 8K. Half and no hints lost all 128 paired wall
+comparisons each at 8K and Long. Feedback delay across the
+eight-way runs: 1.106 / 0.222 / 0.067 / 0.180 thread-s.
+**Test T0/8 next**, not a whole-call gain yet.
+
+**Exactness.** Every completed arm matched unprobed Rust on
+all 64 feedback IDs and 65 × 248,320 FP32 logits per prompt.
+All Rust arms matched all 42 state domains at prefill, +1 and
++64. Reuse the [same-source cancellation, retry and workspace checks](#cpu-silu-and-long-recheck--22-dec).
+No production change, serving benchmark or physical GPU run.
+
 ## CPU SiLU and Long recheck — 22 Dec
 
 L5, cached Unsloth Qwen3.5 0.8B Q4_K_M. [Same inputs and
@@ -867,10 +1023,13 @@ tests and the two ignored root/checkpoint tests passed.
 Nine real-model tests passed, including GDN and FFN SiLU
 provider failures. The first exact filter selected eight;
 ran the corrected FFN test name against the same binary.
-The full isolated `scripts/check.sh` passed `source` and reached
-the 165 s cap in `gpu` during feature-boundary compilation.
-No failed tests reported. Resume `gpu` and all later phases.
-Scoped CPU checkpoint only, not full workspace or GPU acceptance.
+All 13 isolated `scripts/check.sh` phases passed on the same
+source (`c82610c8`). The full command passed `source` and hit
+165 s compiling GPU boundaries. Resumed with the phase selector.
+`gpu`, `cpu`, `sdk`, `native-protocol` and `native-ui` needed
+warm retries at the same cap. Verified `portable-release` in
+its phase log and ran `tooling` separately after the earlier
+job stopped. No physical GPU run or hosted CI.
 
 ## CPU grouped RMS — 22 Dec
 

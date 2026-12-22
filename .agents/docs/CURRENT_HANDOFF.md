@@ -13,7 +13,9 @@ drafts reuse KV lists and build convolution history with the raw
 row. The large Long RMS loss didn't repeat on adjacent calls
 at comparable delay. Direct SiLU saved 37–58 µs/token on live
 rows. Only 8K beat prior Rust in both orders on prefill and
-decode. Next: locate the remaining whole-call decode gap.
+decode. Serial checks cost ~1.5 ms per step at 1K–2K.
+At Long, the larger gap is attention score computation.
+Next: qualify eight-key lookahead in the paired QK loop.
 Q8_0 prefill beat Haswell-only at 8K and Long in both orders,
 split 1K and 2K.
 Only the reverse Q8_0 order had no overlapping work of our own.
@@ -464,6 +466,14 @@ the old checkpoint narratives here.
   mean decode 4/8. At Long the span fell 84.51 → 78.37 s
   forward but rose 78.30 → 82.23 s in reverse. The faster
   run had less delay in each order.
+- [CPU decode gap](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-decode-gap--22-dec):
+  At 1K–2K the serial prior and draft checks took 1.52–1.57 ms
+  per call vs ~0.04 ms for worker entry and return. Keep both
+  validation boundaries. At 8K the instrumented decode means
+  split; Haswell used more CPU forward, Rust had more runnable
+  delay in reverse. At Long, QK trailed by 2.32–2.66 ms
+  in the quieter runs. Prefetching eight keys ahead instead
+  of four saved 0.16 ms on first visits. No production change.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -1050,9 +1060,9 @@ fresh VRAM/KFD baseline and verified release, not an old idle sample.
   logit and feedback ID. All 42 Rust domains, cancellation,
   stale refusal and retry matched. Scoped Clippy, library,
   checkpoint and nine real-model checks passed. CPU only.
-  Final isolated `scripts/check.sh` passed `source` and hit
-  165 s in `gpu` (feature-boundary compilation, no device run).
-  Resume from `gpu` through `tooling` before broader acceptance.
+  All 13 private-network `scripts/check.sh` phases passed
+  across the initial run and unchanged-source resumes on
+  `c82610c8`. GPU boundaries only; no physical device run.
 - **22 Dec:** Pushed nine signed CPU commits (`844ba441..a33849ff`).
   Verified `origin/main` and GitHub `refs/heads/main` at `a33849ff`.
   This handoff update follows the push. Recheck live ancestry;
@@ -1085,15 +1095,14 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Resume the incomplete isolated workspace gate (§6) on unchanged
-> source with the phase selector. Keep the 165 s run cap.
-> Close more of the CPU GGML decode gap. Review GGML and vLLM CPU.
-> Profile the remaining whole-call decode gap against Haswell.
-> Separate serial work, worker handoff/wait, useful compute and
-> runnable delay. Start with sibling GEMVs, FFN down, readout
-> and attention on the same live trajectory. Prioritize the largest
-> measured gap rather than a new microbenchmark. Compare first
-> visits, process CPU and end-to-end latency in both orders.
+> Keep the 165 s run cap. Review GGML and vLLM CPU.
+> Test eight-key T0 lookahead vs four on the paired single-reader
+> QK path. Repeat first visits and qualify the release change on
+> whole tokens and CPU in both orders before selecting it.
+> Then isolate the remaining 8K and Long QK cost inside the key
+> stripes. Check generated code before testing one key slice per
+> KV head with direct sibling stores. Keep both score planes.
+> Use monotonic timing across workers, not cross-core TSC deltas.
 > Preserve the shared direct SiLU path, GGML polynomial, 0 − x,
 > FP32 division before multiply, signed zeros, extremes,
 > scalar tail and provider checks.
