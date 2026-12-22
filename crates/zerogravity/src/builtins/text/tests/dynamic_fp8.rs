@@ -20,9 +20,7 @@ use zerogravity_artifacts::SourceWeights;
 use zerogravity_core::{
     Error, Result,
     identity::SourceIdentity,
-    numerics::greedy_finite,
     resource_arbiter::{AllocationClass, GlobalResourceLease},
-    state::TaskCoordinator,
 };
 use zerogravity_engine::{
     model_instance::{PreparedModel, TextTokenizer, execution::*},
@@ -35,7 +33,7 @@ use zerogravity_engine::{
     scheduler::SchedulerLimits,
 };
 use zerogravity_model_qwen35::reference::{
-    layer::LayerMath, source::CpuSource, state::StateBridge,
+    DynamicFp8Session, layer::LayerMath, source::CpuSource, state::StateBridge,
 };
 
 type Service<T> = std::result::Result<T, ServiceError>;
@@ -111,15 +109,10 @@ impl PreparedModel for Model {
     }
 }
 
-struct Session {
-    owner: TaskCoordinator,
-    selected: Option<u32>,
-}
-
 struct Fp8;
 impl Executor for Fp8 {
     type Model = Arc<Model>;
-    type State = Session;
+    type State = DynamicFp8Session;
     type Lease = ();
     type Ready = std::convert::Infallible;
     fn open(
@@ -127,14 +120,9 @@ impl Executor for Fp8 {
         _: &str,
         _: &Arc<AtomicBool>,
         _: &ServingHost,
-    ) -> Service<(Session, ())> {
-        let math = LayerMath::dynamic_fp8_diagnostic(&model.bound.get().0)?;
-        let owner = StateBridge::new(&math).coordinator_for_model(1)?;
+    ) -> Service<(Self::State, ())> {
         Ok((
-            Session {
-                owner,
-                selected: None,
-            },
+            DynamicFp8Session::new(&model.bound.get().0, 1, model.tokens.eos())?,
             (),
         ))
     }
@@ -144,42 +132,27 @@ impl Executor for Fp8 {
     fn group(_: &Self::Model) -> usize {
         0
     }
-    fn frontier(s: &Session) -> usize {
-        s.owner.root().frontier as usize
+    fn frontier(s: &Self::State) -> usize {
+        s.binding().frontier() as usize
     }
-    fn selected(s: &mut Session) -> Service<u32> {
-        s.selected
+    fn selected(s: &mut Self::State) -> Service<u32> {
+        s.selected()
             .ok_or_else(|| ServiceError::new(500, "missing_feedback", "no committed readout"))
     }
-    fn has_feedback(s: &Session) -> bool {
-        s.selected.is_some()
+    fn has_feedback(s: &Self::State) -> bool {
+        s.selected().is_some()
     }
     fn single(row: &mut Active<Self>) -> Service<SingleCompleted> {
-        let math = LayerMath::dynamic_fp8_diagnostic(&row.model.bound.get().0)?;
-        let bridge = StateBridge::new(&math).with_cancellation(&row.cancelled);
-        let state = &mut row.state;
-        let id = match row.prompt.get(row.cursor) {
-            Some(&token) => token,
-            None => Self::selected(state)?,
-        };
-        let readout = row.cursor + 1 >= row.prompt.len();
-        let mut execute = || -> Result<()> {
-            if !readout {
-                return bridge.prefill_dynamic_fp8(&mut state.owner, &[id]);
-            }
-            let draft = bridge.prepare_diagnostic_token_bf16(&state.owner, id)?;
-            let next = greedy_finite(draft.logits())?.0;
-            draft.publish(&mut state.owner)?;
-            state.selected = Some(next);
-            Ok(())
-        };
-        execute().map_err(|e| {
-            if row.cancelled.load(Ordering::Acquire) {
-                ServiceError::from_core(499, "cancelled", e)
-            } else {
-                ServiceError::inference(e)
-            }
-        })?;
+        row.state
+            .advance(&row.model.bound.get().0, &row.prompt, &row.cancelled)
+            .map_err(|e| {
+                if row.cancelled.load(Ordering::Acquire) {
+                    ServiceError::from_core(499, "cancelled", e)
+                } else {
+                    ServiceError::inference(e)
+                }
+            })?;
+        let readout = Self::has_feedback(&row.state);
         Ok(SingleCompleted {
             completion: Completion {
                 model_tokens: 1,

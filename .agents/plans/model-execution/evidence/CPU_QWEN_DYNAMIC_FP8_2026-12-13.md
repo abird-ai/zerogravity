@@ -730,18 +730,53 @@ target/debug/zerogravity --offline serve --model "fp8=$fp8" \
   and charges. The test uses `yoke` (Linux dev dependency), a fixed
   snapshot and explicit tokenizer construction and retention budgets.
 - **Execution.** Direct `CpuPlanned` and declared CPU loads both use
-  GGUF sessions. The private `Executor` instead drives `StateBridge`
-  on the existing sequential worker via `Router::with_executor`.
-  Share a model-owned ordered W8A8 session, not the test adapter or
-  a second token loop. Keep independent coordinators, cancellation
-  before publication, committed feedback and the original host ledger.
-  Neither the test's 2,048 positions nor the diagnostic state ceiling
-  guarantees a fit.
+  GGUF sessions. The private `Executor` now uses the
+  [Qwen session](#model-owned-session--23-dec) on the existing
+  sequential worker via `Router::with_executor`. Neither the test's
+  2,048 positions nor the diagnostic state ceiling guarantees a fit.
 - **Protocol.** Require raw input, model EOS 248044 and a counted
   but hidden 248046. Preserve refusal of implicit chat, including
   the CLI's non-raw default. Do not inherit GGUF's chat or realtime
   capabilities. Public registration, mixed route sets and device
   support remain unqualified.
+
+## Model-owned session — 23 Dec
+
+[DynamicFp8Session](../../../../crates/zerogravity-model-qwen35/src/reference/session.rs)
+owns one source-bound `TaskCoordinator` per request. Each turn consumes
+one prompt ID at the committed frontier or the last selected ID.
+Intermediate prompt commits are state-only. The final prompt and
+feedback steps use the existing ordered W8A8 math and full readout.
+Greedy selection becomes visible only after cancellable publication.
+Model EOS cannot be fed back. The [SDK adapter](../../../../crates/zerogravity/src/builtins/text/tests/dynamic_fp8.rs)
+still owns test setup, not the model's token decisions.
+
+L5 managed Surogate, isolated release tests on CPUs 6/8/10/12, four
+Rayon threads, 165 s cap per process. Reused the ordered controls.
+
+- `qwen_original_owned` FP8 case: four prompt commits without feedback,
+  then the tied readout selected 279. Cancelled decode preserved the
+  binding, selection and host reservations. Retry selected 6511 at
+  frontier six. Dropping the session released its charges.
+- [Private completion](#private-sdk-completion--22-dec): both raw
+  outputs matched, including the counted but hidden 248046 and
+  unbilled model stop. Chat refusal and active cancellation passed.
+  [Peer pressure](#sdk-host-pressure--23-dec): first readout refused
+  after 18 commits, survivor unchanged, retry returned `Paris\n`
+  under the same pressure.
+- [Mixed lengths](#mixed-length-sdk-requests--23-dec), 2 GiB:
+  short finished at 134 long prompt commits. Both matched isolated
+  controls (1,149 commits total). Cancelling long prefill after 124
+  commits preserved the short result (257 total). Two slots reserved
+  1,871,545,784 bytes loaded, 16 more than before. All four SDK
+  tests returned to 15,991,063 bytes.
+- Rebuilt and traced the [offline commands](#cpu-product-eligibility--23-dec).
+  Both exited 2 with empty stdout. Only manifests opened in the
+  model cache. No bind, listen or connect. No public route or GPU run.
+
+All 13 isolated `scripts/check.sh` phases passed. The CPU phase hit
+the 165 s cap and passed on a warm retry with unchanged source.
+The managed tests ran separately.
 
 ## Overlapping 8K drafts — 22 Dec
 

@@ -101,10 +101,11 @@ recurrence and device holds remain in force.
   Offline run and serve refused the managed SafeTensors layout before
   opening weights. A GGUF peer was not published. The private SDK
   passed the same raw prompt. No product eligibility granted.
-- [ ] **Reusable FP8 CPU session.** Move prompt ingestion, readout,
-  feedback and cancellable publication out of test orchestration into
-  the Qwen model owner. Exercise it on the existing private worker.
-  Keep comparison fixtures and pressure schedules in tests.
+- [x] [Reusable FP8 CPU session](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#model-owned-session--23-dec).
+  Qwen owns prompt ingestion, greedy readout and committed feedback.
+  Cancelled decode retried exactly. The private worker preserved both
+  mixed-length streams, peer isolation and host release. Offline run
+  and serve still refused the source.
 - [ ] **FP8 CPU source preparation.** Resolve the exact single-file
   source and sidecars, retain admitted owners and enforce raw-only
   capabilities. Keep public selection closed pending qualification.

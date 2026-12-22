@@ -632,6 +632,31 @@ fn dynamic_fp8_single_file_proposes_and_commits_all_text_domains() {
         assert_eq!(owner.root().domains, sibling.root().domains);
         assert_eq!(reserved(), source + 2 * (state(5) + output));
 
+        // A cancelled decode must keep its input available for retry.
+        let before = reserved();
+        {
+            use zerogravity_model_qwen35::reference::DynamicFp8Session;
+            let mut session = DynamicFp8Session::new(&cpu, 1, 248044).unwrap();
+            let running = AtomicBool::new(false);
+            let input = [760, 6511, 314, 9338, 369];
+            for i in 0..input.len() {
+                assert_eq!(session.selected(), None);
+                assert_eq!(session.binding().frontier(), i as u64);
+                session.advance(&cpu, &input, &running).unwrap();
+            }
+            assert_eq!(session.selected(), Some(279));
+            let binding = session.binding();
+            let live = reserved();
+            assert!(session.advance(&cpu, &input, &flag).is_err());
+            assert_eq!(session.binding(), binding);
+            assert_eq!(session.selected(), Some(279));
+            assert_eq!(reserved(), live);
+            session.advance(&cpu, &input, &running).unwrap();
+            assert_eq!(session.binding().frontier(), 6);
+            assert_eq!(session.selected(), Some(6511));
+        }
+        assert_eq!(reserved(), before);
+
         if let Some(path) = std::env::var_os("ZG_QWEN_FP8_STANDARD_IDS") {
             let ids: Vec<u32> = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
             let eos = serde_json::from_slice::<Value>(&cfg).unwrap()["text_config"]["eos_token_id"]
