@@ -117,9 +117,13 @@ recurrence and device holds remain in force.
   Short JSON and streamed completions matched both SDK controls.
   Chat refusal, disconnect, listener shutdown, surviving HTTP and
   SDK requests and final host release passed. No public route.
-- [ ] **Private FP8 HTTP under load.** Compare a 1K raw request to
-  the SDK control. Check concurrent refusal before and after stream
-  start, peer isolation, retry and host release including ingress.
+- [x] [Private FP8 HTTP under load](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-http-under-load--23-dec).
+  The 1,005-ID stream matched the SDK control at 2 GiB. A 122-ID
+  peer survived both an in-stream error and a pre-stream HTTP 503.
+  Retry and release passed without raising the host limit.
+- [ ] **Private FP8 CPU capabilities.** Report verified source and
+  provider facts. Check SDK and HTTP discovery, effective limits and
+  raw-only enforcement across conversation and realtime entry points.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,

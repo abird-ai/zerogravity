@@ -899,6 +899,52 @@ The three release cases above ran separately. Earlier test assertions
 omitted usage details and sampled the active count before retirement.
 No runtime changes were needed.
 
+## Private HTTP under load — 23 Dec
+
+L5, same [private loopback](#private-loopback-completions--23-dec)
+and [rendered SDK controls](#private-sdk-workloads--23-dec), four
+cores, 165 s per release process. Regenerated both workload files
+offline with the managed tokenizer. Use `--features serve`, run
+each ignored test alone. One sequential CPU worker, 2 GiB including
+ingress, 8 KiB request body and 64 KiB wire output limits. No public
+route or device change. Host figures are reservations, not RSS.
+
+- `private_fp8_http_longer_prompt`: request 5 from `1024-128.json`,
+  4,405 prompt bytes, 1,005 input IDs. All 12 output IDs and text
+  matched the direct SDK and prior ordered PyTorch control. Length
+  stop, 1,017 tokens in usage, 1,016 commits. No failure or
+  cancellation. Test finished in 140.15 s. Not a 128-output run.
+- `private_fp8_http_pressure`: two active slots, context 8,192.
+  Leave 70 MiB after listener startup, before the pressure lease's
+  own charge. Start request 1 from `128-128.json` (122 IDs) and
+  the rendered Paris prompt. Both clients request streaming.
+  - **After HTTP 200:** Paris (cap 6) committed 18 prompt IDs.
+    First readout needed 31,993,856 bytes with 31,235,879 available.
+    One SSE `resource_exhausted` error, then `[DONE]`. No token,
+    usage or successful finish. The SDK observer recorded status 503.
+  - **Before streaming:** while the survivor was active, the same
+    prompt with a 7,680-token output cap and no token metrics returned
+    JSON 503 `host_budget`. Admission needed 55,486,616 bytes with
+    22,091,982 available. No additional worker failure or commit.
+  - The survivor matched all 12 SDK control IDs, text, usage and
+    length stop. 151 commits (133 + 18). With pressure unchanged,
+    retrying the failed stream after the peer finished returned
+    `Paris\n`. Released the temporary lease and retried the larger
+    request on the same listener. Its ordinary stream emitted the
+    same text without token IDs. Both stopped at 19 prompt + 3
+    completion, not at the cap. 195 commits total, one worker failure
+    and no cancellations.
+- The short HTTP and disconnect regression also passed. All three
+  runs released the model and restored 15,991,063 host bytes.
+  Serve-enabled SDK Clippy passed. Rebuilt and traced [offline run
+  and serve](#cpu-product-eligibility--23-dec): both exited 2 with
+  empty stdout, only manifests opened in the model cache and no
+  bind, listen or connect.
+
+All 13 isolated `scripts/check.sh` phases passed on the first attempt.
+The three managed HTTP tests ran separately. GPU checks were compile
+and source-only, not physical execution.
+
 ## Overlapping 8K drafts — 22 Dec
 
 Separate Rust CPU fit check, same source and 2 GiB host ledger.

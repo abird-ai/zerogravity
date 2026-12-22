@@ -81,6 +81,15 @@ fn bootstrap(host_mib: usize) -> TestResult<ServingHost> {
 }
 
 fn load(host: ServingHost, active: usize, output: usize) -> TestResult<Fixture> {
+    load_with_context(host, active, output, CONTEXT)
+}
+
+fn load_with_context(
+    host: ServingHost,
+    active: usize,
+    output: usize,
+    context: usize,
+) -> TestResult<Fixture> {
     let baseline = host.budget_snapshot().unwrap().reserved_bytes;
     let runtime = Runtime::builder()
         .limits(SchedulerLimits {
@@ -91,7 +100,7 @@ fn load(host: ServingHost, active: usize, output: usize) -> TestResult<Fixture> 
     let config = TextConfig {
         workers: 1,
         active_per_worker: active,
-        max_context: CONTEXT,
+        max_context: context,
         max_output: output,
         host_mib: (host.budget_snapshot().unwrap().limit_bytes >> 20) as usize,
         max_pending: Some(2),
@@ -107,7 +116,7 @@ fn load(host: ServingHost, active: usize, output: usize) -> TestResult<Fixture> 
     .map_err(ServiceError::into_core)?;
     let owner = runtime.engine.with_text_router(|router| {
         let model = router.model(ALIAS).unwrap();
-        assert_eq!(model.prepared().max_context(), CONTEXT);
+        assert_eq!(model.prepared().max_context(), context);
         assert_eq!(model.prepared().tokenizer().eos(), 248044);
         assert!(!model.prepared().tokenizer().is_stop(248046));
         Ok(Arc::downgrade(model.prepared()))

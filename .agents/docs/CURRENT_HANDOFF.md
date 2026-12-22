@@ -4,10 +4,10 @@ Updated: 23 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
-**Current priority: [private FP8 CPU serving under load](#dynamic-fp8-cpu).**
-Short raw completions passed on isolated SDK loopback. Next, check
-longer inputs, concurrent host pressure and retry over HTTP. Ordinary
-run and serve still refuse the checkpoint.
+**Current priority: [private FP8 CPU capabilities](#dynamic-fp8-cpu).**
+A 1K stream and recovery under memory pressure passed on isolated
+loopback. Next, verify what the SDK and server report about the loaded
+source and which endpoints accept it. No public selection change.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -69,8 +69,8 @@ for actual remaining work, not older “next” prose.
   still open; the fresh corpus does not recover the failing input.
 - [Surogate FP8](#dynamic-fp8-cpu): independent Standard/4K/8K logits
   and sampled state matched. Private SDK checks covered mixed-length
-  requests, cancellation, pressure, cold fit and raw text. Short HTTP
-  checks covered usage, disconnect and listener shutdown.
+  requests, cancellation, pressure, cold fit and raw text. HTTP checks
+  covered 1K input, usage, both refusal paths, retry and shutdown.
 - **Parked:** independent tier eviction after H8g and the separate BF16
   campaign. [Measured gains and losses](CURRENT_BASELINE.md) do not
   establish general parity.
@@ -1076,6 +1076,13 @@ before execution. A disconnect left the HTTP peer intact. Stopping
 the listener cancelled its stream but preserved the direct SDK peer.
 Check host release after joining the runtime, not at the last event.
 
+[Private HTTP under load](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-http-under-load--23-dec):
+the 1,005-ID stream matched all 12 outputs under 2 GiB. Separately,
+one 122-ID peer survived both a first-readout error in an open stream
+and a JSON 503 before streaming. Retrying the first needed only peer
+retirement. The larger reservation passed after releasing the pressure
+lease. Both returned `Paris\n` without raising the host limit.
+
 [Raw continuations](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#raw-continuations--23-dec):
 four whitepaper and four Rust prefixes, 64 output tokens each.
 [Extending the input from 64 to 192 IDs](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-raw-context--23-dec)
@@ -1235,13 +1242,14 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Next: check [private FP8 CPU serving under load](#dynamic-fp8-cpu).
-> Reuse the isolated SDK listener and ordered controls. Try the
-> 1,005-ID rendered input as raw text under 2 GiB on four cores.
-> Separately exercise HTTP admission and first-readout refusal with
-> an active peer. Account for ingress charges, distinguish a rejected
-> request from an error after streaming starts, and verify the
-> survivor, retry and shutdown. Keep ordinary run and serve closed.
+> Next: check [private FP8 CPU capabilities](#dynamic-fp8-cpu).
+> The private adapter inherits the empty `PreparedModel::describe`.
+> Report verified source and CPU execution facts through the existing
+> SDK metadata. Check the same runtime's catalog and isolated HTTP
+> discovery against the loaded model and effective limits. Verify
+> raw completion still works and conversation, input counting for
+> conversation and realtime do not bypass raw-only policy. Keep
+> ordinary run and serve closed. Do not infer unreported facts.
 >
 > Preserve raw Base semantics, ordered W8A8 and the original host
 > ledger. Keep explicit checkpoint rendering separate from native
