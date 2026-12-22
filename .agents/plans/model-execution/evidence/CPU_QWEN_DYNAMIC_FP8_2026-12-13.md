@@ -451,8 +451,8 @@ L5 CPU, same managed Surogate snapshot. The test-only
 uses `Runtime::submit_task`, the sequential worker, approved native
 tokenizer, `StateBridge` and the normal output presenter. One active
 request, 512 configured positions. No public catalog, CLI, HTTP or chat route.
-Linux dev dependency `yoke` keeps the once-bound views with their
-original weights and leases across worker startup and shutdown.
+At this point `yoke` was a Linux dev dependency. It now retains the
+same weight views in [private preparation](#verified-cpu-preparation--23-dec).
 
 Independent one-thread eager PyTorch 2.14, ordered W8A8 as above.
 Both sides used greedy feedback and **text-config** EOS 248044, not a
@@ -720,15 +720,10 @@ target/debug/zerogravity --offline serve --model "fp8=$fp8" \
   Both call `SourceLayout::single_gguf_refusal`. Adding the digest to
   the indexed Qwen inventory would select original GPU policy, not
   CPU W8A8. Keep GGUF and original-source checks intact.
-- **Preparation.** A CPU candidate needs distinct single-file source
-  selection shared by run and serve. This snapshot has one weight,
-  three config and three tokenizer entries. Select `model.safetensors`,
-  `config.json` and `tokenizer.json` by exact path **and** role.
-  Reuse the snapshot lease, verified readers and `CpuSource::bind_dynamic_fp8`
-  for geometry, scales per 128×128 weight block, dynamic activations
-  and BF16 exceptions. Retain the bound views with the original weights
-  and charges. The test uses `yoke` (Linux dev dependency), a fixed
-  snapshot and explicit tokenizer construction and retention budgets.
+- **Preparation.** [Private CPU preparation](#verified-cpu-preparation--23-dec)
+  consumes an already approved single-file snapshot. Neither run nor
+  serve selects it. Snapshot approval, worker startup and limits are
+  still supplied by the test.
 - **Execution.** Direct `CpuPlanned` and declared CPU loads both use
   GGUF sessions. The private `Executor` now uses the
   [Qwen session](#model-owned-session--23-dec) on the existing
@@ -777,6 +772,51 @@ Rayon threads, 165 s cap per process. Reused the ordered controls.
 All 13 isolated `scripts/check.sh` phases passed. The CPU phase hit
 the 165 s cap and passed on a warm retry with unchanged source.
 The managed tests ran separately.
+
+## Verified CPU preparation — 23 Dec
+
+[Linux preparation](../../../../crates/zerogravity/src/builtins/text/dynamic_fp8.rs)
+takes the caller's approved manifest SHA-256, `SnapshotLease`, host,
+alias and context. The manifest binds the component hashes. The
+[fixture](../../../../crates/zerogravity/src/builtins/text/tests/dynamic_fp8.rs)
+retains the expected snapshot, config and weight digests.
+
+- Require one unindexed weight. Match `model.safetensors`, `config.json`
+  and `tokenizer.json` by path **and** role among one weight, three
+  configs and three tokenizer entries. Read verified bytes from the
+  same lease. `CpuSource::bind_dynamic_fp8` still checks geometry,
+  dynamic activation scaling and BF16 exceptions.
+- Keep the once-bound views with the original `SourceWeights` via
+  `yoke` (Linux Qwen dependency). The tokenizer retains its own charges.
+  The approved Base vocabulary must fit the model. Require a single
+  text-config EOS matching `<|endoftext|>`, not `<|im_end|>`.
+  No fixture IDs, implicit chat or public registration in preparation.
+
+L5, private network, 165 s per process. Same release workloads and
+four cores unless noted. Reused the ordered reference outputs.
+
+- Role test rejected another weight, a mislabelled tokenizer and
+  missing config despite alternative sidecars. All three
+  `qwen_original_owned` cases passed. `private_fp8_source_refusal`
+  refused the file digest as snapshot authority and zero context
+  after binding. Both restored host totals.
+- [Completion](#private-sdk-completion--22-dec) matched both outputs,
+  stop behavior and usage. [Peer pressure](#sdk-host-pressure--23-dec)
+  preserved the survivor and exact retry. Eight-core 2 GiB startup
+  still refused tokenizer construction and restored 16,040,343 bytes.
+- [Mixed lengths](#mixed-length-sdk-requests--23-dec) under 2 GiB:
+  1,871,545,808 bytes loaded for two slots (+24). Both outputs matched
+  after 1,149 commits. Separate prefill cancellation at 124 long IDs
+  left the short output unchanged. Both returned to 15,991,063 bytes.
+- Rebuilt and traced [offline run and serve](#cpu-product-eligibility--23-dec).
+  Exit 2, empty stdout, only manifests opened in the model cache, no
+  bind, listen or connect. No public routing change or device run.
+
+All 13 isolated `scripts/check.sh` phases passed. CPU hit the 165 s
+cap and passed on a warm retry with unchanged source. The six
+managed SDK cases ran separately. Workload generation used the
+installed Python 3.12 with the existing reference packages because
+the venv interpreter symlink was stale.
 
 ## Overlapping 8K drafts — 22 Dec
 

@@ -177,7 +177,9 @@ and non-streaming both returned `Paris\n` with three completion tokens.
 The worker uses a [Qwen CPU session][fp8-session] per request.
 Cancelling a decode left the session's state and next token intact
 for retry in the model test. SDK cancellation still ends the request.
-The source adapter exists only in tests.
+On Linux the [private loader][fp8-prepare] verifies the snapshot,
+selects the weight and sidecars by path and role, and checks the
+model stop against the Base tokenizer. Only tests start the worker.
 
 [Ordinary CPU loading][fp8-eligibility] rejects this checkpoint even
 with `--raw`. Offline `run` reports `unsupported`; `serve` reports
@@ -282,8 +284,8 @@ These smaller controls complement the real checkpoint tests above.
 
 1. GGUF: qualify genuine scaled checkpoints, more sources and longer
    contexts. Qualify GPU execution and cancellation independently.
-2. [Dynamic FP8](#dynamic-fp8): prepare the single-file checkpoint
-   and its raw tokenizer for the CPU session outside test code.
+2. [Dynamic FP8](#dynamic-fp8): integrate private SDK worker startup
+   with cancellation and rollback before registering a model.
    Broader quality, memory, device and product checks remain open.
 3. [Qwen4-35B-A3B][q4]: extend text and tokenizer checks, assess
    concurrent memory use and public eligibility. GPU execution remains
@@ -357,6 +359,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [fp8-cold]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#cold-sdk-fit--23-dec
 [fp8-mixed]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#mixed-length-sdk-requests--23-dec
 [fp8-session]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#model-owned-session--23-dec
+[fp8-prepare]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#verified-cpu-preparation--23-dec
 [fp8-eligibility]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#cpu-product-eligibility--23-dec
 [fp8-standard]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-standard-replay--16-dec
 [fp8-4k]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-4k-replay--17-dec

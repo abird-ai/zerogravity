@@ -262,6 +262,25 @@ impl QwenTokenizer {
         self.eos
     }
 
+    /// Raw Base generation stops at end-of-text, not the chat delimiter.
+    pub fn base_completion_eos(
+        &self,
+        config: &crate::source::safetensors::QwenTextConfig,
+    ) -> Result<u32> {
+        if self.source != Some(&source::BASE)
+            || config.geometry().vocab_size < bounds::VOCAB_ENTRIES + source::BASE.added_tokens
+        {
+            return Err(Error::Unsupported(
+                "incompatible Qwen Base vocabulary".into(),
+            ));
+        }
+        let end = self.lock()?.token_to_id("<|endoftext|>");
+        config
+            .single_eos()
+            .filter(|&id| Some(id) == end)
+            .ok_or_else(|| Error::Unsupported("Qwen Base EOS disagreement".into()))
+    }
+
     /// Retained source-owner inventory for the approved profile.
     ///
     /// With the private `Mutex` the caller cardinality is `C = 1`, so each

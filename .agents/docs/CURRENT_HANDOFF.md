@@ -4,10 +4,10 @@ Updated: 23 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
-**Current priority: [FP8 CPU source preparation](#dynamic-fp8-cpu).**
-The private worker uses Qwen's model-owned session. Next, prepare
-the verified single-file source and raw tokenizer outside test code.
-Keep ordinary run and serve closed to this checkpoint.
+**Current priority: [private FP8 CPU worker startup](#dynamic-fp8-cpu).**
+The private worker uses reusable Qwen session and source preparation
+code. Next, integrate them in a private SDK loader with cancellable
+startup. Keep ordinary run and serve closed to this checkpoint.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -1001,8 +1001,8 @@ gave 1.37% higher perplexity than the original BF16 control. Not a
 quality gate.
 
 [Private SDK completion](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-sdk-completion--22-dec):
-`private_fp8_completion` uses the real SDK worker and a test-only
-source adapter. Pass the checkpoint-rendered prompt verbatim; native
+`private_fp8_completion` uses the real SDK worker with test-only
+registration. Pass the checkpoint-rendered prompt verbatim; native
 chat is not interchangeable. A generated chat delimiter counts but
 decodes to no bytes. Model-config EOS is neither counted nor fed back.
 Host refusal, active cancellation, retry, shutdown and release passed.
@@ -1051,8 +1051,14 @@ GPU inventory.
 `reference::DynamicFp8Session` advances one input per turn using
 the committed frontier. Cancellation preserved the root and feedback
 for exact retry. The private worker passed raw completion, mixed
-lengths, prefill cancellation, pressure and release. The loader and
-worker registration are still test-only.
+lengths, prefill cancellation, pressure and release.
+
+[Verified CPU preparation](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#verified-cpu-preparation--23-dec):
+Linux `builtins::text::dynamic_fp8::prepare` takes a held lease and
+an independent approved manifest digest. Only the exact role-bound
+weight, config and tokenizer files qualify. The tokenizer checks
+the Base stop against the bound text config. Early and late failure
+restored reservations. The executor and worker setup remain in tests.
 
 [Raw continuations](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#raw-continuations--23-dec):
 four whitepaper and four Rust prefixes, 64 output tokens each.
@@ -1213,15 +1219,15 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Next: extract [FP8 CPU source preparation](#dynamic-fp8-cpu)
-> from the private SDK test. Select `model.safetensors`, `config.json`
-> and `tokenizer.json` by exact path and role on the same verified
-> snapshot. There are three config and three tokenizer entries.
-> Keep original weights, bound views and tokenizer charges live
-> together. Use the new Qwen session on the same private worker.
-> Check wrong sources, raw-only behavior, pressure rollback and
-> release. Keep fixture digests and comparisons in tests. Ordinary
-> run and serve must still refuse the managed snapshot.
+> Next: compose [private FP8 CPU startup](#dynamic-fp8-cpu) in
+> the SDK. Take the approved snapshot and limits from the caller.
+> Open it cancellably and use the verified preparation and model
+> session on the existing sequential worker. Keep the original
+> host ledger, check limits and cancellation before publication,
+> and leave no partial route on failure. Keep fixture digests,
+> schedules and comparisons in tests. Exercise startup refusal and
+> retry, raw completion, peer isolation and shutdown. Ordinary run
+> and serve must still refuse the managed snapshot.
 >
 > Preserve raw Base semantics, ordered W8A8 and the original host
 > ledger. Keep explicit checkpoint rendering separate from native

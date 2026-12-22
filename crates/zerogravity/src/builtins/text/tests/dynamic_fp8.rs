@@ -1,11 +1,9 @@
 //! Private SDK qualification only. No catalog entry, chat fallback or second publisher.
 use crate::{
     Runtime,
-    builtins::text::arc_owner_bytes,
+    builtins::text::dynamic_fp8::{self, Model},
     cache::{CacheOptions, CacheStore},
     run::{ResponseEvent, TaskTarget, TextControls, TextTask},
-    tokenize::QwenTokenizer,
-    tokenize_admission::{self, Retained},
 };
 use std::{
     collections::BTreeMap,
@@ -15,15 +13,12 @@ use std::{
     },
     time::Instant,
 };
-use yoke::{Yoke, Yokeable};
-use zerogravity_artifacts::SourceWeights;
 use zerogravity_core::{
-    Error, Result,
-    identity::SourceIdentity,
+    Error,
     resource_arbiter::{AllocationClass, GlobalResourceLease},
 };
 use zerogravity_engine::{
-    model_instance::{PreparedModel, TextTokenizer, execution::*},
+    model_instance::{PreparedModel, execution::*},
     output::OutputStream,
     router::{
         Router, ServiceError,
@@ -33,81 +28,13 @@ use zerogravity_engine::{
     scheduler::SchedulerLimits,
 };
 use zerogravity_model_qwen35::reference::{
-    DynamicFp8Session, layer::LayerMath, source::CpuSource, state::StateBridge,
+    DynamicFp8Session, layer::LayerMath, state::StateBridge,
 };
 
 type Service<T> = std::result::Result<T, ServiceError>;
 type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 const ALIAS: &str = "private-fp8";
 const CONTEXT: usize = 2048;
-
-struct Tokens {
-    native: QwenTokenizer,
-    eos: u32,
-    _retained: Retained,
-    _charge: GlobalResourceLease,
-}
-impl TextTokenizer for Tokens {
-    // Base completion stops at text_config.eos_token_id, NOT the chat delimiter.
-    fn eos(&self) -> u32 {
-        self.eos
-    }
-    fn prompt_token_bound(&self, n: usize, chat: bool) -> usize {
-        self.native.prompt_token_bound(n, chat)
-    }
-    fn admitted_prompt_scratch_bound(&self, n: usize, chat: bool) -> Result<u64> {
-        if chat {
-            return Err(Error::Unsupported("raw FP8 completion only".into()));
-        }
-        self.native.admitted_prompt_scratch_bound(n, false)
-    }
-    fn prompt_tokens(&self, text: &str, chat: bool) -> Result<Vec<u32>> {
-        if chat {
-            return Err(Error::Unsupported("raw FP8 completion only".into()));
-        }
-        self.native.prompt_tokens(text, false)
-    }
-    fn decode_scratch_bound(&self, n: usize) -> usize {
-        self.native.decode_scratch_bound(n)
-    }
-    fn decode(&self, ids: &[u32], skip: bool) -> Result<String> {
-        self.native.decode(ids, skip)
-    }
-}
-
-// The worker outlives setup. Keep the once-bound views and original weight
-// leases together until the last model handle is gone.
-#[derive(Yokeable)]
-struct Bound<'a>(CpuSource<'a>);
-struct Model {
-    bound: Yoke<Bound<'static>, Box<SourceWeights>>,
-    tokens: Arc<Tokens>,
-    _charge: GlobalResourceLease,
-}
-impl PreparedModel for Model {
-    fn source(&self) -> SourceIdentity {
-        self.bound.get().0.binding().source_identity()
-    }
-    fn tokenizer(&self) -> Arc<dyn TextTokenizer> {
-        self.tokens.clone()
-    }
-    fn max_context(&self) -> usize {
-        CONTEXT
-    }
-    fn max_token_bytes(&self) -> usize {
-        self.tokens.native.max_token_bytes().unwrap()
-    }
-    fn vocabulary_size(&self) -> u64 {
-        self.bound.get().0.binding().config().geometry().vocab_size
-    }
-    fn validate_chat(&self) -> Service<()> {
-        Err(ServiceError::new(
-            400,
-            "raw_only",
-            "raw FP8 completion only",
-        ))
-    }
-}
 
 struct Fp8;
 impl Executor for Fp8 {
@@ -122,7 +49,7 @@ impl Executor for Fp8 {
         _: &ServingHost,
     ) -> Service<(Self::State, ())> {
         Ok((
-            DynamicFp8Session::new(&model.bound.get().0, 1, model.tokens.eos())?,
+            DynamicFp8Session::new(model.cpu(), 1, model.tokenizer().eos())?,
             (),
         ))
     }
@@ -144,7 +71,7 @@ impl Executor for Fp8 {
     }
     fn single(row: &mut Active<Self>) -> Service<SingleCompleted> {
         row.state
-            .advance(&row.model.bound.get().0, &row.prompt, &row.cancelled)
+            .advance(row.model.cpu(), &row.prompt, &row.cancelled)
             .map_err(|e| {
                 if row.cancelled.load(Ordering::Acquire) {
                     ServiceError::from_core(499, "cancelled", e)
@@ -176,69 +103,44 @@ impl Executor for Fp8 {
     }
 }
 
+const SNAPSHOT: &str = "aa341154689615b4c9b122dac192a255f6622c0186790e8bd875777742a248d6";
+const CONFIG: &str = "945bd6d8180dc40f42d12de3a052e8e6db8cc4ee52a8913c06dffa162e51d5d0";
+const FILE: &str = "4a9184fa288658548de47389cb049c2655d61647c7efe392d420bbb7e6f17a29";
+
 fn prepare(host: &ServingHost) -> TestResult<Arc<Model>> {
-    const SNAPSHOT: &str = "aa341154689615b4c9b122dac192a255f6622c0186790e8bd875777742a248d6";
-    const CONFIG: &str = "945bd6d8180dc40f42d12de3a052e8e6db8cc4ee52a8913c06dffa162e51d5d0";
-    const FILE: &str = "4a9184fa288658548de47389cb049c2655d61647c7efe392d420bbb7e6f17a29";
-    let admission = host.transfer_admission(ALIAS, "source")?;
     let store = CacheStore::open_existing(CacheOptions::new(None, 96 << 30))?;
     let lease = store.open_snapshot(SNAPSHOT)?;
-    let _input = host.admit(ALIAS, "inputs", AllocationClass::Scratch, 17 << 20)?;
-    let cfg = lease.read_verified("config.json", 1 << 20)?;
-    let eos = serde_json::from_slice::<serde_json::Value>(&cfg)?["text_config"]["eos_token_id"]
-        .as_u64()
-        .unwrap()
-        .try_into()?;
-    let tokens = {
-        let bytes = lease.read_verified("tokenizer.json", 16 << 20)?;
-        let boot =
-            tokenize_admission::approve_arbiter(&admission, "bootstrap")?.for_source(&bytes)?;
-        let retained = boot.retain_arbiter(&admission, "tokenizer")?;
-        let budget = host.budget_snapshot().unwrap();
-        eprintln!(
-            "Tokenizer: {} pool stacks, {} reserved of {} before construction",
-            boot.plan().pool_stacks,
-            budget.reserved_bytes,
-            budget.limit_bytes
-        );
-        let _constructor = boot.constructor_of_arbiter(&admission, "constructor", &bytes)?;
-        eprintln!(
-            "Constructor admitted: {} host bytes reserved",
-            host.budget_snapshot().unwrap().reserved_bytes
-        );
-        let native = QwenTokenizer::from_approved_bytes(&bytes)?;
-        boot.verify(&native)?;
-        assert_eq!((native.eos(), eos), (248046, 248044));
-        let charge = host.admit(
-            ALIAS,
-            "tokens",
-            AllocationClass::ImmutableWeights,
-            arc_owner_bytes::<Tokens>()?,
-        )?;
-        Arc::new(Tokens {
-            native,
-            eos,
-            _retained: retained,
-            _charge: charge,
-        })
+    let model = dynamic_fp8::prepare(host, ALIAS, &lease, SNAPSHOT, CONTEXT)
+        .map_err(ServiceError::into_core)?;
+    let binding = model.cpu().binding();
+    assert_eq!(binding.config_sha256(), CONFIG);
+    assert_eq!(binding.source_bundle_sha256(), FILE);
+    assert_eq!(model.max_context(), CONTEXT);
+    assert_eq!(model.tokenizer().eos(), 248044);
+    assert!(!model.tokenizer().is_stop(248046));
+    Ok(model)
+}
+
+#[test]
+#[ignore = "requires managed Surogate FP8; run alone in release"]
+fn private_fp8_source_refusal() -> TestResult {
+    let host = bootstrap(4096)?;
+    let baseline = host.budget_snapshot().unwrap().totals();
+    let store = CacheStore::open_existing(CacheOptions::new(None, 96 << 30))?;
+    let lease = store.open_snapshot(SNAPSHOT)?;
+    // A component digest is not authority for its enclosing snapshot.
+    let refused = |approved, context| {
+        dynamic_fp8::prepare(&host, ALIAS, &lease, approved, context)
+            .err()
+            .expect("preparation must fail")
+            .into_core()
     };
-    let charge = host.admit(
-        ALIAS,
-        "model",
-        AllocationClass::ImmutableWeights,
-        arc_owner_bytes::<Model>()? + size_of::<SourceWeights>() as u64,
-    )?;
-    let weights = lease.single_safetensors("model.safetensors", 2 << 30, &admission)?;
-    let bound = Yoke::<Bound<'static>, _>::try_attach_to_cart(Box::new(weights), |w| {
-        CpuSource::bind_dynamic_fp8(w, &cfg, CONFIG, FILE).map(Bound)
-    })?;
-    let math = LayerMath::dynamic_fp8_diagnostic(&bound.get().0)?;
-    StateBridge::new(&math).diagnostic_state_bytes(CONTEXT as u64)?;
-    Ok(Arc::new(Model {
-        bound,
-        tokens,
-        _charge: charge,
-    }))
+    assert!(matches!(refused(FILE, CONTEXT), Error::Malformed(_)));
+    assert_eq!(host.budget_snapshot().unwrap().totals(), baseline);
+    // Fail after constructing the tokenizer and binding the weight views.
+    assert!(matches!(refused(SNAPSHOT, 0), Error::Limit(_)));
+    assert_eq!(host.budget_snapshot().unwrap().totals(), baseline);
+    Ok(())
 }
 
 struct Fixture {
@@ -252,7 +154,7 @@ fn bootstrap(host_mib: usize) -> TestResult<ServingHost> {
     let host = ServingHost::new(host_mib)?;
     let admission = host.transfer_admission(ALIAS, "sdk")?;
     crate::cpu::runtime::admit_global_rayon(&admission)?;
-    tokenize_admission::approve_arbiter(&admission, "bootstrap")?;
+    crate::tokenize_admission::approve_arbiter(&admission, "bootstrap")?;
     Ok(host)
 }
 
@@ -391,11 +293,11 @@ fn private_fp8_completion() -> TestResult {
     let model = owner.upgrade().unwrap();
     let raw = "The capital of France is";
     assert_eq!(
-        model.tokens.prompt_tokens(raw, false)?,
+        model.tokenizer().prompt_tokens(raw, false)?,
         [760, 6511, 314, 9338, 369]
     );
     assert_eq!(
-        model.tokens.prompt_tokens(PARIS, false)?,
+        model.tokenizer().prompt_tokens(PARIS, false)?,
         [
             248045, 846, 198, 20206, 440, 1066, 279, 3299, 11751, 13, 248046, 198, 248045, 74455,
             198, 248068, 271, 248069, 271
@@ -648,7 +550,7 @@ fn private_fp8_overlap() -> TestResult {
     let loaded = fixture.host.budget_snapshot().unwrap().reserved_bytes;
     let payload = {
         let model = fixture.owner.upgrade().unwrap();
-        let math = LayerMath::dynamic_fp8_diagnostic(&model.bound.get().0)?;
+        let math = LayerMath::dynamic_fp8_diagnostic(model.cpu())?;
         StateBridge::new(&math).diagnostic_state_bytes(123)?
     };
     let start = Instant::now();

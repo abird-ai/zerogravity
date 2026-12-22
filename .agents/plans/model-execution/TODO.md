@@ -106,9 +106,14 @@ recurrence and device holds remain in force.
   Cancelled decode retried exactly. The private worker preserved both
   mixed-length streams, peer isolation and host release. Offline run
   and serve still refused the source.
-- [ ] **FP8 CPU source preparation.** Resolve the exact single-file
-  source and sidecars, retain admitted owners and enforce raw-only
-  capabilities. Keep public selection closed pending qualification.
+- [x] [FP8 CPU source preparation](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#verified-cpu-preparation--23-dec).
+  Exact manifest, paths and roles, admitted weight and tokenizer
+  lifetimes, Base stop and raw-only completion verified. Refusal and
+  release passed. Public selection unchanged.
+- [ ] **Private FP8 CPU worker startup.** Compose the verified source
+  and session under caller limits on the existing SDK worker. Check
+  cancellation and rollback before registration, retry and shutdown.
+  Keep public selection closed.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,

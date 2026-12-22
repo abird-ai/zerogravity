@@ -21,6 +21,7 @@ pub enum GdnOutputGate {
 #[derive(Debug)]
 pub struct QwenTextConfig {
     geometry: ModelGeometry,
+    single_eos: Option<u32>,
     intermediate_size: u64,
     linear_key_head_dim: u64,
     linear_value_head_dim: u64,
@@ -105,6 +106,10 @@ fn product(a: u64, b: u64) -> Result<u64> {
 impl QwenTextConfig {
     pub fn geometry(&self) -> &ModelGeometry {
         &self.geometry
+    }
+    /// A single declared stop ID. Other protocols may use a list or omit it.
+    pub fn single_eos(&self) -> Option<u32> {
+        self.single_eos
     }
     pub fn intermediate_size(&self) -> u64 {
         self.intermediate_size
@@ -249,6 +254,10 @@ impl QwenTextConfig {
                 .ok_or_else(|| Error::Malformed("invalid Qwen MTP layer count".into()))?,
         };
         Ok(Self {
+            single_eos: text
+                .get("eos_token_id")
+                .and_then(Value::as_u64)
+                .and_then(|id| u32::try_from(id).ok()),
             intermediate_size,
             linear_key_head_dim,
             linear_value_head_dim,

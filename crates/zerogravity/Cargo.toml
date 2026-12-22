@@ -22,7 +22,7 @@ native = ["schema", "dep:bytes", "dep:http", "dep:http-body", "dep:http-body-uti
 # Backends are system capabilities. Optional models contribute their own
 # implementations only when both the model and backend are selected.
 cpu = ["dep:zerogravity-cpu", "dep:futures-lite", "zerogravity-model-qwen35?/cpu"]
-model-qwen35 = ["dep:zerogravity-model-qwen35", "zerogravity-model-qwen35/source-binding", "text", "cache"]
+model-qwen35 = ["dep:zerogravity-model-qwen35", "zerogravity-model-qwen35/source-binding", "dep:yoke", "text", "cache"]
 # Source contracts only; selecting this feature does not enable Gemma inference.
 model-gemma4 = ["dep:zerogravity-model-gemma4"]
 # Explicit unqualified source-bound encoder reference. Not part of all-models.
@@ -128,11 +128,9 @@ tokio = { version = "1", default-features = false, features = ["io-util", "rt", 
 # Existing runtime observer; explicit diagnostics only, never an execution route.
 cubecl-runtime = { version = "=0.11.0", default-features = false, features = ["std"] }
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-# Keep the borrowed FP8 binding with its verified weights on the test worker.
-yoke = { version = "0.8", default-features = false, features = ["alloc", "derive"] }
-
 [target.'cfg(target_os = "linux")'.dependencies]
+# Retain the borrowed FP8 binding with its verified weights.
+yoke = { version = "0.8", default-features = false, features = ["alloc", "derive"], optional = true }
 zerogravity-platform = { path = "../zerogravity-platform" }
 nvml-wrapper = { version = "=0.13.0", optional = true }
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
