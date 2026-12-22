@@ -188,6 +188,13 @@ request finished unchanged. The rejected request then succeeded without
 raising the budget or removing the pressure. This tested reservations
 on a 4 GiB host budget, not a minimum memory requirement.
 
+With a [2 GiB budget from startup][fp8-cold], four available cores
+served the two 122-token requests together and the 1,005-token request
+alone. On eight cores, tokenizer construction exceeded that budget
+even with four Rayon threads. At 2,112 MiB the same short pair
+completed on eight cores. These figures describe SDK reservations,
+not physical RAM requirements.
+
 On separate short inputs, Rust matched the [ordered reference][fp8-order] on 39
 of 39 top choices and four-thread PyTorch `bmm` on 37 of 39. The latter sums
 products in a different order.
@@ -247,7 +254,7 @@ These smaller controls complement the real checkpoint tests above.
 
 1. GGUF: qualify genuine scaled checkpoints, more sources and longer
    contexts. Qualify GPU execution and cancellation independently.
-2. [Dynamic FP8](#dynamic-fp8): check private SDK startup and serving at 2 GiB.
+2. [Dynamic FP8](#dynamic-fp8): compare greedy raw-text continuations with BF16.
    Broader quality, memory, device and product checks remain open.
 3. [Qwen4-35B-A3B][q4]: extend text and tokenizer checks, assess
    concurrent memory use and public eligibility. GPU execution remains
@@ -318,6 +325,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [fp8-long]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec
 [fp8-workloads]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-sdk-workloads--23-dec
 [fp8-pressure]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#sdk-host-pressure--23-dec
+[fp8-cold]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#cold-sdk-fit--23-dec
 [fp8-standard]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-standard-replay--16-dec
 [fp8-4k]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-4k-replay--17-dec
 [fp8-8k]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#segmented-8k-replay--22-dec

@@ -221,7 +221,18 @@ fn prepare(host: &ServingHost) -> TestResult<Arc<Model>> {
         let boot =
             tokenize_admission::approve_arbiter(&admission, "bootstrap")?.for_source(&bytes)?;
         let retained = boot.retain_arbiter(&admission, "tokenizer")?;
+        let budget = host.budget_snapshot().unwrap();
+        eprintln!(
+            "Tokenizer: {} pool stacks, {} reserved of {} before construction",
+            boot.plan().pool_stacks,
+            budget.reserved_bytes,
+            budget.limit_bytes
+        );
         let _constructor = boot.constructor_of_arbiter(&admission, "constructor", &bytes)?;
+        eprintln!(
+            "Constructor admitted: {} host bytes reserved",
+            host.budget_snapshot().unwrap().reserved_bytes
+        );
         let native = QwenTokenizer::from_approved_bytes(&bytes)?;
         boot.verify(&native)?;
         assert_eq!((native.eos(), eos), (248046, 248044));
@@ -264,8 +275,8 @@ struct Fixture {
     baseline: u64,
 }
 
-fn bootstrap() -> TestResult<ServingHost> {
-    let host = ServingHost::new(4096)?;
+fn bootstrap(host_mib: usize) -> TestResult<ServingHost> {
+    let host = ServingHost::new(host_mib)?;
     let admission = host.transfer_admission(ALIAS, "sdk")?;
     crate::cpu::runtime::admit_global_rayon(&admission)?;
     tokenize_admission::approve_arbiter(&admission, "bootstrap")?;
@@ -393,7 +404,7 @@ fn private_fp8_completion() -> TestResult {
         host,
         owner,
         baseline,
-    } = load(bootstrap()?, 1)?;
+    } = load(bootstrap(4096)?, 1)?;
     let budget = || host.budget_snapshot().unwrap();
     let model = owner.upgrade().unwrap();
     let raw = "The capital of France is";
@@ -511,6 +522,21 @@ fn workload(stem: &str) -> TestResult<serde_json::Value> {
     )?)?)
 }
 
+// One real host limit per process. The pressure tests keep their fixed budgets.
+fn workload_fixture(active: usize) -> TestResult<Fixture> {
+    let mib = match std::env::var("ZEROGRAVITY_FP8_HOST_MIB") {
+        Ok(value) => value.parse()?,
+        Err(std::env::VarError::NotPresent) => 4096,
+        Err(e) => return Err(e.into()),
+    };
+    let fixture = load(bootstrap(mib)?, active)?;
+    eprintln!(
+        "Loaded: {} host bytes including {active} active slots",
+        fixture.host.budget_snapshot().unwrap().reserved_bytes
+    );
+    Ok(fixture)
+}
+
 fn submit(runtime: &Runtime, row: &serde_json::Value) -> TestResult<Box<dyn OutputStream>> {
     Ok(runtime.submit_task(TextTask {
         target: TaskTarget::Model(ALIAS),
@@ -539,7 +565,7 @@ impl Fixture {
 #[ignore = "managed Surogate FP8 and ZEROGRAVITY_FP8_WORKLOADS; run alone in release"]
 fn private_fp8_longer_prompt() -> TestResult {
     let inputs = workload("1024-128")?;
-    let fixture = load(bootstrap()?, 1)?;
+    let fixture = workload_fixture(1)?;
     let row = &inputs["requests"][4];
     let stream = submit(&fixture.runtime, row)?;
     let trace = Observed::default().finish(stream, 1005, 12, "length")?;
@@ -560,7 +586,7 @@ fn private_fp8_longer_prompt() -> TestResult {
 fn private_fp8_overlap() -> TestResult {
     let inputs = workload("128-128")?;
     let rows = [&inputs["requests"][0], &inputs["requests"][2]];
-    let fixture = load(bootstrap()?, 2)?;
+    let fixture = workload_fixture(2)?;
     let runtime = &fixture.runtime;
     let loaded = fixture.host.budget_snapshot().unwrap().reserved_bytes;
     let payload = {
@@ -632,22 +658,45 @@ fn private_fp8_overlap() -> TestResult {
     fixture.close()
 }
 
+fn check_constructor_refusal(host: &ServingHost) -> TestResult {
+    let before = host.budget_snapshot().unwrap();
+    let failure = load(host.clone(), 2).err().expect("load must not fit");
+    let Some(Error::Resource(limit)) = failure.downcast_ref::<Error>() else {
+        return Err(failure);
+    };
+    assert!(limit.requested > limit.available);
+    assert!(
+        limit
+            .scope
+            .as_deref()
+            .is_some_and(|s| s.contains(&format!("{ALIAS}/constructor"))),
+        "unexpected refusal: {limit:?}"
+    );
+    let after = host.budget_snapshot().unwrap();
+    assert_eq!(after.totals(), before.totals());
+    eprintln!(
+        "Load refused: {limit:?}; restored {} host bytes",
+        after.reserved_bytes
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "managed Surogate FP8; run alone in release with eight available cores"]
+fn private_fp8_constructor_refusal() -> TestResult {
+    check_constructor_refusal(&bootstrap(2048)?)
+}
+
 #[test]
 #[ignore = "managed Surogate FP8 and ZEROGRAVITY_FP8_WORKLOADS; run alone in release"]
 fn private_fp8_peer_pressure() -> TestResult {
     let inputs = workload("128-128")?;
     let row = &inputs["requests"][0];
-    let host = bootstrap()?;
+    let host = bootstrap(4096)?;
     let baseline = host.budget_snapshot().unwrap().reserved_bytes;
 
-    // Fail during preparation, before publishing any model or starting a worker.
     let cold = leave_headroom(&host, 1536 << 20)?;
-    let failure = prepare(&host).err().expect("load must not fit");
-    let Some(Error::Resource(limit)) = failure.downcast_ref::<Error>() else {
-        return Err(failure);
-    };
-    assert!(limit.requested > limit.available);
-    eprintln!("Load refused: {limit:?}");
+    check_constructor_refusal(&host)?;
     drop(cold);
     assert_eq!(host.budget_snapshot().unwrap().reserved_bytes, baseline);
 

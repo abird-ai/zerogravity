@@ -584,6 +584,53 @@ All four ignored SDK tests passed separately on eight cores; the
 pressure case also passed on four. All 13 isolated `scripts/check.sh`
 phases passed. CPU needed one warm retry after the 165 s cap.
 
+## Cold SDK fit — 23 Dec
+
+**At 2 GiB, four cores served both short requests. On eight cores,
+tokenizer construction exceeded the budget before the model weights
+loaded.** Another 64 MiB let the same pair finish on eight cores.
+
+L5, separate cold processes, managed Surogate checkpoint. Original
+`ServingHost` from bootstrap through shutdown, no pressure lease.
+Bytes reserved on that ledger, not RSS. “Live” is the observation
+after two outputs per request, **not** a peak.
+
+| Available cores / Rayon | MiB | Before constructor | With constructor | Loaded, two slots | Both live | After rollback or shutdown |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 / 4 | 2,048 | 678,903,381 | 1,959,069,215 | 1,871,545,768 | 1,953,435,695 | 15,991,063 |
+| 8 / 8 | 2,048 | 926,825,877 | refused | — | — | 16,040,343 |
+| 8 / 4 | 2,048 | 926,778,133 | refused | — | — | 15,992,599 |
+| 8 / 8 | 2,112 | 926,825,877 | 2,206,991,711 | 2,119,468,264 | 2,201,358,191 | 16,040,343 |
+
+- The constructor requested 1,280,165,834 bytes. At 2 GiB with eight
+  cores and eight Rayon threads, only 1,220,657,771 remained: short
+  by 59,508,063. Halving Rayon saved 47,744 bytes but left the approved
+  regex inventory at eight pool stacks. Four available cores gave four
+  stacks. The two-slot loaded total alone understates both startup
+  and serving demand.
+- In both admitted runs, [requests 1 and 3](#private-sdk-workloads--23-dec)
+  matched the independent ordered PyTorch controls in isolation and
+  their isolated streams when interleaved (122 input IDs, 12 outputs
+  each, 266 commits). Both were active at 247 commits. Repeating with
+  peer cancellation left the survivor unchanged. The worker interleaves
+  histories; it does not run two drafts simultaneously.
+- Separate four-core, 2 GiB run with one active slot: 1,871,544,632
+  bytes loaded. The 1,005-ID input returned the same 12 output IDs
+  and bytes as the earlier 4 GiB control. 1,016 commits; stream,
+  terminal text and full decode agreed. Shutdown restored 15,991,063
+  bytes. No claim that the 1K request ran alongside a second request.
+- Reproduce with the [workload recipe](#private-sdk-workloads--23-dec).
+  Set CPU affinity before process startup, `RAYON_NUM_THREADS` as above,
+  and run each ignored test alone. `private_fp8_constructor_refusal`
+  fixes the budget at 2 GiB and checks the failed owner and full
+  rollback. `private_fp8_overlap` and `private_fp8_longer_prompt` read
+  the test-only `ZEROGRAVITY_FP8_HOST_MIB` (default 4096). No public
+  setting, lower bound on physical RAM or minimum serving budget.
+
+The 4 GiB pressure and completion cases also passed on eight cores.
+All 13 isolated `scripts/check.sh` phases passed, CPU on a warm
+retry after the 165 s cap. Managed tests ran separately.
+
 ## Overlapping 8K drafts — 22 Dec
 
 Separate Rust CPU fit check, same source and 2 GiB host ledger.

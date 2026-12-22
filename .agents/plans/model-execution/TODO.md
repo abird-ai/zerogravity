@@ -77,10 +77,15 @@ recurrence and device holds remain in force.
   worker rejected the first readout after 18 commits. Survivor and
   retry matched isolated streams under unchanged pressure. Shutdown
   restored the host baseline on four and eight cores.
-- [ ] **Private FP8 SDK fit.** Start at 2 GiB without artificial
-  pressure. Compare four and eight available cores. Separate cold
-  construction from loaded and active demand; verify admitted streams
-  or refusal and release. The 8K draft experiment was not an SDK run.
+- [x] [Private FP8 SDK cold fit](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#cold-sdk-fit--23-dec).
+  At 2 GiB, four cores served two 122-ID inputs and, separately, one
+  1,005-ID input. Eight cores failed tokenizer admission even with
+  four Rayon threads. At 2,112 MiB the pair passed on eight cores.
+  All paths restored the baseline.
+- [ ] **FP8 Base continuation quality.** Compare independent greedy
+  continuations from identical raw prose and code prefixes against
+  the cached BF16 control and the original text. Distinguish generated
+  histories from the fixed-history logit comparisons.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,

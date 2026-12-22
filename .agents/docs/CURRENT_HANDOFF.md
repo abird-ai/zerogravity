@@ -4,10 +4,11 @@ Updated: 23 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
-**Current priority: [private FP8 SDK host fit](#dynamic-fp8-cpu).**
-A worker refused one request at first readout without changing its
-peer. Retry passed under the same pressure. Next, test a 2 GiB SDK
-budget from startup, without a pressure lease. No public FP8 route.
+**Current priority: [FP8 Base continuation quality](#dynamic-fp8-cpu).**
+At 2 GiB the private SDK served two short requests on four cores.
+On eight cores, tokenizer construction exceeded that budget.
+Raising it to 2,112 MiB let both requests finish. Next, compare
+raw-text generation with the cached BF16 control. No public FP8 route.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -69,7 +70,7 @@ for actual remaining work, not older “next” prose.
   still open; the fresh corpus does not recover the failing input.
 - [Surogate FP8](#dynamic-fp8-cpu): independent Standard/4K/8K logits
   and sampled state matched. Private SDK checks covered 1K, short
-  interleaved requests, cancellation and pressure refusal.
+  interleaved requests, cancellation, pressure refusal and cold fit.
 - **Parked:** independent tier eviction after H8g and the separate BF16
   campaign. [Measured gains and losses](CURRENT_BASELINE.md) do not
   establish general parity.
@@ -1025,6 +1026,14 @@ stream. Retrying after it finished returned `Paris\n` without releasing
 the pressure lease. These are controlled refusals under 4 GiB, not
 a minimum SDK budget.
 
+[Cold SDK fit](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#cold-sdk-fit--23-dec):
+without a pressure lease, 2 GiB admitted the two 122-ID inputs on
+four cores and, separately, the 1,005-ID input. On eight cores the
+tokenizer constructor fell 59,508,063 bytes short. Halving Rayon
+threads did not shrink the eight-stack regex inventory. Both refusals
+rolled back. At 2,112 MiB eight cores also passed interleaving,
+cancellation and release. These are host reservations, not RSS.
+
 ### Scaled GGUF
 
 [Direct CPU plans and derived replay](../plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#direct-qwen35-cpu-plan-and-execution)
@@ -1168,13 +1177,13 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Next: measure [private Surogate SDK fit](#dynamic-fp8-cpu) from
-> cold startup on a 2 GiB ledger without synthetic pressure. Compare
-> four and eight available cores in separate processes. Distinguish
-> tokenizer construction, loaded reservations and live worker demand.
-> Where admitted, verify both streams against the isolated controls
-> and check release. Otherwise identify the first refusal and verify
-> rollback. The 2 GiB numerical draft experiment excluded SDK costs.
+> Next: compare [Surogate FP8 Base continuations](#dynamic-fp8-cpu)
+> with the cached official 0.8B BF16 control. Use the same unframed
+> prefixes from real prose and code. Let each model consume its own
+> greedy choices through source stop or a common cap. Compare with
+> the actual continuations, not just each other. Keep this separate
+> from fixed-history perplexity and exact ordered FP8 parity. Use
+> the private SDK where admitted; check usage and host release.
 >
 > Preserve raw Base semantics, ordered W8A8 and the original host
 > ledger. Keep explicit checkpoint rendering separate from native
