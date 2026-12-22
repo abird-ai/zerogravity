@@ -54,11 +54,12 @@ recurrence and device holds remain in force.
   Short model replays and synthetic 8K PyTorch operator comparisons
   matched. No whole-model speed claim.
 - [~] [Independent FP8 8K parity](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#segmented-8k-replay--22-dec).
-  Rust reached 5,120 IDs within 2 GiB. All 42 sampled domains through
-  4,096 and 32 subsequent teacher-forced readouts matched PyTorch.
-  Finish the 8,188-ID prompt and independent greedy feedback. Preserve
-  the 165 s process cap, host admission, ordered logits, all sampled
-  domains, recovery and release.
+  Rust reached EOS after 106 decisions on 8,188 prompt IDs under 2 GiB.
+  Terminal pressure refusal, cancellation, exact retry and release passed.
+  PyTorch matched all 42 domains through the 6,144 checkpoint and saved
+  its own state at 7,116. Finish the independent prefix, then compare
+  terminal and feedback logits, decisions and all sampled domains.
+  Keep the 165 s process cap.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,
@@ -433,6 +434,12 @@ recurrence and device holds remain in force.
   output projection; disabling repack restores both QKV vectors. Pinned
   Softplus still differs. Modern Haswell matched sampled stages and full
   terminal logits on both models. No arithmetic change.
+- [!] **Historical 8K GDN input.** The L5 CPU gate directory is absent.
+  The 4K, 8K and full ID arrays in `b5d814f8`'s 20 Oct handoff are
+  nested prefixes of one fresh mixed/Unicode stream.
+  Both pinned bulk controls chose 18 there, not the
+  [historical 7993](../numerics-and-context/TODO.md#accepted-investigation-findings--6d74f76).
+  Keep the gate open pending the original raw IDs and schedule.
 - [x] [Bounded GGUF quality comparison](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#bf16-quality-comparison--17-dec).
   Same 512 prose targets and official BF16 control as FP8. Q4_K_M: perplexity
   +5.25%, 443/512 top choices equal. Q8_0: +0.16%, 497/512. No general quality
@@ -448,7 +455,8 @@ recurrence and device holds remain in force.
 - [x] [16K CPU Q8_0](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q8_0--18-dec).
   Cached Unsloth 0.8B, same 16,389 IDs: all 164 decisions and full logits
   matched Haswell-only through EOG. Cancellation and replay passed for
-  all 42 Rust domains. No CLI or GPU qualification for this case.
+  all 42 Rust domains. [Ordinary CPU CLI](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
+  returned 128 tokens at the output cap on the same prompt. No GPU check.
 - [x] [Original 2B Q4_0 at 16K](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#original-2b-q4_0-at-16k--19-dec).
   Same 16,389-ID prompt: 102 exact Haswell decisions through EOG.
   Cancellation, stale refusal and exact replay passed for all 42 Rust

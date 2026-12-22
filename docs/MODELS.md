@@ -52,7 +52,9 @@ does not enable the public route. Only text input and output are supported.
   [At 8,188 input tokens][cpu-8k], both files also matched all **391 decisions
   and 97,093,120 logits**. Cancelled prefill slices did not advance committed
   state; retry and replay matched. Reference: llama.cpp 1.1.1 Haswell, F32 KV,
-  no flash attention or weight repacking. A separate [512-target prose
+  no flash attention or weight repacking. The [Q8_0 CPU CLI][q8-long-cli]
+  also returned 128 tokens for a 16,389-token prompt. That run checked
+  execution, not logit parity. A separate [512-target prose
   comparison][cpu-quality] measured perplexity vs BF16: Q4_K_M +5.25%,
   Q8_0 +0.16%. Neither check establishes general answer quality, throughput
   parity or GPU context coverage. A separate [Unsloth 2B Q8_0 CPU diagnostic][cpu-2b-q8]
@@ -154,10 +156,15 @@ counts as a decision but is not fed back as an input.
 | [2,053][fp8-standard] | 232 including EOS |           2,284 |           57,610,240 |
 |       [4,231][fp8-4k] | 193 including EOS |           4,423 |           47,925,760 |
 
-All 42 state domains matched at every sampled frontier (32 samples across four
-runs). [Private Standard prefill][fp8-prefill] skipped intermediate readouts and
-also matched the Rust control that computed logits at every step. Cancellation,
-rewind and retry passed in separate checks.
+All 42 state domains matched at every sampled position in these four runs.
+[Standard prefill][fp8-prefill] skipped intermediate readouts and matched
+the full-readout Rust control. Separate checks covered cancellation, rewind
+and retry.
+
+On an [8,188-token prompt][fp8-8k], Rust reached EOS after 106 decisions.
+PyTorch matched all 42 domains at six prompt checkpoints through 6,144
+tokens. The 8K terminal logits and greedy decisions still need independent
+comparison.
 
 On separate short inputs, Rust matched the [ordered reference][fp8-order] on 39
 of 39 top choices and four-thread PyTorch `bmm` on 37 of 39. The latter sums
@@ -166,10 +173,10 @@ products in a different order.
 A separate [host fit check][fp8-fit] ran 4,423 tokens through EOS with
 an independent Standard root still live. Both terminal drafts fit under
 one budget; pressure refusal, cancellation, retry and release passed.
-The 128 MiB state limit allows 4,639 tokens by size alone; that ceiling
-was not run.
-[Host admission][fp8-host] keeps snapshots charged until the last reference
-is released.
+The private FP8 diagnostic allows up to 9,216 positions and 256 MiB of
+encoded state. These limits do not guarantee a fit. The 8K run used a
+2 GiB [host budget][fp8-host] for weights, live state, drafts, readouts
+and scratch. This is not a process memory limit.
 
 A [bounded BF16 comparison][fp8-quality] scored the same 512 prose targets:
 FP8 perplexity was 44.88 vs 44.41 for BF16 (+1.06%), and 473 top choices
@@ -212,8 +219,8 @@ These smaller controls complement the real checkpoint tests above.
 
 1. GGUF: qualify genuine scaled checkpoints, more sources and longer
    contexts. Qualify GPU execution and cancellation independently.
-2. [Dynamic FP8](#dynamic-fp8): independently check Standard and longer
-   contexts, output quality and product eligibility.
+2. [Dynamic FP8](#dynamic-fp8): finish the independent 8K comparison,
+   broaden quality and memory checks, and assess product eligibility.
 3. [Qwen4-35B-A3B][q4]: extend text and tokenizer checks, assess
    concurrent memory use and public eligibility. GPU execution remains
    unverified. [Qwen3.8-Flash-Next][flash] is a separate, later target.
@@ -276,12 +283,14 @@ an end-to-end result before promoting a candidate or adding a star.
 [chat-q8]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-q8-conversation
 [chat-c2-q8]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#concurrent-2k-q8-conversations
 [extent]: ../.agents/plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md#extent-manifest-preflight
+[q8-long-cli]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec
 [fp8-order]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-replay-and-recovery--16-dec
 [fp8-host]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#host-admission--16-dec
 [fp8-prefill]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#state-only-prefill-and-decode--16-dec
 [fp8-long]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec
 [fp8-standard]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-standard-replay--16-dec
 [fp8-4k]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-4k-replay--17-dec
+[fp8-8k]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#segmented-8k-replay--22-dec
 [fp8-fit]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-prompt-and-concurrent-host-fit--16-dec
 [fp8-quality]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#bf16-quality-comparison--17-dec
 [hashes]: ../.agents/plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md

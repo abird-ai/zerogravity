@@ -366,7 +366,8 @@ EOS remains qualified only through the 4K workload above.
 
 ## Segmented 8K replay — 22 Dec
 
-**In progress, not 8K parity.** L5 `d45c46bd`, cached Surogate
+**Rust through EOS; independent replay in progress.**
+L5 `d45c46bd` (same implementation at `2825c7ce`), cached Surogate
 `1423a80c`, Rust release (`cpu,source-binding` without defaults).
 The interrupted run left no usable state. Recreated its 8,188 IDs
 from the 8K engineering workload (request index 1, Base tokenizer);
@@ -400,24 +401,31 @@ segments overlapped for correctness, not timing.
 
 **Results on the 8,188-ID input:**
 
-- All 42 domains matched bitwise at 128, 512, 1,024, 2,048 and 4,096.
-  From their own states at 4,096, Rust and the original single-thread
+- Rust consumed the 8,187-ID prefix state-only and read out the final
+  prompt token. Its own greedy feedback reached source EOS 248044 at
+  decision 106 (8,293 consumed IDs). Rechecked all **26,321,920 finite
+  FP32 logits** for argmax consistency, plus 42 domains and total bytes at
+  8,188, 8,189 and 8,293. Final payload: **224,010,240 bytes**.
+- PyTorch saved its own cache at 7,116. All 42 domains matched Rust
+  bitwise at 128, 512, 1,024, 2,048, 4,096 and 6,144. The last of
+  these compared 171,196,416 bytes of numerical state.
+- From their own states at 4,096, Rust and the original single-thread
   eager PyTorch control consumed the next 32 prompt IDs with readout.
   All 7,946,240 FP32 logits (32 × 248,320), 32 argmaxes and all 42
   domains at 4,097, 4,098 and 4,128 matched bitwise. This was
   teacher-forced, not greedy feedback.
-- At 4,096 admitted IDs, forced pressure left room for the next
+- At 4,096 and 8,187 IDs, forced pressure left room for the next
   payload and both readout buffers but not scratch. Refusal and then
   cancellation of a prepared token left the root, binding and charges
   intact. The retry matched the cancelled readout bit for bit. The
   separate state-only path reached identical state at 4,128.
-- Rust continued state-only to 5,120 (146,030,592 encoded bytes),
-  past the old 4,639-position payload limit. All twelve segments
-  and the separate readout branch released state and source charges.
-  This measures the host ledger, not RSS or independent 5K parity.
+- All 23 state-only segments, the terminal and feedback run and the
+  separate readout branch released state and source charges. This
+  measures the host ledger, not RSS.
 
-Open: finish the 8,187-ID state-only prefix, terminal readout and
-independent greedy feedback through EOS 248044 or 128 decisions.
+Open: complete the independent PyTorch prefix, terminal readout and
+greedy feedback to EOS or 128 decisions. Rust reaching EOS alone
+does not establish 8K parity.
 No product, quality, device or speed claim. No workspace gate rerun
 on the unchanged implementation.
 

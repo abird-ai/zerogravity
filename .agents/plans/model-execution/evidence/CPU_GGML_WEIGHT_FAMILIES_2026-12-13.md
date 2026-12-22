@@ -6206,6 +6206,22 @@ microbatch arithmetic, session owner, context limits or device routing.
 - Direct CPU check, not ordinary CLI, GPU or matched timing. No code changes;
   reuse the isolated `b604cacc` gate.
 
+### Q8_0 Long CLI — 22 Dec
+
+L5 `2825c7ce`, CPU-only release CLI, cached Unsloth 0.8B Q8_0 and
+original Qwen sidecars. Verified the model, config and tokenizer digests.
+Recreated `16384:256` request 1 (16,389 IDs) and passed the rendered
+prompt unchanged to `run --raw`. Four physical cores, private network,
+512-token chunks, 18,432 slots, 1 GiB headroom, 128-output cap.
+
+- Dry-run selected CPU at 4,127,357,312 planning bytes; no reservation.
+- The first request was admitted but hit the 165 s process cap without
+  returning text. It overlapped PyTorch and other host work.
+- After PyTorch exited, the same invocation completed: 16,389 prompt
+  tokens, 128 generated tokens, nonempty text and clean service shutdown.
+  This checks the ordinary route through its output limit, not the direct
+  comparison’s 164 decisions through EOG, logit parity or performance.
+
 ## Original 2B Q4_0 at 16K — 19 Dec
 
 - Original mixed Q4_0 2B, verified against the [recorded digest](../../../../tests/reference/llama_cpp/README.md#p07-h9-independent-rope-capture).

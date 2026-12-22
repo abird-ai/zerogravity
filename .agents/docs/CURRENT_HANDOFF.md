@@ -5,10 +5,11 @@ execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
 **Current priority: [independent FP8 8K replay](#dynamic-fp8-cpu).**
-Rust reached 5,120 prompt IDs, PyTorch 4,096. Sampled states through
-4,096 and the next 32 supplied-token readouts matched bitwise.
-Terminal readout and greedy feedback on the full prompt remain open.
-Further GGUF CPU tuning is parked.
+Rust reached EOS on the 8,188-ID prompt in 106 greedy decisions.
+PyTorch saved its state at 7,116. All 42 domains matched at six
+checkpoints through 6,144. Finish PyTorch and compare the outputs.
+The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
+completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
 
 The [original 2B Q4_0 Long run](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#original-2b-q4_0-at-16k--19-dec)
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
@@ -984,10 +985,13 @@ the separate `bmm` control. No public registration.
 cut the 2,053-ID layer diagnostic from 29.15 to 9.62 s. The first full-model
 attempt left no usable state.
 [Segmented 8K replay](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#segmented-8k-replay--22-dec)
-matched all 42 domains at five prompt checkpoints through 4,096.
+matched all 42 domains at six prompt checkpoints through 6,144.
 A separate eager continuation matched all 7,946,240 logits, 32
 argmaxes and three more state samples on supplied IDs, not feedback.
-Pressure, cancellation, exact retry and release passed.
+The independent terminal and feedback comparison is still open.
+Rust preserved the committed state under pressure and cancellation at
+4,096 and 8,187, retried exactly, reached 8,293 consumed IDs and
+released all charges under the 2 GiB host budget.
 
 ### Scaled GGUF
 
@@ -1132,32 +1136,27 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Finish the [independent Surogate 8K replay](#dynamic-fp8-cpu).
+> Finish the [independent Surogate 8K comparison](#dynamic-fp8-cpu).
 > Keep the unfinished run in ignored `.cache/fp8-replay.7xxHbE/`.
-> Inspect `env`, `prepare` and both drivers. Verify the approved source,
-> the 8,188 prompt IDs and unchanged implementation against `d45c46bd`
-> before reusing the saved states. Never seed one arm from the other.
+> Inspect `env`, `prepare`, `replay`, `direct.py` and `compare.py`. Verify
+> the approved source, 8,188 prompt IDs and unchanged implementation
+> against `d45c46bd`. Do not rerun Rust or seed PyTorch with its output.
 >
-> Use the root dev shell and `scripts/native-gpu.py --require-private-network`.
-> Source the run's `env` inside each isolated shell. Resume state-only:
+> In the root dev shell use `scripts/native-gpu.py --require-private-network`
+> and source the run's `env` in each isolated shell. Resume PyTorch only:
+> `source "$d/replay" 7116 8187 N` from `forward/pt-7116.safetensors`.
+> Use a bounded segment count for N and the 165 s process cap. Inspect
+> each save. Repeat from the last verified position until 8,187.
+> Then `source "$d/replay" 8187 8188 1` in a fresh shell for terminal
+> readout and independent feedback to EOS 248044 or 128 decisions.
+> Compare with `python3 -B "$d/compare.py"`: all logits, choices and
+> 42 domains at 4,096, 6,144, 8,187, terminal, first feedback and end.
+> Retire the run tree only after verification.
 >
-> - Rust: `rust-5120.bin`, `bash -eo pipefail "$d/rust" 5120 8187 N`.
-> - PyTorch: `forward/pt-4096.safetensors`, `source "$d/replay" 4096 8187 N`.
->   Do not advance by the separate 32-token readout branch.
->
-> Replace N with a bounded segment count. Check every save and release;
-> repeat from the last verified frontier to 8,187. Keep the 165 s process
-> cap and 2 GiB Rust ledger. Run each driver with `8187 8188 1` for
-> terminal readout and independent feedback to EOS 248044 or 128 decisions.
-> Use `compare.py` to check all FP32 logits, choices and 42 domains
-> at 6,144, 8,187, terminal, first feedback and final state.
-> Verify pressure refusal, cancellation, exact retry and full release.
->
-> Next: the historical 8K GDN failure needs the original IDs;
-> a fresh corpus is not equivalent. Then widen Q8/F16 source and
-> context coverage. Leave compact key pages and further CPU tuning parked.
-> Sign verified checkpoints locally. No new weights, GPU, route changes,
-> pushes, deploys, privilege changes or subagents.
+> Keep the historical 8K GDN gate open pending the original IDs.
+> Further GGUF CPU tuning and compact key pages are parked.
+> Sign locally. No new weights, GPU, route changes, pushes, deploys,
+> privilege changes or subagents.
 
 The prior recurrence was cancelled; do not restart it.
 
