@@ -10,7 +10,7 @@ use crate::{
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::Instant,
@@ -26,11 +26,13 @@ use zerogravity_core::{
 };
 use zerogravity_engine::{
     model_instance::{PreparedModel, TextTokenizer, execution::*},
+    output::OutputStream,
     router::{
         Router, ServiceError,
         pending::ServingHost,
         worker::{Active, SchedulerSnapshot},
     },
+    scheduler::SchedulerLimits,
 };
 use zerogravity_model_qwen35::reference::{
     layer::LayerMath, source::CpuSource, state::StateBridge,
@@ -39,7 +41,7 @@ use zerogravity_model_qwen35::reference::{
 type Service<T> = std::result::Result<T, ServiceError>;
 type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 const ALIAS: &str = "private-fp8";
-const CONTEXT: usize = 512;
+const CONTEXT: usize = 2048;
 
 struct Tokens {
     native: QwenTokenizer,
@@ -255,18 +257,127 @@ fn prepare(host: &ServingHost) -> TestResult<Arc<Model>> {
     }))
 }
 
-#[test]
-#[ignore = "requires managed Surogate 0.8B FP8; run alone in release"]
-fn private_fp8_completion() -> TestResult {
+struct Fixture {
+    runtime: Runtime,
+    host: ServingHost,
+    owner: Weak<Model>,
+    baseline: u64,
+}
+
+fn load(active: usize) -> TestResult<Fixture> {
     let host = ServingHost::new(4096)?;
     let admission = host.transfer_admission(ALIAS, "sdk")?;
     crate::cpu::runtime::admit_global_rayon(&admission)?;
     tokenize_admission::approve_arbiter(&admission, "bootstrap")?;
-    let budget = || host.budget_snapshot().unwrap();
-    let baseline = budget().reserved_bytes;
-    let runtime = Runtime::builder().build()?;
+    let baseline = host.budget_snapshot().unwrap().reserved_bytes;
+    let runtime = Runtime::builder()
+        .limits(SchedulerLimits {
+            max_active: active,
+            ..Default::default()
+        })
+        .build()?;
     let model = prepare(&host)?;
     let owner = Arc::downgrade(&model);
+    runtime.engine.configure_text(|| {
+        Router::with_executor::<Fp8>(
+            BTreeMap::from([(ALIAS.into(), model)]),
+            host.clone(),
+            WorkerConfig {
+                workers: 1,
+                active,
+                context: CONTEXT,
+                output: 16,
+                max_pending: Some(2),
+                policy: WorkPolicy::Sequential,
+            },
+        )
+    })?;
+    Ok(Fixture {
+        runtime,
+        host,
+        owner,
+        baseline,
+    })
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+struct Observed {
+    ids: Vec<u32>,
+    text: String,
+}
+
+impl Observed {
+    fn token(&mut self, request: &mut dyn OutputStream) -> TestResult {
+        let (text, token) = match request.next()? {
+            Some(ResponseEvent::TokenText { text, token }) => (text, token),
+            Some(ResponseEvent::Error(e)) => return Err(e.into()),
+            _ => panic!("expected token {}", self.ids.len()),
+        };
+        assert_eq!(token.index, self.ids.len());
+        if token.id == 248046 {
+            assert!(
+                text.is_empty(),
+                "hidden delimiter still counts toward usage"
+            );
+        }
+        self.ids.push(token.id);
+        self.text.push_str(&text);
+        Ok(())
+    }
+
+    fn finish(
+        mut self,
+        mut request: Box<dyn OutputStream>,
+        prompt: usize,
+        count: usize,
+        reason: &str,
+    ) -> TestResult<Self> {
+        while self.ids.len() < count {
+            self.token(&mut *request)?;
+        }
+        let Some(ResponseEvent::Done {
+            output,
+            prompt_tokens,
+            cached_prompt_tokens: 0,
+            completion_tokens,
+            reasoning_tokens: 0,
+            finish_reason,
+        }) = request.next()?
+        else {
+            panic!("missing terminal {reason}");
+        };
+        assert_eq!(output, self.text);
+        assert_eq!((prompt_tokens, completion_tokens), (prompt, count));
+        assert_eq!(finish_reason, reason);
+        assert!(request.next()?.is_none());
+        Ok(self)
+    }
+}
+
+fn cancel(interrupted: &mut dyn OutputStream) -> TestResult {
+    interrupted.cancel()?;
+    loop {
+        match interrupted.next()? {
+            Some(ResponseEvent::TokenText { .. }) => continue,
+            Some(ResponseEvent::Error(e)) if e.status == 499 && e.code == "cancelled" => break,
+            _ => panic!("missing terminal cancellation"),
+        }
+    }
+    assert!(interrupted.next()?.is_none());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires managed Surogate 0.8B FP8; run alone in release"]
+fn private_fp8_completion() -> TestResult {
+    let Fixture {
+        runtime,
+        host,
+        owner,
+        baseline,
+    } = load(1)?;
+    let budget = || host.budget_snapshot().unwrap();
+    let model = owner.upgrade().unwrap();
     let raw = "The capital of France is";
     // Original checkpoint template (enable_thinking=false), passed verbatim.
     let framed = "<|im_start|>user\nReply with just the word Paris.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
@@ -281,20 +392,7 @@ fn private_fp8_completion() -> TestResult {
             198, 248068, 271, 248069, 271
         ]
     );
-    runtime.engine.configure_text(|| {
-        Router::with_executor::<Fp8>(
-            BTreeMap::from([(ALIAS.into(), model)]),
-            host.clone(),
-            WorkerConfig {
-                workers: 1,
-                active: 1,
-                context: CONTEXT,
-                output: 16,
-                max_pending: Some(2),
-                policy: WorkPolicy::Sequential,
-            },
-        )
-    })?;
+    drop(model);
     let task = TextTask {
         target: TaskTarget::Model(ALIAS),
         input: raw,
@@ -343,15 +441,7 @@ fn private_fp8_completion() -> TestResult {
         interrupted.next()?,
         Some(ResponseEvent::TokenText { token, .. }) if token.index == 0 && token.id == 279
     ));
-    interrupted.cancel()?;
-    loop {
-        match interrupted.next()? {
-            Some(ResponseEvent::TokenText { .. }) => continue,
-            Some(ResponseEvent::Error(e)) if e.status == 499 && e.code == "cancelled" => break,
-            _ => panic!("missing terminal cancellation"),
-        }
-    }
-    assert!(interrupted.next()?.is_none());
+    cancel(&mut *interrupted)?;
     drop(interrupted);
     // Independent ordered PyTorch greedy choices. Stop is not observed, billed or fed back.
     for (input, prompt, ids, text, reason) in [
@@ -365,44 +455,16 @@ fn private_fp8_completion() -> TestResult {
         (framed, 19, &[57590, 248046, 198][..], "Paris\n", "stop"),
     ] {
         let before = runtime.scheduler_snapshot()?.unwrap().counters;
-        let mut request = runtime.submit_task(TextTask { input, ..task })?;
-        let mut streamed = String::new();
-        for (index, &id) in ids.iter().enumerate() {
-            let Some(ResponseEvent::TokenText { text, token }) = request.next()? else {
-                panic!("missing observation {index}")
-            };
-            assert_eq!((token.index, token.id), (index, id));
-            if id == 248046 {
-                assert!(
-                    text.is_empty(),
-                    "hidden delimiter still counts toward usage"
-                );
-            }
-            streamed.push_str(&text);
-        }
-        assert_eq!(streamed, text);
-        let Some(ResponseEvent::Done {
-            output,
-            prompt_tokens,
-            cached_prompt_tokens,
-            completion_tokens,
-            reasoning_tokens,
-            finish_reason,
-        }) = request.next()?
-        else {
-            panic!("missing terminal {reason}");
-        };
-        assert_eq!(output, streamed);
-        assert_eq!((prompt_tokens, completion_tokens), (prompt, ids.len()));
-        assert_eq!((cached_prompt_tokens, reasoning_tokens), (0, 0));
-        assert_eq!(finish_reason, reason);
-        assert!(request.next()?.is_none());
+        let request = runtime.submit_task(TextTask { input, ..task })?;
+        let observed = Observed::default().finish(request, prompt, ids.len(), reason)?;
+        assert_eq!(observed.ids, ids);
+        assert_eq!(observed.text, text);
         let after = runtime.scheduler_snapshot()?.unwrap().counters;
         let consumed = (prompt + ids.len() - usize::from(reason == "length")) as u64;
         assert_eq!(after.model_tokens - before.model_tokens, consumed);
         assert_eq!(after.committed_roots - before.committed_roots, consumed);
         eprintln!(
-            "{reason}: {prompt} prompt, {} completion, {consumed} committed: {streamed:?}",
+            "{reason}: {prompt} prompt, {} completion, {consumed} committed: {text:?}",
             ids.len()
         );
     }
@@ -427,4 +489,134 @@ fn private_fp8_completion() -> TestResult {
     drop(last);
     assert_eq!(budget().reserved_bytes, baseline);
     Ok(())
+}
+
+// Rendered by tools/serve-workloads.py with the checkpoint tokenizer.
+// Keep the original prompt bytes, but bound this correctness run to 12 outputs.
+fn workload(stem: &str) -> TestResult<serde_json::Value> {
+    let root = std::path::PathBuf::from(std::env::var("ZEROGRAVITY_FP8_WORKLOADS")?);
+    Ok(serde_json::from_reader(std::fs::File::open(
+        root.join(format!("{stem}.json")),
+    )?)?)
+}
+
+fn submit(runtime: &Runtime, row: &serde_json::Value) -> TestResult<Box<dyn OutputStream>> {
+    Ok(runtime.submit_task(TextTask {
+        target: TaskTarget::Model(ALIAS),
+        input: row["prompt"].as_str().ok_or("missing workload prompt")?,
+        controls: TextControls {
+            observe_tokens: true,
+            ..TextControls::new(12.try_into()?)
+        },
+    })?)
+}
+
+impl Fixture {
+    fn close(self) -> TestResult {
+        self.runtime.shutdown()?;
+        assert!(self.owner.upgrade().is_none());
+        assert_eq!(
+            self.host.budget_snapshot().unwrap().reserved_bytes,
+            self.baseline
+        );
+        eprintln!("Released to {} host bytes", self.baseline);
+        Ok(())
+    }
+}
+
+#[test]
+#[ignore = "managed Surogate FP8 and ZEROGRAVITY_FP8_WORKLOADS; run alone in release"]
+fn private_fp8_longer_prompt() -> TestResult {
+    let inputs = workload("1024-128")?;
+    let fixture = load(1)?;
+    let row = &inputs["requests"][4];
+    let stream = submit(&fixture.runtime, row)?;
+    let trace = Observed::default().finish(stream, 1005, 12, "length")?;
+    let counters = fixture.runtime.scheduler_snapshot()?.unwrap().counters;
+    assert_eq!(
+        (counters.model_tokens, counters.committed_roots),
+        (1016, 1016)
+    );
+    let tokens = fixture.owner.upgrade().unwrap().tokenizer();
+    assert_eq!(tokens.decode(&trace.ids, true)?, trace.text);
+    drop(tokens);
+    eprintln!("1005 prompt, 12 completion, 1016 committed: {trace:?}");
+    fixture.close()
+}
+
+#[test]
+#[ignore = "managed Surogate FP8 and ZEROGRAVITY_FP8_WORKLOADS; run alone in release"]
+fn private_fp8_overlap() -> TestResult {
+    let inputs = workload("128-128")?;
+    let rows = [&inputs["requests"][0], &inputs["requests"][2]];
+    let fixture = load(2)?;
+    let runtime = &fixture.runtime;
+    let loaded = fixture.host.budget_snapshot().unwrap().reserved_bytes;
+    let payload = {
+        let model = fixture.owner.upgrade().unwrap();
+        let math = LayerMath::dynamic_fp8_diagnostic(&model.bound.get().0)?;
+        StateBridge::new(&math).diagnostic_state_bytes(123)?
+    };
+    let start = Instant::now();
+    let isolated = |row| Observed::default().finish(submit(runtime, row)?, 122, 12, "length");
+    let reference = [isolated(rows[0])?, isolated(rows[1])?];
+    // Independent ordered PyTorch controls for these two rendered requests.
+    assert_eq!(
+        reference[0].ids,
+        [
+            760, 5839, 15808, 364, 21826, 1402, 12705, 27734, 369, 421, 279, 5893
+        ]
+    );
+    assert_eq!(
+        reference[1].ids,
+        [
+            760, 28928, 4374, 369, 421, 491, 34780, 3983, 321, 19024, 80403, 279
+        ]
+    );
+    assert_eq!(
+        reference[0].text,
+        "The primary requirement for Shape-bounded compilation is that the shape"
+    );
+    assert_eq!(
+        reference[1].text,
+        "The strongest idea is that new mathematical models and operators redefine the"
+    );
+    eprintln!("Isolated after {:?}: {reference:?}", start.elapsed());
+
+    for interrupt in [false, true] {
+        let before = runtime.scheduler_snapshot()?.unwrap().counters;
+        let mut left = submit(runtime, rows[0])?;
+        let mut right = submit(runtime, rows[1])?;
+        let mut a = Observed::default();
+        let mut b = Observed::default();
+        // Each second observation needs that request's own committed feedback.
+        for _ in 0..2 {
+            a.token(&mut *left)?;
+            b.token(&mut *right)?;
+        }
+        let live = runtime.scheduler_snapshot()?.unwrap();
+        assert_eq!(live.counters.active, 2);
+        let roots = live.counters.committed_roots - before.committed_roots;
+        assert!(roots >= 2 * 123);
+        let reserved = live.host.unwrap().reserved_bytes;
+        assert!(reserved >= loaded + 2 * payload);
+        eprintln!(
+            "Both live after {:?}: {roots} roots, {reserved} host bytes, loaded {loaded}, interrupt={interrupt}",
+            start.elapsed()
+        );
+        if interrupt {
+            assert_eq!(a.ids, reference[0].ids[..2]);
+            cancel(&mut *left)?;
+            drop(left);
+        } else {
+            assert_eq!(a.finish(left, 122, 12, "length")?, reference[0]);
+        }
+        assert_eq!(b.finish(right, 122, 12, "length")?, reference[1]);
+        if !interrupt {
+            let after = runtime.scheduler_snapshot()?.unwrap().counters;
+            assert_eq!(after.model_tokens - before.model_tokens, 266);
+            assert_eq!(after.committed_roots - before.committed_roots, 266);
+        }
+    }
+    fixture.close()
 }

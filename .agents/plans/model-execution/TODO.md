@@ -68,10 +68,13 @@ recurrence and device holds remain in force.
   Model-config EOS, hidden delimiter accounting, streamed and terminal
   bytes, pressure, active cancellation, retry and shutdown passed.
   Test-only adapter; implicit chat refused.
-- [ ] **Extend private FP8 SDK coverage.** Qualify longer inputs and two
-  populated requests on one ledger. Compare independent output and
-  usage, cancel one, check the survivor and release. Do not infer
-  scheduled fit from the separate 8K draft check.
+- [x] [Private FP8 SDK workloads](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-sdk-workloads--23-dec).
+  1,005 prompt IDs and 12 outputs. Two shorter requests matched
+  ordered PyTorch and isolated SDK runs. Peer cancellation preserved
+  the survivor; shutdown restored the 4 GiB ledger to baseline.
+- [ ] **Private FP8 host pressure.** Exercise constrained SDK admission
+  with a populated peer, verify refusal scope, unaffected completion,
+  retry and host release. Keep the 2 GiB draft experiment separate.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,

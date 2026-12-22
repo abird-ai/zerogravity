@@ -1,14 +1,13 @@
 # ZeroGravity — current handoff
 
-Updated: 22 December 2026 (Singapore). **Stage 3a — native quantized
+Updated: 23 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
-**Current priority: [private FP8 SDK workload coverage](#dynamic-fp8-cpu).**
-The managed CPU test matched independent ordered PyTorch on raw and
-explicitly rendered inputs, including stop, visible bytes and usage.
-It rejects implicit chat. Extend the single-request check to longer
-and overlapping requests. No public FP8 route.
+**Current priority: [private FP8 SDK admission under load](#dynamic-fp8-cpu).**
+One 1,005-ID prompt completed. Two shorter histories shared one worker;
+cancelling one left the other unchanged. Next, exercise a tight host
+budget with two active requests. No public FP8 route.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -69,7 +68,8 @@ for actual remaining work, not older “next” prose.
   Unsloth 2B Q8_0 passed at Standard. The historical 8K GDN gate is
   still open; the fresh corpus does not recover the failing input.
 - [Surogate FP8](#dynamic-fp8-cpu): independent Standard/4K/8K logits
-  and sampled state matched; short SDK completion checked in tests only.
+  and sampled state matched; private SDK checked at 1K and on two shorter
+  interleaved requests.
 - **Parked:** independent tier eviction after H8g and the separate BF16
   campaign. [Measured gains and losses](CURRENT_BASELINE.md) do not
   establish general parity.
@@ -1008,6 +1008,14 @@ decodes to no bytes. Model-config EOS is neither counted nor fed back.
 Host refusal, active cancellation, retry, shutdown and release passed.
 This does not register a loader.
 
+[SDK workloads](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-sdk-workloads--23-dec):
+one 1,005-ID input and two 122-ID inputs each matched ordered PyTorch
+through the 12-token limit. The shorter requests also matched their
+isolated results when interleaved on one worker under 4 GiB. Both
+had consumed feedback before cancellation. The survivor finished
+unchanged; shutdown restored the original host baseline. This did
+not exercise simultaneous drafts.
+
 ### Scaled GGUF
 
 [Direct CPU plans and derived replay](../plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#direct-qwen35-cpu-plan-and-execution)
@@ -1151,13 +1159,12 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Next: exercise [private Surogate SDK completion](#dynamic-fp8-cpu)
-> on a longer workload and two overlapping requests. Reuse the
-> test adapter and workload recipe. Start with two active slots on
-> one sequential worker: interleave two histories, not simultaneous
-> drafts. Compare output and usage to isolated runs, cancel one and
-> verify the survivor and host release. The test's 512-position
-> setting is not a model or fit limit.
+> Next: qualify [private Surogate SDK admission](#dynamic-fp8-cpu)
+> with a populated peer under host pressure. Reuse the managed
+> two-slot test, real worker and original ledger. Distinguish load,
+> request and draft refusal. Verify the survivor against its isolated
+> stream, retry after release and check final reservations. Do not
+> infer an SDK fit limit from the separate 2 GiB draft experiment.
 >
 > Preserve raw Base semantics, ordered W8A8 and the original host
 > ledger. Keep explicit checkpoint rendering separate from native

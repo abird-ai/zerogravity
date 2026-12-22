@@ -176,6 +176,12 @@ completion token but added no text. Model EOS did not count. Streaming
 and non-streaming both returned `Paris\n` with three completion tokens.
 The adapter exists only in tests.
 
+The [private SDK][fp8-workloads] matched ordered PyTorch on all 12
+generated IDs and the decoded text for a 1,005-token input. One worker
+also interleaved two 122-token inputs. Both matched their isolated
+results and PyTorch. Cancelling one after both had generated two
+tokens left the other's text and usage unchanged.
+
 On separate short inputs, Rust matched the [ordered reference][fp8-order] on 39
 of 39 top choices and four-thread PyTorch `bmm` on 37 of 39. The latter sums
 products in a different order.
@@ -235,7 +241,7 @@ These smaller controls complement the real checkpoint tests above.
 
 1. GGUF: qualify genuine scaled checkpoints, more sources and longer
    contexts. Qualify GPU execution and cancellation independently.
-2. [Dynamic FP8](#dynamic-fp8): test longer and overlapping SDK requests.
+2. [Dynamic FP8](#dynamic-fp8): test SDK admission under memory pressure with a live peer.
    Broader quality, memory, device and product checks remain open.
 3. [Qwen4-35B-A3B][q4]: extend text and tokenizer checks, assess
    concurrent memory use and public eligibility. GPU execution remains
@@ -304,6 +310,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [fp8-host]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#host-admission--16-dec
 [fp8-prefill]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#state-only-prefill-and-decode--16-dec
 [fp8-long]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-context-and-state-fit--16-dec
+[fp8-workloads]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-sdk-workloads--23-dec
 [fp8-standard]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-standard-replay--16-dec
 [fp8-4k]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-4k-replay--17-dec
 [fp8-8k]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#segmented-8k-replay--22-dec

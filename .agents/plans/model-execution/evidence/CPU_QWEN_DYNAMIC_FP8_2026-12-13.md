@@ -495,6 +495,57 @@ on the final dependency set. CPU, SDK and native protocol each passed
 on a warm retry after the 165 s cap. The managed test above ran
 separately; the workspace gate does not run it.
 
+## Private SDK workloads — 23 Dec
+
+Same managed checkpoint on L5 CPU. Test-only, 4 GiB host ledger, one
+sequential worker, 2,048 configured positions. Generated eight prompts
+per profile with `tools/serve-workloads.py` and passed the selected
+rendered prompts verbatim as raw text. Output cap **12** rather than
+128. No throughput, full-profile, chat, device or public route claim.
+
+- `private_fp8_overlap`: requests 1 and 3 from `128-128.json`, 122 input
+  IDs each. Both isolated streams matched independent eager PyTorch 2.14
+  (ordered W8A8, three CPU threads) on all 12 IDs and decoded bytes.
+  Both interleaved streams matched their isolated results through the
+  length limit: 122 prompt, 12 completion and zero cached or reasoning
+  tokens each; 266 committed roots total.
+- After two observations each, both rows were still active. Each had
+  consumed its own first prediction. The two runs sampled 247 combined
+  commits and 2,201,358,191 reserved bytes vs 2,119,468,264 loaded.
+  Those observations are not a peak or a fit threshold. This worker
+  interleaves histories, not simultaneous drafts.
+- In the second run, cancelling the first stream at that point returned
+  terminal 499. The survivor retained every ID, byte, usage count and
+  finish reason. Shutdown released the model and restored the process
+  baseline (16,040,343 bytes). The earlier short completion, refusal and
+  drain checks also passed at this setting.
+- `private_fp8_longer_prompt`: request 5 from `1024-128.json`. One SDK
+  request ran uninterrupted: 1,005 input IDs, 12 completion IDs,
+  1,016 committed roots. The last prediction was not consumed.
+  Stream, terminal and native full decode matched and shutdown returned
+  to the same host baseline. Independent PyTorch matched all 12 greedy
+  IDs and visible bytes. This compares completions, not every logit.
+- The 1K control used the [ordered compiled dot](#segmented-8k-replay--22-dec)
+  and resumed its own 48 cache tensors at 821 and 1,004. The first
+  attempt failed before any save: initial convolution uses keyword
+  arguments. Reran from zero with the native initial convolution,
+  applying the checked widening only to cached steps.
+
+All 13 isolated `scripts/check.sh` phases passed. CPU needed a warm
+retry after the 165 s cap. The three ignored managed tests passed
+separately.
+
+Reproduce in the private CPU harness with the managed tokenizer and
+a fresh ignored output directory. Build the SDK test library as above
+with `--no-run`. Run each named test alone with `--ignored`,
+`RAYON_NUM_THREADS=8` and eight physical cores. Keep the 165 s cap
+per process.
+
+```sh
+python3 -B tools/serve-workloads.py --tokenizer "$snapshot/files" \
+  --profiles 128:128 1024:128 --requests 8 --output "$ZEROGRAVITY_FP8_WORKLOADS"
+```
+
 ## Overlapping 8K drafts — 22 Dec
 
 Separate Rust CPU fit check, same source and 2 GiB host ledger.
