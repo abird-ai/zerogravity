@@ -53,9 +53,12 @@ recurrence and device holds remain in force.
   outputs and KV. One layer reached 7,116 before the time guard.
   Short model replays and synthetic 8K PyTorch operator comparisons
   matched. No whole-model speed claim.
-- [ ] **Independent FP8 8K parity.** The interrupted 8,188-ID run had
-  no comparable outputs. Keep the 165 s run cap, original host budget,
-  ordered logits, all 42 sampled domains, recovery and release.
+- [~] [Independent FP8 8K parity](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#segmented-8k-replay--22-dec).
+  Rust reached 5,120 IDs within 2 GiB. All 42 sampled domains through
+  4,096 and 32 subsequent teacher-forced readouts matched PyTorch.
+  Finish the 8,188-ID prompt and independent greedy feedback. Preserve
+  the 165 s process cap, host admission, ordered logits, all sampled
+  domains, recovery and release.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,
@@ -390,7 +393,7 @@ recurrence and device holds remain in force.
   `7b161eb1`, 8K split. Exact feedback and cancellation/retry.
   Diagnostic only: 32 B instead of 16 B per K and V handle,
   1,148 vs 96 KiB of Long K payload pinned by a sparse selection.
-- [ ] Integrate compact key-only pages for retained CPU QK.
+- [ ] **Parked:** compact key-only pages for retained CPU QK.
   Group at real prefill boundaries only. Keep raw and late
   provider inputs, V storage, sparse budgets, exact prefix
   identity and checkpoint order. Charge retained allocations,

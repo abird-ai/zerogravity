@@ -364,6 +364,63 @@ logits or state. The private FP8 limits (9,216 positions, 256 MiB
 payload) do not prove admission or parity. Independent replay through
 EOS remains qualified only through the 4K workload above.
 
+## Segmented 8K replay — 22 Dec
+
+**In progress, not 8K parity.** L5 `d45c46bd`, cached Surogate
+`1423a80c`, Rust release (`cpu,source-binding` without defaults).
+The interrupted run left no usable state. Recreated its 8,188 IDs
+from the 8K engineering workload (request index 1, Base tokenizer);
+matched the retained input exactly. Each arm built its own state.
+Private network, CPU only, 165 s hard cap per process. Independent
+segments overlapped for correctness, not timing.
+
+- Rust: `StateBridge::prefill_dynamic_fp8`, 2 GiB host ledger.
+  Each restart reopens the verified snapshot and admits a complete
+  state-only draft on a new model coordinator. Check the source,
+  consumed IDs, frontier, all names, schemas, extents, finite words
+  and EOF before publication. Payload charge follows the committed
+  domains. This imports numerical values for the experiment, not a
+  foreign `TaskSnapshot` or production persistence.
+- PyTorch 2.14: one token per call, eager Transformers attention.
+  Restore only its own cache, including every convolution tap.
+  Check 48 cache tensors on reload; compare the same 42 numerical
+  domains as before (three live taps, recurrence and interleaved KV).
+- Bounded prefill control: compile only the ordered W8 dot with
+  TorchInductor, contraction and unsafe math off. E4M3FN values fit
+  exactly in FP16; widen before multiplication. Keep FP8 casts,
+  8-lane reduction, group scales, group order and BF16 boundaries.
+  Independent row work can use three threads. Cached grouped
+  `conv1d` widens BF16 operands to FP32 and rounds the result back
+  before activation. Compare directly with BF16 `conv1d` on the
+  first four positions of each such segment and every 64 positions.
+- Original single-thread eager vs compiled W8 prefill: all domains
+  exact at 32, 64 and 128. Replaying positions 390–511 from the same
+  PyTorch cache with and without explicit convolution widening matched
+  all domains at 512. This is not an all-eager 8K run.
+
+**Results on the 8,188-ID input:**
+
+- All 42 domains matched bitwise at 128, 512, 1,024, 2,048 and 4,096.
+  From their own states at 4,096, Rust and the original single-thread
+  eager PyTorch control consumed the next 32 prompt IDs with readout.
+  All 7,946,240 FP32 logits (32 × 248,320), 32 argmaxes and all 42
+  domains at 4,097, 4,098 and 4,128 matched bitwise. This was
+  teacher-forced, not greedy feedback.
+- At 4,096 admitted IDs, forced pressure left room for the next
+  payload and both readout buffers but not scratch. Refusal and then
+  cancellation of a prepared token left the root, binding and charges
+  intact. The retry matched the cancelled readout bit for bit. The
+  separate state-only path reached identical state at 4,128.
+- Rust continued state-only to 5,120 (146,030,592 encoded bytes),
+  past the old 4,639-position payload limit. All twelve segments
+  and the separate readout branch released state and source charges.
+  This measures the host ledger, not RSS or independent 5K parity.
+
+Open: finish the 8,187-ID state-only prefix, terminal readout and
+independent greedy feedback through EOS 248044 or 128 decisions.
+No product, quality, device or speed claim. No workspace gate rerun
+on the unchanged implementation.
+
 ## BF16 quality comparison — 17 Dec
 
 L5, cached `Qwen/Qwen3.5-0.8B@2fc06364` as the BF16 control, not a claim

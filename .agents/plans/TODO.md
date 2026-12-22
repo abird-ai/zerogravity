@@ -1,7 +1,7 @@
 # Plan queue
 
 Owner: @pvl — serialized integration.
-Updated: 17 December 2026.
+Updated: 22 December 2026.
 
 [Current handoff](../docs/CURRENT_HANDOFF.md) ·
 [Full implementation plan](FULL_IMPLEMENTATION_PLAN.md#delivery-order) ·
@@ -33,9 +33,9 @@ additional desktop feature parity. No new P0 incident or owner assignment.
 
 ## Active
 
+- [~] P1 model-execution — @pvl — independent FP8 8K replay, historical GDN, wider source/context and backend coverage; Qwen4 Q4/Q8 greedy CPU and private SDK checked, public eligibility open — [TODO](model-execution/TODO.md#execution-foundations)
 - [~] P1 cpu-gpu-optimization — @pvl — exact BF16 head and prefill controls; preserve shared kernels and matched comparisons — [TODO](cpu-gpu-optimization/TODO.md#exact-algebraic-execution)
 - [~] P1 serving-and-speculation — @pvl — private ordered/paired verification and trained K=1 MTP checked; other profiles, sampled replay and wider serving remain — [TODO](serving-and-speculation/TODO.md#exact-speculative-baseline)
-- [~] P1 model-execution — @pvl — scaled GGUF, FP8 integration, context and backend coverage; Qwen4 Q4/Q8 greedy CPU and private SDK checked, public eligibility open — [TODO](model-execution/TODO.md#execution-foundations)
 - [~] P1 memory-and-streaming — @pvl — FP8 diagnostic host leases checked; elastic residency and streaming remain open — [TODO](memory-and-streaming/TODO.md)
 - [~] P1 numerics-and-context — @pvl — preserve qualified GGUF and ordered FP8 controls; independent quality, context and replay where coverage changes — [TODO](numerics-and-context/TODO.md)
 - [~] P1 pipeline-composition — @pvl — accepted shared foundations; close concrete region/assembly/provider and task consumers — [TODO](pipeline-composition/TODO.md)

@@ -2,7 +2,15 @@
 
 Updated: 22 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
-foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#original-2b-q4_0-at-16k--19-dec)
+foundations) are accepted in scope.
+
+**Current priority: [independent FP8 8K replay](#dynamic-fp8-cpu).**
+Rust reached 5,120 prompt IDs, PyTorch 4,096. Sampled states through
+4,096 and the next 32 supplied-token readouts matched bitwise.
+Terminal readout and greedy feedback on the full prompt remain open.
+Further GGUF CPU tuning is parked.
+
+The [original 2B Q4_0 Long run](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#original-2b-q4_0-at-16k--19-dec)
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 [Q4_K_M](#qwen35-cpu-gguf) on L5, cached Unsloth Qwen3.5 0.8B:
@@ -12,13 +20,10 @@ At 8K / Long, low-delay interleaved forwards saved 1.207 / 2.327 ms
 at the median. Long prefill + 64 forwards beat prior Rust by
 1.99 / 1.26 s in the two orders. At 8K the result split.
 Don't ship this representation: it doubles K and V handle size
-and changes provider inputs. Next: compact key-only storage.
+and changes provider inputs. Compact key-only storage is parked.
 Q8_0 prefill beat Haswell-only at 8K and Long in both orders,
 split 1K and 2K.
 Only the reverse Q8_0 order had no overlapping work of our own.
-[Private FP8](#dynamic-fp8-cpu)
-now borrows KV for single-token attention. Full-model 8K parity
-remains open.
 [Qwen4 Q8 state-only prefill](#qwen4-35b-a3b-text) is
 qualified on X2 CPU; public routes remain off.
 [Genuine scaled GGUF](#scaled-gguf) remains source-dependent.
@@ -976,9 +981,13 @@ matched ordered PyTorch through EOS, including all 42 state domains at
 each sampled frontier. Preserve ordered FP8 dots, Base tokenization and
 the separate `bmm` control. No public registration.
 [Shared ordered attention](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#shared-cpu-attention--20-dec)
-cut the 2,053-ID layer diagnostic from 29.15 to 9.62 s. The interrupted
-8,188-ID full-model run produced no comparable outputs. The 8K operator
-check is not an independent 8K model replay.
+cut the 2,053-ID layer diagnostic from 29.15 to 9.62 s. The first full-model
+attempt left no usable state.
+[Segmented 8K replay](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#segmented-8k-replay--22-dec)
+matched all 42 domains at five prompt checkpoints through 4,096.
+A separate eager continuation matched all 7,946,240 logits, 32
+argmaxes and three more state samples on supplied IDs, not feedback.
+Pressure, cancellation, exact retry and release passed.
 
 ### Scaled GGUF
 
@@ -1123,57 +1132,33 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Keep the 165 s run cap. Review GGML and vLLM CPU.
-> Keep eight-key T0 plus the final-word hint. No direct sibling stores.
-> Integrate compact key-only storage for retained CPU QK.
-> Group only fresh keys (≤32 per page) at tiled and state-only
-> prefill boundaries. Never recopy committed history on append.
-> Preserve raw and provider inputs, including late `with_kernel`,
-> restore and checkpoint paths. Leave V and Qwen4 sparse budgets
-> unchanged. Account for reserved slots, snapshots, page scratch
-> and sparse selection lifetime, not just logical bytes.
-> Test mixed append, exact-prefix and foreign-owner checks,
-> rollback and both release orders before selecting the path.
-> Use monotonic timing across workers, not cross-core TSC deltas.
-> Preserve the shared direct SiLU path, GGML polynomial, 0 − x,
-> FP32 division before multiply, signed zeros, extremes,
-> scalar tail and provider checks.
-> Keep ordered FP64 RMS sums of rounded FP32 squares and
-> separately rounded inverse and weight products.
-> Keep channel-major convolution triples, original FP32 products
-> and left-to-right additions, signed zeros and finite checks.
-> Don't change the distinct widened-F16 schedule. Preserve rounded
-> decay, ordered dots with empty-tail +0 and rank-one FMA.
-> Keep both QK planes, source-scale bits, positive-zero probability
-> rules, FP controls, head order and every validation boundary.
-> Preserve exclusive append rollback, overflow refusal, the
-> 1 GiB bound, snapshots, independent proposals and retained
-> reader identity.
-> Keep FFN down unchanged. Preserve row reductions, source
-> identity, scale binding and error order. Keep providers, traces and
-> publication on the caller. Keep prior and draft checks serial.
-> Keep padded softmax tails, FP64 sums and two-round normalization.
-> Measure first executions, whole tokens and CPU at comparable load.
-> Preserve Q8_K sums, distinct minimum reductions, integer lanes,
-> finite checks and independent draft state.
-> Keep paired QK, the 128-channel PV strip, all 32 lanes, signed zero
-> padding and absolute sparse positions.
-> Leave V packing off.
-> Use cached Unsloth Qwen3.5 0.8B Q4_K_M and four physical cores.
-> Compare 64 greedy feedback calls after 1,024 / 2,053 / 8,192 raw
-> IDs and the formatted 16,389-ID Long prompt as the 165 s cap permits.
-> Time prefill separately. Check against prior Rust and Haswell-only
-> llama.cpp in both orders without overlapping builds.
-> Check runnable delay and perf throttling. Separate host contention
-> from the change; report mixed or slower orders as well.
-> Keep source bytes, reductions, mask lanes, state, cancellation and
-> retry exact. No deeper PV panels or 4×2 Q8 selector. Sign locally.
-> No new weights, GPU, route changes, pushes, deploys, privilege changes
-> or subagents.
+> Finish the [independent Surogate 8K replay](#dynamic-fp8-cpu).
+> Keep the unfinished run in ignored `.cache/fp8-replay.7xxHbE/`.
+> Inspect `env`, `prepare` and both drivers. Verify the approved source,
+> the 8,188 prompt IDs and unchanged implementation against `d45c46bd`
+> before reusing the saved states. Never seed one arm from the other.
+>
+> Use the root dev shell and `scripts/native-gpu.py --require-private-network`.
+> Source the run's `env` inside each isolated shell. Resume state-only:
+>
+> - Rust: `rust-5120.bin`, `bash -eo pipefail "$d/rust" 5120 8187 N`.
+> - PyTorch: `forward/pt-4096.safetensors`, `source "$d/replay" 4096 8187 N`.
+>   Do not advance by the separate 32-token readout branch.
+>
+> Replace N with a bounded segment count. Check every save and release;
+> repeat from the last verified frontier to 8,187. Keep the 165 s process
+> cap and 2 GiB Rust ledger. Run each driver with `8187 8188 1` for
+> terminal readout and independent feedback to EOS 248044 or 128 decisions.
+> Use `compare.py` to check all FP32 logits, choices and 42 domains
+> at 6,144, 8,187, terminal, first feedback and final state.
+> Verify pressure refusal, cancellation, exact retry and full release.
+>
+> Next: the historical 8K GDN failure needs the original IDs;
+> a fresh corpus is not equivalent. Then widen Q8/F16 source and
+> context coverage. Leave compact key pages and further CPU tuning parked.
+> Sign verified checkpoints locally. No new weights, GPU, route changes,
+> pushes, deploys, privilege changes or subagents.
 
-Independent FP8 continuation: establish a bounded way to compare the
-8,188-ID full-model trajectory with ordered PyTorch before retrying.
-Keep real host admission, exact state, release and the run cap.
 The prior recurrence was cancelled; do not restart it.
 
 This handoff is a compact continuation, not a new grant of authority.
