@@ -6,13 +6,13 @@ foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/mod
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 [Q4_K_M](#qwen35-cpu-gguf) on L5, cached Unsloth Qwen3.5 0.8B:
-[CPU QK final-line hint](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-qk-final-line-hint--22-dec)
-reduced first-visit cost at all four lengths. At 8K / Long,
-low-delay interleaved forwards saved 0.129 / 0.079 ms at the median.
-It beat prior Rust on only 2/8 release decode means under
-varying load. Against Haswell-only llama.cpp, it won 6/8
-prefills and combined spans but only 1/8 decode means.
-Next: measure page-local keys without copying history at decode.
+[CPU immutable key pages](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-immutable-key-pages--22-dec)
+(diagnostic) won all 128 balanced first-visit QK comparisons.
+At 8K / Long, low-delay interleaved forwards saved 1.207 / 2.327 ms
+at the median. Long prefill + 64 forwards beat prior Rust by
+1.99 / 1.26 s in the two orders. At 8K the result split.
+Don't ship this representation: it doubles K and V handle size
+and changes provider inputs. Next: compact key-only storage.
 Q8_0 prefill beat Haswell-only at 8K and Long in both orders,
 split 1K and 2K.
 Only the reverse Q8_0 order had no overlapping work of our own.
@@ -1065,14 +1065,17 @@ worktrees, index, job ownership and available RAM/disk. Serialize
 full-model runs on X2. Any separately authorized AMD run needs a
 fresh VRAM/KFD baseline and verified release, not an old idle sample.
 
+- **22 Dec — [CPU immutable key pages](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-immutable-key-pages--22-dec):**
+  Diagnostic only. All 24 release comparisons matched full logits
+  and greedy IDs. All 42 Rust domains, cancellation, stale refusal
+  and retry matched. No workspace or provider claim for the prototype.
 - **22 Dec — [CPU QK final-line hint](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-qk-final-line-hint--22-dec):**
   Full logits, 64 feedback IDs and all 42 Rust state domains
   matched. Cancellation, stale refusal and retry were exact.
   Scoped Clippy, release attention tests and eight real-model checks
   passed under private-network isolation. No device run.
-  Isolated `scripts/check.sh` passed the selected `source` and
-  `gpu` phases (feature boundaries only). Run `cpu` through
-  `tooling` on unchanged source before broader acceptance.
+  All 13 isolated `scripts/check.sh` phases passed on `7b161eb1`,
+  including a warm `cpu` retry after the 165 s cap.
 - **22 Dec — [CPU QK lookahead](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-qk-lookahead--22-dec):**
   Exact 64-step feedback, full logits, all 42 Rust domains,
   cancellation and retry. Scoped Clippy, release libraries,
@@ -1120,15 +1123,17 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Continue the isolated workspace gate with the phase selector
-> at `cpu` through `tooling` on unchanged source (§6).
 > Keep the 165 s run cap. Review GGML and vLLM CPU.
 > Keep eight-key T0 plus the final-word hint. No direct sibling stores.
-> Test whether small immutable pages of adjacent keys recover
-> the dense control’s advantage on live QK. Start in diagnostics
-> with real prefill batch boundaries, not a decode-time repack.
-> Charge construction and retained bytes. Check mixed appends,
-> causal and sparse readers, rollback and both release orders.
+> Integrate compact key-only storage for retained CPU QK.
+> Group only fresh keys (≤32 per page) at tiled and state-only
+> prefill boundaries. Never recopy committed history on append.
+> Preserve raw and provider inputs, including late `with_kernel`,
+> restore and checkpoint paths. Leave V and Qwen4 sparse budgets
+> unchanged. Account for reserved slots, snapshots, page scratch
+> and sparse selection lifetime, not just logical bytes.
+> Test mixed append, exact-prefix and foreign-owner checks,
+> rollback and both release orders before selecting the path.
 > Use monotonic timing across workers, not cross-core TSC deltas.
 > Preserve the shared direct SiLU path, GGML polynomial, 0 − x,
 > FP32 division before multiply, signed zeros, extremes,

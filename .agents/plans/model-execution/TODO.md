@@ -380,13 +380,23 @@ recurrence and device holds remain in force.
   forward time improved at 8K and Long, not 1K and 2K.
   Long's quiet mean rose 0.080 ms. Only 2/8 release decode means
   beat prior Rust. Less runnable delay coincided with each win.
-- [ ] Finish the isolated workspace gate for the final-line hint.
-  Isolated `scripts/check.sh` passed the selected `source` and
-  `gpu` phases (feature boundaries only). Run `cpu` through
-  `tooling` on unchanged source before broader acceptance.
-- [ ] Test small immutable key pages built once during batched
-  prefill. Include construction, retained bytes, mixed append
-  and rollback costs. Keep exact prefix and selection identity.
+  All 13 isolated `scripts/check.sh` phases passed on `7b161eb1`,
+  including a warm `cpu` retry after the 165 s cap. GPU feature
+  boundaries only; no device run.
+- [x] [CPU immutable key pages](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-immutable-key-pages--22-dec).
+  Prefill-only groups of ≤32 keys won every balanced first-visit
+  block. Quiet median savings at 8K / Long: 1.207 / 2.327 ms.
+  Including construction, Long won both release orders vs
+  `7b161eb1`, 8K split. Exact feedback and cancellation/retry.
+  Diagnostic only: 32 B instead of 16 B per K and V handle,
+  1,148 vs 96 KiB of Long K payload pinned by a sparse selection.
+- [ ] Integrate compact key-only pages for retained CPU QK.
+  Group at real prefill boundaries only. Keep raw and late
+  provider inputs, V storage, sparse budgets, exact prefix
+  identity and checkpoint order. Charge retained allocations,
+  scratch and snapshots. No committed-tail copy on append.
+  Verify transactions, rollback and both release orders before
+  selecting the path. Finish the assembled gate on changed code.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

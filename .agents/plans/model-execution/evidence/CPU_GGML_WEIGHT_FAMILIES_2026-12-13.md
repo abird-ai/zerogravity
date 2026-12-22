@@ -727,6 +727,176 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU immutable key pages — 22 Dec
+
+**Diagnostic only.** L5, cached Unsloth Qwen3.5 0.8B Q4_K_M.
+[Same inputs, four physical cores, clocks and 165 s limit](#cpu-qk-final-line-hint--22-dec).
+A = rows, B = pages. Scratch experiments against `7b161eb1`.
+No production change.
+
+- GGML `llama-kv-cache.cpp` views K with a token stride of one
+  concatenated KV row. vLLM CPU `35e920d` (`cpu_attn_vec.hpp`)
+  transposes keys within blocks. B keeps token order, both QK
+  planes, paired dots, eight-key lookahead and the final T0.
+- In [host prefill](../../../../crates/zerogravity-model-qwen35/src/host_math.rs),
+  append and validate in source order. Before reading a tiled
+  batch, group **only that new suffix** into pages of ≤32 keys
+  (≤64 KiB here). Also group the final layer's state-only
+  prefix before its optional terminal query. Never join across
+  batches. Leave singletons, feedback appends and V ungrouped.
+- Prototype [row owner](../../../../crates/zerogravity-core/src/accelerator.rs):
+  replace each slab handle with an immutable `Arc<[f32]>` and
+  a `Range<usize>`. Concatenate a group into a temporary vector,
+  convert it to one Arc and replace each new row with its range.
+  Same exact-prefix pointer check. Clones and selections share
+  the backing but own distinct row lists. No decode-time repack.
+
+**Live comparison.** Separate instrumented build mirrors the
+original K allocations on append. Both views use the same wider
+handles. Rotate the first call by step and layer; compare every
+dot and score bit. First = mean of 192 first visits per arm ×
+six layers, ms/token. Wins over 32 balanced two-step blocks.
+For whole calls restore prefill four times, alternating ABBA and
+BAAB in blocks of four. No layer timing or replay inside a call.
+Quiet pairs: both adjacent forwards have ≤2 ms summed runnable
+delay each. CPU includes spinning. Δ = paged − original, ms.
+
+| IDs | First wall A / B | First CPU A / B | First wins wall / CPU | Call wall wins | Quiet wins wall / CPU | Quiet median Δ wall / CPU |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 | 0.793 / 0.654 | 3.059 / 2.503 | 32/32 / 32/32 | 76/128 | 70/117 / 77/117 | −0.044 / −0.160 |
+| 2,053 | 1.431 / 1.099 | 5.302 / 4.089 | 32/32 / 32/32 | 94/128 | 83/109 / 89/109 | −0.208 / −0.839 |
+| 8,192 | 5.091 / 3.909 | 19.554 / 14.744 | 32/32 / 32/32 | 100/128 | 62/72 / 63/72 | −1.207 / −4.413 |
+| 16,389 | 10.310 / 7.880 | 39.314 / 29.696 | 32/32 / 32/32 | 113/128 | 88/93 / 89/93 | −2.327 / −9.430 |
+
+- Pages won all 128 balanced first-visit blocks on wall and CPU.
+  First-visit wall fell 18% at 1K and 23–24% at 2K through Long.
+  Counting each layer separately, pages won 191/192 wall pairs
+  at 8K and 192/192 at Long.
+  Quiet whole-call medians improved with either side going first.
+  Quiet means fell 1.642 / 2.364 ms at 8K / Long. Pairing the
+  same positions across passes instead gave 51/73 and 79/88
+  quiet wall wins, median −1.861 / −2.269 ms. Same calls.
+- This isolates K placement. Both paths pay for the wider views,
+  and the mirror keeps original rows alive. Use the unmirrored
+  runs below for the actual prefill and end-to-end trade-offs.
+
+**Construction and storage.** Seal = a new suffix of ≥2 keys.
+Time inside the instrumented packer excludes mirror maintenance
+and freeing the mirrored originals. The separate B release below
+includes temporary copies and drops during prefill. Count K
+blocks including singletons across six layers. +64 includes
+384 new singleton keys. Value payload stays separate.
+
+| IDs | Seals | Build ms | Prefill K blocks | Extra MiB prefill / +64 | KV MiB +64 A / B | Sparse K KiB B |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 | 168 | 1.81 | 193 | 0.097 / 0.284 | 26.074 / 26.358 | 1498 |
+| 2,053 | 337 | 3.75 | 411 | 0.568 / 0.568 | 50.755 / 51.323 | 1188 |
+| 8,192 | 1384 | 16.00 | 1577 | 0.774 / 2.274 | 198.012 / 200.286 | 1418 |
+| 16,389 | 3904 | 34.72 | 4314 | 4.565 / 4.565 | 394.630 / 399.195 | 1148 |
+
+- Single-root estimates, not RSS. Count FP32 K/V payload, 16 B
+  per distinct Arc header and 16 / 32 B per reserved row slot
+  at the diagnostic capacities. Exclude allocator rounding, list
+  descriptors, mirrors, snapshots and temporary scratch. Both
+  K and V handles grew even though only K was paged. At 1K
+  and 8K the next append doubled slot capacity. For the two
+  snapshots held during Long (+0 and +1), the live handles
+  alone add another 6.00 MiB vs A (12 lists × 32,779 slots
+  × 16 B extra), even with all payloads shared.
+- At +64 select last, 0, 1, 31, 32, last prompt, first feedback,
+  midpoint, 0 per layer, in that order. Nine views of eight
+  distinct keys. A pins 96 KiB across layers. B pins whole
+  pages (last column), not just the logical 108 KiB. Every
+  selected dot and score matched its dense position. Foreign
+  and unselected owners were refused.
+
+**Release.** A = Cargo release at `7b161eb1`. B = uninstrumented
+scratch build of core, artifacts, CPU and Qwen3.5 with the
+same dependencies, features, thin LTO and one codegen unit.
+H = llama.cpp 1.1.1 Haswell-only, F32 KV, no BLAS, repacking
+or flash. No overlapping timings or builds of ours.
+F = A → B → H, R = H → B → A; raw prompts together,
+then formatted Long. Each cell A / B / H. Decode = mean of
+64 greedy forwards. Delay = summed runnable thread-seconds
+during feedback, not additive wall time. Total = prefill
+through terminal logits + forwards, excluding token choice.
+Direct CPU, not serving.
+
+| IDs | Order | Prefill s | Decode ms | CPU ms/forward | Delay s | Total s |
+|---:|:---:|---:|---:|---:|---:|---:|
+| 1,024 | F | 2.313 / 2.486 / 4.007 | 23.426 / 23.190 / 23.006 | 78.683 / 78.785 / 91.819 | 0.618 / 0.532 / 0.001 | 3.812 / 3.971 / 5.479 |
+| 1,024 | R | 2.496 / 2.863 / 3.916 | 21.133 / 27.193 / 22.590 | 78.293 / 92.243 / 90.512 | 0.042 / 0.565 / 0.001 | 3.848 / 4.603 / 5.362 |
+| 2,053 | F | 5.830 / 6.089 / 8.547 | 29.971 / 27.678 / 25.438 | 86.945 / 82.830 / 101.982 | 1.670 / 1.350 / 0.001 | 7.748 / 7.860 / 10.175 |
+| 2,053 | R | 5.312 / 5.371 / 7.605 | 27.272 / 25.146 / 25.568 | 95.931 / 88.323 / 102.068 | 0.303 / 0.242 / 0.001 | 7.058 / 6.981 / 9.242 |
+| 8,192 | F | 25.922 / 33.117 / 38.153 | 30.043 / 36.267 / 30.559 | 111.134 / 126.830 / 122.571 | 0.109 / 0.544 / 0.001 | 27.845 / 35.438 / 40.108 |
+| 8,192 | R | 28.572 / 27.547 / 38.844 | 30.120 / 29.179 / 33.941 | 109.907 / 107.508 / 135.608 | 0.199 / 0.120 / 0.001 | 30.499 / 29.415 / 41.017 |
+| 16,389 | F | 74.041 / 72.146 / 93.963 | 39.894 / 38.414 / 36.560 | 149.176 / 141.357 / 145.917 | 0.059 / 0.148 / 0.001 | 76.594 / 74.604 / 96.303 |
+| 16,389 | R | 74.526 / 73.575 / 94.503 | 43.975 / 39.111 / 38.696 | 155.930 / 143.722 / 154.943 | 0.558 / 0.132 / 0.001 | 77.340 / 76.078 / 96.980 |
+
+- Across the raw prompts B won 4/6 decode means but only 2/6
+  medians. Less feedback delay coincided with each mean win
+  for either arm. At 1K B lost both total spans. At 2K it
+  saved 2.29 / 2.13 ms per forward but lost both prefills.
+  Forward 2K median rose 26.84 → 27.40 ms.
+- At 8K, B lost the forward span by 7.59 s. Prefill delay A / B
+  was 1.64 / 17.06 thread-s. B also used 11.50 s more CPU in
+  prefill, so delay alone doesn't explain the loss. Other host
+  work was active. In reverse at closer prefill delay (2.55 /
+  2.39), B saved 1.03 s in prefill and 0.94 ms per forward.
+  H's 8K decode also shifted 30.56 → 33.94 ms between orders.
+- Long forward: B saved 1.895 s in prefill and 1.480 ms per
+  forward (7.82 ms CPU) despite more runnable delay in both.
+  Prefill delay A / B was 2.61 / 5.10 thread-s.
+  In reverse B saved 0.951 s in prefill (delay 3.76 / 4.85)
+  and 4.864 ms per forward (12.21 ms CPU). A had 0.426 s
+  more feedback delay in reverse. Don't attribute the entire
+  gap to pages. Across all lengths B beat A on 6/8 decode
+  means, 4/8 medians and 4/8 total spans.
+- Against H, B won all eight prefills and total spans but only
+  2/8 decode means (reverse 2K and 8K). On Long, B used less
+  CPU per forward in both orders, but averaged 3.68 CPU seconds
+  per wall second vs H's ~4.00. H still won by 1.85 / 0.42 ms.
+  Counting-only perf reported no throttling.
+
+**Exactness.** Each of 24 release comparisons matched the live
+reference bit for bit: all 64 greedy IDs and 65 × 248,320 FP32
+logits. All 42 Rust domains matched after prefill, +1 and +64.
+All 1,024 interleaved forwards matched on IDs and logits; +1
+and +64 state matched on every pass.
+
+- B cancelled in slices 1 / 1 / 63 / 127 (zero-based), keeping
+  position, root, fingerprint and every domain unchanged. With
+  cancellation requested around 30 ms, the interrupted calls
+  took 33.96 / 31.63 / 32.36 / 30.66 ms including thread join,
+  not isolated rollback timings. Restore invalidated pending
+  proposals. Retry matched the full trajectories and domains.
+- A 47-token prefill and one append also passed snapshot isolation,
+  independent proposal, 1 GiB logical admission and position-overflow
+  refusal, restore and exact retry. The masked-lane fixture with
+  32 + 13 backing rows passed sparse vector and matrix PV after
+  dropping the parent: retained vs raw outputs and both endpoint
+  bit patterns. No production V packing.
+- No workspace, provider or device qualification of the prototype.
+
+**Decision.** Keep page locality as an integration target, not
+the experimental representation. No decode-time history copy.
+
+- B changed the default row types of both attention regions.
+  That widens V metadata without packing V, changes provider
+  inputs and invalidates assumptions outside the CPU build.
+  [Qwen4 scratch](../../../../crates/zerogravity-model-qwen35/src/qwen4/forward/attention.rs)
+  and [state](../../../../crates/zerogravity-model-qwen35/src/qwen4/state.rs)
+  explicitly price Arc-sized handles. Don't enable this globally.
+- Next: a compact, key-only owner in the shared retained path.
+  Keep the raw/provider contract, including attaching a kernel
+  **after** prefill and restoring snapshots. Keep exact prefix
+  identity, finite admission and wire order. Account for list
+  growth, snapshots, page scratch and sparse retention. Don't
+  expose arbitrary regrouping of published rows. Unlike
+  [`PagedBlockTable::fork_for_append`](../../../../crates/zerogravity-core/src/paged_state.rs),
+  appending a token must not copy a committed partial page.
+  Recheck release costs and real transaction/checkpoint paths.
+
 ## CPU QK final-line hint — 22 Dec
 
 L5, cached Unsloth Qwen3.5 0.8B Q4_K_M, [same four physical
@@ -851,9 +1021,9 @@ release core/CPU attention tests passed (two ignored). The
 CPU-only unit build warned about unused `BatchInputs::row_count`.
 Eight cached 0.8B/2B real-model tests passed, including chunking,
 replay, trace and QK, softmax, PV and RoPE/KV rollback. CPU only.
-Isolated `scripts/check.sh` passed the selected `source` and
-`gpu` phases (feature boundaries only). Run `cpu` through
-`tooling` on unchanged source before broader acceptance.
+All 13 isolated `scripts/check.sh` phases passed on `7b161eb1`,
+including a warm `cpu` retry after the 165 s cap. GPU feature
+boundaries only; no device run.
 
 ## CPU QK lookahead — 22 Dec
 
