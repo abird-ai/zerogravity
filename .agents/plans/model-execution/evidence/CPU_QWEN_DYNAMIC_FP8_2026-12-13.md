@@ -671,6 +671,78 @@ All 13 `scripts/check.sh` phases passed under private-network isolation.
 The CPU phase hit the 165 s cap and passed on a warm retry. The
 managed tests above ran separately. No physical GPU run.
 
+## CPU product eligibility — 23 Dec
+
+**Not eligible for ordinary CPU run or serve.** Both reject the managed
+Surogate snapshot at source selection, before opening any model payload.
+Neither command reached model memory admission or FP8 arithmetic.
+
+L5 at `f225b165`, private network, four cores, 165 s per process.
+No GPU or acquisition features. Set `fp8=sha256:<digest>` using
+`SNAPSHOT` from the [private adapter](../../../../crates/zerogravity/src/builtins/text/tests/dynamic_fp8.rs).
+The control was a local Unsloth 0.8B Q4_K_M with official 0.8B
+config and tokenizer alongside. Verified both sets of weights and
+sidecars against their manifests separately from the CLI observations.
+
+```sh
+cargo build --locked --offline -p zerogravity-cli --bin zerogravity \
+  --no-default-features --features cpu,model-qwen35,serve
+target/debug/zerogravity --offline run "$fp8" --backend cpu --raw \
+  --prompt "The capital of France is" --max-tokens 6 --context 2048
+target/debug/zerogravity --offline serve --model "fp8=$fp8" \
+  --backend cpu --listen 127.0.0.1:0
+```
+
+- Run: exit 2, `unsupported`. Serve: exit 2, `unsupported_source_route`
+  (400 in the CLI error, **not** an HTTP response). Both report:
+  “Original Safetensors payloads require a supported original-source
+  route; this is not a GGUF source”. Adding `--model "local=$gguf"`
+  **before** the FP8 declaration rejected the entire set.
+- `strace -f` on the three refusals showed the selected manifest, no
+  model weights or sidecar opens, no file opens for writing and no
+  bind, listen or connect. All three had empty stdout. No conversion,
+  fallback or partial publication. A service startup log precedes
+  preparation; it does not mean a listener started.
+- Substituting the local GGUF in the run command opened all three
+  files and generated six tokens from five. Separately the release
+  [private FP8 completion](#private-sdk-completion--22-dec) passed
+  the same raw prompt, natural stop case, pressure, cancellation,
+  retry and shutdown. The existing CLI test
+  `source_layout_refusals_are_not_reported_as_corruption` passed.
+  No implementation change; the previous workspace gate applies.
+
+### Why the private worker is not a product loader
+
+- **Selection.** `loading::source::select_model_in` resolves the
+  exact manifest, but this derivative is not an original Qwen
+  inventory entry. Run reaches `run::cpu::Plan` → `CachedGguf::resolve`;
+  serve reaches `loading::cached_route` before choosing a worker.
+  Both call `SourceLayout::single_gguf_refusal`. Adding the digest to
+  the indexed Qwen inventory would select original GPU policy, not
+  CPU W8A8. Keep GGUF and original-source checks intact.
+- **Preparation.** A CPU candidate needs distinct single-file source
+  selection shared by run and serve. This snapshot has one weight,
+  three config and three tokenizer entries. Select `model.safetensors`,
+  `config.json` and `tokenizer.json` by exact path **and** role.
+  Reuse the snapshot lease, verified readers and `CpuSource::bind_dynamic_fp8`
+  for geometry, scales per 128×128 weight block, dynamic activations
+  and BF16 exceptions. Retain the bound views with the original weights
+  and charges. The test uses `yoke` (Linux dev dependency), a fixed
+  snapshot and explicit tokenizer construction and retention budgets.
+- **Execution.** Direct `CpuPlanned` and declared CPU loads both use
+  GGUF sessions. The private `Executor` instead drives `StateBridge`
+  on the existing sequential worker via `Router::with_executor`.
+  Share a model-owned ordered W8A8 session, not the test adapter or
+  a second token loop. Keep independent coordinators, cancellation
+  before publication, committed feedback and the original host ledger.
+  Neither the test's 2,048 positions nor the diagnostic state ceiling
+  guarantees a fit.
+- **Protocol.** Require raw input, model EOS 248044 and a counted
+  but hidden 248046. Preserve refusal of implicit chat, including
+  the CLI's non-raw default. Do not inherit GGUF's chat or realtime
+  capabilities. Public registration, mixed route sets and device
+  support remain unqualified.
+
 ## Overlapping 8K drafts — 22 Dec
 
 Separate Rust CPU fit check, same source and 2 GiB host ledger.

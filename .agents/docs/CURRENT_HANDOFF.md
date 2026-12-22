@@ -4,10 +4,10 @@ Updated: 23 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
-**Current priority: [FP8 CPU product eligibility](#dynamic-fp8-cpu).**
-The private worker served 1,005- and 122-ID inputs together under
-2 GiB. Next, check what ordinary offline loading does with this
-checkpoint and identify the gaps for raw completion. No public FP8 route.
+**Current priority: [reusable FP8 CPU session](#dynamic-fp8-cpu).**
+Offline run and serve reject Surogate before opening weights. The
+private worker completes the same raw prompt. Next, share the
+model's session logic without enabling a public FP8 route.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -1040,6 +1040,13 @@ streams. In a separate run the longer prefill was cancelled at 124
 commits. The short stream still matched, and both shutdowns restored
 the host baseline.
 
+[CPU product eligibility](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#cpu-product-eligibility--23-dec):
+the managed snapshot resolves, but ordinary CPU preparation expects
+GGUF. Run and serve both refused the SafeTensors layout. Even with
+an eligible GGUF listed first, serve opened neither payload and
+bound no listener. Do not add this derivative to the original Qwen
+GPU inventory. It needs distinct CPU source and session handling.
+
 [Raw continuations](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#raw-continuations--23-dec):
 four whitepaper and four Rust prefixes, 64 output tokens each.
 [Extending the input from 64 to 192 IDs](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-raw-context--23-dec)
@@ -1199,12 +1206,14 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Next: assess [FP8 CPU product eligibility](#dynamic-fp8-cpu).
-> Trace the managed Surogate snapshot through ordinary offline CPU
-> run and serve preparation. Check the actual refusal and confirm no
-> conversion, fallback or publication. Compare the ordinary loader
-> with the private raw SDK adapter. Identify what can be reused and
-> what still blocks raw completion. Do not enable a route.
+> Next: separate [FP8 CPU session execution](#dynamic-fp8-cpu)
+> from the private SDK test. Put state-only prompt ingestion,
+> readout, greedy feedback and cancellable publication in the Qwen
+> model owner. Reuse the existing math and coordinator. Drive the
+> same private worker through that API, keeping source fixtures,
+> comparisons and pressure cases in tests. Check actual raw output,
+> refusal, cancellation, mixed-length isolation and host release.
+> Ordinary run and serve must still refuse the managed snapshot.
 >
 > Preserve raw Base semantics, ordered W8A8 and the original host
 > ledger. Keep explicit checkpoint rendering separate from native

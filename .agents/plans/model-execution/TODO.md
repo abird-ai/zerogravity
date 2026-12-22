@@ -97,10 +97,17 @@ recurrence and device holds remain in force.
   Under 2 GiB on four cores, the short request finished during 1K
   prefill. Both streams matched isolated controls. Cancelling prefill
   preserved the short result. Both runs restored the host baseline.
-- [ ] **FP8 CPU product eligibility.** Check ordinary offline run and
-  serve preparation on the managed snapshot. Identify the first
-  refusal and remaining raw-completion requirements without opening
-  a public route.
+- [x] [FP8 CPU product eligibility assessment](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#cpu-product-eligibility--23-dec).
+  Offline run and serve refused the managed SafeTensors layout before
+  opening weights. A GGUF peer was not published. The private SDK
+  passed the same raw prompt. No product eligibility granted.
+- [ ] **Reusable FP8 CPU session.** Move prompt ingestion, readout,
+  feedback and cancellable publication out of test orchestration into
+  the Qwen model owner. Exercise it on the existing private worker.
+  Keep comparison fixtures and pressure schedules in tests.
+- [ ] **FP8 CPU source preparation.** Resolve the exact single-file
+  source and sidecars, retain admitted owners and enforce raw-only
+  capabilities. Keep public selection closed pending qualification.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,
