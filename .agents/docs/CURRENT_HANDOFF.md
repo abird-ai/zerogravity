@@ -6,13 +6,13 @@ foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/mod
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 [Q4_K_M](#qwen35-cpu-gguf) on L5, cached Unsloth Qwen3.5 0.8B:
-[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-convolution-proposals--22-dec)
-beat Haswell-only llama.cpp in 7/8 runs. Decode won only in
-reverse at 8K (38.15 vs 38.22 ms) and Long (53.71 vs 63.35 ms).
-Host load varied sharply. Sibling GEMVs share packs and workers.
-Exclusive appends reuse KV lists. Native GDN drafts now build
-convolution history and the raw row together. No consistent
-whole-call gain. Next: measure ordered grouped RMS.
+[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-grouped-rms--22-dec)
+beat Haswell-only llama.cpp in 6/8 runs. Mean decode won
+only at 2K in reverse (25.14 vs 25.76 ms). Host load varied
+sharply. Sibling GEMVs share packs and workers. Native drafts
+reuse KV lists and build convolution history with the raw row.
+Four ordered head sums roughly halved grouped RMS time, not
+whole-token latency. Next: measure SiLU on live rows.
 Q8_0 prefill beat Haswell-only at 8K and Long in both orders,
 split 1K and 2K.
 Only the reverse Q8_0 order had no overlapping work of our own.
@@ -437,6 +437,20 @@ the old checkpoint narratives here.
   paired totals, saving 19–47 µs/token on first visits.
   Mean decode beat `351af3ce` only in 2/8 runs, both with less
   runnable delay. CPU time per decode rose in 7/8.
+  Adjacent recheck: all three raw lengths split. At 8K with
+  similar delay, means differed by 0.06 ms. Long was faster
+  in the one order checked.
+- [Grouped RMS](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-grouped-rms--22-dec):
+  After one input check, AVX2 workers transpose rounded FP32
+  squares to keep four independent FP64 head sums in order.
+  The transpose won 234/234 paired totals. First visits fell
+  from 167–170 to 76–83 µs/token. Both attention and GDN
+  use the shared path; two KV heads still reduce serially.
+  Against `686d32f8`, the change lost all three raw decode means
+  forward and won all three in reverse. At 8K it took
+  52.09 / 33.19 ms vs 37.66 / 35.35 ms before.
+  Long prefill and decode lost twice with more runnable delay
+  and CPU time. Recheck Long at comparable load.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -1043,13 +1057,15 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
 > Close more of the CPU GGML decode gap. Review GGML and vLLM CPU.
-> Check the convolution change vs `351af3ce` at comparable
-> load. Separate whole-call CPU, occupancy and runnable delay.
-> Measure grouped RMS on live GDN Q/K, output and attention
-> heads. Compare interleaving independent reductions with the
-> serial loop. Keep each head's FP32 squares and ordered FP64
-> sum, FP64 division then FP32 mean, epsilon, sqrt, reciprocal,
-> separate inverse and weight products, checks and tail groups.
+> Recheck Long prefill and decode vs `686d32f8` at comparable load.
+> Separate whole-call CPU, occupancy and runnable delay.
+> Measure SiLU validation, input copy, vector math and optional
+> multiply on live GDN convolution, gated output and FFN rows.
+> Compare a direct output pass to the current in-place path.
+> Keep the GGML approximation, 0 − x, FP32 division before
+> multiplying, signed zero, extremes, tail and provider checks.
+> Keep ordered FP64 RMS sums of rounded FP32 squares and
+> separately rounded inverse and weight products.
 > Keep channel-major convolution triples, original FP32 products
 > and left-to-right additions, signed zeros and finite checks.
 > Don't change the distinct widened-F16 schedule. Preserve rounded

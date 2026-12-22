@@ -29,19 +29,40 @@ SOFTWARE.
 use crate::{Error, Result};
 use zerogravity_core::numerics::all_finite_f32;
 
+fn validate_rms_input(input: &[f32], eps: f32) -> Result<()> {
+    if !eps.is_finite() || eps <= 0.0 {
+        return Err(Error::Malformed("invalid source RMSNorm geometry".into()));
+    }
+    if !all_finite_f32(input) {
+        return Err(Error::Malformed("nonfinite source RMSNorm input".into()));
+    }
+    Ok(())
+}
+
+fn sum_squares(x: &[f32]) -> f64 {
+    x.iter().map(|&v| f64::from(v * v)).sum()
+}
+
+fn rms_scale(sum: f64, width: usize, eps: f32) -> f32 {
+    let mean = (sum / width as f64) as f32;
+    (mean + eps).sqrt().recip()
+}
+
+#[inline]
+fn write_rms(row: &[f32], weights: &[f32], sum: f64, eps: f32, output: &mut Vec<f32>) {
+    let inv = rms_scale(sum, row.len(), eps);
+    output.extend(row.iter().zip(weights).map(|(&v, &w)| (v * inv) * w));
+}
+
 /// RMS inverse with rounded FP32 squares, an ordered FP64 sum, then
 /// FP32 mean, epsilon, square root and reciprocal. The weights specify
 /// the head width; the caller applies them and checks the final values.
 pub fn source_rms_inverse(x: &[f32], weight: &[f32], eps: f32) -> Result<f32> {
-    if x.len() != weight.len() || x.is_empty() || !eps.is_finite() || eps <= 0.0 {
+    if x.len() != weight.len() || x.is_empty() {
         return Err(Error::Malformed("invalid source RMSNorm geometry".into()));
     }
-    if !all_finite_f32(x) {
-        return Err(Error::Malformed("nonfinite source RMSNorm input".into()));
-    }
-    let sum = x.iter().map(|&v| f64::from(v * v)).sum::<f64>();
-    let mean = (sum / x.len() as f64) as f32;
-    Ok((mean + eps).sqrt().recip())
+    validate_rms_input(x, eps)?;
+    Ok(rms_scale(sum_squares(x), x.len(), eps))
 }
 
 /// Source RMSNorm with separately rounded inverse and weight products.
@@ -62,15 +83,64 @@ pub fn source_grouped_rms_normalize(
             "invalid grouped source RMS normalization dimensions".into(),
         ));
     }
+    validate_rms_input(input, eps)?;
     let mut output = Vec::with_capacity(input.len());
-    for group in input.chunks_exact(width) {
-        let inv = source_rms_inverse(group, weights, eps)?;
-        output.extend(group.iter().zip(weights).map(|(&v, &w)| (v * inv) * w));
+    #[cfg(target_arch = "x86_64")]
+    let input = if groups >= 4
+        && width >= 128
+        && width.is_multiple_of(4)
+        && std::is_x86_feature_detected!("avx2")
+        && zerogravity_core::numerics::source_f32_environment()
+    {
+        // SAFETY: AVX2 and source FP controls checked on this worker.
+        unsafe { rms_tiles_avx2(input, weights, eps, &mut output) }
+    } else {
+        input
+    };
+    for row in input.chunks_exact(width) {
+        write_rms(row, weights, sum_squares(row), eps, &mut output);
     }
     if !all_finite_f32(&output) {
         return Err(Error::Malformed("nonfinite source RMSNorm output".into()));
     }
     Ok(output)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn rms_tiles_avx2<'a>(
+    input: &'a [f32],
+    weights: &[f32],
+    eps: f32,
+    output: &mut Vec<f32>,
+) -> &'a [f32] {
+    use std::arch::x86_64::*;
+
+    let width = weights.len();
+    assert!(width.is_multiple_of(4));
+    let mut tiles = input.chunks_exact(4 * width);
+    for tile in &mut tiles {
+        let mut sums = _mm256_setzero_pd();
+        for i in (0..width).step_by(4) {
+            let [mut a, mut b, mut c, mut d] = [0, 1, 2, 3].map(|head| {
+                // SAFETY: four complete rows, each a multiple of four words.
+                let v = unsafe { _mm_loadu_ps(tile.as_ptr().add(head * width + i)) };
+                _mm_mul_ps(v, v)
+            });
+            // One head per FP64 lane. Add the rounded squares in source order.
+            _MM_TRANSPOSE4_PS(&mut a, &mut b, &mut c, &mut d);
+            for column in [a, b, c, d] {
+                sums = _mm256_add_pd(sums, _mm256_cvtps_pd(column));
+            }
+        }
+        let mut totals = [0.; 4];
+        // SAFETY: exactly four FP64 lanes.
+        unsafe { _mm256_storeu_pd(totals.as_mut_ptr(), sums) };
+        for (row, sum) in tile.chunks_exact(width).zip(totals) {
+            write_rms(row, weights, sum, eps, output);
+        }
+    }
+    tiles.remainder()
 }
 
 #[cfg(target_arch = "x86_64")]

@@ -333,14 +333,23 @@ recurrence and device holds remain in force.
   step on unique histories and the distinct widened F16 sum.
   Mean decode beat `351af3ce` only in 2/8 runs, both with less
   runnable delay. CPU time per decode rose in 7/8.
-- [ ] **Measure grouped RMS on live CPU rows.** GDN Q/K alone
-  took 87–88 µs/token. Include gated output and attention.
-  Try interleaving independent heads in `source_grouped_rms_normalize`.
-  GGML CPU `ops.cpp` splits rows; vLLM CPU `layernorm.cpp`
-  sums FP32 lanes within a row, incompatible with the ordered
-  FP64 sum here. Keep rounded FP32 squares, inverse and weight
-  products, tail groups, validation and error order.
-  Recheck convolution vs `351af3ce` at comparable load.
+  Adjacent recheck: all three raw lengths split. At 8K with
+  similar delay, means differed by 0.06 ms. Long was faster
+  in the one order checked.
+- [x] [CPU grouped RMS](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-grouped-rms--22-dec).
+  For four heads on AVX2, transpose rounded FP32 squares
+  and keep one ordered sum per FP64 lane. First visits fell
+  from 167–170 to 76–83 µs/token across GDN and attention.
+  The transpose won 234/234 complete paired totals.
+  Against `686d32f8`, raw decode wall and CPU means lost
+  all three forward comparisons and won all three in reverse.
+  Long prefill and decode lost twice with more runnable delay
+  and CPU time. Recheck Long at comparable load.
+- [ ] **Measure CPU SiLU on live rows.** Separate validation,
+  cloning, the existing vector exponential and the optional
+  multiply on GDN convolution, gated output and FFN. Compare
+  a single output pass with `source_silu`. Preserve source
+  rounding, signed zero, scalar tails and provider checks.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

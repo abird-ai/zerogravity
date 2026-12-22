@@ -2277,9 +2277,15 @@ mod tests {
         let coefficients = (0..128)
             .map(|i| 0.25 + (i as f32 / 341.0))
             .collect::<Vec<_>>();
-        let activations = (0..(128 * 17))
+        let mut activations = (0..(128 * 17))
             .map(|i| ((i * 37 % 499) as f32 - 245.0) / 193.0)
             .collect::<Vec<_>>();
+        // The first six squares put the FP32 mean at a tie. The remaining
+        // squares vanish one at a time in FP64 but would break the tie if pooled.
+        activations[0] = 1.;
+        activations[1..6].fill(2f32.powi(-12));
+        activations[6..128].fill(2f32.powi(-27));
+        activations[128 * 16] = -0.;
         let grouped = source_grouped_rms_normalize(&activations, &coefficients, 17, 1e-6).unwrap();
         let original = activations
             .chunks_exact(128)
@@ -2301,15 +2307,15 @@ mod tests {
         assert!(source_grouped_rms_normalize(&[], &[], 1, 1e-6).is_err());
         assert!(source_grouped_rms_normalize(&activations, &coefficients, 17, f32::NAN).is_err());
         let mut contaminated = activations;
-        contaminated[127] = f32::INFINITY;
+        *contaminated.last_mut().unwrap() = f32::INFINITY;
         assert!(source_grouped_rms_normalize(&contaminated, &coefficients, 17, 1e-6).is_err());
     }
 
     #[test]
     fn grouped_l2_matches_original_two_stage_source_bits() {
-        for width in [2, 8, 64, 128, 256] {
+        for width in [2, 8, 64, 128, 129, 256] {
             for eps in [1e-6, 1e-4] {
-                let input = (0..width * 3)
+                let input = (0..width * 9)
                     .map(|i| match i % 11 {
                         0 => -0.0,
                         1 => 0.0,
@@ -2322,7 +2328,7 @@ mod tests {
                 }
                 let scales = vec![1.0 / (width as f32).sqrt(); width];
                 let grouped =
-                    source_grouped_rms_normalize(&input, &scales, 3, eps / width as f32).unwrap();
+                    source_grouped_rms_normalize(&input, &scales, 9, eps / width as f32).unwrap();
                 assert!(
                     original
                         .iter()

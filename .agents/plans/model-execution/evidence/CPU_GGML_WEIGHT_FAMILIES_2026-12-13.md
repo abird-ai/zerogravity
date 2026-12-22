@@ -727,6 +727,141 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU grouped RMS — 22 Dec
+
+L5, cached Unsloth Qwen3.5 0.8B Q4_K_M. [Same four
+physical cores, prompts and FP32 KV](#cpu-single-reader-attention--21-dec).
+A = `686d32f8`, O = [before convolution proposals](#cpu-convolution-proposals--22-dec)
+(`351af3ce`), H = Haswell-only llama.cpp 1.1.1. Rebuilt
+CPU and Qwen for O from the three differing files with the
+same release dependencies.
+
+**Arithmetic.** GGML CPU `ops.cpp` distributes whole rows.
+It rounds each square to FP32, sums in order in FP64,
+divides before casting the mean to FP32 and applies
+`(x * scale) * weight`. Keep that order. vLLM CPU `35e920d`
+`layernorm.cpp` reduces eight FP32 lanes within each row.
+That changes the sum. Compare interleaving independent heads
+instead, including validation, allocation and both products.
+
+**Live decode.** On each input compare A and seven variants,
+retain the first output only after comparing every bit.
+Rotate 0, 1, 7, 2, 6, 3, 5, 4 modulo eight by token and
+layer within each role. Each method ran first 144 times
+per prompt on each GDN role, 48 times on each attention
+role. Use fenced RDTSCP calibrated on whole calls (~3.19 GHz);
+omit zero or mismatched CPU endpoint intervals. Timings
+exclude comparison and disposal.
+
+First-visit means in µs/token, A → four-head transpose.
+18 GDN pairs of calls (32 × 128 Q/K, 16 × 128 output),
+six attention pairs (8 × 256 Q, 2 × 256 K). Last column:
+median difference and wins for summed paired times with
+all eight methods valid on all 48 calls. Includes later,
+warmer visits. Two-head K has no complete tile.
+
+| IDs | GDN Q/K | GDN output | Attention Q | Attention K | Total | Paired Δ (wins) |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 | 91.58 → 34.66 | 52.63 → 24.23 | 16.28 → 7.73 | 9.08 → 9.18 | 169.57 → 75.80 | −87.26 (55/55) |
+| 2,053 | 89.80 → 37.82 | 51.98 → 25.32 | 16.15 → 7.34 | 9.35 → 10.95 | 167.28 → 81.44 | −87.29 (59/59) |
+| 8,192 | 91.69 → 36.52 | 52.27 → 25.54 | 15.44 → 6.96 | 10.42 → 11.05 | 169.82 → 80.07 | −83.43 (62/62) |
+| 16,389 | 90.23 → 38.67 | 53.78 → 25.29 | 15.50 → 7.74 | 10.15 → 10.83 | 169.66 → 82.53 | −82.66 (58/58) |
+
+- Checking the entire input once with serial arithmetic took
+  160–163 µs/token on first visits. Portable interleaving
+  with dynamic widths took 96–98, vs 103–107 / 103–113 with
+  fixed widths at four / eight heads. With AVX2 enabled,
+  dynamic four took 89–94, fixed eight 100–103. Explicit
+  transpose beat portable dynamic four on 229/234 tokens.
+- **C: [shared grouped RMS](../../../../crates/zerogravity-cpu/src/ops/source_f32.rs).**
+  Validate geometry, epsilon and input before the first
+  reduction. For widths ≥128 divisible by four with AVX2 and
+  source FP controls, square 4 × 4 blocks and transpose in
+  registers. Four ordered `vcvtps2pd` / `vaddpd` pairs in
+  the release loop, one head per FP64 lane. Same scalar
+  mean, epsilon, sqrt, reciprocal and separately rounded
+  inverse and weight products. No FMA or horizontal sum.
+  Use scalar reductions for remaining heads and other
+  widths or workers. Check the completed output as before.
+
+**Release.** Run A–O–H then C, with the diagnostic between H
+and C. Raw prefixes together in one process per build, formatted
+Long separately. No overlapping timing runs or builds of ours.
+128-token Rust prefill slices. Decode = mean over 64 greedy
+forward calls including publication, excluding token selection
+and capture. CPU includes spinning. Delay = summed runnable
+thread-seconds over prefill or the 64-call loop, not time
+to subtract from wall. Measure occupancy as CPU / wall.
+
+**Convolution recheck.** O / A, adjacent in both raw orders
+and forward only at Long. O differs in the convolution code,
+not grouped RMS.
+
+- Decode means split at each raw length. In forward order
+  A used less CPU at 1K and 2K but lost both with more delay.
+  At 8K A lost despite less delay (37.66 vs 35.34 ms, CPU
+  129.83 vs 99.95). In reverse with similar delay (0.46 vs
+  0.53 s), 8K was close: 35.35 vs 35.40 ms, CPU 123.84
+  vs 123.21. A lost both 8K prefills with more delay.
+- At Long A won prefill (84.06 vs 101.57 s, delay 17.49
+  vs 36.83) and decode (53.99 vs 56.59 ms despite delay
+  2.28 vs 1.57 s). Across all seven pairs, A won three
+  prefills, four decode means and four CPU means. Earlier
+  CPU losses didn't consistently repeat. Load still differed.
+
+**Grouped RMS recheck.** C–H–O–A in reverse on the raw
+prompts, C–H–A at Long. Delay columns cover feedback.
+
+| IDs | Order | Prefill s A / C / H | Decode ms A / C / H | CPU ms A / C | Delay A / C |
+|---:|---|---:|---:|---:|---:|
+| 1,024 | Forward | 2.96 / 3.13 / 3.33 | 24.95 / 27.66 / 20.58 | 71.40 / 87.96 | 1.53 / 0.99 |
+| 1,024 | Reverse | 2.93 / 2.94 / 3.53 | 24.70 / 23.16 / 20.83 | 84.42 / 83.16 | 0.47 / 0.18 |
+| 2,053 | Forward | 6.60 / 6.19 / 8.39 | 25.53 / 26.04 / 21.82 | 80.92 / 87.05 | 0.97 / 0.66 |
+| 2,053 | Reverse | 6.11 / 6.14 / 8.06 | 25.67 / 25.14 / 25.76 | 87.63 / 86.35 | 0.48 / 0.45 |
+| 8,192 | Forward | 29.41 / 48.41 / 38.69 | 37.66 / 52.09 / 30.43 | 129.83 / 143.69 | 0.65 / 2.89 |
+| 8,192 | Reverse | 33.47 / 31.38 / 42.09 | 35.35 / 33.19 / 32.45 | 123.84 / 113.75 | 0.46 / 0.67 |
+| 16,389 | Forward | 84.06 / 151.34 / 147.56 | 53.99 / 64.75 / 57.81 | 163.55 / 200.92 | 2.28 / 2.39 |
+| 16,389 | Reverse | 78.74 / 95.40 / 106.22 | 41.12 / 45.08 / 43.47 | 153.00 / 161.48 | 0.09 / 0.45 |
+
+- C vs A: 2/8 prefills, 3/8 combined times, 3/8 decode
+  means and CPU means, 4/8 medians and 1/8 p95s faster.
+  At every raw length C lost on wall and CPU per call
+  forward and won in reverse. Forward 1K and 2K lost despite
+  less delay. Reverse 8K won despite more.
+- **Long lost both ways.** C used 37.36 / 8.47 more CPU
+  ms/call. Prefill delay rose 17.49 → 150.21 s forward and
+  6.85 → 25.15 s in reverse. Prefill CPU rose by 115.83 /
+  41.34 s. Even H varied from 147.56 to 106.22 s. Retain
+  the paired operator win, not a whole-call speed claim.
+  Recheck Long under comparable load.
+- Whole-process user instructions fell 0.66–0.72% on raw
+  runs and 0.55–0.56% at Long, including prefill and capture.
+  No perf throttling reported. User cycles per task-clock
+  ns ranged from 2.97 to 3.32 across release runs.
+- C beat H on 6/8 prefills and 5/8 combined times but
+  only reverse 2K on mean decode. C used less CPU per
+  decode in 6/8. Feedback averaged 2.76–3.59 busy cores
+  vs 3.80–4.00 for H. No serving measurements.
+
+**Parity and rollback.** Every run, including the live
+comparison, matched A bit for bit on all 65 × 248,320 FP32
+logits and all 64 greedy IDs per prompt. Rust matched all
+42 domains after prefill, +1 and +64. Cancelled C during
+the slice after 128 / 128 / 8,064 / 16,256 IDs. Position,
+root, fingerprint and domain bits stayed intact. Restore
+rejected the stale draft. Retry through +64 matched A.
+Recovery overlapped checks; exclude it from timings.
+
+**Private-network checks.** Strict all-target Clippy, 102
+focused debug tests (6 ignored) and 597 release library tests
+(14 ignored) passed in core, CPU and Qwen3.5. Includes a
+mean at an FP32 tie where pooling small terms changes the
+answer, signed zero, a nonfinite final input, odd width
+and tail heads. Both ignored root and portable checkpoint
+tests passed separately. Seven real-model tests and
+`scripts/check.sh --phase source` passed. No full workspace,
+serving or GPU qualification.
+
 ## CPU convolution proposals — 22 Dec
 
 L5, cached Unsloth Qwen3.5 0.8B Q4_K_M. [Same four

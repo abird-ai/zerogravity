@@ -135,6 +135,14 @@ It replaces only the private draft's history, after checking
 the raw row. Unique histories still shift in place. Both paths
 use four rounded FP32 products and three left-to-right adds.
 
+[Grouped RMS][cpu-grouped-rms] checks the whole input before
+normalizing. For widths ≥128 divisible by four, x86-64 AVX2
+workers with source FP controls transpose blocks of rounded
+FP32 squares. Each FP64 lane sums one head in source order.
+Remaining heads and other widths or workers use scalar sums.
+Both paths apply the inverse and weight separately and check
+the completed output.
+
 [Exclusive Qwen3.5 appends][cpu-append] move the existing KV row
 lists into a private draft for immediate forward and transactional
 prefill. Until publication, errors or cancellation return the original
@@ -644,6 +652,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-state-checks]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-validation--21-dec
 [cpu-gdn-columns]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-gdn-columns--22-dec
 [cpu-conv-proposal]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-convolution-proposals--22-dec
+[cpu-grouped-rms]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-grouped-rms--22-dec
 [cpu-private-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-recurrent-proposals--21-dec
 [cpu-decode-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-decode-head-scheduling--21-dec
 [cpu-single-reader]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-single-reader-attention--21-dec
