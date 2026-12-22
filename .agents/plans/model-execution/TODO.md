@@ -371,13 +371,22 @@ recurrence and device holds remain in force.
   median savings were 0.021 ms at 8K and 0.236 ms at Long.
   Direct stores showed no consistent gain. Contiguous rows
   won every layout replay, excluding copy cost.
-- [ ] Finish the isolated workspace gate for QK lookahead.
-  Isolated `scripts/check.sh` passed `source` and `gpu`.
-  The 165 s cap interrupted `cpu`. Resume `cpu` through
+  All 13 isolated `scripts/check.sh` phases passed across
+  the initial run and unchanged-source resumes on `b3e26dab`.
+- [x] [CPU QK final-line hint](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-qk-final-line-hint--22-dec).
+  Keep the last-word T0 hint. Tested against `b3e26dab`
+  and Haswell in both orders.
+  First QK visits improved at all four lengths. Quiet median
+  forward time improved at 8K and Long, not 1K and 2K.
+  Long's quiet mean rose 0.080 ms. Only 2/8 release decode means
+  beat prior Rust. Less runnable delay coincided with each win.
+- [ ] Finish the isolated workspace gate for the final-line hint.
+  Isolated `scripts/check.sh` passed the selected `source` and
+  `gpu` phases (feature boundaries only). Run `cpu` through
   `tooling` on unchanged source before broader acceptance.
-- [ ] Test a T0 hint at the last word of the upcoming KV span.
-  Measure scattered rows vs dense views before considering a
-  layout change. Keep retained identity and both score planes.
+- [ ] Test small immutable key pages built once during batched
+  prefill. Include construction, retained bytes, mixed append
+  and rollback costs. Keep exact prefix and selection identity.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

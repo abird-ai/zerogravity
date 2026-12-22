@@ -231,9 +231,14 @@ fn qk_avx2(
         let mut next = keys.iter().skip(8);
         for (i, key) in keys.iter().enumerate() {
             if let Some(upcoming) = next.next() {
+                use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+                let row = upcoming.as_ref();
                 for h in 0..span {
-                    prefetch_row::<256>(upcoming.as_ref(), start + h * 256);
+                    prefetch_row::<256>(row, start + h * 256);
                 }
+                // A misaligned span ends one cache line beyond the fixed-stride hints.
+                let last = &row[start + span * 256 - 1];
+                _mm_prefetch(std::ptr::from_ref(last).cast(), _MM_HINT_T0);
             }
             for (h, cols) in columns.chunks_exact_mut(group).enumerate() {
                 qk_block(std::slice::from_ref(key), start + h * 256, i, cols, &paired);

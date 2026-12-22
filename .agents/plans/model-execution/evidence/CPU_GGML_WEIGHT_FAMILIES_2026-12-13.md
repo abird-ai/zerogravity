@@ -727,6 +727,134 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU QK final-line hint — 22 Dec
+
+L5, cached Unsloth Qwen3.5 0.8B Q4_K_M, [same four physical
+cores, prompts and boundaries](#cpu-qk-lookahead--22-dec).
+A = `b3e26dab`. In [attention.rs](../../../../crates/zerogravity-cpu/src/ops/attention.rs),
+B adds one T0 hint at the last FP32 word of
+the upcoming span after the existing 64-byte strides. Both
+look eight keys ahead. The last hint duplicates a line only
+when the span starts on a cache line. No change to PV, key
+storage or dots. The release `qk_avx2` gained one `prefetcht0`
+per loop copy. GGML’s F32 dot and vLLM CPU `35e920d`’s
+column-major keys don't implement this scattered-row schedule.
+
+**Live QK.** Alternate first visit by step and layer. Compare
+every dot and scaled score bit before returning the first result.
+First = mean of 192 first visits per arm × six layers, ms/token.
+Count B wins over 32 balanced two-step blocks.
+
+**Interleaved calls.** Restore the prefill snapshot four times.
+Alternate ABBA and BAAB, balancing orders at each position.
+No in-call replay or layer clocks. Compare adjacent forwards
+(128 pairs). Quiet = ≤2 ms summed runnable delay per call on
+both sides. CPU includes spinning. Δ = B − A, ms.
+
+| IDs | First wall A / B | First CPU A / B | First wins wall / CPU | Call wall wins | Quiet wins wall / CPU | Quiet median Δ wall / CPU |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 | 0.898 / 0.867 | 3.361 / 3.258 | 28/32 / 26/32 | 68/128 | 42/86 / 40/86 | +0.018 / +0.166 |
+| 2,053 | 1.439 / 1.419 | 5.508 / 5.411 | 20/32 / 23/32 | 62/128 | 48/96 / 55/96 | +0.003 / −0.094 |
+| 8,192 | 6.321 / 6.258 | 21.465 / 21.213 | 20/32 / 20/32 | 72/128 | 44/72 / 44/72 | −0.129 / −0.426 |
+| 16,389 | 12.125 / 11.925 | 42.388 / 41.467 | 19/32 / 23/32 | 67/128 | 32/54 / 32/54 | −0.079 / −0.454 |
+
+- First visits improved at every length. Quiet whole calls
+  nearly split at 1K and 2K. At 8K and Long the median wall
+  and CPU gains held with either arm going first. Quiet mean
+  wall moved −0.070 / +0.080 ms, so Long was mixed.
+- Pairing the same steps across consecutive passes instead
+  gave quiet wall wins of 34/58 and 28/48, median −0.223 and
+  −0.217 ms at 8K and Long. Without the delay filter, Long
+  split 63/128 (median +0.087 ms). Same calls, not a rerun.
+
+**Layout control.** [Same six-layer replay](#cpu-qk-lookahead--22-dec)
+on the last feedback query. Alternate A/B order, rotate all six
+layout orders twice after warmup. Wall medians and wins over 12
+sweeps. Time only `qk_rows`; compare every dot. Slabs: 75% started
+off a cache line. Dense+0 and +16 are byte offsets modulo 64.
+
+| Keys | Slabs ms A / B | B wins | Dense+0 ms A / B | B wins | Dense+16 ms A / B | B wins |
+|---:|---:|---:|---:|---:|---:|---:|
+| 8,256 | 5.166 / 4.976 | 8 | 3.457 / 3.498 | 3 | 3.450 / 3.295 | 11 |
+| 16,453 | 11.490 / 11.232 | 6 | 7.949 / 8.148 | 5 | 7.897 / 7.639 | 9 |
+
+- B won 12/12 and 5/12 on slab CPU. Both dense controls
+  beat slabs on wall and CPU in every sweep, with either loop.
+  Building the two copies took 115 / 243 ms. Don't copy history
+  on the hot path.
+
+**Release.** H = Haswell-only llama.cpp 1.1.1, F32 KV, no BLAS,
+repacking or flash. F = A → B → H, R = H → B → A. No overlapping
+timings or builds of ours. Each cell A / B / H. Decode = mean
+over 64 greedy forwards, delay = summed runnable thread-seconds
+over feedback. Total = prefill + forwards, not serving.
+
+| IDs | Order | Prefill s | Decode ms | CPU ms/forward | Delay s | Total s |
+|---:|:---:|---:|---:|---:|---:|---:|
+| 1,024 | F | 2.335 / 3.246 / 3.164 | 21.530 / 27.182 / 19.712 | 78.568 / 89.490 / 79.009 | 0.122 / 0.770 / 0.001 | 3.713 / 4.985 / 4.425 |
+| 1,024 | R | 3.148 / 4.065 / 3.464 | 23.906 / 31.031 / 24.406 | 84.244 / 97.945 / 97.664 | 0.314 / 1.153 / 0.001 | 4.678 / 6.051 / 5.026 |
+| 2,053 | F | 4.921 / 5.057 / 7.194 | 22.910 / 24.945 / 21.553 | 81.685 / 83.207 / 86.174 | 0.240 / 0.616 / 0.000 | 6.387 / 6.653 / 8.573 |
+| 2,053 | R | 7.313 / 7.099 / 7.689 | 28.564 / 33.335 / 25.750 | 93.234 / 103.039 / 103.048 | 0.868 / 1.374 / 0.001 | 9.141 / 9.232 / 9.337 |
+| 8,192 | F | 26.289 / 30.034 / 35.850 | 41.929 / 38.029 / 29.238 | 135.021 / 129.775 / 116.941 | 1.285 / 0.743 / 0.001 | 28.972 / 32.468 / 37.722 |
+| 8,192 | R | 37.147 / 37.378 / 46.983 | 38.799 / 40.553 / 41.047 | 133.964 / 129.546 / 164.304 | 0.626 / 1.351 / 0.003 | 39.630 / 39.974 / 49.610 |
+| 16,389 | F | 79.193 / 75.982 / 93.783 | 40.863 / 46.773 / 36.870 | 152.013 / 167.550 / 147.339 | 0.084 / 0.386 / 0.001 | 81.808 / 78.975 / 96.143 |
+| 16,389 | R | 74.075 / 76.387 / 93.763 | 41.556 / 40.051 / 38.912 | 154.029 / 149.240 / 155.578 | 0.115 / 0.099 / 0.001 | 76.734 / 78.950 / 96.253 |
+
+- At 1K and 2K, B lost all four release decode comparisons
+  on wall and CPU. B had 0.38–0.84 more thread-seconds of
+  runnable delay in each. At 8K, B saved 5.25 / 4.42 CPU ms
+  per call, but wall split (−3.90 / +1.75 ms). The side with
+  less delay won in all six cases.
+- Unrelated compilers and browsers were active during the raw
+  runs. H's 8K prefill rose 35.85 → 46.98 s; its decode CPU
+  rose 116.94 → 164.30 ms with little queueing. Don't subtract
+  thread delay from wall time or credit this hint for prefill
+  swings: [very few prefill dots](#cpu-qk-lookahead--22-dec)
+  use the one-reader loop.
+- Long forward: B decoded 5.91 ms slower and used 15.54 ms
+  more CPU. Feedback delay rose 0.084 → 0.386 thread-s. At
+  closer delay in reverse, B saved 1.505 ms wall and 4.79 ms
+  CPU. B won prefill forward but lost in reverse. Prefill
+  delay A / B was 13.39 / 5.11 s then 3.53 / 6.70 s.
+- Against A, B won 2/8 decode means and 1/8 total spans. The
+  lower-delay arm won every A/B mean wall comparison. Against H,
+  B won 6/8 prefills and totals but only 8K reverse on decode.
+  A beat H on all prefills and totals and 2/8 decodes.
+  Counting-only perf reported no throttling.
+
+**Short recheck.** Same binaries, 1K then 2K each, A → B → B → A.
+B lost both first comparisons and won both reverse. Again the
+lower-delay arm won on wall and CPU. The 1K reverse A had
+1.98 thread-s delay and 50.76 ms p95. No stable short gain.
+
+| IDs | Mean decode ms in run order | CPU ms | Delay s |
+|---:|---:|---:|---:|
+| 1,024 | 20.87 / 22.06 / 21.95 / 31.04 | 77.29 / 78.99 / 78.93 / 84.63 | 0.033 / 0.215 / 0.193 / 1.979 |
+| 2,053 | 22.25 / 22.81 / 23.97 / 27.11 | 82.13 / 82.63 / 83.92 / 87.75 | 0.034 / 0.150 / 0.374 / 0.868 |
+
+**Keep B** for the small first-visit gains and the lower
+interleaved medians at 8K and Long, not for the much larger
+release swings. No general decode or prefill speedup established.
+Next measure whether page-local keys built once during batched
+prefill can recover the dense advantage including construction.
+
+**Exactness.** All release orders, short repeats and interleaved
+calls matched on all 64 feedback IDs and every bit of 65 × 248,320
+FP32 logits per prompt. All 42 Rust domains matched at prefill,
++1 and +64. B cancelled inside prefill slices 1 / 1 / 63 / 127
+(zero-based). Position, root, fingerprint and every domain
+held. After restore, stale commits failed. Retrying through
++64 matched uninterrupted A. No timing claim for recovery.
+
+Under private-network isolation: strict scoped Clippy and 16
+release core/CPU attention tests passed (two ignored). The
+CPU-only unit build warned about unused `BatchInputs::row_count`.
+Eight cached 0.8B/2B real-model tests passed, including chunking,
+replay, trace and QK, softmax, PV and RoPE/KV rollback. CPU only.
+Isolated `scripts/check.sh` passed the selected `source` and
+`gpu` phases (feature boundaries only). Run `cpu` through
+`tooling` on unchanged source before broader acceptance.
+
 ## CPU QK lookahead — 22 Dec
 
 L5, cached Unsloth Qwen3.5 0.8B Q4_K_M, [same four cores,
@@ -850,9 +978,8 @@ speed, on separate cores from functional checks.
 Strict scoped Clippy, release core/CPU/model libraries, two
 real checkpoint/root checks and 12 real Qwen tests passed,
 including QK, softmax, PV and RoPE/KV rollback. CPU only.
-Isolated `scripts/check.sh` passed `source` and `gpu`.
-The 165 s cap interrupted `cpu`. Resume `cpu` through
-`tooling` on unchanged source before broader acceptance.
+All 13 isolated `scripts/check.sh` phases passed across
+the initial run and unchanged-source resumes on `b3e26dab`.
 
 ## CPU decode gap — 22 Dec
 
