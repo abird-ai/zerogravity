@@ -33,7 +33,7 @@ additional desktop feature parity. No new P0 incident or owner assignment.
 
 ## Active
 
-- [~] P1 model-execution — @pvl — FP8 8K numerics, private SDK 1K and short interleaving checked; test host pressure with a live peer; historical GDN needs original IDs; wider source/context and backend coverage; Qwen4 Q4/Q8 greedy CPU and private SDK checked, public eligibility open — [TODO](model-execution/TODO.md#execution-foundations)
+- [~] P1 model-execution — @pvl — FP8 8K numerics, private SDK 1K and peer pressure checked; measure cold SDK fit at 2 GiB; historical GDN needs original IDs; wider source/context and backend coverage; Qwen4 Q4/Q8 greedy CPU and private SDK checked, public eligibility open — [TODO](model-execution/TODO.md#execution-foundations)
 - [~] P1 cpu-gpu-optimization — @pvl — exact BF16 head and prefill controls; preserve shared kernels and matched comparisons — [TODO](cpu-gpu-optimization/TODO.md#exact-algebraic-execution)
 - [~] P1 serving-and-speculation — @pvl — private ordered/paired verification and trained K=1 MTP checked; other profiles, sampled replay and wider serving remain — [TODO](serving-and-speculation/TODO.md#exact-speculative-baseline)
 - [~] P1 memory-and-streaming — @pvl — FP8 diagnostic host leases checked; elastic residency and streaming remain open — [TODO](memory-and-streaming/TODO.md)

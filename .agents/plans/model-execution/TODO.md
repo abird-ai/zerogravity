@@ -72,9 +72,15 @@ recurrence and device holds remain in force.
   1,005 prompt IDs and 12 outputs. Two shorter requests matched
   ordered PyTorch and isolated SDK runs. Peer cancellation preserved
   the survivor; shutdown restored the 4 GiB ledger to baseline.
-- [ ] **Private FP8 host pressure.** Exercise constrained SDK admission
-  with a populated peer, verify refusal scope, unaffected completion,
-  retry and host release. Keep the 2 GiB draft experiment separate.
+- [x] [Private FP8 host pressure](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#sdk-host-pressure--23-dec).
+  Load and submission failures rolled back. With a live peer, the
+  worker rejected the first readout after 18 commits. Survivor and
+  retry matched isolated streams under unchanged pressure. Shutdown
+  restored the host baseline on four and eight cores.
+- [ ] **Private FP8 SDK fit.** Start at 2 GiB without artificial
+  pressure. Compare four and eight available cores. Separate cold
+  construction from loaded and active demand; verify admitted streams
+  or refusal and release. The 8K draft experiment was not an SDK run.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,

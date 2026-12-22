@@ -264,11 +264,15 @@ struct Fixture {
     baseline: u64,
 }
 
-fn load(active: usize) -> TestResult<Fixture> {
+fn bootstrap() -> TestResult<ServingHost> {
     let host = ServingHost::new(4096)?;
     let admission = host.transfer_admission(ALIAS, "sdk")?;
     crate::cpu::runtime::admit_global_rayon(&admission)?;
     tokenize_admission::approve_arbiter(&admission, "bootstrap")?;
+    Ok(host)
+}
+
+fn load(host: ServingHost, active: usize) -> TestResult<Fixture> {
     let baseline = host.budget_snapshot().unwrap().reserved_bytes;
     let runtime = Runtime::builder()
         .limits(SchedulerLimits {
@@ -354,6 +358,20 @@ impl Observed {
     }
 }
 
+// The pressure lease itself also has an inventory charge.
+fn leave_headroom(host: &ServingHost, bytes: u64) -> TestResult<GlobalResourceLease> {
+    let amount = host
+        .budget_snapshot()
+        .unwrap()
+        .remaining_bytes
+        .checked_sub(bytes)
+        .ok_or("insufficient starting headroom")?;
+    Ok(host.admit(ALIAS, "peer", AllocationClass::Other, amount)?)
+}
+
+// Original checkpoint template (enable_thinking=false), passed verbatim.
+const PARIS: &str = "<|im_start|>user\nReply with just the word Paris.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
+
 fn cancel(interrupted: &mut dyn OutputStream) -> TestResult {
     interrupted.cancel()?;
     loop {
@@ -375,18 +393,16 @@ fn private_fp8_completion() -> TestResult {
         host,
         owner,
         baseline,
-    } = load(1)?;
+    } = load(bootstrap()?, 1)?;
     let budget = || host.budget_snapshot().unwrap();
     let model = owner.upgrade().unwrap();
     let raw = "The capital of France is";
-    // Original checkpoint template (enable_thinking=false), passed verbatim.
-    let framed = "<|im_start|>user\nReply with just the word Paris.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
     assert_eq!(
         model.tokens.prompt_tokens(raw, false)?,
         [760, 6511, 314, 9338, 369]
     );
     assert_eq!(
-        model.tokens.prompt_tokens(framed, false)?,
+        model.tokens.prompt_tokens(PARIS, false)?,
         [
             248045, 846, 198, 20206, 440, 1066, 279, 3299, 11751, 13, 248046, 198, 248045, 74455,
             198, 248068, 271, 248069, 271
@@ -410,12 +426,7 @@ fn private_fp8_completion() -> TestResult {
     };
     assert!(matches!(runtime.submit_task(chat), Err(e) if e.code == "raw_only"));
     let loaded = budget().reserved_bytes;
-    let pressure = host.admit(
-        ALIAS,
-        "peer",
-        AllocationClass::Other,
-        budget().remaining_bytes - (16 << 20),
-    )?;
+    let pressure = leave_headroom(&host, 16 << 20)?;
     let mut refused = runtime.submit_task(task)?;
     let Some(ResponseEvent::Error(e)) = refused.next()? else {
         panic!("expected draft refusal")
@@ -452,7 +463,7 @@ fn private_fp8_completion() -> TestResult {
             " the capital of the country.",
             "length",
         ),
-        (framed, 19, &[57590, 248046, 198][..], "Paris\n", "stop"),
+        (PARIS, 19, &[57590, 248046, 198][..], "Paris\n", "stop"),
     ] {
         let before = runtime.scheduler_snapshot()?.unwrap().counters;
         let request = runtime.submit_task(TextTask { input, ..task })?;
@@ -469,7 +480,7 @@ fn private_fp8_completion() -> TestResult {
         );
     }
     let mut last = runtime.submit_task(TextTask {
-        input: framed,
+        input: PARIS,
         controls: TextControls {
             stream: false,
             ..TextControls::new(6.try_into()?)
@@ -528,7 +539,7 @@ impl Fixture {
 #[ignore = "managed Surogate FP8 and ZEROGRAVITY_FP8_WORKLOADS; run alone in release"]
 fn private_fp8_longer_prompt() -> TestResult {
     let inputs = workload("1024-128")?;
-    let fixture = load(1)?;
+    let fixture = load(bootstrap()?, 1)?;
     let row = &inputs["requests"][4];
     let stream = submit(&fixture.runtime, row)?;
     let trace = Observed::default().finish(stream, 1005, 12, "length")?;
@@ -549,7 +560,7 @@ fn private_fp8_longer_prompt() -> TestResult {
 fn private_fp8_overlap() -> TestResult {
     let inputs = workload("128-128")?;
     let rows = [&inputs["requests"][0], &inputs["requests"][2]];
-    let fixture = load(2)?;
+    let fixture = load(bootstrap()?, 2)?;
     let runtime = &fixture.runtime;
     let loaded = fixture.host.budget_snapshot().unwrap().reserved_bytes;
     let payload = {
@@ -618,5 +629,90 @@ fn private_fp8_overlap() -> TestResult {
             assert_eq!(after.committed_roots - before.committed_roots, 266);
         }
     }
+    fixture.close()
+}
+
+#[test]
+#[ignore = "managed Surogate FP8 and ZEROGRAVITY_FP8_WORKLOADS; run alone in release"]
+fn private_fp8_peer_pressure() -> TestResult {
+    let inputs = workload("128-128")?;
+    let row = &inputs["requests"][0];
+    let host = bootstrap()?;
+    let baseline = host.budget_snapshot().unwrap().reserved_bytes;
+
+    // Fail during preparation, before publishing any model or starting a worker.
+    let cold = leave_headroom(&host, 1536 << 20)?;
+    let failure = prepare(&host).err().expect("load must not fit");
+    let Some(Error::Resource(limit)) = failure.downcast_ref::<Error>() else {
+        return Err(failure);
+    };
+    assert!(limit.requested > limit.available);
+    eprintln!("Load refused: {limit:?}");
+    drop(cold);
+    assert_eq!(host.budget_snapshot().unwrap().reserved_bytes, baseline);
+
+    let fixture = load(host, 2)?;
+    let runtime = &fixture.runtime;
+    let host = &fixture.host;
+    let counters = || runtime.scheduler_snapshot().unwrap().unwrap().counters;
+    let task = TextTask {
+        target: TaskTarget::Model(ALIAS),
+        input: PARIS,
+        controls: TextControls {
+            observe_tokens: true,
+            ..TextControls::new(6.try_into()?)
+        },
+    };
+
+    // An ingress refusal returns no stream and never reaches the worker.
+    let loaded = host.budget_snapshot().unwrap().reserved_bytes;
+    let ingress = leave_headroom(host, 64 << 10)?;
+    let before = counters();
+    let err = runtime
+        .submit_task(task)
+        .err()
+        .expect("ingress must not fit");
+    assert_eq!((err.status, err.code), (503, "host_budget"));
+    assert_eq!(counters(), before);
+    eprintln!("Request refused: {:?}", err.details());
+    drop(ingress);
+    assert_eq!(host.budget_snapshot().unwrap().reserved_bytes, loaded);
+
+    // Both state-only prefills fit, but not the two extra vocabulary buffers
+    // for the shorter request's first readout alongside the other live root.
+    let pressure = leave_headroom(host, 70 << 20)?;
+    let long = || submit(runtime, row);
+    let short = || runtime.submit_task(task);
+    let isolated = Observed::default().finish(long()?, 122, 12, "length")?;
+    let paris = Observed::default().finish(short()?, 19, 3, "stop")?;
+    let before = counters();
+    let survivor = long()?;
+    let mut refused = short()?;
+    let Some(ResponseEvent::Error(err)) = refused.next()? else {
+        panic!("expected first readout refusal before any output")
+    };
+    assert_eq!((err.status, err.code), (503, "resource_exhausted"));
+    let details = err.details();
+    assert!(details.requested_bytes.unwrap() > details.available_bytes.unwrap());
+    assert!(refused.next()?.is_none());
+    drop(refused);
+    assert_eq!(
+        Observed::default().finish(survivor, 122, 12, "length")?,
+        isolated
+    );
+    let after = counters();
+    assert_eq!(after.peak, 2);
+    assert_eq!(after.failed - before.failed, 1);
+    // 122 prompt + 11 feedback on the survivor; only 18 state-only steps
+    // on the refused row. No publication for its failed 19th token.
+    assert_eq!(after.model_tokens - before.model_tokens, 133 + 18);
+    assert_eq!(after.committed_roots - before.committed_roots, 133 + 18);
+    eprintln!("Loaded {loaded}, draft refused: {details:?}; survivor {isolated:?}");
+
+    // Only the peer's retirement makes room. Keep the pressure lease.
+    assert_eq!(Observed::default().finish(short()?, 19, 3, "stop")?, paris);
+    assert_eq!(counters().committed_roots - after.committed_roots, 22);
+    eprintln!("Retry: {paris:?}");
+    drop(pressure);
     fixture.close()
 }

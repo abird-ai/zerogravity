@@ -4,10 +4,10 @@ Updated: 23 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
-**Current priority: [private FP8 SDK admission under load](#dynamic-fp8-cpu).**
-One 1,005-ID prompt completed. Two shorter histories shared one worker;
-cancelling one left the other unchanged. Next, exercise a tight host
-budget with two active requests. No public FP8 route.
+**Current priority: [private FP8 SDK host fit](#dynamic-fp8-cpu).**
+A worker refused one request at first readout without changing its
+peer. Retry passed under the same pressure. Next, test a 2 GiB SDK
+budget from startup, without a pressure lease. No public FP8 route.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -68,8 +68,8 @@ for actual remaining work, not older “next” prose.
   Unsloth 2B Q8_0 passed at Standard. The historical 8K GDN gate is
   still open; the fresh corpus does not recover the failing input.
 - [Surogate FP8](#dynamic-fp8-cpu): independent Standard/4K/8K logits
-  and sampled state matched; private SDK checked at 1K and on two shorter
-  interleaved requests.
+  and sampled state matched. Private SDK checks covered 1K, short
+  interleaved requests, cancellation and pressure refusal.
 - **Parked:** independent tier eviction after H8g and the separate BF16
   campaign. [Measured gains and losses](CURRENT_BASELINE.md) do not
   establish general parity.
@@ -1016,6 +1016,15 @@ had consumed feedback before cancellation. The survivor finished
 unchanged; shutdown restored the original host baseline. This did
 not exercise simultaneous drafts.
 
+[SDK host pressure](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#sdk-host-pressure--23-dec):
+on four and eight cores, the host denied tokenizer construction and
+request submission in separate checks. Both rolled back. With two
+requests active, the shorter one committed 18 prompt IDs, then failed
+at first readout with no output. The survivor matched its isolated
+stream. Retrying after it finished returned `Paris\n` without releasing
+the pressure lease. These are controlled refusals under 4 GiB, not
+a minimum SDK budget.
+
 ### Scaled GGUF
 
 [Direct CPU plans and derived replay](../plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#direct-qwen35-cpu-plan-and-execution)
@@ -1159,12 +1168,13 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Next: qualify [private Surogate SDK admission](#dynamic-fp8-cpu)
-> with a populated peer under host pressure. Reuse the managed
-> two-slot test, real worker and original ledger. Distinguish load,
-> request and draft refusal. Verify the survivor against its isolated
-> stream, retry after release and check final reservations. Do not
-> infer an SDK fit limit from the separate 2 GiB draft experiment.
+> Next: measure [private Surogate SDK fit](#dynamic-fp8-cpu) from
+> cold startup on a 2 GiB ledger without synthetic pressure. Compare
+> four and eight available cores in separate processes. Distinguish
+> tokenizer construction, loaded reservations and live worker demand.
+> Where admitted, verify both streams against the isolated controls
+> and check release. Otherwise identify the first refusal and verify
+> rollback. The 2 GiB numerical draft experiment excluded SDK costs.
 >
 > Preserve raw Base semantics, ordered W8A8 and the original host
 > ledger. Keep explicit checkpoint rendering separate from native

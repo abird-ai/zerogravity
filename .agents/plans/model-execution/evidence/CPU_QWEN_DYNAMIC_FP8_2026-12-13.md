@@ -546,6 +546,44 @@ python3 -B tools/serve-workloads.py --tokenizer "$snapshot/files" \
   --profiles 128:128 1024:128 --requests 8 --output "$ZEROGRAVITY_FP8_WORKLOADS"
 ```
 
+## SDK host pressure — 23 Dec
+
+`private_fp8_peer_pressure` used the [same worker and workload](#private-sdk-workloads--23-dec)
+on L5. Run alone with four or eight physical cores and the same number
+of Rayon threads. All byte counts below are host reservations, not RSS.
+The 4 GiB ledger stayed fixed. A temporary lease left the stated
+headroom **before** the lease's own inventory charge.
+
+- **Load, 1,536 MiB headroom.** Tokenizer construction needed
+  1,280,165,834 bytes; 947,698,946 / 699,825,730 remained on four /
+  eight cores. Releasing the lease restored the bootstrap baseline.
+  Loading on that same ledger then succeeded (1,871,545,768 /
+  2,119,468,264 bytes including the worker).
+- **Submission, 64 KiB.** The rendered Paris request needed 188,157
+  bytes with 9,495 available. Synchronous 503 `host_budget`, no stream
+  or counter change. Releasing the lease restored the loaded total.
+- **First readout, 70 MiB.** Each request first completed alone under
+  this pressure. Interleaving request 1 from `128-128.json` with Paris
+  let both build state. Paris committed 18 prompt IDs. Its 19th needed
+  31,993,856 bytes including two vocabulary buffers, with 31,408,167
+  available. Its only event was 503 `resource_exhausted`. Two active
+  requests, one failure, 151 model tokens and commits: 133 for the
+  survivor plus 18 for Paris. No failed root was published.
+- The 122-ID survivor matched its isolated stream through the 12-token
+  limit. With **the same lease held**, retrying Paris after the survivor
+  finished matched the isolated 19-input, three-output stop (`Paris\n`,
+  22 commits). Both comparisons covered IDs, decoded bytes, usage and
+  finish reason. Shutdown released the model and restored 15,991,063 /
+  16,040,343 bootstrap bytes.
+
+This checks refusal and recovery, not a minimum SDK budget or
+simultaneous drafts. The [2 GiB experiment](#overlapping-8k-drafts--22-dec)
+below used numerical coordinators, not the SDK.
+
+All four ignored SDK tests passed separately on eight cores; the
+pressure case also passed on four. All 13 isolated `scripts/check.sh`
+phases passed. CPU needed one warm retry after the 165 s cap.
+
 ## Overlapping 8K drafts — 22 Dec
 
 Separate Rust CPU fit check, same source and 2 GiB host ledger.
