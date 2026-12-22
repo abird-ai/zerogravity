@@ -11,8 +11,9 @@ beat Haswell-only llama.cpp in 6/8 runs. Mean decode won
 only at 2K in reverse (25.14 vs 25.76 ms). Host load varied
 sharply. Sibling GEMVs share packs and workers. Native drafts
 reuse KV lists and build convolution history with the raw row.
-Four ordered head sums roughly halved grouped RMS time, not
-whole-token latency. Next: measure SiLU on live rows.
+Four ordered head sums roughly halved grouped RMS time, but
+Long prefill and decode were slower in both orders. Next:
+recheck Long at comparable load, then measure SiLU on live rows.
 Q8_0 prefill beat Haswell-only at 8K and Long in both orders,
 split 1K and 2K.
 Only the reverse Q8_0 order had no overlapping work of our own.
@@ -449,8 +450,10 @@ the old checkpoint narratives here.
   Against `686d32f8`, the change lost all three raw decode means
   forward and won all three in reverse. At 8K it took
   52.09 / 33.19 ms vs 37.66 / 35.35 ms before.
-  Long prefill and decode lost twice with more runnable delay
-  and CPU time. Recheck Long at comparable load.
+  At Long, mean decode rose from 53.99 to 64.75 ms forward
+  and from 41.12 to 45.08 ms in reverse. CPU per call also
+  rose by 37.36 and 8.47 ms. Don't attribute the loss to
+  runnable delay alone.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -1032,14 +1035,22 @@ worktrees, index, job ownership and available RAM/disk. Serialize
 full-model runs on X2. Any separately authorized AMD run needs a
 fresh VRAM/KFD baseline and verified release, not an old idle sample.
 
-The immutable CPU KV checkpoint passed all 13 private-network workspace
-phases across the initial execution and unchanged-source resume.
-Real 0.8B/2B CPU checkpoint and provider rollback checks passed.
-GPU checks were compile-only. No owned qualification worker remains.
+- **22 Dec:** Pushed nine signed CPU commits (`844ba441..a33849ff`).
+  Verified `origin/main` and GitHub `refs/heads/main` at `a33849ff`.
+  This handoff update follows the push. Recheck live ancestry;
+  further pushes need approval.
+- **`a33849ff`:** [Grouped RMS checks](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-grouped-rms--22-dec)
+  passed under private-network isolation: scoped Clippy, library,
+  checkpoint, real-model and source checks. Logits, greedy IDs,
+  all 42 state domains and cancellation/retry matched exactly at
+  1K, 2K, 8K and Long. No full workspace, serving or GPU run.
+- **Earlier immutable CPU KV checkpoint:** All 13 private-network
+  workspace phases passed across the initial run and unchanged-source
+  resume. Real 0.8B/2B CPU checkpoint and provider rollback checks
+  passed. GPU checks were compile-only. No owned worker remains.
+
 A missed session wake does not mean the run failed: inspect the bounded
 unit and its logs before retrying.
-The authorized push reached `844ba441` on `origin/main`.
-Recheck live ancestry; further pushes need approval.
 On L5 use `nix develop -f dev.nix default`, the warm main `target/` and
 `PYTHONDONTWRITEBYTECODE=1`. Follow AGENTS.md for ordinary check resources;
 leave pre-push hook parallelism unrestricted. Use
@@ -1057,7 +1068,9 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
 > Close more of the CPU GGML decode gap. Review GGML and vLLM CPU.
-> Recheck Long prefill and decode vs `686d32f8` at comparable load.
+> First recheck Long prefill and decode with `a33849ff` vs
+> `686d32f8` in both orders at comparable load. Use `a33849ff`
+> as the baseline for the subsequent SiLU comparison.
 > Separate whole-call CPU, occupancy and runnable delay.
 > Measure SiLU validation, input copy, vector math and optional
 > multiply on live GDN convolution, gated output and FFN rows.
