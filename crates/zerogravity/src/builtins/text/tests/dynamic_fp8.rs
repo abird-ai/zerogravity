@@ -283,7 +283,7 @@ fn bootstrap(host_mib: usize) -> TestResult<ServingHost> {
     Ok(host)
 }
 
-fn load(host: ServingHost, active: usize) -> TestResult<Fixture> {
+fn load(host: ServingHost, active: usize, output: usize) -> TestResult<Fixture> {
     let baseline = host.budget_snapshot().unwrap().reserved_bytes;
     let runtime = Runtime::builder()
         .limits(SchedulerLimits {
@@ -301,7 +301,7 @@ fn load(host: ServingHost, active: usize) -> TestResult<Fixture> {
                 workers: 1,
                 active,
                 context: CONTEXT,
-                output: 16,
+                output,
                 max_pending: Some(2),
                 policy: WorkPolicy::Sequential,
             },
@@ -322,8 +322,8 @@ struct Observed {
 }
 
 impl Observed {
-    fn token(&mut self, request: &mut dyn OutputStream) -> TestResult {
-        let (text, token) = match request.next()? {
+    fn token(&mut self, event: Option<ResponseEvent>) -> TestResult {
+        let (text, token) = match event {
             Some(ResponseEvent::TokenText { text, token }) => (text, token),
             Some(ResponseEvent::Error(e)) => return Err(e.into()),
             _ => panic!("expected token {}", self.ids.len()),
@@ -340,32 +340,41 @@ impl Observed {
         Ok(())
     }
 
-    fn finish(
+    fn collect(
         mut self,
         mut request: Box<dyn OutputStream>,
+        prompt: usize,
+    ) -> TestResult<(Self, &'static str)> {
+        loop {
+            match request.next()? {
+                Some(ResponseEvent::Done {
+                    output,
+                    prompt_tokens,
+                    cached_prompt_tokens: 0,
+                    completion_tokens,
+                    reasoning_tokens: 0,
+                    finish_reason,
+                }) => {
+                    assert_eq!(output, self.text);
+                    assert_eq!((prompt_tokens, completion_tokens), (prompt, self.ids.len()));
+                    assert!(request.next()?.is_none());
+                    return Ok((self, finish_reason));
+                }
+                event => self.token(event)?,
+            }
+        }
+    }
+
+    fn finish(
+        self,
+        request: Box<dyn OutputStream>,
         prompt: usize,
         count: usize,
         reason: &str,
     ) -> TestResult<Self> {
-        while self.ids.len() < count {
-            self.token(&mut *request)?;
-        }
-        let Some(ResponseEvent::Done {
-            output,
-            prompt_tokens,
-            cached_prompt_tokens: 0,
-            completion_tokens,
-            reasoning_tokens: 0,
-            finish_reason,
-        }) = request.next()?
-        else {
-            panic!("missing terminal {reason}");
-        };
-        assert_eq!(output, self.text);
-        assert_eq!((prompt_tokens, completion_tokens), (prompt, count));
-        assert_eq!(finish_reason, reason);
-        assert!(request.next()?.is_none());
-        Ok(self)
+        let (trace, finish_reason) = self.collect(request, prompt)?;
+        assert_eq!((trace.ids.len(), finish_reason), (count, reason));
+        Ok(trace)
     }
 }
 
@@ -404,7 +413,7 @@ fn private_fp8_completion() -> TestResult {
         host,
         owner,
         baseline,
-    } = load(bootstrap(4096)?, 1)?;
+    } = load(bootstrap(4096)?, 1, 16)?;
     let budget = || host.budget_snapshot().unwrap();
     let model = owner.upgrade().unwrap();
     let raw = "The capital of France is";
@@ -513,8 +522,7 @@ fn private_fp8_completion() -> TestResult {
     Ok(())
 }
 
-// Rendered by tools/serve-workloads.py with the checkpoint tokenizer.
-// Keep the original prompt bytes, but bound this correctness run to 12 outputs.
+// Pass raw text or externally rendered prompts verbatim.
 fn workload(stem: &str) -> TestResult<serde_json::Value> {
     let root = std::path::PathBuf::from(std::env::var("ZEROGRAVITY_FP8_WORKLOADS")?);
     Ok(serde_json::from_reader(std::fs::File::open(
@@ -523,13 +531,13 @@ fn workload(stem: &str) -> TestResult<serde_json::Value> {
 }
 
 // One real host limit per process. The pressure tests keep their fixed budgets.
-fn workload_fixture(active: usize) -> TestResult<Fixture> {
+fn workload_fixture(active: usize, output: usize) -> TestResult<Fixture> {
     let mib = match std::env::var("ZEROGRAVITY_FP8_HOST_MIB") {
         Ok(value) => value.parse()?,
         Err(std::env::VarError::NotPresent) => 4096,
         Err(e) => return Err(e.into()),
     };
-    let fixture = load(bootstrap(mib)?, active)?;
+    let fixture = load(bootstrap(mib)?, active, output)?;
     eprintln!(
         "Loaded: {} host bytes including {active} active slots",
         fixture.host.budget_snapshot().unwrap().reserved_bytes
@@ -538,12 +546,20 @@ fn workload_fixture(active: usize) -> TestResult<Fixture> {
 }
 
 fn submit(runtime: &Runtime, row: &serde_json::Value) -> TestResult<Box<dyn OutputStream>> {
+    submit_raw(
+        runtime,
+        row["prompt"].as_str().ok_or("missing workload prompt")?,
+        12,
+    )
+}
+
+fn submit_raw(runtime: &Runtime, input: &str, limit: usize) -> TestResult<Box<dyn OutputStream>> {
     Ok(runtime.submit_task(TextTask {
         target: TaskTarget::Model(ALIAS),
-        input: row["prompt"].as_str().ok_or("missing workload prompt")?,
+        input,
         controls: TextControls {
             observe_tokens: true,
-            ..TextControls::new(12.try_into()?)
+            ..TextControls::new(limit.try_into()?)
         },
     })?)
 }
@@ -563,9 +579,49 @@ impl Fixture {
 
 #[test]
 #[ignore = "managed Surogate FP8 and ZEROGRAVITY_FP8_WORKLOADS; run alone in release"]
+fn private_fp8_raw_continuations() -> TestResult {
+    const LIMIT: usize = 64;
+    let inputs = workload("raw")?;
+    let rows = inputs["requests"]
+        .as_array()
+        .ok_or("missing raw requests")?;
+    assert!(!rows.is_empty());
+    let fixture = workload_fixture(1, LIMIT)?;
+    let runtime = &fixture.runtime;
+    let tokens = fixture.owner.upgrade().unwrap().tokenizer();
+    for (i, row) in rows.iter().enumerate() {
+        // Only the prefix crosses the comparison boundary. Each model feeds back its own IDs.
+        let input = row["prompt"].as_str().ok_or("missing raw prompt")?;
+        let ids = tokens.prompt_tokens(input, false)?;
+        assert_eq!(row["input_ids"], serde_json::json!(ids));
+        let before = runtime.scheduler_snapshot()?.unwrap().counters;
+        let stream = submit_raw(runtime, input, LIMIT)?;
+        let (trace, reason) = Observed::default().collect(stream, ids.len())?;
+        let count = trace.ids.len();
+        assert!(count <= LIMIT);
+        assert_eq!(reason, if count == LIMIT { "length" } else { "stop" });
+        assert!(!trace.ids.contains(&tokens.eos()));
+        assert_eq!(tokens.decode(&trace.ids, true)?, trace.text);
+        let after = runtime.scheduler_snapshot()?.unwrap().counters;
+        let consumed = (ids.len() + count - usize::from(reason == "length")) as u64;
+        assert_eq!(after.model_tokens - before.model_tokens, consumed);
+        assert_eq!(after.committed_roots - before.committed_roots, consumed);
+        eprintln!(
+            "Raw {i}: {}",
+            serde_json::json!({
+                "ids": trace.ids, "text": trace.text, "reason": reason, "consumed": consumed
+            })
+        );
+    }
+    drop(tokens);
+    fixture.close()
+}
+
+#[test]
+#[ignore = "managed Surogate FP8 and ZEROGRAVITY_FP8_WORKLOADS; run alone in release"]
 fn private_fp8_longer_prompt() -> TestResult {
     let inputs = workload("1024-128")?;
-    let fixture = workload_fixture(1)?;
+    let fixture = workload_fixture(1, 16)?;
     let row = &inputs["requests"][4];
     let stream = submit(&fixture.runtime, row)?;
     let trace = Observed::default().finish(stream, 1005, 12, "length")?;
@@ -586,7 +642,7 @@ fn private_fp8_longer_prompt() -> TestResult {
 fn private_fp8_overlap() -> TestResult {
     let inputs = workload("128-128")?;
     let rows = [&inputs["requests"][0], &inputs["requests"][2]];
-    let fixture = workload_fixture(2)?;
+    let fixture = workload_fixture(2, 16)?;
     let runtime = &fixture.runtime;
     let loaded = fixture.host.budget_snapshot().unwrap().reserved_bytes;
     let payload = {
@@ -628,8 +684,8 @@ fn private_fp8_overlap() -> TestResult {
         let mut b = Observed::default();
         // Each second observation needs that request's own committed feedback.
         for _ in 0..2 {
-            a.token(&mut *left)?;
-            b.token(&mut *right)?;
+            a.token(left.next()?)?;
+            b.token(right.next()?)?;
         }
         let live = runtime.scheduler_snapshot()?.unwrap();
         assert_eq!(live.counters.active, 2);
@@ -660,7 +716,7 @@ fn private_fp8_overlap() -> TestResult {
 
 fn check_constructor_refusal(host: &ServingHost) -> TestResult {
     let before = host.budget_snapshot().unwrap();
-    let failure = load(host.clone(), 2).err().expect("load must not fit");
+    let failure = load(host.clone(), 2, 16).err().expect("load must not fit");
     let Some(Error::Resource(limit)) = failure.downcast_ref::<Error>() else {
         return Err(failure);
     };
@@ -700,7 +756,7 @@ fn private_fp8_peer_pressure() -> TestResult {
     drop(cold);
     assert_eq!(host.budget_snapshot().unwrap().reserved_bytes, baseline);
 
-    let fixture = load(host, 2)?;
+    let fixture = load(host, 2, 16)?;
     let runtime = &fixture.runtime;
     let host = &fixture.host;
     let counters = || runtime.scheduler_snapshot().unwrap().unwrap().counters;

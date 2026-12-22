@@ -82,10 +82,13 @@ recurrence and device holds remain in force.
   1,005-ID input. Eight cores failed tokenizer admission even with
   four Rayon threads. At 2,112 MiB the pair passed on eight cores.
   All paths restored the baseline.
-- [ ] **FP8 Base continuation quality.** Compare independent greedy
-  continuations from identical raw prose and code prefixes against
-  the cached BF16 control and the original text. Distinguish generated
-  histories from the fixed-history logit comparisons.
+- [x] [FP8 Base raw continuations](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#raw-continuations--23-dec).
+  Two of eight greedy continuations matched BF16 throughout. Neither
+  model reproduced a full source suffix. Both repeated text. The SDK
+  matched input IDs, usage and decode and released its charges.
+- [ ] **Context and repetition.** Compare 192 versus 64 preceding
+  IDs at the same whitepaper and Rust boundaries. Keep the models'
+  generated histories independent and the source targets unchanged.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,

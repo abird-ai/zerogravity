@@ -215,8 +215,13 @@ Against the [original BF16 control][fp8-quality], FP8 perplexity was
 1.06% higher on 512 prose targets (473 matching top choices). On
 [three other excerpts][fp8-more], it was 1.37% higher. The models agreed
 on 372 of 384 top choices and each predicted 245 targets correctly.
-These small samples do not establish answer quality or public serving
-eligibility.
+
+With [independent greedy generation][fp8-raw], FP8 and BF16 produced
+identical text for two of eight raw prefixes. Neither reproduced a full
+64-token source continuation. Both repeated text. FP8 repeated fewer
+four-token sequences than BF16 on these whitepaper samples but more
+on Rust. These small samples do not establish answer quality or public
+serving eligibility.
 
 ### Other diagnostics
 
@@ -254,7 +259,7 @@ These smaller controls complement the real checkpoint tests above.
 
 1. GGUF: qualify genuine scaled checkpoints, more sources and longer
    contexts. Qualify GPU execution and cancellation independently.
-2. [Dynamic FP8](#dynamic-fp8): compare greedy raw-text continuations with BF16.
+2. [Dynamic FP8](#dynamic-fp8): check whether more context reduces repetition.
    Broader quality, memory, device and product checks remain open.
 3. [Qwen4-35B-A3B][q4]: extend text and tokenizer checks, assess
    concurrent memory use and public eligibility. GPU execution remains
@@ -334,6 +339,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [fp8-pairs]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#overlapping-8k-drafts--22-dec
 [fp8-quality]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#bf16-quality-comparison--17-dec
 [fp8-more]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#additional-bf16-samples--22-dec
+[fp8-raw]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#raw-continuations--23-dec
 [hashes]: ../.agents/plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md
 [packed]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md
 [q08]: https://huggingface.co/Qwen/Qwen3.5-0.8B

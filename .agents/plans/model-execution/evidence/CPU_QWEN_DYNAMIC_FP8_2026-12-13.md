@@ -705,6 +705,64 @@ Mean/max BF16 → FP8 KL: 0.008474 / 0.123418. Top choices agreed on
 license tokens. The predictable license text lowers the pooled result.
 Keep the 512-target comparison separate. No general quality threshold.
 
+## Raw continuations — 23 Dec
+
+**FP8 and BF16 produced identical continuations on two of eight
+prefixes. Neither reproduced a full source suffix.** Both repeated
+text, including in the two cases where they agreed. This small sample
+does not establish answer quality, code correctness or the effect of
+quantization alone.
+
+- L5 CPU, same [official control and derivative](#bf16-quality-comparison--17-dec).
+  Checked weights and configs against the managed manifests. Both
+  copies of `tokenizer.json` were byte-identical.
+  At `9836bcb2`, tokenize `docs/WHITEPAPER.md` and
+  `crates/zerogravity-core/src/state.rs` without special tokens.
+  Use zero-based offsets **128, 384, 640, 896** in each file. Decode
+  64 IDs as the raw prefix and keep the next 64 aside. Check both
+  tokenizers on the full file and round-trip the prefixes. No template.
+- Both arms reset state for every prefix, consumed one ID per step,
+  and fed back only their own greedy selections until model EOS
+  (248044) or 64 outputs. All 16 runs reached the cap, consuming 127
+  IDs each. No EOS, reference suffix or final prediction was fed back.
+- BF16: eager Transformers 5.20.2, PyTorch 2.14 CPU, one thread.
+  Loaded the official text model strictly at source precision (284
+  BF16, 36 F32 tensors). Tied embedding readout, finite logits.
+- FP8: run `private_fp8_raw_continuations` alone in the [release SDK
+  harness](#private-sdk-workloads--23-dec) per file, four physical
+  cores, four Rayon threads, `ZEROGRAVITY_FP8_HOST_MIB=2048`. Supply
+  `$ZEROGRAVITY_FP8_WORKLOADS/raw.json` with a `requests` array of
+  `prompt` strings and matching `input_ids` arrays. Each raw prefix
+  matched native tokenization. Streamed, terminal, native and external
+  decodes agreed. Each request reported 64 input and 64 completion
+  tokens, zero cached or reasoning tokens, 127 commits. Both workers
+  shut down and returned to 15,991,063 host bytes.
+
+| Four samples each | Source LCS, BF16 / FP8 | Repeated four-token windows, source / BF16 / FP8 |
+| --- | ---: | ---: |
+| Whitepaper | 47 / 44 | 1 / 87 / 41 |
+| Rust | 105 / 106 | 15 / 66 / 93 |
+
+- LCS sums the longest common subsequence of token IDs with each
+  source suffix (256 possible per row, gaps allowed). Repetition
+  counts overlapping four-token windows after their first occurrence
+  **within the same suffix** (244 windows per row). Lower repetition
+  in prose did not carry over to Rust.
+- Each model matched the same number of initial source tokens on
+  every case: 0/1/12/0 for prose, 1/1/2/4 for Rust. The models agreed
+  with each other for 11/4/64/9 and 64/4/12/4 tokens respectively.
+  Unlike the [fixed-history comparison](#additional-bf16-samples--22-dec),
+  later predictions can condition on different text.
+- At whitepaper offset 640 both repeated the same section title
+  instead of advancing the contents. At Rust offset 384 FP8 repeated
+  the same field declaration; BF16 cycled through field names too.
+  Different wording need not be wrong; shared output need not be good.
+
+The five earlier managed SDK tests also passed, including natural stop,
+peer cancellation, pressure and the 1,005-ID input. All 13 isolated
+`scripts/check.sh` phases passed. CPU needed one warm retry after the
+165 s cap. The managed tests ran separately.
+
 ## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;

@@ -5,10 +5,9 @@ execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
 **Current priority: [FP8 Base continuation quality](#dynamic-fp8-cpu).**
-At 2 GiB the private SDK served two short requests on four cores.
-On eight cores, tokenizer construction exceeded that budget.
-Raising it to 2,112 MiB let both requests finish. Next, compare
-raw-text generation with the cached BF16 control. No public FP8 route.
+FP8 and the official BF16 control both repeated text on short raw
+prefixes. Next, check whether more preceding context helps at the
+same source positions. No public FP8 route.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -70,7 +69,7 @@ for actual remaining work, not older “next” prose.
   still open; the fresh corpus does not recover the failing input.
 - [Surogate FP8](#dynamic-fp8-cpu): independent Standard/4K/8K logits
   and sampled state matched. Private SDK checks covered 1K, short
-  interleaved requests, cancellation, pressure refusal and cold fit.
+  interleaved requests, cancellation, pressure, cold fit and raw text.
 - **Parked:** independent tier eviction after H8g and the separate BF16
   campaign. [Measured gains and losses](CURRENT_BASELINE.md) do not
   establish general parity.
@@ -1034,6 +1033,13 @@ threads did not shrink the eight-stack regex inventory. Both refusals
 rolled back. At 2,112 MiB eight cores also passed interleaving,
 cancellation and release. These are host reservations, not RSS.
 
+[Raw continuations](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#raw-continuations--23-dec):
+four whitepaper and four Rust prefixes, 64 IDs in and 64 out.
+FP8 and BF16 generated identical continuations twice. Neither
+reproduced a complete source suffix. FP8 repeated fewer four-token
+sequences in prose but more in Rust. Both repeated the same heading
+in one identical output. This is not evidence of general quality.
+
 ### Scaled GGUF
 
 [Direct CPU plans and derived replay](../plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#direct-qwen35-cpu-plan-and-execution)
@@ -1177,13 +1183,13 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Next: compare [Surogate FP8 Base continuations](#dynamic-fp8-cpu)
-> with the cached official 0.8B BF16 control. Use the same unframed
-> prefixes from real prose and code. Let each model consume its own
-> greedy choices through source stop or a common cap. Compare with
-> the actual continuations, not just each other. Keep this separate
-> from fixed-history perplexity and exact ordered FP8 parity. Use
-> the private SDK where admitted; check usage and host release.
+> Next: check context sensitivity of the [raw continuation results](#dynamic-fp8-cpu).
+> Give both models the preceding 192 IDs instead of 64, ending at
+> exactly the same eight boundaries. Keep the original suffixes out
+> of inference. Compare repetition and source overlap by file, and
+> inspect the repeated heading and Rust field cases. Reuse the
+> private SDK and official BF16 control with independent feedback,
+> the same output cap, usage checks and host release.
 >
 > Preserve raw Base semantics, ordered W8A8 and the original host
 > ledger. Keep explicit checkpoint rendering separate from native
