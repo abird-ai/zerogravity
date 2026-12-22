@@ -7,6 +7,15 @@ use zerogravity_engine::router::{Request, RequestEvents, ResponseEvent};
 #[cfg(all(feature = "model-qwen35", target_os = "linux"))]
 mod dynamic_fp8;
 
+#[cfg(all(feature = "model-qwen35", feature = "serve"))]
+fn uncached_usage(prompt: usize, completion: usize) -> serde_json::Value {
+    serde_json::json!({
+        "prompt_tokens": prompt, "prompt_tokens_details": {"cached_tokens": 0},
+        "completion_tokens": completion, "completion_tokens_details": {"reasoning_tokens": 0},
+        "total_tokens": prompt + completion,
+    })
+}
+
 #[test]
 fn approved_tokenizer_reader_rejects_wrong_extent_and_symlink() {
     use std::sync::atomic::{AtomicU64, Ordering};

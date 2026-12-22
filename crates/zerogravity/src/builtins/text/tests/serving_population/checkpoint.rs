@@ -199,7 +199,8 @@ fn source_bound_sdk_http_lifecycle() {
                 config: TextConfig::default(),
             })
             .unwrap_err();
-        assert_eq!(error.code, "runtime_configured");
+        // Live additions must preserve this scheduler's limits before opening a path.
+        assert_eq!((error.status, error.code), (409, "live_config_conflict"));
     }
     let source = Arc::downgrade(models[0].prepared());
     let owner = models[0].prepared().tokenizer();
@@ -302,6 +303,16 @@ pipeline:
     drop(runtime.request_text(request()).unwrap());
     let mut cancelled = clone.run(&task).unwrap();
     cancelled.cancel().unwrap();
+    // Cancellation requests retirement; it does not discard the original terminal.
+    loop {
+        match cancelled.next().unwrap() {
+            Some(ResponseEvent::Text(_)) => continue,
+            Some(ResponseEvent::Error(e)) => assert_eq!((e.status, e.code), (499, "cancelled")),
+            Some(done @ ResponseEvent::Done { .. }) => assert_eq!(terminal(done), expected),
+            _ => panic!("missing cancellation or already completed result"),
+        }
+        break;
+    }
     assert!(cancelled.next().unwrap().is_none());
     drop(cancelled);
     drop(clone.run(&task).unwrap());
@@ -524,10 +535,7 @@ fn http_checkpoint(runtime: &Runtime, task: &TaskRequest, expected: &Outcome) {
         health["admission"].get("resources").is_none(),
         "process-wide owner names stay local to the SDK"
     );
-    let usage = serde_json::json!({
-        "prompt_tokens": expected.1, "completion_tokens": expected.2,
-        "total_tokens": expected.1 + expected.2,
-    });
+    let usage = super::super::uncached_usage(expected.1, expected.2);
     let raw = exchange(address, "tiny", false);
     let (headers, body) = raw.split_once("\r\n\r\n").unwrap();
     assert!(headers.contains("Content-Type: application/json"));

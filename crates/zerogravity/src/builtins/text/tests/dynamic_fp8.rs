@@ -20,6 +20,9 @@ use zerogravity_engine::{
 };
 use zerogravity_model_qwen35::source::safetensors::QwenTextConfig;
 
+#[cfg(feature = "serve")]
+mod http;
+
 type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 const ALIAS: &str = "private-fp8";
 const CONTEXT: usize = 2048;
@@ -194,6 +197,30 @@ fn leave_headroom(host: &ServingHost, bytes: u64) -> TestResult<GlobalResourceLe
 // Original checkpoint template (enable_thinking=false), passed verbatim.
 const PARIS: &str = "<|im_start|>user\nReply with just the word Paris.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
 
+// Independent ordered PyTorch choices. Stop is not observed, billed or fed back.
+struct Control {
+    input: &'static str,
+    prompt: usize,
+    ids: &'static [u32],
+    text: &'static str,
+    reason: &'static str,
+}
+
+const LENGTH: Control = Control {
+    input: "The capital of France is",
+    prompt: 5,
+    ids: &[279, 6511, 314, 279, 3046, 13],
+    text: " the capital of the country.",
+    reason: "length",
+};
+const STOP: Control = Control {
+    input: PARIS,
+    prompt: 19,
+    ids: &[57590, 248046, 198],
+    text: "Paris\n",
+    reason: "stop",
+};
+
 fn cancel(interrupted: &mut dyn OutputStream) -> TestResult {
     interrupted.cancel()?;
     loop {
@@ -288,7 +315,7 @@ fn private_fp8_completion() -> TestResult {
     } = load(bootstrap(4096)?, 1, 16)?;
     let budget = || host.budget_snapshot().unwrap();
     let model = owner.upgrade().unwrap();
-    let raw = "The capital of France is";
+    let raw = LENGTH.input;
     assert_eq!(
         model.tokenizer().prompt_tokens(raw, false)?,
         [760, 6511, 314, 9338, 369]
@@ -346,17 +373,14 @@ fn private_fp8_completion() -> TestResult {
     ));
     cancel(&mut *interrupted)?;
     drop(interrupted);
-    // Independent ordered PyTorch greedy choices. Stop is not observed, billed or fed back.
-    for (input, prompt, ids, text, reason) in [
-        (
-            raw,
-            5,
-            &[279, 6511, 314, 279, 3046, 13][..],
-            " the capital of the country.",
-            "length",
-        ),
-        (PARIS, 19, &[57590, 248046, 198][..], "Paris\n", "stop"),
-    ] {
+    for Control {
+        input,
+        prompt,
+        ids,
+        text,
+        reason,
+    } in [LENGTH, STOP]
+    {
         let before = runtime.scheduler_snapshot()?.unwrap().counters;
         let request = runtime.submit_task(TextTask { input, ..task })?;
         let observed = Observed::default().finish(request, prompt, ids.len(), reason)?;

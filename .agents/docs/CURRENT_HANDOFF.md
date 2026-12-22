@@ -4,10 +4,10 @@ Updated: 23 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
-**Current priority: [private FP8 CPU serving checks](#dynamic-fp8-cpu).**
-The private SDK now starts the sequential worker from a caller-approved
-snapshot. Next, check raw completions on isolated loopback without
-changing ordinary run or serve selection.
+**Current priority: [private FP8 CPU serving under load](#dynamic-fp8-cpu).**
+Short raw completions passed on isolated SDK loopback. Next, check
+longer inputs, concurrent host pressure and retry over HTTP. Ordinary
+run and serve still refuse the checkpoint.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -69,7 +69,8 @@ for actual remaining work, not older “next” prose.
   still open; the fresh corpus does not recover the failing input.
 - [Surogate FP8](#dynamic-fp8-cpu): independent Standard/4K/8K logits
   and sampled state matched. Private SDK checks covered mixed-length
-  requests, cancellation, pressure, cold fit and raw text.
+  requests, cancellation, pressure, cold fit and raw text. Short HTTP
+  checks covered usage, disconnect and listener shutdown.
 - **Parked:** independent tier eviction after H8g and the separate BF16
   campaign. [Measured gains and losses](CURRENT_BASELINE.md) do not
   establish general parity.
@@ -1068,6 +1069,13 @@ a 9,217-position request left the runtime unconfigured. Same-runtime
 retry returned `Paris\n`. Pressure, overlapping feedback, mixed-length
 requests and shutdown passed. Only tests call this entry point.
 
+[Private loopback completions](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-loopback-completions--23-dec):
+the same runtime's SDK server returned both short controls as JSON
+and streamed events with matching usage and stops. Chat refused
+before execution. A disconnect left the HTTP peer intact. Stopping
+the listener cancelled its stream but preserved the direct SDK peer.
+Check host release after joining the runtime, not at the last event.
+
 [Raw continuations](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#raw-continuations--23-dec):
 four whitepaper and four Rust prefixes, 64 output tokens each.
 [Extending the input from 64 to 192 IDs](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-raw-context--23-dec)
@@ -1227,14 +1235,13 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Next: check [private FP8 CPU serving](#dynamic-fp8-cpu) on
-> isolated loopback. Use the private loader and the same runtime's
-> SDK server in test support. Reuse existing serving fixtures.
-> Compare streaming and non-streaming raw completions, text, usage
-> and stop behavior with the SDK controls. Check chat refusal,
-> disconnect isolation, shutdown and host release. Do not register
-> a new public route. Ordinary run and serve must still refuse
-> the managed snapshot.
+> Next: check [private FP8 CPU serving under load](#dynamic-fp8-cpu).
+> Reuse the isolated SDK listener and ordered controls. Try the
+> 1,005-ID rendered input as raw text under 2 GiB on four cores.
+> Separately exercise HTTP admission and first-readout refusal with
+> an active peer. Account for ingress charges, distinguish a rejected
+> request from an error after streaming starts, and verify the
+> survivor, retry and shutdown. Keep ordinary run and serve closed.
 >
 > Preserve raw Base semantics, ordered W8A8 and the original host
 > ledger. Keep explicit checkpoint rendering separate from native

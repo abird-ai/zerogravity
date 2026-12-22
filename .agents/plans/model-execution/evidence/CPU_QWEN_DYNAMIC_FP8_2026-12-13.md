@@ -861,6 +861,44 @@ lifecycle test cancelled an already started, model-free worker before
 publication and verified release and retry. The eight managed SDK
 cases ran separately.
 
+## Private loopback completions — 23 Dec
+
+[Managed HTTP test](../../../../crates/zerogravity/src/builtins/text/tests/dynamic_fp8/http.rs):
+L5, original Surogate snapshot, four cores (6/8/10/12), four Rayon
+threads, 165 s per process. Use the [SDK release test](#private-sdk-completion--22-dec)
+with `--features serve` and filter `private_fp8_http`. Run alone in
+the private network namespace with its loopback up. The private loader
+and `Runtime::server` share one sequential worker, two active slots
+and a 2 GiB host budget. Bind only `127.0.0.1:0`.
+
+- `/v1/completions`: ordinary JSON and streamed responses matched
+  the [direct SDK controls](#private-sdk-completion--22-dec) on text,
+  finish reason and usage. Cached and reasoning counts were zero.
+  With per-request metrics enabled, both full streams also matched
+  every expected token ID, then finish, usage and one `[DONE]`.
+- Raw prefix: `" the capital of the country."`, length, 5 prompt +
+  6 completion. Rendered Base input: `Paris\n`, stop, 19 + 3.
+  Token 248046 added no bytes but counted. Model EOS did not count.
+  The two delivery modes together committed 20 and 44 roots respectively.
+  `/v1/chat/completions` returned 400 `raw_only` before any worker step.
+- Two active requests at the first raw output in each pair. Disconnecting
+  the raw client preserved the rendered HTTP stream. Stopping and joining
+  the listener cancelled its raw stream but the direct SDK request
+  completed unchanged. Two cancellations, no worker failures.
+  Terminal delivery can precede active-row destruction. Runtime shutdown
+  joined the worker, released the model and restored 15,991,063 host bytes.
+- The separate `private_fp8_completion` control and tiny GGUF
+  `source_bound_sdk_http_lifecycle` passed. Updated stale GGUF assertions
+  for live config conflicts, cancellation terminals and detailed usage.
+  Rebuilt and traced [offline run and serve](#cpu-product-eligibility--23-dec):
+  both exited 2 with empty stdout, only manifests opened in the model
+  cache, no bind, listen or connect. No public selection or device change.
+
+All 13 isolated `scripts/check.sh` phases passed on the first attempt.
+The three release cases above ran separately. Earlier test assertions
+omitted usage details and sampled the active count before retirement.
+No runtime changes were needed.
+
 ## Overlapping 8K drafts — 22 Dec
 
 Separate Rust CPU fit check, same source and 2 GiB host ledger.
