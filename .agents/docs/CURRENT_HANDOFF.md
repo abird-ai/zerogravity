@@ -6,16 +6,13 @@ foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/mod
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 [Q4_K_M](#qwen35-cpu-gguf) on L5, cached Unsloth Qwen3.5 0.8B:
-[direct CPU prefill and 64-step span](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-silu-and-long-recheck--22-dec)
-beat Haswell-only llama.cpp in all eight runs. Mean decode
-lost all eight. Sibling GEMVs share packs and workers. Native
-drafts reuse KV lists and build convolution history with the raw
-row. The large Long RMS loss didn't repeat on adjacent calls
-at comparable delay. Direct SiLU saved 37–58 µs/token on live
-rows. Only 8K beat prior Rust in both orders on prefill and
-decode. Serial checks cost ~1.5 ms per step at 1K–2K.
-At Long, the larger gap is attention score computation.
-Next: qualify eight-key lookahead in the paired QK loop.
+[eight-key QK lookahead](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-qk-lookahead--22-dec)
+beat four on release decode wall and CPU in both orders at
+8K and Long. It lost both at 1K and 2K. Versus Haswell-only
+llama.cpp, Rust won 7/8 prefills and combined 64-step spans,
+only 1/8 decode means. Host load varied. Serial validation
+still costs ~1.5 ms per step at 1K–2K.
+Next: cover the last partial cache line of scattered key rows.
 Q8_0 prefill beat Haswell-only at 8K and Long in both orders,
 split 1K and 2K.
 Only the reverse Q8_0 order had no overlapping work of our own.
@@ -474,6 +471,13 @@ the old checkpoint narratives here.
   delay in reverse. At Long, QK trailed by 2.32–2.66 ms
   in the quieter runs. Prefetching eight keys ahead instead
   of four saved 0.16 ms on first visits. No production change.
+- [CPU QK lookahead](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-qk-lookahead--22-dec).
+  Prefetch eight keys ahead for one reader. Compared with four,
+  decode improved in both orders at 8K and Long but slowed
+  in both at 1K and 2K. On low-delay interleaved calls the
+  median savings were 0.021 ms at 8K and 0.236 ms at Long.
+  Direct stores showed no consistent gain. Contiguous rows
+  won every layout replay, excluding copy cost.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -1055,6 +1059,14 @@ worktrees, index, job ownership and available RAM/disk. Serialize
 full-model runs on X2. Any separately authorized AMD run needs a
 fresh VRAM/KFD baseline and verified release, not an old idle sample.
 
+- **22 Dec — [CPU QK lookahead](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-qk-lookahead--22-dec):**
+  Exact 64-step feedback, full logits, all 42 Rust domains,
+  cancellation and retry. Scoped Clippy, release libraries,
+  two root/checkpoint and 12 real-model checks passed.
+  Isolated `scripts/check.sh` passed `source` and `gpu`.
+  The 165 s cap interrupted `cpu`. Resume `cpu` through
+  `tooling` on unchanged source before broader acceptance.
+  GPU feature boundaries only; no device run.
 - **22 Dec — [direct CPU SiLU](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-silu-and-long-recheck--22-dec):**
   All four prompts matched prior Rust and Haswell on every
   logit and feedback ID. All 42 Rust domains, cancellation,
@@ -1095,13 +1107,16 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
+> Resume the isolated workspace gate at `cpu` through `tooling`
+> on unchanged source with the phase selector (§6).
 > Keep the 165 s run cap. Review GGML and vLLM CPU.
-> Test eight-key T0 lookahead vs four on the paired single-reader
-> QK path. Repeat first visits and qualify the release change on
-> whole tokens and CPU in both orders before selecting it.
-> Then isolate the remaining 8K and Long QK cost inside the key
-> stripes. Check generated code before testing one key slice per
-> KV head with direct sibling stores. Keep both score planes.
+> Keep eight-key T0 lookahead. Test a final-word hint once per
+> upcoming KV span on the paired single-reader QK path. Hints
+> starting every 64 bytes leave a partial line on ~75% of rows.
+> Compare against the current layout on live first visits and
+> interleaved whole calls at matched delay, then both release
+> orders. Keep direct sibling stores off. Dense keys are a
+> diagnostic control only; don't copy history on the hot path.
 > Use monotonic timing across workers, not cross-core TSC deltas.
 > Preserve the shared direct SiLU path, GGML polynomial, 0 − x,
 > FP32 division before multiply, signed zeros, extremes,

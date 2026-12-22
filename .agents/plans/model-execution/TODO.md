@@ -364,9 +364,20 @@ recurrence and device holds remain in force.
   At Long, QK trailed by 2.32–2.66 ms
   in the quieter runs. Prefetching eight keys ahead instead
   of four saved 0.16 ms on first visits. No production change.
-- [ ] Test eight-key T0 lookahead vs four on the paired single-reader
-  QK path. Repeat first visits and qualify the release change on
-  whole tokens and CPU in both orders before selecting it.
+- [x] [CPU QK lookahead](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-qk-lookahead--22-dec).
+  Prefetch eight keys ahead for one reader. Compared with four,
+  decode improved in both orders at 8K and Long but slowed
+  in both at 1K and 2K. On low-delay interleaved calls the
+  median savings were 0.021 ms at 8K and 0.236 ms at Long.
+  Direct stores showed no consistent gain. Contiguous rows
+  won every layout replay, excluding copy cost.
+- [ ] Finish the isolated workspace gate for QK lookahead.
+  Isolated `scripts/check.sh` passed `source` and `gpu`.
+  The 165 s cap interrupted `cpu`. Resume `cpu` through
+  `tooling` on unchanged source before broader acceptance.
+- [ ] Test a T0 hint at the last word of the upcoming KV span.
+  Measure scattered rows vs dense views before considering a
+  layout change. Keep retained identity and both score planes.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

@@ -727,6 +727,133 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU QK lookahead — 22 Dec
+
+L5, cached Unsloth Qwen3.5 0.8B Q4_K_M, [same four cores,
+prompts and timing boundaries](#cpu-silu-and-long-recheck--22-dec).
+No overlapping builds or runs of ours during timing.
+A = `b3ebe69c` (four keys ahead), B = eight. Only the one-reader loop
+in [attention.rs](../../../../crates/zerogravity-cpu/src/ops/attention.rs)
+differs. Same T0 hint per 64 bytes. H = Haswell-only llama.cpp
+1.1.1, F32 KV, no BLAS, repack or flash.
+
+**Release.** F = A → B → H, R = H → B → A, first the three raw
+prompts together, then formatted Long. Each cell A / B / H.
+Prefill through terminal logits. Decode = 64 greedy forwards
+without token selection. Total = prefill + sum of forwards,
+not serving. Delay is summed runnable thread time during feedback,
+not additive wall time.
+
+| IDs | Order | Prefill s | Decode ms | CPU ms/forward | Delay s | Total s |
+|---:|:---:|---:|---:|---:|---:|---:|
+| 1,024 | F | 2.284 / 2.419 / 2.953 | 21.015 / 21.067 / 19.752 | 77.571 / 77.709 / 79.146 | 0.046 / 0.067 / 0.000 | 3.629 / 3.768 / 4.217 |
+| 1,024 | R | 2.329 / 2.706 / 3.356 | 21.187 / 23.730 / 20.835 | 78.432 / 81.320 / 83.129 | 0.050 / 0.486 / 0.001 | 3.685 / 4.224 / 4.689 |
+| 2,053 | F | 4.696 / 4.778 / 6.125 | 22.228 / 22.382 / 20.548 | 82.232 / 82.882 / 82.235 | 0.031 / 0.039 / 0.001 | 6.119 / 6.211 / 7.440 |
+| 2,053 | R | 4.748 / 5.086 / 7.268 | 23.225 / 24.552 / 21.904 | 83.565 / 87.432 / 87.859 | 0.196 / 0.253 / 0.001 | 6.234 / 6.657 / 8.670 |
+| 8,192 | F | 25.140 / 25.321 / 31.801 | 31.058 / 29.773 / 27.134 | 111.975 / 110.970 / 108.552 | 0.276 / 0.058 / 0.001 | 27.128 / 27.226 / 33.538 |
+| 8,192 | R | 26.755 / 25.351 / 36.469 | 40.898 / 30.257 / 29.326 | 125.414 / 112.603 / 117.261 | 1.748 / 0.045 / 0.001 | 29.372 / 27.288 / 38.345 |
+| 16,389 | F | 88.086 / 104.738 / 97.327 | 51.915 / 41.608 / 43.413 | 181.476 / 154.693 / 173.488 | 0.689 / 0.101 / 0.001 | 91.409 / 107.401 / 100.105 |
+| 16,389 | R | 80.169 / 78.875 / 111.602 | 46.364 / 44.823 / 41.975 | 165.657 / 161.733 / 168.111 | 0.432 / 0.375 / 0.001 | 83.137 / 81.744 / 114.288 |
+
+- At 1K/2K, B lost all four mean wall and CPU comparisons.
+  Forward median wall improved by 0.06 / 0.05 ms. Reverse
+  1K feedback accumulated 0.49 thread-s of delay vs A's 0.05.
+- At 8K B decoded faster in both orders. A had more delay
+  in both, especially in reverse (1.75 vs 0.05 thread-s).
+  Forward median fell 29.60 → 29.28 ms. Prefill and total split.
+- At Long B used less decode CPU in both orders and won wall
+  by 10.31 / 1.54 ms. It also had less runnable delay. Other
+  builds overlapped forward prefill: A / B incurred 36.58 /
+  59.20 thread-s of delay vs 7.81 / 6.11 in reverse. B lost
+  forward prefill by 16.65 s but won reverse by 1.29 s.
+  Even H's prefill varied by 14.28 s. No stable prefill gain.
+- B beat H on 7/8 prefills and totals, but only Long forward
+  on decode. A beat H on all prefills and totals, no decodes.
+  Counting-only perf reported no throttling.
+- A prefill-only counter in the diagnostic found just 8,192 /
+  426,624 / 65,536 / 3,408,512 dots in this loop. These match
+  the final layer's terminal query plus five earlier layers on
+  the five-token tails at 2K and Long. Under 0.07% of all
+  prefill dots at Long. Don't attribute the large swings to
+  this hint.
+
+**Inside the stripe.** GGML `vec.cpp` reduces one F32 dot at
+a time; vLLM CPU `35e920d` (`cpu_attn_vec.hpp`) writes transposed
+keys. Keep our paired source-order dot and immutable rows.
+In both release builds the single-reader loop still divides by
+the sibling count inside the key loop (`chunks_exact_mut`) and
+checks the causal tail for every pair, even for a one-key block.
+Test direct stores: take one 256-word key slice per KV head,
+iterate sibling pairs and write both results at the stripe index.
+C = direct with four-key lookahead, D = direct with eight.
+
+- Diagnostic only. On each of six live layers rotate offsets
+  0, 1, 3, 2 from (step + 3 × layer ordinal) modulo four.
+  Check every dot and scaled score by bits before returning
+  the first output. First visits = 96 distinct calls per
+  variant, mean × six. Compare 16 balanced four-step blocks.
+- Restore the prefill snapshot eight times for fresh 64-step
+  trajectories. No layer timers or in-call replays. Change the
+  loop once per token, all four in each four-step block, twice
+  per step index. Reverse the order for the second four passes.
+  Pair different steps within each block. Quiet pairs require
+  ≤2 ms summed runnable delay on each call. These timings include
+  diagnostic selection; use separate releases for speed claims.
+
+| IDs | First QK ms A / B / C / D | B wins vs A, first wall / CPU (of 16) | Mixed calls B − A mean wall / CPU ms | Wall wins (of 128) | Quiet wall wins | Quiet median B − A wall / CPU ms |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 | 0.945 / 0.924 / 0.971 / 0.928 | 9 / 9 | −0.148 / +1.127 | 75 | 35/63 | −0.071 / −0.117 |
+| 2,053 | 1.695 / 1.702 / 1.715 / 1.660 | 9 / 8 | +0.033 / +0.510 | 65 | 42/75 | −0.112 / −0.360 |
+| 8,192 | 5.648 / 5.570 / 5.632 / 5.517 | 13 / 15 | −0.137 / −1.286 | 70 | 45/88 | −0.021 / −0.057 |
+| 16,389 | 13.053 / 12.946 / 13.171 / 13.099 | 9 / 10 | −0.449 / −0.469 | 75 | 51/85 | −0.236 / −0.690 |
+
+- Keep B. The [earlier first-visit trend](#cpu-decode-gap--22-dec)
+  repeated at 8K and Long. At 8K the quiet pairs nearly split;
+  at Long B won on CPU in 54/85 quiet pairs. Shorter contexts
+  were mixed with higher mean CPU. This supports a small
+  long-context gain, not the full observed release deltas.
+- Don't select direct stores. At 8K and Long D beat B on
+  64/128 and 54/128 complete calls. C beat A on 62/128 and
+  61/128. No repeatable gain from removing that loop overhead.
+
+**Key layout control.** On the last feedback step at 8K and Long,
+use all six layers' queries and key rows. Time `qk_rows` with the
+same borrowed row views, stripe plan, scratch and A loop. Change
+only the backing: original slabs vs two dense copies, first word
+at 0 or 16 bytes modulo 64. Compare every dot to the live output.
+Exclude a warm-up, packing, scaling and validation. Rotate all six
+orders twice. Medians over 12 sweeps, ms for six layers.
+
+| Keys | Wall ms slabs / dense+0 / dense+16 | CPU ms, same order | Build both copies, ms |
+|---:|---:|---:|---:|
+| 8,256 | 5.049 / 3.434 / 3.435 | 19.556 / 13.360 / 13.360 | 110 |
+| 16,453 | 11.363 / 7.321 / 7.337 | 38.144 / 24.357 / 27.042 | 262 |
+
+- Both dense views beat the original rows on wall and CPU in
+  all 12 sweeps at each length. Aligned beat +16 on wall in
+  8/12 and 4/12. Placement matters more than row alignment here.
+  This excludes packing and does **not** justify copying the cache.
+- About three quarters of the slabs start 16, 32 or 48 bytes
+  into a cache line. One T0 per 64 bytes from the first word
+  misses the last partial line of those spans. Test a hint at
+  the last word of the whole span before changing storage.
+
+**Exactness.** All release comparisons, rotations and mixed
+trajectories matched A's 64 feedback IDs and every bit of
+65 × 248,320 FP32 logits per prompt. All 42 Rust state domains
+matched at prefill, +1 and +64. B cancelled inside prefill
+slices 1 / 1 / 63 / 127 (zero-based). Positions, roots and
+domains stayed unchanged. After restore, stale commits failed
+and retry matched uninterrupted A. Recovery was untimed for
+speed, on separate cores from functional checks.
+
+Strict scoped Clippy, release core/CPU/model libraries, two
+real checkpoint/root checks and 12 real Qwen tests passed,
+including QK, softmax, PV and RoPE/KV rollback. CPU only.
+Isolated `scripts/check.sh` passed `source` and `gpu`.
+The 165 s cap interrupted `cpu`. Resume `cpu` through
+`tooling` on unchanged source before broader acceptance.
+
 ## CPU decode gap — 22 Dec
 
 L5, cached Unsloth 0.8B Q4_K_M on four physical cores.

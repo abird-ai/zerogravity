@@ -228,7 +228,7 @@ fn qk_avx2(
         |[a, b]: [&[f32]; 2], k: &[f32]| source_f32::dots_avx2([&a[..256], &b[..256]], &k[..256]);
     if columns.len() == group * span && group < 16 {
         // One reader: finish all sibling pairs while the key is hot.
-        let mut next = keys.iter().skip(4);
+        let mut next = keys.iter().skip(8);
         for (i, key) in keys.iter().enumerate() {
             if let Some(upcoming) = next.next() {
                 for h in 0..span {
