@@ -169,6 +169,13 @@ all 8,188 IDs on the rendered input, but its chat template produced
 8,184. On the tested sequence the chat stop came at decision 104,
 two decisions before the model stop. This is not chat qualification.
 
+A [private SDK test][fp8-sdk] matched the reference on two short raw
+inputs, one already rendered with the checkpoint template. It rejected
+implicit chat. In the rendered case, the chat delimiter counted as a
+completion token but added no text. Model EOS did not count. Streaming
+and non-streaming both returned `Paris\n` with three completion tokens.
+The adapter exists only in tests.
+
 On separate short inputs, Rust matched the [ordered reference][fp8-order] on 39
 of 39 top choices and four-thread PyTorch `bmm` on 37 of 39. The latter sums
 products in a different order.
@@ -228,9 +235,8 @@ These smaller controls complement the real checkpoint tests above.
 
 1. GGUF: qualify genuine scaled checkpoints, more sources and longer
    contexts. Qualify GPU execution and cancellation independently.
-2. [Dynamic FP8](#dynamic-fp8): qualify input framing, stop handling
-   and output accounting before assessing product eligibility. Broader
-   quality, memory and device checks remain open.
+2. [Dynamic FP8](#dynamic-fp8): test longer and overlapping SDK requests.
+   Broader quality, memory, device and product checks remain open.
 3. [Qwen4-35B-A3B][q4]: extend text and tokenizer checks, assess
    concurrent memory use and public eligibility. GPU execution remains
    unverified. [Qwen3.8-Flash-Next][flash] is a separate, later target.
@@ -301,6 +307,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [fp8-standard]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-standard-replay--16-dec
 [fp8-4k]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-4k-replay--17-dec
 [fp8-8k]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#segmented-8k-replay--22-dec
+[fp8-sdk]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-sdk-completion--22-dec
 [fp8-fit]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-prompt-and-concurrent-host-fit--16-dec
 [fp8-pairs]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#overlapping-8k-drafts--22-dec
 [fp8-quality]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#bf16-quality-comparison--17-dec

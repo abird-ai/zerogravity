@@ -63,10 +63,15 @@ recurrence and device holds remain in force.
 - [x] [Additional BF16 comparison](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#additional-bf16-samples--22-dec).
   On 384 targets across technical prose, Rust and license text, FP8
   perplexity rose 1.37%. Top choices agreed on 372. Not general quality.
-- [ ] **Private FP8 text completion.** Qualify raw Base input, stop policy,
-  visible bytes, usage, cancellation and release. The 8K control used
-  four more prompt IDs than native chat and selected text-config EOS
-  two decisions after tokenizer EOS. Preserve both distinctions.
+- [x] [Private FP8 SDK completion](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-sdk-completion--22-dec).
+  Raw and externally rendered Base inputs matched ordered PyTorch.
+  Model-config EOS, hidden delimiter accounting, streamed and terminal
+  bytes, pressure, active cancellation, retry and shutdown passed.
+  Test-only adapter; implicit chat refused.
+- [ ] **Extend private FP8 SDK coverage.** Qualify longer inputs and two
+  populated requests on one ledger. Compare independent output and
+  usage, cancel one, check the survivor and release. Do not infer
+  scheduled fit from the separate 8K draft check.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,

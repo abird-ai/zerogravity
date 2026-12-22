@@ -3,6 +3,10 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 use zerogravity_engine::router::{Request, RequestEvents, ResponseEvent};
+
+#[cfg(all(feature = "model-qwen35", target_os = "linux"))]
+mod dynamic_fp8;
+
 #[test]
 fn approved_tokenizer_reader_rejects_wrong_extent_and_symlink() {
     use std::sync::atomic::{AtomicU64, Ordering};

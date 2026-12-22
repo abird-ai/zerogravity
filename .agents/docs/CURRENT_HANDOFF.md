@@ -4,11 +4,11 @@ Updated: 22 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
-**Current priority: [private FP8 text semantics](#dynamic-fp8-cpu).**
-Rust and ordered PyTorch matched all 106 decisions on the 8,188-ID
-input through model-config EOS. The native chat template and stop
-differ from this numerical control. Qualify framing, stop handling
-and output accounting before considering a product route.
+**Current priority: [private FP8 SDK workload coverage](#dynamic-fp8-cpu).**
+The managed CPU test matched independent ordered PyTorch on raw and
+explicitly rendered inputs, including stop, visible bytes and usage.
+It rejects implicit chat. Extend the single-request check to longer
+and overlapping requests. No public FP8 route.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -69,7 +69,7 @@ for actual remaining work, not older “next” prose.
   Unsloth 2B Q8_0 passed at Standard. The historical 8K GDN gate is
   still open; the fresh corpus does not recover the failing input.
 - [Surogate FP8](#dynamic-fp8-cpu): independent Standard/4K/8K logits
-  and sampled state matched; private numerical diagnostic only.
+  and sampled state matched; short SDK completion checked in tests only.
 - **Parked:** independent tier eviction after H8g and the separate BF16
   campaign. [Measured gains and losses](CURRENT_BASELINE.md) do not
   establish general parity.
@@ -1000,6 +1000,14 @@ slice allowed exact retry.
 gave 1.37% higher perplexity than the original BF16 control. Not a
 quality gate.
 
+[Private SDK completion](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-sdk-completion--22-dec):
+`private_fp8_completion` uses the real SDK worker and a test-only
+source adapter. Pass the checkpoint-rendered prompt verbatim; native
+chat is not interchangeable. A generated chat delimiter counts but
+decodes to no bytes. Model-config EOS is neither counted nor fed back.
+Host refusal, active cancellation, retry, shutdown and release passed.
+This does not register a loader.
+
 ### Scaled GGUF
 
 [Direct CPU plans and derived replay](../plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#direct-qwen35-cpu-plan-and-execution)
@@ -1143,17 +1151,19 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Next: qualify [private Surogate text completion](#dynamic-fp8-cpu)
-> on the approved source. Reuse the native tokenizer, model-owned
-> state, host admission and cancellation. Compare raw input IDs, stop,
-> visible bytes and usage against the checkpoint's tokenizer and
-> template. Check retry, shutdown and release without a public route.
+> Next: exercise [private Surogate SDK completion](#dynamic-fp8-cpu)
+> on a longer workload and two overlapping requests. Reuse the
+> test adapter and workload recipe. Start with two active slots on
+> one sequential worker: interleave two histories, not simultaneous
+> drafts. Compare output and usage to isolated runs, cancel one and
+> verify the survivor and host release. The test's 512-position
+> setting is not a model or fit limit.
 >
-> Keep the [8K numerical control](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#segmented-8k-replay--22-dec)
-> separate. Native raw mode reproduced the rendered 8,188 IDs; native
-> chat omitted the four-token empty thinking block. Tokenizer EOS
-> 248046 came at decision 104, text-config EOS 248044 at 106. Do not
-> silently inherit the chat stop or change other Qwen routes.
+> Preserve raw Base semantics, ordered W8A8 and the original host
+> ledger. Keep explicit checkpoint rendering separate from native
+> chat. The [8K comparison](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#segmented-8k-replay--22-dec)
+> used four more input IDs than native chat and stopped two decisions
+> after tokenizer EOS. It was not a scheduled SDK run.
 > Use the root dev shell, `scripts/native-gpu.py --require-private-network`
 > and the 165 s process cap.
 >

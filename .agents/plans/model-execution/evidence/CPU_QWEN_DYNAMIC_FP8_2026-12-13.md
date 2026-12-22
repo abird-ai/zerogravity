@@ -444,6 +444,57 @@ distinct from any product policy.
 No product, quality, device or speed claim from replay. No workspace
 gate rerun on the unchanged implementation.
 
+## Private SDK completion — 22 Dec
+
+L5 CPU, same managed Surogate snapshot. The test-only
+[adapter](../../../../crates/zerogravity/src/builtins/text/tests/dynamic_fp8.rs)
+uses `Runtime::submit_task`, the sequential worker, approved native
+tokenizer, `StateBridge` and the normal output presenter. One active
+request, 512 configured positions. No public catalog, CLI, HTTP or chat route.
+Linux dev dependency `yoke` keeps the once-bound views with their
+original weights and leases across worker startup and shutdown.
+
+Independent one-thread eager PyTorch 2.14, ordered W8A8 as above.
+Both sides used greedy feedback and **text-config** EOS 248044, not a
+claim about default Transformers generation. Prompt IDs, non-stop
+selections, decoded bytes and usage matched:
+
+| Input | Prompt IDs | Completion IDs | Consumed | Output | Finish |
+| --- | ---: | ---: | ---: | --- | --- |
+| Raw `The capital of France is` | 5 | 6 | 10 | ` the capital of the country.` | length |
+| `Reply with just the word Paris.` rendered by the original template, thinking off | 19 | 3 | 22 | `Paris\n` | stop |
+
+- Both requests used raw mode. Implicit chat refused. The second
+  prompt includes the empty thinking block. Selection 57590 emitted
+  `Paris`, 248046 counted with no visible bytes, 198 emitted a newline.
+  The readout selecting EOS committed, but EOS was not emitted,
+  counted or fed back.
+  Stream and terminal agreed. Neither case establishes answer quality.
+- One 4 GiB host ledger: 15,991,063 bytes after process bootstrap and
+  1,871,544,632 loaded. Under pressure the first draft needed 29,564,928
+  bytes with 16,510,670 available. Refusal (503) committed no root.
+  With pressure removed, cancelling after the first token returned
+  499. Retry matched the reference. Shutdown drained a non-streaming
+  request, released the model and refused new work. Dropping the final
+  stream returned reservations to the bootstrap baseline.
+- The cold release build hit 165 s; a warm retry passed. Narrowing the
+  Linux dev dependency required another build, which hit the cap.
+  With 16 codegen units for the SDK test crate only, the final build
+  and run passed using unchanged CPU, model, engine, core and artifact
+  libraries. Reproduce alone under private-network isolation:
+
+```sh
+CARGO_BUILD_JOBS=4 RAYON_NUM_THREADS=4 \
+  cargo --config 'profile.release.package.zerogravity.codegen-units=16' \
+  test --locked --offline --release -p zerogravity --lib \
+  private_fp8_completion -- --ignored --test-threads=1
+```
+
+All 13 `scripts/check.sh` phases passed under private-network isolation
+on the final dependency set. CPU, SDK and native protocol each passed
+on a warm retry after the 165 s cap. The managed test above ran
+separately; the workspace gate does not run it.
+
 ## Overlapping 8K drafts — 22 Dec
 
 Separate Rust CPU fit check, same source and 2 GiB host ledger.
