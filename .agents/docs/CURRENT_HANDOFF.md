@@ -4,10 +4,10 @@ Updated: 23 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
-**Current priority: [FP8 Base continuation quality](#dynamic-fp8-cpu).**
-FP8 and the official BF16 control both repeated text on short raw
-prefixes. Next, check whether more preceding context helps at the
-same source positions. No public FP8 route.
+**Current priority: [FP8 Base completion quality](#dynamic-fp8-cpu).**
+Tripling the input did not consistently reduce repetition. Both
+models sometimes agreed on wrong text. Next, score raw completions
+with unique answers in the supplied context. No public FP8 route.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -1034,11 +1034,13 @@ rolled back. At 2,112 MiB eight cores also passed interleaving,
 cancellation and release. These are host reservations, not RSS.
 
 [Raw continuations](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#raw-continuations--23-dec):
-four whitepaper and four Rust prefixes, 64 IDs in and 64 out.
-FP8 and BF16 generated identical continuations twice. Neither
-reproduced a complete source suffix. FP8 repeated fewer four-token
-sequences in prose but more in Rust. Both repeated the same heading
-in one identical output. This is not evidence of general quality.
+four whitepaper and four Rust prefixes, 64 output tokens each.
+[Extending the input from 64 to 192 IDs](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-raw-context--23-dec)
+did not change the initial match with the source at any boundary.
+FP8 repeated more in prose and less in Rust; BF16 did the reverse.
+Both still repeated a heading and Rust fields. In one Rust output,
+neither repeated a four-token sequence but both echoed 58 consecutive
+IDs from the added context. Overlap alone cannot establish quality.
 
 ### Scaled GGUF
 
@@ -1183,13 +1185,14 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Next: check context sensitivity of the [raw continuation results](#dynamic-fp8-cpu).
-> Give both models the preceding 192 IDs instead of 64, ending at
-> exactly the same eight boundaries. Keep the original suffixes out
-> of inference. Compare repetition and source overlap by file, and
-> inspect the repeated heading and Rust field cases. Reuse the
-> private SDK and official BF16 control with independent feedback,
-> the same output cap, usage checks and host release.
+> Next: check [FP8 and BF16 raw completions](#dynamic-fp8-cpu)
+> where the supplied context determines one correct value. Use
+> short document or code records with distractors. Change the
+> relevant value in matched pairs, keeping the query fixed. Define
+> exact answer boundaries before generation. Score correctness on
+> both variants, not just model agreement or token overlap. Reuse
+> the private SDK and official BF16 control with independent feedback,
+> usage checks and host release.
 >
 > Preserve raw Base semantics, ordered W8A8 and the original host
 > ledger. Keep explicit checkpoint rendering separate from native

@@ -86,9 +86,13 @@ recurrence and device holds remain in force.
   Two of eight greedy continuations matched BF16 throughout. Neither
   model reproduced a full source suffix. Both repeated text. The SDK
   matched input IDs, usage and decode and released its charges.
-- [ ] **Context and repetition.** Compare 192 versus 64 preceding
-  IDs at the same whitepaper and Rust boundaries. Keep the models'
-  generated histories independent and the source targets unchanged.
+- [x] [Context and repetition](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-raw-context--23-dec).
+  With 192 instead of 64 preceding IDs, all eight initial matches to
+  the source were unchanged. Both models still repeated headings and
+  fields. Lower repetition sometimes hid copying from the input.
+- [ ] **Grounded Base completions.** Score exact values from raw
+  records with distractors. Check that changing the requested value
+  changes the answer correctly in both FP8 and BF16.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,

@@ -763,6 +763,59 @@ peer cancellation, pressure and the 1,005-ID input. All 13 isolated
 `scripts/check.sh` phases passed. CPU needed one warm retry after the
 165 s cap. The managed tests ran separately.
 
+## Longer raw context — 23 Dec
+
+**Tripling the input did not reliably reduce repetition.** FP8 repeated
+more on the whitepaper and slightly less on Rust. BF16 moved in the
+opposite direction on each file. At every boundary, both models
+first diverged from the source at the same token as before.
+
+- Reused the [64-ID results and definitions](#raw-continuations--23-dec).
+  The whitepaper and Rust source were unchanged at `ef45a4f1`.
+  Start at token offsets 0, 256, 512 and 768 in each file.
+  The same held-out 64 tokens begin at zero-based
+  boundaries **192, 448, 704, 960**. Each new 192-ID input ended
+  with the exact earlier 64-ID prefix. Both checkpoint tokenizers
+  agreed; only the prefix went to inference.
+- Same L5 CPU controls: private ordered W8A8 SDK on four cores at
+  2 GiB, single-thread eager BF16 with original tensor dtypes.
+  Each request started fresh and consumed only its own predictions
+  after prefill. All 16 reached 64 outputs without EOS, consuming
+  255 IDs each. Four SDK processes ran two requests each in sequence.
+  Input IDs, streamed and terminal text, native and external decode,
+  usage and commit counts agreed. Each shutdown restored 15,991,063
+  reserved bytes.
+
+Counts below show 64 → 192 input tokens, with output length fixed.
+
+| File | Model | Repeated four-token windows / 244 | Source LCS / 256 |
+| --- | --- | ---: | ---: |
+| Whitepaper | BF16 | 87 → 54 | 47 → 53 |
+| Whitepaper | FP8 | 41 → 99 | 44 → 53 |
+| Rust | BF16 | 66 → 79 | 105 → 101 |
+| Rust | FP8 | 93 → 87 | 106 → 102 |
+
+- The models agreed throughout on three of eight outputs, up from
+  two. Neither reproduced a full source suffix. The exact source
+  prefix lengths stayed at 0/1/12/0 for prose and 1/1/2/4 for Rust.
+  LCS allows gaps, so higher overlap need not mean a better start.
+- At whitepaper boundary 448 one repeated FP8 sentence accounted
+  for 42 of the 58 additional repeated windows. At 704 both models
+  reused the section 3 heading for sections 8 and 9 instead of
+  repeating section 7 as before. The heading changed; the loop stayed.
+- At Rust boundary 448 FP8 repeated `coordinator: TaskCoordinator`;
+  BF16 switched from `coordinator` to repeated `task` fields. At 960,
+  **zero** repeated windows within either output hid a different
+  failure: both generated `self.binding()` instead of
+  `self.authority.binding()`, then echoed earlier documentation.
+  The final 58 output IDs (positions `6..64`) matched input positions
+  `24..82`, all in the added context. No generated code was run.
+
+This compares eight fixed positions, not general quality. The release
+SDK and both CPU models ran under private-network isolation and the
+165 s process cap. No implementation changed; the preceding workspace
+gate still applies.
+
 ## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;
