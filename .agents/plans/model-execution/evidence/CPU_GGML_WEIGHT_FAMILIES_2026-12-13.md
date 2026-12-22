@@ -727,6 +727,152 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU convolution proposals — 22 Dec
+
+L5, cached Unsloth Qwen3.5 0.8B Q4_K_M. [Same four
+physical cores, FP32 KV](#cpu-single-reader-attention--21-dec).
+A = `351af3ce`. The 18 GDN layers share the prior histories
+with the committed state. A copied 18 × 6,144 × 3 FP32
+values (1.27 MiB/token) before shifting them in place.
+
+**Live rows.** Compare six methods on each shared prior and
+activation during 64 greedy feedback calls. Rotate 0, 1, 5,
+2, 4, 3 modulo six by token and GDN layer. Keep all results
+until the raw and history bits match, then use the first.
+Each method ran first 192 times per prompt. Include allocation
+and validation, not comparison or disposal. Time with fenced
+RDTSCP calibrated against monotonic time over whole calls
+(~3.19 GHz); omit zero or mismatched CPU endpoint intervals.
+
+First-visit means in µs/token, scaled to 18 layers. A's
+four-tap column includes the shift and checks. SiLU and Q/K
+grouped RMS ran once after the comparison, not once per
+method. Last column: median paired difference in µs and
+wins on tokens with all six totals valid for all 18 layers.
+These pairs include later visits with warmer inputs and
+different allocator reuse.
+
+| IDs | A raw allocation | A history copy | A four taps | A total → portable unzip | SiLU | Q/K RMS | Paired Δ (wins) |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 | 14.14 | 102.96 | 242.59 | 359.69 → 337.10 | 113.28 | 87.59 | −61.10 (54/54) |
+| 2,053 | 18.64 | 96.02 | 235.87 | 350.53 → 331.45 | 116.21 | 86.64 | −57.28 (56/57) |
+| 8,192 | 21.47 | 116.71 | 239.62 | 377.73 → 336.00 | 119.30 | 88.12 | −72.48 (52/52) |
+| 16,389 | 22.08 | 105.23 | 234.17 | 361.47 → 314.40 | 119.42 | 87.96 | −65.93 (61/61) |
+
+- Coefficients took 40–45 µs/token. Avoiding the copy
+  doesn't save its entire cost: validating the original,
+  colder inputs took 148–169 µs on first visits with unzip.
+- Separate history and raw collects took 378 / 380 / 388 /
+  354 µs on first visits, losing at all three raw lengths.
+  With AVX2: 333 / 350 / 363 / 328. Joint writes into
+  spare capacity took 328 / 330 / 344 / 312, or 314 / 313 /
+  324 / 304 with AVX2.
+- Second raw rotation: replace separate AVX2 collects with
+  safe unzip in an AVX2 function. It beat A on 159/160
+  complete tokens, joint AVX2 writes on 110/160 and portable
+  unzip on 154/160. Portable unzip itself won 159/160 vs A
+  (median −70 / −58 / −81 µs), **382/384** across both runs.
+
+**Selection.** The AVX2-only diagnostic used YMM multiplies
+and adds. But release B, with guarded and portable callers,
+shared one outlined XMM unzip loop between them. Remove the
+redundant dispatch. Release C uses [portable unzip](../../../../crates/zerogravity-cpu/src/ops/gdn.rs)
+with packed XMM products and adds, no FMA or unsafe writes.
+[Untraced native GGML](../../../../crates/zerogravity-model-qwen35/src/host_math.rs)
+replaces shared draft history only after validating the inputs
+and raw output. The shifted words are copies of checked inputs.
+Unique histories, external providers, traces, reference sessions
+and widened F16 keep their previous paths.
+
+GGML CPU `ops.cpp` SSM convolution splits channels and sums
+taps from +0. vLLM CPU `35e920d`, `sgl-kernels/conv.cpp`,
+uses reduced-precision channel blocks and moves sequence-major
+history separately. Keep our channel-major triples and the
+existing four rounded FP32 products with three ordered adds:
+no extra +0 that could change signed zero.
+
+**Release comparison.** H = Haswell-only llama.cpp 1.1.1,
+O = [before attention validation](#cpu-attention-validation--22-dec)
+(`831032b2`, rebuilt the two changed core files and dependents
+with the same release dependencies). Run A–O–H, then the
+diagnostics, B and C. Reverse C–H–O–A. Raw prefixes together
+in one process per build, formatted Long separately. No
+overlap between our timings or with our builds. Rust prefill
+in 128-token slices. Decode means include publication, not
+greedy selection or row capture. CPU includes spinning; delay
+is summed runnable thread-seconds over prefill or 64 feedback
+calls, not wall time to subtract.
+
+B's single pass took 3.03 / 6.15 / 26.72 / 73.24 s to prefill
+and 26.84 / 26.39 / 30.67 / 43.21 ms per decode call. Don't
+pool B with C. At Long even H went from 37.51 to 63.35 ms
+despite using ~4 cores both times. C's prefill delay went
+from 6.15 to 91.57 s. Full 128-ID tiles still call
+`gdn_conv_sequence`, not the proposal. Only the five-ID
+tails at 2K and Long take the single-step path in prefill.
+
+**Attention recheck**, O / A.
+
+| IDs | Order | Prefill s | Prefill CPU s | Prefill delay | Decode ms | Decode CPU ms | Decode delay |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 8,192 | Forward | 26.53 / 26.88 | 96.57 / 97.58 | 3.10 / 2.98 | 39.01 / 35.24 | 130.87 / 121.22 | 0.87 / 0.65 |
+| 8,192 | Reverse | 41.01 / 45.22 | 132.78 / 143.59 | 21.16 / 25.88 | 73.37 / 48.54 | 167.91 / 124.64 | 6.94 / 3.75 |
+| 16,389 | Forward | 72.81 / 70.16 | 266.97 / 261.40 | 4.97 / 2.38 | 41.42 / 43.29 | 153.61 / 159.81 | 0.07 / 0.15 |
+| 16,389 | Reverse | 129.39 / 122.32 | 380.06 / 355.43 | 97.87 / 102.30 | 64.93 / 72.77 | 220.38 / 204.18 | 1.06 / 3.95 |
+
+The earlier losses didn't repeat. A won 8K decode wall and
+CPU twice, both with less delay, and Long prefill twice,
+even with more delay in reverse. But A lost both 8K prefills
+and both Long decode means. No clean isolation of the scans.
+
+**Whole calls.**
+
+| IDs | Order | Prefill s A / C / H | Decode ms A / C / H | CPU ms A / C | Delay A / C |
+|---:|---|---:|---:|---:|---:|
+| 1,024 | Forward | 2.42 / 2.80 / 3.13 | 22.99 / 27.41 / 19.67 | 78.73 / 86.39 | 0.41 / 1.05 |
+| 1,024 | Reverse | 4.89 / 4.25 / 5.16 | 29.28 / 35.31 / 25.44 | 97.67 / 99.09 | 0.68 / 2.12 |
+| 2,053 | Forward | 4.89 / 6.00 / 6.39 | 22.61 / 24.66 / 20.96 | 82.78 / 86.67 | 0.03 / 0.31 |
+| 2,053 | Reverse | 7.68 / 9.32 / 10.26 | 29.93 / 36.47 / 28.82 | 92.98 / 109.05 | 1.27 / 1.75 |
+| 8,192 | Forward | 26.88 / 28.33 / 32.56 | 35.24 / 42.29 / 26.88 | 121.22 / 130.94 | 0.65 / 1.33 |
+| 8,192 | Reverse | 45.22 / 45.25 / 52.27 | 48.54 / 38.15 / 38.22 | 124.64 / 132.02 | 3.75 / 0.65 |
+| 16,389 | Forward | 70.16 / 74.97 / 91.97 | 43.29 / 71.15 / 37.51 | 159.81 / 205.10 | 0.15 / 3.22 |
+| 16,389 | Reverse | 122.32 / 124.49 / 121.40 | 72.77 / 53.71 / 63.35 | 204.18 / 174.33 | 3.95 / 1.54 |
+
+- C vs A: only one prefill win and two wins each for combined
+  time, decode mean, median and p95. The faster build had less
+  runnable delay for all eight decodes and seven prefills. C used
+  more CPU per decode in 7/8, even +7.38 ms at reverse 8K.
+  At reverse Long, prefill lost 2.17 s despite 10.72 s less
+  runnable delay. No consistent whole-call gain. Retain the
+  simpler, measured copy removal; recheck under similar load.
+- Whole-process user instruction counts differed by <0.02%
+  between A and C, including prefill and capture. No perf
+  throttling reported. User cycles per task-clock ns ranged
+  from 2.95 to 3.70 across release runs.
+- Against H, C won 7/8 prefills and 6/8 combined times.
+  Decode won only reverse 8K (0.07 ms) and reverse Long.
+  Reverse Long was the only p95 win. Feedback averaged
+  2.81–3.51 busy cores for C vs ~4 for H. No serving claim.
+
+**Parity and recovery.** All builds, orders and diagnostics
+matched A on every bit of all 65 × 248,320 FP32 logits per
+prompt and on all 64 greedy IDs. Rust also matched all 42
+state domains after prefill, +1 and +64. Cancelled C
+during the slice after 128 / 128 / 8,064 / 16,256 IDs.
+Position, root, fingerprint and domain bits stayed intact.
+Restore rejected the stale draft. Retry through +64 matched A.
+Recovery overlapped checks and isn't used for timings.
+
+**Private-network checks.** Core, CPU and Qwen3.5: strict
+all-target Clippy, 72 focused debug tests (seven ignored)
+and 597 release library tests (14 ignored) passed. Includes
+an odd channel count, signed zero, bad geometry and overflow.
+Both ignored root and portable checkpoint tests passed
+separately. Seven real-model tests (including direct vs traced
+state and logits on the original 0.8B and 2B) and
+`scripts/check.sh --phase source` passed. No full workspace,
+serving or GPU qualification.
+
 ## CPU attention validation — 22 Dec
 
 L5, cached Unsloth Qwen3.5 0.8B Q4_K_M. [Same four

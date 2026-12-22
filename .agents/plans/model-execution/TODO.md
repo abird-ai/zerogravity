@@ -322,15 +322,25 @@ recurrence and device holds remain in force.
   max for PV. On live inputs at 1K–16K the checks won 255/256,
   246/256 and 252/256 paired per-token scan totals respectively.
   At Long, first-visit means together fell 513 → 342 µs/token.
-  Decode won 3/8 vs `831032b2`. Recheck both 8K decode losses
-  (+3.47 / +2.80 CPU ms/call) and Long prefill at similar load.
-- [ ] **Profile the serial GDN front end.** `AppendDraft` shares
-  convolution history, then `HostMath::conv_step` copies it for
-  mutation (18 × 6,144 × 3 FP32 = 1.27 MiB/token here). Measure
-  that copy, raw output allocation, arithmetic, SiLU and grouped
-  normalization on live rows. If material, try a direct four-tap
-  proposal. Preserve snapshots, channel-major history, FP32
-  product and addition order, checks and rollback.
+  Decode won 3/8 vs `831032b2`.
+  Recheck vs `831032b2`: 8K decode and Long prefill were faster
+  in both orders, 8K prefill and Long decode slower in both.
+- [x] [CPU convolution proposals](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-convolution-proposals--22-dec).
+  A shared prior cost 96–117 µs/token to copy. Build the raw
+  row and shifted triples together with safe Rust `unzip`.
+  It won 382/384 paired live timings across two rotations.
+  First visits saved 19–47 µs/token. Preserve the in-place
+  step on unique histories and the distinct widened F16 sum.
+  Mean decode beat `351af3ce` only in 2/8 runs, both with less
+  runnable delay. CPU time per decode rose in 7/8.
+- [ ] **Measure grouped RMS on live CPU rows.** GDN Q/K alone
+  took 87–88 µs/token. Include gated output and attention.
+  Try interleaving independent heads in `source_grouped_rms_normalize`.
+  GGML CPU `ops.cpp` splits rows; vLLM CPU `layernorm.cpp`
+  sums FP32 lanes within a row, incompatible with the ordered
+  FP64 sum here. Keep rounded FP32 squares, inverse and weight
+  products, tail groups, validation and error order.
+  Recheck convolution vs `351af3ce` at comparable load.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

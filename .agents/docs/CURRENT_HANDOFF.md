@@ -6,13 +6,13 @@ foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/mod
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 [Q4_K_M](#qwen35-cpu-gguf) on L5, cached Unsloth Qwen3.5 0.8B:
-[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-validation--22-dec)
-beat Haswell-only llama.cpp on all six raw runs, but Haswell-only
-won all six decode means. Long split both ways under variable
-load. Sibling GEMVs share packs and workers. Exclusive appends
-reuse KV lists. AVX2 speeds up private GDN proposals and dense
-attention validation in paired measurements. No consistent
-whole-call gain. Next: measure serial GDN convolution and setup.
+[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-convolution-proposals--22-dec)
+beat Haswell-only llama.cpp in 7/8 runs. Decode won only in
+reverse at 8K (38.15 vs 38.22 ms) and Long (53.71 vs 63.35 ms).
+Host load varied sharply. Sibling GEMVs share packs and workers.
+Exclusive appends reuse KV lists. Native GDN drafts now build
+convolution history and the raw row together. No consistent
+whole-call gain. Next: measure ordered grouped RMS.
 Q8_0 prefill beat Haswell-only at 8K and Long in both orders,
 split 1K and 2K.
 Only the reverse Q8_0 order had no overlapping work of our own.
@@ -428,6 +428,15 @@ the old checkpoint narratives here.
   time improved in 3/8 runs vs `831032b2`. At 8K, decode wall
   and CPU time rose in both orders despite both prefill wins.
   Long prefill lost twice with much higher runnable delay.
+  Recheck vs `831032b2`: 8K decode and Long prefill were faster
+  in both orders, 8K prefill and Long decode slower in both.
+- [Convolution proposals](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-convolution-proposals--22-dec):
+  On shared native GGML histories, build the raw row and shifted
+  triples in one pass. No new dispatch or unsafe writes. Avoids
+  copying 1.27 MiB/token here. Portable unzip won 382/384
+  paired totals, saving 19–47 µs/token on first visits.
+  Mean decode beat `351af3ce` only in 2/8 runs, both with less
+  runnable delay. CPU time per decode rose in 7/8.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -1034,15 +1043,15 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
 > Close more of the CPU GGML decode gap. Review GGML and vLLM CPU.
-> Recheck 8K decode and Long prefill vs `831032b2` at comparable
-> load. Separate scan times, whole-call CPU and runnable delay.
-> Measure the serial GDN front end on live feedback. Separate
-> convolution history copy and output allocation, the four taps,
-> SiLU and grouped Q/K normalization. Check worker occupancy.
-> If material, compare the shared step with a proposal writing
-> the next history directly from the validated prior. Keep the
-> channel-major three-frame layout, original FP32 products and
-> left-to-right additions, signed zeros and all finite checks.
+> Check the convolution change vs `351af3ce` at comparable
+> load. Separate whole-call CPU, occupancy and runnable delay.
+> Measure grouped RMS on live GDN Q/K, output and attention
+> heads. Compare interleaving independent reductions with the
+> serial loop. Keep each head's FP32 squares and ordered FP64
+> sum, FP64 division then FP32 mean, epsilon, sqrt, reciprocal,
+> separate inverse and weight products, checks and tail groups.
+> Keep channel-major convolution triples, original FP32 products
+> and left-to-right additions, signed zeros and finite checks.
 > Don't change the distinct widened-F16 schedule. Preserve rounded
 > decay, ordered dots with empty-tail +0 and rank-one FMA.
 > Keep both QK planes, source-scale bits, positive-zero probability

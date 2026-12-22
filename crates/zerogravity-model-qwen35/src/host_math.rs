@@ -924,11 +924,18 @@ impl MathematicalBackend for HostMath<'_, '_, '_> {
         self.legacy_precision(&[input])?;
         self.vector(weights)?;
         let engine = self.engine()?;
+        let direct = engine.native_ggml() && self.trace.is_none();
         let Some(LayerState::Delta { conv, .. }) = self.state_mut()?.layers.get_mut(domain.0)
         else {
             return Err(Error::State("invalid private convolution domain".into()));
         };
         let input = input.as_slice()?;
+        if direct && Arc::get_mut(conv).is_none() {
+            // Build both results before replacing the draft's shared history.
+            let ready = zerogravity_cpu::ops::gdn_conv_propose(input, weights.values, conv)?;
+            *conv = Arc::new(ready.history);
+            return Ok(HostValue::new(ready.raw));
+        }
         let mut output = vec![0.0; input.len()];
         engine.gdn_conv_region(
             name,

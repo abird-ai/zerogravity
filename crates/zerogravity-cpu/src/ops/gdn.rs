@@ -3,7 +3,7 @@ use super::source_f32;
 use crate::{
     Error, Result,
     accelerator::{
-        GdnCoefficients, GdnRecurrentCompleted, validate_gdn_recurrent_heads,
+        GdnCoefficients, GdnConvCompleted, GdnRecurrentCompleted, validate_gdn_recurrent_heads,
         validate_gdn_recurrent_row, validate_gdn_state_values,
     },
 };
@@ -20,6 +20,32 @@ pub fn gdn_conv_step(
     raw_output: &mut [f32],
 ) -> Result<()> {
     conv4_step(activation, weights, history, raw_output, sum4)
+}
+
+/// Compute a private, source-order four-tap step without copying the
+/// three-frame history first. Only the shifted history and raw row escape.
+pub fn gdn_conv_propose(
+    activation: &[f32],
+    weights: &[f32],
+    history: &[f32],
+) -> Result<GdnConvCompleted> {
+    validate_conv4(activation, weights, history, activation.len())?;
+    // The exact-size iterator lets unzip reserve both planes up front.
+    let (raw, next): (Vec<_>, Vec<_>) = activation
+        .iter()
+        .zip(history.as_chunks::<3>().0)
+        .zip(weights.as_chunks::<4>().0)
+        .map(|((&v, c), taps)| (sum4(products(c, v, taps)), [c[1], c[2], v]))
+        .unzip();
+    validate_conv4_output(&raw)?;
+    Ok(GdnConvCompleted {
+        raw,
+        history: next.into_flattened(),
+    })
+}
+
+fn products(c: &[f32; 3], x: f32, w: &[f32; 4]) -> [f32; 4] {
+    [c[0] * w[0], c[1] * w[1], c[2] * w[2], x * w[3]]
 }
 
 fn sum4(p: [f32; 4]) -> f32 {
@@ -94,18 +120,17 @@ pub fn ggml_f16_conv4_step(
     })
 }
 
-fn conv4_step(
+fn validate_conv4(
     activation: &[f32],
     weights: &[f32],
-    history: &mut [f32],
-    raw_output: &mut [f32],
-    sum: impl Fn([f32; 4]) -> f32,
+    history: &[f32],
+    output_len: usize,
 ) -> Result<()> {
     let channels = activation.len();
     if channels == 0
         || channels.checked_mul(3) != Some(history.len())
         || channels.checked_mul(4) != Some(weights.len())
-        || raw_output.len() != channels
+        || output_len != channels
         || !all_finite_f32(activation)
         || !all_finite_f32(weights)
         || !all_finite_f32(history)
@@ -114,15 +139,30 @@ fn conv4_step(
             "GDN causal convolution source geometry/nonfinite input".into(),
         ));
     }
+    Ok(())
+}
+
+fn conv4_step(
+    activation: &[f32],
+    weights: &[f32],
+    history: &mut [f32],
+    raw_output: &mut [f32],
+    sum: impl Fn([f32; 4]) -> f32,
+) -> Result<()> {
+    validate_conv4(activation, weights, history, raw_output.len())?;
     for (((&x, w), c), out) in activation
         .iter()
         .zip(weights.as_chunks::<4>().0)
         .zip(history.as_chunks_mut::<3>().0)
         .zip(raw_output.iter_mut())
     {
-        *out = sum([c[0] * w[0], c[1] * w[1], c[2] * w[2], x * w[3]]);
+        *out = sum(products(c, x, w));
         *c = [c[1], c[2], x];
     }
+    validate_conv4_output(raw_output)
+}
+
+fn validate_conv4_output(raw_output: &[f32]) -> Result<()> {
     if !all_finite_f32(raw_output) {
         return Err(Error::Malformed(
             "nonfinite GDN convolution source output".into(),
@@ -789,16 +829,20 @@ mod tests {
 
     #[test]
     fn gdn_conv_source_updates_three_frame_history_only_after_valid_inputs() {
-        let channels = 32usize;
-        let qkv = (0..channels)
+        let channels = 35usize;
+        let mut qkv = (0..channels)
             .map(|i| ((i * 13) as f32 - 199.0) / 117.0)
             .collect::<Vec<_>>();
-        let coefficients = (0..channels * 4)
+        let mut coefficients = (0..channels * 4)
             .map(|i| ((i * 37 % 71) as f32 - 35.0) / 509.0)
             .collect::<Vec<_>>();
         let mut history = (0..channels * 3)
             .map(|i| ((i * 19 % 83) as f32 - 41.0) / 239.0)
             .collect::<Vec<_>>();
+        // Signed zero in the tail must survive both the dot and the history shift.
+        qkv[channels - 1] = -0.;
+        coefficients[(channels - 1) * 4..].fill(1.);
+        history[(channels - 1) * 3..].fill(-0.);
         let original = history.clone();
         let mut raw = vec![0f32; channels];
         gdn_conv_step(&qkv, &coefficients, &mut history, &mut raw).unwrap();
@@ -812,6 +856,18 @@ mod tests {
                 &[old[1], old[2], qkv[channel]]
             );
         }
+        let ready = gdn_conv_propose(&qkv, &coefficients, &original).unwrap();
+        for (actual, expected) in [(&ready.raw, &raw), (&ready.history, &history)] {
+            assert!(
+                actual
+                    .iter()
+                    .map(|x| x.to_bits())
+                    .eq(expected.iter().map(|x| x.to_bits()))
+            );
+        }
+        assert!(gdn_conv_propose(&[f32::MAX], &[2.; 4], &[0.; 3]).is_err());
+        assert!(gdn_conv_propose(&qkv, &coefficients, &history[1..]).is_err());
+
         // Cross the three carried frames, then finish with a short tail.
         let mut tiled = history.clone();
         let frames = (0..9)

@@ -128,6 +128,13 @@ whole head first. Both check the output and completed matrix.
 Unique private banks still update in place. Provider callbacks,
 reference sessions and publication stay outside that scope.
 
+For shared [convolution history][cpu-conv-proposal], the
+untraced native GGML step reads the three prior samples per
+channel and produces the raw row and shifted history together.
+It replaces only the private draft's history, after checking
+the raw row. Unique histories still shift in place. Both paths
+use four rounded FP32 products and three left-to-right adds.
+
 [Exclusive Qwen3.5 appends][cpu-append] move the existing KV row
 lists into a private draft for immediate forward and transactional
 prefill. Until publication, errors or cancellation return the original
@@ -636,6 +643,7 @@ link measurements before raising a rating. Group specializations by operation.
 [cpu-siblings]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-sibling-gemv--21-dec
 [cpu-state-checks]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-recurrent-validation--21-dec
 [cpu-gdn-columns]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-gdn-columns--22-dec
+[cpu-conv-proposal]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-convolution-proposals--22-dec
 [cpu-private-gdn]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-private-recurrent-proposals--21-dec
 [cpu-decode-heads]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-decode-head-scheduling--21-dec
 [cpu-single-reader]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-single-reader-attention--21-dec
