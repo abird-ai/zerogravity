@@ -4,10 +4,10 @@ Updated: 23 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
-**Current priority: [private FP8 SDK concurrent fit](#dynamic-fp8-cpu).**
-FP8 and BF16 both retrieved the right code on all eight changed-answer
-pairs. Next, run a short request alongside the 1,005-ID input under
-2 GiB. So far they fit separately. No public FP8 route.
+**Current priority: [FP8 CPU product eligibility](#dynamic-fp8-cpu).**
+The private worker served 1,005- and 122-ID inputs together under
+2 GiB. Next, check what ordinary offline loading does with this
+checkpoint and identify the gaps for raw completion. No public FP8 route.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -68,8 +68,8 @@ for actual remaining work, not older “next” prose.
   Unsloth 2B Q8_0 passed at Standard. The historical 8K GDN gate is
   still open; the fresh corpus does not recover the failing input.
 - [Surogate FP8](#dynamic-fp8-cpu): independent Standard/4K/8K logits
-  and sampled state matched. Private SDK checks covered 1K, short
-  interleaved requests, cancellation, pressure, cold fit and raw text.
+  and sampled state matched. Private SDK checks covered mixed-length
+  requests, cancellation, pressure, cold fit and raw text.
 - **Parked:** independent tier eviction after H8g and the separate BF16
   campaign. [Measured gains and losses](CURRENT_BASELINE.md) do not
   establish general parity.
@@ -1033,6 +1033,13 @@ threads did not shrink the eight-stack regex inventory. Both refusals
 rolled back. At 2,112 MiB eight cores also passed interleaving,
 cancellation and release. These are host reservations, not RSS.
 
+[Mixed-length SDK requests](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#mixed-length-sdk-requests--23-dec):
+under 2 GiB on four cores, the 122-ID request finished after only
+134 of the 1,005 prompt IDs had committed. Both matched isolated
+streams. In a separate run the longer prefill was cancelled at 124
+commits. The short stream still matched, and both shutdowns restored
+the host baseline.
+
 [Raw continuations](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#raw-continuations--23-dec):
 four whitepaper and four Rust prefixes, 64 output tokens each.
 [Extending the input from 64 to 192 IDs](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-raw-context--23-dec)
@@ -1192,13 +1199,12 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Next: check [mixed-length FP8 SDK requests](#dynamic-fp8-cpu).
-> Under 2 GiB on four cores, run the 1,005-ID input alongside a
-> 122-ID peer on the same worker. Reuse the isolated workload controls.
-> Verify actual overlap and whether the short request finishes during
-> longer prefill. Compare both streams, usage and commits. Check
-> cancellation with a surviving peer and shutdown back to baseline.
-> Distinguish a process timeout from host refusal.
+> Next: assess [FP8 CPU product eligibility](#dynamic-fp8-cpu).
+> Trace the managed Surogate snapshot through ordinary offline CPU
+> run and serve preparation. Check the actual refusal and confirm no
+> conversion, fallback or publication. Compare the ordinary loader
+> with the private raw SDK adapter. Identify what can be reused and
+> what still blocks raw completion. Do not enable a route.
 >
 > Preserve raw Base semantics, ordered W8A8 and the original host
 > ledger. Keep explicit checkpoint rendering separate from native

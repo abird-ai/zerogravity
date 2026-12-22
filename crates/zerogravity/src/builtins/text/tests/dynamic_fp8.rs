@@ -617,6 +617,33 @@ fn private_fp8_raw_continuations() -> TestResult {
     fixture.close()
 }
 
+// Isolated SDK streams checked against ordered PyTorch on the rendered inputs.
+fn check_short_control(trace: &Observed) {
+    assert_eq!(
+        trace.ids,
+        [
+            760, 5839, 15808, 364, 21826, 1402, 12705, 27734, 369, 421, 279, 5893
+        ]
+    );
+    assert_eq!(
+        trace.text,
+        "The primary requirement for Shape-bounded compilation is that the shape"
+    );
+}
+
+fn check_long_control(trace: &Observed) {
+    assert_eq!(
+        trace.ids,
+        [
+            1206, 4072, 411, 1785, 24332, 11, 488, 1902, 60445, 279, 2972, 4312
+        ]
+    );
+    assert_eq!(
+        trace.text,
+        "To implement this system specification, you must prioritize the **Mod"
+    );
+}
+
 #[test]
 #[ignore = "managed Surogate FP8 and ZEROGRAVITY_FP8_WORKLOADS; run alone in release"]
 fn private_fp8_longer_prompt() -> TestResult {
@@ -625,6 +652,7 @@ fn private_fp8_longer_prompt() -> TestResult {
     let row = &inputs["requests"][4];
     let stream = submit(&fixture.runtime, row)?;
     let trace = Observed::default().finish(stream, 1005, 12, "length")?;
+    check_long_control(&trace);
     let counters = fixture.runtime.scheduler_snapshot()?.unwrap().counters;
     assert_eq!(
         (counters.model_tokens, counters.committed_roots),
@@ -653,22 +681,12 @@ fn private_fp8_overlap() -> TestResult {
     let start = Instant::now();
     let isolated = |row| Observed::default().finish(submit(runtime, row)?, 122, 12, "length");
     let reference = [isolated(rows[0])?, isolated(rows[1])?];
-    // Independent ordered PyTorch controls for these two rendered requests.
-    assert_eq!(
-        reference[0].ids,
-        [
-            760, 5839, 15808, 364, 21826, 1402, 12705, 27734, 369, 421, 279, 5893
-        ]
-    );
+    check_short_control(&reference[0]);
     assert_eq!(
         reference[1].ids,
         [
             760, 28928, 4374, 369, 421, 491, 34780, 3983, 321, 19024, 80403, 279
         ]
-    );
-    assert_eq!(
-        reference[0].text,
-        "The primary requirement for Shape-bounded compilation is that the shape"
     );
     assert_eq!(
         reference[1].text,
@@ -712,6 +730,80 @@ fn private_fp8_overlap() -> TestResult {
         }
     }
     fixture.close()
+}
+
+fn mixed_lengths(cancel_prefill: bool) -> TestResult {
+    const SHORT_COMMITS: u64 = 122 + 11;
+    let longer = workload("1024-128")?;
+    let shorter = workload("128-128")?;
+    let fixture = workload_fixture(2, 16)?;
+    let runtime = &fixture.runtime;
+    let start = Instant::now();
+    let mut long = submit(runtime, &longer["requests"][4])?;
+    let mut short = submit(runtime, &shorter["requests"][0])?;
+    let mut trace = Observed::default();
+    trace.token(short.next()?)?;
+    trace.token(short.next()?)?;
+
+    // Even the entire short stream cannot account for all the commits.
+    // The long row has advanced but cannot have reached its first readout.
+    let live = runtime.scheduler_snapshot()?.unwrap();
+    assert_eq!(live.counters.active, 2);
+    let roots = live.counters.committed_roots;
+    assert!(roots > SHORT_COMMITS && roots < 1005);
+    eprintln!(
+        "Both live after {:?}: {roots} roots, {} host bytes, cancel prefill={cancel_prefill}",
+        start.elapsed(),
+        live.host.unwrap().reserved_bytes
+    );
+    if cancel_prefill {
+        cancel(&mut *long)?;
+        let delivered = runtime
+            .scheduler_snapshot()?
+            .unwrap()
+            .counters
+            .output_tokens;
+        assert!((2..12).contains(&delivered));
+        eprintln!("Prefill cancelled with {delivered} short outputs");
+    }
+    check_short_control(&trace.finish(short, 122, 12, "length")?);
+    // The short count is now exact. Don't assume a particular round-robin offset.
+    let at_finish = runtime.scheduler_snapshot()?.unwrap().counters;
+    let prefilled = at_finish.committed_roots - SHORT_COMMITS;
+    assert!((1..1005).contains(&prefilled));
+    eprintln!(
+        "Short finished after {:?}: {prefilled} long prompt IDs committed",
+        start.elapsed()
+    );
+
+    let expected = if cancel_prefill {
+        drop(long);
+        SHORT_COMMITS + prefilled
+    } else {
+        check_long_control(&Observed::default().finish(long, 1005, 12, "length")?);
+        SHORT_COMMITS + 1016
+    };
+    let after = runtime.scheduler_snapshot()?.unwrap().counters;
+    assert_eq!(after.failed, 0);
+    assert_eq!(after.cancelled, u64::from(cancel_prefill));
+    assert_eq!(
+        (after.model_tokens, after.committed_roots),
+        (expected, expected)
+    );
+    eprintln!("Mixed: {expected} commits, {} cancelled", after.cancelled);
+    fixture.close()
+}
+
+#[test]
+#[ignore = "managed Surogate FP8 and ZEROGRAVITY_FP8_WORKLOADS; run alone in release"]
+fn private_fp8_mixed_lengths() -> TestResult {
+    mixed_lengths(false)
+}
+
+#[test]
+#[ignore = "managed Surogate FP8 and ZEROGRAVITY_FP8_WORKLOADS; run alone in release"]
+fn private_fp8_cancel_prefill() -> TestResult {
+    mixed_lengths(true)
 }
 
 fn check_constructor_refusal(host: &ServingHost) -> TestResult {

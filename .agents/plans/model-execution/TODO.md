@@ -93,9 +93,14 @@ recurrence and device holds remain in force.
 - [x] [Grounded Base completions](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#paired-record-retrieval--23-dec).
   FP8 and BF16 each passed all eight changed-answer pairs, distractor
   controls and name reversals. Only the first quoted field was scored.
-- [ ] **Mixed-length FP8 SDK fit.** Interleave the 1,005-ID and
-  122-ID inputs under 2 GiB on four cores. Check short-request
-  progress, isolated results, peer cancellation and host release.
+- [x] [Mixed-length FP8 SDK fit](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#mixed-length-sdk-requests--23-dec).
+  Under 2 GiB on four cores, the short request finished during 1K
+  prefill. Both streams matched isolated controls. Cancelling prefill
+  preserved the short result. Both runs restored the host baseline.
+- [ ] **FP8 CPU product eligibility.** Check ordinary offline run and
+  serve preparation on the managed snapshot. Identify the first
+  refusal and remaining raw-completion requirements without opening
+  a public route.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,

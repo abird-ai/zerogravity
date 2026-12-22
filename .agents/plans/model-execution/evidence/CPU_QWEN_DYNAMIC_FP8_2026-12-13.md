@@ -618,7 +618,8 @@ after two outputs per request, **not** a peak.
   bytes loaded. The 1,005-ID input returned the same 12 output IDs
   and bytes as the earlier 4 GiB control. 1,016 commits; stream,
   terminal text and full decode agreed. Shutdown restored 15,991,063
-  bytes. No claim that the 1K request ran alongside a second request.
+  bytes. See [mixed-length requests](#mixed-length-sdk-requests--23-dec)
+  for the separate run with a short peer.
 - Reproduce with the [workload recipe](#private-sdk-workloads--23-dec).
   Set CPU affinity before process startup, `RAYON_NUM_THREADS` as above,
   and run each ignored test alone. `private_fp8_constructor_refusal`
@@ -630,6 +631,45 @@ after two outputs per request, **not** a peak.
 The 4 GiB pressure and completion cases also passed on eight cores.
 All 13 isolated `scripts/check.sh` phases passed, CPU on a warm
 retry after the 165 s cap. Managed tests ran separately.
+
+## Mixed-length SDK requests — 23 Dec
+
+**One 2 GiB CPU worker served both requests.** The 122-ID request
+finished while the worker was still reading the 1,005-ID prompt.
+Cancelling that prefill in a separate run left the short result intact.
+
+- L5, managed Surogate. Reuse the [SDK workloads and isolated
+  controls](#private-sdk-workloads--23-dec): request 5 from
+  `1024-128.json`, then request 1 from `128-128.json`, raw rendered
+  prompts, 12 outputs each. Release tests in
+  `crates/zerogravity/src/builtins/text/tests/dynamic_fp8.rs`.
+  Run each alone on CPUs 6/8/10/12 with `RAYON_NUM_THREADS=4`,
+  `ZEROGRAVITY_FP8_HOST_MIB=2048`, two active slots, no pressure lease.
+- Both runs sampled two active requests after the second short output:
+  247 combined commits, 1,953,484,718 host bytes reserved vs
+  1,871,545,768 loaded. The total exceeds the short request's entire
+  133 commits but is below the longer prompt length. This proves
+  overlap during prefill, not simultaneous drafts. These samples are
+  not peak usage or RSS.
+- `private_fp8_mixed_lengths`: at short completion, subtracting its
+  122 prompt and 11 feedback IDs left **134** committed long prompt
+  IDs. Both streams matched their isolated controls on all IDs, text,
+  usage and length stops. **1,149** model tokens and commits
+  (133 + 1,016). The test finished in 156.39 s under the 165 s cap.
+- `private_fp8_cancel_prefill`: terminal 499 on the longer request
+  with two short outputs observed. The short stream completed unchanged.
+  **257** model tokens and commits (124 before cancellation on the
+  longer request + 133 on the shorter one).
+  No worker failures. Tests check progress and accounting, not an
+  exact scheduling offset.
+- Both shutdowns released the model and restored 15,991,063 reserved
+  bytes. Rechecked the isolated 1,005-ID stream before the test change
+  and the short pair including cancellation afterward. Reused the
+  earlier ordered PyTorch comparisons. No production or routing change.
+
+All 13 `scripts/check.sh` phases passed under private-network isolation.
+The CPU phase hit the 165 s cap and passed on a warm retry. The
+managed tests above ran separately. No physical GPU run.
 
 ## Overlapping 8K drafts — 22 Dec
 
