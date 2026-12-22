@@ -153,6 +153,27 @@ fn shutdown_waits_for_unlocked_loader_and_its_raced_returned_router_retirement()
 }
 
 #[test]
+fn cancellation_after_worker_start_retires_the_unpublished_router() {
+    let runtime = Runtime::builder().build().unwrap();
+    let cancelled = AtomicBool::new(false);
+    let (router, host) = Router::transport_test();
+    let failure = runtime
+        .configure_text_cancellable(&cancelled, || {
+            cancelled.store(true, Ordering::Release);
+            Ok(router)
+        })
+        .unwrap_err();
+    assert_eq!((failure.status, failure.code), (499, "cancelled"));
+    assert!(runtime.scheduler_snapshot().unwrap().is_none());
+    assert_eq!(host.snapshot().unwrap().1, 0);
+
+    let (retry, host) = Router::transport_test();
+    runtime.configure_text(|| Ok(retry)).unwrap();
+    runtime.shutdown().unwrap();
+    assert_eq!(host.snapshot().unwrap().1, 0);
+}
+
+#[test]
 fn rejected_configuration_joins_unlocked_and_retains_any_worker_failure() {
     for fail in [false, true] {
         let runtime = Runtime::builder()

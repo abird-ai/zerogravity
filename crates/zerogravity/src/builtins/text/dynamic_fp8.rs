@@ -1,12 +1,21 @@
-//! Private CPU preparation from one independently approved Base snapshot.
-//! No source discovery, catalog registration or request scheduling.
+//! Private raw Base completion on the existing sequential CPU worker.
+//! No catalog discovery, automatic selection or fallback.
 use super::arc_owner_bytes;
 use crate::{
-    cache::{FileRole, ManifestEntry, SnapshotLease},
+    Runtime,
+    cache::{CacheOptions, CacheStore, FileRole, ManifestEntry, SnapshotLease},
+    runtime::TextConfig,
     tokenize::QwenTokenizer,
     tokenize_admission::{self, Retained},
 };
-use std::sync::Arc;
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
+};
 use yoke::{Yoke, Yokeable};
 use zerogravity_artifacts::SourceWeights;
 use zerogravity_core::{
@@ -15,12 +24,19 @@ use zerogravity_core::{
     resource_arbiter::{AllocationClass, GlobalResourceLease},
 };
 use zerogravity_engine::{
-    model_instance::{PreparedModel, TextTokenizer},
-    router::{ServiceError, pending::ServingHost, validate_alias},
+    model_instance::{PreparedModel, TextTokenizer, execution::*},
+    router::{
+        Router, ServiceError,
+        pending::ServingHost,
+        validate_alias, validate_config,
+        worker::{Active, SchedulerSnapshot},
+    },
 };
 use zerogravity_model_qwen35::reference::{
-    layer::LayerMath, source::CpuSource, state::StateBridge,
+    DynamicFp8Session, layer::LayerMath, source::CpuSource, state::StateBridge,
 };
+
+type Service<T> = std::result::Result<T, ServiceError>;
 
 struct Tokens {
     native: QwenTokenizer,
@@ -89,7 +105,7 @@ impl PreparedModel for Model {
     fn vocabulary_size(&self) -> u64 {
         self.cpu().binding().config().geometry().vocab_size
     }
-    fn validate_chat(&self) -> std::result::Result<(), ServiceError> {
+    fn validate_chat(&self) -> Service<()> {
         Err(ServiceError::new(
             400,
             "raw_only",
@@ -127,15 +143,15 @@ fn assets(entries: &[ManifestEntry]) -> Result<[&ManifestEntry; 3]> {
 
 /// The approved manifest binds paths, roles, extents and component digests.
 /// Read only from the original lease; no cache refs or paths are reopened.
-#[cfg_attr(not(test), expect(dead_code, reason = "no public FP8 route"))]
-pub(crate) fn prepare(
+pub(super) fn prepare(
     host: &ServingHost,
     alias: &str,
     lease: &SnapshotLease,
     approved_snapshot: &str,
     context: usize,
-) -> std::result::Result<Arc<Model>, ServiceError> {
-    validate_alias(alias)?;
+    cancelled: &AtomicBool,
+) -> Service<Arc<Model>> {
+    check_cancelled(cancelled)?;
     if lease.manifest_sha256() != approved_snapshot {
         return Err(Error::Malformed("Qwen FP8 snapshot identity mismatch".into()).into());
     }
@@ -156,10 +172,12 @@ pub(crate) fn prepare(
             tokenize_admission::approve_arbiter(&admission, "bootstrap")?.for_source(&bytes)?;
         let retained = boot.retain_arbiter(&admission, "tokenizer")?;
         let _constructor = boot.constructor_of_arbiter(&admission, "constructor", &bytes)?;
+        check_cancelled(cancelled)?;
         let native = QwenTokenizer::from_approved_bytes(&bytes)?;
         boot.verify(&native)?;
         (retained, native)
     };
+    check_cancelled(cancelled)?;
     let max_token_bytes = native.max_token_bytes()?;
     let charge = host.admit(
         alias,
@@ -168,6 +186,7 @@ pub(crate) fn prepare(
         arc_owner_bytes::<Model>()? + size_of::<SourceWeights>() as u64,
     )?;
     let weights = lease.single_safetensors(file.path(), 2 << 30, &admission)?;
+    check_cancelled(cancelled)?;
     let bound = Yoke::<Bound<'static>, _>::try_attach_to_cart(Box::new(weights), |w| {
         CpuSource::bind_dynamic_fp8(w, &cfg, config.digest(), file.digest()).map(Bound)
     })?;
@@ -194,6 +213,149 @@ pub(crate) fn prepare(
         max_token_bytes,
         _charge: charge,
     }))
+}
+
+fn check_cancelled(cancelled: &AtomicBool) -> Service<()> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err(ServiceError::new(
+            499,
+            "cancelled",
+            "CPU preparation cancelled",
+        ));
+    }
+    Ok(())
+}
+
+fn execution_error(error: Error, cancelled: &AtomicBool) -> ServiceError {
+    if cancelled.load(Ordering::Acquire) {
+        ServiceError::from_core(499, "cancelled", error)
+    } else {
+        ServiceError::inference(error)
+    }
+}
+
+struct Fp8;
+impl Executor for Fp8 {
+    type Model = Arc<Model>;
+    type State = DynamicFp8Session;
+    type Lease = ();
+    type Ready = std::convert::Infallible;
+    fn open(
+        model: &Self::Model,
+        _: &str,
+        _: &Arc<AtomicBool>,
+        _: &ServingHost,
+    ) -> Service<(Self::State, ())> {
+        Ok((
+            DynamicFp8Session::new(model.cpu(), 1, model.tokens.eos())?,
+            (),
+        ))
+    }
+    fn prefill(_: &Self::Model) -> Prefill {
+        Prefill::Chunks(1)
+    }
+    fn group(_: &Self::Model) -> usize {
+        0
+    }
+    fn frontier(s: &Self::State) -> usize {
+        s.binding().frontier() as usize
+    }
+    fn selected(s: &mut Self::State) -> Service<u32> {
+        s.selected()
+            .ok_or_else(|| ServiceError::new(500, "missing_feedback", "no committed readout"))
+    }
+    fn has_feedback(s: &Self::State) -> bool {
+        s.selected().is_some()
+    }
+    fn single(row: &mut Active<Self>) -> Service<SingleCompleted> {
+        row.state
+            .advance(row.model.cpu(), &row.prompt, &row.cancelled)
+            .map_err(|e| execution_error(e, &row.cancelled))?;
+        let readout = Self::has_feedback(&row.state);
+        Ok(SingleCompleted {
+            completion: Completion {
+                model_tokens: 1,
+                committed_roots: 1,
+                state_only: !readout,
+                ..Default::default()
+            },
+            published: Ok(Published {
+                consumed: 1,
+                readout,
+                observed_at: Instant::now(),
+                observation: None,
+            }),
+        })
+    }
+    fn diagnostics(
+        _: &BTreeMap<String, Self::Model>,
+        snapshot: &SchedulerSnapshot,
+    ) -> Service<serde_json::Value> {
+        Ok(serde_json::json!({"host":snapshot.host}))
+    }
+}
+
+/// The runtime holds its load slot through verification, startup and any
+/// unpublished worker retirement. The snapshot must be approved by the caller.
+#[cfg_attr(not(test), expect(dead_code, reason = "no public FP8 route"))]
+pub(crate) fn load(
+    runtime: &Runtime,
+    alias: &str,
+    cache: CacheOptions,
+    approved_snapshot: &str,
+    config: TextConfig,
+    cancelled: &AtomicBool,
+) -> Service<()> {
+    runtime.engine.configure_text_cancellable(cancelled, || {
+        config.validate_limits(runtime.engine.limits())?;
+        validate_alias(alias)?;
+        validate_config(
+            1,
+            config.workers,
+            config.active_per_worker,
+            config.max_context,
+            config.max_output,
+            config.max_pending,
+        )?;
+        if config.workers != 1 {
+            return Err(ServiceError::new(
+                400,
+                "invalid_config",
+                "FP8 requires one sequential worker",
+            ));
+        }
+        let host = ServingHost::new(config.host_mib)?;
+        let model = {
+            let store = CacheStore::open_existing(cache)?;
+            let lease = store
+                .open_snapshot_cancellable(approved_snapshot, cancelled)
+                .map_err(|e| execution_error(e, cancelled))?;
+            crate::cpu::runtime::admit_global_rayon(
+                &host.transfer_admission(alias, "global-rayon")?,
+            )?;
+            prepare(
+                &host,
+                alias,
+                &lease,
+                approved_snapshot,
+                config.max_context,
+                cancelled,
+            )?
+        };
+        check_cancelled(cancelled)?;
+        Router::with_executor::<Fp8>(
+            BTreeMap::from([(alias.to_owned(), model)]),
+            host,
+            WorkerConfig {
+                workers: config.workers,
+                active: config.active_per_worker,
+                context: config.max_context,
+                output: config.max_output,
+                max_pending: config.max_pending,
+                policy: WorkPolicy::Sequential,
+            },
+        )
+    })
 }
 
 #[cfg(test)]

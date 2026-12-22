@@ -722,8 +722,8 @@ target/debug/zerogravity --offline serve --model "fp8=$fp8" \
   CPU W8A8. Keep GGUF and original-source checks intact.
 - **Preparation.** [Private CPU preparation](#verified-cpu-preparation--23-dec)
   consumes an already approved single-file snapshot. Neither run nor
-  serve selects it. Snapshot approval, worker startup and limits are
-  still supplied by the test.
+  serve selects it. The [private SDK loader](#private-worker-startup--23-dec)
+  now starts the worker. Tests supply the approved digest and limits.
 - **Execution.** Direct `CpuPlanned` and declared CPU loads both use
   GGUF sessions. The private `Executor` now uses the
   [Qwen session](#model-owned-session--23-dec) on the existing
@@ -817,6 +817,49 @@ cap and passed on a warm retry with unchanged source. The six
 managed SDK cases ran separately. Workload generation used the
 installed Python 3.12 with the existing reference packages because
 the venv interpreter symlink was stale.
+
+## Private worker startup — 23 Dec
+
+[Linux SDK loader](../../../../crates/zerogravity/src/builtins/text/dynamic_fp8.rs):
+caller alias, cache, approved snapshot digest, `TextConfig` and
+cancellation flag. Validate runtime and worker limits before source
+IO. Open the snapshot cancellably. Admit global Rayon, tokenizer,
+weights and scheduler against the same host ledger. One sequential
+worker uses the existing Qwen session. Only tests call this loader.
+
+- [Runtime](../../../../crates/zerogravity-engine/src/runtime.rs)
+  checks cancellation before loading and under the lifecycle lock
+  before publishing the router. Rejected workers retire outside
+  the lock before the load slot reopens. Cancellation is cooperative:
+  individual tokenizer construction, weight copy and binding calls
+  need not stop mid-operation.
+- [Managed tests](../../../../crates/zerogravity/src/builtins/text/tests/dynamic_fp8.rs):
+  L5 CPU, isolated release processes, 165 s each. Four cores unless
+  noted. Same Surogate snapshot and prior ordered output controls.
+- `private_fp8_startup`, 2 GiB: pre-cancellation (499) and excess
+  active slots left the cold ledger unchanged. Context 9,217 failed
+  after binding. No scheduler published. Retry on the same runtime
+  registered only `raw-base` with 64 context, six output and one
+  pending. Duplicate startup refused. The rendered prompt returned
+  `Paris\n`, IDs 57590, 248046, 198, stop. After both late refusal and
+  shutdown: 15,991,066 bytes reserved, zero serving bytes.
+- Source refusal, both [raw completions](#private-sdk-completion--22-dec),
+  [peer pressure and retry](#sdk-host-pressure--23-dec), and eight-core
+  2 GiB constructor refusal passed. Under 2 GiB on four cores the two
+  122-ID streams matched isolated results, including the survivor
+  after cancellation. The [mixed pair](#mixed-length-sdk-requests--23-dec)
+  matched at 1,149 commits. Separate cancellation at 124 long prompt
+  IDs preserved the short stream. All three runs returned to
+  15,991,063 reserved bytes.
+- Rebuilt and traced [offline run and serve](#cpu-product-eligibility--23-dec):
+  exit 2, empty stdout, only manifests opened in the model cache,
+  no bind, listen or connect. No FP8 HTTP or device claim.
+
+All 13 isolated `scripts/check.sh` phases passed. CPU and native
+protocol hit the 165 s cap and passed on warm retries. The engine
+lifecycle test cancelled an already started, model-free worker before
+publication and verified release and retry. The eight managed SDK
+cases ran separately.
 
 ## Overlapping 8K drafts — 22 Dec
 

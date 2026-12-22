@@ -4,10 +4,10 @@ Updated: 23 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
-**Current priority: [private FP8 CPU worker startup](#dynamic-fp8-cpu).**
-The private worker uses reusable Qwen session and source preparation
-code. Next, integrate them in a private SDK loader with cancellable
-startup. Keep ordinary run and serve closed to this checkpoint.
+**Current priority: [private FP8 CPU serving checks](#dynamic-fp8-cpu).**
+The private SDK now starts the sequential worker from a caller-approved
+snapshot. Next, check raw completions on isolated loopback without
+changing ordinary run or serve selection.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -1001,12 +1001,12 @@ gave 1.37% higher perplexity than the original BF16 control. Not a
 quality gate.
 
 [Private SDK completion](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-sdk-completion--22-dec):
-`private_fp8_completion` uses the real SDK worker with test-only
-registration. Pass the checkpoint-rendered prompt verbatim; native
+`private_fp8_completion` uses the private SDK loader and real worker.
+Pass the checkpoint-rendered prompt verbatim; native
 chat is not interchangeable. A generated chat delimiter counts but
 decodes to no bytes. Model-config EOS is neither counted nor fed back.
 Host refusal, active cancellation, retry, shutdown and release passed.
-This does not register a loader.
+No public FP8 registration.
 
 [SDK workloads](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-sdk-workloads--23-dec):
 one 1,005-ID input and two 122-ID inputs each matched ordered PyTorch
@@ -1058,7 +1058,15 @@ Linux `builtins::text::dynamic_fp8::prepare` takes a held lease and
 an independent approved manifest digest. Only the exact role-bound
 weight, config and tokenizer files qualify. The tokenizer checks
 the Base stop against the bound text config. Early and late failure
-restored reservations. The executor and worker setup remain in tests.
+restored reservations.
+
+[Private worker startup](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-worker-startup--23-dec):
+`builtins::text::dynamic_fp8::load` takes the caller's alias, cache,
+approved digest, `TextConfig` and cancellation flag. One sequential
+worker, no public selector. Pre-cancellation, excess active slots and
+a 9,217-position request left the runtime unconfigured. Same-runtime
+retry returned `Paris\n`. Pressure, overlapping feedback, mixed-length
+requests and shutdown passed. Only tests call this entry point.
 
 [Raw continuations](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#raw-continuations--23-dec):
 four whitepaper and four Rust prefixes, 64 output tokens each.
@@ -1219,15 +1227,14 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Next: compose [private FP8 CPU startup](#dynamic-fp8-cpu) in
-> the SDK. Take the approved snapshot and limits from the caller.
-> Open it cancellably and use the verified preparation and model
-> session on the existing sequential worker. Keep the original
-> host ledger, check limits and cancellation before publication,
-> and leave no partial route on failure. Keep fixture digests,
-> schedules and comparisons in tests. Exercise startup refusal and
-> retry, raw completion, peer isolation and shutdown. Ordinary run
-> and serve must still refuse the managed snapshot.
+> Next: check [private FP8 CPU serving](#dynamic-fp8-cpu) on
+> isolated loopback. Use the private loader and the same runtime's
+> SDK server in test support. Reuse existing serving fixtures.
+> Compare streaming and non-streaming raw completions, text, usage
+> and stop behavior with the SDK controls. Check chat refusal,
+> disconnect isolation, shutdown and host release. Do not register
+> a new public route. Ordinary run and serve must still refuse
+> the managed snapshot.
 >
 > Preserve raw Base semantics, ordered W8A8 and the original host
 > ledger. Keep explicit checkpoint rendering separate from native

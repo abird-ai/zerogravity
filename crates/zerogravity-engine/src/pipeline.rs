@@ -173,6 +173,7 @@ impl Runtime {
         }
         crate::router::validate_aliases(models.iter().map(|m| m.id.as_str()))?;
         self.configure_text_with(
+            None,
             || load(&models),
             |router| {
                 if router.model_ids().count() != models.len()

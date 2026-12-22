@@ -1,124 +1,35 @@
 //! Private SDK qualification only. No catalog entry, chat fallback or second publisher.
 use crate::{
     Runtime,
-    builtins::text::dynamic_fp8::{self, Model},
+    builtins::text::dynamic_fp8,
     cache::{CacheOptions, CacheStore},
     run::{ResponseEvent, TaskTarget, TextControls, TextTask},
+    runtime::TextConfig,
 };
-use std::{
-    collections::BTreeMap,
-    sync::{
-        Arc, Weak,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Instant,
-};
+use std::sync::{Arc, Weak, atomic::AtomicBool};
+use std::time::Instant;
 use zerogravity_core::{
     Error,
     resource_arbiter::{AllocationClass, GlobalResourceLease},
 };
 use zerogravity_engine::{
-    model_instance::{PreparedModel, execution::*},
+    model_instance::PreparedModel,
     output::OutputStream,
-    router::{
-        Router, ServiceError,
-        pending::ServingHost,
-        worker::{Active, SchedulerSnapshot},
-    },
+    router::{ServiceError, pending::ServingHost},
     scheduler::SchedulerLimits,
 };
-use zerogravity_model_qwen35::reference::{
-    DynamicFp8Session, layer::LayerMath, state::StateBridge,
-};
+use zerogravity_model_qwen35::source::safetensors::QwenTextConfig;
 
-type Service<T> = std::result::Result<T, ServiceError>;
 type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 const ALIAS: &str = "private-fp8";
 const CONTEXT: usize = 2048;
-
-struct Fp8;
-impl Executor for Fp8 {
-    type Model = Arc<Model>;
-    type State = DynamicFp8Session;
-    type Lease = ();
-    type Ready = std::convert::Infallible;
-    fn open(
-        model: &Self::Model,
-        _: &str,
-        _: &Arc<AtomicBool>,
-        _: &ServingHost,
-    ) -> Service<(Self::State, ())> {
-        Ok((
-            DynamicFp8Session::new(model.cpu(), 1, model.tokenizer().eos())?,
-            (),
-        ))
-    }
-    fn prefill(_: &Self::Model) -> Prefill {
-        Prefill::Chunks(1)
-    }
-    fn group(_: &Self::Model) -> usize {
-        0
-    }
-    fn frontier(s: &Self::State) -> usize {
-        s.binding().frontier() as usize
-    }
-    fn selected(s: &mut Self::State) -> Service<u32> {
-        s.selected()
-            .ok_or_else(|| ServiceError::new(500, "missing_feedback", "no committed readout"))
-    }
-    fn has_feedback(s: &Self::State) -> bool {
-        s.selected().is_some()
-    }
-    fn single(row: &mut Active<Self>) -> Service<SingleCompleted> {
-        row.state
-            .advance(row.model.cpu(), &row.prompt, &row.cancelled)
-            .map_err(|e| {
-                if row.cancelled.load(Ordering::Acquire) {
-                    ServiceError::from_core(499, "cancelled", e)
-                } else {
-                    ServiceError::inference(e)
-                }
-            })?;
-        let readout = Self::has_feedback(&row.state);
-        Ok(SingleCompleted {
-            completion: Completion {
-                model_tokens: 1,
-                committed_roots: 1,
-                state_only: !readout,
-                ..Default::default()
-            },
-            published: Ok(Published {
-                consumed: 1,
-                readout,
-                observed_at: Instant::now(),
-                observation: None,
-            }),
-        })
-    }
-    fn diagnostics(
-        _: &BTreeMap<String, Self::Model>,
-        snapshot: &SchedulerSnapshot,
-    ) -> Service<serde_json::Value> {
-        Ok(serde_json::json!({"host":snapshot.host}))
-    }
-}
 
 const SNAPSHOT: &str = "aa341154689615b4c9b122dac192a255f6622c0186790e8bd875777742a248d6";
 const CONFIG: &str = "945bd6d8180dc40f42d12de3a052e8e6db8cc4ee52a8913c06dffa162e51d5d0";
 const FILE: &str = "4a9184fa288658548de47389cb049c2655d61647c7efe392d420bbb7e6f17a29";
 
-fn prepare(host: &ServingHost) -> TestResult<Arc<Model>> {
-    let store = CacheStore::open_existing(CacheOptions::new(None, 96 << 30))?;
-    let lease = store.open_snapshot(SNAPSHOT)?;
-    let model = dynamic_fp8::prepare(host, ALIAS, &lease, SNAPSHOT, CONTEXT)
-        .map_err(ServiceError::into_core)?;
-    let binding = model.cpu().binding();
-    assert_eq!(binding.config_sha256(), CONFIG);
-    assert_eq!(binding.source_bundle_sha256(), FILE);
-    assert_eq!(model.max_context(), CONTEXT);
-    assert_eq!(model.tokenizer().eos(), 248044);
-    assert!(!model.tokenizer().is_stop(248046));
-    Ok(model)
+fn cache() -> CacheOptions {
+    CacheOptions::new(None, 96 << 30)
 }
 
 #[test]
@@ -126,11 +37,12 @@ fn prepare(host: &ServingHost) -> TestResult<Arc<Model>> {
 fn private_fp8_source_refusal() -> TestResult {
     let host = bootstrap(4096)?;
     let baseline = host.budget_snapshot().unwrap().totals();
-    let store = CacheStore::open_existing(CacheOptions::new(None, 96 << 30))?;
+    let store = CacheStore::open_existing(cache())?;
     let lease = store.open_snapshot(SNAPSHOT)?;
     // A component digest is not authority for its enclosing snapshot.
+    let running = AtomicBool::new(false);
     let refused = |approved, context| {
-        dynamic_fp8::prepare(&host, ALIAS, &lease, approved, context)
+        dynamic_fp8::prepare(&host, ALIAS, &lease, approved, context, &running)
             .err()
             .expect("preparation must fail")
             .into_core()
@@ -140,13 +52,20 @@ fn private_fp8_source_refusal() -> TestResult {
     // Fail after constructing the tokenizer and binding the weight views.
     assert!(matches!(refused(SNAPSHOT, 0), Error::Limit(_)));
     assert_eq!(host.budget_snapshot().unwrap().totals(), baseline);
+    let model = dynamic_fp8::prepare(&host, ALIAS, &lease, SNAPSHOT, CONTEXT, &running)?;
+    drop(lease);
+    let binding = model.cpu().binding();
+    assert_eq!(binding.config_sha256(), CONFIG);
+    assert_eq!(binding.source_bundle_sha256(), FILE);
+    drop(model);
+    assert_eq!(host.budget_snapshot().unwrap().totals(), baseline);
     Ok(())
 }
 
 struct Fixture {
     runtime: Runtime,
     host: ServingHost,
-    owner: Weak<Model>,
+    owner: Weak<dyn PreparedModel>,
     baseline: u64,
 }
 
@@ -166,21 +85,29 @@ fn load(host: ServingHost, active: usize, output: usize) -> TestResult<Fixture> 
             ..Default::default()
         })
         .build()?;
-    let model = prepare(&host)?;
-    let owner = Arc::downgrade(&model);
-    runtime.engine.configure_text(|| {
-        Router::with_executor::<Fp8>(
-            BTreeMap::from([(ALIAS.into(), model)]),
-            host.clone(),
-            WorkerConfig {
-                workers: 1,
-                active,
-                context: CONTEXT,
-                output,
-                max_pending: Some(2),
-                policy: WorkPolicy::Sequential,
-            },
-        )
+    let config = TextConfig {
+        workers: 1,
+        active_per_worker: active,
+        max_context: CONTEXT,
+        max_output: output,
+        host_mib: (host.budget_snapshot().unwrap().limit_bytes >> 20) as usize,
+        max_pending: Some(2),
+    };
+    dynamic_fp8::load(
+        &runtime,
+        ALIAS,
+        cache(),
+        SNAPSHOT,
+        config,
+        &AtomicBool::new(false),
+    )
+    .map_err(ServiceError::into_core)?;
+    let owner = runtime.engine.with_text_router(|router| {
+        let model = router.model(ALIAS).unwrap();
+        assert_eq!(model.prepared().max_context(), CONTEXT);
+        assert_eq!(model.prepared().tokenizer().eos(), 248044);
+        assert!(!model.prepared().tokenizer().is_stop(248046));
+        Ok(Arc::downgrade(model.prepared()))
     })?;
     Ok(Fixture {
         runtime,
@@ -277,6 +204,76 @@ fn cancel(interrupted: &mut dyn OutputStream) -> TestResult {
         }
     }
     assert!(interrupted.next()?.is_none());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires managed Surogate 0.8B FP8; run alone in release"]
+fn private_fp8_startup() -> TestResult {
+    let runtime = Runtime::builder().build()?;
+    let config = TextConfig {
+        max_context: 64,
+        max_output: 6,
+        host_mib: 2048,
+        max_pending: Some(1),
+        ..Default::default()
+    };
+    let alias = "raw-base";
+    let host = ServingHost::new(config.host_mib)?;
+    let totals = || host.budget_snapshot().unwrap().totals();
+    let cold = totals();
+    let start = |config, cancel| {
+        dynamic_fp8::load(
+            &runtime,
+            alias,
+            cache(),
+            SNAPSHOT,
+            config,
+            &AtomicBool::new(cancel),
+        )
+    };
+    let cancelled = start(config, true).unwrap_err();
+    assert_eq!((cancelled.status, cancelled.code), (499, "cancelled"));
+    let excessive = TextConfig {
+        active_per_worker: 2,
+        ..config
+    };
+    assert_eq!(start(excessive, false).unwrap_err().code, "invalid_config");
+    assert!(runtime.scheduler_snapshot()?.is_none());
+    assert_eq!(totals(), cold);
+
+    // Within the engine limit, but beyond the FP8 state envelope. Retire
+    // the prepared source before a real retry on the same runtime.
+    let too_long = TextConfig {
+        max_context: 9217,
+        ..config
+    };
+    let error = start(too_long, false).unwrap_err();
+    assert!(matches!(error.into_core(), Error::Limit(_)));
+    assert!(runtime.scheduler_snapshot()?.is_none());
+    let warm = totals();
+    start(config, false)?;
+    assert_eq!(start(config, false).unwrap_err().code, "runtime_configured");
+    runtime.engine.with_text_router(|router| {
+        assert_eq!(router.model_ids().collect::<Vec<_>>(), [alias]);
+        assert_eq!((router.max_context(), router.max_output()), (64, 6));
+        assert_eq!(router.queue_snapshot().limit, Some(1));
+        Ok(())
+    })?;
+    let task = TextTask {
+        target: TaskTarget::Model(alias),
+        input: PARIS,
+        controls: TextControls {
+            observe_tokens: true,
+            ..TextControls::new(6.try_into()?)
+        },
+    };
+    let response = Observed::default().finish(runtime.submit_task(task)?, 19, 3, "stop")?;
+    assert_eq!(response.text, "Paris\n");
+    assert_eq!(response.ids, [57590, 248046, 198]);
+    runtime.shutdown()?;
+    assert_eq!(totals(), warm);
+    eprintln!("Startup cold {cold:?}, after refusal and shutdown {warm:?}");
     Ok(())
 }
 
@@ -549,9 +546,12 @@ fn private_fp8_overlap() -> TestResult {
     let runtime = &fixture.runtime;
     let loaded = fixture.host.budget_snapshot().unwrap().reserved_bytes;
     let payload = {
-        let model = fixture.owner.upgrade().unwrap();
-        let math = LayerMath::dynamic_fp8_diagnostic(model.cpu())?;
-        StateBridge::new(&math).diagnostic_state_bytes(123)?
+        // Price both live roots independently from the verified text geometry.
+        let manifest = CacheStore::open_existing(cache())?.open_snapshot(SNAPSHOT)?;
+        let cfg = manifest.read_verified("config.json", 1 << 20)?;
+        QwenTextConfig::from_json(&cfg)?
+            .numerical_state_bytes(123)?
+            .total()?
     };
     let start = Instant::now();
     let isolated = |row| Observed::default().finish(submit(runtime, row)?, 122, 12, "length");

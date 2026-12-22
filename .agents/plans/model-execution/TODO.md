@@ -110,10 +110,12 @@ recurrence and device holds remain in force.
   Exact manifest, paths and roles, admitted weight and tokenizer
   lifetimes, Base stop and raw-only completion verified. Refusal and
   release passed. Public selection unchanged.
-- [ ] **Private FP8 CPU worker startup.** Compose the verified source
-  and session under caller limits on the existing SDK worker. Check
-  cancellation and rollback before registration, retry and shutdown.
-  Keep public selection closed.
+- [x] [Private FP8 CPU worker startup](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-worker-startup--23-dec).
+  Caller limits, cancellation, unpublished failure, same-runtime
+  retry and host release checked. Public selection unchanged.
+- [ ] **Private FP8 CPU serving.** Check raw streaming and complete
+  responses on SDK loopback, chat refusal, peer disconnect and
+  release against the same controls. No public route changes.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,

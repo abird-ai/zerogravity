@@ -256,7 +256,17 @@ impl Runtime {
         &self,
         load: impl FnOnce() -> std::result::Result<Router, ServiceError>,
     ) -> std::result::Result<(), ServiceError> {
-        self.configure_text_with(load, |_| Ok(()))
+        self.configure_text_with(None, load, |_| Ok(()))
+    }
+
+    /// Check before loading and under the lifecycle lock at publication.
+    /// A cancelled, already started router retires before the slot is reusable.
+    pub fn configure_text_cancellable(
+        &self,
+        cancelled: &AtomicBool,
+        load: impl FnOnce() -> std::result::Result<Router, ServiceError>,
+    ) -> std::result::Result<(), ServiceError> {
+        self.configure_text_with(Some(cancelled), load, |_| Ok(()))
     }
 
     /// Prepare another bounded cold owner against the unpublished router.
@@ -264,9 +274,11 @@ impl Runtime {
     /// Finalization must not expose the private router or run request work.
     pub(crate) fn configure_text_with<T>(
         &self,
+        cancelled: Option<&AtomicBool>,
         load: impl FnOnce() -> std::result::Result<Router, ServiceError>,
         finalize: impl FnOnce(&Router) -> std::result::Result<T, ServiceError>,
     ) -> std::result::Result<T, ServiceError> {
+        let interrupted = || cancelled.is_some_and(|flag| flag.load(Ordering::Acquire));
         {
             let mut text = self.inner.text.lock().map_err(|_| runtime_lock_error())?;
             if self.inner.closed.load(Ordering::Acquire) {
@@ -281,6 +293,9 @@ impl Runtime {
             }
             if let Some(failure) = &text.failure {
                 return Err(ServiceError::new(503, "runtime_failed", failure.clone()));
+            }
+            if interrupted() {
+                return Err(load_cancelled());
             }
             text.phase = TextPhase::Loading(std::thread::current().id());
         }
@@ -317,7 +332,8 @@ impl Runtime {
                     .text
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if !self.inner.closed.load(Ordering::Acquire) {
+                let closed = self.inner.closed.load(Ordering::Acquire);
+                if !closed && !interrupted() {
                     text.phase = TextPhase::Ready(router);
                     operation.armed = false;
                     self.inner.changed.notify_all();
@@ -326,7 +342,11 @@ impl Runtime {
                 drop(text);
                 // The private result may retain admitted plan metadata.
                 drop(prepared);
-                runtime_closed()
+                if closed {
+                    runtime_closed()
+                } else {
+                    load_cancelled()
+                }
             }
             Err(error) => error,
         };
@@ -1060,6 +1080,9 @@ impl Runtime {
 }
 fn runtime_lock_error() -> ServiceError {
     ServiceError::new(500, "runtime_state", "runtime lock poisoned")
+}
+fn load_cancelled() -> ServiceError {
+    ServiceError::new(499, "cancelled", "text loading was cancelled")
 }
 fn runtime_closed() -> ServiceError {
     ServiceError::new(503, "runtime_closed", "Fabric runtime is shut down")
