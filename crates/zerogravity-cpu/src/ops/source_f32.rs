@@ -26,7 +26,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
-use crate::{Error, Result};
+use crate::{Error, Result, accelerator::SiluRegion};
 use zerogravity_core::numerics::all_finite_f32;
 
 fn validate_rms_input(input: &[f32], eps: f32) -> Result<()> {
@@ -181,10 +181,16 @@ pub(super) fn exp_sum_avx2<const PADDED: bool>(
 #[cfg(target_arch = "x86_64")]
 #[inline]
 #[target_feature(enable = "avx2,fma")]
-pub(super) fn exp8(mut x: [f32; 8]) -> [f32; 8] {
+fn exp8(x: [f32; 8]) -> [f32; 8] {
+    exp8_lanes(x)
+}
+
+// Inline into the SiLU loop; keep the AVX2/FMA wrapper for the softmax callback.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn exp8_lanes(mut x: [f32; 8]) -> [f32; 8] {
     if x.iter().fold(true, |ok, v| ok & (v.abs() <= 80.)) {
-        // Keep the polynomial inside the FMA-enabled function. Array::map
-        // can outline it into a baseline function with scalar fmaf calls.
+        // Array::map can outline the polynomial into scalar fmaf calls.
         for v in &mut x {
             *v = super::source_exp::<true>(*v);
         }
@@ -198,9 +204,54 @@ pub(super) fn exp8(mut x: [f32; 8]) -> [f32; 8] {
 #[target_feature(enable = "avx2,fma")]
 pub(super) fn silu_avx2(blocks: &mut [[f32; 8]]) {
     for x in blocks {
-        let e = exp8(x.map(|v| 0. - v));
-        for i in 0..8 {
-            x[i] /= 1. + e[i];
+        *x = silu8(*x);
+    }
+}
+
+/// GGML SiLU with an optional, separately rounded product.
+pub fn source_silu(region: SiluRegion<'_>) -> Result<Vec<f32>> {
+    region.validate()?;
+    let mut output = Vec::with_capacity(region.input.len());
+    #[cfg(target_arch = "x86_64")]
+    if region.input.len() >= 8 && avx2_available() {
+        // SAFETY: AVX2/FMA and source FP controls checked on this worker.
+        unsafe { write_silu_avx2(region.input, region.multiplier, &mut output) };
+    }
+    for i in output.len()..region.input.len() {
+        let y = super::ggml_source_silu(region.input[i]);
+        output.push(match region.multiplier {
+            Some(m) => y * m[i],
+            None => y,
+        });
+    }
+    Ok(output)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn silu8(mut x: [f32; 8]) -> [f32; 8] {
+    let e = exp8_lanes(x.map(|v| 0. - v));
+    for i in 0..8 {
+        x[i] /= 1. + e[i];
+    }
+    x
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn write_silu_avx2(input: &[f32], multiplier: Option<&[f32]>, output: &mut Vec<f32>) {
+    let blocks = input.as_chunks::<8>().0;
+    if let Some(m) = multiplier {
+        for (&x, factors) in blocks.iter().zip(m.as_chunks::<8>().0) {
+            let mut y = silu8(x);
+            for i in 0..8 {
+                y[i] *= factors[i];
+            }
+            output.extend_from_slice(&y);
+        }
+    } else {
+        for &x in blocks {
+            output.extend_from_slice(&silu8(x));
         }
     }
 }

@@ -727,6 +727,151 @@ Final tree: 147 CPU tests (12 ignored), seven synthetic Qwen4 tests,
 strict CPU/model-library Clippy and `scripts/check.sh --phase source`
 passed under private-network isolation. No full gate or GPU run.
 
+## CPU SiLU and Long recheck — 22 Dec
+
+L5, cached Unsloth Qwen3.5 0.8B Q4_K_M. [Same inputs and
+settings](#cpu-grouped-rms--22-dec): CPUs 0/2/4/6, F32 KV,
+128-ID Rust publication slices, 64 greedy feedback calls, 165 s
+per run. Private network. No overlapping timing runs or builds
+of ours. Other host work varied. CPU includes spinning; occupancy
+= process CPU / wall. Delay = summed thread-seconds runnable but
+not running over prefill or the feedback loop, not additive wall time.
+
+**Long RMS recheck.** O = `686d32f8`, A = `a33849ff` (same source
+as `da2cca5d`). Rebuilt O with the two differing Rust files and
+the same release dependencies. Adjacent A–O–O–A, 16,389 IDs.
+Both A runs lost, with higher CPU and more delay. An unrelated
+build started late in the last prefill.
+
+| Run | Prefill wall / CPU s | Cores | Delay | Decode wall / CPU ms | Cores | Delay |
+|---|---:|---:|---:|---:|---:|---:|
+| A | 102.51 / 338.72 | 3.30 | 40.05 | 59.69 / 180.79 | 3.03 | 2.280 |
+| O | 98.28 / 336.05 | 3.42 | 30.32 | 41.22 / 152.88 | 3.71 | 0.084 |
+| O | 76.97 / 284.40 | 3.69 | 4.67 | 42.49 / 155.05 | 3.65 | 0.243 |
+| A | 81.37 / 288.78 | 3.55 | 14.54 | 48.48 / 170.34 | 3.51 | 0.677 |
+
+To reduce load drift, alternate O–A–A–O inside one diagnostic
+Long session, changing **only grouped RMS** between adjacent
+128-ID chunks and then between successive decode calls.
+Same trajectory, not repeated inputs. Exclude the final five
+prompt IDs from pairs. For the matched subset require the
+difference in summed delay to be ≤10% of the shorter wall time.
+
+- Across all 64 pairs, mean chunk wall / CPU changed by
+  +2.68 / −13.01 ms. Across 32 decode pairs, +0.09 / −0.24 ms.
+- Matched prefill (42 pairs): O → A wall 738.44 → 732.34 ms,
+  CPU 2,524 → 2,508 ms, occupancy 3.42 → 3.42, mean delay
+  251 → 244 ms. A won 26 pairs. Order matters: +4.32 ms
+  O first, −16.50 ms A first. Later chunks have more keys.
+- Matched decode (26 pairs): wall 40.53 → 40.75 ms, CPU
+  152.66 → 152.89 ms, occupancy 3.77 → 3.75, delay
+  0.68 → 0.89 ms. Mean losses of 0.37 / 0.10 ms in the
+  two orders, but A won 14 pairs with median Δ −0.09 ms.
+  The large losses did not reproduce at matched load. Retain
+  the operator win; no whole-token win or isolation of the
+  separate-binary effect. All five runs matched A exactly.
+
+**SiLU.** GGML 1.1.1 `ggml-cpu/vec.cpp` writes eight FP32
+results directly for SiLU and SwiGLU. vLLM CPU `35e920d`
+`activation.cpp` also multiplies before storing, but assumes
+paired rows and a full vector. Keep our separate slices,
+GGML exponential and scalar tail. No matched vLLM GGUF loader.
+
+Live 64-step decode on raw prefixes. Rotate four visits by
+step and layer: A, in-place with inline lanes (I), direct output
+with inline lanes (D), and separately timed A stages. Compare
+every result bit before returning the first output. Fenced
+RDTSCP calibrated on whole calls; omit cross-core intervals.
+Times include validation and allocation, not comparison or
+disposal. Stage times include internal fences and needn't add
+to the unsplit timing. The diagnostic inlined A's vector exp;
+the A release binary called it once per block.
+
+First visits, µs/token. 18 convolutions × 6,144, 18 output
+gates × 2,048 and 24 FFNs × 3,584. Each method ran first on
+288 / 288 / 384 calls per prompt before migration exclusions.
+
+| IDs | A check / copy / vector / multiply | Conv A → D | Gate A → D | FFN A → D | Total A / I / D | Paired D − A median (wins) |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 | 24.86 / 40.95 / 120.78 / 12.94 | 82.40 → 65.23 | 32.23 → 26.07 | 78.10 → 64.17 | 192.73 / 178.36 / 155.48 | −34.30 (63/63) |
+| 2,053 | 25.92 / 66.61 / 124.38 / 13.59 | 93.51 → 70.57 | 40.06 → 30.12 | 95.51 → 72.47 | 229.08 / 211.27 / 173.15 | −41.77 (60/60) |
+| 8,192 | 29.81 / 61.18 / 128.95 / 14.55 | 94.45 → 70.15 | 40.15 → 30.09 | 99.59 → 76.24 | 234.18 / 215.73 / 176.49 | −40.91 (60/60) |
+
+- Paired totals include warm visits, requiring all 60 calls
+  for A/I/D. D beat I on 181/183, I beat A on 168/183.
+  All 11,520 live rows matched including calls omitted from timing.
+- **Selected D** in [shared CPU ops](../../../../crates/zerogravity-cpu/src/ops/source_f32.rs).
+  Validate the region before allocation. Write the result once
+  without cloning the input. Share the eight-lane polynomial and
+  divide with in-place callers. Keep worker-local FP checks, 0 − x,
+  the mixed-block extreme path, scalar tail, and FP32 division
+  before the optional multiplier. No provider or route change.
+  Release disassembly shows packed `vdivps`, then `vmulps` for
+  the gated rows, without a common-path exp call. Both softmax
+  loops also inlined the shared polynomial where A called it.
+  The [previous isolated inline trial](#cpu-whole-head-softmax--21-dec)
+  was neutral; don't assign whole-call differences to SiLU alone.
+
+**Release.** F: A → H → D. R: D → H → A. H = Haswell-only
+llama.cpp 1.1.1, no repacking or flash attention. Reuse the last
+A above as the forward Long baseline. Raw prefixes in one
+process per arm, Long separately. Fresh sessions. Prefill
+through terminal logits; decode wall / CPU per forward including
+publication, excluding selection and capture. Span = measured
+prefill start to the last forward return, including intervening
+selection and diagnostic capture, not CLI or HTTP latency.
+Occupancy and delay here cover feedback. All triples A / D / H.
+
+| IDs | Order | Prefill s | Decode ms | Span s | CPU ms | Cores | Delay s |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 1,024 | F | 2.70 / 2.43 / 3.27 | 22.89 / 21.27 / 19.95 | 4.19 / 3.81 / 4.64 | 82.91 / 78.40 / 79.67 | 3.62 / 3.69 / 3.99 | 0.114 / 0.060 / 0.000 |
+| 1,024 | R | 2.74 / 2.99 / 3.71 | 23.20 / 25.49 / 22.61 | 4.24 / 4.65 / 5.25 | 82.02 / 84.14 / 90.32 | 3.54 / 3.30 / 3.99 | 0.264 / 0.781 / 0.002 |
+| 2,053 | F | 5.28 / 5.00 / 6.91 | 22.94 / 23.63 / 20.46 | 6.78 / 6.54 / 8.31 | 83.67 / 80.04 / 81.87 | 3.65 / 3.39 / 4.00 | 0.070 / 0.476 / 0.001 |
+| 2,053 | R | 5.51 / 5.77 / 7.57 | 25.37 / 25.40 / 22.03 | 7.16 / 7.42 / 9.07 | 84.94 / 91.48 / 87.99 | 3.35 / 3.60 / 3.99 | 0.568 / 0.196 / 0.001 |
+| 8,192 | F | 27.19 / 26.85 / 35.63 | 30.64 / 30.43 / 27.20 | 29.17 / 28.82 / 37.46 | 113.89 / 113.17 / 108.62 | 3.72 / 3.72 / 3.99 | 0.037 / 0.074 / 0.001 |
+| 8,192 | R | 34.15 / 29.85 / 37.34 | 33.37 / 30.27 / 27.80 | 36.31 / 31.81 / 39.22 | 122.13 / 112.79 / 111.23 | 3.66 / 3.73 / 4.00 | 0.155 / 0.051 / 0.001 |
+| 16,389 | F | 81.37 / 75.57 / 94.97 | 48.48 / 43.20 / 41.23 | 84.51 / 78.37 / 97.70 | 170.34 / 159.49 / 164.96 | 3.51 / 3.69 / 4.00 | 0.677 / 0.083 / 0.001 |
+| 16,389 | R | 75.60 / 79.06 / 110.24 | 41.62 / 49.12 / 36.71 | 78.30 / 82.23 / 112.68 | 153.59 / 177.56 / 146.96 | 3.69 / 3.61 / 4.00 | 0.152 / 0.448 / 0.001 |
+
+- D beat A on 5/8 prefills and spans, 4/8 decode means,
+  medians and p95s, 5/8 CPU means. At 2K decode lost twice;
+  reverse lost 0.03 ms with **less** delay and 6.54 ms more CPU.
+  1K split. Only 8K won both orders on prefill and decode.
+  Forward 8K prefill CPU fell 101.77 → 99.47 s despite delay
+  0.70 → 1.57 s. Reverse saw much less delay (11.92 → 4.68 s).
+- Long split. Forward prefill CPU 288.78 → 276.67 s, delay
+  14.54 → 5.18 s. Reverse CPU 280.77 → 283.69 s, delay
+  2.77 → 11.49 s. The faster decode also had less delay
+  in each order; CPU changed by −10.85 / +23.97 ms per call.
+  The later, quieter A also beats the earlier quiet O in both
+  phases, but these aren't adjacent. No general speedup claim.
+- User instructions fell ~0.7% (raw) and ~0.8% (Long) vs A
+  in both orders, including setup and capture. No perf throttling
+  reported. User cycles per task-clock ns: 3.22–3.42.
+- D beat H on all eight prefills and spans, **none** of the
+  decode means. The forward gaps were 1.31 / 3.16 / 3.23 /
+  1.97 ms per step despite less CPU in three cases. Occupancy
+  and queueing matter. H had ≤0.002 s of feedback delay.
+
+**Exactness.** Per prompt, all Rust and Haswell runs matched
+A on the 64 feedback IDs and 65 × 248,320 FP32 logits.
+Rust matched all 42 domains after prefill, +1 and +64.
+Cancelled D during prefill after 128 / 128 / 8,064 / 16,256 IDs.
+Position, root, fingerprint and every prior domain bit held;
+restore refused stale publication. Retry through +64 matched A.
+Recovery overlapped checks; excluded from timing.
+
+**Private-network checks.** Strict all-target Clippy for core,
+CPU and Qwen3.5; 83 focused debug tests, 598 release library
+tests and the two ignored root/checkpoint tests passed.
+Nine real-model tests passed, including GDN and FFN SiLU
+provider failures. The first exact filter selected eight;
+ran the corrected FFN test name against the same binary.
+The full isolated `scripts/check.sh` passed `source` and reached
+the 165 s cap in `gpu` during feature-boundary compilation.
+No failed tests reported. Resume `gpu` and all later phases.
+Scoped CPU checkpoint only, not full workspace or GPU acceptance.
+
 ## CPU grouped RMS — 22 Dec
 
 L5, cached Unsloth Qwen3.5 0.8B Q4_K_M. [Same four

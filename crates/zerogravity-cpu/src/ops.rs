@@ -22,6 +22,7 @@ pub use gdn::{
 };
 pub use source_f32::{
     source_dot_f32, source_grouped_rms_normalize, source_rms_inverse, source_rms_normalize,
+    source_silu,
 };
 
 use crate::{Error, Result};
@@ -582,13 +583,40 @@ mod ggml_source_silu_tests {
             );
         }
         assert_eq!(ggml_source_silu(0.0), 0.0);
+    }
+
+    #[test]
+    fn source_silu_rows_match_separately_rounded_scalar_bits() {
+        use crate::accelerator::{SiluRegion, SourceIdentity};
+
         // Normal vector, exceptional scaling branches, signed zero and tail.
-        let mut x = [
+        let input = [
             -0., 0., 0.5, -0.5, 1., 2., 7., -9., -100., 91., 135., -140., 80., -81., 87., -87.,
             -0.375,
         ];
+        let mut x = input;
         let expected = x.map(ggml_source_silu).map(f32::to_bits);
         ggml_source_silu_in_place(&mut x);
         assert_eq!(x.map(f32::to_bits), expected);
+
+        let factors = [
+            -1., -1., 0.7, -2.7, -0., 0., 1.3, -3.1, 1., 1.75, 0.25, -2., 1., -0., 0.1, 0.3, -3.7,
+        ];
+        for input in [&input[..], &input[..7]] {
+            for multiplier in [None, Some(&factors[..input.len()])] {
+                let output = source_silu(SiluRegion {
+                    source_identity: SourceIdentity::unbound(),
+                    operation: "silu",
+                    input,
+                    multiplier,
+                })
+                .unwrap();
+                let expected = input.iter().enumerate().map(|(i, &x)| {
+                    let y = ggml_source_silu(x);
+                    multiplier.map_or(y, |m| y * m[i]).to_bits()
+                });
+                assert!(output.into_iter().map(f32::to_bits).eq(expected));
+            }
+        }
     }
 }

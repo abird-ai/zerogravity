@@ -344,12 +344,23 @@ recurrence and device holds remain in force.
   Against `686d32f8`, raw decode wall and CPU means lost
   all three forward comparisons and won all three in reverse.
   Long prefill and decode lost twice with more runnable delay
-  and CPU time. Recheck Long at comparable load.
-- [ ] **Measure CPU SiLU on live rows.** Separate validation,
-  cloning, the existing vector exponential and the optional
-  multiply on GDN convolution, gated output and FFN. Compare
-  a single output pass with `source_silu`. Preserve source
-  rounding, signed zero, scalar tails and provider checks.
+  and CPU time. See the matched recheck below.
+- [x] [Long recheck and direct CPU SiLU](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-silu-and-long-recheck--22-dec).
+  Long RMS lost both separate runs again. At comparable delay
+  interleaved prefill slices averaged 0.8% faster and decode
+  0.6% slower. No isolated large regression. Direct SiLU saved
+  37–58 µs/token on first visits vs clone and in-place. It won
+  183/183 paired totals across convolution, output gate and FFN.
+  Against `a33849ff`, mean decode won 4/8; only 8K improved
+  in both orders. All eight prefill and combined times beat
+  Haswell-only llama.cpp; all eight decode means trailed it.
+- [ ] **Complete the SiLU workspace gate.** Isolated `source`
+  passed; 165 s interrupted `gpu` during compilation. Resume
+  `gpu` through `tooling` before accepting the assembled batch.
+- [ ] **Locate the remaining CPU decode gap.** Compare useful
+  work, serial costs and worker waits against Haswell on live
+  feedback. Separate runnable delay from occupancy. Prioritize
+  the largest measured whole-call opportunity.
 - [x] **L5 Q4_K_M speed parity at 1K/2K.** At `0d29d0d0`, direct prefill
   beat Haswell-only llama.cpp in 8/10 orders per prompt, including all
   four quieter repeats.

@@ -6,14 +6,14 @@ foundations) are accepted in scope. The [original 2B Q4_0 Long run](../plans/mod
 passed direct Haswell parity and, separately, ordinary CPU CLI admission
 and generation (16,389 input IDs, 101 generated tokens, clean shutdown).
 [Q4_K_M](#qwen35-cpu-gguf) on L5, cached Unsloth Qwen3.5 0.8B:
-[direct CPU prefill](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-grouped-rms--22-dec)
-beat Haswell-only llama.cpp in 6/8 runs. Mean decode won
-only at 2K in reverse (25.14 vs 25.76 ms). Host load varied
-sharply. Sibling GEMVs share packs and workers. Native drafts
-reuse KV lists and build convolution history with the raw row.
-Four ordered head sums roughly halved grouped RMS time, but
-Long prefill and decode were slower in both orders. Next:
-recheck Long at comparable load, then measure SiLU on live rows.
+[direct CPU prefill and 64-step span](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-silu-and-long-recheck--22-dec)
+beat Haswell-only llama.cpp in all eight runs. Mean decode
+lost all eight. Sibling GEMVs share packs and workers. Native
+drafts reuse KV lists and build convolution history with the raw
+row. The large Long RMS loss didn't repeat on adjacent calls
+at comparable delay. Direct SiLU saved 37–58 µs/token on live
+rows. Only 8K beat prior Rust in both orders on prefill and
+decode. Next: locate the remaining whole-call decode gap.
 Q8_0 prefill beat Haswell-only at 8K and Long in both orders,
 split 1K and 2K.
 Only the reverse Q8_0 order had no overlapping work of our own.
@@ -454,6 +454,16 @@ the old checkpoint narratives here.
   and from 41.12 to 45.08 ms in reverse. CPU per call also
   rose by 37.36 and 8.47 ms. Don't attribute the loss to
   runnable delay alone.
+- [Long recheck and direct CPU SiLU](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-silu-and-long-recheck--22-dec):
+  Long RMS lost both separate runs again. Interleaving the
+  schedules within one session at similar delay: 738.44 →
+  732.34 ms per 128-ID slice, 40.53 → 40.75 ms per decode.
+  Keep ordered RMS. Write SiLU directly with the optional
+  multiply after FP32 division. This won 183/183 paired live
+  totals. Against `a33849ff`, prefill and total span won 5/8,
+  mean decode 4/8. At Long the span fell 84.51 → 78.37 s
+  forward but rose 78.30 → 82.23 s in reverse. The faster
+  run had less delay in each order.
 - [16K CPU Q4_K_M](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#16k-cpu-q4_k_m--18-dec):
   16,389 input IDs, exact 110 decisions through EOG, exact Rust cancellation
   and replay. [Cold CPU fit](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cold-cpu-fit)
@@ -1035,6 +1045,14 @@ worktrees, index, job ownership and available RAM/disk. Serialize
 full-model runs on X2. Any separately authorized AMD run needs a
 fresh VRAM/KFD baseline and verified release, not an old idle sample.
 
+- **22 Dec — [direct CPU SiLU](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-silu-and-long-recheck--22-dec):**
+  All four prompts matched prior Rust and Haswell on every
+  logit and feedback ID. All 42 Rust domains, cancellation,
+  stale refusal and retry matched. Scoped Clippy, library,
+  checkpoint and nine real-model checks passed. CPU only.
+  Final isolated `scripts/check.sh` passed `source` and hit
+  165 s in `gpu` (feature-boundary compilation, no device run).
+  Resume from `gpu` through `tooling` before broader acceptance.
 - **22 Dec:** Pushed nine signed CPU commits (`844ba441..a33849ff`).
   Verified `origin/main` and GitHub `refs/heads/main` at `a33849ff`.
   This handoff update follows the push. Recheck live ancestry;
@@ -1067,16 +1085,18 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
+> Resume the incomplete isolated workspace gate (§6) on unchanged
+> source with the phase selector. Keep the 165 s run cap.
 > Close more of the CPU GGML decode gap. Review GGML and vLLM CPU.
-> First recheck Long prefill and decode with `a33849ff` vs
-> `686d32f8` in both orders at comparable load. Use `a33849ff`
-> as the baseline for the subsequent SiLU comparison.
-> Separate whole-call CPU, occupancy and runnable delay.
-> Measure SiLU validation, input copy, vector math and optional
-> multiply on live GDN convolution, gated output and FFN rows.
-> Compare a direct output pass to the current in-place path.
-> Keep the GGML approximation, 0 − x, FP32 division before
-> multiplying, signed zero, extremes, tail and provider checks.
+> Profile the remaining whole-call decode gap against Haswell.
+> Separate serial work, worker handoff/wait, useful compute and
+> runnable delay. Start with sibling GEMVs, FFN down, readout
+> and attention on the same live trajectory. Prioritize the largest
+> measured gap rather than a new microbenchmark. Compare first
+> visits, process CPU and end-to-end latency in both orders.
+> Preserve the shared direct SiLU path, GGML polynomial, 0 − x,
+> FP32 division before multiply, signed zeros, extremes,
+> scalar tail and provider checks.
 > Keep ordered FP64 RMS sums of rounded FP32 squares and
 > separately rounded inverse and weight products.
 > Keep channel-major convolution triples, original FP32 products

@@ -26,13 +26,11 @@ pub use zerogravity_artifacts::artifact;
 ))]
 use zerogravity_cpu::ops::source_rms_inverse;
 #[cfg(feature = "cpu")]
-use zerogravity_cpu::ops::{
-    GgmlBatch, gdn_conv_step, ggml_source_silu_in_place, source_attention_qk_retained,
-};
+use zerogravity_cpu::ops::{GgmlBatch, gdn_conv_step, source_attention_qk_retained};
 #[cfg(feature = "cpu")]
 pub use zerogravity_cpu::ops::{
     source_attention_qk, source_attention_softmax, source_attention_value,
-    source_gdn_recurrent_step, source_grouped_rms_normalize, source_rms_normalize,
+    source_gdn_recurrent_step, source_grouped_rms_normalize, source_rms_normalize, source_silu,
 };
 pub mod config;
 #[cfg(all(feature = "source-binding", target_os = "linux"))]
@@ -431,20 +429,6 @@ pub fn split_interleaved_query_gate(
         gate.extend_from_slice(&head[head_dim..]);
     }
     Ok((query, gate))
-}
-
-/// Shared GGUF SiLU fallback, preserving source rounding and multiply order.
-#[cfg(feature = "cpu")]
-pub fn source_silu(region: SiluRegion<'_>) -> Result<Vec<f32>> {
-    region.validate()?;
-    let mut values = region.input.to_vec();
-    ggml_source_silu_in_place(&mut values);
-    if let Some(m) = region.multiplier {
-        for (y, &factor) in values.iter_mut().zip(m) {
-            *y *= factor;
-        }
-    }
-    Ok(values)
 }
 
 #[cfg(feature = "cpu")]
