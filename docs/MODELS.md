@@ -222,8 +222,15 @@ a full 64-token source continuation. [Extending the prefixes to 192
 tokens][fp8-context] did not consistently reduce repetition. With
 more context, FP8 repeated more four-token sequences on the whitepaper
 and fewer on Rust. BF16 did the reverse. Both still repeated a section
-heading and Rust field declarations. These samples do not establish
-answer quality or public serving eligibility.
+heading and Rust field declarations.
+
+In [short registers and Rust maps][fp8-records], both models retrieved
+the exact code for all eight queries, even after the requested code
+changed. Editing another row left the answer intact. Reversing the names
+while leaving the codes in place changed every answer correctly.
+Only 15 of 32 full continuations matched, and both models sometimes
+repeated the correct sentence. The score covers the first quoted field,
+not general answer quality or public serving eligibility.
 
 ### Other diagnostics
 
@@ -261,8 +268,8 @@ These smaller controls complement the real checkpoint tests above.
 
 1. GGUF: qualify genuine scaled checkpoints, more sources and longer
    contexts. Qualify GPU execution and cancellation independently.
-2. [Dynamic FP8](#dynamic-fp8): score raw completions with a unique
-   correct answer in the supplied text.
+2. [Dynamic FP8](#dynamic-fp8): check whether short and 1K requests
+   fit together on the private CPU worker under 2 GiB.
    Broader quality, memory, device and product checks remain open.
 3. [Qwen4-35B-A3B][q4]: extend text and tokenizer checks, assess
    concurrent memory use and public eligibility. GPU execution remains
@@ -344,6 +351,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [fp8-more]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#additional-bf16-samples--22-dec
 [fp8-raw]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#raw-continuations--23-dec
 [fp8-context]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-raw-context--23-dec
+[fp8-records]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#paired-record-retrieval--23-dec
 [hashes]: ../.agents/plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md
 [packed]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md
 [q08]: https://huggingface.co/Qwen/Qwen3.5-0.8B

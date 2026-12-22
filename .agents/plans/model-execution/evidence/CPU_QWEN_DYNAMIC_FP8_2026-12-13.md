@@ -816,6 +816,70 @@ SDK and both CPU models ran under private-network isolation and the
 165 s process cap. No implementation changed; the preceding workspace
 gate still applies.
 
+## Paired record retrieval — 23 Dec
+
+**FP8 and BF16 each retrieved the exact code on both sides of all
+eight changed-answer pairs.** Both also kept the right answer on
+all eight distractor edits and followed the new assignments on all
+eight name reversals. These are eight short queries with shared
+controls, not 32 independent tasks.
+
+- Query each of four records in both formats. In row order, keys
+  and original → replacement codes: Alder `K7M2` → `V4R6`, Birch
+  `P3H8` → `F9N5`, Cedar `T6W1` → `D2L7`, Dover `B8S4` → `J5Q3`.
+  Concatenate the header, four rows and query (literal LF for `\n`;
+  four spaces before each Rust tuple):
+
+```text
+Dispatch register:\n
+{key} uses route code "{code}".\n
+\nAccording to the register, the route code for {query} is "
+
+let route = std::collections::HashMap::from([\n
+    ("{key}", "{code}"),\n
+]);\n\nassert_eq!(route["{query}"], "
+```
+
+- **A**: original. **B**: replace only the requested code. **C**:
+  instead replace only the next row's code, wrapping after Dover.
+  Each edit changed four token IDs. Queries and lengths stayed fixed:
+  65 IDs for the Alder register query, 64 for the other three and
+  71 for Rust.
+- Scoring fixed before generation: take the visible bytes from the
+  start of the continuation up to the first ASCII double quote.
+  Require that quote. No trimming, case folding or credit for later
+  matches. A pair passes only if **both** values are exact. A/B tests
+  a changed answer; A/C tests an unchanged answer despite a changed
+  distractor.
+- Separate follow-up **D**: reverse just the four names, not the codes
+  or query. This changes every answer while preserving the multiset
+  of input token IDs. A/D tests whether the answer follows the new
+  association rather than the original row.
+
+Each model scored **24/24** fields on A–C and **8/8** on D. Full
+64-token continuations matched between models on only **12/24**
+and **3/8**, respectively. After answering Cedar correctly, FP8
+repeated the same register sentence three more times on A, B and C;
+BF16 did so on C. On the Cedar Rust query C, FP8 later indexed
+`route["InvalidKey"]`, absent from the map. No generated code ran.
+The field score says nothing about correctness after the quote.
+
+- Same [raw L5 CPU setup](#raw-continuations--23-dec), managed
+  weights and configs verified, identical tokenizers. No chat
+  template. Both models started fresh per request and fed back only
+  their own greedy IDs. The quote was a scoring boundary, not a stop.
+  All requests reached 64 outputs without EOS. Per model: 2,164
+  prompt IDs, 2,048 outputs, 4,180 IDs consumed (the last prediction
+  of each request was not fed back).
+- Private ordered W8A8 SDK, four cores and 2 GiB. One process per
+  A–C triple, then one per format for D, sequential requests within
+  each. Checked prompt IDs, usage and 4,180 commits. Streamed and
+  terminal text matched native and external decode. Including hidden
+  tokens did not change any scored field. All ten shutdowns released
+  the model and restored 15,991,063 reserved bytes.
+- Private-network isolation, 165 s per process. No implementation
+  change; the previous workspace gate applies.
+
 ## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;

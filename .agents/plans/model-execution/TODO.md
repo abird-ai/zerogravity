@@ -90,9 +90,12 @@ recurrence and device holds remain in force.
   With 192 instead of 64 preceding IDs, all eight initial matches to
   the source were unchanged. Both models still repeated headings and
   fields. Lower repetition sometimes hid copying from the input.
-- [ ] **Grounded Base completions.** Score exact values from raw
-  records with distractors. Check that changing the requested value
-  changes the answer correctly in both FP8 and BF16.
+- [x] [Grounded Base completions](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#paired-record-retrieval--23-dec).
+  FP8 and BF16 each passed all eight changed-answer pairs, distractor
+  controls and name reversals. Only the first quoted field was scored.
+- [ ] **Mixed-length FP8 SDK fit.** Interleave the 1,005-ID and
+  122-ID inputs under 2 GiB on four cores. Check short-request
+  progress, isolated results, peer cancellation and host release.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,
