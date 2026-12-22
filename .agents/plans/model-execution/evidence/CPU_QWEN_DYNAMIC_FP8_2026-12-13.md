@@ -361,17 +361,16 @@ matched in both orders. Not whole-model prefill or serving throughput.
 
 The earlier 8,188-ID full-model attempt stopped before comparable
 logits or state. The private FP8 limits (9,216 positions, 256 MiB
-payload) do not prove admission or parity. Independent replay through
-EOS remains qualified only through the 4K workload above.
+payload) do not prove admission or parity. See the completed replay below.
 
 ## Segmented 8K replay — 22 Dec
 
-**Rust through EOS; independent replay in progress.**
-L5 `d45c46bd` (same implementation at `2825c7ce`), cached Surogate
+**Exact Rust and ordered PyTorch CPU replay through model-config EOS.**
+L5 `d45c46bd` (implementation unchanged at `56bfb6d9`), cached Surogate
 `1423a80c`, Rust release (`cpu,source-binding` without defaults).
-The interrupted run left no usable state. Recreated its 8,188 IDs
-from the 8K engineering workload (request index 1, Base tokenizer);
-matched the retained input exactly. Each arm built its own state.
+Recreated the earlier attempt's 8,188 IDs from the 8K engineering
+workload (request index 1, Base tokenizer). They matched the retained
+input exactly. Each arm built its own state.
 Private network, CPU only, 165 s hard cap per process. Independent
 segments overlapped for correctness, not timing.
 
@@ -386,7 +385,7 @@ segments overlapped for correctness, not timing.
   Restore only its own cache, including every convolution tap.
   Check 48 cache tensors on reload; compare the same 42 numerical
   domains as before (three live taps, recurrence and interleaved KV).
-- Bounded prefill control: compile only the ordered W8 dot with
+- Bounded prefill and feedback control: compile only the ordered W8 dot with
   TorchInductor, contraction and unsafe math off. E4M3FN values fit
   exactly in FP16; widen before multiplication. Keep FP8 casts,
   8-lane reduction, group scales, group order and BF16 boundaries.
@@ -401,14 +400,19 @@ segments overlapped for correctness, not timing.
 
 **Results on the 8,188-ID input:**
 
-- Rust consumed the 8,187-ID prefix state-only and read out the final
-  prompt token. Its own greedy feedback reached source EOS 248044 at
-  decision 106 (8,293 consumed IDs). Rechecked all **26,321,920 finite
-  FP32 logits** for argmax consistency, plus 42 domains and total bytes at
-  8,188, 8,189 and 8,293. Final payload: **224,010,240 bytes**.
-- PyTorch saved its own cache at 7,116. All 42 domains matched Rust
-  bitwise at 128, 512, 1,024, 2,048, 4,096 and 6,144. The last of
-  these compared 171,196,416 bytes of numerical state.
+- Rust consumed the 8,187-ID prefix state-only. PyTorch resumed its
+  own prefix from 7,116 in seven more segments. Neither arm used the
+  other's state or decisions. From the final prompt token, all **106
+  greedy choices and 26,321,920 finite FP32 logits** (106 × 248,320)
+  matched bitwise through text-config EOS 248044. Both consumed 8,293
+  IDs; EOS was selected but not fed back.
+- All **42 domains** matched bitwise at 128, 512, 1,024, 2,048, 4,096,
+  6,144, 8,187, 8,188, 8,189 and 8,293. Final numerical payload:
+  **224,010,240 bytes**.
+- From PyTorch's 8,187-token cache, the original single-thread eager control
+  matched the compiled-dot run across 8,192: all eight choices, 1,986,560
+  logits and all domains at 8,188 and 8,189. This branch stopped at eight
+  decisions, not EOS.
 - From their own states at 4,096, Rust and the original single-thread
   eager PyTorch control consumed the next 32 prompt IDs with readout.
   All 7,946,240 FP32 logits (32 × 248,320), 32 argmaxes and all 42
@@ -423,11 +427,44 @@ segments overlapped for correctness, not timing.
   separate readout branch released state and source charges. This
   measures the host ledger, not RSS.
 
-Open: complete the independent PyTorch prefix, terminal readout and
-greedy feedback to EOS or 128 decisions. Rust reaching EOS alone
-does not establish 8K parity.
-No product, quality, device or speed claim. No workspace gate rerun
-on the unchanged implementation.
+**Text protocol.** The workload used the checkpoint template with
+`enable_thinking=false`. The approved native `QwenTokenizer` round-tripped
+the rendered 38,835 bytes and reproduced all 8,188 IDs in raw mode.
+Its chat renderer on the same user message produced the first 8,184
+IDs only, omitting the empty thinking block (248068, 271, 248069, 271).
+
+On the saved trace, tokenizer EOS 248046 (`<|im_end|>`) came at decision
+104, then newline 198 and text-config EOS 248044 (`<|endoftext|>`) at
+106. Decoding before each stop with special tokens skipped matched
+Transformers: 103 IDs / 569 bytes vs 105 IDs / 570 bytes, one extra
+newline. These are projections of the same sequence, not generation
+on the shorter prompt or a serving result. Keep the diagnostic stop
+distinct from any product policy.
+
+No product, quality, device or speed claim from replay. No workspace
+gate rerun on the unchanged implementation.
+
+## Overlapping 8K drafts — 22 Dec
+
+Separate Rust CPU fit check, same source and 2 GiB host ledger.
+Two independent coordinators re-admitted roots from the same prompt.
+The first held its draft while the second requested admission. No
+artificial pressure.
+
+- At 7,824 + 8,064 consumed IDs both drafts fit. The second requested
+  288,626,928 bytes with 291,668,536 available. After scratch release
+  both drafts and prior roots held 2,076,208,584 bytes including source.
+- At 8,064 + 8,064 the second request had only 279,872,056 bytes free.
+  It refused without changing either root, binding or charge. After
+  publishing the first and releasing its output, **one byte** retained
+  from its prior root still pinned 218,382,336 bytes. The second request
+  refused again with 281,858,616 free.
+- Dropping that slice let the second request advance while the first
+  remained live. All 248,320 logits and 42 domains at 8,065 matched the
+  fitting pair's second request bitwise. Each root released its own
+  charge; dropping the shared source returned the ledger to zero.
+
+Overlapping lifetimes, not parallel compute, RSS or a general fit guarantee.
 
 ## BF16 quality comparison — 17 Dec
 
@@ -457,6 +494,29 @@ Initial reference startup failed before scoring because meta initialization
 left an unmaterialized rotary buffer. Normal CPU construction fixed it and
 the isolated rerun completed both arms. Single-excerpt observation, no
 acceptance threshold, answer-quality, vendor parity or performance claim.
+
+## Additional BF16 samples — 22 Dec
+
+Same cached control and metric as above, L5 CPU, private network.
+Both tokenizers agreed on each complete file at `56bfb6d9` without
+extra special tokens. Both arms scored tokens 65–192 (one-based) on the
+preceding 64–191 IDs, no template or generated feedback. Single-thread
+eager PyTorch kept the original 284 BF16 and 36 F32 text tensors and
+resumed only its own cache. Private Rust W8A8 released all host charges
+after each excerpt. Each process stayed within 165 s.
+
+| Input (128 targets each) | BF16 → FP8 perplexity | Change | Mean KL | Same top choice |
+| --- | ---: | ---: | ---: | ---: |
+| `docs/WHITEPAPER.md` | 70.3488 → 71.6421 | +1.84% | 0.010573 | 122 |
+| `crates/zerogravity-core/src/state.rs` | 6.8538 → 6.9835 | +1.89% | 0.011274 | 122 |
+| `LICENSE` | 1.0102 → 1.0140 | +0.37% | 0.003576 | 128 |
+
+Across **95,354,880** full-vocabulary logit pairs, mean NLL rose from
+2.062813 to 2.076380 nats (perplexity 7.8681 → 7.9755, +1.37%).
+Mean/max BF16 → FP8 KL: 0.008474 / 0.123418. Top choices agreed on
+372/384; both predicted 245 targets correctly, including all 128
+license tokens. The predictable license text lowers the pooled result.
+Keep the 512-target comparison separate. No general quality threshold.
 
 ## Release measurements and checks — 13 Dec
 

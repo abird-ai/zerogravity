@@ -53,13 +53,20 @@ recurrence and device holds remain in force.
   outputs and KV. One layer reached 7,116 before the time guard.
   Short model replays and synthetic 8K PyTorch operator comparisons
   matched. No whole-model speed claim.
-- [~] [Independent FP8 8K parity](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#segmented-8k-replay--22-dec).
-  Rust reached EOS after 106 decisions on 8,188 prompt IDs under 2 GiB.
+- [x] [Independent FP8 8K parity](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#segmented-8k-replay--22-dec).
+  Rust and ordered PyTorch matched all 26,321,920 logits, 106 greedy
+  decisions and all 42 domains at ten frontiers on 8,188 prompt IDs.
   Terminal pressure refusal, cancellation, exact retry and release passed.
-  PyTorch matched all 42 domains through the 6,144 checkpoint and saved
-  its own state at 7,116. Finish the independent prefix, then compare
-  terminal and feedback logits, decisions and all sampled domains.
-  Keep the 165 s process cap.
+- [x] [Overlapping FP8 8K drafts](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#overlapping-8k-drafts--22-dec).
+  Under 2 GiB, 7,824 + 8,064 fit; 8,064 + 8,064 refused. After publication
+  and last-reader release, retry matched every logit and state domain.
+- [x] [Additional BF16 comparison](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#additional-bf16-samples--22-dec).
+  On 384 targets across technical prose, Rust and license text, FP8
+  perplexity rose 1.37%. Top choices agreed on 372. Not general quality.
+- [ ] **Private FP8 text completion.** Qualify raw Base input, stop policy,
+  visible bytes, usage, cancellation and release. The 8K control used
+  four more prompt IDs than native chat and selected text-config EOS
+  two decisions after tokenizer EOS. Preserve both distinctions.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,

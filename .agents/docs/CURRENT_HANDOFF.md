@@ -4,10 +4,12 @@ Updated: 22 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
-**Current priority: [independent FP8 8K replay](#dynamic-fp8-cpu).**
-Rust reached EOS on the 8,188-ID prompt in 106 greedy decisions.
-PyTorch saved its state at 7,116. All 42 domains matched at six
-checkpoints through 6,144. Finish PyTorch and compare the outputs.
+**Current priority: [private FP8 text semantics](#dynamic-fp8-cpu).**
+Rust and ordered PyTorch matched all 106 decisions on the 8,188-ID
+input through model-config EOS. The native chat template and stop
+differ from this numerical control. Qualify framing, stop handling
+and output accounting before considering a product route.
+
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
 
@@ -66,8 +68,8 @@ for actual remaining work, not older “next” prose.
   modern Haswell parity on 0.8B Q4/Q8 and original 2B Q4 at 16K.
   Unsloth 2B Q8_0 passed at Standard. The historical 8K GDN gate is
   still open; the fresh corpus does not recover the failing input.
-- [Surogate FP8](#dynamic-fp8-cpu): independent Standard/4K logits and
-  sampled state matched; private numerical diagnostic only.
+- [Surogate FP8](#dynamic-fp8-cpu): independent Standard/4K/8K logits
+  and sampled state matched; private numerical diagnostic only.
 - **Parked:** independent tier eviction after H8g and the separate BF16
   campaign. [Measured gains and losses](CURRENT_BASELINE.md) do not
   establish general parity.
@@ -985,13 +987,18 @@ the separate `bmm` control. No public registration.
 cut the 2,053-ID layer diagnostic from 29.15 to 9.62 s. The first full-model
 attempt left no usable state.
 [Segmented 8K replay](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#segmented-8k-replay--22-dec)
-matched all 42 domains at six prompt checkpoints through 6,144.
-A separate eager continuation matched all 7,946,240 logits, 32
-argmaxes and three more state samples on supplied IDs, not feedback.
-The independent terminal and feedback comparison is still open.
-Rust preserved the committed state under pressure and cancellation at
-4,096 and 8,187, retried exactly, reached 8,293 consumed IDs and
-released all charges under the 2 GiB host budget.
+matched all 26,321,920 logits, 106 greedy decisions and all 42 domains
+at ten frontiers through 8,293 consumed IDs. Each side resumed only
+its own state. PyTorch compiled the ordered W8 dot; the original eager
+control also matched across 8,192 for eight decisions. Rust preserved
+the root under pressure and cancellation, retried exactly and released
+all charges under 2 GiB.
+[Overlapping drafts](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#overlapping-8k-drafts--22-dec)
+fit at 7,824 + 8,064, not 8,064 + 8,064. Releasing the last prior-state
+slice allowed exact retry.
+[Three additional excerpts](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#additional-bf16-samples--22-dec)
+gave 1.37% higher perplexity than the original BF16 control. Not a
+quality gate.
 
 ### Scaled GGUF
 
@@ -1136,22 +1143,19 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Finish the [independent Surogate 8K comparison](#dynamic-fp8-cpu).
-> Keep the unfinished run in ignored `.cache/fp8-replay.7xxHbE/`.
-> Inspect `env`, `prepare`, `replay`, `direct.py` and `compare.py`. Verify
-> the approved source, 8,188 prompt IDs and unchanged implementation
-> against `d45c46bd`. Do not rerun Rust or seed PyTorch with its output.
+> Next: qualify [private Surogate text completion](#dynamic-fp8-cpu)
+> on the approved source. Reuse the native tokenizer, model-owned
+> state, host admission and cancellation. Compare raw input IDs, stop,
+> visible bytes and usage against the checkpoint's tokenizer and
+> template. Check retry, shutdown and release without a public route.
 >
-> In the root dev shell use `scripts/native-gpu.py --require-private-network`
-> and source the run's `env` in each isolated shell. Resume PyTorch only:
-> `source "$d/replay" 7116 8187 N` from `forward/pt-7116.safetensors`.
-> Use a bounded segment count for N and the 165 s process cap. Inspect
-> each save. Repeat from the last verified position until 8,187.
-> Then `source "$d/replay" 8187 8188 1` in a fresh shell for terminal
-> readout and independent feedback to EOS 248044 or 128 decisions.
-> Compare with `python3 -B "$d/compare.py"`: all logits, choices and
-> 42 domains at 4,096, 6,144, 8,187, terminal, first feedback and end.
-> Retire the run tree only after verification.
+> Keep the [8K numerical control](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#segmented-8k-replay--22-dec)
+> separate. Native raw mode reproduced the rendered 8,188 IDs; native
+> chat omitted the four-token empty thinking block. Tokenizer EOS
+> 248046 came at decision 104, text-config EOS 248044 at 106. Do not
+> silently inherit the chat stop or change other Qwen routes.
+> Use the root dev shell, `scripts/native-gpu.py --require-private-network`
+> and the 165 s process cap.
 >
 > Keep the historical 8K GDN gate open pending the original IDs.
 > Further GGUF CPU tuning and compact key pages are parked.

@@ -146,8 +146,9 @@ No public chat route, tools, vision, speculative decoding or GPU result.
 **Qwen3.5 0.8B Base · [Surogate SafeTensors][fp8].** This CPU diagnostic
 quantizes activations at runtime for the checkpoint's FP8 weight matrices
 (W8A8). It is not a GGUF chat checkpoint. Rust and the [ordered PyTorch
-reference][fp8-long] chose their own next tokens. The final selection
-counts as a decision but is not fed back as an input.
+reference][fp8-long] chose their own next tokens. The diagnostic counts
+the final selection but does not feed it back. EOS here is the model's
+text-config stop, not necessarily the tokenizer's chat stop.
 
 |         Prompt tokens |  Greedy decisions | Tokens consumed | Matching FP32 logits |
 | --------------------: | ----------------: | --------------: | -------------------: |
@@ -155,16 +156,18 @@ counts as a decision but is not fed back as an input.
 |                 1,029 |      128 at limit |           1,156 |          287,057,920 |
 | [2,053][fp8-standard] | 232 including EOS |           2,284 |           57,610,240 |
 |       [4,231][fp8-4k] | 193 including EOS |           4,423 |           47,925,760 |
+|       [8,188][fp8-8k] | 106 including EOS |           8,293 |           26,321,920 |
 
-All 42 state domains matched at every sampled position in these four runs.
-[Standard prefill][fp8-prefill] skipped intermediate readouts and matched
-the full-readout Rust control. Separate checks covered cancellation, rewind
-and retry.
+The first two runs compared every input position. The others compared
+the last prompt position and each feedback step. All 42 state domains
+matched at every sampled position, including ten in the 8K run.
+[Standard prefill][fp8-prefill] also matched the full-readout Rust control.
 
-On an [8,188-token prompt][fp8-8k], Rust reached EOS after 106 decisions.
-PyTorch matched all 42 domains at six prompt checkpoints through 6,144
-tokens. The 8K terminal logits and greedy decisions still need independent
-comparison.
+For [8K][fp8-8k], each side resumed its own state. PyTorch compiled the
+ordered FP8 dot and used eager attention. The native tokenizer matched
+all 8,188 IDs on the rendered input, but its chat template produced
+8,184. On the tested sequence the chat stop came at decision 104,
+two decisions before the model stop. This is not chat qualification.
 
 On separate short inputs, Rust matched the [ordered reference][fp8-order] on 39
 of 39 top choices and four-thread PyTorch `bmm` on 37 of 39. The latter sums
@@ -176,12 +179,18 @@ one budget; pressure refusal, cancellation, retry and release passed.
 The private FP8 diagnostic allows up to 9,216 positions and 256 MiB of
 encoded state. These limits do not guarantee a fit. The 8K run used a
 2 GiB [host budget][fp8-host] for weights, live state, drafts, readouts
-and scratch. This is not a process memory limit.
+and scratch. This is not a process memory limit. In a [two-request
+check][fp8-pairs], drafts at 7,824 and 8,064 tokens fit together.
+Two at 8,064 did not. Once the first request committed and the last
+reader released its old state, the second request retried with identical
+logits and state.
 
-A [bounded BF16 comparison][fp8-quality] scored the same 512 prose targets:
-FP8 perplexity was 44.88 vs 44.41 for BF16 (+1.06%), and 473 top choices
-matched. This measures next-token prediction on one excerpt, not answer
-quality or public serving eligibility.
+Against the [original BF16 control][fp8-quality], FP8 perplexity was
+1.06% higher on 512 prose targets (473 matching top choices). On
+[three other excerpts][fp8-more], it was 1.37% higher. The models agreed
+on 372 of 384 top choices and each predicted 245 targets correctly.
+These small samples do not establish answer quality or public serving
+eligibility.
 
 ### Other diagnostics
 
@@ -219,8 +228,9 @@ These smaller controls complement the real checkpoint tests above.
 
 1. GGUF: qualify genuine scaled checkpoints, more sources and longer
    contexts. Qualify GPU execution and cancellation independently.
-2. [Dynamic FP8](#dynamic-fp8): finish the independent 8K comparison,
-   broaden quality and memory checks, and assess product eligibility.
+2. [Dynamic FP8](#dynamic-fp8): qualify input framing, stop handling
+   and output accounting before assessing product eligibility. Broader
+   quality, memory and device checks remain open.
 3. [Qwen4-35B-A3B][q4]: extend text and tokenizer checks, assess
    concurrent memory use and public eligibility. GPU execution remains
    unverified. [Qwen3.8-Flash-Next][flash] is a separate, later target.
@@ -292,7 +302,9 @@ an end-to-end result before promoting a candidate or adding a star.
 [fp8-4k]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-4k-replay--17-dec
 [fp8-8k]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#segmented-8k-replay--22-dec
 [fp8-fit]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-prompt-and-concurrent-host-fit--16-dec
+[fp8-pairs]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#overlapping-8k-drafts--22-dec
 [fp8-quality]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#bf16-quality-comparison--17-dec
+[fp8-more]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#additional-bf16-samples--22-dec
 [hashes]: ../.agents/plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md
 [packed]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md
 [q08]: https://huggingface.co/Qwen/Qwen3.5-0.8B
