@@ -158,6 +158,12 @@ recurrence and device holds remain in force.
   Full-mask startup, private HTTP, cancellation and shutdown passed.
   Eight cores: short pair and cancellation now fit at 1,920 MiB.
   Constructor rollback passed at 1,536 MiB on both masks.
+- [x] [Base output width and full-mask HTTP](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#base-output-width-and-full-mask-http--23-dec).
+  The authenticated Base decoder emits at most 128 bytes per ID.
+  At 2 GiB, the 7,680-cap retry passed on four, eight and 16 visible
+  CPUs. Both refusal paths, peer preservation, JSON/SSE usage and
+  release passed. Three tokens generated before stop. Separately,
+  full-mask 576-token SSE survived peer disconnect and matched JSON.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,

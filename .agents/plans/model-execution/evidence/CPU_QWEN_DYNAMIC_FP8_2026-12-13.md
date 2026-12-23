@@ -1629,6 +1629,74 @@ phases passed. Retried the release test build, CPU test preparation,
 GPU feature checks and portable release checks after the 165 s cap.
 Stopped the detached PTY test child from the interrupted release check.
 
+## Base output width and full-mask HTTP — 23 Dec
+
+At `617328c9`, the 7,680-cap retry **after** releasing pressure
+opened HTTP 200 but its first SSE event was `resource_exhausted`.
+JSON and final release were not reached. L5, 16 logical CPUs visible,
+four Rayon threads, the [same 2 GiB pressure test](#large-output-reservations--23-dec).
+An initial attempt without private loopback failed before any request.
+
+- The [Base source](../../../../crates/zerogravity-model-qwen35/src/tokenize/source.rs)
+  has a 256-byte maximum vocabulary spelling, but decodes to at most
+  **128 bytes per ID** (128 spaces). Checked all 248,044 vocabulary
+  and 26 added IDs with the pinned Rust decoder. ByteLevel collects
+  raw bytes before lossy UTF-8 conversion. Joining fragments can repair
+  an incomplete suffix, not exceed the sum of individual lossy lengths.
+  Those lengths also cover the raw bytes. Skipped specials add nothing.
+  The bound covers a whole prefix, not each SSE delta: the presenter
+  may hold incomplete UTF-8 and later emit several IDs together.
+- Use this bound for full-prefix scratch and transport only with the
+  authenticated Base tokenizer. Keep 256 for cloned vocabulary strings,
+  384 for the other approved profile and the existing generic fallback.
+  No change to the decoder, JSON escaping, lease lifetimes or cap.
+- Paris, 7,680 requested: prompt IDs and decode scratch including
+  inventory fell from 28,943,000 to 11,247,256 bytes; ordinary transport
+  from 70,938,059 to 23,752,139. **64,881,664 fewer reserved bytes**,
+  not RSS. The width-dependent terms are `9 × tokens + 4` for scratch
+  and `24 × tokens` for transport, each multiplied by the byte width.
+
+[Managed pressure test](../../../../crates/zerogravity/src/builtins/text/tests/dynamic_fp8/http.rs):
+serve-enabled release, isolated loopback, 165 s per process, same
+122-ID peer, 8,192 context and 70 MiB headroom target. Reran the
+original four- and eight-core controls with matching Rayon counts.
+
+| Visible CPUs / Rayon | Available before pressure | Reserved after shutdown |
+| --- | ---: | ---: |
+| 4 / 4 | 544,919,312 | 15,991,063 |
+| 8 / 8 | 404,480,032 | 16,040,343 |
+| 16 / 4 | 123,744,704 | 15,995,671 |
+
+On the full mask, the former two charges alone would leave at most
+23,863,645 bytes, less than one 31,993,856-byte readout. With the
+Base width they leave 88,745,309 before other request and state costs.
+
+All three runs:
+
+- After HTTP 200, first readout needed 31,993,856 bytes with 31,406,999
+  available. SSE `resource_exhausted` then `[DONE]`, no output or usage.
+  Before streaming, the 7,680-cap request now fit the prompt charge but
+  not transport (23,752,139 needed, 10,979,798 available). JSON 503
+  `host_budget`, no additional worker failure.
+- The peer matched all 12 control IDs and text. The short retry passed
+  with pressure unchanged. After release, ordinary SSE and JSON at the
+  original cap returned `Paris\n`, usage 19 + 3, stop. Not 7,680 outputs.
+  ID traces at 7,680 refused before scheduling; 512 matched all three IDs.
+  239 commits, one expected worker failure, no cancellations. All three
+  shutdowns restored the original baseline.
+
+Full mask, four Rayon threads, separate [576-token deliveries](#sustained-http-output--23-dec):
+`private_fp8_http_long_json` and `private_fp8_http_long_stream`
+matched on all 2,336 bytes, 64 + 576 usage and length stop. The two
+streams agreed through 32 deltas before disconnecting one. The
+survivor emitted 576 deltas; 639 commits plus 96 for the cancelled
+peer. Both processes restored 15,995,671 bytes. The repeated heading
+remains a quality limitation.
+
+Approved Base tokenizer checks, source-owner credits, all five shared
+GGUF checks and serve-enabled SDK Clippy passed. All 13 private-network
+`scripts/check.sh` phases passed. GPU feature checks only; no device run.
+
 ## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;

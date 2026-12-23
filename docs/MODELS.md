@@ -202,18 +202,24 @@ the SDK on all 12 output IDs and text for 1,005 input tokens. In
 a separate run with memory pressure, one request failed after the
 stream opened and another returned HTTP 503 before streaming. A
 122-token peer finished unchanged. [After pressure release][fp8-output],
-the original 7,680-token cap worked on both four and eight cores.
-JSON and streaming returned the same three tokens before the model
-stopped. This tests admission, not generation of 7,680 tokens.
-Detailed token observations still require a cap of 512 or less.
+a 7,680-token cap worked on four and eight cores but initially failed
+with all 16 logical CPUs visible.
+
+The [verified Base tokenizer][fp8-width] decodes to at most 128 bytes
+per token. Using this bound instead of 384 saves 64,881,664 reserved
+bytes at that cap. All three configurations passed at 2 GiB. JSON and
+streaming returned the same three tokens before the model stopped.
+This tests admission, not generation of 7,680 tokens. Detailed token
+observations still require a cap of 512 or less.
 
 [With a raw whitepaper prefix][fp8-sustained], ordinary JSON and
 streaming matched an observed 128-token SDK completion. A short
 request finished while the longer stream was still advancing.
 In a longer run, one stream disconnected and the other finished.
 It matched a separate JSON response byte for byte (2,336 bytes).
-Both reported 576 output tokens. The model repeated a heading,
-so this checks delivery, not answer quality.
+Both reported 576 output tokens. The same long comparison passed
+with [all 16 logical CPUs visible][fp8-width]. The model repeated
+a heading, so this checks delivery, not answer quality.
 
 [Ordinary CPU loading][fp8-eligibility] rejects this checkpoint even
 with `--raw`. Offline `run` reports `unsupported`; `serve` reports
@@ -339,9 +345,9 @@ These smaller controls complement the real checkpoint tests above.
 
 1. GGUF: qualify genuine scaled checkpoints, more sources and longer
    contexts. Qualify GPU execution and cancellation independently.
-2. [Dynamic FP8](#dynamic-fp8): check large HTTP output caps with
-   all 16 logical CPUs visible at 2 GiB. Broader quality, device and
-   product checks remain open.
+2. [Dynamic FP8](#dynamic-fp8): check mixed-length requests and
+   cancellation during 1K prefill at 2 GiB on all 16 logical CPUs.
+   Broader quality, device and product checks remain open.
 3. [Qwen4-35B-A3B][q4]: extend text and tokenizer checks, assess
    concurrent memory use and public eligibility. GPU execution remains
    unverified. [Qwen3.8-Flash-Next][flash] is a separate, later target.
@@ -413,6 +419,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [fp8-pressure]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#sdk-host-pressure--23-dec
 [fp8-eight]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#eight-core-sdk-fit--23-dec
 [fp8-output]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#large-output-reservations--23-dec
+[fp8-width]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#base-output-width-and-full-mask-http--23-dec
 [fp8-sustained]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#sustained-http-output--23-dec
 [fp8-cold]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#cold-sdk-fit--23-dec
 [fp8-histories]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-sdk-histories--23-dec

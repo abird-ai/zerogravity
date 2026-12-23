@@ -307,8 +307,8 @@ impl QwenTokenizer {
 
     /// One `decode` call's scratch peak for `tokens` output IDs.
     pub fn decode_scratch_bound(&self, tokens: usize) -> usize {
-        let peak = if self.source.is_some() {
-            bounds::decode_peak_for_width(tokens as u64, bounds::BYTE_LEVEL_OUTPUT_BYTES)
+        let peak = if let Some(source) = self.source {
+            bounds::decode_peak_for_width(tokens as u64, source.output_bytes_per_id)
         } else {
             bounds::decode_peak(tokens as u64)
         };
@@ -323,8 +323,8 @@ impl QwenTokenizer {
     /// Per-ID contribution to the full decoded prefix. Keep the generic
     /// replacement-per-byte allowance for exploratory sidecars.
     pub fn max_token_bytes(&self) -> Result<usize> {
-        if self.source.is_some() {
-            return Ok(bounds::BYTE_LEVEL_OUTPUT_BYTES as usize);
+        if let Some(source) = self.source {
+            return Ok(source.output_bytes_per_id as usize);
         }
         Ok(self
             .bound
@@ -782,11 +782,23 @@ mod tests {
         // A full prefix can repair split UTF-8, not exceed the sum of the
         // individual lossy lengths.
         let width = tokenizer.max_token_bytes().unwrap();
-        assert_eq!(width, 384);
-        for id in root["model"]["vocab"].as_object().unwrap().values() {
+        let vocab = root["model"]["vocab"].as_object().unwrap();
+        let mut widest = 0;
+        for id in vocab.values() {
             let id = u32::try_from(id.as_u64().unwrap()).unwrap();
-            assert!(tokenizer.decode(&[id], false).unwrap().len() <= width);
+            widest = widest.max(tokenizer.decode(&[id], false).unwrap().len());
         }
+        assert!(widest <= width);
+        if source == &source::BASE {
+            assert_eq!(widest, width);
+        }
+        // Two invalid fragments become a single valid scalar when joined.
+        let id = |token: &str| u32::try_from(vocab[token].as_u64().unwrap()).unwrap();
+        let pair = [id("Ã"), id("©")]; // C3 A9
+        for token in pair {
+            assert_eq!(tokenizer.decode(&[token], false).unwrap(), "�");
+        }
+        assert_eq!(tokenizer.decode(&pair, false).unwrap(), "é");
         assert!(tokenizer.decode_scratch_bound(512) < decode_peak(512).unwrap() as usize);
         for token in added {
             let content = token["content"].as_str().unwrap();

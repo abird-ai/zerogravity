@@ -517,7 +517,7 @@ fn private_fp8_http_longer_prompt() -> TestResult {
 }
 
 #[test]
-#[ignore = "managed Surogate FP8, ZEROGRAVITY_FP8_WORKLOADS and isolated loopback; run alone on four or eight cores in release"]
+#[ignore = "managed Surogate FP8, ZEROGRAVITY_FP8_WORKLOADS and isolated loopback; run alone in release"]
 fn private_fp8_http_pressure() -> TestResult {
     let inputs = workload("128-128")?;
     let input = inputs["requests"][0]["prompt"]
@@ -538,6 +538,10 @@ fn private_fp8_http_pressure() -> TestResult {
 
     // Leave room for two prefills including HTTP ingress, but not the
     // shorter prompt's first readout alongside the other live root.
+    eprintln!(
+        "Before pressure: {} host bytes available",
+        fixture.host.budget_snapshot().unwrap().remaining_bytes
+    );
     let pressure = leave_headroom(&fixture.host, 70 << 20)?;
     let survivor = stream(address, input, 12, "peer");
     let mut refused = stream(address, STOP.input, 6, "readout");
@@ -593,6 +597,7 @@ fn private_fp8_http_pressure() -> TestResult {
     server.shutdown()?;
     let end = counters();
     assert_eq!(end.committed_roots - after.committed_roots, 4 * 22);
+    assert_eq!(end.model_tokens, end.committed_roots);
     assert_eq!((end.failed, end.cancelled), (1, 0));
     eprintln!(
         "HTTP survivor, retries, cap {LARGE} SSE/JSON and 512 observed matched: {} commits",

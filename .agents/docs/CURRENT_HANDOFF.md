@@ -5,8 +5,8 @@ execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
 **Current priority: [private FP8 CPU host fit](#dynamic-fp8-cpu).**
-Two 448-ID requests now finish together on all 16 logical CPUs at
-2 GiB. Next: check large HTTP output caps on that mask. No public route.
+The 7,680-token HTTP cap now fits 2 GiB on all 16 logical CPUs.
+Next: mix 1K prefill with a short request on that mask. No public route.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -1091,13 +1091,17 @@ retirement. The [original eight-core run](../plans/model-execution/evidence/CPU_
 refused the larger reservation even after pressure release.
 
 [Large output reservations](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#large-output-reservations--23-dec):
-the verified ByteLevel decoder emits at most 384 bytes per ID.
-Ordinary requests no longer pay for a trace. At cap 7,680, prompt
-and transport reservations fell by 101,169,970 bytes in total.
-After pressure release, JSON and ordinary SSE on four and eight
-cores returned `Paris\n` (19 + 3). The server still refused ID
-traces above 512; at 512 all three IDs matched. No change to
-tokenization, host limit or public support.
+removing unused traces and bounding ByteLevel output at 384 bytes
+per ID saved 101,169,970 bytes for cap 7,680. On all 16 logical CPUs
+the retry still failed after HTTP 200 despite releasing pressure.
+
+[Base output width](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#base-output-width-and-full-mask-http--23-dec):
+the authenticated Base vocabulary decodes to at most 128 bytes per
+ID. Reserving for the full cap costs 64,881,664 fewer bytes. At
+2 GiB on four, eight and 16 visible CPUs both refusal paths and
+recovery passed. JSON and SSE returned `Paris\n` (19 + 3), not 7,680
+generated tokens. Observations remain limited to 512. All three runs
+restored the host baseline.
 
 [Sustained HTTP output](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#sustained-http-output--23-dec):
 eight cores, 2 GiB. Ordinary JSON and SSE matched the observed
@@ -1105,7 +1109,9 @@ eight cores, 2 GiB. Ordinary JSON and SSE matched the observed
 progress. With two longer streams, disconnecting one after 32
 matching deltas left the other identical to isolated JSON (576
 output tokens by usage, 2,336 bytes, 639 commits). The model kept
-repeating a heading. Ordinary responses did not expose IDs.
+repeating a heading. Ordinary responses did not expose IDs. The
+576-token comparison and disconnect also passed on all 16 logical
+CPUs with four Rayon threads after the Base width correction.
 
 [Private CPU capabilities](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-cpu-capabilities--23-dec):
 the SDK and `/health` reported the verified snapshot, native CPU,
@@ -1308,14 +1314,13 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the
 > [live model checklist](../plans/model-execution/TODO.md#execution-foundations).
-> The [Split cache correction](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#split-reverse-cache-and-wider-sdk-fit--23-dec)
-> let both 448-ID requests finish at 2 GiB on nine and 16 visible
-> CPUs. Next: check large-output HTTP reservations on L5's full
-> 16-CPU mask at the same budget.
-> Reuse the [pressure test](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#large-output-reservations--23-dec)
-> and preserve its four/eight-core controls. Distinguish pre-stream
-> admission from failure after streaming starts. Verify recovery and
-> release; don't discount a requested cap because of early EOS.
+> The [7,680-cap HTTP retry](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#base-output-width-and-full-mask-http--23-dec)
+> now passes on all 16 logical CPUs at 2 GiB. Next: repeat the
+> [mixed SDK requests](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#mixed-length-sdk-requests--23-dec)
+> on that mask with four Rayon threads. Use the 1,005-ID and 122-ID
+> controls in `private_fp8_mixed_lengths` and `private_fp8_cancel_prefill`.
+> Verify progress, exact delivery, cancellation and release. Distinguish
+> a timeout from a resource refusal. Keep the four-core results.
 > Keep ordinary FP8 `run` and `serve` closed. Give the workspace gate
 > exclusive use of debug build outputs.
 >
