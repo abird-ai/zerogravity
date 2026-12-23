@@ -129,11 +129,15 @@ recurrence and device holds remain in force.
   The approved Split program needs two live save deltas, not two per
   branch. Startup, two overlapping 122-ID requests, cancellation and
   host release passed at 2 GiB. Constructor rollback passed at 1,920 MiB.
-- [ ] **Large output reservations.** On eight cores at 2 GiB the private
-  HTTP worker served a 3,072-token cap but refused 7,680 after pressure
-  release. Review actual decode and transport owners, especially ordinary
-  streams without observations. Preserve measured refusals, observation
-  limits, completion and host release.
+- [x] [Large output reservations](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#large-output-reservations--23-dec).
+  Verified ByteLevel width and observation-aware transport saved
+  101,169,970 reserved bytes at cap 7,680. After pressure release,
+  JSON and SSE passed on four and eight cores at 2 GiB. Both stopped
+  at three tokens. Detailed observations remain limited to 512.
+- [ ] **Sustained FP8 output.** Exercise longer raw continuations on
+  the private 2 GiB worker. Compare ordinary JSON and streaming against
+  observed output within the trace limit. Check actual delivered work,
+  peer progress, cancellation and release, not just the admitted cap.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,

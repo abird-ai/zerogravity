@@ -1864,7 +1864,8 @@ impl Router {
         model.validate_request(&request)?;
         let model_alias = request.model.clone();
         let token_metrics = request.token_metrics.clone();
-        let output_bound = output_transport_bound(max_tokens, model.max_token_bytes())?;
+        let output_bound =
+            request_transport_bound(max_tokens, model.max_token_bytes(), token_metrics.is_some())?;
         let transport = Arc::new(self.host.charge(
             &model_alias,
             "event-transport",
@@ -1974,42 +1975,55 @@ impl Drop for Router {
         let _ = self.shutdown();
     }
 }
+/// Conservative estimate when the caller hasn't specified observation intent.
 pub fn output_transport_bound(
     max_tokens: usize,
     max_token_bytes: usize,
 ) -> Result<u64, ServiceError> {
-    let copies = 3u64;
-    let json_escape = 6u64;
-    let text_per_token = u64::try_from(max_token_bytes)
+    request_transport_bound(max_tokens, max_token_bytes, true)
+}
+
+fn request_transport_bound(
+    max_tokens: usize,
+    max_token_bytes: usize,
+    observed: bool,
+) -> Result<u64, ServiceError> {
+    let overflow = || ServiceError::new(400, "size_overflow", "output bound overflow");
+    // Current decode (moved to Done), emitted and staged prefixes, queued
+    // deltas, JSON choice and wrapper. Prefix checks make the deltas
+    // disjoint even when the sender blocks. JSON escapes cost up to six
+    // bytes; the serializer's old + new backing costs up to three lengths.
+    const TEXT_COPIES: u64 = 6 + 6 * 3;
+    // Bounded event headers and response scaffolding, including up to
+    // 16 queued HTTP/1 frames (<= 512 non-payload bytes each before growth).
+    const FRAMING: u64 = 64 * 1024;
+    let text = u64::try_from(max_token_bytes)
         .ok()
-        .and_then(|n| n.checked_mul(copies))
-        .and_then(|n| n.checked_mul(json_escape))
-        .ok_or_else(|| ServiceError::new(400, "size_overflow", "output text bound overflow"))?;
-    // Preserve the existing conservative shared presentation envelope,
-    // priced at the actual request cap, not the server-wide maximum.
-    // It covers generated IDs, geometric backing growth, event/JSON owners
-    // and (only when requested and separately bounded) observation records.
-    // An ordinary longer response never allocates a longer metric trace.
-    let typed_per_token =
-        u64::try_from(std::mem::size_of::<u32>() + std::mem::size_of::<TokenObservation>())
-            .ok()
-            .and_then(|n| n.checked_add(super::token_metrics::record_envelope()))
-            .ok_or_else(|| {
-                ServiceError::new(400, "size_overflow", "output typed bound overflow")
-            })?;
-    let per_token = text_per_token
-        .checked_add(typed_per_token)
-        .ok_or_else(|| ServiceError::new(400, "size_overflow", "output bound overflow"))?;
-    // The existing fixed response allowance covers bounded record-vector
-    // growth (at most MAX_TOKEN_OBSERVATIONS) and response-level projection.
-    // Keep these conservative charges unchanged for smaller requests.
+        .and_then(|n| n.checked_mul(TEXT_COPIES))
+        .ok_or_else(overflow)?;
+    // Generated IDs grow geometrically. The event channel has its own
+    // charge; only observed requests also build the bounded metrics tree.
+    let mut per_token = pending::checked_sum(&[text, 3 * fixed_size::<u32>()?])?;
+    let mut fixed = FRAMING;
+    if observed {
+        per_token = pending::checked_sum(&[
+            per_token,
+            fixed_size::<TokenObservation>()?,
+            super::token_metrics::record_envelope(),
+        ])?;
+        fixed = pending::checked_sum(&[
+            fixed,
+            super::token_metrics::records_growth(),
+            super::token_metrics::response_envelope(),
+        ])?;
+    }
     u64::try_from(max_tokens)
         .ok()
         .and_then(|n| n.checked_mul(per_token))
-        .and_then(|n| n.checked_add(super::token_metrics::records_growth()))
-        .and_then(|n| n.checked_add(super::token_metrics::response_envelope()))
-        .ok_or_else(|| ServiceError::new(400, "size_overflow", "output text bound overflow"))
+        .and_then(|n| n.checked_add(fixed))
+        .ok_or_else(overflow)
 }
+
 /// Admit every decode worker's application-owned inventory before any of
 /// them exists: the pinned std thread-control row (name text, capture closure,
 /// runtime handler map), the consumer queue handle and the bounded
@@ -2597,9 +2611,16 @@ mod tests {
         );
         request.max_tokens = MAX_TOKEN_OBSERVATIONS;
         assert!(request.validate_observation_capacity().is_ok());
-        assert!(
-            output_transport_bound(MAX_OUTPUT_TOKENS, 768).unwrap()
-                > output_transport_bound(MAX_TOKEN_OBSERVATIONS, 768).unwrap()
+        let ordinary = |n| request_transport_bound(n, 1, false).unwrap();
+        let observed = output_transport_bound(MAX_TOKEN_OBSERVATIONS, 1).unwrap();
+        assert!(ordinary(MAX_TOKEN_OBSERVATIONS) < ordinary(MAX_OUTPUT_TOKENS));
+        // Even the full plain response need not reserve a 512-record trace.
+        assert!(ordinary(MAX_OUTPUT_TOKENS) < observed);
+        assert_eq!(
+            request_transport_bound(MAX_OUTPUT_TOKENS, usize::MAX, false)
+                .unwrap_err()
+                .code,
+            "size_overflow"
         );
     }
 

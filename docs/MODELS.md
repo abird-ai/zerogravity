@@ -201,11 +201,11 @@ started a worker request.
 the SDK on all 12 output IDs and text for 1,005 input tokens. In
 a separate run with memory pressure, one request failed after the
 stream opened and another returned HTTP 503 before streaming. A
-122-token peer finished unchanged. Both retries succeeded, the
-larger one after releasing the temporary reservation on four cores.
-On eight cores the 7,680-token cap still exceeded the budget after
-release. The same prompt with a 3,072-token cap returned all three
-tokens.
+122-token peer finished unchanged. [After pressure release][fp8-output],
+the original 7,680-token cap worked on both four and eight cores.
+JSON and streaming returned the same three tokens before the model
+stopped. This tests admission, not generation of 7,680 tokens.
+Detailed token observations still require a cap of 512 or less.
 
 [Ordinary CPU loading][fp8-eligibility] rejects this checkpoint even
 with `--raw`. Offline `run` reports `unsupported`; `serve` reports
@@ -312,9 +312,9 @@ These smaller controls complement the real checkpoint tests above.
 
 1. GGUF: qualify genuine scaled checkpoints, more sources and longer
    contexts. Qualify GPU execution and cancellation independently.
-2. [Dynamic FP8](#dynamic-fp8): investigate large output reservations
-   under the same 2 GiB host budget. Broader quality, device and
-   product checks remain open.
+2. [Dynamic FP8](#dynamic-fp8): check sustained generation and
+   concurrent requests under the same 2 GiB host budget. Broader
+   quality, device and product checks remain open.
 3. [Qwen4-35B-A3B][q4]: extend text and tokenizer checks, assess
    concurrent memory use and public eligibility. GPU execution remains
    unverified. [Qwen3.8-Flash-Next][flash] is a separate, later target.
@@ -385,6 +385,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [fp8-workloads]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-sdk-workloads--23-dec
 [fp8-pressure]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#sdk-host-pressure--23-dec
 [fp8-eight]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#eight-core-sdk-fit--23-dec
+[fp8-output]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#large-output-reservations--23-dec
 [fp8-cold]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#cold-sdk-fit--23-dec
 [fp8-mixed]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#mixed-length-sdk-requests--23-dec
 [fp8-session]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#model-owned-session--23-dec

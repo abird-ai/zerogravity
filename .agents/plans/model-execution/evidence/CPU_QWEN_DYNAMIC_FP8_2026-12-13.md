@@ -680,6 +680,7 @@ Private network, 165 s per process. Reservations, not RSS or peak samples.
   On that same listener a 3,072-token cap returned the same `Paris\n`
   and usage (19 + 3). **Not** a successful 7,680-cap retry on eight
   cores. No implicit cap reduction or fallback in the worker.
+  See [full-cap recovery](#large-output-reservations--23-dec) below.
 - Eight-core startup rollback, retry, raw JSON and streams, chat and
   realtime refusals, disconnect and shutdown passed. The initial
   discovery assertion compared elapsed load time at two instants (0
@@ -698,6 +699,83 @@ Private network, 165 s per process. Reservations, not RSS or peak samples.
 - All 13 isolated `scripts/check.sh` phases passed. The CPU suite
   completed on unchanged sources after two 165 s interruptions.
   GPU feature checks only; no physical device run.
+
+## Large output reservations — 23 Dec
+
+**The original 7,680-token cap passed on four and eight cores at
+2 GiB after releasing pressure.** Both JSON and ordinary SSE returned
+`Paris\n` (19 input, three output, stop). This checks admission and
+early completion, **not** generation of 7,680 tokens or peak RSS.
+
+- [Verified ByteLevel](../../../../crates/zerogravity-model-qwen35/src/tokenize/bounds.rs):
+  each ASCII symbol contributes one byte. A mapped non-ASCII byte
+  uses at least two bytes of vocabulary spelling and contributes at
+  most three after lossy UTF-8. Unmapped entries retain their valid
+  spelling. Thus an entry of at most 256 bytes contributes at most
+  384 decoded bytes, even across token boundaries. The decoder,
+  generic sidecar allowance and token limits are unchanged.
+- [Router](../../../../crates/zerogravity-engine/src/router/dispatch.rs):
+  reserve growing IDs, decoded and staged prefixes, disjoint deltas,
+  JSON projections, escaping, serializer growth and fixed framing.
+  The 24 bytes per decoded byte cover six plain copies and three
+  lengths of JSON with up to sixfold escaping. The 64 KiB fixed
+  allowance includes [HTTP/1 queue](../../../../crates/zerogravity-serving/src/http/transport.rs)
+  framing (16 buffers, up to 512 non-payload bytes per chunk before
+  growth). Only observed requests add the trace and metrics response.
+  The worker and receipt still share one charge; queued HTTP buffers
+  retain the receipt. No discount for early EOS.
+- Paris at cap 7,680: **101,169,970 fewer bytes reserved**. Other
+  tokenizers retain their own width; small traced requests can cost
+  more with explicit framing.
+
+| Host reservation (bytes) | Before | After |
+| --- | ---: | ---: |
+| Prompt IDs and full-prefix decode | 55,486,616 | 28,943,000 |
+| Ordinary transport | 145,564,413 | 70,938,059 |
+
+New transport: `65,536 + 7,680 × (24 × 384 + 12)` plus 1,483 for the
+lease, two bytes more than the prompt lease (`event-transport` vs
+`prompt-tokens`).
+
+[Pressure test](../../../../crates/zerogravity/src/builtins/text/tests/dynamic_fp8/http.rs):
+same [private listener and workload](#private-http-under-load--23-dec),
+CPUs 6/8/10/12 or 0/2/4/6/8/10/12/14 with matching Rayon threads.
+Run each ignored case alone. Release SDK build passed on a warm
+retry after the 165 s guard.
+
+- Both masks, 70 MiB left: first readout needed 31,993,856 bytes
+  with 31,252,887 available. The open stream reported
+  `resource_exhausted` without tokens or usage. The large request
+  then needed 28,943,000 bytes with 22,124,654 available and returned
+  HTTP 503 `host_budget` before streaming. The 122-ID peer matched
+  all 12 control IDs and bytes. The short retry needed only peer
+  retirement; after pressure release both large requests passed.
+- At the same cap, requesting IDs returned HTTP 400
+  `token_metrics_capacity` without scheduling. A 512-token cap
+  returned all three IDs, including the hidden delimiter. Each run:
+  239 commits, one expected worker failure, zero cancellations.
+  Shutdown restored 15,991,063 / 16,040,343 bytes respectively.
+- Eight-core discovery, raw JSON and SSE, disconnect and shutdown
+  cancellation passed. Approved-source release tests decoded every
+  Base vocabulary and added-token ID. Shared admission, population,
+  cancellation, host refusal and GGUF SDK/HTTP lifetime checks passed.
+  Serve-enabled SDK Clippy passed. Rebuilt offline CPU `run` and
+  `serve` refused with exit 2. Descriptor-resolved traces showed only
+  manifest reads in the model cache and no bind, listen or connect.
+- Separate observed SDK request at 2 GiB on eight cores:
+  [whitepaper offset 640](#raw-continuations--23-dec), 64 input IDs,
+  64 actual output IDs, length finish, 127 consumed. Stream, terminal,
+  native and external decodes agreed on all 268 bytes. Shutdown
+  restored 16,040,343 bytes. Not a long HTTP or quality result.
+- The CPU suite exercised the full 16,384-token presenter with a
+  test tokenizer. Blocked delivery, UTF-8, cancellation and the
+  512-record boundary passed separately. Three CLI tests first
+  saw the serve-enabled executable built for tracing, not their own
+  feature set. The complete CPU phase passed unchanged with exclusive
+  use of the debug output path. Serialize these builds.
+- All 13 isolated `scripts/check.sh` phases passed. Native protocol
+  passed on a warm retry after the 165 s guard. GPU feature checks
+  only; no physical GPU execution.
 
 ## Mixed-length SDK requests — 23 Dec
 

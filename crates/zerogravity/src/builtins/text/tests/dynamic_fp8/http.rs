@@ -401,30 +401,28 @@ fn private_fp8_http_pressure() -> TestResult {
     // the pressure lease only for the larger transport reservation.
     check_stream(stream(address, STOP.input, 6, "retry"), &STOP);
     drop(pressure);
-    let retry = match crate::tokenize::approved_plan()?.pool_stacks {
-        4 => large(),
-        8 => {
-            // Eight retained regex pools leave too little room for the
-            // full output transport even without the pressure lease.
-            let refusal = document(large(), "HTTP/1.1 503");
-            assert_eq!(refusal["error"]["code"], "host_budget", "{refusal}");
-            let failure = failures.try_recv()?;
-            assert_eq!((failure.status, failure.code), (Some(503), "host_budget"));
-            assert!(failure.requested_bytes.unwrap() > failure.available_bytes.unwrap());
-            eprintln!("Unpressured large cap: {failure:?}");
-            request(address, STOP.input, 3072, Delivery::Stream, "smaller")
-        }
-        _ => return Err("expected four or eight regex pool stacks".into()),
-    };
-    let plain = read_stream(opened(retry), STOP.prompt, STOP.ids.len(), STOP.reason);
+    let plain = read_stream(opened(large()), STOP.prompt, STOP.ids.len(), STOP.reason);
     assert!(plain.ids.is_empty());
     assert_eq!(plain.text, STOP.text);
+    check_complete(
+        request(address, STOP.input, LARGE, Delivery::Json, "json"),
+        &STOP,
+    );
+
+    // Detailed observations still have a separate hard limit. An oversized
+    // trace must not silently turn into the ordinary response above.
+    let before = counters().attempted;
+    let traced = request(address, STOP.input, LARGE, Delivery::TokenStream, "trace");
+    let rejection = document(traced, "HTTP/1.1 400");
+    assert_eq!(rejection["error"]["code"], "token_metrics_capacity");
+    assert_eq!(counters().attempted, before);
+    check_stream(stream(address, STOP.input, 512, "observed"), &STOP);
     server.shutdown()?;
     let end = counters();
-    assert_eq!(end.committed_roots - after.committed_roots, 2 * 22);
+    assert_eq!(end.committed_roots - after.committed_roots, 4 * 22);
     assert_eq!((end.failed, end.cancelled), (1, 0));
     eprintln!(
-        "HTTP survivor and both successful streams matched: {} commits",
+        "HTTP survivor, retries, cap {LARGE} SSE/JSON and 512 observed matched: {} commits",
         end.committed_roots
     );
     fixture.close()

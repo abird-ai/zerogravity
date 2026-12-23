@@ -40,6 +40,12 @@ const ADDED_TOKENS: u64 = source::BASE.added_tokens;
 /// Shared BPE vocabulary: empty affixes, longest entry 256 bytes.
 /// Added-token count/width and document extent come from the exact source.
 pub const MAX_VOCAB_ENTRY_BYTES: u64 = 256;
+/// Approved ByteLevel maps each ASCII symbol to one ASCII byte. Any
+/// non-ASCII byte costs at least two UTF-8 bytes in the vocabulary and
+/// yields at most three after lossy decoding. Unmapped tokens fall back
+/// to their already valid UTF-8 spelling. Joining tokens can only improve
+/// this bound: split sequences need fewer replacements, never more.
+pub(super) const BYTE_LEVEL_OUTPUT_BYTES: u64 = MAX_VOCAB_ENTRY_BYTES * 3 / 2;
 #[cfg(test)]
 const MAX_ADDED_ENTRY_BYTES: u64 = source::BASE.max_added_bytes;
 /// `BPE::default_cache` capacity (`models/bpe/model.rs`: `with_capacity(10_000)`).
@@ -1376,8 +1382,7 @@ fn request_growth(delegate: &Delegate) -> u64 {
 /// One `decode` call over `tokens` output ids: the reversed id vector, the
 /// per-token strings, the ByteLevel reverse map, the lossy UTF-8 output and its
 /// copies, and the final join.
-fn decode_peak_impl(tokens: u64) -> u64 {
-    let per_token = MAX_VOCAB_ENTRY_BYTES.saturating_mul(3);
+fn decode_peak_impl(tokens: u64, per_token: u64) -> u64 {
     let text = per_token.saturating_mul(tokens);
     reserve(U32, tokens)
         .saturating_add(reserve(STRING, tokens))
@@ -1537,7 +1542,11 @@ pub fn prompt_peak(rendered: u64) -> Option<u64> {
 
 /// One `decode` of `tokens` ids; `None` above the cap.
 pub fn decode_peak(tokens: u64) -> Option<u64> {
-    (tokens <= MAX_PRICED_DECODE_TOKENS).then(|| decode_peak_impl(tokens))
+    decode_peak_for_width(tokens, MAX_VOCAB_ENTRY_BYTES * 3)
+}
+
+pub(super) fn decode_peak_for_width(tokens: u64, width: u64) -> Option<u64> {
+    (tokens <= MAX_PRICED_DECODE_TOKENS).then(|| decode_peak_impl(tokens, width))
 }
 
 /// Does the source subtotal plus `requests` simultaneous requests fit a host

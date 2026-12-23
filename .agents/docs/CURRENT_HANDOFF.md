@@ -4,11 +4,10 @@ Updated: 23 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
-**Current priority: [private FP8 CPU output reservations](#dynamic-fp8-cpu).**
-Eight cores now serve the two short requests together at 2 GiB.
-A raw HTTP request with a 7,680-token output cap still exceeds that
-budget even after releasing temporary pressure. Check shared decode
-and transport accounting. No public selection change.
+**Current priority: [sustained private FP8 CPU output](#dynamic-fp8-cpu).**
+At 2 GiB the original 7,680-token cap now passes on four and eight
+cores after pressure release, but the prompt stops after three tokens.
+Check actual longer output and concurrent fit. No public selection change.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -1086,11 +1085,17 @@ Check host release after joining the runtime, not at the last event.
 the 1,005-ID stream matched all 12 outputs under 2 GiB. Separately,
 one 122-ID peer survived both a first-readout error in an open stream
 and a JSON 503 before streaming. Retrying the first needed only peer
-retirement. The larger reservation passed after releasing the pressure
-lease. Both returned `Paris\n` without raising the host limit on
-four cores. The [eight-core run](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#http-and-shared-controls)
-still refused the 7,680-token cap after pressure release. A new
-request capped at 3,072 returned the same three tokens.
+retirement. The [original eight-core run](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#http-and-shared-controls)
+refused the larger reservation even after pressure release.
+
+[Large output reservations](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#large-output-reservations--23-dec):
+the verified ByteLevel decoder emits at most 384 bytes per ID.
+Ordinary requests no longer pay for a trace. At cap 7,680, prompt
+and transport reservations fell by 101,169,970 bytes in total.
+After pressure release, JSON and ordinary SSE on four and eight
+cores returned `Paris\n` (19 + 3). The server still refused ID
+traces above 512; at 512 all three IDs matched. No change to
+tokenization, host limit or public support.
 
 [Private CPU capabilities](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-cpu-capabilities--23-dec):
 the SDK and `/health` reported the verified snapshot, native CPU,
@@ -1258,15 +1263,16 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Next: check [large output reservations](#dynamic-fp8-cpu).
-> At 2 GiB on eight cores a 7,680-token cap without token metrics
-> still refused after pressure release. The transport requested
-> 145,564,413 bytes with 100,352,144 available. The same prompt with
-> a 3,072-token cap stopped after three tokens. Inspect the original
-> decode and output owners and `output_transport_bound`. Distinguish
-> observed and ordinary requests. Do not reduce a charge without
-> bounding reachable allocations. Test refusal, retry, backpressure,
-> cancellation and release. Keep ordinary FP8 run and serve closed.
+> Next: check [sustained private FP8 output](#dynamic-fp8-cpu).
+> A 7,680-token cap returning three tokens is not long generation.
+> On the 2 GiB worker, reuse a [raw prefix](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#raw-continuations--23-dec)
+> such as whitepaper offset 640 (64 input, 64 output, 268 bytes
+> in the observed SDK run). Compare ordinary SSE and JSON against
+> the isolated observed control within 512 IDs. Check text, usage,
+> finish reason, consumed state,
+> peer progress, cancellation and host release.
+> Exercise longer ordinary output as fit and the process cap permit.
+> Keep ordinary FP8 run and serve closed.
 >
 > Preserve raw Base semantics, ordered W8A8 and the original host
 > ledger. Keep explicit checkpoint rendering separate from native

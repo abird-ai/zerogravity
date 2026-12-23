@@ -19,8 +19,7 @@ pub(crate) const APPROVED_SPLIT_REGEX: &str = r#"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^
 // Keep the exact approved expression referenced in non-test builds as well as
 // descriptor tests, without reparsing 12.8 MiB of JSON in production.
 const _: &str = APPROVED_SPLIT_REGEX;
-/// NFC can expand one source scalar's UTF-8 spelling by at most 3x; used for
-/// the prompt-ID and decoded-text content bounds, not as a heap allowance.
+/// NFC can expand one prompt scalar's UTF-8 spelling by at most 3x.
 const NFC_MAX_UTF8_EXPANSION: usize = 3;
 
 /// Source-derived serving text bounds. Prompt IDs are at most three per
@@ -36,7 +35,7 @@ impl ServingBound {
     fn approved() -> Self {
         Self {
             // Approved sources: max vocabulary entry 256 bytes, added <= 21.
-            max_decoded_token_bytes: 256,
+            max_decoded_token_bytes: bounds::MAX_VOCAB_ENTRY_BYTES as usize,
             // ByteLevel with add_prefix_space=false adds no prompt prefix.
             prompt_prefix_bytes: 0,
         }
@@ -308,7 +307,12 @@ impl QwenTokenizer {
 
     /// One `decode` call's scratch peak for `tokens` output IDs.
     pub fn decode_scratch_bound(&self, tokens: usize) -> usize {
-        usize::try_from(bounds::decode_peak(tokens as u64).unwrap_or(u64::MAX))
+        let peak = if self.source.is_some() {
+            bounds::decode_peak_for_width(tokens as u64, bounds::BYTE_LEVEL_OUTPUT_BYTES)
+        } else {
+            bounds::decode_peak(tokens as u64)
+        };
+        peak.and_then(|n| usize::try_from(n).ok())
             .unwrap_or(usize::MAX)
     }
 
@@ -316,14 +320,16 @@ impl QwenTokenizer {
         Ok(self.bound)
     }
 
-    /// Longest decoded vocabulary/added-token entry, tripled for lossy UTF-8
-    /// expansion after ByteLevel's per-token reverse mapping. Approved:
-    /// 256 x 3 = 768 bytes per decoded token.
+    /// Per-ID contribution to the full decoded prefix. Keep the generic
+    /// replacement-per-byte allowance for exploratory sidecars.
     pub fn max_token_bytes(&self) -> Result<usize> {
+        if self.source.is_some() {
+            return Ok(bounds::BYTE_LEVEL_OUTPUT_BYTES as usize);
+        }
         Ok(self
             .bound
             .max_decoded_token_bytes
-            .saturating_mul(NFC_MAX_UTF8_EXPANSION))
+            .saturating_mul(char::REPLACEMENT_CHARACTER.len_utf8()))
     }
 
     /// Prompt IDs: NFC-normalized bytes N <= 3B, ByteLevel emits one mapped
@@ -772,11 +778,22 @@ mod tests {
         );
         assert_eq!(source_bound(&bytes).unwrap(), ServingBound::approved());
         let tokenizer = QwenTokenizer::from_approved_bytes(&bytes).unwrap();
+        // Exercise the pinned decoder, including invalid byte fragments.
+        // A full prefix can repair split UTF-8, not exceed the sum of the
+        // individual lossy lengths.
+        let width = tokenizer.max_token_bytes().unwrap();
+        assert_eq!(width, 384);
+        for id in root["model"]["vocab"].as_object().unwrap().values() {
+            let id = u32::try_from(id.as_u64().unwrap()).unwrap();
+            assert!(tokenizer.decode(&[id], false).unwrap().len() <= width);
+        }
+        assert!(tokenizer.decode_scratch_bound(512) < decode_peak(512).unwrap() as usize);
         for token in added {
             let content = token["content"].as_str().unwrap();
             let id = u32::try_from(token["id"].as_u64().unwrap()).unwrap();
             assert_eq!(tokenizer.encode(content).unwrap(), [id]);
             assert_eq!(tokenizer.decode(&[id], false).unwrap(), content);
+            assert!(content.len() <= width);
             let skipped = if token["special"].as_bool().unwrap() {
                 ""
             } else {
@@ -919,12 +936,7 @@ mod tests {
     #[test]
     fn approved_sha_and_decoded_bounds_are_exact() {
         assert_eq!(ServingBound::approved().max_decoded_token_bytes(), 256);
-        assert_eq!(
-            ServingBound::approved()
-                .max_decoded_token_bytes
-                .saturating_mul(NFC_MAX_UTF8_EXPANSION),
-            768
-        );
+        assert_eq!(bounds::BYTE_LEVEL_OUTPUT_BYTES, 384);
         assert_eq!(APPROVED_TOKENIZER_BYTES, 12_807_982);
     }
 
