@@ -741,28 +741,39 @@ fn backtrack_heap(nfa: Nfa) -> u64 {
     visited.saturating_add(frames)
 }
 
-/// One hybrid DFA direction at its configured cache capacity.
-///
-/// `K = floor(H / (4 * d))` mandatory 512-byte transition rows; `H` bounds the
-/// aggregate live payload bytes; `W = 13 + 4q + 5n` is the widest payload.
-/// Both directions are initialized eagerly even though the anchored
-/// `search_half` only searches forward, so both are retained.
+/// Per direction: transition rows, starts, state handles, index, Arc
+/// headers and both dense/sparse pairs. State payloads are separate.
+fn hybrid_tables(nfa: Nfa, stride: u64, rows: u64) -> u64 {
+    reserve(LAZY_STATE_ID, rows.saturating_mul(stride))
+        .saturating_add(reserve(LAZY_STATE_ID, HYBRID_START_SLOTS))
+        .saturating_add(reserve(HYBRID_STATE_HEADER, rows))
+        .saturating_add(table(HYBRID_MAP_ENTRY, rows))
+        .saturating_add(HYBRID_STATE_HEADER.saturating_mul(rows))
+        .saturating_add(reserve(STATE_ID, nfa.states).saturating_mul(4))
+}
+
+/// `hybrid::dfa::Cache::new` initializes both directions. `init_cache`
+/// adds unknown, dead and quit, all clones of the same empty state.
+/// Allow a separate fixed payload per row. Stack and builder stay empty.
+fn hybrid_initial_heap(nfa: Nfa, stride2: u64) -> u64 {
+    const SENTINELS: u64 = 3;
+    hybrid_tables(nfa, 1 << stride2, SENTINELS)
+        .saturating_add(reserve(U8_, HYBRID_STATE_FIXED).saturating_mul(SENTINELS))
+}
+
+/// Searched direction: at most `K = floor(H / (4 * d))` transition rows,
+/// `H` aggregate state bytes, `W = 13 + 4q + 5n` widest payload.
 fn hybrid_heap(nfa: Nfa, stride2: u64) -> u64 {
     if nfa.states == 0 || stride2 == 0 {
         return 0;
     }
     let stride = 1u64 << stride2;
-    let k = HYBRID_CACHE_CAPACITY / (4 * stride);
+    let k = HYBRID_CACHE_CAPACITY / (LAZY_STATE_ID * stride);
     let w = HYBRID_STATE_FIXED
         .saturating_add(4 * PATTERNS)
         .saturating_add(nfa.states.saturating_mul(5));
-    reserve(LAZY_STATE_ID, k.saturating_mul(stride))
-        .saturating_add(reserve(LAZY_STATE_ID, HYBRID_START_SLOTS))
-        .saturating_add(reserve(HYBRID_STATE_HEADER, k))
-        .saturating_add(table(HYBRID_MAP_ENTRY, k))
+    hybrid_tables(nfa, stride, k)
         .saturating_add(HYBRID_CACHE_CAPACITY)
-        .saturating_add(HYBRID_STATE_HEADER.saturating_mul(k))
-        .saturating_add(reserve(STATE_ID, nfa.states).saturating_mul(4))
         .saturating_add(reserve(STATE_ID, 1u64.saturating_add(nfa.surplus)))
         .saturating_add(reserve(U8_, w))
         .saturating_add(HYBRID_STATE_HEADER.saturating_add(reserve(U8_, w)))
@@ -774,8 +785,10 @@ fn hybrid_heap(nfa: Nfa, stride2: u64) -> u64 {
 /// DFA: the anchored `search_half`, the empty default quit set and the absent
 /// Unicode word-boundary assertion leave `search_half_nofail`, the PikeVM and
 /// the bounded backtracker unreachable, so those caches are never allocated.
-/// The four hybrid delegates keep their fallback heaps because a lazy-cache
-/// failure can fall through to them.
+/// Split delegates capture no groups. fancy-regex 0.14 uses anchored
+/// `search_half`: regex-automata 0.4.18 searches only the forward DFA.
+/// On a lazy-cache failure `search_half_nofail` goes directly to the
+/// fallback engines, never to the reverse DFA.
 fn cache_heap(delegate: &Delegate) -> u64 {
     if !delegate.core {
         // `Pre<P>::create_cache` still owns `Captures::all(group_info)` and
@@ -788,7 +801,7 @@ fn cache_heap(delegate: &Delegate) -> u64 {
             .saturating_add(pike_heap(delegate.forward))
             .saturating_add(backtrack_heap(delegate.forward))
             .saturating_add(hybrid_heap(delegate.forward, delegate.stride2))
-            .saturating_add(hybrid_heap(delegate.reverse, delegate.stride2));
+            .saturating_add(hybrid_initial_heap(delegate.reverse, delegate.stride2));
     }
     bytes
 }
@@ -1628,8 +1641,7 @@ mod tests {
             .unwrap();
         // Captures only: no PikeVM slot tables, no backtracker frames.
         assert_eq!(cache_heap(dense), captures_heap());
-        // The hybrid delegate keeps its forward PikeVM/backtracker heaps and
-        // both hybrid directions.
+        // Only the searched direction and its fallbacks can grow.
         let hybrid = SPLIT_DELEGATES
             .iter()
             .find(|d| d.core && d.stride2 != 0)
@@ -1640,7 +1652,7 @@ mod tests {
                 + pike_heap(hybrid.forward)
                 + backtrack_heap(hybrid.forward)
                 + hybrid_heap(hybrid.forward, hybrid.stride2)
-                + hybrid_heap(hybrid.reverse, hybrid.stride2)
+                + hybrid_initial_heap(hybrid.reverse, hybrid.stride2)
         );
         assert_eq!(hybrid_heap(hybrid.forward, 0), 0);
     }
@@ -1793,7 +1805,7 @@ mod tests {
     }
 
     #[test]
-    fn split_backtracking_does_not_accumulate_capture_saves() {
+    fn split_uses_capture_free_delegates_and_only_two_live_saves() {
         use fancy_regex::{
             Expr,
             internal::{Insn::*, analyze, compile},
@@ -1807,19 +1819,33 @@ mod tests {
         else {
             panic!("Split search or capture boundaries changed");
         };
-        for instruction in body {
+        let mut delegates = SPLIT_DELEGATES.iter();
+        for (i, instruction) in body.iter().enumerate() {
             match instruction {
                 Split(x, y) => assert!(*x > 3 && *y > 3),
                 Jmp(target) => assert!(*target > 3),
                 Delegate {
+                    inner,
                     start_group,
                     end_group,
-                    ..
-                } => assert_eq!(start_group, end_group),
+                } => {
+                    // The VM selects anchored search_half only for this case.
+                    assert_eq!(start_group, end_group);
+                    let d = delegates.next().unwrap();
+                    assert_eq!(d.insn as usize, i + 4);
+                    if d.stride2 != 0 {
+                        // Both DFAs are initialized; fallback caches are lazy.
+                        let bytes = inner.create_cache().memory_usage() as u64;
+                        let cold = hybrid_initial_heap(d.forward, d.stride2)
+                            + hybrid_initial_heap(d.reverse, d.stride2);
+                        assert!((1..=cold).contains(&bytes), "insn {}: {bytes} B", d.insn);
+                    }
+                }
                 Lit(_) | FailNegativeLookAround => (),
                 _ => panic!("review Split VM save history: {instruction:?}"),
             }
         }
+        assert!(delegates.next().is_none());
     }
 
     #[test]

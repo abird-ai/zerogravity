@@ -5,9 +5,8 @@ execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
 **Current priority: [private FP8 CPU host fit](#dynamic-fp8-cpu).**
-At 2 GiB, two 448-ID requests finished together on four cores.
-With nine CPUs visible, one failed during prefill. Next: investigate
-the tokenizer's per-CPU reservations. No public route.
+Two 448-ID requests now finish together on all 16 logical CPUs at
+2 GiB. Next: check large HTTP output caps on that mask. No public route.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -1038,7 +1037,9 @@ the approved Split saves only the match boundaries. Pricing that
 history once instead of at each branch removed 128,000,000 reserved
 bytes without changing regex pools or the branch stack. At 2 GiB
 the pair passed on eight cores, including cancellation and release.
-At 1,920 MiB the constructor refused and rolled back. Not RSS.
+At 1,920 MiB the constructor initially refused and rolled back.
+After the reverse cache correction below, the pair and cancellation
+also passed at 1,920 MiB. Not RSS.
 
 [Mixed-length SDK requests](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#mixed-length-sdk-requests--23-dec):
 under 2 GiB on four cores, the 122-ID request finished after only
@@ -1150,6 +1151,13 @@ With nine, startup fit but the next draft after 291 whitepaper
 commits was 28,820 bytes over budget. The Rust request finished
 unchanged and shutdown restored the baseline.
 The test accepts isolated controls from a separate process.
+
+[Reverse cache accounting](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#split-reverse-cache-and-wider-sdk-fit--23-dec):
+the verified Split delegates never search the reverse DFA. Keep its
+initialized cache on every pool stack. At 2 GiB the same 448-ID pair
+now completes on nine and 16 visible CPUs, matching both isolated
+controls through 64 outputs each. On 16, load reserved 2,023,669,962
+bytes. After two outputs each, 16,030,386 bytes remained. Not a peak.
 
 ### Scaled GGUF
 
@@ -1300,14 +1308,14 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the
 > [live model checklist](../plans/model-execution/TODO.md#execution-foundations).
-> The [longer SDK pair](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-sdk-histories--23-dec)
-> exposed a 2 GiB host-fit limit during prefill. Next: check whether
-> the approved tokenizer can safely retain less memory on wider CPU
-> hosts. Start with `tokenize/bounds.rs::cache_heap`: it charges full
-> growth in both hybrid DFA directions. Check whether all approved
-> Split paths leave the reverse cache at its initialized size. Keep
-> actual pool counts and lifetimes; don't substitute Rayon threads.
-> Reuse the 448-ID pair, isolated controls and cold-start checks.
+> The [Split cache correction](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#split-reverse-cache-and-wider-sdk-fit--23-dec)
+> let both 448-ID requests finish at 2 GiB on nine and 16 visible
+> CPUs. Next: check large-output HTTP reservations on L5's full
+> 16-CPU mask at the same budget.
+> Reuse the [pressure test](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#large-output-reservations--23-dec)
+> and preserve its four/eight-core controls. Distinguish pre-stream
+> admission from failure after streaming starts. Verify recovery and
+> release; don't discount a requested cap because of early EOS.
 > Keep ordinary FP8 `run` and `serve` closed. Give the workspace gate
 > exclusive use of debug build outputs.
 >

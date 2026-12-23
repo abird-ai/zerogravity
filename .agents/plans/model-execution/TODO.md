@@ -152,6 +152,12 @@ recurrence and device holds remain in force.
   results. Nine visible CPUs: one draft refused after 291 commits;
   peer exact. Both shutdowns restored reservations. Eight CPUs:
   both decoded, full delivery unverified at the time cap.
+- [x] [Split cache and wider FP8 fit](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#split-reverse-cache-and-wider-sdk-fit--23-dec).
+  Keep initialized reverse DFAs but not unused growth. The 448-ID pair
+  matched isolated controls at 2 GiB with nine and 16 visible CPUs.
+  Full-mask startup, private HTTP, cancellation and shutdown passed.
+  Eight cores: short pair and cancellation now fit at 1,920 MiB.
+  Constructor rollback passed at 1,536 MiB on both masks.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,

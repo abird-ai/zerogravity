@@ -624,8 +624,9 @@ after two outputs per request, **not** a peak.
 - Reproduce with the [workload recipe](#private-sdk-workloads--23-dec).
   Set CPU affinity before process startup, `RAYON_NUM_THREADS` as above,
   and run each ignored test alone. `private_fp8_constructor_refusal`
-  used 2 GiB here; it now checks the same failed owner and rollback
-  at 1,920 MiB. `private_fp8_overlap` and `private_fp8_longer_prompt` read
+  used 2 GiB here, then 1,920 MiB after the save correction. See
+  [current rollback coverage](#split-reverse-cache-and-wider-sdk-fit--23-dec).
+  `private_fp8_overlap` and `private_fp8_longer_prompt` read
   the test-only `ZEROGRAVITY_FP8_HOST_MIB` (default 4096). No public
   setting, lower bound on physical RAM or minimum serving budget.
 
@@ -1555,6 +1556,78 @@ both traces exact and host baseline restored. No production change.
 Serve-enabled SDK Clippy and all 13 isolated `scripts/check.sh` phases
 passed. CPU passed after two 165 s interruptions (`run_unified`, then
 CPU unit tests). GPU feature checks only; no device execution.
+
+## Split reverse cache and wider SDK fit — 23 Dec
+
+Only the [approved Split reservation](../../../../crates/zerogravity-model-qwen35/src/tokenize/bounds.rs)
+changes. No change to tokenizer execution, weights, scheduling or routing.
+
+- `tokenizers` 0.22.2 uses `find_iter` on this literal. Qwen4 checks
+  the same literal and uses the same `fancy-regex` 0.14 VM. All 17
+  delegates have equal start/end group indices: the VM uses anchored
+  `search_half`, never slot search. In `regex-automata` 0.4.18 the
+  four hybrid delegates search only the forward DFA. A lazy failure
+  goes to `search_half_nofail`, not a reverse scan.
+- Both caches are built. For the reverse direction keep both sparse
+  sets, start slots, three sentinel rows (unknown, dead, quit), handles,
+  map and payloads. The stack and builder stay empty. The compiled
+  Split test checks each delegate against its descriptor and bounds
+  initial cache usage. Forward growth, fallback engines, VM, ByteLevel
+  and constructor scratch remain charged as before.
+- Keep the actual pool size `P`, owner and all stack caches. Retained
+  storage falls by `(P + 1) × 26,870,804` bytes; the shared growth
+  allowance falls by 6,696,514 more. At P16 the Base tokenizer reserves
+  690,844,855 retained + 10,358,170 growth + 96,000,144 VM bytes,
+  excluding process bootstrap. Reservations, not RSS or measured peaks.
+
+[Longer pair](#longer-sdk-histories--23-dec), same L5 inputs, four
+Rayon threads, 2 GiB from cold start. Regenerated the two
+isolated controls before the change. External decode matched all 190
+and 221 bytes. Replayed `private_fp8_raw_overlap` with those controls.
+No extra pressure. One worker, two active slots.
+
+- **Nine visible CPUs** (eight cores plus one SMT sibling): loaded
+  1,777,984,774 bytes, down 275,404,554. At 899 commits, 1,885,768,074
+  bytes reserved. Instead of refusing after 291 whitepaper IDs, both
+  requests matched all 64 outputs, bytes, usage and finish. 1,022
+  commits, no failures or cancellations. Restored 15,992,983 bytes.
+- **All 16 logical CPUs**: loaded 2,023,669,962 bytes. At the same
+  899 commits, 2,131,453,262 reserved (16,030,386 left). Both exact
+  through 1,022 commits, no failures or cancellations. Restored
+  15,995,671 bytes. Finished in 164.86 s under the 165 s cap.
+
+Eight cores and eight Rayon threads, same [short inputs](#eight-core-sdk-fit--23-dec).
+Constructor rollback passed at 1,536 MiB. It requested 1,280,165,834
+bytes with 550,292,127 already reserved. At the former failure point
+of 1,920 MiB, two-slot startup now succeeded (1,742,934,634 bytes
+loaded). The first run reached 247 paired commits before the time
+cap. Rerunning `private_fp8_overlap` alone passed in 121.99 s. Both
+122-ID requests matched their 12-token controls. Cancelling one on
+the second pass preserved the survivor. Restored 16,040,343 bytes.
+
+Full mask, separate serve-enabled release processes under private
+network isolation. These runs used four Rayon threads:
+
+- `private_fp8_constructor_refusal`, 1,536 MiB: constructor requested
+  1,280,165,834 bytes, 779,585,281 available. Refused with the correct
+  owner and restored 15,995,671 bytes.
+- `private_fp8_startup`, 2 GiB: cancellation, rollback, same-runtime
+  retry, raw answer and release passed. `private_fp8_http`, 2 GiB:
+  SDK/HTTP discovery, raw-only refusals, length and stop via JSON
+  and SSE, two cancellations and surviving requests passed. Shutdown
+  restored 15,995,671 bytes.
+- Approved Base tokenizer and owner credits passed. The GGUF inventory
+  refusal now uses 512 MiB because the retained inventory fits 1 GiB.
+  The direct CPU test still expected a generic limit at one byte;
+  it now checks the arbiter's typed refusal, exact planning bytes and
+  zero reservation. All five shared GGUF checks passed on rerun,
+  including alias cancellation and SDK/HTTP lifecycle. No change to
+  admission policy. Qwen4 weights and GPU execution not tested.
+
+Serve-enabled SDK Clippy and all 13 private-network `scripts/check.sh`
+phases passed. Retried the release test build, CPU test preparation,
+GPU feature checks and portable release checks after the 165 s cap.
+Stopped the detached PTY test child from the interrupted release check.
 
 ## Release measurements and checks — 13 Dec
 

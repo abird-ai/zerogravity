@@ -1007,10 +1007,10 @@ fn check_constructor_refusal(host: &ServingHost) -> TestResult {
 }
 
 #[test]
-#[ignore = "managed Surogate FP8; run alone in release with eight available cores"]
+#[ignore = "managed Surogate FP8; run alone in release with 8–16 available CPUs"]
 fn private_fp8_constructor_refusal() -> TestResult {
-    // At eight pool stacks the constructor fits 2 GiB but not 1,920 MiB.
-    check_constructor_refusal(&bootstrap(1920)?)
+    // Allow retention but not the additional constructor scratch.
+    check_constructor_refusal(&bootstrap(1536)?)
 }
 
 #[test]

@@ -115,12 +115,12 @@ fn source_bound_cpu_diagnostic_and_planning_retirement() {
         resource: refused_key.clone(),
         owner: ResourceOwner::new("fixture", "direct-sdk").unwrap(),
     };
-    assert!(matches!(
-        Selection::resolve(&source, 8, None)
-            .unwrap()
-            .prepare(&admission),
-        Err(crate::Error::Limit(_))
-    ));
+    let selected = Selection::resolve(&source, 8, None).unwrap();
+    let requested = selected.planning_bytes();
+    let Err(crate::Error::Resource(limit)) = selected.prepare(&admission) else {
+        panic!("expected physical host refusal");
+    };
+    assert_eq!((limit.requested, limit.available), (requested, 1));
     assert_eq!(arbiter.snapshot(&refused_key).unwrap().reserved, 0);
 
     let key = PhysicalDeviceKey::new("host", "system-ram").unwrap();

@@ -598,7 +598,7 @@ mod serving_population {
             1,
             MAX_CONTEXT,
             MAX_OUTPUT,
-            1024,
+            512,
             None,
         ) {
             Err(error) => error,
