@@ -139,11 +139,10 @@ recurrence and device holds remain in force.
   completion. A short peer finished during decode. A 576-token stream
   survived a peer disconnect and matched isolated JSON on all 2,336
   bytes, usage and finish reason. Host release passed.
-- [ ] **Private FP8 retrieval under load.** Extend the
-  [paired records](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#paired-record-retrieval--23-dec)
-  with more distractors. Compare distinct answers and per-request
-  output in isolation and together at 2 GiB. Keep the BF16 quality
-  comparison separate from exact FP8 history isolation.
+- [x] [Private FP8 retrieval under load](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#retrieval-under-load--23-dec).
+  With 11 distractors, FP8 and BF16 retrieved both Cedar codes.
+  At 2 GiB, both interleaved FP8 streams matched their isolated
+  64-token results, including usage and finish. Host release passed.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,

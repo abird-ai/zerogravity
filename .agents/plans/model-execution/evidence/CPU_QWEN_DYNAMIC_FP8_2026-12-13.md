@@ -1424,6 +1424,45 @@ The field score says nothing about correctness after the quote.
 - Private-network isolation, 165 s per process. No implementation
   change; the previous workspace gate applies.
 
+## Retrieval under load — 23 Dec
+
+**FP8 and BF16 retrieved both codes. Each concurrent FP8 stream exactly
+matched its own isolated result.** One changed-answer pair, not a general
+quality or throughput result.
+
+- Extend the [Cedar register A/B pair](#paired-record-retrieval--23-dec)
+  after Dover with Elm U4G9, Flint A5J2, Grove C9X3, Harbor H2F6,
+  Ivy S7K4, Jasper N6Y8, Lake R1V5 and Maple W4P7, in order.
+  Identical query and 11 distractors. Both tokenizers gave 159 raw IDs;
+  only positions 34–37 (zero-based) changed.
+- **Quality:** exact first field including the required closing quote:
+  `T6W1"` on A, `D2L7"` on B, with or without hidden tokens. Both
+  models generated 64 tokens. On A, FP8 and BF16 matched all IDs and
+  219 bytes. On B, the first 15 IDs matched; FP8 continued with Dover
+  (220 total bytes), BF16 with Elm (219). Neither stopped at the quote.
+- **Isolation:** one sequential worker, two active slots, 2 GiB from
+  startup. After two observations per stream both were active, each
+  with committed feedback: 321 combined commits, 1,829,976,660 bytes
+  reserved vs 1,743,545,888 loaded. Not simultaneous drafts or peak RSS.
+  Each stream matched its isolated IDs, text, usage (159 + 64, zero
+  cached or reasoning) and `length`. Stream, terminal and external
+  decode agreed. Each schedule took 444 model tokens and commits
+  (222 per request). No failures or cancellations on the final run.
+  Shutdown released the model and restored 15,991,063 host bytes.
+- First attempt drained one stream to completion after two tokens
+  each. The unread peer hit `503 backpressure` on the 16-event queue.
+  Alternating reads fixed the test without changing worker limits.
+
+L5 CPU, [raw setup](#raw-continuations--23-dec), verified managed
+sources, private network, 165 s per process. BF16 A completed before
+the cap interrupted B; reran B alone from fresh state. Run the ignored
+release SDK test `private_fp8_raw_overlap` alone with both rows in
+`raw.json`, CPUs 6/8/10/12, four Rayon threads and
+`ZEROGRAVITY_FP8_HOST_MIB=2048`. It runs the isolated controls first.
+Serve-enabled SDK Clippy and all 13 isolated `scripts/check.sh` phases
+passed across the original run and phase resumes. CPU passed on a warm
+retry after two interruptions at the cap. No public route or GPU run.
+
 ## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;

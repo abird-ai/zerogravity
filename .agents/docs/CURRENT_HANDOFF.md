@@ -4,10 +4,10 @@ Updated: 23 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
-**Current priority: [private FP8 CPU retrieval under load](#dynamic-fp8-cpu).**
-At 2 GiB, JSON and streaming returned identical text and reported
-576 output tokens. Both repeated a heading. Check distinct answers
-with more distractors and overlapping histories. No public route.
+**Current priority: [private FP8 CPU under mixed load](#dynamic-fp8-cpu).**
+At 2 GiB both overlapping histories retrieved the right code among
+11 distractors and matched their isolated FP8 outputs. Next: sustained
+mixed traffic and queueing with existing workloads. No public route.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -1129,6 +1129,13 @@ correct when a different row changed or the names reversed. Only
 15 of 32 full continuations matched. Both sometimes repeated the
 correct sentence.
 
+[Retrieval under load](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#retrieval-under-load--23-dec):
+on the 12-row register, FP8 and BF16 retrieved both Cedar codes.
+Only A matched across models for all 64 tokens. On one 2 GiB worker
+both FP8 streams matched their own isolated IDs, text, usage and
+finish. `private_fp8_raw_overlap` drains both bounded queues through
+the shorter output. Reading one to completion first hit backpressure.
+
 ### Scaled GGUF
 
 [Direct CPU plans and derived replay](../plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#direct-qwen35-cpu-plan-and-execution)
@@ -1240,15 +1247,15 @@ fresh VRAM/KFD baseline and verified release, not an old idle sample.
   All 13 private-network `scripts/check.sh` phases passed
   across the initial run and unchanged-source resumes on
   `c82610c8`. GPU boundaries only; no physical device run.
-- **23 Dec — last verified implementation:** `3902dd34` on L5 `main`.
+- **23 Dec — `3902dd34` on L5 `main`:**
   [Sustained HTTP delivery](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#sustained-http-output--23-dec)
   passed all four managed cases, serve-enabled SDK Clippy and all 13
   isolated workspace phases. No jobs or scratch to recover. Reuse these
   results; the repeated heading did not establish retrieval quality.
 - **Last approved push:** `a33849ff..48f1a5f7` (23 signed commits).
   Verified `origin/main` and GitHub `refs/heads/main` at `48f1a5f7` then.
-  The FP8 changes through `3902dd34` are local. Recheck live ancestry;
-  further pushes need approval.
+  Subsequent FP8 changes are local. Recheck live ancestry; further
+  pushes need approval.
 - **`a33849ff`:** [Grouped RMS checks](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-grouped-rms--22-dec)
   passed under private-network isolation: scoped Clippy, library,
   checkpoint, real-model and source checks. Logits, greedy IDs,
@@ -1278,25 +1285,15 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the
 > [live model checklist](../plans/model-execution/TODO.md#execution-foundations).
-> Next: **private FP8 CPU retrieval under load**. The earlier
-> [paired records](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#paired-record-retrieval--23-dec)
-> were short and sequential. Extend one A/B pair with identical
-> distractors. Keep the query fixed and change only its answer
-> (e.g. Cedar `T6W1` → `D2L7`).
->
-> - **Quality:** run both raw prompts independently on approved FP8
->   and BF16. Require the exact bytes up to the first closing quote,
->   including its presence. The quote is a scoring boundary, not a stop.
-> - **Isolation:** in the [SDK tests](../../crates/zerogravity/src/builtins/text/tests/dynamic_fp8.rs),
->   reuse `private_fp8_raw_continuations` for isolated FP8 controls
->   and the two-live-stream pattern from `private_fp8_overlap`, not
->   its fixed prompts. Set `ZEROGRAVITY_FP8_HOST_MIB=2048`. Verify both
->   histories advance while active. Compare each request's IDs, text,
->   usage and finish reason with its own isolated FP8 result, not BF16.
->   Check committed work and host release after shutdown.
-> - Size the pair to fit the process cap. Keep ordinary FP8 `run` and
->   `serve` closed. Give the workspace gate exclusive use of debug
->   build outputs; a competing CLI build can replace the tested binary.
+> The [paired retrieval check](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#retrieval-under-load--23-dec)
+> is complete. Next private FP8 CPU gap: sustained mixed requests
+> at 2 GiB, including queueing behind active histories. Reuse the
+> existing SDK workloads and isolated controls rather than adding
+> more retrieval fixtures. Drain active streams as they produce
+> output; a slow reader can fill its bounded channel. Distinguish
+> waiting, actual worker progress and final host release.
+> Keep ordinary FP8 `run` and `serve` closed. Give the workspace gate
+> exclusive use of debug build outputs.
 >
 > Preserve raw Base semantics, ordered W8A8 and the original host
 > ledger. Keep explicit checkpoint rendering separate from native

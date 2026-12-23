@@ -494,13 +494,28 @@ impl Fixture {
 #[test]
 #[ignore = "managed Surogate FP8 and ZEROGRAVITY_FP8_WORKLOADS; run alone in release"]
 fn private_fp8_raw_continuations() -> TestResult {
+    raw_continuations(false)
+}
+
+#[test]
+#[ignore = "managed Surogate FP8 and two raw requests in ZEROGRAVITY_FP8_WORKLOADS; run alone in release"]
+fn private_fp8_raw_overlap() -> TestResult {
+    raw_continuations(true)
+}
+
+fn raw_continuations(overlap: bool) -> TestResult {
     const LIMIT: usize = 64;
     let inputs = workload("raw")?;
     let rows = inputs["requests"]
         .as_array()
         .ok_or("missing raw requests")?;
     assert!(!rows.is_empty());
-    let fixture = workload_fixture(1, LIMIT)?;
+    if overlap {
+        assert_eq!(rows.len(), 2);
+        assert_ne!(rows[0]["input_ids"], rows[1]["input_ids"]);
+    }
+    let mut controls = Vec::new();
+    let fixture = workload_fixture(if overlap { 2 } else { 1 }, LIMIT)?;
     let runtime = &fixture.runtime;
     let tokens = fixture.owner.upgrade().unwrap().tokenizer();
     for (i, row) in rows.iter().enumerate() {
@@ -526,8 +541,61 @@ fn private_fp8_raw_continuations() -> TestResult {
                 "ids": trace.ids, "text": trace.text, "reason": reason, "consumed": consumed
             })
         );
+        if overlap {
+            controls.push((input, ids.len(), trace, reason));
+        }
     }
     drop(tokens);
+    if overlap {
+        let before = runtime.scheduler_snapshot()?.unwrap().counters;
+        let mut streams = Vec::new();
+        let mut shared = LIMIT;
+        let mut min_roots = 0;
+        for (input, prompt, expected, _) in &controls {
+            shared = shared.min(expected.ids.len());
+            min_roots += (prompt + 1) as u64;
+            streams.push((submit_raw(runtime, input, LIMIT)?, Observed::default()));
+        }
+        assert!(shared > 2, "need both histories live after feedback");
+        // Read both bounded queues until only one can have tokens left.
+        for count in 1..=shared {
+            for (stream, trace) in &mut streams {
+                trace.token(stream.next()?)?;
+            }
+            if count == 2 {
+                // Each second prediction requires that history's first feedback.
+                let live = runtime.scheduler_snapshot()?.unwrap();
+                assert_eq!(live.counters.active, 2);
+                let roots = live.counters.committed_roots - before.committed_roots;
+                assert!(roots >= min_roots);
+                eprintln!(
+                    "Both live: {roots} commits, {} host bytes",
+                    live.host.unwrap().reserved_bytes
+                );
+            }
+        }
+        for ((stream, trace), (_, prompt, expected, reason)) in streams.into_iter().zip(controls) {
+            assert_eq!(
+                trace.finish(stream, prompt, expected.ids.len(), reason)?,
+                expected
+            );
+        }
+        // Exactly the same work as the two isolated runs on this worker.
+        let after = runtime.scheduler_snapshot()?.unwrap().counters;
+        assert_eq!(
+            after.model_tokens - before.model_tokens,
+            before.model_tokens
+        );
+        assert_eq!(
+            after.committed_roots - before.committed_roots,
+            before.committed_roots
+        );
+        assert_eq!((after.failed, after.cancelled), (0, 0));
+        eprintln!(
+            "Paired: {} commits, both traces exact",
+            before.committed_roots
+        );
+    }
     fixture.close()
 }
 

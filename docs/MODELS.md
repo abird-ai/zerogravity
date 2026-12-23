@@ -284,6 +284,12 @@ Only 15 of 32 full continuations matched, and both models sometimes
 repeated the correct sentence. The score covers the first quoted field,
 not general answer quality or public serving eligibility.
 
+With [11 distractors][fp8-retrieval], both models returned the right
+code before and after the change. Only one full continuation matched
+across models. Interleaving the two requests on one 2 GiB CPU worker
+preserved every FP8 token, text byte, usage count and finish reason
+from the respective isolated runs.
+
 ### Other diagnostics
 
 Low-bit GGUF trials below used local requantizations, not published
@@ -320,9 +326,9 @@ These smaller controls complement the real checkpoint tests above.
 
 1. GGUF: qualify genuine scaled checkpoints, more sources and longer
    contexts. Qualify GPU execution and cancellation independently.
-2. [Dynamic FP8](#dynamic-fp8): check longer retrieval prompts with
-   distinct answers on the same 2 GiB worker. Broader quality, device
-   and product checks remain open.
+2. [Dynamic FP8](#dynamic-fp8): assess sustained mixed traffic on the
+   private CPU worker. Broader quality, device and product checks
+   remain open.
 3. [Qwen4-35B-A3B][q4]: extend text and tokenizer checks, assess
    concurrent memory use and public eligibility. GPU execution remains
    unverified. [Qwen3.8-Flash-Next][flash] is a separate, later target.
@@ -415,6 +421,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [fp8-raw]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#raw-continuations--23-dec
 [fp8-context]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-raw-context--23-dec
 [fp8-records]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#paired-record-retrieval--23-dec
+[fp8-retrieval]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#retrieval-under-load--23-dec
 [hashes]: ../.agents/plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md
 [packed]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md
 [q08]: https://huggingface.co/Qwen/Qwen3.5-0.8B
