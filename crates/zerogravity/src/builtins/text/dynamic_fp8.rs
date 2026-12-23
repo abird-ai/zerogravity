@@ -1,5 +1,5 @@
 //! Private raw Base completion on the existing sequential CPU worker.
-//! No catalog discovery, automatic selection or fallback.
+//! No public route, automatic selection or fallback.
 use super::arc_owner_bytes;
 use crate::{
     Runtime,
@@ -17,17 +17,18 @@ use std::{
     time::Instant,
 };
 use yoke::{Yoke, Yokeable};
-use zerogravity_artifacts::SourceWeights;
+use zerogravity_artifacts::{SourceWeights, artifact::ArtifactFormat};
 use zerogravity_core::{
     Error, Result,
     identity::SourceIdentity,
     resource_arbiter::{AllocationClass, GlobalResourceLease},
 };
 use zerogravity_engine::{
+    diagnostics::{ArtifactDescription, ModelDetails},
     model_instance::{PreparedModel, TextTokenizer, execution::*},
     router::{
         Router, ServiceError,
-        pending::ServingHost,
+        pending::{self, ServingHost},
         validate_alias, validate_config,
         worker::{Active, SchedulerSnapshot},
     },
@@ -79,6 +80,7 @@ struct Bound<'a>(CpuSource<'a>);
 pub(crate) struct Model {
     bound: Yoke<Bound<'static>, Box<SourceWeights>>,
     tokens: Arc<Tokens>,
+    snapshot: Box<str>,
     context: usize,
     max_token_bytes: usize,
     _charge: GlobalResourceLease,
@@ -104,6 +106,19 @@ impl PreparedModel for Model {
     }
     fn vocabulary_size(&self) -> u64 {
         self.cpu().binding().config().geometry().vocab_size
+    }
+    fn describe(&self) -> Result<ModelDetails> {
+        Ok(super::cpu::direct_details(
+            ArtifactDescription {
+                family: "qwen35".into(),
+                format: ArtifactFormat::Safetensors,
+                cache_snapshot: Some(self.snapshot.to_string()),
+                // The manifest verifies local contents, not an upstream revision.
+                revision: None,
+            },
+            self.cpu().binding().config().geometry().layers.len(),
+            self.bound.backing_cart().host_reserved_bytes()?,
+        ))
     }
     fn validate_chat(&self) -> Service<()> {
         Err(ServiceError::new(
@@ -183,7 +198,11 @@ pub(super) fn prepare(
         alias,
         "model",
         AllocationClass::ImmutableWeights,
-        arc_owner_bytes::<Model>()? + size_of::<SourceWeights>() as u64,
+        pending::checked_sum(&[
+            arc_owner_bytes::<Model>()?,
+            size_of::<SourceWeights>() as u64,
+            approved_snapshot.len() as u64,
+        ])?,
     )?;
     let weights = lease.single_safetensors(file.path(), 2 << 30, &admission)?;
     check_cancelled(cancelled)?;
@@ -209,6 +228,7 @@ pub(super) fn prepare(
     Ok(Arc::new(Model {
         bound,
         tokens,
+        snapshot: approved_snapshot.into(),
         context,
         max_token_bytes,
         _charge: charge,

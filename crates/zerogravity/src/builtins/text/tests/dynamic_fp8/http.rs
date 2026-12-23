@@ -1,4 +1,4 @@
-//! Private listener on the loaded SDK runtime. No catalog or CLI registration.
+//! Private listener on the loaded SDK runtime. No public model or CLI registration.
 use super::{
     ALIAS, Control, LENGTH, Observed, STOP, TestResult, bootstrap, check_long_control,
     check_short_control, leave_headroom, load, load_with_context, submit_raw, workload,
@@ -9,8 +9,9 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
-    io::{BufReader, Read},
+    io::{BufReader, Read, Write},
     net::{Shutdown, SocketAddr, TcpStream},
+    time::Duration,
 };
 
 // Share the source-backed wire client, not its GPU observation assertions.
@@ -31,6 +32,19 @@ fn document(mut reader: Reader, status: &str) -> Value {
     reader.take(LIMIT as u64 + 1).read_to_end(&mut raw).unwrap();
     assert!(raw.len() <= LIMIT);
     serde_json::from_slice(&raw).unwrap()
+}
+
+fn get(address: SocketAddr, path: &str, headers: &str, status: &str) -> Value {
+    let timeout = Some(Duration::from_secs(10));
+    let mut socket = TcpStream::connect(address).unwrap();
+    socket.set_read_timeout(timeout).unwrap();
+    socket.set_write_timeout(timeout).unwrap();
+    write!(
+        socket,
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\n{headers}\r\nContent-Length: 0\r\n\r\n"
+    )
+    .unwrap();
+    document(BufReader::new(socket), status)
 }
 
 enum Delivery {
@@ -151,6 +165,90 @@ fn listener(runtime: &Runtime) -> ServerBuilder {
         .enable_per_request_metrics(true)
 }
 
+fn check_discovery(fixture: &super::Fixture, address: SocketAddr) -> TestResult {
+    use zerogravity_artifacts::artifact::ArtifactFormat;
+    use zerogravity_core::provider::{ExecutionMode, ProviderKind};
+    use zerogravity_engine::diagnostics::{LayerDevice, LayerPlacement};
+
+    let snapshot = fixture.runtime.snapshot()?;
+    let [model] = snapshot.catalog.as_slice() else {
+        panic!("expected one loaded model");
+    };
+    assert_eq!(model.aliases, [ALIAS]);
+    assert_eq!(model.source, fixture.owner.upgrade().unwrap().source());
+    let caps = model.capabilities.as_ref().unwrap();
+    assert_eq!(caps.max_context, super::CONTEXT);
+    assert_eq!(caps.vocabulary_size, 248_320);
+    assert!(!caps.chat_allowed && !caps.realtime_text);
+    let details = &caps.details;
+    let artifact = details.artifact.as_ref().unwrap();
+    assert_eq!(artifact.family, "qwen35");
+    assert_eq!(artifact.format, ArtifactFormat::Safetensors);
+    assert_eq!(artifact.cache_snapshot.as_deref(), Some(super::SNAPSHOT));
+    assert!(artifact.revision.is_none());
+    let execution = details.execution.as_ref().unwrap();
+    assert_eq!(execution.selected.provider, ProviderKind::Cpu);
+    assert_eq!(execution.selected.mode, ExecutionMode::Native);
+    assert!(execution.numerical_profile.is_none() && execution.program.is_none());
+    assert!(execution.text_calls.is_none() && execution.region.is_none());
+    assert_eq!(
+        details.layer_placement,
+        LayerPlacement::single(24, LayerDevice::HostCpu)
+    );
+    assert_eq!(details.prefix_sharing, Some(false));
+    assert!(details.memory.is_none() && details.state_policy.is_none());
+    let reserved = details.source_host_reserved_bytes.unwrap();
+    assert!(reserved > 0);
+
+    let fetch = |path| get(address, path, "Connection: close", "HTTP/1.1 200 OK");
+    let health = fetch("/health");
+    assert_eq!(health["status"], "ok");
+    let admission = &health["admission"];
+    assert_eq!(admission["catalog"], json!(snapshot.catalog));
+    let config = &snapshot.scheduler.unwrap().config;
+    assert_eq!((config.context, config.output), (super::CONTEXT, 6));
+    assert_eq!(admission["scheduler"]["config"], json!(config));
+    let list = fetch("/v1/models");
+    let detail = fetch(&format!("/v1/models/{ALIAS}"));
+    assert_eq!(list["data"], json!([detail]));
+    assert_eq!(detail["id"], ALIAS);
+    assert_eq!(detail["context_length"], config.context);
+    assert_eq!(detail["max_output_tokens"], config.output);
+    assert_eq!(detail["input_modalities"], json!(["text"]));
+    assert_eq!(detail["reasoning"], false);
+    eprintln!("SDK and HTTP: {reserved} source bytes reserved, {detail}");
+    Ok(())
+}
+
+fn check_raw_only(address: SocketAddr) {
+    let user = json!([{"role":"user","content":"hi"}]);
+    for (path, body) in [
+        (
+            "/v1/chat/completions",
+            json!({"model":ALIAS,"messages":user,"max_tokens":3}),
+        ),
+        (
+            "/v1/responses",
+            json!({"model":ALIAS,"input":user,"max_output_tokens":3,"store":false}),
+        ),
+        (
+            "/v1/responses/input_tokens",
+            json!({"model":ALIAS,"input":user}),
+        ),
+    ] {
+        let socket = wire::connect(address, path, &body, "conversation");
+        let refusal = document(BufReader::new(socket), "HTTP/1.1 400");
+        assert_eq!(refusal["error"]["code"], "raw_only", "{path}: {refusal}");
+    }
+    let refusal = get(
+        address,
+        &format!("/v1/realtime?model={ALIAS}"),
+        "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+        "HTTP/1.1 404",
+    );
+    assert_eq!(refusal["error"]["code"], "model_not_found", "{refusal}");
+}
+
 #[test]
 #[ignore = "managed Surogate FP8 and isolated loopback; run alone in release"]
 fn private_fp8_http() -> TestResult {
@@ -160,14 +258,8 @@ fn private_fp8_http() -> TestResult {
     let server = listener(runtime).build()?.start()?;
     let address = server.local_addr();
     assert!(address.ip().is_loopback());
-    let chat = wire::connect(
-        address,
-        "/v1/chat/completions",
-        &json!({"model":ALIAS,"messages":[{"role":"user","content":"hi"}],"max_tokens":3}),
-        "chat",
-    );
-    let refusal = document(BufReader::new(chat), "HTTP/1.1 400");
-    assert_eq!(refusal["error"]["code"], "raw_only");
+    check_discovery(&fixture, address)?;
+    check_raw_only(address);
     assert_eq!(counters().attempted, 0);
 
     for control in [LENGTH, STOP] {

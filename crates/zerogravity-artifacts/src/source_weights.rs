@@ -478,10 +478,26 @@ impl SourceWeights {
         any(target_os = "linux", target_os = "macos", windows)
     ))]
     pub fn host_admission(&self) -> Result<zerogravity_core::resource_arbiter::HostAdmission> {
+        self.host_reservation()?.host_admission()
+    }
+
+    /// Current charge of the source lease, including any directory envelope.
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
+    pub fn host_reserved_bytes(&self) -> Result<u64> {
+        self.host_reservation()?.reserved_bytes()
+    }
+
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
+    fn host_reservation(&self) -> Result<&GlobalResourceLease> {
         self._memory
             .as_ref()
-            .ok_or_else(|| Error::State("source has no host reservation".into()))?
-            .host_admission()
+            .ok_or_else(|| Error::State("source has no host reservation".into()))
     }
 
     /// Identity of this immutable loaded model allocation for safe GPU

@@ -945,6 +945,48 @@ All 13 isolated `scripts/check.sh` phases passed on the first attempt.
 The three managed HTTP tests ran separately. GPU checks were compile
 and source-only, not physical execution.
 
+## Private CPU capabilities — 23 Dec
+
+L5, managed Surogate. Same [private loopback](#private-loopback-completions--23-dec)
+and release controls. Run each ignored test alone on four cores with
+`--features serve`, private networking and the 165 s guard.
+
+- [FP8 preparation](../../../../crates/zerogravity/src/builtins/text/dynamic_fp8.rs)
+  charges the retained snapshot digest to the model. The
+  [source lease](../../../../crates/zerogravity-artifacts/src/source_weights.rs)
+  reported **1,210,453,448 bytes** for weights and directory, not
+  the wrapper, tokenizer, worker, session or RSS. After dropping
+  the cache lease, `private_fp8_source_refusal` checked the enclosing
+  digest, component bindings and source reservation. Wrong digest,
+  invalid context, rollback and final release passed.
+- [Direct CPU reporting](../../../../crates/zerogravity/src/builtins/text/cpu.rs)
+  is shared with GGUF. `source_bound_sdk_http_lifecycle` passed on
+  the GGUF control. For FP8, the SDK catalog matched the live owner
+  and `/health`: one Qwen3.5 SafeTensors snapshot, vocabulary 248,320,
+  native CPU on all 24 layers, no prefix sharing, chat or realtime.
+  No authenticated remote revision, prepared program, numerical
+  profile, session memory bound or resident policy was reported.
+- [`private_fp8_http`](../../../../crates/zerogravity/src/builtins/text/tests/dynamic_fp8/http.rs)
+  checked model list and detail against the scheduler (2,048 context,
+  six output tokens) under 2 GiB. Chat Completions, Responses and
+  Responses input-token counting with a user message returned HTTP
+  400 `raw_only`. A valid realtime upgrade returned 404
+  `model_not_found`. Zero scheduler attempts before raw generation.
+  Both JSON and streaming controls, disconnect and shutdown passed.
+- Repeated the [pressure case](#private-http-under-load--23-dec).
+  Both refusals, the survivor and two retries matched, 195 commits.
+  Both HTTP tests released the model and restored 15,991,063 host
+  bytes. The prior 1,005-ID result was not remeasured.
+
+Serve-enabled SDK Clippy passed. Rebuilt and traced [offline CPU run
+and serve](#cpu-product-eligibility--23-dec). Both returned status 2
+with empty stdout. Only manifests opened in the model cache. No bind,
+listen or connect.
+
+All 13 isolated `scripts/check.sh` phases passed. After the 165 s
+guard, GPU feature checks needed two warm retries and CPU, CPU product
+and native protocol one each. No physical GPU execution.
+
 ## Overlapping 8K drafts — 22 Dec
 
 Separate Rust CPU fit check, same source and 2 GiB host ledger.

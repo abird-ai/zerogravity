@@ -4,10 +4,11 @@ Updated: 23 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
-**Current priority: [private FP8 CPU capabilities](#dynamic-fp8-cpu).**
-A 1K stream and recovery under memory pressure passed on isolated
-loopback. Next, verify what the SDK and server report about the loaded
-source and which endpoints accept it. No public selection change.
+**Current priority: [private FP8 CPU fit](#dynamic-fp8-cpu).**
+SDK and HTTP discovery agree on the loaded source and limits. Raw
+completions passed and conversation and realtime refused. Next, address
+the eight-core tokenizer and concurrent request budget at 2 GiB.
+No public selection change.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -1083,6 +1084,13 @@ and a JSON 503 before streaming. Retrying the first needed only peer
 retirement. The larger reservation passed after releasing the pressure
 lease. Both returned `Paris\n` without raising the host limit.
 
+[Private CPU capabilities](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-cpu-capabilities--23-dec):
+the SDK and `/health` reported the verified snapshot, native CPU,
+all 24 layers and the source lease. Model list and detail agreed
+on the 2,048 / 6 limits. Chat, Responses, conversation token
+counting and realtime refused before scheduling. The same listener
+still served both raw controls.
+
 [Raw continuations](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#raw-continuations--23-dec):
 four whitepaper and four Rust prefixes, 64 output tokens each.
 [Extending the input from 64 to 192 IDs](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-raw-context--23-dec)
@@ -1210,10 +1218,10 @@ fresh VRAM/KFD baseline and verified release, not an old idle sample.
   All 13 private-network `scripts/check.sh` phases passed
   across the initial run and unchanged-source resumes on
   `c82610c8`. GPU boundaries only; no physical device run.
-- **22 Dec:** Pushed nine signed CPU commits (`844ba441..a33849ff`).
-  Verified `origin/main` and GitHub `refs/heads/main` at `a33849ff`.
-  This handoff update follows the push. Recheck live ancestry;
-  further pushes need approval.
+- **23 Dec:** Pushed 23 signed commits (`a33849ff..48f1a5f7`).
+  Verified `origin/main` and GitHub `refs/heads/main` at `48f1a5f7`.
+  Private CPU capability reporting follows that push. Recheck live
+  ancestry; further pushes need approval.
 - **`a33849ff`:** [Grouped RMS checks](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-grouped-rms--22-dec)
   passed under private-network isolation: scoped Clippy, library,
   checkpoint, real-model and source checks. Logits, greedy IDs,
@@ -1242,14 +1250,14 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Next: check [private FP8 CPU capabilities](#dynamic-fp8-cpu).
-> The private adapter inherits the empty `PreparedModel::describe`.
-> Report verified source and CPU execution facts through the existing
-> SDK metadata. Check the same runtime's catalog and isolated HTTP
-> discovery against the loaded model and effective limits. Verify
-> raw completion still works and conversation, input counting for
-> conversation and realtime do not bypass raw-only policy. Keep
-> ordinary run and serve closed. Do not infer unreported facts.
+> Next: investigate [eight-core FP8 CPU fit](#dynamic-fp8-cpu).
+> The 2 GiB host refused tokenizer construction on eight cores,
+> even with four Rayon threads. Check the actual regex pools and
+> construction peak in the shared tokenizer. Target cold startup
+> and two overlapping 122-ID requests at 2 GiB. Compare the existing
+> four-core and 2,112 MiB controls, cancellation and final release.
+> Do not lower estimates without bounding actual allocations. Keep
+> refusal and rollback where needed and ordinary run and serve closed.
 >
 > Preserve raw Base semantics, ordered W8A8 and the original host
 > ledger. Keep explicit checkpoint rendering separate from native

@@ -6,6 +6,9 @@ use crate::qwen35::{LoadedQwenModel, QwenDenseCpu, StateSpec};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use zerogravity_engine::diagnostics::{
+    ArtifactDescription, LayerDevice, LayerPlacement, ModelDetails,
+};
 use zerogravity_engine::model_instance::{LogitModel, PreparedModel, TextSession};
 use zerogravity_engine::router::{Router, ServiceError, pending::ServingHost, validate_config};
 
@@ -79,36 +82,43 @@ impl PreparedModel for Model {
     fn public_realtime_text(&self) -> bool {
         true
     }
-    fn describe(&self) -> crate::Result<zerogravity_engine::diagnostics::ModelDetails> {
-        use zerogravity_core::provider::{
-            ExecutionDescription, ExecutionMode, ProviderKind, SelectedMode,
-        };
-        use zerogravity_engine::diagnostics::{LayerDevice, LayerPlacement, ModelDetails};
-        Ok(ModelDetails {
-            artifact: Some(super::local::artifact_description(
-                self.weights.cache_snapshot().map(str::to_owned),
-            )),
-            execution: Some(ExecutionDescription {
-                selected: SelectedMode {
-                    provider: ProviderKind::Cpu,
-                    mode: ExecutionMode::Native,
-                },
-                // This direct CPU adapter has no explicit prepared ForwardPlan.
-                numerical_profile: None,
-                text_calls: None,
-                program: None,
-                region: None,
-            }),
-            layer_placement: LayerPlacement::single(
-                self.weights.model().geometry().layers.len(),
-                LayerDevice::HostCpu,
-            ),
-            prefix_sharing: Some(false),
-            source_host_reserved_bytes: Some(self.weights.host_reserved_bytes()?),
-            ..Default::default()
-        })
+    fn describe(&self) -> crate::Result<ModelDetails> {
+        Ok(direct_details(
+            super::local::artifact_description(self.weights.cache_snapshot().map(str::to_owned)),
+            self.weights.model().geometry().layers.len(),
+            self.weights.host_reserved_bytes()?,
+        ))
     }
 }
+
+pub(super) fn direct_details(
+    artifact: ArtifactDescription,
+    layers: usize,
+    source_host_reserved_bytes: u64,
+) -> ModelDetails {
+    use zerogravity_core::provider::{
+        ExecutionDescription, ExecutionMode, ProviderKind, SelectedMode,
+    };
+    ModelDetails {
+        artifact: Some(artifact),
+        execution: Some(ExecutionDescription {
+            selected: SelectedMode {
+                provider: ProviderKind::Cpu,
+                mode: ExecutionMode::Native,
+            },
+            // Direct CPU execution has no prepared ForwardPlan.
+            numerical_profile: None,
+            text_calls: None,
+            program: None,
+            region: None,
+        }),
+        layer_placement: LayerPlacement::single(layers, LayerDevice::HostCpu),
+        prefix_sharing: Some(false),
+        source_host_reserved_bytes: Some(source_host_reserved_bytes),
+        ..Default::default()
+    }
+}
+
 impl LogitModel for Model {
     fn max_session_bytes(&self) -> u64 {
         self.max_session_bytes

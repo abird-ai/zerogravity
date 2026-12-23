@@ -56,7 +56,16 @@ fn private_fp8_source_refusal() -> TestResult {
     assert!(matches!(refused(SNAPSHOT, 0), Error::Limit(_)));
     assert_eq!(host.budget_snapshot().unwrap().totals(), baseline);
     let model = dynamic_fp8::prepare(&host, ALIAS, &lease, SNAPSHOT, CONTEXT, &running)?;
+    let weight_bytes = lease.entry("model.safetensors")?.bytes();
     drop(lease);
+    let details = model.describe()?;
+    assert_eq!(
+        details.artifact.unwrap().cache_snapshot.as_deref(),
+        Some(SNAPSHOT)
+    );
+    // The source lease covers the file and its directory, not the whole host.
+    let source = details.source_host_reserved_bytes.unwrap();
+    assert!(source > weight_bytes && source < host.budget_snapshot().unwrap().reserved_bytes);
     let binding = model.cpu().binding();
     assert_eq!(binding.config_sha256(), CONFIG);
     assert_eq!(binding.source_bundle_sha256(), FILE);

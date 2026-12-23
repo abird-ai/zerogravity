@@ -186,9 +186,16 @@ request. This loader is internal and only tests call it.
 
 On [isolated loopback][fp8-http], the SDK server returned both short
 raw completions as JSON and as streamed events. Text, token counts
-and finish reasons matched the SDK. Chat returned HTTP 400. Closing
-one stream left the other intact. Stopping the listener cancelled its
-stream without cancelling a direct SDK request.
+and finish reasons matched the SDK. Closing one stream left the
+other intact. Stopping the listener cancelled its stream without
+cancelling a direct SDK request.
+
+[SDK discovery and `/health`][fp8-info] reported the verified cache
+snapshot, native CPU execution, all 24 layers on CPU and the source
+reservation. The model list and detail agreed on the configured limits
+(2,048 context, six output tokens). Chat, Responses and conversation
+token counting returned 400 `raw_only`. Realtime returned 404. None
+started a worker request.
 
 [Under a 2 GiB host budget][fp8-http-load], an HTTP stream matched
 the SDK on all 12 output IDs and text for 1,005 input tokens. In
@@ -300,9 +307,9 @@ These smaller controls complement the real checkpoint tests above.
 
 1. GGUF: qualify genuine scaled checkpoints, more sources and longer
    contexts. Qualify GPU execution and cancellation independently.
-2. [Dynamic FP8](#dynamic-fp8): verify source and provider reporting
-   and raw-only capabilities in the private SDK and server. Broader
-   quality, device and product checks remain open.
+2. [Dynamic FP8](#dynamic-fp8): investigate the eight-core tokenizer
+   and concurrent request budget at 2 GiB. Broader quality, device
+   and product checks remain open.
 3. [Qwen4-35B-A3B][q4]: extend text and tokenizer checks, assess
    concurrent memory use and public eligibility. GPU execution remains
    unverified. [Qwen3.8-Flash-Next][flash] is a separate, later target.
@@ -378,6 +385,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [fp8-prepare]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#verified-cpu-preparation--23-dec
 [fp8-startup]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-worker-startup--23-dec
 [fp8-http]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-loopback-completions--23-dec
+[fp8-info]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-cpu-capabilities--23-dec
 [fp8-http-load]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-http-under-load--23-dec
 [fp8-eligibility]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#cpu-product-eligibility--23-dec
 [fp8-standard]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-standard-replay--16-dec

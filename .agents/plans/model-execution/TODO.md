@@ -121,9 +121,14 @@ recurrence and device holds remain in force.
   The 1,005-ID stream matched the SDK control at 2 GiB. A 122-ID
   peer survived both an in-stream error and a pre-stream HTTP 503.
   Retry and release passed without raising the host limit.
-- [ ] **Private FP8 CPU capabilities.** Report verified source and
-  provider facts. Check SDK and HTTP discovery, effective limits and
-  raw-only enforcement across conversation and realtime entry points.
+- [x] [Private FP8 CPU capabilities](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-cpu-capabilities--23-dec).
+  SDK and HTTP agreed on the loaded source, CPU placement and limits.
+  Chat, Responses, conversation token counting and realtime refused
+  before scheduling. Raw JSON and streaming controls passed.
+- [ ] **Eight-core FP8 CPU fit.** Investigate the tokenizer's retained
+  regex pools and construction peak. Target startup and two overlapping
+  requests at 2 GiB without undercharging reachable allocations. Keep
+  the current refusal if the actual working set cannot be reduced.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,
