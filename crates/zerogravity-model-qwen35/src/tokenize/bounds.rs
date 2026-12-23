@@ -249,6 +249,13 @@ const BRANCH: u64 = 24;
 const SAVE: u64 = 16;
 /// `fancy_regex::vm::MAX_STACK` (`1_000_000`).
 const VM_STACK: u64 = 1_000_000;
+/// Repeated Split instructions can fill the stack. fancy-regex 0.14 starts
+/// with Vec::new(), pushes one Branch at a time and never shrinks capacity.
+/// RawVec doubles from four slots; at the largest growth both buffers live.
+const SPLIT_BRANCH_BYTES: u64 = {
+    let capacity = VM_STACK.next_power_of_two();
+    BRANCH * (capacity / 2 + capacity)
+};
 
 /// `BoundedBacktracker` visited set: configured capacity is *heap bytes*; the
 /// bitset is `8 * capacity` bits, blocks of `8 * size_of::<usize>()` bits.
@@ -1368,10 +1375,10 @@ pub fn admitted_prompt_peak(rendered: u64) -> Option<u64> {
 
 /// Fancy-regex VM request scratch only, never multiplied by `P`. This is a
 /// checked named plan row and is prepaid by the source `Retained` owner.
-fn serialized_vm_bytes(old_saves: u64) -> Result<u64> {
+fn serialized_vm_bytes(branch_bytes: u64, old_saves: u64) -> Result<u64> {
     csum(&[
         exact_bytes(PTR, CAPTURE_SLOTS)?,
-        checked_regrow(BRANCH, VM_STACK)?,
+        branch_bytes,
         checked_regrow(SAVE, old_saves)?,
     ])
 }
@@ -1379,7 +1386,7 @@ fn serialized_vm_bytes(old_saves: u64) -> Result<u64> {
 /// Callers without a verified retained owner can supply exploratory sidecars.
 /// Keep the full allowance of two saved values per branch plus the current pair.
 fn prompt_peak_impl(rendered: u64) -> u64 {
-    let vm = serialized_vm_bytes((VM_STACK + 1) * CAPTURE_SLOTS);
+    let vm = serialized_vm_bytes(regrow(BRANCH, VM_STACK), (VM_STACK + 1) * CAPTURE_SLOTS);
     admitted_prompt_peak_impl(rendered).saturating_add(vm.unwrap_or(u64::MAX))
 }
 
@@ -1544,7 +1551,7 @@ pub(super) fn plan_for_source(pool_stacks: usize, source: &Source) -> Result<Tok
     // Approved Split only: Save(0) at match start, Save(1) immediately
     // before End. No loop writes a slot. Retrying at another start pops
     // the search branch and restores slot 0 before saving it again.
-    plan.serialized_vm_bytes = serialized_vm_bytes(CAPTURE_SLOTS)?;
+    plan.serialized_vm_bytes = serialized_vm_bytes(SPLIT_BRANCH_BYTES, CAPTURE_SLOTS)?;
     Ok(plan)
 }
 
@@ -1849,9 +1856,19 @@ mod tests {
     }
 
     #[test]
-    fn only_the_verified_owner_uses_the_split_save_bound() {
+    fn only_the_verified_owner_uses_the_split_stack_bound() {
+        // Check the toolchain's actual push growth for the VM's three-word Branch.
+        let mut stack = Vec::new();
+        for _ in 0..VM_STACK {
+            let old = stack.capacity();
+            stack.push([0usize; 3]);
+            if old != stack.capacity() {
+                let slots = (old + stack.capacity()) as u64;
+                assert!(slots * size_of::<[usize; 3]>() as u64 <= SPLIT_BRANCH_BYTES);
+            }
+        }
         let plan = plan(16).unwrap();
-        assert_eq!(plan.serialized_vm_bytes, 96_000_144);
+        assert_eq!(plan.serialized_vm_bytes, 37_748_880);
         assert_eq!(
             prompt_peak(512).unwrap() - admitted_prompt_peak(512).unwrap(),
             224_000_144,

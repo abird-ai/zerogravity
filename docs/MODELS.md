@@ -272,6 +272,13 @@ On eight cores the shorter 122-token pair now fits at 1,920 MiB,
 where startup previously failed. These figures describe SDK
 reservations, not physical RAM requirements.
 
+The tokenizer still allows a million backtracking branches. Counting
+the largest old and new stack buffers together [reduced the reservation
+by 58,251,264 bytes][fp8-stack]. With all 16 logical CPUs visible, the
+2 GiB worker passed a capacity check for 1,984 inputs and 64 outputs.
+The prompt advanced while a peer finished under memory pressure.
+The separate generation attempt hit the 165-second time limit.
+
 On separate short inputs, Rust matched the [ordered reference][fp8-order] on 39
 of 39 top choices and four-thread PyTorch `bmm` on 37 of 39. The latter sums
 products in a different order.
@@ -353,7 +360,7 @@ These smaller controls complement the real checkpoint tests above.
 
 1. GGUF: qualify genuine scaled checkpoints, more sources and longer
    contexts. Qualify GPU execution and cancellation independently.
-2. [Dynamic FP8](#dynamic-fp8): address the [2K memory limit][fp8-register]
+2. [Dynamic FP8](#dynamic-fp8): complete [2K generation][fp8-stack]
    on the private 2 GiB CPU worker. Broader quality, device and product
    checks remain open.
 3. [Qwen4-35B-A3B][q4]: extend text and tokenizer checks, assess
@@ -454,6 +461,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [fp8-context]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-raw-context--23-dec
 [fp8-records]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#paired-record-retrieval--23-dec
 [fp8-retrieval]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#retrieval-under-load--23-dec
+[fp8-stack]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#split-stack-and-2k-capacity--23-dec
 [fp8-register]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#32-row-retrieval-under-load--23-dec
 [hashes]: ../.agents/plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md
 [packed]: ../.agents/plans/model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md

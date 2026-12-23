@@ -4,9 +4,9 @@ Updated: 23 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
-**Current priority: [private FP8 CPU fit at 2K](#dynamic-fp8-cpu).**
-The 32-row register passed at 2 GiB. With all 16 logical CPUs visible,
-even one 2K request would exceed that budget. No public route.
+**Current priority: [private FP8 CPU delivery at 2K](#dynamic-fp8-cpu).**
+The 2 GiB worker passed the capacity check. The complete 1,984 + 64
+request hit the 165 s limit. No public route.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -1177,6 +1177,14 @@ now completes on nine and 16 visible CPUs, matching both isolated
 controls through 64 outputs each. On 16, load reserved 2,023,669,962
 bytes. After two outputs each, 16,030,386 bytes remained. Not a peak.
 
+[Split stack and 2K capacity](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#split-stack-and-2k-capacity--23-dec):
+the approved VM still needs up to a million branches. Pricing the
+largest overlapping vector allocations saved 58,251,264 bytes.
+At 2 GiB the actual 1,984-ID prompt advanced while a peer finished
+with two full K/V payloads reserved as pressure. Cancellation, retry
+and release passed. The unpressured run timed out without a reported
+refusal; its full delivery and release remain unverified.
+
 ### Scaled GGUF
 
 [Direct CPU plans and derived replay](../plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#direct-qwen35-cpu-plan-and-execution)
@@ -1326,16 +1334,16 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the
 > [live model checklist](../plans/model-execution/TODO.md#execution-foundations).
-> Next: close the [2K admission gap](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#32-row-retrieval-under-load--23-dec)
-> on the private FP8 CPU worker. At 2 GiB, a single request near
-> 2K would exceed the budget before scratch.
-> Check the [verified Split VM](../../crates/zerogravity-model-qwen35/src/tokenize/bounds.rs)
-> first: it reserves 96 MB for a million branches. Tighten only if
-> the compiled program bounds live branches including retry, lookaround
-> and vector growth. Preserve the generic allowance and shared consumers.
-> Recheck actual host fit, refusal, recovery and release on all 16
-> logical CPUs with four Rayon threads. Distinguish calculated capacity
-> from completed requests and process timeouts.
+> Next: work toward [full 2K delivery](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#split-stack-and-2k-capacity--23-dec)
+> on the private FP8 CPU worker. The 1,984-ID whitepaper request
+> passed the capacity check at 2 GiB but timed out. For 64 outputs
+> the 165 s cap allows 80.6 ms per commit including startup. Profile
+> [session prefill](../../crates/zerogravity-model-qwen35/src/reference/session.rs)
+> before changing kernels. Compare [the 1,005-ID control](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-sdk-workloads--23-dec)
+> and the same 1,984-ID input, each at 2 GiB with all 16 CPUs visible
+> and four Rayon threads. Preserve ordered
+> reductions, per-token publication, fairness, cancellation and release.
+> A capacity test or segmented numerical replay is not SDK delivery.
 > Keep ordinary FP8 `run` and `serve` closed. Give the workspace gate
 > exclusive use of debug build outputs.
 >

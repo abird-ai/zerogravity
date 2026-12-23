@@ -173,10 +173,13 @@ recurrence and device holds remain in force.
   FP8 and BF16 retrieved all three Cedar codes across the code change
   and name swap. Both FP8 pairs matched isolation at 2 GiB on 16 logical
   CPUs. Shutdown restored the host budget.
-- [ ] **FP8 CPU fit at 2K.** At the same budget, one slot is
-  17,177,682 bytes short of the live root and draft alone at
-  2,046 → 2,047. Check the verified Split branch bound, admission,
-  recovery and release. Separate capacity from timed delivery.
+- [x] [FP8 CPU capacity at 2K](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#split-stack-and-2k-capacity--23-dec).
+  The verified Split stack reserves 58,251,264 fewer bytes. At 2 GiB
+  the 1,984-ID prompt progressed under two full K/V reservations.
+  Peer readout, cancellation, refusal, retry and release passed.
+- [ ] **FP8 CPU delivery at 2K.** The unpressured 1,984 + 64 request
+  timed out at 165 s. Profile prefill and verify full SDK delivery,
+  usage, finish and release on the same budget.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,

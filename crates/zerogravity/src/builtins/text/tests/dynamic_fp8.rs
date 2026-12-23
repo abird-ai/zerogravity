@@ -498,6 +498,61 @@ fn private_fp8_raw_continuations() -> TestResult {
 }
 
 #[test]
+#[ignore = "managed Surogate FP8 and a full-context raw prompt plus 64 outputs; run alone in release"]
+fn private_fp8_context_pressure() -> TestResult {
+    const OUTPUT: usize = 64;
+    let inputs = workload("raw")?;
+    let row = &inputs["requests"][0];
+    let input = row["prompt"].as_str().ok_or("missing raw prompt")?;
+    let config = workload_config()?;
+    let fixture = load(bootstrap(2048)?, 2, OUTPUT)?;
+    let runtime = &fixture.runtime;
+    let tokenizer = fixture.owner.upgrade().unwrap().tokenizer();
+    let ids = tokenizer.prompt_tokens(input, false)?;
+    assert_eq!(row["input_ids"], serde_json::json!(ids));
+    assert_eq!(ids.len() + OUTPUT, CONTEXT);
+    let encode = tokenizer.admitted_prompt_scratch_bound(input.len(), false)?;
+    drop(tokenizer);
+
+    let loaded = fixture.host.budget_snapshot().unwrap().reserved_bytes;
+    let mut long = submit_raw(runtime, input, OUTPUT)?;
+    let peer = || -> TestResult<u64> {
+        let stream = submit_raw(runtime, STOP.input, 6)?;
+        let result =
+            Observed::default().finish(stream, STOP.prompt, STOP.ids.len(), STOP.reason)?;
+        assert_eq!(result.ids, STOP.ids);
+        assert_eq!(result.text, STOP.text);
+        // Terminal delivery can precede retirement of the peer's active slot.
+        let counters = runtime.scheduler_snapshot()?.unwrap().counters;
+        assert_eq!((counters.peak, counters.failed), (2, 0));
+        Ok(counters.committed_roots)
+    };
+
+    // Enqueue is not encode completion. Confirm actual prefill progress
+    // before charging two full K/V histories alongside the next readout.
+    let peer_total = (STOP.prompt + STOP.ids.len()) as u64;
+    let before = peer()? - peer_total;
+    assert!(before > 0);
+    let kv = 2 * config.numerical_state_bytes(CONTEXT as u64)?.kv;
+    eprintln!("Loaded {loaded}, encode {encode}, pressure {kv} at prefill {before}");
+    let pressure = fixture
+        .host
+        .admit(ALIAS, "kv-pressure", AllocationClass::Other, kv)?;
+    let during = peer()? - 2 * peer_total;
+    assert!(during > before && during < ids.len() as u64);
+    cancel(&mut *long)?;
+    drop((long, pressure));
+
+    let prefilled = peer()? - 3 * peer_total;
+    assert!((during..ids.len() as u64).contains(&prefilled));
+    let after = runtime.scheduler_snapshot()?.unwrap().counters;
+    assert_eq!((after.failed, after.cancelled), (0, 1));
+    assert_eq!(after.model_tokens, after.committed_roots);
+    eprintln!("Prefill reached {during}, cancelled at {prefilled}; peers and retry exact");
+    fixture.close()
+}
+
+#[test]
 #[ignore = "managed Surogate FP8 and two raw requests in ZEROGRAVITY_FP8_WORKLOADS; run alone in release"]
 fn private_fp8_raw_overlap() -> TestResult {
     raw_continuations(RawSchedule::Overlap)

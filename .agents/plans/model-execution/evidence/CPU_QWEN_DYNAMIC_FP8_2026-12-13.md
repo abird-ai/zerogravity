@@ -1808,6 +1808,67 @@ and 64 outputs, the last prediction would require the
 at 2,046 and 2,047 together: 140,992,512 bytes, **17,177,682 over**
 before scratch or transport. Derived lower bound, not an observed 503.
 
+## Split stack and 2K capacity — 23 Dec
+
+**The private worker has room for the final 2K transaction at 2 GiB.
+Full delivery is unverified.** L5, all 16 logical CPUs, four Rayon
+threads, same verified Surogate snapshot. Reservations, not RSS.
+
+- The [approved Split](../../../../crates/zerogravity-model-qwen35/src/tokenize/bounds.rs)
+  can reach all one million branches. Compiled repeats include
+  `Split(28, 30)` at 29 and `Split(51, 53)` at 52. Retry pops the
+  search branch and failed negative lookaround discards branches,
+  but neither prevents growth within a run. On the pinned regex,
+  600,000 letters matched; 600,000 spaces before X matched 599,999
+  spaces. One million letters hit `StackOverflow`.
+- `fancy-regex` 0.14 pushes one three-word branch at a time from an
+  empty vector. Pops never shrink capacity. The pinned RawVec doubles
+  from four slots: largest overlap `(524,288 + 1,048,576) × 24` =
+  37,748,736 bytes. With [saves](#eight-core-sdk-fit--23-dec), the
+  verified owner prepays 37,748,880 instead of 96,000,144 bytes.
+  No change to the stack limit, regex, pools or generic 224,000,144
+  allowance. The regression checks actual growth through the limit.
+  Both approved Qwen3.5 inventories and [Qwen4's serialized Split](../../../../crates/zerogravity-model-qwen35/src/qwen4/tokenize.rs)
+  use that row. No new Qwen4 model run.
+
+[Release SDK tests](../../../../crates/zerogravity/src/builtins/text/tests/dynamic_fp8.rs),
+`--features serve`, run separately with private networking and 165 s
+per process. Use [raw.json](#raw-continuations--23-dec) with the first
+1,984 Base IDs of `docs/WHITEPAPER.md` at `28cb4c78` (10,263 bytes).
+
+- `private_fp8_raw_continuations`, `ZEROGRAVITY_FP8_HOST_MIB=2048`:
+  one slot loaded at 1,965,417,554 bytes, **58,251,264 fewer**.
+  The 1,984 + 64 request hit the time cap without a reported refusal.
+  No completed stream or release result from that process.
+- [Final step](../../../../crates/zerogravity-model-qwen35/src/reference/state.rs)
+  if all 64 tokens are generated: [live root and draft](#32-row-retrieval-under-load--23-dec)
+  140,992,512 + scratch 17,489,680 + two 993,280-byte vocabulary
+  buffers = **160,468,752 bytes**. One-slot headroom after load:
+  182,066,094 before request charges.
+- `private_fp8_context_pressure`: two slots loaded at 1,965,418,698.
+  The same prompt advanced 23 → 47 commits while another Paris
+  request completed under a 100,663,296-byte lease (two full K/V
+  payloads, reserved as pressure rather than fabricated state).
+  At peer readout, the lease plus three GDN banks (long root, peer
+  root and peer draft) accounted for at least **161,267,712 bytes**,
+  more than the calculated final step. Cancelled prefill at 47.
+  Paris matched all three IDs, text, usage and stop before, during
+  and after pressure. No failures. Shutdown restored 15,995,671 bytes.
+- Earlier test attempts assumed enqueue meant encode was done, then
+  assumed terminal delivery meant slot retirement. Neither is a fence.
+  The 96,330,012-byte encode scratch cannot overlap the extra lease.
+  Check committed progress and peak occupancy instead.
+
+Constructor refusal at 1,536 MiB, startup retry at 2 GiB and
+[HTTP pressure](#base-output-width-and-full-mask-http--23-dec)
+passed: 181,995,968 bytes free before pressure, both 503 paths,
+unaffected peer, SSE/JSON retries, 239 commits and full release.
+Approved tokenizer, owner credits, five shared GGUF checks and
+serve-enabled SDK Clippy passed. All 13 isolated `scripts/check.sh`
+phases passed. CPU and the native/UI/acquisition group passed on
+warm retries after 165 s interruptions in `run_unified` and
+`ssd_extent`, respectively. GPU feature checks only; no device run.
+
 ## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;
