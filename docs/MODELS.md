@@ -240,6 +240,12 @@ the worker was still reading the longer prompt (134 of 1,005 tokens).
 Both returned their isolated results. Cancelling the longer request
 in a separate run left the short result unchanged.
 
+With [two active requests and two waiting][fp8-queue], the worker
+continued generating text and reading the other prompt. It refused
+another request with `429 queue_full`. Both waiting requests and a
+retry completed while the worker was still reading that prompt.
+All five results matched their controls at 2 GiB.
+
 [Eight physical cores][fp8-eight] now serve the same two short
 requests at 2 GiB. The approved tokenizer saves just the start and
 end of each regex match. Accounting for those two saves instead of
@@ -326,9 +332,9 @@ These smaller controls complement the real checkpoint tests above.
 
 1. GGUF: qualify genuine scaled checkpoints, more sources and longer
    contexts. Qualify GPU execution and cancellation independently.
-2. [Dynamic FP8](#dynamic-fp8): assess sustained mixed traffic on the
-   private CPU worker. Broader quality, device and product checks
-   remain open.
+2. [Dynamic FP8](#dynamic-fp8): check how much memory longer concurrent
+   requests need on the private CPU worker. Broader quality, device and
+   product checks remain open.
 3. [Qwen4-35B-A3B][q4]: extend text and tokenizer checks, assess
    concurrent memory use and public eligibility. GPU execution remains
    unverified. [Qwen3.8-Flash-Next][flash] is a separate, later target.
@@ -402,6 +408,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [fp8-output]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#large-output-reservations--23-dec
 [fp8-sustained]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#sustained-http-output--23-dec
 [fp8-cold]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#cold-sdk-fit--23-dec
+[fp8-queue]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#mixed-sdk-queue--23-dec
 [fp8-mixed]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#mixed-length-sdk-requests--23-dec
 [fp8-session]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#model-owned-session--23-dec
 [fp8-prepare]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#verified-cpu-preparation--23-dec

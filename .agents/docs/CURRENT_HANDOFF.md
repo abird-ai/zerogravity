@@ -4,10 +4,10 @@ Updated: 23 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
-**Current priority: [private FP8 CPU under mixed load](#dynamic-fp8-cpu).**
-At 2 GiB both overlapping histories retrieved the right code among
-11 distractors and matched their isolated FP8 outputs. Next: sustained
-mixed traffic and queueing with existing workloads. No public route.
+**Current priority: [private FP8 CPU concurrent fit](#dynamic-fp8-cpu).**
+At 2 GiB, five mixed requests matched controls, including a retry
+after queue refusal. Next: longer overlapping histories under the
+same host budget. No public route.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -1136,6 +1136,12 @@ both FP8 streams matched their own isolated IDs, text, usage and
 finish. `private_fp8_raw_overlap` drains both bounded queues through
 the shorter output. Reading one to completion first hit backpressure.
 
+[Mixed SDK queue](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#mixed-sdk-queue--23-dec):
+two active requests progressed with two waiting. Overflow returned
+`429 queue_full`. Both waiting requests and the retry finished before
+the 122-ID prefill ended. All five results matched controls and
+shutdown restored the host baseline.
+
 ### Scaled GGUF
 
 [Direct CPU plans and derived replay](../plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#direct-qwen35-cpu-plan-and-execution)
@@ -1285,13 +1291,12 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the
 > [live model checklist](../plans/model-execution/TODO.md#execution-foundations).
-> The [paired retrieval check](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#retrieval-under-load--23-dec)
-> is complete. Next private FP8 CPU gap: sustained mixed requests
-> at 2 GiB, including queueing behind active histories. Reuse the
-> existing SDK workloads and isolated controls rather than adding
-> more retrieval fixtures. Drain active streams as they produce
-> output; a slow reader can fill its bounded channel. Distinguish
-> waiting, actual worker progress and final host release.
+> The [mixed queue check](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#mixed-sdk-queue--23-dec)
+> passed at 2 GiB. Next: assess concurrent host fit with longer
+> histories on the private FP8 CPU worker. Reuse existing workloads.
+> Distinguish admission and committed progress from full delivery.
+> The 165 s cap interrupted two longer queue runs; neither was a
+> host-budget refusal. Drain active streams to avoid backpressure.
 > Keep ordinary FP8 `run` and `serve` closed. Give the workspace gate
 > exclusive use of debug build outputs.
 >

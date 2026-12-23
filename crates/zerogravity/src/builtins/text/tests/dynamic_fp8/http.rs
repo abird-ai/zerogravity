@@ -1,6 +1,6 @@
 //! Private listener on the loaded SDK runtime. No public model or CLI registration.
 use super::{
-    ALIAS, Control, LENGTH, Observed, STOP, TestResult, bootstrap, check_long_control,
+    ALIAS, Control, LENGTH, Observed, STOP, TestResult, WHITEPAPER, bootstrap, check_long_control,
     check_short_control, leave_headroom, load, load_with_context, submit_raw, workload,
 };
 use crate::{
@@ -350,11 +350,6 @@ fn private_fp8_http() -> TestResult {
     // A terminal event can precede worker retirement. Join before checking release.
     fixture.close()
 }
-
-// docs/WHITEPAPER.md, Base IDs 640..704. No chat template.
-const WHITEPAPER: &str = " primary execution contract](#5-state-consistency-is-a-primary-execution-contract)
-- [6. Resource ownership and efficient execution](#6-resource-ownership-and-efficient-execution)
-- [7. Hardware universality without pretending devices are equivalent](#7-hardware-universality-without-pretending";
 
 #[test]
 #[ignore = "managed Surogate FP8 and isolated loopback; run alone in release"]

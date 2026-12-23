@@ -1463,6 +1463,39 @@ Serve-enabled SDK Clippy and all 13 isolated `scripts/check.sh` phases
 passed across the original run and phase resumes. CPU passed on a warm
 retry after two interruptions at the cap. No public route or GPU run.
 
+## Mixed SDK queue — 23 Dec
+
+L5 CPU, private network, 2 GiB from startup. One sequential worker,
+two active and two pending slots. Run
+[`private_fp8_mixed_queue`](../../../../crates/zerogravity/src/builtins/text/tests/dynamic_fp8.rs)
+alone in the [release SDK tests](#private-sdk-completion--22-dec)
+with `--features serve`, four Rayon threads on CPUs 0/4/12/14 and
+the [128:128 workload](#private-sdk-workloads--23-dec). Reuse the
+64-ID whitepaper prefix from the [HTTP tests](../../../../crates/zerogravity/src/builtins/text/tests/dynamic_fp8/http.rs).
+
+- Submitted request 1 (122 IDs) during whitepaper decode.
+  Queued the Paris and length controls. Another Paris submission
+  returned `429 queue_full`. With two requests still pending, counters
+  advanced by 32 commits and 16 whitepaper outputs. Both histories
+  progressed on the same worker; the second was still in prefill.
+- The whitepaper stream matched its isolated 64 IDs and text. The
+  queued requests then finished in the freed slot. During a successful
+  Paris retry, prefill advanced from 95 to 119 of 122 IDs. The 12-token
+  result and all three short completions matched the control IDs and
+  text. Usage, finish reasons and streamed versus final text agreed.
+- 127 commits isolated, 314 under load (127 + 133 + 22 + 10 + 22).
+  Queue drained, no failures or cancellations. Shutdown released the
+  model and restored 15,991,063 reserved host bytes.
+
+Two earlier runs targeting 208 whitepaper outputs under contention
+also showed progress and queue refusal but hit the 165 s process cap.
+Neither establishes retry, delivery or release at that length. The
+64-output run completed in 111 s. No throughput or public route claim.
+
+Serve-enabled SDK Clippy and all 13 isolated `scripts/check.sh` phases
+passed. CPU product and CPU passed on warm retries after the 165 s
+cap. GPU feature boundaries only; no device execution.
+
 ## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;

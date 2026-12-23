@@ -143,6 +143,10 @@ recurrence and device holds remain in force.
   With 11 distractors, FP8 and BF16 retrieved both Cedar codes.
   At 2 GiB, both interleaved FP8 streams matched their isolated
   64-token results, including usage and finish. Host release passed.
+- [x] [Private FP8 mixed queue](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#mixed-sdk-queue--23-dec).
+  At 2 GiB, decode and prefill advanced with two requests waiting.
+  Overflow returned 429. Both queued requests and a retry finished
+  during prefill. All five results matched controls. Host release passed.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,

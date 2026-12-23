@@ -717,6 +717,95 @@ fn private_fp8_overlap() -> TestResult {
     fixture.close()
 }
 
+// docs/WHITEPAPER.md, Base IDs 640..704. No chat template.
+const WHITEPAPER: &str = " primary execution contract](#5-state-consistency-is-a-primary-execution-contract)
+- [6. Resource ownership and efficient execution](#6-resource-ownership-and-efficient-execution)
+- [7. Hardware universality without pretending devices are equivalent](#7-hardware-universality-without-pretending";
+
+#[test]
+#[ignore = "managed Surogate FP8 and ZEROGRAVITY_FP8_WORKLOADS; run alone in release"]
+fn private_fp8_mixed_queue() -> TestResult {
+    const OUTPUT: usize = 64;
+    const LONG: u64 = (64 + OUTPUT - 1) as u64;
+    let inputs = workload("128-128")?;
+    let fixture = load(bootstrap(2048)?, 2, OUTPUT)?;
+    let runtime = &fixture.runtime;
+    let snapshot = || runtime.scheduler_snapshot().unwrap().unwrap();
+    let long = || submit_raw(runtime, WHITEPAPER, OUTPUT);
+    let isolated = Observed::default().finish(long()?, 64, OUTPUT, "length")?;
+    assert_eq!(snapshot().counters.committed_roots, LONG);
+
+    let mut stream = long()?;
+    let mut trace = Observed::default();
+    for _ in 0..2 {
+        trace.token(stream.next()?)?;
+    }
+    let short = submit(runtime, &inputs["requests"][0])?;
+    for _ in 0..8 {
+        trace.token(stream.next()?)?;
+    }
+    assert_eq!(snapshot().counters.active, 2);
+    let stop = || submit_raw(runtime, STOP.input, 6);
+    let first = stop()?;
+    let second = submit_raw(runtime, LENGTH.input, 6)?;
+    let full = snapshot();
+    assert_eq!(full.queue.pending, 2);
+    let error = stop().err().expect("full queue must refuse ingress");
+    let refused = error.downcast_ref::<ServiceError>().unwrap();
+    assert_eq!((refused.status, refused.code), (429, "queue_full"));
+
+    // The short prefill cannot have reached readout. Commits beyond
+    // the long stream's outputs therefore belong to the second history.
+    for _ in 0..16 {
+        trace.token(stream.next()?)?;
+    }
+    let waiting = snapshot();
+    assert_eq!((waiting.counters.active, waiting.queue.pending), (2, 2));
+    assert!(waiting.counters.committed_roots - LONG < 64 + 122);
+    let commits = waiting.counters.committed_roots - full.counters.committed_roots;
+    let outputs = waiting.counters.output_tokens - full.counters.output_tokens;
+    assert!(outputs > 0 && commits > outputs + 1);
+    eprintln!("Two pending, overflow 429: {commits} commits, {outputs} long outputs");
+
+    // Refill the decode slot while the other history is still in prefill.
+    assert_eq!(trace.finish(stream, 64, OUTPUT, "length")?, isolated);
+    let finish = |stream, control: &Control| -> TestResult {
+        let actual = Observed::default().finish(
+            stream,
+            control.prompt,
+            control.ids.len(),
+            control.reason,
+        )?;
+        assert_eq!(actual.ids, control.ids);
+        assert_eq!(actual.text, control.text);
+        Ok(())
+    };
+    finish(first, &STOP)?;
+    finish(second, &LENGTH)?;
+
+    // Subtract completed work rather than assuming a round-robin offset.
+    let paris = (STOP.prompt + STOP.ids.len()) as u64;
+    let done = 2 * LONG + paris + (LENGTH.prompt + LENGTH.ids.len() - 1) as u64;
+    let before = snapshot().counters.committed_roots - done;
+    finish(stop()?, &STOP)?;
+    let after = snapshot().counters.committed_roots - done - paris;
+    assert!(before > 0 && after > before && after < 122);
+    eprintln!("Retry: short prefill advanced from {before} to {after} of 122");
+
+    check_short_control(&Observed::default().finish(short, 122, 12, "length")?);
+    let expected = done + paris + 122 + 11;
+    let end = snapshot();
+    assert_eq!((end.queue.pending, end.queue.in_progress), (0, 0));
+    let c = end.counters;
+    assert_eq!((c.peak, c.failed, c.cancelled), (2, 0, 0));
+    assert_eq!((c.model_tokens, c.committed_roots), (expected, expected));
+    eprintln!(
+        "Mixed: {} commits, {expected} including isolated",
+        expected - LONG
+    );
+    fixture.close()
+}
+
 fn mixed_lengths(cancel_prefill: bool) -> TestResult {
     const SHORT_COMMITS: u64 = 122 + 11;
     let longer = workload("1024-128")?;
