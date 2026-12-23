@@ -1496,6 +1496,66 @@ Serve-enabled SDK Clippy and all 13 isolated `scripts/check.sh` phases
 passed. CPU product and CPU passed on warm retries after the 165 s
 cap. GPU feature boundaries only; no device execution.
 
+## Longer SDK histories — 23 Dec
+
+L5 CPU, one sequential worker, 2 GiB from startup, four Rayon threads.
+No pressure lease. These are reservations on the original host ledger,
+not RSS, peak samples or simultaneous drafts.
+
+- Reused the [whitepaper and Rust sources](#raw-continuations--23-dec)
+  at the [448 boundary](#longer-raw-context--23-dec). Take Base IDs
+  `0..448` from each, no template. Both isolated requests reached
+  64 outputs (`length`), 511 commits each. Stream, terminal, native
+  and external decode agreed on 190 / 221 bytes. Not an answer-quality
+  comparison.
+- Run [the SDK tests](../../../../crates/zerogravity/src/builtins/text/tests/dynamic_fp8.rs)
+  alone in release with `--features serve`, private network,
+  `ZEROGRAVITY_FP8_HOST_MIB=2048`, 165 s per process. First run
+  `private_fp8_raw_continuations` on CPUs 6/8/10/12. It took 164 s,
+  so a second schedule would not fit. In scratch, attach each
+  `Raw i` result to its own `raw.json` request as `isolated`.
+  The test rechecks IDs, decode, finish and commit count; only the
+  prompt reaches the worker. Omitting the results still runs
+  controls in process. Four CPUs as above; eight: 0/2/4/6/8/10/12/14.
+
+| Visible CPUs | Loaded bytes | Bytes after two outputs each | Result |
+| --- | ---: | ---: | --- |
+| 4 | 1,743,545,888 | 1,851,329,188 | Both exact |
+| 8 | 1,991,420,640 | 2,099,203,940 | Time cap during decode |
+| 9 | 2,053,389,328 | No paired readout | One 503, survivor exact |
+
+- `private_fp8_raw_overlap`: after two observations each, 899 commits.
+  Each history had consumed feedback. Verified geometry gives a
+  62,472,192-byte minimum for two roots at frontier 449.
+  Both samples were 107,783,300 bytes above load, including other
+  live charges. On four cores both traces matched isolation (IDs,
+  bytes, usage, finish). 1,022 commits, no failures or cancellations.
+  Isolated and paired shutdowns restored 15,991,063 bytes.
+- All three eight-core attempts reached both readouts and committed
+  feedback before hitting the 165 s cap. No observed memory refusal;
+  full delivery and release unverified at eight.
+- `private_fp8_raw_prefill_refusal`: same even-numbered CPUs as the
+  eight-core run plus CPU 1 (one SMT sibling). Exposing a ninth CPU
+  added 61,968,688 reserved bytes at load, including the additional
+  [tokenizer pool stack](#eight-core-sdk-fit--23-dec). The
+  [tokenizer plan](../../../../crates/zerogravity-model-qwen35/src/tokenize.rs)
+  uses the cached pool capacity of `regex-automata` 0.4.18, not
+  Rayon's thread count. Startup still fit. After 291 whitepaper
+  commits, the next draft requested 36,716,544 bytes with
+  36,687,724 available. Terminal `503 resource_exhausted`, no output.
+  The Rust request matched its isolated result. Exactly 802 commits
+  (291 + 511), one worker refusal, no cancellation. Shutdown released
+  the model and restored 15,992,983 bytes.
+
+The four-core pair ran before separating the prefill refusal check.
+After that test-only refactor, the original in-process comparison
+also passed on IDs `384..448` of both files: 254 paired commits,
+both traces exact and host baseline restored. No production change.
+
+Serve-enabled SDK Clippy and all 13 isolated `scripts/check.sh` phases
+passed. CPU passed after two 165 s interruptions (`run_unified`, then
+CPU unit tests). GPU feature checks only; no device execution.
+
 ## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;

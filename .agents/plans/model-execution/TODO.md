@@ -147,6 +147,11 @@ recurrence and device holds remain in force.
   At 2 GiB, decode and prefill advanced with two requests waiting.
   Overflow returned 429. Both queued requests and a retry finished
   during prefill. All five results matched controls. Host release passed.
+- [x] [Longer FP8 SDK histories](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-sdk-histories--23-dec).
+  At 2 GiB on four cores both 448-ID inputs matched isolated 64-token
+  results. Nine visible CPUs: one draft refused after 291 commits;
+  peer exact. Both shutdowns restored reservations. Eight CPUs:
+  both decoded, full delivery unverified at the time cap.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,

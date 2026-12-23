@@ -253,6 +253,13 @@ two per branch cuts its reservation by 128,000,000 bytes. Startup
 still refused at 1,920 MiB and released its temporary charges.
 These figures describe SDK reservations, not physical RAM requirements.
 
+With [two 448-token inputs][fp8-histories], both 64-token completions
+matched isolated results on four cores. With eight CPUs visible,
+both requests started generating text but the test hit its time limit.
+With nine, one request ran out of budget during prefill. The other
+still finished unchanged. All used four Rayon threads. The tokenizer
+reserves memory based on visible CPUs, not just inference threads.
+
 On separate short inputs, Rust matched the [ordered reference][fp8-order] on 39
 of 39 top choices and four-thread PyTorch `bmm` on 37 of 39. The latter sums
 products in a different order.
@@ -332,9 +339,9 @@ These smaller controls complement the real checkpoint tests above.
 
 1. GGUF: qualify genuine scaled checkpoints, more sources and longer
    contexts. Qualify GPU execution and cancellation independently.
-2. [Dynamic FP8](#dynamic-fp8): check how much memory longer concurrent
-   requests need on the private CPU worker. Broader quality, device and
-   product checks remain open.
+2. [Dynamic FP8](#dynamic-fp8): investigate tokenizer memory use on
+   hosts with more CPUs. Broader quality, device and product checks
+   remain open.
 3. [Qwen4-35B-A3B][q4]: extend text and tokenizer checks, assess
    concurrent memory use and public eligibility. GPU execution remains
    unverified. [Qwen3.8-Flash-Next][flash] is a separate, later target.
@@ -408,6 +415,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [fp8-output]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#large-output-reservations--23-dec
 [fp8-sustained]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#sustained-http-output--23-dec
 [fp8-cold]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#cold-sdk-fit--23-dec
+[fp8-histories]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-sdk-histories--23-dec
 [fp8-queue]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#mixed-sdk-queue--23-dec
 [fp8-mixed]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#mixed-length-sdk-requests--23-dec
 [fp8-session]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#model-owned-session--23-dec

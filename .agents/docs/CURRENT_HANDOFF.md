@@ -4,10 +4,10 @@ Updated: 23 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
-**Current priority: [private FP8 CPU concurrent fit](#dynamic-fp8-cpu).**
-At 2 GiB, five mixed requests matched controls, including a retry
-after queue refusal. Next: longer overlapping histories under the
-same host budget. No public route.
+**Current priority: [private FP8 CPU host fit](#dynamic-fp8-cpu).**
+At 2 GiB, two 448-ID requests finished together on four cores.
+With nine CPUs visible, one failed during prefill. Next: investigate
+the tokenizer's per-CPU reservations. No public route.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -1142,6 +1142,15 @@ two active requests progressed with two waiting. Overflow returned
 the 122-ID prefill ended. All five results matched controls and
 shutdown restored the host baseline.
 
+[Longer SDK histories](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-sdk-histories--23-dec):
+at 2 GiB and four Rayon threads, both 448-ID prompts matched their
+isolated 64-token outputs on four cores. With eight CPUs visible,
+both reached decode but the 165 s cap interrupted all three runs.
+With nine, startup fit but the next draft after 291 whitepaper
+commits was 28,820 bytes over budget. The Rust request finished
+unchanged and shutdown restored the baseline.
+The test accepts isolated controls from a separate process.
+
 ### Scaled GGUF
 
 [Direct CPU plans and derived replay](../plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#direct-qwen35-cpu-plan-and-execution)
@@ -1291,12 +1300,14 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the
 > [live model checklist](../plans/model-execution/TODO.md#execution-foundations).
-> The [mixed queue check](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#mixed-sdk-queue--23-dec)
-> passed at 2 GiB. Next: assess concurrent host fit with longer
-> histories on the private FP8 CPU worker. Reuse existing workloads.
-> Distinguish admission and committed progress from full delivery.
-> The 165 s cap interrupted two longer queue runs; neither was a
-> host-budget refusal. Drain active streams to avoid backpressure.
+> The [longer SDK pair](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-sdk-histories--23-dec)
+> exposed a 2 GiB host-fit limit during prefill. Next: check whether
+> the approved tokenizer can safely retain less memory on wider CPU
+> hosts. Start with `tokenize/bounds.rs::cache_heap`: it charges full
+> growth in both hybrid DFA directions. Check whether all approved
+> Split paths leave the reverse cache at its initialized size. Keep
+> actual pool counts and lifetimes; don't substitute Rayon threads.
+> Reuse the 448-ID pair, isolated controls and cold-start checks.
 > Keep ordinary FP8 `run` and `serve` closed. Give the workspace gate
 > exclusive use of debug build outputs.
 >

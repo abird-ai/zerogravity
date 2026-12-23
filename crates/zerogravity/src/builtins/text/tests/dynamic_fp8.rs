@@ -138,7 +138,7 @@ fn load_with_context(
     })
 }
 
-#[derive(Default, Debug, PartialEq, Eq)]
+#[derive(Default, Debug, PartialEq, Eq, serde::Deserialize)]
 struct Observed {
     ids: Vec<u32>,
     text: String,
@@ -494,17 +494,45 @@ impl Fixture {
 #[test]
 #[ignore = "managed Surogate FP8 and ZEROGRAVITY_FP8_WORKLOADS; run alone in release"]
 fn private_fp8_raw_continuations() -> TestResult {
-    raw_continuations(false)
+    raw_continuations(RawSchedule::Isolated)
 }
 
 #[test]
 #[ignore = "managed Surogate FP8 and two raw requests in ZEROGRAVITY_FP8_WORKLOADS; run alone in release"]
 fn private_fp8_raw_overlap() -> TestResult {
-    raw_continuations(true)
+    raw_continuations(RawSchedule::Overlap)
 }
 
-fn raw_continuations(overlap: bool) -> TestResult {
+#[test]
+#[ignore = "managed Surogate FP8, two raw controls and a host budget that refuses concurrent prefill"]
+fn private_fp8_raw_prefill_refusal() -> TestResult {
+    raw_continuations(RawSchedule::PrefillRefusal)
+}
+
+enum RawSchedule {
+    Isolated,
+    Overlap,
+    PrefillRefusal,
+}
+
+struct RawControl<'a> {
+    input: &'a str,
+    prompt: usize,
+    trace: Observed,
+    reason: &'a str,
+    consumed: u64,
+}
+
+// Price the live roots independently of the worker's host accounting.
+fn workload_config() -> TestResult<QwenTextConfig> {
+    let manifest = CacheStore::open_existing(cache())?.open_snapshot(SNAPSHOT)?;
+    let cfg = manifest.read_verified("config.json", 1 << 20)?;
+    Ok(QwenTextConfig::from_json(&cfg)?)
+}
+
+fn raw_continuations(schedule: RawSchedule) -> TestResult {
     const LIMIT: usize = 64;
+    let overlap = !matches!(schedule, RawSchedule::Isolated);
     let inputs = workload("raw")?;
     let rows = inputs["requests"]
         .as_array()
@@ -519,84 +547,166 @@ fn raw_continuations(overlap: bool) -> TestResult {
     let runtime = &fixture.runtime;
     let tokens = fixture.owner.upgrade().unwrap().tokenizer();
     for (i, row) in rows.iter().enumerate() {
-        // Only the prefix crosses the comparison boundary. Each model feeds back its own IDs.
         let input = row["prompt"].as_str().ok_or("missing raw prompt")?;
         let ids = tokens.prompt_tokens(input, false)?;
         assert_eq!(row["input_ids"], serde_json::json!(ids));
+        // Long pairs can use the Raw result from a separate isolated run.
+        // Only the prompt goes to the worker, never the expected predictions.
+        let isolated = row.get("isolated").filter(|_| overlap);
         let before = runtime.scheduler_snapshot()?.unwrap().counters;
-        let stream = submit_raw(runtime, input, LIMIT)?;
-        let (trace, reason) = Observed::default().collect(stream, ids.len())?;
+        let (trace, reason) = if let Some(saved) = isolated {
+            (
+                serde::Deserialize::deserialize(saved)?,
+                saved["reason"].as_str().ok_or("missing isolated finish")?,
+            )
+        } else {
+            let stream = submit_raw(runtime, input, LIMIT)?;
+            Observed::default().collect(stream, ids.len())?
+        };
         let count = trace.ids.len();
         assert!(count <= LIMIT);
         assert_eq!(reason, if count == LIMIT { "length" } else { "stop" });
         assert!(!trace.ids.contains(&tokens.eos()));
         assert_eq!(tokens.decode(&trace.ids, true)?, trace.text);
-        let after = runtime.scheduler_snapshot()?.unwrap().counters;
         let consumed = (ids.len() + count - usize::from(reason == "length")) as u64;
-        assert_eq!(after.model_tokens - before.model_tokens, consumed);
-        assert_eq!(after.committed_roots - before.committed_roots, consumed);
-        eprintln!(
-            "Raw {i}: {}",
-            serde_json::json!({
-                "ids": trace.ids, "text": trace.text, "reason": reason, "consumed": consumed
-            })
-        );
+        if let Some(saved) = isolated {
+            assert_eq!(saved["consumed"], consumed);
+        } else {
+            let after = runtime.scheduler_snapshot()?.unwrap().counters;
+            assert_eq!(after.model_tokens - before.model_tokens, consumed);
+            assert_eq!(after.committed_roots - before.committed_roots, consumed);
+            eprintln!(
+                "Raw {i}: {}",
+                serde_json::json!({
+                    "ids": trace.ids, "text": trace.text, "reason": reason, "consumed": consumed
+                })
+            );
+        }
         if overlap {
-            controls.push((input, ids.len(), trace, reason));
+            controls.push(RawControl {
+                input,
+                prompt: ids.len(),
+                trace,
+                reason,
+                consumed,
+            });
         }
     }
     drop(tokens);
     if overlap {
-        let before = runtime.scheduler_snapshot()?.unwrap().counters;
-        let mut streams = Vec::new();
-        let mut shared = LIMIT;
-        let mut min_roots = 0;
-        for (input, prompt, expected, _) in &controls {
-            shared = shared.min(expected.ids.len());
-            min_roots += (prompt + 1) as u64;
-            streams.push((submit_raw(runtime, input, LIMIT)?, Observed::default()));
-        }
-        assert!(shared > 2, "need both histories live after feedback");
-        // Read both bounded queues until only one can have tokens left.
-        for count in 1..=shared {
-            for (stream, trace) in &mut streams {
-                trace.token(stream.next()?)?;
-            }
-            if count == 2 {
-                // Each second prediction requires that history's first feedback.
-                let live = runtime.scheduler_snapshot()?.unwrap();
-                assert_eq!(live.counters.active, 2);
-                let roots = live.counters.committed_roots - before.committed_roots;
-                assert!(roots >= min_roots);
-                eprintln!(
-                    "Both live: {roots} commits, {} host bytes",
-                    live.host.unwrap().reserved_bytes
-                );
-            }
-        }
-        for ((stream, trace), (_, prompt, expected, reason)) in streams.into_iter().zip(controls) {
-            assert_eq!(
-                trace.finish(stream, prompt, expected.ids.len(), reason)?,
-                expected
-            );
-        }
-        // Exactly the same work as the two isolated runs on this worker.
-        let after = runtime.scheduler_snapshot()?.unwrap().counters;
-        assert_eq!(
-            after.model_tokens - before.model_tokens,
-            before.model_tokens
-        );
-        assert_eq!(
-            after.committed_roots - before.committed_roots,
-            before.committed_roots
-        );
-        assert_eq!((after.failed, after.cancelled), (0, 0));
-        eprintln!(
-            "Paired: {} commits, both traces exact",
-            before.committed_roots
-        );
+        check_raw_pair(
+            &fixture,
+            controls,
+            LIMIT,
+            matches!(schedule, RawSchedule::PrefillRefusal),
+        )?;
     }
     fixture.close()
+}
+
+type RawStream<'a> = (Box<dyn OutputStream>, Observed, RawControl<'a>);
+
+fn check_raw_pair(
+    fixture: &Fixture,
+    controls: Vec<RawControl<'_>>,
+    limit: usize,
+    expect_refusal: bool,
+) -> TestResult {
+    let runtime = &fixture.runtime;
+    let loaded = fixture.host.budget_snapshot().unwrap().reserved_bytes;
+    let before = runtime.scheduler_snapshot()?.unwrap().counters;
+    let mut pair = Vec::new();
+    for control in controls {
+        let stream = submit_raw(runtime, control.input, limit)?;
+        pair.push((stream, Observed::default(), control));
+    }
+    let refused = if expect_refusal {
+        // Inspect both first events: either history may lose admission.
+        let mut denied = None;
+        for (i, (stream, trace, _)) in pair.iter_mut().enumerate() {
+            let first = stream.next()?;
+            if let Some(ResponseEvent::Error(e)) = first {
+                assert_eq!((e.status, e.code), (503, "resource_exhausted"));
+                let details = e.details();
+                assert!(details.requested_bytes.unwrap() > details.available_bytes.unwrap());
+                assert!(stream.next()?.is_none());
+                assert!(denied.replace(i).is_none());
+                eprintln!("Concurrent prefill refused on row {i}: {details:?}");
+            } else {
+                trace.token(first)?;
+            }
+        }
+        let (_, _, rejected) = pair.remove(denied.expect("expected one prefill refusal"));
+        Some(rejected.prompt)
+    } else {
+        drain_overlap(runtime, before.committed_roots, loaded, &mut pair)?;
+        None
+    };
+
+    let mut completed = 0;
+    for (stream, trace, control) in pair {
+        assert_eq!(
+            trace.finish(
+                stream,
+                control.prompt,
+                control.trace.ids.len(),
+                control.reason
+            )?,
+            control.trace
+        );
+        completed += control.consumed;
+    }
+    let after = runtime.scheduler_snapshot()?.unwrap().counters;
+    let commits = after.committed_roots - before.committed_roots;
+    assert_eq!(after.model_tokens - before.model_tokens, commits);
+    assert_eq!((after.peak, after.cancelled), (2, 0));
+    if let Some(prompt) = refused {
+        assert_eq!(after.failed, 1);
+        let prefill = commits - completed;
+        assert!((1..prompt as u64).contains(&prefill));
+        eprintln!("Refused after {prefill} prompt commits; survivor exact, {commits} total");
+    } else {
+        assert_eq!(after.failed, 0);
+        assert_eq!(commits, completed);
+        eprintln!("Paired: {commits} commits, both traces exact");
+    }
+    Ok(())
+}
+
+fn drain_overlap(
+    runtime: &Runtime,
+    before: u64,
+    loaded: u64,
+    pair: &mut [RawStream<'_>],
+) -> TestResult {
+    let config = workload_config()?;
+    let mut shared = usize::MAX;
+    let mut min_roots = 0;
+    let mut payload = 0;
+    for (_, _, control) in pair.iter() {
+        shared = shared.min(control.trace.ids.len());
+        let frontier = (control.prompt + 1) as u64;
+        min_roots += frontier;
+        payload += config.numerical_state_bytes(frontier)?.total()?;
+    }
+    assert!(shared > 2, "need both histories live after feedback");
+    // Read both bounded queues until only one can have tokens left.
+    for count in 1..=shared {
+        for (stream, trace, _) in pair.iter_mut() {
+            trace.token(stream.next()?)?;
+        }
+        if count == 2 {
+            // Each second prediction requires that history's first feedback.
+            let live = runtime.scheduler_snapshot()?.unwrap();
+            assert_eq!(live.counters.active, 2);
+            let roots = live.counters.committed_roots - before;
+            assert!(roots >= min_roots);
+            let reserved = live.host.unwrap().reserved_bytes;
+            assert!(reserved >= loaded + payload);
+            eprintln!("Both live: {roots} commits, {payload} state bytes, {reserved} host bytes");
+        }
+    }
+    Ok(())
 }
 
 // Isolated SDK streams checked against ordered PyTorch on the rendered inputs.
@@ -655,14 +765,7 @@ fn private_fp8_overlap() -> TestResult {
     let fixture = workload_fixture(2, 16)?;
     let runtime = &fixture.runtime;
     let loaded = fixture.host.budget_snapshot().unwrap().reserved_bytes;
-    let payload = {
-        // Price both live roots independently from the verified text geometry.
-        let manifest = CacheStore::open_existing(cache())?.open_snapshot(SNAPSHOT)?;
-        let cfg = manifest.read_verified("config.json", 1 << 20)?;
-        QwenTextConfig::from_json(&cfg)?
-            .numerical_state_bytes(123)?
-            .total()?
-    };
+    let payload = workload_config()?.numerical_state_bytes(123)?.total()?;
     let start = Instant::now();
     let isolated = |row| Observed::default().finish(submit(runtime, row)?, 122, 12, "length");
     let reference = [isolated(rows[0])?, isolated(rows[1])?];
