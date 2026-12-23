@@ -204,7 +204,16 @@ fn check_discovery(fixture: &super::Fixture, address: SocketAddr) -> TestResult 
     let health = fetch("/health");
     assert_eq!(health["status"], "ok");
     let admission = &health["admission"];
-    assert_eq!(admission["catalog"], json!(snapshot.catalog));
+    let [reported] = admission["catalog"].as_array().unwrap().as_slice() else {
+        panic!("expected one model in health");
+    };
+    assert_eq!(reported["registration_id"], model.registration_id);
+    assert_eq!(reported["source"], json!(model.source));
+    assert_eq!(reported["aliases"], json!(model.aliases));
+    assert_eq!(reported["lifecycle"], json!(model.lifecycle));
+    assert_eq!(reported["capabilities"], json!(caps));
+    // The two observations do not share a clock instant.
+    assert!(reported["performance"]["loaded_ms"].as_u64().unwrap() >= model.performance.loaded_ms);
     let config = &snapshot.scheduler.unwrap().config;
     assert_eq!((config.context, config.output), (super::CONTEXT, 6));
     assert_eq!(admission["scheduler"]["config"], json!(config));
@@ -335,7 +344,7 @@ fn private_fp8_http_longer_prompt() -> TestResult {
 }
 
 #[test]
-#[ignore = "managed Surogate FP8, ZEROGRAVITY_FP8_WORKLOADS and isolated loopback; run alone in release"]
+#[ignore = "managed Surogate FP8, ZEROGRAVITY_FP8_WORKLOADS and isolated loopback; run alone on four or eight cores in release"]
 fn private_fp8_http_pressure() -> TestResult {
     let inputs = workload("128-128")?;
     let input = inputs["requests"][0]["prompt"]
@@ -392,7 +401,22 @@ fn private_fp8_http_pressure() -> TestResult {
     // the pressure lease only for the larger transport reservation.
     check_stream(stream(address, STOP.input, 6, "retry"), &STOP);
     drop(pressure);
-    let plain = read_stream(opened(large()), STOP.prompt, STOP.ids.len(), STOP.reason);
+    let retry = match crate::tokenize::approved_plan()?.pool_stacks {
+        4 => large(),
+        8 => {
+            // Eight retained regex pools leave too little room for the
+            // full output transport even without the pressure lease.
+            let refusal = document(large(), "HTTP/1.1 503");
+            assert_eq!(refusal["error"]["code"], "host_budget", "{refusal}");
+            let failure = failures.try_recv()?;
+            assert_eq!((failure.status, failure.code), (Some(503), "host_budget"));
+            assert!(failure.requested_bytes.unwrap() > failure.available_bytes.unwrap());
+            eprintln!("Unpressured large cap: {failure:?}");
+            request(address, STOP.input, 3072, Delivery::Stream, "smaller")
+        }
+        _ => return Err("expected four or eight regex pool stacks".into()),
+    };
+    let plain = read_stream(opened(retry), STOP.prompt, STOP.ids.len(), STOP.reason);
     assert!(plain.ids.is_empty());
     assert_eq!(plain.text, STOP.text);
     server.shutdown()?;
@@ -400,7 +424,7 @@ fn private_fp8_http_pressure() -> TestResult {
     assert_eq!(end.committed_roots - after.committed_roots, 2 * 22);
     assert_eq!((end.failed, end.cancelled), (1, 0));
     eprintln!(
-        "HTTP survivor and both retries matched: {} commits",
+        "HTTP survivor and both successful streams matched: {} commits",
         end.committed_roots
     );
     fixture.close()

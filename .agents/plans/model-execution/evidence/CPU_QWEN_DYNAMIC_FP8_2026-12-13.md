@@ -586,9 +586,10 @@ phases passed. CPU needed one warm retry after the 165 s cap.
 
 ## Cold SDK fit — 23 Dec
 
-**At 2 GiB, four cores served both short requests. On eight cores,
-tokenizer construction exceeded the budget before the model weights
-loaded.** Another 64 MiB let the same pair finish on eight cores.
+**Before the [Split save correction](#eight-core-sdk-fit--23-dec),**
+four cores served both short requests at 2 GiB. On eight cores,
+tokenizer construction exceeded that budget before the model weights
+loaded. Another 64 MiB let the same pair finish on eight cores.
 
 L5, separate cold processes, managed Surogate checkpoint. Original
 `ServingHost` from bootstrap through shutdown, no pressure lease.
@@ -623,14 +624,80 @@ after two outputs per request, **not** a peak.
 - Reproduce with the [workload recipe](#private-sdk-workloads--23-dec).
   Set CPU affinity before process startup, `RAYON_NUM_THREADS` as above,
   and run each ignored test alone. `private_fp8_constructor_refusal`
-  fixes the budget at 2 GiB and checks the failed owner and full
-  rollback. `private_fp8_overlap` and `private_fp8_longer_prompt` read
+  used 2 GiB here; it now checks the same failed owner and rollback
+  at 1,920 MiB. `private_fp8_overlap` and `private_fp8_longer_prompt` read
   the test-only `ZEROGRAVITY_FP8_HOST_MIB` (default 4096). No public
   setting, lower bound on physical RAM or minimum serving budget.
 
 The 4 GiB pressure and completion cases also passed on eight cores.
 All 13 isolated `scripts/check.sh` phases passed, CPU on a warm
 retry after the 165 s cap. Managed tests ran separately.
+
+## Eight-core SDK fit — 23 Dec
+
+**Eight physical cores, eight Rayon threads, 2 GiB from cold start.**
+The same [two 122-ID requests](#cold-sdk-fit--23-dec) finished together.
+On L5, regenerate the 128:128 prompts offline, set
+`ZEROGRAVITY_FP8_HOST_MIB=2048`, use CPUs 0/2/4/6/8/10/12/14 and
+run `private_fp8_overlap` alone in the serve-enabled release tests.
+Private network, 165 s per process. Reservations, not RSS or peak samples.
+
+- [Shared tokenizer bounds](../../../../crates/zerogravity-model-qwen35/src/tokenize/bounds.rs):
+  the approved `fancy-regex` 0.14 Split program writes only start and
+  end slots (instructions 3 and 59 of 61). The body has no slot writes,
+  atomic groups or capturing delegates. Popping the lazy search branch
+  removes the previous start before retry. The compiled-program test
+  checks that structure. This applies to the verified Split, not a
+  general two-slot assumption about arbitrary regex programs.
+- Keep the million-branch stack with growth overlap (96,000,000 bytes),
+  two live slots (16) and growth for two save deltas (128). The serialized
+  VM reservation fell from 224,000,144 to **96,000,144 bytes** per
+  verified tokenizer. Unverified full prompt scratch, all regex pool
+  stacks, cache growth, constructor and original host owners unchanged.
+- At 1,920 MiB, the constructor requested 1,280,165,834 bytes with
+  798,825,877 already reserved. Only 1,214,440,043 remained. Refusal
+  restored the 16,040,343-byte process baseline. The same
+  constructor sum fits 2 GiB with 68,491,937 bytes to spare.
+- Two-slot load: 1,991,468,384 bytes. After two outputs each:
+  2,073,358,311 bytes, 247 commits. The earlier four-core 2 GiB and
+  eight-core 2,112 MiB controls used 1,953,435,695 and 2,201,358,191
+  bytes at that point. Both streams matched the isolated and independent
+  controls through all 12 outputs (266 total commits). In a second pair
+  cancellation preserved the survivor. Shutdown restored 16,040,343
+  bytes. These are interleaved histories, not simultaneous drafts.
+
+### HTTP and shared controls
+
+- [HTTP pressure](#private-http-under-load--23-dec), same 2 GiB,
+  on four and eight cores. Both reproduced the first-readout error
+  and pre-stream 503 under pressure. Both completed the 122-ID peer
+  unchanged and retried the shorter stream before releasing pressure.
+  Each ended with 195 commits and the original host baseline.
+- After release the original 7,680-token cap still worked on four
+  cores. On eight the initial test expected success but received 503.
+  The diagnostic rerun confirmed `host_budget`: the transport needed
+  145,564,413 bytes with 100,352,144 available after earlier charges.
+  On that same listener a 3,072-token cap returned the same `Paris\n`
+  and usage (19 + 3). **Not** a successful 7,680-cap retry on eight
+  cores. No implicit cap reduction or fallback in the worker.
+- Eight-core startup rollback, retry, raw JSON and streams, chat and
+  realtime refusals, disconnect and shutdown passed. The initial
+  discovery assertion compared elapsed load time at two instants (0
+  and 5 ms); the test now checks monotonic time and exact model facts.
+- Full 16-thread mask: approved tokenizer, owner credits, population,
+  alias cancellation and GGUF SDK/HTTP lifecycle passed. The 1 GiB
+  retained-inventory refusal exposed a stale string-based test. It
+  now checks typed 503 `resource_exhausted`, the original owner and
+  requested versus available bytes. No change to error mapping.
+  Shared Split accounting also applies to Qwen4's identical approved
+  regex; no Qwen4 weights or physical GPU execution tested here.
+- Serve-enabled Clippy passed. Rebuilt and traced the [ordinary CPU
+  commands](#cpu-product-eligibility--23-dec) on eight cores. Both
+  exited 2 with empty stdout, only manifest reads in the model cache
+  and no bind, listen or connect.
+- All 13 isolated `scripts/check.sh` phases passed. The CPU suite
+  completed on unchanged sources after two 165 s interruptions.
+  GPU feature checks only; no physical device run.
 
 ## Mixed-length SDK requests — 23 Dec
 

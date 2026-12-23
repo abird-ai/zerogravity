@@ -238,7 +238,7 @@ const HYBRID_MAP_ENTRY: u64 = 24;
 /// `hybrid::Cache` payload per cached state: `13 + 4 * patterns + 5 * NFA
 /// states` (transitions are premultiplied by the stride).
 const HYBRID_STATE_FIXED: u64 = 13;
-/// `fancy_regex::vm::Branch` (`usize` pc pair + `isize` next) and `Save`.
+/// `fancy_regex::vm::Branch` (pc, ix, nsave) and `Save` (slot, value).
 const BRANCH: u64 = 24;
 const SAVE: u64 = 16;
 /// `fancy_regex::vm::MAX_STACK` (`1_000_000`).
@@ -1349,22 +1349,19 @@ pub fn admitted_prompt_peak(rendered: u64) -> Option<u64> {
 
 /// Fancy-regex VM request scratch only, never multiplied by `P`. This is a
 /// checked named plan row and is prepaid by the source `Retained` owner.
-fn serialized_vm_bytes() -> Result<u64> {
-    let save = VM_STACK
-        .checked_mul(2)
-        .and_then(|n| n.checked_add(2))
-        .ok_or_else(arithmetic)?;
+fn serialized_vm_bytes(old_saves: u64) -> Result<u64> {
     csum(&[
-        exact_bytes(PTR, 2)?,
+        exact_bytes(PTR, CAPTURE_SLOTS)?,
         checked_regrow(BRANCH, VM_STACK)?,
-        checked_regrow(SAVE, save)?,
+        checked_regrow(SAVE, old_saves)?,
     ])
 }
 
-/// Full request peak including the serialized VM; used by callers that do not
-/// hold the source `Retained` owner.
+/// Callers without a verified retained owner can supply exploratory sidecars.
+/// Keep the full allowance of two saved values per branch plus the current pair.
 fn prompt_peak_impl(rendered: u64) -> u64 {
-    admitted_prompt_peak_impl(rendered).saturating_add(serialized_vm_bytes().unwrap_or(u64::MAX))
+    let vm = serialized_vm_bytes((VM_STACK + 1) * CAPTURE_SLOTS);
+    admitted_prompt_peak_impl(rendered).saturating_add(vm.unwrap_or(u64::MAX))
 }
 
 /// Largest cache growth one request can cause: only delegates whose fallback
@@ -1526,7 +1523,10 @@ pub(super) fn plan_for_source(pool_stacks: usize, source: &Source) -> Result<Tok
     plan.request_cache_growth_bytes = SPLIT_DELEGATES
         .iter()
         .fold(0u64, |peak, delegate| peak.max(request_growth(delegate)));
-    plan.serialized_vm_bytes = serialized_vm_bytes()?;
+    // Approved Split only: Save(0) at match start, Save(1) immediately
+    // before End. No loop writes a slot. Retrying at another start pops
+    // the search branch and restores slot 0 before saving it again.
+    plan.serialized_vm_bytes = serialized_vm_bytes(CAPTURE_SLOTS)?;
     Ok(plan)
 }
 
@@ -1784,16 +1784,43 @@ mod tests {
     }
 
     #[test]
-    fn serialized_vm_is_a_named_checked_plan_row_and_is_not_per_request() {
+    fn split_backtracking_does_not_accumulate_capture_saves() {
+        use fancy_regex::{
+            Expr,
+            internal::{Insn::*, analyze, compile},
+        };
+
+        // Same lazy search prefix and group zero as Regex::new_options.
+        let pattern = format!("(?s:.*?)({})", super::super::APPROVED_SPLIT_REGEX);
+        let tree = Expr::parse_tree(&pattern).unwrap();
+        let program = compile(&analyze(&tree).unwrap()).unwrap();
+        let [Split(3, 1), Any, Jmp(0), Save(0), body @ .., Save(1), End] = program.body.as_slice()
+        else {
+            panic!("Split search or capture boundaries changed");
+        };
+        for instruction in body {
+            match instruction {
+                Split(x, y) => assert!(*x > 3 && *y > 3),
+                Jmp(target) => assert!(*target > 3),
+                Delegate {
+                    start_group,
+                    end_group,
+                    ..
+                } => assert_eq!(start_group, end_group),
+                Lit(_) | FailNegativeLookAround => (),
+                _ => panic!("review Split VM save history: {instruction:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_verified_owner_uses_the_split_save_bound() {
         let plan = plan(16).unwrap();
-        assert_eq!(plan.serialized_vm_bytes, 224_000_144);
+        assert_eq!(plan.serialized_vm_bytes, 96_000_144);
         assert_eq!(
-            admitted_prompt_peak(512)
-                .unwrap()
-                .checked_add(plan.serialized_vm_bytes)
-                .unwrap(),
-            prompt_peak(512).unwrap(),
-            "generic prompt peak is admitted input plus the prepaid VM row"
+            prompt_peak(512).unwrap() - admitted_prompt_peak(512).unwrap(),
+            224_000_144,
+            "generic requests still pay the full VM allowance"
         );
         assert_eq!(prompt_peak(MAX_PRICED_PROMPT_BYTES + 1), None);
         assert_eq!(admitted_prompt_peak(MAX_PRICED_PROMPT_BYTES + 1), None);

@@ -4,11 +4,11 @@ Updated: 23 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
-**Current priority: [private FP8 CPU fit](#dynamic-fp8-cpu).**
-SDK and HTTP discovery agree on the loaded source and limits. Raw
-completions passed and conversation and realtime refused. Next, address
-the eight-core tokenizer and concurrent request budget at 2 GiB.
-No public selection change.
+**Current priority: [private FP8 CPU output reservations](#dynamic-fp8-cpu).**
+Eight cores now serve the two short requests together at 2 GiB.
+A raw HTTP request with a 7,680-token output cap still exceeds that
+budget even after releasing temporary pressure. Check shared decode
+and transport accounting. No public selection change.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -1029,11 +1029,16 @@ a minimum SDK budget.
 
 [Cold SDK fit](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#cold-sdk-fit--23-dec):
 without a pressure lease, 2 GiB admitted the two 122-ID inputs on
-four cores and, separately, the 1,005-ID input. On eight cores the
-tokenizer constructor fell 59,508,063 bytes short. Halving Rayon
-threads did not shrink the eight-stack regex inventory. Both refusals
-rolled back. At 2,112 MiB eight cores also passed interleaving,
-cancellation and release. These are host reservations, not RSS.
+four cores and, separately, the 1,005-ID input. Eight cores originally
+refused at 2 GiB and passed at 2,112 MiB. Halving Rayon did not
+shrink the regex pool inventory.
+
+[Eight-core SDK fit](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#eight-core-sdk-fit--23-dec):
+the approved Split saves only the match boundaries. Pricing that
+history once instead of at each branch removed 128,000,000 reserved
+bytes without changing regex pools or the branch stack. At 2 GiB
+the pair passed on eight cores, including cancellation and release.
+At 1,920 MiB the constructor refused and rolled back. Not RSS.
 
 [Mixed-length SDK requests](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#mixed-length-sdk-requests--23-dec):
 under 2 GiB on four cores, the 122-ID request finished after only
@@ -1082,7 +1087,10 @@ the 1,005-ID stream matched all 12 outputs under 2 GiB. Separately,
 one 122-ID peer survived both a first-readout error in an open stream
 and a JSON 503 before streaming. Retrying the first needed only peer
 retirement. The larger reservation passed after releasing the pressure
-lease. Both returned `Paris\n` without raising the host limit.
+lease. Both returned `Paris\n` without raising the host limit on
+four cores. The [eight-core run](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#http-and-shared-controls)
+still refused the 7,680-token cap after pressure release. A new
+request capped at 3,072 returned the same three tokens.
 
 [Private CPU capabilities](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-cpu-capabilities--23-dec):
 the SDK and `/health` reported the verified snapshot, native CPU,
@@ -1250,14 +1258,15 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Next: investigate [eight-core FP8 CPU fit](#dynamic-fp8-cpu).
-> The 2 GiB host refused tokenizer construction on eight cores,
-> even with four Rayon threads. Check the actual regex pools and
-> construction peak in the shared tokenizer. Target cold startup
-> and two overlapping 122-ID requests at 2 GiB. Compare the existing
-> four-core and 2,112 MiB controls, cancellation and final release.
-> Do not lower estimates without bounding actual allocations. Keep
-> refusal and rollback where needed and ordinary run and serve closed.
+> Next: check [large output reservations](#dynamic-fp8-cpu).
+> At 2 GiB on eight cores a 7,680-token cap without token metrics
+> still refused after pressure release. The transport requested
+> 145,564,413 bytes with 100,352,144 available. The same prompt with
+> a 3,072-token cap stopped after three tokens. Inspect the original
+> decode and output owners and `output_transport_bound`. Distinguish
+> observed and ordinary requests. Do not reduce a charge without
+> bounding reachable allocations. Test refusal, retry, backpressure,
+> cancellation and release. Keep ordinary FP8 run and serve closed.
 >
 > Preserve raw Base semantics, ordered W8A8 and the original host
 > ledger. Keep explicit checkpoint rendering separate from native

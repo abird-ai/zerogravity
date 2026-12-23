@@ -588,10 +588,8 @@ mod serving_population {
         if reexec("ZG_SERVE_HOST_CHILD", test, "HOST_CHILD_OK") {
             return;
         }
-        // Same genuine 24-layer/full-vocabulary source. Retained `R + G + V`
-        // (plus bootstrap/constructor rows) exceeds a 1 GiB application
-        // host, so the refusal is the host_budget stage before weights are
-        // opened, not the optional pending cap.
+        // On the full 16-stack mask the physical host denies R + G + V
+        // before construction, independently of the optional pending cap.
         let root = fixture("host");
         let source = root.join("model.gguf");
         let error = match load_router(
@@ -606,28 +604,19 @@ mod serving_population {
             Err(error) => error,
             Ok(_) => panic!("host admission must refuse the tokenizer retention"),
         };
-        assert_eq!(
-            (error.status, error.code),
-            (503, "host_budget"),
-            "actual host refusal: {}",
-            error.message
-        );
+        assert_eq!((error.status, error.code), (503, "resource_exhausted"));
+        let crate::Error::Resource(limit) = error.into_core() else {
+            panic!("missing typed host refusal");
+        };
+        assert!(limit.requested > limit.available);
         assert!(
-            error.message.contains("stage=retained-inventory"),
-            "actual host stage: {}",
-            error.message
-        );
-        assert!(
-            error.message.contains("owner=model=tiny"),
-            "actual host owner: {}",
-            error.message
-        );
-        assert!(
-            error.message.contains("session=retained-inventory"),
-            "actual host session: {}",
-            error.message
+            limit
+                .scope
+                .as_deref()
+                .is_some_and(|scope| scope.contains("owner=tiny/retained-inventory ")),
+            "unexpected host owner: {limit:?}"
         );
         std::fs::remove_dir_all(&root).unwrap();
-        println!("HOST_CHILD_OK: {}", error.message);
+        println!("HOST_CHILD_OK: {limit:?}");
     }
 }

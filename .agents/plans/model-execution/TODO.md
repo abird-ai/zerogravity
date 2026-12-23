@@ -79,9 +79,9 @@ recurrence and device holds remain in force.
   restored the host baseline on four and eight cores.
 - [x] [Private FP8 SDK cold fit](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#cold-sdk-fit--23-dec).
   At 2 GiB, four cores served two 122-ID inputs and, separately, one
-  1,005-ID input. Eight cores failed tokenizer admission even with
-  four Rayon threads. At 2,112 MiB the pair passed on eight cores.
-  All paths restored the baseline.
+  1,005-ID input. Before the Split fix, eight cores failed tokenizer
+  admission even with four Rayon threads. At 2,112 MiB the pair
+  passed on eight cores. All paths restored the baseline.
 - [x] [FP8 Base raw continuations](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#raw-continuations--23-dec).
   Two of eight greedy continuations matched BF16 throughout. Neither
   model reproduced a full source suffix. Both repeated text. The SDK
@@ -125,10 +125,15 @@ recurrence and device holds remain in force.
   SDK and HTTP agreed on the loaded source, CPU placement and limits.
   Chat, Responses, conversation token counting and realtime refused
   before scheduling. Raw JSON and streaming controls passed.
-- [ ] **Eight-core FP8 CPU fit.** Investigate the tokenizer's retained
-  regex pools and construction peak. Target startup and two overlapping
-  requests at 2 GiB without undercharging reachable allocations. Keep
-  the current refusal if the actual working set cannot be reduced.
+- [x] [Eight-core FP8 CPU fit](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#eight-core-sdk-fit--23-dec).
+  The approved Split program needs two live save deltas, not two per
+  branch. Startup, two overlapping 122-ID requests, cancellation and
+  host release passed at 2 GiB. Constructor rollback passed at 1,920 MiB.
+- [ ] **Large output reservations.** On eight cores at 2 GiB the private
+  HTTP worker served a 3,072-token cap but refused 7,680 after pressure
+  release. Review actual decode and transport owners, especially ordinary
+  streams without observations. Preserve measured refusals, observation
+  limits, completion and host release.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,

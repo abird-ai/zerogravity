@@ -935,7 +935,10 @@ mod tests {
             .max(1) as u64;
         let plan = approved_plan().unwrap();
         assert_eq!(plan.pool_stacks, expected);
-        assert_eq!(plan.serialized_vm_bytes, 224_000_144);
+        assert_eq!(
+            plan.serialized_vm_bytes,
+            bounds::plan(1).unwrap().serialized_vm_bytes
+        );
         // Runtime labels run under the full inherited 0..15 mask. Assert the
         // real production P16 there instead of overriding the derived value.
         if std::env::var_os("ZG_EXPECT_FULL_RUNTIME_MASK").is_some() {
