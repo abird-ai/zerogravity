@@ -1240,10 +1240,15 @@ fresh VRAM/KFD baseline and verified release, not an old idle sample.
   All 13 private-network `scripts/check.sh` phases passed
   across the initial run and unchanged-source resumes on
   `c82610c8`. GPU boundaries only; no physical device run.
-- **23 Dec:** Pushed 23 signed commits (`a33849ff..48f1a5f7`).
-  Verified `origin/main` and GitHub `refs/heads/main` at `48f1a5f7`.
-  Private CPU capability reporting follows that push. Recheck live
-  ancestry; further pushes need approval.
+- **23 Dec — last verified implementation:** `3902dd34` on L5 `main`.
+  [Sustained HTTP delivery](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#sustained-http-output--23-dec)
+  passed all four managed cases, serve-enabled SDK Clippy and all 13
+  isolated workspace phases. No jobs or scratch to recover. Reuse these
+  results; the repeated heading did not establish retrieval quality.
+- **Last approved push:** `a33849ff..48f1a5f7` (23 signed commits).
+  Verified `origin/main` and GitHub `refs/heads/main` at `48f1a5f7` then.
+  The FP8 changes through `3902dd34` are local. Recheck live ancestry;
+  further pushes need approval.
 - **`a33849ff`:** [Grouped RMS checks](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-grouped-rms--22-dec)
   passed under private-network isolation: scoped Clippy, library,
   checkpoint, real-model and source checks. Logits, greedy IDs,
@@ -1271,17 +1276,27 @@ unchanged model/GPU qualification.
 
 ## 7. Continuing from another session
 
-> On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Next: [private FP8 retrieval under load](#dynamic-fp8-cpu).
-> Extend the [paired records](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#paired-record-retrieval--23-dec)
-> with more distractors. Keep the same query but change the correct
-> code. Score the first quoted field separately from whole-output
-> parity. Compare the two isolated raw completions with the same
-> requests interleaved on the 2 GiB worker. Check each history,
-> usage, progress and final host release. Use the approved BF16
-> control to distinguish shared quality errors from FP8 differences.
-> Size the pair to fit the process cap. Keep ordinary FP8 run and
-> serve closed.
+> On L5 `main`, read `AGENTS.md`, this handoff and the
+> [live model checklist](../plans/model-execution/TODO.md#execution-foundations).
+> Next: **private FP8 CPU retrieval under load**. The earlier
+> [paired records](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#paired-record-retrieval--23-dec)
+> were short and sequential. Extend one A/B pair with identical
+> distractors. Keep the query fixed and change only its answer
+> (e.g. Cedar `T6W1` → `D2L7`).
+>
+> - **Quality:** run both raw prompts independently on approved FP8
+>   and BF16. Require the exact bytes up to the first closing quote,
+>   including its presence. The quote is a scoring boundary, not a stop.
+> - **Isolation:** in the [SDK tests](../../crates/zerogravity/src/builtins/text/tests/dynamic_fp8.rs),
+>   reuse `private_fp8_raw_continuations` for isolated FP8 controls
+>   and the two-live-stream pattern from `private_fp8_overlap`, not
+>   its fixed prompts. Set `ZEROGRAVITY_FP8_HOST_MIB=2048`. Verify both
+>   histories advance while active. Compare each request's IDs, text,
+>   usage and finish reason with its own isolated FP8 result, not BF16.
+>   Check committed work and host release after shutdown.
+> - Size the pair to fit the process cap. Keep ordinary FP8 `run` and
+>   `serve` closed. Give the workspace gate exclusive use of debug
+>   build outputs; a competing CLI build can replace the tested binary.
 >
 > Preserve raw Base semantics, ordered W8A8 and the original host
 > ledger. Keep explicit checkpoint rendering separate from native
