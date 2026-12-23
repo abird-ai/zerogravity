@@ -1043,9 +1043,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
                 .zero_centered_head_rms(input, &gamma, heads, self.eps()?)
         }
     }
-    /// Mint an isolated zero-initialized original GDN proposal for one
-    /// specific bound model source/layer; NEVER a committed SessionRoot.
-    pub fn empty_gdn_prefix(&self, layer: usize) -> Result<GdnPrefix> {
+    pub(super) fn gdn_prefix_lengths(&self, layer: usize) -> Result<(usize, usize)> {
         self.layer(layer, LayerKind::LinearAttention)?;
         let cfg = self.cpu.binding().config();
         let g = cfg.geometry();
@@ -1084,11 +1082,18 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
                 "original GDN diagnostic state capacity".into(),
             ));
         }
+        Ok((qkv * 3, recurrent))
+    }
+
+    /// Mint an isolated zero-initialized original GDN proposal for one
+    /// specific bound model source/layer; NEVER a committed SessionRoot.
+    pub fn empty_gdn_prefix(&self, layer: usize) -> Result<GdnPrefix> {
+        let (conv, recurrent) = self.gdn_prefix_lengths(layer)?;
         Ok(GdnPrefix {
             source: self.source_identity(),
             layer,
             position: 0,
-            convolution: Arc::new(vec![0.0; qkv * 3]),
+            convolution: Arc::new(vec![0.0; conv]),
             recurrent: Arc::new(vec![0.0; recurrent]),
         })
     }

@@ -13,6 +13,7 @@ use crate::{Error, Result};
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use zerogravity_core::numerics::all_finite_f32;
 use zerogravity_core::resource_arbiter::GlobalResourceLease;
 use zerogravity_core::session_root::RootAttempt;
 use zerogravity_core::state::{
@@ -67,16 +68,14 @@ fn append_encoded(out: &mut Vec<u8>, values: &[f32]) -> Result<()> {
         .len()
         .checked_add(bytes)
         .is_none_or(|size| size > MAX_DOMAIN_BYTES)
-        || values.iter().any(|v| !v.is_finite())
+        || !all_finite_f32(values)
     {
         return Err(Error::Limit(
             "Qwen domain exceeds finite diagnostic budget".into(),
         ));
     }
     out.reserve_exact(bytes);
-    for value in values {
-        out.extend_from_slice(&value.to_le_bytes());
-    }
+    out.extend(values.iter().flat_map(|v| v.to_le_bytes()));
     Ok(())
 }
 
@@ -96,7 +95,7 @@ fn encoded_values(raw: &[u8], count: usize) -> Result<impl Iterator<Item = f32> 
 
 fn decode(raw: &[u8], count: usize) -> Result<Vec<f32>> {
     let result = encoded_values(raw, count)?.collect::<Vec<_>>();
-    if result.iter().any(|v| !v.is_finite()) {
+    if !all_finite_f32(&result) {
         return Err(Error::Malformed(
             "nonfinite committed Qwen domain bytes".into(),
         ));
@@ -1035,22 +1034,22 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                 }]
             }
             LayerKind::LinearAttention => {
-                let empty = self.math.empty_gdn_prefix(layer)?;
                 let conv = self.existing(root, StateSlot::Conv(ConvDomain(layer)))?;
                 let rec = self.existing(root, StateSlot::Recurrent(RecurrentDomain(layer)))?;
                 let prefix = if root.frontier == 0 {
                     if !conv.is_empty() || !rec.is_empty() {
                         return Err(Error::State("nonempty initial Qwen GDN".into()));
                     }
-                    empty
+                    self.math.empty_gdn_prefix(layer)?
                 } else {
+                    let (conv_len, rec_len) = self.math.gdn_prefix_lengths(layer)?;
                     GdnPrefix {
                         source: self.math.source_identity(),
                         layer,
                         position: usize::try_from(root.frontier)
                             .map_err(|_| Error::Limit("Qwen GDN frontier".into()))?,
-                        convolution: Arc::new(decode(conv, empty.convolution().len())?),
-                        recurrent: Arc::new(decode(rec, empty.recurrent().len())?),
+                        convolution: Arc::new(decode(conv, conv_len)?),
+                        recurrent: Arc::new(decode(rec, rec_len)?),
                     }
                 };
                 let proposed = self
@@ -1097,11 +1096,9 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         };
         let width = self.math.hidden_width()?;
         if keep_output
-            && output.iter().any(|row| {
-                row.len() != width
-                    || row.is_empty()
-                    || !zerogravity_core::numerics::all_finite_f32(row)
-            })
+            && output
+                .iter()
+                .any(|row| row.len() != width || row.is_empty() || !all_finite_f32(row))
         {
             return Err(Error::Malformed(
                 "Qwen layer output width or finite mismatch".into(),
@@ -1148,6 +1145,16 @@ mod tests {
                 v.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
             );
         }
+        // Exercise the large-slice finite scan and its tail on append.
+        let mut values = [f32::from_bits(1); 1025];
+        values[1024] = -0.0;
+        let mut bytes = vec![42];
+        append_encoded(&mut bytes, &values).unwrap();
+        assert_eq!(bytes[0], 42);
+        assert_eq!(&bytes[1..], values.map(f32::to_le_bytes).as_flattened());
+        values[1024] = f32::NEG_INFINITY;
+        assert!(append_encoded(&mut bytes, &values).is_err());
+        assert_eq!(bytes.len(), 1 + std::mem::size_of_val(&values));
         assert!(decode(&[0, 0, 0], 1).is_err());
         assert!(decode(&f32::NAN.to_le_bytes(), 1).is_err());
         assert!(encode(&[f32::INFINITY]).is_err());

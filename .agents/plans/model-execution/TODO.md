@@ -164,6 +164,11 @@ recurrence and device holds remain in force.
   CPUs. Both refusal paths, peer preservation, JSON/SSE usage and
   release passed. Three tokens generated before stop. Separately,
   full-mask 576-token SSE survived peer disconnect and matched JSON.
+- [x] [Full-mask mixed prefill](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#full-mask-mixed-prefill--23-dec).
+  At 2 GiB on 16 logical CPUs, the 122-ID request finished during
+  1,005-ID prefill. Both matched isolation. Direct cancellation and
+  HTTP disconnect preserved the peer. The queued request progressed
+  before the peer finished. Host release passed in all three cases.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,

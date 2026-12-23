@@ -246,6 +246,12 @@ the worker was still reading the longer prompt (134 of 1,005 tokens).
 Both returned their isolated results. Cancelling the longer request
 in a separate run left the short result unchanged.
 
+The [same pair][fp8-full-mixed] passed with all 16 logical CPUs
+visible and four Rayon threads. In a separate HTTP test, the client
+with the longer prompt disconnected before receiving a token.
+A queued request started in the freed slot before the short response
+finished. Both surviving streams matched their controls.
+
 With [two active requests and two waiting][fp8-queue], the worker
 continued generating text and reading the other prompt. It refused
 another request with `429 queue_full`. Both waiting requests and a
@@ -345,9 +351,8 @@ These smaller controls complement the real checkpoint tests above.
 
 1. GGUF: qualify genuine scaled checkpoints, more sources and longer
    contexts. Qualify GPU execution and cancellation independently.
-2. [Dynamic FP8](#dynamic-fp8): check mixed-length requests and
-   cancellation during 1K prefill at 2 GiB on all 16 logical CPUs.
-   Broader quality, device and product checks remain open.
+2. [Dynamic FP8](#dynamic-fp8): extend the [paired retrieval check][fp8-retrieval]
+   to longer inputs. Broader quality, device and product checks remain open.
 3. [Qwen4-35B-A3B][q4]: extend text and tokenizer checks, assess
    concurrent memory use and public eligibility. GPU execution remains
    unverified. [Qwen3.8-Flash-Next][flash] is a separate, later target.
@@ -426,6 +431,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [fp8-split]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#split-reverse-cache-and-wider-sdk-fit--23-dec
 [fp8-queue]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#mixed-sdk-queue--23-dec
 [fp8-mixed]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#mixed-length-sdk-requests--23-dec
+[fp8-full-mixed]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#full-mask-mixed-prefill--23-dec
 [fp8-session]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#model-owned-session--23-dec
 [fp8-prepare]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#verified-cpu-preparation--23-dec
 [fp8-startup]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-worker-startup--23-dec

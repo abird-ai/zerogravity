@@ -496,13 +496,17 @@ fn private_fp8_http_long_stream() -> TestResult {
     fixture.close()
 }
 
+fn prompt(inputs: &Value, index: usize) -> TestResult<&str> {
+    Ok(inputs["requests"][index]["prompt"]
+        .as_str()
+        .ok_or("missing prompt")?)
+}
+
 #[test]
 #[ignore = "managed Surogate FP8, ZEROGRAVITY_FP8_WORKLOADS and isolated loopback; run alone in release"]
 fn private_fp8_http_longer_prompt() -> TestResult {
     let inputs = workload("1024-128")?;
-    let input = inputs["requests"][4]["prompt"]
-        .as_str()
-        .ok_or("missing prompt")?;
+    let input = prompt(&inputs, 4)?;
     let fixture = load(bootstrap(2048)?, 1, 12)?;
     let server = listener(&fixture.runtime).build()?.start()?;
     let response = stream(server.local_addr(), input, 12, "longer");
@@ -518,11 +522,56 @@ fn private_fp8_http_longer_prompt() -> TestResult {
 
 #[test]
 #[ignore = "managed Surogate FP8, ZEROGRAVITY_FP8_WORKLOADS and isolated loopback; run alone in release"]
+fn private_fp8_http_cancel_prefill() -> TestResult {
+    const SHORT: u64 = 122 + 11;
+    let longer = workload("1024-128")?;
+    let shorter = workload("128-128")?;
+    let fixture = load(bootstrap(2048)?, 2, 12)?;
+    let snapshot = || fixture.runtime.scheduler_snapshot().unwrap().unwrap();
+    let server = listener(&fixture.runtime).build()?.start()?;
+    let address = server.local_addr();
+    let long = stream(address, prompt(&longer, 4)?, 12, "prefill");
+    let short = stream(address, prompt(&shorter, 0)?, 12, "survivor");
+    let queued = stream(address, STOP.input, 6, "queued");
+
+    let mut resumed = 0;
+    let trace = read_stream_with(short, 122, 12, "length", |n, _| {
+        if n == 2 {
+            let live = snapshot();
+            assert_eq!((live.counters.active, live.queue.pending), (2, 1));
+            // More work than the entire survivor, too little for a long readout.
+            let roots = live.counters.committed_roots;
+            assert!(roots > SHORT && roots < 1005);
+            long.get_ref().shutdown(Shutdown::Both).unwrap();
+        }
+        if n == 10 {
+            let live = snapshot();
+            assert_eq!((live.counters.active, live.queue.pending), (2, 0));
+            assert_eq!(live.counters.cancelled, 1);
+            assert!(live.counters.output_tokens < 12);
+            resumed = live.counters.committed_roots;
+        }
+    });
+    check_short_control(&trace);
+    check_stream(queued, &STOP);
+    server.shutdown()?;
+    let end = snapshot().counters;
+    assert_eq!((end.peak, end.failed, end.cancelled), (2, 0, 1));
+    assert_eq!(end.output_tokens, 12 + STOP.ids.len() as u64);
+    assert_eq!(end.model_tokens, end.committed_roots);
+    let partial = end.committed_roots - SHORT - (STOP.prompt + STOP.ids.len()) as u64;
+    assert!((1..1005).contains(&partial));
+    // Even counting every survivor commit, the queued row already made progress.
+    assert!(resumed > SHORT + partial);
+    eprintln!("Disconnected at {partial} prompt commits; {resumed} commits by survivor delta 10");
+    fixture.close()
+}
+
+#[test]
+#[ignore = "managed Surogate FP8, ZEROGRAVITY_FP8_WORKLOADS and isolated loopback; run alone in release"]
 fn private_fp8_http_pressure() -> TestResult {
     let inputs = workload("128-128")?;
-    let input = inputs["requests"][0]["prompt"]
-        .as_str()
-        .ok_or("missing prompt")?;
+    let input = prompt(&inputs, 0)?;
     // A valid larger output cap prices more transport storage even though
     // this prompt stops after just three generated tokens.
     const LARGE: usize = 7680;

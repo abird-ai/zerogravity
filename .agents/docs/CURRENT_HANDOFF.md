@@ -4,9 +4,9 @@ Updated: 23 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
-**Current priority: [private FP8 CPU host fit](#dynamic-fp8-cpu).**
-The 7,680-token HTTP cap now fits 2 GiB on all 16 logical CPUs.
-Next: mix 1K prefill with a short request on that mask. No public route.
+**Current priority: [private FP8 CPU quality under load](#dynamic-fp8-cpu).**
+Mixed 1K prefill and a short request now fit 2 GiB on all 16 logical
+CPUs. Next: extend the paired register retrieval check. No public route.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -1048,6 +1048,15 @@ streams. In a separate run the longer prefill was cancelled at 124
 commits. The short stream still matched, and both shutdowns restored
 the host baseline.
 
+[Full-mask mixed prefill](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#full-mask-mixed-prefill--23-dec):
+the same pair passed at 2 GiB on all 16 logical CPUs with four Rayon
+threads. After two timeouts, removed temporary zero prefixes during
+GDN restore and batched state encoding. Both streams matched through
+1,149 commits in 161.72 s. Not a controlled speed comparison. Direct
+cancellation and an HTTP disconnect before the first output each
+preserved the short result. A queued Paris request advanced before
+the short stream finished. All three runs restored the host baseline.
+
 [CPU product eligibility](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#cpu-product-eligibility--23-dec):
 the managed snapshot resolves, but ordinary CPU preparation expects
 GGUF. Run and serve both refused the SafeTensors layout. Even with
@@ -1314,13 +1323,15 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the
 > [live model checklist](../plans/model-execution/TODO.md#execution-foundations).
-> The [7,680-cap HTTP retry](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#base-output-width-and-full-mask-http--23-dec)
-> now passes on all 16 logical CPUs at 2 GiB. Next: repeat the
-> [mixed SDK requests](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#mixed-length-sdk-requests--23-dec)
-> on that mask with four Rayon threads. Use the 1,005-ID and 122-ID
-> controls in `private_fp8_mixed_lengths` and `private_fp8_cancel_prefill`.
-> Verify progress, exact delivery, cancellation and release. Distinguish
-> a timeout from a resource refusal. Keep the four-core results.
+> [Mixed prefill](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#full-mask-mixed-prefill--23-dec)
+> passed on all 16 logical CPUs at 2 GiB. Next: extend the
+> [Cedar register A/B pair](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#retrieval-under-load--23-dec)
+> from 12 to 32 records. Score the exact first quoted field for both
+> original BF16 and FP8. Compare each concurrent FP8 response to its
+> own isolated control, not to the other model. Use four Rayon threads,
+> all 16 logical CPUs and 2 GiB for `private_fp8_raw_overlap`; reuse
+> [separate isolated runs](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-sdk-histories--23-dec).
+> Distinguish delivery, answer quality, refusals and timeouts.
 > Keep ordinary FP8 `run` and `serve` closed. Give the workspace gate
 > exclusive use of debug build outputs.
 >

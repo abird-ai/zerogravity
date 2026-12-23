@@ -1697,6 +1697,65 @@ Approved Base tokenizer checks, source-owner credits, all five shared
 GGUF checks and serve-enabled SDK Clippy passed. All 13 private-network
 `scripts/check.sh` phases passed. GPU feature checks only; no device run.
 
+## Full-mask mixed prefill — 23 Dec
+
+Repeat the [four-core SDK pair](#mixed-length-sdk-requests--23-dec)
+on L5 with all 16 logical CPUs visible, `RAYON_NUM_THREADS=4` and
+`ZEROGRAVITY_FP8_HOST_MIB=2048`. Same managed Surogate, 1,005 and
+122 raw input IDs, 12 outputs each, two slots on one sequential
+worker. Serve-enabled release tests, private network, 165 s per
+process. No pressure lease, public registration or native chat.
+
+- Before the state change, two `private_fp8_mixed_lengths` runs
+  reached the process cap. The short result matched after 134 long
+  prompt commits each time. No observed resource refusal; neither
+  run established long delivery or release. Direct cancellation and
+  the HTTP disconnect below passed separately.
+- [GDN state](../../../../crates/zerogravity-model-qwen35/src/reference/layer.rs):
+  derive the two checked lengths without allocating a zero prefix
+  to measure it on every noninitial layer visit. Only frontier zero
+  needs that prefix. Across the 18 linear layers this avoids requesting
+  `18 × (3 × 6,144 + 16 × 128²) × 4 = 20,201,472` bytes of temporary
+  vectors per subsequent token. Not an RSS or reservation reduction.
+- The [bridge](../../../../crates/zerogravity-model-qwen35/src/reference/state.rs)
+  reuses `all_finite_f32` for encode/decode and appends little-endian
+  words in one iterator extension. No change to state bytes, schema,
+  arithmetic, per-token publication or admission.
+
+`private_fp8_mixed_lengths` completed in **161.72 s**. After two
+short outputs, both requests were active: 247 commits and
+2,105,338,768 bytes reserved vs 2,023,669,962 loaded. Not a peak.
+The short response finished after 134 long prompt commits. Both
+streams matched the [isolated controls](#private-sdk-workloads--23-dec)
+on IDs, text, usage and length stops. 1,149 model tokens and commits
+(133 + 1,016), no failures or cancellations. Shutdown restored
+15,995,671 reserved bytes. Host load varied across attempts; this is
+an end-to-end fit result, not a controlled timing comparison.
+
+- `private_fp8_cancel_prefill`: two short outputs observed, same 247
+  combined commits. Cancelling the long prefill returned `499 cancelled`.
+  The short stream matched all 12 outputs. 124 + 133 commits.
+- [Private loopback](../../../../crates/zerogravity/src/builtins/text/tests/dynamic_fp8/http.rs),
+  `private_fp8_http_cancel_prefill`: a third request (Paris) waited
+  behind the same two streams. At the second short delta, closed the
+  long socket before its first readout. At delta ten the queue was empty,
+  two requests were active and 262 commits had completed. Even allowing
+  all 133 short commits and all 124 on the disconnected request, at least
+  five belonged to Paris before the short response finished.
+  Both survivors matched IDs, text, usage and finish: 122 + 12 length
+  and 19 + 3 stop. 279 commits including the 22 for Paris.
+- Both cancellation runs: one cancellation, no worker failures,
+  shutdown restored 15,995,671 bytes. No listener shutdown needed to
+  trigger cancellation. Counts are observations, not scheduler offsets.
+
+The domain encoding regression covers byte order, an appended tail
+and rejection without extending the buffer. All four release
+`qwen_original_owned` checks passed, including managed FP8 state and
+rollback, indexed BF16 exact replay and MTP. Serve-enabled SDK
+Clippy and all 13 isolated `scripts/check.sh` phases passed. CPU
+passed after two 165 s interruptions, in `run_unified` and then
+Qwen library tests. GPU feature checks only; no device run.
+
 ## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;
