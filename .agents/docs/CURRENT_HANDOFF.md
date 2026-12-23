@@ -4,9 +4,9 @@ Updated: 23 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
-**Current priority: [private FP8 CPU quality under load](#dynamic-fp8-cpu).**
-Mixed 1K prefill and a short request now fit 2 GiB on all 16 logical
-CPUs. Next: extend the paired register retrieval check. No public route.
+**Current priority: [private FP8 CPU fit at 2K](#dynamic-fp8-cpu).**
+The 32-row register passed at 2 GiB. With all 16 logical CPUs visible,
+even one 2K request would exceed that budget. No public route.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -1147,10 +1147,13 @@ correct sentence.
 
 [Retrieval under load](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#retrieval-under-load--23-dec):
 on the 12-row register, FP8 and BF16 retrieved both Cedar codes.
-Only A matched across models for all 64 tokens. On one 2 GiB worker
-both FP8 streams matched their own isolated IDs, text, usage and
-finish. `private_fp8_raw_overlap` drains both bounded queues through
-the shorter output. Reading one to completion first hit backpressure.
+Only A matched across models for all 64 tokens. With
+[32 rows](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#32-row-retrieval-under-load--23-dec),
+both retrieved the original and changed codes and followed Cedar
+from row 3 to 16. BF16 later invented an Oak record, outside the
+scored field. At both lengths, each FP8 stream on one 2 GiB worker
+matched its isolated IDs, text, usage and finish. The overlap test
+drains both queues together. Draining one first hit backpressure.
 
 [Mixed SDK queue](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#mixed-sdk-queue--23-dec):
 two active requests progressed with two waiting. Overflow returned
@@ -1323,15 +1326,16 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the
 > [live model checklist](../plans/model-execution/TODO.md#execution-foundations).
-> [Mixed prefill](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#full-mask-mixed-prefill--23-dec)
-> passed on all 16 logical CPUs at 2 GiB. Next: extend the
-> [Cedar register A/B pair](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#retrieval-under-load--23-dec)
-> from 12 to 32 records. Score the exact first quoted field for both
-> original BF16 and FP8. Compare each concurrent FP8 response to its
-> own isolated control, not to the other model. Use four Rayon threads,
-> all 16 logical CPUs and 2 GiB for `private_fp8_raw_overlap`; reuse
-> [separate isolated runs](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-sdk-histories--23-dec).
-> Distinguish delivery, answer quality, refusals and timeouts.
+> Next: close the [2K admission gap](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#32-row-retrieval-under-load--23-dec)
+> on the private FP8 CPU worker. At 2 GiB, a single request near
+> 2K would exceed the budget before scratch.
+> Check the [verified Split VM](../../crates/zerogravity-model-qwen35/src/tokenize/bounds.rs)
+> first: it reserves 96 MB for a million branches. Tighten only if
+> the compiled program bounds live branches including retry, lookaround
+> and vector growth. Preserve the generic allowance and shared consumers.
+> Recheck actual host fit, refusal, recovery and release on all 16
+> logical CPUs with four Rayon threads. Distinguish calculated capacity
+> from completed requests and process timeouts.
 > Keep ordinary FP8 `run` and `serve` closed. Give the workspace gate
 > exclusive use of debug build outputs.
 >

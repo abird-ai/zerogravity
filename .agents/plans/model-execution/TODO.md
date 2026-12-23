@@ -169,6 +169,14 @@ recurrence and device holds remain in force.
   1,005-ID prefill. Both matched isolation. Direct cancellation and
   HTTP disconnect preserved the peer. The queued request progressed
   before the peer finished. Host release passed in all three cases.
+- [x] [32-row FP8 retrieval](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#32-row-retrieval-under-load--23-dec).
+  FP8 and BF16 retrieved all three Cedar codes across the code change
+  and name swap. Both FP8 pairs matched isolation at 2 GiB on 16 logical
+  CPUs. Shutdown restored the host budget.
+- [ ] **FP8 CPU fit at 2K.** At the same budget, one slot is
+  17,177,682 bytes short of the live root and draft alone at
+  2,046 → 2,047. Check the verified Split branch bound, admission,
+  recovery and release. Separate capacity from timed delivery.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,

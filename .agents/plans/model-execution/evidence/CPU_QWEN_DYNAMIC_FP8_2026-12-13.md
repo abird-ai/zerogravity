@@ -1756,6 +1756,58 @@ Clippy and all 13 isolated `scripts/check.sh` phases passed. CPU
 passed after two 165 s interruptions, in `run_unified` and then
 Qwen library tests. GPU feature checks only; no device run.
 
+## 32-row retrieval under load — 23 Dec
+
+**Both models retrieved Cedar's code after a code change and a
+separate name swap. Each interleaved FP8 response matched its own isolated run.**
+Three prompts sharing one query, not a general accuracy or speed result.
+
+- **A/B:** extend the [12-row register](#retrieval-under-load--23-dec)
+  after Maple, in order: Noble Q8D3, Orion V6N9, Pine E3B7, Quartz
+  Z5A2, River G9F1, Stone L4X8, Timber M2J5, Union Y7C3, Valley F1K6,
+  Willow J3R9, York X8P4, Zinc A6S5, Amber W2B1, Brook U9M7, Cliff
+  P4Z8, Drift K1H6, Frost C5G4, Green N8V2, Hill B3Y7, Indigo R6Q9.
+  B changes only Cedar's code (zero-based positions 34–37).
+- **P:** start from A and exchange just the names Cedar and Quartz
+  (rows 3 and 16, token positions 28–29 and 183–184). Same query,
+  code positions and token multiset. Both tokenizers gave 394 raw
+  IDs on each input.
+- [Exact first field](#paired-record-retrieval--23-dec), FP8 and
+  original BF16, including the closing quote: A `T6W1"`, B `D2L7"`,
+  P `Z5A2"`. Including hidden tokens made no difference.
+  A and B matched across models for all 64 IDs and 219 bytes each.
+  On P the first 33 IDs matched. Both continued with River, then
+  FP8 named Stone and Timber correctly (222 bytes total). BF16 named
+  Willow correctly but assigned York's `X8P4` to **Oak**, absent from
+  the register (220 bytes total). No score for unsolicited text.
+
+L5 at `1536daa6`, [raw greedy setup](#raw-continuations--23-dec),
+verified managed inputs, private network, 165 s per process. Each
+one-thread BF16 run resumed after 240 prompt IDs. Checked the prefix
+and all 48 cache tensors byte for byte before continuing.
+
+- Serve-enabled release, 16 logical CPUs visible, four Rayon threads,
+  2 GiB from startup. Run `private_fp8_raw_continuations` separately
+  per input, then `private_fp8_raw_overlap` on A/B and A/P with
+  [saved controls](#longer-sdk-histories--23-dec).
+- After two outputs each, both histories had committed feedback on
+  one sequential worker. Both samples: 791 commits, at least 59,817,984
+  state bytes and 2,126,359,048 host bytes reserved vs 2,023,669,962
+  loaded. These are reservations, not peak usage or RSS.
+- Each pair: 914 model tokens and commits (457 per request), no
+  failures or cancellations. IDs, stream and terminal bytes, usage
+  (394 + 64, zero cached or reasoning) and `length` matched isolation.
+  All five shutdowns released the model and restored 15,995,671 bytes.
+  No timeouts. No code changes; the previous workspace gate applies.
+
+**2K capacity limit.** With one slot, load reserved 2,023,668,818
+bytes, leaving 123,814,830. The [source geometry](../../../../crates/zerogravity-model-qwen35/src/source/safetensors.rs)
+requires `20,201,472 + 24,576 × frontier` state bytes. At 1,984 inputs
+and 64 outputs, the last prediction would require the
+[live root and draft](../../../../crates/zerogravity-core/src/state/host.rs)
+at 2,046 and 2,047 together: 140,992,512 bytes, **17,177,682 over**
+before scratch or transport. Derived lower bound, not an observed 503.
+
 ## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;
