@@ -134,10 +134,16 @@ recurrence and device holds remain in force.
   101,169,970 reserved bytes at cap 7,680. After pressure release,
   JSON and SSE passed on four and eight cores at 2 GiB. Both stopped
   at three tokens. Detailed observations remain limited to 512.
-- [ ] **Sustained FP8 output.** Exercise longer raw continuations on
-  the private 2 GiB worker. Compare ordinary JSON and streaming against
-  observed output within the trace limit. Check actual delivered work,
-  peer progress, cancellation and release, not just the admitted cap.
+- [x] [Sustained FP8 HTTP output](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#sustained-http-output--23-dec).
+  At 2 GiB, ordinary JSON and SSE matched an observed 128-token SDK
+  completion. A short peer finished during decode. A 576-token stream
+  survived a peer disconnect and matched isolated JSON on all 2,336
+  bytes, usage and finish reason. Host release passed.
+- [ ] **Private FP8 retrieval under load.** Extend the
+  [paired records](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#paired-record-retrieval--23-dec)
+  with more distractors. Compare distinct answers and per-request
+  output in isolation and together at 2 GiB. Keep the BF16 quality
+  comparison separate from exact FP8 history isolation.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,

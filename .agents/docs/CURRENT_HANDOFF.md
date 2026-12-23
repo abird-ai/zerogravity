@@ -4,10 +4,10 @@ Updated: 23 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
-**Current priority: [sustained private FP8 CPU output](#dynamic-fp8-cpu).**
-At 2 GiB the original 7,680-token cap now passes on four and eight
-cores after pressure release, but the prompt stops after three tokens.
-Check actual longer output and concurrent fit. No public selection change.
+**Current priority: [private FP8 CPU retrieval under load](#dynamic-fp8-cpu).**
+At 2 GiB, JSON and streaming returned identical text and reported
+576 output tokens. Both repeated a heading. Check distinct answers
+with more distractors and overlapping histories. No public route.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -70,7 +70,8 @@ for actual remaining work, not older “next” prose.
 - [Surogate FP8](#dynamic-fp8-cpu): independent Standard/4K/8K logits
   and sampled state matched. Private SDK checks covered mixed-length
   requests, cancellation, pressure, cold fit and raw text. HTTP checks
-  covered 1K input, usage, both refusal paths, retry and shutdown.
+  covered 1K input, 576-token output, usage, both refusal paths,
+  retry and shutdown.
 - **Parked:** independent tier eviction after H8g and the separate BF16
   campaign. [Measured gains and losses](CURRENT_BASELINE.md) do not
   establish general parity.
@@ -1097,6 +1098,14 @@ cores returned `Paris\n` (19 + 3). The server still refused ID
 traces above 512; at 512 all three IDs matched. No change to
 tokenization, host limit or public support.
 
+[Sustained HTTP output](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#sustained-http-output--23-dec):
+eight cores, 2 GiB. Ordinary JSON and SSE matched the observed
+128-token SDK result. A short peer finished while the stream made
+progress. With two longer streams, disconnecting one after 32
+matching deltas left the other identical to isolated JSON (576
+output tokens by usage, 2,336 bytes, 639 commits). The model kept
+repeating a heading. Ordinary responses did not expose IDs.
+
 [Private CPU capabilities](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-cpu-capabilities--23-dec):
 the SDK and `/health` reported the verified snapshot, native CPU,
 all 24 layers and the source lease. Model list and detail agreed
@@ -1263,16 +1272,16 @@ unchanged model/GPU qualification.
 ## 7. Continuing from another session
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the live model TODO.
-> Next: check [sustained private FP8 output](#dynamic-fp8-cpu).
-> A 7,680-token cap returning three tokens is not long generation.
-> On the 2 GiB worker, reuse a [raw prefix](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#raw-continuations--23-dec)
-> such as whitepaper offset 640 (64 input, 64 output, 268 bytes
-> in the observed SDK run). Compare ordinary SSE and JSON against
-> the isolated observed control within 512 IDs. Check text, usage,
-> finish reason, consumed state,
-> peer progress, cancellation and host release.
-> Exercise longer ordinary output as fit and the process cap permit.
-> Keep ordinary FP8 run and serve closed.
+> Next: [private FP8 retrieval under load](#dynamic-fp8-cpu).
+> Extend the [paired records](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#paired-record-retrieval--23-dec)
+> with more distractors. Keep the same query but change the correct
+> code. Score the first quoted field separately from whole-output
+> parity. Compare the two isolated raw completions with the same
+> requests interleaved on the 2 GiB worker. Check each history,
+> usage, progress and final host release. Use the approved BF16
+> control to distinguish shared quality errors from FP8 differences.
+> Size the pair to fit the process cap. Keep ordinary FP8 run and
+> serve closed.
 >
 > Preserve raw Base semantics, ordered W8A8 and the original host
 > ledger. Keep explicit checkpoint rendering separate from native

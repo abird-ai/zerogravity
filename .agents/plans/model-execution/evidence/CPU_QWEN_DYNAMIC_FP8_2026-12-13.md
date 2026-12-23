@@ -777,6 +777,49 @@ retry after the 165 s guard.
   passed on a warm retry after the 165 s guard. GPU feature checks
   only; no physical GPU execution.
 
+## Sustained HTTP output — 23 Dec
+
+[Managed HTTP tests](../../../../crates/zerogravity/src/builtins/text/tests/dynamic_fp8/http.rs),
+L5 CPU, 2 GiB from startup, one sequential worker, two active slots,
+2,048 context. Use the [release SDK build](#private-sdk-completion--22-dec)
+with `--features serve --no-run` in place of the test filter and arguments.
+Run each ignored test alone with `--nocapture` on [eight physical cores](#eight-core-sdk-fit--23-dec)
+and eight Rayon threads, private network, 165 s per process.
+Raw [whitepaper IDs 640..704](#raw-continuations--23-dec), no template.
+Ordinary JSON and SSE request neither IDs nor token metrics.
+
+- `private_fp8_http_sustained`: the isolated SDK observed 128 IDs.
+  Streamed, terminal and native decoded text agreed. Ordinary JSON
+  and SSE matched all 528 bytes, uncached usage (64 + 128) and
+  `length`. Each consumed 191 IDs: no feedback of the last prediction.
+- After 32 visible SSE deltas, the short Paris peer completed
+  (19 + 3, `stop`) before the long response. Its three observed
+  IDs included the hidden delimiter. The long request advanced
+  another 24 commits during the short one. Total: 595 commits,
+  387 generated tokens, no failures or cancellations.
+- `private_fp8_http_long_stream`: two ordinary streams matched
+  delta for delta through 32. Disconnected one with both active.
+  The survivor delivered **576 visible deltas**, 2,336 bytes, usage
+  64 + 576, `length` and `[DONE]`. One cancellation, no failure.
+  Of 735 commits, 639 were for the survivor and 96 for the cancelled
+  request. The latter can vary with disconnect timing. The test
+  listener allowed 256 KiB instead of 64 KiB on the wire to include
+  all chunk and SSE framing; the host budget did not change.
+- `private_fp8_http_long_json`: 64 + 576, `length`, 639 commits.
+  Separate processes kept each case within the guard (112 s for JSON,
+  120 s for SSE with cancellation). Parsed the strings after `JSON 576:`
+  and `SSE 576:`. All 2,336 UTF-8 bytes matched, including the entire
+  `SDK 128:` prefix. Both texts round-tripped through the
+  checkpoint tokenizer as 576 IDs. That is not a generated-ID trace.
+  The same title appeared 16 times before an incomplete section 24.
+  **Delivery evidence, not answer quality or a 7,680-token run.**
+
+The short `private_fp8_http` regression also passed, including discovery,
+raw-only refusals, disconnect and shutdown. All four processes released
+the model and returned to 16,040,343 reserved host bytes. Serve-enabled
+SDK Clippy and all 13 isolated `scripts/check.sh` phases passed. GPU
+feature checks only. No production or public selection change.
+
 ## Mixed-length SDK requests — 23 Dec
 
 **One 2 GiB CPU worker served both requests.** The 122-ID request

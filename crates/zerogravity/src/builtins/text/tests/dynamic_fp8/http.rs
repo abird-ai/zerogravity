@@ -97,7 +97,17 @@ fn done(reader: &mut Reader) {
     assert!(wire::chunk(reader).is_none());
 }
 
-fn read_stream(mut reader: Reader, prompt: usize, count: usize, reason: &str) -> Observed {
+fn read_stream(reader: Reader, prompt: usize, count: usize, reason: &str) -> Observed {
+    read_stream_with(reader, prompt, count, reason, |_, _| {})
+}
+
+fn read_stream_with(
+    mut reader: Reader,
+    prompt: usize,
+    count: usize,
+    reason: &str,
+    mut on_delta: impl FnMut(usize, &str),
+) -> Observed {
     let mut trace = Observed::default();
     // Unobserved streams emit only visible text. With observations the
     // hidden delimiter still has its own token frame.
@@ -127,10 +137,14 @@ fn read_stream(mut reader: Reader, prompt: usize, count: usize, reason: &str) ->
             assert!(!delta.is_empty());
         }
         trace.text.push_str(delta);
+        on_delta(deltas, delta);
     }
     let totals = event(&mut reader);
     assert_eq!(totals["model"], ALIAS);
     assert_eq!(totals["choices"], json!([]));
+    if trace.ids.is_empty() {
+        assert!(totals.get("zerogravity_token_metrics").is_none());
+    }
     assert_eq!(totals["usage"], super::super::uncached_usage(prompt, count));
     done(&mut reader);
     trace
@@ -142,25 +156,39 @@ fn check_stream(reader: Reader, control: &Control) {
     assert_eq!(trace.text, control.text);
 }
 
-fn check_complete(reader: Reader, control: &Control) {
+fn read_complete(reader: Reader, prompt: usize, count: usize, reason: &str) -> String {
     let complete = document(reader, "HTTP/1.1 200 OK");
     assert_eq!(complete["model"], ALIAS);
-    assert_eq!(complete["choices"][0]["text"], control.text);
-    assert_eq!(complete["choices"][0]["finish_reason"], control.reason);
+    assert!(complete.get("zerogravity_token_metrics").is_none());
+    let [choice] = complete["choices"].as_array().unwrap().as_slice() else {
+        panic!("expected one completion");
+    };
+    assert!(choice.get("token_ids").is_none());
+    assert_eq!(choice["finish_reason"], reason);
     assert_eq!(
         complete["usage"],
-        super::super::uncached_usage(control.prompt, control.ids.len())
+        super::super::uncached_usage(prompt, count)
     );
+    choice["text"].as_str().unwrap().to_owned()
+}
+
+fn check_complete(reader: Reader, control: &Control) {
+    let text = read_complete(reader, control.prompt, control.ids.len(), control.reason);
+    assert_eq!(text, control.text);
 }
 
 fn listener(runtime: &Runtime) -> ServerBuilder {
+    listener_with_output(runtime, LIMIT)
+}
+
+fn listener_with_output(runtime: &Runtime, output_bytes: usize) -> ServerBuilder {
     runtime
         .server()
         .bind(([127, 0, 0, 1], 0).into())
         .limits(IngressLimits {
             connections: 4,
             body_bytes: 8192,
-            output_bytes: LIMIT,
+            output_bytes,
         })
         .enable_per_request_metrics(true)
 }
@@ -320,6 +348,156 @@ fn private_fp8_http() -> TestResult {
     assert_eq!((after.cancelled, after.failed), (2, 0));
     eprintln!("Two active pairs, {} cancellations", after.cancelled);
     // A terminal event can precede worker retirement. Join before checking release.
+    fixture.close()
+}
+
+// docs/WHITEPAPER.md, Base IDs 640..704. No chat template.
+const WHITEPAPER: &str = " primary execution contract](#5-state-consistency-is-a-primary-execution-contract)
+- [6. Resource ownership and efficient execution](#6-resource-ownership-and-efficient-execution)
+- [7. Hardware universality without pretending devices are equivalent](#7-hardware-universality-without-pretending";
+
+#[test]
+#[ignore = "managed Surogate FP8 and isolated loopback; run alone in release"]
+fn private_fp8_http_sustained() -> TestResult {
+    const OUTPUT: usize = 128;
+    let fixture = load(bootstrap(2048)?, 2, OUTPUT)?;
+    let runtime = &fixture.runtime;
+    let counters = || runtime.scheduler_snapshot().unwrap().unwrap().counters;
+    let tokenizer = fixture.owner.upgrade().unwrap().tokenizer();
+    let prompt = tokenizer.prompt_tokens(WHITEPAPER, false)?.len();
+    assert_eq!(prompt, 64);
+    let control = Observed::default().finish(
+        submit_raw(runtime, WHITEPAPER, OUTPUT)?,
+        prompt,
+        OUTPUT,
+        "length",
+    )?;
+    assert_eq!(tokenizer.decode(&control.ids, true)?, control.text);
+    drop(tokenizer);
+    let consumed = (prompt + OUTPUT - 1) as u64;
+    assert_eq!(counters().committed_roots, consumed);
+    eprintln!("SDK {OUTPUT}: {}", json!(control.text));
+
+    let server = listener(runtime).build()?.start()?;
+    let address = server.local_addr();
+    let json = request(address, WHITEPAPER, OUTPUT, Delivery::Json, "plain");
+    assert_eq!(read_complete(json, prompt, OUTPUT, "length"), control.text);
+    assert_eq!(counters().committed_roots, 2 * consumed);
+
+    // Submit only after real decode feedback. Both must advance before
+    // the short request finishes, with work still left on the first.
+    let response = opened(request(
+        address,
+        WHITEPAPER,
+        OUTPUT,
+        Delivery::Stream,
+        "long",
+    ));
+    let short = (STOP.prompt + STOP.ids.len()) as u64;
+    let mut deltas = 0;
+    let trace = read_stream_with(response, prompt, OUTPUT, "length", |n, _| {
+        deltas = n;
+        if n == 32 {
+            let before = counters().committed_roots;
+            check_stream(stream(address, STOP.input, 6, "short"), &STOP);
+            let after = counters().committed_roots;
+            assert!(after > before + short && after < 3 * consumed + short);
+            eprintln!("Long commits during short peer: {}", after - before - short);
+        }
+    });
+    assert!(trace.ids.is_empty());
+    assert_eq!(trace.text, control.text);
+    server.shutdown()?;
+    let end = counters();
+    assert_eq!((end.peak, end.failed, end.cancelled), (2, 0, 0));
+    assert_eq!(end.model_tokens, 3 * consumed + short);
+    assert_eq!(end.committed_roots, end.model_tokens);
+    assert_eq!(end.output_tokens, (3 * OUTPUT + STOP.ids.len()) as u64);
+    eprintln!(
+        "JSON/SSE {OUTPUT}: {deltas} deltas, {} bytes, {} commits",
+        trace.text.len(),
+        end.committed_roots
+    );
+    fixture.close()
+}
+
+// Run the two deliveries in separate processes under the wall-time cap.
+// Compare the complete text across runs, not just the observed SDK prefix.
+const BEYOND_TRACE: usize = 576;
+
+#[test]
+#[ignore = "managed Surogate FP8 and isolated loopback; run alone in release"]
+fn private_fp8_http_long_json() -> TestResult {
+    let fixture = load(bootstrap(2048)?, 2, BEYOND_TRACE)?;
+    let server = listener(&fixture.runtime).build()?.start()?;
+    let response = request(
+        server.local_addr(),
+        WHITEPAPER,
+        BEYOND_TRACE,
+        Delivery::Json,
+        "long",
+    );
+    let text = read_complete(response, 64, BEYOND_TRACE, "length");
+    assert!(!text.is_empty());
+    server.shutdown()?;
+    let end = fixture.runtime.scheduler_snapshot()?.unwrap().counters;
+    assert_eq!((end.failed, end.cancelled), (0, 0));
+    assert_eq!(end.output_tokens, BEYOND_TRACE as u64);
+    assert_eq!(end.model_tokens, (64 + BEYOND_TRACE - 1) as u64);
+    assert_eq!(end.committed_roots, end.model_tokens);
+    eprintln!("JSON {BEYOND_TRACE}: {}", json!(text));
+    fixture.close()
+}
+
+#[test]
+#[ignore = "managed Surogate FP8 and isolated loopback; run alone in release"]
+fn private_fp8_http_long_stream() -> TestResult {
+    let fixture = load(bootstrap(2048)?, 2, BEYOND_TRACE)?;
+    let runtime = &fixture.runtime;
+    let counters = || runtime.scheduler_snapshot().unwrap().unwrap().counters;
+    // The wire limit includes HTTP chunk and SSE framing for every delta.
+    let server = listener_with_output(runtime, 256 << 10).build()?.start()?;
+    let plain = |id| {
+        opened(request(
+            server.local_addr(),
+            WHITEPAPER,
+            BEYOND_TRACE,
+            Delivery::Stream,
+            id,
+        ))
+    };
+    let mut interrupted = plain("disconnect");
+    let survivor = plain("survive");
+    let mut deltas = 0;
+    let trace = read_stream_with(survivor, 64, BEYOND_TRACE, "length", |n, delta| {
+        deltas = n;
+        if n <= 32 {
+            let frame = event(&mut interrupted);
+            let choice = &frame["choices"][0];
+            assert!(choice["finish_reason"].is_null() && choice.get("token_ids").is_none());
+            assert_eq!(choice["text"], delta);
+        }
+        if n == 32 {
+            assert_eq!(counters().active, 2);
+            interrupted.get_ref().shutdown(Shutdown::Both).unwrap();
+        }
+    });
+    drop(interrupted);
+    assert!(trace.ids.is_empty());
+    assert!(deltas > 512);
+    server.shutdown()?;
+    let end = counters();
+    assert_eq!((end.peak, end.failed, end.cancelled), (2, 0, 1));
+    assert_eq!(end.model_tokens, end.committed_roots);
+    let full = (64 + BEYOND_TRACE - 1) as u64;
+    let partial = end.committed_roots - full;
+    assert!((64 + 32 - 1..full).contains(&partial));
+    eprintln!("SSE {BEYOND_TRACE}: {}", json!(trace.text));
+    eprintln!(
+        "{deltas} deltas, {} bytes, {} commits, {partial} interrupted",
+        trace.text.len(),
+        end.committed_roots
+    );
     fixture.close()
 }
 
