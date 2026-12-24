@@ -429,7 +429,7 @@ control differed. Projection timings predate the rounding fixes.
 | Causal convolution · history, SiLU | ◑ | ◑ | ◔ | ◑ |
 | [GGUF · FP32 convolution and GDN coefficients][ordered] | ◕ | — | — | — |
 | [Qwen4 GDN][walk] · tiled value heads, SiLU convolution and sigmoid output gate | — | — | — | ◑† |
-| [Torch CPU GDN][fp-order] · padded first-token chunk and cached recurrence | — | — | — | ◑† |
+| [Torch CPU GDN][fp-order] · padded first-token chunk and [two-pass cached recurrence][fp-prefill] | — | — | — | ◑† |
 | Q/K normalization, sigmoid β, softplus, log decay | ◑ | ◑ | ◔ | ◑ |
 | Recurrent dot, residual, fused update, readout | ◑ | ◑ | ◔ | ◑ |
 | [GGUF · fused FP32 recurrence and finite checks][columns] | ● | — | — | — |
@@ -564,6 +564,7 @@ layout before attributing a change to arithmetic. Keep losses visible.
 as throughput. Update the affected row with each kernel or selector change;
 link measurements before raising a rating. Group specializations by operation.
 
+[fp-prefill]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-cpu-prefill--24-dec
 [fp-host]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#host-admission--16-dec
 [extent]: ../.agents/plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md#extent-manifest-preflight
 [fp-attention]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#shared-cpu-attention--20-dec

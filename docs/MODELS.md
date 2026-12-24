@@ -277,7 +277,11 @@ the largest old and new stack buffers together [reduced the reservation
 by 58,251,264 bytes][fp8-stack]. With all 16 logical CPUs visible, the
 2 GiB worker passed a capacity check for 1,984 inputs and 64 outputs.
 The prompt advanced while a peer finished under memory pressure.
-The separate generation attempt hit the 165-second time limit.
+After the [CPU recurrence and FP8 changes][fp8-prefill], the same
+worker generated all 64 tokens in 131.74 seconds including startup
+and prompt processing. The earlier run hit the 165-second limit.
+Two interleaved 996-token requests also retrieved the right code
+after a name swap and matched all 64 outputs from each isolated run.
 
 On separate short inputs, Rust matched the [ordered reference][fp8-order] on 39
 of 39 top choices and four-thread PyTorch `bmm` on 37 of 39. The latter sums
@@ -360,9 +364,9 @@ These smaller controls complement the real checkpoint tests above.
 
 1. GGUF: qualify genuine scaled checkpoints, more sources and longer
    contexts. Qualify GPU execution and cancellation independently.
-2. [Dynamic FP8](#dynamic-fp8): complete [2K generation][fp8-stack]
-   on the private 2 GiB CPU worker. Broader quality, device and product
-   checks remain open.
+2. [Dynamic FP8](#dynamic-fp8): extend quality and concurrent context
+   checks beyond [private 2K generation][fp8-prefill]. Device and
+   product eligibility remain open.
 3. [Qwen4-35B-A3B][q4]: extend text and tokenizer checks, assess
    concurrent memory use and public eligibility. GPU execution remains
    unverified. [Qwen3.8-Flash-Next][flash] is a separate, later target.
@@ -461,6 +465,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [fp8-context]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-raw-context--23-dec
 [fp8-records]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#paired-record-retrieval--23-dec
 [fp8-retrieval]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#retrieval-under-load--23-dec
+[fp8-prefill]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-cpu-prefill--24-dec
 [fp8-stack]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#split-stack-and-2k-capacity--23-dec
 [fp8-register]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#32-row-retrieval-under-load--23-dec
 [hashes]: ../.agents/plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md

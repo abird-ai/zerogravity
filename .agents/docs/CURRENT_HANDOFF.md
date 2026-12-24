@@ -1,12 +1,12 @@
 # ZeroGravity — current handoff
 
-Updated: 23 December 2026 (Singapore). **Stage 3a — native quantized
+Updated: 24 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
-**Current priority: [private FP8 CPU delivery at 2K](#dynamic-fp8-cpu).**
-The 2 GiB worker passed the capacity check. The complete 1,984 + 64
-request hit the 165 s limit. No public route.
+**Current priority: [private FP8 CPU context and concurrency](#dynamic-fp8-cpu).**
+At 2 GiB the worker delivered 1,984 + 64 in 131.74 s. Longer
+interactive contexts and broader quality remain open. No public route.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -1182,8 +1182,15 @@ the approved VM still needs up to a million branches. Pricing the
 largest overlapping vector allocations saved 58,251,264 bytes.
 At 2 GiB the actual 1,984-ID prompt advanced while a peer finished
 with two full K/V payloads reserved as pressure. Cancellation, retry
-and release passed. The unpressured run timed out without a reported
-refusal; its full delivery and release remain unverified.
+and release passed. The first unpressured run timed out.
+
+[Ordered CPU prefill](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-cpu-prefill--24-dec):
+stream cached GDN products into the existing Torch reduction and
+simplify AVX2 widening. The 1,005 + 12 control took 58.00 s vs
+140.93 s. On the same 2 GiB worker, 1,984 + 64 now finishes in
+131.74 s with correct usage, length stop and release. Pressure,
+cancellation, peer and retry passed. Two overlapping 996-ID prompts
+matched isolation through 64 outputs each, including the name swap.
 
 ### Scaled GGUF
 
@@ -1334,15 +1341,13 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the
 > [live model checklist](../plans/model-execution/TODO.md#execution-foundations).
-> Next: work toward [full 2K delivery](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#split-stack-and-2k-capacity--23-dec)
-> on the private FP8 CPU worker. The 1,984-ID whitepaper request
-> passed the capacity check at 2 GiB but timed out. For 64 outputs
-> the 165 s cap allows 80.6 ms per commit including startup. Profile
-> [session prefill](../../crates/zerogravity-model-qwen35/src/reference/session.rs)
-> before changing kernels. Compare [the 1,005-ID control](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-sdk-workloads--23-dec)
-> and the same 1,984-ID input, each at 2 GiB with all 16 CPUs visible
-> and four Rayon threads. Preserve ordered
-> reductions, per-token publication, fairness, cancellation and release.
+> Next: extend the [private FP8 CPU worker](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-cpu-prefill--24-dec)
+> to meaningful longer contexts. Separate real admission from the
+> 165 s execution limit. Dynamic W8A8 projections now dominate the
+> 1K profile. Reuse the shared CPU projection and row paths; do not
+> change arithmetic, per-token publication, fairness or cancellation.
+> Measure real prompts against the existing 1K/2K controls. Preserve
+> the original host charges until a tighter bound is proven.
 > A capacity test or segmented numerical replay is not SDK delivery.
 > Keep ordinary FP8 `run` and `serve` closed. Give the workspace gate
 > exclusive use of debug build outputs.

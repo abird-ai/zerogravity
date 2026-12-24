@@ -158,7 +158,14 @@ check](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#host
 replay, competing drafts, snapshots and final release, not a repeat
 at 1,156. The 4,639-position ceiling is not admitted capacity. This
 Ryzen lacks AMX-FP8 for vLLM CPU W8A8; W8A16 is not a substitute.
-No CLI, serving or device result.
+No CLI, serving or device result from those runs.
+
+[Private SDK, ordered CPU prefill](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-cpu-prefill--24-dec):
+at 2 GiB, 16 logical CPUs and four Rayon threads, the profiled
+1,005 + 12 control took 140.93 → 58.00 s after streaming GDN
+products and simplifying FP8 widening. One run per build. Full
+1,984 + 64 delivery took 131.74 s unprofiled; the prior run hit
+the 165 s limit. No public route.
 
 ## Split GGUF source access
 

@@ -6,9 +6,10 @@
 //! Decay is an explicit already-computed exp(g) boundary; coefficients and
 //! transcendental parity remain separate. GGUF/FLA/default math is unchanged.
 
-use super::reduction::{l2_norm_128, sum_key_128};
+use super::reduction::{l2_norm_128, reduce_key_128};
 use crate::accelerator::SourceIdentity;
 use crate::{Error, Result};
+use zerogravity_core::numerics::all_finite_f32;
 
 const WIDTH: usize = 128;
 const MAX_ELEMENTS: usize = 1_048_576;
@@ -67,7 +68,7 @@ pub struct CachedGdn128Completed {
 }
 
 fn finite(input: &[f32]) -> Result<()> {
-    if input.iter().any(|value| !value.is_finite()) {
+    if !all_finite_f32(input) {
         return Err(Error::Malformed(
             "nonfinite pinned CPU cached GDN value".into(),
         ));
@@ -157,69 +158,33 @@ pub fn cached_step_128(input: CachedGdn128Inputs<'_>) -> Result<CachedGdn128Comp
     let q = l2_norm_128(input.source, input.query, 1e-6)?;
     let q = scale_cached_queries_128(input.source, &q)?;
     let k = l2_norm_128(input.source, input.key, 1e-6)?;
-    let decayed = input
-        .previous_state
-        .chunks_exact(WIDTH * WIDTH)
-        .zip(input.decay)
-        .flat_map(|(state, &decay)| state.iter().map(move |&value| value * decay))
-        .collect::<Vec<_>>();
-    finite(&decayed)?;
-    // Materialize every product before the source key-axis reduction.
-    let products = decayed
-        .chunks_exact(WIDTH * WIDTH)
-        .zip(k.chunks_exact(WIDTH))
-        .flat_map(|(state, key)| {
-            state
-                .chunks_exact(WIDTH)
-                .zip(key)
-                .flat_map(|(values, &key)| values.iter().map(move |&value| value * key))
-        })
-        .collect::<Vec<_>>();
-    let memory = sum_key_128(input.source, &products, input.heads)?;
-    drop(products);
-    // Source subtraction, beta multiplication, update multiplication and add
-    // are separate F32 tensors; never substitute the GGUF FMA update.
-    let difference = input
-        .value
-        .iter()
-        .zip(&memory)
-        .map(|(&v, &m)| v - m)
-        .collect::<Vec<_>>();
-    finite(&difference)?;
-    let delta = difference
-        .chunks_exact(WIDTH)
-        .zip(input.beta)
-        .flat_map(|(row, &beta)| row.iter().map(move |&value| value * beta))
-        .collect::<Vec<_>>();
-    finite(&delta)?;
-    let update = k
-        .chunks_exact(WIDTH)
-        .zip(delta.chunks_exact(WIDTH))
-        .flat_map(|(key, delta)| {
-            key.iter()
-                .flat_map(move |&key| delta.iter().map(move |&d| key * d))
-        })
-        .collect::<Vec<_>>();
-    finite(&update)?;
-    let state = decayed
-        .iter()
-        .zip(&update)
-        .map(|(&s, &u)| s + u)
-        .collect::<Vec<_>>();
+    // Only the proposed state is writable. Fold decay into the memory
+    // read and the separately rounded update into the query readout.
+    let mut state = input.previous_state.to_vec();
+    let mut core_f32 = Vec::with_capacity(input.heads * WIDTH);
+    for (h, bank) in state.chunks_exact_mut(WIDTH * WIDTH).enumerate() {
+        let range = h * WIDTH..(h + 1) * WIDTH;
+        let key = &k[range.clone()];
+        let query = &q[range.clone()];
+        let decay = input.decay[h];
+        let mut delta = reduce_key_128(|i, j| {
+            let cell = &mut bank[i * WIDTH + j];
+            *cell *= decay;
+            *cell * key[i]
+        });
+        for (d, &v) in delta.iter_mut().zip(&input.value[range]) {
+            *d = (v - *d) * input.beta[h];
+        }
+        finite(&delta)?;
+        core_f32.extend(reduce_key_128(|i, j| {
+            let cell = &mut bank[i * WIDTH + j];
+            *cell += key[i] * delta[j];
+            *cell * query[i]
+        }));
+    }
+    // Nonfinite products propagate through the unfused sums.
     finite(&state)?;
-    drop(decayed);
-    drop(update);
-    let products = state
-        .chunks_exact(WIDTH * WIDTH)
-        .zip(q.chunks_exact(WIDTH))
-        .flat_map(|(state, query)| {
-            state
-                .chunks_exact(WIDTH)
-                .zip(query)
-                .flat_map(|(values, &q)| values.iter().map(move |&value| value * q))
-        })
-        .collect::<Vec<_>>();
-    let core_f32 = sum_key_128(input.source, &products, input.heads)?;
+    finite(&core_f32)?;
     let output_bf16 = collect_exact_output(
         input.heads * WIDTH,
         core_f32.iter().map(|&v| bf16_output(v)),

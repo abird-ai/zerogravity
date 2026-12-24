@@ -212,13 +212,11 @@ fn dynamic_avx2(row: &[u8], scales: &[[u8; 4]], groups: &[Activation]) -> f32 {
                     _mm256_loadu_ps(input.as_ptr().add(i)),
                 )
             };
-            // Shift E4M3 magnitude into the low 4 exponent and top 3
-            // fraction bits of F16. The bias difference scales *every*
-            // finite value by 2^-8, including subnormals and signed zero.
-            let wide = _mm_cvtepu8_epi16(bytes);
-            let sign = _mm_slli_epi16::<8>(_mm_and_si128(wide, _mm_set1_epi16(128)));
-            let mag = _mm_slli_epi16::<7>(_mm_and_si128(wide, _mm_set1_epi16(127)));
-            let w = _mm256_cvtph_ps(_mm_or_si128(sign, mag));
+            // Sign extension puts the sign in both top bits after the
+            // shift. Clear the copy in F16's high exponent bit. The bias
+            // change scales every finite value by 2^-8, even subnormals.
+            let wide = _mm_slli_epi16::<7>(_mm_cvtepi8_epi16(bytes));
+            let w = _mm256_cvtph_ps(_mm_and_si128(wide, _mm_set1_epi16(!0x4000)));
             sum = _mm256_add_ps(sum, _mm256_mul_ps(x, w));
         }
         let mut lanes = [0.0; 8];

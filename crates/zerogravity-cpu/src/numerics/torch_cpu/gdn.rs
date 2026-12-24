@@ -8,7 +8,7 @@ use super::{conv, norm, recurrent, reduction, transcendentals};
 use crate::{Error, Result};
 use zerogravity_core::{
     accelerator::SourceIdentity, accelerator::program::TorchCpuGdnPhase,
-    encoding::StoredTensorEncoding, source::SourceTensorRef,
+    encoding::StoredTensorEncoding, numerics::all_finite_f32, source::SourceTensorRef,
 };
 
 pub struct GdnParameters<'a> {
@@ -172,7 +172,7 @@ pub fn step_observed_with_exp_profile(
             return Err(Error::Malformed("diagnostic GDN exact BF16 inputs".into()));
         }
     }
-    if input.state.iter().any(|v| !v.is_finite())
+    if !all_finite_f32(input.state)
         || (input.phase == TorchCpuGdnPhase::InitialOne
             && input
                 .state

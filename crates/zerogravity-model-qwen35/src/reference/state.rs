@@ -374,9 +374,9 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         let mut peak = 0;
         if sizes.recurrent != 0 {
             let layer = cfg.state_bytes_for_layers(frontier, 1, 0)?;
-            // Empty and decoded banks, cached decay/products/update/result
-            // (including flat_map capacity), conv, repeated Q/K and gate rows.
-            // Extra packed QKV, gates, coefficients and gated outputs.
+            // Keep the full materialized recurrence allowance even when
+            // streaming products. Include conv, repeated Q/K, packed QKV,
+            // gates, coefficients and gated outputs.
             let projection_rows = 2 * (ROWS as u128 - 1);
             peak = 8 * u128::from(layer.recurrent)
                 + (12 + projection_rows) * u128::from(layer.convolution);

@@ -1869,6 +1869,72 @@ phases passed. CPU and the native/UI/acquisition group passed on
 warm retries after 165 s interruptions in `run_unified` and
 `ssd_extent`, respectively. GPU feature checks only; no device run.
 
+## Ordered CPU prefill — 24 Dec
+
+L5, same [private 2 GiB worker and inputs](#split-stack-and-2k-capacity--23-dec),
+16 logical CPUs, four Rayon threads. One release SDK process per case,
+private network, 165 s cap. Compare the [1,005 + 12 control](#private-sdk-workloads--23-dec)
+and 1,984 + 64 whitepaper request.
+
+- Before (`cb7dee4f`), the 1K run took 140.93 s. The 2K run timed
+  out without a reported refusal. At 99 Hz, two `FlatMap::next`
+  specializations took 27.0% / 26.5% of sampled user cycles. Both
+  came from cached GDN. Dynamic AVX2 projections took 41% in each.
+- [Cached recurrence](../../../../crates/zerogravity-cpu/src/numerics/torch_cpu/recurrent.rs):
+  apply decay and read memory together, then update and read the
+  query together on a private bank. The same [key reduction](../../../../crates/zerogravity-cpu/src/numerics/torch_cpu/reduction.rs)
+  handles materialized and generated terms, eight sequential 16-key
+  subtotals. No FMA, reassociation or change to query division.
+  This avoids four temporary banks per layer (72 MiB of logical
+  writes per cached token, not peak or reserved bytes).
+- [FP8 projection](../../../../crates/zerogravity-cpu/src/source/fp8.rs):
+  sign-extend once, shift seven bits and clear the duplicate sign
+  in bit 14. Identical binary16 operands including subnormals and
+  signed zero. No change to group scales or ordered dots.
+- Checked GGML `ggml-cpu/ops.cpp` and vLLM `sgl-kernels/fla.cpp`
+  and `gemm_fp8_w8a8.cpp`. Their reductions, scaling or ISA differ;
+  retain the existing Torch arithmetic and packed source.
+
+**Private SDK results:**
+
+- `private_fp8_longer_prompt`: 140.93 → **58.00 s**. The same 12 IDs,
+  decoded bytes, usage, length stop and 1,016 committed roots. A
+  recurrence-only attempt under unrelated host saturation timed out;
+  no separate timing claim for either change. Approximate user cycles
+  fell from 737 to 393 billion. Dynamic AVX2 now accounts for
+  64.6%, cached GDN 1.9%. One profiled run per build, not a
+  throughput benchmark.
+- `private_fp8_raw_continuations`, unprofiled: **131.74 s**. All
+  1,984 raw IDs matched. Stream, terminal bytes and native decode
+  agreed on 64 outputs; `length`, zero cached or reasoning tokens,
+  2,047 model steps and commits. Not an independent quality check.
+- `private_fp8_context_pressure`: 23 → 47 commits under the same
+  100,663,296-byte lease, cancelled at 47. Peer and retry exact.
+  All completed runs released the model and restored 15,995,671
+  reserved bytes. No release claim for interrupted runs.
+- **Retrieval at 1K**: start from [register A](#32-row-retrieval-under-load--23-dec).
+  Insert Station 00 to Station 42 before Quartz, codes `J0Z0` to
+  `J4Z2` (tens then units). Swap only Cedar and Quartz for the
+  second input. Both 75-row prompts had 996 IDs. Both exact first
+  fields were correct: `T6W1"` at row 3 and `Z5A2"` at row 59.
+  The first isolated process hit 165 s during the second request
+  under CPU contention. Reused the completed first trace, reran
+  the second alone and checked both with the external tokenizer.
+  `private_fp8_raw_overlap` matched both isolated traces through
+  64 outputs each (2,118 commits, both `length`, no errors).
+  After two outputs each: two active histories, at least 89,407,488
+  state bytes and 2,112,531,170 host bytes reserved. Not a peak.
+  Shutdown restored the baseline. No BF16 comparison on this pair.
+
+Release Torch CPU checks covered every captured cached head-0 state
+and output word, separate rounding, head independence and overflow.
+Managed `qwen_original_owned` passed source binding, all 42 state
+domains, tied logits, cancellation, stale publication, replay and
+last-slice release. All 13 isolated `scripts/check.sh` phases passed.
+The source/GPU and CPU groups passed on warm retries after 165 s
+interruptions in GPU feature checks and `run_unified`, respectively.
+No physical GPU run.
+
 ## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;

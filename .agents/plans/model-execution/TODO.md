@@ -177,9 +177,12 @@ recurrence and device holds remain in force.
   The verified Split stack reserves 58,251,264 fewer bytes. At 2 GiB
   the 1,984-ID prompt progressed under two full K/V reservations.
   Peer readout, cancellation, refusal, retry and release passed.
-- [ ] **FP8 CPU delivery at 2K.** The unpressured 1,984 + 64 request
-  timed out at 165 s. Profile prefill and verify full SDK delivery,
-  usage, finish and release on the same budget.
+- [x] [FP8 CPU delivery at 2K](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-cpu-prefill--24-dec).
+  Shared ordered GDN and FP8 widening: 1,005 + 12 in 58.00 s vs
+  140.93 s. At 2 GiB the private worker delivered 1,984 + 64 in
+  131.74 s. Usage, length stop, cancellation, retry and release passed.
+  Two interleaved 996-ID retrieval requests answered correctly and
+  matched all 64 tokens each in isolation.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,

@@ -7,6 +7,7 @@
 
 use crate::accelerator::SourceIdentity;
 use crate::{Error, Result};
+use zerogravity_core::numerics::all_finite_f32;
 
 const WIDTH: usize = 128;
 const MAX_ELEMENTS: usize = 1_048_576;
@@ -22,7 +23,7 @@ fn validate(source: SourceIdentity, input: &[f32]) -> Result<()> {
             "pinned CPU FP32 reduction element bound".into(),
         ));
     }
-    if input.iter().any(|value| !value.is_finite()) {
+    if !all_finite_f32(input) {
         return Err(Error::Malformed(
             "nonfinite pinned CPU FP32 reduction input".into(),
         ));
@@ -31,7 +32,7 @@ fn validate(source: SourceIdentity, input: &[f32]) -> Result<()> {
 }
 
 fn finite(output: Vec<f32>) -> Result<Vec<f32>> {
-    if output.iter().any(|value| !value.is_finite()) {
+    if !all_finite_f32(&output) {
         return Err(Error::Malformed(
             "nonfinite pinned CPU FP32 reduction output".into(),
         ));
@@ -140,21 +141,28 @@ pub fn sum_key_128(source: SourceIdentity, input: &[f32], heads: usize) -> Resul
     validate(source, input)?;
     let mut output = Vec::with_capacity(heads * WIDTH);
     for head in input.chunks_exact(WIDTH * WIDTH) {
-        let mut carry = [0.0f32; WIDTH];
-        for block in 0..8 {
-            let mut subtotal = [0.0f32; WIDTH];
-            for key in block * 16..(block + 1) * 16 {
-                for (value, sum) in subtotal.iter_mut().enumerate() {
-                    *sum += head[key * WIDTH + value];
-                }
-            }
-            for (sum, value) in carry.iter_mut().zip(subtotal) {
-                *sum += value;
-            }
-        }
-        output.extend(carry);
+        output.extend(reduce_key_128(|key, value| head[key * WIDTH + value]));
     }
     finite(output)
+}
+
+/// One key-major head, in Torch cascade order. Generate terms in place
+/// so callers need not materialize a matrix of rounded products.
+#[inline]
+pub(super) fn reduce_key_128(mut term: impl FnMut(usize, usize) -> f32) -> [f32; WIDTH] {
+    let mut carry = [0.0; WIDTH];
+    for block in 0..8 {
+        let mut subtotal = [0.0; WIDTH];
+        for key in block * 16..(block + 1) * 16 {
+            for (value, sum) in subtotal.iter_mut().enumerate() {
+                *sum += term(key, value);
+            }
+        }
+        for (sum, value) in carry.iter_mut().zip(subtotal) {
+            *sum += value;
+        }
+    }
+    carry
 }
 
 #[cfg(test)]
