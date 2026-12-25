@@ -31,7 +31,7 @@ pub struct Completed {
 }
 
 pub fn causal_bf16(input: Inputs<'_>, cancelled: Option<&AtomicBool>) -> Result<Completed> {
-    causal(input, cancelled, |data, tokens, stride| {
+    causal(input, cancelled, |data, tokens, stride, _| {
         if data.len() != tokens * stride {
             return Err(Error::Malformed("source attention KV extent".into()));
         }
@@ -45,25 +45,59 @@ pub fn causal_bf16_slabs<Row: AsRef<[f32]> + Sync>(
     input: Inputs<'_, Row>,
     cancelled: Option<&AtomicBool>,
 ) -> Result<Completed> {
-    causal(input, cancelled, |data, tokens, stride| {
-        if data.len() != tokens || data.iter().any(|row| row.as_ref().len() != stride) {
-            return Err(Error::Malformed("source attention KV slab extent".into()));
-        }
-        let validate =
-            |row: &Row| ActivationPrecision::Bf16WidenedF32.validate_values(row.as_ref());
-        if tokens >= 256 && crate::runtime::current_workers() > 1 {
-            crate::runtime::check_rows(data, |_, row| validate(row))?;
-        } else {
-            data.iter().try_for_each(validate)?;
-        }
-        Ok(move |t: usize| data[t].as_ref())
-    })
+    Bf16Prefix::default().causal_slabs(input, cancelled)
+}
+
+/// Immutable [token, K | V] words checked while staging a private successor.
+/// The borrow certifies only the original words, never the writable copy.
+#[derive(Clone, Copy, Default)]
+pub struct Bf16Prefix<'a>(&'a [f32]);
+
+impl<'a> Bf16Prefix<'a> {
+    pub fn stage(words: &'a [f32], dst: &mut Vec<u8>) -> Result<Self> {
+        crate::numerics::append_validated_le(dst, words, ActivationPrecision::Bf16WidenedF32)?;
+        Ok(Self(words))
+    }
+
+    /// `prior_tokens` includes this prefix; the supplied slabs follow it.
+    pub fn causal_slabs<Row: AsRef<[f32]> + Sync>(
+        self,
+        input: Inputs<'a, Row>,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<Completed> {
+        let prior = input.prior_tokens;
+        causal(input, cancelled, |data, tokens, stride, offset| {
+            let prefix = self.0.len() / (2 * stride);
+            if prefix > prior
+                || self.0.len() != prefix * 2 * stride
+                || data.len() != tokens - prefix
+                || data.iter().any(|row| row.as_ref().len() != stride)
+            {
+                return Err(Error::Malformed("source attention KV slab extent".into()));
+            }
+            let validate =
+                |row: &Row| ActivationPrecision::Bf16WidenedF32.validate_values(row.as_ref());
+            if data.len() >= 256 && crate::runtime::current_workers() > 1 {
+                crate::runtime::check_rows(data, |_, row| validate(row))?;
+            } else {
+                data.iter().try_for_each(validate)?;
+            }
+            Ok(move |t: usize| {
+                if t < prefix {
+                    let start = t * 2 * stride + offset;
+                    &self.0[start..start + stride]
+                } else {
+                    data[t - prefix].as_ref()
+                }
+            })
+        })
+    }
 }
 
 fn causal<'a, T, View: Fn(usize) -> &'a [f32] + Sync>(
     input: Inputs<'a, T>,
     cancelled: Option<&AtomicBool>,
-    view: impl Fn(&'a [T], usize, usize) -> Result<View>,
+    view: impl Fn(&'a [T], usize, usize, usize) -> Result<View>,
 ) -> Result<Completed> {
     check(cancelled)?;
     let Inputs {
@@ -94,8 +128,9 @@ fn causal<'a, T, View: Fn(usize) -> &'a [f32] + Sync>(
         ));
     }
     ActivationPrecision::Bf16WidenedF32.validate_values(query)?;
-    let keys = view(keys, tokens, kv_heads * width)?;
-    let values = view(values, tokens, kv_heads * width)?;
+    let stride = kv_heads * width;
+    let keys = view(keys, tokens, stride, 0)?;
+    let values = view(values, tokens, stride, stride)?;
     let score_count = query_heads * rows * tokens;
     let plane = || -> Result<_> {
         let mut v = vector(score_count)?;

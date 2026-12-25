@@ -1343,12 +1343,14 @@ unchanged model/GPU qualification.
 > 1,005 + 12 in 38.57 s and 1,984 + 64 in 82.09 s. At 2 GiB,
 > 4,032 + 64 still hit 165 s (40.3 ms per commit including startup).
 > [Four-row reuse and padding](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#fp8-row-reuse-and-four-tap-convolution--25-dec)
-> did not improve delivery. Keep contiguous groups; the latest exact
-> 2K run took 87.59 s, 66% of sampled user cycles in W8A8.
-> Target growing KV traffic or shared work across prompt tokens,
-> not more worker or layout sweeps. Preserve ordered scales and sums,
-> per-token publication, fairness and cancellation. Compare the
-> existing real 1K/2K controls.
+> did not improve delivery. Keep contiguous groups.
+> [Staged interleaved KV](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#staged-interleaved-kv--25-dec)
+> replayed 2K exactly in 75.57 s. Both 4K trials timed out. Late
+> in the FMA trial, copies and validation took 23% of sampled user
+> cycles, BF16 dot and PV 19%, W8A8 44%. Target repeated prefix
+> traffic or shared work across prompt tokens. No more worker or
+> layout sweeps. Preserve ordered scales and sums, per-token
+> publication, fairness and cancellation. Compare real 1K/2K controls.
 > A capacity test or segmented numerical replay is not SDK delivery.
 > Keep ordinary FP8 `run` and `serve` closed. Give the workspace gate
 > exclusive use of debug build outputs.

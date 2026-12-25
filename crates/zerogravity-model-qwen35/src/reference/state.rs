@@ -5,7 +5,7 @@
 
 use crate::accelerator::program::{ConvDomain, KvDomain, RecurrentDomain, StateSlot};
 use crate::config::LayerKind;
-use crate::reference::layer::{GdnHistory, LayerMath};
+use crate::reference::layer::{GdnHistory, KvHistory, LayerMath};
 use crate::reference::precision::Precision;
 use crate::reference::trace::{MODEL_LAYER, Trace, TraceBinding, TraceRecorder};
 use crate::source::safetensors::QwenTextStateBytes;
@@ -13,12 +13,13 @@ use crate::{Error, Result};
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use zerogravity_core::numerics::all_finite_f32;
+use zerogravity_core::numerics::{ActivationPrecision, all_finite_f32};
 use zerogravity_core::resource_arbiter::GlobalResourceLease;
 use zerogravity_core::session_root::RootAttempt;
 use zerogravity_core::state::{
     CommittedOutput, PreparedDomain, StateRoot, TaskCoordinator, TaskDraft,
 };
+use zerogravity_cpu::numerics::{append_validated_le, torch_cpu::attention::rows::Bf16Prefix};
 use zerogravity_cpu::source::greedy::{Bf16GreedyHead, GreedyWinner};
 
 mod mtp;
@@ -68,15 +69,14 @@ fn append_encoded(out: &mut Vec<u8>, values: &[f32]) -> Result<()> {
         .len()
         .checked_add(bytes)
         .is_none_or(|size| size > MAX_DOMAIN_BYTES)
-        || !all_finite_f32(values)
     {
         return Err(Error::Limit(
             "Qwen domain exceeds finite diagnostic budget".into(),
         ));
     }
     out.reserve_exact(bytes);
-    out.extend(values.iter().flat_map(|v| v.to_le_bytes()));
-    Ok(())
+    append_validated_le(out, values, ActivationPrecision::F32)
+        .map_err(|_| Error::Limit("Qwen domain exceeds finite diagnostic budget".into()))
 }
 
 fn encoded_values(raw: &[u8], count: usize) -> Result<impl Iterator<Item = f32> + '_> {
@@ -986,19 +986,23 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                     .checked_mul(elems)
                     .and_then(|n| n.checked_mul(2))
                     .ok_or_else(|| Error::Limit("Qwen KV element count overflow".into()))?;
-                let mut collected;
+                let history = view_state(bytes, total)?;
+                let mut collected = Vec::with_capacity(next_count);
                 if keep_output {
-                    let history = view_state(bytes, total)?;
+                    let prior = if self.math.dtype() == Precision::DynamicFp8Diagnostic {
+                        KvHistory::Torch(Bf16Prefix::stage(&history, &mut collected)?)
+                    } else {
+                        collected.extend_from_slice(bytes);
+                        KvHistory::Raw(&history)
+                    };
                     let proposed = self.math.propose_full_attention_window(
                         layer,
                         hidden,
-                        &history,
+                        prior,
                         count,
                         trace.as_deref_mut(),
                         || self.check_cancelled(),
                     )?;
-                    collected = Vec::with_capacity(next_count);
-                    collected.extend_from_slice(bytes);
                     for (key, value) in proposed.appended {
                         if key.len() != elems || value.len() != elems {
                             return Err(Error::State("Qwen private KV row width".into()));
@@ -1008,14 +1012,10 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                     }
                     output = proposed.output;
                 } else {
-                    // Validate the immutable packed history without expanding it to slabs.
-                    if !all_finite_f32(&view_state(bytes, total)?) {
-                        return Err(Error::Malformed(
-                            "nonfinite committed Qwen domain bytes".into(),
-                        ));
-                    }
-                    collected = Vec::with_capacity(next_count);
-                    collected.extend_from_slice(bytes);
+                    append_validated_le(&mut collected, &history, ActivationPrecision::F32)
+                        .map_err(|_| {
+                            Error::Malformed("nonfinite committed Qwen domain bytes".into())
+                        })?;
                     for (i, row) in hidden.into_iter().enumerate() {
                         if i != 0 {
                             self.check_cancelled()?;

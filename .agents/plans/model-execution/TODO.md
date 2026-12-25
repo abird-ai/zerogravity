@@ -195,7 +195,9 @@ recurrence and device holds remain in force.
   [Conv4 and FP8 row reuse](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#fp8-row-reuse-and-four-tap-convolution--25-dec):
   keep the four-row tile dormant; the selected compact layout with
   native convolution FMA replayed 2K exactly in 87.59 s. No delivery
-  gain. Full 4K and 8K remain open under the 165 s cap.
+  gain. [Staged interleaved KV](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#staged-interleaved-kv--25-dec)
+  replayed 2K exactly in 75.57 s. Keep grouped W8A8 FMA dormant.
+  Full 4K and 8K remain open under the 165 s cap.
 - [x] **Indexed BF16 CPU replay on 2B.** Reused the [original-source
   control](../../../crates/zerogravity-model-qwen35/tests/support/qwen_bf16.rs)
   with the approved 2B snapshot and a 6 GiB ledger. All eight greedy

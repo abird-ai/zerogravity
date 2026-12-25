@@ -4,6 +4,8 @@ use super::MAX_MATRIX_ROWS;
 use crate::codecs::e4m3fn_to_f32;
 use crate::{Error, Result};
 use rayon::prelude::*;
+#[cfg(target_arch = "x86_64")]
+use std::arch::x86_64::__m256;
 use zerogravity_core::encoding::{ScalarDType, StoredTensorEncoding};
 use zerogravity_core::source::TensorSource;
 
@@ -239,6 +241,32 @@ fn block_dot([codes]: &[[u8; BLOCK]; 1], [x]: &[Activation; 1]) -> [f32; 1] {
 #[target_feature(enable = "avx2,f16c")]
 fn dynamic_avx2<const N: usize>(row: &[u8], scales: &[[u8; 4]], groups: &[Activation]) -> f32 {
     use std::arch::x86_64::*;
+    block_groups::<N>(row, scales, groups, |x, w, sum| {
+        _mm256_add_ps(sum, _mm256_mul_ps(x, w))
+    })
+}
+
+#[cfg(target_arch = "x86_64")]
+#[cfg_attr(not(test), allow(dead_code))] // No clear gain on Zen 3.
+#[target_feature(enable = "avx2,f16c,fma")]
+fn dynamic_fma(row: &[u8], scales: &[[u8; 4]], groups: &[Activation]) -> f32 {
+    // Only fuse the unscaled products. E4M3 × E4M3 fits in eight
+    // significand bits, so only the lane addition rounds.
+    block_groups::<4>(row, scales, groups, |x, w, sum| {
+        std::arch::x86_64::_mm256_fmadd_ps(x, w, sum)
+    })
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2,f16c")]
+fn block_groups<const N: usize>(
+    row: &[u8],
+    scales: &[[u8; 4]],
+    groups: &[Activation],
+    mac: impl Fn(__m256, __m256, __m256) -> __m256,
+) -> f32 {
+    use std::arch::x86_64::*;
     dynamic_dot::<N>(row, scales, groups, |codes, input| {
         let mut sums = [_mm256_setzero_ps(); N];
         for i in (0..BLOCK).step_by(16) {
@@ -249,8 +277,8 @@ fn dynamic_avx2<const N: usize>(row: &[u8], scales: &[[u8; 4]], groups: &[Activa
                     let x = input[j].values.as_ptr().add(i);
                     (_mm256_loadu_ps(x), _mm256_loadu_ps(x.add(8)))
                 };
-                sums[j] = _mm256_add_ps(sums[j], _mm256_mul_ps(lo, a));
-                sums[j] = _mm256_add_ps(sums[j], _mm256_mul_ps(hi, b));
+                sums[j] = mac(lo, a, sums[j]);
+                sums[j] = mac(hi, b, sums[j]);
             }
         }
         sums.map(|sum| crate::avx2::sum8(sum) * 256.0)
@@ -357,21 +385,27 @@ mod dynamic_tests {
                 .collect();
             let output = matrix.project_dynamic(&input).unwrap();
             #[cfg(target_arch = "x86_64")]
-            if rows.is_multiple_of(4)
+            if count.is_multiple_of(4)
+                && rows.is_multiple_of(4)
                 && is_x86_feature_detected!("avx2")
                 && is_x86_feature_detected!("f16c")
                 && is_x86_feature_detected!("fma")
             {
-                // SAFETY: all three features checked, complete four-row tiles.
+                // SAFETY: all three features checked, complete groups and tiles.
+                let fused = matrix
+                    .rows(|row, scales| unsafe { dynamic_fma(row, scales, &groups) })
+                    .unwrap();
                 let tiled = matrix
                     .tiles(|rows, scales| unsafe { dynamic_rows_avx2(rows, scales, &groups) })
                     .unwrap();
-                assert!(
-                    tiled
-                        .iter()
-                        .zip(&output)
-                        .all(|(a, b)| a.to_bits() == b.to_bits())
-                );
+                for variant in [fused, tiled] {
+                    assert!(
+                        variant
+                            .iter()
+                            .zip(&output)
+                            .all(|(a, b)| a.to_bits() == b.to_bits())
+                    );
+                }
             }
             for (i, row) in codes.chunks_exact(width).enumerate() {
                 let expected = dynamic_dot(row, &scales[i / BLOCK * count..], &groups, block_dot);

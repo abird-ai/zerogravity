@@ -23,7 +23,7 @@ use crate::source::safetensors::{GdnOutputGate, QwenTextConfig};
 use crate::{Error, Result};
 use std::sync::Arc;
 use zerogravity_core::numerics::all_finite_f32;
-use zerogravity_cpu::numerics::torch_cpu::attention;
+use zerogravity_cpu::numerics::torch_cpu::attention::{self, rows::Bf16Prefix};
 use zerogravity_cpu::source::greedy::{Bf16GreedyHead, GreedyWinner};
 
 /// Model/layer-labelled immutable tentative GDN state. Only a bound
@@ -131,12 +131,18 @@ struct FullAttentionGeometry {
 }
 
 struct AttentionInput {
+    position: usize,
     tensor_prefix: String,
     geometry: FullAttentionGeometry,
     query: Vec<f32>,
     key: Vec<f32>,
     value: Vec<f32>,
     gates: Vec<f32>,
+}
+
+pub(super) enum KvHistory<'a> {
+    Raw(&'a [f32]),
+    Torch(Bf16Prefix<'a>),
 }
 
 pub(super) struct AttentionWindow<const ROWS: usize> {
@@ -628,7 +634,8 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         let mut values = previous.values.clone();
         keys.push(Arc::from(std::mem::take(&mut row.key)));
         values.push(Arc::from(std::mem::take(&mut row.value)));
-        let output = self.full_attention_readout(layer, &row, &keys, &values, None)?;
+        let output =
+            self.full_attention_readout(layer, &row, Bf16Prefix::default(), &keys, &values, None)?;
         Ok(AttentionProposal {
             output,
             prefix: AttentionPrefix {
@@ -649,7 +656,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         &self,
         layer: usize,
         hidden: [&[f32]; ROWS],
-        prior: &[f32],
+        prior: KvHistory<'_>,
         position: usize,
         mut trace: Option<&mut TraceRecorder>,
         cancelled: impl Fn() -> Result<()>,
@@ -659,13 +666,25 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             .kv_heads
             .checked_mul(geometry.width)
             .ok_or_else(|| Error::Limit("Qwen borrowed attention width".into()))?;
-        if width
-            .checked_mul(2)
-            .and_then(|stride| stride.checked_mul(position))
-            != Some(prior.len())
-        {
-            return Err(Error::Malformed("Qwen borrowed KV prefix extent".into()));
-        }
+        let (prefix, mut keys, mut values) = match prior {
+            KvHistory::Torch(prefix) if self.dtype == Precision::DynamicFp8Diagnostic => {
+                (prefix, Vec::with_capacity(ROWS), Vec::with_capacity(ROWS))
+            }
+            KvHistory::Raw(words)
+                if width
+                    .checked_mul(2)
+                    .and_then(|stride| stride.checked_mul(position))
+                    == Some(words.len()) =>
+            {
+                let (keys, values) = history_views(words, width, position + ROWS);
+                (Bf16Prefix::default(), keys, values)
+            }
+            _ => {
+                return Err(Error::Malformed(
+                    "Qwen borrowed KV prefix extent or precision".into(),
+                ));
+            }
+        };
         let mut rows = [const { None }; ROWS];
         for (i, (row, input)) in rows.iter_mut().zip(hidden).enumerate() {
             cancelled()?;
@@ -677,13 +696,19 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             )?);
         }
         let rows = rows.map(Option::unwrap);
-        let (mut keys, mut values) = history_views(prior, width, position + ROWS);
         let mut output = [const { Vec::new() }; ROWS];
         for (dst, row) in output.iter_mut().zip(&rows) {
             cancelled()?;
             keys.push(&row.key);
             values.push(&row.value);
-            *dst = self.full_attention_readout(layer, row, &keys, &values, trace.as_deref_mut())?;
+            *dst = self.full_attention_readout(
+                layer,
+                row,
+                prefix,
+                &keys,
+                &values,
+                trace.as_deref_mut(),
+            )?;
         }
         Ok(AttentionWindow {
             output,
@@ -765,6 +790,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             (rotated_query, rotated_key, rotated_value)
         };
         Ok(AttentionInput {
+            position,
             tensor_prefix: p,
             geometry,
             query,
@@ -788,6 +814,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         &self,
         layer: usize,
         input: &AttentionInput,
+        prefix: Bf16Prefix<'_>,
         keys: &[Row],
         values: &[Row],
         mut trace: Option<&mut TraceRecorder>,
@@ -800,14 +827,14 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         } = input.geometry;
         if self.dtype == Precision::DynamicFp8Diagnostic {
             // Torch BF16 BMM, not the GGML QK/PV reduction below.
-            let done = attention::rows::causal_bf16_slabs(
+            let done = prefix.causal_slabs(
                 attention::rows::Inputs {
                     source: self.source_identity(),
                     query: &input.query,
                     keys,
                     values,
                     rows: 1,
-                    prior_tokens: keys.len() - 1,
+                    prior_tokens: input.position,
                     query_heads: qheads,
                     kv_heads,
                     width: d,
@@ -1026,7 +1053,8 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         let (mut keys, mut values) = history_views(prior, width, position + 1);
         keys.push(&row.key);
         values.push(&row.value);
-        let attention = self.full_attention_readout(layer, &row, &keys, &values, None)?;
+        let attention =
+            self.full_attention_readout(layer, &row, Bf16Prefix::default(), &keys, &values, None)?;
         let residual = self.residual_add(&input, &attention)?;
         let [residual] = self.ffn_at(layer, prefix, [&residual], None)?;
         let norm = self.source_norm(&residual, "mtp.norm.weight", 1)?;

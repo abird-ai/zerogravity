@@ -2110,6 +2110,47 @@ SDK runs released to 15,995,671 reserved bytes.
 All 13 isolated workspace phases passed. GPU feature checks and CPU
 each passed on one warm retry after 165 s. No physical GPU execution.
 
+## Staged interleaved KV — 25 Dec
+
+Private SDK, same L5 Base inputs, 2 GiB, four Rayon workers, release
+settings and 99 Hz user-cycle sampling as [above](#independent-projection-blocks--25-dec).
+
+- Validate and copy contiguous spans into spare capacity in the private
+  draft. At 1 MiB and up, split 64 KiB spans on the current pool.
+  As in GGML's same-type dup, no conversion on little-endian hosts.
+  vLLM CPU's transposed key cache is not this state format.
+- Read the checked immutable interleaved prefix directly; build slab
+  views only for the new rows. No new KV lease, storage format, root
+  or scheduler change. Staged vs serial: all dots, scores, probabilities,
+  context and encoded words exact; a malformed final word left the
+  destination length unchanged.
+- 1,984 + 64: **75.57 s**, ~735 billion sampled cycles (63% W8A8)
+  vs 87.59 s and ~740 billion previously. Variable load; not a
+  matched speedup. The 4,032 + 64 case loaded but hit 165 s.
+- **Not selected:** AVX2 FMA on the four interleaved dots. Only
+  the addition rounds for these unscaled E4M3 products. The release
+  loop used native FMAs, separate scale multiplies and ordered adds.
+  Under contention 2K took 114.59 s. A quieter repeat took 79.50 s
+  (~756 billion cycles, 475 billion in W8A8 vs 462 billion without
+  FMA). Keep this reusable kernel tested but dormant. All three 2K
+  runs matched all 64 IDs, text, length stop and 2,047 commits.
+- 4K with FMA also timed out. First 40 s → last 45 s of sampled
+  user cycles: W8A8 69 → 44%, copy 6 → 12%, validation 4 → 11%,
+  BF16 dot 2 → 11%, PV 1 → 8%. No terminal result or release claim
+  for interrupted requests. No 8K delivery attempt.
+
+Selected build: managed FP8 state, indexed BF16 0.8B and 2B
+(including trained K=1) passed. Independent 1,005 + 12: 36.07 s.
+The 8,128-ID pressure case advanced 23 → 47 commits, cancelled at
+47 and matched peers and retry. In a separate mixed queue the short
+request finished correctly after cancellation at 124 long IDs.
+Both HTTP 503 paths, survivor and retries passed (239 commits).
+Completed SDK cases released to 15,995,671 reserved host bytes.
+
+All 13 isolated workspace phases passed. CPU passed on one warm
+retry after the 165 s cap interrupted `run_unified`. GPU feature
+checks only; no device execution.
+
 ## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;

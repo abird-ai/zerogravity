@@ -126,34 +126,57 @@ fn grouped_slab_heads_match_serial_attention() {
     let v = data(257 * 512, 11);
     let keys: Vec<_> = k.chunks_exact(512).collect();
     let values: Vec<_> = v.chunks_exact(512).collect();
-    let run = || {
-        attention::rows::causal_bf16_slabs(
-            attention::rows::Inputs {
-                source: source(),
-                query: &q,
-                keys: &keys,
-                values: &values,
-                rows: 1,
-                prior_tokens: 256,
-                query_heads: 4,
-                kv_heads: 2,
-                width: 256,
-            },
-            None,
-        )
-        .unwrap()
+    let inputs = |start: usize| attention::rows::Inputs {
+        source: source(),
+        query: &q,
+        keys: &keys[start..],
+        values: &values[start..],
+        rows: 1,
+        prior_tokens: 256,
+        query_heads: 4,
+        kv_heads: 2,
+        width: 256,
     };
+    let run = || attention::rows::causal_bf16_slabs(inputs(0), None).unwrap();
     let serial = run();
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(2)
         .build()
         .unwrap();
-    let parallel = pool.install(run);
-    let words = |v: Vec<f32>| v.into_iter().map(f32::to_bits);
-    assert!(words(serial.dots).eq(words(parallel.dots)));
-    assert!(words(serial.scores).eq(words(parallel.scores)));
-    assert!(words(serial.probabilities).eq(words(parallel.probabilities)));
-    assert!(words(serial.context).eq(words(parallel.context)));
+    let mut history: Vec<f32> = keys[..256]
+        .iter()
+        .zip(&values)
+        .flat_map(|(&k, &v)| k.iter().chain(v).copied())
+        .collect();
+    let mut draft = Vec::with_capacity(std::mem::size_of_val(history.as_slice()));
+    let staged = pool.install(|| {
+        let prefix = attention::rows::Bf16Prefix::stage(&history, &mut draft).unwrap();
+        prefix.causal_slabs(inputs(256), None).unwrap()
+    });
+    let bits = |x: &f32| x.to_bits();
+    for got in [pool.install(run), staged] {
+        for (a, b) in [
+            (&serial.dots, &got.dots),
+            (&serial.scores, &got.scores),
+            (&serial.probabilities, &got.probabilities),
+            (&serial.context, &got.context),
+        ] {
+            assert!(a.iter().map(bits).eq(b.iter().map(bits)));
+        }
+    }
+    assert!(
+        draft
+            .iter()
+            .copied()
+            .eq(history.iter().flat_map(|x| x.to_le_bytes()))
+    );
+    draft.clear();
+    *history.last_mut().unwrap() = f32::from_bits(1);
+    assert!(
+        pool.install(|| attention::rows::Bf16Prefix::stage(&history, &mut draft))
+            .is_err()
+    );
+    assert!(draft.is_empty());
 }
 
 #[test]
