@@ -43,7 +43,7 @@ fn private_fp8_source_refusal() -> TestResult {
     // A component digest is not authority for its enclosing snapshot.
     let running = AtomicBool::new(false);
     let refused = |approved, context| {
-        dynamic_fp8::prepare(&host, ALIAS, &lease, approved, context, &running)
+        dynamic_fp8::prepare(&host, ALIAS, &lease, approved, context, 1, &running)
             .err()
             .expect("preparation must fail")
             .into_core()
@@ -53,7 +53,7 @@ fn private_fp8_source_refusal() -> TestResult {
     // Fail after constructing the tokenizer and binding the weight views.
     assert!(matches!(refused(SNAPSHOT, 0), Error::Limit(_)));
     assert_eq!(host.budget_snapshot().unwrap().totals(), baseline);
-    let model = dynamic_fp8::prepare(&host, ALIAS, &lease, SNAPSHOT, CONTEXT, &running)?;
+    let model = dynamic_fp8::prepare(&host, ALIAS, &lease, SNAPSHOT, CONTEXT, 1, &running)?;
     let weight_bytes = lease.entry("model.safetensors")?.bytes();
     drop(lease);
     let details = model.describe()?;

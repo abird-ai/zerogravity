@@ -205,6 +205,11 @@ recurrence and device holds remain in force.
   domains matched full-copy replay across growth and snapshot restore.
   At 2 GiB, 4,032 + 64 in 160.84 s; all three append builds matched
   all IDs, text, length stop and 4,095 commits.
+- [x] [Shared FP8 prompt projections](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#shared-fp8-prompt-projections--25-dec).
+  One slot, four intermediate prompt rows per weight read, one commit
+  per turn. Each root matched serial replay across growth. Pressure
+  fallback and queued cancellation passed. 1,005 + 12 in 27.93 s;
+  1,984 + 64 in 51.82 s and 4,032 + 64 in 103.86 s, exact.
 - [ ] **Private FP8 8K delivery.** 8,128 + 64 loaded at 2 GiB but
   timed out at 165 s. Pressure, cancellation and segmented numerical
   replay do not establish delivery. Preserve per-token publication.

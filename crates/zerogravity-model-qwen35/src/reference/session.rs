@@ -8,6 +8,7 @@ use zerogravity_core::{
 
 pub struct DynamicFp8Session {
     owner: TaskCoordinator,
+    prompt_window: Option<super::state::PromptWindow>,
     selected: Option<u32>,
     eos: u32,
 }
@@ -21,9 +22,16 @@ impl DynamicFp8Session {
         }
         Ok(Self {
             owner: StateBridge::new(&math).coordinator_for_model(epoch)?,
+            prompt_window: None,
             selected: None,
             eos,
         })
+    }
+
+    /// Share source reads within a prompt when no peer needs the worker.
+    pub fn with_prompt_window(mut self) -> Self {
+        self.prompt_window = Some(Default::default());
+        self
     }
 
     pub fn binding(&self) -> RootBinding {
@@ -51,16 +59,20 @@ impl DynamicFp8Session {
             }
             Some(id) => id,
             None => {
-                let Some((&id, rest)) = prompt
+                let remaining = prompt
                     .get(self.binding().frontier() as usize..)
-                    .and_then(|ids| ids.split_first())
-                else {
+                    .unwrap_or_default();
+                let Some((&last, state_only)) = remaining.split_last() else {
                     return Err(Error::State("missing Qwen FP8 prompt token".into()));
                 };
-                if !rest.is_empty() {
+                if let Some(&id) = state_only.first() {
+                    if let Some(window) = &mut self.prompt_window {
+                        return bridge.advance_dynamic_prompt(&mut self.owner, state_only, window);
+                    }
                     return bridge.prefill_dynamic_fp8(&mut self.owner, &[id]);
                 }
-                id
+                self.prompt_window = None;
+                last
             }
         };
         let draft = bridge.prepare_diagnostic_token_bf16(&self.owner, id)?;

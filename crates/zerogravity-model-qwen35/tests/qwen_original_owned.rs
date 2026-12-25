@@ -664,17 +664,58 @@ fn dynamic_fp8_single_file_proposes_and_commits_all_text_domains() {
             bridge.prefill_dynamic_fp8(&mut task, &[760; 318]).unwrap();
             let saved = task.snapshot();
             let suffix = [6511, 314, 9338, 369];
-            bridge.prefill_dynamic_fp8(&mut task, &suffix).unwrap();
-            let appended = task.root().clone();
+            let mut window = Default::default();
+            let mut rows = Vec::new();
+            for i in 0..suffix.len() {
+                bridge
+                    .advance_dynamic_prompt(&mut task, &suffix[i..], &mut window)
+                    .unwrap();
+                assert_eq!(task.root().frontier, 319 + i as u64);
+                rows.push(task.root().clone());
+            }
             task.restore(&saved).unwrap();
-            for id in suffix {
+            for (id, appended) in suffix.into_iter().zip(rows) {
                 bridge
                     .prepare_diagnostic_token_bf16(&task, id)
                     .unwrap()
                     .publish(&mut task)
                     .unwrap();
+                assert_eq!(task.root().domains, appended.domains);
             }
-            assert_eq!(task.root().domains, appended.domains);
+            // Cancellation drops the remaining private rows, never their
+            // already committed predecessor.
+            task.restore(&saved).unwrap();
+            bridge
+                .advance_dynamic_prompt(&mut task, &suffix, &mut window)
+                .unwrap();
+            let committed = task.binding();
+            let staged = reserved();
+            assert!(
+                request
+                    .advance_dynamic_prompt(&mut task, &suffix[1..], &mut window)
+                    .is_err()
+            );
+            assert_eq!(task.binding(), committed);
+            assert!(reserved() < staged);
+
+            // Only enough headroom for one step, not a tile.
+            task.restore(&saved).unwrap();
+            let pressure = host
+                .arbiter
+                .admit(
+                    &host.resource,
+                    ResourceOwner::new("peer", "pressure").unwrap(),
+                    &[AllocationRequest {
+                        kind: AllocationClass::Other,
+                        bytes: ledger().remaining - (56 << 20),
+                    }],
+                )
+                .unwrap();
+            bridge
+                .advance_dynamic_prompt(&mut task, &suffix, &mut window)
+                .unwrap();
+            assert_eq!(task.root().frontier, 319);
+            drop(pressure);
         }
         assert_eq!(reserved(), before);
 

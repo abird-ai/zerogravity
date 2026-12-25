@@ -2250,6 +2250,52 @@ source/GPU feature group needed two warm retries; CPU, SDK/cache/
 references, native protocol and native UI needed one each. No GPU
 execution.
 
+## Shared FP8 prompt projections — 25 Dec
+
+Same L5 private Base SDK inputs, four Rayon workers, 2 GiB and
+[release sampling](#independent-projection-blocks--25-dec). Single
+active slot only. No change to ordinary `run` or `serve`.
+
+- From 256 commits, evaluate four intermediate prompt IDs together.
+  Share FFN and GDN weight reads. Keep per-row activation packs, ordered
+  recurrence and each attention row's own softmax and PV length. No
+  padded contractions, lookahead into decode or wider publication.
+- GGML unrolled dots share an operand; vLLM's packed micro-GEMM does
+  not guarantee this reduction. Reuse the existing E4M3 widening
+  across four independent eight-lane accumulators. Exact products
+  permit FMA before scaling. Release assembly showed four YMM chains
+  and separate rebias, activation and weight multiplies, then addition.
+- Reserve all intermediate recurrent states and KV suffixes. Each turn
+  still admits and publishes one root. Bind queued work to the exact
+  root and next prompt ID. Discard an unaffordable window and retry
+  the serial step. Multi-slot workers stay serial per request.
+- On managed FP8, each of 319–322 matched all 42 domains after rewind
+  to 318 and full-copy readouts. Tight pressure admitted one step;
+  cancellation dropped pending rows without advancing the root.
+  Indexed BF16 0.8B/2B replays and trained K=1 passed, as did the
+  core, CPU and model suites.
+- First trial: 1,984 + 64 in **52.33 s** (~396 billion sampled user
+  cycles) and 4,032 + 64 in **105.21 s** (~830 billion), vs
+  [68.40 s and 160.84 s](#immutable-host-kv-append--25-dec)
+  (~632 and ~1,519 billion). Not a matched speedup estimate.
+- Selected build: **51.82 s** (~395 billion) and **103.86 s**
+  (~820 billion). Both builds matched prior IDs, text, length stop,
+  2,047 and 4,095 commits. Independent 1,005 + 12 **27.93 s**
+  (previously 41.82 s), 1,016 commits.
+- Multi-slot controls: 8,128-ID pressure advanced 23 → 47 commits,
+  cancelled at 47, peers and retry exact. Mixed cancellation after
+  124 long IDs preserved the short request (257 commits). HTTP
+  `resource_exhausted` and `host_budget` 503s, survivor, retry and
+  7,680-cap SSE/JSON with 512 observed passed (239 commits).
+  Completed SDK cases released to 15,995,671 reserved host bytes.
+- Full 8,128 + 64 loaded (1,383,582,334 reserved host bytes) but
+  hit 165 s. No terminal or release claim. In the final ~45 s,
+  BF16 dots took 24.65%, PV 19.03% and the two W8A8 kernels together
+  26.97% of sampled user cycles.
+
+All 13 isolated workspace phases passed. Source/GPU feature checks and
+CPU each needed one warm retry after 165 s. No GPU execution.
+
 ## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;

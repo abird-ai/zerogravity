@@ -319,7 +319,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
     }
     fn project(&self, name: &str, input: &[f32]) -> Result<Vec<f32>> {
         if self.dtype == Precision::DynamicFp8Diagnostic {
-            return self.round(&self.cpu.project_dynamic_fp8(name, &self.round(input)?)?);
+            return self.round(&self.cpu.project_dynamic_fp8(name, &self.round(input)?, 1)?);
         }
         if self.cpu.is_dynamic_fp8() {
             return Err(Error::Unsupported(
@@ -586,6 +586,13 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
     fn project_rows<const ROWS: usize>(&self, name: &str, input: &[f32]) -> Result<Vec<f32>> {
         if ROWS == 1 {
             return self.project(name, input);
+        }
+        if self.dtype == Precision::DynamicFp8Diagnostic {
+            return self.round(
+                &self
+                    .cpu
+                    .project_dynamic_fp8(name, &self.round(input)?, ROWS)?,
+            );
         }
         if self.dtype != Precision::Bf16CpuAvx2Diagnostic || self.index_sha256().is_none() {
             return Err(Error::Unsupported(
@@ -1153,7 +1160,14 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         if previous.source != self.source_identity() || previous.layer != layer {
             return Err(Error::State("foreign original GDN state prefix".into()));
         }
-        self.propose_gdn_rows(layer, [input], previous.history(), None, || Ok(()))
+        self.propose_gdn_rows(
+            layer,
+            [input],
+            previous.history(),
+            None,
+            || Ok(()),
+            |_, _| Ok(()),
+        )
     }
 
     /// Share projections around the recurrence, never across its state updates.
@@ -1164,6 +1178,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         previous: GdnHistory<'_>,
         mut trace: Option<&mut TraceRecorder>,
         check_cancelled: impl Fn() -> Result<()>,
+        mut intermediate: impl FnMut(usize, &GdnPrefix) -> Result<()>,
     ) -> Result<GdnProposal> {
         let prefix = self.layer(layer, LayerKind::LinearAttention)?;
         let [first, rest @ ..] = input.as_slice() else {
@@ -1389,11 +1404,12 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             .zip(z.chunks_exact(vtotal))
             .zip(alpha.chunks_exact(nv))
             .zip(beta.chunks_exact(nv));
-        for (((raw, z), alpha), beta) in inputs {
+        for (i, (((raw, z), alpha), beta)) in inputs.enumerate() {
             let current = advanced.as_ref().map_or(previous, GdnPrefix::history);
-            if advanced.is_some() {
+            if let Some(prefix) = &advanced {
                 check_cancelled()?;
                 validate_state(current)?;
+                intermediate(i - 1, prefix)?;
             }
             let (fused, convolution, recurrent) =
                 step(raw, z, alpha, beta, current, trace.as_deref_mut())?;

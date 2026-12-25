@@ -1,0 +1,109 @@
+//! Bounded computation ahead of publication. The caller still owns one
+//! turn per token; queued rows carry no authority to advance a root.
+use super::*;
+use zerogravity_core::session_root::RootBinding;
+
+const ROWS: usize = 4;
+
+/// Optional, task-local prompt work. Dropping it never advances the root.
+#[derive(Default)]
+pub struct PromptWindow(Option<Box<Tile>>);
+
+struct Tile {
+    base: RootBinding,
+    rows: std::array::IntoIter<(u32, Vec<PreparedDomain>), ROWS>,
+    // All intermediate GDN states and KV suffixes, not backing slabs.
+    _reservation: TaskDraft,
+}
+
+impl StateBridge<'_, '_, '_> {
+    /// Consume just the first ID. Never include the final readout ID in
+    /// `tokens`. A changed token or restored root invalidates pending work.
+    pub fn advance_dynamic_prompt(
+        &self,
+        owner: &mut TaskCoordinator,
+        tokens: &[u32],
+        window: &mut PromptWindow,
+    ) -> Result<()> {
+        let pending = window.0.take();
+        self.check_cancelled()?;
+        self.validate_model_owner(owner)?;
+        let Some(&id) = tokens.first() else {
+            return Err(Error::State("missing prompt token".into()));
+        };
+        if self.math.dtype() != Precision::DynamicFp8Diagnostic || self.math.mtp_enabled() {
+            return Err(Error::Unsupported(
+                "prompt window requires dynamic FP8".into(),
+            ));
+        }
+        let base = owner.binding();
+        let mut tile = pending
+            .filter(|t| t.base == base && t.rows.as_slice().first().is_some_and(|r| r.0 == id));
+        if tile.is_none()
+            && base.frontier() >= APPEND_FROM
+            && let Some(&ids) = tokens.first_chunk::<ROWS>()
+            && base.frontier() + ROWS as u64 <= self.math.dtype().diagnostic_context()
+            && ids
+                .iter()
+                .all(|&x| u64::from(x) < self.math.geometry().vocab_size)
+        {
+            match self.prepare_prompt_tile(owner, ids) {
+                Ok(ready) => tile = Some(ready),
+                Err(Error::Resource(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if let Some(mut tile) = tile {
+            // The usual per-token admission must still fit with staged rows
+            // live. If not, release the optional tile before retrying serially.
+            let attempt = owner.begin_advance(1)?;
+            let mut sizes = self.state_sizes(attempt.frontier(), None)?;
+            let capacity = self.append_sizes(attempt.frontier(), &mut sizes)?;
+            match self.admit::<1>(owner, attempt, sizes, true, 0) {
+                Ok((mut draft, _workspace)) => {
+                    self.bind_appends(&mut draft, capacity)?;
+                    let (_, domains) = tile.rows.next().expect("nonempty prompt tile");
+                    owner.commit_source_bound_state(
+                        self.math.source_identity(),
+                        draft,
+                        domains,
+                        self.cancelled,
+                    )?;
+                    if tile.rows.len() != 0 {
+                        tile.base = owner.binding();
+                        window.0 = Some(tile);
+                    }
+                    return Ok(());
+                }
+                Err(Error::Resource(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        self.prefill_dynamic_fp8(owner, &[id])
+    }
+
+    fn prepare_prompt_tile(&self, owner: &TaskCoordinator, ids: [u32; ROWS]) -> Result<Box<Tile>> {
+        let attempt = owner.begin_advance(ROWS as u64)?;
+        self.state_sizes(attempt.frontier(), None)?;
+        let mut sizes = self.state_sizes(ROWS as u64, None)?;
+        sizes.convolution *= ROWS as u64;
+        sizes.recurrent *= ROWS as u64;
+        let (reservation, _workspace) = self.admit::<ROWS>(owner, attempt, sizes, true, 0)?;
+        let mut rows: [_; ROWS] =
+            std::array::from_fn(|_| Vec::with_capacity(owner.root().domains.len()));
+        let (_, last) = self.forward_rows(
+            owner.root(),
+            ids,
+            TokenReadout::StateOnly,
+            None,
+            Some(owner),
+            &mut rows[..ROWS - 1],
+        )?;
+        rows[ROWS - 1] = last;
+        Ok(Box::new(Tile {
+            base: owner.binding(),
+            rows: std::array::from_fn(|i| (ids[i], std::mem::take(&mut rows[i]))).into_iter(),
+            _reservation: reservation,
+        }))
+    }
+}

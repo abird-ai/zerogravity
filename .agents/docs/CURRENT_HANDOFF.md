@@ -1343,13 +1343,14 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the
 > [live model checklist](../plans/model-execution/TODO.md#execution-foundations).
-> Next: target full 8K delivery on the [private FP8 CPU worker](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#immutable-host-kv-append--25-dec).
-> At 2 GiB the final build delivered 1,005 + 12 in 41.82 s,
-> 1,984 + 64 in 68.40 s and 4,032 + 64 in 160.84 s. For 8,191
-> commits the 165 s limit allows 20.1 ms each including startup.
-> In the interrupted 8K run's final 45 s, W8A8 took 53% of sampled
-> user cycles, BF16 dots and PV 24%, checked copy 2%. Prioritize
-> projection and attention work, not more worker or layout sweeps.
+> Next: target full 8K delivery on the [private FP8 CPU worker](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#shared-fp8-prompt-projections--25-dec).
+> At 2 GiB one active slot delivered 1,005 + 12 in 27.93 s,
+> 1,984 + 64 in 51.82 s and 4,032 + 64 in 103.86 s. Sharing FFN/GDN
+> projections across four prompt rows still left 8,128 + 64 over 165 s.
+> In the final 45 s BF16 dots took 25% of sampled user cycles, PV 19%
+> and W8A8 27%. Next, share KV reads across prompt rows while keeping
+> each row's own softmax length and four-stream PV tail. Do not pad
+> a single-token contraction to the end of the window.
 > Preserve ordered scales and sums, per-token publication, fairness
 > and cancellation. Compare real 1K/2K and full 4K controls.
 > A capacity test or segmented numerical replay is not SDK delivery.

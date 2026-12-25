@@ -82,6 +82,7 @@ pub(crate) struct Model {
     tokens: Arc<Tokens>,
     snapshot: Box<str>,
     context: usize,
+    single_slot: bool,
     max_token_bytes: usize,
     _charge: GlobalResourceLease,
 }
@@ -164,6 +165,7 @@ pub(super) fn prepare(
     lease: &SnapshotLease,
     approved_snapshot: &str,
     context: usize,
+    active: usize,
     cancelled: &AtomicBool,
 ) -> Service<Arc<Model>> {
     check_cancelled(cancelled)?;
@@ -230,6 +232,7 @@ pub(super) fn prepare(
         tokens,
         snapshot: approved_snapshot.into(),
         context,
+        single_slot: active == 1,
         max_token_bytes,
         _charge: charge,
     }))
@@ -266,8 +269,13 @@ impl Executor for Fp8 {
         _: &Arc<AtomicBool>,
         _: &ServingHost,
     ) -> Service<(Self::State, ())> {
+        let session = DynamicFp8Session::new(model.cpu(), 1, model.tokens.eos())?;
         Ok((
-            DynamicFp8Session::new(model.cpu(), 1, model.tokens.eos())?,
+            if model.single_slot {
+                session.with_prompt_window()
+            } else {
+                session
+            },
             (),
         ))
     }
@@ -361,6 +369,7 @@ pub(crate) fn load(
                 &lease,
                 approved_snapshot,
                 config.max_context,
+                config.active_per_worker,
                 cancelled,
             )?
         };

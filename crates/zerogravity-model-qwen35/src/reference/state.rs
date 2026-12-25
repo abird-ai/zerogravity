@@ -23,13 +23,16 @@ use zerogravity_cpu::numerics::{append_validated_le, torch_cpu::attention::rows:
 use zerogravity_cpu::source::greedy::{Bf16GreedyHead, GreedyWinner};
 
 mod mtp;
+mod prompt;
 mod verification;
+pub use prompt::PromptWindow;
 pub use verification::{GreedyReadout, PreparedGreedy};
 
 // Previous symbols: ORIGINAL_KV_V1, ORIGINAL_CONV_V1, ORIGINAL_RECURRENCE_V1.
 pub const KV_V1: u64 = 0x5157_3801;
 pub const CONV_V1: u64 = 0x5157_3802;
 pub const RECURRENT_V1: u64 = 0x5157_3803;
+const APPEND_FROM: u64 = 256;
 const MAX_DOMAIN_BYTES: usize = 64 * 1024 * 1024;
 const MAX_QUALIFIED_LAYERS: usize = 128;
 fn named(slot: StateSlot, dtype: Precision) -> (String, u64) {
@@ -223,6 +226,7 @@ impl PreparedToken<'_, '_, '_> {
 struct LayerRequest<'a> {
     keep_output: bool,
     append_kv: Option<&'a TaskCoordinator>,
+    earlier: &'a mut [Vec<PreparedDomain>],
 }
 
 #[derive(Clone, Copy)]
@@ -753,6 +757,104 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         .map(|(step, _)| step)
     }
 
+    fn append_sizes(&self, next_frontier: u64, sizes: &mut QwenTextStateBytes) -> Result<usize> {
+        let limit = next_frontier
+            .next_multiple_of(64)
+            .min(self.math.dtype().diagnostic_context());
+        let capacity = self.state_sizes(limit, None)?.kv;
+        let suffix = self.state_sizes(1, None)?.kv;
+        sizes.kv = capacity
+            .checked_add(suffix)
+            .ok_or_else(|| Error::Limit("Qwen KV append allocation".into()))?;
+        let layer = self.math.config().state_bytes_for_layers(limit, 0, 1)?;
+        usize::try_from(layer.kv).map_err(|_| Error::Limit("Qwen KV append capacity".into()))
+    }
+
+    fn bind_appends(&self, draft: &mut TaskDraft, capacity: usize) -> Result<u64> {
+        let mut total = 0u64;
+        for (layer, kind) in self.math.geometry().layers.iter().enumerate() {
+            if *kind == LayerKind::FullAttention {
+                let (name, _) = named(StateSlot::Kv(KvDomain(layer)), self.math.dtype());
+                draft.append_kv(&name, capacity)?;
+                total = total
+                    .checked_add(capacity as u64)
+                    .ok_or_else(|| Error::Limit("Qwen KV draft extent".into()))?;
+            }
+        }
+        Ok(total)
+    }
+
+    fn forward_rows<const ROWS: usize>(
+        &self,
+        root: &StateRoot,
+        tokens: [u32; ROWS],
+        readout: TokenReadout,
+        mut recorder: Option<&mut TraceRecorder>,
+        append_kv: Option<&TaskCoordinator>,
+        earlier: &mut [Vec<PreparedDomain>],
+    ) -> Result<([Vec<f32>; ROWS], Vec<PreparedDomain>)> {
+        let geometry = self.math.geometry();
+        let next_frontier = root.frontier + ROWS as u64;
+        // Model-source token index/embedding validation occurs before
+        // registering a single tentative state change.
+        let mut embedded = [const { Vec::new() }; ROWS];
+        let width = self.math.hidden_width()?;
+        for (dst, token) in embedded.iter_mut().zip(tokens) {
+            *dst = self.math.embed_token(token)?;
+            if dst.len() != width {
+                return Err(Error::State("original Qwen embedding hidden width".into()));
+            }
+        }
+        if let Some(t) = recorder.as_deref_mut() {
+            t.observe(MODEL_LAYER, "embedding", &embedded[0])?;
+        }
+        let mut domains = Vec::with_capacity(root.domains.len());
+        let last =
+            crate::run_layer_sequence(&geometry.layers, embedded, |layer, _, mut residual| {
+                let state_only = !readout.has_readout()
+                    && layer + 1 == geometry.layers.len()
+                    && !self.math.mtp_enabled();
+                // At Standard the BF16 window did not benefit in the matched run.
+                let keep_output =
+                    !state_only || self.math.dtype() != Precision::DynamicFp8Diagnostic;
+                let (attention, mut proposed) = self.prepare_layer_rows(
+                    layer,
+                    root,
+                    residual.each_ref().map(Vec::as_slice),
+                    next_frontier,
+                    LayerRequest {
+                        keep_output,
+                        append_kv,
+                        earlier,
+                    },
+                    recorder.as_deref_mut(),
+                )?;
+                if let Some(t) = recorder.as_deref_mut() {
+                    t.observe(layer, "attention_output", &attention[0])?;
+                }
+                domains.append(&mut proposed);
+                if state_only {
+                    return Ok(residual);
+                }
+                for (r, a) in residual.iter_mut().zip(&attention) {
+                    *r = self.math.residual_add(r, a)?;
+                }
+                if let Some(t) = recorder.as_deref_mut() {
+                    t.observe(layer, "post_attention_residual", &residual[0])?;
+                }
+                let result = self.math.propose_ffn_rows(
+                    layer,
+                    residual.each_ref().map(Vec::as_slice),
+                    recorder.as_deref_mut(),
+                )?;
+                if let Some(t) = recorder.as_deref_mut() {
+                    t.observe(layer, "post_ffn_residual", &result[0])?;
+                }
+                Ok(result)
+            })?;
+        Ok((last, domains))
+    }
+
     fn prepare_rows_using<const ROWS: usize, T>(
         &self,
         coordinator: &TaskCoordinator,
@@ -784,24 +886,13 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         let mut sizes = self.state_sizes(next_frontier, None)?;
         // Keep small drafts exact. Amortize growth on long FP8 prefill
         // without changing the logical state or the publication interval.
-        let append_capacity = if !readout.has_readout()
+        let append_capacity = if ROWS == 1
+            && !readout.has_readout()
             && self.math.dtype() == Precision::DynamicFp8Diagnostic
             && !self.math.mtp_enabled()
-            && root.frontier >= 256
+            && root.frontier >= APPEND_FROM
         {
-            let limit = next_frontier
-                .next_multiple_of(64)
-                .min(self.math.dtype().diagnostic_context());
-            let capacity = self.state_sizes(limit, None)?.kv;
-            let suffix = self.state_sizes(ROWS as u64, None)?.kv;
-            sizes.kv = capacity
-                .checked_add(suffix)
-                .ok_or_else(|| Error::Limit("Qwen KV append allocation".into()))?;
-            let layer = self.math.config().state_bytes_for_layers(limit, 0, 1)?;
-            Some(
-                usize::try_from(layer.kv)
-                    .map_err(|_| Error::Limit("Qwen KV append capacity".into()))?,
-            )
+            Some(self.append_sizes(next_frontier, &mut sizes)?)
         } else {
             None
         };
@@ -817,84 +908,27 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         };
         let (mut draft, _workspace) =
             self.admit::<ROWS>(coordinator, attempt, sizes, true, output_width)?;
-        // Model-source token index/embedding validation occurs before
-        // registering a single tentative state change.
-        let mut embedded = [const { Vec::new() }; ROWS];
-        let width = self.math.hidden_width()?;
-        for (dst, token) in embedded.iter_mut().zip(tokens) {
-            *dst = self.math.embed_token(token)?;
-            if dst.len() != width {
-                return Err(Error::State("original Qwen embedding hidden width".into()));
-            }
-        }
         let mut recorder = selected_gdn_state
             .map(|layer| TraceRecorder::new(root.frontier as usize, layer))
             .transpose()?;
-        if let Some(t) = recorder.as_mut() {
-            t.observe(MODEL_LAYER, "embedding", &embedded[0])?;
+        let (last, mut domains) = self.forward_rows(
+            root,
+            tokens,
+            readout,
+            recorder.as_mut(),
+            append_capacity.map(|_| coordinator),
+            &mut [],
+        )?;
+        if let Some(capacity) = append_capacity {
+            remaining = remaining
+                .checked_sub(self.bind_appends(&mut draft, capacity)?)
+                .ok_or_else(|| Error::State("Qwen KV capacity exceeds draft".into()))?;
         }
-        let mut domains = Vec::with_capacity(root.domains.len());
-        let last =
-            crate::run_layer_sequence(&geometry.layers, embedded, |layer, kind, mut residual| {
-                let state_only = !readout.has_readout()
-                    && layer + 1 == geometry.layers.len()
-                    && !self.math.mtp_enabled();
-                // At Standard the BF16 window did not benefit in the matched run.
-                let keep_output =
-                    !state_only || self.math.dtype() != Precision::DynamicFp8Diagnostic;
-                let (attention, mut proposed) = self.prepare_layer_rows(
-                    layer,
-                    root,
-                    residual.each_ref().map(Vec::as_slice),
-                    next_frontier,
-                    LayerRequest {
-                        keep_output,
-                        append_kv: append_capacity.map(|_| coordinator),
-                    },
-                    recorder.as_mut(),
-                )?;
-                if let Some(t) = recorder.as_mut() {
-                    t.observe(layer, "attention_output", &attention[0])?;
-                }
-                if let Some(capacity) = append_capacity
-                    && kind == LayerKind::FullAttention
-                {
-                    let [kv] = proposed.as_slice() else {
-                        return Err(Error::State("expected one Qwen KV append".into()));
-                    };
-                    draft.append_kv(&kv.name, capacity)?;
-                    remaining = remaining
-                        .checked_sub(capacity as u64)
-                        .ok_or_else(|| Error::State("Qwen KV capacity exceeds draft".into()))?;
-                }
-                for entry in &proposed {
-                    remaining =
-                        remaining
-                            .checked_sub(entry.bytes.len() as u64)
-                            .ok_or_else(|| {
-                                Error::State("original Qwen state larger than planned".into())
-                            })?;
-                }
-                domains.append(&mut proposed);
-                if state_only {
-                    return Ok(residual);
-                }
-                for (r, a) in residual.iter_mut().zip(&attention) {
-                    *r = self.math.residual_add(r, a)?;
-                }
-                if let Some(t) = recorder.as_mut() {
-                    t.observe(layer, "post_attention_residual", &residual[0])?;
-                }
-                let result = self.math.propose_ffn_rows(
-                    layer,
-                    residual.each_ref().map(Vec::as_slice),
-                    recorder.as_mut(),
-                )?;
-                if let Some(t) = recorder.as_mut() {
-                    t.observe(layer, "post_ffn_residual", &result[0])?;
-                }
-                Ok(result)
-            })?;
+        for entry in &domains {
+            remaining = remaining
+                .checked_sub(entry.bytes.len() as u64)
+                .ok_or_else(|| Error::State("original Qwen state larger than planned".into()))?;
+        }
         if self.math.mtp_enabled() {
             let proposed = self.advance_mtp(root, next_frontier, tokens, &last)?;
             remaining = remaining
@@ -984,8 +1018,8 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         }
         Ok(entry.bytes.as_ref())
     }
-    /// Read each domain once, visit positions in order, then stage only the
-    /// final prefix. No intermediate StateRoot or publication.
+    /// Read each domain once. Stage intermediate rows only for prompt
+    /// lookahead; no StateRoot or publication here.
     fn prepare_layer_rows<const ROWS: usize>(
         &self,
         layer: usize,
@@ -995,6 +1029,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         LayerRequest {
             keep_output,
             append_kv,
+            earlier,
         }: LayerRequest<'_>,
         mut trace: Option<&mut TraceRecorder>,
     ) -> Result<([Vec<f32>; ROWS], Vec<PreparedDomain>)> {
@@ -1034,13 +1069,38 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                 let history = view_state(bytes, total)?;
                 let (name, schema) = named(StateSlot::Kv(KvDomain(layer)), self.math.dtype());
                 let prefix = append_kv.map(|owner| owner.host_prefix(&name, &history));
-                let mut collected = Vec::with_capacity(if prefix.is_some() {
+                let mut collected = Vec::with_capacity(if !earlier.is_empty() {
+                    elems * 8
+                } else if prefix.is_some() {
                     next_count
                         .checked_sub(bytes.len())
                         .ok_or_else(|| Error::State("Qwen KV append length".into()))?
                 } else {
                     next_count
                 });
+                let append = |i: usize,
+                              key: &[f32],
+                              value: &[f32],
+                              collected: &mut Vec<u8>,
+                              earlier: &mut [Vec<PreparedDomain>]|
+                 -> Result<()> {
+                    if key.len() != elems || value.len() != elems {
+                        return Err(Error::State("Qwen private KV row width".into()));
+                    }
+                    let dst = if let Some(row) = earlier.get_mut(i) {
+                        row.push(PreparedDomain {
+                            name: name.clone(),
+                            schema,
+                            frontier: root.frontier + i as u64 + 1,
+                            bytes: Vec::with_capacity(elems * 8),
+                        });
+                        &mut row.last_mut().unwrap().bytes
+                    } else {
+                        collected
+                    };
+                    append_encoded(dst, key)?;
+                    append_encoded(dst, value)
+                };
                 if keep_output {
                     let prior = if let Some(prefix) = prefix {
                         KvHistory::Torch(Bf16Prefix::checked(prefix)?)
@@ -1058,12 +1118,8 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                         trace.as_deref_mut(),
                         || self.check_cancelled(),
                     )?;
-                    for (key, value) in proposed.appended {
-                        if key.len() != elems || value.len() != elems {
-                            return Err(Error::State("Qwen private KV row width".into()));
-                        }
-                        append_encoded(&mut collected, &key)?;
-                        append_encoded(&mut collected, &value)?;
+                    for (i, (key, value)) in proposed.appended.into_iter().enumerate() {
+                        append(i, &key, &value, &mut collected, earlier)?;
                     }
                     output = proposed.output;
                 } else {
@@ -1080,8 +1136,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                             self.check_cancelled()?;
                         }
                         let (key, value) = self.math.propose_kv_row(layer, row, count + i)?;
-                        append_encoded(&mut collected, &key)?;
-                        append_encoded(&mut collected, &value)?;
+                        append(i, &key, &value, &mut collected, earlier)?;
                     }
                 }
                 vec![PreparedDomain {
@@ -1112,41 +1167,55 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                         recurrent: &recurrent,
                     }
                 };
-                let proposed = self
-                    .math
-                    .propose_gdn_rows(layer, hidden, prefix, trace, || self.check_cancelled())?;
-                let prefix = proposed.next;
-                if prefix.position() as u64 != next_frontier
-                    || prefix.source_identity() != self.math.source_identity()
-                    || prefix.layer() != layer
-                {
-                    return Err(Error::State("Qwen private GDN frontier changed".into()));
-                }
+                let encode_gdn = |prefix: &crate::reference::layer::GdnPrefix,
+                                  next_frontier: u64|
+                 -> Result<_> {
+                    if prefix.position() as u64 != next_frontier
+                        || prefix.source_identity() != self.math.source_identity()
+                        || prefix.layer() != layer
+                    {
+                        return Err(Error::State("Qwen private GDN frontier changed".into()));
+                    }
+                    let (cn, cs) = named(StateSlot::Conv(ConvDomain(layer)), self.math.dtype());
+                    let (rn, rs) = named(
+                        StateSlot::Recurrent(RecurrentDomain(layer)),
+                        self.math.dtype(),
+                    );
+                    Ok([
+                        PreparedDomain {
+                            name: cn,
+                            schema: cs,
+                            frontier: next_frontier,
+                            bytes: encode(prefix.convolution())?,
+                        },
+                        PreparedDomain {
+                            name: rn,
+                            schema: rs,
+                            frontier: next_frontier,
+                            bytes: encode(prefix.recurrent())?,
+                        },
+                    ])
+                };
+                let proposed = self.math.propose_gdn_rows(
+                    layer,
+                    hidden,
+                    prefix,
+                    trace,
+                    || self.check_cancelled(),
+                    |i, prefix| {
+                        if let Some(domains) = earlier.get_mut(i) {
+                            domains.extend(encode_gdn(prefix, root.frontier + i as u64 + 1)?);
+                        }
+                        Ok(())
+                    },
+                )?;
                 let mut values = proposed.output;
                 let width = self.math.hidden_width()?;
                 for out in output.iter_mut().skip(1).rev() {
                     *out = values.split_off(values.len() - width);
                 }
                 output[0] = values;
-                let (cn, cs) = named(StateSlot::Conv(ConvDomain(layer)), self.math.dtype());
-                let (rn, rs) = named(
-                    StateSlot::Recurrent(RecurrentDomain(layer)),
-                    self.math.dtype(),
-                );
-                vec![
-                    PreparedDomain {
-                        name: cn,
-                        schema: cs,
-                        frontier: next_frontier,
-                        bytes: encode(prefix.convolution())?,
-                    },
-                    PreparedDomain {
-                        name: rn,
-                        schema: rs,
-                        frontier: next_frontier,
-                        bytes: encode(prefix.recurrent())?,
-                    },
-                ]
+                Vec::from(encode_gdn(&proposed.next, next_frontier)?)
             }
             LayerKind::SlidingAttention => {
                 return Err(Error::Unsupported(
@@ -1189,6 +1258,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             LayerRequest {
                 keep_output: true,
                 append_kv: None,
+                earlier: &mut [],
             },
             None,
         )?;

@@ -74,16 +74,29 @@ impl<'a> CpuSource<'a> {
         !self.fp8.is_empty()
     }
 
-    pub(super) fn project_dynamic_fp8(&self, name: &str, input: &[f32]) -> Result<Vec<f32>> {
+    pub(super) fn project_dynamic_fp8(
+        &self,
+        name: &str,
+        input: &[f32],
+        rows: usize,
+    ) -> Result<Vec<f32>> {
         if let Some(matrix) = self.fp8.get(name) {
-            return matrix.project_dynamic(input);
+            return matrix.project_dynamic_rows(input, rows);
         }
         // Tied embedding/head and explicitly excluded GDN projections.
-        self.project_with_profile(
-            name,
+        if rows == 1 {
+            return self.project_with_profile(
+                name,
+                input,
+                None,
+                zerogravity_core::numerics::ProjectionContract::TorchCpuBf16Avx2,
+            );
+        }
+        zerogravity_cpu::numerics::torch_cpu::projection::project_bf16_rows(
+            self.bound.source_identity(),
+            self.bound.text_tensor(name)?,
             input,
-            None,
-            zerogravity_core::numerics::ProjectionContract::TorchCpuBf16Avx2,
+            rows,
         )
     }
 
