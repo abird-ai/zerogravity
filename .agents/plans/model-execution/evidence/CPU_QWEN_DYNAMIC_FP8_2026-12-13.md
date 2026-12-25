@@ -2403,6 +2403,43 @@ their own causal prefixes. Still one admitted root per turn.
 All 13 isolated workspace phases passed. CPU needed one warm retry
 at the 165 s cap during `run_unified`. No GPU execution.
 
+## Shared QKV and eight-position attention — 26 Dec
+
+**8,128 prompt IDs + 64 generated in 155.45 s at 2 GiB.** The
+unprofiled SDK run verified input IDs, decoded text, usage, length
+stop and 8,191 model tokens and committed roots. Shutdown restored
+the baseline. One completed request, not independent output parity
+or a latency guarantee. No public route or matched vLLM result.
+
+Same [private L5 SDK setup](#packed-prompt-rows-and-native-gates--26-dec).
+One slot shares dynamic Q/K/V projections, retaining per-head norms,
+per-position RoPE and one root per turn. Reuse each KV traversal across
+eight positions. AVX2 keeps four queries per PV register group with
+unfused products. Each query retains its own softmax extent and PV tail.
+GGML and vLLM CPU tiling informed reuse, not the arithmetic.
+
+- QKV and KV prefetch alone: 2K/4K 38.10/73.68 s. Blocking four
+  activation groups across 16 outputs: 37.63/73.55 s, but the tile
+  cost ~130/273 vs ~129/261 billion sampled user cycles. Keep the
+  tested panel dormant. Both trials hit 165 s at 8K.
+- Selected: stream one output, reduce eight independent rows in
+  registers (offsets 4, 2, 1), retain all three scale multiplies.
+  1,005 + 12 **24.12 s** (slower than 19.82 s), 1,984 + 64 **36.57 s**,
+  4,032 + 64 **71.67 s** (~258/524 billion cycles at 2K/4K).
+  Independent 1K control passed. All three builds matched prior 2K/4K
+  IDs, text, stops and 2,047/4,095 commits. Load varied; not matched A/B.
+- Eight cached contexts matched serial bits. Managed snapshot/restore
+  matched all 42 domains. Indexed BF16 0.8B/2B and trained K=1 passed
+  on the shared QKV change. Pressure 23 → 47, exact peers/retry,
+  mixed cancellation at 124 long IDs and both HTTP 503/recovery
+  controls passed. Completed SDK cases released to 15,995,671 bytes.
+- Profiled 8,128 + 64 loaded at 1,383,582,334 bytes but hit 165 s
+  during tiled work. Late W8A8/BF16 dots/PV: 38/9/14% of sampled
+  user cycles. No terminal or release claim for interrupted runs.
+
+All 13 isolated workspace phases passed. CPU passed on one warm
+retry after reaching 165 s in `run_unified`. No GPU execution.
+
 ## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;

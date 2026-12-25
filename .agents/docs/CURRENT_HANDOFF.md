@@ -1,12 +1,13 @@
 # ZeroGravity — current handoff
 
-Updated: 25 December 2026 (Singapore). **Stage 3a — native quantized
+Updated: 26 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
 **Current priority: [private FP8 CPU context and concurrency](#dynamic-fp8-cpu).**
-The worker delivered 2,496 + 64 at 1.5 GiB and 4,032 + 64 at 2 GiB.
-At 2 GiB, 8,128 + 64 loaded but hit 165 s. No public route.
+The worker delivered 2,496 + 64 at 1.5 GiB and [8,128 + 64 in
+155.45 s](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#shared-qkv-and-eight-position-attention--26-dec)
+at 2 GiB. Next: concurrent 2K histories. No public route.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -1343,18 +1344,14 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the
 > [live model checklist](../plans/model-execution/TODO.md#execution-foundations).
-> Next: target full 8K delivery on the [private FP8 CPU worker](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#packed-prompt-rows-and-native-gates--26-dec).
-> At 2 GiB one active slot delivered 1,005 + 12 in 19.82 s,
-> 1,984 + 64 in 39.52 s and 4,032 + 64 in 75.03 s. 8,128 + 64
-> still exceeded 165 s. The last tiled sample was at ~163 s;
-> the final second showed single-row work but no terminal result.
-> Try sharing Q/K/V projections across the existing eight-row
-> prompt window. Keep per-position RoPE and four-row causal
-> attention groups. Late BF16 dots and PV took 21% and 16% of
-> sampled user cycles; investigate KV locality if needed.
-> Preserve ordered scales and sums, per-token publication, fairness
-> and cancellation. Compare real 1K/2K and full 4K controls.
-> A capacity test or segmented numerical replay is not SDK delivery.
+> [Private FP8 CPU](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#shared-qkv-and-eight-position-attention--26-dec):
+> one slot delivered 8,128 + 64 in 155.45 s at 2 GiB, length stop,
+> 8,191 commits and release to baseline. The profiled run timed out.
+> Exact 2K/4K controls in 36.57/71.67 s. No latency guarantee.
+> Next: use `private_fp8_raw_overlap` with two distinct 1,984 + 64
+> requests at 2 GiB. Reuse isolated results, verify both live histories,
+> output, accounting and release. Multi-slot prefill is still serial;
+> preserve one root per turn, fairness, pressure fallback and cancellation.
 > Keep ordinary FP8 `run` and `serve` closed. Give the workspace gate
 > exclusive use of debug build outputs.
 >

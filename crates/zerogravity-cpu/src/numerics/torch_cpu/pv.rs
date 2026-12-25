@@ -115,29 +115,43 @@ fn accumulate_tile<const N: usize, const H: usize>(
     rows: [&[f32; N]; 16],
 ) {
     use std::arch::x86_64::*;
-    assert!(N.is_multiple_of(16));
+    assert!(N.is_multiple_of(16) && H.is_multiple_of(4));
     for lane in 0..4 {
-        for offset in (0..N).step_by(16) {
-            // SAFETY: the panel width is a multiple of two vectors.
-            let load = |v: &[f32; N]| unsafe {
-                let p = v.as_ptr().add(offset);
-                [_mm256_loadu_ps(p), _mm256_loadu_ps(p.add(8))]
-            };
-            let mut sums = partial.each_ref().map(|head| load(&head[lane]));
-            for i in (lane..16).step_by(4) {
-                let [lo, hi] = load(rows[i]);
-                for (sum, p) in sums.iter_mut().zip(probabilities) {
-                    let weight = _mm256_set1_ps(p[start + i]);
-                    sum[0] = _mm256_add_ps(sum[0], _mm256_mul_ps(lo, weight));
-                    sum[1] = _mm256_add_ps(sum[1], _mm256_mul_ps(hi, weight));
-                }
+        if lane + 1 < 4 {
+            for i in (lane + 1..16).step_by(4) {
+                crate::avx2::prefetch_row::<N>(rows[i], 0);
             }
-            for (head, [lo, hi]) in partial.iter_mut().zip(sums) {
-                // SAFETY: the same full 16-column panel loaded above.
-                unsafe {
-                    let p = head[lane].as_mut_ptr().add(offset);
-                    _mm256_storeu_ps(p, lo);
-                    _mm256_storeu_ps(p.add(8), hi);
+        }
+        // Keep four queries in registers; the next group reuses the same
+        // four V rows before advancing to the next stream.
+        for (partial, probabilities) in partial
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(probabilities.as_chunks::<4>().0)
+        {
+            for offset in (0..N).step_by(16) {
+                // SAFETY: the panel width is a multiple of two vectors.
+                let load = |v: &[f32; N]| unsafe {
+                    let p = v.as_ptr().add(offset);
+                    [_mm256_loadu_ps(p), _mm256_loadu_ps(p.add(8))]
+                };
+                let mut sums = partial.each_ref().map(|head| load(&head[lane]));
+                for i in (lane..16).step_by(4) {
+                    let [lo, hi] = load(rows[i]);
+                    for (sum, p) in sums.iter_mut().zip(probabilities) {
+                        let weight = _mm256_set1_ps(p[start + i]);
+                        sum[0] = _mm256_add_ps(sum[0], _mm256_mul_ps(lo, weight));
+                        sum[1] = _mm256_add_ps(sum[1], _mm256_mul_ps(hi, weight));
+                    }
+                }
+                for (head, [lo, hi]) in partial.iter_mut().zip(sums) {
+                    // SAFETY: the same full 16-column panel loaded above.
+                    unsafe {
+                        let p = head[lane].as_mut_ptr().add(offset);
+                        _mm256_storeu_ps(p, lo);
+                        _mm256_storeu_ps(p.add(8), hi);
+                    }
                 }
             }
         }
@@ -153,7 +167,7 @@ fn accumulate<'a, const N: usize, const H: usize>(
     mut values: impl FnMut(usize) -> Result<&'a [f32; N]>,
 ) -> Result<[[f32; N]; H]> {
     const {
-        assert!(matches!(H, 1 | 2 | 4));
+        assert!(matches!(H, 1 | 2 | 4 | 8));
     }
     if !source.is_bound() {
         return Err(Error::State("BF16 PV actual source".into()));
@@ -186,7 +200,7 @@ fn accumulate<'a, const N: usize, const H: usize>(
     };
     let mut start = 0;
     #[cfg(target_arch = "x86_64")]
-    if H == 4 && N == PANEL && is_x86_feature_detected!("avx2") {
+    if matches!(H, 4 | 8) && N == PANEL && is_x86_feature_detected!("avx2") {
         while start + 16 <= common {
             let mut rows = [values(start)?; 16];
             for (i, row) in rows.iter_mut().enumerate().skip(1) {

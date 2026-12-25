@@ -1,6 +1,15 @@
 //! Shared register reductions and word permutations.
 use std::arch::x86_64::*;
 
+/// Hint one contiguous span of a strided immutable row.
+#[inline]
+pub(crate) fn prefetch_row<const C: usize>(row: &[f32], start: usize) {
+    for line in row[start..start + C].as_chunks::<16>().0 {
+        // SAFETY: SSE is baseline on x86-64; the cache line starts in-bounds.
+        unsafe { _mm_prefetch(line.as_ptr().cast(), _MM_HINT_T0) };
+    }
+}
+
 // GGML quantize_row_q8_0, extended to preserve Q8_K's first-sign rule.
 // Inputs are finite. Find the first matching lane only for signed scales.
 #[target_feature(enable = "avx2")]
@@ -55,6 +64,34 @@ pub(crate) fn sum4(lanes: __m128) -> f32 {
         let pairs = _mm_add_ps(lanes, _mm_movehl_ps(lanes, lanes));
         _mm_cvtss_f32(_mm_add_ss(pairs, _mm_shuffle_ps::<0x55>(pairs, pairs)))
     }
+}
+
+/// Reduce eight independent rows in parallel in the same 4, 2, 1 order.
+#[inline]
+#[target_feature(enable = "avx2")]
+pub(crate) fn sum8_rows(rows: [__m256; 8]) -> [f32; 8] {
+    let halves = std::array::from_fn::<_, 4, _>(|i| {
+        let (a, b) = (rows[i], rows[i + 4]);
+        _mm256_add_ps(
+            _mm256_permute2f128_ps::<0x20>(a, b),
+            _mm256_permute2f128_ps::<0x31>(a, b),
+        )
+    });
+    let [a, b] = std::array::from_fn(|i| {
+        let (a, b) = (halves[2 * i], halves[2 * i + 1]);
+        _mm256_add_ps(
+            _mm256_shuffle_ps::<0x44>(a, b),
+            _mm256_shuffle_ps::<0xee>(a, b),
+        )
+    });
+    let sums = _mm256_add_ps(
+        _mm256_shuffle_ps::<0x88>(a, b),
+        _mm256_shuffle_ps::<0xdd>(a, b),
+    );
+    // SAFETY: one complete unaligned vector.
+    let mut out = [0.; 8];
+    unsafe { _mm256_storeu_ps(out.as_mut_ptr(), sums) };
+    out
 }
 
 /// Transpose eight rows of eight 32-bit words.

@@ -220,9 +220,13 @@ recurrence and device holds remain in force.
 - [x] [Packed prompt rows and native gates](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#packed-prompt-rows-and-native-gates--26-dec).
   Eight state-only rows with smaller fallbacks; exact 1K/2K/4K
   in 19.82/39.52/75.03 s at 2 GiB. Still one root per turn.
-- [ ] **Private FP8 8K delivery.** 8,128 + 64 loaded at 2 GiB but
-  timed out at 165 s. Pressure, cancellation and segmented numerical
-  replay do not establish delivery. Preserve per-token publication.
+- [x] [Private FP8 8K delivery](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#shared-qkv-and-eight-position-attention--26-dec).
+  Shared QKV and eight causal steps: 8,128 + 64 in 155.45 s at
+  2 GiB, length stop, 8,191 commits and release. Profiled run timed
+  out. Exact 2K/4K controls in 36.57/71.67 s.
+- [ ] **Concurrent private FP8 2K delivery.** Match two distinct
+  1,984 + 64 histories to isolation at 2 GiB. Check simultaneous
+  live state, per-token publication, fairness and release.
 - [x] **Indexed BF16 CPU replay on 2B.** Reused the [original-source
   control](../../../crates/zerogravity-model-qwen35/tests/support/qwen_bf16.rs)
   with the approved 2B snapshot and a 6 GiB ledger. All eight greedy

@@ -7,6 +7,7 @@ use rayon::prelude::*;
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::__m256;
 use zerogravity_core::encoding::{ScalarDType, StoredTensorEncoding};
+use zerogravity_core::numerics::all_finite_f32;
 use zerogravity_core::source::TensorSource;
 
 const BLOCK: usize = 128;
@@ -134,12 +135,12 @@ impl<'a> BlockScaledE4M3<'a> {
             unsafe {
                 let inputs = input.as_chunks::<BLOCK>().0;
                 if rows == 8 {
-                    self.input_tiles::<8, 1>(inputs, &mut out);
+                    self.input_tiles::<8, 1, 1>(inputs, &mut out);
                 } else {
-                    self.input_tiles::<4, 1>(inputs, &mut out);
+                    self.input_tiles::<4, 1, 1>(inputs, &mut out);
                 }
             }
-            if !out.iter().all(|x| x.is_finite()) {
+            if !all_finite_f32(&out) {
                 return Err(Error::Malformed("nonfinite FP8 projection".into()));
             }
             return Ok(out);
@@ -154,12 +155,12 @@ impl<'a> BlockScaledE4M3<'a> {
     // scale row may also share activation loads as in GGML's unrolled dot.
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2,f16c,fma")]
-    fn input_tiles<const M: usize, const N: usize>(
+    fn input_tiles<const M: usize, const N: usize, const PANEL: usize>(
         &self,
         inputs: &[[f32; BLOCK]],
         out: &mut [f32],
     ) {
-        const { assert!(matches!(M, 4 | 8) && BLOCK.is_multiple_of(N)) };
+        const { assert!(matches!(M, 4 | 8) && BLOCK.is_multiple_of(PANEL * N)) };
         assert_eq!(inputs.len(), M * self.scale_columns);
         let mut groups = Vec::with_capacity(self.scale_columns);
         for k in 0..self.scale_columns {
@@ -177,47 +178,46 @@ impl<'a> BlockScaledE4M3<'a> {
             }
             groups.push(tile);
         }
+        // Every output panel belongs to one inverse-scale row.
         let stride = self.columns * N;
         assert!(self.codes.len().is_multiple_of(stride));
         let width = self.codes.len() / stride;
         let (out, tail) = out.as_chunks_mut::<N>();
         assert!(tail.is_empty() && out.len() == M * width);
-        let mut rows = out.chunks_exact_mut(width);
+        let mut rows = out.chunks_exact_mut(width).map(|r| r.par_chunks_mut(PANEL));
         let [a, b, c, d] = std::array::from_fn(|_| rows.next().unwrap());
         crate::runtime::record_generic_rayon();
         let tiles = self
             .codes
-            .par_chunks_exact(stride)
-            .with_min_len((32 * 1024 / stride).max(1))
-            .enumerate()
-            .map(|(i, tile)| {
-                let start = i * N / BLOCK * self.scale_columns;
-                let scales = &self.scales[start..start + self.scale_columns];
-                dynamic_inputs_avx2::<M, N>(tile.as_chunks::<BLOCK>().0, scales, &groups)
-            });
-        // Disjoint token-major destinations, no output transpose or repack.
+            .par_chunks(PANEL * stride)
+            .with_min_len((32 * 1024 / (PANEL * stride)).max(1))
+            .enumerate();
+        let project = |(i, tile): (usize, &[u8]), dst: &mut [&mut [[f32; N]]]| {
+            let start = i * PANEL * N / BLOCK * self.scale_columns;
+            let scales = &self.scales[start..start + self.scale_columns];
+            let mut panel = [[[0.; N]; M]; PANEL];
+            dynamic_inputs_avx2(tile.as_chunks::<BLOCK>().0, scales, &groups, &mut panel);
+            for (j, row) in dst.iter_mut().enumerate() {
+                for (x, y) in row.iter_mut().zip(&panel) {
+                    *x = y[j];
+                }
+            }
+        };
+        // Disjoint token-major destinations, no global transpose or repack.
         if M == 8 {
             let [e, f, g, h] = std::array::from_fn(|_| rows.next().unwrap());
             (a, b, c, d, e, f, g, h, tiles).into_par_iter().for_each(
-                |(a, b, c, d, e, f, g, h, tile)| {
-                    for (dst, x) in [a, b, c, d, e, f, g, h].into_iter().zip(tile) {
-                        *dst = x;
-                    }
-                },
+                |(a, b, c, d, e, f, g, h, tile)| project(tile, &mut [a, b, c, d, e, f, g, h]),
             );
         } else {
             (a, b, c, d, tiles)
                 .into_par_iter()
-                .for_each(|(a, b, c, d, tile)| {
-                    for (dst, x) in [a, b, c, d].into_iter().zip(tile) {
-                        *dst = x;
-                    }
-                });
+                .for_each(|(a, b, c, d, tile)| project(tile, &mut [a, b, c, d]));
         }
     }
 
     fn validate_input(&self, input: &[f32]) -> Result<()> {
-        if input.len() != self.columns || !input.iter().all(|v| v.is_finite()) {
+        if input.len() != self.columns || !all_finite_f32(input) {
             return Err(Error::Malformed("FP8 projection input".into()));
         }
         Ok(())
@@ -250,7 +250,7 @@ impl<'a> BlockScaledE4M3<'a> {
             })
             .collect::<Vec<_>>()
             .into_flattened();
-        if !output.iter().all(|x| x.is_finite()) {
+        if !all_finite_f32(&output) {
             return Err(Error::Malformed("nonfinite FP8 projection".into()));
         }
         Ok(output)
@@ -427,40 +427,54 @@ struct ActivationTile<const M: usize> {
 // E4M3 products are exact in F32; both scale multiplies stay separate.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,f16c,fma")]
-fn dynamic_inputs_avx2<const M: usize, const N: usize>(
+fn dynamic_inputs_avx2<const M: usize, const N: usize, const PANEL: usize>(
     blocks: &[[u8; BLOCK]],
     scales: &[[u8; 4]],
     inputs: &[ActivationTile<M>],
-) -> [[f32; N]; M] {
+    output: &mut [[[f32; N]; M]; PANEL],
+) {
     use std::arch::x86_64::*;
-    let mut output = [[0.; N]; M];
-    for (k, &scale) in scales.iter().enumerate() {
-        let group = &inputs[k];
-        // Preserve the complete block extent through widening.
-        let codes = std::array::from_fn::<_, N, _>(|j| &blocks[j * scales.len() + k]);
-        let mut sums = [[_mm256_setzero_ps(); N]; M];
-        for i in 0..BLOCK / 16 {
-            let weights = codes.map(|row| widen16(&row.as_chunks::<16>().0[i]));
-            for (row, input) in sums.iter_mut().zip(&group.values[i]) {
-                // SAFETY: two complete vectors in a 16-value panel.
-                let (lo, hi) = unsafe {
-                    let ptr = input.as_ptr();
-                    (_mm256_loadu_ps(ptr), _mm256_loadu_ps(ptr.add(8)))
-                };
-                for (sum, [a, b]) in row.iter_mut().zip(weights) {
-                    *sum = _mm256_fmadd_ps(a, lo, *sum);
-                    *sum = _mm256_fmadd_ps(b, hi, *sum);
+    let stride = scales.len();
+    // Stream one row by default. Wider output panels can reuse four
+    // activation blocks (≤17 KiB) while keeping additions in order.
+    let depth = if PANEL == 1 { stride } else { 4 };
+    for first in (0..stride).step_by(depth) {
+        let last = (first + depth).min(stride);
+        for (rows, acc) in blocks.chunks_exact(N * stride).zip(output.iter_mut()) {
+            for k in first..last {
+                let group = &inputs[k];
+                let weight = f32::from_le_bytes(scales[k]);
+                let codes = std::array::from_fn::<_, N, _>(|j| &rows[j * stride + k]);
+                let mut sums = [[_mm256_setzero_ps(); N]; M];
+                for i in 0..BLOCK / 16 {
+                    let weights = codes.map(|row| widen16(&row.as_chunks::<16>().0[i]));
+                    for (row, input) in sums.iter_mut().zip(&group.values[i]) {
+                        // SAFETY: two complete vectors in a 16-value panel.
+                        let (lo, hi) = unsafe {
+                            let ptr = input.as_ptr();
+                            (_mm256_loadu_ps(ptr), _mm256_loadu_ps(ptr.add(8)))
+                        };
+                        for (sum, [a, b]) in row.iter_mut().zip(weights) {
+                            *sum = _mm256_fmadd_ps(a, lo, *sum);
+                            *sum = _mm256_fmadd_ps(b, hi, *sum);
+                        }
+                    }
+                }
+                if M == 8 && N == 1 {
+                    let dots = crate::avx2::sum8_rows(std::array::from_fn(|i| sums[i][0]));
+                    for (j, dot) in dots.into_iter().enumerate() {
+                        acc[j][0] += dot * 256.0 * group.scales[j] * weight;
+                    }
+                } else {
+                    for j in 0..M {
+                        for (dst, sum) in acc[j].iter_mut().zip(sums[j]) {
+                            *dst += crate::avx2::sum8(sum) * 256.0 * group.scales[j] * weight;
+                        }
+                    }
                 }
             }
         }
-        for j in 0..M {
-            for (dst, sum) in output[j].iter_mut().zip(sums[j]) {
-                *dst +=
-                    crate::avx2::sum8(sum) * 256.0 * group.scales[j] * f32::from_le_bytes(scale);
-            }
-        }
     }
-    output
 }
 
 // Share activation loads across rows as in GGML vec.h's
@@ -522,13 +536,14 @@ mod dynamic_tests {
 
     #[test]
     fn dynamic_rows_preserve_block_order_and_scales() {
-        for (count, rows) in [(2, 129), (4, 129), (4, 132)] {
+        for (count, rows) in [(2, 129), (4, 132), (5, 132)] {
             let width = count * BLOCK;
             let codes: Vec<_> = (0..rows * width)
                 .map(|i| ((i * 29 + i / BLOCK) % 256) as u8)
                 .map(|x| if x & 127 == 127 { 0 } else { x })
                 .collect();
-            let scales = [0.025f32, 0.5, 1.5, 0.125, 0.75, 0.3, 0.03, 2.0].map(f32::to_le_bytes);
+            let scales =
+                [0.025f32, 0.5, 1.5, 0.125, 0.75, 0.3, 0.03, 2.0, 0.15, 1.25].map(f32::to_le_bytes);
             let matrix = BlockScaledE4M3 {
                 codes: &codes,
                 scales: &scales[..2 * count],
@@ -561,8 +576,7 @@ mod dynamic_tests {
                 );
             }
             #[cfg(target_arch = "x86_64")]
-            if count.is_multiple_of(4)
-                && rows.is_multiple_of(4)
+            if rows.is_multiple_of(4)
                 && is_x86_feature_detected!("avx2")
                 && is_x86_feature_detected!("f16c")
                 && is_x86_feature_detected!("fma")
@@ -570,26 +584,28 @@ mod dynamic_tests {
                 // SAFETY: all three features checked, complete groups and tiles.
                 let inputs = batch[..4 * width].as_chunks::<BLOCK>().0;
                 let mut paired = vec![0.; 4 * rows];
-                unsafe { matrix.input_tiles::<4, 2>(inputs, &mut paired) };
+                unsafe { matrix.input_tiles::<4, 2, 16>(inputs, &mut paired) };
                 assert!(
                     paired
                         .iter()
                         .zip(&tiled)
                         .all(|(a, b)| a.to_bits() == b.to_bits())
                 );
-                let fused = matrix
-                    .rows(|row, scales| unsafe { dynamic_fma(row, scales, &groups) })
-                    .unwrap();
-                let tiled = matrix
-                    .tiles(|rows, scales| unsafe { dynamic_rows_avx2(rows, scales, &groups) })
-                    .unwrap();
-                for variant in [fused, tiled] {
-                    assert!(
-                        variant
-                            .iter()
-                            .zip(&output)
-                            .all(|(a, b)| a.to_bits() == b.to_bits())
-                    );
+                if count.is_multiple_of(4) {
+                    let fused = matrix
+                        .rows(|row, scales| unsafe { dynamic_fma(row, scales, &groups) })
+                        .unwrap();
+                    let tiled = matrix
+                        .tiles(|rows, scales| unsafe { dynamic_rows_avx2(rows, scales, &groups) })
+                        .unwrap();
+                    for variant in [fused, tiled] {
+                        assert!(
+                            variant
+                                .iter()
+                                .zip(&output)
+                                .all(|(a, b)| a.to_bits() == b.to_bits())
+                        );
+                    }
                 }
             }
             for (i, row) in codes.chunks_exact(width).enumerate() {

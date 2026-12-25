@@ -86,7 +86,7 @@ impl<'a> Bf16Prefix<'a> {
         input: Inputs<'a, Row>,
         check_cancelled: impl Fn() -> Result<()> + Sync,
     ) -> Result<Vec<f32>> {
-        if !matches!(input.rows, 2 | 4) {
+        if !matches!(input.rows, 2 | 4 | 8) {
             return Err(Error::Unsupported("cached attention tile width".into()));
         }
         Ok(self.slabs::<true, _>(input, check_cancelled)?.context)
@@ -197,6 +197,11 @@ fn causal<'a, const CACHED: bool, T, View: Fn(usize) -> &'a [f32] + Sync>(
             if CACHED && token.is_multiple_of(128) {
                 check_cancelled()?;
             }
+            // Interleaved KV can put consecutive heads a page apart.
+            #[cfg(target_arch = "x86_64")]
+            if CACHED && token + 4 < prior_tokens {
+                crate::avx2::prefetch_row::<256>(keys(token + 4), begin);
+            }
             let key = &keys(token)[begin..begin + width];
             for h in 0..group {
                 if token >= length(h) {
@@ -251,6 +256,13 @@ fn causal<'a, const CACHED: bool, T, View: Fn(usize) -> &'a [f32] + Sync>(
             4 => bf16_pv_f32_heads(
                 source,
                 std::array::from_fn::<_, 4, _>(prob),
+                std::array::from_fn(geometry),
+                out,
+                value,
+            )?,
+            8 => bf16_pv_f32_heads(
+                source,
+                std::array::from_fn::<_, 8, _>(prob),
                 std::array::from_fn(geometry),
                 out,
                 value,

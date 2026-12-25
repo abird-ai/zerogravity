@@ -122,6 +122,7 @@ pub struct AttentionProposal {
     pub source: SourceIdentity,
 }
 
+#[derive(Clone, Copy)]
 struct FullAttentionGeometry {
     query_heads: usize,
     kv_heads: usize,
@@ -692,53 +693,56 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
                 ));
             }
         };
-        let mut rows = [const { None }; ROWS];
-        for (i, (row, input)) in rows.iter_mut().zip(hidden).enumerate() {
-            cancelled()?;
-            *row = Some(self.full_attention_input(
-                layer,
-                input,
-                position + i,
-                trace.as_deref_mut(),
-            )?);
-        }
-        let rows = rows.map(Option::unwrap);
+        let tiled = matches!(ROWS, 4 | 8) && self.dtype == Precision::DynamicFp8Diagnostic;
+        let rows = if tiled && trace.is_none() {
+            let name = self.layer(layer, LayerKind::FullAttention)?;
+            self.full_attention_inputs_at(layer, &name, hidden, position, None, &cancelled)?
+        } else {
+            let mut rows = [const { None }; ROWS];
+            for (i, (row, input)) in rows.iter_mut().zip(hidden).enumerate() {
+                cancelled()?;
+                *row = Some(self.full_attention_input(
+                    layer,
+                    input,
+                    position + i,
+                    trace.as_deref_mut(),
+                )?);
+            }
+            rows.map(Option::unwrap)
+        };
         let mut output = [const { Vec::new() }; ROWS];
-        if matches!(ROWS, 4 | 8) && self.dtype == Precision::DynamicFp8Diagnostic {
+        if tiled {
             // Share cache reads, not causal extents. Each step still has
             // its original one-row QK, softmax, PV tail and sigmoid store.
             let stride = geometry.query_heads * geometry.width;
-            let mut query = Vec::with_capacity(4 * stride);
+            let mut query = Vec::with_capacity(ROWS * stride);
             let mut gated = Vec::with_capacity(ROWS * stride);
-            for group in rows.chunks_exact(4) {
-                query.clear();
-                for row in group {
-                    keys.push(&row.key);
-                    values.push(&row.value);
-                    query.extend_from_slice(&row.query);
-                }
-                let context = prefix.cached_context(
-                    attention::rows::Inputs {
-                        source: self.source_identity(),
-                        query: &query,
-                        keys: &keys,
-                        values: &values,
-                        rows: group.len(),
-                        prior_tokens: group[0].position,
-                        query_heads: geometry.query_heads,
-                        kv_heads: geometry.kv_heads,
-                        width: geometry.width,
-                    },
-                    &cancelled,
-                )?;
-                for (row, ctx) in group.iter().zip(context.chunks_exact(stride)) {
-                    cancelled()?;
-                    gated.extend(attention::sigmoid_gate_bf16(
-                        self.source_identity(),
-                        ctx,
-                        &row.gates,
-                    )?);
-                }
+            for row in &rows {
+                keys.push(&row.key);
+                values.push(&row.value);
+                query.extend_from_slice(&row.query);
+            }
+            let context = prefix.cached_context(
+                attention::rows::Inputs {
+                    source: self.source_identity(),
+                    query: &query,
+                    keys: &keys,
+                    values: &values,
+                    rows: ROWS,
+                    prior_tokens: position,
+                    query_heads: geometry.query_heads,
+                    kv_heads: geometry.kv_heads,
+                    width: geometry.width,
+                },
+                &cancelled,
+            )?;
+            for (row, ctx) in rows.iter().zip(context.chunks_exact(stride)) {
+                cancelled()?;
+                gated.extend(attention::sigmoid_gate_bf16(
+                    self.source_identity(),
+                    ctx,
+                    &row.gates,
+                )?);
             }
             let name = format!("{}.o_proj.weight", rows[0].tensor_prefix);
             let projected = self.project_rows::<ROWS>(&name, &gated)?;
@@ -780,20 +784,27 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         trace: Option<&mut TraceRecorder>,
     ) -> Result<AttentionInput> {
         let prefix = self.layer(layer, LayerKind::FullAttention)?;
-        self.full_attention_input_at(layer, &prefix, input, position, trace)
+        let [row] =
+            self.full_attention_inputs_at(layer, &prefix, [input], position, trace, || Ok(()))?;
+        Ok(row)
     }
 
-    fn full_attention_input_at(
+    fn full_attention_inputs_at<const ROWS: usize>(
         &self,
         layer: usize,
         prefix: &str,
-        input: &[f32],
+        inputs: [&[f32]; ROWS],
         position: usize,
         mut trace: Option<&mut TraceRecorder>,
-    ) -> Result<AttentionInput> {
-        self.hidden(input)?;
-        let cfg = self.config();
-        let geometry = self.full_attention_geometry(position)?;
+        cancelled: impl Fn() -> Result<()>,
+    ) -> Result<[AttentionInput; ROWS]> {
+        let [first, rest @ ..] = inputs.as_slice() else {
+            return Err(Error::Malformed("Qwen attention needs input rows".into()));
+        };
+        let last = position
+            .checked_add(rest.len())
+            .ok_or_else(|| Error::Limit("Qwen attention position".into()))?;
+        let geometry = self.full_attention_geometry(last)?;
         let FullAttentionGeometry {
             query_heads: qheads,
             kv_heads,
@@ -801,59 +812,101 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             theta,
             rotary,
         } = geometry;
-        let normalized = self.source_norm(input, &format!("{prefix}.input_layernorm.weight"), 1)?;
+        let norm = format!("{prefix}.input_layernorm.weight");
+        let normalize = |x: &[f32]| {
+            cancelled()?;
+            self.hidden(x)?;
+            self.source_norm(x, &norm, 1)
+        };
+        let mut normalized = normalize(first)?;
+        for input in rest {
+            normalized.extend(normalize(input)?);
+        }
         if let Some(t) = trace.as_deref_mut() {
             t.observe(layer, "attention_input_norm", &normalized)?;
         }
-        let p = format!("{prefix}.self_attn");
-        let raw_q = self.project(&format!("{p}.q_proj.weight"), &normalized)?;
-        let (query, gates) = if cfg.attention_output_gate() {
-            split_interleaved_query_gate(&raw_q, qheads, d)?
-        } else if raw_q.len() == qheads * d {
+        let mut p = format!("{prefix}.self_attn");
+        // Token-major projection rows are contiguous runs of independent heads.
+        let raw_q = self.project_rows::<ROWS>(&format!("{p}.q_proj.weight"), &normalized)?;
+        let heads = ROWS * qheads;
+        let (query, mut gates) = if self.config().attention_output_gate() {
+            split_interleaved_query_gate(&raw_q, heads, d)?
+        } else if raw_q.len() == heads * d {
             (raw_q, Vec::new())
         } else {
             return Err(Error::Malformed("Qwen plain query shape".into()));
         };
-        let (norm_key, value) = self.full_attention_kv(&p, &normalized, &geometry)?;
-        let norm_query = self.source_norm(&query, &format!("{p}.q_norm.weight"), qheads)?;
+        let (norm_key, mut value) = self.full_attention_kv::<ROWS>(&p, &normalized, &geometry)?;
+        let norm_query = self.source_norm(&query, &format!("{p}.q_norm.weight"), heads)?;
         if let Some(t) = trace {
             t.observe(layer, "attention_q_norm", &norm_query)?;
             t.observe(layer, "attention_k_norm", &norm_key)?;
         }
-        let (query, key, value) = if self.dtype == Precision::DynamicFp8Diagnostic {
-            let rotate = |x: &[f32]| attention::rotary_bf16(x, d, rotary, theta, position, None);
-            (rotate(&norm_query)?, rotate(&norm_key)?, value)
-        } else {
-            let rotated = crate::source_rope_kv(RopeKvRegion {
-                source_identity: self.source_identity(),
-                operation: "qwen.original.full.rope",
-                query: &norm_query,
-                key: &norm_key,
-                value: &value,
-                head_width: d,
-                query_heads: qheads,
-                kv_heads,
-                rotate: rotary,
+        let mut rows = [const { None }; ROWS];
+        for (i, row) in rows.iter_mut().enumerate() {
+            cancelled()?;
+            let position = position + i;
+            let take_row = |v: &mut Vec<f32>| {
+                if ROWS == 1 {
+                    std::mem::take(v)
+                } else {
+                    let n = v.len() / ROWS;
+                    v[i * n..(i + 1) * n].to_vec()
+                }
+            };
+            let (query, key, value) = if self.dtype == Precision::DynamicFp8Diagnostic {
+                let rotate = |x: &[f32], width: usize| {
+                    attention::rotary_bf16(
+                        &x[i * width..(i + 1) * width],
+                        d,
+                        rotary,
+                        theta,
+                        position,
+                        None,
+                    )
+                };
+                (
+                    rotate(&norm_query, qheads * d)?,
+                    rotate(&norm_key, kv_heads * d)?,
+                    take_row(&mut value),
+                )
+            } else {
+                debug_assert_eq!(ROWS, 1);
+                let rotated = crate::source_rope_kv(RopeKvRegion {
+                    source_identity: self.source_identity(),
+                    operation: "qwen.original.full.rope",
+                    query: &norm_query,
+                    key: &norm_key,
+                    value: &value,
+                    head_width: d,
+                    query_heads: qheads,
+                    kv_heads,
+                    rotate: rotary,
+                    position,
+                    theta_scale: geometry.theta_scale(),
+                })?;
+                // Return to the input dtype after FP32 trigonometry.
+                (
+                    self.round(&rotated.query)?,
+                    self.round(&rotated.key)?,
+                    self.round(&rotated.value)?,
+                )
+            };
+            *row = Some(AttentionInput {
                 position,
-                theta_scale: geometry.theta_scale(),
-            })?;
-            // Qwen rotary tensors return to the input dtype after FP32
-            // trigonometric evaluation. KV slices remain immutable BF16-
-            // representable values encoded in the shared private f32 root.
-            let rotated_query = self.round(&rotated.query)?;
-            let rotated_key = self.round(&rotated.key)?;
-            let rotated_value = self.round(&rotated.value)?;
-            (rotated_query, rotated_key, rotated_value)
-        };
-        Ok(AttentionInput {
-            position,
-            tensor_prefix: p,
-            geometry,
-            query,
-            key,
-            value,
-            gates,
-        })
+                tensor_prefix: if position == last {
+                    std::mem::take(&mut p)
+                } else {
+                    p.clone()
+                },
+                geometry,
+                query,
+                key,
+                value,
+                gates: take_row(&mut gates),
+            });
+        }
+        Ok(rows.map(Option::unwrap))
     }
 
     fn project_attention_output(&self, input: &AttentionInput, gated: &[f32]) -> Result<Vec<f32>> {
@@ -1010,20 +1063,19 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         })
     }
 
-    fn full_attention_kv(
+    fn full_attention_kv<const ROWS: usize>(
         &self,
         prefix: &str,
         normalized: &[f32],
         geometry: &FullAttentionGeometry,
     ) -> Result<(Vec<f32>, Vec<f32>)> {
-        let key = self.project(&format!("{prefix}.k_proj.weight"), normalized)?;
-        let value = self.project(&format!("{prefix}.v_proj.weight"), normalized)?;
-        if geometry.kv_heads.checked_mul(geometry.width) != Some(key.len())
-            || key.len() != value.len()
-        {
+        let key = self.project_rows::<ROWS>(&format!("{prefix}.k_proj.weight"), normalized)?;
+        let value = self.project_rows::<ROWS>(&format!("{prefix}.v_proj.weight"), normalized)?;
+        let heads = ROWS * geometry.kv_heads;
+        if heads.checked_mul(geometry.width) != Some(key.len()) || key.len() != value.len() {
             return Err(Error::Malformed("Qwen original projected KV width".into()));
         }
-        let key = self.source_norm(&key, &format!("{prefix}.k_norm.weight"), geometry.kv_heads)?;
+        let key = self.source_norm(&key, &format!("{prefix}.k_norm.weight"), heads)?;
         Ok((key, value))
     }
 
@@ -1048,7 +1100,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         self.hidden(input)?;
         let normalized = self.source_norm(input, &format!("{prefix}.input_layernorm.weight"), 1)?;
         let (mut key, value) =
-            self.full_attention_kv(&format!("{prefix}.self_attn"), &normalized, &geometry)?;
+            self.full_attention_kv::<1>(&format!("{prefix}.self_attn"), &normalized, &geometry)?;
         if self.dtype == Precision::DynamicFp8Diagnostic {
             let key = attention::rotary_bf16(
                 &key,
@@ -1101,7 +1153,8 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         let layer = self.geometry().layers.len();
         let prefix = "mtp.layers.0";
         let input = self.mtp_input(tap, token)?;
-        let row = self.full_attention_input_at(layer, prefix, &input, position, None)?;
+        let [row] =
+            self.full_attention_inputs_at(layer, prefix, [&input], position, None, || Ok(()))?;
         let width = row.key.len();
         if width.checked_mul(2).and_then(|n| n.checked_mul(position)) != Some(prior.len()) {
             return Err(Error::State("Qwen MTP causal prefix extent".into()));

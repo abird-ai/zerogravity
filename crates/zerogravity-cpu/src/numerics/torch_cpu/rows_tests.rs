@@ -173,16 +173,16 @@ fn grouped_slab_heads_match_serial_attention() {
     draft.clear();
     // Every contraction residue mod 4, including the 259→260 PV boundary.
     let prefix = attention::rows::Bf16Prefix::stage(&history, &mut draft).unwrap();
-    let queries = data(4 * 4 * 256, 3);
-    let k = data(4 * 512, 5);
-    let v = data(4 * 512, 11);
+    let queries = data(8 * 4 * 256, 3);
+    let k = data(8 * 512, 5);
+    let v = data(8 * 512, 11);
     let keys: Vec<_> = k.chunks_exact(512).collect();
     let values: Vec<_> = v.chunks_exact(512).collect();
     let tile = attention::rows::Inputs {
         query: &queries,
         keys: &keys,
         values: &values,
-        rows: 4,
+        rows: 8,
         ..inputs(256)
     };
     let got = pool.install(|| prefix.cached_context(tile, || Ok(())).unwrap());

@@ -5,6 +5,8 @@
 mod packed;
 
 use super::source_f32;
+#[cfg(target_arch = "x86_64")]
+use crate::avx2::prefetch_row;
 use crate::{
     Result,
     accelerator::{
@@ -954,16 +956,6 @@ fn vector_groups(r: AttentionValueRegion<'_>) -> Option<Vec<f32>> {
 }
 
 #[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-#[inline]
-fn prefetch_row<const C: usize>(row: &[f32], start: usize) {
-    use std::arch::x86_64::*;
-    for line in row[start..start + C].as_chunks::<16>().0 {
-        _mm_prefetch(line.as_ptr().cast(), _MM_HINT_T0);
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
 fn vector_tile<const C: usize>(
     r: AttentionValueRegion<'_>,
@@ -1166,11 +1158,8 @@ fn dense_tile<const HEADS: usize, const C: usize>(
         for lane in 0..8 {
             // Fetch the next strided lane while this one still fits in L1.
             if C >= 128 && lane + 1 < 8 {
-                use std::arch::x86_64::*;
                 for t in (lane + 1..PANEL).step_by(8) {
-                    for block in x[t].as_chunks::<16>().0 {
-                        _mm_prefetch(block.as_ptr().cast(), _MM_HINT_T0);
-                    }
+                    prefetch_row::<C>(x[t], 0);
                 }
             }
             let mut lane_sums = sums.each_mut().map(|h| &mut h[lane]);
