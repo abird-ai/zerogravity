@@ -2440,6 +2440,21 @@ GGML and vLLM CPU tiling informed reuse, not the arithmetic.
 All 13 isolated workspace phases passed. CPU passed on one warm
 retry after reaching 165 s in `run_unified`. No GPU execution.
 
+## Concurrent 2K delivery — 26 Dec
+
+L5, `b6879fcd`, same 2 GiB private SDK and four Rayon threads.
+`private_fp8_raw_overlap` completed in **140.28 s**. Two active
+slots interleaved one-token advances, not parallel drafts.
+
+- First and last 1,984 IDs of the 8K raw workload. Reused the
+  [first isolated result](#shared-qkv-and-eight-position-attention--26-dec);
+  the second took 42.81 s. Both paired streams matched all 64 IDs,
+  text, usage and length stops. Only prompts went to the worker.
+- Both live after feedback: 3,971 commits, at least 137,969,664
+  state bytes, 1,523,408,584 reserved host bytes (not peak or RSS).
+  4,094 total commits, no failures or cancellations. Shutdown
+  restored 15,995,671 bytes. No change to code or public routing.
+
 ## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;

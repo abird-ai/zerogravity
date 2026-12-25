@@ -270,9 +270,10 @@ with 16 logical CPUs visible. These are SDK reservations, not RSS.
 inputs][fp8-prefill] matched all 64 outputs per request from their
 isolated runs at 2 GiB. The latter retrieved the right code after a
 name swap. At 1.5 GiB, the worker delivered 64 outputs after 2,496 inputs.
-At 2 GiB, an 8,128-token prompt advanced while a peer finished under
-memory pressure. This checked cancellation and retry, not complete
-8K generation.
+At 2 GiB, the private SDK delivered [8,128 + 64][fp8-sdk-8k] in
+155.45 s. A separate profiled run timed out at 165 s. With [two
+concurrent 1,984-token prompts][fp8-sdk-pair], both 64-token streams
+matched isolation. These are delivery checks, not model-quality scores.
 
 On separate short inputs, Rust matched the [ordered reference][fp8-order] on 39
 of 39 top choices and four-thread PyTorch `bmm` on 37 of 39. The latter sums
@@ -282,9 +283,10 @@ A separate [host fit check][fp8-fit] ran 4,423 tokens through EOS with
 an independent Standard root still live. Both terminal drafts fit under
 one budget; pressure refusal, cancellation, retry and release passed.
 The private FP8 diagnostic allows up to 9,216 positions and 256 MiB of
-encoded state. These limits do not guarantee a fit. The 8K run used a
-2 GiB [host budget][fp8-host] for weights, live state, drafts, readouts
-and scratch. This is not a process memory limit. In a [two-request
+encoded state. These limits do not guarantee a fit. The 8,188-ID
+numerical replay used a 2 GiB [host budget][fp8-host] for weights,
+live state, drafts, readouts and scratch. This is not a process
+memory limit. In a [two-request
 check][fp8-pairs], drafts at 7,824 and 8,064 tokens fit together.
 Two at 8,064 did not. Once the first request committed and the last
 reader released its old state, the second request retried with identical
@@ -432,6 +434,8 @@ an end-to-end result before promoting a candidate or adding a star.
 [fp8-width]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#base-output-width-and-full-mask-http--23-dec
 [fp8-sustained]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#sustained-http-output--23-dec
 [fp8-cold]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#cold-sdk-fit--23-dec
+[fp8-sdk-8k]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#shared-qkv-and-eight-position-attention--26-dec
+[fp8-sdk-pair]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#concurrent-2k-delivery--26-dec
 [fp8-histories]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-sdk-histories--23-dec
 [fp8-split]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#split-reverse-cache-and-wider-sdk-fit--23-dec
 [fp8-queue]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#mixed-sdk-queue--23-dec

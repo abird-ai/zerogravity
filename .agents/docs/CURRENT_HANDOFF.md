@@ -4,10 +4,13 @@ Updated: 26 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
-**Current priority: [private FP8 CPU context and concurrency](#dynamic-fp8-cpu).**
+**Current priority: [source-dependent execution checks](../plans/model-execution/TODO.md#execution-foundations).**
+
+[Private FP8 CPU](#dynamic-fp8-cpu):
 The worker delivered 2,496 + 64 at 1.5 GiB and [8,128 + 64 in
 155.45 s](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#shared-qkv-and-eight-position-attention--26-dec)
-at 2 GiB. Next: concurrent 2K histories. No public route.
+at 2 GiB. [Two concurrent 2K requests](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#concurrent-2k-delivery--26-dec)
+matched isolation at 2 GiB. No public route.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -1348,10 +1351,12 @@ unchanged model/GPU qualification.
 > one slot delivered 8,128 + 64 in 155.45 s at 2 GiB, length stop,
 > 8,191 commits and release to baseline. The profiled run timed out.
 > Exact 2K/4K controls in 36.57/71.67 s. No latency guarantee.
-> Next: use `private_fp8_raw_overlap` with two distinct 1,984 + 64
-> requests at 2 GiB. Reuse isolated results, verify both live histories,
-> output, accounting and release. Multi-slot prefill is still serial;
-> preserve one root per turn, fairness, pressure fallback and cancellation.
+> Two distinct 1,984 + 64 histories matched isolated SDK streams
+> on the same worker in 140.28 s. Multi-slot prefill remains serial.
+> Next: reconcile outstanding source-dependent checks on L5. Look for
+> the original failing 8K teacher IDs and physical schedule before
+> any GDN comparison. Do not substitute a fresh prompt or infer
+> scaled GGUF support from derived scales.
 > Keep ordinary FP8 `run` and `serve` closed. Give the workspace gate
 > exclusive use of debug build outputs.
 >

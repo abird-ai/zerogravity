@@ -224,9 +224,9 @@ recurrence and device holds remain in force.
   Shared QKV and eight causal steps: 8,128 + 64 in 155.45 s at
   2 GiB, length stop, 8,191 commits and release. Profiled run timed
   out. Exact 2K/4K controls in 36.57/71.67 s.
-- [ ] **Concurrent private FP8 2K delivery.** Match two distinct
-  1,984 + 64 histories to isolation at 2 GiB. Check simultaneous
-  live state, per-token publication, fairness and release.
+- [x] [Concurrent private FP8 2K delivery](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#concurrent-2k-delivery--26-dec).
+  At 2 GiB both 1,984 + 64 requests matched isolation in 140.28 s.
+  Both histories live after feedback, 4,094 commits and full release.
 - [x] **Indexed BF16 CPU replay on 2B.** Reused the [original-source
   control](../../../crates/zerogravity-model-qwen35/tests/support/qwen_bf16.rs)
   with the approved 2B snapshot and a 6 GiB ledger. All eight greedy

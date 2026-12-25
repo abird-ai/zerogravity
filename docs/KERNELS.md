@@ -398,7 +398,12 @@ differs from weight-only dequantization and GGML output scaling.
 The Rust kernels follow the [ordered PyTorch CPU reference][fp-order]
 without requiring PyTorch at runtime. [Replay through 1,156 tokens][fp-state]
 matched every logit and all sampled state. The separate short `bmm`
-control differed. Projection timings predate the rounding fixes.
+control differed. Early projection timings predate the rounding fixes.
+
+The [single-slot CPU path][fp-window] shares packed
+weights and KV reads across up to eight prompt positions. Each position
+keeps its own rotation, causal extent and ordered PV tail. Publication
+remains one token per turn.
 
 ## 3 · Attention & recurrence
 
@@ -565,6 +570,7 @@ as throughput. Update the affected row with each kernel or selector change;
 link measurements before raising a rating. Group specializations by operation.
 
 [fp-prefill]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-cpu-prefill--24-dec
+[fp-window]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#shared-qkv-and-eight-position-attention--26-dec
 [fp-host]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#host-admission--16-dec
 [extent]: ../.agents/plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md#extent-manifest-preflight
 [fp-attention]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#shared-cpu-attention--20-dec

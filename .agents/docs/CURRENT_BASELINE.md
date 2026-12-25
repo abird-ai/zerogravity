@@ -167,6 +167,13 @@ products and simplifying FP8 widening. One run per build. Full
 1,984 + 64 delivery took 131.74 s unprofiled; the prior run hit
 the 165 s limit. No public route.
 
+[Eight-position prefill](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#shared-qkv-and-eight-position-attention--26-dec):
+2K/4K in 36.57/71.67 s. One unprofiled 8,128 + 64 request
+completed in 155.45 s at 2 GiB; the profiled attempt timed out.
+[Two concurrent 1,984 + 64 requests](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#concurrent-2k-delivery--26-dec)
+matched isolated streams in 140.28 s with serial per-request prefill.
+These are separate runs, not a matched speedup estimate.
+
 ## Split GGUF source access
 
 [Verified windows](../plans/model-execution/evidence/SPLIT_GGUF_WINDOWS_2026-12-14.md):
