@@ -305,6 +305,11 @@ more context, FP8 repeated more four-token sequences on the whitepaper
 and fewer on Rust. BF16 did the reverse. Both still repeated a section
 heading and Rust field declarations.
 
+On a [4,032-token whitepaper prefix][fp8-4k-repeat], FP8 repeated
+39 of 61 four-token windows and BF16 repeated three. Given the FP8
+history, BF16 also preferred the last 53 tokens of the loop. Neither
+model generated a stop token.
+
 In [short registers and Rust maps][fp8-records], both models retrieved
 the exact code for all eight queries, even after the requested code
 changed. Editing another row left the answer intact. Reversing the names
@@ -457,6 +462,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [fp8-quality]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#bf16-quality-comparison--17-dec
 [fp8-more]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#additional-bf16-samples--22-dec
 [fp8-raw]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#raw-continuations--23-dec
+[fp8-4k-repeat]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#raw-4k-repetition--26-dec
 [fp8-context]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-raw-context--23-dec
 [fp8-records]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#paired-record-retrieval--23-dec
 [fp8-retrieval]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#retrieval-under-load--23-dec

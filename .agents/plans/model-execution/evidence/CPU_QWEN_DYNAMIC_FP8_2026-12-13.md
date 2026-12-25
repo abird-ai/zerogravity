@@ -2455,6 +2455,29 @@ slots interleaved one-token advances, not parallel drafts.
   4,094 total commits, no failures or cancellations. Shutdown
   restored 15,995,671 bytes. No change to code or public routing.
 
+## Raw 4K repetition — 26 Dec
+
+Reused the [private SDK result](#shared-qkv-and-eight-position-attention--26-dec)
+on the first 4,032 raw IDs of `docs/WHITEPAPER.md`. Both checkpoint
+tokenizers agreed. Over 64 new tokens, [repeated four-token windows](#raw-continuations--23-dec)
+were **39/61 FP8, 3/61 official BF16, 0/61 held-out source**. Both
+greedy runs reached the length limit without EOS or the chat delimiter.
+
+- They diverged at decision one: FP8 chose `/` (14), BF16 chose
+  ` mapping` (12366). Given the preceding FP8 IDs instead, BF16
+  agreed on **61/64** choices. Only decisions 1, 8 and 11 differed.
+  BF16 also preferred every token in the remaining 53, including
+  the repeated `-block` pattern.
+- L5, isolated CPU, Transformers 5.20.2, PyTorch 2.14 eager, eight
+  threads, original 284 BF16 and 36 F32 tensors. One-process prefill
+  hit 165 s. Ran all 4,032 positions through six groups of four
+  layers, carrying hidden states, then restored all 48 cache tensors
+  bitwise for each branch. Applied final norm once before readout.
+  All segmented processes passed.
+- This shows sensitivity to early decisions, not a missed stop.
+  BF16 used bulk prefill; the SDK used ordered W8A8. The comparison
+  does not isolate quantization or qualify general output quality.
+
 ## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;

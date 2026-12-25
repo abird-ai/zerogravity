@@ -238,6 +238,10 @@ recurrence and device holds remain in force.
   three proposals, delivered eight exact target packets and matched
   all 43 ordered state domains. No suffix hit. Not independent logit
   or MTP parity, long-context performance or a public route.
+- [x] [4K repetition check](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#raw-4k-repetition--26-dec).
+  The free BF16 continuation differed from FP8 immediately. Given the
+  FP8 history, BF16 agreed on all 53 decisions after the first 11.
+  Neither free run missed a stop.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,
@@ -617,7 +621,8 @@ recurrence and device holds remain in force.
   nested prefixes of one fresh mixed/Unicode stream.
   Both pinned bulk controls chose 18 there, not the
   [historical 7993](../numerics-and-context/TODO.md#accepted-investigation-findings--6d74f76).
-  Keep the gate open pending the original raw IDs and schedule.
+  The comparison and layer-capture schedules are known. The original
+  raw IDs are still required; the digest has no recorded serialization.
 - [x] [Bounded GGUF quality comparison](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#bf16-quality-comparison--17-dec).
   Same 512 prose targets and official BF16 control as FP8. Q4_K_M: perplexity
   +5.25%, 443/512 top choices equal. Q8_0: +0.16%, 497/512. No general quality

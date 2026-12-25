@@ -1283,7 +1283,16 @@ build or general model/backend grant. Historical failures keep their source scop
 ### Accepted investigation findings — 6d74f76
 
 - [x] Independent final-token divergence first appears in0.8B layer4 GDN and2B layer1 GDN, after preceding layers match. The separate historical AMD FMA failure is not a demonstrated CPU cause/fix.
-- [x] At native ubatch512, shared-top20 logprob differences were0.20372924/0.19678696 (0.8B/2B); matching greedy7993 did not close numerical agreement.2B changes with native scheduling;0.8B did not. These partial-top20/activation observations are not full-vocabulary/KL/total-variation proof.
+- [x] Historical CPU comparison: eight threads, F32 KV, flash off,
+  batch 2,048. At ubatch 512 the maximum shared top-20 logprob gaps
+  were 0.20372924 / 0.19678696 (0.8B / 2B); both chose 7993.
+  At ubatch 64 only the 2B reference changed. The separate layer
+  capture used 256-token prefix microbatches then the last token alone.
+  These are not full-vocabulary results.
+- [!] Original 8,192 IDs missing. The 15 Oct handoff in `be954248`
+  records a digest without its serialization; the 20 Oct recovery in
+  `b5d814f8` found no matching input. The [fresh bulk comparison](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#pinned-bulk-control-on-the-recovered-8k-corpus--16-dec)
+  is separate. Resume only with the original teacher stream.
 - [x] A large-position RoPE or padded-state fixture does not qualify a genuine long-context whole model. Canonical future-KV padding and zero signs remain source semantics.
 
 
