@@ -109,18 +109,32 @@ impl<'a> BlockScaledE4M3<'a> {
     }
 
     fn rows(&self, compute: impl Fn(&[u8], &[[u8; 4]]) -> f32 + Sync) -> Result<Vec<f32>> {
+        self.tiles(|[row], scales| [compute(row, scales)])
+    }
+
+    fn tiles<const N: usize>(
+        &self,
+        compute: impl Fn([&[u8]; N], &[[u8; 4]]) -> [f32; N] + Sync,
+    ) -> Result<Vec<f32>> {
+        const {
+            assert!(BLOCK.is_multiple_of(N));
+        }
+        let stride = N * self.columns;
+        assert!(self.codes.len().is_multiple_of(stride));
         crate::runtime::record_generic_rayon();
-        let output: Vec<_> = self
+        let output = self
             .codes
-            .par_chunks_exact(self.columns)
-            .with_min_len((32 * 1024 / self.columns).max(1))
+            .par_chunks_exact(stride)
+            .with_min_len((32 * 1024 / stride).max(1))
             .enumerate()
-            .map(|(i, row)| {
-                let start = (i / BLOCK) * self.scale_columns;
+            .map(|(i, tile)| {
+                let start = (i * N / BLOCK) * self.scale_columns;
                 let scales = &self.scales[start..start + self.scale_columns];
-                compute(row, scales)
+                let rows = std::array::from_fn(|j| &tile[j * self.columns..(j + 1) * self.columns]);
+                compute(rows, scales)
             })
-            .collect();
+            .collect::<Vec<_>>()
+            .into_flattened();
         if !output.iter().all(|x| x.is_finite()) {
             return Err(Error::Malformed("nonfinite FP8 projection".into()));
         }
@@ -229,26 +243,71 @@ fn dynamic_avx2<const N: usize>(row: &[u8], scales: &[[u8; 4]], groups: &[Activa
         let mut sums = [_mm256_setzero_ps(); N];
         for i in (0..BLOCK).step_by(16) {
             for j in 0..N {
-                // SAFETY: one complete 16-byte group and two groups of eight F32s.
-                let (bytes, lo, hi) = unsafe {
-                    (
-                        _mm_loadu_si128(codes[j].as_ptr().add(i).cast()),
-                        _mm256_loadu_ps(input[j].values.as_ptr().add(i)),
-                        _mm256_loadu_ps(input[j].values.as_ptr().add(i + 8)),
-                    )
+                let [a, b] = widen16(&codes[j].as_chunks::<16>().0[i / 16]);
+                // SAFETY: two complete vectors in a 128-element group.
+                let (lo, hi) = unsafe {
+                    let x = input[j].values.as_ptr().add(i);
+                    (_mm256_loadu_ps(x), _mm256_loadu_ps(x.add(8)))
                 };
-                // Clear the extra sign bit after widening. F16 bias scales
-                // each finite E4M3 value (including subnormals) by 2^-8.
-                let wide = _mm256_slli_epi16::<7>(_mm256_cvtepi8_epi16(bytes));
-                let half = _mm256_and_si256(wide, _mm256_set1_epi16(!0x4000));
-                let a = _mm256_cvtph_ps(_mm256_castsi256_si128(half));
-                let b = _mm256_cvtph_ps(_mm256_extracti128_si256::<1>(half));
                 sums[j] = _mm256_add_ps(sums[j], _mm256_mul_ps(lo, a));
                 sums[j] = _mm256_add_ps(sums[j], _mm256_mul_ps(hi, b));
             }
         }
         sums.map(|sum| crate::avx2::sum8(sum) * 256.0)
     })
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,f16c")]
+#[inline]
+fn widen16(codes: &[u8; 16]) -> [std::arch::x86_64::__m256; 2] {
+    use std::arch::x86_64::*;
+    // SAFETY: one complete unaligned vector.
+    let bytes = unsafe { _mm_loadu_si128(codes.as_ptr().cast()) };
+    // Clear the extra sign bit after widening. The binary16 bias
+    // scales finite E4M3 values (including subnormals) by 2^-8.
+    let wide = _mm256_slli_epi16::<7>(_mm256_cvtepi8_epi16(bytes));
+    let half = _mm256_and_si256(wide, _mm256_set1_epi16(!0x4000));
+    [
+        _mm256_cvtph_ps(_mm256_castsi256_si128(half)),
+        _mm256_cvtph_ps(_mm256_extracti128_si256::<1>(half)),
+    ]
+}
+
+// Share activation loads across rows as in GGML vec.h's
+// ggml_vec_dot_f16_unroll (MIT notice in quantization.rs).
+#[cfg(target_arch = "x86_64")]
+#[cfg_attr(not(test), allow(dead_code))] // Retained tile; contiguous blocks won on Zen 3.
+#[target_feature(enable = "avx2,f16c,fma")]
+fn dynamic_rows_avx2(rows: [&[u8]; 4], scales: &[[u8; 4]], groups: &[Activation]) -> [f32; 4] {
+    use std::arch::x86_64::*;
+    let mut output = [0.0; 4];
+    for (k, (x, &scale)) in groups.iter().zip(scales).enumerate() {
+        // Retain the fixed extent through the inner loop.
+        let block = |j: usize| &rows[j].as_chunks::<BLOCK>().0[k];
+        let codes = [block(0), block(1), block(2), block(3)];
+        let mut sums = [_mm256_setzero_ps(); 4];
+        for (i, values) in x.values.as_chunks::<16>().0.iter().enumerate() {
+            // SAFETY: two complete vectors in this chunk.
+            let (lo, hi) = unsafe {
+                (
+                    _mm256_loadu_ps(values.as_ptr()),
+                    _mm256_loadu_ps(values.as_ptr().add(8)),
+                )
+            };
+            for j in 0..4 {
+                let [a, b] = widen16(&codes[j].as_chunks::<16>().0[i]);
+                // Two E4M3 significands need at most eight product bits.
+                // The product is exact; only the addition rounds. Keep scales separate.
+                sums[j] = _mm256_fmadd_ps(lo, a, sums[j]);
+                sums[j] = _mm256_fmadd_ps(hi, b, sums[j]);
+            }
+        }
+        for j in 0..4 {
+            output[j] += crate::avx2::sum8(sums[j]) * 256.0 * x.scale * f32::from_le_bytes(scale);
+        }
+    }
+    output
 }
 
 #[cfg(test)]
@@ -274,9 +333,9 @@ mod dynamic_tests {
 
     #[test]
     fn dynamic_rows_preserve_block_order_and_scales() {
-        for count in [2, 4] {
+        for (count, rows) in [(2, 129), (4, 129), (4, 132)] {
             let width = count * BLOCK;
-            let codes: Vec<_> = (0..129 * width)
+            let codes: Vec<_> = (0..rows * width)
                 .map(|i| ((i * 29 + i / BLOCK) % 256) as u8)
                 .map(|x| if x & 127 == 127 { 0 } else { x })
                 .collect();
@@ -297,6 +356,23 @@ mod dynamic_tests {
                 .map(Activation::new)
                 .collect();
             let output = matrix.project_dynamic(&input).unwrap();
+            #[cfg(target_arch = "x86_64")]
+            if rows.is_multiple_of(4)
+                && is_x86_feature_detected!("avx2")
+                && is_x86_feature_detected!("f16c")
+                && is_x86_feature_detected!("fma")
+            {
+                // SAFETY: all three features checked, complete four-row tiles.
+                let tiled = matrix
+                    .tiles(|rows, scales| unsafe { dynamic_rows_avx2(rows, scales, &groups) })
+                    .unwrap();
+                assert!(
+                    tiled
+                        .iter()
+                        .zip(&output)
+                        .all(|(a, b)| a.to_bits() == b.to_bits())
+                );
+            }
             for (i, row) in codes.chunks_exact(width).enumerate() {
                 let expected = dynamic_dot(row, &scales[i / BLOCK * count..], &groups, block_dot);
                 assert_eq!(output[i].to_bits(), expected.to_bits());
@@ -305,7 +381,7 @@ mod dynamic_tests {
             assert!(matrix.project_dynamic(&vec![f32::INFINITY; width]).is_err());
             assert_eq!(
                 matrix.project_dynamic(&vec![0.; width]).unwrap(),
-                vec![0.; 129]
+                vec![0.; rows]
             );
         }
     }

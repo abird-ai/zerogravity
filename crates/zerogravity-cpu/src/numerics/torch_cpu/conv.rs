@@ -9,6 +9,7 @@ pub mod rows;
 use crate::accelerator::SourceIdentity;
 use crate::{Error, Result};
 use zerogravity_core::encoding::StoredTensorEncoding;
+use zerogravity_core::numerics::ActivationPrecision;
 use zerogravity_core::source::SourceTensorRef;
 
 const TAPS: usize = 4;
@@ -66,11 +67,9 @@ fn validate(input: &CausalConv4Inputs<'_>) -> Result<usize> {
         ));
     }
     input.weight.validate()?;
-    if input
-        .activation
-        .iter()
-        .chain(input.history)
-        .any(|v| !v.is_finite() || v.to_bits() & 0xffff != 0)
+    let precision = ActivationPrecision::Bf16WidenedF32;
+    if precision.validate_values(input.activation).is_err()
+        || precision.validate_values(input.history).is_err()
         || input.weight.packed_bytes.chunks_exact(2).any(|word| {
             let word = u16::from_le_bytes([word[0], word[1]]);
             word & 0x7f80 == 0x7f80
@@ -107,6 +106,22 @@ fn round_bf16(value: f32) -> Result<f32> {
 /// SiLU, source-cache transport and StateRoot publication remain caller-owned.
 pub fn causal_step_bf16_4(input: CausalConv4Inputs<'_>) -> Result<CausalConv4Completed> {
     let channels = validate(&input)?;
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("fma") {
+        // SAFETY: FMA checked above; identical mul_add and signed-zero semantics.
+        return unsafe { window_fma(input, channels) };
+    }
+    window(input, channels)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "fma")]
+fn window_fma(input: CausalConv4Inputs<'_>, channels: usize) -> Result<CausalConv4Completed> {
+    window(input, channels)
+}
+
+#[inline(always)]
+fn window(input: CausalConv4Inputs<'_>, channels: usize) -> Result<CausalConv4Completed> {
     let mut next_history = Vec::with_capacity(channels * HISTORY);
     let mut raw_fp32 = Vec::with_capacity(channels);
     let mut raw_bf16 = Vec::with_capacity(channels);

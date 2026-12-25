@@ -2072,6 +2072,44 @@ All 13 isolated workspace phases passed. CPU, GPU feature checks,
 native protocol and native UI needed warm retries. Restarted at
 SDK after an interruption. No physical GPU execution.
 
+## FP8 row reuse and four-tap convolution — 25 Dec
+
+Same 2 GiB SDK, release settings, 99 Hz user cycles and four
+workers for 1,984 + 64. All runs matched the [previous
+stream](#ordered-register-reductions--25-dec). Single observations
+under variable load, not a speedup estimate.
+
+- **Not selected:** reuse an activation across four output rows
+  as in GGML `ggml_vec_dot_f16_unroll`. Each E4M3 product is exact
+  in F32; only the lane addition rounds. Keep both scales separate.
+  The first version took 100.27 s; preserving array extents removed
+  per-block callbacks and brought it to 88.04 s (~791 billion cycles),
+  still behind contiguous groups (82.09 s, ~710 billion). Keep the
+  tested tile dormant. vLLM’s unpacked CPU fallback refuses per-group
+  scales; no AMX-FP8 on L5.
+- **Not selected:** padding the 516-byte activation pack to 544
+  bytes for aligned loads. With the Conv4 changes below this took
+  97.46 s. Both row trials and this padded trial (eight physical
+  cores for the latter) loaded 4,032 + 64 but hit 165 s. No
+  delivery or cleanup claim for interrupted runs.
+- **Selected:** original compact pack and contiguous groups. GDN and
+  convolution share BF16 validation. Dispatch the same four independent
+  `mul_add` partials to hardware FMA where present. GGML SSM and vLLM
+  causal convolution use a different accumulation; preserve the Torch
+  signed-zero and underflow cases. Hardware Conv4 accounted for 0.42%
+  of sampled user cycles. The full 2K run took 87.59 s (~740
+  billion cycles, 66% W8A8), slower than the previous 82.09 s.
+  The independent 1,005 + 12 control took 39.90 s vs 38.57 s.
+  No full 4K result for the selected build.
+
+Managed FP8 state passed. At 8,128 IDs the pressure case advanced
+23 → 47 commits; cancellation, peer results and retry passed. Both
+HTTP 503 paths, survivor and retries passed (239 commits). Completed
+SDK runs released to 15,995,671 reserved bytes.
+
+All 13 isolated workspace phases passed. GPU feature checks and CPU
+each passed on one warm retry after 165 s. No physical GPU execution.
+
 ## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;

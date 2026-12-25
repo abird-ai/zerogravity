@@ -7,8 +7,11 @@ pub mod rows;
 use super::{conv, norm, recurrent, reduction, transcendentals};
 use crate::{Error, Result};
 use zerogravity_core::{
-    accelerator::SourceIdentity, accelerator::program::TorchCpuGdnPhase,
-    encoding::StoredTensorEncoding, numerics::all_finite_f32, source::SourceTensorRef,
+    accelerator::SourceIdentity,
+    accelerator::program::TorchCpuGdnPhase,
+    encoding::StoredTensorEncoding,
+    numerics::{ActivationPrecision, all_finite_f32},
+    source::SourceTensorRef,
 };
 
 pub struct GdnParameters<'a> {
@@ -165,9 +168,9 @@ pub fn step_observed_with_exp_profile(
         input.beta,
         input.history,
     ] {
-        if values
-            .iter()
-            .any(|v| !v.is_finite() || v.to_bits() & 0xffff != 0)
+        if ActivationPrecision::Bf16WidenedF32
+            .validate_values(values)
+            .is_err()
         {
             return Err(Error::Malformed("diagnostic GDN exact BF16 inputs".into()));
         }

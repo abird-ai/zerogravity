@@ -1342,10 +1342,13 @@ unchanged model/GPU qualification.
 > [Ordered register reductions](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-register-reductions--25-dec):
 > 1,005 + 12 in 38.57 s and 1,984 + 64 in 82.09 s. At 2 GiB,
 > 4,032 + 64 still hit 165 s (40.3 ms per commit including startup).
-> W8A8 took ~65% of sampled user cycles at 2K. Target the ordered
-> products and growing KV traffic, not more worker-count trials.
-> Keep the original scale and block order, per-token publication,
-> fairness and cancellation. Compare the existing real 1K/2K controls.
+> [Four-row reuse and padding](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#fp8-row-reuse-and-four-tap-convolution--25-dec)
+> did not improve delivery. Keep contiguous groups; the latest exact
+> 2K run took 87.59 s, 66% of sampled user cycles in W8A8.
+> Target growing KV traffic or shared work across prompt tokens,
+> not more worker or layout sweeps. Preserve ordered scales and sums,
+> per-token publication, fairness and cancellation. Compare the
+> existing real 1K/2K controls.
 > A capacity test or segmented numerical replay is not SDK delivery.
 > Keep ordinary FP8 `run` and `serve` closed. Give the workspace gate
 > exclusive use of debug build outputs.
