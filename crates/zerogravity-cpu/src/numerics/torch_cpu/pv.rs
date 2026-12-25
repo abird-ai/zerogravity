@@ -103,6 +103,47 @@ fn panel_avx2<'a, const H: usize>(
     accumulate(source, probabilities, geometry, values)
 }
 
+// A small token panel keeps two vectors per query in registers across
+// four visits to a stream. Each V pair feeds all queries; never contract
+// multiplication with addition or combine different token streams.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn accumulate_tile<const N: usize, const H: usize>(
+    partial: &mut [[[f32; N]; 4]; H],
+    probabilities: [&[f32]; H],
+    start: usize,
+    rows: [&[f32; N]; 16],
+) {
+    use std::arch::x86_64::*;
+    assert!(N.is_multiple_of(16));
+    for lane in 0..4 {
+        for offset in (0..N).step_by(16) {
+            // SAFETY: the panel width is a multiple of two vectors.
+            let load = |v: &[f32; N]| unsafe {
+                let p = v.as_ptr().add(offset);
+                [_mm256_loadu_ps(p), _mm256_loadu_ps(p.add(8))]
+            };
+            let mut sums = partial.each_ref().map(|head| load(&head[lane]));
+            for i in (lane..16).step_by(4) {
+                let [lo, hi] = load(rows[i]);
+                for (sum, p) in sums.iter_mut().zip(probabilities) {
+                    let weight = _mm256_set1_ps(p[start + i]);
+                    sum[0] = _mm256_add_ps(sum[0], _mm256_mul_ps(lo, weight));
+                    sum[1] = _mm256_add_ps(sum[1], _mm256_mul_ps(hi, weight));
+                }
+            }
+            for (head, [lo, hi]) in partial.iter_mut().zip(sums) {
+                // SAFETY: the same full 16-column panel loaded above.
+                unsafe {
+                    let p = head[lane].as_mut_ptr().add(offset);
+                    _mm256_storeu_ps(p, lo);
+                    _mm256_storeu_ps(p.add(8), hi);
+                }
+            }
+        }
+    }
+}
+
 /// Keep the original four FP32 partials *per column*, never across columns.
 #[inline(always)]
 fn accumulate<'a, const N: usize, const H: usize>(
@@ -143,11 +184,27 @@ fn accumulate<'a, const N: usize, const H: usize>(
             *sum += v * p;
         }
     };
-    for (i, _) in probabilities[0][..common].iter().enumerate() {
-        let row = values(i)?;
-        for h in 0..H {
-            add(&mut partial[h][i % 4], row, probabilities[h][i]);
+    let mut start = 0;
+    #[cfg(target_arch = "x86_64")]
+    if H == 4 && N == PANEL && is_x86_feature_detected!("avx2") {
+        while start + 16 <= common {
+            let mut rows = [values(start)?; 16];
+            for (i, row) in rows.iter_mut().enumerate().skip(1) {
+                *row = values(start + i)?;
+            }
+            // SAFETY: AVX2 detected; all streams cover this complete tile.
+            unsafe {
+                accumulate_tile(&mut partial, probabilities, start, rows);
+            }
+            start += 16;
         }
+    }
+    while start < common {
+        let row = values(start)?;
+        for h in 0..H {
+            add(&mut partial[h][start % 4], row, probabilities[h][start]);
+        }
+        start += 1;
     }
     for h in 0..H {
         // Missing masked terms still affect the ATen tail boundary.

@@ -2332,6 +2332,40 @@ slot only; still one root per turn.
 All 13 isolated workspace phases passed. CPU needed one warm retry
 after 165 s; no GPU execution.
 
+## Register-tiled PV and native softmax — 25 Dec
+
+Same [private SDK setup](#shared-prompt-attention--25-dec).
+Four cached queries share a 16-token V panel. Like vLLM CPU vector
+GEMM, keep two vectors per query in registers, but retain four
+separate ordered streams, unfused products and each contraction tail.
+
+- Tried GGML-style activation reuse across two output rows and four
+  prompts. 2K/4K **52.28/102.99 s**. Keeping the fixed block extent
+  removed a per-block array conversion (**48.32/97.08 s**), but
+  the projection still took ~163/332 billion sampled user cycles
+  vs ~151/305 billion with one output. Keep the paired kernel tested
+  but dormant. PV fell from ~47 to ~29 billion at 4K in both trials.
+- The softmax loop called rounding and eight FMA helpers per ordinary
+  lane. Select AVX2/FMA for the existing SLEEF expression; neither
+  GGML's softmax sum nor vLLM's fast exponential guarantees this contract.
+  Release assembly showed one rounding instruction and eight FMAs.
+  The existing golden matched 11,280 words and three refusals.
+- Selected: 1,005 + 12 **24.23 s**, 1,984 + 64 **47.28 s** and
+  4,032 + 64 **93.75 s** (~336/691 billion cycles at 2K/4K).
+  Independent 1K control passed. Both trials and the selection matched
+  previous 2K/4K IDs, text, length stops and 2,047/4,095 commits.
+  Variable host load; not a matched speedup estimate.
+- Managed FP8 state and indexed BF16 0.8B/2B replays with trained
+  K=1 passed. Pressure 23 → 47, exact peers/retry, mixed cancellation
+  at 124 long IDs and both HTTP 503/recovery controls passed. Completed
+  SDK cases released to 15,995,671 host bytes.
+- 8,128 + 64 loaded at 1,383,582,334 reserved bytes and hit 165 s.
+  No terminal or release claim. W8A8 was 47% of sampled user cycles
+  overall and 39% in the last ~45 s; late BF16 dots and PV each 14%.
+
+All 13 isolated workspace phases passed. CPU needed one warm retry
+at the 165 s cap. No GPU execution.
+
 ## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;

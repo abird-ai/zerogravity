@@ -135,20 +135,9 @@ impl<'a> BlockScaledE4M3<'a> {
                 &groups[i * self.scale_columns..(i + 1) * self.scale_columns]
             });
             out.resize(count, 0.);
-            let (a, tail) = out.split_at_mut(width);
-            let (b, tail) = tail.split_at_mut(width);
-            let (c, d) = tail.split_at_mut(width);
-            crate::runtime::record_generic_rayon();
-            (a, b, c, d, self.codes.par_chunks_exact(self.columns))
-                .into_par_iter()
-                .with_min_len((32 * 1024 / self.columns).max(1))
-                .enumerate()
-                .for_each(|(i, (a, b, c, d, row))| {
-                    let start = i / BLOCK * self.scale_columns;
-                    let scales = &self.scales[start..start + self.scale_columns];
-                    // SAFETY: all three features checked before entering the pool.
-                    [*a, *b, *c, *d] = unsafe { dynamic_inputs_avx2(row, scales, groups) };
-                });
+            // Four inputs per weight; pairing outputs cost more cycles on Zen 3.
+            // SAFETY: all three features checked before entering the pool.
+            unsafe { self.input_tiles::<1>(groups, &mut out) };
             if !out.iter().all(|x| x.is_finite()) {
                 return Err(Error::Malformed("nonfinite FP8 projection".into()));
             }
@@ -158,6 +147,32 @@ impl<'a> BlockScaledE4M3<'a> {
             out.extend(self.project_dynamic(row)?);
         }
         Ok(out)
+    }
+
+    // Adjacent rows share one inverse-scale grid row. Reuse the input
+    // vectors across both, as in GGML's unrolled dot (see quantization.rs).
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,f16c,fma")]
+    fn input_tiles<const N: usize>(&self, groups: [&[Activation]; 4], out: &mut [f32]) {
+        const { assert!(BLOCK.is_multiple_of(N)) };
+        let stride = self.columns * N;
+        assert!(self.codes.len().is_multiple_of(stride));
+        let width = self.codes.len() / stride;
+        let (out, tail) = out.as_chunks_mut::<N>();
+        assert!(tail.is_empty());
+        let (a, rest) = out.split_at_mut(width);
+        let (b, rest) = rest.split_at_mut(width);
+        let (c, d) = rest.split_at_mut(width);
+        crate::runtime::record_generic_rayon();
+        (a, b, c, d, self.codes.par_chunks_exact(stride))
+            .into_par_iter()
+            .with_min_len((32 * 1024 / stride).max(1))
+            .enumerate()
+            .for_each(|(i, (a, b, c, d, tile))| {
+                let start = i * N / BLOCK * self.scale_columns;
+                let scales = &self.scales[start..start + self.scale_columns];
+                [*a, *b, *c, *d] = dynamic_inputs_avx2(tile.as_chunks::<BLOCK>().0, scales, groups);
+            });
     }
 
     fn validate_input(&self, input: &[f32]) -> Result<()> {
@@ -363,26 +378,37 @@ fn widen16(codes: &[u8; 16]) -> [std::arch::x86_64::__m256; 2] {
 // E4M3 products are exact in F32; both scale multiplies stay separate.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,f16c,fma")]
-fn dynamic_inputs_avx2(row: &[u8], scales: &[[u8; 4]], inputs: [&[Activation]; 4]) -> [f32; 4] {
+fn dynamic_inputs_avx2<const N: usize>(
+    blocks: &[[u8; BLOCK]],
+    scales: &[[u8; 4]],
+    inputs: [&[Activation]; 4],
+) -> [[f32; N]; 4] {
     use std::arch::x86_64::*;
-    let mut output = [0.; 4];
-    for (k, (codes, &scale)) in row.as_chunks::<BLOCK>().0.iter().zip(scales).enumerate() {
+    let mut output = [[0.; N]; 4];
+    for (k, &scale) in scales.iter().enumerate() {
         let groups = inputs.map(|x| &x[k]);
-        let mut sums = [_mm256_setzero_ps(); 4];
-        for (i, bytes) in codes.as_chunks::<16>().0.iter().enumerate() {
-            let [a, b] = widen16(bytes);
+        // Preserve the complete block extent through widening.
+        let codes = std::array::from_fn::<_, N, _>(|j| &blocks[j * scales.len() + k]);
+        let mut sums = [[_mm256_setzero_ps(); N]; 4];
+        for i in 0..BLOCK / 16 {
+            let weights = codes.map(|row| widen16(&row.as_chunks::<16>().0[i]));
             for j in 0..4 {
                 // SAFETY: two complete vectors in this 128-value group.
-                unsafe {
+                let (lo, hi) = unsafe {
                     let ptr = groups[j].values.as_ptr().add(i * 16);
-                    sums[j] = _mm256_fmadd_ps(a, _mm256_loadu_ps(ptr), sums[j]);
-                    sums[j] = _mm256_fmadd_ps(b, _mm256_loadu_ps(ptr.add(8)), sums[j]);
+                    (_mm256_loadu_ps(ptr), _mm256_loadu_ps(ptr.add(8)))
+                };
+                for (sum, [a, b]) in sums[j].iter_mut().zip(weights) {
+                    *sum = _mm256_fmadd_ps(a, lo, *sum);
+                    *sum = _mm256_fmadd_ps(b, hi, *sum);
                 }
             }
         }
         for j in 0..4 {
-            output[j] +=
-                crate::avx2::sum8(sums[j]) * 256.0 * groups[j].scale * f32::from_le_bytes(scale);
+            for (dst, sum) in output[j].iter_mut().zip(sums[j]) {
+                *dst +=
+                    crate::avx2::sum8(sum) * 256.0 * groups[j].scale * f32::from_le_bytes(scale);
+            }
         }
     }
     output
@@ -493,6 +519,16 @@ mod dynamic_tests {
                 && is_x86_feature_detected!("fma")
             {
                 // SAFETY: all three features checked, complete groups and tiles.
+                let packs = unsafe { Activation::groups_avx2(batch.as_chunks::<BLOCK>().0) };
+                let inputs = std::array::from_fn(|i| &packs[i * count..(i + 1) * count]);
+                let mut paired = vec![0.; tiled.len()];
+                unsafe { matrix.input_tiles::<2>(inputs, &mut paired) };
+                assert!(
+                    paired
+                        .iter()
+                        .zip(&tiled)
+                        .all(|(a, b)| a.to_bits() == b.to_bits())
+                );
                 let fused = matrix
                     .rows(|row, scales| unsafe { dynamic_fma(row, scales, &groups) })
                     .unwrap();

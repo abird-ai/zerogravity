@@ -103,6 +103,24 @@ pub(crate) fn softmax_row_into(
 }
 
 fn compute(input: &[f32], width: usize, output: &mut [f32]) -> Result<()> {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+        // SAFETY: both features checked before the row loop.
+        return unsafe { compute_avx2(input, width, output) };
+    }
+    compute_rows(input, width, output)
+}
+
+// Keep SLEEF's explicit mul_add and ties-even rounding in hardware.
+// Do not substitute a fast exponential or change the Vec8 sum.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn compute_avx2(input: &[f32], width: usize, output: &mut [f32]) -> Result<()> {
+    compute_rows(input, width, output)
+}
+
+#[inline(always)]
+fn compute_rows(input: &[f32], width: usize, output: &mut [f32]) -> Result<()> {
     assert_eq!(input.len(), output.len());
     for (row, exponentials) in input
         .chunks_exact(width)

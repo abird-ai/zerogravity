@@ -214,6 +214,9 @@ recurrence and device holds remain in force.
   Share KV reads from the first complete prompt window, with distinct
   softmax lengths and PV tails. Exact 1,005 + 12 in 26.33 s,
   1,984 + 64 in 51.12 s and 4,032 + 64 in 99.30 s at 2 GiB.
+- [x] [Register-tiled PV and native softmax](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#register-tiled-pv-and-native-softmax--25-dec).
+  Exact 1K/2K/4K in 24.23/47.28/93.75 s at 2 GiB. Keep the
+  tested two-output W8A8 kernel dormant; one output cost less.
 - [ ] **Private FP8 8K delivery.** 8,128 + 64 loaded at 2 GiB but
   timed out at 165 s. Pressure, cancellation and segmented numerical
   replay do not establish delivery. Preserve per-token publication.
