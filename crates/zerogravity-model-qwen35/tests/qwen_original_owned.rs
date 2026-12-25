@@ -657,6 +657,27 @@ fn dynamic_fp8_single_file_proposes_and_commits_all_text_domains() {
         }
         assert_eq!(reserved(), before);
 
+        // Cross a KV growth boundary while the earlier prefix is pinned,
+        // then rewind and compare every domain with full-copy readouts.
+        {
+            let mut task = bridge.coordinator_for_model(1).unwrap();
+            bridge.prefill_dynamic_fp8(&mut task, &[760; 318]).unwrap();
+            let saved = task.snapshot();
+            let suffix = [6511, 314, 9338, 369];
+            bridge.prefill_dynamic_fp8(&mut task, &suffix).unwrap();
+            let appended = task.root().clone();
+            task.restore(&saved).unwrap();
+            for id in suffix {
+                bridge
+                    .prepare_diagnostic_token_bf16(&task, id)
+                    .unwrap()
+                    .publish(&mut task)
+                    .unwrap();
+            }
+            assert_eq!(task.root().domains, appended.domains);
+        }
+        assert_eq!(reserved(), before);
+
         if let Some(path) = std::env::var_os("ZG_QWEN_FP8_STANDARD_IDS") {
             let ids: Vec<u32> = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
             let eos = serde_json::from_slice::<Value>(&cfg).unwrap()["text_config"]["eos_token_id"]

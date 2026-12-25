@@ -2196,6 +2196,60 @@ GPU feature checks, CPU and CPU product. SDK/cache/references,
 native protocol and CPU each passed on a warm retry after 165 s.
 No GPU execution.
 
+## Immutable host KV append — 25 Dec
+
+Private Surogate 0.8B Base SDK on L5, four Rayon workers, 2 GiB,
+165 s per process. Same [release sampling](#independent-projection-blocks--25-dec)
+and raw inputs. No public route change.
+
+- Like llama.cpp `ggml_set_rows`, write just the new rows; unlike
+  a mutable cache or vLLM block table, expose each root as complete
+  immutable contiguous bytes. Only the coordinator can extend an
+  allocation. A stale tail, capacity change or rewind behind the
+  writer forks a fresh prefix. The last slice keeps its lease.
+- From 256 committed positions, state-only FP8 drafts reserve the
+  whole KV allocation rounded to 64 positions plus the staged suffix,
+  alongside existing roots and scratch. Charged even when sharing;
+  no credit for reuse. Each prefix owns its current charge, not the
+  preceding root's state lease. Readouts still stage full copies.
+- Append with full validation: 1,984 + 64 in 73.26 s, **4,032 + 64
+  in 156.51 s**. Reusing successful validation only for a live
+  allocation's immutable words, separately for F32 and widened BF16:
+  69.47 s and **141.87 s**. Variable host load; not a speedup estimate.
+  Indexed BF16 0.8B and 2B replays including trained K=1 passed.
+
+Final owner: a temporary cursor upgrade retains both allocation and
+lease, even if the last external slice drops concurrently. 202 core,
+160 CPU and 235 model tests passed. Cancellation, retry, divergent
+restore, retained slices, foreign NaN rejection and precision separation
+checked. Managed FP8: pin at 318, append through 322 across the 320
+boundary, restore and replay four full-copy readouts. All 42 domains
+matched byte for byte; the reservation returned to baseline.
+
+- **1,984 + 64 in 68.40 s**, ~632 billion sampled user cycles;
+  **4,032 + 64 in 160.84 s**, ~1,519 billion. The final 4K run had
+  only 4.16 s margin. First 40 s → last 40.84 s: W8A8 71 → 53%,
+  BF16 dots 2 → 16%, PV 1 → 7%, checked copy 3 → 3%.
+- All three 4K runs agreed on all 64 IDs, text, length stop and 4,095
+  committed positions. Repeatability, not a new independent oracle.
+  2K matched prior output and 2,047 commits. Independent 1,005 + 12
+  took 41.82 s (previously 41.94 s).
+- With pressure, 8,128-ID prefill advanced 23 → 47, cancelled at 47;
+  peers and retry exact. Mixed cancellation at 124 long IDs preserved
+  the short request (257 commits). HTTP 503 `resource_exhausted` and
+  `host_budget`, survivor, retries, 7,680 cap SSE/JSON and 512 observed
+  matched (239 commits). Completed SDK cases released to 15,995,671
+  reserved host bytes.
+- **Full 8,128 + 64 attempt:** loaded at 1,383,582,310 reserved host
+  bytes. Interrupted at 165 s (124); no terminal response or release
+  claim. In the final ~45 s, W8A8 accounted for 53%, BF16 dots and
+  PV 24%, checked copy 2% of sampled user cycles.
+
+All 13 isolated workspace phases passed. After 165 s limits the
+source/GPU feature group needed two warm retries; CPU, SDK/cache/
+references, native protocol and native UI needed one each. No GPU
+execution.
+
 ## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;

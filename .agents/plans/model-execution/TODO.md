@@ -199,7 +199,15 @@ recurrence and device holds remain in force.
   replayed 2K exactly in 75.57 s. Keep grouped W8A8 FMA dormant.
   [Paired GQA and streamed KV](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#paired-gqa-and-streamed-kv--25-dec)
   matched 2K in 74.07 and 73.38 s; the 1K control was slower.
-  Full 4K still hit 165 s. Do not attempt full 8K before 4K passes.
+  Full 4K still hit 165 s with whole-prefix staging.
+- [x] [Private FP8 4K delivery](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#immutable-host-kv-append--25-dec).
+  Append immutable KV tails under full draft reservations. All 42
+  domains matched full-copy replay across growth and snapshot restore.
+  At 2 GiB, 4,032 + 64 in 160.84 s; all three append builds matched
+  all IDs, text, length stop and 4,095 commits.
+- [ ] **Private FP8 8K delivery.** 8,128 + 64 loaded at 2 GiB but
+  timed out at 165 s. Pressure, cancellation and segmented numerical
+  replay do not establish delivery. Preserve per-token publication.
 - [x] **Indexed BF16 CPU replay on 2B.** Reused the [original-source
   control](../../../crates/zerogravity-model-qwen35/tests/support/qwen_bf16.rs)
   with the approved 2B snapshot and a 6 GiB ledger. All eight greedy

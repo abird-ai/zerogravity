@@ -54,6 +54,13 @@ pub fn causal_bf16_slabs<Row: AsRef<[f32]> + Sync>(
 pub struct Bf16Prefix<'a>(&'a [f32]);
 
 impl<'a> Bf16Prefix<'a> {
+    /// Reuse validation only for the immutable prefix from the same allocation.
+    pub fn checked(prefix: zerogravity_core::state::HostPrefix<'a>) -> Result<Self> {
+        prefix
+            .validate(ActivationPrecision::Bf16WidenedF32)
+            .map(Self)
+    }
+
     pub fn stage(words: &'a [f32], dst: &mut Vec<u8>) -> Result<Self> {
         crate::numerics::append_validated_le(dst, words, ActivationPrecision::Bf16WidenedF32)?;
         Ok(Self(words))

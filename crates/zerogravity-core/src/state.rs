@@ -11,8 +11,10 @@ use crate::{Error, Result};
 use bytes::Bytes;
 use std::collections::{BTreeMap, btree_map::Entry};
 
+mod append;
 mod host;
 mod sequence;
+pub use append::HostPrefix;
 pub use host::TaskDraft;
 pub use sequence::HostTaskSequence;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,6 +37,7 @@ pub struct StateRoot {
 pub struct PreparedDomain {
     pub name: String,
     pub schema: u64,
+    /// Complete replacement, or only the suffix for a declared TaskDraft append.
     pub bytes: Vec<u8>,
     pub frontier: u64,
 }
@@ -59,6 +62,7 @@ pub struct TaskCoordinator {
     host: Option<HostAdmission>,
     /// Complete payload plus copies of committed root/frontier metadata.
     root: StateRoot,
+    append: append::Cursors,
     output_sequence: u64,
 }
 
@@ -104,6 +108,7 @@ impl TaskCoordinator {
                 frontier: binding.frontier(),
                 domains,
             },
+            append: append::Cursors::new(),
             output_sequence: 0,
         })
     }
@@ -249,6 +254,7 @@ impl TaskCoordinator {
         &self,
         attempt: &RootAttempt,
         mut memory: Option<host::DraftMemory>,
+        cursors: &mut append::Cursors,
         prepared: Vec<PreparedDomain>,
         payload: Option<Vec<u8>>,
     ) -> Result<(BTreeMap<String, DomainVersion>, Option<Bytes>)> {
@@ -279,12 +285,13 @@ impl TaskCoordinator {
             let Entry::Vacant(entry) = new_domains.entry(candidate.name) else {
                 return Err(Error::State("duplicate prepared state domain".into()));
             };
+            let bytes = match &mut memory {
+                Some(memory) => memory.domain(entry.key(), old, candidate.bytes, cursors)?,
+                None => candidate.bytes.into(),
+            };
             entry.insert(DomainVersion {
                 schema: candidate.schema,
-                bytes: match &mut memory {
-                    Some(memory) => memory.domain(candidate.bytes)?,
-                    None => candidate.bytes.into(),
-                },
+                bytes,
             });
         }
         let payload = match memory {
@@ -301,7 +308,10 @@ impl TaskCoordinator {
         payload: Option<Vec<u8>>,
         cancelled: Option<&AtomicBool>,
     ) -> Result<Option<CommittedOutput>> {
-        let (new_domains, payload) = self.prepare_contents(&attempt, memory, prepared, payload)?;
+        let mut cursors = std::mem::take(&mut self.append);
+        let contents = self.prepare_contents(&attempt, memory, &mut cursors, prepared, payload);
+        self.append = cursors;
+        let (new_domains, payload) = contents?;
         let sequence = if payload.is_some() {
             self.output_sequence
                 .checked_add(1)

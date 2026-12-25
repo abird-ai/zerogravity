@@ -99,8 +99,13 @@ impl TaskCoordinator {
             return Err(Error::State("invalid host sequence packet count".into()));
         }
         let packet_bytes = payload.len() / count.get();
-        let (domains, payload) =
-            self.prepare_contents(&attempt, memory, prepared, Some(payload))?;
+        let (domains, payload) = self.prepare_contents(
+            &attempt,
+            memory,
+            &mut append::Cursors::new(),
+            prepared,
+            Some(payload),
+        )?;
         sequence.latest = Some((
             attempt,
             StateRoot {

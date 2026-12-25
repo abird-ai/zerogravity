@@ -385,6 +385,48 @@ fn host_bound_publication_rejects_raw_foreign_and_undersized_drafts() {
             assert_eq!(arbiter.snapshot(&key).unwrap().reserved, 12);
         }
     }
+
+    let append = |c: &mut TaskCoordinator, suffix: [u8; 2], cancel: bool| {
+        let attempt = c.begin_advance(1).unwrap();
+        let mut domains = prepared(attempt.frontier());
+        domains[0].bytes = suffix.to_vec();
+        let (mut draft, _scratch) = c.admit_host_draft(&host, attempt, 10, 2, 0, 8).unwrap();
+        draft.append_kv("kv", 8).unwrap();
+        c.commit_source_bound_state(source, draft, domains, Some(&AtomicBool::new(cancel)))
+    };
+    append(&mut c, [3, 4], false).unwrap();
+    let saved = c.snapshot();
+    let prior = c.root().domains["kv"].bytes.clone();
+    append(&mut c, [5, 6], false).unwrap();
+    let later = c.root().domains["kv"].bytes.clone();
+    assert_eq!(prior.as_ptr(), later.as_ptr());
+    #[cfg(target_endian = "little")]
+    {
+        use crate::numerics::ActivationPrecision::{Bf16WidenedF32, F32};
+        // SAFETY: fully initialized bytes, any bit pattern is a valid f32.
+        let (_, words, _) = unsafe { prior.align_to::<f32>() };
+        if !words.is_empty() {
+            c.host_prefix("kv", words).validate(F32).unwrap();
+            assert!(c.host_prefix("kv", words).validate(Bf16WidenedF32).is_err());
+            assert!(c.host_prefix("kv", &[f32::NAN]).validate(F32).is_err());
+        }
+    }
+    assert!(append(&mut c, [7, 8], true).is_err());
+    assert_eq!(c.root().domains["kv"].bytes, later);
+    append(&mut c, [9, 10], false).unwrap();
+    assert_eq!(
+        c.root().domains["kv"].bytes.as_ref(),
+        &[1, 2, 3, 4, 5, 6, 9, 10]
+    );
+    c.restore(&saved).unwrap();
+    append(&mut c, [11, 12], false).unwrap();
+    assert_eq!(prior.as_ref(), &[1, 2, 3, 4]);
+    assert_eq!(later.as_ref(), &[1, 2, 3, 4, 5, 6]);
+    assert_eq!(c.root().domains["kv"].bytes.as_ref(), &[1, 2, 3, 4, 11, 12]);
+    drop((prior, saved, c));
+    assert_eq!(arbiter.snapshot(&key).unwrap().reserved, 8 + 12);
+    drop(later);
+    assert_eq!(arbiter.snapshot(&key).unwrap().reserved, 8);
 }
 
 #[test]

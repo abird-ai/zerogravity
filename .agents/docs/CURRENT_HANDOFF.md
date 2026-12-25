@@ -5,9 +5,8 @@ execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
 **Current priority: [private FP8 CPU context and concurrency](#dynamic-fp8-cpu).**
-The worker delivered 2,496 + 64 at 1.5 GiB. At 2 GiB, 4K hit
-the time limit and 8K prefill advanced under pressure. Both full
-deliveries remain open. No public route.
+The worker delivered 2,496 + 64 at 1.5 GiB and 4,032 + 64 at 2 GiB.
+At 2 GiB, 8,128 + 64 loaded but hit 165 s. No public route.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -1184,6 +1183,12 @@ At 1.5 GiB, 2,496 + 64 completed. At 2 GiB the 8,128-ID input
 advanced under two full K/V reservations; peers, cancellation, retry
 and release passed. Not full 8K generation.
 
+[Immutable KV append](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#immutable-host-kv-append--25-dec):
+at 2 GiB, 4,032 + 64 completed in 160.84 s. All IDs, text, length
+stop and 4,095 commits matched two earlier append builds. Pinned
+snapshot replay across growth matched all 42 full-copy domains.
+The full 8,128 + 64 request hit 165 s without a terminal result.
+
 [Ordered CPU prefill](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-cpu-prefill--24-dec):
 streamed cached GDN and simplified AVX2 widening cut the profiled
 1,005 + 12 run from 140.93 to 58.00 s. Two overlapping 996-ID
@@ -1338,21 +1343,15 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the
 > [live model checklist](../plans/model-execution/TODO.md#execution-foundations).
-> Next: work toward full 4K delivery on the [private FP8 CPU worker](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#anchored-split-and-longer-sdk-context--24-dec).
-> [Ordered register reductions](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-register-reductions--25-dec):
-> 1,005 + 12 in 38.57 s and 1,984 + 64 in 82.09 s. At 2 GiB,
-> 4,032 + 64 still hit 165 s (40.3 ms per commit including startup).
-> [Four-row reuse and padding](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#fp8-row-reuse-and-four-tap-convolution--25-dec)
-> did not improve delivery. Keep contiguous groups.
-> [Staged interleaved KV](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#staged-interleaved-kv--25-dec)
-> replayed 2K exactly in 75.57 s.
-> [Paired GQA and streamed KV](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#paired-gqa-and-streamed-kv--25-dec):
-> 2K exact in 74.07 and 73.38 s, but 1K took 41.94 s vs 36.07 s.
-> 4K still timed out. Late sampled user cycles: W8A8 47%, checked
-> copy 17%, BF16 dot and PV 16%. Target avoiding whole-prefix copies
-> or sharing work across prompt tokens. No more worker or layout
-> sweeps. Preserve ordered scales and sums, per-token
-> publication, fairness and cancellation. Compare real 1K/2K controls.
+> Next: target full 8K delivery on the [private FP8 CPU worker](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#immutable-host-kv-append--25-dec).
+> At 2 GiB the final build delivered 1,005 + 12 in 41.82 s,
+> 1,984 + 64 in 68.40 s and 4,032 + 64 in 160.84 s. For 8,191
+> commits the 165 s limit allows 20.1 ms each including startup.
+> In the interrupted 8K run's final 45 s, W8A8 took 53% of sampled
+> user cycles, BF16 dots and PV 24%, checked copy 2%. Prioritize
+> projection and attention work, not more worker or layout sweeps.
+> Preserve ordered scales and sums, per-token publication, fairness
+> and cancellation. Compare real 1K/2K and full 4K controls.
 > A capacity test or segmented numerical replay is not SDK delivery.
 > Keep ordinary FP8 `run` and `serve` closed. Give the workspace gate
 > exclusive use of debug build outputs.

@@ -13,6 +13,21 @@ impl TaskDraft {
     pub fn attempt(&self) -> &RootAttempt {
         &self.attempt
     }
+
+    /// The named domain stages only its suffix for this state-only commit.
+    /// Reserve the entire backing capacity plus the temporary suffix in KV.
+    pub fn append_kv(&mut self, name: &str, capacity: usize) -> Result<()> {
+        let memory = self
+            .memory
+            .as_mut()
+            .filter(|m| m.readout.is_none())
+            .ok_or_else(|| Error::State("KV append requires admitted state-only draft".into()))?;
+        if capacity == 0 || memory.appends.contains_key(name) {
+            return Err(Error::State("invalid or duplicate KV append".into()));
+        }
+        memory.appends.insert(name.to_owned(), capacity);
+        Ok(())
+    }
 }
 
 impl From<RootAttempt> for TaskDraft {
@@ -28,6 +43,8 @@ pub(super) struct DraftMemory {
     state: Arc<GlobalResourceLease>,
     readout: Option<Readout>,
     state_bytes: u64,
+    kv_bytes: u64,
+    appends: BTreeMap<String, usize>,
 }
 
 struct Readout {
@@ -48,7 +65,13 @@ impl<L> AsRef<[u8]> for Backing<L> {
 }
 
 impl DraftMemory {
-    pub(super) fn domain(&mut self, data: Vec<u8>) -> Result<Bytes> {
+    pub(super) fn domain(
+        &mut self,
+        name: &str,
+        old: &DomainVersion,
+        data: Vec<u8>,
+        cursors: &mut append::Cursors,
+    ) -> Result<Bytes> {
         if data.len() != data.capacity() {
             return Err(Error::State("admitted domain has spare capacity".into()));
         }
@@ -56,6 +79,25 @@ impl DraftMemory {
             .state_bytes
             .checked_sub(data.len() as u64)
             .ok_or_else(|| Error::State("domain exceeds admitted state".into()))?;
+        if let Some(capacity) = self.appends.remove(name) {
+            let extent = capacity
+                .checked_add(data.len())
+                .ok_or_else(|| Error::Limit("KV append extent".into()))?;
+            self.kv_bytes = self
+                .kv_bytes
+                .checked_sub(extent as u64)
+                .ok_or_else(|| Error::State("append exceeds admitted KV".into()))?;
+            self.state_bytes = self
+                .state_bytes
+                .checked_sub(capacity as u64)
+                .ok_or_else(|| Error::State("append exceeds admitted state".into()))?;
+            return cursors.entry(name.to_owned()).or_default().append(
+                &old.bytes,
+                &data,
+                capacity,
+                self.state.clone(),
+            );
+        }
         Ok(Bytes::from_owner(Backing {
             data,
             _lease: self.state.clone(),
@@ -63,7 +105,7 @@ impl DraftMemory {
     }
 
     pub(super) fn finish(self, data: Option<Vec<u8>>) -> Result<Option<Bytes>> {
-        if self.state_bytes != 0 {
+        if self.state_bytes != 0 || !self.appends.is_empty() {
             return Err(Error::State("incomplete admitted task state".into()));
         }
         match (self.readout, data) {
@@ -146,6 +188,8 @@ impl TaskCoordinator {
             state: Arc::new(state),
             readout,
             state_bytes,
+            kv_bytes: kv,
+            appends: BTreeMap::new(),
         };
         Ok((
             TaskDraft {
