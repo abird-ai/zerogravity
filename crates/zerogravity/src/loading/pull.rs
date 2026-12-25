@@ -527,8 +527,8 @@ fn refuse_payload_hold(selection: HubSelection<'_>) -> Result<()> {
 
 // Trusted-cache fixture constructs POSIX private directories.
 #[cfg(all(test, unix, feature = "model-qwen35"))]
-#[path = "qwen08_tests.rs"]
-mod qwen08_tests;
+#[path = "qwen_catalog_tests.rs"]
+mod qwen_catalog_tests;
 
 #[cfg(test)]
 mod tests {

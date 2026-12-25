@@ -1,4 +1,5 @@
-//! Source-only qualification, never a GPU/device request. The ignored gate needs
+//! Source-only qualification, never a GPU/device request. The 2B replay needs
+//! ZEROGRAVITY_QWEN2B_TRUSTED_CACHE and ~5 GiB scratch. The 0.8B replay needs
 //! ZG_QWEN08_TRUSTED_CACHE pointing at a read-only input cache containing legacy
 //! d7c7... and about 4 GiB temporary disk. Optionally retain the result for a
 //! physical test via ZG_QWEN08_QUALIFIED_CACHE (new path under a private parent).
@@ -7,7 +8,7 @@
 use super::*;
 use crate::{
     acquisition::http::{HttpRequest, HttpResponse},
-    cache::{CacheLimits, Manifest},
+    cache::{CacheLimits, DigestProvenance, Manifest},
     models::find_named_cached,
     pipeline::ModelInstance,
 };
@@ -31,7 +32,7 @@ impl Directory {
             .unwrap()
             .as_nanos();
         let path =
-            std::env::temp_dir().join(format!("zg-qwen08-catalog-{}-{stamp}", std::process::id()));
+            std::env::temp_dir().join(format!("zg-qwen-catalog-{}-{stamp}", std::process::id()));
         use std::os::unix::fs::DirBuilderExt;
         std::fs::DirBuilder::new()
             .mode(0o700)
@@ -104,10 +105,10 @@ fn qwen08_missing_source_and_preview_expect_modern_without_cache_effects() {
     runtime.shutdown().unwrap();
 }
 
-// Frozen original HF metadata plus held local payload bytes. There is no HTTP
-// client/fallback: an unrecognized URL or excluded member is a hard test failure.
+// No HTTP fallback: serve only the pinned index and approved cached files.
 struct OriginalHttp {
     files: PathBuf,
+    expected: Manifest,
     tree: Value,
     corrupt_config: bool,
     objects: Mutex<Vec<String>>,
@@ -116,6 +117,7 @@ impl OriginalHttp {
     fn new(files: PathBuf) -> Self {
         Self {
             files,
+            expected: Manifest::from_json(MODERN_MANIFEST, &CacheLimits::default()).unwrap(),
             tree: serde_json::from_slice(TREE).unwrap(),
             corrupt_config: false,
             objects: Mutex::new(Vec::new()),
@@ -124,30 +126,33 @@ impl OriginalHttp {
 }
 impl HttpTransport for OriginalHttp {
     fn get(&self, request: &HttpRequest, _: &AtomicBool) -> Result<HttpResponse> {
-        let api = format!("https://huggingface.co/api/models/{REPO}");
+        let source = self.expected.source();
+        let repo = source.repository();
+        let pin = source.revision();
+        let api = format!("https://huggingface.co/api/models/{repo}");
         let (body, length): (Box<dyn std::io::Read + Send>, u64) = if request.url
-            == format!("{api}/revision/{PIN}")
+            == format!("{api}/revision/{pin}")
         {
-            let bytes = serde_json::to_vec(&json!({"sha":PIN})).unwrap();
+            let bytes = serde_json::to_vec(&json!({"sha":pin})).unwrap();
             let length = bytes.len() as u64;
             (Box::new(Cursor::new(bytes)), length)
-        } else if request.url == format!("{api}/tree/{PIN}?recursive=true&expand=false&limit=1000")
+        } else if request.url == format!("{api}/tree/{pin}?recursive=true&expand=false&limit=1000")
         {
             let bytes = serde_json::to_vec(&self.tree).unwrap();
             let length = bytes.len() as u64;
             (Box::new(Cursor::new(bytes)), length)
         } else {
-            let prefix = format!("https://huggingface.co/{REPO}/resolve/{PIN}/");
+            let prefix = format!("https://huggingface.co/{repo}/resolve/{pin}/");
             let name = request
                 .url
                 .strip_prefix(&prefix)
                 .expect("only pinned original HF URLs");
-            let manifest = Manifest::from_json(MODERN_MANIFEST, &CacheLimits::default()).unwrap();
-            let entry = manifest
+            let entry = self
+                .expected
                 .entries()
                 .iter()
                 .find(|e| e.path() == name)
-                .expect("only approved 11 members");
+                .expect("only approved members");
             self.objects.lock().unwrap().push(name.into());
             if self.corrupt_config && name == "config.json" {
                 let mut bytes = std::fs::read(self.files.join(name))?;
@@ -163,6 +168,58 @@ impl HttpTransport for OriginalHttp {
             body,
         })
     }
+}
+
+#[test]
+#[ignore = "approved indexed Qwen 2B bytes; temporary cache, no network or GPU"]
+fn cached_qwen2b_catalog_acquisition_preserves_native_manifest() {
+    let target = "qwen3.5-2b";
+    let recipe = crate::models::QwenPullRecipe::for_target(target).unwrap();
+    let original = PathBuf::from(
+        std::env::var_os("ZEROGRAVITY_QWEN2B_TRUSTED_CACHE")
+            .expect("explicit read-only trusted input cache"),
+    )
+    .join("snapshots")
+    .join(recipe.snapshot());
+    let bytes = std::fs::read(original.join("manifest.json")).unwrap();
+    let expected = Manifest::from_json(&bytes, &CacheLimits::default()).unwrap();
+    assert_eq!(expected.digest().unwrap(), recipe.snapshot());
+
+    // Replay the recorded lengths and provider attestations, not a live Hub observation.
+    let tree = expected
+        .entries()
+        .iter()
+        .map(|file| {
+            let mut entry = json!({"type":"file", "path":file.path(), "size":file.bytes()});
+            if file.digest_provenance() == DigestProvenance::TrustedSha256 {
+                entry["lfs"] = json!({"size":file.bytes(), "oid":file.digest()});
+            }
+            entry
+        })
+        .collect();
+    let transport = Arc::new(OriginalHttp {
+        files: original.join("files"),
+        expected,
+        tree: Value::Array(tree),
+        corrupt_config: false,
+        objects: Mutex::new(Vec::new()),
+    });
+    let directory = Directory::new();
+    let root = directory.0.join("cache");
+    let runtime = Runtime::builder().build().unwrap();
+    let mut pull = PullRequest::catalog(target).unwrap();
+    pull.cache = Some(CacheOptions::new(Some(root.clone()), DISK));
+    pull.transport = Some(transport.clone());
+    let acquired = pull
+        .execute(&runtime, &Arc::new(AtomicBool::new(false)))
+        .unwrap();
+    assert_eq!(acquired.receipt().manifest(), &transport.expected);
+    let store = CacheStore::open_existing(CacheOptions::new(Some(root), DISK)).unwrap();
+    assert_eq!(
+        store.open_snapshot(recipe.snapshot()).unwrap().manifest(),
+        &transport.expected
+    );
+    runtime.shutdown().unwrap();
 }
 
 fn import_legacy(store: &CacheStore, original: &std::path::Path, manifest: &Manifest) {

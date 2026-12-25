@@ -410,6 +410,21 @@ Git history; current source and this TODO supersede their archived checklists.
   bytes replayed via the native HF resolver, original transfer and fresh cache;
   corruption refused. No HF weight download or production-cache mutation.
 
+### Exact Qwen catalog preflight — 25 Dec
+
+- [x] All approved recipes check the resolved roles and digest provenance
+  against the expected snapshot before cache creation or payload transfer.
+  A correct hash cannot turn a first-seen license into a provider attestation.
+  The publication check remains independent. 0.8B, 2B and 27B plan cases passed.
+- [x] [Offline catalog replay](../../../crates/zerogravity/src/loading/qwen_catalog_tests.rs):
+  Qwen3.5 2B, 12 original files (4,571,272,453 bytes). Replayed the pinned
+  listing from the approved manifest, resolved the real index and transferred
+  the cached files to a private empty cache. Publication and verified reopen
+  matched the original manifest. Both 0.8B identities and drift refusals passed.
+  No live Hub check, 27B transfer, download or execution change.
+- Filtered Nix source integrity, SDK acquisition Clippy and all 13
+  isolated workspace phases passed on the assembled changes.
+
 ## Uncommitted
 
 - [x] Provider-first native discovery: named HF/GitHub/local instances in

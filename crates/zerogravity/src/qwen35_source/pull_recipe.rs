@@ -147,30 +147,25 @@ impl QwenPullRecipe {
                 "resolved acquisition plan differs from approved catalog source".into(),
             ));
         }
-        if self.target == "qwen3.5-0.8b" {
-            // The expected identity already binds native roles and provenance.
-            // Preserve the resolver's actual facts, including missing/new LFS
-            // attestations; never manufacture or strip them to fit a digest.
-            let entries =
-                plan.files()
-                    .iter()
-                    .zip(&self.members)
-                    .map(|(file, member)| {
-                        Ok(ManifestEntry::new(
-                            &member.path,
-                            &member.sha256,
-                            member.bytes,
-                            file.role(),
-                        )?
-                        .with_digest_provenance(file.digest_provenance()))
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-            let prospective = Manifest::new(plan.source().clone(), entries, &plan.limits().cache)?;
-            if prospective.digest()? != self.snapshot {
-                return Err(Error::Malformed(
-                    "resolved native roles/provenance differ from approved catalog snapshot".into(),
-                ));
-            }
+        // The expected identity already binds native roles and provenance.
+        // Preserve the resolver's actual facts, including missing/new LFS
+        // attestations; never manufacture or strip them to fit a digest.
+        let entries = plan
+            .files()
+            .iter()
+            .zip(&self.members)
+            .map(|(file, member)| {
+                Ok(
+                    ManifestEntry::new(&member.path, &member.sha256, member.bytes, file.role())?
+                        .with_digest_provenance(file.digest_provenance()),
+                )
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let prospective = Manifest::new(plan.source().clone(), entries, &plan.limits().cache)?;
+        if prospective.digest()? != self.snapshot {
+            return Err(Error::Malformed(
+                "resolved native roles/provenance differ from approved catalog snapshot".into(),
+            ));
         }
         Ok(())
     }
@@ -203,7 +198,7 @@ mod tests {
             );
             let manifest = expected_manifest(target);
             assert_eq!(manifest.digest().unwrap(), recipe.snapshot());
-            let build = |wrong: bool| {
+            let build = |first_hash: Option<String>| {
                 ResolvedPullPlan::new(
                     manifest.source().clone(),
                     manifest
@@ -216,8 +211,8 @@ mod tests {
                                 "https://fixture.invalid/object",
                                 m.role(),
                                 m.bytes(),
-                                if wrong && i == 0 {
-                                    Some("0".repeat(64))
+                                if i == 0 {
+                                    first_hash.clone()
                                 } else {
                                     (m.digest_provenance() == DigestProvenance::TrustedSha256)
                                         .then(|| m.digest().to_owned())
@@ -231,8 +226,11 @@ mod tests {
                 )
                 .unwrap()
             };
-            recipe.validate_plan(&build(false)).unwrap();
-            assert!(recipe.validate_plan(&build(true)).is_err());
+            recipe.validate_plan(&build(None)).unwrap();
+            assert!(recipe.validate_plan(&build(Some("0".repeat(64)))).is_err());
+            // Accurate bytes do not turn a first-seen license into a provider attestation.
+            let license = manifest.entries()[0].digest().to_owned();
+            assert!(recipe.validate_plan(&build(Some(license))).is_err());
         }
     }
 
