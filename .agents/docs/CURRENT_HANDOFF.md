@@ -4,7 +4,9 @@ Updated: 26 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
-**[Source-dependent execution checks](../plans/model-execution/TODO.md#execution-foundations) are blocked on missing inputs or host authorization.**
+**Private FP8 CPU delivery is complete in the requested L5 scope.**
+The remaining [source-dependent checks](../plans/model-execution/TODO.md#execution-foundations)
+need inputs or host authorization. [Resume here](#7-continuing-from-another-session).
 
 [Private FP8 CPU](#dynamic-fp8-cpu):
 The worker delivered 2,496 + 64 at 1.5 GiB and [8,128 + 64 in
@@ -1347,33 +1349,43 @@ unchanged model/GPU qualification.
 
 ## 7. Continuing from another session
 
-> On L5 `main`, read `AGENTS.md`, this handoff and the
-> [live model checklist](../plans/model-execution/TODO.md#execution-foundations).
-> [Private FP8 CPU](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#shared-qkv-and-eight-position-attention--26-dec):
-> one slot delivered 8,128 + 64 in 155.45 s at 2 GiB, length stop,
-> 8,191 commits and release to baseline. The profiled run timed out.
-> Exact 2K/4K controls in 36.57/71.67 s. No latency guarantee.
-> Two distinct 1,984 + 64 histories matched isolated SDK streams
-> on the same worker in 140.28 s. Multi-slot prefill remains serial.
-> The [historical 8K schedules](../plans/numerics-and-context/TODO.md#accepted-investigation-findings--6d74f76)
-> are known, not the failing teacher IDs. Resume that comparison only
-> with the original stream. Scaled GGUF needs a genuine approved
-> checkpoint; derived scales do not qualify it. Additional Qwen4 and
-> Unsloth 2B Q8_0 execution needs an authorized host with those files.
-> Keep ordinary FP8 `run` and `serve` closed. Give the workspace gate
-> exclusive use of debug build outputs.
->
-> Preserve raw Base semantics, ordered W8A8 and the original host
-> ledger. Keep explicit checkpoint rendering separate from native
-> chat. The [8K comparison](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#segmented-8k-replay--22-dec)
-> used four more input IDs than native chat and stopped two decisions
-> after tokenizer EOS. It was not a scheduled SDK run.
-> Use the root dev shell, `scripts/native-gpu.py --require-private-network`
-> and the 165 s process cap.
->
-> Further GGUF CPU tuning and compact key pages are parked.
-> Sign locally. No new weights, GPU, route changes, pushes, deploys,
-> privilege changes or subagents.
+On `pvl-l5` main, follow [Start here](#1-start-here) and the
+[live execution checklist](../plans/model-execution/TODO.md#execution-foundations).
+
+**P1 — private FP8 CPU.** The last implementation, `b6879fcd`, passed all
+13 isolated workspace phases. Signed follow-ups `6903b75c` and `699cddb5`
+record concurrent delivery and the BF16 comparison. No job to resume.
+
+- At 2 GiB the SDK delivered 2K/4K/8K in 36.57/71.67/155.45 s.
+  The profiled 8K run timed out. The [segmented numerical replay](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#segmented-8k-replay--22-dec)
+  used a different input. Two 1,984 + 64 requests matched isolation
+  in 140.28 s with serial, interleaved turns. No latency guarantee.
+- On the 4K FP8 history, BF16 agreed on 61/64 decisions, including
+  the final 53. Neither model missed a stop. This does not establish
+  general quality or eligibility for ordinary FP8 `run` or `serve`.
+
+**P2 — resume the first unblocked item.** Check for newly supplied
+inputs or explicit authorization before starting work:
+
+1. Original 8,192 teacher IDs available: reproduce both original
+   Qwen3.5 GGUFs with the [recovered schedules](../plans/numerics-and-context/TODO.md#accepted-investigation-findings--6d74f76).
+   Locate the first differing stage before changing arithmetic.
+   The October replacement corpus and digest alone are insufficient.
+2. Genuine approved externally scaled GGUF available: verify scale roles,
+   then compare logits and state. Derived scales are not a substitute.
+3. Host with Qwen4 or Unsloth 2B Q8_0 explicitly authorized: prioritize
+   Qwen4 Q8 sparse state comparison or wider 2B Q8_0 context coverage.
+   Reuse existing Haswell and lifecycle checks.
+
+If none is available, report the blockers and wait. Do not repeat the
+archive search or completed SDK runs. GGUF CPU tuning and compact key
+pages remain parked.
+
+Preserve raw Base semantics, ordered W8A8 and the original host ledger.
+Use the root dev shell, `scripts/native-gpu.py --require-private-network`
+and the 165 s process cap. Give the workspace gate exclusive use of
+debug outputs. Sign verified changes locally. No new weights, GPU,
+route changes, pushes, deploys, privilege changes or subagents.
 
 The prior recurrence was cancelled; do not restart it.
 
