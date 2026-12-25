@@ -3,15 +3,13 @@
 use super::*;
 use zerogravity_core::session_root::RootBinding;
 
-const ROWS: usize = 4;
-
 /// Optional, task-local prompt work. Dropping it never advances the root.
 #[derive(Default)]
 pub struct PromptWindow(Option<Box<Tile>>);
 
 struct Tile {
     base: RootBinding,
-    rows: std::array::IntoIter<(u32, Vec<PreparedDomain>), ROWS>,
+    rows: std::vec::IntoIter<(u32, Vec<PreparedDomain>)>,
     // All intermediate GDN states and KV suffixes, not backing slabs.
     _reservation: TaskDraft,
 }
@@ -39,18 +37,11 @@ impl StateBridge<'_, '_, '_> {
         let base = owner.binding();
         let mut tile = pending
             .filter(|t| t.base == base && t.rows.as_slice().first().is_some_and(|r| r.0 == id));
-        if tile.is_none()
-            && let Some(&ids) = tokens.first_chunk::<ROWS>()
-            && base.frontier() + ROWS as u64 <= self.math.dtype().diagnostic_context()
-            && ids
-                .iter()
-                .all(|&x| u64::from(x) < self.math.geometry().vocab_size)
-        {
-            match self.prepare_prompt_tile(owner, ids) {
-                Ok(ready) => tile = Some(ready),
-                Err(Error::Resource(_)) => {}
-                Err(e) => return Err(e),
-            }
+        if tile.is_none() {
+            tile = self.prompt_tile::<8>(owner, tokens)?;
+        }
+        if tile.is_none() {
+            tile = self.prompt_tile::<4>(owner, tokens)?;
         }
         if let Some(mut tile) = tile {
             // The usual per-token admission must still fit with staged rows
@@ -81,7 +72,33 @@ impl StateBridge<'_, '_, '_> {
         self.prefill_dynamic_fp8(owner, &[id])
     }
 
-    fn prepare_prompt_tile(&self, owner: &TaskCoordinator, ids: [u32; ROWS]) -> Result<Box<Tile>> {
+    fn prompt_tile<const ROWS: usize>(
+        &self,
+        owner: &TaskCoordinator,
+        tokens: &[u32],
+    ) -> Result<Option<Box<Tile>>> {
+        let Some(&ids) = tokens.first_chunk::<ROWS>() else {
+            return Ok(None);
+        };
+        if owner.binding().frontier() + ROWS as u64 > self.math.dtype().diagnostic_context()
+            || ids
+                .iter()
+                .any(|&x| u64::from(x) >= self.math.geometry().vocab_size)
+        {
+            return Ok(None);
+        }
+        match self.prepare_prompt_tile(owner, ids) {
+            Ok(ready) => Ok(Some(ready)),
+            Err(Error::Resource(_)) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn prepare_prompt_tile<const ROWS: usize>(
+        &self,
+        owner: &TaskCoordinator,
+        ids: [u32; ROWS],
+    ) -> Result<Box<Tile>> {
         let attempt = owner.begin_advance(ROWS as u64)?;
         self.state_sizes(attempt.frontier(), None)?;
         let mut sizes = self.state_sizes(ROWS as u64, None)?;
@@ -101,7 +118,7 @@ impl StateBridge<'_, '_, '_> {
         rows[ROWS - 1] = last;
         Ok(Box::new(Tile {
             base: owner.binding(),
-            rows: std::array::from_fn(|i| (ids[i], std::mem::take(&mut rows[i]))).into_iter(),
+            rows: ids.into_iter().zip(rows).collect::<Vec<_>>().into_iter(),
             _reservation: reservation,
         }))
     }

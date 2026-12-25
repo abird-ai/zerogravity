@@ -2366,6 +2366,43 @@ separate ordered streams, unfused products and each contraction tail.
 All 13 isolated workspace phases passed. CPU needed one warm retry
 at the 165 s cap. No GPU execution.
 
+## Packed prompt rows and native gates — 26 Dec
+
+Same [private L5 SDK setup](#register-tiled-pv-and-native-softmax--25-dec).
+Share a weight across eight state-only prompt rows; on staging
+pressure try four, then one. Two groups of four attend only to
+their own causal prefixes. Still one admitted root per turn.
+
+- Eight rows alone: 1,984 + 64 in **48.84 s**, 4,032 + 64 in **93.28 s**.
+  Pack each pair of activation vectors in weight-consumption order
+  instead. Sampled tile cycles fell from ~145/293 to ~125/244 billion.
+  Release: 16 conversions, 128 vector FMAs, three separate multiplies
+  and the ordered block add. No packed weight copy.
+- The native SiLU wrapper jumped to a baseline iterator with library
+  rounding and eight FMA calls per ordinary lane. Keep the loop in
+  AVX2/FMA for SiLU and sigmoid; retain SLEEF and the original sigmoid
+  scalar tail, not GGML/vLLM approximations. Both release loops used
+  hardware rounding and FMAs. Gate goldens passed.
+- Selected: 1,005 + 12 **19.82 s**, 1,984 + 64 **39.52 s**,
+  4,032 + 64 **75.03 s** (~290/573 billion cycles at 2K/4K).
+  Independent 1K control passed. Both builds matched the previous
+  2K/4K IDs, text, length stops and 2,047/4,095 commits. Variable
+  load; not a matched speedup estimate.
+- Managed FP8 matched all 42 domains after restore and full-copy
+  replay at frontiers 319–326. Cancellation, serial fallback,
+  indexed BF16 0.8B/2B and trained K=1 passed. Pressure 23 → 47,
+  peers/retry, mixed cancellation at 124 long IDs and both HTTP
+  503/recovery controls passed. Completed requests released to
+  15,995,671 host bytes.
+- 8,128 + 64 loaded at 1,383,582,334 bytes but hit 165 s. No
+  terminal result or release claim. W8A8 took 42% of sampled user
+  cycles overall; late W8A8/BF16 dots/PV took 33/21/16%. Last tiled
+  sample at ~163 s. The final second showed single-row projections
+  and packed BF16 dots, not a count of delivered IDs.
+
+All 13 isolated workspace phases passed. CPU needed one warm retry
+at the 165 s cap during `run_unified`. No GPU execution.
+
 ## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;

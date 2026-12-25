@@ -217,6 +217,9 @@ recurrence and device holds remain in force.
 - [x] [Register-tiled PV and native softmax](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#register-tiled-pv-and-native-softmax--25-dec).
   Exact 1K/2K/4K in 24.23/47.28/93.75 s at 2 GiB. Keep the
   tested two-output W8A8 kernel dormant; one output cost less.
+- [x] [Packed prompt rows and native gates](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#packed-prompt-rows-and-native-gates--26-dec).
+  Eight state-only rows with smaller fallbacks; exact 1K/2K/4K
+  in 19.82/39.52/75.03 s at 2 GiB. Still one root per turn.
 - [ ] **Private FP8 8K delivery.** 8,128 + 64 loaded at 2 GiB but
   timed out at 165 s. Pressure, cancellation and segmented numerical
   replay do not establish delivery. Preserve per-token publication.

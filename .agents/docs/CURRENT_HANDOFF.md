@@ -1343,14 +1343,15 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the
 > [live model checklist](../plans/model-execution/TODO.md#execution-foundations).
-> Next: target full 8K delivery on the [private FP8 CPU worker](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#register-tiled-pv-and-native-softmax--25-dec).
-> At 2 GiB one active slot delivered 1,005 + 12 in 24.23 s,
-> 1,984 + 64 in 47.28 s and 4,032 + 64 in 93.75 s. 8,128 + 64
-> still exceeded 165 s. W8A8 took 47% of sampled user cycles overall;
-> late BF16 dots and PV each took 14%. Two-output reuse cost more.
-> Try sharing each weight across eight prompt rows instead of four.
-> Reuse four-row attention groups with their own causal extents;
-> admit every live state, with a smaller window on pressure.
+> Next: target full 8K delivery on the [private FP8 CPU worker](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#packed-prompt-rows-and-native-gates--26-dec).
+> At 2 GiB one active slot delivered 1,005 + 12 in 19.82 s,
+> 1,984 + 64 in 39.52 s and 4,032 + 64 in 75.03 s. 8,128 + 64
+> still exceeded 165 s. The last tiled sample was at ~163 s;
+> the final second showed single-row work but no terminal result.
+> Try sharing Q/K/V projections across the existing eight-row
+> prompt window. Keep per-position RoPE and four-row causal
+> attention groups. Late BF16 dots and PV took 21% and 16% of
+> sampled user cycles; investigate KV locality if needed.
 > Preserve ordered scales and sums, per-token publication, fairness
 > and cancellation. Compare real 1K/2K and full 4K controls.
 > A capacity test or segmented numerical replay is not SDK delivery.

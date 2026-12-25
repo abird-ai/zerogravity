@@ -83,24 +83,30 @@ pub fn silu_bf16_widened_f32_contiguous16(
             "pinned CPU SiLU requires finite exact BF16-widened inputs".into(),
         ));
     }
-    let output = silu_lanes(input);
+    let output = gate_lanes(input, |_, value| silu_finite_lane(value));
     if output.iter().any(|value| !value.is_finite()) {
         return Err(Error::Malformed("nonfinite pinned CPU SiLU output".into()));
     }
     Ok(output)
 }
 
-fn silu_lanes(input: &[f32]) -> Vec<f32> {
+// Keep the loop inside the feature boundary. Iterator collection can
+// outline the entire SLEEF polynomial into a baseline helper.
+fn gate_lanes(input: &[f32], lane: impl Fn(usize, f32) -> f32) -> Vec<f32> {
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
         #[target_feature(enable = "avx2,fma")]
-        fn native(input: &[f32]) -> Vec<f32> {
-            input.iter().copied().map(silu_finite_lane).collect()
+        fn native(input: &[f32], lane: impl Fn(usize, f32) -> f32) -> Vec<f32> {
+            let mut out = Vec::with_capacity(input.len());
+            for (i, &x) in input.iter().enumerate() {
+                out.push(lane(i, x));
+            }
+            out
         }
         // SAFETY: features checked above. Same explicit FMA and rounding.
-        return unsafe { native(input) };
+        return unsafe { native(input, lane) };
     }
-    input.iter().copied().map(silu_finite_lane).collect()
+    input.iter().enumerate().map(|(i, &x)| lane(i, x)).collect()
 }
 
 #[cfg(test)]

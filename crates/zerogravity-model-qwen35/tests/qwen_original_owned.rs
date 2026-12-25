@@ -665,7 +665,7 @@ fn dynamic_fp8_single_file_proposes_and_commits_all_text_domains() {
             let mut task = bridge.coordinator_for_model(1).unwrap();
             bridge.prefill_dynamic_fp8(&mut task, &[760; 318]).unwrap();
             let saved = task.snapshot();
-            let suffix = [6511, 314, 9338, 369];
+            let suffix = [6511, 314, 9338, 369, 279, 6511, 314, 9338];
             let mut window = Default::default();
             let mut rows = Vec::new();
             for i in 0..suffix.len() {

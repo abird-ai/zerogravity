@@ -140,19 +140,15 @@ pub fn sigmoid_bf16_widened_f32_contiguous_span(
         ));
     }
     let prefix = input.len() / VECTOR_BLOCK * VECTOR_BLOCK;
-    let output = input
-        .iter()
-        .enumerate()
-        .map(|(index, &value)| {
-            let exponential = if index < prefix {
-                sleef_exp_finite_lane(-value)
-            } else {
-                scalar_exp_bf16_lane(-value)
-            };
-            // UnaryOpsKernel: separate FP32 add and division, then BF16 RNE.
-            round_bf16(1.0 / (1.0 + exponential))
-        })
-        .collect::<Vec<_>>();
+    let output = super::gate_lanes(input, |index, value| {
+        let exponential = if index < prefix {
+            sleef_exp_finite_lane(-value)
+        } else {
+            scalar_exp_bf16_lane(-value)
+        };
+        // UnaryOpsKernel: separate FP32 add and division, then BF16 RNE.
+        round_bf16(1.0 / (1.0 + exponential))
+    });
     if output
         .iter()
         .any(|value| !value.is_finite() || !(0.0..=1.0).contains(value))

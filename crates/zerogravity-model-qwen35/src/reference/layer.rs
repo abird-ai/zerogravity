@@ -704,38 +704,41 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         }
         let rows = rows.map(Option::unwrap);
         let mut output = [const { Vec::new() }; ROWS];
-        if ROWS == 4 && self.dtype == Precision::DynamicFp8Diagnostic {
+        if matches!(ROWS, 4 | 8) && self.dtype == Precision::DynamicFp8Diagnostic {
             // Share cache reads, not causal extents. Each step still has
             // its original one-row QK, softmax, PV tail and sigmoid store.
             let stride = geometry.query_heads * geometry.width;
-            let mut query = Vec::with_capacity(ROWS * stride);
-            for row in &rows {
-                keys.push(&row.key);
-                values.push(&row.value);
-                query.extend_from_slice(&row.query);
-            }
-            let context = prefix.cached_context(
-                attention::rows::Inputs {
-                    source: self.source_identity(),
-                    query: &query,
-                    keys: &keys,
-                    values: &values,
-                    rows: ROWS,
-                    prior_tokens: position,
-                    query_heads: geometry.query_heads,
-                    kv_heads: geometry.kv_heads,
-                    width: geometry.width,
-                },
-                &cancelled,
-            )?;
-            let mut gated = Vec::with_capacity(context.len());
-            for (row, ctx) in rows.iter().zip(context.chunks_exact(stride)) {
-                cancelled()?;
-                gated.extend(attention::sigmoid_gate_bf16(
-                    self.source_identity(),
-                    ctx,
-                    &row.gates,
-                )?);
+            let mut query = Vec::with_capacity(4 * stride);
+            let mut gated = Vec::with_capacity(ROWS * stride);
+            for group in rows.chunks_exact(4) {
+                query.clear();
+                for row in group {
+                    keys.push(&row.key);
+                    values.push(&row.value);
+                    query.extend_from_slice(&row.query);
+                }
+                let context = prefix.cached_context(
+                    attention::rows::Inputs {
+                        source: self.source_identity(),
+                        query: &query,
+                        keys: &keys,
+                        values: &values,
+                        rows: group.len(),
+                        prior_tokens: group[0].position,
+                        query_heads: geometry.query_heads,
+                        kv_heads: geometry.kv_heads,
+                        width: geometry.width,
+                    },
+                    &cancelled,
+                )?;
+                for (row, ctx) in group.iter().zip(context.chunks_exact(stride)) {
+                    cancelled()?;
+                    gated.extend(attention::sigmoid_gate_bf16(
+                        self.source_identity(),
+                        ctx,
+                        &row.gates,
+                    )?);
+                }
             }
             let name = format!("{}.o_proj.weight", rows[0].tensor_prefix);
             let projected = self.project_rows::<ROWS>(&name, &gated)?;
