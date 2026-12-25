@@ -1935,6 +1935,53 @@ The source/GPU and CPU groups passed on warm retries after 165 s
 interruptions in GPU feature checks and `run_unified`, respectively.
 No physical GPU run.
 
+## Anchored Split and longer SDK context — 24 Dec
+
+[Approved Split](../../../../crates/zerogravity-model-qwen35/src/tokenize/bounds.rs)
+only. Its [four lazy DFAs](#split-reverse-cache-and-wider-sdk-fit--23-dec)
+each match one Unicode class. Verified the compiled delegates against
+the pinned Thompson NFAs: 336/311/97/335 states, no assertions, only
+the unanchored search has a union. Anchored transitions leave at most
+one ID after skipping captures. Allow one row per non-capture state,
+three sentinels, one delayed match and a scratch builder. Even the
+largest forward cache fits below 2 MiB; no quit bytes or clears, so
+no fallback heaps. All Unicode scalars in one cache per delegate:
+at most 216,980 reported bytes. This check did not set the bound.
+
+At 16 logical CPUs the Base tokenizer retains 118,924,463 bytes plus
+443,294 growth and 37,748,880 VM: **581,835,268 fewer reserved bytes**.
+All pool stacks, initial reverse caches and constructor scratch remain
+charged. Same Split plan for both approved inventories and Qwen4;
+no new Qwen4 model run. Not an RSS claim.
+
+L5 private [release SDK](#ordered-cpu-prefill--24-dec), same snapshot,
+four Rayon threads and 165 s cap. Set `ZEROGRAVITY_FP8_CONTEXT` and
+use the first context minus 64 Base IDs of `docs/WHITEPAPER.md`.
+
+- At 1 GiB, constructor admission refused 1,280,165,834 bytes with
+  882,800,901 available. Restored the 15,995,671-byte baseline.
+- With `ZEROGRAVITY_FP8_HOST_MIB=1536`, one slot loaded at
+  1,383,582,286 bytes. `private_fp8_raw_continuations` delivered
+  1,984 + 64 in 118.79 s (same 64 IDs as before) and 2,496 + 64
+  in 161.58 s. Stream, terminal text, native decode, usage, length
+  stops and 2,047 / 2,559 commits agreed. Both released to baseline.
+  Single runs, not a speed comparison.
+- At 2 GiB, `private_fp8_context_pressure` accepted 8,128 IDs
+  (42,384 bytes). Prefill advanced 23 → 47 under a 402,653,184-byte
+  lease for two full K/V histories. Cancelled at 47; peers, retry and
+  release passed. Not full 8K generation.
+
+GGUF and FP8 tests now share a pressure lease. Bootstrap before
+constraining GGUF to 96 MiB free: the former 512 MiB budget alone
+no longer refuses the retained inventory. Source ownership, peer
+survival, both HTTP 503 paths, retries and shutdown passed. The GGUF
+lifecycle test passed after enabling the isolated namespace's loopback
+with the workspace helper; the first attempt left it down.
+
+Serve-enabled SDK Clippy and all 13 isolated `scripts/check.sh` phases
+passed. CPU passed on a warm retry after the 165 s limit. GPU feature
+checks only; no device execution.
+
 ## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;

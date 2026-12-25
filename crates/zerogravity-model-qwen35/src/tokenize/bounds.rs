@@ -7,8 +7,7 @@
 //!   doubling, `HashMap` buckets/control bytes, `Encoding` sidecars, BPE
 //!   `Word`/`Merge`/`Symbol`, `AddedVocabulary` Aho-Corasick automata).
 //! * `regex-automata 0.4.18` engines that this profile can actually reach:
-//!   immutable dense/hybrid DFA tables, the four hybrid delegates' fallback
-//!   PikeVM/bounded-backtracker heaps, hybrid state caches, program storage.
+//!   immutable DFA tables, anchored Split caches and program storage.
 //!
 //! Delegate geometry (NFA state, union-surplus and capture-state counts, byte
 //! classes, engine presence, hybrid stride) is the compiled literal descriptor
@@ -227,12 +226,6 @@ const _: () = {
     assert!(BTREE_NODE_RAW.div_ceil(8) * 8 == BTREE_NODE);
 };
 
-/// `regex_automata::nfa::thompson::backtrack` `Frame`:
-/// `Step { sid, at }` or `RestoreCapture { slot, offset }`; tag + 16 B.
-const FRAME: u64 = 24;
-/// `pikevm::FollowEpsilon`: `Change{slot,offset}` / `RestoreCapture{slot}` /
-/// `RestoreCaptureFrom{slot,offset}`; tag + capture slot + offset.
-const FOLLOW_EPSILON: u64 = 24;
 /// `thompson::Transition`: `start: u8`, `end: u8`, `next: StateID`.
 const TRANSITION: u64 = 8;
 /// `hybrid::LazyStateID` (`u32`).
@@ -241,9 +234,9 @@ const LAZY_STATE_ID: u64 = 4;
 const HYBRID_STATE_HEADER: u64 = 16;
 /// `hybrid::Cache` state-map entry: `(State, LazyStateID)` aligned to 8 B.
 const HYBRID_MAP_ENTRY: u64 = 24;
-/// `hybrid::Cache` payload per cached state: `13 + 4 * patterns + 5 * NFA
-/// states` (transitions are premultiplied by the stride).
-const HYBRID_STATE_FIXED: u64 = 13;
+/// One flags byte, two LookSets. Single pattern ID zero is implicit.
+const HYBRID_STATE_FIXED: u64 = 9;
+const SENTINELS: u64 = 3; // unknown, dead, quit
 /// `fancy_regex::vm::Branch` (pc, ix, nsave) and `Save` (slot, value).
 const BRANCH: u64 = 24;
 const SAVE: u64 = 16;
@@ -257,17 +250,11 @@ const SPLIT_BRANCH_BYTES: u64 = {
     BRANCH * (capacity / 2 + capacity)
 };
 
-/// `BoundedBacktracker` visited set: configured capacity is *heap bytes*; the
-/// bitset is `8 * capacity` bits, blocks of `8 * size_of::<usize>()` bits.
-const VISITED_CAPACITY_BYTES: u64 = 256 * (1 << 10);
-const VISITED_BLOCK_BITS: u64 = 8 * PTR;
 /// `Start::len() * 2` for one pattern with per-pattern starts enabled.
 const HYBRID_START_SLOTS: u64 = 18;
 /// Hybrid DFA byte-class stride (`1 << 7`) in the pinned descriptor.
 #[cfg(test)]
 const HYBRID_STRIDE: u64 = 1 << 7;
-/// Hybrid DFA cache capacity (`meta::Config::get_hybrid_cache_capacity`).
-const HYBRID_CACHE_CAPACITY: u64 = 2_097_152;
 /// `Instruction` enum: widest variant is `Repeat([usize; 4])` behind a tag.
 const INSTRUCTION: u64 = 40;
 /// One `meta::Regex` delegate: `Arc`/info/prefilter/engine wrappers.
@@ -548,11 +535,8 @@ macro_rules! prefilter_only {
 /// (15 core, 2 prefilter-only), 61 instructions, forward NFA 1191 states /
 /// reverse 4608, 116 max byte classes, 11 dense and 4 hybrid delegates.
 ///
-/// Every delegate has `groups=[1,1]`, `captures_len=1` and no Unicode
-/// word-boundary assertion; the dense DFA's default quit set therefore stays
-/// empty, so the eleven dense delegates' anchored searches cannot reach a
-/// PikeVM or bounded-backtracker heap. Only the four hybrid delegates own
-/// fallback heaps.
+/// Only the four single-character classes use lazy DFAs. Repetition
+/// and lookaround are VM instructions outside those delegates.
 #[rustfmt::skip]
 const SPLIT_DELEGATES: [Delegate; 17] = [
     delegate!( 6, nfa!(  8,1,2), nfa!(   9,3,0),  12, ( 11,  7), 0),
@@ -600,7 +584,6 @@ const BYTE_LEVEL_LITERAL_BYTES: u64 = 74;
 const BYTE_LEVEL_LITERAL_STRING_PAYLOAD: u64 = 20;
 /// `captures_len()` of both literals: two save slots, one group.
 const CAPTURE_SLOTS: u64 = 2;
-const PATTERNS: u64 = 1;
 
 /// Instruction program: the enum vector (widest variant `Repeat`), the string
 /// literal payloads and the top-level `Arc` header.
@@ -692,62 +675,6 @@ fn captures_heap() -> u64 {
     reserve(SLOT, CAPTURE_SLOTS).saturating_add(exact(PTR, 2))
 }
 
-/// PikeVM cache, forward only (`meta::Cache` owns one forward PikeVM; a
-/// reverse PikeVM does not exist). Four `StateID` sparse sets, the two slot
-/// tables `n*g + max(g, 2q)` and the epsilon-closure stack `1 + u + c`.
-fn pike_heap(nfa: Nfa) -> u64 {
-    if nfa.states == 0 {
-        return 0;
-    }
-    let slots = nfa
-        .states
-        .saturating_mul(CAPTURE_SLOTS)
-        .saturating_add(CAPTURE_SLOTS.max(2 * PATTERNS));
-    reserve(STATE_ID, nfa.states).saturating_mul(4)
-        + reserve(SLOT, slots).saturating_mul(2)
-        + reserve(
-            FOLLOW_EPSILON,
-            1u64.saturating_add(nfa.surplus)
-                .saturating_add(nfa.capture_states),
-        )
-}
-
-/// Accepted haystack span of the bounded backtracker: the configured visited
-/// capacity in bits over the NFA state count, minus one.
-fn max_haystack(nfa: Nfa) -> u64 {
-    if nfa.states == 0 {
-        return 0;
-    }
-    let bits = VISITED_CAPACITY_BYTES.saturating_mul(8);
-    bits.checked_div(nfa.states.max(1))
-        .unwrap_or(0)
-        .saturating_sub(1)
-}
-
-/// Bounded-backtracker cache, forward only. `backtrack.rs` visits each
-/// (state, position) pair at most once, so the frame stack is bounded by
-/// `1 + (h + 1) * (u + c)` and the visited bitmap by the required
-/// `ceil(n * (h + 1) / 64)` words.
-fn backtrack_heap(nfa: Nfa) -> u64 {
-    if nfa.states == 0 {
-        return 0;
-    }
-    let h = max_haystack(nfa);
-    let positions = h.saturating_add(1);
-    let words = nfa.states.saturating_mul(positions).div_ceil(8 * PTR);
-    let visited_cap = VISITED_CAPACITY_BYTES
-        .saturating_mul(8)
-        .div_ceil(VISITED_BLOCK_BITS);
-    let visited = reserve(PTR, words.min(visited_cap));
-    let frames = reserve(
-        FRAME,
-        1u64.saturating_add(
-            positions.saturating_mul(nfa.surplus.saturating_add(nfa.capture_states)),
-        ),
-    );
-    visited.saturating_add(frames)
-}
-
 /// Per direction: transition rows, starts, state handles, index, Arc
 /// headers and both dense/sparse pairs. State payloads are separate.
 fn hybrid_tables(nfa: Nfa, stride: u64, rows: u64) -> u64 {
@@ -763,52 +690,30 @@ fn hybrid_tables(nfa: Nfa, stride: u64, rows: u64) -> u64 {
 /// adds unknown, dead and quit, all clones of the same empty state.
 /// Allow a separate fixed payload per row. Stack and builder stay empty.
 fn hybrid_initial_heap(nfa: Nfa, stride2: u64) -> u64 {
-    const SENTINELS: u64 = 3;
     hybrid_tables(nfa, 1 << stride2, SENTINELS)
         .saturating_add(reserve(U8_, HYBRID_STATE_FIXED).saturating_mul(SENTINELS))
 }
 
-/// Searched direction: at most `K = floor(H / (4 * d))` transition rows,
-/// `H` aggregate state bytes, `W = 13 + 4q + 5n` widest payload.
-fn hybrid_heap(nfa: Nfa, stride2: u64) -> u64 {
-    if nfa.states == 0 || stride2 == 0 {
-        return 0;
-    }
-    let stride = 1u64 << stride2;
-    let k = HYBRID_CACHE_CAPACITY / (LAZY_STATE_ID * stride);
-    let w = HYBRID_STATE_FIXED
-        .saturating_add(4 * PATTERNS)
-        .saturating_add(nfa.states.saturating_mul(5));
-    hybrid_tables(nfa, stride, k)
-        .saturating_add(HYBRID_CACHE_CAPACITY)
-        .saturating_add(reserve(STATE_ID, 1u64.saturating_add(nfa.surplus)))
-        .saturating_add(reserve(U8_, w))
-        .saturating_add(HYBRID_STATE_HEADER.saturating_add(reserve(U8_, w)))
+/// Each Split hybrid is an anchored Unicode class. Its only union is
+/// the unreachable unanchored prefix. No assertions, so each byte leaves
+/// at most one NFA ID: captures are skipped and a match is delayed by
+/// one byte. The interned rows fit without a cache clear or a quit.
+fn split_forward_heap(nfa: Nfa, stride2: u64) -> u64 {
+    let rows = SENTINELS + (nfa.states - nfa.capture_states) + 1;
+    let payload = reserve(U8_, HYBRID_STATE_FIXED + 5); // one signed varint
+    hybrid_tables(nfa, 1 << stride2, rows)
+        + (rows + 1) * payload // states and scratch builder
+        + reserve(STATE_ID, 1) // epsilon stack
 }
 
-/// The heap owned by one cache object of one delegate.
-///
-/// A dense-only delegate is searched exclusively through its immutable dense
-/// DFA: the anchored `search_half`, the empty default quit set and the absent
-/// Unicode word-boundary assertion leave `search_half_nofail`, the PikeVM and
-/// the bounded backtracker unreachable, so those caches are never allocated.
-/// Split delegates capture no groups. fancy-regex 0.14 uses anchored
-/// `search_half`: regex-automata 0.4.18 searches only the forward DFA.
-/// On a lazy-cache failure `search_half_nofail` goes directly to the
-/// fallback engines, never to the reverse DFA.
+/// fancy-regex uses anchored search_half without captures. Dense and
+/// lazy searches cannot quit, so fallback heaps stay uninitialized.
+/// Both lazy directions are created, but only the forward one grows.
 fn cache_heap(delegate: &Delegate) -> u64 {
-    if !delegate.core {
-        // `Pre<P>::create_cache` still owns `Captures::all(group_info)` and
-        // four `none()` engine caches; only its search path is a prefilter.
-        return captures_heap();
-    }
     let mut bytes = captures_heap();
     if delegate.stride2 != 0 {
-        bytes = bytes
-            .saturating_add(pike_heap(delegate.forward))
-            .saturating_add(backtrack_heap(delegate.forward))
-            .saturating_add(hybrid_heap(delegate.forward, delegate.stride2))
-            .saturating_add(hybrid_initial_heap(delegate.reverse, delegate.stride2));
+        bytes += split_forward_heap(delegate.forward, delegate.stride2)
+            + hybrid_initial_heap(delegate.reverse, delegate.stride2);
     }
     bytes
 }
@@ -1390,15 +1295,6 @@ fn prompt_peak_impl(rendered: u64) -> u64 {
     admitted_prompt_peak_impl(rendered).saturating_add(vm.unwrap_or(u64::MAX))
 }
 
-/// Largest cache growth one request can cause: only delegates whose fallback
-/// engine is reachable own a growable heap.
-fn request_growth(delegate: &Delegate) -> u64 {
-    if !delegate.core {
-        return 0;
-    }
-    cache_heap(delegate)
-}
-
 /// One `decode` call over `tokens` output ids: the reversed id vector, the
 /// per-token strings, the ByteLevel reverse map, the lossy UTF-8 output and its
 /// copies, and the final join.
@@ -1545,9 +1441,7 @@ pub(super) fn plan_for_source(pool_stacks: usize, source: &Source) -> Result<Tok
         plan.bpe_constructor_static_bytes,
         plan.bpe_constructor_value_bytes,
     )?;
-    plan.request_cache_growth_bytes = SPLIT_DELEGATES
-        .iter()
-        .fold(0u64, |peak, delegate| peak.max(request_growth(delegate)));
+    plan.request_cache_growth_bytes = SPLIT_DELEGATES.iter().map(cache_heap).max().unwrap_or(0);
     // Approved Split only: Save(0) at match start, Save(1) immediately
     // before End. No loop writes a slot. Retrying at another start pops
     // the search branch and restores slot 0 before saving it again.
@@ -1641,30 +1535,6 @@ mod tests {
     }
 
     #[test]
-    fn dense_delegates_own_no_fallback_heap() {
-        let dense = SPLIT_DELEGATES
-            .iter()
-            .find(|d| d.core && d.dense.0 != 0)
-            .unwrap();
-        // Captures only: no PikeVM slot tables, no backtracker frames.
-        assert_eq!(cache_heap(dense), captures_heap());
-        // Only the searched direction and its fallbacks can grow.
-        let hybrid = SPLIT_DELEGATES
-            .iter()
-            .find(|d| d.core && d.stride2 != 0)
-            .unwrap();
-        assert_eq!(
-            cache_heap(hybrid),
-            captures_heap()
-                + pike_heap(hybrid.forward)
-                + backtrack_heap(hybrid.forward)
-                + hybrid_heap(hybrid.forward, hybrid.stride2)
-                + hybrid_initial_heap(hybrid.reverse, hybrid.stride2)
-        );
-        assert_eq!(hybrid_heap(hybrid.forward, 0), 0);
-    }
-
-    #[test]
     fn collection_primitives_follow_raw_vec_minimum_capacities() {
         // u8 first push: 8 bytes, not 2.
         assert_eq!(reserve(U8_, 1), 8);
@@ -1691,7 +1561,6 @@ mod tests {
         assert_eq!(SPLIT, 104);
         assert_eq!(INSTRUCTION, 40);
         assert_eq!(HYBRID_STRIDE * LAZY_STATE_ID, 512);
-        assert_eq!(HYBRID_CACHE_CAPACITY / (4 * HYBRID_STRIDE), 4096);
     }
 
     #[test]
@@ -1710,21 +1579,6 @@ mod tests {
             active - idle,
             16 * reserve(PTR, 1) + 16 * META_CACHE + 17 * cache_heap(&delegate)
         );
-    }
-
-    #[test]
-    fn backtracker_span_and_frames_follow_the_proven_state_position_bound() {
-        // n = 8: h = floor(2 MiB bits / 8) - 1 = 262143 positions.
-        assert_eq!(max_haystack(nfa!(8, 1, 2)), 262_143);
-        // n = 336: the configured capacity only admits 6242 positions.
-        assert_eq!(max_haystack(nfa!(336, 1, 2)), 6240);
-        let hybrid = SPLIT_DELEGATES[7];
-        let h = max_haystack(hybrid.forward);
-        let frames = reserve(
-            FRAME,
-            1 + (h + 1) * (hybrid.forward.surplus + hybrid.forward.capture_states),
-        );
-        assert!(backtrack_heap(hybrid.forward) >= frames);
     }
 
     #[test]
@@ -1789,7 +1643,7 @@ mod tests {
     fn whole_profile_fits_the_4096_mib_host_at_p16_with_active_eight() {
         let plan = plan(16).unwrap();
         assert_eq!(plan.pool_stacks, 16);
-        assert!(plan.split_retained_bytes > plan.bpe_retained_bytes);
+        assert!(plan.split_retained_bytes > plan.split_program_bytes);
         assert!(plan.bpe_constructor_peak_bytes > 0);
         assert!(
             plan.bpe_constructor_peak_bytes < 4096 * MIB,
@@ -1841,11 +1695,22 @@ mod tests {
                     let d = delegates.next().unwrap();
                     assert_eq!(d.insn as usize, i + 4);
                     if d.stride2 != 0 {
-                        // Both DFAs are initialized; fallback caches are lazy.
-                        let bytes = inner.create_cache().memory_usage() as u64;
+                        let forward = split_forward_heap(d.forward, d.stride2);
+                        assert!(forward < inner.get_config().get_hybrid_cache_capacity() as u64);
                         let cold = hybrid_initial_heap(d.forward, d.stride2)
                             + hybrid_initial_heap(d.reverse, d.stride2);
-                        assert!((1..=cold).contains(&bytes), "insn {}: {bytes} B", d.insn);
+                        let mut cache = inner.create_cache();
+                        assert!((1..=cold).contains(&(cache.memory_usage() as u64)));
+                        for ch in "a3\n\u{301}中𝟠🪶".chars() {
+                            let mut bytes = [0; 4];
+                            let text = ch.encode_utf8(&mut bytes);
+                            let input = regex_automata::Input::new(&*text)
+                                .anchored(regex_automata::Anchored::Yes);
+                            inner.search_half_with(&mut cache, &input);
+                        }
+                        assert!(cache.memory_usage() as u64 <= cache_heap(d));
+                    } else {
+                        assert_eq!(cache_heap(d), captures_heap());
                     }
                 }
                 Lit(_) | FailNegativeLookAround => (),

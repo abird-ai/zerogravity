@@ -183,6 +183,10 @@ recurrence and device holds remain in force.
   131.74 s. Usage, length stop, cancellation, retry and release passed.
   Two interleaved 996-ID retrieval requests answered correctly and
   matched all 64 tokens each in isolation.
+- [x] [Shared Split and FP8 context](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#anchored-split-and-longer-sdk-context--24-dec).
+  At 1.5 GiB, 2,496 + 64 completed on all 16 logical CPUs. At 2 GiB,
+  8,128-ID prefill progressed under pressure with an exact peer,
+  cancellation, retry and release. Full 8K delivery remains open.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,

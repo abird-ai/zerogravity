@@ -259,29 +259,20 @@ retry completed while the worker was still reading that prompt.
 All five results matched their controls at 2 GiB.
 
 The tokenizer reserves regex caches per visible CPU, even with only
-four inference threads. Counting just the start and end of each
-match [saved 128,000,000 bytes][fp8-eight]. Each internal search
-already knows where its match starts, so it needs only a forward
-scan. The [reverse cache][fp8-split] is initialized but never grows.
+four inference threads. The approved Split expression needs [two
+save slots][fp8-eight], a [bounded stack][fp8-stack] and [initialized
+reverse caches][fp8-split]. Its four [forward searches][fp8-classes]
+each match a single Unicode character. Reserving space only for
+reachable states saved 581,835,268 bytes
+with 16 logical CPUs visible. These are SDK reservations, not RSS.
 
-With nine CPUs visible, this saves another 275,404,554 bytes. At
-2 GiB, one of [two 448-token requests][fp8-histories] previously ran
-out of budget while reading its prompt. Both now match all 64 tokens
-from their isolated runs, even with all 16 logical CPUs visible.
-On eight cores the shorter 122-token pair now fits at 1,920 MiB,
-where startup previously failed. These figures describe SDK
-reservations, not physical RAM requirements.
-
-The tokenizer still allows a million backtracking branches. Counting
-the largest old and new stack buffers together [reduced the reservation
-by 58,251,264 bytes][fp8-stack]. With all 16 logical CPUs visible, the
-2 GiB worker passed a capacity check for 1,984 inputs and 64 outputs.
-The prompt advanced while a peer finished under memory pressure.
-After the [CPU recurrence and FP8 changes][fp8-prefill], the same
-worker generated all 64 tokens in 131.74 seconds including startup
-and prompt processing. The earlier run hit the 165-second limit.
-Two interleaved 996-token requests also retrieved the right code
-after a name swap and matched all 64 outputs from each isolated run.
+[Two 448-token inputs][fp8-histories] and [two 996-token
+inputs][fp8-prefill] matched all 64 outputs per request from their
+isolated runs at 2 GiB. The latter retrieved the right code after a
+name swap. At 1.5 GiB, the worker delivered 64 outputs after 2,496 inputs.
+At 2 GiB, an 8,128-token prompt advanced while a peer finished under
+memory pressure. This checked cancellation and retry, not complete
+8K generation.
 
 On separate short inputs, Rust matched the [ordered reference][fp8-order] on 39
 of 39 top choices and four-thread PyTorch `bmm` on 37 of 39. The latter sums
@@ -365,7 +356,7 @@ These smaller controls complement the real checkpoint tests above.
 1. GGUF: qualify genuine scaled checkpoints, more sources and longer
    contexts. Qualify GPU execution and cancellation independently.
 2. [Dynamic FP8](#dynamic-fp8): extend quality and concurrent context
-   checks beyond [private 2K generation][fp8-prefill]. Device and
+   checks beyond [private 2.5K generation][fp8-classes]. Device and
    product eligibility remain open.
 3. [Qwen4-35B-A3B][q4]: extend text and tokenizer checks, assess
    concurrent memory use and public eligibility. GPU execution remains
@@ -465,6 +456,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [fp8-context]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#longer-raw-context--23-dec
 [fp8-records]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#paired-record-retrieval--23-dec
 [fp8-retrieval]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#retrieval-under-load--23-dec
+[fp8-classes]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#anchored-split-and-longer-sdk-context--24-dec
 [fp8-prefill]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-cpu-prefill--24-dec
 [fp8-stack]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#split-stack-and-2k-capacity--23-dec
 [fp8-register]: ../.agents/plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#32-row-retrieval-under-load--23-dec

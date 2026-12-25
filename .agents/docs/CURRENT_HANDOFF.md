@@ -5,8 +5,8 @@ execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
 **Current priority: [private FP8 CPU context and concurrency](#dynamic-fp8-cpu).**
-At 2 GiB the worker delivered 1,984 + 64 in 131.74 s. Longer
-interactive contexts and broader quality remain open. No public route.
+The worker delivered 2,496 + 64 at 1.5 GiB. At 2 GiB, 8K prefill
+advanced under pressure; full 8K delivery remains open. No public route.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -1170,27 +1170,20 @@ commits was 28,820 bytes over budget. The Rust request finished
 unchanged and shutdown restored the baseline.
 The test accepts isolated controls from a separate process.
 
-[Reverse cache accounting](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#split-reverse-cache-and-wider-sdk-fit--23-dec):
-the verified Split delegates never search the reverse DFA. Keep its
-initialized cache on every pool stack. At 2 GiB the same 448-ID pair
-now completes on nine and 16 visible CPUs, matching both isolated
-controls through 64 outputs each. On 16, load reserved 2,023,669,962
-bytes. After two outputs each, 16,030,386 bytes remained. Not a peak.
-
-[Split stack and 2K capacity](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#split-stack-and-2k-capacity--23-dec):
-the approved VM still needs up to a million branches. Pricing the
-largest overlapping vector allocations saved 58,251,264 bytes.
-At 2 GiB the actual 1,984-ID prompt advanced while a peer finished
-with two full K/V payloads reserved as pressure. Cancellation, retry
-and release passed. The first unpressured run timed out.
+[Reverse cache](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#split-reverse-cache-and-wider-sdk-fit--23-dec),
+[VM stack](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#split-stack-and-2k-capacity--23-dec)
+and [anchored Split](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#anchored-split-and-longer-sdk-context--24-dec):
+retain every initialized reverse cache, allow the full million branches
+and price the four forward searches as anchored character classes.
+On all 16 logical CPUs, one-slot load reserves 1,383,582,286 bytes.
+At 1.5 GiB, 2,496 + 64 completed. At 2 GiB the 8,128-ID input
+advanced under two full K/V reservations; peers, cancellation, retry
+and release passed. Not full 8K generation.
 
 [Ordered CPU prefill](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-cpu-prefill--24-dec):
-stream cached GDN products into the existing Torch reduction and
-simplify AVX2 widening. The 1,005 + 12 control took 58.00 s vs
-140.93 s. On the same 2 GiB worker, 1,984 + 64 now finishes in
-131.74 s with correct usage, length stop and release. Pressure,
-cancellation, peer and retry passed. Two overlapping 996-ID prompts
-matched isolation through 64 outputs each, including the name swap.
+streamed cached GDN and simplified AVX2 widening cut the profiled
+1,005 + 12 run from 140.93 to 58.00 s. Two overlapping 996-ID
+retrievals matched isolation through 64 outputs each.
 
 ### Scaled GGUF
 
@@ -1341,13 +1334,13 @@ unchanged model/GPU qualification.
 
 > On L5 `main`, read `AGENTS.md`, this handoff and the
 > [live model checklist](../plans/model-execution/TODO.md#execution-foundations).
-> Next: extend the [private FP8 CPU worker](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-cpu-prefill--24-dec)
-> to meaningful longer contexts. Separate real admission from the
-> 165 s execution limit. Dynamic W8A8 projections now dominate the
-> 1K profile. Reuse the shared CPU projection and row paths; do not
-> change arithmetic, per-token publication, fairness or cancellation.
-> Measure real prompts against the existing 1K/2K controls. Preserve
-> the original host charges until a tighter bound is proven.
+> Next: work toward full 4K delivery on the [private FP8 CPU worker](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#anchored-split-and-longer-sdk-context--24-dec).
+> At 2 GiB, try the same raw whitepaper with 4,032 + 64. The 165 s
+> cap allows 40.3 ms per commit including startup; 2,496 + 64 took
+> 161.58 s. Prioritize the [dominant W8A8 projections](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-cpu-prefill--24-dec)
+> and repeated work over more intermediate context checks. Reuse
+> shared CPU operators, preserving ordered math, per-token publication,
+> fairness and cancellation. Compare the existing real 1K/2K controls.
 > A capacity test or segmented numerical replay is not SDK delivery.
 > Keep ordinary FP8 `run` and `serve` closed. Give the workspace gate
 > exclusive use of debug build outputs.

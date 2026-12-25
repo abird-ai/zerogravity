@@ -7,6 +7,18 @@ use zerogravity_engine::router::{Request, RequestEvents, ResponseEvent};
 #[cfg(all(feature = "model-qwen35", target_os = "linux"))]
 mod dynamic_fp8;
 
+// The pressure lease itself also has an inventory charge.
+#[cfg(feature = "model-qwen35")]
+fn leave_headroom(host: &ServingHost, bytes: u64) -> Result<GlobalResourceLease, ServiceError> {
+    let amount = host
+        .budget_snapshot()
+        .unwrap()
+        .remaining_bytes
+        .checked_sub(bytes)
+        .expect("insufficient starting headroom");
+    host.admit("pressure", "peer", AllocationClass::Other, amount)
+}
+
 #[cfg(all(feature = "model-qwen35", feature = "serve"))]
 fn uncached_usage(prompt: usize, completion: usize) -> serde_json::Value {
     serde_json::json!({
@@ -588,8 +600,13 @@ mod serving_population {
         if reexec("ZG_SERVE_HOST_CHILD", test, "HOST_CHILD_OK") {
             return;
         }
-        // On the full 16-stack mask the physical host denies R + G + V
-        // before construction, independently of the optional pending cap.
+        // Bootstrap needs more scratch than the retained inventory. Apply
+        // peer pressure only after the process-global tokenizer is ready.
+        const MIB: usize = 512;
+        let host = ServingHost::new(MIB).unwrap();
+        let transfer = host.transfer_admission("tiny", "tokenizer-source").unwrap();
+        crate::tokenize_admission::approve_arbiter(&transfer, "bootstrap").unwrap();
+        let _pressure = leave_headroom(&host, 96 << 20).unwrap();
         let root = fixture("host");
         let source = root.join("model.gguf");
         let error = match load_router(
@@ -598,7 +615,7 @@ mod serving_population {
             1,
             MAX_CONTEXT,
             MAX_OUTPUT,
-            512,
+            MIB,
             None,
         ) {
             Err(error) => error,

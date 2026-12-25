@@ -1,4 +1,5 @@
 //! Private SDK qualification only. No catalog entry, chat fallback or second publisher.
+use super::leave_headroom;
 use crate::{
     Runtime,
     builtins::text::dynamic_fp8,
@@ -8,10 +9,7 @@ use crate::{
 };
 use std::sync::{Arc, Weak, atomic::AtomicBool};
 use std::time::Instant;
-use zerogravity_core::{
-    Error,
-    resource_arbiter::{AllocationClass, GlobalResourceLease},
-};
+use zerogravity_core::{Error, resource_arbiter::AllocationClass};
 use zerogravity_engine::{
     model_instance::PreparedModel,
     output::OutputStream,
@@ -199,17 +197,6 @@ impl Observed {
         assert_eq!((trace.ids.len(), finish_reason), (count, reason));
         Ok(trace)
     }
-}
-
-// The pressure lease itself also has an inventory charge.
-fn leave_headroom(host: &ServingHost, bytes: u64) -> TestResult<GlobalResourceLease> {
-    let amount = host
-        .budget_snapshot()
-        .unwrap()
-        .remaining_bytes
-        .checked_sub(bytes)
-        .ok_or("insufficient starting headroom")?;
-    Ok(host.admit(ALIAS, "peer", AllocationClass::Other, amount)?)
 }
 
 // Original checkpoint template (enable_thinking=false), passed verbatim.
@@ -444,14 +431,19 @@ fn workload(stem: &str) -> TestResult<serde_json::Value> {
     )?)?)
 }
 
+fn workload_limit(key: &str, default: usize) -> TestResult<usize> {
+    match std::env::var(key) {
+        Ok(value) => Ok(value.parse()?),
+        Err(std::env::VarError::NotPresent) => Ok(default),
+        Err(e) => Err(e.into()),
+    }
+}
+
 // One real host limit per process. The pressure tests keep their fixed budgets.
 fn workload_fixture(active: usize, output: usize) -> TestResult<Fixture> {
-    let mib = match std::env::var("ZEROGRAVITY_FP8_HOST_MIB") {
-        Ok(value) => value.parse()?,
-        Err(std::env::VarError::NotPresent) => 4096,
-        Err(e) => return Err(e.into()),
-    };
-    let fixture = load(bootstrap(mib)?, active, output)?;
+    let mib = workload_limit("ZEROGRAVITY_FP8_HOST_MIB", 4096)?;
+    let context = workload_limit("ZEROGRAVITY_FP8_CONTEXT", CONTEXT)?;
+    let fixture = load_with_context(bootstrap(mib)?, active, output, context)?;
     eprintln!(
         "Loaded: {} host bytes including {active} active slots",
         fixture.host.budget_snapshot().unwrap().reserved_bytes
@@ -505,12 +497,13 @@ fn private_fp8_context_pressure() -> TestResult {
     let row = &inputs["requests"][0];
     let input = row["prompt"].as_str().ok_or("missing raw prompt")?;
     let config = workload_config()?;
-    let fixture = load(bootstrap(2048)?, 2, OUTPUT)?;
+    let context = workload_limit("ZEROGRAVITY_FP8_CONTEXT", CONTEXT)?;
+    let fixture = load_with_context(bootstrap(2048)?, 2, OUTPUT, context)?;
     let runtime = &fixture.runtime;
     let tokenizer = fixture.owner.upgrade().unwrap().tokenizer();
     let ids = tokenizer.prompt_tokens(input, false)?;
     assert_eq!(row["input_ids"], serde_json::json!(ids));
-    assert_eq!(ids.len() + OUTPUT, CONTEXT);
+    assert_eq!(ids.len() + OUTPUT, context);
     let encode = tokenizer.admitted_prompt_scratch_bound(input.len(), false)?;
     drop(tokenizer);
 
@@ -533,7 +526,7 @@ fn private_fp8_context_pressure() -> TestResult {
     let peer_total = (STOP.prompt + STOP.ids.len()) as u64;
     let before = peer()? - peer_total;
     assert!(before > 0);
-    let kv = 2 * config.numerical_state_bytes(CONTEXT as u64)?.kv;
+    let kv = 2 * config.numerical_state_bytes(context as u64)?.kv;
     eprintln!("Loaded {loaded}, encode {encode}, pressure {kv} at prefill {before}");
     let pressure = fixture
         .host
@@ -1038,6 +1031,9 @@ fn private_fp8_cancel_prefill() -> TestResult {
     mixed_lengths(true)
 }
 
+// Below constructor scratch alone, but enough for the retained tokenizer.
+const COLD_MIB: usize = 1024;
+
 fn check_constructor_refusal(host: &ServingHost) -> TestResult {
     let before = host.budget_snapshot().unwrap();
     let failure = load(host.clone(), 2, 16).err().expect("load must not fit");
@@ -1065,7 +1061,7 @@ fn check_constructor_refusal(host: &ServingHost) -> TestResult {
 #[ignore = "managed Surogate FP8; run alone in release with 8–16 available CPUs"]
 fn private_fp8_constructor_refusal() -> TestResult {
     // Allow retention but not the additional constructor scratch.
-    check_constructor_refusal(&bootstrap(1536)?)
+    check_constructor_refusal(&bootstrap(COLD_MIB)?)
 }
 
 #[test]
@@ -1076,7 +1072,7 @@ fn private_fp8_peer_pressure() -> TestResult {
     let host = bootstrap(4096)?;
     let baseline = host.budget_snapshot().unwrap().reserved_bytes;
 
-    let cold = leave_headroom(&host, 1536 << 20)?;
+    let cold = leave_headroom(&host, (COLD_MIB as u64) << 20)?;
     check_constructor_refusal(&host)?;
     drop(cold);
     assert_eq!(host.budget_snapshot().unwrap().reserved_bytes, baseline);
