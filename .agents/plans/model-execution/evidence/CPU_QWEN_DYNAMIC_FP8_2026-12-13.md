@@ -2040,6 +2040,38 @@ All 13 isolated workspace phases passed on the assembled batch.
 GPU feature checks needed one retry and CPU three after 165 s
 timeouts. No physical GPU execution.
 
+## Ordered register reductions — 25 Dec
+
+Same private SDK, 2 GiB and four workers. On `d5cb4f69`, the
+4,032 + 64 request timed out. Comparing its first 40 s with the
+last 45 s, W8A8 fell from 69% to 48% of sampled user cycles; the
+BF16 dot rose from 2% to 10% and slab validation from 2% to 9%.
+
+- Keep the eight Torch dot accumulators in AVX2 registers instead
+  of spilling two-lane FMAs. Preserve the reduction tree and both
+  tails. Use the same four PV streams without contraction. Check
+  BF16 finiteness and the zero low word with one unsigned maximum.
+  Release code confirmed YMM FMAs and vector integer maxima.
+- Share the ordered sum across Torch, GGML and dynamic FP8, and
+  the finite peak across GGML and FP8. No change to signed ties,
+  activation rounding, W8A8 scale order, storage or publication.
+- Independent 1,005 + 12: **38.57 s**, 1,016 commits. At 1,984 + 64,
+  **82.09 s** (~710 billion user cycles, 65% W8A8). All 64 IDs,
+  text, length stop and 2,047 commits matched the prior stream.
+  Two earlier 2K attempts timed out under load. Not a matched
+  speedup. The 4,032 + 64 request still hit the 165 s cap, even
+  immediately after the successful 2K. No delivery, refusal or
+  cleanup result for interrupted runs.
+- The 8,128-ID pressure case advanced from 23 to 47, cancelled
+  and matched peers and retry. Both HTTP 503 paths, survivor,
+  retries and 239 commits passed. Completed SDK cases returned
+  to 15,995,671 reserved bytes. Managed FP8 state and both indexed
+  BF16 replays (0.8B and 2B, including trained K=1) passed.
+
+All 13 isolated workspace phases passed. CPU, GPU feature checks,
+native protocol and native UI needed warm retries. Restarted at
+SDK after an interruption. No physical GPU execution.
+
 ## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;

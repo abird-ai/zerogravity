@@ -87,20 +87,17 @@ impl<'a> BlockScaledE4M3<'a> {
                 "FP8 requires complete activation groups".into(),
             ));
         }
-        let groups: Vec<_> = input
-            .as_chunks::<BLOCK>()
-            .0
-            .iter()
-            .map(Activation::new)
-            .collect();
+        let inputs = input.as_chunks::<BLOCK>().0;
         #[cfg(target_arch = "x86_64")]
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("f16c") {
-            // SAFETY: both target features checked; complete blocks above.
+            // SAFETY: both target features checked; complete finite groups above.
+            let groups = unsafe { Activation::groups_avx2(inputs) };
             if groups.len().is_multiple_of(4) {
                 return self.rows(|row, scales| unsafe { dynamic_avx2::<4>(row, scales, &groups) });
             }
             return self.rows(|row, scales| unsafe { dynamic_avx2::<1>(row, scales, &groups) });
         }
+        let groups: Vec<_> = inputs.iter().map(Activation::new).collect();
         self.rows(|row, scales| dynamic_dot(row, scales, &groups, block_dot))
     }
 
@@ -156,8 +153,21 @@ struct Activation {
 
 impl Activation {
     fn new(input: &[f32; BLOCK]) -> Self {
-        let peak = input.iter().fold(1e-10f32, |a, x| a.max(x.abs()));
-        let scale = peak * (1.0 / 448.0);
+        Self::from_peak(input, input.iter().fold(0.0f32, |a, x| a.max(x.abs())))
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn groups_avx2(inputs: &[[f32; BLOCK]]) -> Vec<Self> {
+        inputs
+            .iter()
+            .map(|input| Self::from_peak(input, crate::avx2::peak::<BLOCK, false>(input)))
+            .collect()
+    }
+
+    #[inline(always)]
+    fn from_peak(input: &[f32; BLOCK], peak: f32) -> Self {
+        let scale = peak.max(1e-10) * (1.0 / 448.0);
         Self {
             values: input.map(|x| round_e4m3fn(x / scale)),
             scale,
@@ -167,6 +177,7 @@ impl Activation {
 
 // Finite input, saturating round-to-nearest-even. Keep the exact widened
 // values for reuse across output rows; subnormals have a fixed 2^-9 step.
+#[inline]
 fn round_e4m3fn(x: f32) -> f32 {
     if x.abs() < 1.0 / 64.0 {
         return (x * 512.0).round_ties_even() / 512.0;
@@ -202,17 +213,12 @@ fn dynamic_dot<const N: usize>(
     sum
 }
 
-#[inline]
-fn reduce(v: [f32; 8]) -> f32 {
-    ((v[0] + v[4]) + (v[2] + v[6])) + ((v[1] + v[5]) + (v[3] + v[7]))
-}
-
 fn block_dot([codes]: &[[u8; BLOCK]; 1], [x]: &[Activation; 1]) -> [f32; 1] {
     let mut lanes = [0.0; 8];
     for i in 0..BLOCK {
         lanes[i % 8] += e4m3fn_to_f32(codes[i]) * x.values[i];
     }
-    [reduce(lanes)]
+    [crate::numerics::sum8(lanes)]
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -241,12 +247,7 @@ fn dynamic_avx2<const N: usize>(row: &[u8], scales: &[[u8; 4]], groups: &[Activa
                 sums[j] = _mm256_add_ps(sums[j], _mm256_mul_ps(hi, b));
             }
         }
-        sums.map(|sum| {
-            let mut lanes = [0.0; 8];
-            // SAFETY: one full vector, unaligned store.
-            unsafe { _mm256_storeu_ps(lanes.as_mut_ptr(), sum) };
-            reduce(lanes) * 256.0
-        })
+        sums.map(|sum| crate::avx2::sum8(sum) * 256.0)
     })
 }
 

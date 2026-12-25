@@ -80,6 +80,19 @@ impl ActivationPrecision {
     pub fn validate_values(self, values: &[f32]) -> Result<()> {
         let valid = match self {
             Self::F32 => all_finite_f32(values),
+            #[cfg(target_arch = "x86_64")]
+            Self::Bf16WidenedF32
+                if values.len() >= 256 && std::is_x86_feature_detected!("avx2") =>
+            {
+                // Shift out the sign as for F32. Negating a nonzero low
+                // word sets the top 16 bits, sorting it above infinity.
+                let key = |x: f32| {
+                    let bits = x.to_bits();
+                    (bits << 1) | (bits & 0xffff).wrapping_neg()
+                };
+                // SAFETY: AVX2 checked above.
+                unsafe { max_key_avx2(values, key) < (f32::INFINITY.to_bits() << 1) }
+            }
             Self::Bf16WidenedF32 => values.iter().fold(true, |ok, v| {
                 ok & v.is_finite() & (v.to_bits() & 0xffff == 0)
             }),
@@ -377,6 +390,20 @@ mod tests {
                 }
                 row[i] = saved;
             }
+        }
+    }
+
+    #[test]
+    fn widened_bf16_rejects_nonfinite_and_noncanonical_words() {
+        let precision = ActivationPrecision::Bf16WidenedF32;
+        let mut row = [f32::from_bits(0xff7f_0000); 513];
+        for i in [0, 512] {
+            for v in [f32::INFINITY, f32::from_bits(0xffc0_0000), 1.0f32.next_up()] {
+                row[i] = v;
+                assert!(precision.validate_values(&row).is_err());
+            }
+            row[i] = -0.0;
+            precision.validate_values(&row).unwrap();
         }
     }
 

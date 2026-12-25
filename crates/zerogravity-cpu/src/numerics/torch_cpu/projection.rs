@@ -24,6 +24,7 @@
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
+use crate::numerics::sum8;
 use rayon::prelude::*;
 
 pub(crate) fn dot_bf16_cpu_avx2(row: &[u8], x: &[f32]) -> f32 {
@@ -49,15 +50,41 @@ fn dispatch<T: Copy>(row: &[T], x: &[f32], widen: impl Fn(T) -> f32) -> f32 {
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
 fn native_dot<T: Copy>(row: &[T], x: &[f32], widen: impl Fn(T) -> f32) -> f32 {
-    dot(row, x, widen)
+    use std::arch::x86_64::*;
+    // Keep the eight Torch accumulators in registers. Autovectorizing
+    // the scalar tree can split them into two-lane FMAs with spills.
+    let mut sums = [_mm256_setzero_ps(); 8];
+    let aligned = x.len() / 64 * 64;
+    for (words, activations) in row[..aligned]
+        .as_chunks::<64>()
+        .0
+        .iter()
+        .zip(x.as_chunks::<64>().0)
+    {
+        let weights = words.as_chunks::<8>().0;
+        let inputs = activations.as_chunks::<8>().0;
+        for i in 0..8 {
+            let w = weights[i].map(&widen);
+            // SAFETY: two complete, possibly unaligned eight-word arrays.
+            let (a, b) = unsafe {
+                (
+                    _mm256_loadu_ps(w.as_ptr()),
+                    _mm256_loadu_ps(inputs[i].as_ptr()),
+                )
+            };
+            sums[i] = _mm256_fmadd_ps(a, b, sums[i]);
+        }
+    }
+    for offset in [4, 2, 1] {
+        for i in 0..offset {
+            sums[i] = _mm256_add_ps(sums[i], sums[i + offset]);
+        }
+    }
+    finish(row, x, widen, crate::avx2::sum8(sums[0]))
 }
 
-#[inline(always)]
 fn dot<T: Copy>(row: &[T], x: &[f32], widen: impl Fn(T) -> f32) -> f32 {
-    let weight = |i: usize| widen(row[i]);
-    let reduce = |v: [f32; 8]| ((v[0] + v[4]) + (v[2] + v[6])) + ((v[1] + v[5]) + (v[3] + v[7]));
     let aligned = x.len() / 64 * 64;
-    let vector_end = x.len() / 16 * 16;
     let mut registers = [[0.0f32; 8]; 8];
     let blocks = row[..aligned].as_chunks::<64>().0;
     for (words, activations) in blocks.iter().zip(x.as_chunks::<64>().0) {
@@ -76,7 +103,14 @@ fn dot<T: Copy>(row: &[T], x: &[f32], widen: impl Fn(T) -> f32) -> f32 {
             }
         }
     }
-    let mut result = reduce(registers[0]);
+    finish(row, x, widen, sum8(registers[0]))
+}
+
+#[inline(always)]
+fn finish<T: Copy>(row: &[T], x: &[f32], widen: impl Fn(T) -> f32, mut result: f32) -> f32 {
+    let aligned = x.len() / 64 * 64;
+    let vector_end = x.len() / 16 * 16;
+    let weight = |i: usize| widen(row[i]);
     let mut tail = [0.0f32; 8];
     for chunk in (aligned..vector_end).step_by(16) {
         for (lane, sum) in tail.iter_mut().enumerate() {
@@ -85,7 +119,7 @@ fn dot<T: Copy>(row: &[T], x: &[f32], widen: impl Fn(T) -> f32) -> f32 {
             *sum = weight(i + 8).mul_add(x[i + 8], *sum);
         }
     }
-    result += reduce(tail);
+    result += sum8(tail);
     for (i, &activation) in x.iter().enumerate().skip(vector_end) {
         result += weight(i) * activation;
     }

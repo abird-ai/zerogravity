@@ -50,18 +50,37 @@ pub(crate) fn bf16_pv_f32_head<'a>(
         return Err(Error::Unsupported("BF16 PV head width".into()));
     }
     for (i, panel) in output.as_chunks_mut::<PANEL>().0.iter_mut().enumerate() {
-        *panel = accumulate(source, probabilities, geometry, |t| {
+        let values = |t| {
             let values = row(t)?;
             if values.len() != geometry.output_width {
                 return Err(Error::Malformed("BF16 PV value head extent".into()));
             }
             Ok(&values.as_chunks::<PANEL>().0[i])
-        })?;
+        };
+        #[cfg(target_arch = "x86_64")]
+        if is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 checked above. Same four streams, no FMA.
+            *panel = unsafe { panel_avx2(source, probabilities, geometry, values) }?;
+            continue;
+        }
+        *panel = accumulate(source, probabilities, geometry, values)?;
     }
     Ok(())
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn panel_avx2<'a>(
+    source: SourceIdentity,
+    probabilities: &[f32],
+    geometry: Bf16PvGeometry,
+    values: impl FnMut(usize) -> Result<&'a [f32; PANEL]>,
+) -> Result<[f32; PANEL]> {
+    accumulate(source, probabilities, geometry, values)
+}
+
 /// Keep the original four FP32 partials *per column*, never across columns.
+#[inline(always)]
 fn accumulate<'a, const N: usize>(
     source: SourceIdentity,
     probabilities: &[f32],

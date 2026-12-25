@@ -1339,13 +1339,12 @@ unchanged model/GPU qualification.
 > On L5 `main`, read `AGENTS.md`, this handoff and the
 > [live model checklist](../plans/model-execution/TODO.md#execution-foundations).
 > Next: work toward full 4K delivery on the [private FP8 CPU worker](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#anchored-split-and-longer-sdk-context--24-dec).
-> [Interleaved projection blocks](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-projection-blocks--25-dec):
-> 1,984 + 64 in 94.93 s. At 2 GiB, 4,032 + 64 hit 165 s with
-> four and eight workers (40.3 ms per commit including startup).
-> W8A8 still took ~60% of sampled user cycles at 2K. Check the
-> register reduction and growing attention/KV costs before more
-> worker-count trials. Preserve the original block sum and reuse
-> shared CPU operators, preserving ordered math, per-token publication,
+> [Ordered register reductions](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-register-reductions--25-dec):
+> 1,005 + 12 in 38.57 s and 1,984 + 64 in 82.09 s. At 2 GiB,
+> 4,032 + 64 still hit 165 s (40.3 ms per commit including startup).
+> W8A8 took ~65% of sampled user cycles at 2K. Target the ordered
+> products and growing KV traffic, not more worker-count trials.
+> Keep the original scale and block order, per-token publication,
 > fairness and cancellation. Compare the existing real 1K/2K controls.
 > A capacity test or segmented numerical replay is not SDK delivery.
 > Keep ordinary FP8 `run` and `serve` closed. Give the workspace gate
