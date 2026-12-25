@@ -3,6 +3,7 @@ pub mod sleef;
 pub use crate::accelerator::program::StandaloneExpProfile;
 use crate::encoding::{QuantScheme, ScalarDType, StoredTensorEncoding};
 use crate::{Error, Result};
+use std::mem::MaybeUninit;
 
 #[inline]
 pub(crate) fn finite_bits(x: f32) -> bool {
@@ -76,7 +77,80 @@ pub enum ActivationPrecision {
     F32,
     Bf16WidenedF32,
 }
+// Shift out the sign. Negating a nonzero low word sorts it above infinity.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn bf16_key(x: f32) -> u32 {
+    let bits = x.to_bits();
+    (bits << 1) | (bits & 0xffff).wrapping_neg()
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn copy_key_avx2<const BF16: bool>(values: &[f32], dst: &mut [[MaybeUninit<u8>; 4]]) -> u32 {
+    use std::arch::x86_64::*;
+    let key = |x: f32| if BF16 { bf16_key(x) } else { x.to_bits() << 1 };
+    // Stream only whole cache lines. A byte-misaligned destination
+    // cannot reach a line boundary in whole words; use the edge path.
+    let start = dst.as_ptr().align_offset(64).min(values.len());
+    let (first, rest) = values.split_at(start);
+    let (head, out) = dst.split_at_mut(start);
+    let (lines, last) = rest.as_chunks::<16>();
+    let (blocks, tail) = out.as_chunks_mut::<16>();
+    let mut maxima = [0u32; 16];
+    for (line, block) in lines.iter().zip(blocks) {
+        for (peak, &x) in maxima.iter_mut().zip(line) {
+            *peak = (*peak).max(key(x));
+        }
+        // SAFETY: two unaligned source vectors, two aligned stores in
+        // this disjoint 64-byte block. No fallible work until the fence.
+        unsafe {
+            let src = line.as_ptr();
+            let dst = block.as_mut_ptr().cast::<f32>();
+            _mm256_stream_ps(dst, _mm256_loadu_ps(src));
+            _mm256_stream_ps(dst.add(8), _mm256_loadu_ps(src.add(8)));
+        }
+    }
+    // Complete this worker's streaming stores before any handoff, even
+    // on validation failure when the caller may immediately reuse storage.
+    _mm_sfence();
+    let maximum = maxima.into_iter().max().unwrap_or(0);
+    first
+        .iter()
+        .zip(head)
+        .chain(last.iter().zip(tail))
+        .fold(maximum, |m, (&x, word)| {
+            word.write_copy_of_slice(&x.to_le_bytes());
+            m.max(key(x))
+        })
+}
+
 impl ActivationPrecision {
+    /// Check and encode large spans together on AVX2. Only expose the destination
+    /// on success: an invalid word may already have been copied.
+    pub fn write_le(self, values: &[f32], dst: &mut [MaybeUninit<u8>]) -> Result<()> {
+        if dst.len() != std::mem::size_of_val(values) {
+            return Err(Error::Malformed("activation copy extent".into()));
+        }
+        let dst = dst.as_chunks_mut::<4>().0;
+        #[cfg(target_arch = "x86_64")]
+        if values.len() >= 4096 && std::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 checked above; exactly one output word per input.
+            let largest = unsafe {
+                match self {
+                    Self::F32 => copy_key_avx2::<false>(values, dst),
+                    Self::Bf16WidenedF32 => copy_key_avx2::<true>(values, dst),
+                }
+            };
+            return Self::require_valid(largest < (f32::INFINITY.to_bits() << 1));
+        }
+        self.validate_values(values)?;
+        for (word, x) in dst.iter_mut().zip(values) {
+            word.write_copy_of_slice(&x.to_le_bytes());
+        }
+        Ok(())
+    }
+
     pub fn validate_values(self, values: &[f32]) -> Result<()> {
         let valid = match self {
             Self::F32 => all_finite_f32(values),
@@ -84,20 +158,18 @@ impl ActivationPrecision {
             Self::Bf16WidenedF32
                 if values.len() >= 256 && std::is_x86_feature_detected!("avx2") =>
             {
-                // Shift out the sign as for F32. Negating a nonzero low
-                // word sets the top 16 bits, sorting it above infinity.
-                let key = |x: f32| {
-                    let bits = x.to_bits();
-                    (bits << 1) | (bits & 0xffff).wrapping_neg()
-                };
                 // SAFETY: AVX2 checked above.
-                unsafe { max_key_avx2(values, key) < (f32::INFINITY.to_bits() << 1) }
+                unsafe { max_key_avx2(values, bf16_key) < (f32::INFINITY.to_bits() << 1) }
             }
             Self::Bf16WidenedF32 => values.iter().fold(true, |ok, v| {
                 ok & v.is_finite() & (v.to_bits() & 0xffff == 0)
             }),
         };
-        if values.is_empty() || !valid {
+        Self::require_valid(!values.is_empty() && valid)
+    }
+
+    fn require_valid(valid: bool) -> Result<()> {
+        if !valid {
             return Err(Error::Malformed(
                 "activation differs from explicit precision".into(),
             ));

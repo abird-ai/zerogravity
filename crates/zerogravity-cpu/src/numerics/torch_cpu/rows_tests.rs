@@ -171,12 +171,15 @@ fn grouped_slab_heads_match_serial_attention() {
             .eq(history.iter().flat_map(|x| x.to_le_bytes()))
     );
     draft.clear();
-    *history.last_mut().unwrap() = f32::from_bits(1);
-    assert!(
-        pool.install(|| attention::rows::Bf16Prefix::stage(&history, &mut draft))
-            .is_err()
-    );
-    assert!(draft.is_empty());
+    for i in [0, history.len() / 2 + 32, history.len() - 1] {
+        let saved = std::mem::replace(&mut history[i], f32::from_bits(1));
+        assert!(
+            pool.install(|| attention::rows::Bf16Prefix::stage(&history, &mut draft))
+                .is_err()
+        );
+        assert!(draft.is_empty());
+        history[i] = saved;
+    }
 }
 
 #[test]

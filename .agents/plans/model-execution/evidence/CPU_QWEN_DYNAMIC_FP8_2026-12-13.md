@@ -2151,6 +2151,51 @@ All 13 isolated workspace phases passed. CPU passed on one warm
 retry after the 165 s cap interrupted `run_unified`. GPU feature
 checks only; no device execution.
 
+## Paired GQA and streamed KV — 25 Dec
+
+Private SDK on L5, same Base inputs, 2 GiB, four Rayon workers and
+[release sampling](#independent-projection-blocks--25-dec).
+
+- Share K/V across two queries of one KV head when a single row has
+  at least 256 tokens and enough pairs for the pool. As in vLLM CPU
+  GQA, reuse the row; do not split the reduction or change cache
+  format. Keep independent softmax, four PV streams and contraction
+  tails. Release PV used separate vector multiplies and adds. Dots,
+  scores, probabilities and context matched serial bits.
+- LLVM separated the initial copy from validation. For spans of at
+  least 16 KiB on AVX2, stream whole aligned lines to private spare
+  capacity; fence on each worker before return, including rejection.
+  The release loop used unsigned maxima and two non-temporal stores
+  per line, reloading both source vectors in the same iteration.
+  Encoded bytes matched; bad first, interior and last words each
+  left the destination length unchanged.
+- 1,984 + 64: paired with extracted copy **75.94 s** (~729 billion
+  sampled user cycles), streamed **74.07 s** (~687 billion) vs
+  75.57 s (~735 billion) before. Both matched all 64 IDs, text,
+  length stop and 2,047 commits. Variable load; not a matched speedup.
+- Both 4,032 + 64 runs loaded but reached 165 s. In the streamed
+  trial, first 40 s → final 45 s: W8A8 68 → 47%, checked streaming
+  copy 6 → 17%, BF16 dots 1 → 10%, PV 1 → 7% of sampled user cycles.
+  No terminal result or release claim for either. No full 8K attempt.
+
+Managed FP8 state and indexed BF16 0.8B and 2B replays (including
+trained K=1) passed. The independent 1,005 + 12 control took 41.94 s
+vs 36.07 s before. Under pressure the 8,128-ID prefill advanced
+23 → 47 commits; cancellation at 47, peers and retry matched. The
+mixed short request survived cancellation at 124 long IDs (257
+commits). Both HTTP 503 paths, survivor and retries passed (239
+commits). Completed SDK cases released to 15,995,671 reserved bytes.
+
+After the PV iterator lint fix, 1,984 + 64 matched again in
+**73.38 s** (~675 billion sampled cycles, 63% W8A8). Addressing
+changed, not the vector multiply/add sequence. The controls and
+4K measurements above preceded this iteration-only edit.
+
+All 13 isolated workspace phases passed. After the lint fix, reran
+GPU feature checks, CPU and CPU product. SDK/cache/references,
+native protocol and CPU each passed on a warm retry after 165 s.
+No GPU execution.
+
 ## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;

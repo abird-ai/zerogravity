@@ -24,7 +24,7 @@ pub fn bf16_pv_f32_accumulator(
     if probabilities.len() != values.len() {
         return Err(Error::Unsupported("BF16 PV finite source geometry".into()));
     }
-    let [sum] = accumulate(source, probabilities, geometry, |i| {
+    let [[sum]] = accumulate(source, [probabilities], geometry, |i| {
         let v = &values[i];
         if !v.is_finite() || v.to_bits() & 0xffff != 0 {
             return Err(Error::Malformed("BF16 PV finite source words".into()));
@@ -44,12 +44,25 @@ pub(crate) fn bf16_pv_f32_head<'a>(
     probabilities: &[f32],
     geometry: Bf16PvGeometry,
     output: &mut [f32],
+    row: impl FnMut(usize) -> Result<&'a [f32]>,
+) -> Result<()> {
+    bf16_pv_f32_heads(source, [probabilities], geometry, output, row)
+}
+
+/// Query heads sharing a KV head visit each V row once. Keep separate
+/// four-stream reductions, including the original contraction tail.
+pub(super) fn bf16_pv_f32_heads<'a, const H: usize>(
+    source: SourceIdentity,
+    probabilities: [&[f32]; H],
+    geometry: Bf16PvGeometry,
+    output: &mut [f32],
     mut row: impl FnMut(usize) -> Result<&'a [f32]>,
 ) -> Result<()> {
-    if output.len() != geometry.output_width || !matches!(output.len(), 256 | 512) {
+    let width = geometry.output_width;
+    if !matches!(width, 256 | 512) || output.len() != H * width {
         return Err(Error::Unsupported("BF16 PV head width".into()));
     }
-    for (i, panel) in output.as_chunks_mut::<PANEL>().0.iter_mut().enumerate() {
+    for i in 0..width / PANEL {
         let values = |t| {
             let values = row(t)?;
             if values.len() != geometry.output_width {
@@ -57,49 +70,67 @@ pub(crate) fn bf16_pv_f32_head<'a>(
             }
             Ok(&values.as_chunks::<PANEL>().0[i])
         };
-        #[cfg(target_arch = "x86_64")]
-        if is_x86_feature_detected!("avx2") {
-            // SAFETY: AVX2 checked above. Same four streams, no FMA.
-            *panel = unsafe { panel_avx2(source, probabilities, geometry, values) }?;
-            continue;
+        let panels = compute_panels(source, probabilities, geometry, values)?;
+        for (head, panel) in output.chunks_exact_mut(width).zip(panels) {
+            head.as_chunks_mut::<PANEL>().0[i] = panel;
         }
-        *panel = accumulate(source, probabilities, geometry, values)?;
     }
     Ok(())
 }
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-fn panel_avx2<'a>(
+fn compute_panels<'a, const H: usize>(
     source: SourceIdentity,
-    probabilities: &[f32],
+    probabilities: [&[f32]; H],
     geometry: Bf16PvGeometry,
     values: impl FnMut(usize) -> Result<&'a [f32; PANEL]>,
-) -> Result<[f32; PANEL]> {
+) -> Result<[[f32; PANEL]; H]> {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 checked above. Same four streams, no FMA.
+        return unsafe { panel_avx2(source, probabilities, geometry, values) };
+    }
+    accumulate(source, probabilities, geometry, values)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn panel_avx2<'a, const H: usize>(
+    source: SourceIdentity,
+    probabilities: [&[f32]; H],
+    geometry: Bf16PvGeometry,
+    values: impl FnMut(usize) -> Result<&'a [f32; PANEL]>,
+) -> Result<[[f32; PANEL]; H]> {
     accumulate(source, probabilities, geometry, values)
 }
 
 /// Keep the original four FP32 partials *per column*, never across columns.
 #[inline(always)]
-fn accumulate<'a, const N: usize>(
+fn accumulate<'a, const N: usize, const H: usize>(
     source: SourceIdentity,
-    probabilities: &[f32],
+    probabilities: [&[f32]; H],
     geometry: Bf16PvGeometry,
     mut values: impl FnMut(usize) -> Result<&'a [f32; N]>,
-) -> Result<[f32; N]> {
+) -> Result<[[f32; N]; H]> {
+    const {
+        assert!(H == 1 || H == 2);
+    }
     if !source.is_bound() {
         return Err(Error::State("BF16 PV actual source".into()));
     }
     if !(1..=32_768).contains(&geometry.contraction)
         || !(1..=geometry.contraction.min(64)).contains(&geometry.query_rows)
         || !matches!(geometry.output_width, 256 | 512)
-        || probabilities.is_empty()
-        || probabilities.len() > geometry.contraction
+        || probabilities[0].is_empty()
+        || probabilities[0].len() > geometry.contraction
+        || probabilities
+            .iter()
+            .any(|p| p.len() != probabilities[0].len())
     {
         return Err(Error::Unsupported("BF16 PV finite source geometry".into()));
     }
     if probabilities
-        .iter()
+        .into_iter()
+        .flatten()
         .any(|p| !p.is_finite() || p.to_bits() & 0xffff != 0 || !(0.0..=1.0).contains(p))
     {
         return Err(Error::Malformed("BF16 PV finite source words".into()));
@@ -107,23 +138,29 @@ fn accumulate<'a, const N: usize>(
     // The small BMM path (<400 operations) can only have one term at
     // these widths. Like the gemm_notrans_ tail it accumulates in lane 0.
     let vector_end = geometry.contraction / 4 * 4;
-    let mut partial = [[0.0f32; N]; 4];
-    for (i, &p) in probabilities.iter().enumerate() {
+    let mut partial = [[[0.0f32; N]; 4]; H];
+    for (i, _) in probabilities[0].iter().enumerate() {
         let lane = if i < vector_end { i % 4 } else { 0 };
+        let row = values(i)?;
         // Missing future terms add +0. Their positions still determine
         // the tail boundary above. No FMA or reassociation.
-        for (sum, &v) in partial[lane].iter_mut().zip(values(i)?) {
-            *sum += v * p;
+        for h in 0..H {
+            let p = probabilities[h][i];
+            for (sum, &v) in partial[h][lane].iter_mut().zip(row) {
+                *sum += v * p;
+            }
         }
     }
-    let [mut sum, b, c, d] = partial;
-    for i in 0..N {
-        sum[i] = ((sum[i] + b[i]) + c[i]) + d[i];
-    }
-    if sum.iter().any(|v| !v.is_finite()) {
+    let sums = partial.map(|[mut sum, b, c, d]| {
+        for i in 0..N {
+            sum[i] = ((sum[i] + b[i]) + c[i]) + d[i];
+        }
+        sum
+    });
+    if sums.as_flattened().iter().any(|v| !v.is_finite()) {
         return Err(Error::Malformed("BF16 PV FP32 accumulator overflow".into()));
     }
-    Ok(sum)
+    Ok(sums)
 }
 
 #[cfg(test)]

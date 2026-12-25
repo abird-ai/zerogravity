@@ -1345,11 +1345,13 @@ unchanged model/GPU qualification.
 > [Four-row reuse and padding](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#fp8-row-reuse-and-four-tap-convolution--25-dec)
 > did not improve delivery. Keep contiguous groups.
 > [Staged interleaved KV](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#staged-interleaved-kv--25-dec)
-> replayed 2K exactly in 75.57 s. Both 4K trials timed out. Late
-> in the FMA trial, copies and validation took 23% of sampled user
-> cycles, BF16 dot and PV 19%, W8A8 44%. Target repeated prefix
-> traffic or shared work across prompt tokens. No more worker or
-> layout sweeps. Preserve ordered scales and sums, per-token
+> replayed 2K exactly in 75.57 s.
+> [Paired GQA and streamed KV](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#paired-gqa-and-streamed-kv--25-dec):
+> 2K exact in 74.07 and 73.38 s, but 1K took 41.94 s vs 36.07 s.
+> 4K still timed out. Late sampled user cycles: W8A8 47%, checked
+> copy 17%, BF16 dot and PV 16%. Target avoiding whole-prefix copies
+> or sharing work across prompt tokens. No more worker or layout
+> sweeps. Preserve ordered scales and sums, per-token
 > publication, fairness and cancellation. Compare real 1K/2K controls.
 > A capacity test or segmented numerical replay is not SDK delivery.
 > Keep ordinary FP8 `run` and `serve` closed. Give the workspace gate

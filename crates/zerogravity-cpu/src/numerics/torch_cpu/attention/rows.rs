@@ -154,17 +154,25 @@ fn causal<'a, T, View: Fn(usize) -> &'a [f32] + Sync>(
         check(cancelled)?;
         let begin = head / (query_heads / kv_heads) * width;
         let offset = (row * query_heads + head) * width;
-        let q = &query[offset..offset + width];
-        for (token, (dot, score)) in dots.iter_mut().zip(scores.iter_mut()).enumerate() {
+        let heads = out.len() / width;
+        for token in 0..tokens {
             let key = &keys(token)[begin..begin + width];
-            *dot = rounded(super::super::projection::dot_widened_bf16(key, q))?;
-            *score = if token <= prior_tokens + row {
-                rounded(*dot * 0.0625)?
-            } else {
-                f32::NEG_INFINITY
-            };
+            for h in 0..heads {
+                let start = offset + h * width;
+                let q = &query[start..start + width];
+                let i = h * tokens + token;
+                let dot = rounded(super::super::projection::dot_widened_bf16(key, q))?;
+                dots[i] = dot;
+                scores[i] = if token <= prior_tokens + row {
+                    rounded(dot * 0.0625)?
+                } else {
+                    f32::NEG_INFINITY
+                };
+            }
         }
-        super::super::transcendentals::softmax_row_into(source, scores, p)?;
+        for (s, prob) in scores.chunks_exact(tokens).zip(p.chunks_exact_mut(tokens)) {
+            super::super::transcendentals::softmax_row_into(source, s, prob)?;
+        }
         for value in &mut *p {
             *value = rounded(*value)?;
         }
@@ -173,27 +181,40 @@ fn causal<'a, T, View: Fn(usize) -> &'a [f32] + Sync>(
             contraction: tokens,
             output_width: width,
         };
-        super::super::pv::bf16_pv_f32_head(source, p, geometry, out, |t| {
+        let value = |t: usize| {
             if t.is_multiple_of(128) {
                 check(cancelled)?;
             }
             Ok(&values(t)[begin..begin + width])
-        })?;
+        };
+        if heads == 2 {
+            let (a, b) = p.split_at(tokens);
+            super::super::pv::bf16_pv_f32_heads(source, [a, b], geometry, out, value)?;
+        } else {
+            super::super::pv::bf16_pv_f32_head(source, p, geometry, out, value)?;
+        }
         for v in out {
             *v = rounded(*v)?;
         }
         Ok::<_, Error>(())
     };
-    if rows == 1 && tokens >= 256 && crate::runtime::current_workers() > 1 {
+    let workers = crate::runtime::current_workers();
+    if rows == 1 && tokens >= 256 && workers > 1 {
+        // Group only within a KV head and retain enough parallel work.
+        let group = if (query_heads / kv_heads).is_multiple_of(2) && query_heads / 2 >= workers {
+            2
+        } else {
+            1
+        };
         (
-            dots.par_chunks_mut(tokens),
-            scores.par_chunks_mut(tokens),
-            probabilities.par_chunks_mut(tokens),
-            context.par_chunks_mut(width),
+            dots.par_chunks_mut(tokens * group),
+            scores.par_chunks_mut(tokens * group),
+            probabilities.par_chunks_mut(tokens * group),
+            context.par_chunks_mut(width * group),
         )
             .into_par_iter()
             .enumerate()
-            .try_for_each(|(head, (d, s, p, out))| attend(head, 0, d, s, p, out))?;
+            .try_for_each(|(i, (d, s, p, out))| attend(i * group, 0, d, s, p, out))?;
     } else {
         for head in 0..query_heads {
             for row in 0..rows {

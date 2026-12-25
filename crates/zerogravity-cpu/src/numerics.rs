@@ -2,7 +2,6 @@
 
 use crate::{Error, Result};
 use rayon::prelude::*;
-use std::mem::MaybeUninit;
 use zerogravity_core::numerics::ActivationPrecision;
 
 pub mod haswell_bulk_f32;
@@ -20,25 +19,6 @@ pub fn append_validated_le(
     if bytes > dst.capacity() - dst.len() {
         return Err(Error::Limit("activation copy exceeds destination".into()));
     }
-    let copy = |(out, input): (&mut [MaybeUninit<u8>], &[f32])| -> Result<()> {
-        precision.validate_values(input)?;
-        #[cfg(target_endian = "little")]
-        {
-            // SAFETY: initialized F32 words have no padding. Copy their native LE bytes.
-            let raw = unsafe {
-                std::slice::from_raw_parts(
-                    input.as_ptr().cast::<u8>(),
-                    std::mem::size_of_val(input),
-                )
-            };
-            out.write_copy_of_slice(raw);
-        }
-        #[cfg(target_endian = "big")]
-        for (word, value) in out.chunks_exact_mut(4).zip(input) {
-            word.write_copy_of_slice(&value.to_le_bytes());
-        }
-        Ok(())
-    };
     if values.is_empty() {
         return Ok(());
     }
@@ -48,9 +28,9 @@ pub fn append_validated_le(
     if bytes >= 1024 * 1024 && crate::runtime::current_workers() > 1 {
         out.par_chunks_mut(4 * WORDS)
             .zip_eq(values.par_chunks(WORDS))
-            .try_for_each(copy)?;
+            .try_for_each(|(dst, input)| precision.write_le(input, dst))?;
     } else {
-        copy((out, values))?;
+        precision.write_le(values, out)?;
     }
     // SAFETY: every byte in the exact spare extent was initialized above.
     unsafe { dst.set_len(dst.len() + bytes) };

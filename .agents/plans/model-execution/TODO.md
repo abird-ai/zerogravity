@@ -197,7 +197,9 @@ recurrence and device holds remain in force.
   native convolution FMA replayed 2K exactly in 87.59 s. No delivery
   gain. [Staged interleaved KV](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#staged-interleaved-kv--25-dec)
   replayed 2K exactly in 75.57 s. Keep grouped W8A8 FMA dormant.
-  Full 4K and 8K remain open under the 165 s cap.
+  [Paired GQA and streamed KV](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#paired-gqa-and-streamed-kv--25-dec)
+  matched 2K in 74.07 and 73.38 s; the 1K control was slower.
+  Full 4K still hit 165 s. Do not attempt full 8K before 4K passes.
 - [x] **Indexed BF16 CPU replay on 2B.** Reused the [original-source
   control](../../../crates/zerogravity-model-qwen35/tests/support/qwen_bf16.rs)
   with the approved 2B snapshot and a 6 GiB ledger. All eight greedy
