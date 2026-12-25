@@ -1,12 +1,13 @@
 # ZeroGravity — current handoff
 
-Updated: 24 December 2026 (Singapore). **Stage 3a — native quantized
+Updated: 25 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
 **Current priority: [private FP8 CPU context and concurrency](#dynamic-fp8-cpu).**
-The worker delivered 2,496 + 64 at 1.5 GiB. At 2 GiB, 8K prefill
-advanced under pressure; full 8K delivery remains open. No public route.
+The worker delivered 2,496 + 64 at 1.5 GiB. At 2 GiB, 4K hit
+the time limit and 8K prefill advanced under pressure. Both full
+deliveries remain open. No public route.
 
 The [Q8_0 Long CPU CLI](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#q8_0-long-cli--22-dec)
 completed 16,389 input IDs and 128 output tokens. CPU tuning is parked.
@@ -59,6 +60,9 @@ for actual remaining work, not older “next” prose.
 - [Public support](../../docs/MODELS.md#text-generation): specific Qwen
   BF16 and GGUF file/backend pairs only. Preserve the corrected Qwen3.5
   CPU GGUF default and the separate ReferenceV1 controls.
+- [Indexed 2B BF16 CPU](../plans/model-execution/TODO.md#execution-foundations):
+  eight decisions matched eager PyTorch. Compact, paired and trained
+  K=1 replay matched the Rust target. No public or speed claim.
 - [Private Qwen4 CPU](#qwen4-35b-a3b-text): Q4 and Q8 sparse replay and
   SDK lifecycle checked on X2. Q8 native multi-turn text matches llama.cpp;
   two occupied ~2K histories fit at 3 GiB but took ~34 min to first token.
@@ -1335,10 +1339,12 @@ unchanged model/GPU qualification.
 > On L5 `main`, read `AGENTS.md`, this handoff and the
 > [live model checklist](../plans/model-execution/TODO.md#execution-foundations).
 > Next: work toward full 4K delivery on the [private FP8 CPU worker](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#anchored-split-and-longer-sdk-context--24-dec).
-> At 2 GiB, try the same raw whitepaper with 4,032 + 64. The 165 s
-> cap allows 40.3 ms per commit including startup; 2,496 + 64 took
-> 161.58 s. Prioritize the [dominant W8A8 projections](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#ordered-cpu-prefill--24-dec)
-> and repeated work over more intermediate context checks. Reuse
+> [Shared worker](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#shared-cpu-worker-and-long-prompt--25-dec):
+> 1,984 + 64 in 101.78 s on four threads. 4,032 + 64 at 2 GiB on
+> eight cores hit 165 s (40.3 ms per commit including startup).
+> The ordered W8A8 inner loop still accounted for ~63% of the 2K
+> sampled user cycles. Try independent blocks together without
+> changing the eight lanes, scale order or final block sum. Reuse
 > shared CPU operators, preserving ordered math, per-token publication,
 > fairness and cancellation. Compare the existing real 1K/2K controls.
 > A capacity test or segmented numerical replay is not SDK delivery.

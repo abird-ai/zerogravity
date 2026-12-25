@@ -56,7 +56,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         // The row at i combines target h[i] with actual input x[i+1]. There is
         // no MTP row for an unknown input, and nothing to append at target x[0].
         let (tap, history) = self.mtp_state(root)?;
-        let mut prior_tap = view_kv(tap, tap.len() / 4)?;
+        let mut prior_tap = view_state(tap, tap.len() / 4)?;
         let mut bytes = Vec::with_capacity(self.mtp_bytes(next_frontier)? as usize);
         append_encoded(&mut bytes, &self.math.final_normalized(&target[ROWS - 1])?)?;
         bytes.extend_from_slice(history);
@@ -105,8 +105,8 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             kind: AllocationClass::Scratch,
             bytes: u64::try_from(scratch).map_err(|_| Error::Limit("Qwen MTP scratch".into()))?,
         }])?;
-        let tap = view_kv(tap, tap.len() / 4)?;
-        let history = view_kv(history, history.len() / 4)?;
+        let tap = view_state(tap, tap.len() / 4)?;
+        let history = view_state(history, history.len() / 4)?;
         let logits = self
             .math
             .mtp_readout(&tap, pending_input, position as usize, &history)?;

@@ -1,4 +1,4 @@
-//! Exact CPU execution on the approved original indexed 0.8B snapshot.
+//! Exact CPU execution on approved original indexed Qwen snapshots.
 use super::*;
 use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
@@ -13,22 +13,33 @@ use zerogravity_model_qwen35::{
     tokenize::QwenTokenizer,
 };
 
-const SNAPSHOT: &str = "d7c7bf56e176bd70a8190acb9873cc719e65b6b306181039f2896d6f9387b36c";
+const SMALL: &str = "d7c7bf56e176bd70a8190acb9873cc719e65b6b306181039f2896d6f9387b36c";
+const LARGE: &str = "88606494611dfa37253320ef82c88ca6ae6f665ac873fec28859fafd216dbf52";
 const SHARD: &str = "model.safetensors-00001-of-00001.safetensors";
 const INDEX: &str = "model.safetensors.index.json";
 
 #[test]
 #[ignore = "requires approved Qwen3.5-0.8B BF16 snapshot and AVX2/FMA; run in release"]
 fn original_bf16_k0_and_ordered_verification_replay_exactly() {
+    ordered_replay(SMALL, 2 << 30);
+}
+
+#[test]
+#[ignore = "requires approved Qwen3.5-2B BF16 snapshot and AVX2/FMA; run in release"]
+fn original_bf16_larger_source_replays_exactly() {
+    ordered_replay(LARGE, 6 << 30);
+}
+
+fn ordered_replay(snapshot: &str, budget: u64) {
     assert!(is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma"));
     let store = CacheStore::open_existing(CacheOptions::new(None, 96 << 30)).unwrap();
-    let lease = store.open_snapshot(SNAPSHOT).unwrap();
+    let lease = store.open_snapshot(snapshot).unwrap();
     let cfg = lease.read_verified("config.json", 1 << 20).unwrap();
     let index = lease.read_verified(INDEX, 1 << 20).unwrap();
     let shard = lease.entry(SHARD).unwrap();
     let arbiter = ResourceArbiter::new();
     let resource = PhysicalDeviceKey::new("host", "bf16-control").unwrap();
-    arbiter.register(resource.clone(), 2 << 30).unwrap();
+    arbiter.register(resource.clone(), budget).unwrap();
     let host = TransferAdmission {
         arbiter,
         resource,
@@ -66,7 +77,7 @@ fn original_bf16_k0_and_ordered_verification_replay_exactly() {
                 .unwrap(),
             ],
             SourceOpenLimits {
-                max_owned_bytes: 2 << 30,
+                max_owned_bytes: budget,
                 max_metadata_bytes: 32 << 20,
                 max_shards: 1,
                 max_tensors: 1024,
@@ -517,7 +528,10 @@ fn original_bf16_k0_and_ordered_verification_replay_exactly() {
                 }
             }
             assert_eq!(delivered, selected.len());
-            assert!(hits > 0 && misses > 0 && matched > 0);
+            if snapshot == SMALL {
+                // Only this continuation repeats a suffix within eight decisions.
+                assert!(hits > 0 && misses > 0 && matched > 0);
+            }
             compare(&control, replay);
             eprintln!(
                 "ordered suffix {arm}: {delivered} decisions, {hits} hits/{misses} misses, {matched} accepted/{rejected} first mismatches; {elapsed:?}/{live} B sampled incremental live drafts (not peak)"
@@ -539,7 +553,10 @@ fn original_bf16_k0_and_ordered_verification_replay_exactly() {
             .unwrap();
         let cold = start.elapsed();
         let retained = ledger().reserved - before_proxy;
-        assert_eq!(retained, 248_320 * (1024 / 32 * 18 + 3 * 4));
+        assert_eq!(
+            retained,
+            math.geometry().vocab_size * (math.geometry().hidden_size / 32 * 18 + 3 * 4)
+        );
         let x = math.embed_token(last).unwrap();
         let reference = dense.project(&x).unwrap();
         let pressure = reserve_peer(ledger().remaining);

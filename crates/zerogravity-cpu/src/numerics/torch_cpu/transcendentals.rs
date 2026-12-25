@@ -49,6 +49,7 @@ mod sigmoid;
 pub use sigmoid::sigmoid_bf16_widened_f32_contiguous_span;
 mod softmax;
 pub use softmax::softmax_f32_lastdim_avx2;
+pub(crate) use softmax::softmax_row_into;
 
 use crate::accelerator::SourceIdentity;
 use crate::{Error, Result};
@@ -82,15 +83,24 @@ pub fn silu_bf16_widened_f32_contiguous16(
             "pinned CPU SiLU requires finite exact BF16-widened inputs".into(),
         ));
     }
-    let output = input
-        .iter()
-        .copied()
-        .map(silu_finite_lane)
-        .collect::<Vec<_>>();
+    let output = silu_lanes(input);
     if output.iter().any(|value| !value.is_finite()) {
         return Err(Error::Malformed("nonfinite pinned CPU SiLU output".into()));
     }
     Ok(output)
+}
+
+fn silu_lanes(input: &[f32]) -> Vec<f32> {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+        #[target_feature(enable = "avx2,fma")]
+        fn native(input: &[f32]) -> Vec<f32> {
+            input.iter().copied().map(silu_finite_lane).collect()
+        }
+        // SAFETY: features checked above. Same explicit FMA and rounding.
+        return unsafe { native(input) };
+    }
+    input.iter().copied().map(silu_finite_lane).collect()
 }
 
 #[cfg(test)]

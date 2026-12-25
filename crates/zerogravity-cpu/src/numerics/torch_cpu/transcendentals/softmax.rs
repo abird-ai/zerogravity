@@ -88,10 +88,28 @@ pub fn softmax_f32_lastdim_avx2(
     output
         .try_reserve_exact(input.len())
         .map_err(|_| Error::Limit("pinned CPU softmax output allocation".into()))?;
-    for row in input.chunks_exact(width) {
+    output.resize(input.len(), 0.0);
+    compute(input, width, &mut output)?;
+    Ok(output)
+}
+
+pub(crate) fn softmax_row_into(
+    source: SourceIdentity,
+    input: &[f32],
+    output: &mut [f32],
+) -> Result<()> {
+    validate(source, input, input.len())?;
+    compute(input, input.len(), output)
+}
+
+fn compute(input: &[f32], width: usize, output: &mut [f32]) -> Result<()> {
+    assert_eq!(input.len(), output.len());
+    for (row, exponentials) in input
+        .chunks_exact(width)
+        .zip(output.chunks_exact_mut(width))
+    {
         let max = reduce(row, maximum);
-        let begin = output.len();
-        for &value in row {
+        for (&value, dst) in row.iter().zip(exponentials.iter_mut()) {
             let shifted = value - max;
             // Source exp(-Inf) is +0, also when finite subtraction overflows.
             // Keep the parent exp helper's finite-input scope unchanged.
@@ -105,9 +123,8 @@ pub fn softmax_f32_lastdim_avx2(
                     "invalid pinned CPU softmax exponential".into(),
                 ));
             }
-            output.push(exponential);
+            *dst = exponential;
         }
-        let exponentials = &mut output[begin..];
         let sum = reduce(exponentials, |left, right| left + right);
         if !sum.is_finite() || sum < 1.0 {
             return Err(Error::Malformed("invalid pinned CPU softmax sum".into()));
@@ -127,7 +144,7 @@ pub fn softmax_f32_lastdim_avx2(
             }
         }
     }
-    Ok(output)
+    Ok(())
 }
 
 #[cfg(test)]

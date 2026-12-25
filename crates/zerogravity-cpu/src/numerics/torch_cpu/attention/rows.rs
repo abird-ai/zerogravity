@@ -3,6 +3,7 @@
 //! the original softmax/PV contraction. No repeated single-token approximation.
 use super::{check, rounded, vector};
 use crate::{Error, Result, accelerator::SourceIdentity};
+use rayon::prelude::*;
 use std::sync::atomic::AtomicBool;
 use zerogravity_core::numerics::ActivationPrecision;
 
@@ -40,7 +41,7 @@ pub fn causal_bf16(input: Inputs<'_>, cancelled: Option<&AtomicBool>) -> Result<
 }
 
 /// Same contraction over immutable token slabs, without repacking the prefix.
-pub fn causal_bf16_slabs<Row: AsRef<[f32]>>(
+pub fn causal_bf16_slabs<Row: AsRef<[f32]> + Sync>(
     input: Inputs<'_, Row>,
     cancelled: Option<&AtomicBool>,
 ) -> Result<Completed> {
@@ -48,14 +49,18 @@ pub fn causal_bf16_slabs<Row: AsRef<[f32]>>(
         if data.len() != tokens || data.iter().any(|row| row.as_ref().len() != stride) {
             return Err(Error::Malformed("source attention KV slab extent".into()));
         }
-        for row in data {
-            ActivationPrecision::Bf16WidenedF32.validate_values(row.as_ref())?;
+        let validate =
+            |row: &Row| ActivationPrecision::Bf16WidenedF32.validate_values(row.as_ref());
+        if tokens >= 256 && crate::runtime::current_workers() > 1 {
+            crate::runtime::check_rows(data, |_, row| validate(row))?;
+        } else {
+            data.iter().try_for_each(validate)?;
         }
         Ok(move |t: usize| data[t].as_ref())
     })
 }
 
-fn causal<'a, T, View: Fn(usize) -> &'a [f32]>(
+fn causal<'a, T, View: Fn(usize) -> &'a [f32] + Sync>(
     input: Inputs<'a, T>,
     cancelled: Option<&AtomicBool>,
     view: impl Fn(&'a [T], usize, usize) -> Result<View>,
@@ -92,57 +97,83 @@ fn causal<'a, T, View: Fn(usize) -> &'a [f32]>(
     let keys = view(keys, tokens, kv_heads * width)?;
     let values = view(values, tokens, kv_heads * width)?;
     let score_count = query_heads * rows * tokens;
-    let mut dots = vector(score_count)?;
-    let mut scores = vector(score_count)?;
-    let mut probabilities = vector(score_count)?;
+    let plane = || -> Result<_> {
+        let mut v = vector(score_count)?;
+        v.resize(score_count, 0.0);
+        Ok(v)
+    };
+    let mut dots = plane()?;
+    let mut scores = plane()?;
+    let mut probabilities = plane()?;
     let mut context = vector(query.len())?;
     context.resize(query.len(), 0.0);
-    for head in 0..query_heads {
-        let group = head / (query_heads / kv_heads);
-        for row in 0..rows {
-            check(cancelled)?;
-            let start = scores.len();
-            let q =
-                &query[(row * query_heads + head) * width..(row * query_heads + head + 1) * width];
-            for token in 0..tokens {
-                let begin = group * width;
-                let key = &keys(token)[begin..begin + width];
-                let dot = rounded(super::super::projection::dot_widened_bf16(key, q))?;
-                dots.push(dot);
-                scores.push(if token <= prior_tokens + row {
-                    rounded(dot * 0.0625)?
-                } else {
-                    f32::NEG_INFINITY
-                });
-            }
-            let mut p = super::super::transcendentals::softmax_f32_lastdim_avx2(
-                source,
-                &scores[start..],
-                tokens,
-            )?;
-            for value in &mut p {
-                *value = rounded(*value)?;
-            }
-            let geometry = super::super::pv::Bf16PvGeometry {
-                query_rows: rows,
-                contraction: tokens,
-                output_width: width,
+
+    // Each head owns disjoint output slices. Preserve both token reductions
+    // and write softmax straight into its admitted probability row.
+    let attend = |head: usize,
+                  row: usize,
+                  dots: &mut [f32],
+                  scores: &mut [f32],
+                  p: &mut [f32],
+                  out: &mut [f32]| {
+        check(cancelled)?;
+        let begin = head / (query_heads / kv_heads) * width;
+        let offset = (row * query_heads + head) * width;
+        let q = &query[offset..offset + width];
+        for (token, (dot, score)) in dots.iter_mut().zip(scores.iter_mut()).enumerate() {
+            let key = &keys(token)[begin..begin + width];
+            *dot = rounded(super::super::projection::dot_widened_bf16(key, q))?;
+            *score = if token <= prior_tokens + row {
+                rounded(*dot * 0.0625)?
+            } else {
+                f32::NEG_INFINITY
             };
-            // Values are time-major. Stream one contiguous head per token,
-            // not a full prefix scan and a gather for every channel.
-            let begin = group * width;
-            let offset = (row * query_heads + head) * width;
-            let out = &mut context[offset..offset + width];
-            super::super::pv::bf16_pv_f32_head(source, &p, geometry, out, |t| {
-                if t.is_multiple_of(128) {
-                    check(cancelled)?;
-                }
-                Ok(&values(t)[begin..begin + width])
-            })?;
-            for v in out {
-                *v = rounded(*v)?;
+        }
+        super::super::transcendentals::softmax_row_into(source, scores, p)?;
+        for value in &mut *p {
+            *value = rounded(*value)?;
+        }
+        let geometry = super::super::pv::Bf16PvGeometry {
+            query_rows: rows,
+            contraction: tokens,
+            output_width: width,
+        };
+        super::super::pv::bf16_pv_f32_head(source, p, geometry, out, |t| {
+            if t.is_multiple_of(128) {
+                check(cancelled)?;
             }
-            probabilities.extend(p);
+            Ok(&values(t)[begin..begin + width])
+        })?;
+        for v in out {
+            *v = rounded(*v)?;
+        }
+        Ok::<_, Error>(())
+    };
+    if rows == 1 && tokens >= 256 && crate::runtime::current_workers() > 1 {
+        (
+            dots.par_chunks_mut(tokens),
+            scores.par_chunks_mut(tokens),
+            probabilities.par_chunks_mut(tokens),
+            context.par_chunks_mut(width),
+        )
+            .into_par_iter()
+            .enumerate()
+            .try_for_each(|(head, (d, s, p, out))| attend(head, 0, d, s, p, out))?;
+    } else {
+        for head in 0..query_heads {
+            for row in 0..rows {
+                let start = (head * rows + row) * tokens;
+                let range = start..start + tokens;
+                let offset = (row * query_heads + head) * width;
+                attend(
+                    head,
+                    row,
+                    &mut dots[range.clone()],
+                    &mut scores[range.clone()],
+                    &mut probabilities[range],
+                    &mut context[offset..offset + width],
+                )?;
+            }
         }
     }
     check(cancelled)?;

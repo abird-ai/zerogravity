@@ -31,6 +31,7 @@ DEALINGS IN THE SOFTWARE.
 */
 
 /// Finite input to one lane of the vector exponential.
+#[inline]
 pub fn exp_finite_lane(input: f32) -> f32 {
     // Source applies these masks after arithmetic. Finite-only inputs permit
     // early selection, avoiding the SIMD indefinite-integer conversion cases.
@@ -59,6 +60,7 @@ pub fn exp_finite_lane(input: f32) -> f32 {
 }
 
 /// Vector SiLU on a finite FP32 input. The consumer owns any BF16 rounding.
+#[inline]
 pub fn silu_finite_lane(input: f32) -> f32 {
     input / (1.0 + exp_finite_lane(-input))
 }

@@ -115,6 +115,48 @@ fn original_full_call_attention() {
 }
 
 #[test]
+fn grouped_slab_heads_match_serial_attention() {
+    let data = |len: usize, stride: usize| {
+        (0..len)
+            .map(|i| ((i * stride % 37) as f32 - 18.0) / 32.0)
+            .collect::<Vec<_>>()
+    };
+    let q = data(4 * 256, 3);
+    let k = data(257 * 512, 5);
+    let v = data(257 * 512, 11);
+    let keys: Vec<_> = k.chunks_exact(512).collect();
+    let values: Vec<_> = v.chunks_exact(512).collect();
+    let run = || {
+        attention::rows::causal_bf16_slabs(
+            attention::rows::Inputs {
+                source: source(),
+                query: &q,
+                keys: &keys,
+                values: &values,
+                rows: 1,
+                prior_tokens: 256,
+                query_heads: 4,
+                kv_heads: 2,
+                width: 256,
+            },
+            None,
+        )
+        .unwrap()
+    };
+    let serial = run();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap();
+    let parallel = pool.install(run);
+    let words = |v: Vec<f32>| v.into_iter().map(f32::to_bits);
+    assert!(words(serial.dots).eq(words(parallel.dots)));
+    assert!(words(serial.scores).eq(words(parallel.scores)));
+    assert!(words(serial.probabilities).eq(words(parallel.probabilities)));
+    assert!(words(serial.context).eq(words(parallel.context)));
+}
+
+#[test]
 fn causal_rows_mask_future_values_but_keep_the_complete_contraction() {
     let query = vec![0.0; 512];
     let keys = vec![0.0; 512];

@@ -113,6 +113,7 @@ impl<'a> BlockScaledE4M3<'a> {
         let output: Vec<_> = self
             .codes
             .par_chunks_exact(self.columns)
+            .with_min_len((32 * 1024 / self.columns).max(1))
             .enumerate()
             .map(|(i, row)| {
                 let start = (i / BLOCK) * self.scale_columns;
@@ -204,20 +205,23 @@ fn dynamic_avx2(row: &[u8], scales: &[[u8; 4]], groups: &[Activation]) -> f32 {
     use std::arch::x86_64::*;
     dynamic_dot(row, scales, groups, |codes, input| {
         let mut sum = _mm256_setzero_ps();
-        for i in (0..BLOCK).step_by(8) {
-            // SAFETY: 8 contiguous elements within each 128-element array.
-            let (bytes, x) = unsafe {
+        for i in (0..BLOCK).step_by(16) {
+            // SAFETY: one complete 16-byte group and two groups of eight F32s.
+            let (bytes, lo, hi) = unsafe {
                 (
-                    _mm_loadu_si64(codes.as_ptr().add(i)),
+                    _mm_loadu_si128(codes.as_ptr().add(i).cast()),
                     _mm256_loadu_ps(input.as_ptr().add(i)),
+                    _mm256_loadu_ps(input.as_ptr().add(i + 8)),
                 )
             };
-            // Sign extension puts the sign in both top bits after the
-            // shift. Clear the copy in F16's high exponent bit. The bias
-            // change scales every finite value by 2^-8, even subnormals.
-            let wide = _mm_slli_epi16::<7>(_mm_cvtepi8_epi16(bytes));
-            let w = _mm256_cvtph_ps(_mm_and_si128(wide, _mm_set1_epi16(!0x4000)));
-            sum = _mm256_add_ps(sum, _mm256_mul_ps(x, w));
+            // Clear the extra sign bit after widening. F16 bias scales
+            // each finite E4M3 value (including subnormals) by 2^-8.
+            let wide = _mm256_slli_epi16::<7>(_mm256_cvtepi8_epi16(bytes));
+            let half = _mm256_and_si256(wide, _mm256_set1_epi16(!0x4000));
+            let a = _mm256_cvtph_ps(_mm256_castsi256_si128(half));
+            let b = _mm256_cvtph_ps(_mm256_extracti128_si256::<1>(half));
+            sum = _mm256_add_ps(sum, _mm256_mul_ps(lo, a));
+            sum = _mm256_add_ps(sum, _mm256_mul_ps(hi, b));
         }
         let mut lanes = [0.0; 8];
         // SAFETY: one full vector, unaligned store.

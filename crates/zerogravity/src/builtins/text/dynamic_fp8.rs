@@ -288,9 +288,11 @@ impl Executor for Fp8 {
         s.selected().is_some()
     }
     fn single(row: &mut Active<Self>) -> Service<SingleCompleted> {
-        row.state
-            .advance(row.model.cpu(), &row.prompt, &row.cancelled)
-            .map_err(|e| execution_error(e, &row.cancelled))?;
+        crate::cpu::runtime::in_worker(|| {
+            row.state
+                .advance(row.model.cpu(), &row.prompt, &row.cancelled)
+        })
+        .map_err(|e| execution_error(e, &row.cancelled))?;
         let readout = Self::has_feedback(&row.state);
         Ok(SingleCompleted {
             completion: Completion {

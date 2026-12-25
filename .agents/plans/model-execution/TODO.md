@@ -187,6 +187,21 @@ recurrence and device holds remain in force.
   At 1.5 GiB, 2,496 + 64 completed on all 16 logical CPUs. At 2 GiB,
   8,128-ID prefill progressed under pressure with an exact peer,
   cancellation, retry and release. Full 8K delivery remains open.
+- [x] [Shared CPU worker](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#shared-cpu-worker-and-long-prompt--25-dec).
+  Borrow GDN history and share the projection pool across the token.
+  At 2 GiB the 2K stream matched all 64 outputs. The 4K SDK request
+  reached the 165 s cap; 4K and 8K full delivery remain open.
+- [x] **Indexed BF16 CPU replay on 2B.** Reused the [original-source
+  control](../../../crates/zerogravity-model-qwen35/tests/support/qwen_bf16.rs)
+  with the approved 2B snapshot and a 6 GiB ledger. All eight greedy
+  IDs on “The capital of France is” matched independent Transformers
+  eager PyTorch 2.14 CPU, one token per call. Internal paired and
+  state-only prefill, full/compact verification, pressure, rollback
+  and final release passed. The proxy needed exact scoring for 13,355
+  of 1,986,560 rows and retained 289,044,480 bytes. Trained K=1 accepted
+  three proposals, delivered eight exact target packets and matched
+  all 43 ordered state domains. No suffix hit. Not independent logit
+  or MTP parity, long-context performance or a public route.
 - [ ] **FP8 beyond private execution.** Broader quality and concurrent fit,
   product eligibility and device execution remain open. Keep Base
   tokenization, ordered W8A8 and BF16 exceptions. No automatic conversion,

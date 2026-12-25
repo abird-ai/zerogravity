@@ -5,7 +5,7 @@
 
 use crate::accelerator::program::{ConvDomain, KvDomain, RecurrentDomain, StateSlot};
 use crate::config::LayerKind;
-use crate::reference::layer::{GdnPrefix, LayerMath};
+use crate::reference::layer::{GdnHistory, LayerMath};
 use crate::reference::precision::Precision;
 use crate::reference::trace::{MODEL_LAYER, Trace, TraceBinding, TraceRecorder};
 use crate::source::safetensors::QwenTextStateBytes;
@@ -103,10 +103,10 @@ fn decode(raw: &[u8], count: usize) -> Result<Vec<f32>> {
     Ok(result)
 }
 
-fn view_kv(bytes: &[u8], count: usize) -> Result<Cow<'_, [f32]>> {
+fn view_state(bytes: &[u8], count: usize) -> Result<Cow<'_, [f32]>> {
     if cfg!(target_endian = "little") {
         // SAFETY: every F32 bit pattern is valid and the slice borrows
-        // immutable bytes. Check extent here; QK/PV validate finite rows.
+        // immutable bytes. Consumers validate precision and finiteness.
         let (prefix, values, suffix) = unsafe { bytes.align_to::<f32>() };
         if prefix.is_empty() && suffix.is_empty() && values.len() == count {
             return Ok(Cow::Borrowed(values));
@@ -988,7 +988,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                     .ok_or_else(|| Error::Limit("Qwen KV element count overflow".into()))?;
                 let mut collected;
                 if keep_output {
-                    let history = view_kv(bytes, total)?;
+                    let history = view_state(bytes, total)?;
                     let proposed = self.math.propose_full_attention_window(
                         layer,
                         hidden,
@@ -1009,7 +1009,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                     output = proposed.output;
                 } else {
                     // Validate the immutable packed history without expanding it to slabs.
-                    if encoded_values(bytes, total)?.any(|v| !v.is_finite()) {
+                    if !all_finite_f32(&view_state(bytes, total)?) {
                         return Err(Error::Malformed(
                             "nonfinite committed Qwen domain bytes".into(),
                         ));
@@ -1036,25 +1036,27 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             LayerKind::LinearAttention => {
                 let conv = self.existing(root, StateSlot::Conv(ConvDomain(layer)))?;
                 let rec = self.existing(root, StateSlot::Recurrent(RecurrentDomain(layer)))?;
+                let (empty, convolution, recurrent);
                 let prefix = if root.frontier == 0 {
                     if !conv.is_empty() || !rec.is_empty() {
                         return Err(Error::State("nonempty initial Qwen GDN".into()));
                     }
-                    self.math.empty_gdn_prefix(layer)?
+                    empty = self.math.empty_gdn_prefix(layer)?;
+                    empty.history()
                 } else {
                     let (conv_len, rec_len) = self.math.gdn_prefix_lengths(layer)?;
-                    GdnPrefix {
-                        source: self.math.source_identity(),
-                        layer,
+                    convolution = view_state(conv, conv_len)?;
+                    recurrent = view_state(rec, rec_len)?;
+                    GdnHistory {
                         position: usize::try_from(root.frontier)
                             .map_err(|_| Error::Limit("Qwen GDN frontier".into()))?,
-                        convolution: Arc::new(decode(conv, conv_len)?),
-                        recurrent: Arc::new(decode(rec, rec_len)?),
+                        convolution: &convolution,
+                        recurrent: &recurrent,
                     }
                 };
                 let proposed = self
                     .math
-                    .propose_gdn_rows(layer, hidden, &prefix, trace, || self.check_cancelled())?;
+                    .propose_gdn_rows(layer, hidden, prefix, trace, || self.check_cancelled())?;
                 let prefix = proposed.next;
                 if prefix.position() as u64 != next_frontier
                     || prefix.source_identity() != self.math.source_identity()

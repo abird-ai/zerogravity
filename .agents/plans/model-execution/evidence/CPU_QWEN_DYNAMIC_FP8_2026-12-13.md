@@ -1982,6 +1982,38 @@ Serve-enabled SDK Clippy and all 13 isolated `scripts/check.sh` phases
 passed. CPU passed on a warm retry after the 165 s limit. GPU feature
 checks only; no device execution.
 
+## Shared CPU worker and long prompt — 25 Dec
+
+L5, [same private SDK and raw inputs](#anchored-split-and-longer-sdk-context--24-dec),
+2 GiB. Enter the existing projection pool once per token. Widen 16
+FP8 weights together, keeping the two ordered Vec8 additions. Borrow
+aligned recurrence banks from the immutable root; still stage all
+domains before publication. At longer prefixes, validate slabs and
+evaluate independent heads on the pool. Softmax writes directly to
+the admitted probability plane. No change to the per-token scheduler.
+
+- Four Rayon threads, 16 logical CPUs, 99 Hz user cycles: 1,984 + 64
+  completed in 101.78 s. All 64 IDs, text, length stop and 2,047
+  commits matched the 119.63 s control on `70527cac`. Both released
+  to 15,995,671 bytes. Control used 16 codegen units for the test
+  crate, candidate the default release build; not a matched speedup.
+  The W8A8 inner loop took ~63% of sampled user cycles on the candidate.
+- Eight physical cores and eight Rayon threads: 4,032 + 64 loaded
+  at 1,371,985,966 bytes but reached the 165 s process limit. No
+  reported refusal. No delivery or cleanup claim for this attempt.
+- 8,128-ID pressure: advanced from 23 to 47 commits under the same
+  384 MiB reservation. Cancellation, peer results, retry and release
+  passed. This is not full generation.
+- 1,005 + 12 matched the existing independent control. Both private
+  HTTP 503 paths, survivor, retries, 239 commits and release passed.
+  Managed FP8 and indexed BF16 0.8B and [2B](../TODO.md#execution-foundations)
+  replay passed, as did serve-enabled SDK Clippy. No matched vLLM
+  CPU comparison: its W8A8 kernel needs AMX-FP8, absent on L5.
+
+All 13 isolated `scripts/check.sh` phases passed. GPU feature checks,
+CPU, SDK, CPU product, native protocol, native UI and acquisition
+needed warm retries after the 165 s cap. No device execution.
+
 ## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;

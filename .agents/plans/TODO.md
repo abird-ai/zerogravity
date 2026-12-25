@@ -1,7 +1,7 @@
 # Plan queue
 
 Owner: @pvl — serialized integration.
-Updated: 24 December 2026.
+Updated: 25 December 2026.
 
 [Current handoff](../docs/CURRENT_HANDOFF.md) ·
 [Full implementation plan](FULL_IMPLEMENTATION_PLAN.md#delivery-order) ·
@@ -12,7 +12,9 @@ and PS-F1/F2/F3 are accepted within scope. Scaled GGUF projections are bound in 
 model plans. Genuine checkpoint qualification remains source-dependent.
 Preserve independent quantized work and compare completed paths early.
 
-**Private exact inference.** Original indexed 0.8B
+**Private exact inference.** [Indexed 2B CPU replay](model-execution/TODO.md#execution-foundations)
+matched eight independent greedy decisions; compact verification and
+trained K=1 replay matched the internal target. Original indexed 0.8B
 [K=1 MTP](serving-and-speculation/TODO.md#exact-speculative-baseline) is
 bit-exact at the target. Decode took 10.3% less time in the 2K cell with
 high acceptance, but the matched 24-decision requests lost end-to-end.
@@ -33,7 +35,7 @@ additional desktop feature parity. No new P0 incident or owner assignment.
 
 ## Active
 
-- [~] P1 model-execution — @pvl — private FP8 CPU 2.5K delivery at 1.5 GiB, 8K prefill under pressure at 2 GiB; no public routing; historical GDN needs original IDs; wider source/context and backend coverage; Qwen4 Q4/Q8 greedy CPU and private SDK checked, public eligibility open — [TODO](model-execution/TODO.md#execution-foundations)
+- [~] P1 model-execution — @pvl — private FP8 CPU 2.5K delivery at 1.5 GiB, 4K timed out, 8K pressure only; no public routing; historical GDN needs original IDs; wider source/context and backend coverage; Qwen4 Q4/Q8 greedy CPU and private SDK checked, public eligibility open — [TODO](model-execution/TODO.md#execution-foundations)
 - [~] P1 cpu-gpu-optimization — @pvl — exact BF16 head and prefill controls; preserve shared kernels and matched comparisons — [TODO](cpu-gpu-optimization/TODO.md#exact-algebraic-execution)
 - [~] P1 serving-and-speculation — @pvl — private ordered/paired verification and trained K=1 MTP checked; other profiles, sampled replay and wider serving remain — [TODO](serving-and-speculation/TODO.md#exact-speculative-baseline)
 - [~] P1 memory-and-streaming — @pvl — FP8 diagnostic host leases checked; elastic residency and streaming remain open — [TODO](memory-and-streaming/TODO.md)

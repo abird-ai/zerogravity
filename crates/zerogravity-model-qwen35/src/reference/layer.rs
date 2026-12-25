@@ -37,7 +37,22 @@ pub struct GdnPrefix {
     pub(crate) convolution: Arc<Vec<f32>>,
     pub(crate) recurrent: Arc<Vec<f32>>,
 }
+/// Borrow either a published root or a private row without copying its banks.
+#[derive(Clone, Copy)]
+pub(super) struct GdnHistory<'a> {
+    pub position: usize,
+    pub convolution: &'a [f32],
+    pub recurrent: &'a [f32],
+}
+
 impl GdnPrefix {
+    pub(super) fn history(&self) -> GdnHistory<'_> {
+        GdnHistory {
+            position: self.position,
+            convolution: self.convolution(),
+            recurrent: self.recurrent(),
+        }
+    }
     pub fn source_identity(&self) -> SourceIdentity {
         self.source
     }
@@ -769,7 +784,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         Ok(output)
     }
 
-    fn full_attention_readout<Row: AsRef<[f32]>>(
+    fn full_attention_readout<Row: AsRef<[f32]> + Sync>(
         &self,
         layer: usize,
         input: &AttentionInput,
@@ -1107,7 +1122,10 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         input: &[f32],
         previous: &GdnPrefix,
     ) -> Result<GdnProposal> {
-        self.propose_gdn_rows(layer, [input], previous, None, || Ok(()))
+        if previous.source != self.source_identity() || previous.layer != layer {
+            return Err(Error::State("foreign original GDN state prefix".into()));
+        }
+        self.propose_gdn_rows(layer, [input], previous.history(), None, || Ok(()))
     }
 
     /// Share projections around the recurrence, never across its state updates.
@@ -1115,7 +1133,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         &self,
         layer: usize,
         input: [&[f32]; ROWS],
-        previous: &GdnPrefix,
+        previous: GdnHistory<'_>,
         mut trace: Option<&mut TraceRecorder>,
         check_cancelled: impl Fn() -> Result<()>,
     ) -> Result<GdnProposal> {
@@ -1128,12 +1146,10 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             .geometry()
             .max_position_embeddings
             .min(self.dtype.diagnostic_context()) as usize;
-        if previous.source != self.source_identity()
-            || previous.layer != layer
-            || previous
-                .position
-                .checked_add(ROWS)
-                .is_none_or(|end| end > limit)
+        if previous
+            .position
+            .checked_add(ROWS)
+            .is_none_or(|end| end > limit)
         {
             return Err(Error::State(
                 "foreign or exhausted original GDN state prefix".into(),
@@ -1173,14 +1189,14 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             .checked_mul(kd)
             .and_then(|x| x.checked_mul(vd))
             .ok_or_else(|| Error::Limit("GDN recurrent count".into()))?;
-        let validate_state = |state: &GdnPrefix| {
+        let validate_state = |state: GdnHistory<'_>| {
             if expected_recurrent
                 .checked_mul(std::mem::size_of::<f32>())
                 .is_none_or(|bytes| bytes > 64 * 1024 * 1024)
-                || state.convolution().len() != expected_conv
-                || state.recurrent().len() != expected_recurrent
-                || !all_finite_f32(state.convolution())
-                || !all_finite_f32(state.recurrent())
+                || state.convolution.len() != expected_conv
+                || state.recurrent.len() != expected_recurrent
+                || !all_finite_f32(state.convolution)
+                || !all_finite_f32(state.recurrent)
             {
                 return Err(Error::Malformed(
                     "GDN private proposed state geometry".into(),
@@ -1220,10 +1236,10 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
                     z: &[f32],
                     alpha: &[f32],
                     beta: &[f32],
-                    previous: &GdnPrefix,
+                    previous: GdnHistory<'_>,
                     mut trace: Option<&mut TraceRecorder>| {
-            let previous_conv = previous.convolution();
-            let previous_recurrent = previous.recurrent();
+            let previous_conv = previous.convolution;
+            let previous_recurrent = previous.recurrent;
             if self.dtype == Precision::DynamicFp8Diagnostic {
                 use zerogravity_core::accelerator::program::{
                     StandaloneExpProfile, TorchCpuGdnPhase,
@@ -1346,7 +1362,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             .zip(alpha.chunks_exact(nv))
             .zip(beta.chunks_exact(nv));
         for (((raw, z), alpha), beta) in inputs {
-            let current = advanced.as_ref().unwrap_or(previous);
+            let current = advanced.as_ref().map_or(previous, GdnPrefix::history);
             if advanced.is_some() {
                 check_cancelled()?;
                 validate_state(current)?;
