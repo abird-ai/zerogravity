@@ -2014,6 +2014,32 @@ All 13 isolated `scripts/check.sh` phases passed. GPU feature checks,
 CPU, SDK, CPU product, native protocol, native UI and acquisition
 needed warm retries after the 165 s cap. No device execution.
 
+## Independent projection blocks — 25 Dec
+
+On AVX2 + F16C, interleave four independent 128-channel dots when
+the row divides evenly; otherwise use one. Both use the same kernel,
+eight ordered lanes per dot, reduction offsets 4/2/1 and sequential
+block sum after activation then weight scale. No repacking or new lease.
+
+- L5, same 2 GiB SDK and raw whitepaper, four Rayon workers on all
+  16 logical CPUs, 99 Hz user cycles. Release, 16 codegen units for
+  the SDK test crate only (default candidate build hit 165 s twice).
+  Grouped then original kernel at 1,984 + 64: **94.93 vs 136.73 s**,
+  ~790 vs 989 billion sampled cycles. All 64 IDs, text, length stop,
+  2,047 commits and release to 15,995,671 bytes matched. One pair
+  under variable host load, not a repeatable speedup estimate. The
+  grouped projection still took ~60% of sampled cycles.
+- 4,032 + 64 loaded but hit 165 s with both four and eight workers.
+  No delivery, refusal or cleanup result. A pinned eight-core 2K
+  control under host contention also timed out.
+- Independent 1,005 + 12 passed. Pressure on 8,128 IDs again went
+  from 23 to 47 commits; cancellation, peers and retry passed. Both
+  HTTP 503 paths, survivor, SSE/JSON retries and release passed.
+
+All 13 isolated workspace phases passed on the assembled batch.
+GPU feature checks needed one retry and CPU three after 165 s
+timeouts. No physical GPU execution.
+
 ## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;

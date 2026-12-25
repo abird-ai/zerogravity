@@ -189,8 +189,9 @@ recurrence and device holds remain in force.
   cancellation, retry and release. Full 8K delivery remains open.
 - [x] [Shared CPU worker](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#shared-cpu-worker-and-long-prompt--25-dec).
   Borrow GDN history and share the projection pool across the token.
-  At 2 GiB the 2K stream matched all 64 outputs. The 4K SDK request
-  reached the 165 s cap; 4K and 8K full delivery remain open.
+  [Interleaved projections](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#independent-projection-blocks--25-dec)
+  preserved the full 2K stream. At 2 GiB the 4K SDK request reached
+  the 165 s cap on four and eight workers. 4K and 8K remain open.
 - [x] **Indexed BF16 CPU replay on 2B.** Reused the [original-source
   control](../../../crates/zerogravity-model-qwen35/tests/support/qwen_bf16.rs)
   with the approved 2B snapshot and a 6 GiB ledger. All eight greedy

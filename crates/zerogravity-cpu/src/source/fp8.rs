@@ -96,7 +96,10 @@ impl<'a> BlockScaledE4M3<'a> {
         #[cfg(target_arch = "x86_64")]
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("f16c") {
             // SAFETY: both target features checked; complete blocks above.
-            return self.rows(|row, scales| unsafe { dynamic_avx2(row, scales, &groups) });
+            if groups.len().is_multiple_of(4) {
+                return self.rows(|row, scales| unsafe { dynamic_avx2::<4>(row, scales, &groups) });
+            }
+            return self.rows(|row, scales| unsafe { dynamic_avx2::<1>(row, scales, &groups) });
         }
         self.rows(|row, scales| dynamic_dot(row, scales, &groups, block_dot))
     }
@@ -173,15 +176,28 @@ fn round_e4m3fn(x: f32) -> f32 {
 }
 
 #[inline(always)]
-fn dynamic_dot(
+fn dynamic_dot<const N: usize>(
     row: &[u8],
     scales: &[[u8; 4]],
     groups: &[Activation],
-    dot: impl Fn(&[u8; BLOCK], &[f32; BLOCK]) -> f32,
+    dot: impl Fn(&[[u8; BLOCK]; N], &[Activation; N]) -> [f32; N],
 ) -> f32 {
+    debug_assert!(groups.len().is_multiple_of(N));
+    let blocks = row.as_chunks::<BLOCK>().0;
     let mut sum = 0.0;
-    for ((codes, x), &bytes) in row.as_chunks::<BLOCK>().0.iter().zip(groups).zip(scales) {
-        sum += dot(codes, &x.values) * x.scale * f32::from_le_bytes(bytes);
+    for ((codes, x), weights) in blocks
+        .as_chunks::<N>()
+        .0
+        .iter()
+        .zip(groups.as_chunks::<N>().0)
+        .zip(scales.as_chunks::<N>().0)
+    {
+        // Only the unscaled dots are independent. Keep both scales and
+        // the final accumulation in the original block order.
+        let dots = dot(codes, x);
+        for i in 0..N {
+            sum += dots[i] * x[i].scale * f32::from_le_bytes(weights[i]);
+        }
     }
     sum
 }
@@ -191,42 +207,46 @@ fn reduce(v: [f32; 8]) -> f32 {
     ((v[0] + v[4]) + (v[2] + v[6])) + ((v[1] + v[5]) + (v[3] + v[7]))
 }
 
-fn block_dot(codes: &[u8; BLOCK], input: &[f32; BLOCK]) -> f32 {
+fn block_dot([codes]: &[[u8; BLOCK]; 1], [x]: &[Activation; 1]) -> [f32; 1] {
     let mut lanes = [0.0; 8];
     for i in 0..BLOCK {
-        lanes[i % 8] += e4m3fn_to_f32(codes[i]) * input[i];
+        lanes[i % 8] += e4m3fn_to_f32(codes[i]) * x.values[i];
     }
-    reduce(lanes)
+    [reduce(lanes)]
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,f16c")]
-fn dynamic_avx2(row: &[u8], scales: &[[u8; 4]], groups: &[Activation]) -> f32 {
+fn dynamic_avx2<const N: usize>(row: &[u8], scales: &[[u8; 4]], groups: &[Activation]) -> f32 {
     use std::arch::x86_64::*;
-    dynamic_dot(row, scales, groups, |codes, input| {
-        let mut sum = _mm256_setzero_ps();
+    dynamic_dot::<N>(row, scales, groups, |codes, input| {
+        let mut sums = [_mm256_setzero_ps(); N];
         for i in (0..BLOCK).step_by(16) {
-            // SAFETY: one complete 16-byte group and two groups of eight F32s.
-            let (bytes, lo, hi) = unsafe {
-                (
-                    _mm_loadu_si128(codes.as_ptr().add(i).cast()),
-                    _mm256_loadu_ps(input.as_ptr().add(i)),
-                    _mm256_loadu_ps(input.as_ptr().add(i + 8)),
-                )
-            };
-            // Clear the extra sign bit after widening. F16 bias scales
-            // each finite E4M3 value (including subnormals) by 2^-8.
-            let wide = _mm256_slli_epi16::<7>(_mm256_cvtepi8_epi16(bytes));
-            let half = _mm256_and_si256(wide, _mm256_set1_epi16(!0x4000));
-            let a = _mm256_cvtph_ps(_mm256_castsi256_si128(half));
-            let b = _mm256_cvtph_ps(_mm256_extracti128_si256::<1>(half));
-            sum = _mm256_add_ps(sum, _mm256_mul_ps(lo, a));
-            sum = _mm256_add_ps(sum, _mm256_mul_ps(hi, b));
+            for j in 0..N {
+                // SAFETY: one complete 16-byte group and two groups of eight F32s.
+                let (bytes, lo, hi) = unsafe {
+                    (
+                        _mm_loadu_si128(codes[j].as_ptr().add(i).cast()),
+                        _mm256_loadu_ps(input[j].values.as_ptr().add(i)),
+                        _mm256_loadu_ps(input[j].values.as_ptr().add(i + 8)),
+                    )
+                };
+                // Clear the extra sign bit after widening. F16 bias scales
+                // each finite E4M3 value (including subnormals) by 2^-8.
+                let wide = _mm256_slli_epi16::<7>(_mm256_cvtepi8_epi16(bytes));
+                let half = _mm256_and_si256(wide, _mm256_set1_epi16(!0x4000));
+                let a = _mm256_cvtph_ps(_mm256_castsi256_si128(half));
+                let b = _mm256_cvtph_ps(_mm256_extracti128_si256::<1>(half));
+                sums[j] = _mm256_add_ps(sums[j], _mm256_mul_ps(lo, a));
+                sums[j] = _mm256_add_ps(sums[j], _mm256_mul_ps(hi, b));
+            }
         }
-        let mut lanes = [0.0; 8];
-        // SAFETY: one full vector, unaligned store.
-        unsafe { _mm256_storeu_ps(lanes.as_mut_ptr(), sum) };
-        reduce(lanes) * 256.0
+        sums.map(|sum| {
+            let mut lanes = [0.0; 8];
+            // SAFETY: one full vector, unaligned store.
+            unsafe { _mm256_storeu_ps(lanes.as_mut_ptr(), sum) };
+            reduce(lanes) * 256.0
+        })
     })
 }
 
@@ -253,33 +273,40 @@ mod dynamic_tests {
 
     #[test]
     fn dynamic_rows_preserve_block_order_and_scales() {
-        let codes: Vec<_> = (0..129 * 256)
-            .map(|i| ((i * 29) % 256) as u8)
-            .map(|x| if x & 127 == 127 { 0 } else { x })
-            .collect();
-        let scales = [0.025f32, 0.5, 1.5, 0.125].map(f32::to_le_bytes);
-        let matrix = BlockScaledE4M3 {
-            codes: &codes,
-            scales: &scales,
-            columns: 256,
-            scale_columns: 2,
-        };
-        let input: [f32; 256] =
-            std::array::from_fn(|i| (i as f32 - 97.) * if i < 128 { 0.1 } else { -0.001 });
-        let groups: Vec<_> = input
-            .as_chunks::<BLOCK>()
-            .0
-            .iter()
-            .map(Activation::new)
-            .collect();
-        let output = matrix.project_dynamic(&input).unwrap();
-        for (i, row) in codes.chunks_exact(256).enumerate() {
-            let expected = dynamic_dot(row, &scales[i / BLOCK * 2..], &groups, block_dot);
-            assert_eq!(output[i].to_bits(), expected.to_bits());
+        for count in [2, 4] {
+            let width = count * BLOCK;
+            let codes: Vec<_> = (0..129 * width)
+                .map(|i| ((i * 29 + i / BLOCK) % 256) as u8)
+                .map(|x| if x & 127 == 127 { 0 } else { x })
+                .collect();
+            let scales = [0.025f32, 0.5, 1.5, 0.125, 0.75, 0.3, 0.03, 2.0].map(f32::to_le_bytes);
+            let matrix = BlockScaledE4M3 {
+                codes: &codes,
+                scales: &scales[..2 * count],
+                columns: width,
+                scale_columns: count,
+            };
+            let input: Vec<_> = (0..width)
+                .map(|i| (i as f32 - 97.) * if i < 128 { 0.1 } else { -0.001 })
+                .collect();
+            let groups: Vec<_> = input
+                .as_chunks::<BLOCK>()
+                .0
+                .iter()
+                .map(Activation::new)
+                .collect();
+            let output = matrix.project_dynamic(&input).unwrap();
+            for (i, row) in codes.chunks_exact(width).enumerate() {
+                let expected = dynamic_dot(row, &scales[i / BLOCK * count..], &groups, block_dot);
+                assert_eq!(output[i].to_bits(), expected.to_bits());
+            }
+            assert!(matrix.project_dynamic(&[0.; 128]).is_err());
+            assert!(matrix.project_dynamic(&vec![f32::INFINITY; width]).is_err());
+            assert_eq!(
+                matrix.project_dynamic(&vec![0.; width]).unwrap(),
+                vec![0.; 129]
+            );
         }
-        assert!(matrix.project_dynamic(&[0.; 128]).is_err());
-        assert!(matrix.project_dynamic(&[f32::INFINITY; 256]).is_err());
-        assert_eq!(matrix.project_dynamic(&[0.; 256]).unwrap(), vec![0.; 129]);
     }
 }
 
