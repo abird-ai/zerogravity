@@ -2296,6 +2296,42 @@ active slot only. No change to ordinary `run` or `serve`.
 All 13 isolated workspace phases passed. Source/GPU feature checks and
 CPU each needed one warm retry after 165 s. No GPU execution.
 
+## Shared prompt attention — 25 Dec
+
+Same [private SDK setup](#shared-fp8-prompt-projections--25-dec).
+Borrow the common KV prefix across four cached steps, not GGML's tiled
+online softmax or vLLM's packed cache. Preserve each step's BF16 QK
+store, scaled score, softmax length and four-stream PV tail. The
+256-wide dot compiled to 32 YMM FMAs; PV kept separate multiplies
+and adds. Share the output projection and admit all live rows. Single
+slot only; still one root per turn.
+
+- Sharing reads from 256 commits: 1,984 + 64 **51.19 s**, 4,032 + 64
+  **104.06 s** (~387 and ~802 billion sampled user cycles). No clear
+  wall-time gain alone.
+- Start at the first complete state-only window, omit the unused dot
+  plane and specialize the dot width: **51.12 s** and **99.30 s**
+  (~360 and ~747 billion). Both builds matched previous IDs, text,
+  length stop and 2,047/4,095 commits. Independent 1,005 + 12:
+  **26.33 s**, 1,016 commits. Not a matched speedup estimate.
+- The initial window exposed a request to validate an empty history.
+  Use the existing empty staging path at frontier zero; no relaxed
+  activation checks. Managed FP8, including the first window, snapshot
+  replay across growth (42 domains per root), pressure fallback and
+  queued cancellation passed. All four PV tail lengths matched serial
+  context bits. Both indexed BF16 replays with trained K=1 passed.
+- Multi-slot pressure 23 → 47 commits, cancellation, exact peers and
+  retry passed. Mixed cancellation at 124 long IDs (257 commits) and
+  both HTTP 503s, survivor, retry and SSE/JSON controls (239 commits)
+  passed. Completed SDK cases released to 15,995,671 host bytes.
+- Full 8,128 + 64 loaded at 1,383,582,334 reserved host bytes but
+  hit 165 s. No terminal or release claim. W8A8 took 41.84% of
+  sampled user cycles overall. In the last ~45 s: W8A8 30.13%,
+  PV 19.05%, BF16 dots 14.24%.
+
+All 13 isolated workspace phases passed. CPU needed one warm retry
+after 165 s; no GPU execution.
+
 ## Release measurements and checks — 13 Dec
 
 Ryzen 7 5800H, four Rayon threads. Separate A/B/B/A comparisons;

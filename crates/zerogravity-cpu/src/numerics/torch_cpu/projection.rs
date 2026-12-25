@@ -34,23 +34,24 @@ pub(crate) fn dot_bf16_cpu_avx2(row: &[u8], x: &[f32]) -> f32 {
 }
 
 /// QK cache rows are already validated, widened BF16. No byte round trip.
-pub(crate) fn dot_widened_bf16(row: &[f32], x: &[f32]) -> f32 {
+pub(crate) fn dot_widened_bf16(row: &[f32], x: impl AsRef<[f32]>) -> f32 {
     dispatch(row, x, |v| v)
 }
 
-fn dispatch<T: Copy>(row: &[T], x: &[f32], widen: impl Fn(T) -> f32) -> f32 {
+fn dispatch<T: Copy>(row: &[T], x: impl AsRef<[f32]>, widen: impl Fn(T) -> f32) -> f32 {
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
         // SAFETY: both target features checked; identical reduction below.
         return unsafe { native_dot(row, x, widen) };
     }
-    dot(row, x, widen)
+    dot(row, x.as_ref(), widen)
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
-fn native_dot<T: Copy>(row: &[T], x: &[f32], widen: impl Fn(T) -> f32) -> f32 {
+fn native_dot<T: Copy>(row: &[T], x: impl AsRef<[f32]>, widen: impl Fn(T) -> f32) -> f32 {
     use std::arch::x86_64::*;
+    let x = x.as_ref();
     // Keep the eight Torch accumulators in registers. Autovectorizing
     // the scalar tree can split them into two-lane FMAs with spills.
     let mut sums = [_mm256_setzero_ps(); 8];

@@ -666,7 +666,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         prior: KvHistory<'_>,
         position: usize,
         mut trace: Option<&mut TraceRecorder>,
-        cancelled: impl Fn() -> Result<()>,
+        cancelled: impl Fn() -> Result<()> + Sync,
     ) -> Result<AttentionWindow<ROWS>> {
         let geometry = self.full_attention_geometry(position)?;
         let width = geometry
@@ -704,18 +704,64 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         }
         let rows = rows.map(Option::unwrap);
         let mut output = [const { Vec::new() }; ROWS];
-        for (dst, row) in output.iter_mut().zip(&rows) {
-            cancelled()?;
-            keys.push(&row.key);
-            values.push(&row.value);
-            *dst = self.full_attention_readout(
-                layer,
-                row,
-                prefix,
-                &keys,
-                &values,
-                trace.as_deref_mut(),
+        if ROWS == 4 && self.dtype == Precision::DynamicFp8Diagnostic {
+            // Share cache reads, not causal extents. Each step still has
+            // its original one-row QK, softmax, PV tail and sigmoid store.
+            let stride = geometry.query_heads * geometry.width;
+            let mut query = Vec::with_capacity(ROWS * stride);
+            for row in &rows {
+                keys.push(&row.key);
+                values.push(&row.value);
+                query.extend_from_slice(&row.query);
+            }
+            let context = prefix.cached_context(
+                attention::rows::Inputs {
+                    source: self.source_identity(),
+                    query: &query,
+                    keys: &keys,
+                    values: &values,
+                    rows: ROWS,
+                    prior_tokens: position,
+                    query_heads: geometry.query_heads,
+                    kv_heads: geometry.kv_heads,
+                    width: geometry.width,
+                },
+                &cancelled,
             )?;
+            let mut gated = Vec::with_capacity(context.len());
+            for (row, ctx) in rows.iter().zip(context.chunks_exact(stride)) {
+                cancelled()?;
+                gated.extend(attention::sigmoid_gate_bf16(
+                    self.source_identity(),
+                    ctx,
+                    &row.gates,
+                )?);
+            }
+            let name = format!("{}.o_proj.weight", rows[0].tensor_prefix);
+            let projected = self.project_rows::<ROWS>(&name, &gated)?;
+            let hidden = self.hidden_width()?;
+            if projected.len() != ROWS * hidden {
+                return Err(Error::Malformed(
+                    "Qwen cached attention output width".into(),
+                ));
+            }
+            for (dst, y) in output.iter_mut().zip(projected.chunks_exact(hidden)) {
+                dst.extend_from_slice(y);
+            }
+        } else {
+            for (dst, row) in output.iter_mut().zip(&rows) {
+                cancelled()?;
+                keys.push(&row.key);
+                values.push(&row.value);
+                *dst = self.full_attention_readout(
+                    layer,
+                    row,
+                    prefix,
+                    &keys,
+                    &values,
+                    trace.as_deref_mut(),
+                )?;
+            }
         }
         Ok(AttentionWindow {
             output,

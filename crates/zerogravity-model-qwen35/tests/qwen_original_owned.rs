@@ -636,7 +636,9 @@ fn dynamic_fp8_single_file_proposes_and_commits_all_text_domains() {
         let before = reserved();
         {
             use zerogravity_model_qwen35::reference::DynamicFp8Session;
-            let mut session = DynamicFp8Session::new(&cpu, 1, 248044).unwrap();
+            let mut session = DynamicFp8Session::new(&cpu, 1, 248044)
+                .unwrap()
+                .with_prompt_window();
             let running = AtomicBool::new(false);
             let input = [760, 6511, 314, 9338, 369];
             for i in 0..input.len() {

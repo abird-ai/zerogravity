@@ -1,6 +1,6 @@
-//! Full-call causal attention over already rotated BF16 source rows.
-//! Caller owns KV append, admission and publication; masked columns remain in
-//! the original softmax/PV contraction. No repeated single-token approximation.
+//! Causal attention over already rotated BF16 source rows. Full calls
+//! retain masked columns; cached steps retain their own contraction lengths.
+//! Caller owns KV append, admission and publication.
 use super::{check, rounded, vector};
 use crate::{Error, Result, accelerator::SourceIdentity};
 use rayon::prelude::*;
@@ -31,13 +31,17 @@ pub struct Completed {
 }
 
 pub fn causal_bf16(input: Inputs<'_>, cancelled: Option<&AtomicBool>) -> Result<Completed> {
-    causal(input, cancelled, |data, tokens, stride, _| {
-        if data.len() != tokens * stride {
-            return Err(Error::Malformed("source attention KV extent".into()));
-        }
-        ActivationPrecision::Bf16WidenedF32.validate_values(data)?;
-        Ok(move |t: usize| &data[t * stride..(t + 1) * stride])
-    })
+    causal::<false, _, _>(
+        input,
+        || check(cancelled),
+        |data, tokens, stride, _| {
+            if data.len() != tokens * stride {
+                return Err(Error::Malformed("source attention KV extent".into()));
+            }
+            ActivationPrecision::Bf16WidenedF32.validate_values(data)?;
+            Ok(move |t: usize| &data[t * stride..(t + 1) * stride])
+        },
+    )
 }
 
 /// Same contraction over immutable token slabs, without repacking the prefix.
@@ -72,8 +76,29 @@ impl<'a> Bf16Prefix<'a> {
         input: Inputs<'a, Row>,
         cancelled: Option<&AtomicBool>,
     ) -> Result<Completed> {
+        self.slabs::<false, _>(input, || check(cancelled))
+    }
+
+    /// Token-major context for consecutive, independent one-token calls.
+    /// Unlike a masked full call, no future column enters either reduction.
+    pub fn cached_context<Row: AsRef<[f32]> + Sync>(
+        self,
+        input: Inputs<'a, Row>,
+        check_cancelled: impl Fn() -> Result<()> + Sync,
+    ) -> Result<Vec<f32>> {
+        if !matches!(input.rows, 2 | 4) {
+            return Err(Error::Unsupported("cached attention tile width".into()));
+        }
+        Ok(self.slabs::<true, _>(input, check_cancelled)?.context)
+    }
+
+    fn slabs<const CACHED: bool, Row: AsRef<[f32]> + Sync>(
+        self,
+        input: Inputs<'a, Row>,
+        check_cancelled: impl Fn() -> Result<()> + Sync,
+    ) -> Result<Completed> {
         let prior = input.prior_tokens;
-        causal(input, cancelled, |data, tokens, stride, offset| {
+        causal::<CACHED, _, _>(input, check_cancelled, |data, tokens, stride, offset| {
             let prefix = self.0.len() / (2 * stride);
             if prefix > prior
                 || self.0.len() != prefix * 2 * stride
@@ -101,12 +126,12 @@ impl<'a> Bf16Prefix<'a> {
     }
 }
 
-fn causal<'a, T, View: Fn(usize) -> &'a [f32] + Sync>(
+fn causal<'a, const CACHED: bool, T, View: Fn(usize) -> &'a [f32] + Sync>(
     input: Inputs<'a, T>,
-    cancelled: Option<&AtomicBool>,
+    check_cancelled: impl Fn() -> Result<()> + Sync,
     view: impl Fn(&'a [T], usize, usize, usize) -> Result<View>,
 ) -> Result<Completed> {
-    check(cancelled)?;
+    check_cancelled()?;
     let Inputs {
         source,
         query,
@@ -144,12 +169,14 @@ fn causal<'a, T, View: Fn(usize) -> &'a [f32] + Sync>(
         v.resize(score_count, 0.0);
         Ok(v)
     };
-    let mut dots = plane()?;
+    let mut dots = if CACHED { Vec::new() } else { plane()? };
     let mut scores = plane()?;
     let mut probabilities = plane()?;
     let mut context = vector(query.len())?;
     context.resize(query.len(), 0.0);
 
+    // Keep the checked head width visible through native dot dispatch.
+    let queries = query.as_chunks::<256>().0;
     // Each head owns disjoint output slices. Preserve both token reductions
     // and write softmax straight into its admitted probability row.
     let attend = |head: usize,
@@ -158,47 +185,77 @@ fn causal<'a, T, View: Fn(usize) -> &'a [f32] + Sync>(
                   scores: &mut [f32],
                   p: &mut [f32],
                   out: &mut [f32]| {
-        check(cancelled)?;
+        check_cancelled()?;
         let begin = head / (query_heads / kv_heads) * width;
-        let offset = (row * query_heads + head) * width;
-        let heads = out.len() / width;
+        let offset = row * query_heads + head;
+        // Either neighboring query heads of one KV head, or consecutive
+        // rows of one query head. The latter have increasing prefix lengths.
+        let group = out.len() / width;
+        let step = if CACHED { query_heads } else { 1 };
+        let length = |i: usize| if CACHED { prior_tokens + i + 1 } else { tokens };
         for token in 0..tokens {
+            if CACHED && token.is_multiple_of(128) {
+                check_cancelled()?;
+            }
             let key = &keys(token)[begin..begin + width];
-            for h in 0..heads {
-                let start = offset + h * width;
-                let q = &query[start..start + width];
+            for h in 0..group {
+                if token >= length(h) {
+                    continue;
+                }
+                let q = &queries[offset + h * step];
                 let i = h * tokens + token;
                 let dot = rounded(super::super::projection::dot_widened_bf16(key, q))?;
-                dots[i] = dot;
-                scores[i] = if token <= prior_tokens + row {
+                if !CACHED {
+                    dots[i] = dot;
+                }
+                scores[i] = if CACHED || token <= prior_tokens + row {
                     rounded(dot * 0.0625)?
                 } else {
                     f32::NEG_INFINITY
                 };
             }
         }
-        for (s, prob) in scores.chunks_exact(tokens).zip(p.chunks_exact_mut(tokens)) {
-            super::super::transcendentals::softmax_row_into(source, s, prob)?;
+        for (i, (s, prob)) in scores
+            .chunks_exact(tokens)
+            .zip(p.chunks_exact_mut(tokens))
+            .enumerate()
+        {
+            let n = length(i);
+            super::super::transcendentals::softmax_row_into(source, &s[..n], &mut prob[..n])?;
+            for value in &mut prob[..n] {
+                *value = rounded(*value)?;
+            }
         }
-        for value in &mut *p {
-            *value = rounded(*value)?;
-        }
-        let geometry = super::super::pv::Bf16PvGeometry {
-            query_rows: rows,
-            contraction: tokens,
+        let geometry = |i| super::super::pv::Bf16PvGeometry {
+            query_rows: if CACHED { 1 } else { rows },
+            contraction: length(i),
             output_width: width,
         };
         let value = |t: usize| {
             if t.is_multiple_of(128) {
-                check(cancelled)?;
+                check_cancelled()?;
             }
             Ok(&values(t)[begin..begin + width])
         };
-        if heads == 2 {
-            let (a, b) = p.split_at(tokens);
-            super::super::pv::bf16_pv_f32_heads(source, [a, b], geometry, out, value)?;
-        } else {
-            super::super::pv::bf16_pv_f32_head(source, p, geometry, out, value)?;
+        let prob = |i: usize| &p[i * tokens..i * tokens + length(i)];
+        use super::super::pv::{bf16_pv_f32_head, bf16_pv_f32_heads};
+        match group {
+            1 => bf16_pv_f32_head(source, p, geometry(0), out, value)?,
+            2 => bf16_pv_f32_heads(
+                source,
+                std::array::from_fn::<_, 2, _>(prob),
+                std::array::from_fn(geometry),
+                out,
+                value,
+            )?,
+            4 => bf16_pv_f32_heads(
+                source,
+                std::array::from_fn::<_, 4, _>(prob),
+                std::array::from_fn(geometry),
+                out,
+                value,
+            )?,
+            _ => unreachable!("checked attention group"),
         }
         for v in out {
             *v = rounded(*v)?;
@@ -206,8 +263,23 @@ fn causal<'a, T, View: Fn(usize) -> &'a [f32] + Sync>(
         Ok::<_, Error>(())
     };
     let workers = crate::runtime::current_workers();
-    if rows == 1 && tokens >= 256 && workers > 1 {
-        // Group only within a KV head and retain enough parallel work.
+    if CACHED {
+        (
+            scores.par_chunks_mut(tokens * rows),
+            probabilities.par_chunks_mut(tokens * rows),
+            context.par_chunks_mut(width * rows),
+        )
+            .into_par_iter()
+            .enumerate()
+            .try_for_each(|(i, (s, p, out))| attend(i, 0, &mut [], s, p, out))?;
+        let mut ordered = vector(query.len())?;
+        for row in 0..rows {
+            for head in context.chunks_exact(rows * width) {
+                ordered.extend_from_slice(&head[row * width..(row + 1) * width]);
+            }
+        }
+        context = ordered;
+    } else if rows == 1 && tokens >= 256 && workers > 1 {
         let group = if (query_heads / kv_heads).is_multiple_of(2) && query_heads / 2 >= workers {
             2
         } else {
@@ -239,7 +311,7 @@ fn causal<'a, T, View: Fn(usize) -> &'a [f32] + Sync>(
             }
         }
     }
-    check(cancelled)?;
+    check_cancelled()?;
     Ok(Completed {
         dots,
         scores,

@@ -171,6 +171,41 @@ fn grouped_slab_heads_match_serial_attention() {
             .eq(history.iter().flat_map(|x| x.to_le_bytes()))
     );
     draft.clear();
+    // Every contraction residue mod 4, including the 259→260 PV boundary.
+    let prefix = attention::rows::Bf16Prefix::stage(&history, &mut draft).unwrap();
+    let queries = data(4 * 4 * 256, 3);
+    let k = data(4 * 512, 5);
+    let v = data(4 * 512, 11);
+    let keys: Vec<_> = k.chunks_exact(512).collect();
+    let values: Vec<_> = v.chunks_exact(512).collect();
+    let tile = attention::rows::Inputs {
+        query: &queries,
+        keys: &keys,
+        values: &values,
+        rows: 4,
+        ..inputs(256)
+    };
+    let got = pool.install(|| prefix.cached_context(tile, || Ok(())).unwrap());
+    for (i, (query, actual)) in queries
+        .chunks_exact(q.len())
+        .zip(got.chunks_exact(q.len()))
+        .enumerate()
+    {
+        let single = prefix
+            .causal_slabs(
+                attention::rows::Inputs {
+                    query,
+                    keys: &keys[..=i],
+                    values: &values[..=i],
+                    prior_tokens: 256 + i,
+                    ..inputs(256)
+                },
+                None,
+            )
+            .unwrap();
+        assert!(actual.iter().map(bits).eq(single.context.iter().map(bits)));
+    }
+    draft.clear();
     for i in [0, history.len() / 2 + 32, history.len() - 1] {
         let saved = std::mem::replace(&mut history[i], f32::from_bits(1));
         assert!(

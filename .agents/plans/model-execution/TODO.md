@@ -210,6 +210,10 @@ recurrence and device holds remain in force.
   per turn. Each root matched serial replay across growth. Pressure
   fallback and queued cancellation passed. 1,005 + 12 in 27.93 s;
   1,984 + 64 in 51.82 s and 4,032 + 64 in 103.86 s, exact.
+- [x] [Shared prompt attention](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#shared-prompt-attention--25-dec).
+  Share KV reads from the first complete prompt window, with distinct
+  softmax lengths and PV tails. Exact 1,005 + 12 in 26.33 s,
+  1,984 + 64 in 51.12 s and 4,032 + 64 in 99.30 s at 2 GiB.
 - [ ] **Private FP8 8K delivery.** 8,128 + 64 loaded at 2 GiB but
   timed out at 165 s. Pressure, cancellation and segmented numerical
   replay do not establish delivery. Preserve per-token publication.

@@ -24,7 +24,7 @@ pub fn bf16_pv_f32_accumulator(
     if probabilities.len() != values.len() {
         return Err(Error::Unsupported("BF16 PV finite source geometry".into()));
     }
-    let [[sum]] = accumulate(source, [probabilities], geometry, |i| {
+    let [[sum]] = accumulate(source, [probabilities], [geometry], |i| {
         let v = &values[i];
         if !v.is_finite() || v.to_bits() & 0xffff != 0 {
             return Err(Error::Malformed("BF16 PV finite source words".into()));
@@ -46,26 +46,26 @@ pub(crate) fn bf16_pv_f32_head<'a>(
     output: &mut [f32],
     row: impl FnMut(usize) -> Result<&'a [f32]>,
 ) -> Result<()> {
-    bf16_pv_f32_heads(source, [probabilities], geometry, output, row)
+    bf16_pv_f32_heads(source, [probabilities], [geometry], output, row)
 }
 
-/// Query heads sharing a KV head visit each V row once. Keep separate
-/// four-stream reductions, including the original contraction tail.
+/// Queries sharing one V head may have different active lengths and
+/// contraction tails. Reuse each common row without combining reductions.
 pub(super) fn bf16_pv_f32_heads<'a, const H: usize>(
     source: SourceIdentity,
     probabilities: [&[f32]; H],
-    geometry: Bf16PvGeometry,
+    geometry: [Bf16PvGeometry; H],
     output: &mut [f32],
     mut row: impl FnMut(usize) -> Result<&'a [f32]>,
 ) -> Result<()> {
-    let width = geometry.output_width;
+    let width = geometry[0].output_width;
     if !matches!(width, 256 | 512) || output.len() != H * width {
         return Err(Error::Unsupported("BF16 PV head width".into()));
     }
     for i in 0..width / PANEL {
         let values = |t| {
             let values = row(t)?;
-            if values.len() != geometry.output_width {
+            if values.len() != width {
                 return Err(Error::Malformed("BF16 PV value head extent".into()));
             }
             Ok(&values.as_chunks::<PANEL>().0[i])
@@ -81,7 +81,7 @@ pub(super) fn bf16_pv_f32_heads<'a, const H: usize>(
 fn compute_panels<'a, const H: usize>(
     source: SourceIdentity,
     probabilities: [&[f32]; H],
-    geometry: Bf16PvGeometry,
+    geometry: [Bf16PvGeometry; H],
     values: impl FnMut(usize) -> Result<&'a [f32; PANEL]>,
 ) -> Result<[[f32; PANEL]; H]> {
     #[cfg(target_arch = "x86_64")]
@@ -97,7 +97,7 @@ fn compute_panels<'a, const H: usize>(
 fn panel_avx2<'a, const H: usize>(
     source: SourceIdentity,
     probabilities: [&[f32]; H],
-    geometry: Bf16PvGeometry,
+    geometry: [Bf16PvGeometry; H],
     values: impl FnMut(usize) -> Result<&'a [f32; PANEL]>,
 ) -> Result<[[f32; PANEL]; H]> {
     accumulate(source, probabilities, geometry, values)
@@ -108,24 +108,23 @@ fn panel_avx2<'a, const H: usize>(
 fn accumulate<'a, const N: usize, const H: usize>(
     source: SourceIdentity,
     probabilities: [&[f32]; H],
-    geometry: Bf16PvGeometry,
+    geometry: [Bf16PvGeometry; H],
     mut values: impl FnMut(usize) -> Result<&'a [f32; N]>,
 ) -> Result<[[f32; N]; H]> {
     const {
-        assert!(H == 1 || H == 2);
+        assert!(matches!(H, 1 | 2 | 4));
     }
     if !source.is_bound() {
         return Err(Error::State("BF16 PV actual source".into()));
     }
-    if !(1..=32_768).contains(&geometry.contraction)
-        || !(1..=geometry.contraction.min(64)).contains(&geometry.query_rows)
-        || !matches!(geometry.output_width, 256 | 512)
-        || probabilities[0].is_empty()
-        || probabilities[0].len() > geometry.contraction
-        || probabilities
-            .iter()
-            .any(|p| p.len() != probabilities[0].len())
-    {
+    if geometry.iter().zip(probabilities).any(|(g, p)| {
+        !(1..=32_768).contains(&g.contraction)
+            || !(1..=g.contraction.min(64)).contains(&g.query_rows)
+            || !matches!(g.output_width, 256 | 512)
+            || g.output_width != geometry[0].output_width
+            || p.is_empty()
+            || p.len() > g.contraction
+    }) {
         return Err(Error::Unsupported("BF16 PV finite source geometry".into()));
     }
     if probabilities
@@ -135,20 +134,28 @@ fn accumulate<'a, const N: usize, const H: usize>(
     {
         return Err(Error::Malformed("BF16 PV finite source words".into()));
     }
-    // The small BMM path (<400 operations) can only have one term at
-    // these widths. Like the gemm_notrans_ tail it accumulates in lane 0.
-    let vector_end = geometry.contraction / 4 * 4;
+    // Every complete group in the common prefix uses the same four
+    // streams. Only the short end of each query needs its own boundary.
+    let common = probabilities.iter().map(|p| p.len()).min().unwrap() / 4 * 4;
     let mut partial = [[[0.0f32; N]; 4]; H];
-    for (i, _) in probabilities[0].iter().enumerate() {
-        let lane = if i < vector_end { i % 4 } else { 0 };
+    let add = |dst: &mut [f32; N], row: &[f32; N], p: f32| {
+        for (sum, &v) in dst.iter_mut().zip(row) {
+            *sum += v * p;
+        }
+    };
+    for (i, _) in probabilities[0][..common].iter().enumerate() {
         let row = values(i)?;
-        // Missing future terms add +0. Their positions still determine
-        // the tail boundary above. No FMA or reassociation.
         for h in 0..H {
-            let p = probabilities[h][i];
-            for (sum, &v) in partial[h][lane].iter_mut().zip(row) {
-                *sum += v * p;
-            }
+            add(&mut partial[h][i % 4], row, probabilities[h][i]);
+        }
+    }
+    for h in 0..H {
+        // Missing masked terms still affect the ATen tail boundary.
+        // Cached calls instead use each row's exact contraction.
+        let end = geometry[h].contraction / 4 * 4;
+        for (i, &p) in probabilities[h].iter().enumerate().skip(common) {
+            let lane = if i < end { i % 4 } else { 0 };
+            add(&mut partial[h][lane], values(i)?, p);
         }
     }
     let sums = partial.map(|[mut sum, b, c, d]| {

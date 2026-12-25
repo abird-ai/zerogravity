@@ -398,7 +398,14 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             // borrowing. Include Q/K/V, gates, rotations, score planes and PV.
             let slabs = 2 * u128::from(layer.kv) + 8 * t * size_of::<Arc<[f32]>>() as u128;
             let rows = 20 * heads * u128::from(g.head_dim) + (3 * heads + 4) * t;
-            peak = peak.max(slabs + 4 * rows);
+            // Cached FP8 prompt steps keep independent score planes and
+            // four-stream PV accumulators live together.
+            let live = if self.math.dtype() == Precision::DynamicFp8Diagnostic {
+                ROWS as u128
+            } else {
+                1
+            };
+            peak = peak.max(slabs + 4 * rows * live);
         }
         if whole_model {
             // Gate/up/fused, rounded inputs and activation packs; raw head
@@ -1068,7 +1075,10 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                     .ok_or_else(|| Error::Limit("Qwen KV element count overflow".into()))?;
                 let history = view_state(bytes, total)?;
                 let (name, schema) = named(StateSlot::Kv(KvDomain(layer)), self.math.dtype());
-                let prefix = append_kv.map(|owner| owner.host_prefix(&name, &history));
+                // At frontier zero there are no activation words to certify.
+                let prefix = append_kv
+                    .filter(|_| count != 0)
+                    .map(|owner| owner.host_prefix(&name, &history));
                 let mut collected = Vec::with_capacity(if !earlier.is_empty() {
                     elems * 8
                 } else if prefix.is_some() {

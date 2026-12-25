@@ -40,7 +40,6 @@ impl StateBridge<'_, '_, '_> {
         let mut tile = pending
             .filter(|t| t.base == base && t.rows.as_slice().first().is_some_and(|r| r.0 == id));
         if tile.is_none()
-            && base.frontier() >= APPEND_FROM
             && let Some(&ids) = tokens.first_chunk::<ROWS>()
             && base.frontier() + ROWS as u64 <= self.math.dtype().diagnostic_context()
             && ids
