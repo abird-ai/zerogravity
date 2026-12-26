@@ -21,11 +21,12 @@ recurrence and device holds remain in force.
   decode. Derived Q8_0 prefill/decode matched Haswell; scheduler split,
   unchanged root on refusal and rewind/replay matched all Rust state domains.
   Unqualified roles, product routing and providers remain closed.
-- [ ] **Scaled GGUF qualification.** The four approved Qwen3.5 GGUFs on L5
-  (original mixed 0.8B/2B and Unsloth 0.8B Q4_K_M/Q8_0) have no external
-  scale companions or NVFP4/F8_E4M3 tensors. Check genuine roles, logits and
-  state once a compatible source is approved. Qualify device admission
-  and completion separately. Derived scales do not qualify a checkpoint.
+- [!] **Scaled GGUF qualification.** All five approved Qwen3.5 GGUFs lack
+  scale companions and NVFP4/F8_E4M3 tensors: original mixed 0.8B/2B and
+  Unsloth 0.8B Q4_K_M/Q8_0 on L5, [Unsloth 2B Q8_0](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#unsloth-2b-q8_0-at-8k-and-16k)
+  on X2. Check roles, logits and state once a compatible source is
+  approved. Qualify device admission and completion separately.
+  Derived scales do not qualify a checkpoint.
 - [x] [Private FP8 prefill and decode](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#state-only-prefill-and-decode--16-dec).
   Admitted 2,052 state-only advances, terminal readout and decode through
   source EOS on the 2,053-ID Standard prompt. All 232 delivered vocabularies
@@ -607,6 +608,10 @@ recurrence and device holds remain in force.
   X2 CPU matched Haswell through all 157 decisions on the 2,053-ID prompt.
   Terminal cancellation/retry and first decode replay matched all 42 Rust
   domains. No route change.
+- [x] [Unsloth 2B Q8_0 at 8K and 16K](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#unsloth-2b-q8_0-at-8k-and-16k).
+  X2 CPU: 69 decisions through stop and 256 to cap, respectively.
+  All 80,704,000 logits matched Haswell. Cancellation, stale refusal,
+  rewind and retry passed across all 42 Rust domains.
 - [x] [Pinned bulk comparison](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#pinned-bulk-control-on-the-recovered-8k-corpus--16-dec).
   Restored `d812350` and the separate 8,192-ID October corpus. Both original
   models matched the top token, not the terminal logit bits. The 2B maximum
@@ -616,7 +621,8 @@ recurrence and device holds remain in force.
   output projection; disabling repack restores both QKV vectors. Pinned
   Softplus still differs. Modern Haswell matched sampled stages and full
   terminal logits on both models. No arithmetic change.
-- [!] **Historical 8K GDN input.** The L5 CPU gate directory is absent.
+- [!] **Historical 8K GDN input.** No original teacher stream supplied
+  on L5 or X2; both lack `target/qualification/cpu-gate`.
   The 4K, 8K and full ID arrays in `b5d814f8`'s 20 Oct handoff are
   nested prefixes of one fresh mixed/Unicode stream.
   Both pinned bulk controls chose 18 there, not the
@@ -655,6 +661,10 @@ recurrence and device holds remain in force.
   On X2, 2,083 journal IDs and eight decisions matched Haswell through
   frontier 2,090. Prepared-tail cancellation, feedback retry and release
   passed. No internal state-byte equivalence claim.
+- [x] [Qwen4 Q8 sparse state replay](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-sparse-state-replay).
+  On X2, captured layer inputs reproduced Haswell GDN, PLE, KV and
+  indexer state across the cutoff. All 330 sparse masks matched.
+  Operator comparison, not independently generated session state.
 - [x] [Qwen4 state-only CPU prefill](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-state-only-prefill).
   Skip unused final-layer output while committing KV, QSA and earlier state.
   On X2, all 248,320 continuation logits matched after 1,024 prefix IDs;
@@ -677,7 +687,7 @@ recurrence and device holds remain in force.
   broader output quality and concurrency, interactive latency and product
   presentation/delivery. Reuse accepted cancellation and lifecycle
   checks where unchanged. Tools, typed reasoning history and other modes
-  are outside this path. Q8 internal state equivalence remains unqualified.
+  are outside this path. Whole-session Q8 state equivalence is still open.
   Qualify GPU execution separately when authorized. Keep public `run` and
   `serve` off.
   Defer Flash-Next; derive its own roles and geometry rather than aliasing

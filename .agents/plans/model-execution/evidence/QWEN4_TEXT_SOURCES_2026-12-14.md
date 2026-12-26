@@ -150,6 +150,35 @@ used 512 KiB authentication chunks and a 3 GiB host budget.
   count; corrected only the probe and reused the completed Haswell arm.
   No state-byte, snapshot restore, retained readout, performance or GPU claim.
 
+### X2 Q8 sparse state replay
+
+27 Dec · [Same approved Q8 pair](#x2-q8-snapshots), L5 `b5e3fb10`
+operators on X2 CPU. Both tokenizers agreed on the first 2,083 raw IDs
+of [engineering.md](../../../../tools/serve-workloads/engineering.md).
+Four batches of 512, a 35-token tail crossing the sparse cutoff and
+one feedback ID (11). Private networking, 12 threads, 165 s per process.
+llama.cpp 1.1.1 Haswell only, F32 KV, 2,304 slots, no flash or repacking.
+Saved and resumed the oracle at 2,048, checking the restored prefix IDs.
+
+- Temporary Rust diagnostic: each operator started with empty history.
+  Replayed Haswell `hc_mixed` rows entering attention and GDN, not
+  Haswell state. PLE used block 0 output and the original token history.
+  Streamed split weights with 512 KiB authentication under the 3 GiB arbiter.
+  Model and operator charges returned to the 155,050-byte Rayon baseline.
+- All 30 GDN matrices matched bitwise at 2,048, 2,083 and 2,084.
+  GDN convolution and chronologically reordered PLE delay banks matched
+  at 2,048 and 2,083.
+- All ten attention layers matched every FP32 K/V append and raw index
+  key through 2,084. Matched 520 complete pooled keys per layer plus
+  the three-key partial sum at 2,083, then 521 pools and an empty tail.
+  Excluded padded pools. All 330 sparse masks over visible positions
+  (2,052–2,084) and all 36 tail/feedback attention outputs per layer
+  matched.
+- This isolates the state updates. It does not compare two independently
+  generated session roots, expert routing or whole-model state bytes.
+  [Independent free-running logits and retry](#x2-q8-sparse-prefill-and-retry)
+  remain a separate result. No product, speed or GPU claim.
+
 ### X2 Q8 state-only prefill
 
 - 18 Dec · Same approved Q8 pair, four CPU threads and 3 GiB admission.

@@ -1,12 +1,13 @@
 # ZeroGravity — current handoff
 
-Updated: 26 December 2026 (Singapore). **Stage 3a — native quantized
+Updated: 27 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
 **Private FP8 CPU delivery is complete in the requested L5 scope.**
 The remaining [source-dependent checks](../plans/model-execution/TODO.md#execution-foundations)
-need inputs or host authorization. [Resume here](#7-continuing-from-another-session).
+need the original teacher IDs or a genuine approved scaled GGUF.
+[Resume here](#7-continuing-from-another-session).
 
 [Private FP8 CPU](#dynamic-fp8-cpu):
 The worker delivered 2,496 + 64 at 1.5 GiB and [8,128 + 64 in
@@ -75,8 +76,9 @@ for actual remaining work, not older “next” prose.
   two occupied ~2K histories fit at 3 GiB but took ~34 min to first token.
 - [Qwen3.5 CPU GGUF](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   modern Haswell parity on 0.8B Q4/Q8 and original 2B Q4 at 16K.
-  Unsloth 2B Q8_0 passed at Standard. The historical 8K GDN gate is
-  still open; the fresh corpus does not recover the failing input.
+  [Unsloth 2B Q8_0](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#unsloth-2b-q8_0-at-8k-and-16k)
+  passed through 16K on X2. The historical 8K GDN gate still needs
+  the original IDs.
 - [Surogate FP8](#dynamic-fp8-cpu): independent Standard/4K/8K logits
   and sampled state matched. Private SDK checks covered mixed-length
   requests, cancellation, pressure, cold fit and raw text. HTTP checks
@@ -885,8 +887,9 @@ matched as well. Fresh sparse prefill and continuation matched through
 2,090 on Q4 and on [a separate Q8 run](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-sparse-prefill-and-retry).
 [State-only Q8 prefill](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-state-only-prefill)
 skips unused final-layer output and matches all continuation logits at
-frontier 1,055. No Q8 internal state-byte parity or Flash-Next claim. Do not repeat
-accepted CPU sweeps without a relevant change.
+frontier 1,055. [Q8 sparse state updates](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-sparse-state-replay)
+matched on captured inputs to all 40 layers. No whole-session state or
+Flash-Next claim. Do not repeat accepted CPU sweeps without a relevant change.
 
 1. Start with the [model TODO](../plans/model-execution/TODO.md#execution-foundations),
    [source choices](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#inputs-and-ownership)
@@ -1364,20 +1367,21 @@ record concurrent delivery and the BF16 comparison. No job to resume.
   the final 53. Neither model missed a stop. This does not establish
   general quality or eligibility for ordinary FP8 `run` or `serve`.
 
-**P2 — resume the first unblocked item.** Check for newly supplied
-inputs or explicit authorization before starting work:
+**P2 — X2 CPU checks complete in scope.** [Qwen4 Q8](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-sparse-state-replay)
+matched on captured layer inputs across the sparse cutoff.
+[Unsloth 2B Q8_0](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#unsloth-2b-q8_0-at-8k-and-16k)
+matched every logit and decision at 8K and 16K. Neither L5 nor X2
+had the remaining inputs. Resume the first unblocked item:
 
 1. Original 8,192 teacher IDs available: reproduce both original
    Qwen3.5 GGUFs with the [recovered schedules](../plans/numerics-and-context/TODO.md#accepted-investigation-findings--6d74f76).
    Locate the first differing stage before changing arithmetic.
    The October replacement corpus and digest alone are insufficient.
-2. Genuine approved externally scaled GGUF available: verify scale roles,
-   then compare logits and state. Derived scales are not a substitute.
-3. Host with Qwen4 or Unsloth 2B Q8_0 explicitly authorized: prioritize
-   Qwen4 Q8 sparse state comparison or wider 2B Q8_0 context coverage.
-   Reuse existing Haswell and lifecycle checks.
+2. Genuine approved Qwen3.5 0.8B/2B GGUF with external scales available:
+   verify same-source scalar or per-output F32 scales on supported dense
+   projections, then compare logits and state. No derived substitute.
 
-If none is available, report the blockers and wait. Do not repeat the
+If neither is available, report the blockers and wait. Do not repeat the
 archive search or completed SDK runs. GGUF CPU tuning and compact key
 pages remain parked.
 

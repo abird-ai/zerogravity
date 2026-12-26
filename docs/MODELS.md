@@ -58,7 +58,8 @@ does not enable the public route. Only text input and output are supported.
   comparison][cpu-quality] measured perplexity vs BF16: Q4_K_M +5.25%,
   Q8_0 +0.16%. Neither check establishes general answer quality, throughput
   parity or GPU context coverage. A separate [Unsloth 2B Q8_0 CPU diagnostic][cpu-2b-q8]
-  matched all 157 greedy decisions on Standard; no public route was qualified.
+  matched all 157 greedy decisions on Standard. [At 8K and 16K][cpu-2b-q8-long]
+  it matched all 325 decisions and 80,704,000 logits. No public route was qualified.
 - **GPU:** use [`serve` with a 512-token context][serve], including output.
   [ROCm on gfx1151][packed] processes Q4_K_M and Q8_0 prompts in groups
   of 16 or eight tokens when memory permits. Smaller tails and decode
@@ -127,7 +128,8 @@ and every output byte. Q4 and Q8 produced different continuations.
   Haswell on [2,083-token sparse prefill and seven feedback steps][sparse-q8].
   Tail cancellation and feedback retry passed. [Compact retained output weights][retain-q8]
   admitted a 256-slot session at 3 GiB and matched Haswell through stop.
-  Streaming stays default. Internal state-byte equivalence remains unqualified.
+  Streaming stays default. [Sparse state replay][state-q8] matched Haswell
+  on captured layer inputs. Independent session roots were not compared.
 - **Private SDK:** [Q4 with retained output weights][retain-q4] and
   [streamed Q8][sdk-q8] both passed pressure refusal, cancellation,
   retry, shutdown and release under a 3 GiB host budget. The
@@ -490,6 +492,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [cpu-grouped]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-grouped-attention
 [cpu-medium]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#ggml-cpu-default
 [cpu-8k]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#8k-cpu-gguf-and-cancellation--16-dec
+[cpu-2b-q8-long]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#unsloth-2b-q8_0-at-8k-and-16k
 [cpu-2b-q8]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#unsloth-2b-q8_0-at-standard--17-dec
 [cpu-quality]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#bf16-quality-comparison--17-dec
 [cpu-pv]: ../.agents/plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-attention-values
@@ -520,6 +523,7 @@ an end-to-end result before promoting a candidate or adding a star.
 [worker-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#generation-across-worker-yields
 [resume-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#resumable-prompt-ingestion
 [sparse-q4]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation
+[state-q8]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-sparse-state-replay
 [sparse-q8]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-sparse-prefill-and-retry
 [retain-q8]: ../.agents/plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-compact-retained-readout
 [scaled]: ../.agents/plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md

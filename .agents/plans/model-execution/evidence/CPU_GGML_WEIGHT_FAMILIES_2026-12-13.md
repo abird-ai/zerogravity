@@ -6155,6 +6155,33 @@ microbatch arithmetic, session owner, context limits or device routing.
 - Unscaled CPU diagnostic only. No GPU execution, public route, quality or
   throughput claim. No engine change.
 
+## Unsloth 2B Q8_0 at 8K and 16K
+
+27 Dec · X2 CPU, [same authenticated file and official sidecars](#unsloth-2b-q8_0-at-standard--17-dec).
+L5 `b5e3fb10` release (`cpu,text,source-binding`), Rust GGML with
+128-ID publication slices vs llama.cpp 1.1.1 Haswell only. Both used
+512-ID logical batches, F32 KV and 12 threads; no flash or repack.
+Serialized under `native-gpu.py --require-private-network`, 165 s per
+process. The initial reference link failed against older glibc; used
+the installed llama.cpp loader and libraries.
+
+| Engineering input | Oracle slots | Decisions | Stop | Exact FP32 logits | Consumed IDs |
+|---|---:|---:|---|---:|---:|
+| [8,188 IDs](CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#segmented-8k-replay--22-dec) | 9,216 | 69 | EOG 248046 | 17,134,080 | 8,256 |
+| 16,389 IDs, `16384-256-8` | 18,432 | 256 | cap | 63,569,920 | 16,644 |
+
+- Reused the 8K input, not the FP8 generation protocol. Long used
+  `tools/serve-workloads.py --requests 8 --profiles 16384:256` with
+  the official 2B tokenizer. Both tokenizers agreed on both prompts.
+  Each engine chose its own feedback. All IDs and full finite logit
+  vectors matched byte for byte.
+- Pre-cancelled terminal slices left positions 8,064 / 16,384 and all
+  42 Rust domains unchanged. Rewind, stale-draft refusal, terminal and
+  first feedback replay reproduced state and logit bits. Internal state
+  controls only; no historical GDN, quality, speed or serving claim.
+- The Rust tensor directory reported 187 Q8_0, 133 F32, no external
+  scales. This is not the missing scaled checkpoint.
+
 ## 16K CPU Q4_K_M — 18 Dec
 
 - L5, cached Unsloth 0.8B Q4_K_M, existing `16384:256` engineering
