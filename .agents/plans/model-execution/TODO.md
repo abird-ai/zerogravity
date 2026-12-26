@@ -21,12 +21,13 @@ recurrence and device holds remain in force.
   decode. Derived Q8_0 prefill/decode matched Haswell; scheduler split,
   unchanged root on refusal and rewind/replay matched all Rust state domains.
   Unqualified roles, product routing and providers remain closed.
-- [!] **Scaled GGUF qualification.** All five approved Qwen3.5 GGUFs lack
-  scale companions and NVFP4/F8_E4M3 tensors: original mixed 0.8B/2B and
-  Unsloth 0.8B Q4_K_M/Q8_0 on L5, [Unsloth 2B Q8_0](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#unsloth-2b-q8_0-at-8k-and-16k)
-  on X2. Check roles, logits and state once a compatible source is
-  approved. Qualify device admission and completion separately.
-  Derived scales do not qualify a checkpoint.
+- [x] [Genuine AXERA 2B NVFP4 GGUF](evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#axera-qwen35-2b-nvfp4).
+  X2 direct CPU: all 187 pairs, including the separate head, bound once.
+  All logits and 42 domains matched Haswell at sampled frontiers through
+  8K. All 128 greedy decisions and vocabularies matched. Split, refusal
+  and replay passed; no product or GPU admission.
+- [ ] Extend external-scale coverage to a genuine GGUF F8_E4M3 source.
+  Qualify device admission and completion separately.
 - [x] [Private FP8 prefill and decode](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#state-only-prefill-and-decode--16-dec).
   Admitted 2,052 state-only advances, terminal readout and decode through
   source EOS on the 2,053-ID Standard prompt. All 232 delivered vocabularies
@@ -621,14 +622,11 @@ recurrence and device holds remain in force.
   output projection; disabling repack restores both QKV vectors. Pinned
   Softplus still differs. Modern Haswell matched sampled stages and full
   terminal logits on both models. No arithmetic change.
-- [!] **Historical 8K GDN input.** No original teacher stream supplied
-  on L5 or X2; both lack `target/qualification/cpu-gate`.
-  The 4K, 8K and full ID arrays in `b5d814f8`'s 20 Oct handoff are
-  nested prefixes of one fresh mixed/Unicode stream.
-  Both pinned bulk controls chose 18 there, not the
-  [historical 7993](../numerics-and-context/TODO.md#accepted-investigation-findings--6d74f76).
-  The comparison and layer-capture schedules are known. The original
-  raw IDs are still required; the digest has no recorded serialization.
+- [x] [Fresh 8K GDN comparison](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#fresh-8k-gdn-comparison).
+  Both originals matched Haswell bitwise on full logits and all 42
+  domains at six frontiers through 8,192 + 1. This supersedes recovery
+  of the [lost stream](../numerics-and-context/TODO.md#accepted-investigation-findings--6d74f76),
+  not the historical findings.
 - [x] [Bounded GGUF quality comparison](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#bf16-quality-comparison--17-dec).
   Same 512 prose targets and official BF16 control as FP8. Q4_K_M: perplexity
   +5.25%, 443/512 top choices equal. Q8_0: +0.16%, 497/512. No general quality
@@ -651,9 +649,8 @@ recurrence and device holds remain in force.
   Cancellation, stale refusal and exact replay passed for all 42 Rust
   domains. The ordinary CLI at 18,432 slots emitted 101 tokens under
   the 128-output cap and shut down cleanly. No GPU check.
-- [ ] **Broader GGUF coverage.** Keep the
-  [historical GDN gate](../numerics-and-context/TODO.md#remaining-qualification)
-  and AR1 separate. Extend source, quality and context coverage. Keep ordinary
+- [ ] **Broader GGUF coverage.** Extend source, quality and context
+  coverage. Keep AR1 and bulk schedules distinct. Keep ordinary
   **GPU** GGUF at 512 tokens including output pending upper-bound prompts,
   more sources and independent quality checks. HIP diagnostic buffers up to
   4,096 are not prompt coverage. Qualify ROCm and CUDA separately.
@@ -927,7 +924,8 @@ Use GGML for GGUF math; do not infer parity across formats.
   ReferenceV1. See the same [comparison](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md).
 - [x] [Dense external scales](evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md):
   NVFP4 × Q8_0, F8_E4M3 × F32 and optional Q8_0 scaling. CPU source
-  projections only. Q8_1/Q8_K remain activation-only.
+  projections, including the AXERA NVFP4 readout. Q8_1/Q8_K remain
+  activation-only.
 
 - [x] [Q4_0/Q4_1/Q8_0 CPU and scaled FP8 operator](evidence/CPU_PACKED_QWEN_AND_FP8_2026-12-13.md).
   Real mixed Qwen3.5 0.8B/2B: all logits and final 42 domains exact

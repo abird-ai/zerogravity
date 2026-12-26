@@ -98,9 +98,10 @@ checkpoints and GPU controls. The weight type alone selects neither.
 
 [CPU source projections](../model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md)
 and [split lookups](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#scaled-lookup) have
-different consumers. Direct Qwen3.5 CPU plans support dense layer pairs;
-no genuine scaled checkpoint or product admission. A `*.scale` is not
-an activation choice or a standalone dequantization rule.
+different consumers. Direct Qwen3.5 CPU plans bind dense layer pairs
+and a separately encoded output projection when present in a scaled file.
+No product admission. A `*.scale` is not an activation choice or a
+standalone dequantization rule.
 
 llama.cpp 1.1.1: `ggml_needs_scale`, `llama-model-loader.cpp`,
 `ggml_mul_mat_ext` and CPU `ggml_compute_forward_mul_mat_scale`:
@@ -182,8 +183,9 @@ Synthetic operator control **only**, not ZeroGravity execution.
 - [x] Verified actual Qwen4 [Q4](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-text-composition)
   and [Q8](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-text-composition)
   PLE tables: IQ4_NL and Q8_0 respectively. Neither is a scaled example.
-- [ ] Verify a genuine externally scaled checkpoint from its actual shard
-  encodings. Neither scale presence nor dtype follows from a file label.
+- [x] [AXERA Qwen3.5 2B](../model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#axera-qwen35-2b-nvfp4):
+  187 NVFP4 pairs in one GGUF, including per-row QKV and a scalar-scaled
+  readout distinct from the Q8_0 lookup. CPU only; not an F8_E4M3 result.
 
 ## Concrete family homes
 

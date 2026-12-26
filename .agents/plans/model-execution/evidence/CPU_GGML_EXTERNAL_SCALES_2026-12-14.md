@@ -1,7 +1,46 @@
 # Dense GGUF output scales · 14 Dec 2026
 
-CPU projection and direct Qwen3.5 composition on derived scales. No genuine
-scaled checkpoint, model quality, speed or GPU claim.
+Direct CPU qualification on [AXERA 2B NVFP4](#axera-qwen35-2b-nvfp4)
+and earlier derived controls. No quality, speed, GPU or product claim.
+
+## AXERA Qwen3.5 2B NVFP4
+
+27 Dec, X2 CPU, release binaries built on L5. Only the text GGUF from
+`AXERA-TECH/Qwen3.5-2B-AX8860-NPU1-llama.cpp` at
+`091786899024639d867a73603a4499c23e10342a` was pulled into the managed
+cache. No publisher code or NPU binaries. Verified `qwen3.5-2b-nvfp4.gguf`,
+1,612,176,288 bytes, against the provider SHA-256
+`8791c0e619969a325ac5a00e79d001ae2b5bcb6e86ce4d669add06f234c010b6`.
+Config and tokenizer: `Qwen/Qwen3.5-2B` at
+`15852e8c16360a2fea060d615a32b45270f8a8fc`.
+
+- Checked the actual directories before selection. Renesas row-scale Q8_0
+  lacked external companions; two other NVFP4 files lacked them too.
+  The 0.8B NVFP4 MTP candidate carried unsupported input scales.
+- AXERA: 508 tensors, 187 NVFP4 weight/scale pairs. 18 QKV vectors
+  of 6,144 F32 factors and 169 scalars, all finite and non-unit.
+  No input scale. The original loader refused `output.weight`.
+  The scaled CPU path now uses the file's explicit NVFP4 head and
+  `output.scale` for logits, not the Q8_0 lookup table. Same geometry;
+  no conversion, substitute weights or new arithmetic.
+- Same [raw text, tokenization and independent Haswell settings](CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#fresh-8k-gdn-comparison)
+  as the original models. At 512, 1,024, 2,048 and the next teacher
+  ID, all 42 live state domains and all 248,320 logits matched bitwise
+  at each sample. A separate run extended the prompt to 8,192, with
+  the same exact comparisons at powers of two from 512 through 8,192.
+  **128/128 greedy decisions and 31,784,960/31,784,960 logits exact**
+  to cap (no EOG). Each engine fed back its own choices. Cross-engine
+  state was sampled during prefill, not throughout greedy generation.
+- `scaled_gguf_plan_and_cpu_replay` passed with this file
+  (`ZG_SCALED_GGUF`), Unsloth 2B Q8_0 (`ZG_UNSCALED_GGUF`) and the
+  official config (`ZG_QWEN_CONFIG`). All 187 pairs bound once,
+  scaled head produced the logits, bad head extent and bare binding
+  were rejected. Whole vs 8+1, invalid-ID rollback and decode rewind/retry
+  passed. No product route; GGUF F8_E4M3 remains operator-only.
+- Rechecked both original tied-head models against the same six
+  Haswell samples after the binding change. All 13 private-network
+  `scripts/check.sh` phases passed across 165 s capped runs, resuming
+  at the first incomplete phase. No physical GPU execution.
 
 ## Contract
 
@@ -17,11 +56,10 @@ scaled checkpoint, model quality, speed or GPU claim.
   interleaves the two nibble halves every eight bytes. F8_E4M3 × F32
   reuses the ordered four-accumulator dot and the scalar E4M3FN decoder.
   No SafeTensors inverse-grid or W8A8 substitution.
-- `CpuWeights::matvec` consumes the pair. Standalone dequantization of
-  types 40/43, bare descriptors for scaled weights, embeddings, unscaled
-  matvec providers and Qwen GGUF plans do not. Model preflight and the
-  owned-model constructor both refuse before inference. An ordinary Q8_0
-  with a companion must not silently run as unscaled Q8_0.
+- `CpuWeights::matvec` and direct Qwen CPU plans consume the pair.
+  No standalone dequantization of types 40/43, bare descriptors for
+  scaled weights, scaled Qwen3.5 embeddings or unscaled providers.
+  An ordinary Q8_0 with a companion must not silently run as unscaled Q8_0.
 
 ## Differential
 
@@ -89,9 +127,9 @@ F32 words bitwise equal to GGML; second Rust execution repeated the outputs.
 - `GgufScaledProject` carries the original matrix and its same-source
   scalar or row scale. Single-row and prompt paths reuse the shared
   dot followed by F32 multiplication; bare tensor binding stays closed.
-  Only consumed dense layer projections are eligible. Embedding, untied
-  readout, input scaling, provider substitution and product routes are
-  not part of this path.
+  The initial check covered dense layer projections, not the later
+  separate readout. Embedding scales, input scaling, provider substitution
+  and product routes remain outside this path.
 - L5 release, approved 0.8B Q8_0 and a disposable copy with non-unit row
   scales on `blk.0.ffn_gate` and a scalar on `blk.3.attn_q`. Original
   packed tensor bytes unchanged. Nine input IDs and one feedback step:

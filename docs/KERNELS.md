@@ -336,9 +336,10 @@ operations needs no new backend switch; a new lowering still needs its own
 external scales have projection implementations on [CPU][cpuq] (portable
 Rust + AVX2/FMA/F16C) and [ROCm][gpuq] (Linux gfx1151).
 An [external output scale][scaled] multiplies the completed dot even for
-Q8_0. Direct Qwen3.5 CPU layers preserve the pair in plans and execution;
-product and device paths remain closed. Q8_1 and Q8_K are activation
-partners. Q4_K_M is a file mix, not a dot type.
+Q8_0. Direct Qwen3.5 CPU plans preserve the pair through execution,
+including the separate NVFP4 readout on AXERA 2B. Product and device
+paths remain closed. Q8_1 and Q8_K are activation partners. Q4_K_M
+is a file mix, not a dot type.
 
 | Weight × activation / optimization | ROCm | CUDA | Vulkan | CPU |
 |---|:---:|:---:|:---:|:---:|

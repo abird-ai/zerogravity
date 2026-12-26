@@ -1224,8 +1224,9 @@ availability and does not keep pipeline development on the critical path.
   passed the short replay. Broader quality, product routing and devices remain open.
 - [x] [GGML K, IQ, Q1–Q8, ternary and MXFP4 packed CPU rows](../model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md).
 - [x] [External GGML scales](FORMATS.md#external-ggml-scales) bound for
-  CPU projections and selected lookups. Not scaled checkpoint support.
-- [ ] Preserve weight/scale pairs in model plans and GPU execution;
+  CPU projections and selected lookups. Direct Qwen3.5 2B CPU plans
+  consume all 187 pairs in the [AXERA NVFP4 file](../model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#axera-qwen35-2b-nvfp4).
+- [ ] Preserve weight/scale pairs in GPU execution;
   complete remaining quant source pipelines, native image/audio/NeMo
   assemblies, token/codec quality and range/resume/cancellation checks.
   Keep DeepSeek V4.1 Flash and GLM5.3 Flash strictly pipeline-only now.

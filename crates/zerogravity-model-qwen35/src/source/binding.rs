@@ -40,13 +40,15 @@ pub enum QwenMatrixRole {
     AttentionOutput(usize),
 }
 impl QwenMatrixRole {
-    /// Only roles consumed by the direct dense forward. In particular its
-    /// tied readout does not consume `output.weight` or a scaled embedding.
+    /// Only projections consumed by the direct dense forward, never lookup.
     pub(crate) fn validate_scaled_gguf_role(
         layers: &[crate::config::LayerKind],
         name: &str,
     ) -> Result<()> {
         use crate::config::LayerKind;
+        if name == "output.weight" {
+            return Ok(());
+        }
         let allowed = name
             .strip_prefix("blk.")
             .and_then(|rest| rest.split_once('.'))
@@ -411,6 +413,18 @@ impl crate::LoadedQwenModel {
         }
         Ok(())
     }
+    fn gguf_matrix_name(&self, role: QwenMatrixRole) -> String {
+        // Scaled exports can encode the same trained table differently for
+        // lookup and readout. Only a missing head shares the embedding bytes.
+        if role == QwenMatrixRole::Output
+            && self.weights.has_gguf_scales()
+            && self.weights.contains("output.weight")
+        {
+            return "output.weight".into();
+        }
+        role.gguf_name()
+    }
+
     pub fn matrix_descriptor(&self, role: QwenMatrixRole) -> Result<SourceTensor> {
         #[cfg(all(feature = "source-binding", target_os = "linux"))]
         if let Some(original) = &self.original {
@@ -418,7 +432,7 @@ impl crate::LoadedQwenModel {
                 Error::Unsupported("matrix role absent from original source layer".into())
             });
         }
-        SourceTensor::from_source(self, &role.gguf_name(), MatrixAxes::InputOutput)
+        SourceTensor::from_source(self, &self.gguf_matrix_name(role), MatrixAxes::InputOutput)
     }
     pub(crate) fn scaled_projection_descriptor(
         &self,
@@ -429,7 +443,7 @@ impl crate::LoadedQwenModel {
         }
         crate::accelerator::program::GgufScaledProjection::from_source(
             &self.weights,
-            &role.gguf_name(),
+            &self.gguf_matrix_name(role),
         )
     }
 

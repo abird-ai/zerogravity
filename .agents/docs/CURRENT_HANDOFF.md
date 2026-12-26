@@ -5,8 +5,9 @@ execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
 **Private FP8 CPU delivery is complete in the requested L5 scope.**
-The remaining [source-dependent checks](../plans/model-execution/TODO.md#execution-foundations)
-need the original teacher IDs or a genuine approved scaled GGUF.
+[Fresh 8K GDN](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#fresh-8k-gdn-comparison)
+and [genuine 2B NVFP4](#scaled-gguf) passed direct CPU comparisons.
+The lost teacher stream is no longer a prerequisite.
 [Resume here](#7-continuing-from-another-session).
 
 [Private FP8 CPU](#dynamic-fp8-cpu):
@@ -36,7 +37,6 @@ split 1K and 2K.
 Only the reverse Q8_0 order had no overlapping work of our own.
 [Qwen4 Q8 state-only prefill](#qwen4-35b-a3b-text) is
 qualified on X2 CPU; public routes remain off.
-[Genuine scaled GGUF](#scaled-gguf) remains source-dependent.
 The [private ordered verifier](../plans/serving-and-speculation/TODO.md#exact-speculative-baseline)
 now accepts exact compact BF16 readouts through the same transaction.
 [The Q4 proxy](../plans/cpu-gpu-optimization/TODO.md#exact-algebraic-execution)
@@ -77,8 +77,8 @@ for actual remaining work, not older “next” prose.
 - [Qwen3.5 CPU GGUF](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md):
   modern Haswell parity on 0.8B Q4/Q8 and original 2B Q4 at 16K.
   [Unsloth 2B Q8_0](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#unsloth-2b-q8_0-at-8k-and-16k)
-  passed through 16K on X2. The historical 8K GDN gate still needs
-  the original IDs.
+  passed through 16K on X2. Both original mixed GGUFs matched all
+  logits and live state at six frontiers through 8,192 + 1 on L5.
 - [Surogate FP8](#dynamic-fp8-cpu): independent Standard/4K/8K logits
   and sampled state matched. Private SDK checks covered mixed-length
   requests, cancellation, pressure, cold fit and raw text. HTTP checks
@@ -1210,18 +1210,17 @@ retrievals matched isolation through 64 outputs each.
 [Direct CPU plans and derived replay](../plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#direct-qwen35-cpu-plan-and-execution)
 are complete. `PlanOperation::GgufScaledProject` keeps authenticated
 same-source operands paired and scales after the F32 reduction. Bare
-weights, unsupported roles, nontrivial input scales and GPU lowering
+weights, unsupported roles, input scales and GPU lowering
 remain refused. Do not substitute W8A8, unscaled Q8_0 or a derived file
 for a genuine checkpoint.
 
-**Blocked on source:** no approved genuine Qwen3.5 0.8B/2B scaled GGUF
-with compatible roles was found. If a suitable reputable artifact
-becomes available, review its metadata and provenance before X2-only
-acquisition under the approved cache policy, then compare logits and
-state against the matched control. Do not widen geometry or infer
-eligibility from a published file alone. Separate authorization is
-required for physical-device work; keep ordinary GPU GGUF capped at
-512 tokens including output.
+[AXERA Qwen3.5 2B NVFP4](../plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#axera-qwen35-2b-nvfp4)
+is verified in the X2 managed cache. All 187 scale pairs were consumed,
+including the explicit NVFP4 head instead of the Q8_0 embedding. Direct
+CPU state and logits matched Haswell at sampled frontiers through 8K,
+then all 128 greedy decisions and vocabularies matched. No product route,
+GGUF F8_E4M3 checkpoint or device qualification. Keep ordinary GPU GGUF
+capped at 512 tokens including output.
 
 ### Other open work
 
@@ -1355,7 +1354,7 @@ unchanged model/GPU qualification.
 On `pvl-l5` main, follow [Start here](#1-start-here) and the
 [live execution checklist](../plans/model-execution/TODO.md#execution-foundations).
 
-**P1 — private FP8 CPU.** The last implementation, `b6879fcd`, passed all
+**P1 — private FP8 CPU.** The last FP8 implementation, `b6879fcd`, passed all
 13 isolated workspace phases. Signed follow-ups `6903b75c` and `699cddb5`
 record concurrent delivery and the BF16 comparison. No job to resume.
 
@@ -1367,23 +1366,16 @@ record concurrent delivery and the BF16 comparison. No job to resume.
   the final 53. Neither model missed a stop. This does not establish
   general quality or eligibility for ordinary FP8 `run` or `serve`.
 
-**P2 — X2 CPU checks complete in scope.** [Qwen4 Q8](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-sparse-state-replay)
+**P2 — CPU checks complete in scope.** [Qwen4 Q8](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-sparse-state-replay)
 matched on captured layer inputs across the sparse cutoff.
 [Unsloth 2B Q8_0](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#unsloth-2b-q8_0-at-8k-and-16k)
-matched every logit and decision at 8K and 16K. Neither L5 nor X2
-had the remaining inputs. Resume the first unblocked item:
+matched every logit and decision at 8K and 16K. The [fresh GDN comparison](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#fresh-8k-gdn-comparison)
+supersedes recovery of the October IDs, not the historical findings.
+The [scaled GGUF check](#scaled-gguf) used a genuine checkpoint on X2.
 
-1. Original 8,192 teacher IDs available: reproduce both original
-   Qwen3.5 GGUFs with the [recovered schedules](../plans/numerics-and-context/TODO.md#accepted-investigation-findings--6d74f76).
-   Locate the first differing stage before changing arithmetic.
-   The October replacement corpus and digest alone are insufficient.
-2. Genuine approved Qwen3.5 0.8B/2B GGUF with external scales available:
-   verify same-source scalar or per-output F32 scales on supported dense
-   projections, then compare logits and state. No derived substitute.
-
-If neither is available, report the blockers and wait. Do not repeat the
-archive search or completed SDK runs. GGUF CPU tuning and compact key
-pages remain parked.
+No blocked P2 input to recover. Do not repeat archive searches, downloads
+or completed SDK runs. Use the [plan queue](../plans/TODO.md#active) for
+wider work. GGUF CPU tuning and compact key pages remain parked.
 
 Preserve raw Base semantics, ordered W8A8 and the original host ledger.
 Use the root dev shell, `scripts/native-gpu.py --require-private-network`

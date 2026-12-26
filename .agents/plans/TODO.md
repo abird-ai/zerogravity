@@ -1,15 +1,15 @@
 # Plan queue
 
 Owner: @pvl — serialized integration.
-Updated: 26 December 2026.
+Updated: 27 December 2026.
 
 [Current handoff](../docs/CURRENT_HANDOFF.md) ·
 [Full implementation plan](FULL_IMPLEMENTATION_PLAN.md#delivery-order) ·
 [Plan conventions](README.md).
 
 **Stage 3a — native quantized execution.** Shared foundations, UX-11D
-and PS-F1/F2/F3 are accepted within scope. Scaled GGUF projections are bound in CPU
-model plans. Genuine checkpoint qualification remains source-dependent.
+and PS-F1/F2/F3 are accepted within scope. AXERA Qwen3.5 2B NVFP4
+matched Haswell on direct CPU. No scaled product or device route.
 Preserve independent quantized work and compare completed paths early.
 
 **Private exact inference.** [Indexed 2B CPU replay](model-execution/TODO.md#execution-foundations)
@@ -20,7 +20,7 @@ bit-exact at the target. Decode took 10.3% less time in the 2K cell with
 high acceptance, but the matched 24-decision requests lost end-to-end.
 Preserve the trained proposer and
 [qualified reductions](cpu-gpu-optimization/TODO.md#exact-algebraic-execution)
-without a default change. Wider sources, scaled GGUF and physical backends
+without a default change. Wider sources, F8_E4M3 GGUF and physical backends
 remain independent qualifications.
 
 Independent GPU/RAM/SSD eviction is parked after H8g. No default change.
@@ -35,7 +35,7 @@ additional desktop feature parity. No new P0 incident or owner assignment.
 
 ## Active
 
-- [~] P1 model-execution — @pvl — private FP8 CPU 2.5K delivery at 1.5 GiB, 8K and concurrent 2K delivered at 2 GiB; no public routing; historical GDN needs original IDs; wider source/context and backend coverage; Qwen4 Q4/Q8 greedy CPU and private SDK checked, public eligibility open — [TODO](model-execution/TODO.md#execution-foundations)
+- [~] P1 model-execution — @pvl — private FP8 CPU 2.5K delivery at 1.5 GiB, 8K and concurrent 2K delivered at 2 GiB; no public routing; fresh 8K GDN and genuine 2B NVFP4 CPU parity checked; wider source/context and backend coverage; Qwen4 Q4/Q8 greedy CPU and private SDK checked, public eligibility open — [TODO](model-execution/TODO.md#execution-foundations)
 - [~] P1 cpu-gpu-optimization — @pvl — exact BF16 head and prefill controls; preserve shared kernels and matched comparisons — [TODO](cpu-gpu-optimization/TODO.md#exact-algebraic-execution)
 - [~] P1 serving-and-speculation — @pvl — private ordered/paired verification and trained K=1 MTP checked; other profiles, sampled replay and wider serving remain — [TODO](serving-and-speculation/TODO.md#exact-speculative-baseline)
 - [~] P1 memory-and-streaming — @pvl — FP8 diagnostic host leases checked; elastic residency and streaming remain open — [TODO](memory-and-streaming/TODO.md)

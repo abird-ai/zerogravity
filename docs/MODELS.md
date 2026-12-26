@@ -340,7 +340,8 @@ checkpoints.
 | Qwen3.5 0.8B · [ternary GGUF][ternary] | CPU, ROCm | TQ1_0 and TQ2_0 projections with a tied Q6_K embedding and output. Execution only. |
 | Qwen3.5 0.8B · [Q5 GGUF][q5] | CPU, ROCm | Q5_0 and Q5_1 projections, tied Q6_K embedding and output. Execution only. |
 | Qwen3.5 0.8B · [IQ grids and MXFP4][grids] | CPU, ROCm | One FFN up projection per new format in a Q8_0 file. Execution only. |
-| Qwen3.5 0.8B · [GGUF output scales][scaled] | CPU | Derived Q8_0: direct library prefill and decode matched Haswell. NVFP4 and F8_E4M3 have projection controls only. No published scaled checkpoint or product route qualified. |
+| Qwen3.5 2B · [AXERA NVFP4 GGUF][scaled] | CPU | Direct library only. All 187 scaled projections, including a separate readout. Matched Haswell on sampled state and logits through 8K and all 128 greedy decisions. No product route. |
+| Qwen3.5 0.8B · [GGUF output scales][scaled] | CPU | Derived Q8_0 prefill and decode matched Haswell. GGUF F8_E4M3 has projection controls only. |
 | Qwen3.5 0.8B · [mixed GGUF][cpu] | CPU | Q5, IQ and MXFP4 projections in one file. |
 | Gemma 4 E2B-it · [plain text][gemma] | CPU, ROCm | Bounded generation tests with the original weights. No public chat route. |
 | Gemma 4 E2B-it · [speech][api] | CPU | Transcription and translation of synthesized speech via test adapters only. |
@@ -362,7 +363,7 @@ These smaller controls complement the real checkpoint tests above.
 
 ### Next
 
-1. GGUF: qualify genuine scaled checkpoints, more sources and longer
+1. GGUF: extend scaled coverage to F8_E4M3, more sources and longer
    contexts. Qualify GPU execution and cancellation independently.
 2. [Dynamic FP8](#dynamic-fp8): extend quality and concurrent context
    checks beyond [private 2.5K generation][fp8-classes]. Device and

@@ -506,6 +506,22 @@ impl LoadedQwenModel {
         Self::from_checked_source(weights, geometry)
     }
 
+    fn validate_gguf_vocab(
+        g: &ModelGeometry,
+        embedding: &artifact::TensorInfo,
+        output: Option<&artifact::TensorInfo>,
+    ) -> Result<()> {
+        if embedding.shape != [g.hidden_size, g.vocab_size] {
+            return Err(Error::Malformed(
+                "model embedding differs from official config".into(),
+            ));
+        }
+        if output.is_some_and(|head| head.shape != embedding.shape) {
+            return Err(Error::Malformed("GGUF output projection geometry".into()));
+        }
+        Ok(())
+    }
+
     /// Shared cold routing eligibility, not an authenticated model or permit.
     /// Actual role/codec and payload checks still run on the original owner.
     pub fn validate_gguf_info(
@@ -537,12 +553,8 @@ impl LoadedQwenModel {
             .iter()
             .find(|tensor| tensor.name == "token_embd.weight")
             .ok_or_else(|| Error::Malformed("Qwen source embedding absent".into()))?;
-        if embedding.shape != [geometry.hidden_size, geometry.vocab_size] {
-            return Err(Error::Malformed(
-                "model embedding differs from official config".into(),
-            ));
-        }
-        Ok(())
+        let output = info.tensors.iter().find(|t| t.name == "output.weight");
+        Self::validate_gguf_vocab(geometry, embedding, output)
     }
 
     /// Cold host estimate from the inspected unscaled GGUF directory and config.
@@ -632,11 +644,11 @@ impl LoadedQwenModel {
             ));
         }
         let hidden = g.hidden_size as usize;
-        if weights.tensor("token_embd.weight")?.shape != [g.hidden_size, g.vocab_size] {
-            return Err(Error::Malformed(
-                "model embedding differs from official config".into(),
-            ));
-        }
+        Self::validate_gguf_vocab(
+            &g,
+            weights.tensor("token_embd.weight")?,
+            weights.tensor("output.weight").ok(),
+        )?;
         let final_norm = weights.vector("output_norm.weight")?;
         if final_norm.len() != hidden {
             return Err(Error::Malformed("output norm width".into()));

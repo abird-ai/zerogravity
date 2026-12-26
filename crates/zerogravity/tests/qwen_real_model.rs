@@ -11,14 +11,16 @@
 mod common;
 
 #[test]
-#[ignore = "requires a local GGUF and a disposable copy with non-unit projection scales"]
+#[ignore = "requires unscaled and scaled Qwen GGUFs with matching geometry"]
 fn scaled_gguf_plan_and_cpu_replay() {
     use zerogravity::accelerator::program::PlanOperation;
     use zerogravity::qwen35::LoadedQwenModel;
 
     let source = std::path::PathBuf::from(std::env::var_os("ZG_UNSCALED_GGUF").unwrap());
-    let derivative = std::path::PathBuf::from(std::env::var_os("ZG_SCALED_GGUF").unwrap());
-    let config = common::workspace_path("target/models/qwen35-0.8b/config.json");
+    let candidate = std::path::PathBuf::from(std::env::var_os("ZG_SCALED_GGUF").unwrap());
+    let config = std::env::var_os("ZG_QWEN_CONFIG")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| common::workspace_path("target/models/qwen35-0.8b/config.json"));
     let tokens = [760, 10708, 513, 760, 10708, 513, 760, 10708, 513];
     let original = LoadedQwenModel::open(&source, &config).unwrap();
     let control = original
@@ -28,10 +30,19 @@ fn scaled_gguf_plan_and_cpu_replay() {
         .unwrap();
     drop(original);
 
-    let scaled = LoadedQwenModel::open(&derivative, &config).unwrap();
+    let scaled = LoadedQwenModel::open(&candidate, &config).unwrap();
     assert!(scaled.require_unscaled_gguf().is_err());
     let plan = scaled.forward_plan(32, true, false).unwrap();
-    let mut pairs = 0;
+    let mut info = zerogravity::artifact::Artifact::open(&candidate)
+        .unwrap()
+        .info;
+    let mut pairs: std::collections::BTreeSet<_> = info
+        .tensors
+        .iter()
+        .filter_map(|t| t.name.strip_suffix(".scale"))
+        .map(|stem| format!("{stem}.weight"))
+        .collect();
+    assert!(!pairs.is_empty());
     for node in plan.nodes() {
         if let PlanOperation::GgufScaledProject { projection } = &node.operation {
             let operands = projection.bind_source(scaled.as_ref()).unwrap();
@@ -42,10 +53,17 @@ fn scaled_gguf_plan_and_cpu_replay() {
                     .is_err()
             );
             assert_eq!(projection.scale_count(), operands.scale.len());
-            pairs += 1;
+            assert!(pairs.remove(&projection.weight().name));
+            if projection.weight().name == "output.weight" {
+                assert_eq!(node.outputs, [plan.logits().unwrap()]);
+            }
         }
     }
-    assert!(pairs > 0);
+    assert!(pairs.is_empty(), "unconsumed scales: {pairs:?}");
+    if let Some(head) = info.tensors.iter_mut().find(|t| t.name == "output.weight") {
+        head.shape[1] -= 1;
+        assert!(LoadedQwenModel::validate_gguf_info(&info, scaled.geometry()).is_err());
+    }
 
     let mut whole = scaled.new_session().unwrap();
     let expected = whole.prefill_transaction(&tokens).unwrap();
