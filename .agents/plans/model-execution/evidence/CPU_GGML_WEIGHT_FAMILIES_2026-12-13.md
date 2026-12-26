@@ -6271,6 +6271,29 @@ prompt unchanged to `run --raw`. Four physical cores, private network,
   EOG; the CLI did not compare logits. No source, route, GPU or historical
   GDN gate change.
 
+## Fresh 8K GDN comparison
+
+27 Dec, L5 release, both [original mixed GGUFs](CPU_PACKED_QWEN_AND_FP8_2026-12-13.md#available-originals-and-scope).
+Raw [engineering text](../../../../tools/serve-workloads/engineering.md),
+first 8,193 IDs, no chat, BOS or special parsing. For each model, the
+GGUF tokenizer and Rust with the Qwen tokenizer sidecar agreed on the
+entire prefix. Feed sixteen 512-ID batches then the next teacher ID alone.
+
+- Independent llama.cpp 1.1.1 Haswell only, no BLAS or repack, F32 KV,
+  flash off, context 8,448, batch/ubatch 2,048/512. Eight threads per
+  engine. Rust direct default GGML CPU, no imported state.
+- After 512, 1,024, 2,048, 4,096, 8,192 and 8,193 IDs, compare all
+  248,320 logits and 42 live domains: 18 complete GDN matrices, the
+  last three convolution inputs per channel in each recurrent layer
+  and all accumulated keys (after RoPE) and values in six attention layers.
+- **Per model:** all 1,489,920 logits and 178,157,568 state words
+  bitwise identical across the six samples, including signed zeros.
+  Both chose 13340 at 8,192 and 524 after the forced step.
+
+This replaces the lost-input gate, not the [historical result](../../numerics-and-context/TODO.md#accepted-investigation-findings--6d74f76).
+No reproduction or fix of that divergence. The separate pinned bulk
+2B miss below remains a miss; no arithmetic or tolerance change.
+
 ## Pinned bulk control on the recovered 8K corpus — 16 Dec
 
 Restored llama.cpp `d812350` build 11429 from the original Nix store
