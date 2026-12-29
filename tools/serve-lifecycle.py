@@ -808,7 +808,7 @@ class Provider(BaseHTTPRequestHandler):
   self.send_response(200);self.send_header("Content-Length",str(len(data)));self.end_headers();self.wfile.write(data)
  def do_POST(self):
   body=json.loads(self.rfile.read(int(self.headers["Content-Length"])));wire=self.headers.get("X-Request-ID")
-  event("request",wire=wire);self.send_response(200);self.send_header("Content-Type","text/event-stream");self.end_headers()
+  event("request",wire=wire,cap=body["max_tokens"]);self.send_response(200);self.send_header("Content-Type","text/event-stream");self.end_headers()
   if mode=="warmup_error":docs=[dict(error=dict(code="fixture_error"))]
   else:
    docs=[dict(choices=[dict(index=0,delta=dict(content="ok"),finish_reason=None)]),dict(choices=[dict(index=0,delta={},finish_reason="length")]),dict(choices=[],usage=dict(completion_tokens=1))]
@@ -840,16 +840,22 @@ finally:server.server_close();event("stop");lease.close()
                     env={"LIFECYCLE_FIXTURE_SECRET":"secret-environment"},declarations=dict(runtime="synthetic-python-provider",source_sha256="a"*64,
                         tokenizer_sha256="b"*64,numerical_profile="source-free-fixture",quantization="none",generation_policy="one harmless token",
                         hardware="CPU localhost fixture",resource_limits={"processes":1,"gpu":False})) for label,port in zip(["zerogravity","vllm"],ports)})
-        def run(settings, repetitions=1):
-            return comparison(*urls,"fixture","fixture","Hi.",1,[1],1,None,None,("a"*64,"a"*64),("b"*64,"b"*64),repetitions,3,
-                provider_lifecycle=settings,lifecycle_output_dir=str(root/"receipts"),return_token_ids=True)
+        def run(settings, repetitions=1, *, max_tokens=1, warmup_max_tokens=None):
+            return comparison(*urls,"fixture","fixture","Hi.",1,[1],max_tokens,None,None,("a"*64,"a"*64),("b"*64,"b"*64),repetitions,3,
+                provider_lifecycle=settings,lifecycle_output_dir=str(root/"receipts"),return_token_ids=True,
+                warmup_max_tokens=warmup_max_tokens)
+        try:
+            run(spec(), warmup_max_tokens=1)
+            raise AssertionError("cold lifecycle accepted a warmup cap")
+        except ValueError as err:
+            assert "cold_process" in str(err)
         result = run(spec(),2)
         expected = ["zerogravity","vllm","vllm","zerogravity","vllm","zerogravity","zerogravity","vllm"]
         actual = [json.loads(line) for line in events.read_text().splitlines()]
         assert [event["provider"] for event in actual if event["kind"] == "start"] == expected
         assert [event["kind"] for event in actual] == [kind for _ in expected for kind in ["start","request","stop"]]
         assert len({event["pid"] for event in actual if event["kind"] == "start"}) == 8
-        assert result["warmups_per_endpoint"] == 0
+        assert result["warmups_per_endpoint"] == 0 and result["warmup_max_tokens"] is None
         assert all(row["vllm_equivalent"] == "NOT_ESTABLISHED" for row in result["summaries"])
         for row in result["runs"]:
             receipt = row["provider_lifecycle_receipt"]
@@ -862,9 +868,10 @@ finally:server.server_close();event("stop");lease.close()
             assert not group_alive(receipt["pgid"])
         assert not any(listening(endpoint(url)) for url in urls)
         prior = len(actual)
-        warmed = run(spec("warmed_process","slow_term"))
+        warmed = run(spec("warmed_process","slow_term"), max_tokens=4, warmup_max_tokens=1)
         actual = [json.loads(line) for line in events.read_text().splitlines()][prior:]
         assert [event["kind"] for event in actual] == [kind for _ in range(4) for kind in ["start","request","request","stop"]]
+        assert [event["cap"] for event in actual if event["kind"] == "request"] == [1, 4] * 4
         assert all(row["provider_lifecycle_receipt"]["warmup"]["completed"] for row in warmed["runs"])
         assert all(row["provider_lifecycle_receipt"]["shutdown"]["graceful_terminal_outcome"]
                    and "SIGKILL" not in row["provider_lifecycle_receipt"]["shutdown"]["signals"]

@@ -8,9 +8,11 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 ## Where performance stands
 
-- [29 Dec 0.8B and 2B C1, 2B C8](#four-model-comparison-scope):
+- [29 Dec 0.8B and 2B, C1/C8](#four-model-comparison-scope):
   both single-request paths led in throughput at 2K and 8K. At 1K
-  0.8B trailed and 2B nearly tied. At 8K:128, 2B C8 led by 30.6%.
+  0.8B trailed and 2B nearly tied. At 8K:128, C8 throughput led by
+  52.0% (0.8B) and 30.6% (2B). At 1K, 27B trailed by 3.9% at C1
+  (default vLLM) and 2.4% at C8 (tuned vLLM).
 - [29 Dec 2B C8](#unpadded-decode): native HIP led fresh vLLM in raw
   throughput and P95 completion latency on all four 1K/2K cells in both
   orders. Auto passed 3/8 length guards. Explicit Reference64 passed all
@@ -20,8 +22,8 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
   Qwen3.5 2B native raw throughput led at 2K and 8K and trailed at 1K
   on the uncached Medium prompts. This held at one and eight concurrent
   requests (C1/C8) with 128- and 256-token output caps. The gains did not
-  extend to every TTFT or model. At 8192:128, 0.8B C8 delivered 11.38 vs
-  39.54 tok/s with equal output.
+  extend to every TTFT or model. The 0.8B C8 loss predates direct-paged
+  prefill; use the 29 Dec measurements for the current implementation.
 - [Quantized ROCm](#resident-gguf-on-x2): prefill remains substantially
   slower than llama.cpp HIP on the measured originals. Different
   continuations limit the comparison. [CPU GGUF](#packed-gguf-cpu-forward)
@@ -272,14 +274,46 @@ owned groups forcibly retired, VRAM restored and KFD empty. Measured
 readiness was 9.53/29.18 s (0.8B) and 11.18/32.93 s (2B). All four
 measured processes exited 0. VRAM returned to 274,448,384 bytes; KFD empty.
 
-**2B C8 at 8K.** Same settings, Auto then vLLM. All 16 requests
-completed on each provider. One identical text. Both processes exited 0,
-VRAM restored and KFD empty. No native admission refusals or failed quanta.
+**0.8B C8.** Same settings. All 48 Medium requests per arm completed,
+two exact text matches. Both P95 first text and P95 completion were lower
+for native on all six. On the four length-comparable cells native delivered
+23–52% more reported tokens/s. One pass in the order below; no attribution
+of the change since 11 Dec to any one optimization.
+
+| Input:cap | Output | Raw tok/s | P95 first s | P95 complete s | Post-first ms | Estimated ratio | Guard |
+|---|---:|---:|---:|---:|---:|---:|---|
+| 1024:128 | 1000/1006 | 315.59/255.78 | 1.179/1.341 | 3.166/3.929 | 15.65/20.38 | 1.236 | pass |
+| 2048:128 | 1024/986 | 229.05/161.82 | 2.320/2.899 | 4.468/6.092 | 17.12/29.57 | 1.388 | fail: 128/90 |
+| 1024:256 | 1704/1685 | 341.98/269.33 | 1.188/1.343 | 4.980/6.253 | 15.42/20.42 | 1.267 | pass |
+| 2048:256 | 1906/1845 | 285.77/199.54 | 2.432/2.835 | 6.668/9.243 | 16.73/29.33 | 1.415 | pass |
+| 8192:128 | 1024/1015 | 58.35/38.40 | 14.447/19.615 | 17.548/26.429 | 25.26/103.59 | 1.509 | pass |
+| 8192:256 | 1895/1865 | 94.05/60.01 | 14.369/17.479 | 20.147/31.073 | 23.10/81.74 | 1.549 | fail: 256/200 |
+| 16384:256 | 1889/1937 | 37.18/29.49 | 42.453/42.407 | 50.796/65.671 | 33.18/180.40 | 1.281 | pass |
+
+Long ran separately, ready in 10.64/30.04 s. All eight requests per arm
+completed, no identical texts. P95 first text trailed by 46 ms, but P95
+completion led by 14.88 s and reported throughput by 26.1%.
+Medium readiness 11.51/30.52 s. Initial vLLM graph/JIT warmup exceeded
+123 s; owned group forcibly retired before the cached run. vLLM logged
+norm casts and Triton attention fallback. No equal-arithmetic claim.
+
+**2B C8 at 8K and 16K.** Same settings, Auto then vLLM. All 24 requests
+completed on each provider. One identical text at 8K, none at 16K.
+Long ran separately, ready in 13.57/31.87 s. P95 first text trailed by
+1.98 s. Completion was 12.85 s earlier with different outputs; three
+requests missed the length guard, so no measured throughput ratio.
 
 | Input:cap | Output | Raw tok/s | P95 first s | P95 complete s | Post-first ms | Estimated ratio | Guard |
 |---|---:|---:|---:|---:|---:|---:|---|
 | 8192:128 | 959/960 | 40.72/31.17 | 19.053/22.245 | 23.543/30.790 | 36.60/136.20 | 1.307 | pass |
 | 8192:256 | 1506/1528 | 55.87/40.29 | 18.829/22.313 | 26.954/37.921 | 34.02/89.38 | 1.396 | fail: 130/185, 256/145 |
+| 16384:256 | 1800/1758 | 28.61/23.20 | 51.724/49.740 | 62.920/75.767 | 45.40/192.09 | 1.209 | fail: 256/179, 213/157, 191/256 |
+
+Both Long pairs used the [comparator](../../tools/serve-workloads/README.md#compare)
+warmup helper: 16,394 input tokens and eight output tokens per warmup,
+130,791 input across each measured wave. Across both small-model C8
+tables all measured providers exited 0. No native admission refusals or
+failed quanta. VRAM returned to 274,448,384 bytes and KFD was empty.
 
 **Qwen3.8 27B.** Original BF16 `1d4bf0f2`, all 31 managed files
 verified, including the 18 shards. Its own tokenizer, same raw Medium
@@ -292,25 +326,31 @@ bytes resident. One pass per cell, not a confidence interval.
 | Concurrency | Input:cap | Output | Raw tok/s | P95 first s | P95 complete s | Post-first ms | Guard |
 |---|---|---:|---:|---:|---:|---:|---|
 | C1 | 1024:128 | 128/128 | 3.540/3.684 | 3.530/2.204 | 36.154/34.726 | 256.88/256.08 | pass |
+| C8 | 1024:128 | 1024/1024 | 17.969/18.412 | 21.307/17.957 | 56.981/55.602 | 280.90/347.07 | pass |
 
 C1: same 1,033 input tokens and length stop; different text. First text
 accounted for 1.33 s of the 1.43 s completion deficit. Native ready in
 43.29 s; two vLLM cold attempts hit the 123 s readiness bound during
 profiling and graph capture. Cached optimized vLLM was ready in 80.22 s.
 
-C8: native ready in 44.08 s. All eight delivered 128 tokens, 18.02 tok/s,
-P95 first text 21.286 s and completion 56.820 s. No admission refusals,
-failed quanta or occupied pages at retirement. One vLLM cold start hit
-123 s; the next two starts took 89.67 and 90.13 s. Only 0/8 and 1/8
-requests finished before their stream deadlines. A final 92.85 s start
-left less than 61 s for warmup and measurement, so no wave launched.
-No C8 ratio. Try a lower vLLM prefill batch ceiling than the default
-8,192 to reduce startup profiling under the 165 s process limit.
+C8: fresh native control vs optimized vLLM with
+`--max-num-batched-tokens 4096` (C1 kept the default 8,192).
+Same prompts, 8,216 input tokens,
+eight length stops per arm, three identical texts. Readiness 43.08/83.17 s.
+The smaller vLLM ceiling reduced initial profiling from 12.34 to 6.22 s
+with cached graphs, fitting the 165 s process limit. vLLM logged a Triton
+JIT during inference. Native trailed by 3.35 s to first text and by 1.38 s
+to completion, despite lower median post-first cost. No native admission
+refusals or failed quanta.
 
-The three cold readiness timeouts required forced retirement of owned
-process groups. All other processes exited 0. All endpoints closed,
-groups gone, VRAM back to 274,448,384 bytes and KFD empty, including
-interrupted runs.
+Excluded C8 attempts: native previously delivered 18.02 tok/s (56.820 s),
+but default vLLM exceeded readiness once, completed only 0/8 and 1/8
+on two starts, then skipped a wave with insufficient time. No default C8
+ratio. The first 4,096 start also hit readiness at 132 s after graph
+compilation. The four 27B cold readiness timeouts across C1/C8 required
+forced retirement of owned groups. All other processes exited 0. Endpoints
+closed, groups gone, VRAM back to 274,448,384 bytes and KFD empty,
+including interrupted runs.
 
 **Qwen4 35B-A3B — unmeasured.** X2 has the [original text assets and
 split Q4/Q8 GGUFs](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-snapshots),

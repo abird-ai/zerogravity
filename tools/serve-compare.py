@@ -62,6 +62,20 @@ def preflight(url: str, model: str, key: str | None) -> None:
         raise ValueError(f"{url}: required route {model!r} is not registered")
 
 
+def warmup(url: str, model: str, prompt: str, max_tokens: int, timeout: float,
+           key: str | None, *, request_kind: str, return_token_ids: bool = False,
+           owned=None) -> None:
+    outcome = stream_one(url, model, prompt, max_tokens, timeout, key,
+                         request_id="serve-compare-warmup", return_token_ids=return_token_ids,
+                         request_kind=request_kind)
+    if owned is not None:
+        owned.record_warmup(dict(max_tokens=max_tokens, **asdict(outcome)))
+    if not outcome.completed:
+        if owned is not None:
+            raise ValueError(f"owned provider warmup failed; inspect {owned.receipt_path}")
+        raise ValueError(f"warmup failed for {model}: {outcome.error}")
+
+
 def normalize_output_pair(zg: dict, vllm: dict) -> dict:
     """Estimate equal-total-output cost, anchored to one measured workload.
 
@@ -298,7 +312,7 @@ def comparison(
     provider_lifecycle: dict | None = None,
     lifecycle_output_dir: str | None = None,
     comparison_mode: str = "exact", warmup_prompt: str | None = None,
-    closed_loop_workload: bool = False,
+    warmup_max_tokens: int | None = None, closed_loop_workload: bool = False,
 ) -> dict:
     request_kind_valid(request_kind, return_token_ids)
     if zg.rstrip("/") == vllm.rstrip("/"):
@@ -329,6 +343,14 @@ def comparison(
         if warmup_prompt is None or warmup_prompt in {r["prompt"] for r in workload}:
             raise ValueError("realistic mode requires a distinct warmup prompt")
     warm_prompt = warmup_prompt if warmup_prompt is not None else (workload[0]["prompt"] if workload else prompt)
+    first_cap = workload[0]["max_tokens"] if workload else max_tokens
+    if isinstance(provider_lifecycle, dict) and provider_lifecycle.get("policy") == "cold_process":
+        if warmup_max_tokens is not None:
+            raise ValueError("cold_process does not run a warmup")
+    elif warmup_max_tokens is None:
+        warmup_max_tokens = first_cap
+    elif type(warmup_max_tokens) is not int or not 1 <= warmup_max_tokens <= first_cap:
+        raise ValueError("warmup cap must be between 1 and the first request's token cap")
 
     endpoints = {
         "zerogravity": (zg, zg_model, zg_key),
@@ -349,12 +371,8 @@ def comparison(
     if lifecycle is None:
         for url, model, key in endpoints.values():
             preflight(url, model, key)
-            warm = stream_one(url, model, warm_prompt,
-                              workload[0]["max_tokens"] if workload else max_tokens, timeout, key,
-                              request_id="serve-compare-warmup", return_token_ids=return_token_ids,
-                              request_kind=request_kind)
-            if not warm.completed:
-                raise ValueError(f"warmup failed for {model}: {warm.error}")
+            warmup(url, model, warm_prompt, warmup_max_tokens, timeout, key,
+                   request_kind=request_kind, return_token_ids=return_token_ids)
 
     matched_source = (
         all(valid_sha(x) for x in source_hashes)
@@ -394,13 +412,8 @@ def comparison(
                 else:
                     with lifecycle.sample(label, lambda: preflight(url, model, key)) as owned:
                         if lifecycle.spec["policy"] == "warmed_process":
-                            warm = stream_one(url, model, warm_prompt,
-                                workload[0]["max_tokens"] if workload else max_tokens, timeout, key,
-                                request_id="serve-compare-warmup", return_token_ids=return_token_ids,
-                                request_kind=request_kind)
-                            owned.record_warmup(asdict(warm))
-                            if not warm.completed:
-                                raise ValueError(f"owned provider warmup failed; inspect {owned.receipt_path}")
+                            warmup(url, model, warm_prompt, warmup_max_tokens, timeout, key,
+                                   request_kind=request_kind, return_token_ids=return_token_ids, owned=owned)
                         result = measure()
                         owned.record_measurement(result)
                     result["provider_lifecycle_receipt"] = owned.receipt
@@ -494,6 +507,7 @@ def comparison(
         "request_kind": request_kind,
         "comparison_mode": comparison_mode,
         "warmup_prompt_sha256": hashlib.sha256(warm_prompt.encode()).hexdigest(),
+        "warmup_max_tokens": warmup_max_tokens,
         "benchmark_input_sha256": hashlib.sha256(
             json.dumps(workload, sort_keys=True, separators=(",", ":")).encode()
             if workload is not None else prompt.encode()).hexdigest(),
@@ -531,6 +545,7 @@ def self_test() -> None:
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     import threading
     actual_calls = []
+    actual_caps = []
     call_lock = threading.Lock()
 
     class Fake(BaseHTTPRequestHandler):
@@ -545,9 +560,10 @@ def self_test() -> None:
             self.wfile.write(raw)
 
         def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             with call_lock:
                 actual_calls.append(self.server.provider_label)
-            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                actual_caps.append(body["max_tokens"])
             assert body["model"] == "fixture"
             if self.path == "/v1/completions":
                 prompt = body["prompt"]
@@ -612,11 +628,23 @@ def self_test() -> None:
                       dict(request_id="right", prompt="Right", arrival_seconds=0)])
         assert varied["summaries"][0]["exact_output_text_sha256_matched"]
         assert len(set(varied["runs"][0]["output_sha256_by_request"])) == 2
+        assert varied["warmup_max_tokens"] == 1
+        actual_caps.clear()
         real = comparison(a,b,"fixture","fixture","unused",2,[1],8,None,None,
             ("a"*64,"a"*64),("b"*64,"b"*64),1,10,
             workload=[dict(request_id="real", prompt="realistic", arrival_seconds=0),
                       dict(request_id="real2", prompt="another prompt", arrival_seconds=0)],
-            comparison_mode="realistic", warmup_prompt="separate warmup", closed_loop_workload=True)
+            comparison_mode="realistic", warmup_prompt="separate warmup", warmup_max_tokens=2,
+            closed_loop_workload=True)
+        for cap in (0, 5):
+            try:
+                comparison(a,b,"fixture","fixture","unused",1,[1],8,None,None,
+                    (None,None),(None,None),1,10, warmup_max_tokens=cap,
+                    workload=[dict(request_id="real", prompt="realistic", arrival_seconds=0, max_tokens=4)])
+                raise AssertionError("warmup exceeded the first request's bounds")
+            except ValueError as err:
+                assert "warmup cap" in str(err)
+        assert real["warmup_max_tokens"] == 2 and actual_caps == [2, 2] + [8] * 8
         assert all(sample["arrival_mode"] == "closed_loop_bounded_concurrency" for sample in real["runs"])
         assert all(row["client_backlog_seconds"] == 0 for sample in real["runs"] for row in sample["requests"])
         summary = real["summaries"][0]
@@ -738,6 +766,8 @@ def main() -> None:
     parser.add_argument("--closed-loop-workload", action="store_true",
                         help="dispatch varied zero-arrival workload prompts in bounded closed loop")
     parser.add_argument("--warmup-prompt-file", help="distinct pre-rendered warmup text (required in realistic mode)")
+    parser.add_argument("--warmup-max-tokens", type=int,
+                        help="unmeasured output cap for both providers (default and ceiling: first request cap)")
     parser.add_argument("--ttft-slo", type=float)
     parser.add_argument("--chunk-slo", type=float, help="SSE chunk proxy, not token ITL")
     parser.add_argument("--itl-slo", type=float, help="requires complete bound provider token events")
@@ -790,6 +820,7 @@ def main() -> None:
             lifecycle_output_dir=args.lifecycle_output_dir,
             comparison_mode=args.comparison_mode,
             warmup_prompt=Path(args.warmup_prompt_file).read_text() if args.warmup_prompt_file else None,
+            warmup_max_tokens=args.warmup_max_tokens,
             closed_loop_workload=args.closed_loop_workload,
         )
     except (OSError,ValueError,KeyError) as err:

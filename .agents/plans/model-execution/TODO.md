@@ -3426,9 +3426,14 @@ weights, trust or device-configuration changes implied.
   across Qwen3.5 0.8B and 2B, Qwen3.8 27B and Qwen4 35B-A3B at C1/C8,
   including longer contexts. [Current comparison](../../docs/CURRENT_BASELINE.md#four-model-comparison-scope)
   on `b8f6db0e`: all 13 workspace phases passed across capped runs.
-  Both small models measured C1 through 16K, 2B C8 through 8K. 27B
-  1K C1 lost 1.43 s, 1.33 s before first text. Extend to Standard and
-  longer admitted inputs, plus 0.8B C8 and 2B C8 Long.
+  Both small models measured C1 and C8 through 16K. 0.8B C8 beat
+  vLLM on all five length-comparable cells, including 8K:128 (+52%)
+  and Long (+26%). Both C8 Long first-text results trailed; 2B Long
+  missed the length guard. 27B 1K C1 lost 1.43 s, 1.33 s before
+  first text. At 1K C8, 27B delivered 17.97 vs 18.41 tok/s against
+  optimized vLLM with a 4,096-token batch ceiling. All 1,024 output
+  tokens per arm; first text lost 3.35 s. Extend 27B to Standard and
+  longer admitted inputs.
   Qwen4 remains unmeasured. On X2 the original Qwen4 snapshot contains
   four text assets, not weights. Split Q4 and Q8 are private CPU paths.
   Installed vLLM 0.33.0 registers Qwen4Exp, not the actual Qwen4Moe

@@ -296,10 +296,12 @@ trailed at 1K on 11 Dec. The [29 Dec C8 regression](../docs/CURRENT_BASELINE.md#
 was a fallback on a rebuilt rocBLAS catalogue. Authenticating its
 reindexed solutions gained 13–28% untraced, 23–42% traced.
 [Unpadded decode](../docs/CURRENT_BASELINE.md#unpadded-decode) then led
-vLLM in raw throughput on all four C8 cells in both orders. Retain
-length guards; 1K first text, Auto replay variation, broader C1/C8 and
-longer contexts remain. The 0.8B prefill deficit and quantized HIP gap
-remain.
+vLLM in raw throughput on all four 2B C8 cells in both orders.
+[Current C1/C8](../docs/CURRENT_BASELINE.md#four-model-comparison-scope)
+reaches 16K on both small models. The old 0.8B C8 Medium first-text gap
+reversed on the measured waves. Retain length guards; singleton and
+Long first-text deficits, Auto prefill variation, larger models, longer
+contexts and the quantized HIP gap remain.
 Preserve existing packed GDN, exact/reference vs native projections,
 compact device feedback, resident source/workspace reuse, direct
 compact paged attention/append, guarded aligned prefill, cohort

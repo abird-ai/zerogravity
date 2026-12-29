@@ -1387,11 +1387,18 @@ behavior and real risks together, not one helper or format at a time.
 - For 3b extend [2B C8 unpadded decode](CURRENT_BASELINE.md#unpadded-decode)
   comparisons across **Qwen3.5 0.8B and 2B, Qwen3.8 27B, Qwen4 35B-A3B**,
   both C1 and C8, including 8K, 16K and larger admitted contexts.
-  [C1 small models](CURRENT_BASELINE.md#four-model-comparison-scope) led
-  at 2K and 8K. At 1K the 27B C1 deficit was mostly time to first text.
-  27B C8 1K native finished; vLLM could not fit startup plus delivery.
-  Try a smaller vLLM prefill batch ceiling, not another identical run.
-  Check 27B Standard and longer fit, 0.8B C8 and 2B C8 Long.
+  [Both small models](CURRENT_BASELINE.md#four-model-comparison-scope)
+  measured through 16K at C1 and C8. At C8, 0.8B led on all five
+  length-comparable cells. Both Long waves lost on first text; 2B
+  missed the length guard. The comparator now accepts a matched
+  `--warmup-max-tokens 8` without shortening measured requests. All
+  13 isolated gate phases passed with the comparator change, resuming
+  at `cpu-product` and `native-ui` after the time limit.
+  At 1K, 27B trailed by 3.9% at C1 and 2.4% at C8; prioritize first
+  text. For C8, optimized vLLM `--max-num-batched-tokens 4096` fit
+  under 165 s with cached graphs; the default 8,192 did not. Next
+  measure 27B Standard and longer admitted inputs. Keep any shorter
+  output-cap comparisons separate from 128-token waves.
   Qwen4 needs matching weights and provider support; do not substitute
   Qwen4Exp. Exclude incomplete streams from comparisons.
   The forced 2B 4+2 prefill replay reproduced request 7’s third-token

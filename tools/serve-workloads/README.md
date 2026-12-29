@@ -138,7 +138,12 @@ workload behavior is retained without that flag.
 Use the existing `--provider-lifecycle` launch specification for serialized
 owned foreground providers on one GPU; do not launch both on the same GPU
 simultaneously. Existing ABBA/BAAB controls remain; repetition 1 is quick,
-repetition 2 includes the reverse order. Warmups use the profile's cap.
+repetition 2 includes the reverse order. Warmups default to the first
+request's output cap. For long runs under a process deadline, use e.g.
+`--warmup-max-tokens 8` to shorten only the unmeasured request on **both**
+providers. This must be positive and cannot exceed that first cap. Reports
+record the warmup cap separately; a short warmup may leave more JIT work
+in the measured wave. `cold_process` has no warmup and rejects the flag.
 Lifecycle and hardware admission policies remain unchanged. Measure on the
 same pinned provider/runtime versions; record source, tokenizer, model,
 configuration, cache policy, and context/active limits.
