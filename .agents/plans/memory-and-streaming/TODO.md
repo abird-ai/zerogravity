@@ -5,6 +5,17 @@ set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
 
+**[Admitted GGUF](../model-execution/TODO.md#execution-foundations):**
+retain the actual host lease on the copied source. Unadmitted local
+materialization stays capped at 4 GiB. CPU serving also reserves its
+shared zero state. X2 27B IQ1/IQ2 (6,729,166,848 / 7,206,043,648 B):
+one byte short refused before copying; both replay runs released to baseline.
+The first IQ1 `run` charged the copied file again against free memory at
+publication. Count all reservations against the original cap and only
+potential growth against fresh availability after headroom. Exclude just
+the live GGUF copy from growth; no credit for planned bytes or other owners.
+Both files then ran with default headroom. No change to general UMA policy.
+
 **[Indexed BF16 CPU windows](../model-execution/TODO.md#execution-foundations):**
 when the original weights exceed configured host capacity, authenticate
 all shards before reading rows. Keep only compact parameters, descriptors

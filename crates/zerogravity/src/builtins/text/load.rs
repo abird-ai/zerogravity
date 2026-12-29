@@ -8,17 +8,31 @@ pub(super) fn load_models(
 ) -> Result<BTreeMap<String, Arc<dyn LogitModel>>, ServiceError> {
     declared.prepare(|id, source, target, _| {
         let loaded = super::super::local::load(id, source, host, target, max_context)?;
-        prepare(loaded, max_context, false)
+        prepare(loaded, host, id, max_context, false)
     })
 }
 
 pub(super) fn prepare(
     loaded: super::super::local::GgufModel,
+    host: &ServingHost,
+    alias: &str,
     max_context: usize,
     raw_only: bool,
 ) -> Result<Arc<dyn LogitModel>, ServiceError> {
     let max_session_bytes = session_budget(loaded.weights.model(), max_context)?;
+    let initial = StateSpec::initial_bytes(loaded.weights.model().state_specs());
+    let zero_root = (initial != 0)
+        .then(|| {
+            host.admit_cold(
+                alias,
+                "zero-root",
+                super::super::AllocationClass::ImmutableWeights,
+                initial,
+            )
+        })
+        .transpose()?;
     Ok(Arc::new(Model {
+        zero_root,
         weights: loaded.weights,
         tokenizer: loaded.tokenizer,
         max_context,

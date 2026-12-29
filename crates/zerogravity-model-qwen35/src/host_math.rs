@@ -996,9 +996,8 @@ impl MathematicalBackend for HostMath<'_, '_, '_> {
         let v = v.as_slice()?;
         let packed = coefficients.as_slice()?;
         if width == 0
-            || q.len() != v.len()
-            || !q.len().is_multiple_of(width)
-            || (q.len() / width).checked_mul(3) != Some(packed.len())
+            || !v.len().is_multiple_of(width)
+            || (v.len() / width).checked_mul(3) != Some(packed.len())
         {
             return Err(Error::Malformed("host recurrent coefficient layout".into()));
         }
@@ -1051,7 +1050,7 @@ impl MathematicalBackend for HostMath<'_, '_, '_> {
                     &coefficients,
                     recurrent,
                 )?;
-                let mut output = vec![0.0; q.len()];
+                let mut output = vec![0.0; v.len()];
                 if parallel {
                     heads.par_step(&mut output)?;
                 } else {

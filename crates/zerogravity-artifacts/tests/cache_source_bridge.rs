@@ -85,7 +85,7 @@ fn gguf(name: &str, values: [f32; 2]) -> Vec<u8> {
 }
 fn admission() -> TransferAdmission {
     let arbiter = ResourceArbiter::new();
-    let resource = PhysicalDeviceKey::new("test-host", "source-bridge").unwrap();
+    let resource = PhysicalDeviceKey::new("host", "source-bridge").unwrap();
     arbiter
         .register(resource.clone(), 128 * 1024 * 1024)
         .unwrap();
@@ -97,7 +97,7 @@ fn admission() -> TransferAdmission {
 }
 fn denied_admission() -> TransferAdmission {
     let arbiter = ResourceArbiter::new();
-    let resource = PhysicalDeviceKey::new("test-host", "source-denied").unwrap();
+    let resource = PhysicalDeviceKey::new("host", "source-denied").unwrap();
     arbiter.register(resource.clone(), 1).unwrap();
     TransferAdmission {
         arbiter,
@@ -501,9 +501,14 @@ fn verified_copy_reparses_actual_bytes_instead_of_original_inspection_metadata()
     assert_eq!(ordinary.read_reference_f32("first").unwrap(), [1., 2.]);
     assert_eq!(ordinary.into_bounded_source(4096).unwrap().1, before);
     let artifact = inspect();
+    let local = inspect();
     assert_eq!(held.stream_position().unwrap(), 7);
     assert_eq!(artifact.info.tensors[0].name, "first");
     fs::write(&path, &after).unwrap();
+    // Local routing binds the inspected directory; cache identity binds the digest.
+    let host = admission();
+    assert!(SourceWeights::from_admitted_gguf(local, &host).is_err());
+    assert_eq!(host.arbiter.snapshot(&host.resource).unwrap().reserved, 0);
     let source = SourceWeights::from_verified_artifact(
         artifact,
         after.len() as u64,
@@ -599,17 +604,18 @@ fn nonregular_and_oversized_sources_are_refused() {
     let mut large = fs::OpenOptions::new().write(true).open(&path).unwrap();
     large.set_len(4 * 1024 * 1024 * 1024 + 1).unwrap();
     large.flush().unwrap();
-    let artifact =
-        Artifact::from_file(File::open(&path).unwrap(), Path::new("model.gguf")).unwrap();
+    let inspect =
+        || Artifact::from_file(File::open(&path).unwrap(), Path::new("model.gguf")).unwrap();
+    let artifact = inspect();
     assert_eq!(artifact.info.format, ArtifactFormat::Gguf);
     assert!(matches!(
-        SourceWeights::from_verified_artifact(
-            artifact,
-            4 * 1024 * 1024 * 1024 + 1,
-            &"0".repeat(64),
-            &admission()
-        ),
+        SourceWeights::from_inspected_artifact(inspect()),
         Err(Error::Limit(_))
+    ));
+    let bytes = artifact.info.file_len;
+    assert!(matches!(
+        SourceWeights::from_verified_artifact(artifact, bytes, &"0".repeat(64), &admission()),
+        Err(Error::Resource(limit)) if limit.requested == bytes && limit.available < bytes
     ));
 }
 

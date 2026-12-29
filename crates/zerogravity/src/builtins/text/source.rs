@@ -72,7 +72,7 @@ pub fn read_approved_tokenizer(path: &Path) -> Result<Vec<u8>, ServiceError> {
         ));
     }
     let extent = before.len();
-    if extent != crate::tokenize::APPROVED_TOKENIZER_BYTES {
+    if !crate::tokenize::approved_tokenizer_extents().any(|n| n == extent) {
         return Err(ServiceError::new(
             400,
             "tokenizer_inventory",

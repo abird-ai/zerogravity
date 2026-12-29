@@ -99,7 +99,10 @@ impl GgufRoutes {
                     "served GGUF requires original role-bound config/tokenizer; sidecar overrides are not qualified",
                 ));
             }
-            if !matches!(model.target.as_str(), "qwen3.5-0.8b" | "qwen3.5-2b") {
+            if !matches!(
+                model.target.as_str(),
+                "qwen3.5-0.8b" | "qwen3.5-2b" | "qwen3.8-27b"
+            ) {
                 return Err(ServiceError::new(
                     400,
                     "unsupported",
@@ -174,8 +177,8 @@ impl GgufRoutes {
 pub(super) struct AdmittedGguf {
     model: Arc<LoadedQwenModel>,
     _weight_charge: GlobalResourceLease,
-    // Cached SourceWeights owns its original exact raw-byte lease itself.
-    cached_raw_bytes: u64,
+    // SourceWeights retains the exact raw-byte charge.
+    raw_bytes: u64,
     cache_snapshot: Option<String>,
 }
 impl AdmittedGguf {
@@ -188,7 +191,7 @@ impl AdmittedGguf {
     pub(super) fn host_reserved_bytes(&self) -> crate::Result<u64> {
         self._weight_charge
             .reserved_bytes()?
-            .checked_add(self.cached_raw_bytes)
+            .checked_add(self.raw_bytes)
             .ok_or_else(|| crate::Error::Limit("source reservation extent overflow".into()))
     }
 }
@@ -290,36 +293,23 @@ fn load_source(
         ))]
         GgufSource::Cached(_) => None,
     };
-    let (input_len, cached_raw_bytes) = match source {
-        GgufSource::Local(_) => (held.as_ref().expect("held local source").bytes, 0),
+    let raw_bytes = match source {
+        GgufSource::Local(_) => held.as_ref().expect("held local source").bytes,
         #[cfg(all(
             feature = "cache",
             any(target_os = "linux", target_os = "macos", windows)
         ))]
-        GgufSource::Cached(source) => (source.weights.bytes(), source.weights.bytes()),
+        GgufSource::Cached(source) => source.weights.bytes(),
     };
-    let tokenizer_bytes = crate::tokenize::APPROVED_TOKENIZER_BYTES;
-    // The cached raw bytes are charged by the original verified source
-    // owner, not twice through the wrapper's conservative source envelope.
-    let charged = input_len
-        .checked_sub(cached_raw_bytes)
-        .and_then(|n| n.checked_add(tokenizer_bytes.saturating_mul(2)))
-        .and_then(|n| n.checked_add(128 * 1024 * 1024))
-        .ok_or_else(|| ServiceError::new(400, "model_budget", "model source size overflow"))?;
+    let tokenizer_bytes = crate::tokenize::approved_tokenizer_extents()
+        .max()
+        .expect("approved inventories");
+    // Raw storage has its own ticket. This covers model metadata and small
+    // decoded parameters. CPU preparation also reserves its shared zero root.
+    let charged = 2 * tokenizer_bytes + (128 << 20);
 
-    // Original CPU budget ordering: admit the approved tokenizer inventory
-    // and constructor before parsing; weight credit before materialization.
     let tokenizer_admission = host.transfer_admission(alias, "tokenizer-source")?;
     let bootstrap = crate::tokenize_admission::approve_arbiter(&tokenizer_admission, "bootstrap")?;
-    let inventory_charge = bootstrap.retain_arbiter(&tokenizer_admission, "retained-inventory")
-        .map_err(|error| {
-            let message = error.to_string();
-            match error {
-                crate::Error::Limit(_) => ServiceError::new(503, "host_budget",
-                    format!("stage=retained-inventory owner=model={alias} session=retained-inventory: {message}")),
-                other => ServiceError::inference(other),
-            }
-        })?;
     let tokenizer_copy = host.charge(
         alias,
         "tokenizer-source-copy",
@@ -341,7 +331,8 @@ fn load_source(
             any(target_os = "linux", target_os = "macos", windows)
         ))]
         GgufSource::Cached(source) => {
-            if source.tokenizer.bytes() != crate::tokenize::APPROVED_TOKENIZER_BYTES {
+            if !crate::tokenize::approved_tokenizer_extents().any(|n| n == source.tokenizer.bytes())
+            {
                 return Err(ServiceError::new(
                     400,
                     "tokenizer_inventory",
@@ -351,13 +342,20 @@ fn load_source(
             cached
                 .as_ref()
                 .expect("opened cached source")
-                .read_verified(
-                    source.tokenizer.path(),
-                    crate::tokenize::APPROVED_TOKENIZER_BYTES,
-                )
+                .read_verified(source.tokenizer.path(), tokenizer_bytes)
                 .map_err(ServiceError::inference)?
         }
     };
+    let bootstrap = bootstrap.for_source(&tokenizer_bytes)?;
+    let inventory_charge = bootstrap.retain_arbiter(&tokenizer_admission, "retained-inventory")
+        .map_err(|error| {
+            let message = error.to_string();
+            match error {
+                crate::Error::Limit(_) => ServiceError::new(503, "host_budget",
+                    format!("stage=retained-inventory owner=model={alias} session=retained-inventory: {message}")),
+                other => ServiceError::inference(other),
+            }
+        })?;
     let tokenizer = {
         let _constructor = bootstrap.constructor_of_arbiter(
             &tokenizer_admission,
@@ -424,8 +422,11 @@ fn load_source(
                         }
                         other => ServiceError::inference(other),
                     })?;
-            LoadedQwenModel::from_inspected_gguf(artifact, geometry)
-                .map_err(ServiceError::inference)?
+            LoadedQwenModel::validate_gguf_info(&artifact.info, &geometry)?;
+            let admission = host.transfer_admission(alias, "immutable-local-source")?;
+            let weights =
+                zerogravity_artifacts::SourceWeights::from_admitted_gguf(artifact, &admission)?;
+            LoadedQwenModel::from_source(weights, &config)?
         }
         #[cfg(all(
             feature = "cache",
@@ -445,10 +446,6 @@ fn load_source(
             LoadedQwenModel::validate_gguf_info(&artifact.info, &geometry)
                 .map_err(ServiceError::inference)?;
             let admission = host.transfer_admission(alias, "immutable-cached-source")?;
-            admission
-                .arbiter
-                .check_host_cold_allocation(cached_raw_bytes)
-                .map_err(ServiceError::inference)?;
             let weights = zerogravity_artifacts::SourceWeights::from_verified_artifact(
                 artifact,
                 source.weights.bytes(),
@@ -471,7 +468,7 @@ fn load_source(
     let weights = Arc::new(AdmittedGguf {
         model,
         _weight_charge: weight_charge,
-        cached_raw_bytes,
+        raw_bytes,
         cache_snapshot,
     });
     let max_token_bytes = tokenizer

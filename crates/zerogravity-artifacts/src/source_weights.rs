@@ -11,11 +11,7 @@ use std::{collections::HashMap, ops::Range, path::Path};
 use zerogravity_core::accelerator::{EmbeddingRegion, SourceIdentity};
 use zerogravity_core::encoding::{QuantScheme, ScalarDType, StoredTensorEncoding};
 use zerogravity_core::resource_arbiter::GlobalResourceLease;
-#[cfg(all(
-    feature = "cache",
-    any(target_os = "linux", target_os = "macos", windows)
-))]
-use zerogravity_core::resource_arbiter::{AllocationClass, AllocationRequest};
+use zerogravity_core::resource_arbiter::{AllocationClass, AllocationRequest, TransferAdmission};
 
 const MAX_GGUF_SOURCE: u64 = 4 * 1024 * 1024 * 1024;
 
@@ -35,7 +31,7 @@ pub use tensor_window::{
 };
 
 /// One source identity, possibly backed by several independently verified
-/// immutable allocations. GGUF keeps the original 4GiB policy.
+/// immutable allocations. Unadmitted local GGUF remains capped at 4 GiB.
 enum SourceStorage {
     Gguf {
         bytes: Vec<u8>,
@@ -101,10 +97,6 @@ pub struct SourceWeights {
         any(target_os = "linux", target_os = "macos", windows)
     ))]
     verified_single_sha256: Option<String>,
-    #[cfg(all(
-        feature = "cache",
-        any(target_os = "linux", target_os = "macos", windows)
-    ))]
     _memory: Option<GlobalResourceLease>,
 }
 
@@ -251,12 +243,27 @@ impl SourceWeights {
     /// Materialize the original inspected descriptor. A routing metadata view
     /// is not trusted if its tensor table changed before the owned copy.
     pub fn from_inspected_artifact(parsed: Artifact) -> Result<Self> {
+        Self::materialize_gguf(parsed, None)
+    }
+
+    /// Charge the actual extent before copying and retain that charge with
+    /// the owned bytes, even when they outlive a planner or serving alias.
+    pub fn from_admitted_gguf(parsed: Artifact, admission: &TransferAdmission) -> Result<Self> {
+        let memory = Self::admit_gguf(parsed.info.file_len, admission)?;
+        Self::materialize_gguf(parsed, Some(memory))
+    }
+
+    fn materialize_gguf(parsed: Artifact, memory: Option<GlobalResourceLease>) -> Result<Self> {
         Self::validate_gguf_info(&parsed.info)?;
+        let maximum = match &memory {
+            Some(lease) => lease.reserved_bytes()?,
+            None => MAX_GGUF_SOURCE,
+        };
         let expected = parsed.info.tensors.clone();
         let architecture = parsed.info.architecture.clone();
         // Materialize through the SAME opened file descriptor and reparse
         // tensor metadata from those exact bytes.
-        let (info, source) = parsed.into_bounded_source(MAX_GGUF_SOURCE)?;
+        let (info, source) = parsed.into_bounded_source(maximum)?;
         if info.architecture != architecture
             || info.tensors.len() != expected.len()
             || info.tensors.iter().zip(&expected).any(|(a, b)| {
@@ -271,10 +278,10 @@ impl SourceWeights {
                 "inspected source tensor metadata changed before materialization".into(),
             ));
         }
-        Self::from_owned_source(info, source, None)
+        Self::from_owned_source(info, source, memory)
     }
 
-    /// Bounded GGUF ingestion metadata check, not a source authentication.
+    /// Directory eligibility only. The copying owner enforces its byte limit.
     pub fn validate_gguf_info(info: &ArtifactInfo) -> Result<()> {
         if info.format != ArtifactFormat::Gguf {
             return Err(Error::Unsupported(
@@ -284,11 +291,6 @@ impl SourceWeights {
         if info.gguf_split.is_some() {
             return Err(Error::Unsupported(
                 "GGUF split requires the complete verified family".into(),
-            ));
-        }
-        if info.file_len > MAX_GGUF_SOURCE {
-            return Err(Error::Limit(
-                "GGUF source exceeds the 4 GiB direct materialization budget".into(),
             ));
         }
         Ok(())
@@ -313,7 +315,7 @@ impl SourceWeights {
         Self::validate_gguf_info(&parsed.info)?;
         let memory = Self::admit_gguf(expected_bytes, admission)?;
         let (info, source) = parsed.into_verified_bounded_source(
-            MAX_GGUF_SOURCE,
+            memory.reserved_bytes()?,
             expected_bytes,
             expected_sha256,
         )?;
@@ -343,14 +345,16 @@ impl SourceWeights {
         Self::from_owned_source(info, source, Some(memory))
     }
 
-    #[cfg(all(
-        feature = "cache",
-        any(target_os = "linux", target_os = "macos", windows)
-    ))]
     fn admit_gguf(
         expected_bytes: u64,
-        admission: &crate::cache::TransferAdmission,
+        admission: &TransferAdmission,
     ) -> Result<GlobalResourceLease> {
+        if admission.resource.backend != "host" {
+            return Err(Error::State("GGUF requires a host reservation".into()));
+        }
+        admission
+            .arbiter
+            .check_host_cold_allocation(expected_bytes)?;
         admission.arbiter.admit(
             &admission.resource,
             admission.owner.clone(),
@@ -401,10 +405,6 @@ impl SourceWeights {
                 any(target_os = "linux", target_os = "macos", windows)
             ))]
             verified_single_sha256: None,
-            #[cfg(all(
-                feature = "cache",
-                any(target_os = "linux", target_os = "macos", windows)
-            ))]
             _memory,
         })
     }

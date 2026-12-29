@@ -46,6 +46,18 @@ at both sizes, but none followed the instruction. On gfx1151, with
 and 0.8B Q8_0 served 37 + 513. These are separate limits checks, not
 quality or throughput results. This does not enable general GPU `run`.
 
+For **Qwen3.8 27B on CPU**, put the original 27B `config.json` and
+`tokenizer.json` alongside the [tested GGUF](MODELS.md#text-generation).
+The following settings served short `/v1/completions` requests with
+both `UD-IQ2_XXS` and `UD-IQ1_M`. The host budget includes the full
+weight file, tokenizer and session state. It is not a minimum RAM estimate.
+
+```sh
+zerogravity serve --offline --model local=./Qwen3.8-27B-UD-IQ2_XXS.gguf \
+  --backend cpu --workers 1 --active-per-worker 1 --no-prefix-cache \
+  --max-context 512 --max-output 16 --host-mib 9728
+```
+
 The same runtime can be embedded through the Rust SDK's
 `Runtime::server()` / `serving::ServerBuilder`. The CLI, SDK and local
 control UI share the original model and resource owners. Cold

@@ -27,13 +27,16 @@ coverage. Keep exact source variants separate within each quantization.
 | Qwen3.5 0.8B | ROCm | run/scope/yes/gap | run/scope/4K/gap | run/scope/4K/gap | run/scope/yes/– | run/scope/8K/– |
 | Qwen3.5 2B | CPU | run/scope/–/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen3.5 2B | ROCm | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
-| Qwen3.8 27B | CPU | run/scope/–/– | part/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– |
+| Qwen3.8 27B | CPU | run/scope/–/– | part/–/–/– | part/–/–/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen3.8 27B | ROCm | run/scope/yes/gap | part/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– |
 | Qwen4 35B-A3B | CPU | –/–/–/– | run/scope/–/gap | run/scope/–/gap | part/–/–/– | part/–/–/– |
 | Qwen4 35B-A3B | ROCm | –/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– |
 
-- 24/40 have real execution; 19/40 have some public delivery. The
-  remaining 16 need native execution, not just format support.
+- 26/40 have real execution; 21/40 have some public delivery. The
+  remaining 14 need native execution, not just format support.
+- [27B GGUF CPU](#execution-foundations): public `run` and `serve` on
+  Unsloth UD-IQ1_M and UD-IQ2_XXS. Short text agreed with llama.cpp;
+  independent whole-model logits and state remain open.
 - [Indexed CPU BF16](#execution-foundations): private raw SDK and HTTP
   on 0.8B and 2B; streamed 5 + 1 SDK on 27B. No chat, ordinary
   `run`/`serve` or upstream speed claim.
@@ -66,7 +69,8 @@ coverage. Keep exact source variants separate within each quantization.
 - [~] Extend [private indexed CPU delivery](../serving-and-speculation/TODO.md#serving-and-speculation)
   beyond short 27B SDK completion to populated decode, cancellation,
   independent state/logit checks, wider contexts and public eligibility.
-  Complete shared multi-request scheduling and 27B GGUF execution.
+  Complete shared multi-request scheduling. Extend 27B GGUF to Q4/Q8
+  with bounded storage where needed, and grouped recurrence on ROCm.
 - [ ] Finish native Qwen4 MoE: original SafeTensors roles, split GGUFs,
   lookup and sparse attention semantics, shared expert projections and
   device execution. Qualify independent sessions and public delivery.
@@ -80,6 +84,27 @@ coverage. Keep exact source variants separate within each quantization.
   peers and unmeasured workloads remain open.
 
 ## Execution foundations
+
+- [x] **27B grouped GGUF CPU, X2.** Managed data-only bundle
+  `unsloth/Qwen3.8-27B-GGUF@4af51b3542f775b0a8e4b310bfb3f17e01c306c9`,
+  UD-IQ1_M and UD-IQ2_XXS with original Qwen3.8 sidecars, no conversion.
+  The [dense forward](../../../crates/zerogravity-model-qwen35/src/forward.rs)
+  shares the normalized 16-head Q/K tile across 48 value heads, with
+  separate convolution and state extents. Recorded providers still refuse.
+  - Whole vs split replay first agreed even with wrong text. Independent
+    controls caught unscaled readout using the lookup table instead of
+    `output.weight`. Both files have a separate Q3_K head. Corrected
+    [CLI and HTTP](../serving-and-speculation/TODO.md#serving-and-speculation)
+    agreed with same-file greedy llama.cpp on the tested prompts.
+  - [Release replay](../../../crates/zerogravity/tests/qwen_real_model.rs)
+    on each file: 9 vs 8+1, decode and restore/replay, all 248,320 logits
+    and 112 domains equal (158,072,832 B prompt state). Pre-cancel and
+    invalid ID preserved the root; foreign restore refused. [Host pressure
+    and release](../memory-and-streaming/TODO.md#memory-and-streaming) passed.
+    No long-context, multi-request, quality or performance acceptance.
+  - All 13 isolated A1 `scripts/check.sh` phases passed, resuming
+    interrupted phases under the 165 s limit. The sparse-file test now
+    distinguishes the unadmitted size limit from scoped host exhaustion.
 
 - [x] **Windowed indexed CPU BF16, X2.** The [same worker](../../../crates/zerogravity/src/builtins/text/original_cpu.rs)
   selects verified row windows when total weight bytes exceed configured

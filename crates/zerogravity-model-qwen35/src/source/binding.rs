@@ -418,12 +418,8 @@ impl crate::LoadedQwenModel {
         Ok(())
     }
     fn gguf_matrix_name(&self, role: QwenMatrixRole) -> String {
-        // Scaled exports can encode the same trained table differently for
-        // lookup and readout. Only a missing head shares the embedding bytes.
-        if role == QwenMatrixRole::Output
-            && self.weights.has_gguf_scales()
-            && self.weights.contains("output.weight")
-        {
+        // A separate readout can be untied or encoded differently from lookup.
+        if role == QwenMatrixRole::Output && self.weights.contains("output.weight") {
             return "output.weight".into();
         }
         role.gguf_name()

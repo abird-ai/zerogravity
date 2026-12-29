@@ -7,14 +7,26 @@ all unfinished requirements and actual qualification limits.
 
 **Stage 3 — implementation first.** Follow the [Qwen matrix](../model-execution/TODO.md#qwen-execution-matrix).
 
+- [x] **Public Qwen3.8 27B GGUF CPU, X2.** [Unsloth UD-IQ1_M and
+  UD-IQ2_XXS](../model-execution/TODO.md#execution-foundations), original
+  read-only sidecars, explicit local files. Release, one worker and slot,
+  512 positions, 16 output cap, 9,728 MiB host and no prefix cache.
+  - On both servers `/v1/completions` rejected 17 output tokens with
+    `400 invalid_max_tokens`, then the 19-ID Paris prompt returned `Paris`
+    (one token, stop). `The capital of France is` gave ` Paris.\n` (5 + 3,
+    length) on both HTTP and `run --raw` with default headroom. Both
+    continuations agreed with greedy CPU llama.cpp, F32 KV, no flash
+    attention or repacking. Not reference logit parity or chat validation.
+  - Small tied 0.8B Q1_0 still returned newlines on the instruction.
+    All servers joined, KFD empty and VRAM unchanged. No 27B GPU GGUF claim.
 - [x] **Windowed original CPU, X2.** The [private worker](../../../crates/zerogravity/src/builtins/text/tests/indexed.rs)
   ran Qwen3.8 27B BF16 at 4 GiB host, one slot and 2,048-position
   capacity. With only 32 MiB headroom the SDK returned 503, zero
   commits. Retry of `The capital of France is` committed five positions
   and returned ` Paris` (11751). Shutdown restored 16,001,819 B with
   no pending charge after the caller dropped the refusal stream. The
-  first test retained that stream past shutdown. No 27B HTTP, long
-  decode, independent parity or public CPU claim.
+  first test retained that stream past shutdown. No 27B BF16 CPU HTTP,
+  long decode, independent parity or public route claim.
 - [x] **One-bit GGUF and wider ROCm delivery, X2.** Release
   `cpu,qwen35-hip,serve`, one worker and slot, no prefix cache,
   6 GiB host, 4 GiB provider and 6 GiB device on gfx1151.

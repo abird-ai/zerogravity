@@ -5,6 +5,13 @@ Updated: 29 December 2026 (Singapore). **Stage 3a/3b — finish the
 before benchmarking.** Implement across CPU and ROCm first. Stages 1
 and 2 are accepted in scope.
 
+**[27B GGUF CPU](../plans/model-execution/TODO.md#execution-foundations).**
+X2 `run` and `serve` on Unsloth UD-IQ1_M and UD-IQ2_XXS. Short text
+matched same-file llama.cpp after fixing untied output selection. Full
+logits and 112 domains matched internal split and restore/replay checks.
+The source owns its exact host reservation. No 27B GPU GGUF or extended
+context claim. [Next work](#7-continuing-from-another-session).
+
 **[Published one-bit GGUF](../plans/model-execution/TODO.md#execution-foundations).**
 X2 CPU and gfx1151 ran both sizes of Majipa Q1_0 and IQ1_M, including
 2B merged GDN weights. Bitwise ReferenceV1 logits and state on 0.8B
@@ -25,7 +32,7 @@ X2 0.8B and 2B: 8/4-row causal windows matched serial logits and all 42
 state domains. Both completed raw SDK and HTTP requests, with pressure,
 cancellation and retry. One 0.8B prompt reached 1,081 IDs. The same worker
 streamed the 27B original under a 4 GiB host budget for a 5 + 1 SDK
-completion. No 27B CPU parity, long-context or public route claim.
+completion. No 27B BF16 CPU parity, long-context or public route claim.
 
 **[Ordinary ROCm GGUF through 4K](../plans/serving-and-speculation/TODO.md#serving-and-speculation).**
 X2 gfx1151: original 0.8B Q8_0/Q4_K_M served 4,088 + 8 and matched
@@ -1400,9 +1407,10 @@ Work on `pvl-a1` main only. Follow [Start here](#1-start-here) and the
 [live execution checklist](../plans/model-execution/TODO.md#execution-foundations).
 
 **Goal: finish Stage 3.** The [matrix](../plans/model-execution/TODO.md#qwen-execution-matrix)
-is the live checklist. Continue native routed MoE, 27B GGUF and wider
-contexts. Reuse verified data-only bundles in X2’s managed
-cache: `one08-mj` and `one2b-mj` for Q1_0/IQ1_M, `low08-ud` and
+is the live checklist. Continue grouped GGUF recurrence on ROCm, bounded
+27B Q4/Q8 storage, native routed MoE and wider contexts. Reuse verified
+data-only bundles in X2’s managed cache: `qwen3.8-27b-gguf-unsloth-hf-bundle-4af51b35`
+for 27B IQ1/IQ2, `one08-mj` and `one2b-mj` for Q1_0/IQ1_M, `low08-ud` and
 `low2b-ud` for the tested Q2 mixes. Don't infer general accuracy from
 backend agreement. Separate the public CPU arithmetic from ReferenceV1
 when checking the weak one-bit answers against independent implementations.

@@ -834,7 +834,13 @@ pub(super) fn gdn_frame<B: MathematicalBackend>(
     let heads = model.geometry.recurrent_value_heads.unwrap() as usize;
     let d = layer.ssm_norm.as_ref().unwrap().len();
     let width = heads * d;
-    expect_elements(math, qkv, width * 3, "GDN projected dimensions mismatch")?;
+    let keys = model.geometry.recurrent_key_heads.unwrap() as usize;
+    expect_elements(
+        math,
+        qkv,
+        (2 * keys + heads) * d,
+        "GDN projected dimensions mismatch",
+    )?;
     expect_elements(math, z, width, "GDN projected dimensions mismatch")?;
     expect_elements(math, alpha, heads, "GDN projected dimensions mismatch")?;
     expect_elements(math, beta, heads, "GDN projected dimensions mismatch")?;
@@ -873,19 +879,23 @@ pub(super) fn gdn_input<B: MathematicalBackend>(
         vector(model, &a_name, layer.a.as_ref().unwrap()),
         1.0 / (d as f32).sqrt(),
     )?;
-    let qk = math.view(&mixed, TensorView::vector(0, width * 2))?;
+    // GGUF stores tiled value heads. The recurrent bank reuses the whole
+    // normalized Q/K tile, not adjacent copies of individual heads.
+    let keys = model.geometry.recurrent_key_heads.unwrap() as usize;
+    let key_width = keys * d;
+    let qk = math.view(&mixed, TensorView::vector(0, key_width * 2))?;
     let scale = vec![1.0 / (d as f32).sqrt(); d];
     let name = layer_tensor(i, "gdn_qk_l2");
     let normalized_qk = math.grouped_rms(
         &name,
         &qk,
         vector(model, &name, &scale),
-        heads * 2,
+        keys * 2,
         model.eps / d as f32,
     )?;
-    let q = math.view(&normalized_qk, TensorView::vector(0, width))?;
-    let k = math.view(&normalized_qk, TensorView::vector(width, width))?;
-    let v = math.view(&mixed, TensorView::vector(width * 2, width))?;
+    let q = math.view(&normalized_qk, TensorView::vector(0, key_width))?;
+    let k = math.view(&normalized_qk, TensorView::vector(key_width, key_width))?;
+    let v = math.view(&mixed, TensorView::vector(key_width * 2, width))?;
     Ok(GdnInput {
         q,
         k,
@@ -1186,6 +1196,11 @@ impl LoadedQwenModel {
         capture: bool,
     ) -> Result<ForwardPlan> {
         self.require_execution_profile()?;
+        if self.geometry.recurrent_key_heads != self.geometry.recurrent_value_heads {
+            return Err(Error::Unsupported(
+                "grouped GGUF recurrence requires direct CPU execution".into(),
+            ));
+        }
         if prefix_capacity == 0 || prefix_capacity > self.geometry.max_position_embeddings as usize
         {
             return Err(Error::Limit(

@@ -23,6 +23,7 @@ pub(crate) use planned::load_planned_router;
 
 struct Model {
     weights: Arc<AdmittedGguf>,
+    zero_root: Option<super::GlobalResourceLease>,
     tokenizer: Arc<dyn TextTokenizer>,
     max_context: usize,
     max_session_bytes: u64,
@@ -97,7 +98,16 @@ impl PreparedModel for Model {
         Ok(direct_details(
             super::local::artifact_description(self.weights.cache_snapshot().map(str::to_owned)),
             self.weights.model().geometry().layers.len(),
-            self.weights.host_reserved_bytes()?,
+            self.weights
+                .host_reserved_bytes()?
+                .checked_add(
+                    self.zero_root
+                        .as_ref()
+                        .map(super::GlobalResourceLease::reserved_bytes)
+                        .transpose()?
+                        .unwrap_or(0),
+                )
+                .ok_or_else(|| crate::Error::Limit("CPU source reservation overflow".into()))?,
         ))
     }
 }
@@ -273,7 +283,7 @@ pub(super) fn load_private_gguf(
         if cancelled.load(std::sync::atomic::Ordering::Acquire) {
             return Err(ServiceError::new(499, "cancelled", "GGUF load cancelled"));
         }
-        let model = load::prepare(loaded?, config.max_context, true)?;
+        let model = load::prepare(loaded?, &host, alias, config.max_context, true)?;
         start(BTreeMap::from([(alias.to_owned(), model)]), host, config)
     })
 }

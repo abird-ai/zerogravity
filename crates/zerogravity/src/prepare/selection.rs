@@ -61,6 +61,7 @@ fn resolve(
                 context,
             )?;
             Ok(Selection {
+                raw_ticket_peak: weights.info.file_len,
                 context,
                 resolved: Resolved::Local {
                     weights,
@@ -74,7 +75,6 @@ fn resolve(
                 source_label:
                     "local original GGUF; same inspected descriptor retained through preparation"
                         .into(),
-                raw_ticket_peak: 0,
             })
         }
         #[cfg(all(
@@ -149,21 +149,41 @@ impl PreparedCpu {
         let (ceiling, available) = observed.ceiling.zip(observed.available).ok_or_else(|| {
             Error::State("fresh HOST capacity/current availability unavailable".into())
         })?;
-        let cap = (*original_cap)
-            .min(ceiling)
-            .min(available.saturating_sub(headroom.bytes(ceiling, true)?));
-        let reserved = admission.arbiter.host_backing()?.reserved;
-        if reserved > cap {
-            return Err(Error::resource(
-                "host memory",
-                "CPU service cold fit after headroom",
-                reserved,
-                cap,
-            ));
-        }
-        Ok(())
+        // Both preparation paths have already copied the full GGUF into a
+        // live, separately charged allocation. Only that copy is known not
+        // to grow again. Keep every other commitment against free memory.
+        require_service_fit(
+            admission.arbiter.host_backing()?.reserved,
+            self.prepared.model().source_bytes() as u64,
+            (*original_cap).min(ceiling),
+            available.saturating_sub(headroom.bytes(ceiling, true)?),
+        )
     }
 }
+
+fn require_service_fit(reserved: u64, copied: u64, cap: u64, available: u64) -> Result<()> {
+    if reserved > cap {
+        return Err(Error::resource(
+            "host memory",
+            "CPU service cold cap",
+            reserved,
+            cap,
+        ));
+    }
+    let growth = reserved
+        .checked_sub(copied)
+        .ok_or_else(|| Error::State("GGUF copy exceeds host reservations".into()))?;
+    if growth > available {
+        return Err(Error::resource(
+            "host memory",
+            "CPU service growth after headroom",
+            growth,
+            available,
+        ));
+    }
+    Ok(())
+}
+
 impl Selection {
     /// Read-only routing metadata, not a source issuer or execution permission.
     pub fn resolve(
@@ -298,7 +318,12 @@ impl Selection {
                         "held tokenizer changed before preparation".into(),
                     ));
                 }
-                crate::prepare::PreparedQwen::from_inspected_gguf(weights, &config, &bytes)?
+                let tokenizer = crate::tokenize::QwenTokenizer::from_bytes(&bytes)?;
+                let source =
+                    zerogravity_artifacts::SourceWeights::from_admitted_gguf(weights, admission)?;
+                let model = crate::qwen35::LoadedQwenModel::from_source(source, &config)?;
+                model.require_unscaled_gguf()?;
+                super::PreparedQwen { model, tokenizer }
             }
             #[cfg(all(
                 feature = "cache",
@@ -326,5 +351,18 @@ impl Selection {
             cold_fit: None,
             service_charge: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn owned_file_is_not_future_growth_or_extra_capacity() {
+        require_service_fit(100, 70, 100, 30).unwrap();
+        assert!(require_service_fit(100, 70, 100, 29).is_err());
+        assert!(require_service_fit(100, 70, 99, 200).is_err());
+        assert!(require_service_fit(100, 101, 100, 30).is_err());
     }
 }

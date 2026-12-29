@@ -68,7 +68,16 @@ fn scaled_gguf_plan_and_cpu_replay() {
     let mut whole = scaled.new_session().unwrap();
     let expected = whole.prefill_transaction(&tokens).unwrap();
     assert_ne!(control, expected);
-    let mut split = scaled.new_session().unwrap();
+    check_replay(&scaled, whole, &tokens, expected);
+}
+
+fn check_replay(
+    model: &std::sync::Arc<zerogravity::qwen35::LoadedQwenModel>,
+    mut whole: zerogravity::qwen35::QwenDenseCpu,
+    tokens: &[u32; 9],
+    expected: Vec<f32>,
+) {
+    let mut split = model.new_session().unwrap();
     assert!(
         split
             .prefill_prompt_chunk(&tokens[..8], 0, tokens.len())
@@ -87,7 +96,14 @@ fn scaled_gguf_plan_and_cpu_replay() {
     );
 
     let snapshot = split.snapshot();
+    assert!(whole.restore(&snapshot).is_err());
     let root = split.root_id();
+    let cancelled = std::sync::atomic::AtomicBool::new(true);
+    assert!(
+        split
+            .prefill_prompt_chunk_cancellable(tokens, 0, tokens.len(), Some(&cancelled))
+            .is_err()
+    );
     assert!(split.forward(u32::MAX).is_err());
     assert_eq!(split.root_id(), root);
     let decoded = split.forward(760).unwrap();
@@ -98,6 +114,83 @@ fn scaled_gguf_plan_and_cpu_replay() {
         split.snapshot().domain_values(),
         whole.snapshot().domain_values()
     );
+}
+
+#[test]
+#[ignore = "requires ZG_UNSCALED_GGUF and ZG_QWEN_CONFIG, isolated release worker"]
+fn admitted_gguf_prompt_and_decode_replay() -> zerogravity::Result<()> {
+    use zerogravity::qwen35::LoadedQwenModel;
+    use zerogravity::resource_arbiter::{
+        AllocationClass, AllocationRequest, PhysicalDeviceKey, ResourceArbiter, ResourceOwner,
+        TransferAdmission,
+    };
+    use zerogravity_artifacts::{SourceWeights, artifact::Artifact};
+    let path = std::path::PathBuf::from(std::env::var_os("ZG_UNSCALED_GGUF").unwrap());
+    let config = std::fs::read(std::env::var_os("ZG_QWEN_CONFIG").unwrap())?;
+    let admission = TransferAdmission {
+        arbiter: ResourceArbiter::process_shared(),
+        resource: PhysicalDeviceKey::new("host", "system-ram")?,
+        owner: ResourceOwner::new("gguf", "replay")?,
+    };
+    let host = &admission.arbiter;
+    let key = &admission.resource;
+    host.register(key.clone(), 10 << 30)?;
+    let reserved = || host.snapshot(key).unwrap().reserved;
+    let baseline = reserved();
+    let reserve = |bytes| {
+        host.admit(
+            key,
+            admission.owner.clone(),
+            &[AllocationRequest {
+                kind: AllocationClass::Scratch,
+                bytes,
+            }],
+        )
+    };
+    let artifact = Artifact::open(&path)?;
+    let size = artifact.info.file_len;
+    let expected_head = if artifact
+        .info
+        .tensors
+        .iter()
+        .any(|t| t.name == "output.weight")
+    {
+        "output.weight"
+    } else {
+        "token_embd.weight"
+    };
+    let remaining = (10_u64 << 30)
+        .checked_sub(size)
+        .ok_or_else(|| zerogravity::Error::Limit("GGUF exceeds replay budget".into()))?;
+    let pressure = reserve(remaining + 1)?;
+    assert!(matches!(
+        SourceWeights::from_admitted_gguf(artifact, &admission),
+        Err(zerogravity::Error::Resource(_))
+    ));
+    drop(pressure);
+    assert_eq!(reserved(), baseline);
+    // Two independent sessions, snapshots, readouts and full domain comparisons.
+    let scratch = reserve(2 << 30)?;
+    let weights = SourceWeights::from_admitted_gguf(Artifact::open(&path)?, &admission)?;
+    assert_eq!(reserved(), baseline + (2 << 30) + size);
+    let model = LoadedQwenModel::from_source(weights, &config)?;
+    model.require_unscaled_gguf()?;
+    let head =
+        model.matrix_descriptor(zerogravity::qwen35::source::binding::QwenMatrixRole::Output)?;
+    assert_eq!(head.name, expected_head);
+    let tokens = [760, 10708, 513, 760, 10708, 513, 760, 10708, 513];
+    let mut whole = model.new_session()?;
+    let expected = whole.prefill_transaction(&tokens)?;
+    eprintln!(
+        "{} logits, {} domains, {} bytes of state",
+        expected.len(),
+        whole.snapshot().domain_values().len(),
+        whole.state_bytes()
+    );
+    check_replay(&model, whole, &tokens, expected);
+    drop((model, scratch));
+    assert_eq!(reserved(), baseline);
+    Ok(())
 }
 
 #[test]

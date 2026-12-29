@@ -266,6 +266,21 @@ pub enum StateSpec {
     Full { kv_width: usize },
 }
 
+impl StateSpec {
+    /// Shared CPU zero template. KV storage starts empty.
+    pub fn initial_bytes(specs: &[Self]) -> u64 {
+        specs
+            .iter()
+            .map(|s| match *s {
+                Self::Delta { conv, state } => {
+                    (conv as u64).saturating_add(state as u64).saturating_mul(4)
+                }
+                Self::Full { .. } => 0,
+            })
+            .fold(0, u64::saturating_add)
+    }
+}
+
 /// Shared CPU/resident portable state admission bound, unchanged from v1.
 pub const MAX_QWEN_STATE_BYTES: usize = 1024 * 1024 * 1024;
 
@@ -414,6 +429,7 @@ impl GdnProjections {
         layer: usize,
         hidden: u64,
         heads: usize,
+        channels: usize,
         width: usize,
     ) -> Result<Self> {
         use source::binding::QwenMatrixRole::*;
@@ -443,7 +459,7 @@ impl GdnProjections {
         Ok(Self {
             qkv_gate: pair(
                 [GdnQkvGate(layer), GdnQkv(layer), GdnGate(layer)],
-                3 * width,
+                channels,
                 width,
             )?,
             beta_alpha: pair(
@@ -572,6 +588,9 @@ impl LoadedQwenModel {
                 "model embedding differs from official config".into(),
             ));
         }
+        if g.direct.as_ref().and_then(|d| d.tied) == Some(false) && output.is_none() {
+            return Err(Error::Malformed("missing untied GGUF output head".into()));
+        }
         if output.is_some_and(|head| head.shape != embedding.shape) {
             return Err(Error::Malformed("GGUF output projection geometry".into()));
         }
@@ -699,6 +718,10 @@ impl LoadedQwenModel {
                 "Qwen runner needs qwen35 GGUF tensors".into(),
             ));
         }
+        let direct = g
+            .direct
+            .as_ref()
+            .ok_or_else(|| Error::Unsupported("GGUF layout".into()))?;
         let hidden = g.hidden_size as usize;
         Self::validate_gguf_vocab(
             &g,
@@ -722,6 +745,7 @@ impl LoadedQwenModel {
             let ff_dim = &weights.tensor(&layer_tensor(i, "ffn_gate.weight"))?.shape;
             if ff_dim.len() != 2
                 || ff_dim[0] != g.hidden_size
+                || direct.intermediate.is_some_and(|width| width != ff_dim[1])
                 || weights.tensor(&layer_tensor(i, "ffn_down.weight"))?.shape
                     != [ff_dim[1], g.hidden_size]
                 || weights.tensor(&layer_tensor(i, "ffn_up.weight"))?.shape != *ff_dim
@@ -746,12 +770,15 @@ impl LoadedQwenModel {
                 let heads = g.recurrent_value_heads.unwrap_or(0) as usize;
                 let keys = g.recurrent_key_heads.unwrap_or(0) as usize;
                 let head_dim = ssm_norm.len();
-                if heads == 0
-                    || heads != keys
-                    || head_dim == 0
+                let channels = (2 * keys + heads) * head_dim;
+                if !(1..=256).contains(&head_dim)
+                    || direct.linear_width.is_some_and(|d| d != head_dim as u64)
                     || a_vec.len() != heads
                     || dt.len() != heads
-                    || kernel.len() != 4 * heads * head_dim * 3
+                    || weights.tensor(&layer_tensor(i, "ssm_conv1d.weight"))?.shape
+                        != [4, channels as u64]
+                    || weights.tensor(&layer_tensor(i, "ssm_out.weight"))?.shape
+                        != [(heads * head_dim) as u64, g.hidden_size]
                 {
                     return Err(Error::Malformed(format!(
                         "layer {i} GDN tensor geometry mismatch"
@@ -762,7 +789,14 @@ impl LoadedQwenModel {
                 layers.push(CachedLayer {
                     attn_norm: a,
                     ffn_norm: b,
-                    gdn: GdnProjections::bind(&weights, i, g.hidden_size, heads, heads * head_dim)?,
+                    gdn: GdnProjections::bind(
+                        &weights,
+                        i,
+                        g.hidden_size,
+                        heads,
+                        channels,
+                        heads * head_dim,
+                    )?,
                     ssm_norm: Some(ssm_norm),
                     a: Some(a_vec),
                     dt: Some(dt),
@@ -772,7 +806,7 @@ impl LoadedQwenModel {
                     ffn_dim,
                 });
                 state_specs.push(StateSpec::Delta {
-                    conv: 3 * heads * head_dim * 3,
+                    conv: 3 * channels,
                     state: heads * head_dim * head_dim,
                 });
             } else {
@@ -799,6 +833,12 @@ impl LoadedQwenModel {
                     kv_width: (g.num_key_value_heads * g.head_dim) as usize,
                 });
             }
+        }
+        let initial_bytes = StateSpec::initial_bytes(&state_specs);
+        if initial_bytes > MAX_QWEN_STATE_BYTES as u64 {
+            return Err(Error::Limit(
+                "GGUF initial state exceeds session budget".into(),
+            ));
         }
         Ok(Arc::new(Self {
             weights,
@@ -900,10 +940,11 @@ impl LoadedQwenModel {
         for (i, (layer, kind)) in layers.iter().zip(&self.geometry.layers).enumerate() {
             match (layer, kind) {
                 (LayerState::Delta { conv, state }, LayerKind::LinearAttention) => {
-                    let heads = self.geometry.recurrent_value_heads.unwrap_or(0) as usize;
-                    let dim = self.layers[i].ssm_norm.as_ref().unwrap().len();
-                    if conv.len() != heads * dim * 9
-                        || state.len() != heads * dim * dim
+                    if self.state_specs[i]
+                        != (StateSpec::Delta {
+                            conv: conv.len(),
+                            state: state.len(),
+                        })
                         || !all_finite_f32(conv)
                         || !all_finite_f32(state)
                     {
@@ -930,13 +971,22 @@ impl LoadedQwenModel {
     /// not full config validation. from_source always reparses bounded config
     /// bytes before tensor/source checks; mutable geometry is never trusted.
     pub fn validate_direct_geometry(g: &ModelGeometry) -> Result<()> {
+        let keys = g.recurrent_key_heads.unwrap_or_default();
+        let heads = g.recurrent_value_heads.unwrap_or_default();
         if g.family != Family::QwenHybrid
-            || g.layers.len() != 24
-            || !matches!(g.hidden_size, 1024 | 2048)
+            || g.direct.is_none()
+            || !(1..=128).contains(&g.layers.len())
+            || !(1..=131072).contains(&g.hidden_size)
+            || !(64..=8192).contains(&g.head_dim)
+            || g.num_key_value_heads == 0
+            || g.num_attention_heads == 0
+            || !g.num_attention_heads.is_multiple_of(g.num_key_value_heads)
+            || g.num_attention_heads > 4096
+            || keys == 0
+            || !(1..=4096).contains(&heads)
+            || !heads.is_multiple_of(keys)
         {
-            return Err(Error::Unsupported(
-                "initial direct runner supports Qwen3.5 0.8B/2B dense text only".into(),
-            ));
+            return Err(Error::Unsupported("unsupported dense GGUF geometry".into()));
         }
         Ok(())
     }

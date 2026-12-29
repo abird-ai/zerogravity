@@ -25,7 +25,7 @@ pub(super) const BASE: Source = Source {
     output_bytes_per_id: 128,
 };
 
-const SOURCES: [Source; 2] = [
+pub(super) const SOURCES: [Source; 2] = [
     BASE,
     Source {
         bytes: 12_809_320,

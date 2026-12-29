@@ -40,10 +40,12 @@ impl PreparedQwen {
     /// Pure family routing metadata; no source authority or execution grant.
     pub fn routing_target(g: &ModelGeometry) -> Result<String> {
         LoadedQwenModel::validate_direct_geometry(g)?;
-        Ok(if g.hidden_size == 1024 {
-            "qwen3.5-0.8b"
-        } else {
-            "qwen3.5-2b"
+        // Catalogue labels only; operator selection uses the bound layout.
+        Ok(match (g.layers.len(), g.hidden_size) {
+            (24, 1024) => "qwen3.5-0.8b",
+            (24, 2048) => "qwen3.5-2b",
+            (64, 5120) => "qwen3.8-27b",
+            _ => return Err(Error::Unsupported("unknown dense GGUF target".into())),
         }
         .into())
     }

@@ -27,6 +27,61 @@ pub struct ModelGeometry {
     pub max_position_embeddings: u64,
     pub recurrent_key_heads: Option<u64>,
     pub recurrent_value_heads: Option<u64>,
+    pub(crate) direct: Option<DirectLayout>,
+}
+
+/// Conversion contract for the output-first GGUF text stack. Other
+/// consumers validate their own dtype, activation and rotary policies.
+#[derive(Debug)]
+pub(crate) struct DirectLayout {
+    pub linear_width: Option<u64>,
+    pub intermediate: Option<u64>,
+    pub tied: Option<bool>,
+}
+
+impl DirectLayout {
+    fn parse(outer: &Value, text: &Value) -> Option<Self> {
+        let rope = &text["rope_parameters"];
+        let grouped = text["linear_num_key_heads"] != text["linear_num_value_heads"];
+        // Older dense sidecars can omit optional dimensions. Grouped heads
+        // require the complete projection and output contract.
+        let key = text.get("linear_key_head_dim").map(Value::as_u64);
+        let value = text.get("linear_value_head_dim").map(Value::as_u64);
+        let tied = text
+            .get("tie_word_embeddings")
+            .or_else(|| outer.get("tie_word_embeddings"));
+        let intermediate = text.get("intermediate_size");
+        if text["linear_conv_kernel_dim"] != 4
+            || key != value
+            || key == Some(None)
+            || intermediate.is_some_and(|n| n.as_u64().is_none())
+            || tied.is_some_and(|v| {
+                !v.is_boolean() || outer.get("tie_word_embeddings").is_some_and(|t| t != v)
+            })
+            || text.get("hidden_act").is_some_and(|s| s != "silu")
+            || text
+                .get("output_gate_type")
+                .is_some_and(|s| s != "swish" && s != "silu")
+            || text.get("attn_output_gate").is_some_and(|v| v != true)
+            || text.get("attention_bias").is_some_and(|v| v != false)
+            || text
+                .get("rms_norm_eps")
+                .is_some_and(|e| e.as_f64() != Some(1e-6))
+            || (grouped
+                && (key.is_none() || intermediate.is_none() || tied.is_none() || rope.is_null()))
+            || (!rope.is_null()
+                && (rope["rope_type"] != "default"
+                    || rope["rope_theta"].as_f64() != Some(10_000_000.)
+                    || rope["partial_rotary_factor"].as_f64()? * text["head_dim"].as_f64()? != 64.))
+        {
+            return None;
+        }
+        Some(Self {
+            linear_width: key.flatten(),
+            intermediate: intermediate.and_then(Value::as_u64),
+            tied: tied.and_then(Value::as_bool),
+        })
+    }
 }
 
 pub(crate) fn field<'a>(v: &'a Value, key: &str) -> Result<&'a Value> {
@@ -178,6 +233,7 @@ impl ModelGeometry {
             max_position_embeddings,
             recurrent_key_heads,
             recurrent_value_heads,
+            direct: DirectLayout::parse(&config, cfg),
         })
     }
 
@@ -272,6 +328,35 @@ mod tests {
             assert!(ModelGeometry::from_json(raw.to_string().as_bytes()).is_err());
         }
     }
+    #[test]
+    fn grouped_gguf_needs_a_complete_compatible_layout() {
+        let mut raw = qwen();
+        let accepts = |v: &Value| {
+            let g = ModelGeometry::from_json(v.to_string().as_bytes()).unwrap();
+            crate::LoadedQwenModel::validate_direct_geometry(&g).is_ok()
+        };
+        assert!(!accepts(&raw));
+        let text = &mut raw["text_config"];
+        text["linear_key_head_dim"] = json!(128);
+        text["linear_value_head_dim"] = json!(128);
+        text["intermediate_size"] = json!(17408);
+        text["tie_word_embeddings"] = json!(false);
+        text["rope_parameters"] =
+            json!({"rope_type":"default", "rope_theta":10_000_000, "partial_rotary_factor":0.25});
+        assert!(accepts(&raw));
+        for (name, value) in [
+            ("linear_num_value_heads", 47),
+            ("linear_value_head_dim", 64),
+            ("linear_conv_kernel_dim", 3),
+        ] {
+            let mut invalid = raw.clone();
+            invalid["text_config"][name] = json!(value);
+            assert!(!accepts(&invalid));
+        }
+        raw["text_config"]["rope_parameters"]["rope_theta"] = json!(10000);
+        assert!(!accepts(&raw));
+    }
+
     #[test]
     fn refuses_other_families_and_inconsistent_schedule() {
         let mut raw = qwen();
