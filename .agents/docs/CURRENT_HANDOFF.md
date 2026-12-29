@@ -1371,11 +1371,11 @@ and 3b ROCm serving gaps against the [roadmap](../plans/FULL_IMPLEMENTATION_PLAN
 Work in end-to-end batches. Reuse the results below; qualify changed
 behavior and real risks together, not one helper or format at a time.
 
-- Resume the A1 isolated gate at `sdk` through `tooling` on the warm
-  target. With unpadded decode, `source`, `gpu` (feature boundaries) and
-  `cpu` passed across two runs. The 165 s cap interrupted `sdk` during
-  compilation after the nine MCP tests passed. No full gate acceptance yet.
-  All 13 phases passed on the earlier private AXERA revision `229bb65c`.
+- All 13 A1 isolated gate phases passed on the `b8f6db0e` implementation,
+  resuming interrupted phases on unchanged code under the 165 s cap.
+  GPU feature boundaries are separate from the physical checks. The owner
+  requested the four commits through `b8f6db0e` be pushed; `origin/main`
+  matched that commit. No standing push authorization.
 - Reuse [private AXERA delivery](#scaled-gguf), including the 4 GiB host
   pressure, cancellation, retry and HTTP checks. The bounded upstream
   quality comparison (+4.71% perplexity vs Q8_0 on one excerpt) is not
@@ -1385,8 +1385,13 @@ behavior and real risks together, not one helper or format at a time.
   export has no model metadata. Use the A1 managed snapshot, not a new
   download; the by-name projection warned about a cache file length limit.
 - For 3b extend [2B C8 unpadded decode](CURRENT_BASELINE.md#unpadded-decode)
-  comparisons to 8K and longer admitted contexts, C1 and outstanding model
-  gaps. At 1K reduce first-text latency and replay the 4+2 prefill split at
+  comparisons across **Qwen3.5 0.8B and 2B, Qwen3.8 27B, Qwen4 35B-A3B**,
+  both C1 and C8, including 8K, 16K and larger admitted contexts.
+  [C1 small models](CURRENT_BASELINE.md#four-model-comparison-scope) led
+  at 2K and 8K. Next refresh 27B C1/C8 at context 2,560 and 75 GiB,
+  then check actual longer fit and remaining small-model C8 gaps. Qwen4
+  needs matching weights and provider support; do not substitute Qwen4Exp.
+  At 1K reduce first-text latency and replay the 4+2 prefill split at
   960 → 1,024: Auto changes tracked inferred membership changes exactly.
   Request 7 diverged at output index 2 before any partial decode group.
   Use explicit `--projection-arithmetic reference64` as a control. Do not
@@ -1425,7 +1430,10 @@ and the 165 s process cap. Give the workspace gate exclusive use of
 debug outputs. Sign verified changes locally. No unapproved weights or
 hardware, route changes, pushes, deploys, privilege changes or subagents.
 
-The prior recurrence was cancelled; do not restart it.
+The old recurrence remains cancelled. On 29 Dec the owner requested a
+new session follow-up across signed checkpoints: prioritize matched vLLM
+performance, then continue the remaining roadmap. Keep one supervised
+agent. A checkpoint is not completion, and a push is not standing approval.
 
 This handoff is a compact continuation, not a new grant of authority.
 Original pre-rewrite history already had documented missing records;

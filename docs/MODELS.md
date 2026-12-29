@@ -21,10 +21,11 @@ for that model, format and backend across workloads, not just a faster
 | [Qwen3.5 2B][q2] | ● [★][native2b] | ● | — | — |
 | [Qwen3.8 27B][q27] | ● | — | — | — |
 
-[Qwen3.5 2B on ROCm][native2b] (`--numerical native`) beat vLLM on raw
-throughput at 2K and 8K inputs but trailed at 1K. This held for one and
-eight concurrent requests with 128- and 256-token output caps, without
-prefix reuse. It does not extend to every latency measure or to 0.8B.
+[Qwen3.5 2B on ROCm][native2b] (`--numerical native`, no prefix reuse)
+led vLLM on raw throughput at eight concurrent requests with 1K and 2K
+inputs and both 128- and 256-token caps. Only three of eight default
+comparisons passed the per-request output-length guard. [At one request][c1],
+1K throughput was nearly tied. First text was slower at 1K in both modes.
 
 Use an [approved cached snapshot][sources] with its original tokenizer.
 [ROCm][rocm] was tested on the Radeon 8060S. [CUDA][cuda] requires
@@ -481,7 +482,8 @@ an end-to-end result before promoting a candidate or adding a star.
 [q27]: https://huggingface.co/Qwen/Qwen3.8-27B
 [sources]: ../crates/zerogravity/src/qwen35_source/source_inventory.rs
 [rocm]: ../.agents/plans/model-execution/evidence/ROCM_NUMERIC_WORKLOAD_BASELINE_2026-12-11.md#actual-baseline-results
-[native2b]: ../.agents/plans/model-execution/evidence/ROCM_NUMERIC_WORKLOAD_BASELINE_2026-12-11.md#read-the-crossed-axes
+[native2b]: ../.agents/docs/CURRENT_BASELINE.md#unpadded-decode
+[c1]: ../.agents/docs/CURRENT_BASELINE.md#four-model-comparison-scope
 [cuda]: ../.agents/plans/model-execution/evidence/PERFORMANCE_HISTORY.md#qwen35-2b-matched-c8-after-the-cohort-fixes
 [loader]: ../crates/zerogravity/src/loading/qwen_source.rs
 [ssd]: ../.agents/plans/model-execution/evidence/PERFORMANCE_HISTORY.md#zerogravity-27b-streamed-from-ssd

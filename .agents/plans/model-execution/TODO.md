@@ -3422,6 +3422,15 @@ weights, trust or device-configuration changes implied.
   All 4,640 Reference64 IDs matched the old binary. X2 mixed widths 2–8,
   cancellation, prefix and pressure checks passed, as did 48 engine and
   7 GPU host tests and the benchmark self-test.
+- [ ] Extend the [matched workload grid](../../../tools/serve-workloads/README.md)
+  across Qwen3.5 0.8B and 2B, Qwen3.8 27B and Qwen4 35B-A3B at C1/C8,
+  including longer contexts. [Current comparison](../../docs/CURRENT_BASELINE.md#four-model-comparison-scope)
+  on `b8f6db0e`: all 13 workspace phases passed across capped runs.
+  Qwen4 remains unmeasured. On X2 the original Qwen4 snapshot contains
+  four text assets, not weights. Split Q4 and Q8 are private CPU paths.
+  Installed vLLM 0.33.0 registers Qwen4Exp, not the actual Qwen4Moe
+  architecture. Establish matching provider support and approved weights
+  before comparison; never relabel the CPU vs Haswell results.
 - [ ] Replay the 1K final full prefill chunk with forced 4+2 assignments:
   only inferred width switchers changed Auto IDs. Check the first differing
   state at 1,024, before request 7 diverges at output index 2. Keep

@@ -12,9 +12,10 @@ resumed on X2 gfx1151 on 29 Dec. [Catalogue recovery](../../docs/CURRENT_BASELIN
 raised original 2B C8 throughput 13–28% untraced, 23–42% traced.
 [Unpadded decode](../../docs/CURRENT_BASELINE.md#unpadded-decode) put 2B
 C8 ahead in observed 1K/2K throughput in both orders. Length and 1K TTFT
-gaps remain. Extend to longer inputs and the remaining model/concurrency
-cells. Serialize resource-intensive runs and builds. Keep the Renoir hold
-and the cancelled recurrence.
+gaps remain. [All profiles](../../../tools/serve-workloads/README.md#selection-policy-1011-dec-user-direction)
+include C1 and C8 for Qwen3.5 0.8B and 2B, Qwen3.8 27B and Qwen4 35B-A3B.
+Track admitted longer inputs and missing provider paths separately.
+Serialize resource-intensive runs and builds. Keep the Renoir hold.
 
 When selected, follow the [backend order](../FULL_IMPLEMENTATION_PLAN.md#delivery-order):
 ROCm workload gaps first, CUDA numerical/state closure then performance,

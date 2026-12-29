@@ -320,8 +320,11 @@ ownership and all accepted/rejected results.
   low-bit codecs/KV formats and SSD execution as qualified. Compare
   equivalent source/quality; do not conflate native arithmetic or
   normalized output with independent numerical equivalence.
-- Close actual original Qwen source/capability and matched optimized
-  vLLM performance gates. No graph compiler required in this phase.
+- Close source/capability and matched optimized vLLM performance gates
+  for Qwen3.5 0.8B and 2B, Qwen3.8 27B and Qwen4 35B-A3B. Measure C1,
+  C8 and longer contexts per [workload policy](../../tools/serve-workloads/README.md).
+  Missing routes and non-fitting cells stay open; no graph compiler
+  required in this phase.
 
 Owners: [model execution](model-execution/TODO.md),
 [backend parity](cpu-gpu-optimization/BACKEND_PARITY.md),

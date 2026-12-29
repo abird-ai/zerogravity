@@ -8,6 +8,9 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 ## Where performance stands
 
+- [29 Dec 0.8B and 2B C1, 2B C8](#four-model-comparison-scope):
+  both single-request paths led in throughput at 2K and 8K. At 1K
+  0.8B trailed and 2B nearly tied. At 8K:128, 2B C8 led by 30.6%.
 - [29 Dec 2B C8](#unpadded-decode): native HIP led fresh vLLM in raw
   throughput and P95 completion latency on all four 1K/2K cells in both
   orders. Auto passed 3/8 length guards. Explicit Reference64 passed all
@@ -212,6 +215,61 @@ leader and follower cancellation, scope isolation and pressure passed
 All measured workers exited 0, groups gone, VRAM back to 272,351,232
 bytes, KFD empty. vLLM reported norm casts, attention fallback, Triton
 JIT and a shutdown semaphore cleanup warning.
+
+## Four-model comparison scope
+
+29 Dec · `b8f6db0e`, X2 gfx1151, native ROCm 7.2.4 and optimized
+vLLM 0.33.0. [Workload policy](../../tools/serve-workloads/README.md):
+uncached greedy raw completions, natural EOS. Prepare eight prompts per
+model with its own tokenizer. Use the first three serially for small-model
+C1, all eight concurrently for C8. Distinct eight-token warmup per cell.
+At 1K/2K/8K/16K, measured input bounds across the eight prompts were
+1,005–1,044 / 2,017–2,063 / 8,177–8,251 / 16,120–16,405. Both small
+models rendered identical prompt and warmup bytes. Context 18,432,
+24 GiB native device allowance or 0.25 vLLM target, not a hard vLLM cap.
+
+**Single request (C1).** One warmed pass per provider, native Auto then
+vLLM. Entries are ZeroGravity / vLLM. Post-first is median service time
+per additional reported token after first text, not kernel ITL. Estimated
+ratios contract the longer **total** at observed post-first rates. Only
+report a measured throughput ratio when every request passes the length
+guard. No cross-provider numerical equivalence implied.
+
+| Model | Input:cap | Output | Raw tok/s | P95 first s | P95 complete s | Post-first ms | Estimated ratio | Guard |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| 0.8B | 1024:128 | 384/366 | 83.98/84.95 | 0.166/0.099 | 1.527/1.504 | 10.71/11.06 | 0.984 | pass |
+| 0.8B | 2048:128 | 349/350 | 74.19/62.02 | 0.309/0.261 | 1.688/2.041 | 10.99/14.04 | 1.197 | pass |
+| 0.8B | 8192:128 | 384/384 | 39.77/22.42 | 1.620/1.805 | 3.238/5.743 | 12.74/31.01 | 1.774 | pass |
+| 0.8B | 16384:256 | 594/625 | 24.41/13.50 | 4.828/4.355 | 9.039/17.972 | 17.03/53.59 | 1.835 | fail: 124/167 |
+| 2B | 1024:128 | 326/330 | 42.98/42.86 | 0.224/0.173 | 2.919/2.967 | 21.45/22.01 | 1.004 | pass |
+| 2B | 2048:128 | 360/358 | 40.05/35.79 | 0.430/0.388 | 3.156/3.545 | 21.64/24.97 | 1.118 | pass |
+| 2B | 8192:128 | 325/320 | 23.20/15.88 | 2.127/2.304 | 5.124/7.642 | 23.94/41.95 | 1.450 | pass |
+| 2B | 16384:256 | 408/478 | 14.41/10.28 | 5.918/5.333 | 9.822/16.968 | 26.24/64.40 | 1.483 | fail: 135/183 |
+
+Each model completed 12/12 per arm. Two 0.8B texts and one 2B text
+matched vLLM. At 1K, 0.8B trailed by 1.1% and 2B was within 0.3%.
+Both led in throughput at 2K and on every listed latency and throughput
+measure at 8K. At 16K both missed the length guard and lost first text.
+The first vLLM starts exceeded 123 s during JIT warmup on both models;
+owned groups forcibly retired, VRAM restored and KFD empty. Measured
+readiness was 9.53/29.18 s (0.8B) and 11.18/32.93 s (2B). All four
+measured processes exited 0. VRAM returned to 274,448,384 bytes; KFD empty.
+
+**2B C8 at 8K.** Same settings, Auto then vLLM. All 16 requests
+completed on each provider. One identical text. Both processes exited 0,
+VRAM restored and KFD empty. No native admission refusals or failed quanta.
+
+| Input:cap | Output | Raw tok/s | P95 first s | P95 complete s | Post-first ms | Estimated ratio | Guard |
+|---|---:|---:|---:|---:|---:|---:|---|
+| 8192:128 | 959/960 | 40.72/31.17 | 19.053/22.245 | 23.543/30.790 | 36.60/136.20 | 1.307 | pass |
+| 8192:256 | 1506/1528 | 55.87/40.29 | 18.829/22.313 | 26.954/37.921 | 34.02/89.38 | 1.396 | fail: 130/185, 256/145 |
+
+**Qwen4 35B-A3B — unmeasured.** X2 has the [original text assets and
+split Q4/Q8 GGUFs](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-snapshots),
+not the original model tensors. The private CPU path is not a native HIP
+route. Installed vLLM has `Qwen4ExpForConditionalGeneration`, not a native
+registration for the actual `Qwen4MoeForConditionalGeneration`. Do not
+rename the architecture or compare unlike weight sources.
 
 ## Resident GGUF on X2
 

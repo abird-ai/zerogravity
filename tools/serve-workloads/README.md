@@ -226,9 +226,12 @@ vLLM at meaningful checkpoints, not after each helper.
 
 ## Selection policy (10–11 Dec user direction)
 
-**Final objective:** beat optimized vLLM on all13 profiles for each
-original0.8B/2B/27B model at C1 and C8, and relevant qualified wider
-cohorts. Lower TTFT and generation cost, higher equal-output throughput;
+**Final objective (expanded 29 Dec):** beat optimized vLLM on all 13
+profiles at C1 and C8 for Qwen3.5 0.8B and 2B, Qwen3.8 27B and Qwen4
+35B-A3B, plus relevant qualified wider cohorts. Match each model's actual
+source, arithmetic, tokenization and supported route. Private CPU GGUF
+results are not Qwen4 ROCm comparisons. Keep unsupported cells open.
+Lower TTFT and generation cost, higher equal-output throughput;
 measure actual and estimated work separately. Temporary scoped trade-offs
 remain permissible during implementation, but losing and unmeasured
 cells remain explicit open work. No averaged parity claim, no arbitrary
