@@ -662,9 +662,9 @@ framework, new pinned artifacts or test snapshots.
 
 ## 8. Ordered implementation checkpoints
 
-One coherent signed, validated checkpoint per turn (~30 min upper
-target); prefer practical slices, not a multitude of tiny commits. Do
-not mark an untested or interrupted phase accepted.
+Use coherent, validated signed checkpoints. Prefer practical slices,
+not a multitude of tiny commits. Do not mark an untested or interrupted
+phase accepted.
 
 - [x] **UX-P1 — visual foundation and appearance:** semantic roles,
   restrained chrome, Dark/Light/Auto, config/typed appearance selector,

@@ -352,8 +352,9 @@ identities and historical evidence while migrating actual consumers.
 
 ### Execution cadence
 
-- User turn budget: about 30 minutes. Finish at the next coherent signed
-  checkpoint, with no unsupervised active work, then pause for continuation.
+- Continue autonomously across verified signed checkpoints until asked to
+  stop. Summarize each phase briefly and continue without waiting for a
+  prompt. Keep jobs supervised and respect authorization and process limits.
   Do not split helpers or checks into artificial acceptance milestones.
 - Work in substantial end-to-end units with a concrete user-visible outcome.
   Bindings, readers, helpers and individual layers are usually internal steps,

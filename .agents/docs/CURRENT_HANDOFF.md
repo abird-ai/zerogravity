@@ -1405,9 +1405,9 @@ the relevant real model, physical, failure and serving checks plus the
 complete assembled gate before acceptance.
 Record exact changed paths, results, blockers and scopes in the
 owning plan; update this handoff only when the continuation boundary
-changes. Aim for a coherent signed checkpoint within ~30 minutes,
-with owned jobs retired. Documentation-only changes do not rerun
-unchanged model/GPU qualification.
+changes. Summarize each verified phase and continue autonomously until
+asked to stop. Keep owned jobs supervised. Documentation-only changes
+do not rerun unchanged model/GPU qualification.
 
 ## 7. Continuing from another session
 
