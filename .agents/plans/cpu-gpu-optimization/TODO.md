@@ -5,10 +5,20 @@ set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
 
-**Stage 3a:** support [native quantized execution](../model-execution/TODO.md#execution-foundations).
-Take obvious substantial wins and compare ready paths early. Collective
-tuning waits for the execution foundations. The separate BF16 campaign
-resumed on X2 gfx1151 on 29 Dec. [Catalogue recovery](../../docs/CURRENT_BASELINE.md#catalogue-recovery)
+**Stage 3 — implementation first.** The [Qwen execution matrix](../model-execution/TODO.md#qwen-execution-matrix)
+tracks coverage, not kernel variants. Finish shared CPU/ROCm work before
+benchmarking. Keep reusable primitives even when a selector loses.
+
+- [ ] Extend packed projection, gather and sibling input reuse across
+  physical tiles, decode and mixed low-bit roles. Route by actual layout,
+  arithmetic and hardware; preserve exact tails and completion ownership.
+- [ ] Compose the same operators for wider BF16 regions and routed experts.
+  Share scheduling, state storage and fit; specialize only kernel work that
+  needs different hardware or encoding. Validate consumers in batches.
+- [ ] Once implementation is complete, run the [matched campaign](../FULL_IMPLEMENTATION_PLAN.md#qwen-cpu-and-rocm-performance-target).
+  Attribute losses to shared operations; no model-name or benchmark switches.
+
+Earlier X2 results: [catalogue recovery](../../docs/CURRENT_BASELINE.md#catalogue-recovery)
 raised original 2B C8 throughput 13–28% untraced, 23–42% traced.
 [Unpadded decode](../../docs/CURRENT_BASELINE.md#unpadded-decode) put 2B
 C8 ahead in observed 1K/2K throughput in both orders. Length and 1K TTFT

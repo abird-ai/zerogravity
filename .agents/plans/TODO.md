@@ -7,12 +7,13 @@ Updated: 29 December 2026.
 [Full implementation plan](FULL_IMPLEMENTATION_PLAN.md#delivery-order) ·
 [Plan conventions](README.md).
 
-**Stage 3a — native quantized execution.** Shared foundations, UX-11D
-and PS-F1/F2/F3 are accepted within scope. AXERA Qwen3.5 2B NVFP4
-matched Haswell on direct CPU and [private SDK delivery through 16K](model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#private-axera-cpu-serving).
-[Published GGUF F8_E4M3](model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#published-gguf-f8_e4m3)
-matched GGML on CPU tensors only. No scaled product or device route.
-Preserve independent quantized work and compare completed paths early.
+**Stage 3a/3b — implementation before benchmarking.** Complete the
+[Qwen CPU and ROCm target](FULL_IMPLEMENTATION_PLAN.md#qwen-cpu-and-rocm-performance-target)
+across the [40 combinations](model-execution/TODO.md#qwen-execution-matrix).
+Prioritize shared packed GPU prefill/decode and qualified GGUF contexts
+beyond 512, original CPU and larger BF16 prefill, native MoE and remaining
+source, codec and serving gaps. Batch correctness and lifecycle checks.
+No per-route performance campaigns during this implementation pass.
 
 **Private exact inference.** [Indexed 2B CPU replay](model-execution/TODO.md#execution-foundations)
 matched eight independent greedy decisions; compact verification and
@@ -26,9 +27,10 @@ without a default change. Wider sources, F8_E4M3 model execution and
 physical backends remain independent qualifications.
 
 Independent GPU/RAM/SSD eviction is parked after H8g. No default change.
-**Stage 3b — X2 gfx1151 BF16 resumed.** Compare and optimize real
-workloads against vLLM. Serialize builds and model runs. Linux x86-64
-ROCm first, then CUDA, Vulkan and optional compiled providers.
+Serialize builds, acquisitions and model runs. After implementation,
+compare every prompt length and concurrency against its matched upstream;
+missing cases stay open. Linux CPU/ROCm first, then CUDA, Vulkan and
+optional compiled providers.
 
 Active entries are in delivery order within their priority; correctness
 and common-authority prerequisites apply to the affected consumer.
@@ -38,8 +40,8 @@ additional desktop feature parity. No new P0 incident or owner assignment.
 
 ## Active
 
-- [~] P1 model-execution — @pvl — private FP8 CPU 2.5K delivery at 1.5 GiB, 8K and concurrent 2K delivered at 2 GiB; no public routing; fresh 8K GDN and genuine 2B NVFP4 CPU parity checked; wider source/context and backend coverage; Qwen4 Q4/Q8 greedy CPU and private SDK checked, public eligibility open — [TODO](model-execution/TODO.md#execution-foundations)
-- [~] P1 cpu-gpu-optimization — @pvl — exact BF16 head and prefill controls; preserve shared kernels and matched comparisons — [TODO](cpu-gpu-optimization/TODO.md#exact-algebraic-execution)
+- [~] P1 model-execution — @pvl — complete native Qwen execution, correctness and public eligibility across CPU and ROCm — [TODO](model-execution/TODO.md#qwen-execution-matrix)
+- [~] P1 cpu-gpu-optimization — @pvl — shared packed and BF16 execution, native MoE primitives and cross-backend reuse — [TODO](cpu-gpu-optimization/TODO.md#cross-backend-optimization-reuse)
 - [~] P1 serving-and-speculation — @pvl — private ordered/paired verification and trained K=1 MTP checked; other profiles, sampled replay and wider serving remain — [TODO](serving-and-speculation/TODO.md#exact-speculative-baseline)
 - [~] P1 memory-and-streaming — @pvl — FP8 diagnostic host leases checked; elastic residency and streaming remain open — [TODO](memory-and-streaming/TODO.md)
 - [~] P1 numerics-and-context — @pvl — preserve qualified GGUF and ordered FP8 controls; independent quality, context and replay where coverage changes — [TODO](numerics-and-context/TODO.md)

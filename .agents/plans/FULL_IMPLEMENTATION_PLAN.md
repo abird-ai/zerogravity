@@ -18,10 +18,10 @@ work and verification. Use those checklists, not a second copy here.
 ## Delivery order
 
 Stages 1 and 2 established one Rust engine and its product interfaces.
-**Stage 3a is current; 3b BF16 work has resumed on X2.** Finish native
-quantized execution before tuning the implementations together. Numerical
-agreement, physical ownership, product eligibility and competitive
-performance are separate decisions.
+**Stage 3: implement across the full [Qwen CPU and ROCm target](#qwen-cpu-and-rocm-performance-target) first.**
+Complete the shared execution and serving gaps across 3a/3b before the
+benchmark campaign. Numerical agreement, physical ownership, product
+eligibility and competitive performance are separate decisions.
 
 | Stage | Status | Remaining work |
 | --- | --- | --- |
@@ -30,16 +30,15 @@ performance are separate decisions.
 | 3a. Native quantized execution | **Active** | [Scaled NVFP4 private CPU delivery through 16K](model-execution/TODO.md#execution-foundations). Wider source, context and backend gaps remain |
 | 3a. Exact execution | Private BF16 CPU K=0 control checked | [Further K=0 algebra by manual selection](cpu-gpu-optimization/EXACT_EXECUTION.md). Speculation is independent and deferred |
 | 3a. Prefix reuse and retention | Parked after H8g | Independent GPU/RAM/SSD eviction, broader reuse and elastic fit |
-| 3b. Linux ROCm parity | BF16 tuning active on X2 gfx1151 | Close prefill and serving gaps on real workloads against matched providers |
+| 3b. Linux ROCm parity | Shared implementation on X2 gfx1151 | Packed prefill/decode, qualified contexts, larger BF16 regions and native MoE; compare after implementation |
 | 4. Linux CUDA parity | Working paths; incomplete | Close numerical, state and lifecycle gaps before matched optimization on A1 |
 | 5. Linux Vulkan parity | Early execution | Qualify real-model state and generation, then competitive native performance |
 | 6. Optional compiled providers | Later | Adopt MIGraphX, TensorRT, IREE or ONNX Runtime only for measured benefit under the same owners |
 | Model and task breadth | Partial foundations | Qualify each source, task, modality and backend independently |
 | Distributed execution | Deferred | Prove placement, transport, state ownership and cost before expansion |
 
-On 29 Dec the owner reopened the BF16 campaign on X2 gfx1151 after
-`6a0bf4eb`. Serialize builds, model loads and physical measurements.
-Take scoped wins and compare qualified paths early during Stage 3a.
+29 Dec owner update: retain existing BF16 results, but pause individual
+benchmark campaigns. Serialize builds, acquisitions and physical runs.
 Backend order sets priority, not a dependency between implementations.
 Independent authorized work can proceed with explicit owners and
 available capacity. [TODO.md](TODO.md) resolves priorities and holds.
@@ -53,9 +52,8 @@ priority, not a blocker for current Qwen parity.
 Native Hugging Face/Safetensors with verified source roles, indexed
 shards, tokenizer/config/processor and BF16/F16/F32 is primary. GGUF
 with its own exact metadata, quantization and codec semantics is also
-primary. Prefer Q8/F16 rather than new Q4 deployment targets; keep
-existing qualified source artifacts and original quantized-codec
-regressions, no silent conversion or loss of their verified support.
+primary. Q8, Q4, Q2 and Q1 are independent targets. Preserve existing
+qualified source artifacts and codec regressions; no silent conversion.
 ONNX and compiled imports are optional interoperability and acceleration,
 not dependencies of native execution.
 
@@ -174,6 +172,71 @@ ROCm only. Selected GGUF files have CPU `run` and `serve` or GPU
 
 ## 3. Native execution and Linux ROCm parity
 
+### Qwen CPU and ROCm performance target
+
+**Beat the matched baseline for every prompt length and concurrency**, not
+just on average. Apply each row to Qwen3.5 0.8B, Qwen3.5 2B, Qwen3.8 27B
+and Qwen4 35B-A3B. This is a goal, not a claim of current support.
+
+| Execution | Weights | Baseline to beat |
+| --- | --- | --- |
+| CPU | Original BF16 | llama.cpp CPU and/or vLLM CPU on matching weights |
+| CPU | GGUF Q8, Q4, Q2 and Q1, each separately | llama.cpp CPU on the same file; also compare vLLM CPU where compatible |
+| ROCm | Original BF16 | Optimized vLLM ROCm |
+| ROCm | GGUF Q8, Q4, Q2 and Q1, each separately | llama.cpp HIP on the same file |
+
+**Optimize shared operations, not individual models.** The matrix defines
+what to measure, not how many implementations to build. Current and future
+models composing the same operations must automatically inherit applicable
+optimizations without model-specific switches or duplicated wiring.
+
+- Keep model semantics in model crates. Implement each improvement once in
+  the shared layer that owns it: operators, layouts, scheduling, memory or
+  execution. Share algorithms and contracts across CPU and GPU; specialize
+  only the hardware-dependent work in backend kernels.
+- Select by actual operation, shape, layout, encoding, numerical contract
+  and device capability, never model name, parameter count or benchmark.
+  Prefer small composable primitives and direct APIs. Avoid parallel paths
+  and abstractions that add hot-loop dispatch, copies or allocations.
+- Check representative consumers across models, formats and backends for
+  benefits and regressions. Reuse [qualified primitives](cpu-gpu-optimization/BACKEND_PARITY.md#reusable-optimizations-by-backend),
+  not performance claims: new sources still require correctness, resource
+  and workload qualification. Keep measured exceptions narrowly scoped.
+
+**Implementation first** · [40-combination tracker](model-execution/TODO.md#qwen-execution-matrix)
+
+1. Close shared gaps across the matrix: packed GPU prefill and decode,
+   ordinary GPU GGUF beyond 512 **including output**, original BF16 CPU
+   and wider prefill, and native Qwen4 MoE on both backends. Bind real
+   mixed encodings, split files, indexed originals and all required roles.
+   A larger buffer or diagnostic context alone never lifts a public limit.
+2. Batch related implementation and verification. Reuse representative
+   real inputs and existing checks for arithmetic, quality, state, rollback,
+   admission, cancellation, physical completion and ordinary delivery.
+   No per-cell implementation, fixture suite, receipt or progress pin.
+3. Start performance benchmarking **only after** the implementation gaps
+   across all 40 are closed and the assembled paths qualified. A blocked
+   source, provider or fit stays open; advance independent implementation
+   instead of tuning the available subset. Then investigate losses in the
+   common owners and rerun affected workloads together.
+
+**Measurement and acceptance**
+
+- Cross actual prompt lengths with concurrent requests. Start with the
+  [workload profiles](../../tools/serve-workloads/README.md), then cover
+  intermediate lengths, short and long tails, and the full range from C1
+  through saturation, including non-power-of-two counts and mixed lengths.
+  C1/C8 and selected context sizes are checkpoints, not the finish line.
+- Compare completed requests with matched hardware, budgets, prompts,
+  cache policy and output work. Require repeatable end-to-end wins. Report
+  TTFT, prefill, decode, observed ITL, end-to-end throughput, latency and
+  memory fit separately. Preserve numerical, quality, state and lifecycle checks.
+- Track results by model, backend, exact source/quantization, prompt size
+  and concurrency. No averaging away losses or extrapolating from sampled
+  cells. Ties, missing checkpoints or providers, admission limits, incomplete
+  runs and unmatched output lengths are not wins. Report CPU offload; it
+  does not establish an all-GPU comparison.
+
 ### 3a. Exact execution
 
 The [ordinary BF16 CPU control and measured reductions](cpu-gpu-optimization/TODO.md#exact-algebraic-execution)
@@ -208,8 +271,7 @@ Use shared native operators. Inspect llama.cpp/GGML and vLLM first;
 reuse or port compatible kernels with attribution, preserving arithmetic,
 admission and completion. Do not silently convert weights. Extend
 real-source coverage and qualify ROCm and CUDA independently. Reuse
-the [existing checks](model-execution/TODO.md#quantized-execution--13-dec);
-do not wait for all formats or unrelated backends to compare a ready path.
+the [existing checks](model-execution/TODO.md#quantized-execution--13-dec).
 See the [optimization owner](cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b)
 and [measured wins and gaps](../docs/CURRENT_BASELINE.md).
 
@@ -307,9 +369,8 @@ compact device feedback, resident source/workspace reuse, direct
 compact paged attention/append, guarded aligned prefill, cohort
 ownership and all accepted/rejected results.
 
-- Measure remaining TTFT/prefill and decode/ITL bottlenecks on actual
-  Medium/Long/Extended; early C1/C8 feedback and remaining feasible
-  matched all-model/concurrency matrix. Optimize large wall-time
+- After implementation, measure TTFT/prefill and decode/ITL across the
+  full prompt and concurrency range. Optimize large wall-time
   components: native row/normalization/residual/gating, attention/QK/
   rotary, recurrent and projection paths. Keep exact math paths;
   use rocBLAS/hipBLASLt, CK/MIOpen and mature attention kernels where
@@ -322,9 +383,10 @@ ownership and all accepted/rejected results.
   low-bit codecs/KV formats and SSD execution as qualified. Compare
   equivalent source/quality; do not conflate native arithmetic or
   normalized output with independent numerical equivalence.
-- Close source/capability and matched optimized vLLM performance gates
-  for Qwen3.5 0.8B and 2B, Qwen3.8 27B and Qwen4 35B-A3B. Measure C1,
-  C8 and longer contexts per [workload policy](../../tools/serve-workloads/README.md).
+- Close source and execution gaps for the [Qwen performance target](#qwen-cpu-and-rocm-performance-target).
+  Reduce 27B BF16 first-text cost and preserve small-model gains. Qualify
+  ordinary GGUF serving beyond 512 tokens, optimize packed prefill and
+  decode, and qualify Qwen4 MoE on original and quantized sources separately.
   Missing routes and non-fitting cells stay open; no graph compiler
   required in this phase.
 
@@ -438,9 +500,8 @@ settings. [Workload policy](../../tools/serve-workloads/README.md)
 owns current numeric matrix; Micro/Short diagnostics, Medium/Long/
 Extended primary. Natural EOS, actual tokens/time, TTFT, decode/ITL,
 tail latency/goodput/fairness, memory/fit and failures. Raw results
-and equal-output estimates separate. Compare to optimized matched vLLM
-as soon as a qualified path is comparable, without waiting for continuous
-batching or unrelated models. Report losses and missing comparisons.
+and equal-output estimates separate. Follow the [Qwen campaign order](#qwen-cpu-and-rocm-performance-target)
+and its backend-specific baselines. Report losses and missing comparisons.
 A software refusal, diagnostic replay or lifecycle test is not a
 performance result.
 

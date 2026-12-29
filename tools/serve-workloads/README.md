@@ -226,16 +226,20 @@ at the selected cohort are useful bounded defaults. Freeze the prepared
 workload and provider settings once per comparison. For C1/C8 scaling
 comparisons prepare the same eight-request population once and use the
 explicit first-three subset for C1 or all eight for C8. Separately
-preparing three versus eight requests can change source anchors. Refresh optimized
-vLLM at meaningful checkpoints, not after each helper.
+preparing three versus eight requests can change source anchors. These are
+sampling instructions for the benchmark phase, not per-helper gates.
 
 ## Selection policy (10–11 Dec user direction)
 
-**Final objective (expanded 29 Dec):** beat optimized vLLM on all 13
-profiles at C1 and C8 for Qwen3.5 0.8B and 2B, Qwen3.8 27B and Qwen4
-35B-A3B, plus relevant qualified wider cohorts. Match each model's actual
-source, arithmetic, tokenization and supported route. Private CPU GGUF
-results are not Qwen4 ROCm comparisons. Keep unsupported cells open.
+**Final objective (29 Dec):** implement and qualify the full
+[Qwen matrix](../../.agents/plans/model-execution/TODO.md#qwen-execution-matrix)
+before benchmarking. Then beat the [matched upstream](../../.agents/plans/FULL_IMPLEMENTATION_PLAN.md#qwen-cpu-and-rocm-performance-target)
+for every prompt size and concurrency. The 13 profiles and C1/C8 are
+anchors, not the boundary. Include intermediate, mixed and larger valid
+lengths and every width through saturation, including uneven groups.
+Match actual source, arithmetic, tokenization, hardware and budgets.
+Private CPU GGUF results are not ROCm comparisons. Keep unsupported
+cells open.
 Lower TTFT and generation cost, higher equal-output throughput;
 measure actual and estimated work separately. Temporary scoped trade-offs
 remain permissible during implementation, but losing and unmeasured

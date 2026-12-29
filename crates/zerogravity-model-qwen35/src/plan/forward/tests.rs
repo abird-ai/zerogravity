@@ -197,28 +197,27 @@ fn wider_prefill_is_an_explicit_original_source_region() {
             .projection_reference_rows(),
         None
     );
-    for profile in [
-        QwenForwardGeometry::from(QwenModelVariant::Qwen800M),
-        super::geometry::large_fixture(),
+    let large = geometry::large_fixture();
+    for (profile, rows) in [
+        (QwenForwardGeometry::from(QwenModelVariant::Qwen800M), 128),
+        (large, 128),
+        (large, 256),
     ] {
         let reference = record_forward_plan(
             source,
             profile,
             native,
-            QwenForwardOptions::new(512, 128),
+            QwenForwardOptions::new(512, rows),
             |role| Ok(matrix(source, profile, role)),
             |role| Ok(parameter(source, profile, role)),
         )
         .unwrap();
-        assert_eq!(
-            reference
-                .plan
-                .source_plan_geometry()
-                .unwrap()
-                .projection_reference_rows(),
-            Some(64)
-        );
+        let geometry = reference.plan.source_plan_geometry().unwrap();
+        assert_eq!(geometry.max_rows(), rows);
+        assert_eq!(geometry.projection_reference_rows(), Some(64));
     }
+    assert!(!large.supports_hip_prefill_rows(512));
+    assert!(!large.supports_hip_paged_singleton());
     let small = QwenModelVariant::Qwen800M;
     for rows in [256, 512] {
         let wider = record(small, native, rows).unwrap();
@@ -660,7 +659,6 @@ fn hip_paged_cohort_preserves_qualified_context_scopes() {
     assert!(!large.supports_hip_paged_cohort(2432));
     assert!(!large.supports_hip_paged_cohort(2688));
     assert!(!large.supports_hip_paged_cohort(18432));
-    assert!(!large.supports_hip_prefill_rows(256));
 }
 
 #[test]

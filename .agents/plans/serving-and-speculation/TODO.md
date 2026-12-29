@@ -5,7 +5,17 @@ set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
 
-**Stage 3a:** maintain existing scheduling, backpressure and release.
+**Stage 3 — implementation first.** Follow the [Qwen matrix](../model-execution/TODO.md#qwen-execution-matrix).
+
+- [ ] Qualify ordinary GPU GGUF beyond 512 total tokens, not just the
+  diagnostic allocator. Exercise real prompt plus generation, state and
+  quality, cancellation/retry, pressure, backpressure and physical release.
+  Keep unsupported routes closed. Reuse the existing worker and arbiter.
+- [ ] Close public delivery and scheduling gaps across CPU/ROCm and dense
+  and routed sources. Include mixed lengths, uneven widths and saturation.
+  Batch representative checks; defer performance runs until implementation
+  is complete across the matrix.
+
 [Qwen4 CPU](../model-execution/TODO.md#quantized-execution--13-dec)
 used the same scheduler for private Q4 and streamed Q8 SDK checks.
 These do not enable public serving, establish concurrent fit or qualify
@@ -14,8 +24,7 @@ for FP8 admission and remaining integration.
 
 **Parked after H8g:** independent tier eviction. Broader prefix reuse and
 continuous batching, multi-model residency, hot reload and target-verified
-speculation remain open. They do not block matched comparisons on
-already qualified paths.
+speculation remain open. They do not replace ordinary serving qualification.
 
 <a id="current-priority--correctness-and-hardware-native-throughput"></a>
 ## Historical throughput priority — before the retention lane

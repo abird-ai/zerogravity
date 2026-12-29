@@ -1,8 +1,9 @@
 # ZeroGravity — current handoff
 
-Updated: 29 December 2026 (Singapore). **Stage 3a — native quantized
-execution remains open.** Stages 1 and 2 (shared engine and product/service
-foundations) are accepted in scope.
+Updated: 29 December 2026 (Singapore). **Stage 3a/3b — finish the
+[40 Qwen combinations](../plans/model-execution/TODO.md#qwen-execution-matrix)
+before benchmarking.** Implement across CPU and ROCm first. Stages 1
+and 2 are accepted in scope.
 
 **Private FP8 CPU delivery is complete in the requested L5 scope.**
 [Fresh 8K GDN](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#fresh-8k-gdn-comparison)
@@ -1238,16 +1239,15 @@ Target all GGML quantizations via the existing
 [model execution](../plans/model-execution/TODO.md). Inspect actual
 tensor encodings; model quality, source arithmetic and physical
 execution are separate. Never reinterpret BF16 as a quantized model
-or silently quantize it. New weight acquisition requires approval.
+or silently quantize it. See the X2-only acquisition scope below.
 
 [External GGML scales](../plans/pipeline-composition/FORMATS.md#external-ggml-scales)
 are bound by `SourceWeights` and paired split CPU windows. Future model
 and device plans must preserve both operands; never reinterpret them
 as MXFP4 or SafeTensors W8A8. Q8_1 and Q8_K are
 activation partners, not missing GGML CPU weight dots. Reuse the
-existing trace and model checks. Get matched vLLM feedback as soon
-as the same weights and profile run; no generic Qwen GGUF loader
-in the installed L5 vLLM. Qualify physical paths separately.
+existing trace and model checks. Qualify physical paths separately;
+performance comparisons wait for the full implementation pass.
 
 Independent tier eviction stays parked. When resumed, measure the
 remaining 8,192-token X restore, extra F uploads and earlier backing
@@ -1257,9 +1257,11 @@ No live SSD or new defaults.
 
 ## 5. Performance, correctness and remaining work
 
-Prioritize Medium, Long and Extended contexts over tiny-request
-scores; keep Short fast iteration. The [actual workload policy](../../tools/serve-workloads/README.md)
-owns 13 numeric input:output-cap profiles and corpus identity.
+The [Qwen target](../plans/FULL_IMPLEMENTATION_PLAN.md#qwen-cpu-and-rocm-performance-target)
+covers every prompt size and concurrency, not just C1/C8. After shared
+implementation and qualification, use the [workload profiles](../../tools/serve-workloads/README.md)
+as starting points, not a limit. Include intermediate and mixed lengths,
+short through larger source-valid contexts and C1 through saturation.
 Use real natural EOS, actual observed output, TTFT and useful throughput,
 true token timing where available, explicit concurrency/cache/capacity.
 Equal-output normalization is an estimate, not a measured run.
@@ -1272,8 +1274,7 @@ and matched serving parity, CUDA, Vulkan, then optional compiled providers.
 Keep the incomplete model, numerical, elasticity, residency, provider,
 SDK/MCP, transport and platform requirements in their owners.
 Retain actual failed/missing cases, not stale "next" instructions.
-The local Renoir/gfx90c launch hold and cancelled recurrence remain;
-no automatic device recovery. Public CUDA graph serving remains Native
+The local Renoir/gfx90c launch hold remains; no automatic device recovery. Public CUDA graph serving remains Native
 where the measured additional graph lifetime cost was not justified.
 No repeat of rejected cold-catalog left/right or loss of dormant reusable
 kernel candidates.
@@ -1286,8 +1287,8 @@ L5. This supersedes older host assignments, not the provenance of prior
 measurements. X2 retains additional models and is execution-only for
 authorized checks. On 29 Dec the owner authorized X2 gfx1151 testing,
 BF16 optimization and the published F8 acquisition. The owner also
-requested 27B Standard and longer contexts, then Qwen4 Q4, Q8 and
-original BF16. Downloads needed for this work are authorized into
+extended the work to original BF16 and GGUF Q8/Q4/Q2/Q1 across all
+four Qwen models. Required model downloads are authorized into
 **pvl-x2’s managed ZeroGravity cache only**. Preserve existing roots,
 source verification, licensing and execution limits. No remote model code.
 Serialize heavy work across hosts, including builds. The Renoir launch hold stands.
@@ -1370,10 +1371,16 @@ unchanged model/GPU qualification.
 Work on `pvl-a1` main only. Follow [Start here](#1-start-here) and the
 [live execution checklist](../plans/model-execution/TODO.md#execution-foundations).
 
-**Goal: finish Stage 3.** Reconcile the remaining 3a quantized execution
-and 3b ROCm serving gaps against the [roadmap](../plans/FULL_IMPLEMENTATION_PLAN.md#delivery-order).
-Work in end-to-end batches. Reuse the results below; qualify changed
-behavior and real risks together, not one helper or format at a time.
+**Goal: finish Stage 3.** The [matrix](../plans/model-execution/TODO.md#qwen-execution-matrix)
+is the live checklist. Start with packed GPU prefill/decode and genuine
+ordinary GGUF context qualification beyond 512. Continue shared BF16,
+low-bit and routed MoE execution across all four models. Keep semantics
+in model crates and common work in the lowest shared owner. No model-name
+selectors, duplicate kernels, per-cell fixtures or evidence infrastructure.
+Batch related changes and validate actual behavior, state and lifetimes.
+Do not start new benchmarks or tune individual paths until all matrix
+implementation gaps are closed. Existing measurements remain evidence
+only at their tested scope.
 
 - All 13 A1 isolated gate phases passed on the `b8f6db0e` implementation,
   resuming interrupted phases on unchanged code under the 165 s cap.
@@ -1384,13 +1391,12 @@ behavior and real risks together, not one helper or format at a time.
   pressure, cancellation, retry and HTTP checks. The bounded upstream
   quality comparison (+4.71% perplexity vs Q8_0 on one excerpt) is not
   general quality acceptance. No need to recover the scratch import.
-- Next authorized CPU gap: independent Qwen4 Q8 whole-session state
+- Open CPU gap: independent Qwen4 Q8 whole-session state
   across the sparse cutoff, not another captured-layer replay. The F8
   export has no model metadata. Use the A1 managed snapshot, not a new
   download; the by-name projection warned about a cache file length limit.
-- For 3b extend [2B C8 unpadded decode](CURRENT_BASELINE.md#unpadded-decode)
-  comparisons across **Qwen3.5 0.8B and 2B, Qwen3.8 27B, Qwen4 35B-A3B**,
-  both C1 and C8, including 8K, 16K and larger admitted contexts.
+- Retain [original BF16 comparisons](CURRENT_BASELINE.md#unpadded-decode)
+  for later loss investigation, not as a benchmark queue.
   [Both small models](CURRENT_BASELINE.md#four-model-comparison-scope)
   measured through 16K at C1 and C8. At C8, 0.8B led on all five
   length-comparable cells. Both Long waves lost on first text; 2B
@@ -1398,22 +1404,27 @@ behavior and real risks together, not one helper or format at a time.
   `--warmup-max-tokens 8` without shortening measured requests. All
   13 isolated gate phases passed with the comparator change, resuming
   at `cpu-product` and `native-ui` after the time limit.
-  At 1K, 27B trailed by 3.9% at C1 and 2.4% at C8; prioritize first
-  text. For C8, optimized vLLM `--max-num-batched-tokens 4096` fit
+  At 1K, 27B trailed by 3.9% at C1 and 2.4% at C8. For C8,
+  optimized vLLM `--max-num-batched-tokens 4096` fit
   under 165 s with cached graphs; the default 8,192 did not. At C1,
   27B trailed by 4.9% at Standard:128 and 16.7% at 8K:64. First text
   accounts for both deficits. Native also completed 8K:128; vLLM did
   not fit the process limit. Do not treat partial streams as results.
-  Next: 27B C8 Standard and C1 Long. Keep shorter matched caps separate.
-  Qwen4 Q4/Q8 completed the same 512:8 case on private CPU. Longer
+  Standard C8 trailed by 4.1% at cap 64. At 16K:32 native completed;
+  vLLM hit readiness timeout. These times precede the wider 256-row
+  plan. Its direct 27B state/logit/rollback checks passed against R128;
+  qualify ordinary delivery in the next combined serving checks.
+- Qwen4 Q4/Q8 completed the same 512:8 case on private CPU. Longer
   prompts, original BF16 execution and matched providers remain open.
   Resume the [X2 managed original pull](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-original-safetensors)
-  at the same revision. Do not substitute Qwen4Exp.
-  The forced 2B 4+2 prefill replay reproduced request 7’s third-token
+  at the same revision. Five complete weight shards and part of the sixth
+  were retained at the last cancellation, not a model. Do not substitute
+  Qwen4Exp.
+- The forced 2B 4+2 prefill replay reproduced request 7’s third-token
   change with full-width decode. Auto state first differed between
   960 and 1,024 only on requests switching width. Preserve explicit
   `--projection-arithmetic reference64` as a control; do not silently
-  switch arithmetic. Target first-text cost, not survivor decode, here.
+  switch arithmetic.
   On X2 use the installed Nix glibc 2.44 interpreter and library path on
   a scratch release copy. Direct loader invocation breaks cold HIPRTC
   child re-exec. Do not change the host or primary Cargo output.
@@ -1447,10 +1458,9 @@ and the 165 s process cap. Give the workspace gate exclusive use of
 debug outputs. Sign verified changes locally. No unapproved weights or
 hardware, route changes, pushes, deploys, privilege changes or subagents.
 
-The old recurrence remains cancelled. On 29 Dec the owner requested a
-new session follow-up across signed checkpoints: prioritize matched vLLM
-performance, then continue the remaining roadmap. Keep one supervised
-agent. A checkpoint is not completion, and a push is not standing approval.
+Continue autonomously across signed checkpoints: implementation first,
+then matched CPU/ROCm campaigns, then the remaining roadmap. Keep one
+supervised agent. A checkpoint is not completion. No further push grant.
 
 This handoff is a compact continuation, not a new grant of authority.
 Original pre-rewrite history already had documented missing records;

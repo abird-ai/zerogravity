@@ -316,12 +316,12 @@ tables all measured providers exited 0. No native admission refusals or
 failed quanta. VRAM returned to 274,448,384 bytes and KFD was empty.
 
 **Qwen3.8 27B.** Original BF16 `1d4bf0f2`, all 31 managed files
-verified, including the 18 shards. Its own tokenizer, same raw Medium
+verified, including the 18 shards. Its own tokenizer, raw workload
 inputs, one request at C1 or a full eight at C8. At 1K/2K, context
 2,560 and native host limit 16 GiB. Native 75 GiB device budget,
 vLLM target 0.78125 throughout.
 Native C1 used contiguous R128 (58,015,994,548 model bytes at 1K/2K,
-59,771,048,628 at 8K); C8 used paged R64, 62,752,092,832 bytes at 1K.
+59,771,048,628 at 8K); C8 used paged R64, 62,752,092,832 bytes at 1K/2K.
 All kept 53,786,705,920 weight bytes resident. One pass per cell, not a
 confidence interval.
 
@@ -330,6 +330,7 @@ confidence interval.
 | C1 | 1024:128 | 128/128 | 3.540/3.684 | 3.530/2.204 | 36.154/34.726 | 256.88/256.08 | pass |
 | C8 | 1024:128 | 1024/1024 | 17.969/18.412 | 21.307/17.957 | 56.981/55.602 | 280.90/347.07 | pass |
 | C1 | 2048:128 | 128/128 | 3.170/3.334 | 6.947/4.406 | 40.377/38.382 | 263.23/267.53 | pass |
+| C8 | 2048:64 | 512/512 | 8.805/9.179 | 40.155/35.853 | 58.147/55.761 | 292.62/516.52 | pass |
 | C1 | 8192:64 | 64/64 | 1.266/1.520 | 30.660/20.927 | 50.564/42.101 | 315.95/336.09 | pass |
 
 1K C1: same 1,033 input tokens and length stop; different text. First text
@@ -361,6 +362,13 @@ Standard both read 2,063 tokens and stopped on length, with different
 text. Readiness 41.02/75.23 s. Native trailed by 4.9% in throughput;
 2.54 s later first text outweighed slightly faster subsequent generation.
 
+Standard C8 used the same 4,096 vLLM batch ceiling as 1K C8 and a
+separate 1,027:8 warmup. Readiness 42.90/81.31 s. Both processed
+16,367 input tokens and eight length stops. Five identical texts.
+Native trailed by 4.1% in throughput and 4.30 s to P95 first text,
+recovering 1.92 s of the gap by P95 completion. No native admission
+refusals, discarded ready cohorts or failed quanta.
+
 At 8K C1 both used context 9,216 and a separate 1,027-token warmup
 with eight outputs. Native host limit 20 GiB. Same 8,197-token prompt
 at both caps. At 64, readiness 39.89/83.34 s. Both returned identical
@@ -374,6 +382,16 @@ within the process limit. The first two owned groups required forced
 retirement; the third logged an engine error during shutdown and exited
 0. Across Standard and 8K, all completed runs exited 0, endpoints
 closed, groups gone, VRAM back to 274,448,384 bytes and KFD empty.
+
+At Long C1, the first native start refused 22,671,772,444 bytes at
+20 GiB host preflight. At 22 GiB, context 18,432, same GPU budget and
+1,027:8 warmup, contiguous R128 admitted 62,201,123,508 model bytes.
+Ready in 44.82 s. Actual 16,386 input and 32 output tokens, length stop:
+72.174 s first text, 389.66 ms post-first, 84.253 s total (0.380 tok/s).
+Optimized vLLM with a 4,096 batch ceiling compiled the graph but missed
+132 s readiness. **No ratio.** Owned group forcibly retired. All three
+attempts closed endpoints and groups; VRAM restored and KFD empty.
+These results precede the wider-region change; no timing claim for it.
 
 **Qwen4 35B-A3B — private CPU only.** X2, [split Q4/Q8 GGUFs](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-snapshots)
 with the original tokenizer. One release run each, in that order, eight

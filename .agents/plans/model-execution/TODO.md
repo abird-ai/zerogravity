@@ -4,11 +4,82 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-The BF16 campaign reopened on X2 gfx1151 on 29 Dec. Serialize builds,
-model loads and physical runs. The recurrence remains cancelled.
+29 Dec steering: implement the full CPU/ROCm scope before benchmarking.
+Serialize builds, transfers and model runs. Continue across signed checkpoints.
+
+## Qwen execution matrix
+
+[Roadmap and baselines](../FULL_IMPLEMENTATION_PLAN.md#qwen-cpu-and-rocm-performance-target) ·
+[Public routes](../../../docs/MODELS.md#text-generation) ·
+[Prior measurements](../../docs/CURRENT_BASELINE.md#four-model-comparison-scope)
+
+Each cell tracks **implementation / correctness / public serving / performance**.
+`run` = real execution (may be private), `part` = components or derived
+controls only; `scope` = bounded real-source checks, `diag` = diagnostic
+only; `yes` = specific public file/backend, `512` = GPU total-token cap;
+`gap` = prior comparison with losses or incomplete coverage. `–` means
+missing or not established, never exempt. No cell has full competitive
+coverage. Keep exact source variants separate within each quantization.
+
+| Model | Backend | Original BF16 | GGUF Q8 | GGUF Q4 | GGUF Q2 | GGUF Q1 |
+|---|---|---|---|---|---|---|
+| Qwen3.5 0.8B | CPU | part/diag/–/– | run/scope/yes/gap | run/scope/yes/gap | part/diag/–/– | part/diag/–/– |
+| Qwen3.5 0.8B | ROCm | run/scope/yes/gap | run/scope/512/gap | run/scope/512/gap | part/diag/–/– | part/diag/–/– |
+| Qwen3.5 2B | CPU | run/scope/–/– | run/scope/–/– | run/scope/yes/– | part/–/–/– | part/–/–/– |
+| Qwen3.5 2B | ROCm | run/scope/yes/gap | part/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– |
+| Qwen3.8 27B | CPU | part/diag/–/– | part/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– |
+| Qwen3.8 27B | ROCm | run/scope/yes/gap | part/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– |
+| Qwen4 35B-A3B | CPU | –/–/–/– | run/scope/–/gap | run/scope/–/gap | part/–/–/– | part/–/–/– |
+| Qwen4 35B-A3B | ROCm | –/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– |
+
+- [CPU](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md): 0.8B Q8_0/Q4_K_M,
+  2B Q8_0 and mixed Q4_0. Public Q4 does not imply all Q4 mixes. The
+  [Qwen4](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md) split UD-Q8_K_XL and
+  UD-Q4_K_XL checks are private; timings vs Haswell are not matched serving.
+- [ROCm](evidence/ROCM_GGUF_MATRIX_2026-12-14.md): 0.8B Q8_0/Q4_K_M and
+  selected mixed Q4_0 only. [Requantized low-bit checks](evidence/ROCM_AFFINE_K_2026-12-14.md#mixed-q2_k-and-q3_k)
+  and individual dots cannot qualify genuine Q2/Q1 files or their quality.
+  `part` for untested GGUFs credits shared codec work only, not model loading.
+
+### Implementation order
+
+- [~] Extend shared packed GPU projections, gathers and input reuse across
+  causal tiles, tails and decode. Qualify ordinary GPU GGUF beyond 512
+  with real prompt + output, actual state extents, numerical/quality and
+  pressure, cancellation and release checks. Reconcile [profile validation](../../../crates/zerogravity/src/builtins/text/gpu/load.rs)
+  with [physical capacity](../../../crates/zerogravity-gpu/src/resident_program.rs):
+  768–4,096 in multiples of 256 is diagnostic only. Preserve value padding
+  and the softmax reciprocal domain. Never just raise a limit.
+- [ ] Complete original BF16 CPU execution and serving, wider exact prefill
+  and common multi-request state/scheduling. Bind authenticated original
+  and mixed Q8/Q4/Q2/Q1 checkpoints, including large windowed sources.
+- [ ] Finish native Qwen4 MoE: original SafeTensors roles, split GGUFs,
+  lookup and sparse attention semantics, shared expert projections and
+  device execution. Qualify independent sessions and public delivery.
+- [ ] Close remaining source, context, concurrency and eligibility gaps
+  across **all 40**. Batch tests on representative real consumers. Preserve
+  independent roots, arithmetic, admission and physical completion. No
+  extra prompt catalogues, progress pins or per-primitive evidence gates.
+- [ ] **Only then** benchmark every length and concurrency against the
+  specified upstream on matching weights. Investigate individual losses;
+  no aggregate acceptance. Partial runs, unsupported formats, unavailable
+  peers and unmeasured workloads remain open.
 
 ## Execution foundations
 
+- [x] **Wider original BF16 prefill, X2.** Admit 256-row native HIP V2
+  plans for the same geometries as 128. Reuse the existing singleton
+  cold selection at context ≥ 8,192, admitted workspace, ordered 64-row
+  recurrence and reference-order projections. No new kernel, cohort or
+  page layout. Original 27B, contiguous, context 9,216: R128 and R256
+  matched all 112 state domains, full logits and greedy ID/max at 1,024,
+  2,042, 2,063 and 8,197 plus the next decode each. Withheld terminal
+  prefill and decode at 2,042 preserved binding and state; retry exact.
+  Both owners retired; KFD cleared and VRAM returned to 274,448,384 B.
+  All 13 isolated workspace phases passed across capped runs, resuming
+  at `cpu`, `cpu-product`, `native-protocol` and `portable-release`.
+  Direct execution only. Ordinary wider-route delivery and performance
+  are not established by the [earlier R128 runs](../../docs/CURRENT_BASELINE.md#four-model-comparison-scope).
 - [x] [Dynamic FP8 CPU host admission](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#host-admission--16-dec).
   The original arbiter covers each proposal alongside live roots and
   charges scratch separately. Surogate pressure, cancellation, losing
@@ -3422,7 +3493,8 @@ weights, trust or device-configuration changes implied.
   All 4,640 Reference64 IDs matched the old binary. X2 mixed widths 2–8,
   cancellation, prefix and pressure checks passed, as did 48 engine and
   7 GPU host tests and the benchmark self-test.
-- [ ] Extend the [matched workload grid](../../../tools/serve-workloads/README.md)
+- [ ] After the [implementation pass](#qwen-execution-matrix), extend
+  the [matched workload grid](../../../tools/serve-workloads/README.md)
   across Qwen3.5 0.8B and 2B, Qwen3.8 27B and Qwen4 35B-A3B at C1/C8,
   including longer contexts. [Current comparison](../../docs/CURRENT_BASELINE.md#four-model-comparison-scope)
   on `b8f6db0e`: all 13 workspace phases passed across capped runs.
@@ -3436,8 +3508,9 @@ weights, trust or device-configuration changes implied.
   took 40.38/38.38 s and 8K:64 took 50.56/42.10 s with identical
   text at 8K. First-text deficits 2.54/9.73 s despite lower native
   post-first cost. Native 8K:128 finished; no vLLM completion under
-  the process limit. Extend to C8 Standard, Long and admitted larger
-  contexts. Check 27B Q4/Q8 source compatibility separately.
+  the process limit. Standard C8:64 lost 4.1% in throughput. At
+  Long C1:32 native finished; vLLM exceeded readiness. Track larger
+  contexts and original and quantized sources separately.
   Qwen4 split Q4 and Q8 matched all eight output IDs in a 512-input
   private CPU diagnostic. No GPU comparison. Bind and qualify the
   original BF16 SafeTensors separately from the split GGUF route.
@@ -3448,7 +3521,7 @@ weights, trust or device-configuration changes implied.
   width switchers at 1,024. Request 7 flipped at output index 2 with all
   eight still active. Original repeat and Reference64 controls exact;
   pool and device released. Preserve the explicit arithmetic distinction.
-- [ ] Next X2-07: prioritize remaining 2B C8 1K first-text and 27B C8
+- [ ] X2-07 after implementation: investigate 2B C8 1K first-text and 27B C8
   Standard deficits; reprofile and choose largest
   credible exact shared improvement, including packed QK/host
   submission and larger-model projection. Keep remaining0.8B
