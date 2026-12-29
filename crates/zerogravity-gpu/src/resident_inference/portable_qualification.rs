@@ -922,7 +922,7 @@ fn physical_hip_affine_embedding() -> Result<()> {
 #[ignore = "release X2 gfx1151; ZEROGRAVITY_TEST_GGUF with adjacent original config.json"]
 fn physical_hip_gguf_wide_state() -> Result<()> {
     // A complete KV plane exceeds one bounded copy and finite certificate.
-    hip_gguf_state(4096)
+    hip_gguf_state(crate::attention_softmax::MAX_WIDTH)
 }
 
 #[cfg(all(feature = "hip-source", target_os = "linux"))]

@@ -46,7 +46,7 @@ pub fn hip_gguf_context(capacity: usize) -> bool {
         target_os = "linux",
         feature = "hip",
         any(feature = "hip-source", feature = "qualification")
-    )) && (512..=4096).contains(&capacity)
+    )) && (512..=crate::attention_softmax::MAX_WIDTH).contains(&capacity)
         && capacity.is_multiple_of(256)
 }
 
@@ -4054,7 +4054,7 @@ mod tests {
         for capacity in [256, 512] {
             assert!(supported_prefix_capacity(capacity, false));
         }
-        for capacity in [768, 1024, 1280, 2304, 4096] {
+        for capacity in [768, 1024, 1280, 2304, 4096, 4352, 8192] {
             let diagnostic = cfg!(all(feature = "qualification", feature = "cuda"))
                 && matches!(capacity, 768 | 1024);
             assert_eq!(supported_prefix_capacity(capacity, false), diagnostic);
@@ -4081,8 +4081,8 @@ mod tests {
             1025,
             4095,
             4097,
-            4352,
-            8192,
+            8193,
+            8448,
             usize::MAX,
         ] {
             assert!(!supported_prefix_capacity(capacity, true));
@@ -4417,7 +4417,7 @@ mod tests {
                 let plan = model.forward_plan(cap, true, false).unwrap();
                 assert!(ResidentProgram::preflight(model.as_ref(), &plan).is_err());
             }
-            for cap in [768, 1024, 2304, 4096] {
+            for cap in [768, 1024, 2304, 4096, 8192] {
                 let plan = model.forward_plan(cap, true, false).unwrap();
                 let result = ResidentProgram::preflight(model.as_ref(), &plan);
                 assert_eq!(

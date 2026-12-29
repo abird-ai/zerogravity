@@ -390,6 +390,7 @@ impl Deref for QwenDenseCpu {
 struct CachedLayer {
     attn_norm: Vec<f32>,
     ffn_norm: Vec<f32>,
+    gdn: GdnProjections,
     ssm_norm: Option<Vec<f32>>,
     a: Option<Vec<f32>>,
     dt: Option<Vec<f32>>,
@@ -397,6 +398,61 @@ struct CachedLayer {
     q_norm: Option<Vec<f32>>,
     k_norm: Option<Vec<f32>>,
     ffn_dim: usize,
+}
+
+/// GGUF may concatenate either pair along the output axis. Keep the
+/// physical matrix identity; split activations, not source tensors.
+#[derive(Debug, Default)]
+struct GdnProjections {
+    qkv_gate: Option<usize>,
+    beta_alpha: Option<usize>,
+}
+
+impl GdnProjections {
+    fn bind(
+        weights: &SourceWeights,
+        layer: usize,
+        hidden: u64,
+        heads: usize,
+        width: usize,
+    ) -> Result<Self> {
+        use source::binding::QwenMatrixRole::*;
+        let pair = |roles: [source::binding::QwenMatrixRole; 3], left: usize, right: usize| {
+            let [joined, first, second] = roles.map(source::binding::QwenMatrixRole::gguf_name);
+            if weights.contains(&joined) {
+                if weights.contains(&first)
+                    || weights.contains(&second)
+                    || weights.tensor(&joined)?.shape != [hidden, (left + right) as u64]
+                {
+                    return Err(Error::Malformed(format!(
+                        "ambiguous or malformed GDN projection '{joined}'"
+                    )));
+                }
+                Ok(Some(left))
+            } else {
+                if weights.tensor(&first)?.shape != [hidden, left as u64]
+                    || weights.tensor(&second)?.shape != [hidden, right as u64]
+                {
+                    return Err(Error::Malformed(format!(
+                        "layer {layer} GDN projection mismatch"
+                    )));
+                }
+                Ok(None)
+            }
+        };
+        Ok(Self {
+            qkv_gate: pair(
+                [GdnQkvGate(layer), GdnQkv(layer), GdnGate(layer)],
+                3 * width,
+                width,
+            )?,
+            beta_alpha: pair(
+                [GdnBetaAlpha(layer), GdnBeta(layer), GdnAlpha(layer)],
+                heads,
+                heads,
+            )?,
+        })
+    }
 }
 
 /// Split the Qwen query projection by head, not by two flat halves.
@@ -695,10 +751,6 @@ impl LoadedQwenModel {
                     || head_dim == 0
                     || a_vec.len() != heads
                     || dt.len() != heads
-                    || weights.tensor(&layer_tensor(i, "attn_qkv.weight"))?.shape
-                        != [g.hidden_size, (heads * head_dim * 3) as u64]
-                    || weights.tensor(&layer_tensor(i, "attn_gate.weight"))?.shape
-                        != [g.hidden_size, (heads * head_dim) as u64]
                     || kernel.len() != 4 * heads * head_dim * 3
                 {
                     return Err(Error::Malformed(format!(
@@ -710,6 +762,7 @@ impl LoadedQwenModel {
                 layers.push(CachedLayer {
                     attn_norm: a,
                     ffn_norm: b,
+                    gdn: GdnProjections::bind(&weights, i, g.hidden_size, heads, heads * head_dim)?,
                     ssm_norm: Some(ssm_norm),
                     a: Some(a_vec),
                     dt: Some(dt),
@@ -733,6 +786,7 @@ impl LoadedQwenModel {
                 layers.push(CachedLayer {
                     attn_norm: a,
                     ffn_norm: b,
+                    gdn: GdnProjections::default(),
                     ssm_norm: None,
                     a: None,
                     dt: None,

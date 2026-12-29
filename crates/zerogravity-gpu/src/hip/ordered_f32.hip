@@ -73,13 +73,17 @@ void zg_f32_softmax(const float* scores, float* probabilities, unsigned* status,
     const unsigned cap = info[0], valid = info[1], tid = threadIdx.x;
     scores += blockIdx.x * cap;
     probabilities += blockIdx.x * cap;
-    __shared__ float values[4096], partial[512];
+    // Keep short rows on chip. For wider rows each lane stages its own
+    // exponential in the private result, not another context-sized LDS array.
+    constexpr unsigned cached = 4096;
+    __shared__ float local[cached], partial[(ZG_SOFTMAX_MAX + 7) / 8];
+    float* values = valid <= cached ? local : probabilities;
     float high = __uint_as_float(0xff800000u);
     for (unsigned i = tid; i < valid; i += 128) {
         const float x = scores[i];
         if (!finite_word(x)) atomicOr(status, ZG_NONFINITE_VALUE);
         high = fmaxf(high, x);
-        values[i] = x;
+        if (valid <= cached) local[i] = x;
     }
     partial[tid] = high;
     __syncthreads();
@@ -90,8 +94,12 @@ void zg_f32_softmax(const float* scores, float* probabilities, unsigned* status,
     high = partial[0];
     __syncthreads();
     for (unsigned i = tid; i < ((valid + 7) & ~7u); i += 128) {
-        const float e = i < valid ? vector_exp(ordered_add(values[i], -high)) : 0.0f;
-        values[i] = e;
+        float e = 0.0f;
+        if (i < valid) {
+            const float x = valid <= cached ? local[i] : scores[i];
+            e = vector_exp(ordered_add(x, -high));
+            values[i] = e;
+        }
         float sum = e;
         #pragma unroll
         for (int s = 4; s; s >>= 1) sum = ordered_add(sum, __shfl_down(sum, s, 8));

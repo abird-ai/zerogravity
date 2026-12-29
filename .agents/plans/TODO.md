@@ -10,11 +10,11 @@ Updated: 29 December 2026.
 **Stage 3a/3b — implementation before benchmarking.** Complete the
 [Qwen CPU and ROCm target](FULL_IMPLEMENTATION_PLAN.md#qwen-cpu-and-rocm-performance-target)
 across the [40 combinations](model-execution/TODO.md#qwen-execution-matrix).
-Shared gfx1151 packed projections cover 24 formats; ordinary 0.8B Q8_0
-and Q4_K_M reached 4K. [Ordinary CPU and ROCm](serving-and-speculation/TODO.md#serving-and-speculation)
-served published 0.8B and 2B IQ2_XXS and Q2_K_XL at short context.
-Indexed BF16 CPU delivery remains private. Continue native MoE, Q1 sources,
-large windowed originals, longer contexts and remaining serving gaps.
+[Ordinary CPU and ROCm](serving-and-speculation/TODO.md#serving-and-speculation)
+served both Qwen3.5 sizes in Q8, Q4, Q2 and Q1. One-bit answers were poor.
+On gfx1151, 0.8B Q1_0 reached 8K and Q8_0 generated 513 tokens separately.
+Indexed BF16 CPU delivery remains private. Continue native MoE, large
+windowed originals, longer contexts and remaining serving gaps.
 Batch correctness and lifecycle checks. No per-route performance campaigns
 during this implementation pass.
 

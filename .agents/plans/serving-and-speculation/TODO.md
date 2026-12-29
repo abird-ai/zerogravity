@@ -7,6 +7,22 @@ all unfinished requirements and actual qualification limits.
 
 **Stage 3 — implementation first.** Follow the [Qwen matrix](../model-execution/TODO.md#qwen-execution-matrix).
 
+- [x] **One-bit GGUF and wider ROCm delivery, X2.** Release
+  `cpu,qwen35-hip,serve`, one worker and slot, no prefix cache,
+  6 GiB host, 4 GiB provider and 6 GiB device on gfx1151.
+  - Majipa 0.8B and 2B Q1_0 and IQ1_M, original sidecars, 512-position
+    capacity. All eight CPU and ROCm `/v1/completions` requests consumed
+    the 19-ID Paris prompt and returned eight IDs (`length`). **None
+    followed the instruction.** Q1_0: only newlines. IQ1_M: 2B repeated
+    “The Parisian”; 0.8B diverged (` I can write to the end with the`
+    on CPU, `I can.` then `000` on ROCm). CPU uses GGML prompt reductions
+    and Log1p GDN, not the [ReferenceV1 control](../model-execution/TODO.md#execution-foundations).
+    Independent same-file correctness remains open.
+  - gfx1151 `--max-context 8192 --max-output 1024`: 0.8B Q1_0 refused
+    8,184 + 10 (`400 context_overflow`), then served 8,184 + 9 (8,192
+    consumed, mostly newlines). Unsloth 0.8B Q8_0 delivered 37 + 513
+    with `length`. Only the latter tests generation beyond 512. All
+    servers exited cleanly, KFD empty and VRAM back to baseline.
 - [x] **Published Qwen3.5 GGUF mixes, CPU and ROCm.** X2 ordinary release
   `cpu,qwen35-hip,serve`, one worker and slot, 512 positions, no prefix
   cache, 6 GiB host and (on gfx1151) 4 GiB provider / 6 GiB device.

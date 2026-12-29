@@ -47,6 +47,7 @@ This does not enable CPU `run`, `serve` or chat for these weights.
 | Qwen3.5 0.8B · [Q8_0][resident] | ◑ | — | — | ● |
 | Qwen3.5 0.8B · [mixed Q4_0][mixed] | ◑ | ◑ | ○ | ● |
 | Qwen3.5 0.8B and 2B · [UD-IQ2_XXS and UD-Q2_K_XL](../.agents/plans/serving-and-speculation/TODO.md#serving-and-speculation) | ◑ | — | — | ◑ |
+| Qwen3.5 0.8B and 2B · [Majipa Q1_0 and IQ1_M](../.agents/plans/serving-and-speculation/TODO.md#serving-and-speculation) | ◑ | — | — | ◑ |
 | Qwen3.5 2B · [Q4_K_M and Q8_0](../.agents/plans/serving-and-speculation/TODO.md#serving-and-speculation) | ◑ | — | — | ◑ |
 | Qwen3.5 2B · [mixed Q4_0][mixed] | — | ◑ | — | ● |
 
@@ -69,9 +70,10 @@ This does not enable CPU `run`, `serve` or chat for these weights.
   it matched all 325 decisions and 80,704,000 logits. The separate public
   2B Q8_0 and Q4_K_M checks covered short requests at 512-position
   capacity on CPU and ROCm, not long-context serving.
-- **GPU:** [`serve`][serve] accepts 512–4,096 context positions in steps
-  of 256 on Linux gfx1151, subject to memory admission. Reserve room for
-  output (up to 512). Other GPU GGUF routes stay at 512 positions.
+- **GPU:** [`serve`][serve] accepts 512–8,192 context positions in steps
+  of 256 on Linux gfx1151, subject to memory admission. Output is bounded
+  by the configured context; prompt plus output minus one must fit.
+  Other GPU GGUF routes stay at 512 positions.
   [Q4_K_M and Q8_0](../.agents/plans/model-execution/TODO.md#execution-foundations)
   each delivered 4,088 + 8 tokens. A separate direct test matched CPU
   ReferenceV1 logits and state at position 4,096. Mixed Q4_0 was checked
@@ -80,6 +82,12 @@ This does not enable CPU `run`, `serve` or chat for these weights.
   Earlier [2K requests][hashes] were substantially slower than
   [llama.cpp HIP][packed] on the same files; continuations differed.
   The [Vulkan test][vulkan] on RADV covered one input and one output token.
+- **One-bit mixes:** Majipa Q1_0 and IQ1_M completed short requests on
+  CPU and ROCm, but **none followed the one-word instruction**. Q1_0
+  returned only newlines; 0.8B IQ1_M text differed between backends.
+  On gfx1151, 0.8B Q1_0 also delivered 8,184 + 9 and matched CPU
+  ReferenceV1 state and logits in a separate 8,192-position check.
+  This is execution coverage, not a recommendation for text quality.
 - **Published Q2 mixes:** Unsloth UD-IQ2_XXS uses Q5_K for the tied
   embedding and output, UD-Q2_K_XL uses Q6_K. On a short completion
   at 512-position capacity, CPU and ROCm agreed for each file. Only the

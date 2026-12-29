@@ -752,6 +752,16 @@ fn diagnostic_matrix(
         QwenMatrixRole::FfnGate(index) => (format!("layer.{index}.gate"), intermediate, hidden),
         QwenMatrixRole::FfnUp(index) => (format!("layer.{index}.up"), intermediate, hidden),
         QwenMatrixRole::FfnDown(index) => (format!("layer.{index}.down"), hidden, intermediate),
+        QwenMatrixRole::GdnQkvGate(index) => (
+            format!("layer.{index}.qkvz"),
+            profile.conv_channels() + profile.recurrent_width(),
+            hidden,
+        ),
+        QwenMatrixRole::GdnBetaAlpha(index) => (
+            format!("layer.{index}.ba"),
+            2 * profile.value_heads(),
+            hidden,
+        ),
         QwenMatrixRole::GdnQkv(index) => (
             format!("layer.{index}.qkv"),
             profile.conv_channels(),

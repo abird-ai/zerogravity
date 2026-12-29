@@ -761,7 +761,7 @@ fn f32_groups(g: AttentionGeometry, capacity: usize, valid: usize) -> Result<usi
         || g.kv_heads == 0
         || !g.query_heads.is_multiple_of(g.kv_heads)
         || !capacity.is_multiple_of(256)
-        || capacity > 4096
+        || capacity > crate::attention_softmax::MAX_WIDTH
         || !(1..=capacity).contains(&valid)
     {
         return Err(Error::State("native FP32 attention geometry".into()));

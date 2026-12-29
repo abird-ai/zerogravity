@@ -25,22 +25,26 @@ zerogravity serve --model local=./Qwen3.5-0.8B-Q8_0.gguf \
   --host-mib 6144 --no-prefix-cache
 ```
 
-Linux gfx1151 accepts 512–4,096 context positions in steps of 256,
-subject to memory admission. Allow room for output (up to 512 tokens).
+Linux gfx1151 accepts 512–8,192 context positions in steps of 256,
+subject to memory admission. Set `--max-output` between 1 and the
+configured context length and allow room for the prompt.
 The last selected token is returned without another forward, so the
 worker checks `prompt_tokens + max_tokens - 1 <= max_context`.
 Other GPU GGUF routes still require 512 positions. The same ROCm
 command works with `Qwen3.5-0.8B-Q4_K_M.gguf` (Q4_K/Q5_K projections,
 Q6_K embedding and tied head). The mixed Q4_0 file with a Q8_0
-embedding and head was checked at 512, not at full 4,096-position
-capacity.
+embedding and head was checked at 512 only.
 
 For the published Unsloth Qwen3.5 0.8B and 2B `UD-IQ2_XXS` and
 `UD-Q2_K_XL` mixes, use the matching sidecars for that size. Both CPU
 and gfx1151 completed short [raw requests](../.agents/plans/serving-and-speculation/TODO.md#serving-and-speculation)
 with `--max-context 512 --max-output 32`. Output quality varies: the
 0.8B IQ2_XXS file did not answer the test prompt within eight tokens.
-This does not enable general GPU `run`.
+The [Majipa Q1_0 and IQ1_M files](MODELS.md#text-generation) also ran
+at both sizes, but none followed the instruction. On gfx1151, with
+`--max-context 8192 --max-output 1024`, 0.8B Q1_0 served 8,184 + 9,
+and 0.8B Q8_0 served 37 + 513. These are separate limits checks, not
+quality or throughput results. This does not enable general GPU `run`.
 
 The same runtime can be embedded through the Rust SDK's
 `Runtime::server()` / `serving::ServerBuilder`. The CLI, SDK and local

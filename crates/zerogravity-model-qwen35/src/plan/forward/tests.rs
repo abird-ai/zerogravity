@@ -21,6 +21,9 @@ pub(super) fn matrix(
         QwenMatrixRole::FfnGate(i) => (format!("layer.{i}.gate"), m, h),
         QwenMatrixRole::FfnUp(i) => (format!("layer.{i}.up"), m, h),
         QwenMatrixRole::FfnDown(i) => (format!("layer.{i}.down"), h, m),
+        QwenMatrixRole::GdnQkvGate(_) | QwenMatrixRole::GdnBetaAlpha(_) => {
+            panic!("original BF16 plan requested a merged GGUF projection")
+        }
         QwenMatrixRole::GdnQkv(i) => (format!("layer.{i}.qkv"), profile.conv_channels(), h),
         QwenMatrixRole::GdnGate(i) => (format!("layer.{i}.z"), profile.recurrent_width(), h),
         QwenMatrixRole::GdnAlpha(i) => (format!("layer.{i}.a"), profile.value_heads(), h),

@@ -1,5 +1,6 @@
 //! Ordered ReferenceV1 producers on Linux gfx1151 Wave32.
 use super::raw::{check_launch, source_hash};
+use crate::attention_softmax::MAX_WIDTH;
 use crate::program_kernels::{NONFINITE_VALUE, OUTSIDE_INTERVAL};
 use cubecl::{
     client::Client,
@@ -29,6 +30,7 @@ impl KernelMetadata for Kernel {
         KernelId::new::<Self>().cube_dim(Dim3::new_1d(128)).info((
             self.0,
             const { source_hash(SOURCE) },
+            MAX_WIDTH,
             NONFINITE_VALUE,
             OUTSIDE_INTERVAL,
         ))
@@ -51,7 +53,7 @@ impl CubeKernel for Kernel {
     fn source(&self) -> Option<PrecompiledSource> {
         Some(PrecompiledSource {
             source: format!(
-                "#define ZG_NONFINITE_VALUE {NONFINITE_VALUE}u\n#define ZG_INTERVAL {OUTSIDE_INTERVAL}u\n{SOURCE}"
+                "#define ZG_SOFTMAX_MAX {MAX_WIDTH}u\n#define ZG_NONFINITE_VALUE {NONFINITE_VALUE}u\n#define ZG_INTERVAL {OUTSIDE_INTERVAL}u\n{SOURCE}"
             ),
             entrypoint_name: self.0.into(),
             lang: "hip",
@@ -210,7 +212,7 @@ impl Operation<'_> {
                 scores,
                 probabilities,
             } => {
-                if !(1..=4096).contains(&capacity)
+                if !(1..=MAX_WIDTH).contains(&capacity)
                     || !(1..=capacity).contains(&valid)
                     || !n.is_multiple_of(capacity)
                 {
@@ -218,7 +220,10 @@ impl Operation<'_> {
                 }
                 grid = n / capacity;
                 info[..2].copy_from_slice(&[capacity as u64, valid as u64]);
-                ("zg_f32_softmax", &[read(scores), write(probabilities)])
+                (
+                    "zg_f32_softmax",
+                    &[read(scores), (probabilities, bytes, 4, ReadWrite)],
+                )
             }
             Self::Silu {
                 input,

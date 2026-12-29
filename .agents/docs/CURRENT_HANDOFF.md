@@ -5,6 +5,14 @@ Updated: 29 December 2026 (Singapore). **Stage 3a/3b — finish the
 before benchmarking.** Implement across CPU and ROCm first. Stages 1
 and 2 are accepted in scope.
 
+**[Published one-bit GGUF](../plans/model-execution/TODO.md#execution-foundations).**
+X2 CPU and gfx1151 ran both sizes of Majipa Q1_0 and IQ1_M, including
+2B merged GDN weights. Bitwise ReferenceV1 logits and state on 0.8B
+Q1_0 at 8,192, the other three at 260/512. [Ordinary serving](../plans/serving-and-speculation/TODO.md#serving-and-speculation):
+8,184 + 9 on 0.8B Q1_0, 37 + 513 on Q8_0 (ROCm). No one-bit file
+followed the short instruction. 0.8B IQ1_M text differed on CPU and
+ROCm; independent same-file correctness is open.
+
 **[Published mixed GGUF](../plans/model-execution/TODO.md#execution-foundations).**
 X2 CPU and gfx1151: ordinary short requests matched for 0.8B and 2B
 UD-IQ2_XXS and UD-Q2_K_XL, plus 2B Q4_K_M and Q8_0. Direct logits and
@@ -1391,17 +1399,16 @@ Work on `pvl-a1` main only. Follow [Start here](#1-start-here) and the
 [live execution checklist](../plans/model-execution/TODO.md#execution-foundations).
 
 **Goal: finish Stage 3.** The [matrix](../plans/model-execution/TODO.md#qwen-execution-matrix)
-is the live checklist. Continue published Q1 sourcing and native routed
-MoE, large windowed CPU originals and wider GGUF contexts. Public HF
-metadata lists Q1_0 and IQ1_M/S for both small `Majipa/Qwen3.5-<size>-GGUF`
-repos; `mradermacher/Qwen3.5-<size>-i1-GGUF` lists IQ1_M/S. Not downloaded
-or validated. Check provenance and actual tensor mixes before claiming Q1.
-Reuse `low08-ud` and `low2b-ud` in X2’s managed cache for the tested Q2
-sources; the bundles are data only.
+is the live checklist. Continue native routed MoE, windowed CPU originals
+and wider GGUF contexts. Reuse verified data-only bundles in X2’s managed
+cache: `one08-mj` and `one2b-mj` for Q1_0/IQ1_M, `low08-ud` and
+`low2b-ud` for the tested Q2 mixes. Don't infer general accuracy from
+backend agreement. Separate the public CPU arithmetic from ReferenceV1
+when checking the weak one-bit answers against independent implementations.
 Use the existing [CPU worker](../../crates/zerogravity/src/builtins/text/original_cpu.rs)
 for indexed BF16. Check state and weight fit before attempting 27B:
 fully owned shards and the present BF16 root envelope are insufficient.
-Reuse the packed HIP tiles and full-state 4K controls. For longer GGUF
+Reuse the packed HIP tiles and full-state 8K controls. For longer GGUF
 contexts extend ordered softmax and KV together, not only profile limits.
 Keep semantics in model crates and common work in the lowest shared owner.
 No model-name selectors, duplicate kernels, per-cell fixtures or evidence

@@ -16,17 +16,17 @@ Serialize builds, transfers and model runs. Continue across signed checkpoints.
 Each cell tracks **implementation / correctness / public serving / performance**.
 `run` = real execution (may be private), `part` = components or derived
 controls only; `scope` = bounded real-source checks, `diag` = diagnostic
-only; `yes` = specific public file/backend, `4K` = gfx1151 through 4,096 positions;
+only; `yes` = specific public file/backend, `4K`/`8K` = gfx1151 at 4,096/8,192 positions;
 `gap` = prior comparison with losses or incomplete coverage. `–` means
 missing or not established, never exempt. No cell has full competitive
 coverage. Keep exact source variants separate within each quantization.
 
 | Model | Backend | Original BF16 | GGUF Q8 | GGUF Q4 | GGUF Q2 | GGUF Q1 |
 |---|---|---|---|---|---|---|
-| Qwen3.5 0.8B | CPU | run/scope/–/– | run/scope/yes/gap | run/scope/yes/gap | run/scope/yes/– | part/diag/–/– |
-| Qwen3.5 0.8B | ROCm | run/scope/yes/gap | run/scope/4K/gap | run/scope/4K/gap | run/scope/yes/– | part/diag/–/– |
-| Qwen3.5 2B | CPU | run/scope/–/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | part/–/–/– |
-| Qwen3.5 2B | ROCm | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | part/–/–/– |
+| Qwen3.5 0.8B | CPU | run/scope/–/– | run/scope/yes/gap | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– |
+| Qwen3.5 0.8B | ROCm | run/scope/yes/gap | run/scope/4K/gap | run/scope/4K/gap | run/scope/yes/– | run/scope/8K/– |
+| Qwen3.5 2B | CPU | run/scope/–/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
+| Qwen3.5 2B | ROCm | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen3.8 27B | CPU | part/diag/–/– | part/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– |
 | Qwen3.8 27B | ROCm | run/scope/yes/gap | part/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– |
 | Qwen4 35B-A3B | CPU | –/–/–/– | run/scope/–/gap | run/scope/–/gap | part/–/–/– | part/–/–/– |
@@ -41,7 +41,9 @@ coverage. Keep exact source variants separate within each quantization.
 - [ROCm](#execution-foundations): 0.8B Q8_0/Q4_K_M at 4K, selected
   mixed Q4_0 at 512 only. [Short public serving](../serving-and-speculation/TODO.md#serving-and-speculation)
   on **both** CPU and ROCm: 2B Q8_0/Q4_K_M and both sizes of UD-IQ2_XXS
-  and UD-Q2_K_XL. [Requantized low-bit checks](evidence/ROCM_AFFINE_K_2026-12-14.md#mixed-q2_k-and-q3_k)
+  and UD-Q2_K_XL, plus Majipa Q1_0 and IQ1_M at both sizes. Public
+  CPU and ROCm use different arithmetic. None of these Q1 files followed
+  the one-word instruction. [Requantized low-bit checks](evidence/ROCM_AFFINE_K_2026-12-14.md#mixed-q2_k-and-q3_k)
   and individual dots cannot qualify other files or their quality.
   `part` for untested GGUFs credits shared codec work only, not model loading.
 
@@ -52,8 +54,11 @@ coverage. Keep exact source variants separate within each quantization.
   on gfx1151 for 0.8B Q4_K_M and Q8_0. [Profile](../../../crates/zerogravity/src/builtins/text/gpu/load.rs)
   and [physical capacity](../../../crates/zerogravity-gpu/src/resident_program.rs)
   share the padding and reciprocal bound. No change to CUDA or Vulkan.
+- [x] Extend the shared gfx1151 GGUF path to 8K, with full-state and
+  HTTP checks on 0.8B Q1_0. Separately deliver 513 tokens on Q8_0.
+  The 8K cell applies only to Q1_0, not IQ1_M.
 - [~] Extend real mixed-source gathers and projections, residency, longer
-  contexts and delivery across the matrix. Beyond 4K, extend the exact
+  contexts and delivery across the matrix. Beyond 8K, extend the exact
   softmax reciprocal and KV domains before widening admission.
 - [~] Extend [private indexed CPU delivery](../serving-and-speculation/TODO.md#serving-and-speculation)
   to larger originals, wider contexts and public eligibility. Complete
@@ -72,6 +77,33 @@ coverage. Keep exact source variants separate within each quantization.
   peers and unmeasured workloads remain open.
 
 ## Execution foundations
+
+- [x] **Published Q1 and merged GGUF projections, X2 CPU and gfx1151.**
+  `Majipa/Qwen3.5-{0.8B,2B}-GGUF` Q1_0 and IQ1_M, verified managed
+  data bundles `one08-mj` and `one2b-mj`, original read-only sidecars.
+  Q1_0 uses a tied Q6_K table; IQ1_M uses Q5_K with additional Q4_K,
+  IQ2_XXS and Q2_K matrices. No conversion or draft execution.
+  - 2B first refused missing `blk.0.attn_qkv.weight`. The [model](../../../crates/zerogravity-model-qwen35/src/lib.rs)
+    checks each pair independently, rejecting overlaps and wrong extents.
+    The [same forward](../../../crates/zerogravity-model-qwen35/src/forward.rs)
+    projects the original `attn_qkv_gate` and `ssm_beta_alpha` matrices
+    and splits typed activation views. 0.8B uses separate matrices.
+  - [Physical state](../../../crates/zerogravity-gpu/src/resident_inference/portable_qualification.rs):
+    all 248,320 logits and 42 state domains bitwise equal to CPU
+    ReferenceV1 on both 2B files and 0.8B IQ1_M at 260/512, 0.8B
+    Q1_0 at 8,192/8,192. Tiled and split prompt, queued cancellation,
+    stale refusal, restore/replay and zero final reservation; the 8,193rd
+    token failed without changing the binding. [Public completions](../serving-and-speculation/TODO.md#serving-and-speculation)
+    are not independent upstream parity or quality evidence.
+  - [Ordered softmax](../../../crates/zerogravity-gpu/src/hip/ordered_f32.hip):
+    stage wide rows in the result buffer, preserving eight-lane sums and
+    ordered binary64 accumulation. Exact masked rows across 4,096/4,097
+    and 8,191/8,192, including poisoned future and equal scores. Healthy
+    pressure and unknown completion passed; unknown retained 24 handles
+    and fenced 64 MiB until exit. KFD drained; VRAM back to 274,448,384 B.
+  - All 13 isolated A1 `scripts/check.sh` phases passed. Fixed a missing
+    exhaustive match in the BF16 plan fixture, then resumed `cpu`,
+    `cpu-product`, `native-protocol` and `portable-release` at the 165 s cap.
 
 - [x] **Published mixed GGUF, X2 CPU and gfx1151.** Unsloth Qwen3.5
   0.8B and 2B UD-IQ2_XXS (95 IQ2_XXS projections, tied Q5_K) and
@@ -93,7 +125,7 @@ coverage. Keep exact source variants separate within each quantization.
     exit. KFD drained and VRAM returned to 274,448,384 B.
   - [Ordinary serving](../serving-and-speculation/TODO.md#serving-and-speculation)
     is a separate short check. Not general quality, longer context or
-    independent upstream parity. Published Q1 inputs remain open.
+    independent upstream parity.
   - A1 cold tied-source refusal passed. All 13 isolated `scripts/check.sh`
     phases passed, resuming `gpu`, `cpu-product` and `native-ui` after
     the 165 s cap.

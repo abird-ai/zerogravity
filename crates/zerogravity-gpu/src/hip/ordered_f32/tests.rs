@@ -29,14 +29,23 @@ fn hip_ordered_f32_rows() -> Result<()> {
         }
     };
     // Descending prefixes, poisoned future, partial groups and gradual underflow.
-    let cap = 4096;
+    let cap = MAX_WIDTH;
     let out = client.empty(cap * 4);
     let mut scores: Vec<f32> = (0..cap)
         .map(|i| -((i * 131 % 4093) as f32) / 41.0)
         .collect();
     scores[..8].copy_from_slice(&[-0., 0., -88., -103., -104., -f32::MAX, -0.25, -0.5]);
-    for valid in [cap, 2043, 257, 9, 8, 1] {
+    // Equal logits exercise reciprocal sums beyond the old limit. Then
+    // cross the local/output staging boundary with nonuniform masked rows.
+    for valid in [cap, cap - 1, 4097, 4096, 2043, 257, 9, 8, 1] {
         scores[valid..].fill(f32::NAN);
+        let uniform;
+        let scores = if valid == cap {
+            uniform = vec![1.0; cap];
+            &uniform
+        } else {
+            &scores
+        };
         let mut expected = source_attention_softmax(AttentionSoftmaxRegion {
             source_identity,
             operation: "attention",
@@ -46,7 +55,7 @@ fn hip_ordered_f32_rows() -> Result<()> {
         })?
         .probabilities;
         expected.resize(cap, 0.);
-        let input = upload(&scores);
+        let input = upload(scores);
         let op = |valid| Operation::Softmax {
             scores: &input,
             probabilities: &out,

@@ -60,7 +60,7 @@ fn validate_profile(backend: GpuBackend, profile: &GpuProfile) -> Result<(), Ser
     if profile.workers != 1
         || !(1..=8).contains(&profile.active)
         || !context_ok
-        || !(1..=GPU_CAPACITY).contains(&profile.output)
+        || !(1..=profile.context).contains(&profile.output)
         || !(256..=65536).contains(&profile.provider_mib)
         || !(256..=65536).contains(&profile.device_mib)
         || profile.provider_mib > profile.device_mib
@@ -68,8 +68,8 @@ fn validate_profile(backend: GpuBackend, profile: &GpuProfile) -> Result<(), Ser
         return Err(ServiceError::new(
             400,
             "invalid_gpu_profile",
-            "GPU serve requires workers=1, context=512 (ROCm: 512..4096 by 256), active=1..8, \
-                 output=1..512, provider/device 256..65536 MiB and provider<=device",
+            "GPU serve requires workers=1, context=512 (ROCm: 512..8192 by 256), active=1..8, \
+                 output=1..context, provider/device 256..65536 MiB and provider<=device",
         ));
     }
     Ok(())
@@ -290,8 +290,12 @@ mod tests {
             max_pending: None,
         };
         assert!(validate_profile(GpuBackend::Cuda, &profile).is_ok());
-        for context in [1280, 2304, 4096] {
-            let wide = GpuProfile { context, ..profile };
+        for context in [1280, 2304, 4096, 4352, 8192] {
+            let wide = GpuProfile {
+                context,
+                output: context,
+                ..profile
+            };
             assert_eq!(
                 validate_profile(GpuBackend::Hip, &wide).is_ok(),
                 cfg!(all(feature = "hip", target_os = "linux")),
@@ -316,7 +320,7 @@ mod tests {
                 ..profile
             },
             GpuProfile {
-                context: 8192,
+                context: 8448,
                 ..profile
             },
             GpuProfile {

@@ -234,7 +234,7 @@ format and shape. Verification checks a reference in that scope.
 
 Linux results: mainly Radeon 8060S (gfx1151), RTX 3060 Laptop, RADV and
 Ryzen 7 5800H. [Vulkan serving][vk] has a 1-in/1-out smoke test,
-not full-model parity. [Ordinary GPU GGUF][serve] supports 512–4,096
+not full-model parity. [Ordinary GPU GGUF][serve] supports 512–8,192
 positions in steps of 256 on Linux gfx1151. Other GPU GGUF routes stay
 at 512.
 

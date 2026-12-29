@@ -217,6 +217,10 @@ pub(crate) fn totals(
         output[h] = total;
     }
 }
+/// Row extent bounds the sum: every masked exponential is in [0, 1].
+pub(crate) const MAX_WIDTH: usize = 8192;
+const MAX_SUM: f64 = MAX_WIDTH as f64;
+
 /// Exact RN-even binary64 reciprocal for the attested softmax sum domain.
 /// Division is implemented with integer quotient/remainder, not a device
 /// approximate divide. The separately stored double is rounded again to f32.
@@ -226,7 +230,7 @@ pub(crate) fn reciprocal(input: &[f64], output: &mut [f64], #[comptime] heads: u
     let h = ABSOLUTE_POS;
     if h < heads {
         let sum = input[h];
-        if sum >= 1.0f64 && sum <= 4096.0f64 {
+        if sum >= 1.0f64 && sum <= MAX_SUM {
             let bits = u64::reinterpret(sum);
             let m = (bits & 0x000fffffffffffffu64) | 0x0010000000000000u64;
             let e = (bits >> 52u64) - 1023u64;
@@ -280,7 +284,7 @@ pub(crate) fn probabilities(
 #[cfg(test)]
 mod tests {
     fn exact_reciprocal(sum: f64) -> f64 {
-        assert!((1.0..=4096.0).contains(&sum));
+        assert!((1.0..=super::MAX_SUM).contains(&sum));
         let m = (sum.to_bits() & 0x000fffffffffffff) | 0x0010000000000000;
         let e = (sum.to_bits() >> 52) - 1023;
         if m == 0x0010000000000000 {
@@ -308,20 +312,21 @@ mod tests {
         assert_eq!(q.to_bits(), 0x3fefffffd0000000);
         assert_eq!((q as f32).to_bits(), 0x3f7ffffe);
         let mut rng = 0x1234abcd9876fedcu64;
+        let exponent = u64::from(super::MAX_WIDTH.ilog2());
         for i in 0..1_000_000u64 {
             rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
-            let sum = f64::from_bits(((1023 + i % 12) << 52) | (rng & 0x000fffffffffffff));
+            let sum = f64::from_bits(((1023 + i % exponent) << 52) | (rng & 0x000fffffffffffff));
             assert_eq!(
                 exact_reciprocal(sum).to_bits(),
                 (1.0 / sum).to_bits(),
                 "S={sum:?}"
             );
         }
-        for e in 0..=12u64 {
+        for e in 0..=exponent {
             let bits = (1023 + e) << 52;
             for offset in [-1i64, 0, 1] {
                 let sum = f64::from_bits(bits.wrapping_add_signed(offset));
-                if (1.0..=4096.0).contains(&sum) {
+                if (1.0..=super::MAX_SUM).contains(&sum) {
                     assert_eq!(exact_reciprocal(sum).to_bits(), (1.0 / sum).to_bits());
                 }
             }

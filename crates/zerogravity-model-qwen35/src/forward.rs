@@ -536,6 +536,64 @@ pub(super) trait ForwardRows<B: MathematicalBackend> {
     fn tail(&self) -> ForwardInputs<B::Index>;
 }
 
+impl super::GdnProjections {
+    fn project<B: MathematicalBackend, R: ForwardRows<B>>(
+        &self,
+        model: &LoadedQwenModel,
+        math: &mut B,
+        rows: &R,
+        i: usize,
+        input: &[B::Value],
+    ) -> Result<[R::Values; 4]> {
+        use QwenMatrixRole::{GdnAlpha, GdnBeta, GdnBetaAlpha, GdnGate, GdnQkv, GdnQkvGate};
+        let split = |math: &mut B, values: R::Values, at: usize| -> Result<_> {
+            let second = math
+                .elements(&values[0])
+                .checked_sub(at)
+                .ok_or_else(|| Error::State("short GDN projection".into()))?;
+            let left = rows.map(|r, _| math.view(&values[r], TensorView::vector(0, at)))?;
+            let right = rows.map(|r, _| math.view(&values[r], TensorView::vector(at, second)))?;
+            Ok((left, right))
+        };
+        // The merged coefficient order is beta, alpha; the recurrence takes alpha, beta.
+        match (self.qkv_gate, self.beta_alpha) {
+            (None, None) => rows.project_many(
+                model,
+                math,
+                [GdnQkv(i), GdnGate(i), GdnAlpha(i), GdnBeta(i)],
+                input,
+            ),
+            (Some(q), Some(b)) => {
+                let [qz, ba] =
+                    rows.project_many(model, math, [GdnQkvGate(i), GdnBetaAlpha(i)], input)?;
+                let (qkv, z) = split(math, qz, q)?;
+                let (beta, alpha) = split(math, ba, b)?;
+                Ok([qkv, z, alpha, beta])
+            }
+            (Some(q), None) => {
+                let [qz, alpha, beta] = rows.project_many(
+                    model,
+                    math,
+                    [GdnQkvGate(i), GdnAlpha(i), GdnBeta(i)],
+                    input,
+                )?;
+                let (qkv, z) = split(math, qz, q)?;
+                Ok([qkv, z, alpha, beta])
+            }
+            (None, Some(b)) => {
+                let [qkv, z, ba] = rows.project_many(
+                    model,
+                    math,
+                    [GdnQkv(i), GdnGate(i), GdnBetaAlpha(i)],
+                    input,
+                )?;
+                let (beta, alpha) = split(math, ba, b)?;
+                Ok([qkv, z, alpha, beta])
+            }
+        }
+    }
+}
+
 impl<B: MathematicalBackend> ForwardRows<B> for ForwardInputs<B::Index> {
     type Values = [B::Value; 1];
     fn map(
@@ -617,13 +675,8 @@ pub(super) fn forward_rows<'a, B: MathematicalBackend>(
         let output = tail.after_update(i, OutputRows::terminal(need_logits));
         let attn = match kind {
             LayerKind::LinearAttention => {
-                use QwenMatrixRole::{GdnAlpha, GdnBeta, GdnGate, GdnQkv};
-                let [qkv, z, alpha, beta] = rows.project_many(
-                    model,
-                    math,
-                    [GdnQkv(i), GdnGate(i), GdnAlpha(i), GdnBeta(i)],
-                    normal.as_ref(),
-                )?;
+                let [qkv, z, alpha, beta] =
+                    layer.gdn.project(model, math, &rows, i, normal.as_ref())?;
                 let gated = rows.gdn(model, math, i, [&qkv, &z, &alpha, &beta])?;
                 rows.project(model, math, QwenMatrixRole::GdnOutput(i), gated.as_ref())?
             }

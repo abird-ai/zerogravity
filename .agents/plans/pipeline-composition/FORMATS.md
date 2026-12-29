@@ -57,6 +57,10 @@ one single/batched source-byte kernel for Q8_0, Q6_K, Q4_K and Q5_K.
 Affine K reuses the projection factors and code planes, not its Q8_K
 activation or correction order. [Published Q2 mixes](../model-execution/TODO.md#execution-foundations)
 use Q5_K (UD-IQ2_XXS) or Q6_K (UD-Q2_K_XL) for the tied embedding/head.
+The [Majipa one-bit mixes](../model-execution/TODO.md#execution-foundations)
+use the same gathers: IQ1_M with Q5_K, Q1_0 with Q6_K. The 2B files
+join QKV/gate and beta/alpha along the output axis. The model splits
+activation views after projection, never the original weights.
 Q4_K gather has a gfx1151 fixture, not a trained embedding check.
 
 The [shared GPU row diagnostic](../../../crates/zerogravity-gpu/src/quantization/batch_qualification.rs)
