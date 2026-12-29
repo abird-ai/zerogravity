@@ -33,7 +33,12 @@ void zg_f32_gdn(const float* prior, const float* query, const float* key,
     const unsigned lane = threadIdx.x % 32;
     const unsigned col = blockIdx.x * 4 + threadIdx.x / 32;
     const unsigned head = col / 128;
-    const unsigned row = (head % ZG_KEY_HEADS) * 128 + lane;
+#if ZG_GROUP_SIZE > 0
+    const unsigned key_head = head / ZG_GROUP_SIZE;
+#else
+    const unsigned key_head = head % ZG_KEY_HEADS;
+#endif
+    const unsigned row = key_head * 128 + lane;
     const unsigned at = col * 128 + lane;
     const float gain = coeff[3 * head];
     float state[4], k[4];
@@ -44,7 +49,10 @@ void zg_f32_gdn(const float* prior, const float* query, const float* key,
         state[i] = ordered_mul(prior[at + i * 32], gain);
         memory = __builtin_fmaf(state[i], k[i], memory);
     }
-    const float residual = ordered_add(value[col], -source_sum32(memory));
+    // The source AVX2 recurrence adds an empty +0 tail on both dots.
+    // In particular a whole wave of negative underflows must reduce to +0.
+    const float prediction = ordered_add(source_sum32(memory), 0.0f);
+    const float residual = ordered_add(value[col], -prediction);
     const float delta = ordered_mul(residual, coeff[3 * head + 1]);
     float result = 0.0f;
     bool invalid = false;
@@ -55,7 +63,7 @@ void zg_f32_gdn(const float* prior, const float* query, const float* key,
         invalid |= !finite_word(s);
         result = __builtin_fmaf(s, query[row + i * 32], result);
     }
-    result = source_sum32(result);
+    result = ordered_add(source_sum32(result), 0.0f);
     if (lane == 0) {
         const float y = ordered_mul(result, coeff[3 * head + 2]);
         output[col] = y;

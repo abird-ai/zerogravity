@@ -10,7 +10,9 @@ use futures_lite::future::block_on;
 fn hip_f32_gdn_columns() -> Result<()> {
     use zerogravity_core::accelerator::GdnCoefficients;
 
-    assert!(!cfg!(debug_assertions), "release only");
+    if cfg!(debug_assertions) {
+        panic!("release only");
+    }
     assert!(matches!(
         std::env::var("ZG_NATIVE_GPU_ISOLATION").as_deref(),
         Ok("unshare-user-network" | "bubblewrap-child-network-namespace")
@@ -33,6 +35,7 @@ fn hip_f32_gdn_columns() -> Result<()> {
     prior[128 + 31] = f32::from_bits(1);
     prior[128 + 127] = -0.0;
     prior[2 * 128] = 2.0;
+    prior[3 * 128..4 * 128].fill(f32::from_bits(1));
     let mut expected = prior.clone();
     let mut result = [0.0; 128];
     zerogravity_model_qwen35::source_gdn_recurrent_step(
@@ -68,6 +71,27 @@ fn hip_f32_gdn_columns() -> Result<()> {
     assert_eq!(&read(&next)[..], f32::as_bytes(&expected));
     assert_eq!(&read(&out)[..], f32::as_bytes(&result));
     assert_eq!(&read(&status)[..], u32::as_bytes(&[0x40]));
+    // All lanes underflow toward -0. ReferenceV1 adds the empty +0 tail.
+    let tiny_query = [-0.25; 128];
+    let mut tiny_result = [0.; 128];
+    zerogravity_model_qwen35::source_gdn_recurrent_step(
+        &mut prior.clone(),
+        &tiny_query,
+        &key,
+        &value,
+        GdnCoefficients {
+            gain: 1.0,
+            beta: 1.0,
+            scale: 0.125,
+        },
+        &mut tiny_result,
+    )?;
+    assert_eq!(tiny_result[3].to_bits(), 0);
+    run(&upload(&tiny_query))?;
+    assert_eq!(
+        f32::from_bytes(&read(&out))[3].to_bits(),
+        tiny_result[3].to_bits()
+    );
     // Only the readout overflows. A later clean row must not erase its bit.
     let mut overflow = query;
     overflow[0] = f32::MAX;
@@ -78,6 +102,41 @@ fn hip_f32_gdn_columns() -> Result<()> {
         u32::as_bytes(&[0x40 | crate::program_kernels::NONFINITE_VALUE])
     );
     assert_eq!(&read(&previous)[..], f32::as_bytes(&prior));
+
+    // Same bindings, different Q/K order. With zero prior and unit values
+    // and coefficients, each updated column is K and the readout is K dot Q.
+    let mut q = [1.0; 2 * 128];
+    let mut k = [1.0; 2 * 128];
+    q[128..].fill(3.0);
+    k[128..].fill(2.0);
+    let q = upload(&q);
+    let k = upload(&k);
+    let v = upload(&[1.0; 6 * 128]);
+    let coeff = upload(&[1.0; 6 * 3]);
+    let previous = upload(&vec![0.0; 6 * 128 * 128]);
+    let next = client.empty(6 * 128 * 128 * 4);
+    let out = client.empty(6 * 128 * 4);
+    let status = client.create_from_slice(u32::as_bytes(&[0x40]));
+    let operands = [&previous, &q, &k, &v, &coeff, &next, &out, &status];
+    for (grouped, order) in [(false, [0, 1, 0, 1, 0, 1]), (true, [0, 0, 0, 1, 1, 1])] {
+        unsafe {
+            if grouped {
+                enqueue_f32_heads(&client, 2, 6, true, operands)?;
+            } else {
+                enqueue_f32(&client, 2, 6, operands)?;
+            }
+        }
+        let state = read(&next);
+        let output = read(&out);
+        for (h, kh) in order.into_iter().enumerate() {
+            let (s, y) = [(1.0, 128.0), (2.0, 768.0)][kh];
+            let base = h * 128;
+            let bank = &f32::from_bytes(&state)[base * 128..(base + 128) * 128];
+            assert!(bank.iter().all(|&x| x == s), "grouped={grouped} head={h}");
+            assert_eq!(&f32::from_bytes(&output)[base..base + 128], &[y; 128]);
+        }
+        assert_eq!(&read(&status)[..], u32::as_bytes(&[0x40]));
+    }
     Ok(())
 }
 
@@ -264,7 +323,7 @@ fn cached_gdn_matches_tiled_recurrence() {
                 assert_eq!(read(h.clone()), [0x40]);
             }
         }
-        for variant in 0..5 {
+        for (variant, time) in times.iter_mut().enumerate() {
             let mut samples = Vec::new();
             for _ in 0..9 {
                 let event = client.profile_start().unwrap();
@@ -277,7 +336,7 @@ fn cached_gdn_matches_tiled_recurrence() {
                     .push(block_on(timing.resolve()).unwrap().duration().as_secs_f64() * 1e6 / 8.0);
             }
             samples.sort_by(f64::total_cmp);
-            times[variant] = samples[4];
+            *time = samples[4];
         }
         println!(
             "GDN_CACHED_EXACT rows={rows} state_words={} output_words={} us [baseline,lds32,reg32,reg16,reg64]={times:?}",

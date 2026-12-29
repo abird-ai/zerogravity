@@ -14,9 +14,10 @@ Serialize builds, transfers and model runs. Continue across signed checkpoints.
 [Prior measurements](../../docs/CURRENT_BASELINE.md#four-model-comparison-scope)
 
 Each cell tracks **implementation / correctness / public serving / performance**.
-`run` = real execution (may be private), `part` = components or derived
-controls only; `scope` = bounded real-source checks, `diag` = diagnostic
-only; `yes` = specific public file/backend, `4K`/`8K` = gfx1151 at 4,096/8,192 positions;
+`run` = real execution (may be private), `hybrid` = full session with ROCm
+matrices and recurrence, mixed host/device state, `part` = components only;
+`scope` = bounded real-source checks, `diag` = diagnostic only;
+`yes` = specific public file/backend, `4K`/`8K` = gfx1151 at 4,096/8,192 positions;
 `gap` = prior comparison with losses or incomplete coverage. `–` means
 missing or not established, never exempt. No cell has full competitive
 coverage. Keep exact source variants separate within each quantization.
@@ -30,10 +31,11 @@ coverage. Keep exact source variants separate within each quantization.
 | Qwen3.8 27B | CPU | run/scope/–/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen3.8 27B | ROCm | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen4 35B-A3B | CPU | run/scope/–/– | run/scope/–/gap | run/scope/–/gap | run/scope/–/– | run/scope/–/– |
-| Qwen4 35B-A3B | ROCm | –/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– |
+| Qwen4 35B-A3B | ROCm | hybrid/scope/–/– | hybrid/scope/–/– | hybrid/scope/–/– | hybrid/scope/–/– | hybrid/scope/–/– |
 
-- 35/40 have real execution; 27/40 have some public delivery. The
-  remaining five Qwen4 ROCm cells need execution, not just format support.
+- 40/40 have real execution, including [five hybrid Qwen4 cells](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-resident-recurrence);
+  27/40 have some public delivery. This does **not** close implementation
+  or qualify benchmarking. Keep device state, contexts and serving open.
 - [27B GGUF](#execution-foundations): CPU `run` and CPU/ROCm `serve` on
   Unsloth UD-IQ1_M and UD-IQ2_XXS. Short text agreed with llama.cpp;
   independent whole-model logits and state remain open. Linux CPU and ROCm
@@ -81,9 +83,14 @@ coverage. Keep exact source variants separate within each quantization.
   [two low-bit snapshots](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-low-bit-snapshots).
 - [x] [Qwen4 CPU MoE](#execution-foundations): original SafeTensors roles,
   sharded PLE, fused indexer, selected planes and all four split GGUFs.
-- [ ] Qwen4 on ROCm: dense, shared and routed projections, authenticated
-  gathers, device execution and state. Qualify independent whole sessions
-  across the sparse cutoff and public delivery.
+- [x] [Qwen4 HIP matrices](#execution-foundations): dense, shared, routed
+  and readout through complete private sessions on all five sources.
+- [x] [Qwen4 HIP recurrence](#execution-foundations): transactional GDN
+  banks and ordered grouped/tiled heads across the five private sources.
+- [~] Qwen4 device execution and state. Next: authenticated token/PLE
+  gathers and residual operators, then routing, convolution, attention,
+  KV and sparse selection. Qualify independent whole sessions across the
+  sparse cutoff and public delivery.
 - [ ] Close remaining source, context, concurrency and eligibility gaps
   across **all 40**. Batch tests on representative real consumers. Preserve
   independent roots, arithmetic, admission and physical completion. No
@@ -95,6 +102,27 @@ coverage. Keep exact source variants separate within each quantization.
 
 ## Execution foundations
 
+- [x] **Qwen4 resident recurrence, X2 gfx1151.** [Real-source checks](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-resident-recurrence)
+  passed for all five sources at 4 GiB host. 180 MiB of device matrices
+  per session. Two live sessions, partial admission refusal, cancellation
+  after enqueue and two-row rollback passed. All committed domains and
+  248,320 logits matched CPU at 5+1. Interrupted matrix and GDN launches
+  fenced publication and retained the provider and host charges.
+  - The shared GDN signed-zero fix also passed 27B UD-Q4_K_M windowed
+    replay (3+24, split 17+7). All 112 domains and 248,320 logits agreed;
+    restore, stale refusal and release passed, 89.99 s, VRAM/KFD restored.
+  - A1 Qwen4 tests and strict model and HIP Clippy passed. All 13 private
+    `scripts/check.sh` phases passed, resuming `gpu`, `cpu`, `sdk`,
+    `serving`, `native-protocol` and `native-ui` after bounded stops.
+- [x] **Qwen4 hybrid ROCm, X2 gfx1151.** [Windowed HIP projections](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-windowed-hip-projections)
+  at 4 GiB host, 512 MiB provider. All five families matched CPU logits
+  and committed state at 5+1, including cancelled feedback and retry.
+  Real post-launch interruption fenced both publication and further use.
+  All 24 packed encodings passed at 1 and 16 inputs, including corrected
+  Q6_K integer rounding. No device-state or public-route credit from
+  these projection-only checks. A1 model tests, strict Clippy and all 13
+  isolated gate phases passed, resuming `cpu`, `sdk`, `serving`,
+  `native-protocol` and `native-ui` after bounded stops.
 - [x] **Qwen4 CPU, X2.** [All five weight families](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#original-and-split-cpu-execution)
   ran private raw SDK generation under 4 GiB. Session pressure, cancelled
   commit, retry, split vs whole prefill, feedback and shutdown passed.

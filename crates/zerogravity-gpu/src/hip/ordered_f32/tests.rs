@@ -6,7 +6,9 @@ use zerogravity_model_qwen35::{source_attention_softmax, source_gdn_coefficients
 #[test]
 #[ignore = "physical ReferenceV1 FP32 row differential on X2"]
 fn hip_ordered_f32_rows() -> Result<()> {
-    assert!(!cfg!(debug_assertions), "release only");
+    if cfg!(debug_assertions) {
+        panic!("release only");
+    }
     assert!(matches!(
         std::env::var("ZG_NATIVE_GPU_ISOLATION").as_deref(),
         Ok("unshare-user-network" | "bubblewrap-child-network-namespace")

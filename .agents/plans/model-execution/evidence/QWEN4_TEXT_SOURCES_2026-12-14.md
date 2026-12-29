@@ -204,6 +204,96 @@ remain separate. Check the complete text inventory; no MTP or vision execution.
   respectively, not throughput measurements. No sparse-boundary, ROCm or
   public serving credit from these CPU runs.
 
+### X2 windowed HIP projections
+
+30 Dec · Projection-only control, before [resident recurrence](#x2-resident-recurrence).
+The [projected session](../../../../crates/zerogravity-model-qwen35/src/qwen4/forward.rs)
+uses the same source issuer, logical state authority and fixed reductions as
+`TextSource::session`, **not** the SDK’s logical GGML batches. No CPU retry
+after a device refusal.
+
+- [HIP projector](../../../../crates/zerogravity-gpu/src/resident_program/window_projection.rs):
+  verified dense rows, shared projections, selected expert planes and final
+  readout. Inputs and outputs are token-major. Packed dots use their original
+  activation partners; F32 uses the existing source tree. BF16 and F16
+  widen stored weights and use ordered FP32 products and sums. No post-dot
+  scale or unaligned Q4_0 support in this path.
+- Host owned embedding and sharded PLE gathers, the squeezed GGUF shared
+  gate, nonlinearities, routing and ranked reduction, history, GDN, KV and
+  sparse selection. The short prompt fills one compressed indexer group
+  and a partial group but does not cross the sparse cutoff. **Hybrid**,
+  not full device residency, public serving or independent quality parity.
+- [Release controls](../../../../crates/zerogravity-gpu/src/resident_inference/portable_qualification/window_projection.rs):
+  `zerogravity-gpu --lib --features qwen-source-qualification,hardware-abort-probe`,
+  `physical_hip_projected_session` and `physical_hip_projected_unknown` in
+  separate private processes with the CPU snapshot variables above. X2
+  `0000:c6:00.0`, gfx1151 Wave32, 4 GiB host including a 512 MiB backend
+  allowance, 512 MiB provider, 2 GiB device policy. Scan chunks 512 KiB,
+  capacity 512, four Rayon threads. Admission limits, not RSS measurements.
+- All five sources refused a 4 KiB model envelope without advancing or
+  fencing. After retry with the full provider, `The capital of France is`
+  picked 11751, then 13 on feedback. At both frontiers (5/6) all 248,320
+  finite logits and committed lookup, convolution, recurrent, K/V, compressed
+  keys and partial sums matched CPU bitwise. The feedback commit cancelled
+  after readout and retried exactly. No live device tiles after readback;
+  host and provider reservations restored after shutdown.
+- UD-IQ1_M, UD-IQ2_XXS, UD-Q4_K_XL, UD-Q8_K_XL and original checks took
+  36.05/34.92/59.20/88.43/81.35 s respectively, including CPU controls.
+  The first IQ1 cleanup check stopped on deferred release; a preliminary
+  IQ2 wrapper failed after its test. Both were checked for release separately
+  and superseded by full runs. Every final case, including the fault below,
+  returned to 274,448,384 VRAM bytes and empty KFD after process retirement.
+- IQ1_M fault: interrupted a sibling after real launch with an already
+  checked prefill awaiting publication. Both roots stayed unchanged, retry
+  refused, PCI fenced. The 512 MiB provider stayed charged, including
+  2,951,300 live device bytes. Host rose from 1,331,703,939 to 1,342,411,411
+  bytes. No in-process recovery or credit for uncertain writes.
+- [Packed control](../../../../crates/zerogravity-gpu/src/hip/packed_rows/tests.rs):
+  all 24 encodings passed CPU comparisons at 1 and 16 inputs. Q6_K now
+  rounds the corrected integer lane to FP32 before wide FMA emulation;
+  the first crafted lane is −30,439,741. Reduction order and wide policy
+  unchanged. These comparisons do not prove universal FMA equivalence.
+
+### X2 resident recurrence
+
+- Same source/host/device policy and release controls as the projection-only
+  run. [Session-local banks](../../../../crates/zerogravity-gpu/src/resident_program/window_projection/recurrent.rs)
+  hold three disjoint FP32 planes per GDN layer: one committed, two alternating
+  private destinations. Only selectors and host state change at publication.
+  Recheck local poison and cancellation under the global physical fence.
+  The model admission retains the backend allowance through actual cleanup
+  or quarantine. No host shadow of the matrices; one admitted matrix per
+  projected session for diagnostic comparison.
+- [Wave32 differential](../../../../crates/zerogravity-gpu/src/hip/gdn/tests.rs)
+  passed grouped and tiled Q/K mapping (2 keys, 6 values), sticky overflow
+  and the existing FMA check. With every lane underflowing to −0, HIP
+  initially returned −0 instead of the X2 AVX2 reference’s +0. Both dots
+  now add the same empty +0 tail. The signed-zero regression passed.
+- Original BF16 (grouped) and UD-IQ1_M, UD-IQ2_XXS, UD-Q4_K_XL and
+  UD-Q8_K_XL (tiled) passed the same 5+1 check. At frontiers 5 and 6
+  all committed domains and 248,320 finite logits matched CPU bitwise;
+  next IDs 11751 and 13. Completed in 86.83/36.29/38.32/67.24/91.73 s
+  respectively including CPU, admission and rollback controls. Not benchmarks.
+- 30 × 3 × 32 × 128² FP32 words = 180 MiB/session. Two live sessions
+  fit; the third refused and released partial allocations. One byte short
+  failed during bank construction; 4 KiB extra admitted banks but not
+  the first tile. No fence, root advancement or charge leak on pressure.
+  Post-launch cancellation drained a real recurrent write, then a cancelled
+  two-token draft left the committed planes unchanged. Feedback cancellation
+  after readout and retry also passed. Normal shutdown restored both ledgers.
+- IQ1_M in separate `physical_hip_recurrent_unknown` and
+  `physical_hip_projected_unknown` processes: interrupt a sibling’s actual
+  state write or matrix launch after the first session finishes readout.
+  Neither root advanced; retry and clean shutdown refused. Live device bytes
+  377,536,900 / 380,438,660 respectively. After dropping sessions and the
+  provider, PCI stayed fenced with 536,870,912 bytes reserved. Host still
+  held 809,503,339 / 820,012,651 bytes against a 272,434,267 source baseline,
+  including backend and staging. All runs returned to 274,448,384 VRAM bytes
+  and empty KFD after retirement.
+- Convolution, gathers, stream mixing, routing, attention, KV and sparse
+  selection still use the host. No longer-context, concurrent generation,
+  independent reference or public Qwen4 serving claim.
+
 ### X2 Q8 text composition
 
 - 912 tensors: 335 F32, one F16, 341 BF16 and 235 Q8_0. The PLE table

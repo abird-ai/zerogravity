@@ -832,6 +832,46 @@ impl EmbeddingRegion<'_> {
     }
 }
 
+/// Recurrent FP32 planes. Tiled keys repeat the entire Q/K set; grouped
+/// keys each serve a contiguous group of value heads. No expanded Q/K copy.
+#[derive(Clone, Copy, Debug)]
+pub struct GdnBankGeometry {
+    pub width: usize,
+    pub key_heads: usize,
+    pub heads: usize,
+    pub grouped: bool,
+}
+
+/// A private step under the sole session authority. The caller alternates
+/// the two inactive destinations and never writes the committed plane.
+pub struct GdnBankStep<'a> {
+    pub base: crate::session_root::RootBinding,
+    pub prior: usize,
+    pub next: usize,
+    pub q: &'a [f32],
+    pub k: &'a [f32],
+    pub v: &'a [f32],
+    pub coefficients: &'a [GdnCoefficients],
+}
+
+/// Session-local storage: initial zeros in slot 0, private planes 1 and 2.
+/// Only checked physical completion can make a proposal readable. Logical
+/// publication changes the session's slot selector, never this allocation.
+pub trait GdnBank: Send + Sync {
+    fn step(
+        &mut self,
+        step: GdnBankStep<'_>,
+        output: &mut [f32],
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<()>;
+    fn readback(
+        &self,
+        base: crate::session_root::RootBinding,
+        slot: usize,
+        output: &mut [f32],
+    ) -> Result<()>;
+}
+
 /// One layer's independent heads. State is column-major within each head;
 /// providers only read previous private state and return a complete proposal.
 /// `operation` identifies the source layer, not a resident parameter tensor.

@@ -1,12 +1,13 @@
-//! One physical reservation before allocating a session's private banks.
+//! One host reservation before allocating a session's private state.
 //! Standalone components pay only for their own state. Parameters, working
 //! rows, ranking scratch and authenticated transfers remain separate.
-use super::{Error, LayerType, Result, TextSource};
+use super::{Error, LayerType, Result, TextConfig, TextSource};
 use std::sync::Arc;
 use zerogravity_artifacts::source_weights::WindowWorkspace;
 
 pub(super) enum Scope {
     Session(usize),
+    Projected(usize),
     Indexer(usize),
     Residuals,
 }
@@ -23,6 +24,15 @@ pub(super) fn extent(n: u128) -> Result<usize> {
     usize::try_from(n).map_err(|_| Error::Limit("Qwen4 text session size".into()))
 }
 
+// Per layer, in f32 words: convolution history and recurrent matrix.
+pub(super) fn gdn_layout(c: &TextConfig) -> (u128, u128) {
+    let (channels, inner) = c.linear_widths();
+    (
+        (u128::from(c.linear_conv_kernel_dim) - 1) * u128::from(channels),
+        u128::from(c.linear_key_head_dim) * u128::from(inner),
+    )
+}
+
 impl TextSource {
     /// Probe one session's state on the source host without allocating banks
     /// or creating a root. Opening a session still needs its own live admission.
@@ -35,7 +45,7 @@ impl StateReservation {
     pub fn admit(model: &TextSource, scope: Scope) -> Result<Arc<Self>> {
         let c = model.config();
         let (capacity, attention, indexers, recurrent) = match scope {
-            Scope::Session(n) => {
+            Scope::Session(n) | Scope::Projected(n) => {
                 if c.linear_conv_kernel_dim != 4 {
                     return Err(Error::Unsupported(
                         "Qwen4 GDN requires four convolution taps".into(),
@@ -68,11 +78,15 @@ impl StateReservation {
         let groups = capacity as u128 / u128::from(c.indexer_compress_ratio);
         let key = indexers as u128 * u128::from(c.indexer_head_dim);
 
-        // One committed and one candidate bank. QSA appends pooled keys
-        // once; only the incomplete group needs two independent sums.
-        let (channels, inner) = c.linear_widths();
-        let gdn = (u128::from(c.linear_conv_kernel_dim) - 1) * u128::from(channels)
-            + u128::from(c.linear_key_head_dim) * u128::from(inner);
+        // Host state has committed and draft copies. QSA appends pooled
+        // keys once; only the incomplete group needs two independent sums.
+        // Projected recurrence lives entirely in separately leased device slots.
+        let (history, matrix) = gdn_layout(c);
+        let gdn = if matches!(scope, Scope::Projected(_)) {
+            history
+        } else {
+            history + matrix
+        };
         let ple = if matches!(scope, Scope::Indexer(_)) {
             0
         } else {

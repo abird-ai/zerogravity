@@ -5,7 +5,7 @@ mod gdn;
 
 use super::{
     Binding, Error, IndexAttempt, Indexer, LayerType, LookupHistory, ResidualStack, Result,
-    TextConfig, TextSource, check_cancelled,
+    TextConfig, TextSource, WindowProjector, check_cancelled,
     residual::PromptTiles,
     rows::{Projection, Rows},
     state::{self, Scope, StateReservation, extent},
@@ -15,6 +15,7 @@ use attention::Attention;
 use gdn::Gdn;
 use std::sync::{Arc, atomic::AtomicBool};
 use zerogravity_artifacts::source_weights::WindowWorkspace;
+use zerogravity_core::resource_arbiter::ResourceArbiter;
 use zerogravity_cpu::ops::GgmlBatch;
 
 pub struct TextSession<'m> {
@@ -24,18 +25,18 @@ pub struct TextSession<'m> {
     #[cfg(test)]
     pub(super) tile_limit: usize,
     residuals: ResidualStack<'m>,
-    layers: Vec<Layer>,
+    layers: Vec<Layer<'m>>,
     _workspace: WindowWorkspace,
     state: Arc<StateReservation>,
 }
 
-enum Layer {
-    Linear(Gdn),
+enum Layer<'m> {
+    Linear(Gdn<'m>),
     Full(Attention, Box<Indexer>),
 }
 
-enum Pending<'a> {
-    Linear(&'a mut Gdn),
+enum Pending<'a, 'm> {
+    Linear(gdn::GdnAttempt<'a, 'm>),
     Full(&'a mut Attention, IndexAttempt<'a>),
 }
 
@@ -46,8 +47,9 @@ pub struct TextAttempt<'a, 'm> {
     root: RootAttempt,
     residuals: &'a mut ResidualStack<'m>,
     history: LookupHistory,
-    layers: Vec<Pending<'a>>,
+    layers: Vec<Pending<'a, 'm>>,
     logits: Option<Vec<f32>>,
+    projector: Option<&'m dyn WindowProjector>,
     cancelled: &'a AtomicBool,
 }
 
@@ -114,6 +116,20 @@ impl TextSource {
         Binding::Borrowed(self).bind_session(capacity, false, cancelled)
     }
 
+    /// Reference math with borrowed projections and device-resident GDN matrices.
+    /// The squeezed rank-one GGUF shared gate remains a CPU vector dot.
+    pub fn projected_session<'m>(
+        &'m self,
+        capacity: usize,
+        projector: &'m dyn WindowProjector,
+        cancelled: &AtomicBool,
+    ) -> Result<TextSession<'m>> {
+        if !projector.source().same_issuer(self.source()) {
+            return Err(Error::State("Qwen4 projector source mismatch".into()));
+        }
+        Binding::Projected(self, projector).bind_session(capacity, false, cancelled)
+    }
+
     /// GGUF only: logical GGML reductions for single-output generation.
     /// Each call supplies complete microbatches: expert counts are not
     /// known until routing the entire microbatch at each layer.
@@ -132,18 +148,26 @@ impl<'m> Binding<'m> {
         check_cancelled(cancelled)?;
         let model = self.model();
         let source = model.source();
+        let projector = self.projector();
+        if ggml && projector.is_some() {
+            return Err(Error::Unsupported(
+                "Qwen4 projected sessions require reference math".into(),
+            ));
+        }
         if ggml && source.gguf_architecture().is_none() {
             return Err(Error::Unsupported(
                 "Qwen4 GGML sessions require a GGUF source".into(),
             ));
         }
         let c = model.config();
-        let state = StateReservation::admit(model, Scope::Session(capacity))?;
-        let rows = Rows {
-            source,
-            cancelled,
-            batch: GgmlBatch::Reference,
+        let authority = SessionAuthority::new(source.source_identity())?;
+        let scope = if projector.is_some() {
+            Scope::Projected(capacity)
+        } else {
+            Scope::Session(capacity)
         };
+        let state = StateReservation::admit(model, scope)?;
+        let rows = self.rows(GgmlBatch::Reference, cancelled);
         let count = c.layer_types.len();
         let workspace = source.reserve_operator_buffers(
             extent(4 * u128::from(c.vocab_size))?,
@@ -156,7 +180,14 @@ impl<'m> Binding<'m> {
         for (i, kind) in c.layer_types.iter().enumerate() {
             check_cancelled(cancelled)?;
             layers.push(match kind {
-                LayerType::LinearAttention => Layer::Linear(Gdn::bind(&rows, c, i, &state)?),
+                LayerType::LinearAttention => Layer::Linear(Gdn::bind(
+                    &rows,
+                    c,
+                    i,
+                    &state,
+                    projector,
+                    authority.binding(),
+                )?),
                 LayerType::FullAttention => Layer::Full(
                     Attention::bind(
                         &rows,
@@ -165,14 +196,14 @@ impl<'m> Binding<'m> {
                         &state,
                         ggml || source.gguf_architecture().is_none(),
                     )?,
-                    Box::new(model.bind_indexer(i, Arc::clone(&state), cancelled)?),
+                    Box::new(self.bind_indexer(i, Arc::clone(&state), cancelled)?),
                 ),
             });
         }
         check_cancelled(cancelled)?;
         Ok(TextSession {
             binding: self.clone(),
-            authority: SessionAuthority::new(source.source_identity())?,
+            authority,
             ggml,
             #[cfg(test)]
             tile_limit: usize::MAX,
@@ -193,6 +224,40 @@ impl<'m> TextSession<'m> {
 
     pub fn binding(&self) -> RootBinding {
         self.authority.binding()
+    }
+
+    /// Bitwise comparison of the committed payload, excluding session IDs,
+    /// capacity, drafts and unpublished KV or compressed-key suffixes.
+    #[cfg(feature = "diagnostic-cpu-checkpoint")]
+    pub fn same_committed_state(&self, other: &TextSession<'_>) -> Result<bool> {
+        let end = self.binding().frontier();
+        let source = self.binding.model().source();
+        if !source.same_issuer(other.binding.model().source())
+            || end != other.binding().frontier()
+            || !self.residuals.same_state(&other.residuals)
+            || self.layers.len() != other.layers.len()
+        {
+            return Ok(false);
+        }
+        let mut left = gdn::Readback::new(self)?;
+        let mut right = gdn::Readback::new(other)?;
+        for (a, b) in self.layers.iter().zip(&other.layers) {
+            let same = match (a, b) {
+                (Layer::Linear(a), Layer::Linear(b)) => {
+                    let (ah, am) = left.committed(a)?;
+                    let (bh, bm) = right.committed(b)?;
+                    super::same_words(ah, bh) && super::same_words(am, bm)
+                }
+                (Layer::Full(a, i), Layer::Full(b, j)) => {
+                    a.same_prefix(b, end as usize) && i.same_state(j)
+                }
+                _ => false,
+            };
+            if !same {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Project the last token only, after the entire proposed prefix.
@@ -243,10 +308,7 @@ impl<'m> TextSession<'m> {
         for layer in &mut self.layers {
             check_cancelled(cancelled)?;
             layers.push(match layer {
-                Layer::Linear(gdn) => {
-                    gdn.begin();
-                    Pending::Linear(gdn)
-                }
+                Layer::Linear(gdn) => Pending::Linear(gdn.begin(root.base())),
                 Layer::Full(attention, index) => {
                     if index.position() as u64 != base {
                         return Err(Error::State("Qwen4 indexer frontier".into()));
@@ -280,15 +342,12 @@ impl<'m> TextSession<'m> {
             }
         };
         drop(scratch);
-        let rows = Rows {
-            source: model.source(),
-            cancelled,
-            batch: if self.ggml {
-                GgmlBatch::Vector
-            } else {
-                GgmlBatch::Reference
-            },
+        let batch = if self.ggml {
+            GgmlBatch::Vector
+        } else {
+            GgmlBatch::Reference
         };
+        let rows = self.binding.rows(batch, cancelled);
         let logits = hidden
             .map(|hidden| rows.project(&model.output, hidden))
             .transpose()?;
@@ -301,6 +360,7 @@ impl<'m> TextSession<'m> {
             history,
             layers,
             logits,
+            projector: self.binding.projector(),
             cancelled,
         })
     }
@@ -311,28 +371,47 @@ impl TextAttempt<'_, '_> {
         self.logits.as_deref()
     }
 
-    pub fn commit(self) -> Result<RootBinding> {
+    pub fn commit(mut self) -> Result<RootBinding> {
         let end = self.root.frontier();
         if self.history.position() != end {
             return Err(Error::State("Qwen4 incomplete residual stack".into()));
         }
         for layer in &self.layers {
-            if let Pending::Full(attention, index) = layer
-                && (index.validate()? as u64 != end || !attention.complete(end as usize))
-            {
+            let complete = match layer {
+                Pending::Linear(gdn) => gdn.complete(&self.root),
+                Pending::Full(attention, index) => {
+                    index.validate()? as u64 == end && attention.complete(end as usize)
+                }
+            };
+            if !complete {
                 return Err(Error::State("Qwen4 incomplete attention history".into()));
             }
         }
+        let key = self
+            .projector
+            .map(WindowProjector::physical_key)
+            .transpose()?;
         check_cancelled(self.cancelled)?;
         let transition = self.authority.prepare_publish(self.root)?;
-        // No more checks, allocation, cancellation points or failure paths.
-        self.residuals.publish(self.history);
-        for layer in self.layers {
-            match layer {
-                Pending::Linear(gdn) => gdn.publish(),
-                Pending::Full(_, index) => index.publish(),
+        // Only selectors, history swaps and publication after the final check.
+        // Drain borrowed entries; banks and allocations survive the unlock.
+        let publish = || {
+            if let Some(projector) = self.projector {
+                projector.check_publication()?;
             }
+            check_cancelled(self.cancelled)?;
+            self.residuals.publish(self.history);
+            for layer in self.layers.drain(..) {
+                match layer {
+                    Pending::Linear(gdn) => gdn.publish(),
+                    Pending::Full(_, index) => index.publish(),
+                }
+            }
+            Ok(transition.commit())
+        };
+        match key {
+            Some(key) => ResourceArbiter::process_shared().with_unfenced(&key, publish),
+            None => publish(),
         }
-        Ok(transition.commit())
     }
 }

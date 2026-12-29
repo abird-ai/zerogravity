@@ -1416,20 +1416,24 @@ Work on `pvl-a1` main only. Follow [Start here](#1-start-here) and the
 [live execution checklist](../plans/model-execution/TODO.md#execution-foundations).
 
 **Stage 3 pickup — 30 Dec.** The [matrix](../plans/model-execution/TODO.md#qwen-execution-matrix)
-counts 35/40 executing, 27/40 with some public delivery. The five missing
-implementations are Qwen4 ROCm. Keep the [27B snapshots](../plans/memory-and-streaming/TODO.md#memory-and-streaming)
+counts 40/40 executing, including five [hybrid Qwen4 ROCm sessions](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-resident-recurrence),
+27/40 with some public delivery. This is execution coverage only.
+Keep the [27B snapshots](../plans/memory-and-streaming/TODO.md#memory-and-streaming)
 for [offline cached serving](../../docs/OPENAI.md#cached-27b-q4-and-q8-on-linux-cpu-and-rocm)
 and the verified-window controls. No push authorization.
 
-1. **Next: Qwen4 ROCm.** Reuse [all five X2 CPU sources](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#original-and-split-cpu-execution)
+1. **Next: Qwen4 HIP token/PLE gathers and stream operators.** Reuse
+   [all five X2 CPU sources](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#original-and-split-cpu-execution)
    under `models-qwen4-{original,q4,q8,low}` (128/40/64/64 GiB).
    No new pull, quota change or managed cleanup.
-2. Start with authenticated dense, shared and routed projections through
-   full transactional sessions. Preserve the 4 GiB host ledger, physical
-   admission, checked completion, cancellation and quarantine. Distinguish
-   host-backed hybrid execution from device-resident state and public routes.
-3. Continue whole-model device execution, BF16 delivery and wider contexts
-   across the matrix. No benchmarking yet.
+2. Keep the [projected session comparison](../../crates/zerogravity-gpu/src/resident_inference/portable_qualification/window_projection.rs).
+   All five passed 5+1 with HIP matrices and 180 MiB of resident GDN state
+   per session. Keep grouped vs tiled heads, private alternating drafts,
+   the publication fence, 4 GiB host ledger, cancellation, quarantine and
+   bitwise state checks. No CPU retry after a device refusal.
+3. Continue routing, convolution, attention, KV and sparse selection on
+   device. Independent whole-session checks, BF16 delivery, wider contexts
+   and concurrent serving remain open. No public Qwen4 route or benchmarking yet.
 
 **Other live work.**
 Reuse verified data-only bundles in X2’s managed cache: `qwen3.8-27b-gguf-unsloth-hf-bundle-4af51b35`

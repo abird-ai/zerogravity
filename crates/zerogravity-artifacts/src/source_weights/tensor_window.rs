@@ -1735,3 +1735,34 @@ impl Seek for VerifiedReader<'_> {
 }
 
 mod conv_parameter;
+
+/// Synchronous source-arithmetic operators over authenticated operands.
+/// Caller admits the token-major input and output; the backend pays for
+/// staging and scratch and drains every submitted operation before return.
+/// No fallback or state publication. A successful readback remains private
+/// until the caller commits the complete transition on the unfenced device.
+pub trait WindowProjector: Send + Sync {
+    fn gdn_bank(
+        &self,
+        base: zerogravity_core::session_root::RootBinding,
+        geometry: zerogravity_core::accelerator::GdnBankGeometry,
+        cancelled: &AtomicBool,
+    ) -> Result<Box<dyn zerogravity_core::accelerator::GdnBank + '_>>;
+    fn source(&self) -> &VerifiedTensorSource;
+    fn physical_key(&self) -> Result<zerogravity_core::resource_arbiter::PhysicalDeviceKey>;
+    /// Recheck local atomics under the physical fence. No arbiter calls,
+    /// waits or resource drops while publication holds that lock.
+    fn check_publication(&self) -> Result<()>;
+    fn project_gguf(
+        &self,
+        weight: &VerifiedProjection,
+        inputs: &[f32],
+        cancelled: &AtomicBool,
+    ) -> Result<Vec<f32>>;
+    fn project_original(
+        &self,
+        weight: &VerifiedMatrix,
+        inputs: &[f32],
+        cancelled: &AtomicBool,
+    ) -> Result<Vec<f32>>;
+}

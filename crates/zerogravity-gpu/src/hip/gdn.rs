@@ -224,6 +224,8 @@ const F32_SOURCE: &str = concat!(
 /// ReferenceV1: contiguous keys per column, FP32 state and output.
 struct F32Gdn {
     key_heads: usize,
+    // Contiguous value heads per Q/K head; zero selects tiled indexing.
+    group_size: usize,
 }
 
 impl KernelMetadata for F32Gdn {
@@ -231,6 +233,7 @@ impl KernelMetadata for F32Gdn {
         KernelId::new::<Self>().cube_dim(Dim3::new_1d(128)).info((
             const { source_hash(F32_SOURCE) },
             self.key_heads,
+            self.group_size,
             crate::program_kernels::NONFINITE_VALUE,
         ))
     }
@@ -254,8 +257,9 @@ impl CubeKernel for F32Gdn {
     fn source(&self) -> Option<PrecompiledSource> {
         Some(PrecompiledSource {
             source: format!(
-                "#define ZG_KEY_HEADS {}u\n#define ZG_NONFINITE_VALUE {}u\n{F32_SOURCE}",
+                "#define ZG_KEY_HEADS {}u\n#define ZG_GROUP_SIZE {}u\n#define ZG_NONFINITE_VALUE {}u\n{F32_SOURCE}",
                 self.key_heads,
+                self.group_size,
                 crate::program_kernels::NONFINITE_VALUE
             ),
             entrypoint_name: "zg_f32_gdn".into(),
@@ -271,6 +275,21 @@ pub(crate) unsafe fn enqueue_f32(
     client: &Client,
     key_heads: usize,
     heads: usize,
+    operands: [&Handle; 8],
+) -> Result<()> {
+    unsafe { enqueue_f32_heads(client, key_heads, heads, false, operands) }
+}
+
+/// Grouped Q/K heads serve contiguous value heads; otherwise tile Q/K modulo
+/// `key_heads`. State, values, coefficients and output stay in value-head order.
+///
+/// # Safety
+/// Same device and original-flight contract as `enqueue_f32`.
+pub(crate) unsafe fn enqueue_f32_heads(
+    client: &Client,
+    key_heads: usize,
+    heads: usize,
+    grouped: bool,
     [prior, query, key, value, coeff, next, output, status]: [&Handle; 8],
 ) -> Result<()> {
     if !(1..=64).contains(&heads) || key_heads == 0 || !heads.is_multiple_of(key_heads) {
@@ -297,7 +316,10 @@ pub(crate) unsafe fn enqueue_f32(
         args = args.with_buffer_io(h.clone().binding(), access);
     }
     client.launch(
-        Box::new(F32Gdn { key_heads }),
+        Box::new(F32Gdn {
+            key_heads,
+            group_size: if grouped { heads / key_heads } else { 0 },
+        }),
         CubeCount::Static(grid as u32, 1, 1),
         args,
     );

@@ -585,17 +585,23 @@ impl ResidentService {
         zerogravity_core::resource_arbiter::ResourceArbiter::process_shared().with_unfenced(
             &self.physical_key(),
             || {
-                self.admission.ensure_open()?;
-                if self.poisoned.load(Ordering::Acquire)
-                    || self.budget.fence_flag().load(Ordering::Acquire)
-                {
-                    return Err(Error::State(
-                        "resident service fenced before publication".into(),
-                    ));
-                }
+                self.check_publication()?;
                 publish()
             },
         )
+    }
+
+    /// Atomic checks only, under the physical publication fence. Local
+    /// poisoning can precede acquisition of the global fence by a sibling.
+    pub(crate) fn check_publication(&self) -> Result<()> {
+        self.admission.ensure_open()?;
+        if self.poisoned.load(Ordering::Acquire) || self.budget.fence_flag().load(Ordering::Acquire)
+        {
+            return Err(Error::State(
+                "resident service fenced before publication".into(),
+            ));
+        }
+        Ok(())
     }
 
     // Keep exactly one service Arc permanently after uncertainty. The existing

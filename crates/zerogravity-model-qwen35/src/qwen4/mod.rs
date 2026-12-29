@@ -37,6 +37,8 @@ pub use lookup::{Lookup, LookupHistory};
 #[cfg(feature = "cpu")]
 pub use residual::{ResidualAttempt, ResidualStack};
 use sha2::{Digest, Sha256};
+#[cfg(feature = "cpu")]
+use zerogravity_artifacts::source_weights::WindowProjector;
 use zerogravity_artifacts::{
     artifact::GgufValue,
     source_weights::{VerifiedTensorSource, VerifiedWindowPlan},
@@ -53,12 +55,21 @@ pub struct TextSource {
     _metadata: zerogravity_artifacts::source_weights::WindowWorkspace,
 }
 
+#[cfg(feature = "diagnostic-cpu-checkpoint")]
+fn same_words(a: &[f32], b: &[f32]) -> bool {
+    a.iter()
+        .map(|x| x.to_bits())
+        .eq(b.iter().map(|x| x.to_bits()))
+}
+
 // A cached session retains the original metadata charge and verified source.
 // Direct component callers still borrow their caller-owned source.
 #[cfg(any(feature = "cpu", feature = "text"))]
 #[derive(Clone)]
 enum Binding<'m> {
     Borrowed(&'m TextSource),
+    #[cfg(feature = "cpu")]
+    Projected(&'m TextSource, &'m dyn WindowProjector),
     #[cfg(feature = "text")]
     Cached(std::sync::Arc<Cached>),
 }
@@ -76,8 +87,21 @@ impl Binding<'_> {
     fn model(&self) -> &TextSource {
         match self {
             Self::Borrowed(model) => model,
+            #[cfg(feature = "cpu")]
+            Self::Projected(model, _) => model,
             #[cfg(feature = "text")]
             Self::Cached(cached) => &cached.model,
+        }
+    }
+}
+
+#[cfg(feature = "cpu")]
+impl<'m> Binding<'m> {
+    // Banks borrow the caller's projector, not a temporary Rows or Binding.
+    fn projector(&self) -> Option<&'m dyn WindowProjector> {
+        match self {
+            Self::Projected(_, projector) => Some(*projector),
+            _ => None,
         }
     }
 }

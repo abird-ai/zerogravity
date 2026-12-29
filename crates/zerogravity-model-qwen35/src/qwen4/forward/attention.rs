@@ -60,6 +60,20 @@ impl Attention {
         })
     }
 
+    #[cfg(feature = "diagnostic-cpu-checkpoint")]
+    pub(super) fn same_prefix(&self, other: &Self, end: usize) -> bool {
+        [(&self.keys, &other.keys), (&self.values, &other.values)]
+            .into_iter()
+            .all(|(a, b)| {
+                a.len() >= end
+                    && b.len() >= end
+                    && a[..end]
+                        .iter()
+                        .zip(&b[..end])
+                        .all(|(x, y)| super::super::same_words(x, y))
+            })
+    }
+
     pub(super) fn begin(&mut self, base: usize) -> Result<()> {
         if self.keys.len() < base || self.values.len() < base {
             return Err(Error::State("Qwen4 incomplete KV prefix".into()));

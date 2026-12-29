@@ -14,6 +14,9 @@ pub(crate) enum ResidentSource {
         target_os = "linux"
     ))]
     Windows(zerogravity_artifacts::source_weights::VerifiedTensorSource),
+    /// Same source plus its backend allowance through model cleanup or quarantine.
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    WindowWorkspace(Box<zerogravity_artifacts::source_weights::WindowWorkspace>),
 }
 impl ResidentSource {
     fn identity(&self) -> SourceIdentity {
@@ -29,6 +32,8 @@ impl ResidentSource {
                 target_os = "linux"
             ))]
             Self::Windows(source) => source.source_identity(),
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            Self::WindowWorkspace(workspace) => workspace.source().source_identity(),
         }
     }
 }
@@ -325,6 +330,13 @@ impl ResidentPhysical {
     ))]
     pub(crate) fn client(&self) -> &Client {
         &self.client
+    }
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    pub(crate) fn require_unscoped_hip(&self) -> Result<()> {
+        if !matches!(self.device, Device::Hip(_)) || self._native_context.is_some() {
+            return Err(Error::Unsupported("requires an unscoped HIP actor".into()));
+        }
+        Ok(())
     }
     /// Original admitted physical identity. No new reservation or execution permit.
     pub fn physical_key(&self) -> PhysicalDeviceKey {

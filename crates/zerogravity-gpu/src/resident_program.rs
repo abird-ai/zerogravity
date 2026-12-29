@@ -61,6 +61,8 @@ pub(crate) fn supported_prefix_capacity(capacity: usize, hip: bool) -> bool {
 
 mod physical_layout;
 mod projection;
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+pub(crate) mod window_projection;
 pub use physical_layout::{ResidentBufferLayout, ResidentPhysicalType};
 use projection::{PreparedProjection, ProjectionRows};
 

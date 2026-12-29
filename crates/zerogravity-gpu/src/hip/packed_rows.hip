@@ -343,7 +343,9 @@ __device__ __forceinline__ void project(
                 if (i & 1) corrections[t] = mad(scale, products[t], corrections[t]);
                 else sums[t] = mad(scale, products[t], sums[t]);
             } else if constexpr (F == Q8_0 || F == Q6_K)
-                sums[t] = float(double(scale) * double(products[t]) + double(sums[t]));
+                // Q6_K corrections can exceed 24 bits. Source rounds the integer
+                // lane to FP32 before the wide emulation of the FP32 FMA.
+                sums[t] = float(double(scale) * double(float(products[t])) + double(sums[t]));
             else
                 sums[t] = mad(scale, products[t], sums[t]);
         }

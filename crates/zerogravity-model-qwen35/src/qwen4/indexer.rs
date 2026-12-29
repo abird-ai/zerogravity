@@ -2,7 +2,7 @@
 //! lightning indexer. A single contiguous, unpadded sequence per layer.
 //! Selected groups restrict this query only; later queries can select them again.
 use super::{
-    Error, LayerType, Result, TextSource, VerifiedTensorSource, check_cancelled,
+    Binding, Error, LayerType, Result, TextSource, VerifiedTensorSource, check_cancelled,
     rows::{Input, Projection, Rows},
     state::{Scope, StateReservation, extent, slots},
 };
@@ -81,6 +81,19 @@ struct Groups {
     order: Vec<usize>,
 }
 
+#[cfg(feature = "diagnostic-cpu-checkpoint")]
+impl Indexer {
+    pub(super) fn same_state(&self, other: &Self) -> bool {
+        let shape = &self.groups.shape;
+        let end = self.position / shape.ratio * shape.width;
+        self.position == other.position
+            && super::same_words(&self.partial, &other.partial)
+            && self.groups.keys.len() >= end
+            && other.groups.keys.len() >= end
+            && super::same_words(&self.groups.keys[..end], &other.groups.keys[..end])
+    }
+}
+
 impl TextSource {
     /// Bind one full-attention trunk layer, not a draft or recurrent layer.
     /// Admission covers state, scratch and projections. Authenticated staging
@@ -95,13 +108,15 @@ impl TextSource {
         if self.config().layer_types.get(layer) != Some(&LayerType::FullAttention) {
             return Err(Error::Unsupported("Qwen4 layer has no text indexer".into()));
         }
-        self.bind_indexer(
+        Binding::Borrowed(self).bind_indexer(
             layer,
             StateReservation::admit(self, Scope::Indexer(capacity))?,
             cancelled,
         )
     }
+}
 
+impl Binding<'_> {
     pub(super) fn bind_indexer(
         &self,
         layer: usize,
@@ -109,7 +124,7 @@ impl TextSource {
         cancelled: &AtomicBool,
     ) -> Result<Indexer> {
         check_cancelled(cancelled)?;
-        let c = self.config();
+        let c = self.model().config();
         let (rotate, theta_scale) = c.rotary();
         let shape = Geometry {
             width: c.indexer_head_dim as usize,
@@ -121,11 +136,7 @@ impl TextSource {
             theta_scale,
         };
         let role = |name: &str| format!("blk.{layer}.indexer.{name}");
-        let rows = Rows {
-            source: self.source(),
-            cancelled,
-            batch: GgmlBatch::Reference,
-        };
+        let rows = self.rows(GgmlBatch::Reference, cancelled);
         let (qk, k) = if rows.source.gguf_architecture().is_some() {
             (
                 rows.matrix(&role("q_proj"))?,
@@ -214,6 +225,7 @@ impl IndexAttempt<'_> {
         let source = self.index.source().clone();
         let rows = Rows {
             source: &source,
+            projector: None,
             cancelled: self.cancelled,
             batch: GgmlBatch::Reference,
         };

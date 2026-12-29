@@ -2,10 +2,10 @@
 //! grouped in the original, tiled by conversion/qwen.py in GGUF.
 use super::super::rows::{Input, Projection};
 use super::{
-    Error, Result, Rows, TextConfig, WindowWorkspace,
+    Error, Result, RootAttempt, RootBinding, Rows, TextConfig, WindowProjector, WindowWorkspace,
     state::{StateReservation, extent, zeros},
 };
-use crate::accelerator::GdnCoefficientRegion;
+use crate::accelerator::{GdnBank, GdnBankGeometry, GdnBankStep, GdnCoefficientRegion};
 use zerogravity_cpu::ops::{GdnRecurrentHeads, gdn_conv_step};
 
 struct Pair {
@@ -36,7 +36,7 @@ impl Pair {
     }
 }
 
-pub(super) struct Gdn {
+pub(super) struct Gdn<'m> {
     qkv_gate: Pair,
     beta_alpha: Pair,
     taps: Vec<f32>,
@@ -44,17 +44,29 @@ pub(super) struct Gdn {
     a: Vec<f32>,
     gamma: Vec<f32>,
     output: Projection,
+    // Only CPU layers append a matrix to each convolution history.
     active: Vec<f32>,
     draft: Vec<f32>,
+    bank: Option<Box<dyn GdnBank + 'm>>,
+    committed: usize,
     _workspace: WindowWorkspace,
 }
 
-impl Gdn {
+pub(super) struct GdnAttempt<'a, 'm> {
+    layer: &'a mut Gdn<'m>,
+    base: RootBinding,
+    position: u64,
+    cursor: usize,
+}
+
+impl<'m> Gdn<'m> {
     pub(super) fn bind(
         rows: &Rows<'_, '_>,
         c: &TextConfig,
         i: usize,
         state: &StateReservation,
+        projector: Option<&'m dyn WindowProjector>,
+        base: RootBinding,
     ) -> Result<Self> {
         let d = u128::from(c.linear_key_head_dim);
         let heads = u128::from(c.linear_num_value_heads);
@@ -70,7 +82,8 @@ impl Gdn {
             + 2 * u128::from(c.hidden_size);
         let workspace = rows.source.reserve_workspace(extent(words * 4)?)?;
         let mut a = rows.raw(&format!("blk.{i}.ssm_a"))?;
-        if rows.source.gguf_architecture().is_none() {
+        let original = rows.source.gguf_architecture().is_none();
+        if original {
             // Original A_log; GGUF already holds the negative decay.
             for x in &mut a {
                 *x = -x.exp();
@@ -79,6 +92,17 @@ impl Gdn {
         if a.iter().any(|&x| !x.is_finite() || x >= 0.) {
             return Err(Error::Malformed("Qwen4 SSM requires negative decay".into()));
         }
+        let bank = if let Some(projector) = projector {
+            let geometry = GdnBankGeometry {
+                width: d as usize,
+                key_heads: c.linear_num_key_heads as usize,
+                heads: heads as usize,
+                grouped: original,
+            };
+            Some(projector.gdn_bank(base, geometry, rows.cancelled)?)
+        } else {
+            None
+        };
         Ok(Self {
             qkv_gate: Pair::bind(
                 rows,
@@ -100,16 +124,33 @@ impl Gdn {
             output: rows.matrix(&format!("blk.{i}.ssm_out"))?,
             active: zeros(state.gdn_words)?,
             draft: zeros(state.gdn_words)?,
+            bank,
+            committed: 0,
             _workspace: workspace,
         })
     }
 
-    pub(super) fn begin(&mut self) {
+    pub(super) fn begin(&mut self, base: RootBinding) -> GdnAttempt<'_, 'm> {
         self.draft.copy_from_slice(&self.active);
+        GdnAttempt {
+            base,
+            position: base.frontier(),
+            cursor: self.committed,
+            layer: self,
+        }
+    }
+}
+
+impl GdnAttempt<'_, '_> {
+    pub(super) fn complete(&self, root: &RootAttempt) -> bool {
+        self.base == root.base()
+            && self.position == root.frontier()
+            && (self.layer.bank.is_none() || self.cursor != self.layer.committed)
     }
 
-    pub(super) fn publish(&mut self) {
-        std::mem::swap(&mut self.active, &mut self.draft);
+    pub(super) fn publish(self) {
+        self.layer.committed = self.cursor;
+        std::mem::swap(&mut self.layer.active, &mut self.layer.draft);
     }
 
     pub(super) fn step(
@@ -119,19 +160,20 @@ impl Gdn {
         input: &[f32],
         first_output: usize,
     ) -> Result<Vec<f32>> {
-        let d = self.gamma.len();
+        let layer = &mut *self.layer;
+        let d = layer.gamma.len();
         let keys = c.linear_num_key_heads as usize;
-        let heads = self.a.len();
+        let heads = layer.a.len();
         let ((raw, mut z), (beta, alpha)) =
             rows.with_input(input, c.hidden_size as usize, |hidden| {
                 Ok((
-                    self.qkv_gate.project(hidden)?,
-                    self.beta_alpha.project(hidden)?,
+                    layer.qkv_gate.project(hidden)?,
+                    layer.beta_alpha.project(hidden)?,
                 ))
             })?;
         let (channels, inner) = c.linear_widths();
         let channels = channels as usize;
-        let (history, state) = self.draft.split_at_mut(3 * channels);
+        let (history, state) = layer.draft.split_at_mut(3 * channels);
         let mut mixed = vec![0.; channels];
         let original = rows.source.gguf_architecture().is_none();
         // Original Q/K L2 uses a fixed epsilon, independent of gated RMS.
@@ -147,7 +189,7 @@ impl Gdn {
             .enumerate()
         {
             super::check_cancelled(rows.cancelled)?;
-            gdn_conv_step(raw, &self.taps, history, &mut mixed)?;
+            gdn_conv_step(raw, &layer.taps, history, &mut mixed)?;
             rows.silu_in_place(&mut mixed);
             let (qk, v) = mixed.split_at(2 * d * keys);
             let qk =
@@ -158,22 +200,48 @@ impl Gdn {
                 operation: "gdn_coefficients",
                 alpha,
                 beta,
-                dt: &self.dt,
-                a: &self.a,
+                dt: &layer.dt,
+                a: &layer.a,
                 scale,
             };
             let coeff = crate::gdn_coefficients(region, crate::log1p_softplus)?;
-            let recurrent = GdnRecurrentHeads::new(d, q, k, v, &coeff.coefficients, state)?;
-            if original {
-                recurrent.step_grouped(&mut core)?;
+            if let Some(bank) = &mut layer.bank {
+                // Skip the committed slot, even after crossing a tile boundary.
+                let mut next = (self.cursor + 1) % 3;
+                if next == layer.committed {
+                    next = (next + 1) % 3;
+                }
+                bank.step(
+                    GdnBankStep {
+                        base: self.base,
+                        prior: self.cursor,
+                        next,
+                        q,
+                        k,
+                        v,
+                        coefficients: &coeff.coefficients,
+                    },
+                    &mut core,
+                    rows.cancelled,
+                )?;
+                if !crate::all_finite_f32(&core) {
+                    return Err(Error::State("invalid Qwen4 GDN bank output".into()));
+                }
+                self.cursor = next;
             } else {
-                recurrent.step(&mut core)?;
+                let recurrent = GdnRecurrentHeads::new(d, q, k, v, &coeff.coefficients, state)?;
+                if original {
+                    recurrent.step_grouped(&mut core)?;
+                } else {
+                    recurrent.step(&mut core)?;
+                }
             }
+            self.position += 1;
             if i < first_output {
                 continue;
             }
             let output =
-                crate::source_grouped_rms_normalize(&core, &self.gamma, heads, c.rms_norm_eps)?;
+                crate::source_grouped_rms_normalize(&core, &layer.gamma, heads, c.rms_norm_eps)?;
             // Reuse Z for the gated row. SiLU belongs to the convolution.
             for (g, y) in gate.iter_mut().zip(output) {
                 *g = y * crate::sigmoid(*g);
@@ -183,7 +251,49 @@ impl Gdn {
         if live.is_empty() {
             Ok(Vec::new())
         } else {
-            rows.project(&self.output, live)
+            rows.project(&layer.output, live)
+        }
+    }
+}
+
+// Reuse one admitted matrix per projected session for the entire comparison.
+#[cfg(feature = "diagnostic-cpu-checkpoint")]
+pub(super) struct Readback {
+    base: RootBinding,
+    history: usize,
+    matrix: Vec<f32>,
+    _workspace: Option<WindowWorkspace>,
+}
+
+#[cfg(feature = "diagnostic-cpu-checkpoint")]
+impl Readback {
+    pub(super) fn new(session: &super::TextSession<'_>) -> Result<Self> {
+        let model = session.binding.model();
+        let (history, matrix) = super::state::gdn_layout(model.config());
+        let (workspace, matrix) = if session.binding.projector().is_some() {
+            let lease = model.source().reserve_workspace(extent(4 * matrix)?)?;
+            (Some(lease), zeros(extent(matrix)?)?)
+        } else {
+            (None, Vec::new())
+        };
+        Ok(Self {
+            base: session.binding(),
+            history: extent(history)?,
+            matrix,
+            _workspace: workspace,
+        })
+    }
+
+    pub(super) fn committed<'a>(
+        &'a mut self,
+        layer: &'a Gdn<'_>,
+    ) -> Result<(&'a [f32], &'a [f32])> {
+        let (history, matrix) = layer.active.split_at(self.history);
+        if let Some(bank) = &layer.bank {
+            bank.readback(self.base, layer.committed, &mut self.matrix)?;
+            Ok((history, &self.matrix))
+        } else {
+            Ok((history, matrix))
         }
     }
 }

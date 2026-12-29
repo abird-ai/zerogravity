@@ -46,7 +46,9 @@ fn compact_ffn_matches_staged_words_and_flags() {
             .map(|i| (0x3c00 + (i * 17 % 1550) as u16) | ((i as u16 & 1) << 15))
             .collect();
         let mut up: Vec<_> = (0..N)
-            .map(|i| (0x3980 + (i * 7 % 1000) as u16) | ((i as u16 % 3 == 0) as u16) << 15)
+            .map(|i| {
+                (0x3980 + (i * 7 % 1000) as u16) | (((i as u16).is_multiple_of(3)) as u16) << 15
+            })
             .collect();
         gate[..4].copy_from_slice(&[0x8000, 0, 0x0001, 0x8001]);
         gate[N - 1] = gate_word;

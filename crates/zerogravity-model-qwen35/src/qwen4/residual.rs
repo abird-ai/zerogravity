@@ -100,11 +100,7 @@ impl<'m> Binding<'m> {
             h as usize * 4,
             usize::try_from(bytes).map_err(|_| Error::Limit("Qwen4 residual workspace".into()))?,
         )?;
-        let rows = Rows {
-            source: model.source(),
-            cancelled,
-            batch: GgmlBatch::Reference,
-        };
+        let rows = self.rows(GgmlBatch::Reference, cancelled);
         let axes = if rows.source.gguf_architecture().is_some() {
             MatrixAxes::InputOutput
         } else {
@@ -191,6 +187,11 @@ impl<'m> ResidualStack<'m> {
         Ok(attempt)
     }
 
+    #[cfg(feature = "diagnostic-cpu-checkpoint")]
+    pub(super) fn same_state(&self, other: &ResidualStack<'_>) -> bool {
+        self.history == other.history && super::same_words(&self.committed, &other.committed)
+    }
+
     pub(super) fn publish(&mut self, history: LookupHistory) {
         self.history = history;
         std::mem::swap(&mut self.committed, &mut self.draft);
@@ -262,11 +263,7 @@ impl ResidualAttempt<'_, '_> {
         let count = limit.min(embeddings.values().len() / width - self.row);
         let range = self.row * width..(self.row + count) * width;
         let embedding = &embeddings.values()[range.clone()];
-        let rows = Rows {
-            source: model.source(),
-            cancelled: self.cancelled,
-            batch,
-        };
+        let rows = stack.binding.rows(batch, self.cancelled);
         let streams = c.hc_count as usize;
         let wide = width * streams;
         // Above one physical tile, retain the residual and a layer's

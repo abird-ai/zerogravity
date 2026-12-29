@@ -21,6 +21,8 @@ pub(crate) fn gfx1151_wave32(client: &cubecl::client::Client, threads: u32) -> b
         && client.properties().hardware.max_units_per_cube >= threads
 }
 
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+pub(crate) mod half_rows;
 #[cfg(all(feature = "hip-source", feature = "hip", target_os = "linux"))]
 pub(crate) mod ordered_rows;
 #[cfg(all(feature = "hip-source", target_os = "linux"))]

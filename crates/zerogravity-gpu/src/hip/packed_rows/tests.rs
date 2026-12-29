@@ -12,7 +12,9 @@ use zerogravity_core::resource_arbiter::{
 #[test]
 #[ignore = "release X2 gfx1151; packed multi-row projection, not model prefill"]
 fn hip_packed_input_rows() -> Result<()> {
-    assert!(!cfg!(debug_assertions), "release only");
+    if cfg!(debug_assertions) {
+        panic!("release only");
+    }
     futures_lite::future::block_on(async {
         for scheme in [
             QuantScheme::Q1_0,
@@ -98,9 +100,21 @@ async fn compare(
             BlockScale::E8M0 => block[0] = if i < 3 { i as u8 } else { 120 + (i % 12) as u8 },
         }
     }
-    let xs = (0..l.columns * inputs)
+    let mut xs = (0..l.columns * inputs)
         .map(|i| ((i * 37 + i / 9) % 239) as f32 / 87.0 - 1.0)
         .collect::<Vec<_>>();
+    if kind == StoredTensorEncoding::Quantized(QuantScheme::Q6K) {
+        // First corrected lane = -30,439,741: converting directly to F64
+        // instead of rounding to F32 before scaling changes the final row.
+        w[..192].fill(0xff); // code 63
+        w[192..208].fill(127);
+        w[208..210].copy_from_slice(&0x3e00u16.to_le_bytes()); // 1.5
+        xs[..l.columns].fill(0.);
+        for group in xs[..256].chunks_exact_mut(32) {
+            group[..4].fill(-127.);
+        }
+        xs[1] = -124.;
+    }
     let matrix = MatVecRegion {
         source_identity: service.source_identity(),
         tensor_name: "packed",

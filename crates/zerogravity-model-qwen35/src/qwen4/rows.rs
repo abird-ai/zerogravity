@@ -1,5 +1,5 @@
 //! Cold role binding and authenticated token-major projections shared by the trunk.
-use super::{Error, Result, VerifiedTensorSource, check_cancelled};
+use super::{Binding, Error, Result, VerifiedTensorSource, WindowProjector, check_cancelled};
 use std::sync::atomic::AtomicBool;
 use zerogravity_artifacts::{
     codecs::dequantize,
@@ -71,6 +71,27 @@ impl Projection {
         }
     }
 
+    fn project_with(
+        &self,
+        projector: &dyn WindowProjector,
+        inputs: &[f32],
+        count: usize,
+        cancelled: &AtomicBool,
+    ) -> Result<Vec<f32>> {
+        check_cancelled(cancelled)?;
+        let output = match self {
+            Self::Gguf(p) => projector.project_gguf(p, inputs, cancelled)?,
+            Self::Original(m) => projector.project_original(m, inputs, cancelled)?,
+        };
+        check_cancelled(cancelled)?;
+        if self.rows().checked_mul(count) != Some(output.len())
+            || output.iter().any(|x| !x.is_finite())
+        {
+            return Err(Error::State("invalid Qwen4 projector output".into()));
+        }
+        Ok(output)
+    }
+
     fn gguf(&self) -> Result<&VerifiedProjection> {
         match self {
             Self::Gguf(p) => Ok(p),
@@ -81,9 +102,9 @@ impl Projection {
 
 pub(super) enum Input<'a> {
     Gguf(GgufInput<'a>),
-    Original {
-        source: &'a VerifiedTensorSource,
-        cancelled: &'a AtomicBool,
+    // Contiguous token-major inputs for original weights or a borrowed projector.
+    Contiguous {
+        rows: Rows<'a, 'a>,
         values: &'a [f32],
         count: usize,
     },
@@ -93,7 +114,7 @@ impl Input<'_> {
     pub(super) fn row_count(&self) -> usize {
         match self {
             Self::Gguf(input) => input.row_count(),
-            Self::Original { count, .. } => *count,
+            Self::Contiguous { count, .. } => *count,
         }
     }
 
@@ -108,21 +129,24 @@ impl Input<'_> {
     ) -> Result<Vec<f32>> {
         match self {
             Self::Gguf(input) => input.project_suffix(projection.gguf()?, first),
-            Self::Original {
-                source,
-                cancelled,
+            Self::Contiguous {
+                rows,
                 values,
                 count,
             } => {
+                let width = projection.columns();
+                if first >= *count || width.checked_mul(*count) != Some(values.len()) {
+                    return Err(Error::Malformed("Qwen4 projection geometry".into()));
+                }
+                let inputs = &values[first * width..];
+                let cancelled = rows.cancelled;
+                if let Some(projector) = rows.projector {
+                    return projection.project_with(projector, inputs, *count - first, cancelled);
+                }
                 let Projection::Original(matrix) = projection else {
                     return Err(Error::State("expected an original Qwen4 projection".into()));
                 };
-                let width = matrix.columns();
-                if first >= *count || width.checked_mul(*count) != Some(values.len()) {
-                    return Err(Error::Malformed(
-                        "original Qwen4 projection geometry".into(),
-                    ));
-                }
+                let source = rows.source;
                 #[cfg(windows)]
                 {
                     check_cancelled(cancelled)?;
@@ -140,7 +164,7 @@ impl Input<'_> {
                     zerogravity_cpu::source::window_projection::project_output_first(
                         source,
                         matrix,
-                        &values[first * width..],
+                        inputs,
                         zerogravity_core::numerics::ProjectionContract::Source,
                         tile,
                         Some(cancelled),
@@ -165,7 +189,7 @@ impl Input<'_> {
         }
         let stride = first.rows();
         if split == 0 || split > stride || (second.is_some() && stride != split) {
-            return Err(Error::Malformed("original Qwen4 projection split".into()));
+            return Err(Error::Malformed("Qwen4 projection split".into()));
         }
         let a = self.project(first)?;
         match second {
@@ -178,8 +202,24 @@ impl Input<'_> {
 #[derive(Clone, Copy)]
 pub(super) struct Rows<'m, 'a> {
     pub(super) source: &'m VerifiedTensorSource,
+    pub(super) projector: Option<&'m dyn WindowProjector>,
     pub(super) cancelled: &'a AtomicBool,
     pub(super) batch: GgmlBatch,
+}
+
+impl Binding<'_> {
+    pub(super) fn rows<'m, 'a>(
+        &'m self,
+        batch: GgmlBatch,
+        cancelled: &'a AtomicBool,
+    ) -> Rows<'m, 'a> {
+        Rows {
+            source: self.model().source(),
+            projector: self.projector(),
+            cancelled,
+            batch,
+        }
+    }
 }
 
 impl Rows<'_, '_> {
@@ -239,6 +279,10 @@ impl Rows<'_, '_> {
         Ok(values)
     }
 
+    fn cpu_gguf(&self) -> bool {
+        self.projector.is_none() && self.source.gguf_architecture().is_some()
+    }
+
     fn gguf_batch<'a>(&'a self, inputs: &'a [&'a [f32]]) -> Input<'a> {
         Input::Gguf(GgufInput::batch_with(
             self.source,
@@ -257,10 +301,9 @@ impl Rows<'_, '_> {
         if width == 0 || values.is_empty() || !values.len().is_multiple_of(width) {
             return Err(Error::Malformed("Qwen4 projection input geometry".into()));
         }
-        if self.source.gguf_architecture().is_none() {
-            return f(&mut Input::Original {
-                source: self.source,
-                cancelled: self.cancelled,
+        if !self.cpu_gguf() {
+            return f(&mut Input::Contiguous {
+                rows: *self,
                 values,
                 count: values.len() / width,
             });
@@ -286,7 +329,7 @@ impl Rows<'_, '_> {
         selected: &[&[f32]],
         f: impl FnOnce(&mut Input<'_>) -> Result<T>,
     ) -> Result<T> {
-        if self.source.gguf_architecture().is_some() {
+        if self.cpu_gguf() {
             return f(&mut self.gguf_batch(selected));
         }
         check_cancelled(self.cancelled)?;

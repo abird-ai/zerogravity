@@ -4,6 +4,9 @@ use super::*;
 #[cfg(all(feature = "hip", feature = "hardware-abort-probe"))]
 #[path = "portable_qualification/shared_physical.rs"]
 mod shared_physical;
+#[cfg(all(test, feature = "hip-source", target_os = "linux"))]
+#[path = "portable_qualification/window_projection.rs"]
+mod window_projection;
 #[cfg(feature = "vulkan")]
 use cubecl::device::WgpuBackend;
 #[cfg(feature = "hip")]
@@ -1083,7 +1086,11 @@ fn physical_hip_gguf_upload_unknown() -> Result<()> {
 fn hip_gguf_state(capacity: usize, cache: Option<(std::path::PathBuf, String)>) -> Result<()> {
     use zerogravity_core::resource_arbiter::TransferAdmission;
 
-    assert!(!cfg!(debug_assertions), "release-only physical comparison");
+    if cfg!(debug_assertions) {
+        return Err(Error::Unsupported(
+            "release-only physical comparison".into(),
+        ));
+    }
     let admission = TransferAdmission {
         arbiter: ResourceArbiter::process_shared(),
         resource: PhysicalDeviceKey::new("host", "system-ram")?,
