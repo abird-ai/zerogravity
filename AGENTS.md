@@ -246,7 +246,9 @@ For repo-owned Cargo projects:
 
 ### Host safeguards
 
-- X2 is for authorized AMD execution and testing, not source work. Before a
+- Author source, docs, tests and runners on `pvl-a1` main. Stop using
+  `pvl-l5` for work. Earlier host assignments are historical.
+- X2 is for authorized CPU and AMD testing, not source work. Before a
   physical run, record the VRAM/KFD baseline, stay within admitted capacity, and
   verify that our incremental resource use is released. Never reset, reclaim,
   restart or kill another owner's workloads.
@@ -357,42 +359,21 @@ identities and historical evidence while migrating actual consumers.
   Bindings, readers, helpers and individual layers are usually internal steps,
   not separate acceptance phases or coordination cycles. Isolate a component
   when a concrete failure needs diagnosis, then return to the larger unit.
-- Use subagents for substantial independent implementation, investigation and
-  review. A correction or validation blocker in one task must not stop unrelated
-  ready work; advance other models, backends or features in parallel where safe.
-- Respect the user's agent roles and model settings. Architecture/design agents
-  review and propose redesigns; the requested implementation agents apply them.
-  Keep those roles explicit when delegating and handing off work.
-- Current delegation: GPT-6.1 Sol xhigh for coordination, architecture,
-  implementation, execution and review, per the user's26Oct instruction.
-  Keep file, build and device ownership explicit across independent lanes.
+- Work in one agent. Do not delegate or launch background agents.
+  Batch related fixes around a product outcome. If one part is blocked,
+  advance other ready work without widening permissions.
 - Return concise final reports. Keep intermediate tool streams and diagnostics
   in run-local logs; review changed source and executed evidence separately.
 - Set `PYTHONDONTWRITEBYTECODE=1` for agent processes and use `python3 -B` for
   read-only preflight: imports must not add bytecode to sealed source packages.
-- Use focused independent lanes where safe. Optimize time to the larger outcome;
-  coordinate shared build/GPU capacity. Give implementers concrete invariants,
-  interfaces, checks and completion criteria.
-  The coordinator independently inspects code, results and failures before
-  accepting or merging; an agent's report alone is not evidence of correctness.
-- When fixes become circular or repeated fix/test cycles stall a task, assign
-  focused root-cause work to an independent agent with explicit file ownership
-  or ephemeral external scratch; keep `main` as the only persistent repository
-  checkout/branch. Coordinate shared GPU, compiler and memory use so concurrent
-  jobs do not invalidate results or contend needlessly.
-- Parallel agents may inspect current `main` and prepare bounded external scratch
-  or proposals, but only one owner writes a shared source surface at a time.
-  Declare ownership/interfaces and integrate accepted bytes directly into `main`.
-- Integrate completed, contained changes promptly, even within a larger unit.
-  Reconcile agent results at useful checkpoints to limit drift and catch
-  interface conflicts early; do not wait for every parallel task to finish.
+- Coordinate compiler, memory and device use. Keep validation jobs
+  supervised; never replace a test binary while a suite depends on it.
+  Inspect code and results directly. Diagnose repeated failures at the
+  cause before resuming the larger change.
 - Commit ready changes in small logical units at useful checkpoints. Fix major
   source/refactor bugs first; track smaller qualification bugs separately.
   Reuse applicable batch evidence instead of inventing per-commit acceptance
   cycles; run the comprehensive gate on the assembled changes.
-- After a commit batch, reconcile independent agent results against current
-  `main`; preserve unique/unintegrated work without creating durable side
-  branches or rewriting history.
 - Use the phase selector for execution limits and targeted recovery, not as a
   separate approval workflow.
 - Validate the assembled batch with the required numerical/source/state,
@@ -442,9 +423,7 @@ need a narrow timestamp refresh before rerunning the same affected checks.
 The root README is user-authored. Leave it unchanged unless the user
 explicitly requests or approves edits.
 
-The local Renoir/gfx90c AMD launch hold remains. Use subagents for independent
-implementation/review/test work; the main agent coordinates, reconciles,
-decides and merges. Preserve unrelated user work.
+The Renoir/gfx90c AMD launch hold remains. Preserve unrelated user work.
 
 ### Dependency acquisition and practical reproducibility
 

@@ -2,7 +2,7 @@
 
 Author: Project owner
 Owner: @pvl
-Updated: 27 December 2026
+Updated: 29 December 2026
 
 **One execution fabric. Native models first. Mature operators wherever
 possible. Compiled execution where it earns its place.**
@@ -326,8 +326,8 @@ current performance target.
 
 ## 4. CUDA — NVIDIA parity
 
-A1 executes NVIDIA work; L5 remains sole source author. Revalidate
-live source, available physical devices and applicable existing
+A1 is the source host. NVIDIA execution still needs authorization.
+Revalidate live source, available physical devices and applicable existing
 qualification. Close deterministic C4/B8 identical-lane divergence,
 independent populated all-state and missing approved active-context/
 2B reference requirements where still open. Preserve already accepted

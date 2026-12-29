@@ -1,6 +1,6 @@
 # ZeroGravity — current handoff
 
-Updated: 27 December 2026 (Singapore). **Stage 3a — native quantized
+Updated: 29 December 2026 (Singapore). **Stage 3a — native quantized
 execution remains open.** Stages 1 and 2 (shared engine and product/service
 foundations) are accepted in scope.
 
@@ -1271,20 +1271,21 @@ kernel candidates.
 
 ## 6. Operational checkpoint and validation
 
-Canonical checkout: `/home/pvl/spaces/abird/src/zerogravity`.
-L5 alone authors source, docs, tests, runners and execution overlays.
-X2 stores additional models and validates CPU or authorized AMD/ROCm
-work; A1 validates NVIDIA only. Existing main
-checkouts only; signed commits, explicit owned paths. Protect the
+Canonical checkout: `pvl-a1:/home/pvl/spaces/abird/src/zerogravity`.
+A1 replaces L5 for all authoring, builds and local checks. Do not use
+L5. This supersedes older host assignments, not the provenance of prior
+measurements. X2 retains additional models and is execution-only for
+authorized checks. The move does not authorize device runs.
+Existing main checkouts only; signed commits, explicit owned paths. Protect the
 user-authored root README, unrelated work/index, source inputs and
 other owners. No reset/clean/stash/history rewrite, new branches/
 worktrees, unauthorized push/deploy/tag, trust/privilege/host changes,
 unapproved model downloads or other spend. Ordinary declared build dependency
 acquisition follows AGENTS.md, with standard configured trust.
-Transfer exact L5-authored bundles or owned overlays to execution hosts,
+Transfer exact A1-authored bundles or owned overlays to execution hosts,
 not source edits or upstream push as transport.
 
-Do not assume X2 has L5 commits. Check live HEADs, ancestry,
+Do not assume X2 has A1 commits. Check live HEADs, ancestry,
 worktrees, index, job ownership and available RAM/disk. Serialize
 full-model runs on X2. Any separately authorized AMD run needs a
 fresh VRAM/KFD baseline and verified release, not an old idle sample.
@@ -1320,10 +1321,10 @@ fresh VRAM/KFD baseline and verified release, not an old idle sample.
   passed all four managed cases, serve-enabled SDK Clippy and all 13
   isolated workspace phases. No jobs or scratch to recover. Reuse these
   results; the repeated heading did not establish retrieval quality.
-- **Last approved push:** `a33849ff..48f1a5f7` (23 signed commits).
-  Verified `origin/main` and GitHub `refs/heads/main` at `48f1a5f7` then.
-  Subsequent FP8 changes are local. Recheck live ancestry; further
-  pushes need approval.
+- **29 Dec handoff:** A1 fast-forwarded from `a6744b12` to upstream
+  `2a3c55ee` (scaled readout). All 13 isolated workspace phases passed
+  on L5 for that implementation. Git sync does not transfer weights,
+  build caches or host configuration. Further pushes need approval.
 - **`a33849ff`:** [Grouped RMS checks](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-grouped-rms--22-dec)
   passed under private-network isolation: scoped Clippy, library,
   checkpoint, real-model and source checks. Logits, greedy IDs,
@@ -1336,7 +1337,7 @@ fresh VRAM/KFD baseline and verified release, not an old idle sample.
 
 A missed session wake does not mean the run failed: inspect the bounded
 unit and its logs before retrying.
-On L5 use `nix develop -f dev.nix default`, the warm main `target/` and
+On A1 use `nix develop -f dev.nix default`, the normal main `target/` and
 `PYTHONDONTWRITEBYTECODE=1`. Follow AGENTS.md for ordinary check resources;
 leave pre-push hook parallelism unrestricted. Use
 `python3 -B scripts/native-gpu.py --require-private-network --`
@@ -1351,8 +1352,22 @@ unchanged model/GPU qualification.
 
 ## 7. Continuing from another session
 
-On `pvl-l5` main, follow [Start here](#1-start-here) and the
+Work on `pvl-a1` main only. Follow [Start here](#1-start-here) and the
 [live execution checklist](../plans/model-execution/TODO.md#execution-foundations).
+
+**Goal: finish Stage 3.** Reconcile the remaining 3a quantized execution
+and 3b ROCm serving gaps against the [roadmap](../plans/FULL_IMPLEMENTATION_PLAN.md#delivery-order).
+Work in end-to-end batches. Reuse the results below; qualify changed
+behavior and real risks together, not one helper or format at a time.
+
+- Start with usable scaled inference: take the cached AXERA 2B NVFP4
+  path beyond direct CPU replay. Cover longer contexts, quality against
+  existing controls, admission, cancellation and private serving together.
+  Check actual host inputs first; the verified checkpoint is on X2.
+- Keep genuine GGUF F8_E4M3 and Qwen4 Q8 whole-session state parity
+  distinct. A missing file need not block the rest. For 3b, prioritize
+  matched real-workload serving results, not microbenchmarks. Identify
+  missing permissions early; device and BF16 campaign holds still apply.
 
 **P1 — private FP8 CPU.** The last FP8 implementation, `b6879fcd`, passed all
 13 isolated workspace phases. Signed follow-ups `6903b75c` and `699cddb5`
