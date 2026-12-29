@@ -26,7 +26,7 @@ product eligibility and competitive performance are separate decisions.
 | --- | --- | --- |
 | 1. Shared foundations | Accepted in scope | Extend the existing source, operator, state, scheduler and physical owners for real consumers |
 | 2. Product/control | UX-11D and PS-F1/F2/F3 accepted in scope | Maintain unified SDK/CLI/TUI/Web/serving; qualify later programming and lifecycle features separately |
-| 3a. Native quantized execution | **Active** | [Scaled NVFP4 CPU replay](model-execution/TODO.md#execution-foundations). Wider source, context and backend gaps remain |
+| 3a. Native quantized execution | **Active** | [Scaled NVFP4 private CPU delivery through 16K](model-execution/TODO.md#execution-foundations). Wider source, context and backend gaps remain |
 | 3a. Exact execution | Private BF16 CPU K=0 control checked | [Further K=0 algebra by manual selection](cpu-gpu-optimization/EXACT_EXECUTION.md). Speculation is independent and deferred |
 | 3a. Prefix reuse and retention | Parked after H8g | Independent GPU/RAM/SSD eviction, broader reuse and elastic fit |
 | 3b. Linux ROCm parity | Partial results; BF16 tuning parked | Close prefill and serving gaps on real workloads against matched providers |
@@ -190,7 +190,8 @@ general BF16 tuning hold are unchanged.
 ### 3a. Quantized execution
 
 **Direct CPU execution matched Haswell on [AXERA Qwen3.5 2B NVFP4](model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#axera-qwen35-2b-nvfp4).**
-This includes a separate scaled readout, not a product route. The
+The separate scaled readout also works in the [private CPU worker](model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#private-axera-cpu-serving).
+Delivered text matched Haswell through 16K. No public or GPU route. The
 [execution checklist](model-execution/TODO.md#execution-foundations)
 owns acceptance criteria and remaining work. A verified
 [kernel](../../docs/KERNELS.md) does not qualify a checkpoint.

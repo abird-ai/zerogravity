@@ -239,6 +239,42 @@ pub(super) fn load(
     expected_target: Option<&str>,
     context: usize,
 ) -> Result<GgufModel, ServiceError> {
+    let loaded = load_source(
+        alias,
+        source,
+        host,
+        expected_target,
+        context,
+        &Default::default(),
+    )?;
+    loaded.weights.model().require_unscaled_gguf()?;
+    Ok(loaded)
+}
+
+/// Only direct CPU sessions can consume the paired GGUF operation. Require
+/// a caller-approved, complete snapshot rather than mutable refs or sidecars.
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+pub(super) fn pinned_cpu(
+    alias: &str,
+    root: &Path,
+    digest: &str,
+    host: &ServingHost,
+    context: usize,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<GgufModel, ServiceError> {
+    let pinned = crate::prepare::source::CachedGguf::pinned(root, digest)?;
+    let source = GgufSource::Cached(Box::new(pinned));
+    load_source(alias, &source, host, None, context, cancelled)
+}
+
+fn load_source(
+    alias: &str,
+    source: &GgufSource,
+    host: &ServingHost,
+    expected_target: Option<&str>,
+    context: usize,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<GgufModel, ServiceError> {
     // Preserve the held regular descriptor and the original tokenizer-first
     // retained-inventory/constructor admission ordering.
     let held = match source {
@@ -295,7 +331,7 @@ pub(super) fn load(
         any(target_os = "linux", target_os = "macos", windows)
     ))]
     let cached = match source {
-        GgufSource::Cached(source) => Some(source.open().map_err(ServiceError::inference)?),
+        GgufSource::Cached(source) => Some(source.open_cancellable(cancelled)?),
         GgufSource::Local(_) => None,
     };
     let tokenizer_bytes = match source {
@@ -334,6 +370,9 @@ pub(super) fn load(
     drop(tokenizer_copy);
     bootstrap.verify(&tokenizer)?;
 
+    if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(ServiceError::new(499, "cancelled", "GGUF load cancelled"));
+    }
     let weight_charge = host
         .admit_cold(
             alias,
@@ -420,9 +459,6 @@ pub(super) fn load(
             LoadedQwenModel::from_source(weights, &config).map_err(ServiceError::inference)?
         }
     };
-    model
-        .require_unscaled_gguf()
-        .map_err(ServiceError::inference)?;
     drop(config);
     let cache_snapshot = match source {
         GgufSource::Local(_) => None,

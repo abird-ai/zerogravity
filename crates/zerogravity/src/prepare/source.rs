@@ -189,7 +189,7 @@ impl CachedGguf {
         selector: SourceSelector,
         cache_root: Option<&Path>,
     ) -> Result<Self> {
-        use crate::cache::{CacheMetadata, FileRole};
+        use crate::cache::CacheMetadata;
         if model.model_config.is_some() || model.tokenizer.is_some() {
             return Err(Error::Malformed("cached run requires role-bound config/tokenizer in the selected immutable snapshot; local sidecar overrides would break provenance".into()));
         }
@@ -218,6 +218,22 @@ impl CachedGguf {
         let metadata = CacheMetadata::open(&root)?;
         let snapshot =
             crate::models::select_cached(&metadata, &selector, model.snapshot.as_deref())?;
+        Self::from_snapshot(metadata, snapshot)
+    }
+
+    #[cfg(all(feature = "cpu", target_os = "linux"))]
+    pub(crate) fn pinned(root: &Path, digest: &str) -> Result<Self> {
+        let metadata = crate::cache::CacheMetadata::open(root)?;
+        let snapshot = metadata.snapshot(digest)?;
+        Self::from_snapshot(metadata, snapshot)
+    }
+
+    fn from_snapshot(
+        metadata: crate::cache::CacheMetadata,
+        snapshot: crate::cache::SnapshotMetadata,
+    ) -> Result<Self> {
+        use crate::cache::FileRole;
+        let root = metadata.root().to_owned();
         if let Some(reason) = snapshot.manifest.source_layout().single_gguf_refusal() {
             return Err(Error::Unsupported(reason.into()));
         }
@@ -276,11 +292,19 @@ impl CachedGguf {
         Ok((geometry, info))
     }
 
+    #[cfg(feature = "cpu")]
     pub(crate) fn open(&self) -> Result<crate::cache::SnapshotLease> {
+        self.open_cancellable(&std::sync::atomic::AtomicBool::new(false))
+    }
+
+    pub(crate) fn open_cancellable(
+        &self,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<crate::cache::SnapshotLease> {
         let store = crate::cache::CacheStore::open_existing(crate::cache::CacheOptions::new(
             Some(self.root.clone()),
             self.disk,
         ))?;
-        store.open_snapshot(self.digest())
+        store.open_snapshot_cancellable(self.digest(), cancelled)
     }
 }

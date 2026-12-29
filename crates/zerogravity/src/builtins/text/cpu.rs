@@ -27,6 +27,7 @@ struct Model {
     max_context: usize,
     max_session_bytes: u64,
     max_token_bytes: usize,
+    raw_only: bool,
 }
 struct Session {
     session: QwenDenseCpu,
@@ -79,8 +80,18 @@ impl PreparedModel for Model {
     fn vocabulary_size(&self) -> u64 {
         self.weights.model().geometry().vocab_size
     }
+    fn validate_chat(&self) -> Result<(), ServiceError> {
+        if self.raw_only {
+            return Err(ServiceError::new(
+                400,
+                "raw_only",
+                "raw GGUF completion only",
+            ));
+        }
+        Ok(())
+    }
     fn public_realtime_text(&self) -> bool {
-        true
+        !self.raw_only
     }
     fn describe(&self) -> crate::Result<ModelDetails> {
         Ok(direct_details(
@@ -223,6 +234,55 @@ pub(crate) fn load_router_declared(
     let declared = declared.resolve()?;
     let host = ServingHost::new(host_mib)?;
     let models = load::load_models(declared, &host, max_context)?;
+    start(models, host, config)
+}
+
+/// Private direct GGML completion, including paired output scales. No catalog,
+/// route inference, provider substitution or implicit prompt rendering.
+#[cfg(target_os = "linux")]
+#[cfg_attr(not(test), expect(dead_code, reason = "no public scaled GGUF route"))]
+pub(super) fn load_private_gguf(
+    runtime: &crate::Runtime,
+    alias: &str,
+    root: &std::path::Path,
+    approved_snapshot: &str,
+    config: crate::runtime::TextConfig,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<(), ServiceError> {
+    runtime.engine.configure_text_cancellable(cancelled, || {
+        config.validate_limits(runtime.engine.limits())?;
+        zerogravity_engine::router::validate_alias(alias)?;
+        validate_config(
+            1,
+            config.workers,
+            config.active_per_worker,
+            config.max_context,
+            config.max_output,
+            config.max_pending,
+        )?;
+        let host = ServingHost::new(config.host_mib)?;
+        let loaded = super::local::pinned_cpu(
+            alias,
+            root,
+            approved_snapshot,
+            &host,
+            config.max_context,
+            cancelled,
+        );
+        // Cache cancellation is a state error below the serving boundary.
+        if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(ServiceError::new(499, "cancelled", "GGUF load cancelled"));
+        }
+        let model = load::prepare(loaded?, config.max_context, true)?;
+        start(BTreeMap::from([(alias.to_owned(), model)]), host, config)
+    })
+}
+
+fn start(
+    models: BTreeMap<String, Arc<dyn LogitModel>>,
+    host: ServingHost,
+    config: crate::runtime::TextConfig,
+) -> Result<Router, ServiceError> {
     // The same process-lifetime Rayon owner is admitted before any worker.
     let alias = models
         .keys()
@@ -232,11 +292,11 @@ pub(crate) fn load_router_declared(
     crate::cpu::runtime::admit_global_rayon(&admission)?;
     Router::new(
         models,
-        workers,
-        active_per_worker,
-        max_context,
-        max_output,
+        config.workers,
+        config.active_per_worker,
+        config.max_context,
+        config.max_output,
         host,
-        max_pending,
+        config.max_pending,
     )
 }

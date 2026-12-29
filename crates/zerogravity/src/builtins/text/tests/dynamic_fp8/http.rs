@@ -14,10 +14,7 @@ use std::{
     time::Duration,
 };
 
-// Share the source-backed wire client, not its GPU observation assertions.
-#[allow(dead_code)]
-#[path = "../../../../../tests/support/qwen_source_http.rs"]
-mod wire;
+use super::super::wire;
 
 const LIMIT: usize = 64 * 1024;
 type Reader = BufReader<TcpStream>;

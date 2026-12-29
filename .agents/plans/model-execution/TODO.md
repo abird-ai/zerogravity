@@ -26,6 +26,13 @@ recurrence and device holds remain in force.
   All logits and 42 domains matched Haswell at sampled frontiers through
   8K. All 128 greedy decisions and vocabularies matched. Split, refusal
   and replay passed; no product or GPU admission.
+- [x] [Private AXERA CPU serving](evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#private-axera-cpu-serving).
+  X2, 4 GiB: pinned raw completions, cold and session refusal, active
+  cancellation, retry, SDK/HTTP natural stop and ledger release passed.
+  SDK text, counts and stops matched Haswell at 1K/2K/8K/16K, not
+  default Zen 4 at 1K–8K. Bounded Q8_0 quality comparison only.
+- [ ] Resume the isolated A1 workspace gate at `cpu-product` through
+  `tooling`. The first six phases passed; 165 s interrupted compilation.
 - [ ] Extend external-scale coverage to a genuine GGUF F8_E4M3 source.
   Qualify device admission and completion separately.
 - [x] [Private FP8 prefill and decode](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#state-only-prefill-and-decode--16-dec).

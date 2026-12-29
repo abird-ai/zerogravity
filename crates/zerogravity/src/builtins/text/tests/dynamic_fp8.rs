@@ -1,5 +1,5 @@
 //! Private SDK qualification only. No catalog entry, chat fallback or second publisher.
-use super::leave_headroom;
+use super::{PARIS, cancel, leave_headroom};
 use crate::{
     Runtime,
     builtins::text::dynamic_fp8,
@@ -199,9 +199,6 @@ impl Observed {
     }
 }
 
-// Original checkpoint template (enable_thinking=false), passed verbatim.
-const PARIS: &str = "<|im_start|>user\nReply with just the word Paris.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
-
 // Independent ordered PyTorch choices. Stop is not observed, billed or fed back.
 struct Control {
     input: &'static str,
@@ -225,19 +222,6 @@ const STOP: Control = Control {
     text: "Paris\n",
     reason: "stop",
 };
-
-fn cancel(interrupted: &mut dyn OutputStream) -> TestResult {
-    interrupted.cancel()?;
-    loop {
-        match interrupted.next()? {
-            Some(ResponseEvent::TokenText { .. }) => continue,
-            Some(ResponseEvent::Error(e)) if e.status == 499 && e.code == "cancelled" => break,
-            _ => panic!("missing terminal cancellation"),
-        }
-    }
-    assert!(interrupted.next()?.is_none());
-    Ok(())
-}
 
 #[test]
 #[ignore = "requires managed Surogate 0.8B FP8; run alone in release"]

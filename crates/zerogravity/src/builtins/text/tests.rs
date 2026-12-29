@@ -6,6 +6,34 @@ use zerogravity_engine::router::{Request, RequestEvents, ResponseEvent};
 
 #[cfg(all(feature = "model-qwen35", target_os = "linux"))]
 mod dynamic_fp8;
+#[cfg(all(feature = "model-qwen35", target_os = "linux"))]
+mod gguf;
+
+// Share the wire client, not its GPU observation assertions.
+#[cfg(all(feature = "model-qwen35", target_os = "linux", feature = "serve"))]
+#[allow(dead_code)]
+#[path = "../../../tests/support/qwen_source_http.rs"]
+mod wire;
+
+// Original checkpoint template (enable_thinking=false), passed verbatim.
+#[cfg(all(feature = "model-qwen35", target_os = "linux"))]
+const PARIS: &str = "<|im_start|>user\nReply with just the word Paris.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
+
+#[cfg(all(feature = "model-qwen35", target_os = "linux"))]
+fn cancel(
+    interrupted: &mut dyn zerogravity_engine::output::OutputStream,
+) -> Result<(), Box<dyn std::error::Error>> {
+    interrupted.cancel()?;
+    loop {
+        match interrupted.next()? {
+            Some(ResponseEvent::TokenText { .. }) => continue,
+            Some(ResponseEvent::Error(e)) if e.status == 499 && e.code == "cancelled" => break,
+            _ => panic!("missing terminal cancellation"),
+        }
+    }
+    assert!(interrupted.next()?.is_none());
+    Ok(())
+}
 
 // The pressure lease itself also has an inventory charge.
 #[cfg(feature = "model-qwen35")]

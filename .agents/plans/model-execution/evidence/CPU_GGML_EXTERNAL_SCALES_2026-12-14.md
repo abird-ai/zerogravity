@@ -1,7 +1,68 @@
 # Dense GGUF output scales · 14 Dec 2026
 
-Direct CPU qualification on [AXERA 2B NVFP4](#axera-qwen35-2b-nvfp4)
-and earlier derived controls. No quality, speed, GPU or product claim.
+[Private CPU serving](#private-axera-cpu-serving), [direct AXERA 2B
+NVFP4](#axera-qwen35-2b-nvfp4) and earlier derived controls. No GPU or
+public product route.
+
+## Private AXERA CPU serving
+
+29 Dec · A1 release build, X2 CPU, isolated `private_gguf_completion`
+(`zerogravity --lib --features serve`, run alone). Normal managed source
+unchanged. Its single-file download is Auxiliary. The test imports the
+[independently approved GGUF](#axera-qwen35-2b-nvfp4) and the original
+Qwen `config.json` and `tokenizer.json` from held descriptors into a
+scratch `ZG_GGUF_TEST_CACHE`. Only the exact complete manifest is passed
+to the private loader. No reinterpretation of an Auxiliary cache entry,
+local override or second scheduler.
+
+- One CPU worker, one active slot, 18,432 positions, 4 GiB shared host
+  limit. Cold pressure refused before publication. The complete snapshot
+  also refused ordinary serving. With 128 MiB headroom the worker denied
+  session admission before output. After pressure release, active decode
+  cancelled with 499; SDK and loopback `/v1/completions` each returned
+  `Paris` and stopped (19 + 1). Prepared capabilities exclude chat and
+  realtime. Shutdown restored the original host ledger, not an RSS claim.
+- `ZG_GGUF_WORKLOAD`: [engineering](../../../../tools/serve-workloads/README.md),
+  original pre-rendered prompts, no prefix hits. Eight physical cores
+  through 8K, twelve at Long. SDK times below: one request each on the
+  final build, starting at submission after the short checks. llama.cpp 1.1.1
+  Haswell-only: 512 logical/physical batches, F32 KV, no flash, repack
+  or BLAS. Compare delivered bytes, counts and stops, not hidden IDs,
+  logits or cross-engine state. Its internal prompt and total eval times
+  exclude startup and are not SDK timings.
+
+| Input | Emitted / cap | Finish | SDK first token / total s | Haswell prompt / total s |
+|---:|---:|---|---:|---:|
+| 1,029 | 71 / 128 | stop | 4.52 / 6.15 | 7.49 / 9.28 |
+| 2,053 | 128 / 128 | length | 9.56 / 12.62 | 15.05 / 18.10 |
+| 8,188 | 91 / 128 | stop | 40.47 / 43.07 | 64.18 / 66.74 |
+| 16,389 | 89 / 256 | stop | 74.29 / 76.54 | 97.68 / 99.72 |
+
+All four matched Haswell on output bytes, counts and termination:
+379 visible tokens and 2,157 bytes. SDK IDs, text and stops also matched
+an earlier pass before the startup cancellation mapping change. Long took
+2.25 s after the first token vs 1.99 s in Haswell decode. The first-token
+advantage did not carry over to decode.
+
+The default CPU build (Zen 4 and BLAS loaded) produced different text
+at all three Medium lengths: 69, 128 and 90 visible tokens. Do not infer
+parity with other arithmetic profiles or vLLM. No general latency claim.
+
+**Bounded quality control.** Stock CPU `llama-perplexity`, first
+1,024-token engineering chunk, same KV and batch settings, saved
+[Unsloth 2B Q8_0](CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#unsloth-2b-q8_0-at-standard--17-dec)
+control vs AXERA: PPL 5.7078 → 5.9766 (+4.71%), mean KL 0.050018,
+91.389% top-choice agreement. A single excerpt under the upstream
+engine, not a Rust perplexity result or a quality acceptance gate.
+
+**Verification.** A1 serve-enabled Clippy and release library tests
+passed (165 passed, 33 ignored). X2 ran the ignored private test separately
+with all four inputs. VRAM stayed at 272,351,232 bytes at the checks;
+no KFD clients. The final feature guard on the noncancellable cache
+accessor only affects CPU-free builds. The isolated workspace gate passed
+`source`, `gpu` (features only), `cpu`, `sdk`, `cache` and `references`.
+The 165 s cap interrupted `cpu-product` compilation; that phase through
+`tooling` remains open. No device qualification or stage acceptance.
 
 ## AXERA Qwen3.5 2B NVFP4
 

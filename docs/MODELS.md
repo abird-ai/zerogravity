@@ -330,8 +330,8 @@ finish reason.
 
 ### Other diagnostics
 
-Low-bit GGUF trials below used local requantizations, not published
-checkpoints.
+The 0.8B low-bit GGUF trials used local requantizations. The 2B AXERA
+NVFP4 file is a published checkpoint.
 
 | Model · task | Tested on | Scope |
 |---|---|---|
@@ -340,7 +340,7 @@ checkpoints.
 | Qwen3.5 0.8B · [ternary GGUF][ternary] | CPU, ROCm | TQ1_0 and TQ2_0 projections with a tied Q6_K embedding and output. Execution only. |
 | Qwen3.5 0.8B · [Q5 GGUF][q5] | CPU, ROCm | Q5_0 and Q5_1 projections, tied Q6_K embedding and output. Execution only. |
 | Qwen3.5 0.8B · [IQ grids and MXFP4][grids] | CPU, ROCm | One FFN up projection per new format in a Q8_0 file. Execution only. |
-| Qwen3.5 2B · [AXERA NVFP4 GGUF][scaled] | CPU | Direct library only. All 187 scaled projections, including a separate readout. Matched Haswell on sampled state and logits through 8K and all 128 greedy decisions. No product route. |
+| Qwen3.5 2B · [AXERA NVFP4 GGUF][scaled] | CPU | All 187 scaled projections, including a separate readout. Direct state and logits matched Haswell at samples through 8K and all 128 greedy decisions matched. Private SDK text matched Haswell through 16K, not the default Zen 4 control at 1K–8K. Raw HTTP completion checked. No product route. |
 | Qwen3.5 0.8B · [GGUF output scales][scaled] | CPU | Derived Q8_0 prefill and decode matched Haswell. GGUF F8_E4M3 has projection controls only. |
 | Qwen3.5 0.8B · [mixed GGUF][cpu] | CPU | Q5, IQ and MXFP4 projections in one file. |
 | Gemma 4 E2B-it · [plain text][gemma] | CPU, ROCm | Bounded generation tests with the original weights. No public chat route. |

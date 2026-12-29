@@ -7,6 +7,7 @@ foundations) are accepted in scope.
 **Private FP8 CPU delivery is complete in the requested L5 scope.**
 [Fresh 8K GDN](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#fresh-8k-gdn-comparison)
 and [genuine 2B NVFP4](#scaled-gguf) passed direct CPU comparisons.
+Private NVFP4 SDK delivery matched Haswell text through 16K on X2.
 The lost teacher stream is no longer a prerequisite.
 [Resume here](#7-continuing-from-another-session).
 
@@ -1218,7 +1219,11 @@ for a genuine checkpoint.
 is verified in the X2 managed cache. All 187 scale pairs were consumed,
 including the explicit NVFP4 head instead of the Q8_0 embedding. Direct
 CPU state and logits matched Haswell at sampled frontiers through 8K,
-then all 128 greedy decisions and vocabularies matched. No product route,
+then all 128 greedy decisions and vocabularies matched.
+[Private CPU serving](../plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#private-axera-cpu-serving)
+used a pinned scratch snapshot of the approved GGUF and official sidecars.
+SDK text, counts and stops matched Haswell at 1K/2K/8K/16K; the default
+Zen 4 control diverged at all three shorter lengths. No product route,
 GGUF F8_E4M3 checkpoint or device qualification. Keep ordinary GPU GGUF
 capped at 512 tokens including output.
 
@@ -1360,14 +1365,18 @@ and 3b ROCm serving gaps against the [roadmap](../plans/FULL_IMPLEMENTATION_PLAN
 Work in end-to-end batches. Reuse the results below; qualify changed
 behavior and real risks together, not one helper or format at a time.
 
-- Start with usable scaled inference: take the cached AXERA 2B NVFP4
-  path beyond direct CPU replay. Cover longer contexts, quality against
-  existing controls, admission, cancellation and private serving together.
-  Check actual host inputs first; the verified checkpoint is on X2.
-- Keep genuine GGUF F8_E4M3 and Qwen4 Q8 whole-session state parity
-  distinct. A missing file need not block the rest. For 3b, prioritize
-  matched real-workload serving results, not microbenchmarks. Identify
-  missing permissions early; device and BF16 campaign holds still apply.
+- Finish the A1 workspace gate first: `source`, `gpu` (feature boundaries),
+  `cpu`, `sdk`, `cache` and `references` passed. The 165 s cap interrupted
+  compilation in `cpu-product`. Resume there through `tooling` on the warm
+  target; no physical GPU or new source access needed for these checks.
+- Reuse [private AXERA delivery](#scaled-gguf), including the 4 GiB host
+  pressure, cancellation, retry and HTTP checks. The bounded upstream
+  quality comparison (+4.71% perplexity vs Q8_0 on one excerpt) is not
+  general quality acceptance. No need to recover the scratch import.
+- Next authorized CPU gap: independent Qwen4 Q8 whole-session state
+  across the sparse cutoff, not another captured-layer replay. Genuine
+  GGUF F8_E4M3 needs its own approved source. For 3b, prioritize matched
+  real-workload serving results; device and BF16 campaign holds still apply.
 
 **P1 — private FP8 CPU.** The last FP8 implementation, `b6879fcd`, passed all
 13 isolated workspace phases. Signed follow-ups `6903b75c` and `699cddb5`

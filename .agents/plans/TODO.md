@@ -1,7 +1,7 @@
 # Plan queue
 
 Owner: @pvl — serialized integration.
-Updated: 27 December 2026.
+Updated: 29 December 2026.
 
 [Current handoff](../docs/CURRENT_HANDOFF.md) ·
 [Full implementation plan](FULL_IMPLEMENTATION_PLAN.md#delivery-order) ·
@@ -9,7 +9,8 @@ Updated: 27 December 2026.
 
 **Stage 3a — native quantized execution.** Shared foundations, UX-11D
 and PS-F1/F2/F3 are accepted within scope. AXERA Qwen3.5 2B NVFP4
-matched Haswell on direct CPU. No scaled product or device route.
+matched Haswell on direct CPU and [private SDK delivery through 16K](model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#private-axera-cpu-serving).
+No scaled product or device route.
 Preserve independent quantized work and compare completed paths early.
 
 **Private exact inference.** [Indexed 2B CPU replay](model-execution/TODO.md#execution-foundations)
