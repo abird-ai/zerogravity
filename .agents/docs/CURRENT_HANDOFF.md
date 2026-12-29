@@ -1388,15 +1388,17 @@ behavior and real risks together, not one helper or format at a time.
   comparisons across **Qwen3.5 0.8B and 2B, Qwen3.8 27B, Qwen4 35B-A3B**,
   both C1 and C8, including 8K, 16K and larger admitted contexts.
   [C1 small models](CURRENT_BASELINE.md#four-model-comparison-scope) led
-  at 2K and 8K. Next refresh 27B C1/C8 at context 2,560 and 75 GiB,
-  then check actual longer fit and remaining small-model C8 gaps. Qwen4
-  needs matching weights and provider support; do not substitute Qwen4Exp.
-  At 1K reduce first-text latency and replay the 4+2 prefill split at
-  960 → 1,024: Auto changes tracked inferred membership changes exactly.
-  Request 7 diverged at output index 2 before any partial decode group.
-  Use explicit `--projection-arithmetic reference64` as a control. Do not
-  conflate different answers or silently switch arithmetic.
-  27B C8 and 0.8B prefill remain.
+  at 2K and 8K. At 1K the 27B C1 deficit was mostly time to first text.
+  27B C8 1K native finished; vLLM could not fit startup plus delivery.
+  Try a smaller vLLM prefill batch ceiling, not another identical run.
+  Check 27B Standard and longer fit, 0.8B C8 and 2B C8 Long.
+  Qwen4 needs matching weights and provider support; do not substitute
+  Qwen4Exp. Exclude incomplete streams from comparisons.
+  The forced 2B 4+2 prefill replay reproduced request 7’s third-token
+  change with full-width decode. Auto state first differed between
+  960 and 1,024 only on requests switching width. Preserve explicit
+  `--projection-arithmetic reference64` as a control; do not silently
+  switch arithmetic. Target first-text cost, not survivor decode, here.
   On X2 use the installed Nix glibc 2.44 interpreter and library path on
   a scratch release copy. Direct loader invocation breaks cold HIPRTC
   child re-exec. Do not change the host or primary Cargo output.

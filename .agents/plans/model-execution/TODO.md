@@ -3426,15 +3426,19 @@ weights, trust or device-configuration changes implied.
   across Qwen3.5 0.8B and 2B, Qwen3.8 27B and Qwen4 35B-A3B at C1/C8,
   including longer contexts. [Current comparison](../../docs/CURRENT_BASELINE.md#four-model-comparison-scope)
   on `b8f6db0e`: all 13 workspace phases passed across capped runs.
+  Both small models measured C1 through 16K, 2B C8 through 8K. 27B
+  1K C1 lost 1.43 s, 1.33 s before first text. Extend to Standard and
+  longer admitted inputs, plus 0.8B C8 and 2B C8 Long.
   Qwen4 remains unmeasured. On X2 the original Qwen4 snapshot contains
   four text assets, not weights. Split Q4 and Q8 are private CPU paths.
   Installed vLLM 0.33.0 registers Qwen4Exp, not the actual Qwen4Moe
   architecture. Establish matching provider support and approved weights
   before comparison; never relabel the CPU vs Haswell results.
-- [ ] Replay the 1K final full prefill chunk with forced 4+2 assignments:
-  only inferred width switchers changed Auto IDs. Check the first differing
-  state at 1,024, before request 7 diverges at output index 2. Keep
-  Reference64 as an independent control.
+- [x] [Force the 2B 1K 4+2 prefill split](../../docs/CURRENT_BASELINE.md#unpadded-decode):
+  both swaps exact at 960, then 35–36/42 Auto domains changed only on
+  width switchers at 1,024. Request 7 flipped at output index 2 with all
+  eight still active. Original repeat and Reference64 controls exact;
+  pool and device released. Preserve the explicit arithmetic distinction.
 - [ ] Next X2-07: prioritize remaining 2B C8 1K first-text and 27B C8
   Standard deficits; reprofile and choose largest
   credible exact shared improvement, including packed QK/host

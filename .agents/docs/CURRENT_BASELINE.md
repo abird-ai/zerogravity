@@ -183,9 +183,26 @@ The 1K traces have 17 fused state-only batches covering 126 rows:
 that last full chunk from session order, **only requests crossing the
 4+2 split changed**: 4 and 7 at cap 128, 1 and 7 at cap 256. Neither
 membership nor IDs changed on repeat. Reference64 changed membership
-(3 and 7, then 3 and 8) without changing IDs. This isolates a testable
-128 vs 256 projection-row difference, not a direct trace of prefill
-state or proof of causality.
+(3 and 7, then 3 and 8) without changing IDs. The traces alone do not
+show prefill state.
+
+**Forced split, 29 Dec.** Replayed the original eight 2B prompts on X2
+with identical C8 prefill through 960. At 960 → 1,024 grouped requests
+`[1,2,3,4] + [7,8]`, then swapped 7 with 4 or 1 in separate replays,
+then repeated the original. Fixed true-length tails and full-width greedy
+decode with committed device feedback. Compared all 42 state domains per
+request at both boundaries and greedy ID/max bits through output index 2.
+
+- Auto matched at 960. At 1,024 **only the two requests switching width**
+  differed: 35/42 domains for 4 and 7, 36/42 for 1. First changed slots
+  by kind: KV 3, recurrent 4, convolution 5 (4 for request 1).
+- Request 7 kept IDs `760, 13340` and their max bits, then chose `47957`
+  at width-two prefill vs `72401` at width four under either swap. The
+  original split repeated exactly. This reproduces the third-token change
+  before any partial decode; it does not identify an individual operator.
+- Explicit Reference64 was exact across both swaps and repeat, including
+  `72401` for request 7. Both test processes returned all page and vector
+  leases and exited 0; VRAM restored, KFD empty. No default policy change.
 
 **Explicit `--projection-arithmetic reference64`.** Separate warmed
 native process, same workload. One ordinary forward pass against the two
@@ -263,6 +280,37 @@ VRAM restored and KFD empty. No native admission refusals or failed quanta.
 |---|---:|---:|---:|---:|---:|---:|---|
 | 8192:128 | 959/960 | 40.72/31.17 | 19.053/22.245 | 23.543/30.790 | 36.60/136.20 | 1.307 | pass |
 | 8192:256 | 1506/1528 | 55.87/40.29 | 18.829/22.313 | 26.954/37.921 | 34.02/89.38 | 1.396 | fail: 130/185, 256/145 |
+
+**Qwen3.8 27B.** Original BF16 `1d4bf0f2`, all 31 managed files
+verified, including the 18 shards. Its own tokenizer, same raw Medium
+inputs, one request at C1 or a full eight at C8. Context 2,560, native
+75 GiB device budget and 16 GiB host limit, vLLM target 0.78125.
+Native C1 used contiguous R128, 58,015,994,548 model bytes; C8 used
+paged R64, 62,752,092,832 bytes. Both kept all 53,786,705,920 weight
+bytes resident. One pass per cell, not a confidence interval.
+
+| Concurrency | Input:cap | Output | Raw tok/s | P95 first s | P95 complete s | Post-first ms | Guard |
+|---|---|---:|---:|---:|---:|---:|---|
+| C1 | 1024:128 | 128/128 | 3.540/3.684 | 3.530/2.204 | 36.154/34.726 | 256.88/256.08 | pass |
+
+C1: same 1,033 input tokens and length stop; different text. First text
+accounted for 1.33 s of the 1.43 s completion deficit. Native ready in
+43.29 s; two vLLM cold attempts hit the 123 s readiness bound during
+profiling and graph capture. Cached optimized vLLM was ready in 80.22 s.
+
+C8: native ready in 44.08 s. All eight delivered 128 tokens, 18.02 tok/s,
+P95 first text 21.286 s and completion 56.820 s. No admission refusals,
+failed quanta or occupied pages at retirement. One vLLM cold start hit
+123 s; the next two starts took 89.67 and 90.13 s. Only 0/8 and 1/8
+requests finished before their stream deadlines. A final 92.85 s start
+left less than 61 s for warmup and measurement, so no wave launched.
+No C8 ratio. Try a lower vLLM prefill batch ceiling than the default
+8,192 to reduce startup profiling under the 165 s process limit.
+
+The three cold readiness timeouts required forced retirement of owned
+process groups. All other processes exited 0. All endpoints closed,
+groups gone, VRAM back to 274,448,384 bytes and KFD empty, including
+interrupted runs.
 
 **Qwen4 35B-A3B — unmeasured.** X2 has the [original text assets and
 split Q4/Q8 GGUFs](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-snapshots),
