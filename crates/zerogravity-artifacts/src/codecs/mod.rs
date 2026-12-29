@@ -36,6 +36,11 @@ pub fn e4m3fn_to_f32(code: u8) -> f32 {
     VALUES[code as usize]
 }
 
+/// GGUF lookup/gather order, not the post-dot projection epilogue.
+pub(crate) fn scaled_e4m3fn(bytes: &[u8], scale: f32) -> impl Iterator<Item = f32> + '_ {
+    bytes.iter().map(move |&b| e4m3fn_to_f32(b) * scale)
+}
+
 /// Decodes IEEE binary16 exactly into f32, including subnormals and NaN/Inf.
 pub fn f16_to_f32(bits: u16) -> f32 {
     let sign = (u32::from(bits & 0x8000)) << 16;

@@ -10,7 +10,8 @@ Updated: 29 December 2026.
 **Stage 3a — native quantized execution.** Shared foundations, UX-11D
 and PS-F1/F2/F3 are accepted within scope. AXERA Qwen3.5 2B NVFP4
 matched Haswell on direct CPU and [private SDK delivery through 16K](model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#private-axera-cpu-serving).
-No scaled product or device route.
+[Published GGUF F8_E4M3](model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#published-gguf-f8_e4m3)
+matched GGML on CPU tensors only. No scaled product or device route.
 Preserve independent quantized work and compare completed paths early.
 
 **Private exact inference.** [Indexed 2B CPU replay](model-execution/TODO.md#execution-foundations)
@@ -21,12 +22,13 @@ bit-exact at the target. Decode took 10.3% less time in the 2K cell with
 high acceptance, but the matched 24-decision requests lost end-to-end.
 Preserve the trained proposer and
 [qualified reductions](cpu-gpu-optimization/TODO.md#exact-algebraic-execution)
-without a default change. Wider sources, F8_E4M3 GGUF and physical backends
-remain independent qualifications.
+without a default change. Wider sources, F8_E4M3 model execution and
+physical backends remain independent qualifications.
 
 Independent GPU/RAM/SSD eviction is parked after H8g. No default change.
-The separate BF16 campaign remains parked at `6a0bf4eb`. Later parity
-work: Linux x86-64 ROCm, CUDA, Vulkan, then optional compiled providers.
+**Stage 3b — X2 gfx1151 BF16 resumed.** Compare and optimize real
+workloads against vLLM. Serialize builds and model runs. Linux x86-64
+ROCm first, then CUDA, Vulkan and optional compiled providers.
 
 Active entries are in delivery order within their priority; correctness
 and common-authority prerequisites apply to the affected consumer.

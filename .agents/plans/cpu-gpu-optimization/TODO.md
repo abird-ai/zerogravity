@@ -8,8 +8,8 @@ all unfinished requirements and actual qualification limits.
 **Stage 3a:** support [native quantized execution](../model-execution/TODO.md#execution-foundations).
 Take obvious substantial wins and compare ready paths early. Collective
 tuning waits for the execution foundations. The separate BF16 campaign
-remains parked at `6a0bf4eb`; device holds remain in force. Do not restart
-the cancelled recurrence.
+resumed on X2 gfx1151 on 29 Dec. Serialize resource-intensive runs and
+builds. Keep the Renoir hold and the cancelled recurrence.
 
 When selected, follow the [backend order](../FULL_IMPLEMENTATION_PLAN.md#delivery-order):
 ROCm workload gaps first, CUDA numerical/state closure then performance,
@@ -143,12 +143,12 @@ priority change or automatic port from a positive result on another device.
   price retained pipelines. Then try output stripes and causal tiling.
 - [ ] Recheck affected hardware with real source, logits/state, cancellation,
   fault retirement and matched workloads before selecting or crediting gains.
-  Reuse the same lease and completion owners. Keep BF16 tuning parked.
+  Reuse the same lease and completion owners.
 
 ### Exact algebraic execution
 
 [Design and decision rules](EXACT_EXECUTION.md). Private CPU control only;
-no speed or product support claim. Keep the parked BF16 campaign separate.
+no speed or product support claim. Keep the ROCm BF16 campaign separate.
 
 - [x] **Foundation — pvl-l5.** Cached `Qwen/Qwen3.5-0.8B@2fc06364`,
   original indexed SafeTensors and approved tokenizer. K=0 uses the
@@ -331,7 +331,7 @@ drafts, suffix lookup and their qualification are independent later work.
 **Shared native quantized execution first.** Qwen4-35B-A3B passed the
 greedy CPU checks. Flash-Next remains deferred. Use existing Qwen3.5
 0.8B/2B for fast feedback and Qwen3.8 27B as a dense control, not new
-prerequisites. This work does not restart the separate parked campaign.
+prerequisites. Keep BF16 tuning separate from quantized qualification.
 
 **Kernel reuse:** Check llama.cpp/GGML and vLLM first. Use a compatible
 kernel directly or port it into the shared operator rather than rewriting

@@ -1,8 +1,34 @@
 # Dense GGUF output scales · 14 Dec 2026
 
-[Private CPU serving](#private-axera-cpu-serving), [direct AXERA 2B
-NVFP4](#axera-qwen35-2b-nvfp4) and earlier derived controls. No GPU or
-public product route.
+[Published F8 tensors](#published-gguf-f8_e4m3), [private CPU serving](#private-axera-cpu-serving),
+[direct AXERA 2B NVFP4](#axera-qwen35-2b-nvfp4) and earlier derived
+controls. No scaled GPU or public product route.
+
+## Published GGUF F8_E4M3
+
+29 Dec · A1 CPU. `terens-tare/granite-docling-v2-500m-f8_e4m3`
+(Apache-2.0 per publisher), revision `4462ad2e0172410f40b345afbc0f5be17207639b`.
+Only `granite-docling-v2-500m-f8_e4m3.gguf`, 578,855,936 bytes, SHA-256
+`b2a4d00c7761935303d375dc152ab2094862ffd2fff97a4a3c3c9512cf997423`.
+Managed snapshot `69caedf5ccffc5a6f0cd27aa66da085d10d113d00d1ae45da29dd65ccf4bf6e5`;
+by-name projection separately reported a cache file length limit.
+
+- No model metadata; 48 names exceed 64 bytes (maximum 73). Ordinary
+  open still refuses. `SourceWeights::from_verified_gguf_tensors` admits
+  the immutable bytes, authenticates the full file and preserves names up
+  to 128 bytes only for metadata-free exports. No conversion or truncation.
+- `ZG_F8_GGUF` → `published_f8_gguf_matches_haswell` (`zerogravity-cpu`,
+  release, `cache`, alone). Stock llama.cpp 1.1.1 GGML Haswell, one thread,
+  no BLAS. All 312 matrices (575,677,312 type-43 codes), two F32 inputs
+  `((17*i + 23*j) % 101 - 50) / 37` for j=0,1: all 948,820 tiled output
+  words matched `ggml_mul_mat_ext`. Vector matched tiled for j=0.
+- First, middle and last embedding rows (3,072 words) and every output
+  channel of the `[16,16,3,768]` patch filter (589,824 words) matched
+  `dequantize_row_f8_e4m3` followed by channel scaling. Exact comparison
+  over sorted LE F32 output. The filter cannot bind as a dense matrix.
+  All 313 pairs refused bare access; final lease released. Both scaled
+  tests, affected library suites and strict Clippy passed. Tensor-level
+  qualification only, not Granite inference or a Qwen checkpoint.
 
 ## Private AXERA CPU serving
 
@@ -59,10 +85,9 @@ engine, not a Rust perplexity result or a quality acceptance gate.
 passed (165 passed, 33 ignored). X2 ran the ignored private test separately
 with all four inputs. VRAM stayed at 272,351,232 bytes at the checks;
 no KFD clients. The final feature guard on the noncancellable cache
-accessor only affects CPU-free builds. The isolated workspace gate passed
-`source`, `gpu` (features only), `cpu`, `sdk`, `cache` and `references`.
-The 165 s cap interrupted `cpu-product` compilation; that phase through
-`tooling` remains open. No device qualification or stage acceptance.
+accessor only affects CPU-free builds. All 13 isolated workspace phases
+passed on `229bb65c` across capped runs, resuming at `cpu-product`.
+No device qualification or stage acceptance.
 
 ## AXERA Qwen3.5 2B NVFP4
 

@@ -186,6 +186,11 @@ Synthetic operator control **only**, not ZeroGravity execution.
 - [x] [AXERA Qwen3.5 2B](../model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#axera-qwen35-2b-nvfp4):
   187 NVFP4 pairs in one GGUF, including per-row QKV and a scalar-scaled
   readout distinct from the Q8_0 lookup. CPU only; not an F8_E4M3 result.
+- [x] [Published GGUF F8_E4M3](../model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#published-gguf-f8_e4m3):
+  authenticated metadata-free exports preserve framework names up to 128
+  bytes. Ordinary and split GGUF stay at 64. Dense dots scale after
+  reduction; lookups and rank-four filter planes scale decoded values.
+  Filters require one F32 per final-axis channel and reject dense binding.
 
 ## Concrete family homes
 

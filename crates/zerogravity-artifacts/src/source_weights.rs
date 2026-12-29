@@ -197,7 +197,24 @@ fn bind_gguf_scales(
             let w = tensors
                 .get(&name)
                 .ok_or_else(|| Error::Malformed(format!("orphan GGUF scale '{}'", t.name)))?;
-            gguf_scale_axis(w, t, false)?;
+            // A stored F8 filter has one contiguous plane per output channel.
+            // Retain its physical axes; it is not a dense or routed matrix.
+            if let [_, _, _, channels] = w.shape.as_slice()
+                && w.kind == StoredTensorEncoding::F8E4M3
+            {
+                if stem.is_empty()
+                    || w.shape.contains(&0)
+                    || t.kind != StoredTensorEncoding::Scalar(ScalarDType::F32)
+                    || t.shape != [*channels]
+                {
+                    return Err(Error::Malformed(format!(
+                        "invalid GGUF filter scale '{}'",
+                        t.name
+                    )));
+                }
+            } else {
+                gguf_scale_axis(w, t, false)?;
+            }
             validate_gguf_factors(&source[range(t)])?;
             scales.insert(name, range(t));
         }
@@ -294,20 +311,54 @@ impl SourceWeights {
         admission: &crate::cache::TransferAdmission,
     ) -> Result<Self> {
         Self::validate_gguf_info(&parsed.info)?;
-        let memory = admission.arbiter.admit(
-            &admission.resource,
-            admission.owner.clone(),
-            &[AllocationRequest {
-                kind: AllocationClass::ImmutableWeights,
-                bytes: expected_bytes,
-            }],
-        )?;
+        let memory = Self::admit_gguf(expected_bytes, admission)?;
         let (info, source) = parsed.into_verified_bounded_source(
             MAX_GGUF_SOURCE,
             expected_bytes,
             expected_sha256,
         )?;
         Self::from_owned_source(info, source, Some(memory))
+    }
+
+    /// Authenticated tensor-only GGUF export, without model metadata.
+    /// Framework tensor names up to 128 bytes are preserved verbatim.
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
+    pub fn from_verified_gguf_tensors(
+        file: &std::fs::File,
+        expected_bytes: u64,
+        expected_sha256: &str,
+        admission: &crate::cache::TransferAdmission,
+    ) -> Result<Self> {
+        let memory = Self::admit_gguf(expected_bytes, admission)?;
+        let source = crate::artifact::copy_verified_file(
+            file,
+            expected_bytes,
+            expected_sha256,
+            MAX_GGUF_SOURCE,
+        )?;
+        let info = crate::artifact::parse_gguf_tensors(&source)?;
+        Self::from_owned_source(info, source, Some(memory))
+    }
+
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
+    fn admit_gguf(
+        expected_bytes: u64,
+        admission: &crate::cache::TransferAdmission,
+    ) -> Result<GlobalResourceLease> {
+        admission.arbiter.admit(
+            &admission.resource,
+            admission.owner.clone(),
+            &[AllocationRequest {
+                kind: AllocationClass::ImmutableWeights,
+                bytes: expected_bytes,
+            }],
+        )
     }
 
     fn from_owned_source(
@@ -563,8 +614,8 @@ impl SourceWeights {
         matches!(&self.source, SourceStorage::Gguf { scales, .. } if !scales.is_empty())
     }
 
-    /// Little-endian F32 multiplier after the completed dot: one value or
-    /// one per output row. Never inferred from a SafeTensors plane.
+    /// Little-endian F32 multipliers, scalar or per output channel.
+    /// Dense dots scale after reduction. Never inferred from SafeTensors.
     pub fn gguf_projection_scale(&self, name: &str) -> Option<&[[u8; 4]]> {
         match &self.source {
             SourceStorage::Gguf { bytes, scales } if !scales.is_empty() => {
@@ -572,6 +623,34 @@ impl SourceWeights {
             }
             _ => None,
         }
+    }
+
+    /// Decode one F8 lookup row or filter channel, never a projection dot.
+    /// The last GGML axis selects the output; retain the source's inner order.
+    pub fn gguf_f8_channel(&self, name: &str, index: usize, out: &mut [f32]) -> Result<()> {
+        let info = self.tensor(name)?;
+        let scales = self
+            .gguf_projection_scale(name)
+            .filter(|_| info.kind == StoredTensorEncoding::F8E4M3)
+            .ok_or_else(|| Error::Unsupported("expected a scaled GGUF F8 weight".into()))?;
+        let channels = info.shape[info.shape.len() - 1] as usize;
+        let bytes = self.bytes(info)?;
+        let width = bytes.len() / channels;
+        if index >= channels || out.len() != width {
+            return Err(Error::Malformed("GGUF F8 channel extent".into()));
+        }
+        let scale = f32::from_le_bytes(scales[if scales.len() == 1 { 0 } else { index }]);
+        let plane = &bytes[index * width..(index + 1) * width];
+        for (v, decoded) in out
+            .iter_mut()
+            .zip(crate::codecs::scaled_e4m3fn(plane, scale))
+        {
+            *v = decoded;
+        }
+        if out.iter().any(|v| !v.is_finite()) {
+            return Err(Error::Malformed("nonfinite GGUF F8 channel".into()));
+        }
+        Ok(())
     }
 
     pub fn gguf_scaled_weights(&self) -> impl Iterator<Item = &str> {
@@ -738,6 +817,11 @@ impl zerogravity_core::source::TensorSource for SourceWeights {
             return Ok(None);
         };
         let info = self.tensor(name)?;
+        if info.shape.len() != 2 {
+            return Err(Error::Unsupported(
+                "GGUF filter is not a dense projection".into(),
+            ));
+        }
         Ok(Some(GgufScaledProjectionRef {
             weight: SourceTensorRef {
                 kind: info.kind,

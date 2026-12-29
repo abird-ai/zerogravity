@@ -18,9 +18,10 @@ work and verification. Use those checklists, not a second copy here.
 ## Delivery order
 
 Stages 1 and 2 established one Rust engine and its product interfaces.
-**Stage 3a is current.** Finish native quantized execution before tuning
-the implementations together. Numerical agreement, physical ownership,
-product eligibility and competitive performance are separate decisions.
+**Stage 3a is current; 3b BF16 work has resumed on X2.** Finish native
+quantized execution before tuning the implementations together. Numerical
+agreement, physical ownership, product eligibility and competitive
+performance are separate decisions.
 
 | Stage | Status | Remaining work |
 | --- | --- | --- |
@@ -29,16 +30,16 @@ product eligibility and competitive performance are separate decisions.
 | 3a. Native quantized execution | **Active** | [Scaled NVFP4 private CPU delivery through 16K](model-execution/TODO.md#execution-foundations). Wider source, context and backend gaps remain |
 | 3a. Exact execution | Private BF16 CPU K=0 control checked | [Further K=0 algebra by manual selection](cpu-gpu-optimization/EXACT_EXECUTION.md). Speculation is independent and deferred |
 | 3a. Prefix reuse and retention | Parked after H8g | Independent GPU/RAM/SSD eviction, broader reuse and elastic fit |
-| 3b. Linux ROCm parity | Partial results; BF16 tuning parked | Close prefill and serving gaps on real workloads against matched providers |
+| 3b. Linux ROCm parity | BF16 tuning active on X2 gfx1151 | Close prefill and serving gaps on real workloads against matched providers |
 | 4. Linux CUDA parity | Working paths; incomplete | Close numerical, state and lifecycle gaps before matched optimization on A1 |
 | 5. Linux Vulkan parity | Early execution | Qualify real-model state and generation, then competitive native performance |
 | 6. Optional compiled providers | Later | Adopt MIGraphX, TensorRT, IREE or ONNX Runtime only for measured benefit under the same owners |
 | Model and task breadth | Partial foundations | Qualify each source, task, modality and backend independently |
 | Distributed execution | Deferred | Prove placement, transport, state ownership and cost before expansion |
 
-The 11 Dec hold at `6a0bf4eb` applies to the separate BF16 kernel
-campaign. During Stage 3a, take obvious substantial wins and obtain early
-matched comparisons; neither requires reopening the wider campaign.
+On 29 Dec the owner reopened the BF16 campaign on X2 gfx1151 after
+`6a0bf4eb`. Serialize builds, model loads and physical measurements.
+Take scoped wins and compare qualified paths early during Stage 3a.
 Backend order sets priority, not a dependency between implementations.
 Independent authorized work can proceed with explicit owners and
 available capacity. [TODO.md](TODO.md) resolves priorities and holds.
@@ -184,8 +185,7 @@ and reversible storage from strict arithmetic reduction.
 [Speculative verification and trained K=1 MTP](serving-and-speculation/TODO.md#exact-speculative-baseline)
 have private CPU results. Further MTP, suffix, external draft and seeded
 work is independent and deferred. Compare combined execution only after
-each path has its own baseline. Current handoff, default routes and
-general BF16 tuning hold are unchanged.
+each path has its own baseline. Default routes are unchanged.
 
 ### 3a. Quantized execution
 
@@ -202,7 +202,7 @@ owns acceptance criteria and remaining work. A verified
 | [Qwen3.5 GPU GGUF](model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md) | Resident packed ROCm prefill and decode on 0.8B Q4_K_M and Q8_0; selected mixed Q4_0 files also serve on GPU | Public GPU GGUF context is 512 including output. Wider diagnostics and requantized trials do not establish quality or parity. |
 | [Qwen4 Q4](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#multi-batch-sparse-continuation) and [Q8](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-text-composition) | X2 CPU: both matched Haswell through natural stop. Private SDK passed with opt-in retained Q4 and streamed Q8 at 3 GiB. | Both matched Haswell through 2,090 consumed tokens, past the sparse cutoff ([Q8 replay](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-sparse-prefill-and-retry)). [Q8 state](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-sparse-state-replay) matched on captured layer inputs only. No general chat, public route or GPU qualification. |
 | [Surogate dynamic FP8](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#segmented-8k-replay--22-dec) | L5 CPU: Rust matched ordered PyTorch on 106 greedy readouts (8,188 prompt IDs) and sampled state through 8,293 consumed IDs. [Verified source](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#verified-cpu-preparation--23-dec) and [Qwen session](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#model-owned-session--23-dec) on the [private SDK worker](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-worker-startup--23-dec): [1,005- and 122-ID requests](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#mixed-length-sdk-requests--23-dec) together at 2 GiB, prefill cancellation and [peer refusal with exact retry](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#sdk-host-pressure--23-dec). [Private HTTP](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-loopback-completions--23-dec) at 2 GiB: [1K input](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-http-under-load--23-dec), [7,680-cap retry](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#large-output-reservations--23-dec) (three tokens before stop) and [576 generated tokens](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#sustained-http-output--23-dec) (stream survived peer disconnect and matched isolated JSON). [SDK and HTTP discovery](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#private-cpu-capabilities--23-dec) agree on the loaded model and limits. | [CPU run and serve](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#cpu-product-eligibility--23-dec) refuse before opening weights. At 2 GiB, [two short requests on eight cores](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#eight-core-sdk-fit--23-dec) passed but [two 8,064-token drafts](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#overlapping-8k-drafts--22-dec) did not fit. [32-row retrieval](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#32-row-retrieval-under-load--23-dec): FP8 and BF16 followed Cedar’s code and position changes. Both FP8 pairs matched isolation. [Private CPU](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#anchored-split-and-longer-sdk-context--24-dec): 2,496 + 64 at 1.5 GiB; [8,128 + 64](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#shared-qkv-and-eight-position-attention--26-dec) and [two concurrent 1,984 + 64 requests](model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#concurrent-2k-delivery--26-dec) at 2 GiB. Separate `bmm` control; native chat framing and stop differ. |
-| [GGML formats](pipeline-composition/FORMATS.md) | CPU dots for 24 weight types without external scales; separate scaled projection and lookup controls | F8_E4M3 needs a genuine scaled checkpoint. Both formats need device consumers. Q8_1/Q8_K are activation partners. |
+| [GGML formats](pipeline-composition/FORMATS.md) | CPU dots for 24 weight types without external scales; separate scaled projection and lookup controls | [Published F8_E4M3 tensors](model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#published-gguf-f8_e4m3) matched Haswell, not model execution. Both formats need device consumers. Q8_1/Q8_K are activation partners. |
 
 Use shared native operators. Inspect llama.cpp/GGML and vLLM first;
 reuse or port compatible kernels with attribution, preserving arithmetic,
@@ -287,12 +287,14 @@ fit, authorization, actual completion, cancellation, root and reader
 safety and recompute equivalence. Revisit rejected candidates only
 when the workload or cost changes.
 
-### 3b. Parked kernel campaign — resume when selected
+### 3b. Linux ROCm kernel campaign
 
 X2 gfx1151 first, other AMD only when qualified and authorized.
 The [uncached BF16 comparison](../docs/CURRENT_BASELINE.md#where-performance-stands)
 shows why workload matters: 2B led vLLM in throughput at 2K/8K and
-trailed at 1K. The 0.8B prefill deficit and quantized HIP gap remain.
+trailed at 1K on 11 Dec. The [29 Dec C8 repeat](../docs/CURRENT_BASELINE.md#2b-c8-bf16-on-x2)
+did not reproduce the 2K lead. Check native text variation and the
+post-first gap. The 0.8B prefill deficit and quantized HIP gap remain.
 Preserve existing packed GDN, exact/reference vs native projections,
 compact device feedback, resident source/workspace reuse, direct
 compact paged attention/append, guarded aligned prefill, cohort

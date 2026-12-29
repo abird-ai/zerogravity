@@ -1,6 +1,6 @@
 # Current performance baseline
 
-Reconciled 16 December 2026. Native HIP prefix baseline: H8g
+Reconciled 29 December 2026. Native HIP prefix baseline: H8g
 direct export screen vs H8f `9c8046eb`.
 This is the measured-result entrance, not a second handoff or priority
 queue. See the [current handoff](CURRENT_HANDOFF.md) and
@@ -8,7 +8,10 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 ## Where performance stands
 
-- [Original BF16, X2 ROCm vs vLLM](../plans/model-execution/evidence/ROCM_NUMERIC_WORKLOAD_BASELINE_2026-12-11.md#read-the-crossed-axes):
+- [29 Dec 2B C8](#2b-c8-bf16-on-x2): lower native raw throughput on
+  all four 1K/2K cells. Only 2K:128 passed the per-request length guard.
+  Two native 1K:128 texts changed between launches. Recheck before tuning.
+- [11 Dec original BF16, X2 ROCm vs vLLM](../plans/model-execution/evidence/ROCM_NUMERIC_WORKLOAD_BASELINE_2026-12-11.md#read-the-crossed-axes):
   Qwen3.5 2B native raw throughput led at 2K and 8K and trailed at 1K
   on the uncached Medium prompts. This held at one and eight concurrent
   requests (C1/C8) with 128- and 256-token output caps. The gains did not
@@ -23,6 +26,57 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
   logical feedback reads in separate Rust comparisons. SDK pressure
   and release checks are not benchmarks. No matched vLLM results for
   these GGUFs or [dynamic FP8](#dynamic-fp8-cpu-diagnostic).
+
+## 2B C8 BF16 on X2
+
+Qwen3.5 2B `15852e8c`, all 12 files of the original managed source
+verified before each launch. X2 gfx1151, ROCm 7.2.4. A1 release
+`qwen35-hip,serve`, native arithmetic. The binary's glibc 2.42 could
+not load the X2 runtime (`libm` needs 2.44). Invoking the loader
+directly served but broke compiler-only HIPRTC child re-exec via
+`/proc/self/exe`. For the repeat, set the Nix 2.44 interpreter and
+library search path on an A1 scratch copy, preserving `.text`. No
+host configuration or primary build change.
+
+[Medium shared](../../tools/serve-workloads/README.md), uncached, greedy
+raw completions, natural EOS. Context 18,432, active 8. Native 24 GiB
+device budget. vLLM 0.33.0 BF16, language only, memory fraction 0.25 of
+96 GiB (target, not a hard limit: observed 25.04 GiB above idle). One
+distinct eight-token warmup before each eight-request wave. Single pass
+in 1024:128, 2048:128, 1024:256, 2048:256 order. Not a repeated
+optimization A/B or a numerical equivalence test.
+
+Two owned vLLM starts timed out before readiness (108/112 s during
+compilation and kernel warmup). Forced teardown of those groups; KFD
+emptied and VRAM returned to 272,351,232 bytes after delayed release.
+With AOT and Triton caches warm, vLLM started in 32.17 s. It reported
+F32 norm casts to BF16 and Triton paged attention fallback. Original
+source identity does not imply identical provider arithmetic.
+
+29 Dec · packaged native / vLLM. All 32 prompts, input counts and caps
+matched by request ID. Rates are actual reported output per offered
+second. Post-first: median service time after first text divided by
+remaining tokens per request, not physical ITL.
+
+| Input:cap | Output | P95 first text s | Raw tok/s | Post-first ms/token | Length guard |
+|---|---:|---:|---:|---:|---|
+| 1024:128 | 940 / 940 | 1.921 / 1.862 | 113.29 / 152.62 | 50.19 / 34.10 | fail: 98 / 75 |
+| 2048:128 | 1016 / 1006 | 3.819 / 3.795 | 110.69 / 114.62 | 42.29 / 50.34 | pass |
+| 1024:256 | 1234 / 1237 | 2.070 / 1.826 | 92.71 / 147.78 | 51.18 / 32.76 | fail: 98 / 75 |
+| 2048:256 | 1545 / 1511 | 3.877 / 3.839 | 96.12 / 118.81 | 50.27 / 43.35 | fail: 223 / 156 |
+
+- Only 2048:128 passed the per-request bound `max(2, 20% of longer)`.
+  Estimated equal-total throughput ratio 0.962 there. Across providers
+  only 3/32 texts and 31/32 finish reasons agreed. No general speed ratio.
+- Native launch order: direct loader, then successful vLLM after both
+  timeouts, then packaged repeat. Native output counts and stops agreed
+  on all 32. **Delivered text changed for `1024-128-3` and `1024-128-7`**
+  (both at cap). Do not assume deterministic replay. The first pass gave
+  113.11 / 110.96 / 93.27 / 96.48 tok/s in run order. Investigate cohort
+  scheduling and arithmetic before attributing the post-first gap to a
+  kernel. The older 2K C8 lead did not reproduce here.
+- All three measured lifetimes exited 0, workers retired, VRAM restored
+  and KFD empty. No fault-injection or scaled GGUF GPU claim.
 
 ## Resident GGUF on X2
 

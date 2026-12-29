@@ -8,7 +8,8 @@ foundations) are accepted in scope.
 [Fresh 8K GDN](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#fresh-8k-gdn-comparison)
 and [genuine 2B NVFP4](#scaled-gguf) passed direct CPU comparisons.
 Private NVFP4 SDK delivery matched Haswell text through 16K on X2.
-The lost teacher stream is no longer a prerequisite.
+The published F8_E4M3 tensor export matched GGML on A1 CPU. No model
+route. The lost teacher stream is no longer a prerequisite.
 [Resume here](#7-continuing-from-another-session).
 
 [Private FP8 CPU](#dynamic-fp8-cpu):
@@ -85,9 +86,9 @@ for actual remaining work, not older “next” prose.
   requests, cancellation, pressure, cold fit and raw text. HTTP checks
   covered 1K input, 576-token output, usage, both refusal paths,
   retry and shutdown.
-- **Parked:** independent tier eviction after H8g and the separate BF16
-  campaign. [Measured gains and losses](CURRENT_BASELINE.md) do not
-  establish general parity.
+- **Stage 3b:** BF16 tuning reopened on X2 gfx1151. Independent tier
+  eviction stays parked after H8g. [Measured gains and losses](CURRENT_BASELINE.md)
+  do not establish general parity.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -1223,9 +1224,11 @@ then all 128 greedy decisions and vocabularies matched.
 [Private CPU serving](../plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#private-axera-cpu-serving)
 used a pinned scratch snapshot of the approved GGUF and official sidecars.
 SDK text, counts and stops matched Haswell at 1K/2K/8K/16K; the default
-Zen 4 control diverged at all three shorter lengths. No product route,
-GGUF F8_E4M3 checkpoint or device qualification. Keep ordinary GPU GGUF
-capped at 512 tokens including output.
+Zen 4 control diverged at all three shorter lengths. On A1 the
+[published GGUF F8_E4M3 export](../plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#published-gguf-f8_e4m3)
+matched Haswell for 312 matrices, three embedding rows and every filter
+channel. No scaled product or device qualification. Keep ordinary GPU
+GGUF capped at 512 tokens including output.
 
 ### Other open work
 
@@ -1280,7 +1283,9 @@ Canonical checkout: `pvl-a1:/home/pvl/spaces/abird/src/zerogravity`.
 A1 replaces L5 for all authoring, builds and local checks. Do not use
 L5. This supersedes older host assignments, not the provenance of prior
 measurements. X2 retains additional models and is execution-only for
-authorized checks. The move does not authorize device runs.
+authorized checks. On 29 Dec the owner authorized X2 gfx1151 testing,
+BF16 optimization and the published F8 acquisition. Serialize heavy work
+across hosts, including builds. The Renoir launch hold stands.
 Existing main checkouts only; signed commits, explicit owned paths. Protect the
 user-authored root README, unrelated work/index, source inputs and
 other owners. No reset/clean/stash/history rewrite, new branches/
@@ -1365,18 +1370,24 @@ and 3b ROCm serving gaps against the [roadmap](../plans/FULL_IMPLEMENTATION_PLAN
 Work in end-to-end batches. Reuse the results below; qualify changed
 behavior and real risks together, not one helper or format at a time.
 
-- Finish the A1 workspace gate first: `source`, `gpu` (feature boundaries),
-  `cpu`, `sdk`, `cache` and `references` passed. The 165 s cap interrupted
-  compilation in `cpu-product`. Resume there through `tooling` on the warm
-  target; no physical GPU or new source access needed for these checks.
+- Resume the A1 isolated gate at `cpu` through `tooling` on the warm
+  target. For the F8 changes, `source` and `gpu` (feature boundaries)
+  passed; the 165 s cap interrupted `cpu` during `mcp_http`. All 13
+  phases passed on the earlier private AXERA revision `229bb65c`.
 - Reuse [private AXERA delivery](#scaled-gguf), including the 4 GiB host
   pressure, cancellation, retry and HTTP checks. The bounded upstream
   quality comparison (+4.71% perplexity vs Q8_0 on one excerpt) is not
   general quality acceptance. No need to recover the scratch import.
 - Next authorized CPU gap: independent Qwen4 Q8 whole-session state
-  across the sparse cutoff, not another captured-layer replay. Genuine
-  GGUF F8_E4M3 needs its own approved source. For 3b, prioritize matched
-  real-workload serving results; device and BF16 campaign holds still apply.
+  across the sparse cutoff, not another captured-layer replay. The F8
+  export has no model metadata. Use the A1 managed snapshot, not a new
+  download; the by-name projection warned about a cache file length limit.
+  For 3b, [2B C8 feedback](CURRENT_BASELINE.md#2b-c8-bf16-on-x2) showed
+  two changed native texts at 1024:128 across launches. Isolate the first
+  different decision before optimizing post-first service; 27B C8 remains.
+  On X2 use the installed Nix glibc 2.44 interpreter and library path on
+  a scratch release copy. Direct loader invocation breaks cold HIPRTC
+  child re-exec. Do not change the host or primary Cargo output.
 
 **P1 — private FP8 CPU.** The last FP8 implementation, `b6879fcd`, passed all
 13 isolated workspace phases. Signed follow-ups `6903b75c` and `699cddb5`
@@ -1404,8 +1415,8 @@ wider work. GGUF CPU tuning and compact key pages remain parked.
 Preserve raw Base semantics, ordered W8A8 and the original host ledger.
 Use the root dev shell, `scripts/native-gpu.py --require-private-network`
 and the 165 s process cap. Give the workspace gate exclusive use of
-debug outputs. Sign verified changes locally. No new weights, GPU,
-route changes, pushes, deploys, privilege changes or subagents.
+debug outputs. Sign verified changes locally. No unapproved weights or
+hardware, route changes, pushes, deploys, privilege changes or subagents.
 
 The prior recurrence was cancelled; do not restart it.
 

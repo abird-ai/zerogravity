@@ -628,7 +628,41 @@ pub(crate) fn parse_gguf_bounded<R: Read + Seek>(
     file_len: u64,
     max_tensors: usize,
     budget: &mut u64,
+    metadata: Option<&mut BTreeMap<String, GgufValue>>,
+) -> Result<ArtifactInfo> {
+    parse_gguf_directory(reader, file_len, max_tensors, budget, metadata, 64)
+}
+
+/// Nonportable tensor-only exports can retain long framework paths. Never
+/// truncate them into GGML names or grant a model an extended name limit.
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+pub(crate) fn parse_gguf_tensors(bytes: &[u8]) -> Result<ArtifactInfo> {
+    if bytes.get(16..24) != Some(&[0; 8]) {
+        return Err(Error::Unsupported(
+            "expected metadata-free GGUF tensors".into(),
+        ));
+    }
+    let mut budget = u64::MAX;
+    parse_gguf_directory(
+        &mut Cursor::new(bytes),
+        bytes.len() as u64,
+        MAX_TENSORS,
+        &mut budget,
+        None,
+        128,
+    )
+}
+
+fn parse_gguf_directory<R: Read + Seek>(
+    reader: &mut R,
+    file_len: u64,
+    max_tensors: usize,
+    budget: &mut u64,
     mut metadata: Option<&mut BTreeMap<String, GgufValue>>,
+    max_tensor_name: u64,
 ) -> Result<ArtifactInfo> {
     reader.seek(SeekFrom::Start(0))?;
     let mut r = GgufReader {
@@ -737,7 +771,7 @@ pub(crate) fn parse_gguf_bounded<R: Read + Seek>(
         if r.pos()? > MAX_METADATA {
             return Err(Error::Limit("GGUF tensor table exceeds 128 MiB".into()));
         }
-        let name = r.string(64)?;
+        let name = r.string(max_tensor_name)?;
         if name.is_empty() || !names.insert(name.clone()) {
             return Err(Error::Malformed("GGUF duplicate/empty tensor name".into()));
         }

@@ -125,11 +125,7 @@ impl VerifiedTensorSource {
                 // GGML get_rows then scale, once per unique row. Never fold
                 // the scalar into block factors or activation arithmetic.
                 if let (StoredTensorEncoding::F8E4M3, Some(scale)) = (kind, scale) {
-                    buffer.extend(
-                        bytes
-                            .iter()
-                            .map(|&b| crate::codecs::e4m3fn_to_f32(b) * scale),
-                    );
+                    buffer.extend(crate::codecs::scaled_e4m3fn(bytes, scale));
                 } else {
                     crate::codecs::decode(kind, bytes, width, &mut buffer)?;
                     if let Some(scale) = scale {

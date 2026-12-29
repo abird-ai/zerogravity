@@ -4,8 +4,8 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-The separate BF16 kernel campaign remains parked at `6a0bf4eb`. The cancelled
-recurrence and device holds remain in force.
+The BF16 campaign reopened on X2 gfx1151 on 29 Dec. Serialize builds,
+model loads and physical runs. The recurrence remains cancelled.
 
 ## Execution foundations
 
@@ -31,10 +31,15 @@ recurrence and device holds remain in force.
   cancellation, retry, SDK/HTTP natural stop and ledger release passed.
   SDK text, counts and stops matched Haswell at 1K/2K/8K/16K, not
   default Zen 4 at 1K–8K. Bounded Q8_0 quality comparison only.
-- [ ] Resume the isolated A1 workspace gate at `cpu-product` through
-  `tooling`. The first six phases passed; 165 s interrupted compilation.
-- [ ] Extend external-scale coverage to a genuine GGUF F8_E4M3 source.
-  Qualify device admission and completion separately.
+- [x] Private AXERA batch `229bb65c`: all 13 isolated A1 workspace
+  phases passed across capped runs, resuming at `cpu-product`.
+- [x] [Published GGUF F8_E4M3](evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#published-gguf-f8_e4m3).
+  A1 CPU: all 312 dense matrices, sampled embedding rows and all 768
+  patch channels matched Haswell. Not a runnable Granite or Qwen model.
+- [ ] Resume the F8 A1 workspace gate from `cpu` through `tooling`.
+  `source` and `gpu` passed. The 165 s cap interrupted `cpu` in `mcp_http`.
+- [ ] Qualify scaled F8 model execution, device admission and completion
+  separately. Investigate the managed pull's by-name cache length warning.
 - [x] [Private FP8 prefill and decode](evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#state-only-prefill-and-decode--16-dec).
   Admitted 2,052 state-only advances, terminal readout and decode through
   source EOS on the 2,053-ID Standard prompt. All 232 delivered vocabularies
@@ -3398,6 +3403,12 @@ weights, trust or device-configuration changes implied.
   Actual SDK8K stock BBS0.288->0.252s,1536 fallback calls
   removed, dispatch106931->105395, first text1.683->1.636s.
   [Evidence](evidence/PERFORMANCE_HISTORY.md#11-dec--exact-r512-terminal-and-narrow-projection-recovery).
+- [x] [29 Dec X2-07 2B C8 feedback](../../docs/CURRENT_BASELINE.md#2b-c8-bf16-on-x2):
+  32/32 per arm, four 1K/2K waves. Native trailed vLLM in raw tok/s
+  throughout; only 2048:128 passed the output-length guard. Both native
+  launches agreed on counts and stops but differed on two 1K:128 texts.
+- [ ] Isolate that native text variation with fixed lane membership and
+  per-step feedback before selecting new math. Profile post-first service.
 - [ ] Next X2-07: prioritize actual selected2B C8 1K and27B C8
   Standard residual deficits; reprofile and choose largest
   credible exact shared improvement, including packed QK/host
