@@ -34,13 +34,20 @@ all unfinished requirements and actual qualification limits.
     flash attention or repacking. Not upstream logit parity, chat or
     general accuracy. Small tied 0.8B Q1_0 returned only newlines.
 - [x] **Windowed original CPU, X2.** The [private worker](../../../crates/zerogravity/src/builtins/text/tests/indexed.rs)
-  ran Qwen3.8 27B BF16 at 4 GiB host, one slot and 2,048-position
-  capacity. With only 32 MiB headroom the SDK returned 503, zero
-  commits. Retry of `The capital of France is` committed five positions
-  and returned ` Paris` (11751). Shutdown restored 16,001,819 B with
-  no pending charge after the caller dropped the refusal stream. The
-  first test retained that stream past shutdown. No 27B BF16 CPU HTTP,
-  long decode, independent parity or public route claim.
+  ran Qwen3.8 27B BF16 at 4 GiB host, one slot, four Rayon threads.
+  - Reference decoder with Torch projections, 2,048-position capacity:
+    `The capital of France is` → ` Paris.` (5 + 2 SDK, six commits).
+    Loopback `/v1/completions` returned space for comma (1 + 1).
+  - Explicit mixed Torch profile, 64-position capacity: comma → ` 1`
+    (1 + 2 HTTP, IDs 220 and 16, `length`, uncached). The same comma and
+    space as prompt produced `1` (2 + 1 SDK, state-only first step).
+    Both committed two positions. [Independent HF check](../model-execution/TODO.md#execution-foundations)
+    used a different second input.
+  - Both: 32 MiB headroom → 503 without a commit, retry succeeded.
+    Cancellation after ID 220 returned 499 then EOF; fresh retry selected
+    220 again. Shutdown restored 16,001,819 B with no pending charge.
+    Rechecked 0.8B and 2B private SDK, HTTP and peer cases. No public
+    route, long 27B decode or performance claim.
 - [x] **One-bit GGUF and wider ROCm delivery, X2.** Release
   `cpu,qwen35-hip,serve`, one worker and slot, no prefix cache,
   6 GiB host, 4 GiB provider and 6 GiB device on gfx1151.

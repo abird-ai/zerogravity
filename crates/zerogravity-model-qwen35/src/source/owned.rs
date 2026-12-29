@@ -374,6 +374,9 @@ impl QwenOriginalWindowText {
     pub fn source(&self) -> &VerifiedTensorSource {
         &self.source
     }
+    pub(crate) fn host_reserved_bytes(&self) -> u64 {
+        self.source.metadata_reserved_bytes() + self._workspace.bytes() as u64
+    }
     pub fn config(&self) -> &QwenTextConfig {
         &self.config
     }

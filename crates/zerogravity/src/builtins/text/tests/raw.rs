@@ -59,26 +59,41 @@ pub(super) fn complete(runtime: &Runtime, input: &str, limit: usize) -> Check<se
 }
 
 #[cfg(feature = "serve")]
-pub(super) fn check_http(runtime: &Runtime) -> Check {
+pub(super) fn http_completion(
+    runtime: &Runtime,
+    prompt: &str,
+    limit: usize,
+    observe_tokens: bool,
+) -> Check<serde_json::Value> {
     use std::io::BufReader;
     let server = runtime
         .server()
         .bind(([127, 0, 0, 1], 0).into())
+        .enable_per_request_metrics(observe_tokens)
         .build()?
         .start()?;
-    let body = serde_json::json!({"model":ALIAS,"prompt":PARIS,"max_tokens":8});
+    let mut body = serde_json::json!({"model":ALIAS,"prompt":prompt,"max_tokens":limit});
+    if observe_tokens {
+        body["return_token_ids"] = serde_json::json!(true);
+    }
     let mut input = BufReader::new(wire::connect(
         server.local_addr(),
         "/v1/completions",
         &body,
-        "stop",
+        "raw",
     ));
     let head = wire::headers(&mut input);
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
-    let doc: serde_json::Value = serde_json::from_reader(input)?;
+    let doc = serde_json::from_reader(input);
+    server.shutdown()?;
+    Ok(doc?)
+}
+
+#[cfg(feature = "serve")]
+pub(super) fn check_http(runtime: &Runtime) -> Check {
+    let doc = http_completion(runtime, PARIS, 8, false)?;
     assert_eq!(doc["choices"][0]["text"], "Paris");
     assert_eq!(doc["choices"][0]["finish_reason"], "stop");
     assert_eq!(doc["usage"], super::uncached_usage(19, 1));
-    server.shutdown()?;
     Ok(())
 }

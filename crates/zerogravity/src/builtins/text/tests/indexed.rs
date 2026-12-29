@@ -10,8 +10,15 @@ use crate::{
     runtime::TextConfig,
 };
 use std::sync::atomic::AtomicBool;
-use zerogravity_engine::{model_instance::PreparedModel, scheduler::SchedulerLimits};
+use zerogravity_engine::{
+    model_instance::PreparedModel, router::statistics::Counters, scheduler::SchedulerLimits,
+};
 use zerogravity_model_qwen35::reference::{layer::LayerMath, state::StateBridge};
+
+#[cfg(feature = "diagnostic-cpu-checkpoint")]
+mod numerical;
+
+const PIN: &str = "98cea13c169310196c4d8a113765f8fe58ab7a7961f0d1be69212c70dba8015e";
 
 type Check = Result<(), Box<dyn std::error::Error>>;
 
@@ -38,11 +45,146 @@ fn indexed_bf16_interleaved() -> Check {
 #[test]
 #[ignore = "managed original 27B, isolated release worker"]
 fn indexed_bf16_windowed_completion() -> Check {
-    const PIN: &str = "98cea13c169310196c4d8a113765f8fe58ab7a7961f0d1be69212c70dba8015e";
+    windowed(Source::IndexedBf16(PIN), |runtime, host| {
+        const INPUT: &str = "The capital of France is";
+        let pressure = leave_headroom(host, 32 << 20)?;
+        let mut refused = submit(runtime, INPUT, 2)?;
+        assert!(matches!(refused.next()?, Some(ResponseEvent::Error(e)) if e.status == 503));
+        assert!(refused.next()?.is_none());
+        let before = runtime.scheduler_snapshot()?.unwrap().counters;
+        assert_eq!((before.model_tokens, before.committed_roots), (0, 0));
+        drop((refused, pressure));
+
+        let reply = complete(runtime, INPUT, 2)?;
+        let after = runtime.scheduler_snapshot()?.unwrap().counters;
+        eprintln!("windowed original reply={reply}");
+        // Five prompt positions, then consume the first readout on the populated root.
+        check_steps(before, after, 6);
+        assert_eq!(reply["prompt"], 5);
+        assert_eq!(reply["finish"], "length");
+        assert_eq!(reply["ids"], serde_json::json!([11751, 13]));
+        assert_eq!(reply["output"], " Paris.");
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "managed original 27B, isolated release worker"]
+fn indexed_bf16_windowed_cancel_retry() -> Check {
+    cancel_retry(Source::IndexedBf16(PIN))
+}
+
+#[test]
+#[ignore = "managed original 27B, isolated release worker"]
+fn torch_bf16_windowed_prefill() -> Check {
+    windowed(Source::TorchBf16(PIN), |runtime, _| {
+        let before = runtime.scheduler_snapshot()?.unwrap().counters;
+        // Same history as the HTTP request after its first feedback token,
+        // but the comma is now a state-only prefill step.
+        let reply = complete(runtime, ", ", 1)?;
+        let after = runtime.scheduler_snapshot()?.unwrap().counters;
+        eprintln!("Torch state-only prefill reply={reply}");
+        check_steps(before, after, 2);
+        assert_eq!(reply["prompt"], 2);
+        assert_eq!(reply["ids"], serde_json::json!([16]));
+        assert_eq!(reply["output"], "1");
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "managed original 27B, isolated release worker"]
+fn torch_bf16_windowed_cancel_retry() -> Check {
+    cancel_retry(Source::TorchBf16(PIN))
+}
+
+fn cancel_retry(source: Source<'_>) -> Check {
+    windowed(source, |runtime, _| {
+        let before = runtime.scheduler_snapshot()?.unwrap().counters;
+        let mut interrupted = submit(runtime, ",", 2)?;
+        let Some(ResponseEvent::TokenText { text, token }) = interrupted.next()? else {
+            panic!("expected first token before cancellation");
+        };
+        cancel(interrupted.as_mut())?;
+        drop(interrupted);
+        let cancelled = runtime.scheduler_snapshot()?.unwrap().counters;
+        eprintln!(
+            "windowed original cancelled after id={} text={text:?} committed_roots={}",
+            token.id,
+            cancelled.committed_roots - before.committed_roots
+        );
+        assert_eq!((token.index, token.id, text.as_str()), (0, 220, " "));
+
+        let retry = complete(runtime, ",", 1)?;
+        let after = runtime.scheduler_snapshot()?.unwrap().counters;
+        eprintln!("windowed original retry={retry}");
+        assert_eq!(after.cancelled - before.cancelled, 1);
+        assert_eq!(after.failed, before.failed);
+        check_steps(cancelled, after, 1);
+        assert_eq!(retry["prompt"], 1);
+        assert_eq!(retry["finish"], "length");
+        assert_eq!(retry["ids"], serde_json::json!([token.id]));
+        Ok(())
+    })
+}
+
+#[cfg(feature = "serve")]
+#[test]
+#[ignore = "managed original 27B, isolated release worker and loopback"]
+fn indexed_bf16_windowed_http() -> Check {
+    windowed_http(Source::IndexedBf16(PIN), &[220], " ")
+}
+
+#[cfg(feature = "serve")]
+#[test]
+#[ignore = "managed original 27B, isolated release worker and loopback"]
+fn torch_bf16_windowed_http() -> Check {
+    windowed_http(Source::TorchBf16(PIN), &[220, 16], " 1")
+}
+
+#[cfg(feature = "serve")]
+fn windowed_http(source: Source<'_>, ids: &[u32], text: &str) -> Check {
+    windowed(source, |runtime, host| {
+        let before = runtime.scheduler_snapshot()?.unwrap().counters;
+        let pressure = leave_headroom(host, 32 << 20)?;
+        let mut refused = submit(runtime, ",", 2)?;
+        assert!(matches!(refused.next()?, Some(ResponseEvent::Error(e)) if e.status == 503));
+        assert!(refused.next()?.is_none());
+        drop((refused, pressure));
+        let doc = super::raw::http_completion(runtime, ",", ids.len(), true)?;
+        let after = runtime.scheduler_snapshot()?.unwrap().counters;
+        eprintln!(
+            "windowed original HTTP choices={} usage={}",
+            doc["choices"], doc["usage"]
+        );
+        check_steps(before, after, ids.len() as u64);
+        assert_eq!(doc["model"], ALIAS);
+        assert_eq!(doc["usage"], super::uncached_usage(1, ids.len()));
+        let choice = &doc["choices"][0];
+        assert_eq!(choice["finish_reason"], "length");
+        assert_eq!(choice["token_ids"], serde_json::json!(ids));
+        assert_eq!(choice["text"], text);
+        Ok(())
+    })
+}
+
+fn check_steps(before: Counters, after: Counters, expected: u64) {
+    let tokens = after.model_tokens - before.model_tokens;
+    let roots = after.committed_roots - before.committed_roots;
+    eprintln!("windowed original model_tokens={tokens} committed_roots={roots}");
+    assert_eq!((tokens, roots), (expected, expected));
+}
+
+fn windowed(source: Source<'_>, check: impl FnOnce(&Runtime, &ServingHost) -> Check) -> Check {
+    let start = std::time::Instant::now();
     let config = TextConfig {
         workers: 1,
         active_per_worker: 1,
-        max_context: 2048,
+        max_context: if matches!(source, Source::TorchBf16(_)) {
+            64
+        } else {
+            2048
+        },
         max_output: 8,
         host_mib: 4096,
         max_pending: Some(1),
@@ -58,43 +200,23 @@ fn indexed_bf16_windowed_completion() -> Check {
         &runtime,
         ALIAS,
         cache(),
-        Source::IndexedBf16(PIN),
+        source,
         config,
         &AtomicBool::new(false),
     )?;
     let retained = totals();
-    eprintln!("windowed original loaded host={retained:?}");
-    let pressure = leave_headroom(&host, 32 << 20)?;
-    let mut refused = submit(&runtime, "The capital of France is", 1)?;
-    assert!(matches!(refused.next()?, Some(ResponseEvent::Error(e)) if e.status == 503));
-    assert!(refused.next()?.is_none());
-    assert_eq!(
-        runtime
-            .scheduler_snapshot()?
-            .unwrap()
-            .counters
-            .committed_roots,
-        0
-    );
-    drop((refused, pressure));
-    let reply = complete(&runtime, "The capital of France is", 1)?;
-    let committed = runtime
-        .scheduler_snapshot()?
-        .unwrap()
-        .counters
-        .committed_roots;
     eprintln!(
-        "windowed original reply={:?} ids={} prompt={} committed={committed}",
-        reply["output"], reply["ids"], reply["prompt"]
+        "windowed original loaded host={retained:?} in {:?}",
+        start.elapsed()
     );
-    assert_eq!(reply["prompt"], 5);
-    assert_eq!(committed, 5);
-    assert_eq!(reply["ids"], serde_json::json!([11751]));
-    assert_eq!(reply["output"], " Paris");
+    let result = check(&runtime, &host);
     runtime.shutdown()?;
     assert_eq!(totals(), baseline);
-    eprintln!("windowed original released host={baseline:?}");
-    Ok(())
+    eprintln!(
+        "windowed original released host={baseline:?} in {:?}",
+        start.elapsed()
+    );
+    result
 }
 
 fn cache() -> CacheOptions {

@@ -360,6 +360,23 @@ fn initial_tape_reserves_before_copy_and_retains_same_source_until_drop() {
 }
 
 #[test]
+fn window_cpu_rejects_incompatible_gate_before_state_allocation() {
+    let f = Fixture::new();
+    let mut loaded = source(&f);
+    let mut config: Value = serde_json::from_slice(&loaded.config).unwrap();
+    config["text_config"]["output_gate_type"] = json!("sigmoid");
+    loaded.config = serde_json::to_vec(&config).unwrap();
+    let (raw, admission) = windows(&f, &loaded);
+    let source = Arc::new(bind_windows(raw, &loaded));
+    let baseline = reserved(&admission);
+    assert!(matches!(
+        source.cpu_session(1, &AtomicBool::new(false)),
+        Err(Error::Unsupported(_))
+    ));
+    assert_eq!(reserved(&admission), baseline);
+}
+
+#[test]
 fn full_four_frame_session_preserves_same_math_and_actual_prior_root() {
     let f = Fixture::new();
     let loaded = source(&f);

@@ -40,8 +40,9 @@ output head. [Answers varied](../plans/serving-and-speculation/TODO.md#serving-a
 X2 0.8B and 2B: 8/4-row causal windows matched serial logits and all 42
 state domains. Both completed raw SDK and HTTP requests, with pressure,
 cancellation and retry. One 0.8B prompt reached 1,081 IDs. The same worker
-streamed the 27B original under a 4 GiB host budget for a 5 + 1 SDK
-completion. No 27B BF16 CPU parity, long-context or public route claim.
+streamed 27B at 4 GiB: 5 + 2 SDK with Torch projections, 1 + 2 HTTP
+with the explicit mixed Torch profile. Only the latter matched independent
+HF logits and state on two **teacher-forced** positions. Neither is public.
 
 **[Ordinary ROCm GGUF through 4K](../plans/serving-and-speculation/TODO.md#serving-and-speculation).**
 X2 gfx1151: original 0.8B Q8_0/Q4_K_M served 4,088 + 8 and matched
@@ -1422,10 +1423,11 @@ Keep the [27B snapshots](../plans/memory-and-streaming/TODO.md#memory-and-stream
 for [offline cached serving](../../docs/OPENAI.md#cached-27b-q4-and-q8-on-linux-cpu-and-rocm)
 and the verified-window controls. No push authorization.
 
-1. **Next: populated 27B BF16 CPU feedback at 4 GiB.** Extend the
-   [private SDK check](../../crates/zerogravity/src/builtins/text/tests/indexed.rs)
-   to consume the first selection. Check cancellation and retry, private
-   loopback HTTP and independent state and logits. No public route change.
+1. **Next: Qwen4 Q8 CPU whole-session state across the sparse cutoff.**
+   Separate the [engineering operator capture from journal logits](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#original-and-split-cpu-execution).
+   Preserve four whole 512-ID GGML batches then 35 and singleton feedback.
+   Resume authenticated, bounded state at committed batch boundaries;
+   do not split expert counts to meet the 165 s limit.
 2. Keep [all five X2 Qwen4 sources](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#original-and-split-cpu-execution)
    under `models-qwen4-{original,q4,q8,low}` (128/40/64/64 GiB).
    No new pull, quota change or managed cleanup.
@@ -1438,10 +1440,8 @@ and the verified-window controls. No push authorization.
    No CPU retry after a device refusal.
 3. Q8 layer 3 matched CPU masks and pooled state through 2,060 rows,
    including a cutoff tie and rollback. Inputs were embedding rows, not
-   trunk activations. For independent CPU replay preserve four whole 512-ID
-   GGML batches then 35 and singleton feedback. Do not split expert counts
-   to meet the time limit. Wider contexts and concurrency remain open. No
-   public Qwen4 route or benchmarking yet.
+   trunk activations. Wider contexts and concurrency remain open. No public
+   Qwen4 route or benchmarking yet.
 
 **Other live work.**
 Reuse verified data-only bundles in X2’s managed cache: `qwen3.8-27b-gguf-unsloth-hf-bundle-4af51b35`
@@ -1450,9 +1450,10 @@ for 27B IQ1/IQ2, `one08-mj` and `one2b-mj` for Q1_0/IQ1_M, `low08-ud` and
 backend agreement. Separate the public CPU arithmetic from ReferenceV1
 when checking the weak one-bit answers against independent implementations.
 Use the existing [CPU worker](../../crates/zerogravity/src/builtins/text/original_cpu.rs)
-for indexed BF16. At 27B, extend the short windowed check to populated
-decode, cancellation and independent logits and state. Keep windows and
-live state on the source's host ledger; no full-shard copies on X2.
+for indexed BF16. At 27B keep the [two numerical profiles](../plans/model-execution/TODO.md#execution-foundations)
+separate. The Torch session supports 1–64 positions. HF inputs `11, 353`
+are not natural feedback `11, 220`. Wider independent comparisons, contexts
+and eligibility remain open. No full-shard copies on X2.
 Reuse the packed HIP tiles and full-state 8K controls. For longer GGUF
 contexts extend ordered softmax and KV together, not only profile limits.
 Keep semantics in model crates and common work in the lowest shared owner.

@@ -43,8 +43,9 @@ coverage. Keep exact source variants separate within each quantization.
   independent whole-model logits and state remain open. Linux CPU and ROCm
   `serve` ran complete cached UD-Q4_K_M and Q8_0 snapshots at 4 GiB host.
 - [Indexed CPU BF16](#execution-foundations): private raw SDK and HTTP
-  on 0.8B and 2B; streamed 5 + 1 SDK on 27B. No chat, ordinary
-  `run`/`serve` or upstream speed claim.
+  on 0.8B, 2B and 27B. At 27B only the explicit mixed Torch session
+  matched the two HF teacher positions. No chat, ordinary `run`/`serve`
+  or upstream speed claim.
 - [CPU GGUF](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md): 0.8B Q8_0/Q4_K_M,
   2B Q8_0 and mixed Q4_0. Public Q4 does not imply all Q4 mixes. The
   [Qwen4 CPU checks](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#original-and-split-cpu-execution)
@@ -73,9 +74,9 @@ coverage. Keep exact source variants separate within each quantization.
   contexts and delivery across the matrix. Beyond 8K, extend the exact
   softmax reciprocal and KV domains before widening admission.
 - [~] Extend [private indexed CPU delivery](../serving-and-speculation/TODO.md#serving-and-speculation)
-  beyond short 27B SDK completion to populated decode, cancellation,
-  independent state/logit checks, wider contexts and public eligibility.
-  Complete shared multi-request scheduling.
+  beyond short populated 27B decode and the two HF positions to wider
+  independent histories, contexts and public eligibility. Complete shared
+  multi-request scheduling.
 - [x] **27B ROCm Q4/Q8.** Verified rows and matching scale/bias planes
   into the original device leases. [ReferenceV1 checks](#execution-foundations)
   and [short cached HTTP](../serving-and-speculation/TODO.md#serving-and-speculation)
@@ -271,6 +272,29 @@ coverage. Keep exact source variants separate within each quantization.
   - All 13 isolated A1 `scripts/check.sh` phases passed, resuming
     interrupted phases under the 165 s limit. The sparse-file test now
     distinguishes the unadmitted size limit from scoped host exhaustion.
+
+- [x] **27B BF16 feedback and independent Torch CPU checks, X2.**
+  The [private worker](../../../crates/zerogravity/src/builtins/text/original_cpu.rs)
+  distinguishes reference decoding with Torch projections (`IndexedBf16`)
+  from mixed Torch arithmetic throughout (`TorchBf16`). The latter always
+  uses verified windows, SiLU GDN and gated attention, 1–64 single-token
+  positions and four convolution frames. The [shared session](../../../crates/zerogravity-model-qwen35/src/source/binding/window/cpu.rs)
+  publishes only after successful readout and cancellation checks.
+  - **Negative control:** both profiles selected 220 then 16 from 11.
+    Reference vs Torch differed on 198,165 then 209,185 logits and 108
+    then 109 of 112 domains. Conv0 agreed; recurrence already differed at
+    layer 0. Do not transfer parity or change reference state identities.
+  - [Independent check](../../../crates/zerogravity/src/builtins/text/tests/indexed/numerical.rs):
+    `accepted-original-full-window-1.json`, first HF cohort. Inputs 11 and
+    **forced** 353 selected 220 and 2688. At both commits, exact digests of
+    all 248,320 BF16 logits and 112 domains (128 components): Conv4,
+    key-major FP32 recurrence and K/V reordered to head-major. Late cancel
+    after cached logits left the binding unchanged; retry matched. Not an
+    independent comparison of natural feedback, all intermediates or long
+    contexts. [SDK and HTTP](../serving-and-speculation/TODO.md#serving-and-speculation)
+    exercised natural feedback separately at 4 GiB.
+  - Strict lint and all 13 isolated A1 `scripts/check.sh` phases passed;
+    resumed `cpu`, `cpu-product` and `native-protocol` under the 165 s cap.
 
 - [x] **Windowed indexed CPU BF16, X2.** The [same worker](../../../crates/zerogravity/src/builtins/text/original_cpu.rs)
   selects verified row windows when total weight bytes exceed configured

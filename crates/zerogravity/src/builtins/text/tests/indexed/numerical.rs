@@ -1,0 +1,166 @@
+//! Compare computed words with the accepted HF teacher archive, not generated feedback.
+use super::{ALIAS, AtomicBool, CacheStore, Check, ServingHost, Source, cache, original_cpu};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::{io::Read, sync::atomic::Ordering, time::Instant};
+use zerogravity_core::{
+    accelerator::program::{ConvDomain, KvDomain, RecurrentDomain, StateSlot},
+    numerics::greedy_finite,
+};
+
+#[derive(Deserialize)]
+struct Manifest {
+    snapshot: String,
+    records: Vec<Record>,
+}
+
+#[derive(Deserialize)]
+struct Record {
+    call: usize,
+    repeat: usize,
+    teacher: u32,
+    layer: Option<usize>,
+    label: String,
+    shape: Vec<usize>,
+    dtype: String,
+    sha256: String,
+}
+
+impl Record {
+    fn matches(&self, values: &[f32]) -> bool {
+        assert_eq!(values.len(), self.shape.iter().product::<usize>());
+        let mut hash = Sha256::new();
+        for i in 0..values.len() {
+            // HF KV is [head, token, lane]. The session stores [token, head, lane].
+            let index = if matches!(self.label.as_str(), "after.key" | "after.value") {
+                let [_, heads, tokens, width] = self.shape[..] else {
+                    panic!("KV shape")
+                };
+                ((i / width % tokens) * heads + i / width / tokens) * width + i % width
+            } else {
+                i
+            };
+            let x = values[index];
+            assert!(x.is_finite());
+            match self.dtype.as_str() {
+                "BF16" => {
+                    assert_eq!(x.to_bits() as u16, 0);
+                    hash.update(((x.to_bits() >> 16) as u16).to_le_bytes());
+                }
+                "F32" => hash.update(x.to_le_bytes()),
+                _ => panic!("unexpected HF record type"),
+            }
+        }
+        format!("{:x}", hash.finalize()) == self.sha256
+    }
+}
+
+#[test]
+#[ignore = "managed 27B and accepted original full-window teacher manifest, isolated release worker"]
+fn indexed_bf16_windowed_teacher() -> Check {
+    let host = ServingHost::new(4096)?;
+    let admission = host.transfer_admission(ALIAS, "startup")?;
+    crate::cpu::runtime::admit_global_rayon(&admission)?;
+    crate::tokenize_admission::approve_arbiter(&admission, "bootstrap")?;
+    let totals = || host.budget_snapshot().unwrap().totals();
+    let baseline = totals();
+    let result = compare(&host);
+    assert_eq!(totals(), baseline);
+    result
+}
+
+fn compare(host: &ServingHost) -> Check {
+    let start = Instant::now();
+    let spec = crate::models::qwen_source_inventory::for_target("qwen3.8-27b").unwrap();
+    let lease = CacheStore::open_existing(cache())?.open_snapshot_descriptors(spec.snapshot_sha)?;
+    let model = original_cpu::prepare(
+        host,
+        ALIAS,
+        &lease,
+        Source::TorchBf16(spec.snapshot_sha),
+        2,
+        1,
+        &AtomicBool::new(false),
+    )?;
+    drop(lease);
+    let operators = model.torch();
+    let _charge = operators.source().reserve_workspace(4 << 20)?;
+    // Manifest pin from accepted-original-full-window-1.json. Compare the actual
+    // record digests only; neither model inputs nor state come from the archive.
+    let mut bytes = Vec::with_capacity(1_034_547);
+    std::fs::File::open(
+        std::env::var_os("ZEROGRAVITY_QWEN27B_TEACHER_MANIFEST").ok_or("teacher manifest")?,
+    )?
+    .take(1_034_547)
+    .read_to_end(&mut bytes)?;
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&bytes)),
+        "dbb5e7f0de454b667ad533a4bc195fe8cd0bd42c12ad00f057d6b154607a1860"
+    );
+    let manifest: Manifest = serde_json::from_slice(&bytes)?;
+    assert_eq!(manifest.snapshot, spec.snapshot_sha);
+    let cancel = AtomicBool::new(false);
+    assert!(operators.cpu_session(65, &cancel).is_err());
+    let mut session = operators.cpu_session(2, &cancel)?;
+    assert_eq!(session.domain_count(), 112);
+    for (call, input) in [11, 353].into_iter().enumerate() {
+        let records = || {
+            manifest
+                .records
+                .iter()
+                .filter(|r| r.repeat == 0 && r.call == call)
+        };
+        let logits = records().find(|r| r.label == "logits").unwrap();
+        if call == 1 {
+            // Late cancellation must discard even a complete candidate. Retry
+            // from the same populated root, then check all its new words.
+            let before = session.binding();
+            assert!(
+                session
+                    .step(input, true, &cancel, |values| {
+                        assert!(logits.matches(values.unwrap()));
+                        cancel.store(true, Ordering::Release);
+                        Ok(())
+                    })
+                    .is_err()
+            );
+            assert!(cancel.swap(false, Ordering::AcqRel));
+            assert_eq!(session.binding(), before);
+        }
+        let next = session.step(input, true, &cancel, |values| {
+            let values = values.unwrap();
+            assert_eq!(values.len(), 248320);
+            assert!(logits.matches(values));
+            Ok(greedy_finite(values)?.0)
+        })?;
+        assert_eq!(next, [220, 2688][call]);
+        assert_eq!(session.binding().frontier(), call as u64 + 1);
+        let mut count = 0;
+        for row in records() {
+            assert_eq!(row.teacher, input);
+            let layer = || row.layer.unwrap();
+            let values = match row.label.as_str() {
+                "after.conv4" => session.state(StateSlot::Conv(ConvDomain(layer())))?[0],
+                "after.recurrent" => {
+                    session.state(StateSlot::Recurrent(RecurrentDomain(layer())))?[0]
+                }
+                "after.key" | "after.value" => session.state(StateSlot::Kv(KvDomain(layer())))?
+                    [usize::from(row.label == "after.value")],
+                _ => continue,
+            };
+            assert!(
+                row.matches(values),
+                "teacher mismatch: call={call} layer={:?} {}",
+                row.layer,
+                row.label
+            );
+            count += 1;
+        }
+        assert_eq!(count, 128);
+        eprintln!(
+            "teacher {call}: id={input} selected={next} logits and {count} state components exact in {:?}",
+            start.elapsed()
+        );
+    }
+    Ok(())
+}

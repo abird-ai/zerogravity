@@ -1,22 +1,17 @@
-//! Explicit diagnostic source-window session. Production HF execution refuses.
+//! Optional observations over the shared source-window CPU traversal.
 use super::*;
 mod initial;
-use crate::accelerator::program::{ActivationPrecision, StateSlot, TorchCpuGdnContract};
+use super::cpu::{CpuLayerState, read_state};
+use crate::accelerator::program::StateSlot;
 use crate::host_math::{HostMath, HostValue};
-use crate::source::binding::{SourceLayerState, SourceObserver, SourceOutput};
+use crate::source::binding::{SourceObserver, SourceOutput};
 pub use initial::InitialCoreStage;
 pub(crate) use initial::InitialCoreTape;
 use std::sync::Arc;
-use zerogravity_artifacts::source_weights::ParameterWindow;
-use zerogravity_core::session_root::{RootBinding, SessionAuthority};
-type DiagnosticLayerState = SourceLayerState<HostValue>;
+use zerogravity_core::session_root::RootBinding;
 
 pub struct OriginalWindowDiagnosticSession {
-    source: Arc<OriginalWindowOperators>,
-    layers: Vec<DiagnosticLayerState>,
-    authority: SessionAuthority,
-    capacity: usize,
-    _metadata: WindowWorkspace,
+    inner: WindowCpuSession,
 }
 pub struct WindowDiagnosticOutput {
     logits: HostValue,
@@ -24,9 +19,9 @@ pub struct WindowDiagnosticOutput {
 }
 pub struct WindowDiagnosticReadback<'a> {
     logits: &'a HostValue,
-    layers: &'a [DiagnosticLayerState],
+    layers: &'a [CpuLayerState],
     base: RootBinding,
-    prior: &'a [DiagnosticLayerState],
+    prior: &'a [CpuLayerState],
     boundaries: &'a [(WindowDiagnosticBoundary, HostValue)],
     initial_core: Option<&'a InitialCoreTape>,
     prefix: bool,
@@ -79,7 +74,7 @@ impl<V: Clone> SourceObserver<V> for Option<WindowDiagnosticTrace<'_, V>> {
 fn diagnostic_token(
     source: &OriginalWindowOperators,
     math: &mut HostMath<'_, '_, '_>,
-    states: &mut [DiagnosticLayerState],
+    states: &mut [CpuLayerState],
     token: u32,
     position: usize,
     trace: Option<WindowDiagnosticTrace<'_>>,
@@ -177,59 +172,6 @@ impl WindowDiagnosticOutput {
     }
 }
 impl OriginalWindowOperators {
-    pub(crate) fn require_gdn_contract(&self, c: &TorchCpuGdnContract) -> Result<()> {
-        for (i, k) in self.geometry().layers.iter().enumerate() {
-            if *k == crate::config::LayerKind::LinearAttention {
-                let a = self.gdn_contract(i)?;
-                if a.standalone_exp == c.standalone_exp
-                    && a.convolution == c.convolution
-                    && a.a_log == c.a_log
-                    && a.dt_bias == c.dt_bias
-                    && a.norm == c.norm
-                    && a.key_heads == c.key_heads
-                    && a.value_heads == c.value_heads
-                {
-                    return Ok(());
-                }
-            }
-        }
-        Err(Error::State(
-            "diagnostic GDN contract differs from one authentic layer".into(),
-        ))
-    }
-    pub(crate) fn gdn_parameter_windows(
-        &self,
-        c: &TorchCpuGdnContract,
-        cancel: Option<&AtomicBool>,
-    ) -> Result<Vec<ParameterWindow>> {
-        self.require_gdn_contract(c)?;
-        [&c.convolution, &c.a_log, &c.dt_bias, &c.norm]
-            .into_iter()
-            .enumerate()
-            .map(|(i, p)| {
-                check_cancel(cancel)?;
-                let raw = if i == 0 {
-                    self.source().conv4_parameter(&p.name)?
-                } else {
-                    self.source().parameter(&p.name)?
-                };
-                raw.validate_source_parameter(p)?;
-                let w = match cancel {
-                    Some(f) => {
-                        self.source()
-                            .read_parameter_cancellable(&raw, 0..raw.elements(), f)?
-                    }
-                    None => self.source().read_parameter(&raw, 0..raw.elements())?,
-                };
-                if !w.is_complete() {
-                    return Err(Error::State(
-                        "diagnostic GDN incomplete source parameter".into(),
-                    ));
-                }
-                Ok(w)
-            })
-            .collect()
-    }
     /// Initial-one/cached-one diagnostic only; never an initial64 retag.
     pub fn diagnostic_session(
         self: &Arc<Self>,
@@ -253,66 +195,17 @@ impl OriginalWindowOperators {
         full_convolution: bool,
         cancel: Option<&AtomicBool>,
     ) -> Result<OriginalWindowDiagnosticSession> {
-        check_cancel(cancel)?;
-        if capacity == 0
-            || capacity > 64
-            || capacity as u64 > self.geometry().max_position_embeddings
-        {
-            return Err(Error::Limit(
-                "diagnostic source-window capacity1..64".into(),
-            ));
-        }
-        let metadata = self.source().reserve_workspace(256 * 1024)?;
-        let math = HostMath::for_window_operator_slice(self, cancel, None);
-        let mut layers = Vec::with_capacity(self.geometry().layers.len());
-        for (i, kind) in self.geometry().layers.iter().enumerate() {
-            check_cancel(cancel)?;
-            layers.push(match kind {
-                crate::config::LayerKind::LinearAttention => {
-                    let (c, _, s) = self.gdn_contract(i)?.validate(self.source_identity())?;
-                    DiagnosticLayerState::Gdn {
-                        history: math.window_zeros(c * 3, ActivationPrecision::Bf16WidenedF32)?,
-                        full_history: full_convolution
-                            .then(|| math.window_zeros(c * 4, ActivationPrecision::Bf16WidenedF32))
-                            .transpose()?,
-                        state: math.window_zeros(s, ActivationPrecision::F32)?,
-                    }
-                }
-                crate::config::LayerKind::FullAttention => {
-                    crate::operator_slice::attention::attention_roles(self.as_ref(), i)?;
-                    DiagnosticLayerState::Attention {
-                        keys: None,
-                        values: None,
-                    }
-                }
-                _ => return Err(Error::Unsupported("diagnostic sliding state".into())),
-            });
-        }
-        check_cancel(cancel)?;
         Ok(OriginalWindowDiagnosticSession {
-            source: self.clone(),
-            layers,
-            authority: SessionAuthority::new(self.source_identity())?,
-            capacity,
-            _metadata: metadata,
+            inner: self.open_cpu(capacity, full_convolution, cancel)?,
         })
     }
 }
 impl OriginalWindowDiagnosticSession {
     pub fn binding(&self) -> RootBinding {
-        self.authority.binding()
+        self.inner.binding()
     }
     pub fn domain_count(&self) -> usize {
-        self.layers
-            .iter()
-            .map(|s| {
-                if matches!(s, DiagnosticLayerState::Gdn { .. }) {
-                    2
-                } else {
-                    1
-                }
-            })
-            .sum()
+        self.inner.domain_count()
     }
     pub fn trained_numerical_qualified(&self) -> bool {
         false
@@ -353,10 +246,10 @@ impl OriginalWindowDiagnosticSession {
         validate: impl FnOnce(&WindowDiagnosticReadback<'_>) -> Result<()>,
     ) -> Result<WindowDiagnosticOutput> {
         check_cancel(cancel)?;
-        if self.layers.len() != 64
-            || self.source.geometry().hidden_size != 5120
-            || self.source.gdn_contract(9)?.value_heads != 48
-            || self.source.gdn_contract(9)?.key_heads != 16
+        if self.inner.layers.len() != 64
+            || self.inner.source.geometry().hidden_size != 5120
+            || self.inner.source.gdn_contract(9)?.value_heads != 48
+            || self.inner.source.gdn_contract(9)?.key_heads != 16
         {
             return Err(Error::Unsupported(
                 "layer9 genuine64/H48 diagnostic source".into(),
@@ -374,10 +267,10 @@ impl OriginalWindowDiagnosticSession {
     ) -> Result<()> {
         check_cancel(cancel)?;
         if self.binding().frontier() != 0
-            || self.layers.len() != 64
-            || self.source.geometry().hidden_size != 5120
-            || self.source.gdn_contract(9)?.value_heads != 48
-            || self.source.gdn_contract(9)?.key_heads != 16
+            || self.inner.layers.len() != 64
+            || self.inner.source.geometry().hidden_size != 5120
+            || self.inner.source.gdn_contract(9)?.value_heads != 48
+            || self.inner.source.gdn_contract(9)?.key_heads != 16
         {
             return Err(Error::Unsupported(
                 "genuine original initial64-object prefix/H48 source".into(),
@@ -394,92 +287,80 @@ impl OriginalWindowDiagnosticSession {
         prefix: bool,
         validate: impl FnOnce(&WindowDiagnosticReadback<'_>) -> Result<()>,
     ) -> Result<WindowDiagnosticOutput> {
-        check_cancel(cancel)?;
-        if u64::from(token) >= self.source.geometry().vocab_size
-            || self.binding().frontier() >= self.capacity as u64
-        {
-            return Err(Error::Limit("diagnostic actual token/capacity".into()));
-        }
-        let attempt = self.authority.begin_advance(1)?;
-        let count = self
-            .layers
-            .len()
-            .checked_add(2 + usize::from(trace_layer9 == Some(true)) * 15)
-            .ok_or_else(|| Error::Limit("diagnostic trace count".into()))?;
-        let count = if prefix { 26 } else { count };
-        let _trace_metadata = if trace_layer9.is_some() {
-            let bytes = count
-                .checked_mul(std::mem::size_of::<(WindowDiagnosticBoundary, HostValue)>())
-                .ok_or_else(|| Error::Limit("diagnostic trace metadata".into()))?;
-            Some(
-                self.source
-                    .source()
-                    .reserve_workspace(bytes.max(64 * 1024))?,
-            )
-        } else {
-            None
-        };
-        let mut boundaries = Vec::new();
-        if trace_layer9.is_some() {
-            boundaries
-                .try_reserve_exact(count)
-                .map_err(|_| Error::Limit("diagnostic trace allocation".into()))?;
-        }
-        let mut proposed = self.layers.clone();
-        let mut math = HostMath::for_window_operator_slice(&self.source, cancel, None);
-        let inner = if prefix {
-            Some(InitialCoreTape::prepare(&self.source)?)
-        } else {
-            None
-        };
-        math.initial_core_tape = inner.clone();
-        let logits = diagnostic_token(
-            &self.source,
-            &mut math,
-            &mut proposed,
-            token,
-            self.binding().frontier() as usize,
-            trace_layer9.map(|layer9| WindowDiagnosticTrace {
-                boundaries: &mut boundaries,
-                layer9,
-                prefix,
-            }),
-        )?;
-        if trace_layer9.is_some() && boundaries.len() != count {
-            return Err(Error::State(
-                "complete original diagnostic boundary cohort".into(),
-            ));
-        }
-        drop(math);
-        let inner = inner
-            .as_ref()
-            .map(|t| {
-                t.lock()
-                    .map_err(|_| Error::State("initial core tape poisoned".into()))
-            })
-            .transpose()?;
-        if let Some(t) = inner.as_ref() {
-            t.complete()?;
-        }
-        validate(&WindowDiagnosticReadback {
-            logits: &logits,
-            layers: &proposed,
-            base: self.binding(),
-            prior: &self.layers,
-            boundaries: &boundaries,
-            initial_core: inner.as_deref(),
-            prefix,
-        })?;
-        check_cancel(cancel)?;
-        if prefix {
-            return Ok(WindowDiagnosticOutput {
-                logits,
-                binding: self.binding(),
-            });
-        }
-        let publication = self.authority.prepare_publish(attempt)?;
-        self.layers = proposed;
-        publication.commit();
+        let logits = self
+            .inner
+            .advance(token, cancel, !prefix, |session, proposed| {
+                let count = session
+                    .layers
+                    .len()
+                    .checked_add(2 + usize::from(trace_layer9 == Some(true)) * 15)
+                    .ok_or_else(|| Error::Limit("diagnostic trace count".into()))?;
+                let count = if prefix { 26 } else { count };
+                let _trace_metadata = if trace_layer9.is_some() {
+                    let bytes = count
+                        .checked_mul(std::mem::size_of::<(WindowDiagnosticBoundary, HostValue)>())
+                        .ok_or_else(|| Error::Limit("diagnostic trace metadata".into()))?;
+                    Some(
+                        session
+                            .source
+                            .source()
+                            .reserve_workspace(bytes.max(64 * 1024))?,
+                    )
+                } else {
+                    None
+                };
+                let mut boundaries = Vec::new();
+                if trace_layer9.is_some() {
+                    boundaries
+                        .try_reserve_exact(count)
+                        .map_err(|_| Error::Limit("diagnostic trace allocation".into()))?;
+                }
+                let mut math = HostMath::for_window_operator_slice(&session.source, cancel, None);
+                let inner = if prefix {
+                    Some(InitialCoreTape::prepare(&session.source)?)
+                } else {
+                    None
+                };
+                math.initial_core_tape = inner.clone();
+                let logits = diagnostic_token(
+                    &session.source,
+                    &mut math,
+                    proposed,
+                    token,
+                    session.binding().frontier() as usize,
+                    trace_layer9.map(|layer9| WindowDiagnosticTrace {
+                        boundaries: &mut boundaries,
+                        layer9,
+                        prefix,
+                    }),
+                )?;
+                if trace_layer9.is_some() && boundaries.len() != count {
+                    return Err(Error::State(
+                        "complete original diagnostic boundary cohort".into(),
+                    ));
+                }
+                drop(math);
+                let inner = inner
+                    .as_ref()
+                    .map(|t| {
+                        t.lock()
+                            .map_err(|_| Error::State("initial core tape poisoned".into()))
+                    })
+                    .transpose()?;
+                if let Some(t) = inner.as_ref() {
+                    t.complete()?;
+                }
+                validate(&WindowDiagnosticReadback {
+                    logits: &logits,
+                    layers: proposed,
+                    base: session.binding(),
+                    prior: &session.layers,
+                    boundaries: &boundaries,
+                    initial_core: inner.as_deref(),
+                    prefix,
+                })?;
+                Ok(logits)
+            })?;
         Ok(WindowDiagnosticOutput {
             logits,
             binding: self.binding(),
@@ -490,36 +371,11 @@ impl OriginalWindowDiagnosticSession {
     /// Neither state representation grants trained numerical qualification.
     /// Recurrence is key-major FP32; KV is two token-major components.
     pub fn state(&self, slot: StateSlot) -> Result<Vec<&[f32]>> {
-        read_state(&self.layers, slot)
+        read_state(&self.inner.layers, slot)
     }
     /// Original cache schema, independently retained in authenticated config.
     /// This metadata is not a claim that all four cache frames were retained.
     pub fn original_convolution_cache_frames(&self) -> usize {
-        self.source.binding.gdn_geometry().convolution_kernel
-    }
-}
-fn read_state(layers: &[DiagnosticLayerState], slot: StateSlot) -> Result<Vec<&[f32]>> {
-    use crate::accelerator::program::{ConvDomain, KvDomain, RecurrentDomain};
-    match slot {
-        StateSlot::Conv(ConvDomain(i)) => match layers.get(i) {
-            Some(DiagnosticLayerState::Gdn {
-                history,
-                full_history,
-                ..
-            }) => Ok(vec![full_history.as_ref().unwrap_or(history).as_slice()?]),
-            _ => Err(Error::State("diagnostic Conv domain".into())),
-        },
-        StateSlot::Recurrent(RecurrentDomain(i)) => match layers.get(i) {
-            Some(DiagnosticLayerState::Gdn { state, .. }) => Ok(vec![state.as_slice()?]),
-            _ => Err(Error::State("diagnostic recurrent domain".into())),
-        },
-        StateSlot::Kv(KvDomain(i)) => match layers.get(i) {
-            Some(DiagnosticLayerState::Attention { keys, values }) => match (keys, values) {
-                (None, None) => Ok(vec![&[], &[]]),
-                (Some(k), Some(v)) => Ok(vec![k.as_slice()?, v.as_slice()?]),
-                _ => Err(Error::State("diagnostic incomplete KV pair".into())),
-            },
-            _ => Err(Error::State("diagnostic KV domain".into())),
-        },
+        self.inner.source.binding.gdn_geometry().convolution_kernel
     }
 }

@@ -203,7 +203,9 @@ pub(crate) fn window_source_token<B: MathematicalBackend>(
     output: crate::source::binding::SourceOutput,
     observer: impl crate::source::binding::SourceObserver<B::Value>,
 ) -> Result<B::Value> {
-    if position >= 64 || states.len() != source.geometry().layers.len() {
+    if position >= crate::source::binding::OriginalWindowOperators::MAX_STEP_POSITIONS
+        || states.len() != source.geometry().layers.len()
+    {
         return Err(Error::State("source actual state/position".into()));
     }
     if output.logits && output.layers != source.geometry().layers.len() {

@@ -1,4 +1,4 @@
-//! Original HF source roles; complete model/session execution stays closed.
+//! Original HF source roles and explicitly selected bounded CPU execution.
 
 use crate::accelerator::program::{MatrixAxes, SourceTensor};
 use crate::{Error, Result};
@@ -17,7 +17,7 @@ pub use raw_state::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum QwenNumericalProfile {
     GgufReferenceV1,
-    /// Reserved mixed-source CPU target. No trained execution is admitted.
+    /// Mixed-source CPU target. No automatic selection or public route.
     /// Preserves original F32 parameters; not the all-BF16 loader or CUDA FLA.
     OriginalHfTorchCpuSlowBf16Avx2,
 }
@@ -154,8 +154,6 @@ mod window;
 #[cfg(all(feature = "source-binding", target_os = "linux"))]
 mod window_model;
 #[cfg(all(feature = "source-binding", target_os = "linux", feature = "cpu"))]
-pub use window::WindowOperatorOutput;
-#[cfg(all(feature = "source-binding", target_os = "linux", feature = "cpu"))]
 pub(crate) use window::full_cpu::InitialCoreTape;
 #[cfg(all(feature = "source-binding", target_os = "linux", feature = "cpu"))]
 pub use window::full_cpu::{
@@ -166,6 +164,8 @@ pub use window::full_cpu::{
 pub(crate) use window::traversal::{SourceLayerState, SourceObserver, SourceOutput, SourceStage};
 #[cfg(all(feature = "source-binding", target_os = "linux"))]
 pub use window::{OriginalWindowOperators, WindowOperatorPlan};
+#[cfg(all(feature = "source-binding", target_os = "linux", feature = "cpu"))]
+pub use window::{WindowCpuSession, WindowOperatorOutput};
 #[cfg(all(feature = "source-binding", target_os = "linux"))]
 pub use window_model::{
     BoundFullModelSource, BoundPromptInvocation, ComponentImplementation, ComponentKernelCapture,

@@ -1,4 +1,4 @@
-//! Pure original operators over one sealed source, never a model/session.
+//! Original operators over one sealed source, shared by independent sessions.
 use super::*;
 use crate::accelerator::program::{
     EmbeddingContract, NumericalProfile, PlanBuilder, ProjectionContract, RecordedOperatorSlice,
@@ -17,6 +17,9 @@ pub struct OriginalWindowOperators {
     _metadata: WindowWorkspace,
 }
 impl OriginalWindowOperators {
+    /// Single-token traversal, not an initial multi-token invocation.
+    pub const MAX_STEP_POSITIONS: usize = 64;
+
     pub fn bind(
         source: VerifiedTensorSource,
         config_json: &[u8],
@@ -95,6 +98,9 @@ impl OriginalWindowOperators {
     /// Original authenticated owner; model binding never reopens or reparses it.
     pub fn owner(&self) -> &Arc<QwenOriginalWindowText> {
         &self.checked
+    }
+    pub fn host_reserved_bytes(&self) -> u64 {
+        self.checked.host_reserved_bytes() + self._metadata.bytes() as u64
     }
     pub fn binding(&self) -> &OriginalQwenBinding {
         &self.binding
@@ -363,6 +369,10 @@ impl WindowOperatorOutput {
 #[cfg(feature = "cpu")]
 mod gdn_conv;
 
+#[cfg(feature = "cpu")]
+mod cpu;
+#[cfg(feature = "cpu")]
+pub use cpu::WindowCpuSession;
 #[cfg(feature = "cpu")]
 pub(crate) mod full_cpu;
 mod pure;

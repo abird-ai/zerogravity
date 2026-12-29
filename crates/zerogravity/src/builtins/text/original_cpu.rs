@@ -21,7 +21,9 @@ use zerogravity_artifacts::{SourceWeights, artifact::ArtifactFormat};
 use zerogravity_core::{
     Error, Result,
     identity::SourceIdentity,
+    numerics::greedy_finite,
     resource_arbiter::{AllocationClass, GlobalResourceLease},
+    session_root::RootBinding,
 };
 use zerogravity_engine::{
     diagnostics::{ArtifactDescription, ModelDetails},
@@ -33,8 +35,12 @@ use zerogravity_engine::{
         worker::{Active, SchedulerSnapshot},
     },
 };
-use zerogravity_model_qwen35::reference::{
-    OriginalCpuSession, layer::LayerMath, source::CpuSource, state::StateBridge,
+use zerogravity_model_qwen35::{
+    reference::{OriginalCpuSession, layer::LayerMath, source::CpuSource, state::StateBridge},
+    source::{
+        binding::{OriginalWindowOperators, QwenNumericalProfile, WindowCpuSession},
+        safetensors::QwenTextConfig,
+    },
 };
 
 type Service<T> = std::result::Result<T, ServiceError>;
@@ -44,13 +50,16 @@ type Service<T> = std::result::Result<T, ServiceError>;
 #[derive(Clone, Copy)]
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum Source<'a> {
+    /// Torch BF16 projections with the reference decoder.
     IndexedBf16(&'a str),
+    /// Mixed Torch arithmetic throughout; single-token source windows only.
+    TorchBf16(&'a str),
     DynamicFp8(&'a str),
 }
 impl<'a> Source<'a> {
     fn snapshot(self) -> &'a str {
         match self {
-            Self::IndexedBf16(pin) | Self::DynamicFp8(pin) => pin,
+            Self::IndexedBf16(pin) | Self::TorchBf16(pin) | Self::DynamicFp8(pin) => pin,
         }
     }
 }
@@ -95,8 +104,13 @@ impl TextTokenizer for Tokens {
 // leases together until the last model handle is gone.
 #[derive(Yokeable)]
 struct Bound<'a>(CpuSource<'a>);
+type Direct = Yoke<Bound<'static>, Option<Box<SourceWeights>>>;
+enum Binding {
+    Direct(Box<Direct>),
+    Torch(Arc<OriginalWindowOperators>),
+}
 pub(crate) struct Model {
-    bound: Yoke<Bound<'static>, Option<Box<SourceWeights>>>,
+    bound: Binding,
     tokens: Arc<Tokens>,
     snapshot: Box<str>,
     context: usize,
@@ -105,14 +119,34 @@ pub(crate) struct Model {
     _charge: GlobalResourceLease,
 }
 impl Model {
-    pub(crate) fn cpu(&self) -> &CpuSource<'_> {
-        &self.bound.get().0
+    fn config(&self) -> &QwenTextConfig {
+        match &self.bound {
+            Binding::Direct(cpu) => cpu.get().0.binding().config(),
+            Binding::Torch(ops) => ops.owner().config(),
+        }
+    }
+    #[cfg(test)]
+    pub(super) fn cpu(&self) -> &CpuSource<'_> {
+        let Binding::Direct(cpu) = &self.bound else {
+            panic!("expected reference CPU")
+        };
+        &cpu.get().0
+    }
+    #[cfg(all(test, feature = "diagnostic-cpu-checkpoint"))]
+    pub(super) fn torch(&self) -> &Arc<OriginalWindowOperators> {
+        let Binding::Torch(ops) = &self.bound else {
+            panic!("expected Torch CPU")
+        };
+        ops
     }
 }
 
 impl PreparedModel for Model {
     fn source(&self) -> SourceIdentity {
-        self.cpu().binding().source_identity()
+        match &self.bound {
+            Binding::Direct(cpu) => cpu.get().0.binding().source_identity(),
+            Binding::Torch(ops) => ops.owner().source_identity(),
+        }
     }
     fn tokenizer(&self) -> Arc<dyn TextTokenizer> {
         self.tokens.clone()
@@ -124,7 +158,7 @@ impl PreparedModel for Model {
         self.max_token_bytes
     }
     fn vocabulary_size(&self) -> u64 {
-        self.cpu().binding().config().geometry().vocab_size
+        self.config().geometry().vocab_size
     }
     fn describe(&self) -> Result<ModelDetails> {
         Ok(super::cpu::direct_details(
@@ -135,8 +169,11 @@ impl PreparedModel for Model {
                 // The manifest verifies local contents, not an upstream revision.
                 revision: None,
             },
-            self.cpu().binding().config().geometry().layers.len(),
-            self.cpu().binding().host_reserved_bytes()?,
+            self.config().geometry().layers.len(),
+            match &self.bound {
+                Binding::Direct(cpu) => cpu.get().0.binding().host_reserved_bytes()?,
+                Binding::Torch(ops) => ops.host_reserved_bytes(),
+            },
         ))
     }
     fn validate_chat(&self) -> Service<()> {
@@ -154,7 +191,9 @@ fn assets<'a>(entries: &'a [ManifestEntry], source: Source<'_>) -> Result<[&'a M
             .ok_or_else(|| Error::Malformed(format!("missing or invalid Qwen asset: {path}")))
     };
     let weights = match source {
-        Source::IndexedBf16(_) => asset("model.safetensors.index.json", FileRole::Index)?,
+        Source::IndexedBf16(_) | Source::TorchBf16(_) => {
+            asset("model.safetensors.index.json", FileRole::Index)?
+        }
         Source::DynamicFp8(_) => {
             if entries
                 .iter()
@@ -195,7 +234,7 @@ pub(super) fn prepare(
     }
     let [file, config, tokenizer] = assets(lease.manifest().entries(), source)?;
     let indexed = match source {
-        Source::IndexedBf16(pin) => {
+        Source::IndexedBf16(pin) | Source::TorchBf16(pin) => {
             let spec = crate::models::qwen_source_inventory::for_snapshot(pin)
                 .ok_or_else(|| Error::Unsupported("unapproved indexed Qwen source".into()))?;
             if config.digest() != spec.config_sha || file.digest() != spec.index_sha {
@@ -238,13 +277,16 @@ pub(super) fn prepare(
         AllocationClass::ImmutableWeights,
         pending::checked_sum(&[
             arc_owner_bytes::<Model>()?,
-            size_of::<SourceWeights>() as u64,
+            match source {
+                Source::TorchBf16(_) => arc_owner_bytes::<OriginalWindowOperators>()?,
+                _ => (size_of::<Direct>() + size_of::<SourceWeights>()) as u64,
+            },
             approved_snapshot.len() as u64,
         ])?,
     )?;
-    // Select by immutable source extent and configured capacity, never by
-    // transient pressure. Both paths retain this lease's exact descriptors
-    // through authentication; a failed admission does not switch strategies.
+    // The mixed Torch profile always uses windows. Only the reference
+    // decoder chooses storage by immutable extent and configured capacity;
+    // transient pressure must never change storage or arithmetic.
     let limit = host
         .budget_snapshot()
         .ok_or_else(|| Error::State("missing host budget".into()))?
@@ -259,7 +301,7 @@ pub(super) fn prepare(
                 .ok_or_else(|| Error::Limit("indexed weight extent".into()))
         })?;
     let bound = if let Some(spec) = indexed
-        && weight_bytes > limit
+        && (matches!(source, Source::TorchBf16(_)) || weight_bytes > limit)
     {
         let plan = lease.indexed_safetensors_windows(
             file.path(),
@@ -276,15 +318,25 @@ pub(super) fn prepare(
             .without_window_cache()
             .open_cancellable(cancelled)
             .map_err(|e| execution_error(e, cancelled))?;
-        let text = zerogravity_model_qwen35::source::owned::QwenOriginalWindowText::bind(
-            verified,
-            &cfg,
-            config.digest(),
-            file.digest(),
-        )?;
-        let cpu = CpuSource::bind_windowed_bf16(text, cancelled)
-            .map_err(|e| execution_error(e, cancelled))?;
-        Yoke::new_owned(Bound(cpu))
+        if matches!(source, Source::TorchBf16(_)) {
+            Binding::Torch(Arc::new(OriginalWindowOperators::bind(
+                verified,
+                &cfg,
+                config.digest(),
+                file.digest(),
+                QwenNumericalProfile::OriginalHfTorchCpuSlowBf16Avx2,
+            )?))
+        } else {
+            let text = zerogravity_model_qwen35::source::owned::QwenOriginalWindowText::bind(
+                verified,
+                &cfg,
+                config.digest(),
+                file.digest(),
+            )?;
+            let cpu = CpuSource::bind_windowed_bf16(text, cancelled)
+                .map_err(|e| execution_error(e, cancelled))?;
+            Binding::Direct(Box::new(Yoke::new_owned(Bound(cpu))))
+        }
     } else {
         let weights = if let Some(spec) = indexed {
             lease.indexed_safetensors(
@@ -301,8 +353,11 @@ pub(super) fn prepare(
             lease.single_safetensors(file.path(), 2 << 30, &admission)?
         };
         check_cancelled(cancelled)?;
-        Yoke::<Bound<'static>, _>::try_attach_to_cart(Box::new(weights), |w| {
+        let cpu = Yoke::<Bound<'static>, _>::try_attach_to_cart(Box::new(weights), |w| {
             match source {
+                Source::TorchBf16(_) => {
+                    Err(Error::State("Torch CPU requires source windows".into()))
+                }
                 Source::IndexedBf16(_) => {
                     CpuSource::bind_indexed_bf16(w, &cfg, config.digest(), file.digest())
                 }
@@ -312,22 +367,33 @@ pub(super) fn prepare(
             }
             .map(Bound)
         })?
-        .wrap_cart_in_option()
+        .wrap_cart_in_option();
+        Binding::Direct(Box::new(cpu))
     };
     check_cancelled(cancelled)?;
-    let cpu = &bound.get().0;
-    let config = cpu.binding().config();
-    let (math, stops) = match source {
-        Source::IndexedBf16(_) => (
-            LayerMath::bf16_cpu_avx2_diagnostic(cpu),
-            native.indexed_completion_stops(config)?,
-        ),
-        Source::DynamicFp8(_) => (
-            LayerMath::dynamic_fp8_diagnostic(cpu)?,
-            [native.base_completion_eos(config)?; 2],
-        ),
+    let stops = match &bound {
+        Binding::Torch(ops) => {
+            ops.validate_cpu_session(context)?;
+            native.indexed_completion_stops(ops.owner().config())?
+        }
+        Binding::Direct(cpu) => {
+            let cpu = &cpu.get().0;
+            let config = cpu.binding().config();
+            let (math, stops) = if matches!(source, Source::DynamicFp8(_)) {
+                (
+                    LayerMath::dynamic_fp8_diagnostic(cpu)?,
+                    [native.base_completion_eos(config)?; 2],
+                )
+            } else {
+                (
+                    LayerMath::bf16_cpu_avx2_diagnostic(cpu),
+                    native.indexed_completion_stops(config)?,
+                )
+            };
+            StateBridge::new(&math).diagnostic_state_bytes(context as u64)?;
+            stops
+        }
     };
-    StateBridge::new(&math).diagnostic_state_bytes(context as u64)?;
     let token_charge = host.admit(
         alias,
         "tokens",
@@ -370,27 +436,85 @@ fn execution_error(error: Error, cancelled: &AtomicBool) -> ServiceError {
     }
 }
 
+enum Session {
+    Direct(OriginalCpuSession),
+    Torch {
+        session: WindowCpuSession,
+        selected: Option<u32>,
+    },
+}
+impl Session {
+    fn binding(&self) -> RootBinding {
+        match self {
+            Self::Direct(session) => session.binding(),
+            Self::Torch { session, .. } => session.binding(),
+        }
+    }
+    fn selected(&self) -> Option<u32> {
+        match self {
+            Self::Direct(session) => session.selected(),
+            Self::Torch { selected, .. } => *selected,
+        }
+    }
+    fn advance(&mut self, model: &Model, prompt: &[u32], cancelled: &AtomicBool) -> Result<()> {
+        match (self, &model.bound) {
+            (Self::Direct(session), Binding::Direct(cpu)) => {
+                session.advance(&cpu.get().0, prompt, cancelled)
+            }
+            (Self::Torch { session, selected }, Binding::Torch(_)) => {
+                let (token, readout) = match *selected {
+                    Some(id) if model.tokens.is_stop(id) => {
+                        return Err(Error::State("Qwen session already stopped".into()));
+                    }
+                    Some(id) => (id, true),
+                    None => {
+                        let pos = session.binding().frontier() as usize;
+                        let id = *prompt
+                            .get(pos)
+                            .ok_or_else(|| Error::State("missing Qwen prompt token".into()))?;
+                        (id, pos + 1 == prompt.len())
+                    }
+                };
+                *selected = session.step(token, readout, cancelled, |logits| {
+                    logits.map(|xs| greedy_finite(xs).map(|p| p.0)).transpose()
+                })?;
+                Ok(())
+            }
+            _ => Err(Error::State("Qwen CPU session profile mismatch".into())),
+        }
+    }
+}
+
 struct OriginalCpu;
 impl Executor for OriginalCpu {
     type Model = Arc<Model>;
-    type State = OriginalCpuSession;
+    type State = Session;
     type Lease = ();
     type Ready = std::convert::Infallible;
     fn open(
         model: &Self::Model,
         _: &str,
-        _: &Arc<AtomicBool>,
+        cancelled: &Arc<AtomicBool>,
         _: &ServingHost,
     ) -> Service<(Self::State, ())> {
-        let session = OriginalCpuSession::for_completion(model.cpu(), 1, model.tokens.stops)?;
-        Ok((
-            if model.single_slot {
-                session.with_prompt_window()
-            } else {
-                session
+        let session = match &model.bound {
+            Binding::Direct(cpu) => {
+                let session =
+                    OriginalCpuSession::for_completion(&cpu.get().0, 1, model.tokens.stops)?;
+                Session::Direct(if model.single_slot {
+                    session.with_prompt_window()
+                } else {
+                    session
+                })
+            }
+            Binding::Torch(ops) => Session::Torch {
+                session: ops
+                    .cpu_session(model.context, cancelled)
+                    .map_err(|e| execution_error(e, cancelled))?,
+                selected: None,
             },
-            (),
-        ))
+        };
+        Ok((session, ()))
     }
     fn prefill(_: &Self::Model) -> Prefill {
         Prefill::Chunks(1)
@@ -410,8 +534,7 @@ impl Executor for OriginalCpu {
     }
     fn single(row: &mut Active<Self>) -> Service<SingleCompleted> {
         crate::cpu::runtime::in_worker(|| {
-            row.state
-                .advance(row.model.cpu(), &row.prompt, &row.cancelled)
+            row.state.advance(&row.model, &row.prompt, &row.cancelled)
         })
         .map_err(|e| execution_error(e, &row.cancelled))?;
         let readout = Self::has_feedback(&row.state);
@@ -465,6 +588,15 @@ pub(crate) fn load(
                 400,
                 "invalid_config",
                 "original CPU requires one sequential worker",
+            ));
+        }
+        if matches!(source, Source::TorchBf16(_))
+            && config.max_context > OriginalWindowOperators::MAX_STEP_POSITIONS
+        {
+            return Err(ServiceError::new(
+                400,
+                "invalid_config",
+                "context exceeds Torch CPU step capacity",
             ));
         }
         let host = ServingHost::new(config.host_mib)?;
@@ -522,6 +654,7 @@ mod tests {
         files.push(entry("model.safetensors.index.json", Index));
         assert!(assets(&files, Source::DynamicFp8("")).is_err());
         assert!(assets(&files, Source::IndexedBf16("")).is_ok());
+        assert!(assets(&files, Source::TorchBf16("")).is_ok());
         files.pop();
         files.push(entry("shard.safetensors", Weights));
         assert!(assets(&files, Source::DynamicFp8("")).is_err());
