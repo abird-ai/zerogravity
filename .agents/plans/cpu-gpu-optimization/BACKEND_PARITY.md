@@ -31,7 +31,7 @@ path, not native execution or proof of full-model parity.
 
 | Reuse unit | CPU | ROCm / HIP | CUDA | Vulkan |
 |---|---|---|---|---|
-| Separate logical reduction from physical tile and publication | Shared GGML microbatch; bounded layer span and projection slab | ReferenceV1 causal spans, serial tails | BF16 ordered/ragged prefill; GGUF 8/4/2-row bindings† → verify | Serial GGUF; host plan† → qualify staged bindings |
+| Separate logical reduction from physical tile and publication | Shared GGML microbatch; bounded layer span and projection slab; indexed BF16 and W8A8 prompt windows with one commit per turn† | ReferenceV1 causal spans, serial tails | BF16 ordered/ragged prefill; GGUF 8/4/2-row bindings† → verify | Serial GGUF; host plan† → qualify staged bindings |
 | Skip dead outputs, never state | Last writer from layer effects; KV-only prefix, terminal tiles, shared-KV tail elision† | State prefix, terminal readout | State prefix and optional readout | Staged prefix; → verify final-row crop |
 | Position tables and rotary pairs | Shared phases, partial rotation | Shared tables, direct partial RoPE | Batched positions, tables | Staged RoPE |
 | Compact or paged KV, no dense rebuild | Immutable slabs, validation on retention | Direct QK/PV, private append, paged reads | Paged reads; optional attention providers | Staged; → exact-page readers |

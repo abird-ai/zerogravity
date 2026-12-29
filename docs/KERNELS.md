@@ -199,6 +199,12 @@ expert rank order. [Retiring ranked rows early][dispatch-q8] lets Qwen4
 try the whole logical batch under the same scratch lease, splitting before
 projection if the live rows do not fit.
 
+**[Indexed BF16 CPU prefill](../crates/zerogravity-model-qwen35/src/reference/state/prompt.rs).**
+The private single-slot worker stages up to eight causal positions.
+FFN and Gated DeltaNet projections share weight reads. Attention uses
+its original per-position reductions. Only one position commits per
+turn; memory pressure can shorten the tile or select a serial step.
+
 **[ROCm GGUF prefill][matrix].** All 24 unscaled GGML projections
 support [packed tiles][gpuq] of 16, eight, four or two consecutive
 positions on gfx1151. Up to four tokens share each weight fragment.

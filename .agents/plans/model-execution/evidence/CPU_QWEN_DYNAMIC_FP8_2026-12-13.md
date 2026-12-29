@@ -964,7 +964,7 @@ The managed tests ran separately.
 
 ## Verified CPU preparation — 23 Dec
 
-[Linux preparation](../../../../crates/zerogravity/src/builtins/text/dynamic_fp8.rs)
+[Linux preparation](../../../../crates/zerogravity/src/builtins/text/original_cpu.rs)
 takes the caller's approved manifest SHA-256, `SnapshotLease`, host,
 alias and context. The manifest binds the component hashes. The
 [fixture](../../../../crates/zerogravity/src/builtins/text/tests/dynamic_fp8.rs)
@@ -1009,7 +1009,7 @@ the venv interpreter symlink was stale.
 
 ## Private worker startup — 23 Dec
 
-[Linux SDK loader](../../../../crates/zerogravity/src/builtins/text/dynamic_fp8.rs):
+[Linux SDK loader](../../../../crates/zerogravity/src/builtins/text/original_cpu.rs):
 caller alias, cache, approved snapshot digest, `TextConfig` and
 cancellation flag. Validate runtime and worker limits before source
 IO. Open the snapshot cancellably. Admit global Rayon, tokenizer,
@@ -1140,7 +1140,7 @@ L5, managed Surogate. Same [private loopback](#private-loopback-completions--23-
 and release controls. Run each ignored test alone on four cores with
 `--features serve`, private networking and the 165 s guard.
 
-- [FP8 preparation](../../../../crates/zerogravity/src/builtins/text/dynamic_fp8.rs)
+- [FP8 preparation](../../../../crates/zerogravity/src/builtins/text/original_cpu.rs)
   charges the retained snapshot digest to the model. The
   [source lease](../../../../crates/zerogravity-artifacts/src/source_weights.rs)
   reported **1,210,453,448 bytes** for weights and directory, not

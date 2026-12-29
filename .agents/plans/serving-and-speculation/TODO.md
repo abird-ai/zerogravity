@@ -7,6 +7,21 @@ all unfinished requirements and actual qualification limits.
 
 **Stage 3 — implementation first.** Follow the [Qwen matrix](../model-execution/TODO.md#qwen-execution-matrix).
 
+- [x] **Private indexed BF16 CPU completions.** X2 release, 2,048-position
+  capacity, original 0.8B at 3 GiB with one active slot and 2B at 6 GiB
+  with two interleaved slots. The [shared worker](../../../crates/zerogravity/src/builtins/text/original_cpu.rs)
+  uses the [model session](../../../crates/zerogravity-model-qwen35/src/reference/session.rs)
+  and publishes one position per turn. Single-slot prefill can look
+  ahead. BF16 stops on end-of-text or turn end, FP8 Base only on the former.
+  - [SDK and loopback HTTP](../../../crates/zerogravity/src/builtins/text/tests/indexed.rs):
+    both originals returned `Paris` and natural stop, 19 input IDs and
+    one visible output. On 0.8B a 1,081-ID engineering excerpt request
+    returned the same answer with 1,082 model steps and commits.
+  - Canceled load, cold and live pressure refusal (zero commits),
+    cancellation after first text, peer completion and isolated retry
+    passed. Shutdown returned both ledgers to the 16,049,563 B process
+    baseline. [State and numerical scope](../model-execution/TODO.md#execution-foundations).
+    No public registration, implicit chat, performance or broad quality claim.
 - [x] **Ordinary GGUF through 4K on Linux gfx1151.** X2 release
   `qwen35-hip,serve` without qualification features; original 0.8B
   Unsloth Q4_K_M and Q8_0, original sidecars, no prefix cache, 4 GiB

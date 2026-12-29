@@ -5,6 +5,12 @@ Updated: 29 December 2026 (Singapore). **Stage 3a/3b — finish the
 before benchmarking.** Implement across CPU and ROCm first. Stages 1
 and 2 are accepted in scope.
 
+**[Private indexed CPU BF16](../plans/model-execution/TODO.md#execution-foundations).**
+X2 0.8B and 2B: 8/4-row causal windows matched serial logits and all 42
+state domains. Both completed raw SDK and HTTP requests, with pressure,
+cancellation and retry. One 0.8B prompt reached 1,081 IDs. No CPU public
+route. Large windowed originals and wider state remain open.
+
 **[Ordinary ROCm GGUF through 4K](../plans/serving-and-speculation/TODO.md#serving-and-speculation).**
 X2 gfx1151: original 0.8B Q8_0/Q4_K_M served 4,088 + 8 and matched
 CPU ReferenceV1 state and logits in separate 4,096-position tests.
@@ -1378,8 +1384,11 @@ Work on `pvl-a1` main only. Follow [Start here](#1-start-here) and the
 [live execution checklist](../plans/model-execution/TODO.md#execution-foundations).
 
 **Goal: finish Stage 3.** The [matrix](../plans/model-execution/TODO.md#qwen-execution-matrix)
-is the live checklist. Continue original BF16 CPU execution and delivery,
-real mixed low-bit sources, wider GGUF contexts and native routed MoE.
+is the live checklist. Continue real mixed low-bit sources and native
+routed MoE, large windowed CPU originals and wider GGUF contexts.
+Use the existing [CPU worker](../../crates/zerogravity/src/builtins/text/original_cpu.rs)
+for indexed BF16. Check state and weight fit before attempting 27B:
+fully owned shards and the present BF16 root envelope are insufficient.
 Reuse the packed HIP tiles and full-state 4K controls. For longer GGUF
 contexts extend ordered softmax and KV together, not only profile limits.
 Keep semantics in model crates and common work in the lowest shared owner.

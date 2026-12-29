@@ -547,7 +547,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         Ok(())
     }
 
-    fn prefill_state_only(
+    pub(super) fn prefill_state_only(
         &self,
         coordinator: &mut TaskCoordinator,
         tokens: &[u32],
@@ -768,7 +768,13 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         let limit = next_frontier
             .next_multiple_of(64)
             .min(self.math.dtype().diagnostic_context());
-        let capacity = self.state_sizes(limit, None)?.kv;
+        // Optional slab padding must not reject a valid final partial page.
+        // `sizes` already covers the checked logical frontier.
+        let (limit, capacity) = match self.state_sizes(limit, None) {
+            Ok(padded) => (limit, padded.kv),
+            Err(Error::Limit(_)) if limit > next_frontier => (next_frontier, sizes.kv),
+            Err(e) => return Err(e),
+        };
         let suffix = self.state_sizes(1, None)?.kv;
         sizes.kv = capacity
             .checked_add(suffix)
@@ -1112,12 +1118,19 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                     append_encoded(dst, value)
                 };
                 if keep_output {
-                    let prior = if let Some(prefix) = prefix {
-                        KvHistory::Torch(Bf16Prefix::checked(prefix)?)
-                    } else if self.math.dtype() == Precision::DynamicFp8Diagnostic {
-                        KvHistory::Torch(Bf16Prefix::stage(&history, &mut collected)?)
+                    let prior = if self.math.dtype() == Precision::DynamicFp8Diagnostic {
+                        KvHistory::Torch(match prefix {
+                            Some(prefix) => Bf16Prefix::checked(prefix)?,
+                            None => Bf16Prefix::stage(&history, &mut collected)?,
+                        })
                     } else {
-                        collected.extend_from_slice(bytes);
+                        // Indexed BF16 borrows the original raw QK/PV history,
+                        // never the W8A8 Torch attention layout or reductions.
+                        if let Some(prefix) = prefix {
+                            prefix.validate(ActivationPrecision::F32)?;
+                        } else {
+                            collected.extend_from_slice(bytes);
+                        }
                         KvHistory::Raw(&history)
                     };
                     let proposed = self.math.propose_full_attention_window(

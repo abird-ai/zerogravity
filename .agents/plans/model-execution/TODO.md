@@ -23,7 +23,7 @@ coverage. Keep exact source variants separate within each quantization.
 
 | Model | Backend | Original BF16 | GGUF Q8 | GGUF Q4 | GGUF Q2 | GGUF Q1 |
 |---|---|---|---|---|---|---|
-| Qwen3.5 0.8B | CPU | part/diag/–/– | run/scope/yes/gap | run/scope/yes/gap | part/diag/–/– | part/diag/–/– |
+| Qwen3.5 0.8B | CPU | run/scope/–/– | run/scope/yes/gap | run/scope/yes/gap | part/diag/–/– | part/diag/–/– |
 | Qwen3.5 0.8B | ROCm | run/scope/yes/gap | run/scope/4K/gap | run/scope/4K/gap | part/diag/–/– | part/diag/–/– |
 | Qwen3.5 2B | CPU | run/scope/–/– | run/scope/–/– | run/scope/yes/– | part/–/–/– | part/–/–/– |
 | Qwen3.5 2B | ROCm | run/scope/yes/gap | run/scope/–/– | part/–/–/– | part/–/–/– | part/–/–/– |
@@ -32,7 +32,9 @@ coverage. Keep exact source variants separate within each quantization.
 | Qwen4 35B-A3B | CPU | –/–/–/– | run/scope/–/gap | run/scope/–/gap | part/–/–/– | part/–/–/– |
 | Qwen4 35B-A3B | ROCm | –/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– |
 
-- [CPU](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md): 0.8B Q8_0/Q4_K_M,
+- [Indexed CPU BF16](#execution-foundations): private raw SDK and HTTP
+  on 0.8B and 2B. No chat, ordinary `run`/`serve` or upstream speed claim.
+- [CPU GGUF](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md): 0.8B Q8_0/Q4_K_M,
   2B Q8_0 and mixed Q4_0. Public Q4 does not imply all Q4 mixes. The
   [Qwen4](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md) split UD-Q8_K_XL and
   UD-Q4_K_XL checks are private; timings vs Haswell are not matched serving.
@@ -52,9 +54,10 @@ coverage. Keep exact source variants separate within each quantization.
 - [ ] Extend real mixed-source gathers and projections, residency, longer
   contexts and delivery across the matrix. Beyond 4K, extend the exact
   softmax reciprocal and KV domains before widening admission.
-- [ ] Complete original BF16 CPU execution and serving, wider exact prefill
-  and common multi-request state/scheduling. Bind authenticated original
-  and mixed Q8/Q4/Q2/Q1 checkpoints, including large windowed sources.
+- [~] Extend [private indexed CPU delivery](../serving-and-speculation/TODO.md#serving-and-speculation)
+  to larger originals, wider contexts and public eligibility. Complete
+  common multi-request state/scheduling and mixed Q8/Q4/Q2/Q1 coverage,
+  including large windowed sources.
 - [ ] Finish native Qwen4 MoE: original SafeTensors roles, split GGUFs,
   lookup and sparse attention semantics, shared expert projections and
   device execution. Qualify independent sessions and public delivery.
@@ -68,6 +71,29 @@ coverage. Keep exact source variants separate within each quantization.
   peers and unmeasured workloads remain open.
 
 ## Execution foundations
+
+- [x] **Indexed BF16 CPU execution, X2.** The [held snapshot](../../../crates/zerogravity-artifacts/src/cache/leases.rs)
+  supplies the authenticated index and original shards under one host
+  admission. The model checks BF16 matrices while preserving FP32 GDN
+  coefficients. [Causal windows](../../../crates/zerogravity-model-qwen35/src/reference/state/prompt.rs)
+  share FFN and GDN projections across eight or four rows. Keep the
+  per-row BF16 attention reduction and the original coordinator. Stage
+  KV suffixes and intermediate GDN domains, not extra roots. Charge the
+  full backing capacity, falling back to exact extent when optional
+  64-position rounding would exceed the state bound.
+  - On approved 0.8B and 2B, all 42 domains matched serial BF16 at
+    each of 81 frontiers, including cancellation with staged rows and
+    retry across the first KV page. All 248,320 final logits identical.
+    [Private delivery](../serving-and-speculation/TODO.md#serving-and-speculation)
+    passed separately. Not independent full-logit parity or public access.
+  - The FP8 Base path retains its separate math, single-file binding
+    and sole end-of-text stop. No new Surogate execution on A1 or X2.
+  - All 13 isolated A1 `scripts/check.sh` phases passed, resuming
+    `cpu`, `cpu-product`, `native-protocol` and `acquisition` after
+    the 165 s process limit.
+- [ ] Extend original CPU execution to large windowed weights and
+  larger live state. Owned shards and the 128 MiB BF16 root policy
+  do not establish 27B support. Keep physical admission independent.
 
 - [x] **Packed HIP projections and real GGUF state, X2 gfx1151.**
   [24 unscaled formats](../cpu-gpu-optimization/TODO.md#cross-backend-optimization-reuse),

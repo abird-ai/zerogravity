@@ -94,6 +94,48 @@ impl SnapshotLease {
         SourceWeights::from_verified_artifact(parsed, entry.bytes(), entry.digest(), admission)
     }
 
+    /// Materialize a complete indexed source from the held descriptors. The
+    /// verified plan checks the index against every declared weight shard.
+    pub fn indexed_safetensors(
+        &self,
+        index_path: &str,
+        limits: crate::source_weights::SourceOpenLimits,
+        admission: &TransferAdmission,
+    ) -> Result<SourceWeights> {
+        use crate::source_weights::ExpectedSourceShard;
+        let index = self.entry(index_path)?;
+        let entries = self.manifest.entries();
+        if index.role() != FileRole::Index
+            || entries
+                .iter()
+                .filter(|e| e.role() == FileRole::Index)
+                .count()
+                != 1
+        {
+            return Err(Error::Unsupported("expected one source index".into()));
+        }
+        let raw = self.read_verified(index_path, limits.max_metadata_bytes)?;
+        let mut shards = Vec::new();
+        for file in entries.iter().filter(|e| e.role() == FileRole::Weights) {
+            let path = Path::new(file.path());
+            if shards.len() >= limits.max_shards
+                || path.extension().is_none_or(|s| s != "safetensors")
+            {
+                return Err(Error::Unsupported(
+                    "invalid indexed Safetensors shard set".into(),
+                ));
+            }
+            shards.push(ExpectedSourceShard::new(
+                file.path().into(),
+                Artifact::from_file(self.file(file.path())?.try_clone()?, path)?,
+                file.bytes(),
+                file.digest().into(),
+            )?);
+        }
+        SourceWeights::prepare_verified_shards(&raw, index.digest(), shards, limits, admission)?
+            .materialize()
+    }
+
     /// Complete single-file source from the same manifest-bound descriptor.
     pub fn single_safetensors(
         &self,

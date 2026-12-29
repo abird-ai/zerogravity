@@ -23,15 +23,31 @@ impl StateBridge<'_, '_, '_> {
         tokens: &[u32],
         window: &mut PromptWindow,
     ) -> Result<()> {
+        if self.math.dtype() != Precision::DynamicFp8Diagnostic {
+            return Err(Error::Unsupported("expected dynamic FP8 prompt".into()));
+        }
+        self.advance_prompt(owner, tokens, window)
+    }
+
+    /// Stage causal projections together, publishing only the first row.
+    pub fn advance_prompt(
+        &self,
+        owner: &mut TaskCoordinator,
+        tokens: &[u32],
+        window: &mut PromptWindow,
+    ) -> Result<()> {
         let pending = window.0.take();
         self.check_cancelled()?;
         self.validate_model_owner(owner)?;
         let Some(&id) = tokens.first() else {
             return Err(Error::State("missing prompt token".into()));
         };
-        if self.math.dtype() != Precision::DynamicFp8Diagnostic || self.math.mtp_enabled() {
+        if self.math.dtype() != Precision::DynamicFp8Diagnostic {
+            self.require_bf16_prefill()?;
+        }
+        if self.math.mtp_enabled() {
             return Err(Error::Unsupported(
-                "prompt window requires dynamic FP8".into(),
+                "prompt window excludes MTP state".into(),
             ));
         }
         let base = owner.binding();
@@ -69,7 +85,7 @@ impl StateBridge<'_, '_, '_> {
                 Err(e) => return Err(e),
             }
         }
-        self.prefill_dynamic_fp8(owner, &[id])
+        self.prefill_state_only(owner, &[id], 1)
     }
 
     fn prompt_tile<const ROWS: usize>(

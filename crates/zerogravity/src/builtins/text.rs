@@ -120,7 +120,7 @@ pub(crate) use cpu::{load_router_declared, prepare_addition};
 
 // Private CPU preparation. No run/serve registration.
 #[cfg(all(feature = "cpu", feature = "model-qwen35", target_os = "linux"))]
-pub(crate) mod dynamic_fp8;
+pub(crate) mod original_cpu;
 #[cfg(all(
     feature = "cpu",
     feature = "model-qwen35",

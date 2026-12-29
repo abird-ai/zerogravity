@@ -15,7 +15,6 @@ use zerogravity_model_qwen35::{
 
 const SMALL: &str = "d7c7bf56e176bd70a8190acb9873cc719e65b6b306181039f2896d6f9387b36c";
 const LARGE: &str = "88606494611dfa37253320ef82c88ca6ae6f665ac873fec28859fafd216dbf52";
-const SHARD: &str = "model.safetensors-00001-of-00001.safetensors";
 const INDEX: &str = "model.safetensors.index.json";
 
 #[test]
@@ -35,8 +34,7 @@ fn ordered_replay(snapshot: &str, budget: u64) {
     let store = CacheStore::open_existing(CacheOptions::new(None, 96 << 30)).unwrap();
     let lease = store.open_snapshot(snapshot).unwrap();
     let cfg = lease.read_verified("config.json", 1 << 20).unwrap();
-    let index = lease.read_verified(INDEX, 1 << 20).unwrap();
-    let shard = lease.entry(SHARD).unwrap();
+    assert!(lease.entry(INDEX).unwrap().bytes() <= 1 << 20);
     let arbiter = ResourceArbiter::new();
     let resource = PhysicalDeviceKey::new("host", "bf16-control").unwrap();
     arbiter.register(resource.clone(), budget).unwrap();
@@ -60,33 +58,18 @@ fn ordered_replay(snapshot: &str, budget: u64) {
     // tokenizer's chat end. They are distinct source roles on this snapshot.
     let stops = [eos, chat_end];
     {
-        let weights = SourceWeights::prepare_verified_shards(
-            &index,
-            lease.entry(INDEX).unwrap().digest(),
-            vec![
-                ExpectedSourceShard::new(
-                    SHARD.into(),
-                    Artifact::from_file(
-                        lease.file(SHARD).unwrap().try_clone().unwrap(),
-                        Path::new(SHARD),
-                    )
-                    .unwrap(),
-                    shard.bytes(),
-                    shard.digest().into(),
-                )
-                .unwrap(),
-            ],
-            SourceOpenLimits {
-                max_owned_bytes: budget,
-                max_metadata_bytes: 32 << 20,
-                max_shards: 1,
-                max_tensors: 1024,
-            },
-            &host,
-        )
-        .unwrap()
-        .materialize()
-        .unwrap();
+        let weights = lease
+            .indexed_safetensors(
+                INDEX,
+                SourceOpenLimits {
+                    max_owned_bytes: budget,
+                    max_metadata_bytes: 32 << 20,
+                    max_shards: 1,
+                    max_tensors: 1024,
+                },
+                &host,
+            )
+            .unwrap();
         let cpu = CpuSource::bind(
             &weights,
             &cfg,

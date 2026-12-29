@@ -43,6 +43,34 @@ impl<'a> CpuSource<'a> {
         })
     }
 
+    /// The indexed CPU worker uses BF16 matrices, with the original
+    /// scalar/vector parameters (including FP32 GDN coefficients) intact.
+    pub fn bind_indexed_bf16(
+        source: &'a SourceWeights,
+        config_json: &[u8],
+        expected_config_sha256: &str,
+        expected_index_sha256: &str,
+    ) -> Result<Self> {
+        let cpu = Self::bind(
+            source,
+            config_json,
+            expected_config_sha256,
+            expected_index_sha256,
+        )?;
+        for spec in cpu.bound.config().tensor_specs()? {
+            if spec.shape.len() >= 2
+                && cpu.bound.text_tensor(&spec.name)?.kind
+                    != StoredTensorEncoding::Scalar(ScalarDType::Bf16)
+            {
+                return Err(Error::Unsupported(format!(
+                    "non-BF16 Qwen matrix: {}",
+                    spec.name
+                )));
+            }
+        }
+        Ok(cpu)
+    }
+
     /// Borrow a verified single-file checkpoint. Bind and validate all
     /// dynamic weight/scale pairs once, not at every token.
     pub fn bind_dynamic_fp8(

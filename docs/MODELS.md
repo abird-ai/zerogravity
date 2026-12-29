@@ -32,6 +32,10 @@ Use an [approved cached snapshot][sources] with its original tokenizer.
 [device 0, SM86][loader] for these snapshots. The 27B [streamed CUDA test][ssd]
 does not enable the public route. Only text input and output are supported.
 
+The [private CPU worker](../.agents/plans/serving-and-speculation/TODO.md#serving-and-speculation)
+completed raw SDK and HTTP requests on the indexed 0.8B and 2B originals.
+This does not enable CPU `run`, `serve` or chat for these weights.
+
 [Acquire a snapshot](CLI.md#discover-and-manage-model-sources) ·
 [Serve on GPU](OPENAI.md#original-source-gpu-serving-policy)
 

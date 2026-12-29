@@ -1,4 +1,4 @@
-//! Private raw Base completion on the existing sequential CPU worker.
+//! Private raw Safetensors completion on the existing sequential CPU worker.
 //! No public route, automatic selection or fallback.
 use super::arc_owner_bytes;
 use crate::{
@@ -34,34 +34,52 @@ use zerogravity_engine::{
     },
 };
 use zerogravity_model_qwen35::reference::{
-    DynamicFp8Session, layer::LayerMath, source::CpuSource, state::StateBridge,
+    OriginalCpuSession, layer::LayerMath, source::CpuSource, state::StateBridge,
 };
 
 type Service<T> = std::result::Result<T, ServiceError>;
 
+/// Explicit arithmetic and source authority. Never infer a different
+/// checkpoint or quantization from the files found in a cache.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) enum Source<'a> {
+    IndexedBf16(&'a str),
+    DynamicFp8(&'a str),
+}
+impl<'a> Source<'a> {
+    fn snapshot(self) -> &'a str {
+        match self {
+            Self::IndexedBf16(pin) | Self::DynamicFp8(pin) => pin,
+        }
+    }
+}
+
 struct Tokens {
     native: QwenTokenizer,
-    eos: u32,
+    stops: [u32; 2],
     _retained: Retained,
     _charge: GlobalResourceLease,
 }
 impl TextTokenizer for Tokens {
-    // Base completion stops at text_config.eos_token_id, NOT the chat delimiter.
     fn eos(&self) -> u32 {
-        self.eos
+        self.stops[0]
+    }
+    fn is_stop(&self, id: u32) -> bool {
+        self.stops.contains(&id)
     }
     fn prompt_token_bound(&self, n: usize, chat: bool) -> usize {
         self.native.prompt_token_bound(n, chat)
     }
     fn admitted_prompt_scratch_bound(&self, n: usize, chat: bool) -> Result<u64> {
         if chat {
-            return Err(Error::Unsupported("raw FP8 completion only".into()));
+            return Err(Error::Unsupported("raw completion only".into()));
         }
         self.native.admitted_prompt_scratch_bound(n, false)
     }
     fn prompt_tokens(&self, text: &str, chat: bool) -> Result<Vec<u32>> {
         if chat {
-            return Err(Error::Unsupported("raw FP8 completion only".into()));
+            return Err(Error::Unsupported("raw completion only".into()));
         }
         self.native.prompt_tokens(text, false)
     }
@@ -122,36 +140,38 @@ impl PreparedModel for Model {
         ))
     }
     fn validate_chat(&self) -> Service<()> {
-        Err(ServiceError::new(
-            400,
-            "raw_only",
-            "raw FP8 completion only",
-        ))
+        Err(ServiceError::new(400, "raw_only", "raw completion only"))
     }
 }
 
 // Paths are unique in a verified manifest. Other config and tokenizer
 // entries (e.g. preprocessor_config.json and vocab.json) are not substitutes.
-fn assets(entries: &[ManifestEntry]) -> Result<[&ManifestEntry; 3]> {
-    if entries
-        .iter()
-        .filter(|e| e.role() == FileRole::Weights)
-        .count()
-        != 1
-        || entries.iter().any(|e| e.role() == FileRole::Index)
-    {
-        return Err(Error::Unsupported(
-            "expected one unindexed Qwen FP8 weight file".into(),
-        ));
-    }
+fn assets<'a>(entries: &'a [ManifestEntry], source: Source<'_>) -> Result<[&'a ManifestEntry; 3]> {
     let asset = |path: &str, role| {
         entries
             .iter()
             .find(|e| e.path() == path && e.role() == role && e.bytes() != 0)
-            .ok_or_else(|| Error::Malformed(format!("missing or invalid Qwen FP8 asset: {path}")))
+            .ok_or_else(|| Error::Malformed(format!("missing or invalid Qwen asset: {path}")))
+    };
+    let weights = match source {
+        Source::IndexedBf16(_) => asset("model.safetensors.index.json", FileRole::Index)?,
+        Source::DynamicFp8(_) => {
+            if entries
+                .iter()
+                .filter(|e| e.role() == FileRole::Weights)
+                .count()
+                != 1
+                || entries.iter().any(|e| e.role() == FileRole::Index)
+            {
+                return Err(Error::Unsupported(
+                    "expected one unindexed Qwen FP8 weight file".into(),
+                ));
+            }
+            asset("model.safetensors", FileRole::Weights)?
+        }
     };
     Ok([
-        asset("model.safetensors", FileRole::Weights)?,
+        weights,
         asset("config.json", FileRole::Config)?,
         asset("tokenizer.json", FileRole::Tokenizer)?,
     ])
@@ -163,16 +183,28 @@ pub(super) fn prepare(
     host: &ServingHost,
     alias: &str,
     lease: &SnapshotLease,
-    approved_snapshot: &str,
+    source: Source<'_>,
     context: usize,
     active: usize,
     cancelled: &AtomicBool,
 ) -> Service<Arc<Model>> {
     check_cancelled(cancelled)?;
+    let approved_snapshot = source.snapshot();
     if lease.manifest_sha256() != approved_snapshot {
-        return Err(Error::Malformed("Qwen FP8 snapshot identity mismatch".into()).into());
+        return Err(Error::Malformed("Qwen snapshot identity mismatch".into()).into());
     }
-    let [file, config, tokenizer] = assets(lease.manifest().entries())?;
+    let [file, config, tokenizer] = assets(lease.manifest().entries(), source)?;
+    let indexed = match source {
+        Source::IndexedBf16(pin) => {
+            let spec = crate::models::qwen_source_inventory::for_snapshot(pin)
+                .ok_or_else(|| Error::Unsupported("unapproved indexed Qwen source".into()))?;
+            if config.digest() != spec.config_sha || file.digest() != spec.index_sha {
+                return Err(Error::Malformed("indexed Qwen source mismatch".into()).into());
+            }
+            Some(spec)
+        }
+        Source::DynamicFp8(_) => None,
+    };
     const CONFIG_LIMIT: u64 = 1 << 20;
     const TOKENIZER_LIMIT: u64 = 16 << 20;
     let admission = host.transfer_admission(alias, "source")?;
@@ -180,7 +212,11 @@ pub(super) fn prepare(
         alias,
         "inputs",
         AllocationClass::Scratch,
-        CONFIG_LIMIT + TOKENIZER_LIMIT,
+        pending::checked_sum(&[
+            CONFIG_LIMIT,
+            TOKENIZER_LIMIT,
+            indexed.map_or(0, |_| file.bytes()),
+        ])?,
     )?;
     let cfg = lease.read_verified(config.path(), CONFIG_LIMIT)?;
     let (retained, native) = {
@@ -206,14 +242,41 @@ pub(super) fn prepare(
             approved_snapshot.len() as u64,
         ])?,
     )?;
-    let weights = lease.single_safetensors(file.path(), 2 << 30, &admission)?;
+    let weights = if let Some(spec) = indexed {
+        lease.indexed_safetensors(
+            file.path(),
+            zerogravity_artifacts::source_weights::SourceOpenLimits {
+                max_owned_bytes: spec.max_source,
+                max_metadata_bytes: 64 << 20,
+                max_shards: spec.shard_count,
+                max_tensors: spec.tensor_limit,
+            },
+            &admission,
+        )?
+    } else {
+        lease.single_safetensors(file.path(), 2 << 30, &admission)?
+    };
     check_cancelled(cancelled)?;
     let bound = Yoke::<Bound<'static>, _>::try_attach_to_cart(Box::new(weights), |w| {
-        CpuSource::bind_dynamic_fp8(w, &cfg, config.digest(), file.digest()).map(Bound)
+        match source {
+            Source::IndexedBf16(_) => {
+                CpuSource::bind_indexed_bf16(w, &cfg, config.digest(), file.digest())
+            }
+            Source::DynamicFp8(_) => {
+                CpuSource::bind_dynamic_fp8(w, &cfg, config.digest(), file.digest())
+            }
+        }
+        .map(Bound)
     })?;
     let cpu = &bound.get().0;
     let eos = native.base_completion_eos(cpu.binding().config())?;
-    let math = LayerMath::dynamic_fp8_diagnostic(cpu)?;
+    let (math, stops) = match source {
+        Source::IndexedBf16(_) => (
+            LayerMath::bf16_cpu_avx2_diagnostic(cpu),
+            [eos, native.eos()],
+        ),
+        Source::DynamicFp8(_) => (LayerMath::dynamic_fp8_diagnostic(cpu)?, [eos; 2]),
+    };
     StateBridge::new(&math).diagnostic_state_bytes(context as u64)?;
     let token_charge = host.admit(
         alias,
@@ -223,7 +286,7 @@ pub(super) fn prepare(
     )?;
     let tokens = Arc::new(Tokens {
         native,
-        eos,
+        stops,
         _retained: retained,
         _charge: token_charge,
     });
@@ -257,10 +320,10 @@ fn execution_error(error: Error, cancelled: &AtomicBool) -> ServiceError {
     }
 }
 
-struct Fp8;
-impl Executor for Fp8 {
+struct OriginalCpu;
+impl Executor for OriginalCpu {
     type Model = Arc<Model>;
-    type State = DynamicFp8Session;
+    type State = OriginalCpuSession;
     type Lease = ();
     type Ready = std::convert::Infallible;
     fn open(
@@ -269,7 +332,7 @@ impl Executor for Fp8 {
         _: &Arc<AtomicBool>,
         _: &ServingHost,
     ) -> Service<(Self::State, ())> {
-        let session = DynamicFp8Session::new(model.cpu(), 1, model.tokens.eos())?;
+        let session = OriginalCpuSession::for_completion(model.cpu(), 1, model.tokens.stops)?;
         Ok((
             if model.single_slot {
                 session.with_prompt_window()
@@ -327,12 +390,12 @@ impl Executor for Fp8 {
 
 /// The runtime holds its load slot through verification, startup and any
 /// unpublished worker retirement. The snapshot must be approved by the caller.
-#[cfg_attr(not(test), expect(dead_code, reason = "no public FP8 route"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "no public original CPU route"))]
 pub(crate) fn load(
     runtime: &Runtime,
     alias: &str,
     cache: CacheOptions,
-    approved_snapshot: &str,
+    source: Source<'_>,
     config: TextConfig,
     cancelled: &AtomicBool,
 ) -> Service<()> {
@@ -351,14 +414,14 @@ pub(crate) fn load(
             return Err(ServiceError::new(
                 400,
                 "invalid_config",
-                "FP8 requires one sequential worker",
+                "original CPU requires one sequential worker",
             ));
         }
         let host = ServingHost::new(config.host_mib)?;
         let model = {
             let store = CacheStore::open_existing(cache)?;
             let lease = store
-                .open_snapshot_cancellable(approved_snapshot, cancelled)
+                .open_snapshot_cancellable(source.snapshot(), cancelled)
                 .map_err(|e| execution_error(e, cancelled))?;
             crate::cpu::runtime::admit_global_rayon(
                 &host.transfer_admission(alias, "global-rayon")?,
@@ -367,14 +430,14 @@ pub(crate) fn load(
                 &host,
                 alias,
                 &lease,
-                approved_snapshot,
+                source,
                 config.max_context,
                 config.active_per_worker,
                 cancelled,
             )?
         };
         check_cancelled(cancelled)?;
-        Router::with_executor::<Fp8>(
+        Router::with_executor::<OriginalCpu>(
             BTreeMap::from([(alias.to_owned(), model)]),
             host,
             WorkerConfig {
@@ -404,14 +467,19 @@ mod tests {
             entry("config.json", Config),
             entry("tokenizer.json", Tokenizer),
         ];
-        assert!(assets(&files).is_ok());
+        assert!(assets(&files, Source::DynamicFp8("")).is_ok());
+        assert!(assets(&files, Source::IndexedBf16("")).is_err());
+        files.push(entry("model.safetensors.index.json", Index));
+        assert!(assets(&files, Source::DynamicFp8("")).is_err());
+        assert!(assets(&files, Source::IndexedBf16("")).is_ok());
+        files.pop();
         files.push(entry("shard.safetensors", Weights));
-        assert!(assets(&files).is_err());
+        assert!(assets(&files, Source::DynamicFp8("")).is_err());
         files.pop();
         files[4] = entry("tokenizer.json", Auxiliary);
-        assert!(assets(&files).is_err());
+        assert!(assets(&files, Source::DynamicFp8("")).is_err());
         files[4] = entry("tokenizer.json", Tokenizer);
         files.remove(3);
-        assert!(assets(&files).is_err());
+        assert!(assets(&files, Source::DynamicFp8("")).is_err());
     }
 }

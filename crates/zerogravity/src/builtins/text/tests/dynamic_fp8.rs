@@ -2,7 +2,7 @@
 use super::{PARIS, cancel, leave_headroom};
 use crate::{
     Runtime,
-    builtins::text::dynamic_fp8,
+    builtins::text::original_cpu::{self, Source},
     cache::{CacheOptions, CacheStore},
     run::{ResponseEvent, TaskTarget, TextControls, TextTask},
     runtime::TextConfig,
@@ -43,17 +43,33 @@ fn private_fp8_source_refusal() -> TestResult {
     // A component digest is not authority for its enclosing snapshot.
     let running = AtomicBool::new(false);
     let refused = |approved, context| {
-        dynamic_fp8::prepare(&host, ALIAS, &lease, approved, context, 1, &running)
-            .err()
-            .expect("preparation must fail")
-            .into_core()
+        original_cpu::prepare(
+            &host,
+            ALIAS,
+            &lease,
+            Source::DynamicFp8(approved),
+            context,
+            1,
+            &running,
+        )
+        .err()
+        .expect("preparation must fail")
+        .into_core()
     };
     assert!(matches!(refused(FILE, CONTEXT), Error::Malformed(_)));
     assert_eq!(host.budget_snapshot().unwrap().totals(), baseline);
     // Fail after constructing the tokenizer and binding the weight views.
     assert!(matches!(refused(SNAPSHOT, 0), Error::Limit(_)));
     assert_eq!(host.budget_snapshot().unwrap().totals(), baseline);
-    let model = dynamic_fp8::prepare(&host, ALIAS, &lease, SNAPSHOT, CONTEXT, 1, &running)?;
+    let model = original_cpu::prepare(
+        &host,
+        ALIAS,
+        &lease,
+        Source::DynamicFp8(SNAPSHOT),
+        CONTEXT,
+        1,
+        &running,
+    )?;
     let weight_bytes = lease.entry("model.safetensors")?.bytes();
     drop(lease);
     let details = model.describe()?;
@@ -112,11 +128,11 @@ fn load_with_context(
         host_mib: (host.budget_snapshot().unwrap().limit_bytes >> 20) as usize,
         max_pending: Some(2),
     };
-    dynamic_fp8::load(
+    original_cpu::load(
         &runtime,
         ALIAS,
         cache(),
-        SNAPSHOT,
+        Source::DynamicFp8(SNAPSHOT),
         config,
         &AtomicBool::new(false),
     )
@@ -239,11 +255,11 @@ fn private_fp8_startup() -> TestResult {
     let totals = || host.budget_snapshot().unwrap().totals();
     let cold = totals();
     let start = |config, cancel| {
-        dynamic_fp8::load(
+        original_cpu::load(
             &runtime,
             alias,
             cache(),
-            SNAPSHOT,
+            Source::DynamicFp8(SNAPSHOT),
             config,
             &AtomicBool::new(cancel),
         )

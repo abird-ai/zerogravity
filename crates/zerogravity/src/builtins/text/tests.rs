@@ -8,6 +8,10 @@ use zerogravity_engine::router::{Request, RequestEvents, ResponseEvent};
 mod dynamic_fp8;
 #[cfg(all(feature = "model-qwen35", target_os = "linux"))]
 mod gguf;
+#[cfg(all(feature = "model-qwen35", target_os = "linux"))]
+mod indexed;
+#[cfg(all(feature = "model-qwen35", target_os = "linux"))]
+mod raw;
 
 // Share the wire client, not its GPU observation assertions.
 #[cfg(all(feature = "model-qwen35", target_os = "linux", feature = "serve"))]
