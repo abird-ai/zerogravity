@@ -106,6 +106,26 @@ bytes. Verified two published manifests, empty staging and unchanged
   needs 17,583,414 bytes, over 16 MiB. At 512 KiB the same index needs
   8,791,836 bytes (77,306 chunks). No limit or trust change.
 
+### X2 original SafeTensors
+
+29 Dec · Owner authorized the required downloads into X2's managed
+ZeroGravity cache. Separate 128 GiB `models-qwen4-original` root under
+the same XDG base. Do not change the ordinary or split-family policies.
+
+- `pull components` at `Qwen/Qwen4-35B-A3B` revision
+  `c93e56b88723044caa5fb44d752795e41f7a0cc8`. Same four `tiktoken_text`
+  inputs as [Q4](#x2-q4-snapshots); `weights` selects only
+  `model.safetensors.index.json` and its resolved closure. No remote code.
+- Dry-run: 113,651,751,634 logical bytes across both components. All
+  33 shards have provider SHA-256, 113,646,722,552 bytes combined.
+  Index, JSON, license and README are first-seen. Limits: 114,000,000,000
+  snapshot bytes, 4,000,000,000 per file. No credentials.
+- The four-file snapshot matches the approved `original` manifest.
+  Weight transfer started, not a published weight snapshot. Resume the
+  same managed plan under the process limit. Do not count staged bytes
+  as a verified model. The split GGUF execution path cannot open this
+  original source; it needs a separate SafeTensors binding.
+
 ### X2 Q8 text composition
 
 - 912 tensors: 335 F32, one F16, 341 BF16 and 235 Q8_0. The PLE table

@@ -317,23 +317,27 @@ failed quanta. VRAM returned to 274,448,384 bytes and KFD was empty.
 
 **Qwen3.8 27B.** Original BF16 `1d4bf0f2`, all 31 managed files
 verified, including the 18 shards. Its own tokenizer, same raw Medium
-inputs, one request at C1 or a full eight at C8. Context 2,560, native
-75 GiB device budget and 16 GiB host limit, vLLM target 0.78125.
-Native C1 used contiguous R128, 58,015,994,548 model bytes; C8 used
-paged R64, 62,752,092,832 bytes. Both kept all 53,786,705,920 weight
-bytes resident. One pass per cell, not a confidence interval.
+inputs, one request at C1 or a full eight at C8. At 1K/2K, context
+2,560 and native host limit 16 GiB. Native 75 GiB device budget,
+vLLM target 0.78125 throughout.
+Native C1 used contiguous R128 (58,015,994,548 model bytes at 1K/2K,
+59,771,048,628 at 8K); C8 used paged R64, 62,752,092,832 bytes at 1K.
+All kept 53,786,705,920 weight bytes resident. One pass per cell, not a
+confidence interval.
 
 | Concurrency | Input:cap | Output | Raw tok/s | P95 first s | P95 complete s | Post-first ms | Guard |
 |---|---|---:|---:|---:|---:|---:|---|
 | C1 | 1024:128 | 128/128 | 3.540/3.684 | 3.530/2.204 | 36.154/34.726 | 256.88/256.08 | pass |
 | C8 | 1024:128 | 1024/1024 | 17.969/18.412 | 21.307/17.957 | 56.981/55.602 | 280.90/347.07 | pass |
+| C1 | 2048:128 | 128/128 | 3.170/3.334 | 6.947/4.406 | 40.377/38.382 | 263.23/267.53 | pass |
+| C1 | 8192:64 | 64/64 | 1.266/1.520 | 30.660/20.927 | 50.564/42.101 | 315.95/336.09 | pass |
 
-C1: same 1,033 input tokens and length stop; different text. First text
+1K C1: same 1,033 input tokens and length stop; different text. First text
 accounted for 1.33 s of the 1.43 s completion deficit. Native ready in
 43.29 s; two vLLM cold attempts hit the 123 s readiness bound during
 profiling and graph capture. Cached optimized vLLM was ready in 80.22 s.
 
-C8: fresh native control vs optimized vLLM with
+1K C8: fresh native control vs optimized vLLM with
 `--max-num-batched-tokens 4096` (C1 kept the default 8,192).
 Same prompts, 8,216 input tokens,
 eight length stops per arm, three identical texts. Readiness 43.08/83.17 s.
@@ -347,17 +351,48 @@ Excluded C8 attempts: native previously delivered 18.02 tok/s (56.820 s),
 but default vLLM exceeded readiness once, completed only 0/8 and 1/8
 on two starts, then skipped a wave with insufficient time. No default C8
 ratio. The first 4,096 start also hit readiness at 132 s after graph
-compilation. The four 27B cold readiness timeouts across C1/C8 required
-forced retirement of owned groups. All other processes exited 0. Endpoints
+compilation. The four 1K cold readiness timeouts across C1/C8 required
+forced retirement of owned groups. All other 1K processes exited 0. Endpoints
 closed, groups gone, VRAM back to 274,448,384 bytes and KFD empty,
 including interrupted runs.
 
-**Qwen4 35B-A3B — unmeasured.** X2 has the [original text assets and
-split Q4/Q8 GGUFs](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-snapshots),
-not the original model tensors. The private CPU path is not a native HIP
-route. Installed vLLM has `Qwen4ExpForConditionalGeneration`, not a native
-registration for the actual `Qwen4MoeForConditionalGeneration`. Do not
-rename the architecture or compare unlike weight sources.
+**27B Standard and beyond.** Same engine, fresh processes. At C1
+Standard both read 2,063 tokens and stopped on length, with different
+text. Readiness 41.02/75.23 s. Native trailed by 4.9% in throughput;
+2.54 s later first text outweighed slightly faster subsequent generation.
+
+At 8K C1 both used context 9,216 and a separate 1,027-token warmup
+with eight outputs. Native host limit 20 GiB. Same 8,197-token prompt
+at both caps. At 64, readiness 39.89/83.34 s. Both returned identical
+text and stopped on length. Native trailed by 16.7% in throughput;
+first text cost 9.73 s more, completion 8.46 s more.
+
+At 128, native finished in 70.955 s (first 30.712 s, 1.804 tok/s).
+**No vLLM ratio:** one 132 s readiness timeout and two incomplete
+streams after 102.75/86.64 s startup. Neither reported final usage
+within the process limit. The first two owned groups required forced
+retirement; the third logged an engine error during shutdown and exited
+0. Across Standard and 8K, all completed runs exited 0, endpoints
+closed, groups gone, VRAM back to 274,448,384 bytes and KFD empty.
+
+**Qwen4 35B-A3B — private CPU only.** X2, [split Q4/Q8 GGUFs](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-snapshots)
+with the original tokenizer. One release run each, in that order, eight
+Rayon threads, 4 GiB host budget, streamed GGML prefill. First 512 raw
+IDs of the engineering excerpt starting after five paragraphs; verified
+identical prompt bytes and round trip. No warmup or page-cache control.
+
+| Source | Open s | First text s | Complete s | Output |
+|---|---:|---:|---:|---:|
+| UD-Q4_K_XL | 25.793 | 52.439 | 67.937 | 8 |
+| UD-Q8_K_XL | 41.729 | 77.575 | 105.009 | 8 |
+
+Request times exclude open. Same eight greedy IDs and text, both length
+stops at frontier 519. Both returned to the 107,318-byte worker reservation;
+VRAM unchanged and KFD empty. Not Standard, a quality test, HIP serving
+or a vLLM comparison. The [native loader](../../crates/zerogravity-model-qwen35/src/qwen4/mod.rs)
+requires split `qwen4exp` GGUF, not original BF16 SafeTensors. Installed
+vLLM registers `Qwen4ExpForConditionalGeneration`, not the source's
+`Qwen4MoeForConditionalGeneration`. Do not relabel either route.
 
 ## Resident GGUF on X2
 

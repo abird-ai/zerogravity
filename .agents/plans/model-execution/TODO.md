@@ -3432,13 +3432,17 @@ weights, trust or device-configuration changes implied.
   missed the length guard. 27B 1K C1 lost 1.43 s, 1.33 s before
   first text. At 1K C8, 27B delivered 17.97 vs 18.41 tok/s against
   optimized vLLM with a 4,096-token batch ceiling. All 1,024 output
-  tokens per arm; first text lost 3.35 s. Extend 27B to Standard and
-  longer admitted inputs.
-  Qwen4 remains unmeasured. On X2 the original Qwen4 snapshot contains
-  four text assets, not weights. Split Q4 and Q8 are private CPU paths.
+  tokens per arm; first text lost 3.35 s. At 27B C1, Standard:128
+  took 40.38/38.38 s and 8K:64 took 50.56/42.10 s with identical
+  text at 8K. First-text deficits 2.54/9.73 s despite lower native
+  post-first cost. Native 8K:128 finished; no vLLM completion under
+  the process limit. Extend to C8 Standard, Long and admitted larger
+  contexts. Check 27B Q4/Q8 source compatibility separately.
+  Qwen4 split Q4 and Q8 matched all eight output IDs in a 512-input
+  private CPU diagnostic. No GPU comparison. Bind and qualify the
+  original BF16 SafeTensors separately from the split GGUF route.
   Installed vLLM 0.33.0 registers Qwen4Exp, not the actual Qwen4Moe
-  architecture. Establish matching provider support and approved weights
-  before comparison; never relabel the CPU vs Haswell results.
+  architecture. Establish matching provider support before comparison.
 - [x] [Force the 2B 1K 4+2 prefill split](../../docs/CURRENT_BASELINE.md#unpadded-decode):
   both swaps exact at 960, then 35–36/42 Auto domains changed only on
   width switchers at 1,024. Request 7 flipped at output index 2 with all

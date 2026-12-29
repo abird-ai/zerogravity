@@ -1285,8 +1285,12 @@ A1 replaces L5 for all authoring, builds and local checks. Do not use
 L5. This supersedes older host assignments, not the provenance of prior
 measurements. X2 retains additional models and is execution-only for
 authorized checks. On 29 Dec the owner authorized X2 gfx1151 testing,
-BF16 optimization and the published F8 acquisition. Serialize heavy work
-across hosts, including builds. The Renoir launch hold stands.
+BF16 optimization and the published F8 acquisition. The owner also
+requested 27B Standard and longer contexts, then Qwen4 Q4, Q8 and
+original BF16. Downloads needed for this work are authorized into
+**pvl-x2’s managed ZeroGravity cache only**. Preserve existing roots,
+source verification, licensing and execution limits. No remote model code.
+Serialize heavy work across hosts, including builds. The Renoir launch hold stands.
 Existing main checkouts only; signed commits, explicit owned paths. Protect the
 user-authored root README, unrelated work/index, source inputs and
 other owners. No reset/clean/stash/history rewrite, new branches/
@@ -1396,11 +1400,15 @@ behavior and real risks together, not one helper or format at a time.
   at `cpu-product` and `native-ui` after the time limit.
   At 1K, 27B trailed by 3.9% at C1 and 2.4% at C8; prioritize first
   text. For C8, optimized vLLM `--max-num-batched-tokens 4096` fit
-  under 165 s with cached graphs; the default 8,192 did not. Next
-  measure 27B Standard and longer admitted inputs. Keep any shorter
-  output-cap comparisons separate from 128-token waves.
-  Qwen4 needs matching weights and provider support; do not substitute
-  Qwen4Exp. Exclude incomplete streams from comparisons.
+  under 165 s with cached graphs; the default 8,192 did not. At C1,
+  27B trailed by 4.9% at Standard:128 and 16.7% at 8K:64. First text
+  accounts for both deficits. Native also completed 8K:128; vLLM did
+  not fit the process limit. Do not treat partial streams as results.
+  Next: 27B C8 Standard and C1 Long. Keep shorter matched caps separate.
+  Qwen4 Q4/Q8 completed the same 512:8 case on private CPU. Longer
+  prompts, original BF16 execution and matched providers remain open.
+  Resume the [X2 managed original pull](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-original-safetensors)
+  at the same revision. Do not substitute Qwen4Exp.
   The forced 2B 4+2 prefill replay reproduced request 7’s third-token
   change with full-width decode. Auto state first differed between
   960 and 1,024 only on requests switching width. Preserve explicit
