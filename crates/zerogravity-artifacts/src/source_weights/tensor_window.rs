@@ -1748,6 +1748,11 @@ pub trait WindowProjector: Send + Sync {
         output: &mut [f32],
         cancelled: &AtomicBool,
     ) -> Result<()>;
+    fn ngram(
+        &self,
+        batch: zerogravity_core::accelerator::NgramRows<'_>,
+        cancelled: &AtomicBool,
+    ) -> Result<()>;
     fn transform(
         &self,
         op: zerogravity_core::accelerator::WindowTransform<'_>,

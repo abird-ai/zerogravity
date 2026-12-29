@@ -15,7 +15,8 @@ Serialize builds, transfers and model runs. Continue across signed checkpoints.
 
 Each cell tracks **implementation / correctness / public serving / performance**.
 `run` = real execution (may be private), `hybrid` = full session with ROCm
-gathers, matrices, stream ops, recurrence, routing, rotary and sparse attention;
+forward arithmetic and resident numerical state, host-coordinated windows,
+intermediate transfers, ID history and publication;
 `part` = components or derived controls only;
 `scope` = bounded real-source checks, `diag` = diagnostic only;
 `yes` = specific public file/backend, `4K`/`8K` = gfx1151 at 4,096/8,192 positions;
@@ -34,7 +35,7 @@ coverage. Keep exact source variants separate within each quantization.
 | Qwen4 35B-A3B | CPU | run/scope/–/– | run/scope/–/gap | run/scope/–/gap | run/scope/–/– | run/scope/–/– |
 | Qwen4 35B-A3B | ROCm | hybrid/scope/–/– | hybrid/scope/–/– | hybrid/scope/–/– | hybrid/scope/–/– | hybrid/scope/–/– |
 
-- 40/40 have real execution, including [five hybrid Qwen4 cells](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-rotary-and-sparse-selection);
+- 40/40 have real execution, including [five hybrid Qwen4 cells](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-token-addressing-and-gdn-coefficients);
   27/40 have some public delivery. This does **not** close implementation
   or qualify benchmarking. Keep device state, contexts and serving open.
 - [27B GGUF](#execution-foundations): CPU `run` and CPU/ROCm `serve` on
@@ -95,9 +96,11 @@ coverage. Keep exact source variants separate within each quantization.
   expert reduction and shared gate, resident KV, mapped QK, softmax and PV.
 - [x] [Qwen4 HIP rotary and sparse selection](#execution-foundations):
   resident pooled keys and transactional sums. Layer 3 Q8 through 2,060.
-- [~] Qwen4 device execution and state. Next: token hashing, GDN coefficients,
-  stream scaling, scatter gates and PLE addition. Qualify independent whole
-  sessions across the sparse cutoff and public delivery.
+- [x] [Qwen4 HIP token addressing and coefficients](#execution-foundations):
+  n-gram rows, GDN Log1p, stream scaling, scatter gates and PLE addition.
+- [~] Qwen4 private scheduled delivery and independent whole sessions across
+  the sparse cutoff. Preserve logical GGML batches on CPU; projected HIP
+  uses reference arithmetic. Public delivery remains on hold.
 - [ ] Close remaining source, context, concurrency and eligibility gaps
   across **all 40**. Batch tests on representative real consumers. Preserve
   independent roots, arithmetic, admission and physical completion. No
@@ -109,6 +112,15 @@ coverage. Keep exact source variants separate within each quantization.
 
 ## Execution foundations
 
+- [x] **Qwen4 HIP token addressing and coefficients, X2 gfx1151.**
+  [All five sources](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-token-addressing-and-gdn-coefficients)
+  matched short CPU logits and state at 4 GiB. Full-width addresses across
+  EOS, 32,794 Log1p cases, legacy ordered rows, 12 masks in both modes, Q8
+  layer 3 through 2,060 and five uncertain writes passed. Windowed 27B Q4
+  3+24, all logits and 112 domains, stale refusal and replay passed. Physical
+  use returned to baseline. A1 Qwen4 tests and strict HIP/model lint passed.
+  All 13 isolated phases passed, resuming `gpu`, `cpu`, `sdk`, `serving`,
+  `native-protocol` and `native-ui` after time limits.
 - [x] **Qwen4 HIP rotary and sparse selection, X2 gfx1151.** [Q8 layer 3](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-rotary-and-sparse-selection)
   matched CPU across the first sparse query, tie, cancellation and rollback
   through 2,060 rows. All five sources at 4 GiB matched through 14 tokens;

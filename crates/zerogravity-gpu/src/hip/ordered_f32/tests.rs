@@ -3,9 +3,7 @@ use cubecl::CubeElement;
 use zerogravity_core::accelerator::{AttentionSoftmaxRegion, GdnCoefficientRegion, SourceIdentity};
 use zerogravity_model_qwen35::{source_attention_softmax, source_gdn_coefficients};
 
-#[test]
-#[ignore = "physical ReferenceV1 FP32 row differential on X2"]
-fn hip_ordered_f32_rows() -> Result<()> {
+fn isolated_client() -> Client {
     if cfg!(debug_assertions) {
         panic!("release only");
     }
@@ -15,6 +13,13 @@ fn hip_ordered_f32_rows() -> Result<()> {
     ));
     let client = cubecl::Device::Hip(cubecl::device::AmdDevice::new(0)).client();
     assert!(crate::hip::gfx1151_wave32(&client, 128));
+    client
+}
+
+#[test]
+#[ignore = "physical ReferenceV1 FP32 row differential on X2"]
+fn hip_ordered_f32_rows() -> Result<()> {
+    let client = isolated_client();
     let source_identity = SourceIdentity::for_new_allocation()?;
     let upload = |v: &[f32]| client.create_from_slice(f32::as_bytes(v));
     let status = client.create_from_slice(u32::as_bytes(&[0x40]));
@@ -168,6 +173,7 @@ fn hip_ordered_f32_rows() -> Result<()> {
     let raw = client.empty(4 * n);
     run(
         Operation::Coefficients {
+            log1p: false,
             alpha: &input,
             beta: &input,
             dt: &upload(&vec![0.; n]),
@@ -228,5 +234,125 @@ fn hip_ordered_f32_rows() -> Result<()> {
     )?;
     run(silu(&input), n)?;
     assert_eq!(flags(), 0x40 | OUTSIDE_INTERVAL | NONFINITE_VALUE);
+    Ok(())
+}
+
+#[test]
+#[ignore = "physical log1p GDN coefficient differential on X2"]
+fn hip_log1p_coefficients() -> Result<()> {
+    let client = isolated_client();
+    let tables = client.create_from_slice(f64::as_bytes(&crate::source_transcendentals::TABLES));
+    let scale = 128f32.sqrt().recip();
+    let run = |cases: &[[f32; 4]], flags: u32| -> Result<[Handle; 3]> {
+        let n = cases.len();
+        let [alpha, beta, dt, a] = [0, 1, 2, 3].map(|j| {
+            let column: Vec<_> = cases.iter().map(|row| row[j]).collect();
+            client.create_from_slice(f32::as_bytes(&column))
+        });
+        let softplus = client.empty(4 * n);
+        let raw = client.empty(4 * n);
+        let packed = client.empty(12 * n);
+        let status = client.create_from_slice(u32::as_bytes(&[0x40]));
+        let op = Operation::Coefficients {
+            log1p: true,
+            alpha: &alpha,
+            beta: &beta,
+            dt: &dt,
+            a: &a,
+            tables: &tables,
+            scale,
+            packed: &packed,
+            softplus: &softplus,
+            raw: &raw,
+        };
+        // SAFETY: disjoint exact views retained through the same-queue status read.
+        unsafe { op.enqueue(&client, n, &status)? };
+        assert_eq!(
+            u32::from_bytes(&client.read_one(status).unwrap()),
+            &[0x40 | flags],
+            "status for {n} rows starting with {:?}",
+            cases[0]
+        );
+        Ok([softplus, raw, packed])
+    };
+
+    // [alpha, beta, dt, a]. Include signed raw zeros and subnormal products.
+    let tiny = f32::from_bits(1);
+    let mut cases = vec![
+        [-0., -0., -0., -0.],
+        [0., 0., 0., 0.],
+        [tiny, -tiny, -tiny, -tiny],
+        [-tiny, tiny, tiny, -f32::MIN_POSITIVE],
+        [-103., -88.72, 0., -0.75],
+        [-104., -88.73, 0., -0.75],
+        [f32::MAX, f32::MAX, 0., -0.5],
+        [-f32::MAX, -f32::MAX, -f32::MAX, -1.],
+    ];
+    for center in [
+        20.,
+        -20.,
+        -17.,
+        -24. * std::f32::consts::LN_2,
+        -f32::from_bits(0x42b1_7217), // exp(-beta) overflow boundary
+        f32::from_bits(0xc2cf_f1b4),  // exp(x) underflow boundary
+    ] {
+        for x in [center.next_down(), center, center.next_up()] {
+            cases.push([x, x, 0., -0.75]);
+        }
+    }
+    for i in 0..32768 {
+        let unit = |stride: i32| ((i * stride % 32768) as f32 - 16384.) / 16384.;
+        let dt = unit(773) * 5.3;
+        let u = unit(1);
+        let alpha = match i % 4 {
+            0 => u / 1024.,
+            1 => -dt + u / 1024.,
+            2 => u * 16.,
+            _ => u * 160.,
+        };
+        let beta = unit(283) * if i % 4 == 3 { 160. } else { 12.5 };
+        let a = -(1.001 + unit(137)) * 2.3;
+        cases.push([alpha, beta, dt, a]);
+    }
+    let [softplus, raw, packed] =
+        run(&cases, 0)?.map(|h| u32::from_bytes(&client.read_one(h).unwrap()).to_vec());
+    let n = cases.len();
+    assert_eq!([softplus.len(), raw.len(), packed.len()], [n, n, 3 * n]);
+    let mut mismatches = [0; 5];
+    for (i, &[alpha, beta, dt, a]) in cases.iter().enumerate() {
+        let x = alpha + dt;
+        let sp = if x > 20. { x } else { x.exp().ln_1p() };
+        let log_gain = sp * a;
+        let sigmoid = 1. / (1. + (-beta).exp());
+        for (j, (name, got, expected)) in [
+            ("softplus", softplus[i], sp),
+            ("raw", raw[i], log_gain),
+            ("gain", packed[3 * i], log_gain.exp()),
+            ("beta", packed[3 * i + 1], sigmoid),
+            ("scale", packed[3 * i + 2], scale),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if got != expected.to_bits() {
+                if mismatches[j] == 0 {
+                    eprintln!(
+                        "{name}[{i}] alpha={alpha:?} dt={dt:?} x={x:?} beta={beta:?} a={a:?} \
+                         got={got:08x} expected={:08x}",
+                        expected.to_bits()
+                    );
+                }
+                mismatches[j] += 1;
+            }
+        }
+    }
+    assert_eq!(mismatches, [0; 5], "[softplus, raw, gain, beta, scale]");
+
+    // Softplus and sigmoid can mask infinite inputs. Check each independently.
+    for field in 0..4 {
+        let mut invalid = [0., 0., 0., -1.];
+        invalid[field] = f32::NEG_INFINITY;
+        run(&[invalid], NONFINITE_VALUE)?;
+    }
     Ok(())
 }

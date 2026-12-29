@@ -49,7 +49,7 @@ fn physical_hip_kv_unknown() -> Result<()> {
 }
 
 #[test]
-#[ignore = "release X2 gfx1151; mapped attention and routing under the same source ledger"]
+#[ignore = "release X2 gfx1151; n-grams, mapped attention and routing under the same source ledger"]
 fn physical_hip_projected_operators() -> Result<()> {
     run(Check::Operators)
 }
@@ -228,6 +228,7 @@ fn run(check: Check) -> Result<()> {
         budget.limit
     );
     if matches!(check, Check::Operators) {
+        ngram_rows(&projector, &cancel)?;
         ranked_rows(&projector, &cancel)?;
         mapped_attention(&projector, &cancel)?;
         assert!(!arbiter.snapshot(&key)?.fenced);
@@ -454,6 +455,71 @@ fn ranked_rows(projector: &HipWindowProjector, cancel: &AtomicBool) -> Result<()
         cancel,
     )?;
     exact_words(&[3., -1.], &output, "ranked then shared")
+}
+
+fn ngram_rows(projector: &HipWindowProjector, cancel: &AtomicBool) -> Result<()> {
+    use zerogravity_core::accelerator::NgramRows;
+    let eos = 248044;
+    let tokens = [248319, eos, 29, 42, eos, eos, 0, 361, 26003];
+    let multipliers = [23703573157769, 20109073645365, 8052911324071];
+    // Include addresses whose bit patterns are nonfinite as FP32.
+    let heads = [
+        (0, 10000019),
+        (10000019, 10000079),
+        (20000098, 10000103),
+        (0xffc00000, 193),
+    ];
+    let mut previous = [eos; 2];
+    for chunk in tokens.chunks(3) {
+        let mut output = [0; 12];
+        projector.ngram(
+            NgramRows {
+                tokens: chunk,
+                previous,
+                eos,
+                multipliers,
+                heads: &heads,
+                addresses: &mut output,
+            },
+            cancel,
+        )?;
+        for (&token, rows) in chunk.iter().zip(output.chunks_exact(4)) {
+            let bigram =
+                (u64::from(token) * multipliers[0]) ^ (u64::from(previous[0]) * multipliers[1]);
+            let trigram = bigram ^ (u64::from(previous[1]) * multipliers[2]);
+            for ((&row, (offset, modulus)), key) in rows
+                .iter()
+                .zip(heads)
+                .zip([bigram, bigram, trigram, trigram])
+            {
+                assert_eq!(u64::from(row), offset + key % modulus);
+            }
+            previous = if token == eos {
+                [eos; 2]
+            } else {
+                [token, previous[0]]
+            };
+        }
+    }
+    let mut output = [11; 2];
+    assert!(
+        projector
+            .ngram(
+                NgramRows {
+                    tokens: &tokens[..1],
+                    previous,
+                    eos,
+                    multipliers,
+                    heads: &[(0, 1), (1, 0)],
+                    addresses: &mut output
+                },
+                cancel
+            )
+            .is_err()
+    );
+    assert_eq!(output, [11; 2]);
+    eprintln!("Integer n-gram rows matched across EOS and chunk boundaries");
+    Ok(())
 }
 
 fn mapped_attention(projector: &HipWindowProjector, cancel: &AtomicBool) -> Result<()> {

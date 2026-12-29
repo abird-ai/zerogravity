@@ -6,8 +6,8 @@ use super::{
     state::{StateReservation, extent, zeros},
 };
 use crate::accelerator::{
-    ConvBank, ConvBankStep, GdnBank, GdnBankGeometry, GdnBankStep, GdnCoefficientRegion,
-    WindowTransform,
+    ConvBank, ConvBankStep, GdnBank, GdnBankCoefficients, GdnBankGeometry, GdnBankStep,
+    GdnCoefficientRegion, WindowTransform,
 };
 use zerogravity_cpu::ops::{GdnRecurrentHeads, gdn_conv_step};
 
@@ -234,7 +234,6 @@ impl GdnAttempt<'_, '_> {
                 a: &layer.a,
                 scale,
             };
-            let coeff = crate::gdn_coefficients(region, crate::log1p_softplus)?;
             if let Some(bank) = &mut layer.bank {
                 bank.matrix.step(
                     GdnBankStep {
@@ -244,7 +243,7 @@ impl GdnAttempt<'_, '_> {
                         q,
                         k,
                         v,
-                        coefficients: &coeff.coefficients,
+                        coefficients: GdnBankCoefficients::Log1p(region),
                     },
                     &mut core,
                     rows.cancelled,
@@ -254,6 +253,7 @@ impl GdnAttempt<'_, '_> {
                 }
                 self.cursor = next;
             } else {
+                let coeff = crate::gdn_coefficients(region, crate::log1p_softplus)?;
                 let recurrent = GdnRecurrentHeads::new(d, q, k, v, &coeff.coefficients, state)?;
                 if original {
                     recurrent.step_grouped(&mut core)?;

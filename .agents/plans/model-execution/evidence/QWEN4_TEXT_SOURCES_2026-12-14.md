@@ -403,6 +403,37 @@ after a device refusal.
   source baseline. All checks returned to 272,351,232 VRAM bytes and empty
   KFD at retirement. No whole sparse session or public route claim.
 
+### X2 token addressing and GDN coefficients
+
+- [Lookup](../../../../crates/zerogravity-model-qwen35/src/qwen4/lookup.rs):
+  HIP evaluates full-width integer XOR products and per-head remainders.
+  EOS sees its predecessors, then clears both history IDs. The model checks
+  every returned address against the corresponding source head before a
+  verified gather and stages the next history from input IDs. Split rows,
+  consecutive EOS, high U32 addresses and a bad modulus passed on gfx1151.
+- [GDN](../../../../crates/zerogravity-gpu/src/resident_program/window_projection/recurrent.rs):
+  one armed submission orders coefficient generation before recurrence.
+  Packed triples, softplus and raw gains stay on device. For x ≤ 20, widen
+  the rounded source expf for log1p, not the pre-rounding approximation.
+  [Differential](../../../../crates/zerogravity-gpu/src/hip/ordered_f32/tests.rs):
+  32,794 cases matched all five CPU words (softplus, raw, gain, beta, scale);
+  nonfinite inputs set sticky status. The separate ReferenceV1 log(1 + exp)
+  control passed unchanged. HIP also scales mixer rows, forms scatter gates
+  and evaluates the two ordered PLE additions.
+- Same 4 GiB host, 512 MiB provider and 220,118,016 device bytes/session at
+  capacity 512. All five matched every CPU logit and committed state at 5
+  and 6 (11751, 13), then duplicate-row state at 14, including cancellation,
+  discard and retry. BF16 / IQ1_M / IQ2_XXS / Q4_K_XL / Q8_K_XL checks with
+  CPU: 136.11 / 54.28 / 60.00 / 94.70 / 136.11 s. Not benchmarks.
+  Q8 layer 3 matched through 2,060 again; 12 supplied masks passed in both
+  lane modes. All five IQ1_M interruption cases refused pending publication,
+  reuse and clean shutdown. The interrupted coefficient/recurrence flight
+  retained 512 MiB on PCI and 809,522,555 host bytes after drop. Each
+  process returned to 272,351,232 VRAM bytes and empty KFD at retirement.
+- Private reference execution. Host still prepares source constants, groups
+  expert work, moves intermediates, owns logical ID history, validates and
+  publishes. Not fused residency, GGML parity, whole sparse replay or serving.
+
 ### X2 Q8 text composition
 
 - 912 tensors: 335 F32, one F16, 341 BF16 and 235 Q8_0. The PLE table

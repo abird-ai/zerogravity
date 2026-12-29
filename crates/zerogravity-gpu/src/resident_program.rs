@@ -2845,6 +2845,7 @@ impl ResidentProgram {
                     output: out,
                 },
                 PlanOperation::Coefficients { dt, a, scale } => Operation::Coefficients {
+                    log1p: false,
                     alpha: first,
                     beta: &input(1).handle,
                     dt: &legacy.constants[dt.0 as usize],

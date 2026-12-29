@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use zerogravity_artifacts::source_weights::{
     GatheredRows, VerifiedLookup, VerifiedMatrix, WindowProjector, WindowWorkspace,
 };
-use zerogravity_core::accelerator::{SourceIdentity, program::MatrixAxes};
+use zerogravity_core::accelerator::{NgramRows, SourceIdentity, program::MatrixAxes};
 use zerogravity_core::encoding::{ScalarDType, StoredTensorEncoding};
 
 pub(super) const WEIGHT: &str = "per_layer_token_embd.weight";
@@ -29,13 +29,30 @@ struct Hash {
 }
 
 impl Table {
-    #[cfg(feature = "cpu")]
     pub(super) fn max_gather_tokens(&self) -> usize {
         let rows = match &self.storage {
             Storage::Gguf(matrix) => matrix.max_gather_rows(),
             Storage::Original { matrices, .. } => matrices[0].max_gather_rows(),
         };
         rows / self.hash.heads.len()
+    }
+
+    fn gather(
+        &self,
+        source: &VerifiedTensorSource,
+        count: usize,
+        addresses: impl Iterator<Item = usize>,
+        cancelled: &AtomicBool,
+        projector: Option<&dyn WindowProjector>,
+    ) -> Result<GatheredRows> {
+        match &self.storage {
+            Storage::Gguf(matrix) => {
+                source.gather_lookup_with(matrix, count, addresses, cancelled, projector)
+            }
+            Storage::Original { matrices, .. } => {
+                source.gather_sharded_rows_with(matrices, count, addresses, cancelled, projector)
+            }
+        }
     }
 
     pub(super) fn tensor_count(&self) -> usize {
@@ -204,11 +221,7 @@ impl Hash {
         let [a, b, c] = self.multipliers;
         let bigram = (u64::from(token) * a) ^ (u64::from(previous[0]) * b);
         let trigram = bigram ^ (u64::from(previous[1]) * c);
-        *previous = if token == eos {
-            [eos; 2]
-        } else {
-            [token, previous[0]]
-        };
+        *previous = tail(token, previous[0], eos);
         self.heads
             .iter()
             .enumerate()
@@ -221,6 +234,10 @@ impl Hash {
                 (offset + key % size) as usize
             })
     }
+}
+
+fn tail(last: u32, prior: u32, eos: u32) -> [u32; 2] {
+    if last == eos { [eos; 2] } else { [last, prior] }
 }
 
 /// Independent of convolution, recurrent and attention state. Copy into
@@ -270,6 +287,14 @@ impl TextSource {
         {
             return Err(Error::State("Qwen4 lookup issuer".into()));
         }
+        if history
+            .previous
+            .iter()
+            .any(|&id| u64::from(id) >= self.config.vocab_size)
+            || (history.previous[0] == history.eos && history.previous[1] != history.eos)
+        {
+            return Err(Error::State("Qwen4 lookup history".into()));
+        }
         if tokens.is_empty()
             || tokens
                 .iter()
@@ -306,17 +331,61 @@ impl TextSource {
             .len()
             .checked_mul(hash.heads.len())
             .ok_or_else(|| Error::Limit("Qwen4 lookup size".into()))?;
-        let addresses = tokens
-            .iter()
-            .flat_map(|&t| hash.rows(&mut history.previous, t, self.config.eos_token_id));
-        let rows = match &self.lookup.storage {
-            Storage::Gguf(matrix) => self
-                .source
-                .gather_lookup_with(matrix, count, addresses, cancelled, projector),
-            Storage::Original { matrices, .. } => self
-                .source
-                .gather_sharded_rows_with(matrices, count, addresses, cancelled, projector),
-        }?;
+        let rows = if let Some(projector) = projector {
+            if !self.source.same_issuer(projector.source()) {
+                return Err(Error::State("foreign Qwen4 lookup projector".into()));
+            }
+            if cancelled.load(Ordering::Acquire) {
+                return Err(Error::State("Qwen4 lookup cancelled".into()));
+            }
+            if tokens.len() > self.lookup.max_gather_tokens() {
+                return Err(Error::Limit("Qwen4 PLE gather capacity".into()));
+            }
+            let bytes = count
+                .checked_mul(size_of::<u32>())
+                .ok_or_else(|| Error::Limit("Qwen4 PLE address bytes".into()))?;
+            let _scratch = self.source.reserve_workspace(bytes)?;
+            // No bound head contains u32::MAX. An incomplete write, misplaced
+            // head or padded row must fail before the first authenticated read.
+            let mut addresses = vec![u32::MAX; count];
+            projector.ngram(
+                NgramRows {
+                    tokens,
+                    previous: history.previous,
+                    eos: history.eos,
+                    multipliers: hash.multipliers,
+                    heads: &hash.heads,
+                    addresses: &mut addresses,
+                },
+                cancelled,
+            )?;
+            if addresses
+                .iter()
+                .zip(hash.heads.iter().cycle())
+                .any(|(&row, &(offset, size))| !(offset..offset + size).contains(&u64::from(row)))
+            {
+                return Err(Error::State("Qwen4 PLE projected head row".into()));
+            }
+            let rows = self.lookup.gather(
+                &self.source,
+                count,
+                addresses.into_iter().map(|row| row as usize),
+                cancelled,
+                Some(projector),
+            )?;
+            // Stage only source IDs, never a device-derived history. A single
+            // token inherits its predecessor from the incoming window.
+            let (&last, prefix) = tokens.split_last().expect("validated nonempty lookup");
+            let prior = prefix.last().copied().unwrap_or(history.previous[0]);
+            history.previous = tail(last, prior, history.eos);
+            rows
+        } else {
+            let addresses = tokens
+                .iter()
+                .flat_map(|&t| hash.rows(&mut history.previous, t, history.eos));
+            self.lookup
+                .gather(&self.source, count, addresses, cancelled, None)?
+        };
         Ok(Lookup {
             rows,
             next: history,

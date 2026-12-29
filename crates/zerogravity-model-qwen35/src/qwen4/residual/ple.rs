@@ -228,8 +228,25 @@ impl<'m> Ple<'m> {
                 }
             }
             rows.silu_in_place(conv, None)?;
-            for ((x, &v), &y) in residual.iter_mut().zip(gated.iter()).zip(conv.iter()) {
-                *x += v + y;
+            if let Some(projector) = rows.projector {
+                projector.transform(
+                    WindowTransform::Add {
+                        values: gated,
+                        rhs: conv,
+                    },
+                    rows.cancelled,
+                )?;
+                projector.transform(
+                    WindowTransform::Add {
+                        values: residual,
+                        rhs: gated,
+                    },
+                    rows.cancelled,
+                )?;
+            } else {
+                for ((x, &v), &y) in residual.iter_mut().zip(gated.iter()).zip(conv.iter()) {
+                    *x += v + y;
+                }
             }
         }
         finite(residual)

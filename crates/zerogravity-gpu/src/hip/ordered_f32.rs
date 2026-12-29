@@ -218,6 +218,19 @@ pub(crate) enum Operation<'a> {
         tables: &'a Handle,
         output: &'a Handle,
     },
+    Ngram {
+        heads: usize,
+        tokens: &'a Handle,
+        controls: &'a Handle,
+        output: &'a Handle,
+    },
+    Scale {
+        scale: f32,
+        sigmoid_gain: Option<f32>,
+        input: &'a Handle,
+        tables: &'a Handle,
+        output: &'a Handle,
+    },
     Sigmoid {
         gate: &'a Handle,
         value: &'a Handle,
@@ -225,6 +238,8 @@ pub(crate) enum Operation<'a> {
         output: &'a Handle,
     },
     Coefficients {
+        /// Use exp().ln_1p() softplus instead of the ReferenceV1 log(1+exp()).
+        log1p: bool,
         alpha: &'a Handle,
         beta: &'a Handle,
         dt: &'a Handle,
@@ -687,6 +702,42 @@ impl Operation<'_> {
                     ],
                 )
             }
+            Self::Ngram {
+                heads,
+                tokens,
+                controls,
+                output,
+            } => {
+                if heads == 0 || !heads.is_multiple_of(2) || !n.is_multiple_of(heads) {
+                    return Err(Error::State("HIP n-gram head geometry".into()));
+                }
+                info[1] = heads as u64;
+                checked = Some((output, None, 0));
+                (
+                    "zg_ngram_rows",
+                    &[
+                        (tokens, bytes / heads, 4, ReadOnly),
+                        (controls, (6 + 2 * heads) * 8, 8, ReadOnly),
+                        write(output),
+                    ],
+                )
+            }
+            Self::Scale {
+                scale,
+                sigmoid_gain,
+                input,
+                tables: t,
+                output,
+            } => {
+                if !scale.is_finite() || sigmoid_gain.is_some_and(|x| !x.is_finite()) {
+                    return Err(Error::Malformed("HIP row scale".into()));
+                }
+                info[1] = u64::from(scale.to_bits());
+                info[2] = u64::from(sigmoid_gain.is_some());
+                info[3] = u64::from(sigmoid_gain.unwrap_or_default().to_bits());
+                checked = Some((output, None, 0));
+                ("zg_f32_scale", &[read(input), tables(t), write(output)])
+            }
             Self::Sigmoid {
                 gate,
                 value,
@@ -697,6 +748,7 @@ impl Operation<'_> {
                 &[read(gate), read(value), tables(t), write(output)],
             ),
             Self::Coefficients {
+                log1p,
                 alpha,
                 beta,
                 dt,
@@ -708,6 +760,7 @@ impl Operation<'_> {
                 raw,
             } => {
                 info[1] = u64::from(scale.to_bits());
+                info[2] = u64::from(log1p);
                 (
                     "zg_f32_coefficients",
                     &[

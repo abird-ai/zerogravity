@@ -164,7 +164,19 @@ pub(super) async fn finish(
     len: usize,
     cancelled: &AtomicBool,
 ) -> Result<Bytes> {
-    let validate = |bytes: &[Bytes]| validate_readout(bytes, back.len(), len);
+    finish_checked(flight, outputs, back, cancelled, |bytes| {
+        validate_readout(bytes, back.len(), len)
+    })
+    .await
+}
+
+pub(super) async fn finish_checked(
+    flight: ResidentSubmission<'_>,
+    outputs: &[ResidentLease],
+    back: &[ResidentReadback],
+    cancelled: &AtomicBool,
+    validate: impl FnOnce(&[Bytes]) -> Result<()>,
+) -> Result<Bytes> {
     if cancelled.load(Ordering::Acquire) {
         validate(&flight.retire_cancelled_with_readback(back).await?)?;
         return Err(Error::State("cancelled after window dispatch".into()));

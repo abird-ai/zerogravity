@@ -52,6 +52,66 @@ impl HipWindowProjector {
         Ok(out)
     }
 
+    pub(super) fn ngram_rows(
+        &self,
+        batch: zerogravity_core::accelerator::NgramRows<'_>,
+        cancelled: &AtomicBool,
+    ) -> Result<()> {
+        use zerogravity_core::accelerator::NgramRows;
+        active(cancelled)?;
+        let NgramRows {
+            tokens,
+            previous,
+            eos,
+            multipliers,
+            heads,
+            addresses,
+        } = batch;
+        let n = addresses.len();
+        if tokens.is_empty()
+            || heads.is_empty()
+            || !heads.len().is_multiple_of(2)
+            || tokens.len().checked_mul(heads.len()) != Some(n)
+            || n > 8 << 20
+        {
+            return Err(Error::Malformed("HIP n-gram geometry".into()));
+        }
+        let max_id = tokens.iter().copied().chain(previous).max().unwrap_or(0);
+        if multipliers
+            .iter()
+            .any(|m| m.checked_mul(u64::from(max_id)).is_none())
+        {
+            return Err(Error::Limit("HIP n-gram integer product".into()));
+        }
+        let words = 6 + 2 * heads.len();
+        let _workspace = self.source.reserve_workspace(words * 8)?;
+        let mut controls = Vec::with_capacity(words);
+        controls.extend(multipliers);
+        controls.extend(previous.map(u64::from));
+        controls.push(u64::from(eos));
+        for &(offset, modulus) in heads {
+            if modulus == 0 || offset.checked_add(modulus).is_none_or(|end| end > 1 << 32) {
+                return Err(Error::Malformed("HIP n-gram head range".into()));
+            }
+            controls.extend([offset, modulus]);
+        }
+        let read = self.ordered(
+            [u32::as_bytes(tokens), u64::as_bytes(&controls)],
+            n,
+            cancelled,
+            |[tokens, controls], output| Operation::Ngram {
+                heads: heads.len(),
+                tokens,
+                controls,
+                output,
+            },
+        )?;
+        for (id, &word) in addresses.iter_mut().zip(read.values.as_chunks::<4>().0) {
+            *id = u32::from_le_bytes(word);
+        }
+        Ok(())
+    }
+
     pub(super) fn transform_rows(
         &self,
         op: WindowTransform<'_>,
@@ -167,6 +227,41 @@ impl HipWindowProjector {
                         eps,
                         input,
                         gamma,
+                        output,
+                    },
+                )?
+                .copy_to(values);
+            }
+            Scale {
+                values,
+                scale,
+                sigmoid_gain,
+            } => {
+                self.ordered(
+                    [raw(values)?, tables],
+                    values.len(),
+                    cancelled,
+                    |[input, tables], output| Operation::Scale {
+                        scale,
+                        sigmoid_gain,
+                        input,
+                        tables,
+                        output,
+                    },
+                )?
+                .copy_to(values);
+            }
+            Add { values, rhs } => {
+                if values.len() != rhs.len() {
+                    return Err(invalid());
+                }
+                self.ordered(
+                    [raw(values)?, raw(rhs)?],
+                    values.len(),
+                    cancelled,
+                    |[left, right], output| Operation::Add {
+                        left,
+                        right,
                         output,
                     },
                 )?
@@ -359,10 +454,7 @@ impl HipWindowProjector {
         {
             return Err(Error::Limit("HIP transform scratch or grid".into()));
         }
-        let host = Arc::new(
-            self.source
-                .reserve_transfer_workspace(16384 + 4 * (bytes + 4))?,
-        );
+        let host = self.staging(bytes + 4)?;
         let request = AllocationRequest {
             kind: AllocationClass::Scratch,
             bytes: bytes as u64,
@@ -388,17 +480,27 @@ impl HipWindowProjector {
                     (status.clone(), DeviceAccess::Write),
                 ])
                 .collect::<Vec<_>>();
+            let out = output.handle();
+            let operation = lower(handles.each_ref(), &out);
+            let integer = matches!(operation, Operation::Ngram { .. });
             // SAFETY: immutable uploads and disjoint full output/status leases
             // on one armed flight. The operation verifies exact handle extents.
             let flight = unsafe {
-                lower(handles.each_ref(), &output.handle()).enqueue_with(
-                    self.service.client(),
-                    n,
-                    &status.handle(),
-                    || self.arm(0, &accesses, &host),
-                )?
+                operation.enqueue_with(self.service.client(), n, &status.handle(), || {
+                    self.arm(0, &accesses, &host)
+                })?
             };
-            physical::finish(flight, std::slice::from_ref(&output), &back, n, cancelled).await
+            if integer {
+                physical::finish_checked(flight, &[output], &back, cancelled, |read| {
+                    if read.len() != 2 || read[0].len() != n * 4 || read[1][..] != [0; 4] {
+                        return Err(Error::State("HIP n-gram readback or status".into()));
+                    }
+                    Ok(())
+                })
+                .await
+            } else {
+                physical::finish(flight, &[output], &back, n, cancelled).await
+            }
         }))?;
         Ok(Readout {
             values,

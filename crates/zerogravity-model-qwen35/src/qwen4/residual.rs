@@ -442,13 +442,34 @@ impl Mixer {
             input.project_pair(&self.down, self.inject.as_ref(), c.hc_lowrank as usize)
         })?;
         let scale = (c.hc_count as f32).recip();
-        for v in &mut low {
-            *v *= scale;
+        if let Some(projector) = rows.projector {
+            projector.transform(
+                WindowTransform::Scale {
+                    values: &mut low,
+                    scale,
+                    sigmoid_gain: None,
+                },
+                rows.cancelled,
+            )?;
+            if !scatter.is_empty() {
+                projector.transform(
+                    WindowTransform::Scale {
+                        values: &mut scatter,
+                        scale,
+                        sigmoid_gain: Some(2.),
+                    },
+                    rows.cancelled,
+                )?;
+            }
+        } else {
+            for v in &mut low {
+                *v *= scale;
+            }
+            for v in &mut scatter {
+                *v = 2. * crate::sigmoid(*v * scale);
+            }
         }
         rows.silu_in_place(&mut low, None)?;
-        for v in &mut scatter {
-            *v = 2. * crate::sigmoid(*v * scale);
-        }
         let gate = rows.project(&self.up, &low)?;
         let width = c.hidden_size as usize;
         let wide = self.norm.len();

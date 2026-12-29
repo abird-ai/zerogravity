@@ -1,12 +1,15 @@
 //! Private device-side recurrence. A session owns three disjoint planes per
 //! domain: an immutable committed prefix plus two alternating destinations.
 use super::*;
-use crate::{hip::ordered_f32::Operation, resident_leases::ResidentLease};
+use crate::{
+    hip::ordered_f32::Operation, resident_leases::ResidentLease, resident_program::checked_sum,
+    source_transcendentals::TABLES,
+};
 use futures_lite::future::block_on;
 use zerogravity_artifacts::source_weights::WindowWorkspace;
 use zerogravity_core::{
     accelerator::{
-        ConvBank, ConvBankStep, GdnBank, GdnBankGeometry, GdnBankStep, validate_gdn_recurrent_row,
+        ConvBank, ConvBankStep, GdnBank, GdnBankCoefficients, GdnBankGeometry, GdnBankStep,
     },
     numerics::all_finite_f32,
     session_root::RootBinding,
@@ -109,15 +112,15 @@ impl<'a, Shape> Bank<'a, Shape> {
     fn write_slot(
         &mut self,
         slot: usize,
-        bytes: usize,
+        io: usize,
+        scratch: usize,
         output: &mut [f32],
         cancelled: &AtomicBool,
         work: impl AsyncFnOnce(&Arc<WindowWorkspace>, usize) -> Result<Bytes>,
     ) -> Result<()> {
-        let staging = bytes
-            .checked_mul(4)
-            .ok_or_else(|| Error::Limit("HIP recurrent transfer extent".into()))?;
-        let host = Arc::new(self.owner.source.reserve_transfer_workspace(staging)?);
+        // The sticky word occupies one device binding but crosses the bus twice.
+        let bytes = checked_sum([io, scratch, 4])?;
+        let host = self.owner.staging(checked_sum([io, 8])?)?;
         self.valid[slot] = false;
         let read = block_on(self.owner.with_slot(
             &[AllocationRequest {
@@ -162,6 +165,8 @@ impl<'a, Shape> Bank<'a, Shape> {
     }
 }
 
+const MAX_HEADS: usize = 64;
+
 impl<'a> Bank<'a, GdnBankGeometry> {
     pub(super) fn open(
         owner: &'a HipWindowProjector,
@@ -171,11 +176,21 @@ impl<'a> Bank<'a, GdnBankGeometry> {
     ) -> Result<Box<dyn GdnBank + 'a>> {
         owner.require_fresh(initial, cancelled)?;
         if shape.width != 128
-            || !(1..=64).contains(&shape.heads)
+            || !(1..=MAX_HEADS).contains(&shape.heads)
             || shape.key_heads == 0
             || !shape.heads.is_multiple_of(shape.key_heads)
         {
             return Err(Error::Unsupported("HIP recurrent bank geometry".into()));
+        }
+        let hw = &owner.service.client().properties().hardware;
+        if hw.max_cube_dim.0 < 128
+            || hw.max_cube_dim.1 == 0
+            || hw.max_cube_dim.2 == 0
+            || hw.max_cube_count.1 == 0
+            || hw.max_cube_count.2 == 0
+            || hw.max_bindings < 8
+        {
+            return Err(Error::Limit("HIP recurrent launch limits".into()));
         }
         let bytes = shape.width * shape.width * shape.heads * 4;
         let grid = shape.heads * shape.width / 4;
@@ -192,77 +207,133 @@ impl GdnBank for Bank<'_, GdnBankGeometry> {
         output: &mut [f32],
         cancelled: &AtomicBool,
     ) -> Result<()> {
+        use BufferRole::Scratch;
+        use DeviceAccess::{Read, Write};
+        use GdnBankCoefficients::{Log1p, Prepared};
         active(cancelled)?;
         let shape = self.shape;
         let (previous, next) = self.transition(row.base, row.prior, row.next)?;
-        if row.q.len() != shape.key_heads * shape.width
-            || row.v.len() != shape.heads * shape.width
-            || output.len() != row.v.len()
-        {
+        if output.len() != row.v.len() {
             return Err(Error::State("invalid HIP recurrent transition".into()));
         }
-        validate_gdn_recurrent_row(
-            shape.width,
-            row.q,
-            row.k,
-            row.v,
-            row.coefficients,
-            previous.bytes() / 4,
-        )?;
+        row.validate(shape, previous.bytes() / 4)?;
         let owner = self.owner;
-        let bytes = 4 * (2 * row.q.len() + 2 * row.v.len() + 3 * shape.heads + 1);
-        self.write_slot(row.next, bytes, output, cancelled, async |host, len| {
-            let mut init = owner.initialize(row.base.root(), host)?;
-            let coeff = row
-                .coefficients
-                .iter()
-                .flat_map(|c| [c.gain, c.beta, c.scale])
-                .collect::<Vec<_>>();
-            let mut upload = |x: &[f32]| init.upload_bytes(f32::as_bytes(x), BufferRole::Scratch);
-            let q = upload(row.q)?;
-            let k = upload(row.k)?;
-            let v = upload(row.v)?;
-            let coeff = upload(&coeff)?;
-            let result = init.allocate_empty(4 * len, BufferRole::Scratch)?;
-            let status = init.upload_zeroed(4, BufferRole::Scratch)?;
-            owner
-                .settle(init, [&q, &k, &v, &coeff, &result, &status].into_iter())
-                .await?;
-            active(cancelled)?;
-            let back = [result.readback(0, result.bytes())?, status.readback(0, 4)?];
-            let accesses = [
-                (previous, DeviceAccess::Read),
-                (q, DeviceAccess::Read),
-                (k, DeviceAccess::Read),
-                (v, DeviceAccess::Read),
-                (coeff, DeviceAccess::Read),
-                (next.clone(), DeviceAccess::Write),
-                (result.clone(), DeviceAccess::Write),
-                (status, DeviceAccess::Write),
-            ];
-            let handles = accesses.each_ref().map(|(lease, _)| lease.handle());
-            let flight = owner.arm(row.base.root(), &accesses, host)?;
-            // SAFETY: checked Wave32, exact extents, disjoint original leases,
-            // finite inputs, initialized sticky status, private destination.
-            unsafe {
-                crate::hip::gdn::enqueue_f32_heads(
-                    owner.service.client(),
-                    shape.key_heads,
-                    shape.heads,
-                    shape.grouped,
-                    handles.each_ref(),
-                )?;
+        let client = owner.service.client();
+        let root = row.base.root();
+        let head_bytes = 4 * shape.heads;
+        let (coeff_io, scratch) = match row.coefficients {
+            Prepared(_) => (3 * head_bytes, 0),
+            Log1p(_) => {
+                let props = client.properties();
+                // Eight coefficient buffers, sticky status and launch metadata.
+                if props.hardware.max_bindings < 10
+                    || size_of_val(&TABLES) as u64 > props.memory.max_page_size
+                {
+                    return Err(Error::Limit("HIP GDN coefficient launch limits".into()));
+                }
+                // Four inputs plus tables. Packed triples, softplus and raw stay local.
+                let inputs = checked_sum([4 * head_bytes, size_of_val(&TABLES)])?;
+                (inputs, 5 * head_bytes)
             }
-            #[cfg(all(test, feature = "hardware-abort-probe"))]
-            if owner.interrupt_recurrence.swap(false, Ordering::AcqRel) {
-                return Err(Error::State("interrupted recurrent dispatch".into()));
-            }
-            #[cfg(all(test, feature = "hardware-abort-probe"))]
-            if owner.cancel_recurrence.swap(false, Ordering::AcqRel) {
-                cancelled.store(true, Ordering::Release);
-            }
-            physical::finish(flight, &[next, result], &back, len, cancelled).await
-        })
+        };
+        let io = checked_sum([2 * size_of_val(row.q), 2 * size_of_val(row.v), coeff_io])?;
+        self.write_slot(
+            row.next,
+            io,
+            scratch,
+            output,
+            cancelled,
+            async |host, len| {
+                let mut init = owner.initialize(root, host)?;
+                let mut accesses = Vec::with_capacity(15);
+                let mut bind = |lease: ResidentLease, access| {
+                    let handle = lease.handle();
+                    accesses.push((lease, access));
+                    handle
+                };
+                let mut upload = |x: &[f32]| -> Result<_> {
+                    Ok(bind(init.upload_bytes(f32::as_bytes(x), Scratch)?, Read))
+                };
+                let q = upload(row.q)?;
+                let k = upload(row.k)?;
+                let v = upload(row.v)?;
+                let (packed, producer) = match row.coefficients {
+                    Prepared(coefficients) => {
+                        let mut words = [[0.; 3]; MAX_HEADS];
+                        for (dst, c) in words.iter_mut().zip(coefficients) {
+                            *dst = [c.gain, c.beta, c.scale];
+                        }
+                        (upload(words[..shape.heads].as_flattened())?, None)
+                    }
+                    Log1p(region) => {
+                        let buffers = [
+                            upload(region.alpha)?,
+                            upload(region.beta)?,
+                            upload(region.dt)?,
+                            upload(region.a)?,
+                            bind(init.upload_bytes(f64::as_bytes(&TABLES), Scratch)?, Read),
+                            bind(init.allocate_empty(head_bytes, Scratch)?, Write),
+                            bind(init.allocate_empty(head_bytes, Scratch)?, Write),
+                        ];
+                        let packed = bind(init.allocate_empty(3 * head_bytes, Scratch)?, Write);
+                        (packed, Some((region.scale, buffers)))
+                    }
+                };
+                let result = init.allocate_empty(4 * len, Scratch)?;
+                let flags = init.upload_zeroed(4, Scratch)?;
+                let out = bind(result.clone(), Write);
+                let status = bind(flags.clone(), Write);
+                owner.settle(init, accesses.iter().map(|(l, _)| l)).await?;
+                let back = [result.readback(0, result.bytes())?, flags.readback(0, 4)?];
+                let prior = previous.handle();
+                accesses.extend([(previous, Read), (next.clone(), Write)]);
+                owner.check_bank_accesses(&accesses)?;
+                let arm = || {
+                    active(cancelled)?;
+                    owner.arm(root, &accesses, host)
+                };
+                // SAFETY: disjoint original leases, checked Wave32 extents and one
+                // initialized sticky word. The same flight orders the packed write
+                // before the recurrence reads it, with no intervening publication.
+                let flight = unsafe {
+                    let flight = if let Some((scale, buffers)) = producer {
+                        let [alpha, beta, dt, a, tables, softplus, raw] = &buffers;
+                        Operation::Coefficients {
+                            log1p: true,
+                            alpha,
+                            beta,
+                            dt,
+                            a,
+                            tables,
+                            scale,
+                            packed: &packed,
+                            softplus,
+                            raw,
+                        }
+                        .enqueue_with(client, shape.heads, &status, arm)?
+                    } else {
+                        arm()?
+                    };
+                    crate::hip::gdn::enqueue_f32_heads(
+                        client,
+                        shape.key_heads,
+                        shape.heads,
+                        shape.grouped,
+                        [&prior, &q, &k, &v, &packed, &next.handle(), &out, &status],
+                    )?;
+                    flight
+                };
+                #[cfg(all(test, feature = "hardware-abort-probe"))]
+                if owner.interrupt_recurrence.swap(false, Ordering::AcqRel) {
+                    return Err(Error::State("interrupted recurrent dispatch".into()));
+                }
+                #[cfg(all(test, feature = "hardware-abort-probe"))]
+                if owner.cancel_recurrence.swap(false, Ordering::AcqRel) {
+                    cancelled.store(true, Ordering::Release);
+                }
+                physical::finish(flight, &[next, result], &back, len, cancelled).await
+            },
+        )
     }
 
     fn readback(&self, base: RootBinding, slot: usize, output: &mut [f32]) -> Result<()> {
@@ -314,9 +385,9 @@ impl ConvBank for Bank<'_, usize> {
             return Err(Error::Malformed("invalid HIP convolution row".into()));
         }
         let owner = self.owner;
-        // Input, four taps, raw output and sticky status. Both histories stay resident.
-        let bytes = 4 * (6 * channels + 1);
-        self.write_slot(row.next, bytes, output, cancelled, async |host, len| {
+        // Input, four taps and raw output. Both histories stay resident.
+        let io = 4 * 6 * channels;
+        self.write_slot(row.next, io, 0, output, cancelled, async |host, len| {
             let mut init = owner.initialize(row.base.root(), host)?;
             let input = init.upload_bytes(f32::as_bytes(row.input), BufferRole::Scratch)?;
             let weights = init.upload_bytes(f32::as_bytes(row.weights), BufferRole::Scratch)?;

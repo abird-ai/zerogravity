@@ -450,6 +450,39 @@ void zg_f32_inject(const float* input, const float* scatter, const float* value,
     if (!finite_word(y)) atomicOr(status, ZG_NONFINITE_VALUE);
 }
 
+// Controls: three multipliers, recent, older, EOS, then (offset, modulus) pairs.
+extern "C" __global__ __launch_bounds__(128)
+void zg_ngram_rows(const unsigned* tokens, const unsigned long long* controls,
+                   unsigned* output, unsigned* status, const unsigned long long* info) {
+    const unsigned i = blockIdx.x*128 + threadIdx.x;
+    if (i >= info[0]) return;
+    const unsigned heads = info[1], t = i / heads, h = i % heads;
+    const unsigned recent = t ? tokens[t-1] : unsigned(controls[3]);
+    const unsigned older = t > 1 ? tokens[t-2] : unsigned(controls[4-t]);
+    const unsigned eos = controls[5];
+    const unsigned long long offset = controls[6+2*h], modulus = controls[7+2*h];
+    if (!modulus || offset >= (1ull<<32) || modulus > (1ull<<32) - offset) {
+        atomicOr(status, ZG_INTERVAL);
+        output[i] = 0;
+        return;
+    }
+    // The current token, including EOS, sees its predecessors.
+    unsigned long long key = (tokens[t] * controls[0]) ^ (recent * controls[1]);
+    if (h >= heads / 2) key ^= (recent == eos ? eos : older) * controls[2];
+    output[i] = unsigned(offset + key % modulus);
+}
+
+extern "C" __global__ __launch_bounds__(128)
+void zg_f32_scale(const float* input, const double* tables, float* output,
+                  unsigned* status, const unsigned long long* info) {
+    const unsigned i = blockIdx.x*128 + threadIdx.x;
+    if (i >= info[0]) return;
+    const float x = ordered_mul(input[i], __uint_as_float(unsigned(info[1])));
+    const float y = info[2] ? ordered_mul(__uint_as_float(unsigned(info[3])), sigmoid(x, tables)) : x;
+    output[i] = y;
+    if (!finite_word(x) || !finite_word(y)) atomicOr(status, ZG_NONFINITE_VALUE);
+}
+
 extern "C" __global__ __launch_bounds__(128)
 void zg_f32_sigmoid(const float* gate, const float* value, const double* tables,
                     float* output, unsigned* status, const unsigned long long* info) {
@@ -467,13 +500,24 @@ void zg_f32_coefficients(const float* alpha, const float* beta, const float* dt,
                          const unsigned long long* info) {
     const unsigned i = blockIdx.x*128 + threadIdx.x;
     if (i >= info[0]) return;
-    if (!finite_word(alpha[i]) || !finite_word(beta[i]) ||
-        fabsf(alpha[i]) > 128.0f || fabsf(beta[i]) > 128.0f) atomicOr(status, ZG_INTERVAL);
+    const bool use_log1p = info[2] != 0;
+    if (use_log1p) {
+        if (!finite_word(alpha[i]) || !finite_word(beta[i]) ||
+            !finite_word(dt[i]) || !finite_word(a[i])) atomicOr(status, ZG_NONFINITE_VALUE);
+    } else if (!finite_word(alpha[i]) || !finite_word(beta[i]) ||
+               fabsf(alpha[i]) > 128.0f || fabsf(beta[i]) > 128.0f) {
+        atomicOr(status, ZG_INTERVAL);
+    }
     const float x = ordered_add(alpha[i], dt[i]);
     float sp = x;
     if (x <= 20.0f) {
         const float e = scalar_exp(x, tables);
-        sp = x < -20.0f ? e : scalar_log(ordered_add(1.0f, e), tables);
+        if (use_log1p) {
+            // Widen the rounded expf, not its approximation. Tiny e rounds back to itself.
+            sp = e < 0x1p-24f ? e : float(log1p(double(e)));
+        } else {
+            sp = x < -20.0f ? e : scalar_log(ordered_add(1.0f, e), tables);
+        }
     }
     const float log_gain = ordered_mul(sp, a[i]);
     const float gain = scalar_exp(log_gain, tables), b = sigmoid(beta[i], tables);

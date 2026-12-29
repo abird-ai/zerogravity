@@ -832,6 +832,18 @@ impl EmbeddingRegion<'_> {
     }
 }
 
+/// Token-major bigram/trigram row addresses. Each head supplies an offset
+/// and nonzero modulus. First half use two products, second half three.
+/// The two preceding IDs are newest first. A preceding EOS resets both.
+pub struct NgramRows<'a> {
+    pub tokens: &'a [u32],
+    pub previous: [u32; 2],
+    pub eos: u32,
+    pub multipliers: [u64; 3],
+    pub heads: &'a [(u64, u64)],
+    pub addresses: &'a mut [u32],
+}
+
 /// Ordered FP32 row operations. All inputs and outputs are caller-owned,
 /// token-major slices; stream index precedes column within each token.
 /// A failed operation invalidates the private attempt, never its committed state.
@@ -870,6 +882,16 @@ pub enum WindowTransform<'a> {
         eps: f32,
         gamma: &'a [f32],
         values: &'a mut [f32],
+    },
+    /// Multiply each element by scale. With a gain, return gain * sigmoid(scaled).
+    Scale {
+        values: &'a mut [f32],
+        scale: f32,
+        sigmoid_gain: Option<f32>,
+    },
+    Add {
+        values: &'a mut [f32],
+        rhs: &'a [f32],
     },
     /// Replace the gate with the value times the scalar source sigmoid.
     SigmoidMul {
@@ -1035,6 +1057,14 @@ pub struct GdnBankGeometry {
     pub grouped: bool,
 }
 
+/// Per-value-head coefficients in the same order as V and the state planes.
+#[derive(Clone, Copy)]
+pub enum GdnBankCoefficients<'a> {
+    Prepared(&'a [GdnCoefficients]),
+    /// Compute softplus as `x` above 20, otherwise `exp(x).ln_1p()`.
+    Log1p(GdnCoefficientRegion<'a>),
+}
+
 /// A private step under the sole session authority. The caller alternates
 /// the two inactive destinations and never writes the committed plane.
 pub struct GdnBankStep<'a> {
@@ -1044,7 +1074,46 @@ pub struct GdnBankStep<'a> {
     pub q: &'a [f32],
     pub k: &'a [f32],
     pub v: &'a [f32],
-    pub coefficients: &'a [GdnCoefficients],
+    pub coefficients: GdnBankCoefficients<'a>,
+}
+
+impl GdnBankStep<'_> {
+    /// The bank separately verifies session ownership and prior state validity.
+    pub fn validate(&self, shape: GdnBankGeometry, state_elements: usize) -> Result<()> {
+        if shape.key_heads.checked_mul(shape.width) != Some(self.q.len())
+            || shape.heads.checked_mul(shape.width) != Some(self.v.len())
+        {
+            return Err(Error::Malformed("GDN bank head count mismatch".into()));
+        }
+        match self.coefficients {
+            GdnBankCoefficients::Prepared(coefficients) => validate_gdn_recurrent_row(
+                shape.width,
+                self.q,
+                self.k,
+                self.v,
+                coefficients,
+                state_elements,
+            ),
+            GdnBankCoefficients::Log1p(region) => {
+                if !region.source_identity.is_bound()
+                    || region.source_identity != self.base.source()
+                {
+                    return Err(Error::State("foreign GDN coefficient source".into()));
+                }
+                if !valid_gdn_recurrent_inputs(
+                    shape.width,
+                    self.q,
+                    self.k,
+                    self.v,
+                    region.alpha.len(),
+                    state_elements,
+                ) {
+                    return Err(Error::Malformed("invalid GDN bank row".into()));
+                }
+                region.validate()
+            }
+        }
+    }
 }
 
 /// Session-local storage: initial zeros in slot 0, private planes 1 and 2.
@@ -1120,6 +1189,27 @@ pub fn validate_gdn_state_values(state: &[f32]) -> Result<()> {
     Ok(())
 }
 
+fn valid_gdn_recurrent_inputs(
+    width: usize,
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    heads: usize,
+    state_elements: usize,
+) -> bool {
+    width != 0
+        && !q.is_empty()
+        && q.len() == k.len()
+        && q.len().is_multiple_of(width)
+        && heads != 0
+        && heads.checked_mul(width) == Some(v.len())
+        && v.len().is_multiple_of(q.len())
+        && v.len().checked_mul(width) == Some(state_elements)
+        && all_finite_f32(q)
+        && all_finite_f32(k)
+        && all_finite_f32(v)
+}
+
 /// Row read set for a sequence whose state bank is validated separately.
 pub fn validate_gdn_recurrent_row(
     width: usize,
@@ -1129,17 +1219,7 @@ pub fn validate_gdn_recurrent_row(
     coefficients: &[GdnCoefficients],
     state_elements: usize,
 ) -> Result<()> {
-    if width == 0
-        || q.is_empty()
-        || q.len() != k.len()
-        || !q.len().is_multiple_of(width)
-        || coefficients.is_empty()
-        || coefficients.len().checked_mul(width) != Some(v.len())
-        || !v.len().is_multiple_of(q.len())
-        || v.len().checked_mul(width) != Some(state_elements)
-        || !all_finite_f32(q)
-        || !all_finite_f32(k)
-        || !all_finite_f32(v)
+    if !valid_gdn_recurrent_inputs(width, q, k, v, coefficients.len(), state_elements)
         || !coefficients
             .iter()
             .all(|c| c.gain.is_finite() && c.beta.is_finite() && c.scale.is_finite())

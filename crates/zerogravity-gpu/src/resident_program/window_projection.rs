@@ -190,6 +190,13 @@ impl WindowProjector for HipWindowProjector {
     ) -> Result<()> {
         self.gather_rows(batch, output, cancelled)
     }
+    fn ngram(
+        &self,
+        batch: zerogravity_core::accelerator::NgramRows<'_>,
+        cancelled: &AtomicBool,
+    ) -> Result<()> {
+        self.ngram_rows(batch, cancelled)
+    }
     fn transform(
         &self,
         op: zerogravity_core::accelerator::WindowTransform<'_>,

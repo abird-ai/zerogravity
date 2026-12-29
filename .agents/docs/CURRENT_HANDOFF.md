@@ -1416,29 +1416,32 @@ Work on `pvl-a1` main only. Follow [Start here](#1-start-here) and the
 [live execution checklist](../plans/model-execution/TODO.md#execution-foundations).
 
 **Stage 3 pickup — 30 Dec.** The [matrix](../plans/model-execution/TODO.md#qwen-execution-matrix)
-counts 40/40 executing, including five [hybrid Qwen4 ROCm sessions](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-rotary-and-sparse-selection),
+counts 40/40 executing, including five [hybrid Qwen4 ROCm sessions](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-token-addressing-and-gdn-coefficients),
 27/40 with some public delivery. This is execution coverage only.
 Keep the [27B snapshots](../plans/memory-and-streaming/TODO.md#memory-and-streaming)
 for [offline cached serving](../../docs/OPENAI.md#cached-27b-q4-and-q8-on-linux-cpu-and-rocm)
 and the verified-window controls. No push authorization.
 
-1. **Next: Qwen4 HIP token hashing, GDN coefficients, stream scaling,
-   scatter gates and PLE residual addition.** Reuse
-   [all five X2 CPU sources](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#original-and-split-cpu-execution)
+1. **Next: populated 27B BF16 CPU feedback at 4 GiB.** Extend the
+   [private SDK check](../../crates/zerogravity/src/builtins/text/tests/indexed.rs)
+   to consume the first selection. Check cancellation and retry, private
+   loopback HTTP and independent state and logits. No public route change.
+2. Keep [all five X2 Qwen4 sources](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#original-and-split-cpu-execution)
    under `models-qwen4-{original,q4,q8,low}` (128/40/64/64 GiB).
    No new pull, quota change or managed cleanup.
-2. Keep the [projected session comparison](../../crates/zerogravity-gpu/src/resident_inference/portable_qualification/window_projection.rs).
-   All five passed 5+1 and eight more state-only tokens with HIP row
-   decoding, projections, residual operators, convolutions, recurrence,
-   expert routing, ranked reduction, attention, rotary and resident KV
-   and pooled keys. Keep
-   private drafts, the publication fence, 4 GiB host ledger, cancellation,
-   quarantine and bitwise state checks. No CPU retry after a device refusal.
+   Retain the [projected session comparison](../../crates/zerogravity-gpu/src/resident_inference/portable_qualification/window_projection.rs).
+   All five passed 5+1 and eight more state-only tokens with HIP forward
+   arithmetic, including n-gram rows, GDN coefficients and PLE addition.
+   The host coordinates sources, intermediate transfers and publication.
+   Extend to private scheduling. Preserve drafts, the publication fence,
+   4 GiB host ledger, cancellation, quarantine and bitwise state checks.
+   No CPU retry after a device refusal.
 3. Q8 layer 3 matched CPU masks and pooled state through 2,060 rows,
    including a cutoff tie and rollback. Inputs were embedding rows, not
-   trunk activations. Independent whole sessions through the sparse cutoff,
-   BF16 delivery, wider contexts and concurrency remain open. No public
-   Qwen4 route or benchmarking yet.
+   trunk activations. For independent CPU replay preserve four whole 512-ID
+   GGML batches then 35 and singleton feedback. Do not split expert counts
+   to meet the time limit. Wider contexts and concurrency remain open. No
+   public Qwen4 route or benchmarking yet.
 
 **Other live work.**
 Reuse verified data-only bundles in X2’s managed cache: `qwen3.8-27b-gguf-unsloth-hf-bundle-4af51b35`
