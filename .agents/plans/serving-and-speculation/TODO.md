@@ -7,14 +7,19 @@ all unfinished requirements and actual qualification limits.
 
 **Stage 3 — implementation first.** Follow the [Qwen matrix](../model-execution/TODO.md#qwen-execution-matrix).
 
-- [x] **Public cached 27B UD-Q4_K_M and Q8_0, Linux CPU on X2.** Ordinary
+- [x] **Public cached 27B UD-Q4_K_M and Q8_0, Linux CPU and ROCm on X2.** Ordinary
   `serve --offline` selected each [complete role-bound snapshot](../memory-and-streaming/TODO.md#memory-and-streaming)
   by digest. One worker and slot, no prefix cache, 512 positions, output
   cap 8, 4 GiB host. On both files `/v1/completions` rejected 9 with
   `invalid_max_tokens` (400), then `The capital of France is` returned
-  ` Paris.` (5 + 2, `length`, 200). Shutdown joined handlers and workers,
-  KFD empty, VRAM unchanged. Not a local-file, `run`, chat, GPU or
-  throughput qualification.
+  ` Paris.` (5 + 2, `length`, 200). Shutdown joined handlers and workers.
+  - [Explicit ROCm](../../../docs/OPENAI.md#cached-27b-q4-and-q8-on-linux-cpu-and-rocm):
+    release `cpu,qwen35-hip,serve`, HIP `0000:c6:00.0`, 49,152 MiB
+    device including context. Recheck the selected PCI device and live
+    fit after source preparation. Auto stays CPU. Detailed errors without
+    credentials were refused; normal redacted errors used for both runs.
+    KFD empty, VRAM back to 274,448,384 B after driver retirement, not
+    necessarily at worker exit. No local-file, `run`, chat or throughput claim.
 - [x] **Public Qwen3.8 27B GGUF CPU and ROCm, X2.** [Unsloth UD-IQ1_M and
   UD-IQ2_XXS](../model-execution/TODO.md#execution-foundations), original
   read-only sidecars, explicit local files. Release, one worker and slot,

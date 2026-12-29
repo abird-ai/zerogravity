@@ -241,7 +241,7 @@ pub(super) fn load(
     host: &ServingHost,
     expected_target: Option<&str>,
     context: usize,
-    cpu_host_limit: Option<u64>,
+    materialize_limit: Option<u64>,
 ) -> Result<GgufModel, ServiceError> {
     let loaded = load_source(
         alias,
@@ -249,7 +249,7 @@ pub(super) fn load(
         host,
         expected_target,
         context,
-        cpu_host_limit,
+        materialize_limit,
         &Default::default(),
     )?;
     loaded.weights.model().require_unscaled_gguf()?;
@@ -278,7 +278,7 @@ fn load_source(
     host: &ServingHost,
     expected_target: Option<&str>,
     context: usize,
-    _cpu_host_limit: Option<u64>,
+    _materialize_limit: Option<u64>,
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> Result<GgufModel, ServiceError> {
     // Preserve the held regular descriptor and the original tokenizer-first
@@ -450,7 +450,7 @@ fn load_source(
                 .map_err(ServiceError::inference)?;
             let admission = host.transfer_admission(alias, "immutable-cached-source")?;
             // Select by configured capacity before allocation. Never retry a failed
-            // admission with another strategy, or hand windows to a resident GPU.
+            // admission with another strategy.
             let materialize = || -> crate::Result<_> {
                 let weights = zerogravity_artifacts::SourceWeights::from_verified_artifact(
                     artifact,
@@ -460,8 +460,12 @@ fn load_source(
                 )?;
                 Ok((weights, raw_bytes))
             };
-            #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
-            let (weights, bytes) = if _cpu_host_limit.is_some_and(|limit| raw_bytes > limit) {
+            #[cfg(all(
+                any(feature = "cpu", feature = "hip"),
+                feature = "cache",
+                target_os = "linux"
+            ))]
+            let (weights, bytes) = if _materialize_limit.is_some_and(|limit| raw_bytes > limit) {
                 let limits = zerogravity_artifacts::source_weights::WindowOpenLimits {
                     max_source_bytes: raw_bytes,
                     ..Default::default()
@@ -475,7 +479,11 @@ fn load_source(
             } else {
                 materialize()?
             };
-            #[cfg(not(all(feature = "cpu", feature = "cache", target_os = "linux")))]
+            #[cfg(not(all(
+                any(feature = "cpu", feature = "hip"),
+                feature = "cache",
+                target_os = "linux"
+            )))]
             let (weights, bytes) = materialize()?;
             (LoadedQwenModel::from_source(weights, &config)?, bytes)
         }

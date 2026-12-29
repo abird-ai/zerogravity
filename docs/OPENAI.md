@@ -69,7 +69,7 @@ zerogravity serve --model local=./Qwen3.8-27B-UD-IQ2_XXS.gguf \
   --provider-mib 20480 --device-mib 24576
 ```
 
-### Cached 27B Q4 and Q8 on Linux CPU
+### Cached 27B Q4 and Q8 on Linux CPU and ROCm
 
 For `UD-Q4_K_M` or `Q8_0`, use a complete cached snapshot with one weight
 file and matching original `config.json` and `tokenizer.json` under their
@@ -83,10 +83,20 @@ zerogravity serve --offline --model local="$SNAPSHOT" --backend cpu \
   --max-context 512 --max-output 8 --host-mib 4096
 ```
 
-When the cached GGUF exceeds the configured host limit, Linux CPU `serve`
-verifies it at startup and reads authenticated rows on demand. The 4 GiB
-limit is a tested budget, not a minimum. This does not apply to a bare
-file path, `run` or GPU serving.
+For ROCm on gfx1151, select one snapshot explicitly. Do not add the
+local-file `--source-profile` or `--provider-mib` flags:
+
+```sh
+zerogravity serve --offline --model local="$SNAPSHOT" --backend rocm \
+  --workers 1 --active-per-worker 1 --no-prefix-cache \
+  --max-context 512 --max-output 8 --host-mib 4096 --device-mib 49152
+```
+
+Linux CPU `serve` uses authenticated rows when the cached weight exceeds
+the host limit. ROCm uploads cached GGUF in verified windows but still
+requires room for the full resident model, state and workspace on device.
+The tested budgets are not minima. `auto` does not select ROCm for GGUF.
+These checks do not cover bare file paths, `run` or long contexts.
 
 ### Embedding and listener settings
 
@@ -234,9 +244,9 @@ For a controlled ROCm comparison, optionally add --device-mib 24576
 (24 GiB) and --headroom 0 to request that exact total device envelope
 within actual allocator-reported available memory. An explicit envelope
 does not silently shrink and includes the original context partition.
---device-mib auto restores live-capacity selection. The current canonical
-explicit device envelope applies to original ROCm source only; existing
-legacy local diagnostic flags retain their original meaning. The typed
+--device-mib auto restores live-capacity selection. The canonical
+device envelope also applies to a single cached GGUF on ROCm. Legacy
+local diagnostic flags retain their original meaning. The typed
 profile keys serve.cohort_width and serve.device_mib accept integers or
 auto (or omit for automatic). The existing health/catalog and scheduler snapshots
 report actual selected capacity and cohort width; an unsupported

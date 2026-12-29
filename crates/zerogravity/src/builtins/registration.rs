@@ -495,6 +495,16 @@ pub(crate) fn load_declared_text(
             )
         }
         #[cfg(all(feature = "model-qwen35", feature = "hip", target_os = "linux"))]
+        TextLoadPolicy::HipGguf { profile, admission } => {
+            validate_limits(profile.workers, profile.active, profile.max_pending, limits)?;
+            super::text::gpu::load_gpu_router_checked(
+                super::text::SourceDeclarations::Models(models, cache_root),
+                crate::devices::GpuBackend::Hip,
+                profile,
+                || admission.revalidate(),
+            )
+        }
+        #[cfg(all(feature = "model-qwen35", feature = "hip", target_os = "linux"))]
         TextLoadPolicy::QwenHipNative {
             cache,
             profile,

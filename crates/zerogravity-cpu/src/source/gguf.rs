@@ -119,7 +119,7 @@ impl<'a> GgufInput<'a> {
                             matrix,
                             checked_row_bytes(matrix)?,
                             profile,
-                            *reduction,
+                            (*reduction, count),
                             scale,
                             activation,
                             &mut result[start..start + matrix.rows],

@@ -924,6 +924,13 @@ impl LoadedQwenModel {
         self.weights.tensor_bytes(name)
     }
 
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    pub fn gguf_windows(
+        &self,
+    ) -> Option<&zerogravity_artifacts::source_weights::VerifiedTensorSource> {
+        self.weights.gguf_windows()
+    }
+
     pub fn geometry(&self) -> &ModelGeometry {
         &self.geometry
     }

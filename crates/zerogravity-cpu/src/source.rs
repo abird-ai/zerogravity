@@ -411,7 +411,7 @@ fn project_rows(
         region,
         row_bytes,
         profile,
-        batch,
+        (batch, region.rows),
         scale,
         &activation,
         &mut output,
@@ -455,15 +455,16 @@ fn project_into(
     region: MatVecRegion<'_>,
     row_bytes: usize,
     profile: ProjectionContract,
-    batch: GgmlBatch,
+    (batch, logical_rows): (GgmlBatch, usize),
     scale: Option<&[[u8; 4]]>,
     activation: &QuantizedActivation,
     output: &mut [f32],
 ) -> Result<()> {
     debug_assert_eq!(output.len(), region.rows);
+    // Reference Q4_0 selects its reduction by matrix height, not window size.
     let dot = quantization::row_dot(
         region.kind,
-        region.rows,
+        logical_rows,
         region.activation,
         activation,
         batch,
@@ -862,6 +863,71 @@ mod tests {
         region.columns = 32;
         region.packed_weights = &packed[..18];
         assert!(source_reference_projection(region).is_err());
+    }
+
+    #[test]
+    fn q4_0_reference_windows_match_complete_matrix_height() -> Result<()> {
+        // The block-order regression: 2^24, 1, -2^24. Block FMAs lose the
+        // unit; the eight-lane dot cancels the extremes before adding it.
+        let mut large = [0x88; 18];
+        large[..3].copy_from_slice(&[0, 0x78, 0x80]); // d=32768, q[0]=-8
+        let mut unit = [0x88; 18];
+        unit[..2].copy_from_slice(&[0, 0x3c]);
+        unit[6] = 0x89; // d=1, q[4]=1
+        let mut input = [127.; 96];
+        input[0] = -64.;
+        input[36] = 1.;
+        input[64] = 64.;
+        let kind = StoredTensorEncoding::Quantized(QuantScheme::Q4_0);
+        let profile = ProjectionContract::Source;
+        let encoding = profile.activation(kind)?;
+        let activation = QuantizedActivation::prepare(encoding, &input)?;
+        // Four shared inputs on AVX2 plus a single-input tail.
+        let inputs = [&input[..]; 5];
+        let mut tile = batch::BatchInputs::new(&inputs);
+        for (reduction, rows, span, value) in [
+            (GgmlBatch::Reference, 8, 3, 0.),
+            (GgmlBatch::Reference, 9, 8, 1.),
+            (GgmlBatch::Vector, 8, 3, 1.),
+        ] {
+            let weights = [large, unit, large].as_flattened().repeat(rows);
+            let matrix = MatVecRegion {
+                source_identity: SourceIdentity::unbound(),
+                tensor_name: "synthetic.q4_0.weight",
+                kind,
+                columns: input.len(),
+                rows,
+                packed_weights: &weights,
+                activation: &input,
+            };
+            let full = reduction.project_vector(matrix)?;
+            assert_eq!(full, vec![value; rows]);
+            let batch = tile.prepare(encoding, input.len(), rows, 0)?;
+            let mut one = vec![f32::NAN; rows];
+            let mut many = vec![f32::NAN; rows * inputs.len()];
+            let bytes = checked_row_bytes(matrix)?;
+            for start in (0..rows).step_by(span) {
+                let end = (start + span).min(rows);
+                let window = MatVecRegion {
+                    rows: end - start,
+                    packed_weights: &weights[start * bytes..end * bytes],
+                    ..matrix
+                };
+                project_into(
+                    window,
+                    checked_row_bytes(window)?,
+                    profile,
+                    (reduction, rows),
+                    None,
+                    &activation,
+                    &mut one[start..end],
+                )?;
+                batch.project_into::<false>(window, None, &mut many[start..], reduction)?;
+            }
+            assert_eq!(one, full);
+            assert_eq!(many, full.repeat(inputs.len()));
+        }
+        Ok(())
     }
 
     #[test]

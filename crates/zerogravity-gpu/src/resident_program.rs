@@ -9,7 +9,7 @@
 
 use crate::{
     device_activation::DeviceActivation,
-    host_descriptor::StaticSource,
+    host_descriptor::{StaticLayout, StaticSource},
     quantization::activation::ActivationLayout,
     source_accumulation::{self, SourceAccumulation},
 };
@@ -21,6 +21,8 @@ use std::{
     ops::Range,
     sync::Arc,
 };
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+use zerogravity_artifacts::source_weights::VerifiedTensorSource;
 use zerogravity_core::Error;
 use zerogravity_core::Result;
 #[cfg(all(feature = "cuda-native-qualification", target_os = "linux"))]
@@ -62,6 +64,7 @@ mod projection;
 pub use physical_layout::{ResidentBufferLayout, ResidentPhysicalType};
 use projection::{PreparedProjection, ProjectionRows};
 
+#[cfg(any(test, all(feature = "cuda-cublas", target_os = "linux")))]
 pub(crate) mod cohort_rows;
 
 mod batch;
@@ -713,6 +716,20 @@ impl ResidentPreflight {
         ])
     }
 }
+
+/// Cold matrix access only. The model remains the ordinary program owner.
+#[derive(Clone, Copy)]
+enum LegacySource<'a> {
+    Borrowed(&'a dyn TensorSource),
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    Windows(&'a VerifiedTensorSource),
+}
+
+fn factor_plane_bytes(layout: ActivationLayout) -> Result<(usize, usize)> {
+    let scales = bytes(layout.weight_count, 4)?;
+    Ok((scales, if layout.with_bias { scales } else { 0 }))
+}
+
 struct ResidentTensor {
     packed: Handle,
     elements: usize,
@@ -1031,8 +1048,30 @@ impl ResidentProgram {
     }
     /// Pure metadata/source validation; no GPU allocation or live math.
     pub fn preflight(model: &dyn TensorSource, plan: &ForwardPlan) -> Result<ResidentPreflight> {
+        Self::preflight_source(LegacySource::Borrowed(model), plan)
+    }
+
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    pub(crate) fn preflight_windows(
+        source: &VerifiedTensorSource,
+        plan: &ForwardPlan,
+    ) -> Result<ResidentPreflight> {
+        Self::preflight_source(LegacySource::Windows(source), plan)
+    }
+
+    fn preflight_source(source: LegacySource<'_>, plan: &ForwardPlan) -> Result<ResidentPreflight> {
         Self::require_legacy_contract(plan)?;
-        if plan.source() != model.source_identity()
+        let identity = match source {
+            LegacySource::Borrowed(model) => model.source_identity(),
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            LegacySource::Windows(windows) => {
+                if windows.gguf_architecture().is_none() {
+                    return Err(Error::Unsupported("resident windows require GGUF".into()));
+                }
+                windows.source_identity()
+            }
+        };
+        if plan.source() != identity
             || !plan.source().is_bound()
             || plan.frontier_delta() != 1
             // Metadata accepts the union; load_attached checks the actual device.
@@ -1051,7 +1090,7 @@ impl ResidentProgram {
             embedding_grid(plan).map_or(0, <[i8]>::len),
             4,
         ])?; // shared no-bias dummy
-        let mut seen = BTreeMap::<String, SourceTensor>::new();
+        let mut seen = BTreeMap::<&str, &SourceTensor>::new();
         let mut projected = BTreeSet::new();
         let mut scratch = [4usize; SCRATCH_SLOTS];
         let mut status_bytes = 4usize;
@@ -1147,22 +1186,27 @@ impl ResidentProgram {
                 } else {
                     None
                 };
-                tensor.validate_source(model)?;
-                if let Some(prior) = seen.get(&tensor.name) {
+                match source {
+                    LegacySource::Borrowed(model) => tensor.validate_source(model)?,
+                    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                    LegacySource::Windows(windows) => {
+                        windows.bind_declared_matrix(tensor)?;
+                    }
+                }
+                if let Some(&prior) = seen.get(tensor.name.as_str()) {
                     if prior != tensor {
                         return Err(Error::State(
                             "resident source name reused with different geometry".into(),
                         ));
                     }
                 } else {
-                    let region = region(model, tensor)?;
-                    let source = if let Some(embedding) = embedding {
+                    let packed = if let Some(embedding) = embedding {
                         embedding.source_bytes
                     } else {
-                        StaticSource::gpu_bytes_for(region)?
+                        StaticLayout::new(tensor.kind, tensor.columns, tensor.rows)?.gpu_bytes
                     };
-                    source_bytes = checked_sum([source_bytes, source])?;
-                    seen.insert(tensor.name.clone(), tensor.clone());
+                    source_bytes = checked_sum([source_bytes, packed])?;
+                    seen.insert(&tensor.name, tensor);
                 }
             }
             let n = |id: ValueId| -> Result<usize> {
@@ -1253,9 +1297,9 @@ impl ResidentProgram {
                         ) =>
                 {
                     let l = ActivationLayout::new(tensor.kind, tensor.columns, tensor.rows)?;
-                    if projected.insert(tensor.name.clone()) {
-                        let factors = bytes(l.weight_count, if l.with_bias { 8 } else { 4 })?;
-                        source_bytes = checked_sum([source_bytes, factors])?;
+                    if projected.insert(tensor.name.as_str()) {
+                        let (scales, biases) = factor_plane_bytes(l)?;
+                        source_bytes = checked_sum([source_bytes, scales, biases])?;
                     }
                     let sizes = l.binding_bytes(1)?;
                     // A packed consumer certifies each output row even for
@@ -1509,11 +1553,14 @@ impl ResidentProgram {
         Ok(())
     }
 
-    /// Upload each immutable tensor/vector once, and allocate the exact logical
-    /// preflight. Caller admits/retains these allocations before any launch.
+    /// Allocate the exact preflight. The caller must populate windowed matrix
+    /// planes through the original leases before completing initialization.
     pub fn prepare_with_allocator(
         client: &Client,
         model: Arc<dyn TensorSource>,
+        #[cfg(all(feature = "hip-source", target_os = "linux"))] windows: Option<
+            &VerifiedTensorSource,
+        >,
         plan: impl Into<Arc<ForwardPlan>>,
         #[cfg(any(feature = "hip-source", feature = "qualification"))] tile: Option<
             prefill::Layout,
@@ -1521,7 +1568,18 @@ impl ResidentProgram {
         mut allocate: impl FnMut(ResidentBufferRole, usize, AllocationInit<'_>) -> Result<Handle>,
     ) -> Result<Self> {
         let plan = plan.into();
-        let preflight = Self::preflight(model.as_ref(), &plan)?;
+        let source = LegacySource::Borrowed(model.as_ref());
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        let source = match windows {
+            Some(windows) => {
+                if windows.source_identity() != model.source_identity() {
+                    return Err(Error::State("resident GGUF window source mismatch".into()));
+                }
+                LegacySource::Windows(windows)
+            }
+            None => source,
+        };
+        let preflight = Self::preflight_source(source, &plan)?;
         #[cfg(any(feature = "hip-source", feature = "qualification"))]
         let preflight = prefill::budget(preflight, tile.as_ref())?;
         Self::ensure_source_capability(client, &plan)?;
@@ -1539,7 +1597,7 @@ impl ResidentProgram {
             .nodes()
             .iter()
             .filter_map(|n| match &n.operation {
-                PlanOperation::Project { tensor } => Some(tensor.name.clone()),
+                PlanOperation::Project { tensor } => Some(tensor.name.as_str()),
                 _ => None,
             })
             .collect();
@@ -1552,65 +1610,9 @@ impl ResidentProgram {
             if tensors.contains_key(&tensor.name) {
                 continue;
             }
-            let (packed, elements, scales, biases, layout) = if embedding
-                && !projected.contains(&tensor.name)
-            {
-                let b = model.tensor(&tensor.name)?.packed_bytes;
-                (
-                    allocation.upload(ResidentBufferRole::Source, b)?,
-                    b.len(),
-                    dummy.clone(),
-                    dummy.clone(),
-                    None,
-                )
-            } else {
-                let (descriptor, b) = StaticSource::from_region(region(model.as_ref(), tensor)?)?;
-                let scales = if descriptor.weight_scales().is_empty() {
-                    dummy.clone()
-                } else {
-                    allocation.upload(
-                        ResidentBufferRole::Source,
-                        f32::as_bytes(descriptor.weight_scales()),
-                    )?
-                };
-                let biases = if descriptor.biases().is_empty() {
-                    dummy.clone()
-                } else {
-                    allocation.upload(
-                        ResidentBufferRole::Source,
-                        f32::as_bytes(descriptor.biases()),
-                    )?
-                };
-                (
-                    allocation.upload(ResidentBufferRole::Source, &b)?,
-                    descriptor.gpu_elements,
-                    scales,
-                    biases,
-                    if tensor.kind
-                        == StoredTensorEncoding::Scalar(
-                            zerogravity_core::encoding::ScalarDType::F32,
-                        )
-                    {
-                        None
-                    } else {
-                        Some(ActivationLayout::new(
-                            tensor.kind,
-                            tensor.columns,
-                            tensor.rows,
-                        )?)
-                    },
-                )
-            };
-            tensors.insert(
-                tensor.name.clone(),
-                ResidentTensor {
-                    packed,
-                    elements,
-                    scales,
-                    biases,
-                    layout,
-                },
-            );
+            let raw_embedding = embedding && !projected.contains(tensor.name.as_str());
+            let resident = allocation.tensor(source, tensor, raw_embedding, &dummy)?;
+            tensors.insert(tensor.name.clone(), resident);
         }
         let constants = plan
             .constants()
@@ -1715,6 +1717,24 @@ impl ResidentProgram {
             program.owned_ranges.insert(BufferRange::new(&handle)?)?;
         }
         Ok(program)
+    }
+
+    /// Original matrix destinations only, including just one entry for a tied head.
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    pub(crate) fn gguf_uploads(
+        &self,
+    ) -> Result<impl Iterator<Item = (&str, &Handle, Option<&Handle>, Option<&Handle>)>> {
+        Ok(self.legacy()?.tensors.iter().map(|(name, tensor)| {
+            (
+                name.as_str(),
+                &tensor.packed,
+                tensor.layout.is_some().then_some(&tensor.scales),
+                tensor
+                    .layout
+                    .is_some_and(|layout| layout.with_bias)
+                    .then_some(&tensor.biases),
+            )
+        }))
     }
 
     /// Only return an actually retained selected region. A semantic node
@@ -4033,6 +4053,87 @@ impl<F: FnMut(ResidentBufferRole, usize, AllocationInit<'_>) -> Result<Handle>>
     fn empty(&mut self, role: ResidentBufferRole, bytes: usize) -> Result<Handle> {
         let handle = (self.allocate)(role, bytes, AllocationInit::Empty)?;
         self.check(handle, bytes)
+    }
+    fn tensor(
+        &mut self,
+        source: LegacySource<'_>,
+        tensor: &SourceTensor,
+        raw_embedding: bool,
+        dummy: &Handle,
+    ) -> Result<ResidentTensor> {
+        let layout = if !raw_embedding && matches!(tensor.kind, StoredTensorEncoding::Quantized(_))
+        {
+            Some(ActivationLayout::new(
+                tensor.kind,
+                tensor.columns,
+                tensor.rows,
+            )?)
+        } else {
+            None
+        };
+        let role = ResidentBufferRole::Source;
+        match source {
+            LegacySource::Borrowed(model) if raw_embedding => {
+                let packed = model.tensor(&tensor.name)?.packed_bytes;
+                Ok(ResidentTensor {
+                    packed: self.upload(role, packed)?,
+                    elements: packed.len(),
+                    scales: dummy.clone(),
+                    biases: dummy.clone(),
+                    layout,
+                })
+            }
+            LegacySource::Borrowed(model) => {
+                let (descriptor, packed) = StaticSource::from_region(region(model, tensor)?)?;
+                let mut factor = |values: &[f32]| {
+                    if values.is_empty() {
+                        Ok(dummy.clone())
+                    } else {
+                        self.upload(role, f32::as_bytes(values))
+                    }
+                };
+                Ok(ResidentTensor {
+                    scales: factor(descriptor.weight_scales())?,
+                    biases: factor(descriptor.biases())?,
+                    packed: self.upload(role, &packed)?,
+                    elements: descriptor.gpu_elements,
+                    layout,
+                })
+            }
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            LegacySource::Windows(_) => {
+                let (packed, elements) = if raw_embedding {
+                    let embedding = crate::embedding::EmbeddingLayout::new(
+                        tensor.kind,
+                        tensor.rows,
+                        tensor.columns,
+                    )?;
+                    (embedding.source_bytes, embedding.source_bytes)
+                } else {
+                    let storage = StaticLayout::new(tensor.kind, tensor.columns, tensor.rows)?;
+                    (storage.gpu_bytes, storage.gpu_elements)
+                };
+                let (scales, biases) = layout
+                    .map(factor_plane_bytes)
+                    .transpose()?
+                    .unwrap_or_default();
+                let packed = self.empty(role, packed)?;
+                let mut factor = |bytes| {
+                    if bytes == 0 {
+                        Ok(dummy.clone())
+                    } else {
+                        self.empty(role, bytes)
+                    }
+                };
+                Ok(ResidentTensor {
+                    packed,
+                    elements,
+                    scales: factor(scales)?,
+                    biases: factor(biases)?,
+                    layout,
+                })
+            }
+        }
     }
     fn empty_layout(
         &mut self,

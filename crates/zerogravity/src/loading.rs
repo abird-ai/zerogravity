@@ -37,15 +37,19 @@ pub type AcquisitionHandler = dyn Fn(
 use crate::{
     Error,
     control::ControlPlane,
+    models::TextLoadPolicy,
     pipeline::ModelInstance,
     pipelines::ServeDoc,
     run_policy::{Request, SourceSelector},
-    runtime::{SchedulerLimits, TextConfig, text as engine},
+    runtime::{SchedulerLimits, text as engine},
 };
 use engine::ServiceError;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 fn invalid(message: &'static str) -> ServiceError {
@@ -88,7 +92,7 @@ enum Load {
         )),
         allow(dead_code, reason = "no canonical resident route compiled")
     )]
-    Declared(Vec<ModelInstance>, TextConfig, Option<std::path::PathBuf>),
+    Declared(Vec<ModelInstance>, TextLoadPolicy, Option<PathBuf>),
     #[cfg(all(
         feature = "model-qwen35",
         feature = "text",
@@ -96,7 +100,7 @@ enum Load {
         target_os = "linux",
         any(feature = "cuda", feature = "hip")
     ))]
-    Native(Box<crate::models::ModelLoadRequest>),
+    Native(crate::models::ModelLoadRequest),
 }
 impl Plan {
     pub(crate) fn aliases(&self) -> Vec<String> {
@@ -115,11 +119,9 @@ impl Plan {
 
     pub fn load(self, control: ControlPlane<'_>) -> Result<(), ServiceError> {
         match self.load {
-            Load::Declared(models, config, cache_root) => control.load_declared(
-                &models,
-                crate::models::TextLoadPolicy::Cpu(config),
-                cache_root.as_deref(),
-            ),
+            Load::Declared(models, policy, cache_root) => {
+                control.load_declared(&models, policy, cache_root.as_deref())
+            }
             #[cfg(all(
                 feature = "model-qwen35",
                 feature = "text",
@@ -127,7 +129,7 @@ impl Plan {
                 target_os = "linux",
                 any(feature = "cuda", feature = "hip")
             ))]
-            Load::Native(request) => control.load(*request),
+            Load::Native(request) => control.load(request),
         }
     }
 }
@@ -375,8 +377,11 @@ pub fn cached_route(digest: &str, layout: crate::cache::SourceLayout) -> CachedR
     if let Some(reason) = layout.single_gguf_refusal() {
         return unsupported(reason);
     }
-    if !cfg!(feature = "cpu") {
-        return uncompiled("Canonical GGUF requires the compiled CPU route");
+    if !cfg!(any(
+        feature = "cpu",
+        all(target_os = "linux", feature = "hip")
+    )) {
+        return uncompiled("Canonical GGUF requires a compiled CPU or Linux ROCm route");
     }
     Gguf
 }
@@ -583,7 +588,7 @@ fn prepare_routes(
             .map_err(core)?;
             return Ok(Some(Plan {
                 limits: limits(active, pending),
-                load: Load::Native(Box::new(load)),
+                load: Load::Native(load),
             }));
         }
         #[cfg(not(all(target_os = "linux", any(feature = "cuda", feature = "hip"))))]
@@ -609,43 +614,104 @@ fn prepare_routes(
             "explicit prefix retention requires an eligible original paged GPU source",
         ));
     }
-    if settings.cohort_width.is_some() || settings.device_mib.is_some() {
+    if request.numerical.as_deref() == Some("native") {
         return Err(invalid(
-            "canonical CPU GGUF serving does not accept GPU cohort/device limits",
+            "native arithmetic requires original ROCm source serving",
         ));
     }
-    if !cfg!(feature = "cpu")
-        || !matches!(request.backend, Backend::Auto | Backend::Cpu)
-        || request.numerical.as_deref() == Some("native")
-    {
-        return Err(invalid(
-            "canonical GGUF serving requires the compiled CPU route; explicit legacy GPU profiles remain separate",
-        ));
-    }
-    let workers = settings.workers.unwrap_or(DEFAULT_WORKERS);
-    engine::validate_config(
-        request.graph.models.len(),
-        workers,
-        active,
-        request.task.context,
-        request.task.max_tokens,
-        pending,
-    )?;
-    let allowed = crate::devices::allowed(&request, &inventory).map_err(core)?;
-    let cpu = allowed
+    let host_mib = settings.host_mib.unwrap_or(DEFAULT_HOST_MIB);
+    let (workers, policy) = match request.backend {
+        #[cfg(all(target_os = "linux", feature = "hip"))]
+        Backend::Rocm => {
+            use crate::{devices::GpuBackend, run_policy::Entrypoint};
+            if !request.graph.pipelines.is_empty()
+                || !request.graph.routes.is_empty()
+                || !matches!(
+                    (request.graph.models.as_slice(), &request.entrypoint),
+                    ([model], Entrypoint::Model(id)) if model.snapshot.is_some() && model.id == *id
+                )
+            {
+                return Err(invalid(
+                    "canonical ROCm GGUF requires one cached model as the direct entrypoint and no pipelines or routes",
+                ));
+            }
+            if settings.workers.unwrap_or(1) != 1
+                || settings.cohort_width.is_some()
+                || settings.prefix_cache == Some(true)
+            {
+                return Err(invalid(
+                    "ROCm GGUF requires one worker, no cohort override and no prefix cache",
+                ));
+            }
+            let (device_mib, provider_mib, admission) =
+                qwen_source::hip_gguf_limits(&request, &inventory, settings.device_mib)
+                    .map_err(core)?;
+            let profile = crate::builtins::text::GpuProfile {
+                workers: 1,
+                active,
+                context: request.task.context,
+                output: request.task.max_tokens,
+                provider_mib,
+                device_mib,
+                cohort_width: 0,
+                host_mib,
+                max_pending: pending,
+            };
+            crate::builtins::text::gpu::validate_profile(GpuBackend::Hip, &profile)?;
+            observe_route("ROCm · device 0");
+            let policy = TextLoadPolicy::HipGguf { profile, admission };
+            (profile.workers, policy)
+        }
+        Backend::Auto | Backend::Cpu if cfg!(feature = "cpu") => {
+            if settings.cohort_width.is_some() || settings.device_mib.is_some() {
+                return Err(invalid(
+                    "canonical CPU GGUF serving does not accept GPU cohort/device limits",
+                ));
+            }
+            let workers = settings.workers.unwrap_or(DEFAULT_WORKERS);
+            engine::validate_config(
+                request.graph.models.len(),
+                workers,
+                active,
+                request.task.context,
+                request.task.max_tokens,
+                pending,
+            )?;
+            let allowed = crate::devices::allowed(&request, &inventory).map_err(core)?;
+            if !allowed.iter().any(|device| device.class == "host-memory") {
+                return Err(invalid("selected devices do not include CPU"));
+            }
+            observe_route("CPU · cpu:0");
+            let config = crate::runtime::TextConfig {
+                workers,
+                active_per_worker: active,
+                max_context: request.task.context,
+                max_output: request.task.max_tokens,
+                host_mib,
+                max_pending: pending,
+            };
+            (workers, TextLoadPolicy::Cpu(config))
+        }
+        _ => {
+            return Err(invalid(
+                "canonical GGUF requires CPU or explicit Linux ROCm",
+            ));
+        }
+    };
+    // GPU compute allowlists exclude CPU, not the source's host backing.
+    let host = inventory
+        .devices
         .iter()
         .find(|device| device.class == "host-memory")
-        .ok_or_else(|| invalid("selected devices do not include CPU"))?;
-    observe_route("CPU · cpu:0");
-    let (ceiling, available) = cpu
+        .ok_or_else(|| invalid("host memory observation unavailable"))?;
+    let (ceiling, available) = host
         .ceiling
-        .zip(cpu.available)
-        .ok_or_else(|| invalid("CPU memory availability unknown"))?;
+        .zip(host.available)
+        .ok_or_else(|| invalid("host memory availability unknown"))?;
     let backing = crate::resource_arbiter::ResourceArbiter::process_shared()
         .host_backing()
         .map_err(core)?;
     let margin = request.headroom.bytes(ceiling, true).map_err(core)?;
-    let host_mib = settings.host_mib.unwrap_or(DEFAULT_HOST_MIB);
     let usable = backing.conservative_available(ceiling, available, margin);
     if host_mib as u64 * 1024 * 1024 > usable {
         return Err(core(Error::resource(
@@ -659,19 +725,11 @@ fn prepare_routes(
         model.target = crate::prepare::gguf_target_in(model, request.task.context, cache_root)
             .map_err(core)?;
     }
-    let config = crate::runtime::TextConfig {
-        workers,
-        active_per_worker: active,
-        max_context: request.task.context,
-        max_output: request.task.max_tokens,
-        host_mib,
-        max_pending: pending,
-    };
     Ok(Some(Plan {
         limits: limits(workers * active, pending),
         load: Load::Declared(
             request.graph.models,
-            config,
+            policy,
             cache_root.map(std::path::Path::to_path_buf),
         ),
     }))
@@ -768,6 +826,32 @@ mod tests {
                 .to_string()
                 .contains("local serving source cannot carry a cache snapshot pin")
         );
+    }
+
+    #[cfg(all(feature = "model-qwen35", feature = "hip", target_os = "linux"))]
+    #[test]
+    fn explicit_rocm_gguf_requires_a_cache_binding() {
+        let layout = crate::cache::SourceLayout {
+            weights: 1,
+            gguf: 1,
+            configs: 1,
+            tokenizers: 1,
+            ..Default::default()
+        };
+        assert_eq!(cached_route("unlisted", layout), CachedRoute::Gguf);
+
+        let mut request = request();
+        request.backend = crate::run_policy::Backend::Rocm;
+        let error = prepare(
+            request,
+            ServeDoc::default(),
+            None,
+            Arc::new(AtomicBool::new(false)),
+            &|_| panic!("local GGUF selected a canonical ROCm route"),
+        )
+        .err()
+        .expect("local path requires the legacy GPU profile");
+        assert!(error.message.contains("one cached model"));
     }
 
     #[cfg(all(

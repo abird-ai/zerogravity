@@ -30,6 +30,8 @@ pub(crate) use load::load_gpu_router_declared;
     all(feature = "qwen35-cuda-qualification", target_os = "linux")
 ))]
 pub(crate) use load::preflight_cuda_toolkit;
+#[cfg(all(feature = "model-qwen35", feature = "hip", target_os = "linux"))]
+pub(crate) use load::{load_gpu_router_checked, validate_profile};
 mod cohort;
 pub(crate) mod report;
 #[derive(Clone, Copy, Debug)]

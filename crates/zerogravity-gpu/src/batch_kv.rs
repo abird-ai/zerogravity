@@ -10,6 +10,7 @@ use zerogravity_core::{Error, Result};
 
 // Qualified shared capability retained for future model/backend adoption.
 // Production selection deliberately remains outside this module.
+#[cfg(any(test, feature = "cuda-cublas"))]
 pub(crate) mod private_bf16;
 
 #[cfg(any(feature = "qualification", test))]

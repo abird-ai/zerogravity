@@ -377,20 +377,38 @@ fn label(value: &str) -> bool {
     feature = "cache",
     any(target_os = "linux", target_os = "macos", windows)
 ))]
+impl CacheEntry {
+    /// Host-build hint shared by inventory and local control clients, not admission.
+    pub fn route_label(route: crate::loading::CachedRoute) -> &'static str {
+        use crate::loading::CachedRoute;
+        match route {
+            #[cfg(feature = "model-qwen35")]
+            CachedRoute::OriginalQwen { .. } => "Original Qwen · GPU candidate",
+            CachedRoute::Gguf if cfg!(all(target_os = "linux", feature = "hip")) => {
+                if cfg!(feature = "cpu") {
+                    "GGUF · CPU or explicit ROCm candidate"
+                } else {
+                    "GGUF · explicit ROCm candidate"
+                }
+            }
+            CachedRoute::Gguf => "GGUF · CPU candidate",
+            CachedRoute::Refused { .. } => "No canonical execution route",
+        }
+    }
+}
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 impl From<crate::control::CachedModelSummary> for CacheEntry {
     fn from(row: crate::control::CachedModelSummary) -> Self {
-        use crate::loading::CachedRoute;
-        let (route, route_refusal_code, route_refusal) =
-            match crate::loading::cached_route(&row.snapshot, row.source_layout) {
-                #[cfg(feature = "model-qwen35")]
-                CachedRoute::OriginalQwen { .. } => ("Original Qwen · GPU candidate", None, None),
-                CachedRoute::Gguf => ("GGUF · CPU candidate", None, None),
-                CachedRoute::Refused { code, reason } => (
-                    "No canonical execution route",
-                    Some(code.into()),
-                    Some(reason.into()),
-                ),
-            };
+        let route = crate::loading::cached_route(&row.snapshot, row.source_layout);
+        let (route_refusal_code, route_refusal) = match route {
+            crate::loading::CachedRoute::Refused { code, reason } => {
+                (Some(code.into()), Some(reason.into()))
+            }
+            _ => (None, None),
+        };
         let repository = if remote(&row.provider)
             && row.repository.len() <= 512
             && row
@@ -428,7 +446,7 @@ impl From<crate::control::CachedModelSummary> for CacheEntry {
                 configs: row.source_layout.configs,
                 tokenizers: row.source_layout.tokenizers,
             },
-            route: route.into(),
+            route: Self::route_label(route).into(),
             route_refusal,
             route_refusal_code,
         }

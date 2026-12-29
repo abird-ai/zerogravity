@@ -363,11 +363,6 @@ impl ResidentModel {
             any(feature = "qualification", feature = "cuda-native")
         ))]
         let mut execution = execution;
-        #[cfg(not(all(
-            feature = "cuda",
-            any(feature = "qualification", feature = "cuda-native")
-        )))]
-        let execution = execution;
         #[cfg(all(
             feature = "cuda",
             any(feature = "qualification", feature = "cuda-native")

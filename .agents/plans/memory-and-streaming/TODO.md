@@ -7,11 +7,12 @@ all unfinished requirements and actual qualification limits.
 
 **[Windowed GGUF](../model-execution/TODO.md#execution-foundations):**
 Linux CPU serving selects windows when the single cached weight exceeds
-configured host capacity, never after an allocation fails. Verify the
-whole source before binding, authenticate each staged extent and keep
-only the directory, bounded cache and small decoded parameters. The
-[split loader](../../../crates/zerogravity-artifacts/src/source_weights/tensor_window/gguf.rs)
-still requires every numbered part. No new local-path or GPU support.
+configured host capacity. Explicit Linux ROCm uses windows for every
+cached GGUF. Neither retries failed admission with another strategy.
+Verify the whole source before binding, authenticate each staged extent
+and keep only the directory, bounded cache and small decoded parameters
+on host. The [split loader](../../../crates/zerogravity-artifacts/src/source_weights/tensor_window/gguf.rs)
+still requires every numbered part. No new local-path support.
 
 - X2 `models-qwen38-gguf` (64 GiB): Unsloth 27B UD-Q4_K_M
   (16,564,259,744 B) at `4af51b3542f775b0a8e4b310bfb3f17e01c306c9`,
@@ -33,6 +34,16 @@ still requires every numbered part. No new local-path or GPU support.
   metadata/cache envelope plus 2 GiB reserved test workspace at the
   post-prefill sample. Not a measured peak or a minimum RAM estimate.
   Live pressure and final release passed. [HTTP scope](../serving-and-speculation/TODO.md#serving-and-speculation).
+- [HIP upload](../../../crates/zerogravity-gpu/src/resident_leases/gguf_upload.rs):
+  full resident device leases; host tiles target 16 MiB encoded rows.
+  Reserve conversion, owned bytes and bounce separately from source rows
+  on the same host ledger. Check all written buffers before advancing.
+  On X2, exhausting the host ledger drained the private allocations without
+  fencing the device. Dropping the Q4 retry after the first writes but before
+  that barrier fenced the 40 GiB provider and retained the original model and
+  91,131,256 B of staging until process exit. Healthy and post-launch
+  unknown controls passed separately. KFD empty and VRAM back to
+  274,448,384 B after retirement.
 
 **[Admitted GGUF](../model-execution/TODO.md#execution-foundations):**
 retain the actual host lease on the copied source. Unadmitted local

@@ -197,6 +197,12 @@ pub enum TextLoadPolicy {
         backend: crate::devices::GpuBackend,
         profile: crate::builtins::text::GpuProfile,
     },
+    /// Canonical cached GGUF with a pinned HIP device and live fit requirement.
+    #[cfg(all(feature = "model-qwen35", feature = "hip", target_os = "linux"))]
+    HipGguf {
+        profile: crate::builtins::text::GpuProfile,
+        admission: crate::loading::qwen_source::HipGgufAdmission,
+    },
     /// All used declarations must resolve to the SAME approved HF snapshot.
     #[cfg(all(feature = "model-qwen35", feature = "hip", target_os = "linux"))]
     QwenHipNative {

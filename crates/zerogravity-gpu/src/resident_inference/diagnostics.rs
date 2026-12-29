@@ -237,6 +237,8 @@ impl ResidentModel {
             device_cap,
             LoadMode::PinnedGraph,
             None,
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            None,
         )
         .await
     }
@@ -257,6 +259,8 @@ impl ResidentModel {
             provider_cap,
             device_cap,
             LoadMode::WordPrompt,
+            None,
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
             None,
         )
         .await

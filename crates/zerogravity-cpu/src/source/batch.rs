@@ -152,7 +152,7 @@ impl GgmlBatch {
                     job.matrix,
                     job.row_bytes,
                     ProjectionContract::Source,
-                    self.single(),
+                    (self.single(), job.matrix.rows),
                     job.scale,
                     &pack,
                     &mut job.output,
@@ -396,7 +396,7 @@ pub(super) struct PackedBatch<'a> {
 
 impl PackedBatch<'_> {
     // The caller offsets the destination by the first row in this weight window.
-    // Only the legacy Q4_0 reference depends on the physical window.
+    // The stride is the complete matrix height for Reference Q4_0 dispatch.
     pub(super) fn project_into<const STRIPED: bool>(
         &self,
         matrix: MatVecRegion<'_>,
@@ -443,7 +443,7 @@ impl PackedBatch<'_> {
                 .zip(self.packs[wide_len..].chunks_exact(4));
             let narrow: [_; MAX_ROWS / 4] = std::array::from_fn(|_| {
                 groups.next().and_then(|(&inputs, packs)| {
-                    quantization::four_dot(matrix.kind, matrix.rows, inputs, packs, batch)
+                    quantization::four_dot(matrix.kind, self.stride, inputs, packs, batch)
                 })
             });
             let tiled = wide_len + narrow.iter().take_while(|d| d.is_some()).count() * 4;
@@ -454,7 +454,7 @@ impl PackedBatch<'_> {
         let singles: Vec<_> = self.inputs[tiled..]
             .iter()
             .zip(&self.packs[tiled..])
-            .map(|(x, pack)| quantization::row_dot(matrix.kind, matrix.rows, x, pack, batch))
+            .map(|(x, pack)| quantization::row_dot(matrix.kind, self.stride, x, pack, batch))
             .collect();
 
         project_stripes(

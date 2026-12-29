@@ -923,24 +923,167 @@ fn physical_hip_affine_embedding() -> Result<()> {
 #[ignore = "release X2 gfx1151; ZEROGRAVITY_TEST_GGUF with adjacent original config.json"]
 fn physical_hip_gguf_wide_state() -> Result<()> {
     // A complete KV plane exceeds one bounded copy and finite certificate.
-    hip_gguf_state(crate::attention_softmax::MAX_WIDTH)
+    hip_gguf_state(crate::attention_softmax::MAX_WIDTH, None)
 }
 
 #[cfg(all(feature = "hip-source", target_os = "linux"))]
 #[test]
-#[ignore = "release X2 gfx1151; original packed GGUF at ordinary serving capacity"]
+#[ignore = "release X2 gfx1151; ZEROGRAVITY_TEST_GGUF or ZG_GGUF_CACHE + ZG_GGUF_SNAPSHOT"]
 fn physical_hip_gguf_packed_prompt() -> Result<()> {
-    hip_gguf_state(512)
+    hip_gguf_state(512, gguf_cache()?)
+}
+
+#[cfg(all(test, feature = "hip-source", target_os = "linux"))]
+fn gguf_cache() -> Result<Option<(std::path::PathBuf, String)>> {
+    let cache = match (
+        std::env::var_os("ZG_GGUF_CACHE"),
+        std::env::var("ZG_GGUF_SNAPSHOT"),
+    ) {
+        (None, Err(std::env::VarError::NotPresent)) => None,
+        (Some(root), Ok(snapshot)) => Some((root.into(), snapshot)),
+        _ => {
+            return Err(Error::InvalidInput(
+                "set both ZG_GGUF_CACHE and ZG_GGUF_SNAPSHOT or neither".into(),
+            ));
+        }
+    };
+    Ok(cache)
 }
 
 #[cfg(all(test, feature = "hip", target_os = "linux"))]
-fn hip_gguf_state(capacity: usize) -> Result<()> {
+fn gguf_source(
+    cache: Option<(std::path::PathBuf, String)>,
+    admission: &zerogravity_core::resource_arbiter::TransferAdmission,
+) -> Result<Arc<zerogravity_model_qwen35::LoadedQwenModel>> {
     use zerogravity_artifacts::{SourceWeights, artifact::Artifact};
-    use zerogravity_core::resource_arbiter::TransferAdmission;
     use zerogravity_model_qwen35::LoadedQwenModel;
+    let source = if let Some((root, snapshot)) = cache {
+        use zerogravity_artifacts::{
+            cache::{CacheMetadata, CacheOptions, CacheStore, FileRole},
+            source_weights::WindowOpenLimits,
+        };
+        let disk = CacheMetadata::open(&root)?.disk_limit_bytes()?;
+        let store = CacheStore::open_existing(CacheOptions::new(Some(root), disk))?;
+        let lease = store.open_snapshot_descriptors(&snapshot)?;
+        let manifest = lease.manifest();
+        if let Some(reason) = manifest.source_layout().single_gguf_refusal() {
+            return Err(Error::Unsupported(reason.into()));
+        }
+        let config = manifest
+            .entries()
+            .iter()
+            .find(|entry| entry.role() == FileRole::Config)
+            .expect("one role-bound config");
+        let config = lease.read_verified(config.path(), 1 << 20)?;
+        let limits = WindowOpenLimits {
+            max_source_bytes: manifest.total_bytes(),
+            ..Default::default()
+        };
+        let windows = lease.prepare_gguf_windows(limits, admission)?;
+        let weights = SourceWeights::from_windowed_gguf(windows, &false.into())?;
+        let source = LoadedQwenModel::from_source(weights, &config)?;
+        source.require_unscaled_gguf()?;
+        assert!(source.gguf_windows().is_some());
+        source
+    } else {
+        let path = std::path::PathBuf::from(std::env::var_os("ZEROGRAVITY_TEST_GGUF").unwrap());
+        let weights = SourceWeights::from_admitted_gguf(Artifact::open(&path)?, admission)?;
+        LoadedQwenModel::from_source(weights, &std::fs::read(path.with_file_name("config.json"))?)?
+    };
+    Ok(source)
+}
+
+#[cfg(all(
+    feature = "hip-source",
+    feature = "hardware-abort-probe",
+    target_os = "linux"
+))]
+#[test]
+#[ignore = "X2 gfx1151; ZG_GGUF_CACHE + ZG_GGUF_SNAPSHOT; fresh isolated process"]
+fn physical_hip_gguf_upload_unknown() -> Result<()> {
+    use std::task::Poll;
+    use zerogravity_core::resource_arbiter::TransferAdmission;
+    let device = Backend::Hip.device();
+    Backend::Hip.validate(&device)?;
+    let admission = TransferAdmission {
+        arbiter: ResourceArbiter::process_shared(),
+        resource: PhysicalDeviceKey::new("host", "system-ram")?,
+        owner: ResourceOwner::new("gguf", "upload")?,
+    };
+    let host = &admission.arbiter;
+    host.register_matching(admission.resource.clone(), 4 << 30)?;
+    let source = gguf_source(Some(gguf_cache()?.expect("cached GGUF")), &admission)?;
+    let plan = source.forward_plan(512, true, true)?;
+    let windows = source.gguf_windows().unwrap();
+    let owner = Arc::downgrade(&source);
+    let before = windows.workspace_reserved_bytes()?;
+    let plan = Arc::new(plan);
+    let retained = futures_lite::future::block_on(async {
+        // Host refusal before a row copy must drain the static uploads,
+        // discard private planes and leave this PCI owner reusable.
+        let pressure = host.admit(
+            &admission.resource,
+            admission.owner.clone(),
+            &[AllocationRequest {
+                kind: AllocationClass::Scratch,
+                bytes: windows.workspace_limit_bytes()? - before,
+            }],
+        )?;
+        let refusal = ResidentModel::load_windowed_gguf(
+            device.clone(),
+            source.clone(),
+            windows,
+            plan.clone(),
+            40 << 30,
+            48 << 30,
+        )
+        .await;
+        assert!(matches!(refusal, Err(Error::Resource(_))));
+        drop(pressure);
+        let released = host.snapshot(&PhysicalDeviceKey::new("pci", PCI)?)?;
+        assert!(!released.fenced && released.reserved == 0);
+        assert_eq!(windows.workspace_reserved_bytes()?, before);
+        let mut load = std::pin::pin!(ResidentModel::load_windowed_gguf(
+            device,
+            source.clone(),
+            windows,
+            plan,
+            40 << 30,
+            48 << 30,
+        ));
+        // Ignore queue waits. The first charged yield follows actual writes,
+        // before the per-plane barrier. Drop the entire load at that point.
+        std::future::poll_fn(|cx| match load.as_mut().poll(cx) {
+            Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+            Poll::Ready(Ok(_)) => panic!("upload completed without a cut"),
+            Poll::Pending => {
+                let charged = windows.workspace_reserved_bytes()?;
+                if charged > before {
+                    Poll::Ready(Ok(charged))
+                } else {
+                    Poll::Pending
+                }
+            }
+        })
+        .await
+    })?;
+    drop(source);
+    let budget = host.snapshot(&PhysicalDeviceKey::new("pci", PCI)?)?;
+    assert!(budget.fenced && budget.reserved == 40 << 30);
+    assert!(owner.strong_count() > 0);
+    assert_eq!(host.snapshot(&admission.resource)?.reserved, retained);
+    eprintln!(
+        "HIP_GGUF_UPLOAD_UNKNOWN_PASS retained_staging={} fenced=true",
+        retained - before
+    );
+    Ok(())
+}
+
+#[cfg(all(test, feature = "hip", target_os = "linux"))]
+fn hip_gguf_state(capacity: usize, cache: Option<(std::path::PathBuf, String)>) -> Result<()> {
+    use zerogravity_core::resource_arbiter::TransferAdmission;
 
     assert!(!cfg!(debug_assertions), "release-only physical comparison");
-    let path = std::path::PathBuf::from(std::env::var_os("ZEROGRAVITY_TEST_GGUF").unwrap());
     let admission = TransferAdmission {
         arbiter: ResourceArbiter::process_shared(),
         resource: PhysicalDeviceKey::new("host", "system-ram")?,
@@ -948,7 +1091,7 @@ fn hip_gguf_state(capacity: usize) -> Result<()> {
     };
     let host = &admission.arbiter;
     let key = &admission.resource;
-    host.register_matching(key.clone(), HOST)?;
+    host.register_matching(key.clone(), if cache.is_some() { 4 << 30 } else { HOST })?;
     let baseline = host.snapshot(key)?.reserved;
     let scratch = host.admit(
         key,
@@ -958,17 +1101,64 @@ fn hip_gguf_state(capacity: usize) -> Result<()> {
             bytes: 2 << 30,
         }],
     )?;
-    let weights = SourceWeights::from_admitted_gguf(Artifact::open(&path)?, &admission)?;
-    let source =
-        LoadedQwenModel::from_source(weights, &std::fs::read(path.with_file_name("config.json"))?)?;
+    let source = gguf_source(cache, &admission)?;
     let mut cpu = source.new_reference_session()?;
     let plan = source.forward_plan(capacity, true, true)?;
     #[cfg(feature = "hip-source")]
-    let base = ResidentProgram::preflight(source.as_ref(), &plan)?;
+    let base = match source.gguf_windows() {
+        Some(windows) => ResidentProgram::preflight_windows(windows, &plan)?,
+        None => ResidentProgram::preflight(source.as_ref(), &plan)?,
+    };
     futures_lite::future::block_on(async {
         let device = Backend::Hip.device();
         Backend::Hip.validate(&device)?;
-        let model = ResidentModel::load(device, source, plan, 20 << 30, 24 << 30).await?;
+        let model = match source.gguf_windows() {
+            None => ResidentModel::load(device, source, plan, 20 << 30, 24 << 30).await?,
+            #[cfg(feature = "hip-source")]
+            Some(windows) => {
+                let plan = Arc::new(plan);
+                let load = |cap| {
+                    ResidentModel::load_windowed_gguf(
+                        device.clone(),
+                        source.clone(),
+                        windows,
+                        plan.clone(),
+                        cap,
+                        48 << 30,
+                    )
+                };
+                // The program alone fits, but its roots do not. Refuse before
+                // registering a physical owner or staging any upload.
+                let before = host.summary_page(None, 2)?;
+                let reads = windows.window_cache_stats()?;
+                let cap = base.owned_bytes()?;
+                let limit = match load(cap).await {
+                    Err(Error::Resource(limit)) => limit,
+                    Err(error) => return Err(error),
+                    Ok(_) => panic!("undersized GGUF provider accepted"),
+                };
+                assert_eq!(limit.available, cap as u64);
+                assert!(limit.requested >= base.total_with_state()? as u64);
+                assert_eq!(host.summary_page(None, 2)?, before);
+                assert_eq!(windows.window_cache_stats()?, reads);
+
+                let start = std::time::Instant::now();
+                let model = load(40 << 30).await?;
+                let budget = host.snapshot(&model.service.physical_key())?;
+                eprintln!(
+                    "HIP_GGUF_WINDOWS_LOADED source={} refused_cap={cap} required={} provider={} device_cap={} host_reserved={} load={:?}",
+                    windows.source_bytes(),
+                    limit.requested,
+                    budget.reserved,
+                    budget.limit,
+                    host.snapshot(key)?.reserved,
+                    start.elapsed()
+                );
+                model
+            }
+            #[cfg(not(feature = "hip-source"))]
+            Some(_) => return Err(Error::Unsupported("GGUF windows require hip-source".into())),
+        };
         let key = model.service.physical_key();
         model
             .workspace
@@ -992,7 +1182,15 @@ fn hip_gguf_state(capacity: usize) -> Result<()> {
             let extra = workspace.program.budget().owned_bytes()? - base.owned_bytes()?;
             assert!(extra > 0);
             drop(workspace);
-            let tokens: Vec<_> = (0..TILE_ROWS * 2).map(|i| (37 * i + 23) as u32).collect();
+            // A full tile plus a tail fits one bounded reference traversal
+            // even when the largest FFN projections cannot pack two tiles.
+            let short = std::env::var_os("ZEROGRAVITY_TEST_GGUF_SHORT");
+            let count = if short.as_deref() == Some(std::ffi::OsStr::new("tail")) {
+                TILE_ROWS + ROWS
+            } else {
+                TILE_ROWS * 2
+            };
+            let tokens: Vec<_> = (0..count).map(|i| (37 * i + 23) as u32).collect();
             let before = session.snapshot();
             let expected = cpu.prefill_transaction(&tokens)?;
             let tiled = session.forward(&tokens, false).await?;
@@ -1037,7 +1235,7 @@ fn hip_gguf_state(capacity: usize) -> Result<()> {
                 tiled.chunk_bytes
             );
 
-            if capacity == 512 && std::env::var_os("ZEROGRAVITY_TEST_GGUF_SHORT").is_none() {
+            if capacity == 512 && short.is_none() {
                 // Cross the first PV padding boundary in an eight-row tail after a full tile.
                 // The decode and replay below check all domains after the switch.
                 let next: Vec<_> = (0..256 - tokens.len())

@@ -1,16 +1,17 @@
 # ZeroGravity — current handoff
 
-Updated: 29 December 2026 (Singapore). **Stage 3a/3b — finish the
+Updated: 30 December 2026 (Singapore). **Stage 3a/3b — finish the
 [40 Qwen combinations](../plans/model-execution/TODO.md#qwen-execution-matrix)
 before benchmarking.** Implement across CPU and ROCm first. Stages 1
 and 2 are accepted in scope.
 
-**[27B GGUF Q4 and Q8 on CPU](../plans/model-execution/TODO.md#execution-foundations).**
-On X2, Unsloth UD-Q4_K_M and Q8_0 ran with a 4 GiB host limit.
-Authenticated row windows covered prefill, decode and full state replay.
-[Cached CPU serving](../plans/serving-and-speculation/TODO.md#serving-and-speculation)
-returned ` Paris.` (5 + 2) on each role-bound snapshot. No local-path,
-`run`, GPU, long-context or independent parity claim for these files.
+**[27B GGUF Q4 and Q8 on CPU and ROCm](../plans/model-execution/TODO.md#execution-foundations).**
+X2: Unsloth UD-Q4_K_M and Q8_0 used verified windows at 4 GiB host.
+On gfx1151, all 248,320 logits and 112 domains matched CPU ReferenceV1
+through split prefill and decode replay. [Cached HTTP](../plans/serving-and-speculation/TODO.md#serving-and-speculation)
+returned ` Paris.` (5 + 2) on both files and backends. ROCm still needs
+full device residency. No local-file, `run`, long-context or independent
+parity claim for these files.
 
 **[27B GGUF Q1/Q2 on CPU and ROCm](../plans/model-execution/TODO.md#execution-foundations).**
 X2 served Unsloth UD-IQ1_M and UD-IQ2_XXS at 512-position capacity.
@@ -1414,26 +1415,25 @@ do not rerun unchanged model/GPU qualification.
 Work on `pvl-a1` main only. Follow [Start here](#1-start-here) and the
 [live execution checklist](../plans/model-execution/TODO.md#execution-foundations).
 
-**Stage 3 pickup — 29 Dec.** The [matrix](../plans/model-execution/TODO.md#qwen-execution-matrix)
-counts 30/40 executing, 25/40 with some public delivery. X2 CPU replay
-and [cached HTTP](../../docs/OPENAI.md#cached-27b-q4-and-q8-on-linux-cpu)
-passed for both 27B Q4 and Q8 under 4 GiB. No push authorization.
+**Stage 3 pickup — 30 Dec.** The [matrix](../plans/model-execution/TODO.md#qwen-execution-matrix)
+counts 32/40 executing, 27/40 with some public delivery. The eight missing
+implementations are Qwen4. Keep the [27B snapshots](../plans/memory-and-streaming/TODO.md#memory-and-streaming)
+for [offline cached serving](../../docs/OPENAI.md#cached-27b-q4-and-q8-on-linux-cpu-and-rocm)
+and the verified-window controls. No push authorization.
 
-1. **Next: bounded 27B ROCm Q4/Q8 upload.** Reuse the [two complete X2
-   snapshots](../plans/memory-and-streaming/TODO.md#memory-and-streaming)
-   in `models-qwen38-gguf` and `models-qwen38-gguf-q8`. No new pulls.
-   Keep the original admitted model and use `bind_declared_matrix` in
-   [resident preflight](../../crates/zerogravity-gpu/src/resident_program.rs)
-   instead of borrowing whole tensors. Stage packed rows and matching
-   scale/bias planes into the original leases. Retain charged windows
-   through `sync_buffers` or quarantine; still admit full device residency.
-2. Extend [the physical HIP comparison](../../crates/zerogravity-gpu/src/resident_inference/portable_qualification.rs)
-   to windowed inputs and CPU ReferenceV1. Check logits, all domains,
-   refusal, cancellation and physical retirement under the 165 s limit.
-   [Canonical cached GGUF](../../crates/zerogravity/src/loading.rs) is
-   CPU-only; GPU routing and delivery need separate qualification.
-3. Continue native routed MoE, BF16 delivery and wider contexts across
-   the matrix. Do not benchmark yet.
+1. **Next: Qwen4 original BF16.** Resume the [approved X2 component plan](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-original-safetensors)
+   at the same revision and 128 GiB policy. Five completed shards plus
+   retained partials occupy about 24.5 GB. Check initial disk admission:
+   charging the entire 113.65 GB again before checking trusted hits would
+   exceed quota. Preserve full charges for retained partials, new copies
+   and metadata. Do not delete managed data or change the policy.
+2. Inspect the authenticated indexed tensors, including exact integer
+   lookup controls, sharded PLE rows and expert planes. Bind the original
+   to the existing private CPU scheduler and transactional text session.
+   Keep grouped heads, original rounding and manifest vs index identity
+   distinct from converted GGUF.
+3. Continue routed MoE on device, lower-bit sources, BF16 delivery and
+   wider contexts across the matrix. No benchmarking yet.
 
 **Other live work.**
 Reuse verified data-only bundles in X2’s managed cache: `qwen3.8-27b-gguf-unsloth-hf-bundle-4af51b35`

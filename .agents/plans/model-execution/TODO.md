@@ -28,16 +28,16 @@ coverage. Keep exact source variants separate within each quantization.
 | Qwen3.5 2B | CPU | run/scope/–/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen3.5 2B | ROCm | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen3.8 27B | CPU | run/scope/–/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
-| Qwen3.8 27B | ROCm | run/scope/yes/gap | part/–/–/– | part/–/–/– | run/scope/yes/– | run/scope/yes/– |
+| Qwen3.8 27B | ROCm | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen4 35B-A3B | CPU | –/–/–/– | run/scope/–/gap | run/scope/–/gap | part/–/–/– | part/–/–/– |
 | Qwen4 35B-A3B | ROCm | –/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– |
 
-- 30/40 have real execution; 25/40 have some public delivery. The
-  remaining 10 need native execution, not just format support.
+- 32/40 have real execution; 27/40 have some public delivery. The
+  remaining eight Qwen4 cells need native execution, not just format support.
 - [27B GGUF](#execution-foundations): CPU `run` and CPU/ROCm `serve` on
   Unsloth UD-IQ1_M and UD-IQ2_XXS. Short text agreed with llama.cpp;
-  independent whole-model logits and state remain open. Linux CPU `serve`
-  also ran complete cached UD-Q4_K_M and Q8_0 snapshots at a 4 GiB host limit.
+  independent whole-model logits and state remain open. Linux CPU and ROCm
+  `serve` ran complete cached UD-Q4_K_M and Q8_0 snapshots at 4 GiB host.
 - [Indexed CPU BF16](#execution-foundations): private raw SDK and HTTP
   on 0.8B and 2B; streamed 5 + 1 SDK on 27B. No chat, ordinary
   `run`/`serve` or upstream speed claim.
@@ -71,11 +71,10 @@ coverage. Keep exact source variants separate within each quantization.
   beyond short 27B SDK completion to populated decode, cancellation,
   independent state/logit checks, wider contexts and public eligibility.
   Complete shared multi-request scheduling.
-- [ ] **27B ROCm Q4/Q8.** Bind verified GGUF matrices in resident preflight.
-  Upload complete row tiles and their scale/bias planes into the original
-  device leases. Charge host staging through buffer completion or quarantine.
-  Check against CPU ReferenceV1, then qualify cached GPU serving and longer
-  grouped prompts. No GPU fallback to materialized weights.
+- [x] **27B ROCm Q4/Q8.** Verified rows and matching scale/bias planes
+  into the original device leases. [ReferenceV1 checks](#execution-foundations)
+  and [short cached HTTP](../serving-and-speculation/TODO.md#serving-and-speculation)
+  passed. Longer grouped prompts and multi-request delivery remain open.
 - [ ] Finish native Qwen4 MoE: original SafeTensors roles, split GGUFs,
   lookup and sparse attention semantics, shared expert projections and
   device execution. Qualify independent sessions and public delivery.
@@ -90,6 +89,32 @@ coverage. Keep exact source variants separate within each quantization.
 
 ## Execution foundations
 
+- [x] **Windowed 27B GGUF, X2 gfx1151.** The [resident program](../../../crates/zerogravity-gpu/src/resident_program.rs)
+  binds declared matrices against the same authenticated source used by
+  CPU. Admit full device residency, not just the windows. [Transfer lifetime](../memory-and-streaming/TODO.md#memory-and-streaming)
+  includes the real post-write quarantine control.
+  - CPU ReferenceV1 Q4_0 now selects block versus lane reduction by the
+    complete matrix height, not a window's row count. Single and packed
+    cancellation-sensitive dots matched the unsplit controls (8 split
+    3+3+2; 9 split 8+1). GGML vector arithmetic unchanged. This is a
+    separate regression, not a claim that UD-Q4_K_M uses Q4_0.
+  - [Release comparison](../../../crates/zerogravity-gpu/src/resident_inference/portable_qualification.rs):
+    4 GiB host, 40 GiB provider, 48 GiB device; 512 positions. Both
+    snapshots refused a provider without room for roots before retry,
+    then prepared all 497 projections. UD-Q4_K_M completed 3 + 32 prompt
+    IDs (32 vs 17+15), decode, restore/replay, queue cancellation and stale
+    refusal. All 248,320 logits and 112 state domains matched CPU
+    ReferenceV1 bitwise. Host and device reservations released.
+  - Q8_0 passed the same 3 + 32 prompt checks. Two bounded runs ended
+    before decode/replay finished; neither is a full pass. With a full tile
+    and tail (`ZEROGRAVITY_TEST_GGUF_SHORT=tail`, 3 + 24, split 17+7),
+    the CPU reference fits one projection traversal for the 24 tokens.
+    Full logits and state, decode, restore/replay, cancellation, stale
+    refusal and reservation release passed in 141.01 s. KFD and VRAM
+    returned to baseline after process retirement.
+  - A1 strict HIP Clippy and focused route, layout and Q4_0 tests passed.
+    All 13 isolated `scripts/check.sh` phases passed. Resumed `gpu`, `cpu`,
+    `sdk`, `native-protocol` and `native-ui` after bounded interruptions.
 - [x] **27B Q8_0, Linux CPU on X2.** [Managed Unsloth source](../memory-and-streaming/TODO.md#memory-and-streaming),
   original Qwen config, 4 GiB host. [Release replay](../../../crates/zerogravity/tests/qwen_real_model.rs)
   passed in 136.37 s. Pressure refused before advancement; retry selected

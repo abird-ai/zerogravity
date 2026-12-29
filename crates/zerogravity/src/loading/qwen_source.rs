@@ -1,4 +1,4 @@
-//! Original source-bound Qwen cold backend policy and load construction.
+//! Qwen cold backend policy and original source load construction.
 use crate::cache::CacheOptions;
 use crate::models::{ModelLoadRequest, QwenServingProfile};
 use crate::{
@@ -362,7 +362,9 @@ fn hip_load(
 }
 
 #[cfg(feature = "hip")]
-fn observe_selected_hip(devices: &[devices::Observation]) -> Result<crate::gpu::HipDeviceMetadata> {
+fn observe_selected_hip(
+    devices: &[devices::Observation],
+) -> Result<(crate::gpu::HipDeviceMetadata, String)> {
     if !devices
         .iter()
         .any(|device| device.class == "gpu" && device.vendor == "amd")
@@ -371,6 +373,18 @@ fn observe_selected_hip(devices: &[devices::Observation]) -> Result<crate::gpu::
             "No AMD GPU in the selected device policy".into(),
         ));
     }
+    observe_hip(|pci| {
+        let id = format!("pci:{pci}");
+        devices
+            .iter()
+            .any(|device| device.class == "gpu" && device.vendor == "amd" && device.id == id)
+    })
+}
+
+#[cfg(feature = "hip")]
+fn observe_hip(
+    selected: impl FnOnce(&str) -> bool,
+) -> Result<(crate::gpu::HipDeviceMetadata, String)> {
     if !crate::gpu::hip_runtime_libraries_available() {
         return Err(Error::Unsupported(
             "ROCm/HIP runtime libraries unavailable; check the packaged runtime environment".into(),
@@ -378,20 +392,13 @@ fn observe_selected_hip(devices: &[devices::Observation]) -> Result<crate::gpu::
     }
     let observed = crate::gpu::observe_hip_device(Default::default())
         .ok_or_else(|| Error::Unsupported("HIP runtime cannot observe device 0; check driver/device access and runtime compatibility".into()))?;
-    let selected = observed
+    let pci = observed
         .physical
         .pci_address
         .and_then(|pci| crate::devices::normalize_pci(&pci.to_string()).ok())
-        .is_some_and(|pci| {
-            let id = format!("pci:{pci}");
-            devices
-                .iter()
-                .any(|device| device.class == "gpu" && device.vendor == "amd" && device.id == id)
-        });
-    if !selected {
-        return Err(Error::Unsupported("HIP device 0 is outside the selected device policy or its physical identity is unavailable".into()));
-    }
-    Ok(observed)
+        .filter(|pci| selected(pci))
+        .ok_or_else(|| Error::Unsupported("HIP device 0 is outside the selected device policy or its physical identity is unavailable".into()))?;
+    Ok((observed, pci))
 }
 
 #[cfg(feature = "hip")]
@@ -401,14 +408,27 @@ fn hip_budget(
     device_mib: Option<usize>,
 ) -> Result<crate::models::HipSourceBudget> {
     let allowed = crate::devices::allowed(request, inventory)?;
-    let observed = observe_selected_hip(&allowed)?;
-
+    let (observed, _) = observe_selected_hip(&allowed)?;
     // HIP's own allocator/runtime reports the allocatable pool, including UMA
     // on integrated GPUs. Do not infer capacity from DRM GTT addressability.
-    let ceiling = observed.total_memory;
-    let available = observed.free_memory.min(ceiling);
-    let margin = request.headroom.bytes(ceiling, true)?;
+    hip_fit(
+        &request.headroom,
+        observed.total_memory,
+        observed.free_memory,
+        device_mib,
+    )
+}
+
+#[cfg(feature = "hip")]
+fn hip_fit(
+    headroom: &Headroom,
+    ceiling: u64,
+    available: u64,
+    device_mib: Option<usize>,
+) -> Result<crate::models::HipSourceBudget> {
+    let margin = headroom.bytes(ceiling, true)?;
     let usable = available
+        .min(ceiling)
         .checked_sub(margin)
         .ok_or_else(|| Error::Limit("HIP availability is below configured headroom".into()))?;
     let requested = device_mib
@@ -426,4 +446,108 @@ fn hip_budget(_: &Request, _: &devices::Inventory, _: Option<usize>) -> Result<(
     Err(Error::Unsupported(
         "ROCm/HIP backend is not compiled".into(),
     ))
+}
+
+#[cfg(feature = "hip")]
+fn gguf_memory(observed: &crate::gpu::HipDeviceMetadata, pci: &str) -> Result<(u64, u64)> {
+    // Apply headroom to the same local/driver intersection as HIP preadmission.
+    let local = crate::placement::LocalVramObservation::observe(
+        &std::path::Path::new("/sys/bus/pci/devices").join(pci),
+    );
+    local.intersect_driver(
+        observed.total_memory,
+        observed.free_memory,
+        observed.integrated,
+    )
+}
+
+/// Cold selection only. Source preparation can outlive the initial observation.
+#[cfg(feature = "hip")]
+pub struct HipGgufAdmission {
+    pci: String,
+    headroom: Headroom,
+    required_mib: usize,
+}
+
+#[cfg(feature = "hip")]
+impl HipGgufAdmission {
+    pub(crate) fn revalidate(&self) -> Result<()> {
+        let (observed, pci) = observe_hip(|pci| pci == self.pci)?;
+        let (ceiling, available) = gguf_memory(&observed, &pci)?;
+        hip_fit(&self.headroom, ceiling, available, Some(self.required_mib))?;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "hip")]
+pub(super) fn hip_gguf_limits(
+    request: &Request,
+    inventory: &devices::Inventory,
+    device_mib: Option<usize>,
+) -> Result<(usize, usize, HipGgufAdmission)> {
+    devices::fresh(inventory)?;
+    let allowed = devices::allowed(request, inventory)?;
+    let (observed, pci) = observe_selected_hip(&allowed)?;
+    let (ceiling, available) = gguf_memory(&observed, &pci)?;
+    let (device_mib, provider_mib, required_mib) =
+        gguf_limits(&request.headroom, ceiling, available, device_mib)?;
+    let admission = HipGgufAdmission {
+        pci,
+        headroom: request.headroom.clone(),
+        required_mib,
+    };
+    Ok((device_mib, provider_mib, admission))
+}
+
+#[cfg(feature = "hip")]
+fn gguf_limits(
+    headroom: &Headroom,
+    ceiling: u64,
+    available: u64,
+    requested_mib: Option<usize>,
+) -> Result<(usize, usize, usize)> {
+    const MIB: usize = 1024 * 1024;
+    const MAX_MIB: usize = 65_536;
+    let budget = hip_fit(headroom, ceiling, available, requested_mib)?;
+    // The registered operator cap must not track changing free memory. Only
+    // Auto may narrow to the GGUF profile ceiling; keep HIP context room inside it.
+    let physical_mib = (budget.physical_admission_bytes() / MIB as u64).min(MAX_MIB as u64);
+    let device_mib = requested_mib.unwrap_or(physical_mib as usize);
+    if device_mib > MAX_MIB {
+        return Err(Error::Limit("ROCm GGUF device-mib exceeds 65536".into()));
+    }
+    let context_mib = budget.context_device_bytes().div_ceil(MIB);
+    let provider_mib =
+        (budget.model_device_bytes() / MIB).min(device_mib.saturating_sub(context_mib));
+    if provider_mib < 256 {
+        return Err(Error::Limit(
+            "ROCm GGUF requires at least 256 MiB after the HIP context allowance".into(),
+        ));
+    }
+    let required_mib = requested_mib.unwrap_or(provider_mib + context_mib);
+    Ok((device_mib, provider_mib, required_mib))
+}
+
+#[cfg(all(test, feature = "hip"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gguf_preserves_operator_cap_and_refuses_short_live_fit() {
+        let margin = Headroom::Bytes(2 << 30);
+        let ceiling = 48 << 30;
+        let available = 26 << 30;
+        assert_eq!(
+            gguf_limits(&margin, ceiling, available, None).unwrap(),
+            (49152, 20480, 24576)
+        );
+        assert_eq!(
+            gguf_limits(&margin, ceiling, available, Some(24576)).unwrap(),
+            (24576, 20480, 24576)
+        );
+        assert!(matches!(
+            gguf_limits(&margin, ceiling, available - 1, Some(24576)),
+            Err(Error::Resource(_))
+        ));
+    }
 }

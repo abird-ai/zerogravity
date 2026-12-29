@@ -54,7 +54,10 @@ pub(crate) fn preflight_cuda_toolkit(backend: GpuBackend) -> Result<(), ServiceE
     check_cuda_toolkit(&installed)
 }
 
-fn validate_profile(backend: GpuBackend, profile: &GpuProfile) -> Result<(), ServiceError> {
+pub(crate) fn validate_profile(
+    backend: GpuBackend,
+    profile: &GpuProfile,
+) -> Result<(), ServiceError> {
     let context_ok = profile.context == GPU_CAPACITY
         || (backend == GpuBackend::Hip && crate::gpu::hip_gguf_context(profile.context));
     if profile.workers != 1
@@ -85,6 +88,15 @@ pub(crate) fn load_gpu_router_declared(
     declared: local::SourceDeclarations<'_>,
     backend: GpuBackend,
     profile: GpuProfile,
+) -> Result<Router, ServiceError> {
+    load_gpu_router_checked(declared, backend, profile, || Ok(()))
+}
+
+pub(crate) fn load_gpu_router_checked(
+    declared: local::SourceDeclarations<'_>,
+    backend: GpuBackend,
+    profile: GpuProfile,
+    check_device: impl Fn() -> crate::Result<()>,
 ) -> Result<Router, ServiceError> {
     let GpuProfile {
         active,
@@ -141,12 +153,14 @@ pub(crate) fn load_gpu_router_declared(
     // process-global tokenizer bootstrap, the retained inventory and the
     // cold constructor are admitted ahead of the work they price.
     let host = ServingHost::new(host_mib)?;
+    // No whole-weight materialization on cached HIP: conversion and bounce stay charged.
+    let materialize_limit = (backend == GpuBackend::Hip).then_some(0);
     let models = declared.prepare(|alias, selected, target, group| {
         let local::GgufModel {
             weights: source,
             tokenizer,
             max_token_bytes,
-        } = local::load(alias, selected, &host, target, context, None)?;
+        } = local::load(alias, selected, &host, target, context, materialize_limit)?;
         let hidden_width =
             usize::try_from(source.model().geometry().hidden_size).map_err(|_| {
                 ServiceError::new(400, "source_hidden", "invalid Qwen source hidden width")
@@ -158,6 +172,8 @@ pub(crate) fn load_gpu_router_declared(
             .host_reserved_bytes()
             .map_err(ServiceError::inference)?;
 
+        #[cfg(all(feature = "hip", feature = "cache", target_os = "linux"))]
+        let windows = source.model().gguf_windows().cloned();
         let program = crate::models::ModelProgram::record(
             source,
             crate::models::ProgramRequest {
@@ -169,8 +185,14 @@ pub(crate) fn load_gpu_router_declared(
         )
         .map_err(ServiceError::inference)?;
         let device = backend.device().map_err(ServiceError::inference)?;
+        check_device().map_err(ServiceError::inference)?;
         let provider = crate::gpu::ResidentModelProvider::new(device, provider_cap, device_cap)
             .map_err(ServiceError::inference)?;
+        #[cfg(all(feature = "hip", feature = "cache", target_os = "linux"))]
+        let provider = match (backend, windows) {
+            (GpuBackend::Hip, Some(windows)) => provider.with_gguf_windows(windows),
+            _ => provider,
+        };
         let resident = block_on(crate::models::prepare_executable(program, &provider))
             .map_err(ServiceError::inference)?
             .into_prepared();

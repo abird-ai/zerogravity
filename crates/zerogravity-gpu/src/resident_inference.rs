@@ -883,6 +883,40 @@ impl ResidentModel {
             device_cap,
             LoadMode::Standard,
             None,
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            None,
+        )
+        .await
+    }
+
+    /// Stream the admitted model's original GGUF into the same resident graph.
+    /// Windows bound host staging only; all device planes remain resident.
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    pub async fn load_windowed_gguf(
+        device: Device,
+        model: Arc<dyn TensorSource>,
+        windows: &VerifiedTensorSource,
+        plan: impl Into<Arc<ForwardPlan>>,
+        provider_cap: usize,
+        device_cap: u64,
+    ) -> Result<Arc<Self>> {
+        if !matches!(device, Device::Hip(_)) || windows.gguf_architecture().is_none() {
+            return Err(Error::Unsupported(
+                "windowed GGUF requires HIP and a verified GGUF".into(),
+            ));
+        }
+        if windows.source_identity() != model.source_identity() {
+            return Err(Error::State("windowed GGUF model issuer differs".into()));
+        }
+        Self::load_attached(
+            device,
+            model,
+            plan,
+            provider_cap,
+            device_cap,
+            LoadMode::Standard,
+            None,
+            Some(windows),
         )
         .await
     }
@@ -903,6 +937,8 @@ impl ResidentModel {
             0,
             LoadMode::Standard,
             Some(physical),
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            None,
         )
         .await
     }
@@ -1171,6 +1207,9 @@ impl ResidentModel {
         device_cap: u64,
         mode: LoadMode,
         physical: Option<Arc<ResidentPhysical>>,
+        #[cfg(all(feature = "hip-source", target_os = "linux"))] windows: Option<
+            &VerifiedTensorSource,
+        >,
     ) -> Result<Arc<Self>> {
         validate_provider(&device)?;
         let native_batch = match mode {
@@ -1192,7 +1231,20 @@ impl ResidentModel {
                 "resident context for selected device".into(),
             ));
         }
-        let (capacity, vocab, preflight) = preflight_profile(model.as_ref(), &plan)?;
+        let borrowed = || preflight_profile(model.as_ref(), &plan);
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        let (capacity, vocab, preflight) = if let Some(source) = windows {
+            let (capacity, vocab) = validate_profile_plan(&plan)?;
+            (
+                capacity,
+                vocab,
+                ResidentProgram::preflight_windows(source, &plan)?,
+            )
+        } else {
+            borrowed()?
+        };
+        #[cfg(not(all(feature = "hip-source", target_os = "linux")))]
+        let (capacity, vocab, preflight) = borrowed()?;
         if preflight.source != model.source_identity() {
             return Err(Error::State("resident preflight source mismatch".into()));
         }
@@ -1286,6 +1338,8 @@ impl ResidentModel {
         let program = ResidentProgram::prepare_with_allocator(
             service.client(),
             model,
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            windows,
             plan,
             #[cfg(any(feature = "hip-source", feature = "qualification"))]
             tile,
@@ -1314,8 +1368,40 @@ impl ResidentModel {
                 Ok(handle)
             },
         )?;
-        for handle in program.owned_handles() {
-            lease_for(&leases, &handle)?;
+        let owned = program.owned_handles();
+        for handle in &owned {
+            lease_for(&leases, handle)?;
+        }
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        if let Some(source) = windows {
+            // Check static uploads and allocation failures before row copies
+            // can overwrite a buffer-local error.
+            service
+                .client()
+                .sync_buffers(&owned)
+                .await
+                .map_err(|e| Error::State(format!("GGUF allocation barrier: {e}")))?;
+            let lease = |handle: &Handle| lease_for(&leases, handle);
+            for (name, packed, scales, biases) in program.gguf_uploads()? {
+                if let Err(error) = initialization
+                    .upload_gguf_matrix(
+                        source,
+                        name,
+                        lease(packed)?,
+                        scales.map(lease).transpose()?,
+                        biases.map(lease).transpose()?,
+                    )
+                    .await
+                {
+                    if !initialization.gguf_transfer_pending() {
+                        // Retire known work and discard every private lease.
+                        // A failed drain or dropped future still fences.
+                        drop(initialization.complete_sync().await?);
+                        slot.finish()?;
+                    }
+                    return Err(error);
+                }
+            }
         }
         let mut greedy_handles = Vec::new();
         for bytes in greedy_sizes {

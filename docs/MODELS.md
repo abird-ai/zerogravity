@@ -53,7 +53,7 @@ five-token prompt and one SDK output token. This does not enable CPU
 | Qwen3.5 2B · [Q4_K_M and Q8_0](../.agents/plans/serving-and-speculation/TODO.md#serving-and-speculation) | ◑ | — | — | ◑ |
 | Qwen3.5 2B · [mixed Q4_0][mixed] | — | ◑ | — | ● |
 | Qwen3.8 27B · [UD-IQ1_M and UD-IQ2_XXS](../.agents/plans/serving-and-speculation/TODO.md#serving-and-speculation) | ◑ | — | — | ● |
-| Qwen3.8 27B · [cached UD-Q4_K_M and Q8_0](OPENAI.md#cached-27b-q4-and-q8-on-linux-cpu) | — | — | — | ◑ |
+| Qwen3.8 27B · [cached UD-Q4_K_M and Q8_0](OPENAI.md#cached-27b-q4-and-q8-on-linux-cpu-and-rocm) | ◑ | — | — | ◑ |
 
 - **CPU:** put the matching `config.json` and `tokenizer.json` beside the file.
   The [Unsloth files][files] (Q4_K_M: 533 MB, Q8_0: 812 MB) use the
@@ -90,10 +90,11 @@ five-token prompt and one SDK output token. This does not enable CPU
   with the [original 27B][q27] sidecars. UD-IQ1_M and UD-IQ2_XXS ran with
   CPU `run --raw` and CPU or gfx1151 [`serve`][serve] at 512-position
   capacity. Two short completions matched llama.cpp text. Local files
-  load fully into host RAM. Linux CPU `serve` also completed short
-  requests on cached UD-Q4_K_M and Q8_0 snapshots under a 4 GiB host limit,
-  reading verified rows on demand. Longer prompts and general accuracy are
-  unverified.
+  load fully into host RAM. Linux CPU and gfx1151 `serve` also completed
+  short requests on cached UD-Q4_K_M and Q8_0 snapshots under a 4 GiB host
+  limit. CPU reads verified rows on demand; ROCm uploads the full model
+  in windows with a 48 GiB device envelope. Longer prompts and general
+  accuracy are unverified.
 - **Qwen3.5 one-bit mixes:** Majipa Q1_0 and IQ1_M completed short requests on
   CPU and ROCm, but **none followed the one-word instruction**. Q1_0
   returned only newlines; 0.8B IQ1_M text differed between backends.

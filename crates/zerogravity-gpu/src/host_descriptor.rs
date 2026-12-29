@@ -9,7 +9,7 @@ use zerogravity_artifacts::codecs::{f16_to_f32, f32_to_f16_rne};
 use zerogravity_core::Error;
 use zerogravity_core::Result;
 use zerogravity_core::accelerator::MatVecRegion;
-use zerogravity_core::encoding::StoredTensorEncoding;
+use zerogravity_core::encoding::{QuantScheme, ScalarDType, StoredTensorEncoding};
 use zerogravity_core::placement::PreparedTensorLayout;
 
 pub struct StaticSource {
@@ -43,48 +43,68 @@ pub struct DeviceStep {
     pub biases: Arc<[f32]>,
 }
 
-impl StaticSource {
-    pub fn gpu_bytes_for(region: MatVecRegion<'_>) -> Result<usize> {
-        if region.rows == 0 || region.columns == 0 {
+/// Projection storage before any source bytes are staged. Only Q4_0 strips
+/// the in-block scale; F32 is addressed in words rather than bytes.
+pub(crate) struct StaticLayout {
+    source_bytes: usize,
+    pub gpu_bytes: usize,
+    pub gpu_elements: usize,
+}
+
+impl StaticLayout {
+    pub(crate) fn new(kind: StoredTensorEncoding, columns: usize, rows: usize) -> Result<Self> {
+        if rows == 0 || columns == 0 {
             return Err(Error::Malformed("source tensor dimensions zero".into()));
         }
-        match region.kind {
-            StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_0) => {
-                if !region.columns.is_multiple_of(32) || !region.rows.is_multiple_of(8) {
-                    return Err(Error::Unsupported(
-                        "Q4_0 source requires 8-row alignment".into(),
-                    ));
-                }
-                region
-                    .rows
-                    .checked_mul(region.columns / 2)
-                    .ok_or_else(|| Error::Limit("Q4_0 GPU buffer size overflow".into()))
-            }
-            StoredTensorEncoding::Quantized(_)
-            | StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::F32) => {
-                if matches!(region.kind, StoredTensorEncoding::Quantized(_)) {
-                    ProjectionFormat::new(region.kind)?;
-                }
-                let block = (region.kind.block().0 as usize).max(32);
-                if !region.columns.is_multiple_of(block) {
-                    return Err(Error::Unsupported(
-                        "GPU source vector alignment invalid".into(),
-                    ));
-                }
-                Ok(region.packed_weights.len())
-            }
-            _ => Err(Error::Unsupported(
-                "GPU source encoding not implemented".into(),
-            )),
+        let q4 = kind == StoredTensorEncoding::Quantized(QuantScheme::Q4_0);
+        let is_f32 = kind == StoredTensorEncoding::Scalar(ScalarDType::F32);
+        if !is_f32 {
+            ProjectionFormat::new(kind)?;
         }
+        if q4 && !rows.is_multiple_of(8) {
+            return Err(Error::Unsupported(
+                "Q4_0 source requires 8-row alignment".into(),
+            ));
+        }
+        if !columns.is_multiple_of((kind.block().0 as usize).max(32)) {
+            return Err(Error::Unsupported(
+                "GPU source vector alignment invalid".into(),
+            ));
+        }
+        let source_bytes = PreparedTensorLayout::packed_rows(kind, columns, rows)?.byte_len()?;
+        let gpu_bytes = if q4 {
+            rows.checked_mul(columns / 2)
+                .ok_or_else(|| Error::Limit("Q4_0 GPU buffer size overflow".into()))?
+        } else {
+            source_bytes
+        };
+        Ok(Self {
+            source_bytes,
+            gpu_bytes,
+            gpu_elements: if is_f32 { gpu_bytes / 4 } else { gpu_bytes },
+        })
+    }
+
+    fn for_region(region: MatVecRegion<'_>) -> Result<Self> {
+        let layout = Self::new(region.kind, region.columns, region.rows)?;
+        if layout.source_bytes != region.packed_weights.len() {
+            return Err(Error::Malformed("GPU source weight length mismatch".into()));
+        }
+        Ok(layout)
+    }
+}
+
+impl StaticSource {
+    pub fn gpu_bytes_for(region: MatVecRegion<'_>) -> Result<usize> {
+        Ok(StaticLayout::for_region(region)?.gpu_bytes)
     }
 
     pub fn from_region(region: MatVecRegion<'_>) -> Result<(Self, Vec<u8>)> {
-        let gpu_bytes = Self::gpu_bytes_for(region)?;
-        let layout = PreparedTensorLayout::packed_rows(region.kind, region.columns, region.rows)?;
-        if layout.byte_len()? != region.packed_weights.len() {
-            return Err(Error::Malformed("GPU source weight length mismatch".into()));
-        }
+        let StaticLayout {
+            gpu_bytes,
+            gpu_elements,
+            ..
+        } = StaticLayout::for_region(region)?;
         let block_width = (region.kind.block().0 as usize).max(32);
         let blocks = region.columns / block_width;
         let count = blocks
@@ -93,8 +113,8 @@ impl StaticSource {
         let mut scales = Vec::new();
         let mut biases = Vec::new();
         let mut gpu = Vec::with_capacity(gpu_bytes);
-        if region.kind == StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::F32)
-        {
+        let is_f32 = region.kind == StoredTensorEncoding::Scalar(ScalarDType::F32);
+        if is_f32 {
             for chunk in region.packed_weights.chunks_exact(4) {
                 if !f32::from_le_bytes(chunk.try_into().expect("validated F32 chunk")).is_finite() {
                     return Err(Error::Malformed("GPU source F32 weight nonfinite".into()));
@@ -120,36 +140,17 @@ impl StaticSource {
                     }
                     biases.push(bias);
                 }
-                if region.kind
-                    == StoredTensorEncoding::Quantized(
-                        zerogravity_core::encoding::QuantScheme::Q4_0,
-                    )
-                {
+                if region.kind == StoredTensorEncoding::Quantized(QuantScheme::Q4_0) {
                     gpu.extend_from_slice(&chunk[2..18]);
                 } else {
                     gpu.extend_from_slice(chunk);
                 }
             }
         }
-        if gpu.len() != gpu_bytes
-            || scales.len()
-                != if region.kind
-                    == StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::F32)
-                {
-                    0
-                } else {
-                    count
-                }
-        {
+        let expected_scales = if is_f32 { 0 } else { count };
+        if gpu.len() != gpu_bytes || scales.len() != expected_scales {
             return Err(Error::State("static GPU source incomplete".into()));
         }
-        let elements = if region.kind
-            == StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::F32)
-        {
-            gpu_bytes / 4
-        } else {
-            gpu_bytes
-        };
         Ok((
             Self {
                 kind: region.kind,
@@ -157,7 +158,7 @@ impl StaticSource {
                 cols: region.columns,
                 blocks,
                 gpu_bytes,
-                gpu_elements: elements,
+                gpu_elements,
                 weight_scales: scales.into(),
                 biases: biases.into(),
             },
@@ -421,10 +422,7 @@ mod tests {
 #[cfg(test)]
 mod layout_tests {
     use super::*;
-    use zerogravity_core::{
-        accelerator::SourceIdentity,
-        encoding::{QuantScheme, ScalarDType},
-    };
+    use zerogravity_core::accelerator::SourceIdentity;
 
     #[test]
     fn prepared_source_extent_matches_each_original_packing_without_a_device() {
@@ -573,6 +571,10 @@ mod layout_tests {
             assert_eq!(&*descriptor.weight_scales, vec![0.5; rows].as_slice());
             if kind == StoredTensorEncoding::Quantized(QuantScheme::Q4_0) {
                 assert_eq!(bytes, vec![0u8; 16 * rows]);
+                assert!(matches!(
+                    StaticLayout::new(kind, columns, rows - 1),
+                    Err(Error::Unsupported(_))
+                ));
             } else {
                 assert_eq!(bytes, packed);
             }

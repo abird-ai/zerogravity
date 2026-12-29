@@ -622,8 +622,6 @@ pub(crate) fn load_router(
         backend,
         _operational,
     )?;
-    #[cfg(not(all(feature = "model-qwen35", feature = "cuda")))]
-    let profile = profile;
     // The same source-owned preparation boundary as borrowed GGUF models.
     // Window access and the original family/cache lease stay with the provider.
     use crate::gpu::{ResidentTextPolicy, ResidentTextProvider};

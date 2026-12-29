@@ -1,6 +1,8 @@
 //! CLI consent and presentation adapter over the shared SDK cold planner.
 #[cfg(feature = "serve")]
 use std::sync::{Arc, atomic::AtomicBool};
+#[cfg(all(cache_host, any(feature = "tui", feature = "web")))]
+use zerogravity::loading::CachedRoute as Route;
 #[cfg(feature = "serve")]
 pub(crate) use zerogravity::loading::Plan;
 pub(crate) use zerogravity::loading::route;
@@ -72,46 +74,35 @@ pub(crate) fn prepare(
     )
 }
 
-/// Cold source route observation shared by the canonical planner and
-/// both control clients. Candidate is not authenticated or admitted.
+/// Cold planner observation, not authentication or admission.
 #[cfg(all(cache_host, any(feature = "tui", feature = "web")))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CachedRoute {
-    #[cfg(feature = "model-qwen35")]
-    OriginalQwen {
-        cuda: bool,
-        hip: bool,
-    },
-    Gguf,
-    Refused {
-        code: &'static str,
-        reason: &'static str,
-    },
-}
+pub(crate) struct CachedRoute(Route);
 #[cfg(all(cache_host, any(feature = "tui", feature = "web")))]
 impl CachedRoute {
-    #[cfg(any(feature = "tui", feature = "web"))]
     pub fn label(self) -> &'static str {
-        match self {
-            #[cfg(feature = "model-qwen35")]
-            Self::OriginalQwen { .. } => "Original Qwen · GPU candidate",
-            Self::Gguf => "GGUF · CPU candidate",
-            Self::Refused { .. } => "No canonical execution route",
-        }
+        zerogravity::client::adapter::CacheEntry::route_label(self.0)
     }
-    #[cfg(any(feature = "tui", feature = "web"))]
     pub fn permits(self, execution: &crate::control_host::execution::Execution) -> bool {
         use zerogravity::run_policy::Backend;
         let backend = execution.backend.as_ref();
         let device = execution.device.as_deref();
-        match self {
-            Self::Refused { .. } => backend.is_none() && device.is_none(),
-            Self::Gguf => {
-                matches!(backend, None | Some(Backend::Auto | Backend::Cpu))
-                    && matches!(device, None | Some("cpu:0"))
+        match self.0 {
+            Route::Refused { .. } => backend.is_none() && device.is_none(),
+            Route::Gguf => {
+                let cpu = cfg!(feature = "cpu") && matches!(device, None | Some("cpu:0"));
+                let rocm = cfg!(all(target_os = "linux", feature = "hip"))
+                    && device.is_none_or(|id| id.starts_with("pci:"));
+                match backend {
+                    // Inherit the profile's backend and any device pin not overridden here.
+                    None => cpu || rocm,
+                    Some(Backend::Auto | Backend::Cpu) => cpu,
+                    Some(Backend::Rocm) => rocm,
+                    _ => false,
+                }
             }
             #[cfg(feature = "model-qwen35")]
-            Self::OriginalQwen { cuda, hip } => {
+            Route::OriginalQwen { cuda, hip } => {
                 device != Some("cpu:0")
                     && match backend {
                         None | Some(Backend::Auto) => cuda || hip,
@@ -124,50 +115,50 @@ impl CachedRoute {
     }
     /// Expose unavailable backend-wide routes with a reason, not as
     /// actionable selections. Only compatible exact device pairs are shown.
-    #[cfg(any(feature = "tui", feature = "web"))]
     pub fn choices(
         self,
         choices: &[crate::control_host::execution::Choice],
     ) -> Vec<crate::control_host::execution::Choice> {
+        use zerogravity::run_policy::Backend;
         choices
             .iter()
             .filter_map(|choice| {
                 let mut choice = choice.clone();
+                let backend = choice.execution.backend.as_ref();
                 if self.permits(&choice.execution) {
+                    if self.0 == Route::Gguf
+                        && backend == Some(&Backend::Rocm)
+                        && choice.execution.device.is_none()
+                    {
+                        choice.label = "ROCm · device 0".into();
+                    }
                     return Some(choice);
                 }
                 if self.refusal().is_some() || choice.execution.device.is_some() {
                     return None;
                 }
-                choice.refusal =
-                    choice
-                        .refusal
-                        .or(Some(match (self, choice.execution.backend.as_ref()) {
-                            #[cfg(feature = "model-qwen35")]
-                            (
-                                Self::OriginalQwen { .. },
-                                Some(zerogravity::run_policy::Backend::Cpu),
-                            ) => "GGUF required",
-                            (Self::Gguf, _) => "GGUF execution currently uses CPU",
-                            _ => "Not supported for this source",
-                        }));
+                choice.refusal = choice.refusal.or(Some(match (self.0, backend) {
+                    #[cfg(feature = "model-qwen35")]
+                    (Route::OriginalQwen { .. }, Some(Backend::Cpu)) => "GGUF required",
+                    (Route::Gguf, Some(Backend::Auto)) => "Select ROCm explicitly",
+                    _ => "Not supported for this source",
+                }));
                 Some(choice)
             })
             .collect()
     }
 
-    #[cfg(any(feature = "tui", feature = "web"))]
     pub fn refusal(self) -> Option<&'static str> {
-        match self {
-            Self::Refused { reason, .. } => Some(reason),
+        match self.0 {
+            Route::Refused { reason, .. } => Some(reason),
             _ => None,
         }
     }
 
     #[cfg(feature = "web")]
     pub fn refusal_code(self) -> Option<&'static str> {
-        match self {
-            Self::Refused { code, .. } => Some(code),
+        match self.0 {
+            Route::Refused { code, .. } => Some(code),
             _ => None,
         }
     }
@@ -175,16 +166,7 @@ impl CachedRoute {
 
 #[cfg(all(cache_host, any(feature = "tui", feature = "web")))]
 pub(crate) fn cached_route(digest: &str, layout: zerogravity::cache::SourceLayout) -> CachedRoute {
-    match zerogravity::loading::cached_route(digest, layout) {
-        #[cfg(feature = "model-qwen35")]
-        zerogravity::loading::CachedRoute::OriginalQwen { cuda, hip } => {
-            CachedRoute::OriginalQwen { cuda, hip }
-        }
-        zerogravity::loading::CachedRoute::Gguf => CachedRoute::Gguf,
-        zerogravity::loading::CachedRoute::Refused { code, reason } => {
-            CachedRoute::Refused { code, reason }
-        }
-    }
+    CachedRoute(zerogravity::loading::cached_route(digest, layout))
 }
 
 #[cfg(all(
@@ -195,7 +177,7 @@ pub(crate) fn cached_route(digest: &str, layout: zerogravity::cache::SourceLayou
 ))]
 mod tests {
     use super::*;
-    use crate::control_host::execution::Execution;
+    use crate::control_host::execution::{self, Execution};
     use zerogravity::{cache::SourceLayout, run_policy::Backend};
 
     #[test]
@@ -203,16 +185,18 @@ mod tests {
         let missing = cached_route("unrelated", SourceLayout::default());
         assert!(missing.refusal().unwrap().contains("no weight payloads"));
         assert!(missing.permits(&Execution::default()));
-        let gguf = CachedRoute::Gguf;
-        let hip_only = CachedRoute::OriginalQwen {
+        let gguf = CachedRoute(Route::Gguf);
+        let cpu = cfg!(feature = "cpu");
+        let hip = cfg!(all(target_os = "linux", feature = "hip"));
+        let hip_only = CachedRoute(Route::OriginalQwen {
             cuda: false,
             hip: true,
-        };
+        });
         for (backend, gguf_ok, hip_ok) in [
-            (Backend::Auto, true, true),
-            (Backend::Cpu, true, false),
+            (Backend::Auto, cpu, true),
+            (Backend::Cpu, cpu, false),
             (Backend::Cuda, false, false),
-            (Backend::Rocm, false, true),
+            (Backend::Rocm, hip, true),
             (Backend::Vulkan, false, false),
         ] {
             let choice = Execution {
@@ -223,31 +207,46 @@ mod tests {
             assert_eq!(hip_only.permits(&choice), hip_ok);
             assert!(!missing.permits(&choice));
         }
-        assert!(!gguf.permits(&Execution {
-            backend: Some(Backend::Auto),
-            device: Some("pci:0000:01:00.0".into())
-        }));
-        assert!(!hip_only.permits(&Execution::on_device("cpu:0".into())));
-        let choices = crate::control_host::execution::choices(&[]);
+        let mut pinned = Execution::on_device("pci:0000:01:00.0".into());
+        assert_eq!(gguf.permits(&pinned), hip);
+        pinned.backend = Some(Backend::Auto);
+        assert!(!gguf.permits(&pinned));
+        pinned.backend = Some(Backend::Rocm);
+        assert_eq!(gguf.permits(&pinned), hip);
+        pinned.device = Some("cpu:0".into());
+        assert!(!gguf.permits(&pinned));
+        pinned.backend = None;
+        assert_eq!(gguf.permits(&pinned), cpu);
+        assert!(!hip_only.permits(&pinned));
+        let profile = "Profile · ROCm · pinned devices";
+        let choices = execution::for_profile(execution::choices(&[]), profile);
         let projected = hip_only.choices(&choices);
-        let cpu = projected
+        let cpu_choice = projected
             .iter()
             .find(|c| c.execution.backend == Some(Backend::Cpu))
             .unwrap();
-        assert!(cpu.refusal.is_some());
+        assert!(cpu_choice.refusal.is_some());
         assert!(
             missing
                 .choices(&choices)
                 .iter()
                 .all(|c| c.execution == Execution::default())
         );
-        if cfg!(feature = "cpu") {
-            assert!(
-                gguf.choices(&choices)
-                    .iter()
-                    .any(|c| c.execution.backend == Some(Backend::Cpu) && c.refusal.is_none())
-            );
-        }
+        let projected = gguf.choices(&choices);
+        assert_eq!(projected[0].label, profile);
+        let refusal = |backend| {
+            projected
+                .iter()
+                .find(|c| c.execution.backend == backend && c.execution.device.is_none())
+                .unwrap()
+                .refusal
+        };
+        assert_eq!(refusal(None).is_none(), cpu || hip);
+        assert_eq!(refusal(Some(Backend::Auto)).is_none(), cpu);
+        assert_eq!(
+            refusal(Some(Backend::Cpu)),
+            (!cpu).then_some("Not compiled")
+        );
         let original = SourceLayout {
             weights: 2,
             safetensors: 2,

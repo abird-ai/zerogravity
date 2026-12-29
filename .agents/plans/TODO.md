@@ -1,7 +1,7 @@
 # Plan queue
 
 Owner: @pvl — serialized integration.
-Updated: 29 December 2026.
+Updated: 30 December 2026.
 
 [Current handoff](../docs/CURRENT_HANDOFF.md) ·
 [Full implementation plan](FULL_IMPLEMENTATION_PLAN.md#delivery-order) ·
@@ -14,11 +14,11 @@ across the [40 combinations](model-execution/TODO.md#qwen-execution-matrix).
 served both Qwen3.5 sizes in Q8, Q4, Q2 and Q1. One-bit answers were poor.
 On gfx1151, 0.8B Q1_0 reached 8K and Q8_0 generated 513 tokens separately.
 27B GGUF UD-IQ1_M and UD-IQ2_XXS passed short CPU `run` and CPU/ROCm
-`serve` checks. Linux CPU `serve` also ran cached 27B UD-Q4_K_M and Q8_0
-via [verified windows](memory-and-streaming/TODO.md#memory-and-streaming)
+`serve` checks. Linux CPU and ROCm `serve` also ran cached 27B UD-Q4_K_M
+and Q8_0 via [verified windows](memory-and-streaming/TODO.md#memory-and-streaming)
 at 4 GiB host. Indexed BF16 CPU delivery remains private, including a short
-streamed 27B SDK completion. Continue 27B Q4/Q8 on ROCm, native MoE,
-wider contexts and remaining serving gaps.
+streamed 27B SDK completion. **32/40 executing, 27/40 with some public
+delivery.** Continue native Qwen4 MoE, wider contexts and serving gaps.
 Batch correctness and lifecycle checks. No per-route performance campaigns
 during this implementation pass.
 
