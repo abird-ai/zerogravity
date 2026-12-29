@@ -359,7 +359,9 @@ identities and historical evidence while migrating actual consumers.
   Bindings, readers, helpers and individual layers are usually internal steps,
   not separate acceptance phases or coordination cycles. Isolate a component
   when a concrete failure needs diagnosis, then return to the larger unit.
-- Work in one agent. Do not delegate or launch background agents.
+- Parallelize independent lightweight work with subagents where useful.
+  One coordinator serializes Rust builds, downloads, model runs and other
+  CPU-, memory- or GPU-intensive work across hosts. Keep edits disjoint.
   Batch related fixes around a product outcome. If one part is blocked,
   advance other ready work without widening permissions.
 - Return concise final reports. Keep intermediate tool streams and diagnostics

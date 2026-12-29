@@ -1456,11 +1456,13 @@ Preserve raw Base semantics, ordered W8A8 and the original host ledger.
 Use the root dev shell, `scripts/native-gpu.py --require-private-network`
 and the 165 s process cap. Give the workspace gate exclusive use of
 debug outputs. Sign verified changes locally. No unapproved weights or
-hardware, route changes, pushes, deploys, privilege changes or subagents.
+hardware, route changes, pushes, deploys or privilege changes.
 
 Continue autonomously across signed checkpoints: implementation first,
-then matched CPU/ROCm campaigns, then the remaining roadmap. Keep one
-supervised agent. A checkpoint is not completion. No further push grant.
+then matched CPU/ROCm campaigns, then the remaining roadmap. Parallelize
+independent light work with subagents under [AGENTS.md](../../AGENTS.md).
+One supervisor serializes all heavy jobs across hosts. A checkpoint is
+not completion. No further push grant.
 
 This handoff is a compact continuation, not a new grant of authority.
 Original pre-rewrite history already had documented missing records;
