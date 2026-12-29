@@ -199,11 +199,12 @@ expert rank order. [Retiring ranked rows early][dispatch-q8] lets Qwen4
 try the whole logical batch under the same scratch lease, splitting before
 projection if the live rows do not fit.
 
-**[ROCm GGUF prefill][matrix].** Q8_0 and Q4_K_M
-project up to 16 consecutive prompt tokens together on gfx1151.
-Four tokens share each decoded weight fragment. Decode uses a
-single vector. Attention reads private KV directly; each Gated
-DeltaNet layer updates and reads its state in one launch per position.
+**[ROCm GGUF prefill][matrix].** All 24 unscaled GGML projections
+support [packed tiles][gpuq] of 16, eight, four or two consecutive
+positions on gfx1151. Up to four tokens share each weight fragment.
+An odd tail and decode use a single vector. Attention reads private KV
+directly; each Gated DeltaNet layer updates and reads its state in one
+launch per position.
 
 **—** No path · **○** Implemented · **◔** Selected · **◑** Verified ·
 **◕** Measured gain · **●** Repeated gains across shapes or workloads
@@ -227,7 +228,9 @@ format and shape. Verification checks a reference in that scope.
 
 Linux results: mainly Radeon 8060S (gfx1151), RTX 3060 Laptop, RADV and
 Ryzen 7 5800H. [Vulkan serving][vk] has a 1-in/1-out smoke test,
-not full-model parity. [Ordinary GPU GGUF][serve] uses a 512-token context.
+not full-model parity. [Ordinary GPU GGUF][serve] supports 512–4,096
+positions in steps of 256 on Linux gfx1151. Other GPU GGUF routes stay
+at 512.
 
 ## Cross-backend reuse
 
@@ -345,7 +348,7 @@ is a file mix, not a dot type.
 |---|:---:|:---:|:---:|:---:|
 | Q8_0 × Q8_0 | ◕ | ◔ | ◔ | ◑ |
 | Q4_0 × Q8_0 · signed nibbles | ◑ | ◔ | ◔ | ◑ |
-| Q4_1 × Q8_1 · offset | ◔ | ◔ | ◔ | ◑ |
+| Q4_1 × Q8_1 · offset | ◑ | ◔ | ◔ | ◑ |
 | [Q5_0 × Q8_0 · Q5_1 × Q8_1][q5] | ◑ | — | — | ◑ |
 | Q1_0, Q2_0 × Q8_0 · grouped dots | ◑ | — | — | ◑ |
 | Q2_K, Q3_K × Q8_K · minima / high plane | ◑ | — | — | ◑ |

@@ -30,37 +30,25 @@ pub(crate) enum BlockScale {
     E8M0,
 }
 
-/// Available lowerings, not device permission. A mandatory packed dot has
-/// no staged fallback; an optional one never expands the staged device set.
+/// Every admitted projection has a packed HIP dot. Other lowerings keep
+/// their own hardware and independent row restrictions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DotPath {
     Portable,
-    PortableOrPacked,
     Wave32,
-    Wave32OrPacked,
+    Wave32Rows,
     PackedOnly,
 }
 
 impl DotPath {
     pub fn resident_only(self) -> bool {
-        matches!(self, Self::Wave32 | Self::Wave32OrPacked | Self::PackedOnly)
+        matches!(self, Self::Wave32 | Self::Wave32Rows | Self::PackedOnly)
     }
 
     /// Independent word-per-code rows, not permission to run a model.
     /// The affine K implementation still requires wave32 in production.
     pub fn has_word_rows(self) -> bool {
-        matches!(
-            self,
-            Self::Portable | Self::PortableOrPacked | Self::Wave32OrPacked
-        )
-    }
-
-    #[cfg(any(test, all(feature = "hip-source", target_os = "linux")))]
-    pub fn has_packed(self) -> bool {
-        matches!(
-            self,
-            Self::PortableOrPacked | Self::Wave32OrPacked | Self::PackedOnly
-        )
+        matches!(self, Self::Portable | Self::Wave32Rows)
     }
 }
 
@@ -81,14 +69,13 @@ impl ProjectionFormat {
             ));
         };
         let (scale, with_bias, dot) = match scheme {
-            Q4_0 => (Half(0), false, Portable),
+            Q4_0 | Q8_0 => (Half(0), false, Portable),
             Q4_1 => (Half(0), true, Portable),
-            Q8_0 => (Half(0), false, PortableOrPacked),
-            Q6K => (Half(208), false, PortableOrPacked),
+            Q6K => (Half(208), false, Portable),
             Q1_0 | Q2_0 | Iq4Nl | Iq4Xs => (Half(0), false, Wave32),
             Q2K => (Half(80), true, Wave32),
             Q3K => (Half(108), false, Wave32),
-            Q4K | Q5K => (Half(0), true, Wave32OrPacked),
+            Q4K | Q5K => (Half(0), true, Wave32Rows),
             Q5_0 | Iq1S | Iq2Xxs | Iq2Xs | Iq2S | Iq3Xxs | Iq3S => (Half(0), false, PackedOnly),
             Q5_1 => (Half(0), true, PackedOnly),
             Tq1_0 => (Half(52), false, PackedOnly),

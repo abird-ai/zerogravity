@@ -10,10 +10,11 @@ Updated: 29 December 2026.
 **Stage 3a/3b — implementation before benchmarking.** Complete the
 [Qwen CPU and ROCm target](FULL_IMPLEMENTATION_PLAN.md#qwen-cpu-and-rocm-performance-target)
 across the [40 combinations](model-execution/TODO.md#qwen-execution-matrix).
-Prioritize shared packed GPU prefill/decode and qualified GGUF contexts
-beyond 512, original CPU and larger BF16 prefill, native MoE and remaining
-source, codec and serving gaps. Batch correctness and lifecycle checks.
-No per-route performance campaigns during this implementation pass.
+Shared gfx1151 packed projections cover 24 formats; ordinary 0.8B Q8_0
+and Q4_K_M reached 4K. Continue original CPU and larger BF16 delivery,
+native MoE, longer contexts and remaining source, codec and serving gaps.
+Batch correctness and lifecycle checks. No per-route performance campaigns
+during this implementation pass.
 
 **Private exact inference.** [Indexed 2B CPU replay](model-execution/TODO.md#execution-foundations)
 matched eight independent greedy decisions; compact verification and

@@ -15,6 +15,14 @@ fn hip_packed_input_rows() -> Result<()> {
     assert!(!cfg!(debug_assertions), "release only");
     futures_lite::future::block_on(async {
         for scheme in [
+            QuantScheme::Q1_0,
+            QuantScheme::Q2_0,
+            QuantScheme::Q4_0,
+            QuantScheme::Q4_1,
+            QuantScheme::Q2K,
+            QuantScheme::Q3K,
+            QuantScheme::Iq4Nl,
+            QuantScheme::Iq4Xs,
             QuantScheme::Q5_0,
             QuantScheme::Q5_1,
             QuantScheme::Q8_0,
@@ -40,7 +48,9 @@ fn hip_packed_input_rows() -> Result<()> {
                 6 << 30,
             )?;
             let key = service.physical_key();
-            compare(&service, StoredTensorEncoding::Quantized(scheme)).await?;
+            for inputs in [16, 1] {
+                compare(&service, StoredTensorEncoding::Quantized(scheme), inputs).await?;
+            }
             assert_eq!(service.resident_bytes()?, 0);
             assert_eq!(service.pending_events()?, 0);
             drop(service);
@@ -55,11 +65,16 @@ fn hip_packed_input_rows() -> Result<()> {
 async fn compare(
     service: &std::sync::Arc<ResidentService>,
     kind: StoredTensorEncoding,
+    inputs: usize,
 ) -> Result<()> {
     // Odd block stride, independent inputs, partial final wave.
     let (width, stride) = kind.block();
-    let l = ActivationLayout::new(kind, 3 * width as usize, 19)?;
-    let inputs = 16;
+    let rows = if kind == StoredTensorEncoding::Quantized(QuantScheme::Q4_0) {
+        24
+    } else {
+        19
+    };
+    let l = ActivationLayout::new(kind, 3 * width as usize, rows)?;
     let mut w = (0..l.weight_count * stride as usize)
         .map(|i| (i * 197 + i / 7) as u8)
         .collect::<Vec<_>>();

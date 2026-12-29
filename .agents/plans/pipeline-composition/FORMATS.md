@@ -33,17 +33,17 @@ CubeCL body. This inventory does not revoke or expand earlier bounded evidence.
 
 | Exact format | Metadata/scalar codec | CPU source projection | CUDA | HIP | Vulkan | Complete model support |
 |---|---|---|---|---|---|---|
-| Q1_0, Q2_0 | 128 / 18, 64 / 18 | Portable and AVX2 × Q8_0; four vs two activation groups | None | gfx1151 resident GEMV | None | [Separate Q1_0 and Q2_0 diagnostics](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#q1_0-and-q2_0) |
-| Q2_K, Q3_K | 256 / 84, 110 | Portable and AVX2 × Q8_K; minima vs signed subscales | None | gfx1151 resident GEMV | None | [Mixed Q2_K diagnostic](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#mixed-q2_k-and-q3_k) |
+| Q1_0, Q2_0 | 128 / 18, 64 / 18 | Portable and AVX2 × Q8_0; four vs two activation groups | None | gfx1151 packed GEMV and matrix tiles | None | [Separate Q1_0 and Q2_0 diagnostics](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#q1_0-and-q2_0) |
+| Q2_K, Q3_K | 256 / 84, 110 | Portable and AVX2 × Q8_K; minima vs signed subscales | None | gfx1151 packed GEMV and matrix tiles | None | [Mixed Q2_K diagnostic](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#mixed-q2_k-and-q3_k) |
 | IQ1_S, IQ1_M | 256 / 50, 56 | Portable and AVX2 × Q8_K; block vs lane shifts | None | gfx1151 packed GEMV and matrix tiles | None | [Mixed diagnostic](../model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md) |
 | IQ2_XXS, IQ2_XS, IQ2_S | 256 / 66, 74, 82 | Portable and AVX2 × Q8_K | None | gfx1151 packed GEMV and matrix tiles | None | [Mixed diagnostic](../model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md) |
 | IQ3_XXS, IQ3_S | 256 / 98, 110 | Portable and AVX2 × Q8_K | None | gfx1151 packed GEMV and matrix tiles | None | [Mixed diagnostic](../model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md) |
-| IQ4_NL, IQ4_XS | 32 / 18, 256 / 136 | Portable and AVX2 × Q8_0, Q8_K respectively | None | gfx1151 resident GEMV | None | [Separate IQ4_NL and IQ4_XS diagnostics](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#iq4_nl-and-iq4_xs) |
+| IQ4_NL, IQ4_XS | 32 / 18, 256 / 136 | Portable and AVX2 × Q8_0, Q8_K respectively | None | gfx1151 packed GEMV and matrix tiles | None | [Separate IQ4_NL and IQ4_XS diagnostics](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md#iq4_nl-and-iq4_xs) |
 | TQ1_0, TQ2_0 | 256 / 54, 66 | Portable and AVX2 × Q8_K | None | gfx1151 packed GEMV and matrix tiles | None | [Requantized diagnostics](../model-execution/evidence/ROCM_GGUF_TERNARY_2026-12-14.md); not published checkpoints |
 | MXFP4 | 32 / 17 | Portable and AVX2 × Q8_0; E8M0 × E2M1 | None | gfx1151 packed GEMV and matrix tiles | None | [Mixed diagnostic](../model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md) |
 | Q5_0, Q5_1 | 32 / 22, 24 | Portable and AVX2 × Q8_0, Q8_1 respectively | None | gfx1151 packed GEMV and matrix tiles | None | [Mixed diagnostic](../model-execution/evidence/ROCM_GGUF_Q5_2026-12-14.md) |
-| Q4_0 | Existing: 32 elements / 18 bytes | Portable and AVX2; distinct 8-row order | Shared body; qualify selected path | gfx1151 fused activation | Shared body; qualify selected path | [Qwen3.5 0.8B GGUF serve](../model-execution/evidence/ROCM_RESIDENT_GGUF_2026-12-14.md) |
-| Q4_1 | Existing: 32 / 20 | Portable and AVX2; explicit offset | Shared body; qualify selected path | Shared body; qualify selected path | Shared body; qualify selected path | Adapter/source/profile specific |
+| Q4_0 | Existing: 32 elements / 18 bytes | Portable and AVX2; distinct 8-row order | Shared body; qualify selected path | gfx1151 packed GEMV and matrix tiles | Shared body; qualify selected path | [Qwen3.5 0.8B GGUF serve](../model-execution/evidence/ROCM_RESIDENT_GGUF_2026-12-14.md) |
+| Q4_1 | Existing: 32 / 20 | Portable and AVX2; explicit offset | Shared body; qualify selected path | gfx1151 packed GEMV and matrix tiles | Shared body; qualify selected path | Adapter/source/profile specific |
 | Q4_K | 256 / 144 | Portable and AVX2 × Q8_K, four minimum lanes | Shared diagnostic only | gfx1151 packed GEMV and matrix tiles | Shared diagnostic only | [Qwen3.5 0.8B Q4_K_M serve](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md) |
 | Q5_K | 256 / 176 | Portable and AVX2 × Q8_K, single minimum correction | Shared diagnostic only | gfx1151 packed GEMV and matrix tiles | Shared diagnostic only | [Qwen3.5 0.8B Q4_K_M serve](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md) |
 | Q6_K | Existing: 256 / 210 | Portable and AVX2 × Q8_K | Shared body; qualify selected path | gfx1151 embedding, packed GEMV and matrix tiles | Shared body; qualify selected path | [Qwen3.5 0.8B Q4_K_M serve](../model-execution/evidence/ROCM_AFFINE_K_2026-12-14.md) |
@@ -64,9 +64,11 @@ use the same signed Q8_K records and adjacent subgroup-sum corrections.
 use signed Q8_K and Q8_0 respectively. Only adjacent projections
 with the same input and activation contract share preparation.
 [Matrix prefill](../model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md)
-uses 16 or eight positions from one history, four columns per decoded
-weight fragment. Decode uses one. Same ReferenceV1 and checkpoint contract;
-not GGML MMQ's Q8_1 activation or independent request batching.
+uses 16/8/4/2 positions from one history. All 24 unscaled projections
+share the [packed binding](../../../crates/zerogravity-gpu/src/hip/packed_rows.rs).
+Four columns share a weight fragment; pairs and decode use one per group.
+Same ReferenceV1 and checkpoint contract; not GGML MMQ's Q8_1 activation
+or independent request batching.
 
 [CPU evidence and boundaries](../model-execution/evidence/CPU_PACKED_QWEN_AND_FP8_2026-12-13.md):
 AVX2 additionally requires F16C and FMA. These are original GGUF

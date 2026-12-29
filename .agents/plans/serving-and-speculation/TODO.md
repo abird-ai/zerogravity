@@ -7,10 +7,22 @@ all unfinished requirements and actual qualification limits.
 
 **Stage 3 — implementation first.** Follow the [Qwen matrix](../model-execution/TODO.md#qwen-execution-matrix).
 
-- [ ] Qualify ordinary GPU GGUF beyond 512 total tokens, not just the
-  diagnostic allocator. Exercise real prompt plus generation, state and
-  quality, cancellation/retry, pressure, backpressure and physical release.
-  Keep unsupported routes closed. Reuse the existing worker and arbiter.
+- [x] **Ordinary GGUF through 4K on Linux gfx1151.** X2 release
+  `qwen35-hip,serve` without qualification features; original 0.8B
+  Unsloth Q4_K_M and Q8_0, original sidecars, no prefix cache, 4 GiB
+  provider and 6 GiB device/host each. Both returned the same correct
+  capital continuation at 30 + 8 and 4,088 + 8 with exact usage. A
+  small sanity check, not general quality or an upstream comparison.
+  The worker counts prompt + output − 1 consumed positions: 4,088 + 9
+  succeeded on Q8_0 (initial probe incorrectly expected refusal);
+  both refused +10 with `context_overflow`. No limit change to output.
+  Q8_0: active one and queued one, overflow 429, disconnect after first
+  streamed text counted one cancellation. The waiting 577 + 8 request
+  matched isolated retry in text and usage. Both servers joined workers,
+  no KFD clients and VRAM back to baseline. [State, rollback and physical
+  checks](../model-execution/TODO.md#execution-foundations) separate.
+- [ ] Extend mixed-source and concurrent delivery; distinguish pending
+  queue pressure from output-credit backpressure at long context.
 - [ ] Close public delivery and scheduling gaps across CPU/ROCm and dense
   and routed sources. Include mixed lengths, uneven widths and saturation.
   Batch representative checks; defer performance runs until implementation

@@ -16,7 +16,7 @@ Serialize builds, transfers and model runs. Continue across signed checkpoints.
 Each cell tracks **implementation / correctness / public serving / performance**.
 `run` = real execution (may be private), `part` = components or derived
 controls only; `scope` = bounded real-source checks, `diag` = diagnostic
-only; `yes` = specific public file/backend, `512` = GPU total-token cap;
+only; `yes` = specific public file/backend, `4K` = gfx1151 through 4,096 positions;
 `gap` = prior comparison with losses or incomplete coverage. `–` means
 missing or not established, never exempt. No cell has full competitive
 coverage. Keep exact source variants separate within each quantization.
@@ -24,9 +24,9 @@ coverage. Keep exact source variants separate within each quantization.
 | Model | Backend | Original BF16 | GGUF Q8 | GGUF Q4 | GGUF Q2 | GGUF Q1 |
 |---|---|---|---|---|---|---|
 | Qwen3.5 0.8B | CPU | part/diag/–/– | run/scope/yes/gap | run/scope/yes/gap | part/diag/–/– | part/diag/–/– |
-| Qwen3.5 0.8B | ROCm | run/scope/yes/gap | run/scope/512/gap | run/scope/512/gap | part/diag/–/– | part/diag/–/– |
+| Qwen3.5 0.8B | ROCm | run/scope/yes/gap | run/scope/4K/gap | run/scope/4K/gap | part/diag/–/– | part/diag/–/– |
 | Qwen3.5 2B | CPU | run/scope/–/– | run/scope/–/– | run/scope/yes/– | part/–/–/– | part/–/–/– |
-| Qwen3.5 2B | ROCm | run/scope/yes/gap | part/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– |
+| Qwen3.5 2B | ROCm | run/scope/yes/gap | run/scope/–/– | part/–/–/– | part/–/–/– | part/–/–/– |
 | Qwen3.8 27B | CPU | part/diag/–/– | part/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– |
 | Qwen3.8 27B | ROCm | run/scope/yes/gap | part/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– |
 | Qwen4 35B-A3B | CPU | –/–/–/– | run/scope/–/gap | run/scope/–/gap | part/–/–/– | part/–/–/– |
@@ -36,20 +36,22 @@ coverage. Keep exact source variants separate within each quantization.
   2B Q8_0 and mixed Q4_0. Public Q4 does not imply all Q4 mixes. The
   [Qwen4](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md) split UD-Q8_K_XL and
   UD-Q4_K_XL checks are private; timings vs Haswell are not matched serving.
-- [ROCm](evidence/ROCM_GGUF_MATRIX_2026-12-14.md): 0.8B Q8_0/Q4_K_M and
-  selected mixed Q4_0 only. [Requantized low-bit checks](evidence/ROCM_AFFINE_K_2026-12-14.md#mixed-q2_k-and-q3_k)
+- [ROCm](#execution-foundations): 0.8B Q8_0/Q4_K_M at 4K, selected
+  mixed Q4_0 at 512 only. The 2B Q8_0 check is direct, not serving.
+  [Requantized low-bit checks](evidence/ROCM_AFFINE_K_2026-12-14.md#mixed-q2_k-and-q3_k)
   and individual dots cannot qualify genuine Q2/Q1 files or their quality.
   `part` for untested GGUFs credits shared codec work only, not model loading.
 
 ### Implementation order
 
-- [~] Extend shared packed GPU projections, gathers and input reuse across
-  causal tiles, tails and decode. Qualify ordinary GPU GGUF beyond 512
-  with real prompt + output, actual state extents, numerical/quality and
-  pressure, cancellation and release checks. Reconcile [profile validation](../../../crates/zerogravity/src/builtins/text/gpu/load.rs)
-  with [physical capacity](../../../crates/zerogravity-gpu/src/resident_program.rs):
-  768–4,096 in multiples of 256 is diagnostic only. Preserve value padding
-  and the softmax reciprocal domain. Never just raise a limit.
+- [x] [Packed prefill, tails and decode](#execution-foundations) and
+  [ordinary GGUF through 4K](../serving-and-speculation/TODO.md#serving-and-speculation)
+  on gfx1151 for 0.8B Q4_K_M and Q8_0. [Profile](../../../crates/zerogravity/src/builtins/text/gpu/load.rs)
+  and [physical capacity](../../../crates/zerogravity-gpu/src/resident_program.rs)
+  share the padding and reciprocal bound. No change to CUDA or Vulkan.
+- [ ] Extend real mixed-source gathers and projections, residency, longer
+  contexts and delivery across the matrix. Beyond 4K, extend the exact
+  softmax reciprocal and KV domains before widening admission.
 - [ ] Complete original BF16 CPU execution and serving, wider exact prefill
   and common multi-request state/scheduling. Bind authenticated original
   and mixed Q8/Q4/Q2/Q1 checkpoints, including large windowed sources.
@@ -66,6 +68,24 @@ coverage. Keep exact source variants separate within each quantization.
   peers and unmeasured workloads remain open.
 
 ## Execution foundations
+
+- [x] **Packed HIP projections and real GGUF state, X2 gfx1151.**
+  [24 unscaled formats](../cpu-gpu-optimization/TODO.md#cross-backend-optimization-reuse),
+  16/8/4/2 positions on the same admitted arena, scalar odd tail and
+  decode. No request padding or change to ReferenceV1. The existing
+  [physical test](../../../crates/zerogravity-gpu/src/resident_inference/portable_qualification.rs)
+  now fills the wide KV planes instead of only allocating them.
+  Unsloth 0.8B Q4_K_M and Q8_0: 4,095 inputs, final-slot decode,
+  4,097th token refused without publication. All 248,320 logits and
+  42 state domains exact vs CPU ReferenceV1 at 4,096 and after restore
+  and replay. Unsloth 2B Q8_0: same parity at 260 in a 512-slot session,
+  not public delivery. All three: tiled vs split readout, queued
+  cancellation, stale refusal and zero final reservation. Healthy
+  pressure and unknown completion controls passed; unknown retained
+  24 handles and a fenced 64 MiB until process exit. KFD cleared and
+  VRAM returned to 274,448,384 B. No new performance measurement.
+  All 13 isolated `scripts/check.sh` phases passed, resuming at `cpu`,
+  `cpu-product` and `native-ui` under the 165 s process cap.
 
 - [x] **Wider original BF16 prefill, X2.** Admit 256-row native HIP V2
   plans for the same geometries as 128. Reuse the existing singleton
@@ -733,10 +753,9 @@ coverage. Keep exact source variants separate within each quantization.
   domains. The ordinary CLI at 18,432 slots emitted 101 tokens under
   the 128-output cap and shut down cleanly. No GPU check.
 - [ ] **Broader GGUF coverage.** Extend source, quality and context
-  coverage. Keep AR1 and bulk schedules distinct. Keep ordinary
-  **GPU** GGUF at 512 tokens including output pending upper-bound prompts,
-  more sources and independent quality checks. HIP diagnostic buffers up to
-  4,096 are not prompt coverage. Qualify ROCm and CUDA separately.
+  coverage. Keep AR1 and bulk schedules distinct. Preserve the
+  [bounded 4K ROCm scope](#execution-foundations); qualify more sources,
+  independent quality, longer contexts and CUDA separately.
 - [x] [Qwen4 Q8 sparse CPU prefill and retry](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-sparse-prefill-and-retry).
   On X2, 2,083 journal IDs and eight decisions matched Haswell through
   frontier 2,090. Prepared-tail cancellation, feedback retry and release
@@ -773,10 +792,10 @@ coverage. Keep exact source variants separate within each quantization.
   Defer Flash-Next; derive its own roles and geometry rather than aliasing
   Qwen4. See [device and model follow-ups](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).
 
-Reuse accepted operators, controls and real inputs. Compare qualified
-paths to vLLM as soon as the same source, arithmetic and workload run;
-do not wait for other models or continuous batching. L5 vLLM 0.33.0 has
-no matching Qwen GGUF route and the CPU lacks AMX-FP8 for W8A8.
+Reuse accepted operators, controls and real inputs. Defer comparisons
+until the [implementation pass](#implementation-order) is complete.
+L5 vLLM 0.33.0 has no matching Qwen GGUF route and the CPU lacks
+AMX-FP8 for W8A8.
 Use GGML for GGUF math; do not infer parity across formats.
 
 ## Quantized execution — 13 Dec

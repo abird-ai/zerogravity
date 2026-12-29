@@ -414,6 +414,10 @@ vLLM registers `Qwen4ExpForConditionalGeneration`, not the source's
 
 ## Resident GGUF on X2
 
+The measurements below predate [ordinary 4K delivery](../plans/serving-and-speculation/TODO.md#serving-and-speculation)
+and the [24-format packed path](../plans/cpu-gpu-optimization/TODO.md#cross-backend-optimization-reuse).
+Those are correctness results, not new performance comparisons.
+
 [Static HIP source hashes](../plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md):
 uncached C1, original Qwen3.5 0.8B Q4_K_M / Q8_0, diagnostic capacity
 2304. Standard 2,042+128 elapsed 8.949–9.088 / 14.831–14.886 s, down
@@ -477,7 +481,7 @@ capacity. Standard elapsed 60.639 → 37.928 s Q4_K_M, 68.700 → 38.694 s
 Q8_0. First text 32.568 / 34.303 s. Same-file llama.cpp HIP took
 0.914 / 1.059 s total; both delivered 128 tokens but the continuations
 differed. One Standard pair per file. Everyday elapsed fell 38.7–42.4%
-and 23.8–36.7% across both run orders. At the ordinary 512-token limit,
+and 23.8–36.7% across both run orders. At the then-ordinary 512-token limit,
 warmed Short elapsed fell 13.8% / 7.3%; Q8_0 cold warmup rose 3.9 s.
 All 1,052 generated IDs matched the control, including warmups.
 
@@ -502,7 +506,7 @@ Earlier figures below predate this selection.
 uncached C1 after the GDN fix: Short median 10.674 s Q8_0, 9.893 s
 mixed Q4_0. Diagnostic 2304-capacity Everyday/Standard 53.936/108.157 s
 Q8_0 and 51.918/103.499 s mixed. All 1,369 generated IDs including
-warmups matched CPU. Ordinary GPU GGUF stays at 512.
+warmups matched CPU. Ordinary GPU GGUF was then limited to 512.
 Before the fix, staged → fused activation preparation reduced elapsed
 7.8–10.8% on four Everyday/Standard pairs; no corrected staged retiming.
 Same-file llama.cpp HIP is much faster; independent continuations differ.

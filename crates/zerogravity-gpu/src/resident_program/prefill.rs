@@ -4,7 +4,7 @@
 use super::row_schedule::{RowSchedule, Span, chunks};
 use super::*;
 
-/// Minimum packed group. Admit twice as many positions when they fit.
+/// Fallback arena width. Smaller groups reuse the same allocation.
 pub(crate) const ROWS: usize = 8;
 #[cfg(all(feature = "hip-source", target_os = "linux"))]
 pub(crate) const TILE_ROWS: usize = 2 * ROWS;
@@ -85,7 +85,7 @@ impl Layout {
     pub(super) fn widths(&self) -> Widths {
         Widths {
             maximum: self.schedule.rows,
-            minimum: if self.words.is_some() { 2 } else { ROWS },
+            minimum: 2,
         }
     }
 

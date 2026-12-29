@@ -147,8 +147,17 @@ priority change or automatic port from a positive result on another device.
 - [ ] **CPU:** measure pack reuse with the other projection work, including
   Q8_0 at long context. Keep window scratch and per-expert reductions
   distinct; do not copy the direct striped allocation into a single-pack lease.
-- [ ] **ROCm/HIP:** extend packed prefill beyond the 16 native formats;
-  test panel reuse on direct causal KV and terminal-only crops. Check
+- [x] **ROCm packed projections:** all 24 unscaled GGML formats use the
+  [shared HIP kernel](../../../crates/zerogravity-gpu/src/hip/packed_rows.hip).
+  Q1_0/Q2_0 retain four/two Q8 groups per weight block. Q4_0 reduces
+  integers before its FMA; Q4_1 uses Q8_1. Q2_K applies paired minima
+  before products; Q3_K and IQ4_XS use signed scales. IQ4_NL reuses
+  the paired lookup reduction. No expanded weights or new state owner.
+  X2 gfx1151: 7,837/7,837 output words exact against CPU ReferenceV1
+  across 16 inputs and decode, three weight blocks, partial last waves;
+  status, alias refusal, pending events and reservation release passed.
+  Projection qualification is not a new checkpoint or quality claim.
+- [ ] **ROCm/HIP:** test panel reuse on direct causal KV and terminal-only crops. Check
   actual gfx1151 wave32 scratch, ordered recurrence and per-row status.
 - [ ] **CUDA:** run the word prompt comparison against serial CUDA and
   CPU ReferenceV1. Verify actual allocations, all state domains, exact

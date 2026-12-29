@@ -5,6 +5,12 @@ Updated: 29 December 2026 (Singapore). **Stage 3a/3b — finish the
 before benchmarking.** Implement across CPU and ROCm first. Stages 1
 and 2 are accepted in scope.
 
+**[Ordinary ROCm GGUF through 4K](../plans/serving-and-speculation/TODO.md#serving-and-speculation).**
+X2 gfx1151: original 0.8B Q8_0/Q4_K_M served 4,088 + 8 and matched
+CPU ReferenceV1 state and logits in separate 4,096-position tests.
+All 24 unscaled packed dots passed prefill and decode. Original 2B Q8_0
+has a short direct check only. No new benchmark or broader quality claim.
+
 **Private FP8 CPU delivery is complete in the requested L5 scope.**
 [Fresh 8K GDN](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#fresh-8k-gdn-comparison)
 and [genuine 2B NVFP4](#scaled-gguf) passed direct CPU comparisons.
@@ -557,7 +563,7 @@ Everyday and Standard. Fused activation preparation, not a new matmul.
 Single-rounding GDN (`becbd065`) fixed Q8_0 Standard output 64:
 CPU/HIP logits and state matched at 129 sampled positions. All 1,369
 generated IDs and 22 output hashes matched ReferenceV1 in free generation.
-Ordinary context stays 512. Larger capacities remain diagnostic:
+In that run ordinary context was 512. Larger capacities were diagnostic:
 2304 served; 4096 tested with short inputs, not a full prompt.
 See the [example](../../docs/OPENAI.md#start-a-local-server).
 
@@ -582,7 +588,7 @@ tails, four-column packed products and one-column decode. On the
 [122-token trace](../plans/model-execution/evidence/ROCM_GGUF_MATRIX_2026-12-14.md#real-prompt-trace)
 projections took 70.06 ms and RMS 38.50 ms summed. Standard still
 spends 81–86% of elapsed time before first text. The first Short after warmup regressed
-against eight-row tiles. Ordinary GGUF admission remains 512.
+against eight-row tiles. This predates ordinary 4K admission.
 
 [TQ1_0 and TQ2_0 × Q8_K](../plans/model-execution/evidence/ROCM_GGUF_TERNARY_2026-12-14.md):
 same packed tiles and vector decode. Two different encodings of the same
@@ -596,8 +602,8 @@ before reusing a sibling's prepared blocks.
 
 [IQ1/2/3 grids and MXFP4](../plans/model-execution/evidence/ROCM_GGUF_GRIDS_2026-12-14.md)
 complete the 24 GGML weight projection implementations without external
-scales on Linux gfx1151. Sixteen use native packed tiles and decode;
-the other eight are single-row. Only Q8_0 and Q6_K have GGUF embedding
+scales on Linux gfx1151. [All 24 now have packed tiles and decode](../plans/cpu-gpu-optimization/TODO.md#cross-backend-optimization-reuse).
+Only Q8_0 and Q6_K have GGUF embedding
 paths here. No general checkpoint or quality claim.
 
 [HIP kernel IDs](../plans/model-execution/evidence/ROCM_HIP_LAUNCH_HASHES_2026-12-14.md)
@@ -1229,8 +1235,8 @@ SDK text, counts and stops matched Haswell at 1K/2K/8K/16K; the default
 Zen 4 control diverged at all three shorter lengths. On A1 the
 [published GGUF F8_E4M3 export](../plans/model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md#published-gguf-f8_e4m3)
 matched Haswell for 312 matrices, three embedding rows and every filter
-channel. No scaled product or device qualification. Keep ordinary GPU
-GGUF capped at 512 tokens including output.
+channel. No scaled product or device qualification. Wider unscaled
+ROCm GGUF admission does not qualify external scales.
 
 ### Other open work
 
@@ -1372,11 +1378,13 @@ Work on `pvl-a1` main only. Follow [Start here](#1-start-here) and the
 [live execution checklist](../plans/model-execution/TODO.md#execution-foundations).
 
 **Goal: finish Stage 3.** The [matrix](../plans/model-execution/TODO.md#qwen-execution-matrix)
-is the live checklist. Start with packed GPU prefill/decode and genuine
-ordinary GGUF context qualification beyond 512. Continue shared BF16,
-low-bit and routed MoE execution across all four models. Keep semantics
-in model crates and common work in the lowest shared owner. No model-name
-selectors, duplicate kernels, per-cell fixtures or evidence infrastructure.
+is the live checklist. Continue original BF16 CPU execution and delivery,
+real mixed low-bit sources, wider GGUF contexts and native routed MoE.
+Reuse the packed HIP tiles and full-state 4K controls. For longer GGUF
+contexts extend ordered softmax and KV together, not only profile limits.
+Keep semantics in model crates and common work in the lowest shared owner.
+No model-name selectors, duplicate kernels, per-cell fixtures or evidence
+infrastructure.
 Batch related changes and validate actual behavior, state and lifetimes.
 Do not start new benchmarks or tune individual paths until all matrix
 implementation gaps are closed. Existing measurements remain evidence

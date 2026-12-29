@@ -252,16 +252,10 @@ impl ResidentProgram {
                     (cached.weight_scales.clone(), cached.biases.clone()),
                 );
             }
-            let row = (t
-                .layout
-                .ok_or_else(|| failure("layout"))?
-                .row_status_count()
-                != 0)
-                .then_some(&cached.row_status);
-            if row.is_some() != flags.row.is_some() {
-                return Err(failure("row status presence differs"));
+            if flags.row.is_none() {
+                return Err(failure("missing projection row status"));
             }
-            for status in std::iter::once(&cached.block_status).chain(row) {
+            for status in [&cached.block_status, &cached.row_status] {
                 let range = BufferRange::new(status)?;
                 if statuses.iter().any(|prior| prior.overlaps(&range)) {
                     return Err(failure("per-operation statuses overlap"));

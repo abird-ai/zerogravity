@@ -39,13 +39,22 @@ impl Dot {
         let StoredTensorEncoding::Quantized(scheme) = kind else {
             return None;
         };
-        let format = crate::quantization::ProjectionFormat::new(kind).ok()?;
-        (format.dot.has_packed() && super::gfx1151_wave32(client, THREADS)).then_some(Self(scheme))
+        crate::quantization::ProjectionFormat::new(kind).ok()?;
+        super::gfx1151_wave32(client, THREADS).then_some(Self(scheme))
+    }
+
+    // StaticSource stores Q4_0 codes separately from the original half scale.
+    fn stride(self) -> usize {
+        match self.0 {
+            QuantScheme::Q4_0 => 16,
+            _ => StoredTensorEncoding::Quantized(self.0).block().1 as usize,
+        }
     }
 
     fn table(self) -> &'static [i8] {
         use zerogravity_artifacts::codecs::{iq, low_bit};
         match self.0 {
+            QuantScheme::Iq4Nl | QuantScheme::Iq4Xs => &low_bit::IQ4_LEVELS,
             QuantScheme::MxFp4 => &low_bit::FP4_LEVELS,
             _ => iq::codebook(self.0).unwrap_or_default(),
         }
@@ -88,6 +97,9 @@ impl PackedRows {
                 .filter(|&n| n != 0 && n <= u32::MAX as usize)
                 .ok_or_else(|| Error::Limit("native packed projection extent".into()))
         };
+        if dot.0 == QuantScheme::Q4_0 && !layout.rows.is_multiple_of(8) {
+            return Err(Error::Unsupported("unaligned Q4_0 reduction".into()));
+        }
         let results = extent(inputs, layout.rows)?;
         let blocks = extent(inputs, layout.blocks)?;
         let prefix = |handle: &Handle, words: usize| -> Result<Handle> {
@@ -107,11 +119,7 @@ impl PackedRows {
         let columns = if inputs.is_multiple_of(4) { 4 } else { 1 };
         let grid = [layout.rows.div_ceil(THREADS as usize / 8), inputs / columns];
         let buffers = [
-            (
-                packed,
-                extent(layout.weight_count, layout.kind.block().1 as usize)?,
-                2,
-            ),
+            (packed, extent(layout.weight_count, dot.stride())?, 2),
             (scales, extent(layout.weight_count, 4)?, 4),
             (
                 minima,
@@ -185,7 +193,7 @@ impl KernelMetadata for Kernel {
             .cube_dim(Dim3::new_1d(THREADS))
             .info((
                 kind.name(),
-                kind.block().1,
+                self.dot.stride(),
                 self.columns,
                 self.table_hash,
                 const { source_hash(SOURCE) },
@@ -212,7 +220,7 @@ impl CubeKernel for Kernel {
         use std::fmt::Write;
         let kind = StoredTensorEncoding::Quantized(self.dot.0);
         let name = kind.name();
-        let stride = kind.block().1;
+        let stride = self.dot.stride();
         let entry = format!("zg_{}_rows", name.to_ascii_lowercase());
         // Instantiate only this dot and its codec table, not every variant
         // for each compilation. No expanded weights or auxiliary binding.

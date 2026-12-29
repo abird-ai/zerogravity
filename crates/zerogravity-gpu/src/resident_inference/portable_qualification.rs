@@ -981,10 +981,36 @@ fn hip_gguf_state(capacity: usize) -> Result<()> {
         assert!(session.commit(stale).is_err());
         assert_eq!(session.binding(), restored);
 
+        drop(saved);
+
+        // Exercise real state extents, not just the wide allocation. Keep
+        // the last slot for a decoded token and exact restore/replay.
+        #[cfg(feature = "hip-source")]
+        if capacity > 512 {
+            use crate::resident_program::prefill::MAX_FLIGHT_ROWS;
+            assert!(model.prompt.is_some());
+            let start = session.binding().frontier() as usize;
+            let body = (start..capacity - 1)
+                .map(|i| (71 * i % 30000 + 19) as u32)
+                .collect::<Vec<_>>();
+            for chunk in body.chunks(128) {
+                cpu.prefill_chunk_without_logits(chunk)?;
+                for flight in chunk.chunks(MAX_FLIGHT_ROWS) {
+                    session.prefill_without_logits(flight, false).await?;
+                }
+            }
+            assert_eq!(session.binding().frontier(), capacity as u64 - 1);
+        }
+        let saved = session.snapshot();
         let expected = cpu.forward(17)?;
         let domains = cpu.snapshot().domain_values();
         for pass in ["decode", "replay"] {
             let read = session.forward(&[17], false).await?;
+            if session.binding().frontier() == capacity as u64 {
+                let full = session.binding();
+                assert!(session.forward(&[23], false).await.is_err());
+                assert_eq!(session.binding(), full);
+            }
             exact_words(&expected, &read.logits, pass)?;
             let actual = session.snapshot().read_domains().await?;
             assert_eq!(actual.len(), domains.len());
@@ -999,7 +1025,7 @@ fn hip_gguf_state(capacity: usize) -> Result<()> {
         assert_eq!(budget.reserved, 0);
         assert!(!budget.fenced);
         eprintln!(
-            "HIP_GGUF_STATE_PASS logits={} domains={} stale_refused=true replay=true physical_reserved=0",
+            "HIP_GGUF_STATE_PASS capacity={capacity} logits={} domains={} stale_refused=true replay=true physical_reserved=0",
             expected.len(),
             domains.len()
         );

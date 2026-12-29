@@ -249,14 +249,9 @@ impl ResidentProgram {
         let (block_status, row_status) = if let Some([block, row]) = prompt_flags {
             (block, row)
         } else {
-            // Direct dots have no row status; retain the unused no-bias dummy.
             (
                 flags.block.as_ref().expect("quant block status"),
-                if layout.composite_count == 0 {
-                    &t.biases
-                } else {
-                    flags.row.as_ref().expect("quant row status")
-                },
+                flags.row.as_ref().expect("quant row status"),
             )
         };
         let dynamic = DeviceActivation::from_bound(
@@ -341,12 +336,7 @@ mod tests {
         );
         // A packed Q8_0 cannot borrow the word-per-code Q4_0 buffer.
         // Packed K formats share signed input codes, not weight minima.
-        let packed = |kind| {
-            crate::quantization::ProjectionFormat::new(kind)
-                .unwrap()
-                .dot
-                .has_packed()
-        };
+        let packed = |kind| kind != Quantized(Q4_0);
         assert_eq!(
             reuse(&nodes, packed),
             [false, false, true, false, false, false, false, false, true]

@@ -61,12 +61,15 @@ does not enable the public route. Only text input and output are supported.
   parity or GPU context coverage. A separate [Unsloth 2B Q8_0 CPU diagnostic][cpu-2b-q8]
   matched all 157 greedy decisions on Standard. [At 8K and 16K][cpu-2b-q8-long]
   it matched all 325 decisions and 80,704,000 logits. No public route was qualified.
-- **GPU:** use [`serve` with a 512-token context][serve], including output.
-  [ROCm on gfx1151][packed] processes Q4_K_M and Q8_0 prompts in groups
-  of 16 or eight tokens when memory permits. Smaller tails and decode
-  run one token at a time.
-  Wider GPU contexts are diagnostic only. Even after [prefill
-  improvements][hashes], 2K requests were substantially slower than
+- **GPU:** [`serve`][serve] accepts 512–4,096 context positions in steps
+  of 256 on Linux gfx1151, subject to memory admission. Reserve room for
+  output (up to 512). Other GPU GGUF routes stay at 512 positions.
+  [Q4_K_M and Q8_0](../.agents/plans/model-execution/TODO.md#execution-foundations)
+  each delivered 4,088 + 8 tokens. A separate direct test matched CPU
+  ReferenceV1 logits and state at position 4,096. Mixed Q4_0 was checked
+  at 512 only. [Packed prefill][packed] uses 16/8/4/2 positions when
+  admitted, with single-vector decode and odd tails.
+  Earlier [2K requests][hashes] were substantially slower than
   [llama.cpp HIP][packed] on the same files; continuations differed.
   The [Vulkan test][vulkan] on RADV covered one input and one output token.
 - **File mix matters.** Q4_K_M also uses Q5_K, Q6_K and Q8_0. The

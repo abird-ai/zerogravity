@@ -21,14 +21,19 @@ For Qwen3.5 0.8B Q8_0 on Linux ROCm, keep the matching original
 ```sh
 zerogravity serve --model local=./Qwen3.5-0.8B-Q8_0.gguf \
   --backend rocm --source-profile gguf --workers 1 --active-per-worker 1 \
-  --max-context 512 --max-output 128 --provider-mib 4096 --device-mib 6144 \
+  --max-context 4096 --max-output 128 --provider-mib 4096 --device-mib 6144 \
   --host-mib 6144 --no-prefix-cache
 ```
 
-This resident GPU GGUF route requires a 512-token context, including
-room for output. On Linux gfx1151 the same command also works with
-`Qwen3.5-0.8B-Q4_K_M.gguf` (Q4_K/Q5_K projections, Q6_K embedding
-and tied head) and the mixed Q4_0 file with a Q8_0 embedding and head.
+Linux gfx1151 accepts 512–4,096 context positions in steps of 256,
+subject to memory admission. Allow room for output (up to 512 tokens).
+The last selected token is returned without another forward, so the
+worker checks `prompt_tokens + max_tokens - 1 <= max_context`.
+Other GPU GGUF routes still require 512 positions. The same ROCm
+command works with `Qwen3.5-0.8B-Q4_K_M.gguf` (Q4_K/Q5_K projections,
+Q6_K embedding and tied head). The mixed Q4_0 file with a Q8_0
+embedding and head was checked at 512, not at full 4,096-position
+capacity.
 This does not enable general GPU `run`.
 
 The same runtime can be embedded through the Rust SDK's

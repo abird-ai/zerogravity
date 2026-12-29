@@ -659,14 +659,12 @@ mod tests {
         assert_ne!(row(Q4_0, 256), row(Q4_1, 256));
         assert_eq!(row(Q4K, 256), row(Q6K, 256));
         assert_ne!(row(Q4K, 256), row(Q4K, 512));
-        assert!(!path(Q4_0).has_packed());
-        assert!(path(Q1_0).resident_only() && !path(Q1_0).has_packed());
-        assert!(path(Q6K).has_packed() && !path(Q6K).resident_only());
-        assert!(path(Q4K).has_packed() && path(Q4K).resident_only());
+        assert!(!path(Q4_0).resident_only() && !path(Q6K).resident_only());
+        assert!(path(Q1_0).resident_only() && path(Q4K).resident_only());
         assert!(path(Q4K).has_word_rows() && path(Q6K).has_word_rows());
         assert!(!path(Q3K).has_word_rows() && !path(Q5_0).has_word_rows());
         assert_eq!(path(Q5_0), DotPath::PackedOnly);
-        assert!(path(Q5_0).has_packed() && path(Q5_0).resident_only());
+        assert!(path(Q5_0).resident_only());
         assert!(ProjectionFormat::new(Quantized(NvFp4)).is_err());
     }
 

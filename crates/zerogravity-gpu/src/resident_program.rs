@@ -39,20 +39,20 @@ use zerogravity_model_qwen35::LoadedQwenModel;
 
 const SCRATCH_SLOTS: usize = 12;
 
-/// Wider HIP GGUF is diagnostic pending full-context qualification. Require whole
-/// value-padding tiles and stay in the exact softmax reciprocal domain.
-pub fn hip_gguf_qualification_context(capacity: usize) -> bool {
+/// Whole value-padding tiles within the ordered softmax reciprocal domain.
+/// The portable HIP diagnostic remains available without native sources.
+pub fn hip_gguf_context(capacity: usize) -> bool {
     cfg!(all(
-        feature = "qualification",
+        target_os = "linux",
         feature = "hip",
-        target_os = "linux"
-    )) && (768..=4096).contains(&capacity)
+        any(feature = "hip-source", feature = "qualification")
+    )) && (512..=4096).contains(&capacity)
         && capacity.is_multiple_of(256)
 }
 
 pub(crate) fn supported_prefix_capacity(capacity: usize, hip: bool) -> bool {
     matches!(capacity, 256 | 512)
-        || (hip && hip_gguf_qualification_context(capacity))
+        || (hip && hip_gguf_context(capacity))
         || (cfg!(all(feature = "qualification", feature = "cuda"))
             && matches!(capacity, 768 | 1024))
 }
@@ -1249,7 +1249,9 @@ impl ResidentProgram {
                         source_bytes = checked_sum([source_bytes, factors])?;
                     }
                     let sizes = l.binding_bytes(1)?;
-                    status_bytes = checked_sum([status_bytes, sizes[5], sizes[6]])?;
+                    // A packed consumer certifies each output row even for
+                    // direct dots without a composite scale buffer.
+                    status_bytes = checked_sum([status_bytes, sizes[5], bytes(l.rows, 4)?])?;
                     sizes[..5].to_vec()
                 }
                 PlanOperation::Rms { groups, .. } => vec![input(0)? * 4, groups * 8],
@@ -1450,6 +1452,11 @@ impl ResidentProgram {
 
     pub(crate) fn ensure_source_capability(client: &Client, plan: &ForwardPlan) -> Result<()> {
         let wave32 = crate::backend::gfx1151_wave32(client);
+        if plan.prefix_capacity() > 512 && !wave32 && !crate::backend::is_cuda_service(client) {
+            return Err(Error::Unsupported(
+                "wide resident context requires gfx1151 wave32".into(),
+            ));
+        }
         for node in plan.nodes() {
             let PlanOperation::Project { tensor } = &node.operation else {
                 continue;
@@ -1634,11 +1641,9 @@ impl ResidentProgram {
                                 block: Some(
                                     allocation.empty(ResidentBufferRole::Status, l.blocks * 4)?,
                                 ),
-                                row: if l.composite_count == 0 {
-                                    None
-                                } else {
-                                    Some(allocation.empty(ResidentBufferRole::Status, l.rows * 4)?)
-                                },
+                                row: Some(
+                                    allocation.empty(ResidentBufferRole::Status, l.rows * 4)?,
+                                ),
                             }
                         } else {
                             NodeStatus {
@@ -1865,14 +1870,13 @@ impl ResidentProgram {
                     if let Some(l) = body.tensors[&tensor.name].layout {
                         // One block certificate per distinct pack, one row
                         // certificate per consumer. Never visit unwritten flags.
-                        if body.projections[i]
-                            .as_ref()
-                            .expect("projection")
-                            .prepares_input()
-                        {
+                        let projection = body.projections[i].as_deref().expect("projection");
+                        if projection.prepares_input() {
                             visit(flags.block.as_ref().expect("quant block status"), l.blocks)?;
                         }
-                        if l.composite_count != 0 {
+                        if l.composite_count != 0
+                            || !matches!(projection, PreparedProjection::Portable(_))
+                        {
                             visit(flags.row.as_ref().expect("quant row status"), l.rows)?;
                         }
                     }
@@ -4060,7 +4064,7 @@ mod tests {
                 supported_prefix_capacity(capacity, true),
                 diagnostic
                     || cfg!(all(
-                        feature = "qualification",
+                        any(feature = "hip-source", feature = "qualification"),
                         feature = "hip",
                         target_os = "linux"
                     ))
@@ -4310,10 +4314,7 @@ mod tests {
                         .filter(|step| !step.reuse)
                         .count();
                     let mixed_packs = projection::steps(plan.nodes(), |kind| {
-                        crate::quantization::ProjectionFormat::new(kind)
-                            .unwrap()
-                            .dot
-                            .has_packed()
+                        kind != StoredTensorEncoding::Quantized(QuantScheme::Q4_0)
                     })
                     .filter_map(|step| step.unwrap())
                     .filter(|step| !step.reuse)

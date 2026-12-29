@@ -56,8 +56,7 @@ pub(crate) fn preflight_cuda_toolkit(backend: GpuBackend) -> Result<(), ServiceE
 
 fn validate_profile(backend: GpuBackend, profile: &GpuProfile) -> Result<(), ServiceError> {
     let context_ok = profile.context == GPU_CAPACITY
-        || (backend == GpuBackend::Hip
-            && crate::gpu::hip_gguf_qualification_context(profile.context));
+        || (backend == GpuBackend::Hip && crate::gpu::hip_gguf_context(profile.context));
     if profile.workers != 1
         || !(1..=8).contains(&profile.active)
         || !context_ok
@@ -69,7 +68,7 @@ fn validate_profile(backend: GpuBackend, profile: &GpuProfile) -> Result<(), Ser
         return Err(ServiceError::new(
             400,
             "invalid_gpu_profile",
-            "GPU serve requires workers=1, context=512, active=1..8, \
+            "GPU serve requires workers=1, context=512 (ROCm: 512..4096 by 256), active=1..8, \
                  output=1..512, provider/device 256..65536 MiB and provider<=device",
         ));
     }
@@ -295,7 +294,7 @@ mod tests {
             let wide = GpuProfile { context, ..profile };
             assert_eq!(
                 validate_profile(GpuBackend::Hip, &wide).is_ok(),
-                crate::gpu::hip_gguf_qualification_context(context),
+                cfg!(all(feature = "hip", target_os = "linux")),
             );
             assert!(validate_profile(GpuBackend::Cuda, &wide).is_err());
         }
