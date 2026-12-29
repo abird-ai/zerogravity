@@ -122,30 +122,33 @@ pub fn grouped_experts_tiled<I: ExactSizeIterator<Item = (usize, f32)>>(
 
 type Route = (usize, usize, f32);
 
-/// The caller admits `workspace` and one projection tile separately. A shape
-/// needing more scratch returns `None` before invoking any projection.
-pub fn try_grouped_experts_tiled<I: ExactSizeIterator<Item = (usize, f32)>>(
-    input: &[f32],
-    k: usize,
-    routes: impl ExactSizeIterator<Item = Result<I>>,
-    tile: usize,
-    workspace: usize,
-    mut project: impl FnMut(usize, &[&[f32]]) -> Result<Vec<f32>>,
-) -> Result<Option<Vec<f32>>> {
-    let tokens = routes.len();
+fn route_slots(tokens: usize, k: usize) -> Result<usize> {
+    tokens
+        .checked_mul(k)
+        .ok_or_else(|| Error::Limit("expert dispatch".into()))
+}
+
+/// Scratch for [`ranked_expert_rows`]: one record per rank and one borrowed
+/// row per token. Excludes routes, projection buffers and destinations.
+pub fn grouped_expert_dispatch_bytes(tokens: usize, k: usize) -> Result<usize> {
+    let bytes = route_slots(tokens, k)? as u128 * size_of::<Route>() as u128
+        + tokens as u128 * size_of::<&[f32]>() as u128;
+    usize::try_from(bytes).map_err(|_| Error::Limit("expert dispatch".into()))
+}
+
+fn batch_shape(input: &[f32], tokens: usize, k: usize, tile: usize) -> Result<(usize, usize)> {
     if tile == 0 || tokens == 0 || k == 0 || input.is_empty() || !input.len().is_multiple_of(tokens)
     {
         return Err(Error::Malformed("expert batch geometry".into()));
     }
-    let width = input.len() / tokens;
-    let slots = tokens
-        .checked_mul(k)
-        .ok_or_else(|| Error::Limit("expert dispatch".into()))?;
-    let index = size_of::<usize>() as u128;
-    let dispatch_bytes = slots as u128 * size_of::<Route>() as u128;
-    if dispatch_bytes + 2 * index * slots as u128 > workspace as u128 {
-        return Ok(None);
-    }
+    Ok((input.len() / tokens, route_slots(tokens, k)?))
+}
+
+fn group_routes<I: ExactSizeIterator<Item = (usize, f32)>>(
+    k: usize,
+    slots: usize,
+    routes: impl ExactSizeIterator<Item = Result<I>>,
+) -> Result<Vec<Route>> {
     let mut dispatch = Vec::new();
     dispatch
         .try_reserve_exact(slots)
@@ -172,11 +175,95 @@ pub fn try_grouped_experts_tiled<I: ExactSizeIterator<Item = (usize, f32)>>(
     {
         return Err(Error::Malformed("duplicate expert choice".into()));
     }
+    Ok(dispatch)
+}
+
+// Project in expert-major, then token order. The slot is always token * k + rank.
+fn project_groups(
+    input: &[f32],
+    k: usize,
+    width: usize,
+    tile: usize,
+    dispatch: &[Route],
+    mut project: impl FnMut(usize, &[&[f32]]) -> Result<Vec<f32>>,
+    mut visit: impl FnMut(usize, f32, &[f32]) -> Result<()>,
+) -> Result<()> {
+    let mut selected = Vec::with_capacity(tile);
+    for group in dispatch.chunk_by(|a, b| a.0 == b.0) {
+        for part in group.chunks(tile) {
+            selected.clear();
+            selected.extend(
+                part.iter()
+                    .map(|&(_, slot, _)| &input[slot / k * width..][..width]),
+            );
+            let output = project(group[0].0, &selected)?;
+            if output.len() != part.len() * width {
+                return Err(Error::Malformed("expert output geometry".into()));
+            }
+            for (&(_, slot, weight), row) in part.iter().zip(output.chunks_exact(width)) {
+                visit(slot, weight, row)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Materialize unweighted rows and separate weights in token-rank order for
+/// an external reduction. Admit [`grouped_expert_dispatch_bytes`] and one
+/// full projection tile separately from the caller-owned destinations.
+pub fn ranked_expert_rows<I: ExactSizeIterator<Item = (usize, f32)>>(
+    input: &[f32],
+    k: usize,
+    routes: impl ExactSizeIterator<Item = Result<I>>,
+    rows: &mut [f32],
+    weights: &mut [f32],
+    project: impl FnMut(usize, &[&[f32]]) -> Result<Vec<f32>>,
+) -> Result<()> {
+    let tokens = routes.len();
+    let (width, slots) = batch_shape(input, tokens, k, tokens)?;
+    if weights.len() != slots || slots.checked_mul(width) != Some(rows.len()) {
+        return Err(Error::Malformed("ranked expert geometry".into()));
+    }
+    let dispatch = group_routes(k, slots, routes)?;
+    project_groups(
+        input,
+        k,
+        width,
+        tokens,
+        &dispatch,
+        project,
+        |slot, weight, row| {
+            rows[slot * width..][..width].copy_from_slice(row);
+            weights[slot] = weight;
+            Ok(())
+        },
+    )
+}
+
+/// The caller admits `workspace` and one projection tile separately. A shape
+/// needing more scratch returns `None` before invoking any projection.
+pub fn try_grouped_experts_tiled<I: ExactSizeIterator<Item = (usize, f32)>>(
+    input: &[f32],
+    k: usize,
+    routes: impl ExactSizeIterator<Item = Result<I>>,
+    tile: usize,
+    workspace: usize,
+    project: impl FnMut(usize, &[&[f32]]) -> Result<Vec<f32>>,
+) -> Result<Option<Vec<f32>>> {
+    let tokens = routes.len();
+    let tile = tokens.min(tile);
+    let (width, slots) = batch_shape(input, tokens, k, tile)?;
+    let index = size_of::<usize>() as u128;
+    let dispatch_bytes = slots as u128 * size_of::<Route>() as u128;
+    if dispatch_bytes + 2 * index * slots as u128 > workspace as u128 {
+        return Ok(None);
+    }
+    let dispatch = group_routes(k, slots, routes)?;
     let pending = pending_peak(&dispatch, k);
     let vectors =
         (input.len() as u128 + pending as u128 * width as u128) * size_of::<f32>() as u128;
     let indices = (slots as u128 + tokens as u128 + pending as u128) * index;
-    let refs = tokens.min(tile) as u128 * size_of::<&[f32]>() as u128;
+    let refs = tile as u128 * size_of::<&[f32]>() as u128;
     if dispatch_bytes + vectors + indices + refs > workspace as u128 {
         return Ok(None);
     }
@@ -190,49 +277,44 @@ pub fn try_grouped_experts_tiled<I: ExactSizeIterator<Item = (usize, f32)>>(
         .map_err(|_| Error::Limit("ranked expert rows".into()))?;
     waiting.resize(pending * width, 0.);
     let mut result = vec![0.; input.len()];
-    let mut selected = Vec::with_capacity(tokens.min(tile));
-    for group in dispatch.chunk_by(|a, b| a.0 == b.0) {
-        for part in group.chunks(tile) {
-            selected.clear();
-            selected.extend(
-                part.iter()
-                    .map(|&(_, slot, _)| &input[slot / k * width..][..width]),
-            );
-            let output = project(group[0].0, &selected)?;
-            if output.len() != part.len() * width {
-                return Err(Error::Malformed("expert output geometry".into()));
+    project_groups(
+        input,
+        k,
+        width,
+        tile,
+        &dispatch,
+        project,
+        |slot, weight, row| {
+            let (token, rank) = (slot / k, slot % k);
+            if rank != next[token] {
+                let block = free
+                    .pop()
+                    .ok_or_else(|| Error::State("expert pending row bound".into()))?;
+                saved[slot] = block;
+                for (dst, &x) in waiting[block * width..][..width].iter_mut().zip(row) {
+                    *dst = x * weight;
+                }
+                return Ok(());
             }
-            for (&(_, slot, weight), row) in part.iter().zip(output.chunks_exact(width)) {
-                let (token, rank) = (slot / k, slot % k);
-                if rank != next[token] {
-                    let block = free
-                        .pop()
-                        .ok_or_else(|| Error::State("expert pending row bound".into()))?;
-                    saved[slot] = block;
-                    for (dst, &x) in waiting[block * width..][..width].iter_mut().zip(row) {
-                        *dst = x * weight;
-                    }
-                    continue;
+            let dst = &mut result[token * width..][..width];
+            for (sum, &x) in dst.iter_mut().zip(row) {
+                *sum += x * weight;
+            }
+            next[token] += 1;
+            while next[token] < k {
+                let block = saved[token * k + next[token]];
+                if block == usize::MAX {
+                    break;
                 }
-                let dst = &mut result[token * width..][..width];
-                for (sum, &x) in dst.iter_mut().zip(row) {
-                    *sum += x * weight;
+                for (sum, &x) in dst.iter_mut().zip(&waiting[block * width..][..width]) {
+                    *sum += x;
                 }
+                free.push(block);
                 next[token] += 1;
-                while next[token] < k {
-                    let block = saved[token * k + next[token]];
-                    if block == usize::MAX {
-                        break;
-                    }
-                    for (sum, &x) in dst.iter_mut().zip(&waiting[block * width..][..width]) {
-                        *sum += x;
-                    }
-                    free.push(block);
-                    next[token] += 1;
-                }
             }
-        }
-    }
+            Ok(())
+        },
+    )?;
     if !zerogravity_core::numerics::all_finite_f32(&result) {
         return Err(Error::Malformed("nonfinite expert reduction".into()));
     }
@@ -309,6 +391,31 @@ mod tests {
         .unwrap();
         assert_eq!(result[..64], [4.; 64]);
         assert_eq!(result[64..], [0.; 64]);
+    }
+
+    #[test]
+    fn ranked_rows_keep_weights_separate_across_sparse_groups() {
+        let routes = [[(3, 0.75), (0, 0.25)], [(2, 0.5), (3, 0.5)]]
+            .into_iter()
+            .map(|row| Ok(row.into_iter()));
+        let mut rows = [0.; 4];
+        let mut weights = [0.; 4];
+        let mut groups = Vec::new();
+        ranked_expert_rows(
+            &[1., 2.],
+            2,
+            routes,
+            &mut rows,
+            &mut weights,
+            |id, selected| {
+                groups.push((id, selected.len()));
+                Ok(selected.iter().map(|x| x[0] + 10. * id as f32).collect())
+            },
+        )
+        .unwrap();
+        assert_eq!(groups, [(0, 1), (2, 1), (3, 2)]);
+        assert_eq!(rows, [31., 1., 22., 32.]);
+        assert_eq!(weights, [0.75, 0.25, 0.5, 0.5]);
     }
 
     #[test]

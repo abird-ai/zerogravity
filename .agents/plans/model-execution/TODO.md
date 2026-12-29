@@ -15,7 +15,7 @@ Serialize builds, transfers and model runs. Continue across signed checkpoints.
 
 Each cell tracks **implementation / correctness / public serving / performance**.
 `run` = real execution (may be private), `hybrid` = full session with ROCm
-gathers, matrices, stream ops and recurrence, mixed host/device state;
+gathers, matrices, stream ops, recurrence, routing and attention, mixed state;
 `part` = components or derived controls only;
 `scope` = bounded real-source checks, `diag` = diagnostic only;
 `yes` = specific public file/backend, `4K`/`8K` = gfx1151 at 4,096/8,192 positions;
@@ -34,7 +34,7 @@ coverage. Keep exact source variants separate within each quantization.
 | Qwen4 35B-A3B | CPU | run/scope/–/– | run/scope/–/gap | run/scope/–/gap | run/scope/–/– | run/scope/–/– |
 | Qwen4 35B-A3B | ROCm | hybrid/scope/–/– | hybrid/scope/–/– | hybrid/scope/–/– | hybrid/scope/–/– | hybrid/scope/–/– |
 
-- 40/40 have real execution, including [five hybrid Qwen4 cells](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-gathers-streams-and-convolution);
+- 40/40 have real execution, including [five hybrid Qwen4 cells](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-routing-and-attention);
   27/40 have some public delivery. This does **not** close implementation
   or qualify benchmarking. Keep device state, contexts and serving open.
 - [27B GGUF](#execution-foundations): CPU `run` and CPU/ROCm `serve` on
@@ -91,10 +91,11 @@ coverage. Keep exact source variants separate within each quantization.
 - [x] [Qwen4 HIP gathers and stream ops](#execution-foundations): token
   and PLE row decoding, residual mixers, expert activation, GDN and PLE
   convolutions with resident histories. All five private sources.
-- [~] Qwen4 device execution and state. Next: expert routing and ranked
-  reduction, attention, KV and sparse selection. Finish the remaining
-  host operations. Qualify independent whole sessions across the sparse
-  cutoff and public delivery.
+- [x] [Qwen4 HIP routing and attention](#execution-foundations): ranked
+  expert reduction and shared gate, resident KV, mapped QK, softmax and PV.
+- [~] Qwen4 device execution and state. Next: pooled keys, sparse selection
+  and rotary. Finish remaining host operations. Qualify independent whole
+  sessions across the sparse cutoff and public delivery.
 - [ ] Close remaining source, context, concurrency and eligibility gaps
   across **all 40**. Batch tests on representative real consumers. Preserve
   independent roots, arithmetic, admission and physical completion. No
@@ -106,6 +107,17 @@ coverage. Keep exact source variants separate within each quantization.
 
 ## Execution foundations
 
+- [x] **Qwen4 HIP routing and attention, X2 gfx1151.** [All five](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-routing-and-attention)
+  at 4 GiB host matched CPU through 14 tokens, including complete logits
+  at 5 and 6. 219,447,296 device bytes per session. All four interruption
+  paths fenced pending publication. Ordered FP32 and 12 supplied masks in
+  both lane modes passed, not a sparse selector or whole-session claim.
+  27B Q4 passed 3+24 with replay, all logits and 112 domains. All released
+  their physical resources at retirement. A1 expert and Qwen4 tests and
+  strict CPU/model/HIP lint passed after matching the batch row-count
+  accessor to its GGUF feature guard. All 13 isolated gate phases passed,
+  resuming at `gpu`, `cpu`, `sdk`, `serving`, `native-protocol` and
+  `native-ui` after time limits.
 - [x] **Qwen4 HIP gathers, streams and convolution, X2 gfx1151.**
   [All five projected sessions](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-gathers-streams-and-convolution)
   at 4 GiB host matched CPU logits and state at 5+1 and all committed

@@ -18,11 +18,12 @@ On gfx1151, 0.8B Q1_0 reached 8K and Q8_0 generated 513 tokens separately.
 and Q8_0 via [verified windows](memory-and-streaming/TODO.md#memory-and-streaming)
 at 4 GiB host. Indexed BF16 CPU delivery remains private, including a short
 streamed 27B SDK completion. [Qwen4 CPU](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#original-and-split-cpu-execution)
-and [hybrid ROCm](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-gathers-streams-and-convolution)
+and [hybrid ROCm](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-routing-and-attention)
 ran all five weight families privately at 4 GiB host. **40/40 executing,
 27/40 with some public delivery.** Qwen4 uses HIP gathers, projections,
-stream ops, convolutions and recurrence. Continue routing, attention and
-remaining state, then wider contexts and serving gaps.
+stream ops, convolutions, recurrence, expert routing and attention with
+resident KV. Continue sparse selection and remaining host operations,
+then wider contexts and serving gaps.
 Batch correctness and lifecycle checks. No per-route performance campaigns
 during this implementation pass.
 

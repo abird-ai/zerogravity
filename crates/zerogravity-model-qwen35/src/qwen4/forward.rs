@@ -32,12 +32,12 @@ pub struct TextSession<'m> {
 
 enum Layer<'m> {
     Linear(Gdn<'m>),
-    Full(Attention, Box<Indexer>),
+    Full(Attention<'m>, Box<Indexer>),
 }
 
 enum Pending<'a, 'm> {
     Linear(gdn::GdnAttempt<'a, 'm>),
-    Full(&'a mut Attention, IndexAttempt<'a>),
+    Full(&'a mut Attention<'m>, IndexAttempt<'a>),
 }
 
 /// Borrows the only publisher. Drop to roll back, including after readout.
@@ -116,8 +116,8 @@ impl TextSource {
         Binding::Borrowed(self).bind_session(capacity, false, cancelled)
     }
 
-    /// Reference math with borrowed projections and device-resident GDN matrices.
-    /// The squeezed rank-one GGUF shared gate remains a CPU vector dot.
+    /// Reference arithmetic with borrowed projections and resident recurrent
+    /// and attention state. The session owns the sole publication authority.
     pub fn projected_session<'m>(
         &'m self,
         capacity: usize,
@@ -196,6 +196,8 @@ impl<'m> Binding<'m> {
                         i,
                         &state,
                         ggml || source.gguf_architecture().is_none(),
+                        projector,
+                        authority.binding(),
                     )?,
                     Box::new(self.bind_indexer(i, Arc::clone(&state), cancelled)?),
                 ),
@@ -250,7 +252,7 @@ impl<'m> TextSession<'m> {
                     super::same_words(left.committed(a)?, right.committed(b)?)
                 }
                 (Layer::Full(a, i), Layer::Full(b, j)) => {
-                    a.same_prefix(b, end as usize) && i.same_state(j)
+                    a.same_prefix(b, self.binding(), other.binding())? && i.same_state(j)
                 }
                 _ => false,
             };
@@ -316,7 +318,7 @@ impl<'m> TextSession<'m> {
                     if index.position() as u64 != base {
                         return Err(Error::State("Qwen4 indexer frontier".into()));
                     }
-                    attention.begin(index.position())?;
+                    attention.begin(&self.authority)?;
                     Pending::Full(attention, index.begin(cancelled))
                 }
             });

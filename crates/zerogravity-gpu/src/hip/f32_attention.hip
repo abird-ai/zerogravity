@@ -25,47 +25,96 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
-// One wave per query head and key. The private append already cleared
-// future keys: their unscaled dots start at +0 and stay +0. Keep both
-// materialized results for observations and the original certificates.
-extern "C" __global__ __launch_bounds__(128)
-void zg_f32_scores(const float* query, const float* keys, float* dots, float* scores,
-                   const unsigned long long* info) {
-    const unsigned capacity=info[0], valid=info[1], groups=info[2], kv=info[3];
-    const unsigned head=blockIdx.y, lane=threadIdx.x%32, token=4*blockIdx.x+attention_wave();
-    const unsigned at=head*capacity+token;
+// The physical column selects the probability and reduction lane. Only
+// the KV load uses the mapped row. Both callers guard it before indexing.
+constexpr unsigned f32_omitted = ~0u, f32_padding = f32_omitted - 1;
+__device__ __forceinline__ unsigned f32_window_row(const unsigned* mapping,
+    unsigned column, unsigned visible, unsigned& flags) {
+    const unsigned row=mapping[column];
+    if(row>=visible && row<f32_padding) flags|=ZG_VIEW_OUT_OF_BOUNDS;
+    return row;
+}
+
+// One wave per query head and physical column. A nonfinite operand or
+// intermediate propagates through the ordered tree and finite positive scale.
+template<bool Window>
+__device__ __forceinline__ void f32_scores(const float* query, const float* keys,
+    const unsigned* mapping, float* dots, float* scores, unsigned* status,
+    const unsigned long long* info) {
+    const unsigned pitch=info[0], visible=info[1], groups=info[2], kv=info[3];
+    const unsigned head=blockIdx.y, lane=threadIdx.x%32, column=4*blockIdx.x+attention_wave();
+    unsigned flags=0;
+    const unsigned token=Window ? f32_window_row(mapping,column,visible,flags) : column;
     float dot=0.0f;
-    if(token<valid) {
+    if(token<visible) {
         const unsigned key=(token*kv+head/groups)*256;
-        #pragma unroll
-        for(unsigned i=0;i<256;i+=32)
-            dot=attention_fma(query[head*256+i+lane],keys[key+i+lane],dot);
-        dot=source_sum32(dot);
+        dot=source_wave_dot(query+head*256,keys+key,256);
     }
     if(lane==0) {
-        dots[at]=dot;
-        scores[at]=token<valid ? ordered_mul(dot,__uint_as_float(unsigned(info[4])))
-                               : __uint_as_float(0xff800000u);
+        const unsigned at=head*pitch+column;
+        const float score=token<visible ? ordered_mul(dot,__uint_as_float(unsigned(info[4])))
+                                        : __uint_as_float(0xff800000u);
+        if constexpr(Window) {
+            if(token<visible && !finite_word(score)) flags|=ZG_NONFINITE_VALUE;
+            if(flags) atomicOr(status,flags);
+        } else {
+            // Keep the original raw observations, including +0 for future keys.
+            dots[at]=dot;
+        }
+        scores[at]=score;
     }
 }
 
-// Transpose the 32 source accumulators across four waves, eight registers
-// each. Contiguous V channels per wave, one shared fold per output. P and V
-// are canonical +0 past valid; execute exactly the padded count for -0.
 extern "C" __global__ __launch_bounds__(128)
-void zg_f32_values(const float* probabilities, const float* values, float* output,
+void zg_f32_scores(const float* query, const float* keys, float* dots, float* scores,
                    const unsigned long long* info) {
-    const unsigned capacity=info[0], padded=info[1], groups=info[2], kv=info[3];
+    f32_scores<false>(query,keys,nullptr,dots,scores,nullptr,info);
+}
+
+extern "C" __global__ __launch_bounds__(128)
+void zg_f32_window_scores(const float* query, const float* keys, const unsigned* mapping,
+                          float* scores, unsigned* status, const unsigned long long* info) {
+    f32_scores<true>(query,keys,mapping,nullptr,scores,status,info);
+}
+
+// Transpose the 32 source accumulators across four waves, eight registers
+// each. Contiguous V channels per wave, one shared fold per output.
+template<bool Window>
+__device__ __forceinline__ void f32_values(const float* probabilities, const float* values,
+    const unsigned* mapping, float* output, unsigned* status, const unsigned long long* info) {
+    const unsigned pitch=info[0], extent=info[1], groups=info[2], kv=info[3];
+    // Dense P and V have a cleared suffix; extent is the exact padded count.
+    // A window instead traverses its full pitch and bounds KV by visible.
+    const unsigned padded=Window ? pitch : extent;
     const unsigned head=blockIdx.y, lane=threadIdx.x%32, stripe=attention_wave();
     const unsigned dim=blockIdx.x*32+lane, offset=(head/groups)*256+dim;
+    unsigned flags=0;
     float carry[8]={};
     for(unsigned block=0;block<padded;block+=32) {
         #pragma unroll
         for(unsigned i=0;i<8;++i) {
-            const unsigned token=block+4*i+stripe;
-            carry[i]=attention_fma(values[token*kv*256+offset],
-                                   probabilities[head*capacity+token],carry[i]);
+            const unsigned column=block+4*i+stripe;
+            unsigned token=column;
+            if constexpr(Window) {
+                token=f32_window_row(mapping,column,extent,flags);
+                if(token>=extent) {
+                    // Interior holes preserve -0. Only terminal padding adds +0.
+                    if(token==f32_padding) carry[i]=attention_fma(0.0f,0.0f,carry[i]);
+                    continue;
+                }
+            }
+            const float p=probabilities[head*pitch+column];
+            if constexpr(Window) {
+                // Unsigned order excludes -0 as well as negative probabilities.
+                if(__float_as_uint(p)>0x3f800000u)
+                    flags|=finite_word(p) ? ZG_OUTSIDE_INTERVAL : ZG_NONFINITE_VALUE;
+            }
+            carry[i]=attention_fma(values[token*kv*256+offset],p,carry[i]);
         }
+    }
+    // Mapping and probability faults are uniform within each wave.
+    if constexpr(Window) {
+        if(lane==0 && flags) atomicOr(status,flags);
     }
     #pragma unroll
     for(unsigned stride=4;stride;stride>>=1)
@@ -78,6 +127,22 @@ void zg_f32_values(const float* probabilities, const float* values, float* outpu
     if(stripe==0) {
         const float lo=ordered_add(partial[0][lane],partial[1][lane]);
         const float hi=ordered_add(partial[2][lane],partial[3][lane]);
-        output[head*256+dim]=ordered_add(lo,hi);
+        const float y=ordered_add(lo,hi);
+        if constexpr(Window) {
+            if(!finite_word(y)) atomicOr(status,ZG_NONFINITE_VALUE);
+        }
+        output[head*256+dim]=y;
     }
+}
+
+extern "C" __global__ __launch_bounds__(128)
+void zg_f32_values(const float* probabilities, const float* values, float* output,
+                   const unsigned long long* info) {
+    f32_values<false>(probabilities,values,nullptr,output,nullptr,info);
+}
+
+extern "C" __global__ __launch_bounds__(128)
+void zg_f32_window_values(const float* probabilities, const float* values, const unsigned* mapping,
+                          float* output, unsigned* status, const unsigned long long* info) {
+    f32_values<true>(probabilities,values,mapping,output,status,info);
 }

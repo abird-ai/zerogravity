@@ -1,12 +1,19 @@
 //! Full softmax before selection, normalized selected weights, SwiGLU then
 //! down projection, ranked accumulation. The shared expert has a separate
 //! sigmoid gate, never a slot in the routed top-k.
-use super::super::rows::{Input, Projection};
-use super::{Error, Mixer, PromptTiles, Result, Rows, TextConfig, combine, finite};
+use super::super::{
+    WindowProjector,
+    rows::{Input, Projection},
+    state::{extent, zeros},
+};
+use super::{
+    Error, Mixer, PromptTiles, Result, Rows, TextConfig, check_cancelled, combine, finite,
+};
 use zerogravity_artifacts::source_weights::{VerifiedExperts, VerifiedMatrix, VerifiedParameter};
-use zerogravity_core::accelerator::MatVecRegion;
+use zerogravity_core::accelerator::{MatVecRegion, WindowTransform};
 use zerogravity_cpu::ops::{
-    GgmlBatch, ggml_source_exp_sum, grouped_experts, top_k, try_grouped_experts_tiled,
+    GgmlBatch, ggml_source_exp_sum, grouped_expert_dispatch_bytes, grouped_experts,
+    ranked_expert_rows, top_k, try_grouped_experts_tiled,
 };
 
 pub(super) struct Experts {
@@ -50,6 +57,15 @@ impl SharedGate {
         match self {
             Self::Matrix(matrix) => hidden.project(matrix),
             Self::Vector(p) => {
+                if let Some(projector) = rows.projector {
+                    check_cancelled(rows.cancelled)?;
+                    let gate = projector.project_parameter(p, input, rows.cancelled)?;
+                    check_cancelled(rows.cancelled)?;
+                    if gate.len() != hidden.row_count() || !crate::all_finite_f32(&gate) {
+                        return Err(Error::State("invalid Qwen4 shared gate output".into()));
+                    }
+                    return Ok(gate);
+                }
                 let window = rows
                     .source
                     .read_complete_parameter(p, Some(rows.cancelled))?;
@@ -96,7 +112,11 @@ impl Experts {
         let router = rows.matrix(&role("gate_inp"))?;
         let share = name("gate_inp_shexp")?;
         let share = if gguf && rows.source.tensor_info(&share)?.shape.len() == 1 {
-            SharedGate::Vector(rows.source.parameter(&share)?)
+            let p = rows.source.parameter(&share)?;
+            if p.elements() != router.columns() {
+                return Err(Error::Malformed("Qwen4 shared gate width".into()));
+            }
+            SharedGate::Vector(p)
         } else {
             let matrix = Projection::bind(rows.source, &share)?;
             if matrix.rows() != 1 || matrix.columns() != router.columns() {
@@ -134,6 +154,9 @@ impl Experts {
         if tokens <= tile {
             let (input, scatter) = mixer.mix(rows, c, residual)?;
             let output = rows.with_input(&input, width, |hidden| {
+                if let Some(projector) = rows.projector {
+                    return self.projected(rows, c, tiles, projector, &input, hidden);
+                }
                 let logits = hidden.project(&self.router)?;
                 let mut result = if tokens == 1 {
                     // Decode reuses the same packed row across selected planes.
@@ -155,6 +178,9 @@ impl Experts {
                 Ok(result)
             })?;
             return combine(rows, residual, &output, &scatter, width);
+        }
+        if rows.projector.is_some() {
+            return Err(Error::Limit("Qwen4 projected expert tile".into()));
         }
 
         // GGML mul_mat_id chooses the reduction by the number of rows
@@ -222,6 +248,82 @@ impl Experts {
         Ok(())
     }
 
+    fn projected(
+        &self,
+        rows: &Rows<'_, '_>,
+        c: &TextConfig,
+        tiles: PromptTiles,
+        projector: &dyn WindowProjector,
+        input: &[f32],
+        hidden: &mut Input<'_>,
+    ) -> Result<Vec<f32>> {
+        let tokens = hidden.row_count();
+        let experts = c.num_experts as usize;
+        let k = c.num_experts_per_tok as usize;
+        let slots = extent(tokens as u128 * k as u128)?;
+        let words = extent(input.len() as u128 * k as u128)?;
+        // The traversal covers logits, projection temporaries and the block
+        // result. Prompt tiles also admit routing scratch; SINGLE admits none.
+        let bytes = extent(
+            grouped_expert_dispatch_bytes(tokens, k)? as u128
+                + slots as u128 * (size_of::<[f32; 2]>() + size_of::<f32>()) as u128
+                + words as u128 * size_of::<f32>() as u128,
+        )?;
+        let extra = bytes.saturating_sub(tiles.expert_workspace);
+        let _scratch = (extra != 0)
+            .then(|| rows.source.reserve_workspace(extra))
+            .transpose()?;
+
+        let logits = hidden.project(&self.router)?;
+        if k == 0 || k > experts || tokens.checked_mul(experts) != Some(logits.len()) {
+            return Err(Error::State("invalid Qwen4 router geometry".into()));
+        }
+        // Unwritten pairs must not be mistaken for expert zero or zero weight.
+        let mut choices = vec![[f32::NAN; 2]; slots];
+        projector.transform(
+            WindowTransform::SoftmaxTopK {
+                width: experts,
+                k,
+                vector: rows.source.gguf_architecture().is_some(),
+                logits: &logits,
+                choices: &mut choices,
+            },
+            rows.cancelled,
+        )?;
+        drop(logits);
+        let routes = choices
+            .chunks_exact(k)
+            .map(|row| projected_route(row, experts));
+        let mut ranked = zeros(words)?;
+        let mut weights = zeros(slots)?;
+        ranked_expert_rows(
+            input,
+            k,
+            routes,
+            &mut ranked,
+            &mut weights,
+            |id, selected| self.project_group(rows, c, id, selected, selected.len()),
+        )?;
+        drop(choices);
+
+        let (shared, gate) = self.project_shared(rows, input, hidden)?;
+        let mut output = vec![f32::NAN; input.len()];
+        projector.transform(
+            WindowTransform::RankedSum {
+                width: c.hidden_size as usize,
+                ranks: k,
+                rows: &ranked,
+                weights: &weights,
+                shared: &shared,
+                gate: &gate,
+                output: &mut output,
+            },
+            rows.cancelled,
+        )?;
+        finite(&output)?;
+        Ok(output)
+    }
+
     fn project_group(
         &self,
         rows: &Rows<'_, '_>,
@@ -239,6 +341,21 @@ impl Experts {
         expert.with_selected_input(selected, |input| self.expert(&expert, c, input, id))
     }
 
+    fn project_shared(
+        &self,
+        rows: &Rows<'_, '_>,
+        input: &[f32],
+        hidden: &mut Input<'_>,
+    ) -> Result<(Vec<f32>, Vec<f32>)> {
+        let mut gate = hidden.project(&self.shared_gate)?;
+        let up = hidden.project(&self.shared_up)?;
+        let shared = self.share.project(rows, input, hidden)?;
+        rows.silu_in_place(&mut gate, Some(&up))?;
+        drop(up);
+        let down = rows.project(&self.shared_down, &gate)?;
+        Ok((down, shared))
+    }
+
     fn add_shared(
         &self,
         rows: &Rows<'_, '_>,
@@ -247,12 +364,7 @@ impl Experts {
         result: &mut [f32],
     ) -> Result<()> {
         let width = self.shared_gate.columns();
-        let mut gate = hidden.project(&self.shared_gate)?;
-        let up = hidden.project(&self.shared_up)?;
-        let shared = self.share.project(rows, input, hidden)?;
-        rows.silu_in_place(&mut gate, Some(&up))?;
-        drop(up);
-        let down = rows.project(&self.shared_down, &gate)?;
+        let (down, shared) = self.project_shared(rows, input, hidden)?;
         for ((dst, v), w) in result
             .chunks_exact_mut(width)
             .zip(down.chunks_exact(width))
@@ -289,6 +401,31 @@ fn accumulate(dst: &mut [f32], values: &[f32], weight: f32) {
     for (sum, &v) in dst.iter_mut().zip(values) {
         *sum += v * weight;
     }
+}
+
+// Numeric FP32 IDs are exact over the validated expert domain. The grouped
+// dispatcher rejects duplicate IDs per token before any plane is selected.
+fn projected_route(
+    choices: &[[f32; 2]],
+    experts: usize,
+) -> Result<impl ExactSizeIterator<Item = (usize, f32)> + '_> {
+    let mut mass = 0.0f32;
+    let mut prior = 1.;
+    for &[id, weight] in choices {
+        if !(0.0..experts as f32).contains(&id)
+            || id.fract() != 0.
+            || !(0.0..=prior).contains(&weight)
+        {
+            return Err(Error::State("invalid Qwen4 projected route".into()));
+        }
+        mass += weight;
+        prior = weight;
+    }
+    // Allow the two ordered FP32 sums and rounding each quotient.
+    if (mass - 1.).abs() > 4. * choices.len() as f32 * f32::EPSILON {
+        return Err(Error::State("invalid Qwen4 projected router mass".into()));
+    }
+    Ok(choices.iter().map(|&[id, weight]| (id as usize, weight)))
 }
 
 fn route(

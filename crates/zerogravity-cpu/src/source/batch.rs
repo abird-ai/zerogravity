@@ -318,6 +318,10 @@ impl<'a> BatchInputs<'a> {
         }
     }
 
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     pub(super) fn row_count(&self) -> usize {
         self.inputs.len()
     }

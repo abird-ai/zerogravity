@@ -1,5 +1,6 @@
-//! Exact native QK/PV over admitted compact attention views.
+//! Exact native QK/PV over admitted compact and FP32 attention views.
 use super::raw::{check_launch, source_hash};
+use crate::program_kernels::{NONFINITE_VALUE, OUTSIDE_INTERVAL, VIEW_OUT_OF_BOUNDS};
 use cubecl::{
     client::Client,
     prelude::{CubeCount, ElemType, KernelId, Scope},
@@ -75,6 +76,8 @@ pub(crate) enum OrderedAttention {
     },
     F32Scores,
     F32Values,
+    WindowScores,
+    WindowValues,
 }
 
 impl OrderedAttention {
@@ -82,6 +85,8 @@ impl OrderedAttention {
         match self {
             Self::F32Scores => Some("zg_f32_scores"),
             Self::F32Values => Some("zg_f32_values"),
+            Self::WindowScores => Some("zg_f32_window_scores"),
+            Self::WindowValues => Some("zg_f32_window_values"),
             Self::Scores { keys: 1 } => Some("zg_ordered_scores_1"),
             Self::Scores { keys: 2 } => Some("zg_ordered_scores_2"),
             Self::Scores { keys: 4 } => Some("zg_ordered_scores_4"),
@@ -306,24 +311,17 @@ impl OrderedAttention {
         [query, keys, dots, scores]: [&Handle; 4],
     ) -> Result<()> {
         use BufferIOAttr::*;
-        let groups = f32_groups(g, capacity, valid)?;
-        let words = g.query_heads * capacity;
+        let layout = F32Layout::dense(g, capacity, valid)?;
         Self::F32Scores.enqueue(
             client,
-            [capacity / 4, g.query_heads],
+            layout.score_grid,
             &[
-                (query, g.query_heads * g.width, ReadOnly),
-                (keys, capacity * g.kv_heads * g.width, ReadOnly),
-                (dots, words, WriteOnly),
-                (scores, words, WriteOnly),
+                (query, layout.vector, ReadOnly),
+                (keys, layout.cache, ReadOnly),
+                (dots, layout.plane, WriteOnly),
+                (scores, layout.plane, WriteOnly),
             ],
-            &[
-                capacity,
-                valid,
-                groups,
-                g.kv_heads,
-                scale.to_bits() as usize,
-            ],
+            &layout.score_info(scale),
         )
     }
 
@@ -337,17 +335,16 @@ impl OrderedAttention {
         [probabilities, values, output]: [&Handle; 3],
     ) -> Result<()> {
         use BufferIOAttr::*;
-        let groups = f32_groups(g, capacity, valid)?;
-        let padded = valid.next_multiple_of(256);
+        let layout = F32Layout::dense(g, capacity, valid)?;
         Self::F32Values.enqueue(
             client,
-            [g.width / 32, g.query_heads],
+            layout.value_grid,
             &[
-                (probabilities, g.query_heads * capacity, ReadOnly),
-                (values, capacity * g.kv_heads * g.width, ReadOnly),
-                (output, g.query_heads * g.width, WriteOnly),
+                (probabilities, layout.plane, ReadOnly),
+                (values, layout.cache, ReadOnly),
+                (output, layout.vector, WriteOnly),
             ],
-            &[capacity, padded, groups, g.kv_heads],
+            &layout.value_info(valid.next_multiple_of(256)),
         )
     }
 
@@ -755,21 +752,172 @@ fn valid(
         && (rows..=zerogravity_core::numerics::HIP_NATIVE_SOURCE_MAX_CONTEXT).contains(&tokens)
 }
 
-fn f32_groups(g: AttentionGeometry, capacity: usize, valid: usize) -> Result<usize> {
-    if g.width != 256
-        || !(1..=64).contains(&g.query_heads)
-        || g.kv_heads == 0
-        || !g.query_heads.is_multiple_of(g.kv_heads)
-        || !capacity.is_multiple_of(256)
-        || capacity > crate::attention_softmax::MAX_WIDTH
-        || !(1..=capacity).contains(&valid)
-    {
-        return Err(Error::State("native FP32 attention geometry".into()));
+/// One FP32 query row; K and V each have shape `[capacity, kv_heads, 256]`.
+/// Each of `pitch` columns maps to an absolute row below `visible`, `u32::MAX`
+/// for a hole or `u32::MAX - 1` for terminal padding.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WindowAttention {
+    pub heads: usize,
+    pub kv_heads: usize,
+    pub capacity: usize,
+    pub visible: usize,
+    pub pitch: usize,
+}
+
+impl WindowAttention {
+    fn layout(&self, client: &Client) -> Result<F32Layout> {
+        if !super::gfx1151_wave32(client, 128) {
+            return Err(Error::Unsupported("native FP32 attention window".into()));
+        }
+        F32Layout::checked(*self)
     }
-    Ok(g.query_heads / g.kv_heads)
+
+    /// Write `[heads, pitch]` scaled scores, masking both sentinel kinds with -inf.
+    ///
+    /// # Safety
+    /// Qualified FP mode. Retain immutable query, map and initialized K prefix,
+    /// disjoint private output and initialized sticky status on the original
+    /// flight through physical completion. Check status before publication.
+    pub(crate) unsafe fn scores(
+        &self,
+        client: &Client,
+        scale: f32,
+        [query, keys, mapping, scores, status]: [&Handle; 5],
+    ) -> Result<()> {
+        use BufferIOAttr::*;
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(Error::State("native FP32 attention scale".into()));
+        }
+        let layout = self.layout(client)?;
+        OrderedAttention::WindowScores.enqueue(
+            client,
+            layout.score_grid,
+            &[
+                (query, layout.vector, ReadOnly),
+                (keys, layout.cache, ReadOnly),
+                (mapping, self.pitch, ReadOnly),
+                (scores, layout.plane, WriteOnly),
+                (status, 1, ReadWrite),
+            ],
+            &layout.score_info(scale),
+        )
+    }
+
+    /// Reduce `[heads, pitch]` probabilities in 32 physical source lanes.
+    ///
+    /// # Safety
+    /// Same flight, FP mode, immutable map, disjoint writes and status contract
+    /// as `scores`. Retain the corresponding probabilities and visible V prefix.
+    pub(crate) unsafe fn values(
+        &self,
+        client: &Client,
+        [probabilities, values, mapping, output, status]: [&Handle; 5],
+    ) -> Result<()> {
+        use BufferIOAttr::*;
+        let layout = self.layout(client)?;
+        OrderedAttention::WindowValues.enqueue(
+            client,
+            layout.value_grid,
+            &[
+                (probabilities, layout.plane, ReadOnly),
+                (values, layout.cache, ReadOnly),
+                (mapping, self.pitch, ReadOnly),
+                (output, layout.vector, WriteOnly),
+                (status, 1, ReadWrite),
+            ],
+            &layout.value_info(self.visible),
+        )
+    }
+}
+
+// Shared binding extents in words. Only the dense ABI ties score pitch to KV capacity.
+struct F32Layout {
+    vector: usize,
+    cache: usize,
+    plane: usize,
+    score_grid: [usize; 2],
+    value_grid: [usize; 2],
+    pitch: usize,
+    visible: usize,
+    groups: usize,
+    kv_heads: usize,
+}
+
+impl F32Layout {
+    fn dense(g: AttentionGeometry, capacity: usize, valid: usize) -> Result<Self> {
+        if g.width != 256 || g.query_heads > 64 || !capacity.is_multiple_of(256) {
+            return Err(Error::State("native FP32 attention geometry".into()));
+        }
+        Self::checked(WindowAttention {
+            heads: g.query_heads,
+            kv_heads: g.kv_heads,
+            capacity,
+            visible: valid,
+            pitch: capacity,
+        })
+    }
+
+    fn checked(view: WindowAttention) -> Result<Self> {
+        let WindowAttention {
+            heads,
+            kv_heads,
+            capacity,
+            visible,
+            pitch,
+        } = view;
+        if heads == 0
+            || kv_heads == 0
+            || !heads.is_multiple_of(kv_heads)
+            || !(1..=capacity).contains(&visible)
+            || !(1..=crate::attention_softmax::MAX_WIDTH).contains(&pitch)
+            || !pitch.is_multiple_of(32)
+        {
+            return Err(Error::State("native FP32 attention geometry".into()));
+        }
+        // The launch boundary converts words to bytes; both must fit the U32 ABI.
+        let words = |rows: usize, width: usize| {
+            rows.checked_mul(width)
+                .filter(|&n| n <= u32::MAX as usize / 4)
+                .ok_or_else(|| Error::Limit("native FP32 attention extent".into()))
+        };
+        Ok(Self {
+            vector: words(heads, 256)?,
+            cache: words(capacity, words(kv_heads, 256)?)?,
+            plane: words(heads, pitch)?,
+            score_grid: [pitch / 4, heads],
+            value_grid: [256 / 32, heads],
+            pitch,
+            visible,
+            groups: heads / kv_heads,
+            kv_heads,
+        })
+    }
+
+    fn score_info(&self, scale: f32) -> [usize; 5] {
+        [
+            self.pitch,
+            self.visible,
+            self.groups,
+            self.kv_heads,
+            scale.to_bits() as usize,
+        ]
+    }
+
+    // Dense PV traverses `extent` padded columns. Mapped PV traverses `pitch`
+    // columns with `extent` visible KV rows, independent of the allocation.
+    fn value_info(&self, extent: usize) -> [usize; 4] {
+        [self.pitch, extent, self.groups, self.kv_heads]
+    }
 }
 
 impl OrderedAttention {
+    fn uses_f32_source(self) -> bool {
+        matches!(
+            self,
+            Self::F32Scores | Self::F32Values | Self::WindowScores | Self::WindowValues
+        )
+    }
+
     fn uses_packed_pv_source(self) -> bool {
         #[cfg(all(feature = "hip-source", target_os = "linux"))]
         if matches!(self, Self::PagedMemberValues { .. }) {
@@ -787,13 +935,21 @@ impl OrderedAttention {
 
 impl KernelMetadata for OrderedAttention {
     fn id(&self) -> KernelId {
-        KernelId::new::<Self>().cube_dim(Dim3::new_1d(128)).info((
+        let id = KernelId::new::<Self>().cube_dim(Dim3::new_1d(128));
+        if self.uses_f32_source() {
+            return id.info((
+                *self,
+                const { source_hash(F32_SOURCE) },
+                VIEW_OUT_OF_BOUNDS,
+                NONFINITE_VALUE,
+                OUTSIDE_INTERVAL,
+            ));
+        }
+        id.info((
             *self,
             const { source_hash(SOURCE) },
             if self.uses_packed_pv_source() {
                 const { source_hash(include_str!("packed_pv.hip")) }
-            } else if matches!(self, Self::F32Scores | Self::F32Values) {
-                const { source_hash(F32_SOURCE) }
             } else {
                 0
             },
@@ -822,8 +978,12 @@ impl CubeKernel for OrderedAttention {
                     include_str!("packed_pv.hip")
                 )
                 .into()
-            } else if matches!(self, Self::F32Scores | Self::F32Values) {
-                F32_SOURCE.into()
+            } else if self.uses_f32_source() {
+                format!(
+                    "#define ZG_VIEW_OUT_OF_BOUNDS {VIEW_OUT_OF_BOUNDS}u\n\
+                     #define ZG_NONFINITE_VALUE {NONFINITE_VALUE}u\n\
+                     #define ZG_OUTSIDE_INTERVAL {OUTSIDE_INTERVAL}u\n{F32_SOURCE}"
+                )
             } else {
                 SOURCE.into()
             },

@@ -1753,6 +1753,12 @@ pub trait WindowProjector: Send + Sync {
         op: zerogravity_core::accelerator::WindowTransform<'_>,
         cancelled: &AtomicBool,
     ) -> Result<()>;
+    fn kv_bank(
+        &self,
+        base: zerogravity_core::session_root::RootBinding,
+        shape: zerogravity_core::accelerator::KvBankGeometry,
+        cancelled: &AtomicBool,
+    ) -> Result<Box<dyn zerogravity_core::accelerator::KvBank + '_>>;
     fn conv_bank(
         &self,
         base: zerogravity_core::session_root::RootBinding,
@@ -1770,6 +1776,13 @@ pub trait WindowProjector: Send + Sync {
     /// Recheck local atomics under the physical fence. No arbiter calls,
     /// waits or resource drops while publication holds that lock.
     fn check_publication(&self) -> Result<()>;
+    /// One authenticated rank-one parameter applied as a single output row.
+    fn project_parameter(
+        &self,
+        weight: &VerifiedParameter,
+        inputs: &[f32],
+        cancelled: &AtomicBool,
+    ) -> Result<Vec<f32>>;
     fn project_gguf(
         &self,
         weight: &VerifiedProjection,

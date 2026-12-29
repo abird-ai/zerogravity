@@ -1,15 +1,18 @@
 //! Append the current KV row before consuming the mask. Omissions affect this query
 //! only; future queries can recover entire previously omitted groups.
+use super::super::IndexSelection;
 use super::{
-    Error, IndexAttempt, Projection, Result, Rows, TextConfig, WindowWorkspace,
+    Error, IndexAttempt, Projection, Result, RootBinding, Rows, TextConfig, WindowProjector,
+    WindowWorkspace,
     state::{StateReservation, extent, slots},
 };
 use crate::accelerator::{
-    AttentionQkRegion, AttentionSoftmaxRegion, AttentionValueRegion, KvSlabs, RopeKvRegion,
+    AttentionQkRegion, AttentionSoftmaxRegion, AttentionValueRegion, KvBank, KvBankGeometry,
+    KvQuery, KvSlabs, RopeKvRegion, WindowTransform,
 };
-use std::sync::Arc;
+use std::sync::{Arc, atomic::AtomicBool};
 
-pub(super) struct Attention {
+pub(super) struct Attention<'m> {
     preserve_mask_lanes: bool,
     q: Projection,
     k: Projection,
@@ -17,35 +20,85 @@ pub(super) struct Attention {
     output: Projection,
     q_norm: Vec<f32>,
     k_norm: Vec<f32>,
-    keys: KvSlabs,
-    values: KvSlabs,
+    history: History<'m>,
     _workspace: WindowWorkspace,
 }
 
-impl Attention {
+enum History<'m> {
+    Host(HostKv),
+    Device(Box<dyn KvBank + 'm>),
+}
+
+struct HostKv {
+    keys: KvSlabs,
+    values: KvSlabs,
+}
+
+impl History<'_> {
+    fn frontier(&self) -> usize {
+        match self {
+            Self::Host(host) => host.keys.len().min(host.values.len()),
+            Self::Device(bank) => bank.frontier(),
+        }
+    }
+
+    fn append(&mut self, key: &[f32], value: &[f32], cancelled: &AtomicBool) -> Result<()> {
+        match self {
+            Self::Host(host) => {
+                host.keys.append(key)?;
+                host.values.append(value)
+            }
+            Self::Device(bank) => bank.append(key, value, cancelled),
+        }
+    }
+}
+
+impl<'m> Attention<'m> {
     pub(super) fn bind(
         rows: &Rows<'_, '_>,
         c: &TextConfig,
         i: usize,
         state: &StateReservation,
         preserve_mask_lanes: bool,
+        projector: Option<&'m dyn WindowProjector>,
+        base: RootBinding,
     ) -> Result<Self> {
         let d = u128::from(c.head_dim);
         let heads = u128::from(c.num_attention_heads);
         let selected = (state.capacity as u128)
             .min(u128::from(c.indexer_budget + c.indexer_compress_ratio - 1));
-        // Selected views and transient Q/gate, rotary, score, normalization
-        // and projection rows. The session already owns the full KV capacity.
-        let handle = size_of::<Arc<[f32]>>() as u128;
-        let scratch = 12 * heads * d + 2 * u128::from(c.hidden_size) + (4 * selected + 6) * heads;
-        let positions = if preserve_mask_lanes {
+        // Q/gate, rotary, normalization and projection rows. Only CPU attention
+        // builds selected slab lists and score planes on the host.
+        let scratch = 12 * heads * d + 2 * u128::from(c.hidden_size) + 6 * heads;
+        let views = if projector.is_none() {
+            let handles = 2 * selected * size_of::<Arc<[f32]>>() as u128;
+            handles + 4 * selected * heads * size_of::<f32>() as u128
+        } else {
+            0
+        };
+        // Even compact arithmetic needs absolute positions to address device KV.
+        let positions = if projector.is_some() || preserve_mask_lanes {
             selected * size_of::<usize>() as u128
         } else {
             0
         };
-        let workspace = rows.source.reserve_workspace(extent(
-            2 * selected * handle + positions + 4 * (scratch + 2 * d),
-        )?)?;
+        let workspace = rows
+            .source
+            .reserve_workspace(extent(views + positions + 4 * (scratch + 2 * d))?)?;
+        let history = if let Some(projector) = projector {
+            let shape = KvBankGeometry {
+                capacity: state.capacity,
+                heads: c.num_attention_heads as usize,
+                kv_heads: c.num_key_value_heads as usize,
+                width: c.head_dim as usize,
+            };
+            History::Device(projector.kv_bank(base, shape, rows.cancelled)?)
+        } else {
+            History::Host(HostKv {
+                keys: KvSlabs::try_from_rows(slots(state.capacity)?)?,
+                values: KvSlabs::try_from_rows(slots(state.capacity)?)?,
+            })
+        };
         Ok(Self {
             preserve_mask_lanes,
             q: rows.matrix(&format!("blk.{i}.attn_q"))?,
@@ -54,38 +107,32 @@ impl Attention {
             output: rows.matrix(&format!("blk.{i}.attn_output"))?,
             q_norm: rows.parameter(&format!("blk.{i}.attn_q_norm"))?,
             k_norm: rows.parameter(&format!("blk.{i}.attn_k_norm"))?,
-            keys: KvSlabs::try_from_rows(slots(state.capacity)?)?,
-            values: KvSlabs::try_from_rows(slots(state.capacity)?)?,
+            history,
             _workspace: workspace,
         })
     }
 
-    #[cfg(feature = "diagnostic-cpu-checkpoint")]
-    pub(super) fn same_prefix(&self, other: &Self, end: usize) -> bool {
-        [(&self.keys, &other.keys), (&self.values, &other.values)]
-            .into_iter()
-            .all(|(a, b)| {
-                a.len() >= end
-                    && b.len() >= end
-                    && a[..end]
-                        .iter()
-                        .zip(&b[..end])
-                        .all(|(x, y)| super::super::same_words(x, y))
-            })
-    }
-
-    pub(super) fn begin(&mut self, base: usize) -> Result<()> {
-        if self.keys.len() < base || self.values.len() < base {
-            return Err(Error::State("Qwen4 incomplete KV prefix".into()));
-        }
+    pub(super) fn begin(&mut self, authority: &super::SessionAuthority) -> Result<()> {
         // Drop any unpublished suffix from the last attempt.
-        self.keys.truncate(base);
-        self.values.truncate(base);
-        Ok(())
+        match &mut self.history {
+            History::Host(host) => {
+                let end = extent(authority.binding().frontier().into())?;
+                if host.keys.len() < end || host.values.len() < end {
+                    return Err(Error::State("Qwen4 incomplete KV prefix".into()));
+                }
+                host.keys.truncate(end);
+                host.values.truncate(end);
+                Ok(())
+            }
+            History::Device(bank) => bank.begin(authority),
+        }
     }
 
     pub(super) fn complete(&self, end: usize) -> bool {
-        self.keys.len() == end && self.values.len() == end
+        match &self.history {
+            History::Host(host) => host.keys.len() == end && host.values.len() == end,
+            History::Device(bank) => bank.frontier() == end,
+        }
     }
 
     pub(super) fn step(
@@ -118,16 +165,16 @@ impl Attention {
                 Ok((projected, q, k, v))
             })?;
         let mut attended = Vec::with_capacity(q.len() / 2);
-        let norm =
-            |x: &[f32], w: &[f32], n| crate::source_grouped_rms_normalize(x, w, n, c.rms_norm_eps);
+        let need_positions = rows.projector.is_some() || self.preserve_mask_lanes;
+        let mut positions = Vec::new();
         for (i, (k, v)) in k
             .chunks_exact(self.k.rows())
             .zip(v.chunks_exact(self.v.rows()))
             .enumerate()
         {
             let selection = index.append(&mut projected, i)?;
-            let mut key = norm(k, &self.k_norm, kv_heads)?;
-            let position = self.keys.len();
+            let mut key = rows.normalize_heads(k, &self.k_norm, kv_heads, c.rms_norm_eps)?;
+            let position = self.history.frontier();
             if i < first_output {
                 // K and V persist even when no later layer consumes this row.
                 if position > i32::MAX as usize {
@@ -136,17 +183,20 @@ impl Attention {
                 for head in key.chunks_exact_mut(head_width) {
                     crate::source_rope_head(head, position, rotate, theta_scale);
                 }
-                self.keys.append(&key)?;
-                self.values.append(v)?;
+                if rows.projector.is_some() && !crate::all_finite_f32(&key) {
+                    return Err(Error::Malformed("nonfinite Qwen4 rotary key".into()));
+                }
+                self.history.append(&key, v, rows.cancelled)?;
                 continue;
             }
             let selection = selection.expect("requested QSA selection");
             let q = &q[(i - first_output) * self.q.rows()..][..self.q.rows()];
-            let (query, gate) = crate::split_interleaved_query_gate(q, query_heads, head_width)?;
+            let (mut query, mut gate) =
+                crate::split_interleaved_query_gate(q, query_heads, head_width)?;
             let kv = crate::source_rope_kv(RopeKvRegion {
                 source_identity,
                 operation: "attn_rope",
-                query: &norm(&query, &self.q_norm, query_heads)?,
+                query: &rows.normalize_heads(&query, &self.q_norm, query_heads, c.rms_norm_eps)?,
                 key: &key,
                 value: v,
                 query_heads,
@@ -156,80 +206,212 @@ impl Attention {
                 theta_scale,
                 position,
             })?;
-            self.keys.append(&kv.key)?;
-            self.values.append(&kv.value)?;
+            self.history.append(&kv.key, &kv.value, rows.cancelled)?;
 
-            // Dense prefixes borrow the original slabs without a second list.
-            let width = selection.len();
-            let selected;
-            let mut positions = Vec::new();
-            let (keys, values) = if width == self.keys.len() {
-                (&self.keys, &self.values)
-            } else {
-                if self.preserve_mask_lanes {
-                    positions.reserve_exact(width);
-                    positions.extend(selection.positions());
-                }
-                selected = (
-                    self.keys.select(width, selection.positions())?,
-                    self.values.select(width, selection.positions())?,
-                );
-                (&selected.0, &selected.1)
-            };
-            let scores = crate::source_attention_qk_retained(
-                AttentionQkRegion {
-                    source_identity,
-                    operation: "attn_qk",
-                    query: &kv.query,
-                    keys,
-                    head_width,
-                    query_heads,
-                    kv_heads,
-                    scale: (head_width as f32).sqrt().recip(),
-                },
-                keys,
-            )?
-            .scores;
-            let softmax = AttentionSoftmaxRegion {
-                source_identity,
-                operation: "attn_softmax",
-                scores: &scores,
-                heads: query_heads,
-                width,
-            };
-            let (weights, extent) = if positions.is_empty() {
-                (crate::source_attention_softmax(softmax)?, width)
-            } else {
-                (
-                    zerogravity_cpu::ops::source_attention_softmax_at(softmax, &positions)?,
-                    self.keys.len(),
-                )
-            };
-            let pv = AttentionValueRegion {
-                source_identity,
-                operation: "attn_value",
-                probabilities: &weights.probabilities,
-                values,
-                head_width,
-                query_heads,
-                kv_heads,
-                padded_tokens: extent.next_multiple_of(32),
-            };
-            let mut output = if positions.is_empty() {
-                rows.batch.attention_value_retained(pv, values)?
-            } else {
-                rows.batch
-                    .attention_value_at_retained(pv, values, &positions)?
-            };
-            for (x, g) in output.iter_mut().zip(gate) {
-                *x *= crate::sigmoid(g);
+            positions.clear();
+            if need_positions && selection.len() != position + 1 {
+                positions.reserve_exact(selection.len());
+                positions.extend(selection.positions());
             }
-            attended.extend_from_slice(&output);
+            match (&self.history, rows.projector) {
+                (History::Device(bank), Some(projector)) => {
+                    // The rotated query is separate; reuse the raw Q row for PV.
+                    bank.attend(
+                        KvQuery {
+                            query: &kv.query,
+                            positions: &positions,
+                            preserve_lanes: self.preserve_mask_lanes,
+                            scale: (head_width as f32).sqrt().recip(),
+                        },
+                        &mut query,
+                        rows.cancelled,
+                    )?;
+                    if !crate::all_finite_f32(&query) {
+                        return Err(Error::State("invalid Qwen4 KV bank output".into()));
+                    }
+                    projector.transform(
+                        WindowTransform::SigmoidMul {
+                            gate: &mut gate,
+                            value: &query,
+                        },
+                        rows.cancelled,
+                    )?;
+                    attended.extend_from_slice(&gate);
+                }
+                (History::Host(host), None) => {
+                    let mut output = host.attend(rows, c, &kv.query, &selection, &positions)?;
+                    for (x, g) in output.iter_mut().zip(gate) {
+                        *x *= crate::sigmoid(g);
+                    }
+                    attended.extend_from_slice(&output);
+                }
+                _ => return Err(Error::State("Qwen4 KV backend mismatch".into())),
+            }
         }
         if attended.is_empty() {
             Ok(attended)
         } else {
             rows.project(&self.output, &attended)
+        }
+    }
+}
+
+impl HostKv {
+    fn attend(
+        &self,
+        rows: &Rows<'_, '_>,
+        c: &TextConfig,
+        query: &[f32],
+        selection: &IndexSelection<'_>,
+        positions: &[usize],
+    ) -> Result<Vec<f32>> {
+        let source_identity = rows.source.source_identity();
+        let query_heads = c.num_attention_heads as usize;
+        let kv_heads = c.num_key_value_heads as usize;
+        let head_width = c.head_dim as usize;
+        // Dense prefixes borrow the original slabs without a second list.
+        let width = selection.len();
+        let selected;
+        let (keys, values) = if width == self.keys.len() {
+            (&self.keys, &self.values)
+        } else {
+            selected = (
+                self.keys.select(width, selection.positions())?,
+                self.values.select(width, selection.positions())?,
+            );
+            (&selected.0, &selected.1)
+        };
+        let scores = crate::source_attention_qk_retained(
+            AttentionQkRegion {
+                source_identity,
+                operation: "attn_qk",
+                query,
+                keys,
+                head_width,
+                query_heads,
+                kv_heads,
+                scale: (head_width as f32).sqrt().recip(),
+            },
+            keys,
+        )?
+        .scores;
+        let softmax = AttentionSoftmaxRegion {
+            source_identity,
+            operation: "attn_softmax",
+            scores: &scores,
+            heads: query_heads,
+            width,
+        };
+        let (weights, extent) = if positions.is_empty() {
+            (crate::source_attention_softmax(softmax)?, width)
+        } else {
+            (
+                zerogravity_cpu::ops::source_attention_softmax_at(softmax, positions)?,
+                self.keys.len(),
+            )
+        };
+        let pv = AttentionValueRegion {
+            source_identity,
+            operation: "attn_value",
+            probabilities: &weights.probabilities,
+            values,
+            head_width,
+            query_heads,
+            kv_heads,
+            padded_tokens: extent.next_multiple_of(32),
+        };
+        if positions.is_empty() {
+            rows.batch.attention_value_retained(pv, values)
+        } else {
+            rows.batch
+                .attention_value_at_retained(pv, values, positions)
+        }
+    }
+}
+
+#[cfg(feature = "diagnostic-cpu-checkpoint")]
+impl Attention<'_> {
+    pub(super) fn same_prefix(
+        &self,
+        other: &Self,
+        base: RootBinding,
+        other_base: RootBinding,
+    ) -> Result<bool> {
+        let end = extent(base.frontier().into())?;
+        if base.frontier() != other_base.frontier()
+            || self.history.frontier() < end
+            || other.history.frontier() < end
+        {
+            return Ok(false);
+        }
+        if end == 0 {
+            return Ok(true);
+        }
+        let mut left = Readback::new(self, base)?;
+        let mut right = Readback::new(other, other_base)?;
+        for position in 0..end {
+            let (ak, av) = left.row(position)?;
+            let (bk, bv) = right.row(position)?;
+            if !super::super::same_words(ak, bk) || !super::super::same_words(av, bv) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+// Borrow host slabs directly. Refill a single source-admitted K/V chunk per
+// projected side, never reading the unpublished suffix of a cancelled attempt.
+#[cfg(feature = "diagnostic-cpu-checkpoint")]
+struct Readback<'a> {
+    layer: &'a Attention<'a>,
+    base: RootBinding,
+    valid: std::ops::Range<usize>,
+    buffer: Vec<f32>,
+    _workspace: Option<WindowWorkspace>,
+}
+
+#[cfg(feature = "diagnostic-cpu-checkpoint")]
+impl<'a> Readback<'a> {
+    fn new(layer: &'a Attention<'_>, base: RootBinding) -> Result<Self> {
+        let (workspace, buffer) = match &layer.history {
+            History::Host(_) => (None, Vec::new()),
+            History::Device(_) => {
+                let source = layer._workspace.source();
+                let stride = 2 * layer.k.rows();
+                let rows = (source.staging_chunk_bytes() / (stride * size_of::<f32>()))
+                    .max(1)
+                    .min(base.frontier() as usize);
+                let words = rows * stride;
+                let lease = source.reserve_workspace(words * size_of::<f32>())?;
+                (Some(lease), super::state::zeros(words)?)
+            }
+        };
+        Ok(Self {
+            layer,
+            base,
+            valid: 0..0,
+            buffer,
+            _workspace: workspace,
+        })
+    }
+
+    fn row(&mut self, position: usize) -> Result<(&[f32], &[f32])> {
+        match &self.layer.history {
+            History::Host(host) => Ok((&host.keys[position], &host.values[position])),
+            History::Device(bank) => {
+                let width = self.layer.k.rows();
+                let half = self.buffer.len() / 2;
+                let (keys, values) = self.buffer.split_at_mut(half);
+                if !self.valid.contains(&position) {
+                    let count = (half / width).min(self.base.frontier() as usize - position);
+                    let n = count * width;
+                    bank.readback(self.base, position, &mut keys[..n], &mut values[..n])?;
+                    self.valid = position..position + count;
+                }
+                let start = (position - self.valid.start) * width;
+                Ok((&keys[start..][..width], &values[start..][..width]))
+            }
         }
     }
 }

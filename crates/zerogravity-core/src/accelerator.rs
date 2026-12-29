@@ -836,6 +836,26 @@ impl EmbeddingRegion<'_> {
 /// token-major slices; stream index precedes column within each token.
 /// A failed operation invalidates the private attempt, never its committed state.
 pub enum WindowTransform<'a> {
+    /// Normalize the whole row before ranking. Lower index wins ties;
+    /// renormalize selected weights in rank order. Numeric IDs are exact.
+    SoftmaxTopK {
+        width: usize,
+        k: usize,
+        vector: bool,
+        logits: &'a [f32],
+        choices: &'a mut [[f32; 2]],
+    },
+    /// Accumulate weighted rows in token-rank order, then add the
+    /// shared row times its scalar sigmoid gate.
+    RankedSum {
+        width: usize,
+        ranks: usize,
+        rows: &'a [f32],
+        weights: &'a [f32],
+        shared: &'a [f32],
+        gate: &'a [f32],
+        output: &'a mut [f32],
+    },
     /// Stream-wise RMS, cycling the same gamma rows for every token.
     Rms {
         width: usize,
@@ -882,6 +902,51 @@ pub enum WindowTransform<'a> {
         query: &'a [f32],
         value: &'a [f32],
     },
+}
+
+/// Resident, token-major FP32 keys and values for grouped attention.
+#[derive(Clone, Copy, Debug)]
+pub struct KvBankGeometry {
+    pub capacity: usize,
+    pub heads: usize,
+    pub kv_heads: usize,
+    pub width: usize,
+}
+
+/// Sorted visible positions for one query; empty selects the whole prefix.
+/// Preserved lanes retain gaps in the source reduction tree; compact lanes
+/// use selected ordinals.
+pub struct KvQuery<'a> {
+    pub query: &'a [f32],
+    pub positions: &'a [usize],
+    pub preserve_lanes: bool,
+    pub scale: f32,
+}
+
+/// Append only past the published prefix. The session's root is the sole
+/// publication authority; begin discards any uncommitted suffix.
+pub trait KvBank: Send + Sync {
+    fn begin(&mut self, authority: &crate::session_root::SessionAuthority) -> Result<()>;
+    fn frontier(&self) -> usize;
+    fn append(
+        &mut self,
+        key: &[f32],
+        value: &[f32],
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<()>;
+    fn attend(
+        &self,
+        row: KvQuery<'_>,
+        output: &mut [f32],
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<()>;
+    fn readback(
+        &self,
+        base: crate::session_root::RootBinding,
+        start: usize,
+        keys: &mut [f32],
+        values: &mut [f32],
+    ) -> Result<()>;
 }
 
 /// Four taps and three private history frames per channel. Slot ownership

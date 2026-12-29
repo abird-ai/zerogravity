@@ -30,6 +30,27 @@ fn hip_ordered_f32_rows() -> Result<()> {
             );
         }
     };
+    // The tiny prior tilts a midpoint. Rounding via FP64 would lose it.
+    // The second row also consumes a separate multiply/add in the tail.
+    let mut weights = [0.; 65];
+    weights[0] = 1.;
+    weights[32] = 1.5;
+    weights[64] = -2.;
+    let mut inputs = [0.; 130];
+    inputs[0] = 2f32.powi(-60);
+    inputs[32] = 1. + 3. * f32::EPSILON;
+    inputs[129] = 2.;
+    let dots = client.empty(8);
+    run(
+        Operation::VectorDot {
+            width: 65,
+            weights: &upload(&weights),
+            inputs: &upload(&inputs),
+            output: &dots,
+        },
+        2,
+    )?;
+    check(&dots, &[weights[32].mul_add(inputs[32], inputs[0]), -4.]);
     // Descending prefixes, poisoned future, partial groups and gradual underflow.
     let cap = MAX_WIDTH;
     let out = client.empty(cap * 4);

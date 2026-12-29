@@ -14,7 +14,10 @@ pub use attention::{
     source_attention_qk_retained, source_attention_softmax, source_attention_softmax_at,
     source_attention_value,
 };
-pub use experts::{grouped_experts, grouped_experts_tiled, try_grouped_experts_tiled};
+pub use experts::{
+    grouped_expert_dispatch_bytes, grouped_experts, grouped_experts_tiled, ranked_expert_rows,
+    try_grouped_experts_tiled,
+};
 pub use gdn::{
     GdnRecurrentHeads, GdnRow, gdn_conv_propose, gdn_conv_sequence, gdn_conv_step,
     gdn_conv_step as causal_conv4_step, gdn_sequence, gdn_sequence_tiled, ggml_f16_conv4_step,

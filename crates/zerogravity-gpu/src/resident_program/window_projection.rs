@@ -1,6 +1,7 @@
-//! Authenticated source projections and private resident recurrence. No model
+//! Authenticated source projections and private resident state. No model
 //! policy, persistent weight cache or logical publication authority.
 mod gather;
+mod kv;
 mod ordered;
 mod physical;
 mod recurrent;
@@ -42,6 +43,8 @@ pub struct HipWindowProjector {
     pub(crate) interrupt_after_launch: AtomicBool,
     #[cfg(all(test, feature = "hardware-abort-probe"))]
     pub(crate) interrupt_recurrence: AtomicBool,
+    #[cfg(all(test, feature = "hardware-abort-probe"))]
+    pub(crate) interrupt_kv: AtomicBool,
     #[cfg(all(test, feature = "hardware-abort-probe"))]
     pub(crate) interrupt_convolution: AtomicBool,
     #[cfg(all(test, feature = "hardware-abort-probe"))]
@@ -85,6 +88,8 @@ impl HipWindowProjector {
             interrupt_after_launch: AtomicBool::new(false),
             #[cfg(all(test, feature = "hardware-abort-probe"))]
             interrupt_recurrence: AtomicBool::new(false),
+            #[cfg(all(test, feature = "hardware-abort-probe"))]
+            interrupt_kv: AtomicBool::new(false),
             #[cfg(all(test, feature = "hardware-abort-probe"))]
             interrupt_convolution: AtomicBool::new(false),
             #[cfg(all(test, feature = "hardware-abort-probe"))]
@@ -182,6 +187,14 @@ impl WindowProjector for HipWindowProjector {
     ) -> Result<()> {
         self.transform_rows(op, cancelled)
     }
+    fn kv_bank(
+        &self,
+        base: zerogravity_core::session_root::RootBinding,
+        shape: zerogravity_core::accelerator::KvBankGeometry,
+        cancelled: &AtomicBool,
+    ) -> Result<Box<dyn zerogravity_core::accelerator::KvBank + '_>> {
+        kv::open(self, base, shape, cancelled)
+    }
     fn conv_bank(
         &self,
         base: zerogravity_core::session_root::RootBinding,
@@ -207,6 +220,34 @@ impl WindowProjector for HipWindowProjector {
     }
     fn check_publication(&self) -> Result<()> {
         self.service.check_publication()
+    }
+    fn project_parameter(
+        &self,
+        weight: &zerogravity_artifacts::source_weights::VerifiedParameter,
+        inputs: &[f32],
+        cancelled: &AtomicBool,
+    ) -> Result<Vec<f32>> {
+        let tensor = weight.tensor();
+        if self.source.gguf_architecture().is_none()
+            || tensor.shape.len() != 1
+            || !matches!(
+                tensor.kind,
+                StoredTensorEncoding::Scalar(
+                    ScalarDType::F32 | ScalarDType::Bf16 | ScalarDType::F16
+                )
+            )
+        {
+            return Err(Error::Unsupported("HIP window scalar vector layout".into()));
+        }
+        let window = self
+            .source
+            .read_complete_parameter(weight, Some(cancelled))?;
+        if tensor.kind == StoredTensorEncoding::Scalar(ScalarDType::F32) {
+            return self.project_f32_vector(window.as_slice(), inputs, cancelled);
+        }
+        self.project(tensor, weight.elements(), 1, inputs, cancelled, |visit| {
+            visit(0..1, window.as_slice())
+        })
     }
     fn project_gguf(
         &self,

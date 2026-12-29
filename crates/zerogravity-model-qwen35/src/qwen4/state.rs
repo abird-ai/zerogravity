@@ -84,15 +84,19 @@ impl StateReservation {
         let width = u128::from(c.num_key_value_heads) * u128::from(c.head_dim);
         let slab = (4 * width).next_multiple_of(align_of::<usize>() as u128)
             + (2 * size_of::<usize>() + size_of::<Arc<[f32]>>()) as u128;
-        let kv = 2 * attention as u128 * capacity as u128 * slab;
+        let projected = matches!(scope, Scope::Projected(_));
+        let kv = if projected {
+            0
+        } else {
+            2 * attention as u128 * capacity as u128 * slab
+        };
         let groups = capacity as u128 / u128::from(c.indexer_compress_ratio);
         let key = indexers as u128 * u128::from(c.indexer_head_dim);
 
         // Host state has committed and draft copies. QSA appends pooled
         // keys once; only the incomplete group needs two independent sums.
-        // Projected recurrence lives entirely in separately leased device slots.
+        // Projected KV and recurrence have separate device leases.
         let (history, matrix) = gdn_layout(c);
-        let projected = matches!(scope, Scope::Projected(_));
         let gdn = if projected { 0 } else { history + matrix };
         if !matches!(scope, Scope::Indexer(_)) && c.ple_conv_kernel_size != 4 {
             return Err(Error::Unsupported(

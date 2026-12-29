@@ -333,9 +333,46 @@ after a device refusal.
   and clean shutdown. After dropping sessions and provider, PCI stayed fenced
   with 512 MiB reserved; host retained the backend allowance and in-flight
   staging. All returned to 272,351,232 VRAM bytes and empty KFD at retirement.
+- This check kept routing and ranked expert reduction, the squeezed GGUF
+  shared gate, attention, KV and QSA on the host.
+
+### X2 routing and attention
+
+- [Expert routing](../../../../crates/zerogravity-model-qwen35/src/qwen4/residual/experts.rs):
+  HIP normalizes all logits before ranking, breaks ties by lower ID and
+  renormalizes selected mass. Original scalar and GGUF vector reductions
+  remain distinct. The host groups work by expert and restores unweighted
+  rows to rank order. HIP accumulates in rank order, then adds the shared
+  row with its own sigmoid gate. Squeezed F32 gates use the source Wave32
+  FMA tree. Underflow ties, a scalar/vector rounding split, ranked order
+  and a dot midpoint with a scalar tail passed on X2.
+- [KV](../../../../crates/zerogravity-gpu/src/resident_program/window_projection/kv.rs):
+  append-only K/V planes, no host shadow. Only a live authority can reset
+  the private cursor. Q/K normalization, mapped QK, masked softmax, PV and
+  output gating run on HIP. Preserved lanes skip interior holes but include
+  terminal zero FMAs; compact lanes address the same selected absolute KV.
+  The dense legacy 256-token padding policy is unchanged.
+- [Operator differential](../../../../crates/zerogravity-gpu/src/resident_inference/portable_qualification/window_projection.rs):
+  bitwise CPU agreement for 12 supplied masks in both modes, including
+  31/32/33, 2,051–2,056 and signed-zero padding at 2,080. These use synthetic
+  rows, not a live sparse selector. The 8,192-position softmax ceiling is
+  still in force; no long session qualification follows.
+- Same 4 GiB host admission and 512 MiB provider. At capacity 512, resident
+  state rose by 20 MiB to 219,447,296 bytes/session. Two fit, third refused;
+  partial admission and first-tile refusal restored capacity. All five
+  matched all 248,320 CPU logits and committed state at 5 and 6, tokens
+  11751 then 13, and all state at 14. Post-launch cancellation, discarded
+  four-token draft, cancelled publication and retry remained bitwise exact.
+  BF16 / IQ1_M / IQ2_XXS / Q4_K_XL / Q8_K_XL controls including CPU:
+  135.62 / 52.29 / 56.16 / 91.82 / 130.13 s. Not benchmarks.
+- IQ1_M: interrupted KV append, convolution, recurrence and projection in
+  separate processes. Each fenced the PCI owner and refused an outstanding
+  sibling publication, further use and shutdown. After drop, all retained
+  the 512 MiB reservation plus host backend and staging. Both healthy and
+  fault cases returned to 272,351,232 VRAM bytes and empty KFD at retirement.
 - Host still owns token hashing, GDN coefficients, scatter gate preparation,
-  PLE residual addition, routing and ranked expert reduction, squeezed GGUF
-  shared gate, attention, KV and QSA. No full device or public route claim.
+  PLE residual addition, rotary and QSA. No independent whole sparse session,
+  fully device-resident inference or public Qwen4 delivery claim.
 
 ### X2 Q8 text composition
 

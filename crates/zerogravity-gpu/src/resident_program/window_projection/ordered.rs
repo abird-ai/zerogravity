@@ -2,7 +2,9 @@
 //! exposes its mutable destination to a device write or partially completed copy.
 use super::*;
 use crate::{
-    hip::ordered_f32::Operation, resident_program::checked_sum, source_transcendentals::TABLES,
+    hip::ordered_f32::{MAX_TOP_K_WIDTH, Operation},
+    resident_program::checked_sum,
+    source_transcendentals::TABLES,
 };
 use cubecl::server::Handle;
 use futures_lite::future::block_on;
@@ -22,6 +24,34 @@ fn rows(len: usize, width: usize, streams: usize) -> Result<()> {
 }
 
 impl HipWindowProjector {
+    pub(super) fn project_f32_vector(
+        &self,
+        weights: &[u8],
+        inputs: &[f32],
+        cancelled: &AtomicBool,
+    ) -> Result<Vec<f32>> {
+        let width = weights.len() / 4;
+        rows(inputs.len(), width, 1)?;
+        if !weights.len().is_multiple_of(4) || !zerogravity_core::numerics::all_finite_f32(inputs) {
+            return Err(Error::Malformed("HIP vector dot operands".into()));
+        }
+        let n = inputs.len() / width;
+        let result = self.ordered(
+            [weights, f32::as_bytes(inputs)],
+            n,
+            cancelled,
+            |[weights, inputs], output| Operation::VectorDot {
+                width,
+                weights,
+                inputs,
+                output,
+            },
+        )?;
+        let mut out = vec![0.; n];
+        result.copy_to(&mut out);
+        Ok(out)
+    }
+
     pub(super) fn transform_rows(
         &self,
         op: WindowTransform<'_>,
@@ -38,6 +68,76 @@ impl HipWindowProjector {
         }
         active(cancelled)?;
         match op {
+            SoftmaxTopK {
+                width,
+                k,
+                vector,
+                logits,
+                choices,
+            } => {
+                rows(logits.len(), width, 1)?;
+                if width > MAX_TOP_K_WIDTH
+                    || !(1..=width).contains(&k)
+                    || choices.len() != logits.len() / width * k
+                {
+                    return Err(invalid());
+                }
+                self.ordered(
+                    [raw(logits)?, tables],
+                    choices.len() * 2,
+                    cancelled,
+                    |[logits, tables], output| Operation::SoftmaxTopK {
+                        width,
+                        k,
+                        vector,
+                        logits,
+                        tables,
+                        output,
+                    },
+                )?
+                .copy_to(choices.as_flattened_mut());
+            }
+            RankedSum {
+                width,
+                ranks,
+                rows: ranked,
+                weights,
+                shared,
+                gate,
+                output,
+            } => {
+                rows(ranked.len(), width, ranks)?;
+                if ranks > MAX_TOP_K_WIDTH
+                    || ranked.len() / ranks != output.len()
+                    || shared.len() != output.len()
+                    || gate.len() != output.len() / width
+                    || weights.len() != ranked.len() / width
+                {
+                    return Err(invalid());
+                }
+                self.ordered(
+                    [
+                        raw(ranked)?,
+                        raw(weights)?,
+                        raw(shared)?,
+                        raw(gate)?,
+                        tables,
+                    ],
+                    output.len(),
+                    cancelled,
+                    |[rows, weights, shared, gate, tables], output| Operation::RankedSum {
+                        width,
+                        ranks,
+                        rows,
+                        weights,
+                        shared,
+                        gate,
+                        tables,
+                        output,
+                    },
+                )?
+                .copy_to(output);
+            }
             Rms {
                 width,
                 eps,
@@ -281,16 +381,16 @@ impl HipWindowProjector {
                     (status.clone(), DeviceAccess::Write),
                 ])
                 .collect::<Vec<_>>();
-            let flight = self.arm(0, &accesses, &host)?;
             // SAFETY: immutable uploads and disjoint full output/status leases
             // on one armed flight. The operation verifies exact handle extents.
-            unsafe {
-                lower(handles.each_ref(), &output.handle()).enqueue(
+            let flight = unsafe {
+                lower(handles.each_ref(), &output.handle()).enqueue_with(
                     self.service.client(),
                     n,
                     &status.handle(),
-                )?;
-            }
+                    || self.arm(0, &accesses, &host),
+                )?
+            };
             physical::finish(flight, std::slice::from_ref(&output), &back, n, cancelled).await
         }))?;
         Ok(Readout {

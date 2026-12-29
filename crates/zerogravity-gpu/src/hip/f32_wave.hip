@@ -32,3 +32,19 @@ __device__ __forceinline__ float source_sum32(float dot) {
     dot=ordered_add(dot,__shfl_xor(dot,1,32));
     return ordered_add(dot,__shfl_xor(dot,2,32));
 }
+
+// One wave per source dot. A ragged tail follows the complete reduction
+// and uses separate multiply and add, not another FMA.
+__device__ __forceinline__ float source_wave_dot(const float* a, const float* b, unsigned width) {
+    const unsigned lane = threadIdx.x % 32, full = width & ~31u;
+    float dot = 0.0f;
+    for (unsigned i = lane; i < full; i += 32) {
+        asm("v_fma_f32 %0, %1, %2, %3" : "=v"(dot) : "v"(a[i]), "v"(b[i]), "v"(dot));
+    }
+    dot = source_sum32(dot);
+    if (!lane) {
+        for (unsigned i = full; i < width; ++i)
+            dot = ordered_add(dot, ordered_mul(a[i], b[i]));
+    }
+    return dot;
+}

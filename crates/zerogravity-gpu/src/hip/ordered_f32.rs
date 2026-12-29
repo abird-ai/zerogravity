@@ -1,7 +1,8 @@
 //! Ordered ReferenceV1 producers on Linux gfx1151 Wave32.
 use super::raw::{check_launch, source_hash};
 use crate::attention_softmax::MAX_WIDTH;
-use crate::program_kernels::{NONFINITE_VALUE, OUTSIDE_INTERVAL};
+use crate::program_kernels::{INVALID_REDUCTION, NONFINITE_VALUE, OUTSIDE_INTERVAL};
+use crate::resident_program::BufferRange;
 use cubecl::{
     client::Client,
     prelude::{CubeCount, ElemType, KernelId, Scope},
@@ -17,9 +18,14 @@ use cubecl_server::kernel::{
 };
 use zerogravity_core::{Error, Result};
 
+pub(crate) const MAX_TOP_K_WIDTH: usize = 4096;
+// FP32 probabilities, u16 permutation and one FP32 subtotal per eight lanes.
+const TOP_K_SHARED_BYTES: usize = MAX_TOP_K_WIDTH * (4 + 2) + MAX_TOP_K_WIDTH / 8 * 4;
+
 const SOURCE: &str = concat!(
     include_str!("ordered.hip"),
     include_str!("f32_inverse.hip"),
+    include_str!("f32_wave.hip"),
     include_str!("ordered_f32.hip")
 );
 
@@ -31,7 +37,9 @@ impl KernelMetadata for Kernel {
             self.0,
             const { source_hash(SOURCE) },
             MAX_WIDTH,
+            MAX_TOP_K_WIDTH,
             NONFINITE_VALUE,
+            INVALID_REDUCTION,
             OUTSIDE_INTERVAL,
         ))
     }
@@ -53,7 +61,12 @@ impl CubeKernel for Kernel {
     fn source(&self) -> Option<PrecompiledSource> {
         Some(PrecompiledSource {
             source: format!(
-                "#define ZG_SOFTMAX_MAX {MAX_WIDTH}u\n#define ZG_NONFINITE_VALUE {NONFINITE_VALUE}u\n#define ZG_INTERVAL {OUTSIDE_INTERVAL}u\n{SOURCE}"
+                "#define ZG_SOFTMAX_MAX {MAX_WIDTH}u\n\
+                 #define ZG_TOP_K_MAX {MAX_TOP_K_WIDTH}u\n\
+                 #define ZG_NONFINITE_VALUE {NONFINITE_VALUE}u\n\
+                 #define ZG_INVALID_REDUCTION {INVALID_REDUCTION}u\n\
+                 #define ZG_INTERVAL {OUTSIDE_INTERVAL}u\n\
+                 {SOURCE}"
             ),
             entrypoint_name: self.0.into(),
             lang: "hip",
@@ -96,6 +109,40 @@ pub(crate) enum Operation<'a> {
         valid: usize,
         scores: &'a Handle,
         probabilities: &'a Handle,
+    },
+    /// Only mapped score producers may emit -inf for absent lanes.
+    MaskedSoftmax {
+        capacity: usize,
+        valid: usize,
+        scores: &'a Handle,
+        probabilities: &'a Handle,
+    },
+    VectorDot {
+        width: usize,
+        weights: &'a Handle,
+        inputs: &'a Handle,
+        output: &'a Handle,
+    },
+    /// Full row softmax, then `[token, rank, (numeric index, weight)]`.
+    /// `vector` selects eight-lane exponentials and an unpadded scalar tail.
+    SoftmaxTopK {
+        width: usize,
+        k: usize,
+        vector: bool,
+        logits: &'a Handle,
+        tables: &'a Handle,
+        output: &'a Handle,
+    },
+    /// Weighted `[token, rank, channel]` sum, then one gated shared row.
+    RankedSum {
+        width: usize,
+        ranks: usize,
+        rows: &'a Handle,
+        weights: &'a Handle,
+        shared: &'a Handle,
+        gate: &'a Handle,
+        tables: &'a Handle,
+        output: &'a Handle,
     },
     Silu {
         input: &'a Handle,
@@ -166,7 +213,8 @@ pub(crate) enum Operation<'a> {
 }
 
 impl Operation<'_> {
-    /// For stream operations, `n` counts output elements, including for `Mix`.
+    /// For stream and ranked operations `n` counts output elements, including
+    /// both words of each `SoftmaxTopK` pair.
     ///
     /// # Safety
     /// Qualified gfx1151 Wave32 FP mode, original typed flight with disjoint
@@ -178,6 +226,21 @@ impl Operation<'_> {
         n: usize,
         status: &Handle,
     ) -> Result<usize> {
+        // SAFETY: the caller already owns the armed submission.
+        unsafe { self.enqueue_with(client, n, status, || Ok(1)) }
+    }
+
+    /// Run all fallible checks before arming a new submission.
+    ///
+    /// # Safety
+    /// As for `enqueue`; `arm` must protect the bindings through completion.
+    pub(crate) unsafe fn enqueue_with<T>(
+        self,
+        client: &Client,
+        n: usize,
+        status: &Handle,
+        arm: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
         use BufferIOAttr::{ReadOnly, ReadWrite, WriteOnly};
         if n == 0 || n > u32::MAX as usize / 16 {
             return Err(Error::Limit("FP32 producer extent".into()));
@@ -199,8 +262,15 @@ impl Operation<'_> {
                 .filter(|&wide| wide != 0 && n.is_multiple_of(wide))
                 .ok_or_else(|| Error::State("FP32 stream geometry".into()))
         };
+        let ranked_bytes = |row: usize, count: usize| {
+            row.checked_mul(count)
+                .filter(|&b| b <= u32::MAX as usize)
+                .ok_or_else(|| Error::Limit("FP32 ranked extent".into()))
+        };
+        let mut ranked = None;
         let mut grid = n.div_ceil(128);
         let mut info = [n as u64, 0, 0, 0];
+        let masked = matches!(self, Self::MaskedSoftmax { .. });
         let (entry, bindings): (_, &[_]) = match self {
             Self::Rms {
                 width,
@@ -280,7 +350,13 @@ impl Operation<'_> {
                     ],
                 )
             }
-            Self::Softmax {
+            Self::MaskedSoftmax {
+                capacity,
+                valid,
+                scores,
+                probabilities,
+            }
+            | Self::Softmax {
                 capacity,
                 valid,
                 scores,
@@ -293,10 +369,87 @@ impl Operation<'_> {
                     return Err(Error::State("FP32 softmax geometry".into()));
                 }
                 grid = n / capacity;
+                info[2] = u64::from(masked);
                 info[..2].copy_from_slice(&[capacity as u64, valid as u64]);
                 (
                     "zg_f32_softmax",
                     &[read(scores), (probabilities, bytes, 4, ReadWrite)],
+                )
+            }
+            Self::VectorDot {
+                width,
+                weights,
+                inputs,
+                output,
+            } => {
+                if width == 0 || width > u32::MAX as usize / 4 {
+                    return Err(Error::State("FP32 vector width".into()));
+                }
+                grid = n.div_ceil(4);
+                info[1] = width as u64;
+                (
+                    "zg_f32_vector_dot",
+                    &[
+                        (weights, 4 * width, 4, ReadOnly),
+                        (inputs, ranked_bytes(bytes, width)?, 4, ReadOnly),
+                        write(output),
+                    ],
+                )
+            }
+            Self::SoftmaxTopK {
+                width,
+                k,
+                vector,
+                logits,
+                tables: t,
+                output,
+            } => {
+                if !(1..=MAX_TOP_K_WIDTH).contains(&width)
+                    || !(1..=width).contains(&k)
+                    || !n.is_multiple_of(2 * k)
+                {
+                    return Err(Error::State("FP32 softmax top-k geometry".into()));
+                }
+                grid = n / (2 * k);
+                let logits_bytes = ranked_bytes(4 * width, grid)?;
+                ranked = Some((output, TOP_K_SHARED_BYTES));
+                info = [width as u64, k as u64, u64::from(vector), 0];
+                (
+                    "zg_f32_softmax_top_k",
+                    &[
+                        (logits, logits_bytes, 4, ReadOnly),
+                        tables(t),
+                        write(output),
+                    ],
+                )
+            }
+            Self::RankedSum {
+                width,
+                ranks,
+                rows,
+                weights,
+                shared,
+                gate,
+                tables: t,
+                output,
+            } => {
+                if width == 0 || !n.is_multiple_of(width) || !(1..=MAX_TOP_K_WIDTH).contains(&ranks)
+                {
+                    return Err(Error::State("FP32 ranked sum geometry".into()));
+                }
+                let rows_bytes = ranked_bytes(bytes, ranks)?;
+                ranked = Some((output, 0));
+                info = [n as u64, width as u64, ranks as u64, 0];
+                (
+                    "zg_f32_ranked_sum",
+                    &[
+                        (rows, rows_bytes, 4, ReadOnly),
+                        (weights, rows_bytes / width, 4, ReadOnly),
+                        read(shared),
+                        (gate, bytes / width, 4, ReadOnly),
+                        tables(t),
+                        write(output),
+                    ],
                 )
             }
             Self::Silu {
@@ -481,17 +634,48 @@ impl Operation<'_> {
                 .map(|&(h, b, a, _)| (h, b, a))
                 .chain([(status, 4, 4)]),
         )?;
+        if let Some((output, shared_bytes)) = ranked {
+            let limits = client.properties();
+            let hw = &limits.hardware;
+            // check_launch covers grid x/y and exact views. Include the sticky
+            // status and custom metadata pointer in the argument count.
+            if !super::gfx1151_wave32(client, 128)
+                || hw.max_cube_dim.0 < 128
+                || hw.max_cube_dim.1 == 0
+                || hw.max_cube_dim.2 == 0
+                || hw.max_cube_count.2 == 0
+                || hw.max_shared_memory_size < shared_bytes
+                || hw.max_bindings < bindings.len() as u32 + 2
+            {
+                return Err(Error::Unsupported("HIP ranked launch limits".into()));
+            }
+            let page = limits.memory.max_page_size;
+            if std::mem::size_of_val(&info) as u64 > page
+                || bindings.iter().any(|&(_, b, _, _)| b as u64 > page)
+            {
+                return Err(Error::Limit("HIP ranked binding extent".into()));
+            }
+            let flags = BufferRange::new(status)?;
+            let result = BufferRange::new(output)?;
+            for &(handle, _, _, io) in bindings {
+                let view = BufferRange::new(handle)?;
+                if flags.overlaps(&view) || (matches!(io, ReadOnly) && result.overlaps(&view)) {
+                    return Err(Error::State("overlapping HIP ranked writes".into()));
+                }
+            }
+        }
         let mut args = KernelArguments::new();
         for &(h, _, _, io) in bindings {
             args = args.with_buffer_io(h.clone().binding(), io);
         }
+        let flight = arm()?;
         client.launch(
             Box::new(Kernel(entry)),
             CubeCount::Static(grid as u32, 1, 1),
             args.with_buffer_io(status.clone().binding(), ReadWrite)
                 .with_info(MetadataBindingInfo::custom(info.to_vec())),
         );
-        Ok(1)
+        Ok(flight)
     }
 }
 

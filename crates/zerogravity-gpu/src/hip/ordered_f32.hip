@@ -45,6 +45,27 @@ __device__ __forceinline__ float vector_exp(float x) {
     return fabsf(n) > 192.0f ? ordered_mul(s1, s1) : ordered_mul(__builtin_fmaf(j, s2, s2), s1);
 }
 
+// Broadcast the maximum before reusing the same storage for subtotals.
+__device__ __forceinline__ float block_max(float high, float* partial) {
+    const unsigned tid = threadIdx.x;
+    partial[tid] = high;
+    __syncthreads();
+    for (unsigned stride = 64; stride; stride >>= 1) {
+        if (tid < stride) partial[tid] = fmaxf(partial[tid], partial[tid + stride]);
+        __syncthreads();
+    }
+    high = partial[0];
+    __syncthreads();
+    return high;
+}
+
+// The low lane of each complete eight owns its 4/2/1 FP32 tree.
+__device__ __forceinline__ float ordered_sum8(float sum) {
+    #pragma unroll
+    for (int s = 4; s; s >>= 1) sum = ordered_add(sum, __shfl_down(sum, s, 8));
+    return sum;
+}
+
 // RN-even binary64 1/sum before narrowing. Divide 2^105 by the
 // significand as in attention_softmax::reciprocal; skip leading zeros.
 __device__ __forceinline__ float inverse_sum(double sum) {
@@ -81,34 +102,31 @@ void zg_f32_softmax(const float* scores, float* probabilities, unsigned* status,
     float high = __uint_as_float(0xff800000u);
     for (unsigned i = tid; i < valid; i += 128) {
         const float x = scores[i];
-        if (!finite_word(x)) atomicOr(status, ZG_NONFINITE_VALUE);
+        if (!finite_word(x) && !(info[2] && __float_as_uint(x) == 0xff800000u))
+            atomicOr(status, ZG_NONFINITE_VALUE);
         high = fmaxf(high, x);
         if (valid <= cached) local[i] = x;
     }
-    partial[tid] = high;
-    __syncthreads();
-    for (unsigned stride = 64; stride; stride >>= 1) {
-        if (tid < stride) partial[tid] = fmaxf(partial[tid], partial[tid + stride]);
-        __syncthreads();
-    }
-    high = partial[0];
-    __syncthreads();
+    high = block_max(high, partial);
     for (unsigned i = tid; i < ((valid + 7) & ~7u); i += 128) {
         float e = 0.0f;
         if (i < valid) {
             const float x = valid <= cached ? local[i] : scores[i];
-            e = vector_exp(ordered_add(x, -high));
+            if (!info[2] || __float_as_uint(x) != 0xff800000u)
+                e = vector_exp(ordered_add(x, -high));
             values[i] = e;
         }
-        float sum = e;
-        #pragma unroll
-        for (int s = 4; s; s >>= 1) sum = ordered_add(sum, __shfl_down(sum, s, 8));
+        const float sum = ordered_sum8(e);
         if ((tid & 7) == 0) partial[i / 8] = sum;
     }
     __syncthreads();
     if (tid == 0) {
         double sum = 0.0;
         for (unsigned i = 0; i < (valid + 7) / 8; ++i) sum += double(partial[i]);
+        if (info[2] && (!finite_word(high) || !(sum >= 1.0 && sum <= double(valid)))) {
+            atomicOr(status, ZG_INVALID_REDUCTION);
+            sum = 1.0;
+        }
         partial[0] = inverse_sum(sum);
     }
     __syncthreads();
@@ -144,8 +162,13 @@ __device__ __forceinline__ float scalar_log(float x, const double* t) {
     return float(__builtin_fma(y, r*r, y0 + r));
 }
 
+// Binary64 division gives >2p bits for the quotient of two FP32 values.
+__device__ __forceinline__ float rounded_quotient(float x, float den) {
+    return float(double(x) / double(den));
+}
+
 __device__ __forceinline__ float sigmoid(float x, const double* tables) {
-    return float(1.0 / double(ordered_add(1.0f, scalar_exp(-x, tables))));
+    return rounded_quotient(1.0f, ordered_add(1.0f, scalar_exp(-x, tables)));
 }
 
 template<bool Scalar>
@@ -156,10 +179,8 @@ __device__ __forceinline__ void apply_silu(const float* input, const float* mult
     const float x = input[i];
     if (!Scalar && (!finite_word(x) || fabsf(x) > 256.0f)) atomicOr(status, ZG_INTERVAL);
     const float e = Scalar ? scalar_exp(-x, tables) : vector_exp(-x);
-    // Binary64 division gives >2p bits for the quotient of two FP32
-    // values. Do not multiply x by a rounded sigmoid here.
-    const float den = ordered_add(1.0f, e);
-    float y = float(double(x) / double(den));
+    // Do not multiply x by a rounded sigmoid here.
+    float y = rounded_quotient(x, ordered_add(1.0f, e));
     if (info[1]) y = ordered_mul(y, multiplier[i]);
     output[i] = y;
     if (!finite_word(y)) atomicOr(status, ZG_NONFINITE_VALUE);
@@ -175,6 +196,155 @@ extern "C" __global__ __launch_bounds__(128)
 void zg_f32_scalar_silu(const float* input, const float* multiplier, const double* tables,
                         float* output, unsigned* status, const unsigned long long* info) {
     apply_silu<true>(input, multiplier, tables, output, status, info);
+}
+
+extern "C" __global__ __launch_bounds__(128)
+void zg_f32_vector_dot(const float* weights, const float* inputs, float* output,
+                       unsigned* status, const unsigned long long* info) {
+    const unsigned row = blockIdx.x*4 + threadIdx.x/32, width = info[1];
+    if (row >= info[0]) return;
+    const float y = source_wave_dot(weights, inputs + row*width, width);
+    if (threadIdx.x % 32 == 0) {
+        output[row] = y;
+        if (!finite_word(y)) atomicOr(status, ZG_NONFINITE_VALUE);
+    }
+}
+
+// Bitonic permutation of the rounded probabilities. Each pair has a
+// single writer; alternate the direction of adjacent runs until the last.
+__device__ __forceinline__ void rank_probabilities(const float* p, unsigned short* order,
+                                                   unsigned padded) {
+    for (unsigned span = 2; span <= padded; span <<= 1) {
+        for (unsigned stride = span / 2; stride; stride >>= 1) {
+            for (unsigned pair = threadIdx.x; pair < padded / 2; pair += 128) {
+                // Insert a zero bit at stride to enumerate the left endpoints.
+                const unsigned left = 2 * pair - (pair & (stride - 1));
+                const unsigned right = left + stride;
+                const unsigned a = order[left], b = order[right];
+                const bool b_first = p[b] > p[a] || (p[b] == p[a] && b < a);
+                if (b_first == ((left & span) == 0)) {
+                    order[left] = b;
+                    order[right] = a;
+                }
+            }
+            __syncthreads();
+        }
+    }
+}
+
+// One unpadded softmax per block. Padding is only for the permutation:
+// scalar tails contribute individually to the ordered binary64 total.
+extern "C" __global__ __launch_bounds__(128)
+void zg_f32_softmax_top_k(const float* logits, const double* tables, float* output,
+                          unsigned* status, const unsigned long long* info) {
+    #pragma clang fp reassociate(off)
+    static_assert(ZG_TOP_K_MAX / 8 >= 128 && ZG_TOP_K_MAX <= 65536 &&
+                  (ZG_TOP_K_MAX & (ZG_TOP_K_MAX - 1)) == 0, "top-k LDS geometry");
+    const unsigned width = info[0], k = info[1], tid = threadIdx.x;
+    const bool vector = info[2] != 0;
+    logits += blockIdx.x * width;
+    output += blockIdx.x * (2 * k);
+    __shared__ float p[ZG_TOP_K_MAX], partial[ZG_TOP_K_MAX / 8];
+    __shared__ unsigned short order[ZG_TOP_K_MAX];
+    float high = __uint_as_float(0xff800000u);
+    for (unsigned i = tid; i < width; i += 128) {
+        float x = logits[i];
+        if (!finite_word(x)) {
+            atomicOr(status, ZG_NONFINITE_VALUE);
+            x = 0.0f;
+        }
+        p[i] = x;
+        high = fmaxf(high, x);
+    }
+    high = block_max(high, partial);
+    const unsigned full = vector ? (width & ~7u) : 0;
+    for (unsigned i = tid; i < full; i += 128) {
+        const float e = vector_exp(ordered_add(p[i], -high));
+        p[i] = e;
+        const float sum = ordered_sum8(e);
+        if ((tid & 7) == 0) partial[i / 8] = sum;
+    }
+    for (unsigned i = full + tid; i < width; i += 128)
+        p[i] = scalar_exp(ordered_add(p[i], -high), tables);
+    __syncthreads();
+    if (!tid) {
+        double sum = 0.0;
+        if (vector) {
+            for (unsigned i = 0; i < full / 8; ++i) sum += double(partial[i]);
+            for (unsigned i = full; i < width; ++i) sum += double(p[i]);
+        } else {
+            float total = 0.0f;
+            for (unsigned i = 0; i < width; ++i) total = ordered_add(total, p[i]);
+            sum = double(total);
+        }
+        if (!(sum >= 1.0 && sum <= double(width))) {
+            atomicOr(status, ZG_INVALID_REDUCTION);
+            sum = 1.0;
+        }
+        partial[0] = vector ? inverse_sum(sum) : float(sum);
+    }
+    __syncthreads();
+    const float scale = partial[0];
+    unsigned padded = 1;
+    while (padded < width) padded <<= 1;
+    for (unsigned i = tid; i < padded; i += 128) {
+        order[i] = i;
+        if (i >= width) {
+            p[i] = -1.0f;
+            continue;
+        }
+        float y = vector ? ordered_mul(p[i], scale) : rounded_quotient(p[i], scale);
+        if (!(y >= 0.0f && y <= 1.0f)) {
+            atomicOr(status, finite_word(y) ? ZG_INTERVAL : ZG_NONFINITE_VALUE);
+            y = 0.0f;
+        }
+        p[i] = y;
+    }
+    __syncthreads();
+    rank_probabilities(p, order, padded);
+    if (!tid) {
+        float mass = 0.0f;
+        if (vector) {
+            double total = 0.0;
+            for (unsigned r = 0; r < k; ++r) total += double(p[order[r]]);
+            mass = float(total);
+        } else {
+            for (unsigned r = 0; r < k; ++r) mass = ordered_add(mass, p[order[r]]);
+        }
+        if (!finite_word(mass) || mass <= 0.0f) {
+            atomicOr(status, ZG_INVALID_REDUCTION);
+            mass = 1.0f;
+        }
+        partial[0] = vector ? fmaxf(mass, 0x1p-14f) : mass;
+    }
+    __syncthreads();
+    for (unsigned r = tid; r < k; r += 128) {
+        const unsigned id = order[r];
+        const float weight = rounded_quotient(p[id], partial[0]);
+        output[2*r] = float(id);
+        output[2*r+1] = weight;
+        if (!finite_word(weight)) atomicOr(status, ZG_NONFINITE_VALUE);
+    }
+}
+
+extern "C" __global__ __launch_bounds__(128)
+void zg_f32_ranked_sum(const float* rows, const float* weights, const float* shared,
+                       const float* gate, const double* tables, float* output,
+                       unsigned* status, const unsigned long long* info) {
+    const unsigned i = blockIdx.x*128 + threadIdx.x;
+    if (i >= info[0]) return;
+    const unsigned width = info[1], ranks = info[2], token = i / width;
+    const unsigned first = token * ranks, channel = i % width;
+    float sum = 0.0f;
+    for (unsigned r = 0; r < ranks; ++r) {
+        const unsigned row = first + r;
+        sum = ordered_add(sum, ordered_mul(rows[row * width + channel], weights[row]));
+    }
+    const float g = gate[token];
+    const float y = ordered_add(sum, ordered_mul(shared[i], sigmoid(g, tables)));
+    output[i] = y;
+    // A nonfinite gate can yield a finite sigmoid, unlike the linear inputs.
+    if (!finite_word(g) || !finite_word(y)) atomicOr(status, ZG_NONFINITE_VALUE);
 }
 
 extern "C" __global__ __launch_bounds__(128)
