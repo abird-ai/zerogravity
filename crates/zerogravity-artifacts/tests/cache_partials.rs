@@ -309,21 +309,21 @@ fn cancellation_can_checkpoint_written_bytes_and_waiter_cannot_steal_ownership()
         waiter.partial_object("payload.bin", IDENTITY),
         Err(Error::Limit(_))
     ));
-    drop(waiter);
     cancel.store(true, Ordering::Release);
     assert!(partial.write_chunk(&BODY[8..]).is_err());
     partial.checkpoint().unwrap();
     drop(partial);
     drop(transaction);
-    no_host_lease(&admission);
-    let mut recovered = begin(&store, &admission, Arc::new(AtomicBool::new(false)));
+    // The same immutable waiter can retry without admitting another stage.
     assert_eq!(
-        recovered
+        waiter
             .partial_object("payload.bin", IDENTITY)
             .unwrap()
             .resume_bytes(),
         8
     );
+    drop(waiter);
+    no_host_lease(&admission);
 }
 
 #[test]
@@ -428,6 +428,144 @@ fn exact_total_checkpoint_does_not_create_a_terminal_proof() {
             .resume_bytes(),
         8
     );
+}
+
+#[test]
+fn retry_credits_installed_shard_but_reserves_full_first_seen_copy() {
+    const MIB: u64 = 1024 * 1024;
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let admission = admission(256 * MIB);
+    let shard = vec![b'a'; 2 * MIB as usize];
+    let body = vec![b'b'; 4 * MIB as usize];
+    let digest = hash(&shard);
+    let start = |expected, bytes| {
+        store.begin_discovered(
+            source("shards"),
+            vec![
+                DiscoveredEntry::new("a", 2 * MIB, FileRole::Weights, expected).unwrap(),
+                DiscoveredEntry::new("b", bytes, FileRole::Weights, None).unwrap(),
+            ],
+            &admission,
+            Arc::new(AtomicBool::new(false)),
+        )
+    };
+    {
+        // A keeps its private shard. B installs another inode and exits.
+        let mut a = start(Some(digest.clone()), MIB).unwrap();
+        let mut partial = a.partial_object("a", IDENTITY).unwrap();
+        partial.write_chunk(&shard[..shard.len() - 1]).unwrap();
+        drop(partial);
+        start(Some(digest.clone()), MIB)
+            .unwrap()
+            .import_object("a", &mut shard.as_slice())
+            .unwrap();
+        let live = store.usage().unwrap();
+        assert!(live.reserved_bytes >= MIB);
+        assert!(matches!(start(None, MIB), Err(Error::Limit(_))));
+        assert!(a.partial_object("a", "other").is_err());
+        assert_eq!(store.usage().unwrap(), live);
+    }
+    {
+        let mut tx = start(Some(digest.clone()), 4 * MIB).unwrap();
+        tx.import_object("a", &mut shard.as_slice()).unwrap();
+        let mut partial = tx.partial_object("b", IDENTITY).unwrap();
+        partial.set_validator("\"strong\"").unwrap();
+        partial.write_chunk(&body[..MIB as usize]).unwrap();
+        partial.checkpoint().unwrap();
+    }
+    // 2 MiB installed + 1 MiB retained + 5 MiB fresh leaves no metadata room.
+    assert!(matches!(
+        start(Some(digest.clone()), 5 * MIB),
+        Err(Error::Limit(_))
+    ));
+    assert!(matches!(start(None, 4 * MIB), Err(Error::Limit(_))));
+    let mut tx = start(Some(digest.clone()), 4 * MIB).unwrap();
+    let live = store.usage().unwrap();
+    assert!(live.used_bytes >= 3 * MIB);
+    assert!(live.reserved_bytes >= 4 * MIB);
+    assert!(live.used_bytes + live.reserved_bytes <= LIMIT);
+    assert_eq!(tx.try_cached("a").unwrap().unwrap().digest(), digest);
+    let mut partial = tx.partial_object("b", IDENTITY).unwrap();
+    assert_eq!(partial.resume_bytes(), MIB);
+    partial.write_chunk(&body[MIB as usize..]).unwrap();
+    assert_eq!(partial.finish().unwrap().digest(), hash(&body));
+    assert!(matches!(
+        tx.commit(None).unwrap(),
+        CommitOutcome::Durable(_)
+    ));
+    assert_eq!(checkpoints(&fixture.root).len(), 1);
+    assert_eq!(store.usage().unwrap().reserved_bytes, 0);
+    // An exact hit also satisfies a larger cap on the same digest.
+    let mut aliases = store
+        .begin_discovered(
+            source("aliases"),
+            vec![
+                DiscoveredEntry::new("exact", 2 * MIB, FileRole::Weights, Some(digest.clone()))
+                    .unwrap(),
+                DiscoveredEntry::new_with_length(
+                    "alias",
+                    zerogravity_artifacts::cache::ByteLength::AtMost(LIMIT),
+                    FileRole::Weights,
+                    Some(digest.clone()),
+                )
+                .unwrap(),
+            ],
+            &admission,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+    assert_eq!(
+        aliases.try_cached("alias").unwrap().unwrap().digest(),
+        digest
+    );
+    drop(aliases);
+    no_host_lease(&admission);
+}
+
+#[test]
+fn trusted_digest_cannot_stage_a_second_copy_or_substitute_another_inode() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let admission = admission(128 * 1024 * 1024);
+    let entry = |path| {
+        DiscoveredEntry::new(path, BODY.len() as u64, FileRole::Weights, Some(hash(BODY))).unwrap()
+    };
+    let start = || {
+        store
+            .begin_discovered(
+                source("shards"),
+                vec![entry("a"), entry("b")],
+                &admission,
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap()
+    };
+    {
+        let mut tx = start();
+        let mut first = tx.partial_object("a", IDENTITY).unwrap();
+        first.write_chunk(&BODY[..8]).unwrap();
+        drop(first);
+        let before = store.usage().unwrap();
+        assert!(matches!(
+            tx.partial_object("b", IDENTITY),
+            Err(Error::State(_))
+        ));
+        assert_eq!(store.usage().unwrap(), before);
+    }
+    let mut body = BODY;
+    start().import_object("a", &mut body).unwrap();
+    let mut tx = start();
+    let blob = fixture.root.join("blobs/sha256").join(hash(BODY));
+    let retained = fixture.root.join("retained");
+    fs::rename(&blob, &retained).unwrap();
+    assert!(tx.try_cached("a").is_err());
+    assert!(tx.partial_object("b", IDENTITY).is_err());
+    let mut unread = BODY;
+    assert!(tx.import_object("a", &mut unread).is_err());
+    assert_eq!(unread, BODY);
+    fs::copy(retained, blob).unwrap();
+    assert!(tx.try_cached("a").is_err());
 }
 
 #[test]

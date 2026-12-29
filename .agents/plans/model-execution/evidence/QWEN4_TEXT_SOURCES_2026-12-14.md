@@ -120,11 +120,25 @@ the same XDG base. Do not change the ordinary or split-family policies.
   33 shards have provider SHA-256, 113,646,722,552 bytes combined.
   Index, JSON, license and README are first-seen. Limits: 114,000,000,000
   snapshot bytes, 4,000,000,000 per file. No credentials.
-- The four-file snapshot matches the approved `original` manifest.
-  Weight transfer started, not a published weight snapshot. Resume the
-  same managed plan under the process limit. Do not count staged bytes
-  as a verified model. The split GGUF execution path cannot open this
-  original source; it needs a separate SafeTensors binding.
+- 30 Dec · The four-file snapshot matches the approved `original`
+  manifest. [Managed retries](../../model-acquisition/TODO.md#managed-retries)
+  credited five complete shards, not the retained partials. Rehashed and
+  copied the existing prefix, then completed shards 6–7. For 8–33, the
+  managed executor stopped after verified installation of each selected
+  shard from the pinned plan. No subset snapshots, quota change or deletion.
+- Published the complete `weights` component through the original executor:
+  `43a39ce4be7d17432dbce8fe8a0b7e6b8bb749e838b549b7d7fdee19743311f5`.
+  All 113,646,722,552 shard bytes reverified as hits. Complete weight
+  manifest: 113,646,912,810 bytes including index and sidecars. Durable
+  after 133.35 s of execution; charged 118,953,504,768 bytes, zero future
+  reservation. Each acquisition process remained below 165 s.
+- Separate isolated offline `pull components` verified both manifests and
+  reopened all files. Weight index SHA-256
+  `0e83dee470bca51ebfd44394ac57cd7136e3ce497660af7c47c171348242e947`,
+  not the manifest identity. Index/header census: 1,466 tensors, including
+  1,102 text roles. Three I64 PLE controls (3/16/16); 128 BF16 tables
+  `[1250028,128]`, fused indexer `[640,2048]` and routed gate/up
+  `[256,1024,2048]`. No original inference claim from acquisition.
 
 ### X2 Q8 text composition
 

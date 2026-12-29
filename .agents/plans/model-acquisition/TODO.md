@@ -14,6 +14,26 @@ Contracts: [A2/A3 specification](../MODEL_ACQUISITION_IMPLEMENTATION_SPEC.md),
 
 ## Committed
 
+### Managed retries
+
+- [x] [Credit exact installed payloads](README.md) against the same
+  locked inode inventory as disk admission. Require a verified hit on that
+  inode. Preserve full charges for private copies, controls, retained
+  prefixes and first-seen paths. Read-only prefix recovery no longer
+  revives a dead writer's reservation.
+- [x] Tight quota, intervening fill, mixed aliases, retry after contention,
+  substituted inode and retained-prefix coverage passed. Cache lifecycle,
+  reclamation, components, real loopback resume and strict artifact Clippy
+  passed in private isolation. The first direct loopback run lacked `lo`;
+  reran with `scripts/check.sh`'s private namespace setup. All 13 isolated
+  workspace phases passed, restarting interrupted phases at their boundaries.
+- [x] [X2 Qwen4 original](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-original-safetensors):
+  all 33 shards verified; full weight publication and separate offline
+  component reopening passed at 128 GiB. Retained partials unchanged.
+- [ ] Separately bound aggregate inventory nodes and path bytes for very
+  deep manifests across concurrent attempts. Disk byte admission alone
+  does not guarantee that every future tree walk fits its control limits.
+
 ### Native text supplier
 
 - [x] [Explicit components](README.md#explicit-components): one pinned

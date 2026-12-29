@@ -75,6 +75,8 @@ coverage. Keep exact source variants separate within each quantization.
   into the original device leases. [ReferenceV1 checks](#execution-foundations)
   and [short cached HTTP](../serving-and-speculation/TODO.md#serving-and-speculation)
   passed. Longer grouped prompts and multi-request delivery remain open.
+- [x] [Qwen4 original source](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-original-safetensors):
+  X2 managed publication and isolated reopening at 128 GiB. No execution credit.
 - [ ] Finish native Qwen4 MoE: original SafeTensors roles, split GGUFs,
   lookup and sparse attention semantics, shared expert projections and
   device execution. Qualify independent sessions and public delivery.

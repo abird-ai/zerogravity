@@ -204,6 +204,17 @@ impl DiscoveredTransaction {
             .iter()
             .position(|entry| entry.path() == logical_path)
             .ok_or_else(|| Error::Malformed("partial path absent from plan".into()))?;
+        // One private writer and stable partial lock per payload. A trusted
+        // alias may still use a verified fill without opening another stage.
+        if let Err(error) = self
+            .inner
+            .claim_payload(ordinal, expected.as_deref(), Some(&key))
+        {
+            if accept_cached && let Some(hit) = self.try_cached(logical_path)? {
+                return Ok(DiscoveredObject::Cached(hit));
+            }
+            return Err(error);
+        }
         let partial_lock = self
             .inner
             .store
@@ -221,12 +232,7 @@ impl DiscoveredTransaction {
             lock.ensure_bound()?;
         }
         if let Some(hash) = &expected {
-            match self.inner.store.verify_file_bound(
-                &format!("blobs/sha256/{hash}"),
-                hash,
-                length,
-                &self.inner.cancel,
-            ) {
+            match self.inner.verify_blob(hash, length) {
                 Ok((_, bytes)) => {
                     if accept_cached {
                         let actual = ManifestEntry::new(logical_path, hash, bytes, role)?
@@ -342,7 +348,9 @@ fn recover_candidate(
         {
             continue;
         }
-        let owner = match store.inner.root.lock(
+        // Readers exclude the original exclusive writer but not the quota
+        // observer. Recovery must not revive a dead writer's unused peak.
+        let owner = match store.inner.root.lock_shared(
             &format!("attempt-{}", parts[1]),
             Duration::ZERO,
             &transaction.cancel,
@@ -717,7 +725,6 @@ impl PartialObject<'_> {
                     bytes: self.bytes,
                 },
                 self.object_lock.take(),
-                true,
                 true,
             )?
             .with_digest_provenance(provenance);

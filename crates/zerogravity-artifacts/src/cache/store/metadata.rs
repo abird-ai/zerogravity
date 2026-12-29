@@ -376,11 +376,11 @@ impl CacheMetadata {
             self.root.open_dir(name, false)?;
         }
         self.root.open_dir("retirement", false)?;
-        let usage = account_usage(
+        let (usage, _) = account_usage(
             &self.root,
             &self.limits,
             policy.disk_limit_bytes,
-            |name| self.root.lock_existing(name, Duration::ZERO, &cancel),
+            |name| self.root.lock_shared(name, Duration::ZERO, &cancel),
             |path, limit| self.read(path, limit),
         )?;
         publication.ensure_bound()?;

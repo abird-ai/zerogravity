@@ -93,11 +93,41 @@ struct StagedObject<'a> {
     bytes: u64,
 }
 
-// One-shot admission input, not another durable ledger. Persistent accounting
-// remains the original Reservation plus observed staging/named inodes.
-struct DiscoveryReservation {
-    known_objects: Vec<String>,
-    payload_peak: u64,
+// One private payload per known digest, or per first-seen path. A capped
+// alias shares the largest peak but cannot contradict a trusted exact size.
+struct PayloadPeak {
+    maximum: u64,
+    smallest: u64,
+    exact: Option<u64>,
+}
+
+impl PayloadPeak {
+    fn new(bytes: u64, exact: Option<u64>) -> Self {
+        Self {
+            maximum: bytes,
+            smallest: bytes,
+            exact,
+        }
+    }
+
+    fn include(&mut self, length: ByteLength, trusted: bool) -> Result<()> {
+        self.maximum = self.maximum.max(length.maximum());
+        self.smallest = self.smallest.min(length.maximum());
+        if trusted
+            && let Some(bytes) = length.exact()
+            && self.exact.replace(bytes).is_some_and(|old| old != bytes)
+        {
+            return Err(Error::Malformed(
+                "one digest has conflicting lengths".into(),
+            ));
+        }
+        if self.exact.is_some_and(|bytes| bytes > self.smallest) {
+            return Err(Error::Malformed(
+                "exact digest length exceeds another entry's cap".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -128,6 +158,8 @@ pub struct CacheTransaction {
     digest: String,
     attempt: String,
     complete: BTreeSet<String>,
+    credited: BTreeMap<String, (u64, u64)>,
+    claims: BTreeMap<String, Option<String>>,
     cancel: Arc<AtomicBool>,
     buffer: Vec<u8>,
     // Keep ownership until cleanup has finished; kernel lock ownership, not a
@@ -137,8 +169,7 @@ pub struct CacheTransaction {
     // after interruption. Dead-owner future reservations still end normally.
     retained_partials: BTreeSet<usize>,
     _memory: GlobalResourceLease,
-    // Full transaction liveness excludes maintenance, including first-seen
-    // actual blobs absent from the reservation's known-digest cohort. Last
+    // Maintenance cannot reclaim a credited blob during import. Last
     // field: all transaction handles and cleanup finish before releasing it.
     _activity: Option<CacheLock>,
 }
@@ -237,67 +268,79 @@ fn account_usage(
     disk_limit_bytes: u64,
     attempt_lock_owner: impl Fn(&str) -> Result<CacheLock>,
     read: impl Fn(&str, usize) -> Result<Vec<u8>>,
-) -> Result<DiskUsage> {
-    let nodes = root.walk_canonical_tree(MAX_NODES)?;
-    let used = inode_charge(nodes.iter())?;
-    let mut reserved = 0;
+) -> Result<(DiskUsage, Vec<CacheNode>)> {
+    let mut nodes = root.walk_canonical_tree(MAX_NODES)?;
+    let mut live = Vec::new();
+    let mut refresh = false;
     for node in &nodes {
-        if !node.is_directory
-            && node.path.starts_with("staging/")
-            && node.path.ends_with("/reservation.json")
+        if node.is_directory
+            || !node.path.starts_with("staging/")
+            || !node.path.ends_with("/reservation.json")
         {
-            let parts: Vec<_> = node.path.split('/').collect();
-            if parts.len() != 3 {
-                return Err(Error::Malformed("foreign cache reservation path".into()));
+            continue;
+        }
+        let parts: Vec<_> = node.path.split('/').collect();
+        if parts.get(2..4) == Some(&["snapshot", "files"]) {
+            continue; // A logical payload may itself be named reservation.json.
+        }
+        if parts.len() != 3 {
+            return Err(Error::Malformed("foreign cache reservation path".into()));
+        }
+        match attempt_lock_owner(&format!("attempt-{}", parts[1])) {
+            Ok(guard) => {
+                guard.ensure_bound()?;
+                refresh = true;
             }
-            let attempt_lock = format!("attempt-{}", parts[1]);
-            match attempt_lock_owner(&attempt_lock) {
-                Ok(guard) => {
-                    guard.ensure_bound()?;
-                } // dead owner's future reservation ends; actual bytes stay charged
-                Err(Error::Limit(_)) => {
-                    let record: Reservation = serde_json::from_slice(&read(
-                        &node.path,
-                        limits.max_manifest_bytes + CONTROL_LIMIT,
-                    )?)
-                    .map_err(|e| Error::Malformed(e.to_string()))?;
-                    if record.schema != "zerogravity.cache.reservation.v1"
-                        || record.objects.len() > limits.max_files
-                    {
-                        return Err(Error::Malformed("unknown cache reservation".into()));
-                    }
-                    validate_digest(&record.snapshot)?;
-                    let mut paths = BTreeSet::from([format!("locks/{attempt_lock}")]);
-                    for object in &record.objects {
-                        validate_digest(object)?;
-                        paths.insert(format!("blobs/sha256/{object}"));
-                        paths.insert(format!("locks/object-{object}"));
-                    }
-                    let staging = format!("staging/{}", parts[1]);
-                    let staging_prefix = staging.clone() + "/";
-                    let consumed = inode_charge(nodes.iter().filter(|allocated| {
-                        allocated.path == staging
-                            || allocated.path.starts_with(&staging_prefix)
-                            || paths.contains(&allocated.path)
-                    }))?;
-                    // Inventory and reservation use the same observed inode
-                    // cohort. Existing/shared blobs consume no future space;
-                    // partially written files retain their remaining peak.
-                    // Final snapshot/manifest metadata NEVER credits a new
-                    // attempt: it still builds its own private directory and
-                    // manifest copy, even on an identical-snapshot cache hit.
-                    // Post-install double charging until Drop is conservative.
-                    reserved = add(reserved, record.remaining.saturating_sub(consumed))?;
-                }
-                Err(e) => return Err(e),
-            }
+            Err(Error::Limit(_)) => live.push(parts[1].to_owned()),
+            Err(e) => return Err(e),
         }
     }
-    Ok(DiskUsage {
-        used_bytes: used,
-        reserved_bytes: reserved,
-        limit_bytes: disk_limit_bytes,
-    })
+    if refresh {
+        // A writer could have appended and exited during the first walk.
+        // Publication excludes new attempts and cleanup. Keep charging every
+        // observed live peak, but sample dead owners' final bytes anew.
+        drop(nodes);
+        nodes = root.walk_canonical_tree(MAX_NODES)?;
+    }
+    let used = inode_charge(nodes.iter())?;
+    let mut reserved = 0;
+    for attempt in live {
+        let staging = format!("staging/{attempt}");
+        let record: Reservation = serde_json::from_slice(&read(
+            &format!("{staging}/reservation.json"),
+            limits.max_manifest_bytes + CONTROL_LIMIT,
+        )?)
+        .map_err(|e| Error::Malformed(e.to_string()))?;
+        if record.schema != "zerogravity.cache.reservation.v1"
+            || record.objects.len() > limits.max_files
+        {
+            return Err(Error::Malformed("unknown cache reservation".into()));
+        }
+        validate_digest(&record.snapshot)?;
+        for object in &record.objects {
+            validate_digest(object)?;
+        }
+        // Neither legacy named cohorts nor snapshot payload links prove a
+        // private allocation: a concurrent fill may be a different inode.
+        let lock = format!("locks/attempt-{attempt}");
+        let staging_prefix = staging.clone() + "/";
+        let snapshot_files = format!("{staging}/snapshot/files/");
+        let consumed = inode_charge(nodes.iter().filter(|node| {
+            node.path == lock
+                || node.path == staging
+                || (node.path.starts_with(&staging_prefix)
+                    && (node.is_directory || !node.path.starts_with(&snapshot_files)))
+        }))?;
+        reserved = add(reserved, record.remaining.saturating_sub(consumed))?;
+    }
+    Ok((
+        DiskUsage {
+            used_bytes: used,
+            reserved_bytes: reserved,
+            limit_bytes: disk_limit_bytes,
+        },
+        nodes,
+    ))
 }
 
 #[cfg(unix)]
@@ -741,28 +784,11 @@ impl CacheStore {
         verify_opened_file(file, expected, bytes, cancel, |_, _| Ok(()))
     }
 
-    fn verify_file_bound(
-        &self,
-        path: &str,
-        expected: &str,
-        length: ByteLength,
-        cancel: &AtomicBool,
-    ) -> Result<(File, u64)> {
-        check_cancel(cancel)?;
-        let file = self.inner.root.payload(path, PayloadAccess::Read)?;
-        let bytes = stamp(&file)?.bytes;
-        if bytes > length.maximum() || length.exact().is_some_and(|exact| bytes != exact) {
-            return Err(Error::Malformed(
-                "cache object length bound mismatch".into(),
-            ));
-        }
-        Ok((
-            verify_opened_file(file, expected, bytes, cancel, |_, _| Ok(()))?,
-            bytes,
-        ))
+    fn usage_locked(&self) -> Result<DiskUsage> {
+        Ok(self.inventory_locked()?.0)
     }
 
-    fn usage_locked(&self) -> Result<DiskUsage> {
+    fn inventory_locked(&self) -> Result<(DiskUsage, Vec<CacheNode>)> {
         account_usage(
             &self.inner.root,
             &self.inner.options.limits,
@@ -770,7 +796,7 @@ impl CacheStore {
             |name| {
                 self.inner
                     .root
-                    .lock_existing(name, Duration::ZERO, &AtomicBool::new(false))
+                    .lock_shared(name, Duration::ZERO, &AtomicBool::new(false))
             },
             |path, limit| self.read(path, limit),
         )
@@ -841,25 +867,8 @@ impl CacheStore {
         let mut used: BTreeSet<String> = entries.iter().filter_map(|e| e.sha256.clone()).collect();
         let mut next = 0u64;
         let mut planned = Vec::new();
-        let mut payloads = BTreeMap::<String, u64>::new();
-        let mut exact = BTreeMap::<String, u64>::new();
-        let mut smallest = BTreeMap::<String, u64>::new();
+        let mut payloads = BTreeMap::new();
         for entry in &entries {
-            if let Some(hash) = &entry.sha256 {
-                let bound = smallest
-                    .entry(hash.clone())
-                    .or_insert(entry.length.maximum());
-                *bound = (*bound).min(entry.length.maximum());
-                if let Some(bytes) = entry.length.exact()
-                    && exact
-                        .insert(hash.clone(), bytes)
-                        .is_some_and(|old| old != bytes)
-                {
-                    return Err(Error::Malformed(
-                        "one digest has conflicting lengths".into(),
-                    ));
-                }
-            }
             let key = match (&entry.sha256, entry.length) {
                 (Some(hash), ByteLength::Exact(_)) => hash.clone(),
                 _ => loop {
@@ -872,10 +881,10 @@ impl CacheStore {
                     }
                 },
             };
-            let payload = payloads
+            payloads
                 .entry(entry.sha256.as_ref().unwrap_or(&key).clone())
-                .or_default();
-            *payload = (*payload).max(entry.length.maximum());
+                .or_insert_with(|| PayloadPeak::new(entry.length.maximum(), None))
+                .include(entry.length, entry.sha256.is_some())?;
             // Distinct unknown files reserve worst-case bytes independently.
             // The final fixed-width digest and provenance occupy exactly the
             // same metadata envelope as this non-publishable planned entry.
@@ -888,23 +897,8 @@ impl CacheStore {
                     }),
             );
         }
-        if exact.iter().any(|(hash, bytes)| *bytes > smallest[hash]) {
-            return Err(Error::Malformed(
-                "exact digest length exceeds another entry's cap".into(),
-            ));
-        }
         let manifest = Manifest::new(source, planned, &self.inner.options.limits)?;
-        let known_objects = entries
-            .iter()
-            .filter_map(|entry| entry.sha256.clone())
-            .collect();
-        let reservation = DiscoveryReservation {
-            known_objects,
-            payload_peak: payloads
-                .values()
-                .try_fold(0, |sum, bytes| add(sum, charge(*bytes)?))?,
-        };
-        let inner = self.begin_admitted(manifest, cancel, memory, Some(reservation))?;
+        let inner = self.begin_admitted(manifest, cancel, memory, Some(payloads))?;
         Ok(DiscoveredTransaction {
             inner,
             entries,
@@ -963,7 +957,7 @@ impl CacheStore {
         manifest: Manifest,
         cancel: Arc<AtomicBool>,
         memory: GlobalResourceLease,
-        discovery: Option<DiscoveryReservation>,
+        discovery: Option<BTreeMap<String, PayloadPeak>>,
     ) -> Result<CacheTransaction> {
         let activity = self.activity(&cancel)?;
         // Revalidate against this store's bounds when a caller used wider
@@ -985,20 +979,21 @@ impl CacheStore {
             .try_reserve_exact(self.inner.options.buffer_bytes)
             .map_err(|_| Error::Limit("cache transfer buffer allocation refused".into()))?;
         buffer.resize(self.inner.options.buffer_bytes, 0);
-        let mut peak = add(
-            64 * UNIT,
-            discovery.as_ref().map_or(0, |plan| plan.payload_peak),
-        )?;
-        let mut objects = BTreeSet::new();
+        let mut peak = 64 * UNIT;
+        let discovered = discovery.is_some();
+        let mut payloads = discovery.unwrap_or_default();
         for entry in manifest.entries() {
-            if objects.insert(entry.digest()) && discovery.is_none() {
-                peak = add(peak, charge(entry.bytes())?)?;
+            if !discovered {
+                payloads.insert(
+                    entry.digest().to_owned(),
+                    PayloadPeak::new(entry.bytes(), Some(entry.bytes())),
+                );
             }
             peak = add(
                 peak,
                 (entry.path().split('/').count() as u64 + 3) * 2 * UNIT,
             )?;
-            if discovery.is_some() {
+            if discovered {
                 // A discovered transfer may keep one checkpoint, its atomic
                 // replacement, and one stable partial lock per planned file.
                 peak = add(peak, 3 * charge(CONTROL_LIMIT as u64)?)?;
@@ -1012,7 +1007,28 @@ impl CacheStore {
         )?;
         let quota = self.publication_lock(&cancel)?;
         quota.ensure_bound()?;
-        let usage = self.usage_locked()?;
+        let (usage, nodes) = self.inventory_locked()?;
+        let mut credited = BTreeMap::new();
+        let mut inodes = BTreeSet::new();
+        // Only exact, named hits from the same inventory that charged the
+        // inode can replace a future payload. Verification is still mandatory.
+        for (hash, payload) in payloads {
+            let hit = payload.exact.and_then(|bytes| {
+                let path = format!("blobs/sha256/{hash}");
+                let index = nodes.binary_search_by(|node| node.path.cmp(&path)).ok()?;
+                let node = &nodes[index];
+                (!node.is_directory && node.bytes == bytes).then_some((node.dev, node.ino))
+            });
+            if let Some(identity) = hit {
+                if !inodes.insert(identity) {
+                    return Err(Error::Malformed("different digests share one inode".into()));
+                }
+                credited.insert(hash, identity);
+            } else {
+                peak = add(peak, charge(payload.maximum)?)?;
+            }
+        }
+        drop(nodes);
         if add(add(usage.used_bytes, usage.reserved_bytes)?, peak)? > usage.limit_bytes {
             return Err(Error::Limit("cache disk peak admission refused".into()));
         }
@@ -1026,6 +1042,7 @@ impl CacheStore {
             .as_nanos();
         let attempt = format!("{}-{time}-{nonce}", std::process::id());
         let owner_lock = self.lock(&format!("attempt-{attempt}"), &cancel)?;
+        self.sync_dir("locks")?;
         self.inner
             .root
             .open_dir(&format!("staging/{attempt}"), true)?;
@@ -1033,13 +1050,8 @@ impl CacheStore {
             schema: "zerogravity.cache.reservation.v1".into(),
             remaining: peak,
             snapshot: digest.clone(),
-            // Discovery keys must never credit an unrelated named blob.
-            // Only known upstream digests enter this cohort; discovered bytes
-            // remain observed through their original staging inode links.
-            objects: discovery.map_or_else(
-                || objects.into_iter().map(str::to_string).collect(),
-                |plan| plan.known_objects,
-            ),
+            // Keep the v1 field for existing readers, without named credits.
+            objects: Vec::new(),
         };
         let mut reservation_file = self.inner.root.payload(
             &format!("staging/{attempt}/reservation.json"),
@@ -1094,6 +1106,8 @@ impl CacheStore {
             digest,
             attempt,
             complete: BTreeSet::new(),
+            credited,
+            claims: BTreeMap::new(),
             cancel,
             buffer,
             owner_lock: Some(owner_lock),
@@ -1277,6 +1291,59 @@ impl CacheTransaction {
             .ensure_bound()
     }
 
+    // A credited name is a required hit, not authority for a new transfer.
+    fn open_blob(&self, hash: &str) -> Result<(File, u64)> {
+        check_cancel(&self.cancel)?;
+        let credited = self.credited.get(hash);
+        let path = format!("blobs/sha256/{hash}");
+        let file = match self.store.inner.root.payload(&path, PayloadAccess::Read) {
+            Err(Error::Io(e)) if credited.is_some() && e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(Error::State("credited cache blob disappeared".into()));
+            }
+            result => result?,
+        };
+        let observed = stamp(&file)?;
+        if credited.is_some_and(|id| *id != observed.identity) {
+            return Err(Error::State("credited cache blob changed identity".into()));
+        }
+        Ok((file, observed.bytes))
+    }
+
+    fn verify_blob(&self, hash: &str, length: ByteLength) -> Result<(File, u64)> {
+        let (file, bytes) = self.open_blob(hash)?;
+        if bytes > length.maximum() || length.exact().is_some_and(|exact| bytes != exact) {
+            return Err(Error::Malformed(
+                "cache object length bound mismatch".into(),
+            ));
+        }
+        Ok((
+            verify_opened_file(file, hash, bytes, &self.cancel, |_, _| Ok(()))?,
+            bytes,
+        ))
+    }
+
+    fn claim_payload(
+        &mut self,
+        ordinal: usize,
+        expected: Option<&str>,
+        partial: Option<&str>,
+    ) -> Result<()> {
+        // A lock timeout can retry the same immutable binding. Exclusive
+        // create still prevents reopening any previously allocated stage.
+        let key = expected.unwrap_or(self.manifest.entries()[ordinal].digest());
+        if self.credited.contains_key(key)
+            || self
+                .claims
+                .get(key)
+                .is_some_and(|prior| partial.is_none() || prior.as_deref() != partial)
+        {
+            return Err(Error::State("cache payload already accounted for".into()));
+        }
+        self.claims
+            .insert(key.to_owned(), partial.map(str::to_owned));
+        Ok(())
+    }
+
     pub fn import_object(&mut self, logical_path: &str, reader: &mut impl Read) -> Result<()> {
         let entry = self
             .manifest
@@ -1286,7 +1353,7 @@ impl CacheTransaction {
             .ok_or_else(|| Error::Malformed("object not in resolved cache manifest".into()))?;
         let hash = entry.digest().to_string();
         let length = ByteLength::Exact(entry.bytes());
-        self.import_verified(logical_path, reader, Some(&hash), length, false)?;
+        self.import_verified(logical_path, reader, Some(&hash), length)?;
         Ok(())
     }
 
@@ -1296,7 +1363,6 @@ impl CacheTransaction {
         reader: &mut impl Read,
         expected: Option<&str>,
         length: ByteLength,
-        retain_stage: bool,
     ) -> Result<ManifestEntry> {
         self.ensure_owner()?;
         let ordinal = self
@@ -1320,12 +1386,7 @@ impl CacheTransaction {
             lock.ensure_bound()?;
         }
         if let Some(hash) = expected {
-            match self.store.verify_file_bound(
-                &format!("blobs/sha256/{hash}"),
-                hash,
-                length,
-                &self.cancel,
-            ) {
+            match self.verify_blob(hash, length) {
                 Ok((_, bytes)) => {
                     self.complete.insert(logical_path.to_string());
                     return ManifestEntry::new(logical_path, hash, bytes, role);
@@ -1334,6 +1395,7 @@ impl CacheTransaction {
                 Err(e) => return Err(e),
             }
         }
+        self.claim_payload(ordinal, expected, None)?;
         let temporary = self.stage(&format!("object-{ordinal}"));
         let mut target = self
             .store
@@ -1385,7 +1447,6 @@ impl CacheTransaction {
             },
             object_lock,
             expected.is_none(),
-            retain_stage,
         )
     }
 
@@ -1397,7 +1458,6 @@ impl CacheTransaction {
         staged: StagedObject<'_>,
         mut object_lock: Option<CacheLock>,
         check_existing: bool,
-        retain_stage: bool,
     ) -> Result<ManifestEntry> {
         let StagedObject {
             path: temporary,
@@ -1441,10 +1501,7 @@ impl CacheTransaction {
         // Unknown checksums may converge after their single-pass downloads.
         // Verify an existing inode rather than replacing it or trusting its name.
         let exists = if check_existing {
-            match self
-                .store
-                .verify_file_cancellable(&blob, actual, bytes, &self.cancel)
-            {
+            match self.verify_blob(actual, ByteLength::Exact(bytes)) {
                 Ok(_) => true,
                 Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => false,
                 Err(e) => return Err(e),
@@ -1482,14 +1539,8 @@ impl CacheTransaction {
                 Some(ordinal),
             )?;
         }
-        // Discovery reservations do not know the final blob key in advance.
-        // Retain the original staging inode link so usage_locked observes and
-        // credits its real bytes against that live attempt's reserved peak.
-        // If a dedup hit uses another inode, retaining the private copy also
-        // keeps its physical temporary bytes counted until exact-owned cleanup.
-        if !retain_stage {
-            self.store.unlink(temporary, false)?;
-        }
+        // Keep the private staging link until attempt cleanup. Only this
+        // inode can consume our peak, even if another publisher won dedup.
         self.complete.insert(logical_path.to_string());
         ManifestEntry::new(logical_path, actual, bytes, role)
     }
@@ -1540,12 +1591,7 @@ impl CacheTransaction {
             #[cfg(not(feature = "diagnostic-cache"))]
             let _ = ordinal;
             let blob = format!("blobs/sha256/{}", entry.digest());
-            let source = self.store.verify_file_cancellable(
-                &blob,
-                entry.digest(),
-                entry.bytes(),
-                &self.cancel,
-            )?;
+            let (source, _) = self.verify_blob(entry.digest(), ByteLength::Exact(entry.bytes()))?;
             let destination = format!("{stage_snapshot}/files/{}", entry.path());
             #[cfg(feature = "diagnostic-cache")]
             self.store.point(
@@ -1833,12 +1879,7 @@ impl DiscoveredTransaction {
             .store
             .lock(&format!("object-{hash}"), &self.inner.cancel)?;
         lock.ensure_bound()?;
-        match self.inner.store.verify_file_bound(
-            &format!("blobs/sha256/{hash}"),
-            hash,
-            entry.length,
-            &self.inner.cancel,
-        ) {
+        match self.inner.verify_blob(hash, entry.length) {
             Ok((_, bytes)) => {
                 let actual = ManifestEntry::new(&entry.path, hash, bytes, entry.role)?
                     .with_digest_provenance(DigestProvenance::TrustedSha256);
@@ -1862,7 +1903,7 @@ impl DiscoveredTransaction {
         let length = entry.length;
         let actual = self
             .inner
-            .import_verified(logical_path, reader, expected.as_deref(), length, true)?
+            .import_verified(logical_path, reader, expected.as_deref(), length)?
             .with_digest_provenance(if expected.is_some() {
                 DigestProvenance::TrustedSha256
             } else {
@@ -1887,12 +1928,9 @@ impl DiscoveredTransaction {
         if entry.bytes() > limit as u64 {
             return Err(Error::Limit("acquisition control object too large".into()));
         }
-        let mut file = self.inner.store.verify_file_cancellable(
-            &format!("blobs/sha256/{}", entry.digest()),
-            entry.digest(),
-            entry.bytes(),
-            &self.inner.cancel,
-        )?;
+        let (mut file, _) = self
+            .inner
+            .verify_blob(entry.digest(), ByteLength::Exact(entry.bytes()))?;
         read_control_cancellable(
             &mut file,
             entry.digest(),
@@ -1910,10 +1948,7 @@ impl DiscoveredTransaction {
             .verified
             .get(logical_path)
             .ok_or_else(|| Error::State("object not verified".into()))?;
-        let mut file = self.inner.store.inner.root.payload(
-            &format!("blobs/sha256/{}", entry.digest()),
-            PayloadAccess::Read,
-        )?;
+        let (mut file, _) = self.inner.open_blob(entry.digest())?;
         let count = output
             .len()
             .min(entry.bytes().min(usize::MAX as u64) as usize);
@@ -1939,8 +1974,7 @@ impl DiscoveredTransaction {
         // Fixed-width real digests and the same provenance fields cannot grow
         // beyond the exact planned metadata reservation. The reservation's
         // snapshot field is only a private accounting identity, never a ref or
-        // a promise that a manifest exists. Its objects remain planned keys;
-        // actual payload consumption is pinned by retained staging hardlinks.
+        // a promise that a manifest exists.
         if manifest.canonical_bytes()?.len() > self.inner.manifest.canonical_bytes()?.len() {
             return Err(Error::Limit(
                 "discovered manifest exceeds planned peak".into(),

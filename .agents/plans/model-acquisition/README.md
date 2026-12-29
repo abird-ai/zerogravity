@@ -38,6 +38,14 @@ entries replace private accounting placeholders before the original snapshot/ref
 publisher can run. Existing leases, stable locks, failure outcomes and quota
 ownership remain authoritative; there is no second cache or allocator.
 
+At admission, credit an already charged named blob once per exact known
+SHA-256 and length. That inode becomes a required hit: disappearance or
+rebinding refuses, and normal content verification still applies. First-seen
+paths and caps without exact lengths keep their full payload peaks. Live
+reservations count only their private staging and attempt lock as consumed,
+not concurrent fills or snapshot payload links. Resample physical use after
+observing abandoned attempts before releasing their future reservations.
+
 Durable partial recovery uses that same attempt owner. Only a synced proper
 prefix (shorter than the complete object) can be saved, bound to immutable
 source/object identity, exact total, strong ETag,

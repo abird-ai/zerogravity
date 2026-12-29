@@ -1421,14 +1421,11 @@ implementations are Qwen4. Keep the [27B snapshots](../plans/memory-and-streamin
 for [offline cached serving](../../docs/OPENAI.md#cached-27b-q4-and-q8-on-linux-cpu-and-rocm)
 and the verified-window controls. No push authorization.
 
-1. **Next: Qwen4 original BF16.** Resume the [approved X2 component plan](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-original-safetensors)
-   at the same revision and 128 GiB policy. Five completed shards plus
-   retained partials occupy about 24.5 GB. Check initial disk admission:
-   charging the entire 113.65 GB again before checking trusted hits would
-   exceed quota. Preserve full charges for retained partials, new copies
-   and metadata. Do not delete managed data or change the policy.
-2. Inspect the authenticated indexed tensors, including exact integer
-   lookup controls, sharded PLE rows and expert planes. Bind the original
+1. **Next: Qwen4 original BF16.** Reuse the [published X2 pair](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-original-safetensors)
+   under `models-qwen4-original` (128 GiB). All 33 shards are present;
+   no new pull, quota change or managed cleanup.
+2. Authenticate indexed windows, including exact integer lookup controls,
+   sharded PLE rows, fused indexer Q/K and expert planes. Bind the original
    to the existing private CPU scheduler and transactional text session.
    Keep grouped heads, original rounding and manifest vs index identity
    distinct from converted GGUF.
@@ -1486,10 +1483,8 @@ only at their tested scope.
   qualify ordinary delivery in the next combined serving checks.
 - Qwen4 Q4/Q8 completed the same 512:8 case on private CPU. Longer
   prompts, original BF16 execution and matched providers remain open.
-  Resume the [X2 managed original pull](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-original-safetensors)
-  at the same revision. Five complete weight shards and part of the sixth
-  were retained at the last cancellation, not a model. Do not substitute
-  Qwen4Exp.
+  Use the [X2 original SafeTensors](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-original-safetensors),
+  not Qwen4Exp.
 - The forced 2B 4+2 prefill replay reproduced request 7’s third-token
   change with full-width decode. Auto state first differed between
   960 and 1,024 only on requests switching width. Preserve explicit
