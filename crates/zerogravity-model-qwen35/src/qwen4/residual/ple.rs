@@ -1,10 +1,17 @@
 //! PLE gates a shared value separately for each stream. Convolution history
 //! contains normalized gated values, not the raw embeddings or GDN inputs.
-use super::{Error, Projection, Result, Rows, TextConfig, finite, normalize};
-use zerogravity_core::encoding::{ScalarDType, StoredTensorEncoding};
+use super::super::state::{next_plane, slots, zeros};
+use super::{
+    Binding, Error, Projection, Result, RootBinding, Rows, StateReservation, TextConfig,
+    WindowWorkspace, finite, normalize,
+};
+use zerogravity_core::{
+    accelerator::{ConvBank, ConvBankStep, WindowTransform},
+    encoding::{ScalarDType, StoredTensorEncoding},
+};
 use zerogravity_cpu::ops::{GgmlBatch, causal_conv4_step, ggml_f16_conv4_step};
 
-pub(super) struct Ple {
+pub(super) struct Ple<'m> {
     key: Projection,
     value: Projection,
     key_norm: Vec<f32>,
@@ -12,32 +19,113 @@ pub(super) struct Ple {
     conv_norm: Vec<f32>,
     taps: Vec<f32>,
     f16_taps: bool,
+    history: History<'m>,
 }
 
-impl Ple {
-    pub(super) fn bind(rows: &Rows<'_, '_>, layer: usize) -> Result<Self> {
+enum History<'m> {
+    Host {
+        committed: Vec<f32>,
+        draft: Vec<f32>,
+    },
+    Device {
+        draft_base: RootBinding,
+        lanes: Vec<Lane<'m>>,
+        _metadata: WindowWorkspace,
+    },
+}
+
+struct Lane<'m> {
+    bank: Box<dyn ConvBank + 'm>,
+    committed: usize,
+    cursor: usize,
+}
+
+fn projected_base(base: Option<RootBinding>) -> Result<RootBinding> {
+    base.ok_or_else(|| Error::State("Qwen4 projected PLE requires a session root".into()))
+}
+
+impl<'m> Ple<'m> {
+    pub(super) fn bind(
+        binding: &Binding<'m>,
+        rows: &Rows<'_, '_>,
+        state: &StateReservation,
+        base: Option<RootBinding>,
+    ) -> Result<Self> {
+        let model = binding.model();
+        let layer = model.lookup_layer();
         let role = |name: &str| format!("blk.{layer}.ple_{name}");
         let taps = rows.weight(&role("conv1d"))?;
+        let key_norm = rows.parameter(&role("norm_key"))?;
+        let history = if let Some(projector) = binding.projector() {
+            let base = projected_base(base)?;
+            let count = model.config().ngram_size as usize;
+            let metadata = rows.source.reserve_workspace(count * size_of::<Lane>())?;
+            let mut lanes = slots(count)?;
+            for _ in 0..count {
+                super::check_cancelled(rows.cancelled)?;
+                lanes.push(Lane {
+                    bank: projector.conv_bank(base, key_norm.len(), rows.cancelled)?,
+                    committed: 0,
+                    cursor: 0,
+                });
+            }
+            History::Device {
+                draft_base: base,
+                lanes,
+                _metadata: metadata,
+            }
+        } else {
+            History::Host {
+                committed: zeros(state.ple_words)?,
+                draft: zeros(state.ple_words)?,
+            }
+        };
         Ok(Self {
             key: rows.matrix(&role("key"))?,
             value: rows.matrix(&role("value"))?,
-            key_norm: rows.parameter(&role("norm_key"))?,
+            key_norm,
             query_norm: rows.parameter(&role("norm_query"))?,
             conv_norm: rows.parameter(&role("norm_conv"))?,
             taps: rows.dense(&taps)?,
             f16_taps: rows.source.tensor_info(&taps)?.kind
                 == StoredTensorEncoding::Scalar(ScalarDType::F16),
+            history,
         })
     }
 
+    pub(super) fn begin(&mut self, base: Option<RootBinding>) -> Result<()> {
+        match &mut self.history {
+            History::Host { committed, draft } => draft.copy_from_slice(committed),
+            History::Device {
+                draft_base, lanes, ..
+            } => {
+                *draft_base = projected_base(base)?;
+                for lane in lanes {
+                    lane.cursor = lane.committed;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn publish(&mut self) {
+        match &mut self.history {
+            History::Host { committed, draft } => std::mem::swap(committed, draft),
+            History::Device { lanes, .. } => {
+                for lane in lanes {
+                    lane.committed = lane.cursor;
+                }
+            }
+        }
+    }
+
     pub(super) fn apply(
-        &self,
+        &mut self,
         rows: &Rows<'_, '_>,
         c: &TextConfig,
         residual: &mut [f32],
         embedding: &[f32],
         position: u64,
-        history: &mut [f32],
     ) -> Result<()> {
         let width = c.hidden_size as usize;
         let wide = self.key_norm.len();
@@ -51,6 +139,7 @@ impl Ple {
             Ok((input.project(&self.key)?, input.project(&self.value)?))
         })?;
         let scale = (width as f32).sqrt().recip();
+        let floor = 1e-6;
         let mut query = vec![0.; wide];
         let mut normalized = vec![0.; wide];
         for (i, ((residual, gated), value)) in residual
@@ -61,48 +150,136 @@ impl Ple {
         {
             super::check_cancelled(rows.cancelled)?;
             query.copy_from_slice(residual);
-            normalize(c, gated, &self.key_norm)?;
-            normalize(c, &mut query, &self.query_norm)?;
-            for (k, q) in gated.chunks_exact_mut(width).zip(query.chunks_exact(width)) {
-                // Rounded products, double accumulation, one FP32 scale.
-                let score = k
-                    .iter()
-                    .zip(q)
-                    .map(|(&x, &y)| f64::from(x * y))
-                    .sum::<f64>() as f32
-                    * scale;
-                if !score.is_finite() {
-                    return Err(Error::Malformed("Qwen4 PLE gate overflow".into()));
-                }
-                // sign(0) is zero here, unlike Rust's signum.
-                let signed = if score == 0. {
-                    0.
-                } else {
-                    score.abs().max(1e-6).sqrt().copysign(score)
-                };
-                let gate = crate::sigmoid(signed);
-                for (v, &x) in k.iter_mut().zip(value) {
-                    *v = gate * x;
+            normalize(rows, c, gated, &self.key_norm)?;
+            normalize(rows, c, &mut query, &self.query_norm)?;
+            if let Some(projector) = rows.projector {
+                projector.transform(
+                    WindowTransform::GatedDot {
+                        width,
+                        streams: c.hc_count as usize,
+                        scale,
+                        floor,
+                        values: gated,
+                        query: &query,
+                        value,
+                    },
+                    rows.cancelled,
+                )?;
+                finite(gated)?;
+            } else {
+                for (k, q) in gated.chunks_exact_mut(width).zip(query.chunks_exact(width)) {
+                    // Rounded products, double accumulation, one FP32 scale.
+                    let score = k
+                        .iter()
+                        .zip(q)
+                        .map(|(&x, &y)| f64::from(x * y))
+                        .sum::<f64>() as f32
+                        * scale;
+                    if !score.is_finite() {
+                        return Err(Error::Malformed("Qwen4 PLE gate overflow".into()));
+                    }
+                    // sign(0) is zero here, unlike Rust's signum.
+                    let signed = if score == 0. {
+                        0.
+                    } else {
+                        score.abs().max(floor).sqrt().copysign(score)
+                    };
+                    let gate = crate::sigmoid(signed);
+                    for (v, &x) in k.iter_mut().zip(value) {
+                        *v = gate * x;
+                    }
                 }
             }
             normalized.copy_from_slice(gated);
-            normalize(c, &mut normalized, &self.conv_norm)?;
+            normalize(rows, c, &mut normalized, &self.conv_norm)?;
             // Independent causal lanes implement dilation without shifting all
             // history each step. EOS affects the ID hash, not the delay banks.
-            let stride = history.len() / c.ngram_size as usize;
-            let start = ((position + i as u64) % c.ngram_size) as usize * stride;
+            let index = ((position + i as u64) % c.ngram_size) as usize;
             let conv = &mut query;
-            convolve(
-                &normalized,
-                &self.taps,
-                &mut history[start..start + stride],
-                conv,
-            )?;
-            rows.silu_in_place(conv);
+            match &mut self.history {
+                History::Host { draft, .. } => {
+                    let stride = draft.len() / c.ngram_size as usize;
+                    let start = index * stride;
+                    convolve(
+                        &normalized,
+                        &self.taps,
+                        &mut draft[start..start + stride],
+                        conv,
+                    )?;
+                }
+                History::Device {
+                    draft_base, lanes, ..
+                } => {
+                    let lane = &mut lanes[index];
+                    let next = next_plane(lane.committed, lane.cursor);
+                    lane.bank.step(
+                        ConvBankStep {
+                            base: *draft_base,
+                            prior: lane.cursor,
+                            next,
+                            input: &normalized,
+                            weights: &self.taps,
+                        },
+                        conv,
+                        rows.cancelled,
+                    )?;
+                    finite(conv)?;
+                    lane.cursor = next;
+                }
+            }
+            rows.silu_in_place(conv, None)?;
             for ((x, &v), &y) in residual.iter_mut().zip(gated.iter()).zip(conv.iter()) {
                 *x += v + y;
             }
         }
         finite(residual)
+    }
+}
+
+// Borrow host lanes directly; reuse one admitted lane per projected side.
+#[cfg(feature = "diagnostic-cpu-checkpoint")]
+pub(super) struct Readback<'a> {
+    history: &'a History<'a>,
+    base: RootBinding,
+    stride: usize,
+    buffer: Vec<f32>,
+    _workspace: Option<WindowWorkspace>,
+}
+
+#[cfg(feature = "diagnostic-cpu-checkpoint")]
+impl<'a> Readback<'a> {
+    pub(super) fn new(stack: &'a super::ResidualStack<'_>, base: RootBinding) -> Result<Self> {
+        let history = &stack.ple.history;
+        let stride = 3 * stack.ple.key_norm.len();
+        let (workspace, buffer) = match history {
+            History::Host { .. } => (None, Vec::new()),
+            History::Device { .. } => {
+                let source = stack.binding.model().source();
+                let lease = source.reserve_workspace(stride * size_of::<f32>())?;
+                (Some(lease), zeros(stride)?)
+            }
+        };
+        Ok(Self {
+            history,
+            base,
+            stride,
+            buffer,
+            _workspace: workspace,
+        })
+    }
+
+    pub(super) fn lane(&mut self, index: usize) -> Result<&[f32]> {
+        match self.history {
+            History::Host { committed, .. } => {
+                let start = index * self.stride;
+                Ok(&committed[start..start + self.stride])
+            }
+            History::Device { lanes, .. } => {
+                let lane = &lanes[index];
+                lane.bank
+                    .readback(self.base, lane.committed, &mut self.buffer)?;
+                Ok(&self.buffer)
+            }
+        }
     }
 }

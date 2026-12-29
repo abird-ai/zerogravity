@@ -290,9 +290,52 @@ after a device refusal.
   held 809,503,339 / 820,012,651 bytes against a 272,434,267 source baseline,
   including backend and staging. All runs returned to 274,448,384 VRAM bytes
   and empty KFD after retirement.
-- Convolution, gathers, stream mixing, routing, attention, KV and sparse
-  selection still use the host. No longer-context, concurrent generation,
-  independent reference or public Qwen4 serving claim.
+- This check kept convolution, gathers, stream mixing, routing, attention,
+  KV and sparse selection on the host. No longer-context, concurrent
+  generation, independent reference or public Qwen4 serving claim.
+
+### X2 gathers, streams and convolution
+
+- Same projected Reference sessions and limits. The [authenticated gather](../../../../crates/zerogravity-artifacts/src/source_weights/tensor_window/gather.rs)
+  validates the full issuer, follows actual shard extents and batches up to
+  64 selected unique encoded rows across windows. HIP decodes token and PLE
+  rows in local power-of-two batches, then the host restores request order
+  including duplicates. Original BF16, Q8_0 and IQ4_NL; no scaled device
+  lookup or widening of the public resident embedding profiles.
+- [Ordered HIP](../../../../crates/zerogravity-gpu/src/resident_program/window_projection/ordered.rs):
+  per-stream RMS, sigmoid-weighted mixing, broadcast injection, PLE gated
+  dot, SiLU and SwiGLU, GDN Q/K normalization and gated readout. Separate
+  original scalar and GGUF vector exponentials. Vector SiLU refuses outside
+  ±256 before dispatch. Tail, nonfinite and interval controls passed without
+  poisoning the owner. The existing ordered FP32 differential passed too.
+- [Device convolution](../../../../crates/zerogravity-gpu/src/resident_program/window_projection/recurrent.rs):
+  one three-slot history per GDN layer and per dilated PLE lane. GDN history
+  and matrix share a selector; PLE lanes rotate independently. Only validated
+  completions can feed another row; selectors publish with the same logical
+  root. No host history shadow. Resident total 198,475,776 bytes/session,
+  two fit, third refused with rollback. One byte short and first-tile
+  pressure both remained recoverable.
+- [Real-source control](../../../../crates/zerogravity-gpu/src/resident_inference/portable_qualification/window_projection.rs):
+  same 5+1 prompt/feedback, all 248,320 logits and committed state bitwise
+  identical to CPU, 11751 then 13. Cancelled after GDN enqueue and after
+  four draft tokens (one PLE lane reused); verified committed state, then
+  cancelled feedback publication and retried. Eight more state-only tokens
+  with repeated IDs crossed a 64-row PLE batch. All domains agreed at 14.
+  Normal shutdown restored the ledgers.
+- Original BF16 / UD-IQ1_M / UD-IQ2_XXS / UD-Q4_K_XL / UD-Q8_K_XL:
+  136.92 / 46.43 / 54.54 / 80.93 / 128.43 s including CPU and fault-free
+  controls. No performance comparison. First four restored 274,448,384 VRAM
+  bytes and empty KFD. The first Q8 test passed internally but the wrapper
+  stopped on a 2 MiB lower idle reading. Rechecked idle PCI, KFD and process
+  retirement, then repeated Q8; 272,351,232 bytes and empty KFD both sides.
+- IQ1_M: three separate post-launch interruptions (convolution, recurrence,
+  projection). Each refused the other session’s pending commit, further use
+  and clean shutdown. After dropping sessions and provider, PCI stayed fenced
+  with 512 MiB reserved; host retained the backend allowance and in-flight
+  staging. All returned to 272,351,232 VRAM bytes and empty KFD at retirement.
+- Host still owns token hashing, GDN coefficients, scatter gate preparation,
+  PLE residual addition, routing and ranked expert reduction, squeezed GGUF
+  shared gate, attention, KV and QSA. No full device or public route claim.
 
 ### X2 Q8 text composition
 

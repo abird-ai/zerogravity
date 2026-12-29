@@ -69,6 +69,15 @@ pub(crate) enum Operation<'a> {
         gamma: &'a Handle,
         output: &'a Handle,
     },
+    /// `[token, stream, channel]` with one gamma row per stream.
+    RmsStreams {
+        width: usize,
+        streams: usize,
+        eps: f32,
+        input: &'a Handle,
+        gamma: &'a Handle,
+        output: &'a Handle,
+    },
     Add {
         left: &'a Handle,
         right: &'a Handle,
@@ -91,6 +100,43 @@ pub(crate) enum Operation<'a> {
     Silu {
         input: &'a Handle,
         multiplier: Option<&'a Handle>,
+        output: &'a Handle,
+    },
+    ScalarSilu {
+        input: &'a Handle,
+        multiplier: Option<&'a Handle>,
+        tables: &'a Handle,
+        output: &'a Handle,
+    },
+    /// Reduce `[token, stream, channel]` to `[token, channel]`.
+    Mix {
+        width: usize,
+        streams: usize,
+        scale: f32,
+        input: &'a Handle,
+        gate: &'a Handle,
+        tables: &'a Handle,
+        output: &'a Handle,
+    },
+    /// Scatter `[token, stream]` and value `[token, channel]` broadcast independently.
+    Inject {
+        width: usize,
+        streams: usize,
+        input: &'a Handle,
+        scatter: &'a Handle,
+        value: &'a Handle,
+        output: &'a Handle,
+    },
+    /// One gate per `[token, stream]`, applied to the token's shared value.
+    GatedDot {
+        width: usize,
+        streams: usize,
+        scale: f32,
+        floor: f32,
+        key: &'a Handle,
+        query: &'a Handle,
+        value: &'a Handle,
+        tables: &'a Handle,
         output: &'a Handle,
     },
     Sigmoid {
@@ -120,9 +166,12 @@ pub(crate) enum Operation<'a> {
 }
 
 impl Operation<'_> {
+    /// For stream operations, `n` counts output elements, including for `Mix`.
+    ///
     /// # Safety
-    /// Qualified FP mode, original typed flight with disjoint writes and
-    /// initialized status. Retain every binding through physical completion.
+    /// Qualified gfx1151 Wave32 FP mode, original typed flight with disjoint
+    /// writes, immutable source tables and initialized status. Retain every
+    /// binding through physical completion.
     pub(crate) unsafe fn enqueue(
         self,
         client: &Client,
@@ -143,6 +192,12 @@ impl Operation<'_> {
                 8,
                 ReadOnly,
             )
+        };
+        let stream_width = |width: usize, streams: usize| {
+            width
+                .checked_mul(streams)
+                .filter(|&wide| wide != 0 && n.is_multiple_of(wide))
+                .ok_or_else(|| Error::State("FP32 stream geometry".into()))
         };
         let mut grid = n.div_ceil(128);
         let mut info = [n as u64, 0, 0, 0];
@@ -166,6 +221,25 @@ impl Operation<'_> {
                 (
                     "zg_f32_rms",
                     &[read(input), (gamma, width * 4, 4, ReadOnly), write(output)],
+                )
+            }
+            Self::RmsStreams {
+                width,
+                streams,
+                eps,
+                input,
+                gamma,
+                output,
+            } => {
+                let wide = stream_width(width, streams)?;
+                if !eps.is_finite() || eps <= 0. {
+                    return Err(Error::State("FP32 stream RMS epsilon".into()));
+                }
+                grid = n / width;
+                info = [width as u64, u64::from(eps.to_bits()), streams as u64, 0];
+                (
+                    "zg_f32_rms",
+                    &[read(input), (gamma, wide * 4, 4, ReadOnly), write(output)],
                 )
             }
             Self::Add {
@@ -240,6 +314,109 @@ impl Operation<'_> {
                     ],
                 )
             }
+            Self::ScalarSilu {
+                input,
+                multiplier,
+                tables: t,
+                output,
+            } => {
+                info[1] = u64::from(multiplier.is_some());
+                (
+                    "zg_f32_scalar_silu",
+                    &[
+                        read(input),
+                        read(multiplier.unwrap_or(input)),
+                        tables(t),
+                        write(output),
+                    ],
+                )
+            }
+            Self::Mix {
+                width,
+                streams,
+                scale,
+                input,
+                gate,
+                tables: t,
+                output,
+            } => {
+                if width == 0 || streams == 0 || !n.is_multiple_of(width) || !scale.is_finite() {
+                    return Err(Error::State("FP32 stream mix geometry".into()));
+                }
+                let expanded = bytes
+                    .checked_mul(streams)
+                    .filter(|&b| b <= u32::MAX as usize)
+                    .ok_or_else(|| Error::Limit("FP32 stream mix extent".into()))?;
+                info = [
+                    n as u64,
+                    width as u64,
+                    streams as u64,
+                    u64::from(scale.to_bits()),
+                ];
+                (
+                    "zg_f32_mix",
+                    &[
+                        (input, expanded, 4, ReadOnly),
+                        (gate, expanded, 4, ReadOnly),
+                        tables(t),
+                        write(output),
+                    ],
+                )
+            }
+            Self::Inject {
+                width,
+                streams,
+                input,
+                scatter,
+                value,
+                output,
+            } => {
+                stream_width(width, streams)?;
+                info[1] = width as u64;
+                info[2] = streams as u64;
+                (
+                    "zg_f32_inject",
+                    &[
+                        read(input),
+                        (scatter, bytes / width, 4, ReadOnly),
+                        (value, bytes / streams, 4, ReadOnly),
+                        write(output),
+                    ],
+                )
+            }
+            Self::GatedDot {
+                width,
+                streams,
+                scale,
+                floor,
+                key,
+                query,
+                value,
+                tables: t,
+                output,
+            } => {
+                stream_width(width, streams)?;
+                if !scale.is_finite() || !floor.is_finite() || floor < 0. {
+                    return Err(Error::State("FP32 gated dot parameters".into()));
+                }
+                grid = n / width;
+                info = [
+                    width as u64,
+                    streams as u64,
+                    u64::from(scale.to_bits()),
+                    u64::from(floor.to_bits()),
+                ];
+                (
+                    "zg_f32_gated_dot",
+                    &[
+                        read(key),
+                        read(query),
+                        (value, bytes / streams, 4, ReadOnly),
+                        tables(t),
+                        write(output),
+                    ],
+                )
+            }
             Self::Sigmoid {
                 gate,
                 value,
@@ -292,6 +469,10 @@ impl Operation<'_> {
                 ],
             ),
         };
+        // HIP also bounds the number of work-items along a grid axis.
+        if grid > u32::MAX as usize / 128 {
+            return Err(Error::Limit("FP32 producer grid".into()));
+        }
         check_launch(
             client,
             [grid, 1],

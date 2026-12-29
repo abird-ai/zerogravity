@@ -2,6 +2,31 @@
 use super::*;
 
 type RowIndex = (usize, usize); // source row, destination row
+const DEVICE_BATCH_ROWS: usize = 64;
+
+/// Borrowed, unscaled rows from one issuer. Only the gather reader can pack
+/// this batch; no gaps, duplicate requests or padding reach the projector.
+pub struct VerifiedGather<'a> {
+    source: &'a VerifiedTensorSource,
+    kind: StoredTensorEncoding,
+    columns: usize,
+    packed: &'a [u8],
+}
+
+impl VerifiedGather<'_> {
+    pub fn source(&self) -> &VerifiedTensorSource {
+        self.source
+    }
+    pub fn kind(&self) -> StoredTensorEncoding {
+        self.kind
+    }
+    pub fn columns(&self) -> usize {
+        self.columns
+    }
+    pub fn packed(&self) -> &[u8] {
+        self.packed
+    }
+}
 
 /// A sealed GGUF table. The underlying matrix never escapes as a bare
 /// projection, parameter, or transfer window.
@@ -51,6 +76,17 @@ impl GatheredRows {
     pub fn values(&self) -> &[f32] {
         &self.values
     }
+
+    fn scatter(&mut self, duplicates: &[RowIndex], row: &[f32]) -> Result<()> {
+        if row.iter().any(|v| !v.is_finite()) {
+            return Err(Error::Malformed("nonfinite gathered row".into()));
+        }
+        let width = row.len();
+        for &(_, index) in duplicates {
+            self.values[index * width..(index + 1) * width].copy_from_slice(row);
+        }
+        Ok(())
+    }
 }
 
 impl VerifiedTensorSource {
@@ -70,7 +106,24 @@ impl VerifiedTensorSource {
         rows: impl Iterator<Item = usize>,
         cancelled: &AtomicBool,
     ) -> Result<GatheredRows> {
-        self.gather_rows(&table.0, count, rows, cancelled)
+        self.gather_lookup_with(table, count, rows, cancelled, None)
+    }
+
+    pub fn gather_lookup_with(
+        &self,
+        table: &VerifiedLookup,
+        count: usize,
+        rows: impl Iterator<Item = usize>,
+        cancelled: &AtomicBool,
+        projector: Option<&dyn WindowProjector>,
+    ) -> Result<GatheredRows> {
+        self.gather_sharded_rows_with(
+            std::slice::from_ref(&table.0),
+            count,
+            rows,
+            cancelled,
+            projector,
+        )
     }
 
     /// Sort the private permutation, not the result. Rows starting in one
@@ -94,16 +147,42 @@ impl VerifiedTensorSource {
         rows: impl Iterator<Item = usize>,
         cancelled: &AtomicBool,
     ) -> Result<GatheredRows> {
+        self.gather_sharded_rows_with(matrices, count, rows, cancelled, None)
+    }
+
+    /// A supplied projector must decode every selected row. No CPU fallback.
+    pub fn gather_sharded_rows_with(
+        &self,
+        matrices: &[VerifiedMatrix],
+        count: usize,
+        rows: impl Iterator<Item = usize>,
+        cancelled: &AtomicBool,
+        projector: Option<&dyn WindowProjector>,
+    ) -> Result<GatheredRows> {
         let Some(first) = matrices.first() else {
             return Err(Error::Malformed("empty gather table".into()));
         };
+        if projector.is_some_and(|p| !self.same_issuer(p.source())) {
+            return Err(Error::State("foreign gather projector source".into()));
+        }
         let width = first.columns;
         let mut total_rows = 0usize;
+        let mut max_stride = 0;
         for matrix in matrices {
             self.require_matrix_binding(matrix)?;
             source_not_cancelled(Some(cancelled))?;
             if matrix.columns != width {
                 return Err(Error::Malformed("gather matrix width mismatch".into()));
+            }
+            if projector.is_some() {
+                let kind = matrix.tensor().kind;
+                if matrix.lookup_scale().is_some() || kind.requires_ggml_scale() {
+                    return Err(Error::Unsupported("scaled device gather".into()));
+                }
+                if kind == StoredTensorEncoding::I64 {
+                    return Err(Error::Unsupported("integer device gather".into()));
+                }
+                max_stride = max_stride.max(matrix.row_bytes);
             }
             total_rows = total_rows
                 .checked_add(matrix.rows)
@@ -112,12 +191,29 @@ impl VerifiedTensorSource {
         let overflow = || Error::Limit("gather buffer size".into());
         let decoded = width.checked_mul(size_of::<f32>()).ok_or_else(overflow)?;
         let output_bytes = count.checked_mul(decoded).ok_or_else(overflow)?;
-        let scratch_bytes = count
+        let order_bytes = count
             .checked_mul(size_of::<RowIndex>())
-            .and_then(|n| n.checked_add(decoded))
+            .ok_or_else(overflow)?;
+        // Preserve max_gather_rows even when only one decode row fits.
+        let batch_rows = if projector.is_some() {
+            let available = MAX_OPERATOR_BYTES
+                .saturating_sub(output_bytes)
+                .saturating_sub(order_bytes);
+            (available / decoded).min(count).clamp(1, DEVICE_BATCH_ROWS)
+        } else {
+            1
+        };
+        let scratch_bytes = order_bytes
+            .checked_add(batch_rows * decoded)
             .ok_or_else(overflow)?;
         let (output, _scratch) =
             self.reserve_operator_buffers_split(output_bytes, scratch_bytes)?;
+        // Contiguous transfer input, separate from authenticated read windows
+        // and numeric scratch. Keep the charge through synchronous readback.
+        let packed_bytes = batch_rows.checked_mul(max_stride).ok_or_else(overflow)?;
+        let _transfer = projector
+            .map(|_| self.reserve_transfer_workspace(packed_bytes))
+            .transpose()?;
         let mut order = Vec::<RowIndex>::with_capacity(count);
         for row in rows {
             if row >= total_rows || order.len() == count {
@@ -129,11 +225,93 @@ impl VerifiedTensorSource {
             return Err(Error::Malformed("short gather".into()));
         }
         order.sort_unstable();
-        let mut values = vec![0.0; count * width];
-        let mut buffer = Vec::with_capacity(width);
+        let mut result = GatheredRows {
+            values: vec![0.0; count * width],
+            _output: output,
+        };
+        let mut buffer = Vec::with_capacity(batch_rows * width);
+        if let Some(projector) = projector {
+            let mut packed = Vec::with_capacity(packed_bytes);
+            // Borrow duplicate runs from the one sorted permutation, never
+            // the windows whose storage the reader recycles between groups.
+            let mut targets: [&[RowIndex]; DEVICE_BATCH_ROWS] = [&[]; DEVICE_BATCH_ROWS];
+            let mut used = 0;
+            let mut kind = first.tensor().kind;
+            let mut flush = |kind, packed: &[u8], targets: &[&[RowIndex]]| -> Result<()> {
+                source_not_cancelled(Some(cancelled))?;
+                let batch = VerifiedGather {
+                    source: self,
+                    kind,
+                    columns: width,
+                    packed,
+                };
+                // An incomplete write must not reuse a preceding batch's values.
+                buffer.clear();
+                buffer.resize(targets.len() * width, f32::NAN);
+                projector.gather(batch, &mut buffer, cancelled)?;
+                source_not_cancelled(Some(cancelled))?;
+                for (duplicates, row) in targets.iter().zip(buffer.chunks_exact(width)) {
+                    result.scatter(duplicates, row)?;
+                }
+                Ok(())
+            };
+            self.visit_gather_rows(
+                matrices,
+                total_rows,
+                &order,
+                cancelled,
+                |next, _, bytes, duplicates| {
+                    if used != 0 && (next != kind || used == batch_rows) {
+                        flush(kind, &packed, &targets[..used])?;
+                        packed.clear();
+                        used = 0;
+                    }
+                    kind = next;
+                    packed.extend_from_slice(bytes);
+                    targets[used] = duplicates;
+                    used += 1;
+                    Ok(())
+                },
+            )?;
+            flush(kind, &packed, &targets[..used])?;
+        } else {
+            self.visit_gather_rows(
+                matrices,
+                total_rows,
+                &order,
+                cancelled,
+                |kind, scale, bytes, duplicates| {
+                    buffer.clear();
+                    // GGML get_rows then scale, once per unique row. Never fold
+                    // the scalar into block factors or activation arithmetic.
+                    if let (StoredTensorEncoding::F8E4M3, Some(scale)) = (kind, scale) {
+                        buffer.extend(crate::codecs::scaled_e4m3fn(bytes, scale));
+                    } else {
+                        crate::codecs::decode(kind, bytes, width, &mut buffer)?;
+                        if let Some(scale) = scale {
+                            for v in &mut buffer {
+                                *v *= scale;
+                            }
+                        }
+                    }
+                    result.scatter(duplicates, &buffer)
+                },
+            )?;
+        }
+        source_not_cancelled(Some(cancelled))?;
+        Ok(result)
+    }
+
+    fn visit_gather_rows<'a>(
+        &self,
+        matrices: &[VerifiedMatrix],
+        total_rows: usize,
+        mut remaining: &'a [RowIndex],
+        cancelled: &AtomicBool,
+        mut visit: impl FnMut(StoredTensorEncoding, Option<f32>, &[u8], &'a [RowIndex]) -> Result<()>,
+    ) -> Result<()> {
         let mut previous = None;
         let chunk_bytes = self.staging_chunk_bytes() as u64;
-        let mut remaining = order.as_slice();
         let mut row_end = 0;
         for matrix in matrices {
             if remaining.is_empty() {
@@ -166,34 +344,12 @@ impl VerifiedTensorSource {
                 let window = self.read_rows_reusing(matrix, local, Some(cancelled), previous)?;
                 for duplicates in group.chunk_by(|a, b| a.0 == b.0) {
                     let start = (duplicates[0].0 - first) * stride;
-                    buffer.clear();
                     let bytes = &window.as_slice()[start..start + stride];
-                    // GGML get_rows then scale, once per unique row. Never fold
-                    // the scalar into block factors or activation arithmetic.
-                    if let (StoredTensorEncoding::F8E4M3, Some(scale)) = (kind, scale) {
-                        buffer.extend(crate::codecs::scaled_e4m3fn(bytes, scale));
-                    } else {
-                        crate::codecs::decode(kind, bytes, width, &mut buffer)?;
-                        if let Some(scale) = scale {
-                            for v in &mut buffer {
-                                *v *= scale;
-                            }
-                        }
-                    }
-                    if buffer.iter().any(|v| !v.is_finite()) {
-                        return Err(Error::Malformed("nonfinite gathered row".into()));
-                    }
-                    for &(_, index) in duplicates {
-                        values[index * width..(index + 1) * width].copy_from_slice(&buffer);
-                    }
+                    visit(kind, scale, bytes, duplicates)?;
                 }
                 previous = Some(window);
             }
         }
-        source_not_cancelled(Some(cancelled))?;
-        Ok(GatheredRows {
-            values,
-            _output: output,
-        })
+        Ok(())
     }
 }

@@ -26,9 +26,9 @@ mod tensor_window;
 ))]
 pub use tensor_window::{
     GatheredRows, ParameterWindow, ProjectionWindow, SourceOwnerWitness, TensorWindow,
-    VerifiedExperts, VerifiedLookup, VerifiedMatrix, VerifiedParameter, VerifiedProjection,
-    VerifiedTensorSource, VerifiedWindowPlan, WindowCacheStats, WindowOpenLimits, WindowProjector,
-    WindowWorkspace,
+    VerifiedExperts, VerifiedGather, VerifiedLookup, VerifiedMatrix, VerifiedParameter,
+    VerifiedProjection, VerifiedTensorSource, VerifiedWindowPlan, WindowCacheStats,
+    WindowOpenLimits, WindowProjector, WindowWorkspace,
 };
 
 /// One source identity, possibly backed by several independently verified

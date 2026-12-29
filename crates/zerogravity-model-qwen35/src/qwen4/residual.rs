@@ -7,15 +7,16 @@ mod ple;
 use super::{
     Binding, Error, Lookup, LookupHistory, Result, TextConfig, TextSource, check_cancelled,
     rows::{Projection, Rows},
-    state::{Scope, StateReservation, zeros},
+    state::{Scope, StateReservation},
 };
 use experts::Experts;
 use ple::Ple;
 use std::sync::{Arc, atomic::AtomicBool};
 use zerogravity_artifacts::source_weights::{GatheredRows, VerifiedMatrix, WindowWorkspace};
 use zerogravity_core::{
-    accelerator::program::MatrixAxes,
+    accelerator::{WindowTransform, program::MatrixAxes},
     optimization::{CausalTail, OutputRows},
+    session_root::RootBinding,
 };
 use zerogravity_cpu::ops::GgmlBatch;
 
@@ -38,10 +39,8 @@ pub struct ResidualStack<'m> {
     pub(super) gather_span: usize,
     layers: Vec<Layer>,
     head: Mixer,
-    ple: Ple,
+    ple: Ple<'m>,
     history: LookupHistory,
-    committed: Vec<f32>,
-    draft: Vec<f32>,
     output: Vec<f32>,
     _workspace: WindowWorkspace,
     _state: Arc<StateReservation>,
@@ -68,8 +67,11 @@ impl TextSource {
     /// convolution stay decoded. Routed weights are read by selected plane.
     pub fn residuals(&self, cancelled: &AtomicBool) -> Result<ResidualStack<'_>> {
         check_cancelled(cancelled)?;
-        Binding::Borrowed(self)
-            .bind_residuals(StateReservation::admit(self, Scope::Residuals)?, cancelled)
+        Binding::Borrowed(self).bind_residuals(
+            StateReservation::admit(self, Scope::Residuals)?,
+            cancelled,
+            None,
+        )
     }
 }
 
@@ -78,6 +80,7 @@ impl<'m> Binding<'m> {
         &self,
         state: Arc<StateReservation>,
         cancelled: &AtomicBool,
+        base: Option<RootBinding>,
     ) -> Result<ResidualStack<'m>> {
         let model = self.model();
         let c = model.config();
@@ -122,7 +125,7 @@ impl<'m> Binding<'m> {
             });
         }
         let head = Mixer::bind(&rows, "output_hc", false)?;
-        let ple = Ple::bind(&rows, model.lookup_layer())?;
+        let ple = Ple::bind(self, &rows, &state, base)?;
         check_cancelled(cancelled)?;
         Ok(ResidualStack {
             binding: self.clone(),
@@ -132,8 +135,6 @@ impl<'m> Binding<'m> {
             head,
             ple,
             history: model.initial_history(),
-            committed: zeros(state.ple_words)?,
-            draft: zeros(state.ple_words)?,
             _state: state,
             output: vec![0.; h as usize],
             _workspace: workspace,
@@ -153,7 +154,7 @@ impl<'m> ResidualStack<'m> {
         tokens: &'a [u32],
         cancelled: &'a AtomicBool,
     ) -> Result<ResidualAttempt<'a, 'm>> {
-        self.begin_windowed(tokens, self.gather_span, cancelled)
+        self.begin_windowed(tokens, self.gather_span, cancelled, None)
     }
 
     pub(super) fn begin_windowed<'a>(
@@ -161,6 +162,7 @@ impl<'m> ResidualStack<'m> {
         tokens: &'a [u32],
         gather: usize,
         cancelled: &'a AtomicBool,
+        base: Option<RootBinding>,
     ) -> Result<ResidualAttempt<'a, 'm>> {
         check_cancelled(cancelled)?;
         if gather > self.gather_span {
@@ -173,7 +175,7 @@ impl<'m> ResidualStack<'m> {
         if tokens.is_empty() || tokens.len() > gather {
             self.binding.model().lookup_end(self.history, tokens)?;
         }
-        self.draft.copy_from_slice(&self.committed);
+        self.ple.begin(base)?;
         let mut attempt = ResidualAttempt {
             chunks: tokens.chunks(gather),
             history: self.history,
@@ -188,13 +190,30 @@ impl<'m> ResidualStack<'m> {
     }
 
     #[cfg(feature = "diagnostic-cpu-checkpoint")]
-    pub(super) fn same_state(&self, other: &ResidualStack<'_>) -> bool {
-        self.history == other.history && super::same_words(&self.committed, &other.committed)
+    pub(super) fn same_state(
+        &self,
+        other: &Self,
+        base: RootBinding,
+        other_base: RootBinding,
+    ) -> Result<bool> {
+        let lanes = self.binding.model().config().ngram_size;
+        if self.history != other.history || lanes != other.binding.model().config().ngram_size {
+            return Ok(false);
+        }
+        // Verify untouched initial planes as well as committed writes.
+        let mut left = ple::Readback::new(self, base)?;
+        let mut right = ple::Readback::new(other, other_base)?;
+        for lane in 0..lanes as usize {
+            if !super::same_words(left.lane(lane)?, right.lane(lane)?) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     pub(super) fn publish(&mut self, history: LookupHistory) {
         self.history = history;
-        std::mem::swap(&mut self.committed, &mut self.draft);
+        self.ple.publish();
     }
 }
 
@@ -205,12 +224,14 @@ impl ResidualAttempt<'_, '_> {
             .next()
             .ok_or_else(|| Error::State("Qwen4 residual row past end".into()))?;
         let model = self.stack.binding.model();
-        let lookup = model.lookup(self.history, tokens, self.cancelled)?;
-        let embeddings = model.source.gather_rows(
-            &self.stack.embedding,
+        let projector = self.stack.binding.projector();
+        let lookup = model.lookup_with(self.history, tokens, self.cancelled, projector)?;
+        let embeddings = model.source.gather_sharded_rows_with(
+            std::slice::from_ref(&self.stack.embedding),
             tokens.len(),
             tokens.iter().map(|&t| t as usize),
             self.cancelled,
+            projector,
         )?;
         self.window = Some((embeddings, lookup));
         Ok(())
@@ -312,7 +333,6 @@ impl ResidualAttempt<'_, '_> {
                         part,
                         &lookup.values()[start..start + part.len() / streams],
                         position + (t * tile) as u64,
-                        &mut stack.draft,
                     )?;
                 }
                 let (input, scatter) = layer.attention.mix(&rows, c, part)?;
@@ -320,6 +340,7 @@ impl ResidualAttempt<'_, '_> {
                 check_cancelled(self.cancelled)?;
                 if !block.is_empty() {
                     combine(
+                        &rows,
                         &mut part[first * wide..],
                         &block,
                         &scatter[first * streams..],
@@ -416,7 +437,7 @@ impl Mixer {
         residual: &[f32],
     ) -> Result<(Vec<f32>, Vec<f32>)> {
         let mut x = residual.to_vec();
-        normalize(c, &mut x, &self.norm)?;
+        normalize(rows, c, &mut x, &self.norm)?;
         let (mut low, mut scatter) = rows.with_input(&x, self.down.columns(), |input| {
             input.project_pair(&self.down, self.inject.as_ref(), c.hc_lowrank as usize)
         })?;
@@ -424,7 +445,7 @@ impl Mixer {
         for v in &mut low {
             *v *= scale;
         }
-        rows.silu_in_place(&mut low);
+        rows.silu_in_place(&mut low, None)?;
         for v in &mut scatter {
             *v = 2. * crate::sigmoid(*v * scale);
         }
@@ -432,28 +453,61 @@ impl Mixer {
         let width = c.hidden_size as usize;
         let wide = self.norm.len();
         let mut mixed = vec![0.; x.len() / wide * width];
-        for ((out, token), gates) in mixed
-            .chunks_exact_mut(width)
-            .zip(x.chunks_exact(wide))
-            .zip(gate.chunks_exact(wide))
-        {
-            for (stream, weights) in token.chunks_exact(width).zip(gates.chunks_exact(width)) {
-                for ((dst, &v), &w) in out.iter_mut().zip(stream).zip(weights) {
-                    *dst += v * crate::sigmoid(w);
+        if let Some(projector) = rows.projector {
+            projector.transform(
+                WindowTransform::Mix {
+                    width,
+                    streams: c.hc_count as usize,
+                    scale,
+                    input: &x,
+                    gate: &gate,
+                    output: &mut mixed,
+                },
+                rows.cancelled,
+            )?;
+        } else {
+            for ((out, token), gates) in mixed
+                .chunks_exact_mut(width)
+                .zip(x.chunks_exact(wide))
+                .zip(gate.chunks_exact(wide))
+            {
+                for (stream, weights) in token.chunks_exact(width).zip(gates.chunks_exact(width)) {
+                    for ((dst, &v), &w) in out.iter_mut().zip(stream).zip(weights) {
+                        *dst += v * crate::sigmoid(w);
+                    }
                 }
             }
-        }
-        for v in &mut mixed {
-            *v *= scale;
+            for v in &mut mixed {
+                *v *= scale;
+            }
         }
         finite(&mixed)?;
         Ok((mixed, scatter))
     }
 }
 
-fn combine(residual: &mut [f32], output: &[f32], scatter: &[f32], width: usize) -> Result<()> {
+fn combine(
+    rows: &Rows<'_, '_>,
+    residual: &mut [f32],
+    output: &[f32],
+    scatter: &[f32],
+    width: usize,
+) -> Result<()> {
     debug_assert_eq!(residual.len(), width * scatter.len());
     let streams = residual.len() / output.len();
+    if let Some(projector) = rows.projector {
+        projector.transform(
+            WindowTransform::Inject {
+                width,
+                streams,
+                values: residual,
+                scatter,
+                value: output,
+            },
+            rows.cancelled,
+        )?;
+        return finite(residual);
+    }
     for ((token, out), weights) in residual
         .chunks_exact_mut(width * streams)
         .zip(output.chunks_exact(width))
@@ -468,9 +522,21 @@ fn combine(residual: &mut [f32], output: &[f32], scatter: &[f32], width: usize) 
     finite(residual)
 }
 
-fn normalize(c: &TextConfig, values: &mut [f32], gamma: &[f32]) -> Result<()> {
+fn normalize(rows: &Rows<'_, '_>, c: &TextConfig, values: &mut [f32], gamma: &[f32]) -> Result<()> {
     let width = c.hidden_size as usize;
     debug_assert!(values.len().is_multiple_of(gamma.len()));
+    if let Some(projector) = rows.projector {
+        projector.transform(
+            WindowTransform::Rms {
+                width,
+                eps: c.rms_norm_eps,
+                gamma,
+                values,
+            },
+            rows.cancelled,
+        )?;
+        return finite(values);
+    }
     for (stream, weights) in values
         .chunks_exact_mut(width)
         .zip(gamma.chunks_exact(width).cycle())

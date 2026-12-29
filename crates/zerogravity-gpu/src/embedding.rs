@@ -4,7 +4,7 @@
 //! runtime token per request is one resident u32, permitting direct GPU sampler binding.
 //! Caller-owned admission, source identity, completion and quarantine remain
 //! mandatory; this module neither submits work nor publishes model state.
-use crate::quantization::affine_k;
+use crate::quantization::{affine_k, iq4};
 use crate::source_float::{round_source, widen_source};
 use cubecl::prelude::*;
 use zerogravity_core::Error;
@@ -23,6 +23,7 @@ pub(crate) enum EmbeddingCodec {
     Iq2Xxs,
     Q4K,
     Q5K,
+    Iq4Nl,
 }
 
 impl TryFrom<StoredTensorEncoding> for EmbeddingCodec {
@@ -64,7 +65,25 @@ pub(crate) struct EmbeddingLayout {
 
 impl EmbeddingLayout {
     pub fn new(kind: StoredTensorEncoding, vocabulary: usize, width: usize) -> Result<Self> {
-        let codec = EmbeddingCodec::try_from(kind)?;
+        Self::checked(kind, EmbeddingCodec::try_from(kind)?, vocabulary, width)
+    }
+
+    /// IQ4_NL is a window gather, not a new resident embedding profile.
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    pub fn for_window(kind: StoredTensorEncoding, vocabulary: usize, width: usize) -> Result<Self> {
+        let codec = match kind {
+            StoredTensorEncoding::Quantized(QuantScheme::Iq4Nl) => EmbeddingCodec::Iq4Nl,
+            _ => EmbeddingCodec::try_from(kind)?,
+        };
+        Self::checked(kind, codec, vocabulary, width)
+    }
+
+    fn checked(
+        kind: StoredTensorEncoding,
+        codec: EmbeddingCodec,
+        vocabulary: usize,
+        width: usize,
+    ) -> Result<Self> {
         let (block_width, block_bytes) = kind.block();
         let block_width = block_width as usize;
         if vocabulary == 0
@@ -163,9 +182,18 @@ fn signed_value(
         let local_scale = signed_byte(packed[base + 192 + half * 8 + group * 2 + lane / 16]);
         (scale_bits, code, local_scale)
     } else {
-        let base = (row * (width / 32) + i / 32) * 34;
+        let nonlinear = comptime!(codec == EmbeddingCodec::Iq4Nl);
+        let stride = if nonlinear { 18usize } else { 34usize };
+        let base = (row * (width / 32) + i / 32) * stride;
         let scale_bits = u32::cast_from(packed[base]) | (u32::cast_from(packed[base + 1]) << 8u32);
-        (scale_bits, signed_byte(packed[base + 2 + i % 32]), 1i32)
+        let code = if nonlinear {
+            let byte = u32::cast_from(packed[base + 2 + i % 16]);
+            let shift = u32::cast_from(i % 32 / 16) * 4u32;
+            iq4::lookup((byte >> shift) & 15u32)
+        } else {
+            signed_byte(packed[base + 2 + i % 32])
+        };
+        (scale_bits, code, 1i32)
     };
     if (scale_bits & 0x7c00u32) == 0x7c00u32 {
         (0.0f32, NONFINITE_SCALE)

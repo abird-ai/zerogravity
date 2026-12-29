@@ -3,7 +3,7 @@
 use super::{Error, GgufValue, Header, Result, TextConfig, TextSource, VerifiedTensorSource};
 use std::sync::atomic::{AtomicBool, Ordering};
 use zerogravity_artifacts::source_weights::{
-    GatheredRows, VerifiedLookup, VerifiedMatrix, WindowWorkspace,
+    GatheredRows, VerifiedLookup, VerifiedMatrix, WindowProjector, WindowWorkspace,
 };
 use zerogravity_core::accelerator::{SourceIdentity, program::MatrixAxes};
 use zerogravity_core::encoding::{ScalarDType, StoredTensorEncoding};
@@ -286,9 +286,19 @@ impl TextSource {
 
     pub fn lookup(
         &self,
+        history: LookupHistory,
+        tokens: &[u32],
+        cancelled: &AtomicBool,
+    ) -> Result<Lookup> {
+        self.lookup_with(history, tokens, cancelled, None)
+    }
+
+    pub(super) fn lookup_with(
+        &self,
         mut history: LookupHistory,
         tokens: &[u32],
         cancelled: &AtomicBool,
+        projector: Option<&dyn WindowProjector>,
     ) -> Result<Lookup> {
         history.position = self.lookup_end(history, tokens)?;
         let hash = &self.lookup.hash;
@@ -302,10 +312,10 @@ impl TextSource {
         let rows = match &self.lookup.storage {
             Storage::Gguf(matrix) => self
                 .source
-                .gather_lookup(matrix, count, addresses, cancelled),
+                .gather_lookup_with(matrix, count, addresses, cancelled, projector),
             Storage::Original { matrices, .. } => self
                 .source
-                .gather_sharded_rows(matrices, count, addresses, cancelled),
+                .gather_sharded_rows_with(matrices, count, addresses, cancelled, projector),
         }?;
         Ok(Lookup {
             rows,

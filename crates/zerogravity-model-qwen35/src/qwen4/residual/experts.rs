@@ -154,7 +154,7 @@ impl Experts {
                 self.add_shared(rows, &input, hidden, &mut result)?;
                 Ok(result)
             })?;
-            return combine(residual, &output, &scatter, width);
+            return combine(rows, residual, &output, &scatter, width);
         }
 
         // GGML mul_mat_id chooses the reduction by the number of rows
@@ -211,6 +211,7 @@ impl Experts {
                 rows.with_input(x, width, |hidden| self.add_shared(rows, x, hidden, y))?;
             }
             combine(
+                rows,
                 &mut residual[start * wide..end * wide],
                 &output,
                 &gates[start * streams..end * streams],
@@ -249,7 +250,7 @@ impl Experts {
         let mut gate = hidden.project(&self.shared_gate)?;
         let up = hidden.project(&self.shared_up)?;
         let shared = self.share.project(rows, input, hidden)?;
-        swiglu(rows, &mut gate, &up);
+        rows.silu_in_place(&mut gate, Some(&up))?;
         drop(up);
         let down = rows.project(&self.shared_down, &gate)?;
         for ((dst, v), w) in result
@@ -278,7 +279,7 @@ impl Experts {
                 .as_ref(),
             c.moe_intermediate_size as usize,
         )?;
-        swiglu(rows, &mut gate, &up);
+        rows.silu_in_place(&mut gate, Some(&up))?;
         drop(up);
         rows.project(&self.down.select(expert)?, &gate)
     }
@@ -330,14 +331,6 @@ fn route(
     Ok(selected
         .into_iter()
         .map(move |i| (i, prob[i] / denominator)))
-}
-
-fn swiglu(rows: &Rows<'_, '_>, gate: &mut [f32], up: &[f32]) {
-    debug_assert_eq!(gate.len(), up.len());
-    rows.silu_in_place(gate);
-    for (x, &v) in gate.iter_mut().zip(up) {
-        *x *= v;
-    }
 }
 
 #[cfg(test)]

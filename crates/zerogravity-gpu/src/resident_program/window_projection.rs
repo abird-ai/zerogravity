@@ -1,5 +1,7 @@
 //! Authenticated source projections and private resident recurrence. No model
 //! policy, persistent weight cache or logical publication authority.
+mod gather;
+mod ordered;
 mod physical;
 mod recurrent;
 use super::{arg, grid, threads};
@@ -8,7 +10,7 @@ use crate::{
     host_descriptor::StaticSource,
     quantization::{
         activation::{ActivationLayout, PARAMETER_WORDS},
-        activation_fused::{self, BlockBindings, PreparedBlocks},
+        activation_fused::{BlockBindings, PreparedBlocks},
     },
     resident_leases::{ResidentPhysical, ResidentService, ResidentSource},
 };
@@ -41,6 +43,8 @@ pub struct HipWindowProjector {
     #[cfg(all(test, feature = "hardware-abort-probe"))]
     pub(crate) interrupt_recurrence: AtomicBool,
     #[cfg(all(test, feature = "hardware-abort-probe"))]
+    pub(crate) interrupt_convolution: AtomicBool,
+    #[cfg(all(test, feature = "hardware-abort-probe"))]
     pub(crate) cancel_recurrence: AtomicBool,
     service: Arc<ResidentService>,
     source: VerifiedTensorSource,
@@ -67,7 +71,7 @@ impl HipWindowProjector {
                 "window projection requires gfx1151 wave32".into(),
             ));
         }
-        activation_fused::ensure_selected_capability(physical.client())?;
+        super::ResidentProgram::ensure_capability(physical.client())?;
         // Legacy HIP compilation, dispatch metadata and binding storage; not
         // the separately admitted native library context or transfer windows.
         let runtime = Box::new(source.reserve_backend_workspace(512 << 20)?);
@@ -81,6 +85,8 @@ impl HipWindowProjector {
             interrupt_after_launch: AtomicBool::new(false),
             #[cfg(all(test, feature = "hardware-abort-probe"))]
             interrupt_recurrence: AtomicBool::new(false),
+            #[cfg(all(test, feature = "hardware-abort-probe"))]
+            interrupt_convolution: AtomicBool::new(false),
             #[cfg(all(test, feature = "hardware-abort-probe"))]
             cancel_recurrence: AtomicBool::new(false),
             service,
@@ -161,6 +167,29 @@ impl HipWindowProjector {
 }
 
 impl WindowProjector for HipWindowProjector {
+    fn gather(
+        &self,
+        batch: zerogravity_artifacts::source_weights::VerifiedGather<'_>,
+        output: &mut [f32],
+        cancelled: &AtomicBool,
+    ) -> Result<()> {
+        self.gather_rows(batch, output, cancelled)
+    }
+    fn transform(
+        &self,
+        op: zerogravity_core::accelerator::WindowTransform<'_>,
+        cancelled: &AtomicBool,
+    ) -> Result<()> {
+        self.transform_rows(op, cancelled)
+    }
+    fn conv_bank(
+        &self,
+        base: zerogravity_core::session_root::RootBinding,
+        channels: usize,
+        cancelled: &AtomicBool,
+    ) -> Result<Box<dyn zerogravity_core::accelerator::ConvBank + '_>> {
+        recurrent::Bank::open_conv(self, base, channels, cancelled)
+    }
     fn gdn_bank(
         &self,
         base: zerogravity_core::session_root::RootBinding,
@@ -256,6 +285,15 @@ impl WindowProjector for HipWindowProjector {
 struct Readout {
     values: Bytes,
     _host: Arc<zerogravity_artifacts::source_weights::WindowWorkspace>,
+}
+
+impl Readout {
+    fn copy_to(&self, output: &mut [f32]) {
+        debug_assert_eq!(self.values.len(), size_of_val(output));
+        for (value, &word) in output.iter_mut().zip(self.values.as_chunks::<4>().0) {
+            *value = f32::from_le_bytes(word);
+        }
+    }
 }
 
 impl HipWindowProjector {

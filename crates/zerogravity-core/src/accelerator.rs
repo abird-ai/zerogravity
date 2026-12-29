@@ -832,6 +832,83 @@ impl EmbeddingRegion<'_> {
     }
 }
 
+/// Ordered FP32 row operations. All inputs and outputs are caller-owned,
+/// token-major slices; stream index precedes column within each token.
+/// A failed operation invalidates the private attempt, never its committed state.
+pub enum WindowTransform<'a> {
+    /// Stream-wise RMS, cycling the same gamma rows for every token.
+    Rms {
+        width: usize,
+        eps: f32,
+        gamma: &'a [f32],
+        values: &'a mut [f32],
+    },
+    /// Replace the gate with the value times the scalar source sigmoid.
+    SigmoidMul {
+        gate: &'a mut [f32],
+        value: &'a [f32],
+    },
+    /// Vector exponential for packed source arithmetic, scalar expf otherwise.
+    Silu {
+        values: &'a mut [f32],
+        multiplier: Option<&'a [f32]>,
+        vector: bool,
+    },
+    /// Reduce sigmoid-weighted streams in order, then apply the scale.
+    Mix {
+        width: usize,
+        streams: usize,
+        scale: f32,
+        input: &'a [f32],
+        gate: &'a [f32],
+        output: &'a mut [f32],
+    },
+    /// Add one broadcast token row, weighted separately per stream.
+    Inject {
+        width: usize,
+        streams: usize,
+        values: &'a mut [f32],
+        scatter: &'a [f32],
+        value: &'a [f32],
+    },
+    /// Replace each key with the broadcast value times a sigmoid gate on
+    /// the signed square root of its scaled dot with the corresponding query.
+    GatedDot {
+        width: usize,
+        streams: usize,
+        scale: f32,
+        floor: f32,
+        values: &'a mut [f32],
+        query: &'a [f32],
+        value: &'a [f32],
+    },
+}
+
+/// Four taps and three private history frames per channel. Slot ownership
+/// follows the same commit/rollback contract as `GdnBank`.
+pub struct ConvBankStep<'a> {
+    pub base: crate::session_root::RootBinding,
+    pub prior: usize,
+    pub next: usize,
+    pub input: &'a [f32],
+    pub weights: &'a [f32],
+}
+
+pub trait ConvBank: Send + Sync {
+    fn step(
+        &mut self,
+        row: ConvBankStep<'_>,
+        output: &mut [f32],
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<()>;
+    fn readback(
+        &self,
+        base: crate::session_root::RootBinding,
+        slot: usize,
+        output: &mut [f32],
+    ) -> Result<()>;
+}
+
 /// Recurrent FP32 planes. Tiled keys repeat the entire Q/K set; grouped
 /// keys each serve a contiguous group of value heads. No expanded Q/K copy.
 #[derive(Clone, Copy, Debug)]

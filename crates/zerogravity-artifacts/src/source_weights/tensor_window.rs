@@ -28,7 +28,7 @@ mod gather;
 mod gguf;
 mod projection;
 pub use cache::WindowCacheStats;
-pub use gather::{GatheredRows, VerifiedLookup};
+pub use gather::{GatheredRows, VerifiedGather, VerifiedLookup};
 pub use projection::{ProjectionWindow, VerifiedExperts, VerifiedProjection};
 
 #[derive(Clone, Copy, Debug)]
@@ -1742,6 +1742,23 @@ mod conv_parameter;
 /// No fallback or state publication. A successful readback remains private
 /// until the caller commits the complete transition on the unfenced device.
 pub trait WindowProjector: Send + Sync {
+    fn gather(
+        &self,
+        batch: VerifiedGather<'_>,
+        output: &mut [f32],
+        cancelled: &AtomicBool,
+    ) -> Result<()>;
+    fn transform(
+        &self,
+        op: zerogravity_core::accelerator::WindowTransform<'_>,
+        cancelled: &AtomicBool,
+    ) -> Result<()>;
+    fn conv_bank(
+        &self,
+        base: zerogravity_core::session_root::RootBinding,
+        channels: usize,
+        cancelled: &AtomicBool,
+    ) -> Result<Box<dyn zerogravity_core::accelerator::ConvBank + '_>>;
     fn gdn_bank(
         &self,
         base: zerogravity_core::session_root::RootBinding,

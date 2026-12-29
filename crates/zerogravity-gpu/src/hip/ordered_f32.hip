@@ -24,8 +24,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
-// ReferenceV1 vector exponential: shared by padded attention and SiLU,
-// NOT the scalar expf used by sigmoid and the GDN coefficients.
+// ReferenceV1 vector exponential: shared by padded attention and vector
+// SiLU, distinct from scalar expf for scalar SiLU, sigmoid and GDN.
 __device__ __forceinline__ float vector_exp(float x) {
     if (x < -128.0f) return 0.0f;
     const float z = __builtin_fmaf(x, 0x1.715476p0f, 0x1.8p23f);
@@ -148,18 +148,62 @@ __device__ __forceinline__ float sigmoid(float x, const double* tables) {
     return float(1.0 / double(ordered_add(1.0f, scalar_exp(-x, tables))));
 }
 
-extern "C" __global__ __launch_bounds__(128)
-void zg_f32_silu(const float* input, const float* multiplier, float* output,
-                 unsigned* status, const unsigned long long* info) {
+template<bool Scalar>
+__device__ __forceinline__ void apply_silu(const float* input, const float* multiplier,
+    const double* tables, float* output, unsigned* status, const unsigned long long* info) {
     const unsigned i = blockIdx.x*128 + threadIdx.x;
     if (i >= info[0]) return;
     const float x = input[i];
-    if (!finite_word(x) || fabsf(x) > 256.0f) atomicOr(status, ZG_INTERVAL);
+    if (!Scalar && (!finite_word(x) || fabsf(x) > 256.0f)) atomicOr(status, ZG_INTERVAL);
+    const float e = Scalar ? scalar_exp(-x, tables) : vector_exp(-x);
     // Binary64 division gives >2p bits for the quotient of two FP32
     // values. Do not multiply x by a rounded sigmoid here.
-    const float den = ordered_add(1.0f, vector_exp(-x));
+    const float den = ordered_add(1.0f, e);
     float y = float(double(x) / double(den));
     if (info[1]) y = ordered_mul(y, multiplier[i]);
+    output[i] = y;
+    if (!finite_word(y)) atomicOr(status, ZG_NONFINITE_VALUE);
+}
+
+extern "C" __global__ __launch_bounds__(128)
+void zg_f32_silu(const float* input, const float* multiplier, float* output,
+                 unsigned* status, const unsigned long long* info) {
+    apply_silu<false>(input, multiplier, nullptr, output, status, info);
+}
+
+extern "C" __global__ __launch_bounds__(128)
+void zg_f32_scalar_silu(const float* input, const float* multiplier, const double* tables,
+                        float* output, unsigned* status, const unsigned long long* info) {
+    apply_silu<true>(input, multiplier, tables, output, status, info);
+}
+
+extern "C" __global__ __launch_bounds__(128)
+void zg_f32_mix(const float* input, const float* gate, const double* tables,
+                float* output, unsigned* status, const unsigned long long* info) {
+    const unsigned i = blockIdx.x*128 + threadIdx.x;
+    if (i >= info[0]) return;
+    const unsigned width = info[1], streams = info[2];
+    const unsigned base = (i / width) * streams * width + i % width;
+    float sum = 0.0f;
+    for (unsigned s = 0; s < streams; ++s) {
+        const unsigned j = base + s * width;
+        const float w = gate[j];
+        if (!finite_word(w)) atomicOr(status, ZG_NONFINITE_VALUE);
+        sum = ordered_add(sum, ordered_mul(input[j], sigmoid(w, tables)));
+    }
+    const float y = ordered_mul(sum, __uint_as_float(unsigned(info[3])));
+    output[i] = y;
+    if (!finite_word(y)) atomicOr(status, ZG_NONFINITE_VALUE);
+}
+
+extern "C" __global__ __launch_bounds__(128)
+void zg_f32_inject(const float* input, const float* scatter, const float* value,
+                   float* output, unsigned* status, const unsigned long long* info) {
+    const unsigned i = blockIdx.x*128 + threadIdx.x;
+    if (i >= info[0]) return;
+    const unsigned width = info[1], streams = info[2], row = i / width;
+    const unsigned j = (row / streams) * width + i % width;
+    const float y = ordered_add(input[i], ordered_mul(scatter[row], value[j]));
     output[i] = y;
     if (!finite_word(y)) atomicOr(status, ZG_NONFINITE_VALUE);
 }
@@ -220,30 +264,74 @@ void zg_f32_conv(const float* input, const float* weights, const float* history,
         atomicOr(status, ZG_NONFINITE_VALUE);
 }
 
-// As in GGML norm.cu, one block owns a row. ReferenceV1 requires
-// the serial binary64 sum of individually rounded FP32 squares.
+// One block owns a row. Tile the rounded products, never the sum:
+// thread zero carries a single serial binary64 accumulator across tiles.
+constexpr unsigned row_tile = 4096;
+__device__ __forceinline__ double row_dot(const float* left, const float* right,
+                                          unsigned width, float* products) {
+    #pragma clang fp reassociate(off)
+    double total = 0.0;
+    for (unsigned start = 0; start < width; start += row_tile) {
+        if (start) __syncthreads(); // Finish reading before reusing shared storage.
+        const unsigned count = width - start < row_tile ? width - start : row_tile;
+        for (unsigned i = threadIdx.x; i < count; i += 128)
+            products[i] = ordered_mul(left[start+i], right[start+i]);
+        __syncthreads();
+        if (!threadIdx.x) {
+            #pragma unroll 16
+            for (unsigned i = 0; i < count; ++i) total += double(products[i]);
+        }
+    }
+    return total;
+}
+
 extern "C" __global__ __launch_bounds__(128)
 void zg_f32_rms(const float* input, const float* gamma, float* output,
                 unsigned* status, const unsigned long long* info) {
-    const unsigned width = info[0], tid = threadIdx.x;
+    const unsigned width = info[0], streams = info[2], tid = threadIdx.x;
     input += blockIdx.x * width;
     output += blockIdx.x * width;
-    __shared__ float squares[4096];
-    for (unsigned i = tid; i < width; i += 128)
-        squares[i] = ordered_mul(input[i], input[i]);
-    __syncthreads();
+    // Zero streams retains shared gamma and the original overflow policy.
+    if (streams) gamma += (blockIdx.x % streams) * width;
+    __shared__ float squares[row_tile];
+    const double total = row_dot(input, input, width, squares);
     if (!tid) {
-        double total = 0.0;
-        // Pipeline shared loads without splitting or reassociating the sum.
-        #pragma unroll 16
-        for (unsigned i = 0; i < width; ++i) total += double(squares[i]);
         const float mean = float(total / double(width));
-        squares[0] = inverse(ordered_add(mean, __uint_as_float(unsigned(info[1]))));
+        const float inv = inverse(ordered_add(mean, __uint_as_float(unsigned(info[1]))));
+        if (streams && inv == 0.0f) atomicOr(status, ZG_NONFINITE_VALUE);
+        squares[0] = inv;
     }
     __syncthreads();
     for (unsigned i = tid; i < width; i += 128) {
         const float y = ordered_mul(ordered_mul(input[i], squares[0]), gamma[i]);
         output[i] = y;
+        if (!finite_word(y)) atomicOr(status, ZG_NONFINITE_VALUE);
+    }
+}
+
+extern "C" __global__ __launch_bounds__(128)
+void zg_f32_gated_dot(const float* key, const float* query, const float* value,
+                      const double* tables, float* output, unsigned* status,
+                      const unsigned long long* info) {
+    const unsigned width = info[0], streams = info[1], row = blockIdx.x;
+    const unsigned base = row * width;
+    __shared__ float products[row_tile];
+    const double total = row_dot(key + base, query + base, width, products);
+    if (!threadIdx.x) {
+        const float scale = __uint_as_float(unsigned(info[2]));
+        const float lower = __uint_as_float(unsigned(info[3]));
+        const float score = ordered_mul(float(total), scale);
+        // Sigmoid can hide overflow. Both signs of zero bypass the floor.
+        if (!finite_word(score)) atomicOr(status, ZG_NONFINITE_VALUE);
+        const float signed_root = score == 0.0f ? 0.0f
+            : copysignf(float(sqrt(double(fmaxf(fabsf(score), lower)))), score);
+        products[0] = sigmoid(signed_root, tables);
+    }
+    __syncthreads();
+    value += (row / streams) * width;
+    for (unsigned i = threadIdx.x; i < width; i += 128) {
+        const float y = ordered_mul(products[0], value[i]);
+        output[base+i] = y;
         if (!finite_word(y)) atomicOr(status, ZG_NONFINITE_VALUE);
     }
 }

@@ -175,7 +175,8 @@ impl<'m> Binding<'m> {
                 + state.attention_layers * size_of::<Indexer>()
                 + 4 * c.hidden_size as usize,
         )?;
-        let residuals = self.bind_residuals(Arc::clone(&state), cancelled)?;
+        let residuals =
+            self.bind_residuals(Arc::clone(&state), cancelled, Some(authority.binding()))?;
         let mut layers = Vec::with_capacity(count);
         for (i, kind) in c.layer_types.iter().enumerate() {
             check_cancelled(cancelled)?;
@@ -234,7 +235,9 @@ impl<'m> TextSession<'m> {
         let source = self.binding.model().source();
         if !source.same_issuer(other.binding.model().source())
             || end != other.binding().frontier()
-            || !self.residuals.same_state(&other.residuals)
+            || !self
+                .residuals
+                .same_state(&other.residuals, self.binding(), other.binding())?
             || self.layers.len() != other.layers.len()
         {
             return Ok(false);
@@ -244,9 +247,7 @@ impl<'m> TextSession<'m> {
         for (a, b) in self.layers.iter().zip(&other.layers) {
             let same = match (a, b) {
                 (Layer::Linear(a), Layer::Linear(b)) => {
-                    let (ah, am) = left.committed(a)?;
-                    let (bh, bm) = right.committed(b)?;
-                    super::same_words(ah, bh) && super::same_words(am, bm)
+                    super::same_words(left.committed(a)?, right.committed(b)?)
                 }
                 (Layer::Full(a, i), Layer::Full(b, j)) => {
                     a.same_prefix(b, end as usize) && i.same_state(j)
@@ -298,7 +299,9 @@ impl<'m> TextSession<'m> {
         } else {
             self.residuals.gather_span
         };
-        let mut residuals = self.residuals.begin_windowed(tokens, gather, cancelled)?;
+        let mut residuals =
+            self.residuals
+                .begin_windowed(tokens, gather, cancelled, Some(root.base()))?;
         let limit = tokens.len().min(gather);
         #[cfg(test)]
         let limit = limit.min(self.tile_limit);

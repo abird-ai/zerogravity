@@ -43,7 +43,7 @@ const LOW: u64 = levels(0);
 const HIGH: u64 = levels(8);
 
 #[cube]
-fn lookup(key: u32) -> i32 {
+pub(crate) fn lookup(key: u32) -> i32 {
     let table = select(key < 8u32, LOW, HIGH);
     let byte = u32::cast_from(table >> u64::cast_from((key & 7u32) * 8u32)) & 255u32;
     i32::cast_from(byte ^ 128u32) - 128i32

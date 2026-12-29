@@ -24,6 +24,16 @@ pub(super) fn extent(n: u128) -> Result<usize> {
     usize::try_from(n).map_err(|_| Error::Limit("Qwen4 text session size".into()))
 }
 
+/// Alternate private destinations without overwriting the committed prefix.
+pub(super) fn next_plane(committed: usize, cursor: usize) -> usize {
+    let next = (cursor + 1) % 3;
+    if next == committed {
+        (next + 1) % 3
+    } else {
+        next
+    }
+}
+
 // Per layer, in f32 words: convolution history and recurrent matrix.
 pub(super) fn gdn_layout(c: &TextConfig) -> (u128, u128) {
     let (channels, inner) = c.linear_widths();
@@ -82,19 +92,16 @@ impl StateReservation {
         // keys once; only the incomplete group needs two independent sums.
         // Projected recurrence lives entirely in separately leased device slots.
         let (history, matrix) = gdn_layout(c);
-        let gdn = if matches!(scope, Scope::Projected(_)) {
-            history
-        } else {
-            history + matrix
-        };
-        let ple = if matches!(scope, Scope::Indexer(_)) {
+        let projected = matches!(scope, Scope::Projected(_));
+        let gdn = if projected { 0 } else { history + matrix };
+        if !matches!(scope, Scope::Indexer(_)) && c.ple_conv_kernel_size != 4 {
+            return Err(Error::Unsupported(
+                "Qwen4 PLE requires a four-tap convolution".into(),
+            ));
+        }
+        let ple = if projected || matches!(scope, Scope::Indexer(_)) {
             0
         } else {
-            if c.ple_conv_kernel_size != 4 {
-                return Err(Error::Unsupported(
-                    "Qwen4 PLE requires a four-tap convolution".into(),
-                ));
-            }
             u128::from(c.hidden_size)
                 * u128::from(c.hc_count)
                 * (u128::from(c.ple_conv_kernel_size) - 1)

@@ -4,10 +4,11 @@ use crate::{HipWindowProjector, ResidentPhysical};
 use std::sync::atomic::{AtomicBool, Ordering};
 use zerogravity_artifacts::{
     cache::{CacheOptions, CacheStore},
-    source_weights::WindowOpenLimits,
+    source_weights::{WindowOpenLimits, WindowProjector},
 };
 use zerogravity_core::{
     Error, Result,
+    accelerator::WindowTransform,
     numerics::greedy_finite,
     resource_arbiter::{PhysicalDeviceKey, ResourceArbiter, ResourceOwner, TransferAdmission},
 };
@@ -33,8 +34,17 @@ fn physical_hip_recurrent_unknown() -> Result<()> {
     run(Some(Fault::Recurrence))
 }
 
+#[cfg(feature = "hardware-abort-probe")]
+#[test]
+#[ignore = "release X2 gfx1151; interrupted causal convolution write in a fresh process"]
+fn physical_hip_convolution_unknown() -> Result<()> {
+    run(Some(Fault::Convolution))
+}
+
 #[derive(Clone, Copy)]
 enum Fault {
+    #[cfg(feature = "hardware-abort-probe")]
+    Convolution,
     #[cfg(feature = "hardware-abort-probe")]
     Projection,
     #[cfg(feature = "hardware-abort-probe")]
@@ -117,11 +127,16 @@ fn run(interrupt: Option<Fault>) -> Result<()> {
         .iter()
         .filter(|&&kind| kind == zerogravity_model_qwen35::qwen4::LayerType::LinearAttention)
         .count();
-    let state_bytes = 3
-        * layers
-        * config.linear_num_value_heads as usize
-        * (config.linear_key_head_dim as usize).pow(2)
-        * size_of::<f32>();
+    let inner = config.linear_num_value_heads * config.linear_value_head_dim;
+    let matrix = inner * config.linear_key_head_dim;
+    let convolution = (inner + 2 * config.linear_key_head_dim * config.linear_num_key_heads)
+        * (config.linear_conv_kernel_dim - 1);
+    let ple = config.hidden_size
+        * config.hc_count
+        * config.ngram_size
+        * (config.ple_conv_kernel_size - 1);
+    let state_bytes =
+        3 * size_of::<f32>() * (layers * (matrix + convolution) as usize + ple as usize);
     // Pressure after the first layer must retire previously admitted banks.
     let partial = attach(state_bytes - 1)?;
     assert!(matches!(
@@ -147,6 +162,26 @@ fn run(interrupt: Option<Fault>) -> Result<()> {
     assert_eq!(host_bytes()?, before);
     assert!(!arbiter.snapshot(&key)?.fenced);
     let projector = attach(capacity)?;
+    // Refuse unsupported activation inputs before arming a flight. An unpadded
+    // tail still uses the same GGML exponential, even on a single row.
+    let silu = |values: &mut [f32]| {
+        projector.transform(
+            WindowTransform::Silu {
+                values,
+                multiplier: None,
+                vector: true,
+            },
+            &cancel,
+        )
+    };
+    assert!(matches!(silu(&mut [257.]), Err(Error::Unsupported(_))));
+    assert!(silu(&mut [f32::NAN]).is_err());
+    let mut tail = [-0., -3.5, 1., 5.];
+    let expected = tail.map(zerogravity_cpu::ops::ggml_source_silu);
+    silu(&mut tail)?;
+    exact_words(&expected, &tail, "vector SiLU tail")?;
+    assert!(!arbiter.snapshot(&key)?.fenced);
+    assert_eq!(physical.resident_bytes()?, 0);
     eprintln!(
         "Prepared {weights}, provider={capacity}, device={}, refused small envelope, host={before}",
         budget.limit
@@ -183,6 +218,10 @@ fn run(interrupt: Option<Fault>) -> Result<()> {
                 let initial = sibling.binding();
                 let held = host_bytes()?;
                 let (hook, expected) = match fault {
+                    Fault::Convolution => (
+                        &projector.interrupt_convolution,
+                        "interrupted convolution dispatch",
+                    ),
                     Fault::Recurrence => (
                         &projector.interrupt_recurrence,
                         "interrupted recurrent dispatch",
@@ -264,8 +303,9 @@ fn run(interrupt: Option<Fault>) -> Result<()> {
                     assert_eq!(physical.resident_bytes()?, state_bytes);
                     assert!(gpu.same_committed_state(&cpu)?);
                 }
-                // A two-row draft would overwrite a two-plane committed bank.
-                let attempt = gpu.prepare(&[next, prompt.ids()[0]], &cancel)?;
+                // Cross the dilation period so a PLE lane is written twice.
+                let attempt =
+                    gpu.prepare(&[next, prompt.ids()[0], next, prompt.ids()[1]], &cancel)?;
                 cancel.store(true, Ordering::Release);
                 assert!(attempt.commit().is_err());
                 cancel.store(false, Ordering::Release);
@@ -277,6 +317,14 @@ fn run(interrupt: Option<Fault>) -> Result<()> {
                 "CPU vs HIP: state and all 248320 logits identical at frontier {frontier}, token {next}"
             );
         }
+        // Duplicate token and n-gram rows across a multi-batch gather, state only.
+        let p = prompt.ids();
+        let tail = [p[0], p[1], p[2], p[3], p[4], p[0], p[1], p[2]];
+        let end = cpu.prefill_without_logits(&tail, &cancel)?.frontier();
+        assert_eq!(gpu.prefill_without_logits(&tail, &cancel)?.frontier(), end);
+        assert!(gpu.same_committed_state(&cpu)?);
+        assert_eq!(physical.resident_bytes()?, state_bytes);
+        eprintln!("Duplicate-row state-only continuation identical at frontier {end}");
     }
     assert!(interrupt.is_none());
     projector.shutdown()?;

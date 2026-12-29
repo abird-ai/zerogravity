@@ -6,7 +6,7 @@ use zerogravity_artifacts::{
     source_weights::{VerifiedMatrix, VerifiedProjection},
 };
 use zerogravity_core::{
-    accelerator::program::MatrixAxes,
+    accelerator::{WindowTransform, program::MatrixAxes},
     encoding::{ScalarDType, StoredTensorEncoding},
 };
 use zerogravity_cpu::{
@@ -223,14 +223,68 @@ impl Binding<'_> {
 }
 
 impl Rows<'_, '_> {
-    pub(super) fn silu_in_place(&self, values: &mut [f32]) {
-        if self.source.gguf_architecture().is_some() {
+    pub(super) fn normalize_heads(
+        &self,
+        input: &[f32],
+        gamma: &[f32],
+        heads: usize,
+        eps: f32,
+    ) -> Result<Vec<f32>> {
+        let Some(projector) = self.projector else {
+            return crate::source_grouped_rms_normalize(input, gamma, heads, eps);
+        };
+        if heads == 0 || gamma.is_empty() || gamma.len().checked_mul(heads) != Some(input.len()) {
+            return Err(Error::Malformed(
+                "Qwen4 grouped normalization geometry".into(),
+            ));
+        }
+        let mut values = input.to_vec();
+        projector.transform(
+            WindowTransform::Rms {
+                width: gamma.len(),
+                eps,
+                gamma,
+                values: &mut values,
+            },
+            self.cancelled,
+        )?;
+        Ok(values)
+    }
+
+    pub(super) fn silu_in_place(
+        &self,
+        values: &mut [f32],
+        multiplier: Option<&[f32]>,
+    ) -> Result<()> {
+        let vector = self.source.gguf_architecture().is_some();
+        if let Some(projector) = self.projector {
+            projector.transform(
+                WindowTransform::Silu {
+                    values,
+                    multiplier,
+                    vector,
+                },
+                self.cancelled,
+            )?;
+            if !crate::all_finite_f32(values) {
+                return Err(Error::State("invalid Qwen4 SiLU output".into()));
+            }
+            return Ok(());
+        }
+        if vector {
             zerogravity_cpu::ops::ggml_source_silu_in_place(values);
         } else {
-            for x in values {
+            for x in &mut *values {
                 *x = zerogravity_cpu::ops::silu(*x);
             }
         }
+        if let Some(up) = multiplier {
+            debug_assert_eq!(values.len(), up.len());
+            for (x, &v) in values.iter_mut().zip(up) {
+                *x *= v;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn weight(&self, role: &str) -> Result<String> {
