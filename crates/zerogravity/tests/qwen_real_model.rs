@@ -128,11 +128,12 @@ fn windowed_gguf_prompt_and_decode_replay() -> zerogravity::Result<()> {
     };
     use zerogravity_artifacts::{
         SourceWeights,
-        cache::{CacheOptions, CacheStore},
+        cache::{CacheMetadata, CacheOptions, CacheStore},
         source_weights::WindowOpenLimits,
     };
-    let root = std::env::var_os("ZG_GGUF_CACHE").unwrap();
-    let cache = CacheStore::open_existing(CacheOptions::new(Some(root.into()), 64 << 30))?;
+    let root = std::path::PathBuf::from(std::env::var_os("ZG_GGUF_CACHE").unwrap());
+    let disk = CacheMetadata::open(&root)?.disk_limit_bytes()?;
+    let cache = CacheStore::open_existing(CacheOptions::new(Some(root), disk))?;
     let lease = cache.open_snapshot_descriptors(&std::env::var("ZG_GGUF_SNAPSHOT").unwrap())?;
     let config = std::fs::read(std::env::var_os("ZG_QWEN_CONFIG").unwrap())?;
     let admission = TransferAdmission {

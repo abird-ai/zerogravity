@@ -13,14 +13,23 @@ only the directory, bounded cache and small decoded parameters. The
 [split loader](../../../crates/zerogravity-artifacts/src/source_weights/tensor_window/gguf.rs)
 still requires every numbered part. No new local-path or GPU support.
 
-- X2 `models-qwen38-gguf` (64 GiB): Unsloth 27B UD-Q4_K_M at
-  `4af51b3542f775b0a8e4b310bfb3f17e01c306c9`, original Qwen sidecars at
+- X2 `models-qwen38-gguf` (64 GiB): Unsloth 27B UD-Q4_K_M
+  (16,564,259,744 B) at `4af51b3542f775b0a8e4b310bfb3f17e01c306c9`,
+  original Qwen sidecars at
   `1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0`. Two bounded transfers
   interrupted; the managed pull resumed and verified all three components.
   CacheStore bound their existing blobs as weights, config and tokenizer
   in snapshot `4b25dff65c5725c0dad395d1dec45e36d8c08e63e2498ae4e214095e1b5299ef`.
   Use this full snapshot for serving, not the separate component digests.
-- Direct replay of 16,564,259,744 B under 4 GiB: 128 MiB retained window
+- X2 `models-qwen38-gguf-q8` (192 GiB): same revisions and sidecars,
+  `Qwen3.8-27B-Q8_0.gguf` (29,047,086,048 B, trusted SHA-256). The
+  64 GiB Q4 cache retained an interrupted Q8 pull and lacked the peak
+  for a second, role-complete publication. No policy change or removal.
+  The dedicated managed pull resumed three times and verified all three
+  components. CacheStore bound the verified blobs in snapshot
+  `59baa4fbd74e480fa7d1fbe356e5d85097340abbaa1d4ea884199416dfc05774`.
+  Replay reads the established disk policy, not a fixed quota.
+- Direct replay of both files under 4 GiB: 128 MiB retained window
   metadata/cache envelope plus 2 GiB reserved test workspace at the
   post-prefill sample. Not a measured peak or a minimum RAM estimate.
   Live pressure and final release passed. [HTTP scope](../serving-and-speculation/TODO.md#serving-and-speculation).

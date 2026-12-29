@@ -69,13 +69,13 @@ zerogravity serve --model local=./Qwen3.8-27B-UD-IQ2_XXS.gguf \
   --provider-mib 20480 --device-mib 24576
 ```
 
-### Cached 27B Q4 on Linux CPU
+### Cached 27B Q4 and Q8 on Linux CPU
 
-For `UD-Q4_K_M`, use a complete cached snapshot with one weight file,
-matching original `config.json` and `tokenizer.json` under their respective
-roles. Set `SNAPSHOT` to that snapshot’s digest, not a file hash or a
-component digest. These settings served a five-token prompt and two
-output tokens:
+For `UD-Q4_K_M` or `Q8_0`, use a complete cached snapshot with one weight
+file and matching original `config.json` and `tokenizer.json` under their
+respective roles. Set `SNAPSHOT` to that snapshot’s digest, not a file hash
+or a component digest. These settings served a five-token prompt and two
+output tokens on each file:
 
 ```sh
 zerogravity serve --offline --model local="$SNAPSHOT" --backend cpu \
