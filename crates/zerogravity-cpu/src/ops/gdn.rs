@@ -263,8 +263,14 @@ pub struct GdnRecurrentHeads<'a> {
     state: &'a mut [f32],
 }
 
+#[derive(Clone, Copy)]
+enum HeadOrder {
+    Tiled,
+    Grouped { values_per_key: usize },
+}
+
 impl<'a> GdnRecurrentHeads<'a> {
-    /// Value head h uses Q/K head h modulo the number of Q/K heads.
+    /// By default value head h uses Q/K head h modulo the number of Q/K heads.
     pub fn new(
         width: usize,
         q: &'a [f32],
@@ -286,13 +292,19 @@ impl<'a> GdnRecurrentHeads<'a> {
 
     /// Update in head order. Discard the private proposal on arithmetic failure.
     pub fn step(self, output: &mut [f32]) -> Result<()> {
-        self.run::<false>(output)
+        self.run::<false>(output, HeadOrder::Tiled)
+    }
+
+    /// As `step`, but each Q/K head serves a contiguous group of value heads.
+    pub fn step_grouped(self, output: &mut [f32]) -> Result<()> {
+        let values_per_key = self.v.len() / self.q.len();
+        self.run::<false>(output, HeadOrder::Grouped { values_per_key })
     }
 
     /// Split independent matrices across Rayon workers. Opt in only when
     /// per-token scheduling pays off. The same discard rule applies as for step.
     pub fn par_step(self, output: &mut [f32]) -> Result<()> {
-        self.run::<true>(output)
+        self.run::<true>(output, HeadOrder::Tiled)
     }
 
     /// Decay the immutable prior straight into each worker's private
@@ -343,7 +355,7 @@ impl<'a> GdnRecurrentHeads<'a> {
                 }
                 // SAFETY: equal lengths; every slot was just initialized.
                 let matrix = unsafe { dst.assume_init_mut() };
-                row.update_head::<false>(h, matrix, out)
+                row.update_head::<false>(h, matrix, out, HeadOrder::Tiled)
             })?;
         // SAFETY: zip_eq covered every spare slot in the requested prefix.
         // Each worker initialized its entire chunk before returning success.
@@ -351,7 +363,7 @@ impl<'a> GdnRecurrentHeads<'a> {
         Ok(GdnRecurrentCompleted { state, output })
     }
 
-    fn run<const PARALLEL: bool>(self, output: &mut [f32]) -> Result<()> {
+    fn run<const PARALLEL: bool>(self, output: &mut [f32], order: HeadOrder) -> Result<()> {
         let Self {
             width,
             q,
@@ -370,7 +382,7 @@ impl<'a> GdnRecurrentHeads<'a> {
             coefficients,
         };
         let head = |(h, (matrix, out)): (usize, (&mut [f32], &mut [f32]))| {
-            row.update_head::<true>(h, matrix, out)
+            row.update_head::<true>(h, matrix, out, order)
         };
         let plane = width * width;
         if PARALLEL && coefficients.len() > 1 {
@@ -391,9 +403,12 @@ impl<'a> GdnRecurrentHeads<'a> {
 }
 
 impl GdnRow<'_> {
-    fn head(&self, h: usize, width: usize) -> (&[f32], &[f32], &[f32]) {
+    fn head(&self, h: usize, width: usize, order: HeadOrder) -> (&[f32], &[f32], &[f32]) {
         let value = h * width;
-        let key = value % self.q.len();
+        let key = match order {
+            HeadOrder::Tiled => value % self.q.len(),
+            HeadOrder::Grouped { values_per_key } => h / values_per_key * width,
+        };
         (
             &self.q[key..key + width],
             &self.k[key..key + width],
@@ -413,7 +428,7 @@ impl GdnRow<'_> {
         out: &mut [f32],
     ) -> Result<()> {
         const WIDTH: usize = 128;
-        let (q, k, v) = self.head(h, WIDTH);
+        let (q, k, v) = self.head(h, WIDTH, HeadOrder::Tiled);
         let coeff = self.coefficients[h];
         assert_eq!(dst.len(), WIDTH * WIDTH);
         assert_eq!(out.len(), WIDTH);
@@ -433,8 +448,9 @@ impl GdnRow<'_> {
         h: usize,
         matrix: &mut [f32],
         out: &mut [f32],
+        order: HeadOrder,
     ) -> Result<()> {
-        let (q, k, v) = self.head(h, out.len());
+        let (q, k, v) = self.head(h, out.len(), order);
         step_head::<DECAY>(matrix, q, k, v, self.coefficients[h], out)?;
         check_recurrence(matrix)
     }
@@ -775,6 +791,16 @@ mod tests {
             .unwrap();
         assert_eq!(state, [2., -2., 6., -4.]);
         assert_eq!(output, [2., -4., 6., -8.]);
+
+        // Same value order, but Q/K indices [0, 0, 1, 1] instead of [0, 1, 0, 1].
+        let mut grouped = [0.; 4];
+        let mut grouped_output = [0.; 4];
+        GdnRecurrentHeads::new(1, &q, &k, &v, &coefficients, &mut grouped)
+            .unwrap()
+            .step_grouped(&mut grouped_output)
+            .unwrap();
+        assert_eq!(grouped, [2., 4., -3., -4.]);
+        assert_eq!(grouped_output, [2., 4., -6., -8.]);
 
         let row = |v| GdnRow {
             q: &q,

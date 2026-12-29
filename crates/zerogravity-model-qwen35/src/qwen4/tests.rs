@@ -606,8 +606,12 @@ fn authenticated_text_components_are_ordered_and_transactional() {
         if tag == 43 {
             assert_eq!(traversal::check(&model), reference);
         }
+        let binding_bytes = model._metadata.bytes() as u64;
         drop(model);
-        assert_eq!(reserved(), baseline + size_of_val(gathered.values()) as u64);
+        assert_eq!(
+            reserved(),
+            baseline - binding_bytes + size_of_val(gathered.values()) as u64
+        );
         assert_eq!(gathered.values().len(), 640);
     }
     assert!(reserved() > 0);

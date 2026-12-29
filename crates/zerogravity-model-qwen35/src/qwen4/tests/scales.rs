@@ -151,15 +151,19 @@ fn scaled_readout_and_trunk_replay_across_tiles() {
         let object = path.join("cache/blobs/sha256").join(hash(&pair[1]));
         *pair[1].last_mut().unwrap() ^= 1;
         std::fs::write(object, &pair[1]).unwrap();
+        let super::super::rows::Projection::Gguf(output) = &model.output else {
+            panic!("expected GGUF readout")
+        };
         assert!(matches!(
-            project_gguf(source, &model.output, &[1.; 64], &stop),
+            project_gguf(source, output, &[1.; 64], &stop),
             Err(Error::Malformed(_))
         ));
     }
     drop(p);
+    let source_only = baseline - model._metadata.bytes() as u64;
     drop(model);
     assert!(witness.retained());
-    assert!(reserved() > baseline);
+    assert!(reserved() > source_only);
     let (weights, scales) = slice.operands();
     assert_eq!(weights.len(), 3 * 64);
     assert!(

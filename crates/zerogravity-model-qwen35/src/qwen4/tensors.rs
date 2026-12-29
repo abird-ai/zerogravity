@@ -1,5 +1,5 @@
-//! GGML qwen4exp.cpp native axes. Merged sibling projections are alternatives,
-//! never additional roles. No ordinary final norm in the gated residual stack.
+//! Validate native tensor axes. Merged siblings are alternatives, not extra roles.
+//! No ordinary final norm in the gated residual stack.
 use super::{Error, LayerType, Result, TextConfig, VerifiedTensorSource};
 use zerogravity_core::encoding::StoredTensorEncoding;
 
@@ -7,10 +7,32 @@ struct Roles<'a> {
     source: &'a VerifiedTensorSource,
     count: usize,
     trunk: bool,
+    original: bool,
 }
 
 impl Roles<'_> {
     fn tensor(&mut self, name: &str, shape: &[u64]) -> Result<()> {
+        if self.original {
+            let path = super::original::name(name)?;
+            let info = self.source.tensor_info(&path)?;
+            let shape_ok = match shape {
+                [width] => info.shape == [*width],
+                [taps, channels] if name.ends_with("conv1d.weight") => {
+                    info.shape == [*channels, 1, *taps]
+                }
+                [input, output] => info.shape == [*output, *input],
+                [input, output, count] => info.shape == [*count, *output, *input],
+                _ => false,
+            };
+            if !shape_ok
+                || info.kind
+                    != StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::Bf16)
+            {
+                return Err(Error::Malformed(format!("Qwen4 original role: {path}")));
+            }
+            self.count += 1;
+            return Ok(());
+        }
         let info = self.source.tensor_info(name)?;
         if info.shape != shape
             || (shape.len() == 1 && !matches!(info.kind, StoredTensorEncoding::Scalar(_)))
@@ -28,7 +50,7 @@ impl Roles<'_> {
     fn projection(&mut self, role: &str, shape: &[u64; 2]) -> Result<()> {
         let name = format!("{role}.weight");
         self.tensor(&name, shape)?;
-        if self.trunk && self.source.gguf_projection(&name)?.has_scale() {
+        if !self.original && self.trunk && self.source.gguf_projection(&name)?.has_scale() {
             self.count += 1;
         }
         Ok(())
@@ -36,7 +58,7 @@ impl Roles<'_> {
     fn experts(&mut self, role: &str, shape: &[u64; 3]) -> Result<()> {
         let name = format!("{role}.weight");
         self.tensor(&name, shape)?;
-        if self.trunk && self.source.gguf_experts(&name)?.has_scale() {
+        if !self.original && self.trunk && self.source.gguf_experts(&name)?.has_scale() {
             self.count += 1;
         }
         Ok(())
@@ -45,6 +67,9 @@ impl Roles<'_> {
     // [hidden, streams] reshape has the same per-stream order.
     fn norm(&mut self, name: &str, c: &TextConfig) -> Result<()> {
         let name = format!("{name}.weight");
+        if self.original {
+            return self.tensor(&name, &[c.hidden_size * c.hc_count]);
+        }
         let info = self.source.tensor_info(&name)?;
         if !matches!(info.kind, StoredTensorEncoding::Scalar(_)) {
             return Err(Error::Malformed(format!("Qwen4 grouped norm: {name}")));
@@ -58,7 +83,7 @@ impl Roles<'_> {
     fn pair(&mut self, prefix: &str, names: [&str; 3], input: u64, a: u64, b: u64) -> Result<()> {
         let [merged, first, second] = names;
         let merged = format!("{prefix}{merged}");
-        if self.source.tensor_info(&format!("{merged}.weight")).is_ok() {
+        if !self.original && self.source.tensor_info(&format!("{merged}.weight")).is_ok() {
             self.projection(&merged, &[input, a + b])
         } else {
             self.projection(&format!("{prefix}{first}"), &[input, a])?;
@@ -77,6 +102,7 @@ pub(super) fn validate(
         source,
         count: lookup.tensor_count(),
         trunk: true,
+        original: source.gguf_architecture().is_none(),
     };
     let h = c.hidden_size;
     let hc = h * c.hc_count;
@@ -143,8 +169,12 @@ pub(super) fn validate(
             r.weight(&w("attn_q_norm"), &[c.head_dim])?;
             r.weight(&w("attn_k_norm"), &[c.head_dim])?;
             let d = c.indexer_head_dim;
-            r.projection(&w("indexer.q_proj"), &[h, d * c.indexer_n_heads])?;
-            r.projection(&w("indexer.k_proj"), &[h, d])?;
+            if r.original {
+                r.projection(&w("indexer.qk_proj"), &[h, d * (c.indexer_n_heads + 1)])?;
+            } else {
+                r.projection(&w("indexer.q_proj"), &[h, d * c.indexer_n_heads])?;
+                r.projection(&w("indexer.k_proj"), &[h, d])?;
+            }
             r.weight(&w("indexer.q_norm"), &[d])?;
             r.weight(&w("indexer.k_norm"), &[d])?;
         }
@@ -154,7 +184,7 @@ pub(super) fn validate(
             c.shared_expert_intermediate_size,
         );
         r.projection(&w("ffn_gate_inp"), &[h, experts])?;
-        if source.tensor_info(&w("ffn_gate_up_exps.weight")).is_ok() {
+        if r.original || source.tensor_info(&w("ffn_gate_up_exps.weight")).is_ok() {
             r.experts(&w("ffn_gate_up_exps"), &[h, m * 2, experts])?;
         } else {
             r.experts(&w("ffn_gate_exps"), &[h, m, experts])?;
@@ -163,7 +193,7 @@ pub(super) fn validate(
         r.experts(&w("ffn_down_exps"), &[m, h, experts])?;
         // One scalar gate per token. GGML also loads a squeezed vector.
         let shared_gate = w("ffn_gate_inp_shexp.weight");
-        if source.tensor_info(&shared_gate)?.shape.len() == 1 {
+        if !r.original && source.tensor_info(&shared_gate)?.shape.len() == 1 {
             r.tensor(&shared_gate, &[h])?;
         } else {
             r.projection(&w("ffn_gate_inp_shexp"), &[h, 1])?;
@@ -180,7 +210,11 @@ pub(super) fn validate(
             r.weight(&w("nextn.hc_head_up"), &[rank, hc])?;
         }
     }
-    if r.count != source.tensor_names().count() {
+    // Other original namespaces are authenticated but never routed to text.
+    let text = source.tensor_names().filter(|name| {
+        !r.original || !(name.starts_with("model.visual.") || name.starts_with("mtp."))
+    });
+    if r.count != text.count() {
         return Err(Error::Malformed("extra or ambiguous Qwen4 roles".into()));
     }
     Ok(())

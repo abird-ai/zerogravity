@@ -289,3 +289,159 @@ fn concurrent_populated_conversations() -> TestResult {
     assert_eq!(host.budget_snapshot().unwrap().reserved_bytes, baseline);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires an approved Qwen4 weight snapshot paired with the original text assets"]
+fn windowed_native_generation() -> TestResult {
+    use crate::run::{TaskTarget, TextControls, TextTask};
+    let cancel = AtomicBool::new(false);
+    let alias = "native-windowed";
+    let config = TextConfig {
+        host_mib: 4096,
+        max_context: 512,
+        max_output: 32,
+        ..Default::default()
+    };
+    let host = ServingHost::new(config.host_mib)?;
+    crate::cpu::runtime::admit_global_rayon(&host.transfer_admission(alias, "global-rayon")?)?;
+    let reserved = || host.budget_snapshot().unwrap().reserved_bytes;
+    let baseline = reserved();
+    let root = std::env::var("ZEROGRAVITY_QWEN4_CACHE")?;
+    let weights = std::env::var("ZEROGRAVITY_QWEN4_WEIGHT_SNAPSHOT")?;
+    let disk = std::env::var("ZEROGRAVITY_QWEN4_DISK_BYTES")?.parse()?;
+    let approved = TextSnapshotIds {
+        original: Q8.original,
+        weights: &weights,
+    };
+    let prepared = Prepared::from_cache(
+        alias,
+        CacheOptions::new(Some(root.into()), disk),
+        approved,
+        512 << 10,
+        LoadOptions {
+            text: config,
+            ..Default::default()
+        },
+        &cancel,
+    )?;
+    let native = &prepared.model.tokens.native;
+    assert_eq!(native.snapshot_ids(), Some(approved));
+    let model = native.model();
+    let indexed = model.source().gguf_architecture().is_none();
+    assert_eq!(
+        model.source().verified_shard_index_sha256() != approved.weights,
+        indexed
+    );
+    if indexed {
+        assert!(model.ggml_session(config.max_context, &cancel).is_err());
+    } else {
+        let mut encodings = BTreeMap::new();
+        for name in model.source().tensor_names() {
+            let kind = model.source().tensor_info(name)?.kind;
+            *encodings.entry(format!("{kind:?}")).or_insert(0usize) += 1;
+        }
+        eprintln!("GGUF encodings: {encodings:?}");
+    }
+    let prompt = "The capital of France is";
+    let ids = native.encode("The capital of France is Paris. The capital of Italy is")?;
+    let tokens = ids.ids();
+    let n = tokens.len() as u64;
+    assert!(n > 9); // longest PLE delay
+    eprintln!("{weights} prepared; {} bytes reserved", reserved());
+    let admitted = reserved();
+    let remaining = host.budget_snapshot().unwrap().remaining_bytes;
+    let pressure = host.admit(
+        alias,
+        "session-pressure",
+        AllocationClass::Scratch,
+        remaining - (1 << 20),
+    )?;
+    assert!(model.session(config.max_context, &cancel).is_err());
+    drop(pressure);
+    assert_eq!(reserved(), admitted);
+    {
+        let _saved = model
+            .source()
+            .reserve_workspace(248320 * size_of::<f32>())?;
+        let mut session = model.session(config.max_context, &cancel)?;
+        session.prefill_without_logits(&tokens[..5], &cancel)?;
+        let base = session.binding();
+        let attempt = session.prepare(&tokens[5..], &cancel)?;
+        let logits = attempt.logits().unwrap().to_vec();
+        cancel.store(true, Ordering::Release);
+        assert!(attempt.commit().is_err());
+        assert_eq!(session.binding(), base);
+        cancel.store(false, Ordering::Release);
+        let equal = |a: &[f32], b: &[f32]| {
+            assert_eq!(a.len(), 248320);
+            assert!(a.iter().all(|v| v.is_finite()));
+            assert!(
+                a.iter()
+                    .map(|x| x.to_bits())
+                    .eq(b.iter().map(|x| x.to_bits()))
+            );
+        };
+        let retry = session.prepare(&tokens[5..], &cancel)?;
+        equal(&logits, retry.logits().unwrap());
+        assert_eq!(retry.commit()?.frontier(), n);
+        let mut fresh = model.session(config.max_context, &cancel)?;
+        let whole = fresh.prepare(tokens, &cancel)?;
+        equal(&logits, whole.logits().unwrap());
+        assert_eq!(whole.commit()?.frontier(), n);
+        let feedback = [zerogravity_core::numerics::greedy_finite(&logits)?.0];
+        let a = session.prepare(&feedback, &cancel)?;
+        let b = fresh.prepare(&feedback, &cancel)?;
+        equal(a.logits().unwrap(), b.logits().unwrap());
+        assert_eq!(a.commit()?.frontier(), n + 1);
+        assert_eq!(b.commit()?.frontier(), n + 1);
+        eprintln!(
+            "All {} logits matched after {n} IDs, cancelled commit, retry, fresh prefill and feedback {feedback:?}",
+            logits.len()
+        );
+    }
+    drop(ids);
+    let expected = if indexed {
+        " Paris.".to_owned()
+    } else {
+        use crate::qwen35::qwen4::Prefill;
+        let input = zerogravity_core::task::TextInput::Raw(prompt.into());
+        let mut direct = native.greedy(&input, 2, Prefill::Ggml, &cancel)?;
+        let mut bytes = Vec::new();
+        while let Some((_, text)) = direct.next_token(&cancel)? {
+            bytes.extend_from_slice(text);
+        }
+        assert_eq!(direct.completion_tokens(), 2);
+        String::from_utf8(bytes)?
+    };
+    let runtime = Runtime::builder().build()?;
+    runtime
+        .engine
+        .configure_text(|| prepared.into_router(&cancel))?;
+    let mut result = runtime.submit_task(TextTask {
+        target: TaskTarget::Model(alias),
+        input: prompt,
+        controls: TextControls {
+            stream: false,
+            ..TextControls::new(2.try_into()?)
+        },
+    })?;
+    match result.next()? {
+        Some(ResponseEvent::Done {
+            output,
+            prompt_tokens: 5,
+            completion_tokens: 2,
+            finish_reason: "length",
+            ..
+        }) => {
+            eprintln!("SDK completion, 5+2: {output:?}");
+            assert_eq!(output, expected);
+        }
+        Some(ResponseEvent::Error(e)) => return Err(e.into()),
+        _ => panic!("expected committed completion"),
+    }
+    assert!(result.next()?.is_none());
+    drop(result);
+    runtime.shutdown()?;
+    assert_eq!(reserved(), baseline);
+    Ok(())
+}

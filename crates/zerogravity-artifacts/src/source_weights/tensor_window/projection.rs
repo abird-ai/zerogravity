@@ -1,4 +1,4 @@
-//! Sealed GGUF dot operands. A scaled weight never becomes a standalone
+//! Sealed projections and expert stacks. A scaled weight never becomes a standalone
 //! matrix, gather, generic transfer or source descriptor.
 use super::super::ScaleAxis;
 use super::*;
@@ -26,23 +26,26 @@ struct Retained {
 }
 
 /// One authenticated stack, not one binding or read per possible route.
-pub struct VerifiedExperts {
-    matrix: VerifiedMatrix,
+/// The private first plane fixes the issuer, axes and scale policy at bind time.
+pub struct VerifiedExperts<P = VerifiedProjection> {
+    first: P,
     count: usize,
-    scale: Option<Scale>,
 }
 
 impl VerifiedExperts {
     pub fn has_scale(&self) -> bool {
-        self.scale.is_some()
+        self.first.has_scale()
     }
 
     pub fn select(&self, expert: usize) -> Result<VerifiedProjection> {
-        Ok(VerifiedProjection {
-            matrix: self.matrix.clone().at_expert(expert, self.count)?,
-            scale: self.scale.clone(),
-            retained: Default::default(),
-        })
+        let matrix = self.first.matrix.clone().at_expert(expert, self.count)?;
+        Ok(VerifiedProjection::new(matrix, self.first.scale.clone()))
+    }
+}
+
+impl VerifiedExperts<VerifiedMatrix> {
+    pub fn select(&self, expert: usize) -> Result<VerifiedMatrix> {
+        self.first.clone().at_expert(expert, self.count)
     }
 }
 
@@ -88,11 +91,7 @@ impl VerifiedTensorSource {
     pub fn gguf_projection(&self, name: &str) -> Result<VerifiedProjection> {
         let scale = self.projection_scale(name)?;
         let matrix = self.matrix_inner(name, MatrixAxes::InputOutput)?;
-        Ok(VerifiedProjection {
-            matrix,
-            scale,
-            retained: Default::default(),
-        })
+        Ok(VerifiedProjection::new(matrix, scale))
     }
 
     pub fn gguf_experts(&self, name: &str) -> Result<VerifiedExperts> {
@@ -102,10 +101,21 @@ impl VerifiedTensorSource {
         let scale = self.projection_scale(name)?;
         let (matrix, count) = self.expert_geometry(name)?;
         Ok(VerifiedExperts {
-            matrix,
+            first: VerifiedProjection::new(matrix, scale),
             count,
-            scale,
         })
+    }
+
+    /// Unscaled [expert, output, input] only. GGUF planes stay sealed projections.
+    pub fn output_first_experts(&self, name: &str) -> Result<VerifiedExperts<VerifiedMatrix>> {
+        if self.matrix_axes() != MatrixAxes::OutputInput {
+            return Err(Error::Unsupported(
+                "expected output-first expert axes".into(),
+            ));
+        }
+        self.require_unscaled(name)?;
+        let (first, count) = self.expert_geometry(name)?;
+        Ok(VerifiedExperts { first, count })
     }
 
     pub fn read_projection_rows(
@@ -148,6 +158,14 @@ impl VerifiedTensorSource {
 }
 
 impl VerifiedProjection {
+    fn new(matrix: VerifiedMatrix, scale: Option<Scale>) -> Self {
+        Self {
+            matrix,
+            scale,
+            retained: Default::default(),
+        }
+    }
+
     /// An already exposed GGUF matrix (including an expert plane) cannot
     /// have an external scale. Scaled operands use gguf_projection instead.
     pub fn unscaled(matrix: VerifiedMatrix) -> Result<Self> {
@@ -156,11 +174,7 @@ impl VerifiedProjection {
                 "expected native GGUF matrix axes".into(),
             ));
         }
-        Ok(Self {
-            matrix,
-            scale: None,
-            retained: Default::default(),
-        })
+        Ok(Self::new(matrix, None))
     }
 
     pub fn has_scale(&self) -> bool {

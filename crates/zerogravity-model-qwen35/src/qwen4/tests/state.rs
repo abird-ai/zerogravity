@@ -134,9 +134,11 @@ fn long_capacity_charges_one_complete_state_and_releases_on_drop() {
     assert_eq!(snapshot().per_class[&RecurrentState], owner + 2 * 4 * ple);
     drop(stack);
     let mut index = model.indexer(2, 262_147, &cancel).unwrap();
-    let live = snapshot();
+    let mut live = snapshot();
     assert_eq!(live.per_class[&KvCache], 32 << 20);
     assert_eq!(live.per_class[&RecurrentState], owner + 2 * 4 * 128);
+    // The standalone indexer retains the source, not the model configuration.
+    *live.per_class.get_mut(&Scratch).unwrap() -= model._metadata.bytes() as u64;
     drop(model);
     assert_eq!(snapshot().per_class, live.per_class);
     let mut step = index.begin(&cancel);

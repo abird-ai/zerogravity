@@ -262,7 +262,10 @@ impl VerifiedShardPlan {
         // A reference must identify the *weights*, not merely the index.
         // Canonical versioned domain-separated manifest, independent of
         // caller shard order. SHA256 index + sorted basename/len/whole hash.
-        let bundle_sha256 = source_bundle_sha256(&self.index_sha256, &self.shards)?;
+        let bundle_sha256 = source_bundle_sha256(
+            &self.index_sha256,
+            self.shards.iter().map(ExpectedSourceShard::binding),
+        )?;
         let mut allocations = Vec::new();
         allocations
             .try_reserve_exact(self.shards.len())
@@ -332,23 +335,23 @@ impl VerifiedShardPlan {
     }
 }
 
-pub(crate) fn source_bundle_sha256(
+pub(crate) fn source_bundle_sha256<'a>(
     index_sha256: &str,
-    shards: &[ExpectedSourceShard],
+    shards: impl Iterator<Item = (&'a str, u64, &'a str)>,
 ) -> Result<String> {
     let mut digest = Sha256::new();
     digest.update(b"zerogravity.original.source-bundle.v1\0");
     digest.update(index_sha256.as_bytes());
-    let mut entries = shards.iter().collect::<Vec<_>>();
-    entries.sort_by(|a, b| a.basename.cmp(&b.basename));
-    for shard in entries {
-        let name = shard.basename.as_bytes();
+    let mut entries = shards.collect::<Vec<_>>();
+    entries.sort_unstable_by_key(|&(name, _, _)| name);
+    for (basename, bytes, sha256) in entries {
+        let name = basename.as_bytes();
         let len = u32::try_from(name.len())
             .map_err(|_| Error::Limit("source basename too long for manifest".into()))?;
         digest.update(len.to_le_bytes());
         digest.update(name);
-        digest.update(shard.expected_bytes.to_le_bytes());
-        digest.update(shard.expected_sha256.as_bytes());
+        digest.update(bytes.to_le_bytes());
+        digest.update(sha256.as_bytes());
     }
     Ok(format!("{:x}", digest.finalize()))
 }

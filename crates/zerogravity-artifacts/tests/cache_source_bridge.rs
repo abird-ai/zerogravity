@@ -718,6 +718,49 @@ fn raw_owned_source_reservation_precedes_copy_and_lasts_until_all_model_owners_d
 }
 
 #[test]
+fn indexed_windows_admit_before_shard_parsing_and_keep_the_owned_bundle_identity() {
+    use zerogravity_artifacts::source_weights::WindowOpenLimits;
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let path = "model.safetensors.index.json";
+    let index = br#"{"metadata":{"total_size":8},"weight_map":{"value":"model.safetensors"}}"#;
+    let header = br#"{"value":{"dtype":"F32","shape":[2],"data_offsets":[0,8]}}"#;
+    let mut shard = (header.len() as u64).to_le_bytes().to_vec();
+    shard.extend(header);
+    shard.extend([0; 8]);
+    let (_, lease) = publish_files(
+        &store,
+        [
+            (path, index, FileRole::Index),
+            ("model.safetensors", &shard, FileRole::Weights),
+        ],
+    );
+    let host = admission();
+    let limits = WindowOpenLimits {
+        max_metadata_bytes: 16 << 20,
+        ..Default::default()
+    };
+    let plan = |host: &TransferAdmission| lease.indexed_safetensors_windows(path, limits, host);
+    let owned = lease
+        .indexed_safetensors(path, Default::default(), &host)
+        .unwrap();
+    let source = plan(&host).unwrap().open().unwrap();
+    assert_eq!(
+        owned.verified_bundle_sha256(),
+        Some(source.verified_bundle_sha256())
+    );
+    assert_eq!(source.verified_shard_index_sha256(), hash(index));
+    drop((owned, source));
+
+    // A same-length corrupt header must not be parsed while planning.
+    let blob = fixture.root.join(format!("blobs/sha256/{}", hash(&shard)));
+    fs::write(blob, vec![0xff; shard.len()]).unwrap();
+    assert!(matches!(plan(&denied_admission()), Err(Error::Resource(_))));
+    assert!(plan(&host).unwrap().open().is_err());
+    assert_eq!(host.arbiter.snapshot(&host.resource).unwrap().reserved, 0);
+}
+
+#[test]
 fn single_safetensors_authenticates_owned_bytes_and_prices_directory() {
     let fixture = Fixture::new();
     let store = fixture.open();

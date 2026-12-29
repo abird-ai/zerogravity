@@ -69,36 +69,27 @@ impl SnapshotDescriptorLease {
         limits: crate::source_weights::SourceOpenLimits,
         admission: &TransferAdmission,
     ) -> Result<SourceWeights> {
-        let (raw, digest, shards) =
-            self.indexed_shards(index_path, limits.max_metadata_bytes, limits.max_shards)?;
-        SourceWeights::prepare_verified_shards(&raw, digest, shards, limits, admission)?
+        use crate::source_weights::ExpectedSourceShard;
+        let (index, entries) = self.indexed_entries(index_path, limits.max_shards)?;
+        let raw = self.read_verified(index_path, limits.max_metadata_bytes)?;
+        let mut shards = Vec::with_capacity(entries.len());
+        for file in entries {
+            shards.push(ExpectedSourceShard::new(
+                file.path().into(),
+                Artifact::from_file(self.file(file.path())?.try_clone()?, Path::new(file.path()))?,
+                file.bytes(),
+                file.digest().into(),
+            )?);
+        }
+        SourceWeights::prepare_verified_shards(&raw, index.digest(), shards, limits, admission)?
             .materialize()
     }
 
-    /// Authenticate the same exact index and shard set without owning the
-    /// payloads. Opening the plan verifies every shard before issuing windows.
-    pub fn indexed_safetensors_windows(
+    pub(crate) fn indexed_entries(
         &self,
         index_path: &str,
-        limits: crate::source_weights::WindowOpenLimits,
-        admission: &TransferAdmission,
-    ) -> Result<crate::source_weights::VerifiedWindowPlan> {
-        let (raw, digest, shards) =
-            self.indexed_shards(index_path, limits.max_metadata_bytes, limits.max_shards)?;
-        SourceWeights::prepare_verified_windows(&raw, digest, shards, limits, admission)
-    }
-
-    fn indexed_shards(
-        &self,
-        index_path: &str,
-        metadata: u64,
         max_shards: usize,
-    ) -> Result<(
-        Vec<u8>,
-        &str,
-        Vec<crate::source_weights::ExpectedSourceShard>,
-    )> {
-        use crate::source_weights::ExpectedSourceShard;
+    ) -> Result<(&ManifestEntry, Vec<&ManifestEntry>)> {
         let index = self.entry(index_path)?;
         let entries = self.manifest.entries();
         if index.role() != FileRole::Index
@@ -110,7 +101,6 @@ impl SnapshotDescriptorLease {
         {
             return Err(Error::Unsupported("expected one source index".into()));
         }
-        let raw = self.read_verified(index_path, metadata)?;
         let mut shards = Vec::new();
         for file in entries.iter().filter(|e| e.role() == FileRole::Weights) {
             let path = Path::new(file.path());
@@ -119,14 +109,9 @@ impl SnapshotDescriptorLease {
                     "invalid indexed Safetensors shard set".into(),
                 ));
             }
-            shards.push(ExpectedSourceShard::new(
-                file.path().into(),
-                Artifact::from_file(self.file(file.path())?.try_clone()?, path)?,
-                file.bytes(),
-                file.digest().into(),
-            )?);
+            shards.push(file);
         }
-        Ok((raw, index.digest(), shards))
+        Ok((index, shards))
     }
 
     /// Complete single-file source from the same manifest-bound descriptor.

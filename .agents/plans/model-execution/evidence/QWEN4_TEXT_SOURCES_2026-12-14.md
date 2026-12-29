@@ -140,6 +140,70 @@ the same XDG base. Do not change the ordinary or split-family policies.
   `[1250028,128]`, fused indexer `[640,2048]` and routed gate/up
   `[256,1024,2048]`. No original inference claim from acquisition.
 
+### X2 low-bit snapshots
+
+30 Dec · [Matrix authorization](../../../docs/CURRENT_HANDOFF.md#6-operational-checkpoint-and-validation).
+`pull candidates hf unsloth/Qwen4-35B-A3B-GGUF` resolved revision
+`e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda`. The pinned card identifies
+`Qwen/Qwen4-35B-A3B`, Apache-2.0. Dry-ran and acquired two independent
+`pull components` plans in X2’s separate `models-qwen4-low` (64 GiB),
+each with the [same four original files](#x2-q4-snapshots). No model code.
+
+| Family | Weight bytes | Weight manifest SHA-256 |
+|---|---:|---|
+| UD-IQ1_M | 22,984,134,944 | `6c11506cbc70b3dc36f72f515feca0aa3b9c80b88d14bd30fe667f563465af0f` |
+| UD-IQ2_XXS | 23,916,876,064 | `77d4308632364d9bd5e3bd696de1dbccf2a2f072ae5229d35399717ef8fbe5e6` |
+
+- Both complete two-part families have provider SHA-256. IQ1 stopped at
+  the first boundary; the next process reached its cap after publication.
+  A fresh managed run verified the full pair and returned success. IQ2
+  resumed 11,285,485,657 verified bytes and reused the identical
+  11,520,258,240-byte second part. Retained partials left intact. Separate
+  private-network `--offline` reopening passed for each pair.
+- Both authenticated directories: 912 tensors, including BF16 ×24, F16 ×1,
+  F32 ×335, IQ4_NL ×2. IQ1 adds IQ1_M ×8, IQ2_S/XS/XXS ×16/56/40,
+  Q4_K/Q5_K ×66/32, Q8_0 ×332. IQ2 adds IQ2_S/XS/XXS ×16/64/24,
+  IQ3_S/XXS ×8/8, Q4_K/Q5_K/Q6_K ×47/1/70 and Q8_0 ×312. These are
+  mixed files, not uniform one- or two-bit weights.
+
+### Original and split CPU execution
+
+30 Dec · [Source binding](../../../../crates/zerogravity-model-qwen35/src/qwen4/mod.rs)
+uses the approved configuration for both layouts. On indexed weights,
+require the same upstream identity and config digest as the text supplier.
+Admit metadata before copying the index and parse only authenticated shard
+headers. The cache weight manifest, shard index and immutable source owner
+remain separate. Check the complete text inventory; no MTP or vision execution.
+
+- Preserve signed I64 controls before range checks. Gather global PLE rows
+  across the 128 numeric shards into a single admitted permutation, including
+  duplicates. Only selected expert planes and bounded dense rows are read.
+- Original BF16 storage with `ProjectionContract::Source` FP32 arithmetic,
+  **not** Torch BF16 parity. Use zero-centered grouped and attention norms,
+  raw gated RMS, `-exp(A_log)`, grouped value heads, fused indexer Q/K,
+  absolute sparse reduction positions and FP32 router probabilities.
+  Keep converted GGUF head order, scales and logical GGML batches separate.
+- [Private regression](../../../../crates/zerogravity/src/builtins/text/qwen4/tests.rs)
+  `windowed_native_generation`: set `ZEROGRAVITY_QWEN4_CACHE` to the managed
+  root, `ZEROGRAVITY_QWEN4_DISK_BYTES` to its policy and
+  `ZEROGRAVITY_QWEN4_WEIGHT_SNAPSHOT` to the approved weight digest above.
+  X2 release, four Rayon threads, private network, 4 GiB host admission,
+  512 KiB scan chunks, capacity 512. The first five-ID original check used
+  1 MiB chunks. No full-shard materialization.
+- On original, UD-IQ1_M, UD-IQ2_XXS, UD-Q4_K_XL and UD-Q8_K_XL, leaving
+  1 MiB available refused a session. After pressure release, prefill 5+7 IDs
+  (`The capital of France is Paris. The capital of Italy is`), cancel after
+  readout, verify unchanged root and retry. All 248,320 finite logits matched
+  the cancelled attempt and an independent whole prefill bitwise. Feedback
+  ID 21047 brought both to frontier 13 with identical logits. Within each
+  source only; not cross-format or independent framework/state parity.
+- All five raw scheduler requests returned ` Paris.` (5+2, length). GGUF
+  completions matched direct GGML generation. Host reservations returned to
+  baseline on shutdown; KFD empty and VRAM 274,448,384 bytes before/after
+  each process. Complete checks took 118.60/36.81/56.64/59.63/126.50 s
+  respectively, not throughput measurements. No sparse-boundary, ROCm or
+  public serving credit from these CPU runs.
+
 ### X2 Q8 text composition
 
 - 912 tensors: 335 F32, one F16, 341 BF16 and 235 Q8_0. The PLE table

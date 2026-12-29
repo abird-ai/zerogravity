@@ -1416,21 +1416,20 @@ Work on `pvl-a1` main only. Follow [Start here](#1-start-here) and the
 [live execution checklist](../plans/model-execution/TODO.md#execution-foundations).
 
 **Stage 3 pickup — 30 Dec.** The [matrix](../plans/model-execution/TODO.md#qwen-execution-matrix)
-counts 32/40 executing, 27/40 with some public delivery. The eight missing
-implementations are Qwen4. Keep the [27B snapshots](../plans/memory-and-streaming/TODO.md#memory-and-streaming)
+counts 35/40 executing, 27/40 with some public delivery. The five missing
+implementations are Qwen4 ROCm. Keep the [27B snapshots](../plans/memory-and-streaming/TODO.md#memory-and-streaming)
 for [offline cached serving](../../docs/OPENAI.md#cached-27b-q4-and-q8-on-linux-cpu-and-rocm)
 and the verified-window controls. No push authorization.
 
-1. **Next: Qwen4 original BF16.** Reuse the [published X2 pair](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-original-safetensors)
-   under `models-qwen4-original` (128 GiB). All 33 shards are present;
-   no new pull, quota change or managed cleanup.
-2. Authenticate indexed windows, including exact integer lookup controls,
-   sharded PLE rows, fused indexer Q/K and expert planes. Bind the original
-   to the existing private CPU scheduler and transactional text session.
-   Keep grouped heads, original rounding and manifest vs index identity
-   distinct from converted GGUF.
-3. Continue routed MoE on device, lower-bit sources, BF16 delivery and
-   wider contexts across the matrix. No benchmarking yet.
+1. **Next: Qwen4 ROCm.** Reuse [all five X2 CPU sources](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#original-and-split-cpu-execution)
+   under `models-qwen4-{original,q4,q8,low}` (128/40/64/64 GiB).
+   No new pull, quota change or managed cleanup.
+2. Start with authenticated dense, shared and routed projections through
+   full transactional sessions. Preserve the 4 GiB host ledger, physical
+   admission, checked completion, cancellation and quarantine. Distinguish
+   host-backed hybrid execution from device-resident state and public routes.
+3. Continue whole-model device execution, BF16 delivery and wider contexts
+   across the matrix. No benchmarking yet.
 
 **Other live work.**
 Reuse verified data-only bundles in X2’s managed cache: `qwen3.8-27b-gguf-unsloth-hf-bundle-4af51b35`
@@ -1481,8 +1480,9 @@ only at their tested scope.
   vLLM hit readiness timeout. These times precede the wider 256-row
   plan. Its direct 27B state/logit/rollback checks passed against R128;
   qualify ordinary delivery in the next combined serving checks.
-- Qwen4 Q4/Q8 completed the same 512:8 case on private CPU. Longer
-  prompts, original BF16 execution and matched providers remain open.
+- Qwen4 Q4/Q8 completed the same 512:8 case on private CPU. All five
+  families passed short CPU replay and SDK generation. Longer prompts,
+  independent original BF16 comparisons and matched providers remain open.
   Use the [X2 original SafeTensors](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-original-safetensors),
   not Qwen4Exp.
 - The forced 2B 4+2 prefill replay reproduced request 7’s third-token

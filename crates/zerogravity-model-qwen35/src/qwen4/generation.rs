@@ -69,7 +69,7 @@ struct Decode<'a> {
 }
 
 impl NativeTokenizer<'static> {
-    /// GGML execution over a caller-owned prompt. Capacity counts consumed
+    /// Source-native execution over a caller-owned prompt. Capacity counts consumed
     /// inputs, not the final unconsumed prediction.
     pub fn greedy_session(
         self: &Arc<Self>,
@@ -78,7 +78,11 @@ impl NativeTokenizer<'static> {
     ) -> Result<GreedySession> {
         Ok(GreedySession {
             cursor: Cursor {
-                session: self.binding.bind_session(capacity, true, cancelled)?,
+                session: self.binding.bind_session(
+                    capacity,
+                    self.model().source().gguf_architecture().is_some(),
+                    cancelled,
+                )?,
                 selected: None,
             },
             tokenizer: self.clone(),

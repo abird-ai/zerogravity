@@ -162,26 +162,11 @@ impl<'a> GgufInput<'a> {
         if split == 0 || split > stride || (second.is_some() && stride != split) {
             return Err(Error::Malformed("GGUF projection split".into()));
         }
-        let mut a = self.project(first)?;
+        let a = self.project(first)?;
         if let Some(second) = second {
             return Ok((a, self.project(second)?));
         }
-        if split == stride {
-            return Ok((a, Vec::new()));
-        }
-        if a.len() == stride {
-            let b = a.split_off(split);
-            return Ok((a, b));
-        }
-        let n = a.len() / stride;
-        let mut b = Vec::with_capacity(n * (stride - split));
-        for row in 0..n {
-            let start = row * stride;
-            b.extend_from_slice(&a[start + split..start + stride]);
-            a.copy_within(start..start + split, row * split);
-        }
-        a.truncate(n * split);
-        Ok((a, b))
+        super::projection::split_projected_rows(a, stride, split)
     }
 }
 

@@ -279,31 +279,12 @@ impl SourceWeights {
                 .checked_add(shard.carried_metadata_bytes()?)
                 .ok_or_else(|| Error::Limit("window carried metadata overflow".into()))?;
         }
-        let (source_bytes, metadata_baseline, metadata) = limits.admit(
+        let budget = limits.admit(
             shards.iter().map(|s| s.binding().1),
             carried,
             index_json.len(),
             admission,
         )?;
-        let index = SafetensorsIndex::from_json(index_json)?;
-        if index.tensors().len() > limits.max_tensors {
-            return Err(Error::Limit("window source tensor count".into()));
-        }
-        let mut basenames = BTreeSet::new();
-        for shard in &shards {
-            let (basename, _, _) = shard.binding();
-            if !index.shards().contains(basename) || !basenames.insert(basename) {
-                return Err(Error::Malformed(
-                    "extra or duplicate original window shard".into(),
-                ));
-            }
-        }
-        if basenames != index.shards() {
-            return Err(Error::Malformed(
-                "incomplete original window shard set".into(),
-            ));
-        }
-        let bundle_sha256 = source_bundle_sha256(expected_index_sha256, &shards)?;
         let shards = shards
             .into_iter()
             .map(|shard| {
@@ -317,6 +298,87 @@ impl SourceWeights {
                 }
             })
             .collect();
+        VerifiedWindowPlan::indexed(
+            index_json,
+            expected_index_sha256,
+            shards,
+            limits,
+            admission,
+            budget,
+        )
+    }
+}
+
+impl crate::cache::SnapshotDescriptorLease {
+    /// Charge the complete metadata envelope before copying the authenticated
+    /// index. Only the verified scan in `open` parses shard headers.
+    pub fn indexed_safetensors_windows(
+        &self,
+        index_path: &str,
+        limits: WindowOpenLimits,
+        admission: &TransferAdmission,
+    ) -> Result<VerifiedWindowPlan> {
+        let (index, entries) = self.indexed_entries(index_path, limits.max_shards.min(64))?;
+        if index.bytes() > 8 << 20 {
+            return Err(Error::Limit("verified window index size".into()));
+        }
+        let carried = entries
+            .iter()
+            .map(|e| (size_of::<WindowInput>() + e.path().len() + e.digest().len()) as u64)
+            .sum();
+        let budget = limits.admit(
+            entries.iter().map(|e| e.bytes()),
+            carried,
+            index.bytes() as usize,
+            admission,
+        )?;
+        let raw = self.read_verified(index_path, index.bytes())?;
+        let mut shards = Vec::with_capacity(entries.len());
+        for entry in entries {
+            shards.push(WindowInput {
+                basename: entry.path().to_owned(),
+                file: self.file(entry.path())?.try_clone()?,
+                bytes: entry.bytes(),
+                sha256: entry.digest().to_owned(),
+            });
+        }
+        VerifiedWindowPlan::indexed(&raw, index.digest(), shards, limits, admission, budget)
+    }
+}
+
+impl VerifiedWindowPlan {
+    fn indexed(
+        index_json: &[u8],
+        expected_index_sha256: &str,
+        shards: Vec<WindowInput>,
+        limits: WindowOpenLimits,
+        admission: &TransferAdmission,
+        (source_bytes, metadata_baseline, metadata): (u64, u64, GlobalResourceLease),
+    ) -> Result<Self> {
+        let index = SafetensorsIndex::from_json(index_json)?;
+        if index.tensors().len() > limits.max_tensors {
+            return Err(Error::Limit("window source tensor count".into()));
+        }
+        let mut basenames = BTreeSet::new();
+        for shard in &shards {
+            let basename = shard.basename.as_str();
+            if !index.shards().contains(basename) || !basenames.insert(basename) {
+                return Err(Error::Malformed(
+                    "extra or duplicate original window shard".into(),
+                ));
+            }
+        }
+        if basenames != index.shards() {
+            return Err(Error::Malformed(
+                "incomplete original window shard set".into(),
+            ));
+        }
+        let bundle_sha256 = source_bundle_sha256(
+            expected_index_sha256,
+            shards
+                .iter()
+                .map(|s| (s.basename.as_str(), s.bytes, s.sha256.as_str())),
+        )?;
         Ok(VerifiedWindowPlan {
             directory: Directory::Safetensors(index),
             index_sha256: expected_index_sha256.into(),
@@ -331,9 +393,7 @@ impl SourceWeights {
             metadata,
         })
     }
-}
 
-impl VerifiedWindowPlan {
     /// Keep authenticated staging reads without retaining small windows.
     pub fn without_window_cache(mut self) -> Self {
         self.reuse_windows = false;
@@ -870,16 +930,39 @@ impl VerifiedTensorSource {
     /// original rank, dtype and source member. No flattened tensor identity,
     /// numerical eligibility or arbitrary byte-range authority.
     pub fn dense_parameter(&self, name: &str, shape: &[u64]) -> Result<VerifiedParameter> {
+        self.dense_parameter_matching(name, shape, |kind| {
+            matches!(kind, StoredTensorEncoding::Scalar(_))
+        })
+    }
+
+    /// Complete small integer vector. The iterator owns the authenticated
+    /// window; no floating parameter or partial integer binding escapes.
+    pub fn read_i64_vector(
+        &self,
+        name: &str,
+        len: usize,
+        cancelled: &AtomicBool,
+    ) -> Result<impl ExactSizeIterator<Item = i64> + use<>> {
+        let parameter = self.dense_parameter_matching(name, &[len as u64], |kind| {
+            kind == StoredTensorEncoding::I64
+        })?;
+        let window = self.read_complete_parameter(&parameter, Some(cancelled))?;
+        Ok((0..len).map(move |i| i64::from_le_bytes(window.as_slice().as_chunks::<8>().0[i])))
+    }
+
+    fn dense_parameter_matching(
+        &self,
+        name: &str,
+        shape: &[u64],
+        accepts: impl FnOnce(StoredTensorEncoding) -> bool,
+    ) -> Result<VerifiedParameter> {
         self.require_unscaled(name)?;
         let location = self
             .0
             .tensors
             .get(name)
             .ok_or_else(|| Error::Malformed("original dense parameter missing".into()))?;
-        if shape.len() > 4
-            || location.info.shape != shape
-            || !matches!(location.info.kind, StoredTensorEncoding::Scalar(_))
-        {
+        if shape.len() > 4 || location.info.shape != shape || !accepts(location.info.kind) {
             return Err(Error::Unsupported(
                 "original dense parameter shape/dtype".into(),
             ));

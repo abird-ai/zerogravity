@@ -1,14 +1,12 @@
 //! PLE gates a shared value separately for each stream. Convolution history
 //! contains normalized gated values, not the raw embeddings or GDN inputs.
-use super::{Error, Result, Rows, TextConfig, VerifiedProjection, finite, normalize};
+use super::{Error, Projection, Result, Rows, TextConfig, finite, normalize};
 use zerogravity_core::encoding::{ScalarDType, StoredTensorEncoding};
-use zerogravity_cpu::ops::{
-    GgmlBatch, causal_conv4_step, ggml_f16_conv4_step, ggml_source_silu_in_place,
-};
+use zerogravity_cpu::ops::{GgmlBatch, causal_conv4_step, ggml_f16_conv4_step};
 
 pub(super) struct Ple {
-    key: VerifiedProjection,
-    value: VerifiedProjection,
+    key: Projection,
+    value: Projection,
     key_norm: Vec<f32>,
     query_norm: Vec<f32>,
     conv_norm: Vec<f32>,
@@ -19,7 +17,7 @@ pub(super) struct Ple {
 impl Ple {
     pub(super) fn bind(rows: &Rows<'_, '_>, layer: usize) -> Result<Self> {
         let role = |name: &str| format!("blk.{layer}.ple_{name}");
-        let taps = format!("{}.weight", role("conv1d"));
+        let taps = rows.weight(&role("conv1d"))?;
         Ok(Self {
             key: rows.matrix(&role("key"))?,
             value: rows.matrix(&role("value"))?,
@@ -43,7 +41,8 @@ impl Ple {
     ) -> Result<()> {
         let width = c.hidden_size as usize;
         let wide = self.key_norm.len();
-        let convolve = if self.f16_taps && rows.batch != GgmlBatch::Reference {
+        let gguf = rows.source.gguf_architecture().is_some();
+        let convolve = if gguf && self.f16_taps && rows.batch != GgmlBatch::Reference {
             ggml_f16_conv4_step
         } else {
             causal_conv4_step
@@ -65,7 +64,7 @@ impl Ple {
             normalize(c, gated, &self.key_norm)?;
             normalize(c, &mut query, &self.query_norm)?;
             for (k, q) in gated.chunks_exact_mut(width).zip(query.chunks_exact(width)) {
-                // GGML mul then sum_rows: rounded products, double accumulator.
+                // Rounded products, double accumulation, one FP32 scale.
                 let score = k
                     .iter()
                     .zip(q)
@@ -99,7 +98,7 @@ impl Ple {
                 &mut history[start..start + stride],
                 conv,
             )?;
-            ggml_source_silu_in_place(conv);
+            rows.silu_in_place(conv);
             for ((x, &v), &y) in residual.iter_mut().zip(gated.iter()).zip(conv.iter()) {
                 *x += v + y;
             }

@@ -896,8 +896,14 @@ impl ParameterFixture {
             .into_iter()
             .flat_map(u16::to_le_bytes)
             .collect::<Vec<_>>();
-        let matrix = vec![0u8; 32];
-        let not_vector = vec![0u8; 8];
+        let matrix = (1..=8)
+            .flat_map(|n| (n as f32).to_le_bytes())
+            .collect::<Vec<_>>();
+        let not_vector = 0xbf80u16.to_le_bytes().repeat(4); // BF16 -1
+        let controls = [23_703_573_157_769i64, -1, i64::MIN]
+            .into_iter()
+            .flat_map(i64::to_le_bytes)
+            .collect::<Vec<_>>();
         let mut header = serde_json::Map::new();
         let mut weight_map = serde_json::Map::new();
         let mut payload = Vec::new();
@@ -907,6 +913,7 @@ impl ParameterFixture {
             ("half", "F16", vec![4], half.as_slice()),
             ("matrix", "F32", vec![2, 4], matrix.as_slice()),
             ("not_vector", "BF16", vec![1, 4], not_vector.as_slice()),
+            ("controls", "I64", vec![3], controls.as_slice()),
         ] {
             let start = payload.len();
             payload.extend_from_slice(raw);
@@ -974,7 +981,7 @@ impl ParameterFixture {
                 max_source_bytes: 1024 * 1024,
                 max_metadata_bytes: META,
                 max_shards: 1,
-                max_tensors: 5,
+                max_tensors: 6,
                 scan_chunk_bytes,
             },
             admission,
@@ -985,6 +992,45 @@ impl Drop for ParameterFixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
     }
+}
+
+#[test]
+fn sharded_gather_preserves_duplicates_across_unequal_members_and_checks_unused_issuers() {
+    let fixture = ParameterFixture::new();
+    let host = admission(64 * 1024 * 1024, "host");
+    let source = fixture.plan(&host).unwrap().open().unwrap();
+    let mut matrices = [
+        source
+            .matrix("not_vector", MatrixAxes::OutputInput)
+            .unwrap(),
+        source.matrix("matrix", MatrixAxes::OutputInput).unwrap(),
+    ];
+    let cancelled = AtomicBool::new(false);
+    let controls = source.read_i64_vector("controls", 3, &cancelled).unwrap();
+    assert!(controls.eq([23_703_573_157_769, -1, i64::MIN]));
+    assert!(source.dense_parameter("controls", &[3]).is_err());
+    assert!(source.read_i64_vector("controls", 2, &cancelled).is_err());
+    assert!(source.read_i64_vector("bias", 5, &cancelled).is_err());
+    let rows = [2, 0, 2, 1];
+    let gathered = source
+        .gather_sharded_rows(&matrices, rows.len(), rows.into_iter(), &cancelled)
+        .unwrap();
+    let expected = [
+        [5.0, 6.0, 7.0, 8.0],
+        [-1.0; 4],
+        [5.0, 6.0, 7.0, 8.0],
+        [1.0, 2.0, 3.0, 4.0],
+    ];
+    assert_eq!(gathered.values(), expected.as_flattened());
+    drop(gathered);
+    assert_eq!(reserved(&host), META);
+
+    let foreign = fixture.plan(&host).unwrap().open().unwrap();
+    matrices[1] = foreign.matrix("matrix", MatrixAxes::OutputInput).unwrap();
+    assert!(matches!(
+        source.gather_sharded_rows(&matrices, 1, [0].into_iter(), &cancelled),
+        Err(Error::State(_))
+    ));
 }
 
 #[test]

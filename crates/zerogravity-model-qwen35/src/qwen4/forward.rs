@@ -7,14 +7,14 @@ use super::{
     Binding, Error, IndexAttempt, Indexer, LayerType, LookupHistory, ResidualStack, Result,
     TextConfig, TextSource, check_cancelled,
     residual::PromptTiles,
-    rows::Rows,
+    rows::{Projection, Rows},
     state::{self, Scope, StateReservation, extent},
 };
 use crate::session_root::{RootAttempt, RootBinding, SessionAuthority};
 use attention::Attention;
 use gdn::Gdn;
 use std::sync::{Arc, atomic::AtomicBool};
-use zerogravity_artifacts::source_weights::{VerifiedProjection, WindowWorkspace};
+use zerogravity_artifacts::source_weights::WindowWorkspace;
 use zerogravity_cpu::ops::GgmlBatch;
 
 pub struct TextSession<'m> {
@@ -114,7 +114,7 @@ impl TextSource {
         Binding::Borrowed(self).bind_session(capacity, false, cancelled)
     }
 
-    /// Logical GGML reductions for ordinary single-output generation.
+    /// GGUF only: logical GGML reductions for single-output generation.
     /// Each call supplies complete microbatches: expert counts are not
     /// known until routing the entire microbatch at each layer.
     pub fn ggml_session(&self, capacity: usize, cancelled: &AtomicBool) -> Result<TextSession<'_>> {
@@ -131,13 +131,18 @@ impl<'m> Binding<'m> {
     ) -> Result<TextSession<'m>> {
         check_cancelled(cancelled)?;
         let model = self.model();
+        let source = model.source();
+        if ggml && source.gguf_architecture().is_none() {
+            return Err(Error::Unsupported(
+                "Qwen4 GGML sessions require a GGUF source".into(),
+            ));
+        }
         let c = model.config();
         let state = StateReservation::admit(model, Scope::Session(capacity))?;
-        let source = model.source();
         let rows = Rows {
             source,
             cancelled,
-            batch: GgmlBatch::Vector,
+            batch: GgmlBatch::Reference,
         };
         let count = c.layer_types.len();
         let workspace = source.reserve_operator_buffers(
@@ -153,7 +158,13 @@ impl<'m> Binding<'m> {
             layers.push(match kind {
                 LayerType::LinearAttention => Layer::Linear(Gdn::bind(&rows, c, i, &state)?),
                 LayerType::FullAttention => Layer::Full(
-                    Attention::bind(&rows, c, i, &state, ggml)?,
+                    Attention::bind(
+                        &rows,
+                        c,
+                        i,
+                        &state,
+                        ggml || source.gguf_architecture().is_none(),
+                    )?,
                     Box::new(model.bind_indexer(i, Arc::clone(&state), cancelled)?),
                 ),
             });

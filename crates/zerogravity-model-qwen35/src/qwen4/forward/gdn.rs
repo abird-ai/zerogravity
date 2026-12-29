@@ -1,25 +1,25 @@
-//! GGML Qwen4 GDN. conversion/qwen.py reorders all V-indexed operands
-//! from grouped to tiled heads, including the columns of the output matrix.
+//! Qwen4 GDN keeps all V operands and output columns in source order:
+//! grouped in the original, tiled by conversion/qwen.py in GGUF.
+use super::super::rows::{Input, Projection};
 use super::{
-    Error, Result, Rows, TextConfig, VerifiedProjection, WindowWorkspace,
+    Error, Result, Rows, TextConfig, WindowWorkspace,
     state::{StateReservation, extent, zeros},
 };
 use crate::accelerator::GdnCoefficientRegion;
-use zerogravity_cpu::{
-    ops::{GdnRecurrentHeads, gdn_conv_step, ggml_source_silu_in_place},
-    source::GgufInput,
-};
+use zerogravity_cpu::ops::{GdnRecurrentHeads, gdn_conv_step};
 
 struct Pair {
-    first: VerifiedProjection,
-    second: Option<VerifiedProjection>,
+    first: Projection,
+    second: Option<Projection>,
     split: usize,
 }
 
 impl Pair {
     fn bind(rows: &Rows<'_, '_>, i: usize, names: [&str; 3], split: usize) -> Result<Self> {
         let [merged, first, second] = names.map(|name| format!("blk.{i}.{name}"));
-        let (first, second) = if rows.source.tensor_info(&format!("{merged}.weight")).is_ok() {
+        let (first, second) = if rows.source.gguf_architecture().is_some()
+            && rows.source.tensor_info(&format!("{merged}.weight")).is_ok()
+        {
             (rows.matrix(&merged)?, None)
         } else {
             (rows.matrix(&first)?, Some(rows.matrix(&second)?))
@@ -31,7 +31,7 @@ impl Pair {
         })
     }
 
-    fn project(&self, input: &mut GgufInput<'_>) -> Result<(Vec<f32>, Vec<f32>)> {
+    fn project(&self, input: &mut Input<'_>) -> Result<(Vec<f32>, Vec<f32>)> {
         input.project_pair(&self.first, self.second.as_ref(), self.split)
     }
 }
@@ -43,7 +43,7 @@ pub(super) struct Gdn {
     dt: Vec<f32>,
     a: Vec<f32>,
     gamma: Vec<f32>,
-    output: VerifiedProjection,
+    output: Projection,
     active: Vec<f32>,
     draft: Vec<f32>,
     _workspace: WindowWorkspace,
@@ -69,8 +69,14 @@ impl Gdn {
             + 12 * heads
             + 2 * u128::from(c.hidden_size);
         let workspace = rows.source.reserve_workspace(extent(words * 4)?)?;
-        let a = rows.dense(&format!("blk.{i}.ssm_a"))?;
-        if a.iter().any(|&x| x >= 0.) {
+        let mut a = rows.raw(&format!("blk.{i}.ssm_a"))?;
+        if rows.source.gguf_architecture().is_none() {
+            // Original A_log; GGUF already holds the negative decay.
+            for x in &mut a {
+                *x = -x.exp();
+            }
+        }
+        if a.iter().any(|&x| !x.is_finite() || x >= 0.) {
             return Err(Error::Malformed("Qwen4 SSM requires negative decay".into()));
         }
         Ok(Self {
@@ -87,8 +93,9 @@ impl Gdn {
                 heads as usize,
             )?,
             taps: rows.parameter(&format!("blk.{i}.ssm_conv1d"))?,
-            dt: rows.dense(&format!("blk.{i}.ssm_dt.bias"))?,
+            dt: rows.raw(&format!("blk.{i}.ssm_dt.bias"))?,
             a,
+            // Gated RMS uses raw gamma, not a zero-centered weight.
             gamma: rows.parameter(&format!("blk.{i}.ssm_norm"))?,
             output: rows.matrix(&format!("blk.{i}.ssm_out"))?,
             active: zeros(state.gdn_words)?,
@@ -126,6 +133,9 @@ impl Gdn {
         let channels = channels as usize;
         let (history, state) = self.draft.split_at_mut(3 * channels);
         let mut mixed = vec![0.; channels];
+        let original = rows.source.gguf_architecture().is_none();
+        // Original Q/K L2 uses a fixed epsilon, independent of gated RMS.
+        let l2_eps = if original { 1e-6 } else { c.rms_norm_eps };
         let scale = (d as f32).sqrt().recip();
         let qk_gamma = vec![scale; d];
         let mut core = vec![0.; inner as usize];
@@ -138,30 +148,27 @@ impl Gdn {
         {
             super::check_cancelled(rows.cancelled)?;
             gdn_conv_step(raw, &self.taps, history, &mut mixed)?;
-            ggml_source_silu_in_place(&mut mixed);
+            rows.silu_in_place(&mut mixed);
             let (qk, v) = mixed.split_at(2 * d * keys);
-            let qk = crate::source_grouped_rms_normalize(
-                qk,
-                &qk_gamma,
-                keys * 2,
-                c.rms_norm_eps / d as f32,
-            )?;
+            let qk =
+                crate::source_grouped_rms_normalize(qk, &qk_gamma, keys * 2, l2_eps / d as f32)?;
             let (q, k) = qk.split_at(d * keys);
-            // The GGML softplus schedule is explicit here; do not change
-            // Qwen3.5 ReferenceV1 or its checkpoint arithmetic.
-            let coeff = crate::gdn_coefficients(
-                GdnCoefficientRegion {
-                    source_identity: rows.source.source_identity(),
-                    operation: "gdn_coefficients",
-                    alpha,
-                    beta,
-                    dt: &self.dt,
-                    a: &self.a,
-                    scale,
-                },
-                crate::log1p_softplus,
-            )?;
-            GdnRecurrentHeads::new(d, q, k, v, &coeff.coefficients, state)?.step(&mut core)?;
+            let region = GdnCoefficientRegion {
+                source_identity: rows.source.source_identity(),
+                operation: "gdn_coefficients",
+                alpha,
+                beta,
+                dt: &self.dt,
+                a: &self.a,
+                scale,
+            };
+            let coeff = crate::gdn_coefficients(region, crate::log1p_softplus)?;
+            let recurrent = GdnRecurrentHeads::new(d, q, k, v, &coeff.coefficients, state)?;
+            if original {
+                recurrent.step_grouped(&mut core)?;
+            } else {
+                recurrent.step(&mut core)?;
+            }
             if i < first_output {
                 continue;
             }

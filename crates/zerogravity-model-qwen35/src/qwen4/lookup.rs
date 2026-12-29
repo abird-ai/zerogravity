@@ -1,15 +1,26 @@
 //! Qwen4 bigram/trigram addressing. The current token (including EOS)
 //! sees its predecessors. Only a *preceding* text EOS breaks history.
-use super::{Error, GgufValue, Header, Result, TextConfig, TextSource};
-use std::sync::atomic::AtomicBool;
-use zerogravity_artifacts::source_weights::{GatheredRows, VerifiedLookup};
-use zerogravity_core::accelerator::SourceIdentity;
+use super::{Error, GgufValue, Header, Result, TextConfig, TextSource, VerifiedTensorSource};
+use std::sync::atomic::{AtomicBool, Ordering};
+use zerogravity_artifacts::source_weights::{
+    GatheredRows, VerifiedLookup, VerifiedMatrix, WindowWorkspace,
+};
+use zerogravity_core::accelerator::{SourceIdentity, program::MatrixAxes};
+use zerogravity_core::encoding::{ScalarDType, StoredTensorEncoding};
 
 pub(super) const WEIGHT: &str = "per_layer_token_embd.weight";
 
 pub(super) struct Table {
-    matrix: VerifiedLookup,
     hash: Hash,
+    storage: Storage,
+}
+
+enum Storage {
+    Gguf(VerifiedLookup),
+    Original {
+        matrices: Vec<VerifiedMatrix>,
+        _metadata: WindowWorkspace,
+    },
 }
 
 struct Hash {
@@ -20,11 +31,18 @@ struct Hash {
 impl Table {
     #[cfg(feature = "cpu")]
     pub(super) fn max_gather_tokens(&self) -> usize {
-        self.matrix.max_gather_rows() / self.hash.heads.len()
+        let rows = match &self.storage {
+            Storage::Gguf(matrix) => matrix.max_gather_rows(),
+            Storage::Original { matrices, .. } => matrices[0].max_gather_rows(),
+        };
+        rows / self.hash.heads.len()
     }
 
     pub(super) fn tensor_count(&self) -> usize {
-        1 + usize::from(self.matrix.has_scale())
+        match &self.storage {
+            Storage::Gguf(matrix) => 1 + usize::from(matrix.has_scale()),
+            Storage::Original { matrices, .. } => 3 + matrices.len(),
+        }
     }
 
     pub(super) fn bind(header: &Header<'_>, c: &TextConfig) -> Result<Self> {
@@ -37,25 +55,113 @@ impl Table {
             Some(GgufValue::U64Array(v)) if v.len() == len => Ok(v.as_slice()),
             _ => Err(Error::Malformed(format!("Qwen4 expected U64[{len}] {key}"))),
         };
-        let sizes = array("ple.head_vocab_sizes", count)?;
-        if sizes[0] < c.ngram_vocab_size_base || sizes.windows(2).any(|w| w[0] >= w[1]) {
-            return Err(Error::Malformed("Qwen4 PLE vocabulary sizes".into()));
-        }
-        let hash = Hash::new(
-            c.vocab_size,
-            array("ple.layer_multipliers", 3)?
-                .try_into()
-                .expect("checked triple"),
+        let hash = Hash::bind(
+            c,
+            array("ple.layer_multipliers", 3)?,
             array("ple.head_offsets", count)?,
-            sizes,
-            c.make_ngram_vocab_size_divisible_by,
-            matrix.rows() as u64,
+            array("ple.head_vocab_sizes", count)?,
+            matrix.rows(),
         )?;
-        Ok(Self { matrix, hash })
+        Ok(Self {
+            hash,
+            storage: Storage::Gguf(matrix),
+        })
+    }
+
+    pub(super) fn original(
+        source: &VerifiedTensorSource,
+        c: &TextConfig,
+        cancelled: &AtomicBool,
+    ) -> Result<Self> {
+        let check = || {
+            if cancelled.load(Ordering::Acquire) {
+                return Err(Error::State("Qwen4 PLE binding cancelled".into()));
+            }
+            Ok(())
+        };
+        check()?;
+        let count = c.heads_per_ngram as usize * 2;
+        let width = c.ple_embed_dim as usize / count;
+        // Validated head geometry, three integer operands and bounded role names.
+        let _scratch = source.reserve_workspace((3 + 2 * count) * size_of::<u64>() + 512)?;
+        let layer = c.ple_layer_ids[0] - 1;
+        let prefix = format!("model.language_model.layers.{layer}.ple.ple_embedding");
+        let shards = format!("{prefix}.ngram_embedding.");
+        let parts = source
+            .tensor_names()
+            .filter(|name| name.starts_with(&shards))
+            .count();
+        if parts == 0 || parts as u64 != c.split_ngram_parts {
+            return Err(Error::Malformed("Qwen4 PLE shard count".into()));
+        }
+        let metadata = source.reserve_workspace(parts * size_of::<VerifiedMatrix>())?;
+        let mut matrices = Vec::with_capacity(parts);
+        let mut rows = 0usize;
+        // Numeric member order, not directory order or a uniform shard stride.
+        for i in 0..parts {
+            check()?;
+            let name = format!("{shards}shard_{i}.weight");
+            let matrix = source.matrix(&name, MatrixAxes::OutputInput)?;
+            if matrix.tensor().kind != StoredTensorEncoding::Scalar(ScalarDType::Bf16)
+                || matrix.columns() != width
+            {
+                return Err(Error::Malformed(format!("Qwen4 PLE shard: {name}")));
+            }
+            rows = rows
+                .checked_add(matrix.rows())
+                .ok_or_else(|| Error::Limit("Qwen4 PLE table rows".into()))?;
+            matrices.push(matrix);
+        }
+        let read = |key: &str, len| -> Result<Vec<u64>> {
+            let values = source.read_i64_vector(&format!("{prefix}.{key}"), len, cancelled)?;
+            let mut out = Vec::with_capacity(values.len());
+            for value in values {
+                out.push(
+                    u64::try_from(value)
+                        .map_err(|_| Error::Malformed(format!("negative Qwen4 PLE {key}")))?,
+                );
+            }
+            Ok(out)
+        };
+        let hash = Hash::bind(
+            c,
+            &read("layer_multipliers", 3)?,
+            &read("ngram_heads_offsets", count)?,
+            &read("ngram_heads_vocab_sizes", count)?,
+            rows,
+        )?;
+        check()?;
+        Ok(Self {
+            hash,
+            storage: Storage::Original {
+                matrices,
+                _metadata: metadata,
+            },
+        })
     }
 }
 
 impl Hash {
+    fn bind(
+        c: &TextConfig,
+        multipliers: &[u64],
+        offsets: &[u64],
+        sizes: &[u64],
+        rows: usize,
+    ) -> Result<Self> {
+        if sizes[0] < c.ngram_vocab_size_base || sizes.windows(2).any(|w| w[0] >= w[1]) {
+            return Err(Error::Malformed("Qwen4 PLE vocabulary sizes".into()));
+        }
+        Self::new(
+            c.vocab_size,
+            multipliers.try_into().expect("checked triple"),
+            offsets,
+            sizes,
+            c.make_ngram_vocab_size_divisible_by,
+            rows as u64,
+        )
+    }
+
     fn new(
         vocab: u64,
         multipliers: [u64; 3],
@@ -124,6 +230,7 @@ pub struct LookupHistory {
     source: SourceIdentity,
     position: u64,
     previous: [u32; 2],
+    eos: u32,
 }
 
 impl LookupHistory {
@@ -153,11 +260,14 @@ impl TextSource {
             source: self.source.source_identity(),
             position: 0,
             previous: [self.config.eos_token_id; 2],
+            eos: self.config.eos_token_id,
         }
     }
 
     pub(super) fn lookup_end(&self, history: LookupHistory, tokens: &[u32]) -> Result<u64> {
-        if history.source != self.source.source_identity() {
+        if history.source != self.source.source_identity()
+            || history.eos != self.config.eos_token_id
+        {
             return Err(Error::State("Qwen4 lookup issuer".into()));
         }
         if tokens.is_empty()
@@ -189,9 +299,14 @@ impl TextSource {
         let addresses = tokens
             .iter()
             .flat_map(|&t| hash.rows(&mut history.previous, t, self.config.eos_token_id));
-        let rows = self
-            .source
-            .gather_lookup(&self.lookup.matrix, count, addresses, cancelled)?;
+        let rows = match &self.lookup.storage {
+            Storage::Gguf(matrix) => self
+                .source
+                .gather_lookup(matrix, count, addresses, cancelled),
+            Storage::Original { matrices, .. } => self
+                .source
+                .gather_sharded_rows(matrices, count, addresses, cancelled),
+        }?;
         Ok(Lookup {
             rows,
             next: history,

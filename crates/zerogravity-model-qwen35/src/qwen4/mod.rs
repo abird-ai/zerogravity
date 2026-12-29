@@ -8,6 +8,7 @@ mod generation;
 #[cfg(feature = "cpu")]
 mod indexer;
 mod lookup;
+mod original;
 #[cfg(feature = "cpu")]
 mod residual;
 #[cfg(feature = "cpu")]
@@ -48,7 +49,8 @@ pub struct TextSource {
     config: TextConfig,
     lookup: lookup::Table,
     #[cfg(feature = "cpu")]
-    output: zerogravity_artifacts::source_weights::VerifiedProjection,
+    output: rows::Projection,
+    _metadata: zerogravity_artifacts::source_weights::WindowWorkspace,
 }
 
 // A cached session retains the original metadata charge and verified source.
@@ -65,6 +67,7 @@ enum Binding<'m> {
 struct Cached {
     model: TextSource,
     original_sha256: String,
+    weights_sha256: String,
     _metadata: zerogravity_artifacts::source_weights::WindowWorkspace,
 }
 
@@ -80,7 +83,7 @@ impl Binding<'_> {
 }
 
 impl TextSource {
-    /// Bind the post-gather PLE scalar separately from the post-dot
+    /// GGUF: bind the post-gather PLE scalar separately from the post-dot
     /// scales of the declared dense and routed projections.
     pub fn open(
         plan: VerifiedWindowPlan,
@@ -89,36 +92,63 @@ impl TextSource {
         cancelled: &std::sync::atomic::AtomicBool,
     ) -> Result<Self> {
         let source = plan.open_with_gguf_experts(Some(lookup::WEIGHT), cancelled)?;
-        Self::bind(source, config_json, expected_config_sha256)
+        Self::bind_cancellable(source, config_json, expected_config_sha256, cancelled)
     }
 
-    /// The caller supplies the independently approved original config digest.
+    /// Indexed SafeTensors or GGUF with an independently approved config digest.
     pub fn bind(
         source: VerifiedTensorSource,
         config_json: &[u8],
         expected_config_sha256: &str,
     ) -> Result<Self> {
-        if source.gguf_architecture() != Some("qwen4exp") {
-            return Err(Error::Unsupported("expected split qwen4exp GGUF".into()));
-        }
+        Self::bind_cancellable(
+            source,
+            config_json,
+            expected_config_sha256,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+    }
+
+    fn bind_cancellable(
+        source: VerifiedTensorSource,
+        config_json: &[u8],
+        expected_config_sha256: &str,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<Self> {
         if config_json.len() as u64 > crate::config::MAX_CONFIG {
             return Err(Error::Limit("Qwen4 configuration size".into()));
         }
+        let _parse = source.reserve_workspace(16 * config_json.len() + (64 << 10))?;
         let config_sha256 = format!("{:x}", Sha256::digest(config_json));
         if config_sha256 != expected_config_sha256 {
             return Err(Error::Malformed("Qwen4 config SHA256 mismatch".into()));
         }
         let header = Header(&source);
-        let (config, drafts) = config::bind(&header, config_json)?;
-        let lookup = lookup::Table::bind(&header, &config)?;
+        let (config, drafts) = match source.gguf_architecture() {
+            Some("qwen4exp") => config::bind(&header, config_json)?,
+            None => (TextConfig::from_original(config_json)?.0, 0),
+            Some(_) => return Err(Error::Unsupported("expected qwen4exp GGUF".into())),
+        };
+        // Original strings and layer tags, config digest and one range per PLE head.
+        let metadata = source.reserve_workspace(
+            config_json.len()
+                + config_sha256.len()
+                + 2 * config.heads_per_ngram as usize * size_of::<(u64, u64)>(),
+        )?;
+        let lookup = if source.gguf_architecture().is_some() {
+            lookup::Table::bind(&header, &config)?
+        } else {
+            lookup::Table::original(&source, &config, cancelled)?
+        };
         tensors::validate(&source, &config, drafts, &lookup)?;
         Ok(Self {
             #[cfg(feature = "cpu")]
-            output: source.gguf_projection("output.weight")?,
+            output: rows::Projection::bind(&source, &original::weight(&source, "output")?)?,
             source,
             config_sha256,
             config,
             lookup,
+            _metadata: metadata,
         })
     }
 

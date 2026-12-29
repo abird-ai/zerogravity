@@ -288,7 +288,7 @@ impl PreparedQwen {
 }
 
 /// The caller approves both manifests, never a mutable cache reference.
-/// Only the window reader authenticates the split weights; do not hash them twice.
+/// Only the window reader authenticates the weights; do not hash them twice.
 #[cfg(all(
     feature = "cpu",
     any(target_os = "linux", target_os = "macos", windows)
@@ -318,7 +318,7 @@ pub(crate) fn qwen4_from_cache(
         .map(|entry| entry.bytes())
         .sum();
     if max_source_bytes == 0 {
-        return Err(Error::Malformed("missing Qwen4 split weights".into()));
+        return Err(Error::Malformed("missing Qwen4 weights".into()));
     }
     let original = store.open_snapshot_cancellable(approved.original, cancelled)?;
     crate::qwen35::qwen4::NativeTokenizer::from_snapshots(

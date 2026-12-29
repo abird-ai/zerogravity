@@ -17,8 +17,9 @@ On gfx1151, 0.8B Q1_0 reached 8K and Q8_0 generated 513 tokens separately.
 `serve` checks. Linux CPU and ROCm `serve` also ran cached 27B UD-Q4_K_M
 and Q8_0 via [verified windows](memory-and-streaming/TODO.md#memory-and-streaming)
 at 4 GiB host. Indexed BF16 CPU delivery remains private, including a short
-streamed 27B SDK completion. **32/40 executing, 27/40 with some public
-delivery.** Continue native Qwen4 MoE, wider contexts and serving gaps.
+streamed 27B SDK completion. [Qwen4 CPU](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#original-and-split-cpu-execution)
+ran all five weight families privately at 4 GiB. **35/40 executing, 27/40
+with some public delivery.** Continue Qwen4 ROCm, wider contexts and serving gaps.
 Batch correctness and lifecycle checks. No per-route performance campaigns
 during this implementation pass.
 

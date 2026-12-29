@@ -26,6 +26,13 @@ struct Rope {
     mrope_interleaved: bool,
 }
 
+impl Rope {
+    fn width(&self) -> i64 {
+        // Widen before summing untrusted sections.
+        self.mrope_section.map(i64::from).into_iter().sum::<i64>() * 2
+    }
+}
+
 #[derive(Deserialize)]
 pub struct TextConfig {
     model_type: String,
@@ -67,6 +74,8 @@ pub struct TextConfig {
     pub ple_layer_ids: [u32; 1],
     pub ple_embed_dim: u64,
     pub ple_conv_kernel_size: u64,
+    #[serde(default)]
+    pub(super) split_ngram_parts: u64,
     pub ngram_size: u64,
     pub ngram_vocab_size_base: u64,
     pub heads_per_ngram: u64,
@@ -80,6 +89,34 @@ fn normalize_topk() -> bool {
 }
 
 impl TextConfig {
+    /// Validate the original JSON and return the zero-based PLE trunk index.
+    /// Source authentication and tensor binding belong to the caller.
+    pub(super) fn from_original(bytes: &[u8]) -> Result<(Self, usize)> {
+        if bytes.len() as u64 > crate::config::MAX_CONFIG {
+            return Err(Error::Limit("Qwen4 configuration size".into()));
+        }
+        let original: Original = serde_json::from_slice(bytes)
+            .map_err(|err| Error::Malformed(format!("Qwen4 original config: {err}")))?;
+        let c = original.text_config;
+        if original.architectures != ["Qwen4MoeForConditionalGeneration"]
+            || original.model_type != "qwen4_moe"
+            || c.model_type != "qwen4_moe_text"
+            || c.tie_word_embeddings
+            || c.attention_bias
+            || c.hidden_act != "silu"
+            || c.output_gate_type != "sigmoid"
+            || !c.norm_topk_prob
+            || c.ngram_size != 3
+            || c.indexer_kv_heads != 1
+        {
+            return Err(Error::Unsupported(
+                "Qwen4 text architecture or operation".into(),
+            ));
+        }
+        let ple = validate_geometry(&c)?;
+        Ok((c, ple))
+    }
+
     /// Convolution channels and value width, after dimension validation.
     pub(super) fn linear_widths(&self) -> (u64, u64) {
         let inner = self.linear_value_head_dim * self.linear_num_value_heads;
@@ -92,7 +129,7 @@ impl TextConfig {
     /// Validated text axes use the same position in all three sections.
     #[cfg(feature = "cpu")]
     pub(super) fn rotary(&self) -> (usize, f32) {
-        let width = self.rope_parameters.mrope_section.iter().sum::<i32>() as usize * 2;
+        let width = self.rope_parameters.width() as usize;
         (
             width,
             self.rope_parameters.rope_theta.powf(-2.0 / width as f32),
@@ -100,43 +137,8 @@ impl TextConfig {
     }
 }
 
-pub(super) fn bind(header: &Header<'_>, bytes: &[u8]) -> Result<(TextConfig, usize)> {
-    let original: Original = serde_json::from_slice(bytes)
-        .map_err(|err| Error::Malformed(format!("Qwen4 original config: {err}")))?;
-    let c = original.text_config;
-    if original.architectures != ["Qwen4MoeForConditionalGeneration"]
-        || original.model_type != "qwen4_moe"
-        || c.model_type != "qwen4_moe_text"
-        || c.tie_word_embeddings
-        || c.attention_bias
-        || c.hidden_act != "silu"
-        || c.output_gate_type != "sigmoid"
-        || !matches!(
-            header.get("attention.scale"),
-            None | Some(GgufValue::F32(0.0))
-        )
-        || !c.norm_topk_prob
-        || !matches!(
-            header.get("expert_weights_scale"),
-            None | Some(GgufValue::F32(1.0))
-        )
-        || !matches!(
-            header.get("expert_gating_func"),
-            None | Some(GgufValue::U32(1))
-        )
-        || !matches!(
-            header.get("expert_weights_norm"),
-            None | Some(GgufValue::Bool(true))
-        )
-        || c.ngram_size != 3
-        || c.indexer_kv_heads != 1
-    {
-        return Err(Error::Unsupported(
-            "Qwen4 text architecture or operation".into(),
-        ));
-    }
-    // Bound untrusted dimensions before forming combined roles.
-    let dimensions = [
+fn dimensions(c: &TextConfig) -> impl IntoIterator<Item = (&'static str, u64)> {
+    [
         ("embedding_length", c.hidden_size),
         ("full_attention_interval", c.full_attention_interval),
         ("attention.head_count", c.num_attention_heads),
@@ -162,14 +164,16 @@ pub(super) fn bind(header: &Header<'_>, bytes: &[u8]) -> Result<(TextConfig, usi
         ("ple.ngram_size", c.ngram_size),
         ("ple.heads_per_ngram", c.heads_per_ngram),
         ("ple.conv_kernel", c.ple_conv_kernel_size),
-    ];
-    for (key, value) in dimensions {
+    ]
+}
+
+fn validate_geometry(c: &TextConfig) -> Result<usize> {
+    // Bound untrusted dimensions before forming combined roles.
+    for (key, value) in dimensions(c) {
         if !(1..=1_048_576).contains(&value) {
             return Err(Error::Limit(format!("Qwen4 {key}")));
         }
-        header.dimension(key, value)?;
     }
-    let ple = c.ple_layer_ids[0];
     if c.num_hidden_layers != c.layer_types.len() as u64
         || !(1..=4096).contains(&c.num_hidden_layers)
         || c.full_attention_interval > c.num_hidden_layers
@@ -189,12 +193,65 @@ pub(super) fn bind(header: &Header<'_>, bytes: &[u8]) -> Result<(TextConfig, usi
         || !c.ple_embed_dim.is_multiple_of(c.heads_per_ngram * 2)
         || c.ngram_vocab_size_base == 0
         || c.make_ngram_vocab_size_divisible_by == 0
-        || ple == 0
-        || c.layer_types.get(ple as usize - 1) != Some(&LayerType::LinearAttention)
         || !c.rms_norm_eps.is_finite()
         || c.rms_norm_eps <= 0.0
     {
         return Err(Error::Malformed("Qwen4 text geometry".into()));
+    }
+    // Preserve the existing u32 limits even without a converted header.
+    if u32::try_from(c.max_position_embeddings).is_err()
+        || u32::try_from(c.linear_widths().1).is_err()
+    {
+        return Err(Error::Limit("Qwen4 context or inner size".into()));
+    }
+    let ple = usize::try_from(c.ple_layer_ids[0])
+        .ok()
+        .and_then(|n| n.checked_sub(1))
+        .filter(|&i| c.layer_types.get(i) == Some(&LayerType::LinearAttention))
+        .ok_or_else(|| Error::Malformed("Qwen4 PLE layer".into()))?;
+    for (i, &layer) in c.layer_types.iter().enumerate() {
+        let full = layer == LayerType::FullAttention;
+        if full != (i as u64 + 1).is_multiple_of(c.full_attention_interval) {
+            return Err(Error::Malformed("Qwen4 layer schedule".into()));
+        }
+    }
+    let rope = &c.rope_parameters;
+    let width = rope.width();
+    if rope.rope_type != "default"
+        || !rope.mrope_interleaved
+        || !rope.rope_theta.is_finite()
+        || rope.rope_theta <= 0.0
+        || rope.mrope_section.iter().any(|&n| n <= 0)
+        || width > c.head_dim.min(c.indexer_head_dim) as i64
+        || c.head_dim as f32 * rope.partial_rotary_factor != width as f32
+    {
+        return Err(Error::Malformed("Qwen4 rotary geometry".into()));
+    }
+    Ok(ple)
+}
+
+/// Cross-check the conversion and return its draft count, not the PLE index.
+pub(super) fn bind(header: &Header<'_>, bytes: &[u8]) -> Result<(TextConfig, usize)> {
+    let (c, ple) = TextConfig::from_original(bytes)?;
+    if !matches!(
+        header.get("attention.scale"),
+        None | Some(GgufValue::F32(0.0))
+    ) || !matches!(
+        header.get("expert_weights_scale"),
+        None | Some(GgufValue::F32(1.0))
+    ) || !matches!(
+        header.get("expert_gating_func"),
+        None | Some(GgufValue::U32(1))
+    ) || !matches!(
+        header.get("expert_weights_norm"),
+        None | Some(GgufValue::Bool(true))
+    ) {
+        return Err(Error::Unsupported(
+            "Qwen4 GGUF attention or expert parameters".into(),
+        ));
+    }
+    for (key, value) in dimensions(&c) {
+        header.dimension(key, value)?;
     }
     let draft = match header.get("nextn_predict_layers") {
         None => 0,
@@ -205,27 +262,20 @@ pub(super) fn bind(header: &Header<'_>, bytes: &[u8]) -> Result<(TextConfig, usi
     };
     header.dimension("block_count", c.num_hidden_layers + draft as u64)?;
     header.dimension("context_length", c.max_position_embeddings)?;
-    header.dimension(
-        "ssm.inner_size",
-        c.linear_num_value_heads * c.linear_value_head_dim,
-    )?;
+    header.dimension("ssm.inner_size", c.linear_widths().1)?;
     header.dimension(
         "embedding_length_per_layer_input",
         c.ple_embed_dim / (c.heads_per_ngram * 2),
     )?;
     header.dimension("ple.eos_token_id", u64::from(c.eos_token_id))?;
-    header.require("ple.layers", GgufValue::I32Array(vec![ple as i32 - 1]))?;
+    header.require("ple.layers", GgufValue::I32Array(vec![ple as i32]))?;
     header.require(
         "attention.layer_norm_rms_epsilon",
         GgufValue::F32(c.rms_norm_eps),
     )?;
     let mut recurrent = Vec::with_capacity(c.layer_types.len() + draft);
-    for (i, &layer) in c.layer_types.iter().enumerate() {
-        let full = layer == LayerType::FullAttention;
-        if full != (i as u64 + 1).is_multiple_of(c.full_attention_interval) {
-            return Err(Error::Malformed("Qwen4 layer schedule".into()));
-        }
-        recurrent.push(!full);
+    for &layer in &c.layer_types {
+        recurrent.push(layer == LayerType::LinearAttention);
     }
     recurrent.extend(std::iter::repeat_n(false, draft));
     let compression = recurrent
@@ -249,20 +299,9 @@ pub(super) fn bind(header: &Header<'_>, bytes: &[u8]) -> Result<(TextConfig, usi
 
     let rope = &c.rope_parameters;
     let mut sections = rope.mrope_section.to_vec();
-    let width = sections.iter().map(|&n| i64::from(n)).sum::<i64>() * 2;
-    if rope.rope_type != "default"
-        || !rope.mrope_interleaved
-        || !rope.rope_theta.is_finite()
-        || rope.rope_theta <= 0.0
-        || sections.iter().any(|&n| n <= 0)
-        || width > c.head_dim.min(c.indexer_head_dim) as i64
-        || c.head_dim as f32 * rope.partial_rotary_factor != width as f32
-    {
-        return Err(Error::Malformed("Qwen4 rotary geometry".into()));
-    }
     sections.push(0);
     header.require("rope.dimension_sections", GgufValue::I32Array(sections))?;
-    header.dimension("rope.dimension_count", width as u64)?;
+    header.dimension("rope.dimension_count", rope.width() as u64)?;
     header.require("rope.freq_base", GgufValue::F32(rope.rope_theta))?;
     Ok((c, draft))
 }

@@ -8,6 +8,34 @@ use zerogravity_core::encoding::StoredTensorEncoding;
 use zerogravity_core::numerics::ProjectionContract;
 use zerogravity_core::source::SourceTensorRef;
 
+/// Split a merged token-major output into two planes. The caller admits
+/// the suffix while the first plane compacts in its original allocation.
+pub fn split_projected_rows(
+    mut a: Vec<f32>,
+    stride: usize,
+    split: usize,
+) -> Result<(Vec<f32>, Vec<f32>)> {
+    if split == 0 || split > stride || a.is_empty() || !a.len().is_multiple_of(stride) {
+        return Err(Error::Malformed("merged projection geometry".into()));
+    }
+    if split == stride {
+        return Ok((a, Vec::new()));
+    }
+    if a.len() == stride {
+        let b = a.split_off(split);
+        return Ok((a, b));
+    }
+    let n = a.len() / stride;
+    let mut b = Vec::with_capacity(n * (stride - split));
+    for row in 0..n {
+        let start = row * stride;
+        b.extend_from_slice(&a[start + split..start + stride]);
+        a.copy_within(start..start + split, row * split);
+    }
+    a.truncate(n * split);
+    Ok((a, b))
+}
+
 /// Project one already source-qualified original [output,input] tensor
 /// through the same real CPU kernel and optional physical provider.
 pub fn output_first_projection(

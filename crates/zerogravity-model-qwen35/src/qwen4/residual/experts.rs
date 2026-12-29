@@ -1,34 +1,43 @@
-//! GGML build_moe_ffn: full softmax before selection, normalized selected
-//! weights, SwiGLU then down projection, ranked accumulation. The shared
-//! expert has a separate sigmoid gate, never a slot in the routed top-k.
-use super::{
-    Error, Mixer, PromptTiles, Result, Rows, TextConfig, VerifiedProjection, combine, finite,
-};
-use zerogravity_artifacts::source_weights::{VerifiedExperts, VerifiedParameter};
+//! Full softmax before selection, normalized selected weights, SwiGLU then
+//! down projection, ranked accumulation. The shared expert has a separate
+//! sigmoid gate, never a slot in the routed top-k.
+use super::super::rows::{Input, Projection};
+use super::{Error, Mixer, PromptTiles, Result, Rows, TextConfig, combine, finite};
+use zerogravity_artifacts::source_weights::{VerifiedExperts, VerifiedMatrix, VerifiedParameter};
 use zerogravity_core::accelerator::MatVecRegion;
-use zerogravity_cpu::{
-    ops::{
-        GgmlBatch, ggml_source_exp_sum, ggml_source_silu_in_place, grouped_experts,
-        try_grouped_experts_tiled,
-    },
-    source::GgufInput,
+use zerogravity_cpu::ops::{
+    GgmlBatch, ggml_source_exp_sum, grouped_experts, top_k, try_grouped_experts_tiled,
 };
 
 pub(super) struct Experts {
-    router: VerifiedProjection,
+    router: Projection,
     // Bind the stacks once. Only selected IDs create plane views.
-    gate: VerifiedExperts,
-    up: Option<VerifiedExperts>,
-    down: VerifiedExperts,
+    gate: ExpertStack,
+    up: Option<ExpertStack>,
+    down: ExpertStack,
     share: SharedGate,
-    shared_gate: VerifiedProjection,
-    shared_up: VerifiedProjection,
-    shared_down: VerifiedProjection,
+    shared_gate: Projection,
+    shared_up: Projection,
+    shared_down: Projection,
+}
+
+enum ExpertStack {
+    Gguf(VerifiedExperts),
+    Original(VerifiedExperts<VerifiedMatrix>),
+}
+
+impl ExpertStack {
+    fn select(&self, expert: usize) -> Result<Projection> {
+        match self {
+            Self::Gguf(stack) => stack.select(expert).map(Projection::Gguf),
+            Self::Original(stack) => stack.select(expert).map(Projection::Original),
+        }
+    }
 }
 
 enum SharedGate {
     Vector(VerifiedParameter),
-    Matrix(VerifiedProjection),
+    Matrix(Projection),
 }
 
 impl SharedGate {
@@ -36,7 +45,7 @@ impl SharedGate {
         &self,
         rows: &Rows<'_, '_>,
         input: &[f32],
-        hidden: &mut GgufInput<'_>,
+        hidden: &mut Input<'_>,
     ) -> Result<Vec<f32>> {
         match self {
             Self::Matrix(matrix) => hidden.project(matrix),
@@ -66,26 +75,40 @@ impl SharedGate {
 impl Experts {
     pub(super) fn bind(rows: &Rows<'_, '_>, layer: u64) -> Result<Self> {
         let role = |name: &str| format!("blk.{layer}.ffn_{name}");
-        let name = |r: &str| {
-            rows.source
-                .tensor_info(&format!("{}.weight", role(r)))
-                .map(|t| t.name.as_str())
+        let name = |r: &str| rows.weight(&role(r));
+        let gguf = rows.source.gguf_architecture().is_some();
+        let stack = |name: &str| {
+            if gguf {
+                rows.source.gguf_experts(name).map(ExpertStack::Gguf)
+            } else {
+                rows.source
+                    .output_first_experts(name)
+                    .map(ExpertStack::Original)
+            }
         };
-        let (gate, up) = match name("gate_up_exps") {
-            Ok(merged) => (merged, None),
-            Err(_) => (name("gate_exps")?, Some(name("up_exps")?)),
-        };
-        let share = name("gate_inp_shexp")?;
-        let share = if rows.source.tensor_info(share)?.shape.len() == 1 {
-            SharedGate::Vector(rows.source.parameter(share)?)
+        // Only GGUF permits separate gate and up stacks or a squeezed shared gate.
+        let merged = name("gate_up_exps")?;
+        let (gate, up) = if gguf && rows.source.tensor_info(&merged).is_err() {
+            (name("gate_exps")?, Some(name("up_exps")?))
         } else {
-            SharedGate::Matrix(rows.matrix(&role("gate_inp_shexp"))?)
+            (merged, None)
+        };
+        let router = rows.matrix(&role("gate_inp"))?;
+        let share = name("gate_inp_shexp")?;
+        let share = if gguf && rows.source.tensor_info(&share)?.shape.len() == 1 {
+            SharedGate::Vector(rows.source.parameter(&share)?)
+        } else {
+            let matrix = Projection::bind(rows.source, &share)?;
+            if matrix.rows() != 1 || matrix.columns() != router.columns() {
+                return Err(Error::Malformed("Qwen4 shared gate geometry".into()));
+            }
+            SharedGate::Matrix(matrix)
         };
         Ok(Self {
-            router: rows.matrix(&role("gate_inp"))?,
-            gate: rows.source.gguf_experts(gate)?,
-            up: up.map(|name| rows.source.gguf_experts(name)).transpose()?,
-            down: rows.source.gguf_experts(name("down_exps")?)?,
+            router,
+            gate: stack(&gate)?,
+            up: up.as_deref().map(stack).transpose()?,
+            down: stack(&name("down_exps")?)?,
             share,
             shared_gate: rows.matrix(&role("gate_shexp"))?,
             shared_up: rows.matrix(&role("up_shexp"))?,
@@ -107,6 +130,7 @@ impl Experts {
         let tokens = residual.len() / wide;
         let tile = tiles.projection;
         let k = c.num_experts_per_tok as usize;
+        let ggml = rows.source.gguf_architecture().map(|_| rows.batch);
         if tokens <= tile {
             let (input, scatter) = mixer.mix(rows, c, residual)?;
             let output = rows.with_input(&input, width, |hidden| {
@@ -114,7 +138,7 @@ impl Experts {
                 let mut result = if tokens == 1 {
                     // Decode reuses the same packed row across selected planes.
                     let mut result = vec![0.; width];
-                    for (expert, weight) in route(rows.batch, &logits, k)? {
+                    for (expert, weight) in route(ggml, &logits, k)? {
                         let down = self.expert(rows, c, hidden, expert)?;
                         accumulate(&mut result, &down, weight);
                     }
@@ -122,7 +146,7 @@ impl Experts {
                 } else {
                     let routes = logits
                         .chunks_exact(c.num_experts as usize)
-                        .map(|x| route(rows.batch, x, k));
+                        .map(|x| route(ggml, x, k));
                     grouped_experts(&input, k, routes, |id, selected| {
                         self.project_group(rows, c, id, selected, selected.len())
                     })?
@@ -145,7 +169,7 @@ impl Experts {
                 .project(&self.router, &input)?
                 .chunks_exact(counts.len())
             {
-                for (id, weight) in route(rows.batch, logits, k)? {
+                for (id, weight) in route(ggml, logits, k)? {
                     counts[id] += 1;
                     choices.push((id, weight));
                 }
@@ -211,22 +235,21 @@ impl Experts {
             GgmlBatch::for_rows(count)
         };
         let expert = Rows { batch, ..*rows };
-        let mut inputs = GgufInput::batch_with(rows.source, selected, batch, rows.cancelled);
-        self.expert(&expert, c, &mut inputs, id)
+        expert.with_selected_input(selected, |input| self.expert(&expert, c, input, id))
     }
 
     fn add_shared(
         &self,
         rows: &Rows<'_, '_>,
         input: &[f32],
-        hidden: &mut GgufInput<'_>,
+        hidden: &mut Input<'_>,
         result: &mut [f32],
     ) -> Result<()> {
         let width = self.shared_gate.columns();
         let mut gate = hidden.project(&self.shared_gate)?;
         let up = hidden.project(&self.shared_up)?;
         let shared = self.share.project(rows, input, hidden)?;
-        swiglu(&mut gate, &up);
+        swiglu(rows, &mut gate, &up);
         drop(up);
         let down = rows.project(&self.shared_down, &gate)?;
         for ((dst, v), w) in result
@@ -243,7 +266,7 @@ impl Experts {
         &self,
         rows: &Rows<'_, '_>,
         c: &TextConfig,
-        hidden: &mut GgufInput<'_>,
+        hidden: &mut Input<'_>,
         expert: usize,
     ) -> Result<Vec<f32>> {
         let (mut gate, up) = hidden.project_pair(
@@ -255,7 +278,7 @@ impl Experts {
                 .as_ref(),
             c.moe_intermediate_size as usize,
         )?;
-        swiglu(&mut gate, &up);
+        swiglu(rows, &mut gate, &up);
         drop(up);
         rows.project(&self.down.select(expert)?, &gate)
     }
@@ -268,31 +291,50 @@ fn accumulate(dst: &mut [f32], values: &[f32], weight: f32) {
 }
 
 fn route(
-    batch: GgmlBatch,
+    ggml: Option<GgmlBatch>,
     logits: &[f32],
     k: usize,
 ) -> Result<impl ExactSizeIterator<Item = (usize, f32)> + use<>> {
     let mut prob = Vec::with_capacity(logits.len());
-    let sum = ggml_source_exp_sum::<false>(logits, &mut prob);
-    let inv = sum.recip() as f32;
-    for p in &mut prob {
-        *p *= inv;
-    }
-    let selected = batch.argsort_top_k(&prob, k)?;
-    let mass = selected.iter().map(|&i| f64::from(prob[i])).sum::<f64>() as f32;
+    let (selected, mass) = if let Some(batch) = ggml {
+        let sum = ggml_source_exp_sum::<false>(logits, &mut prob);
+        let inv = sum.recip() as f32;
+        for p in &mut prob {
+            *p *= inv;
+        }
+        let selected = batch.argsort_top_k(&prob, k)?;
+        let mass = selected.iter().map(|&i| f64::from(prob[i])).sum::<f64>() as f32;
+        (selected, mass)
+    } else {
+        // Source: scalar FP32 softmax and lower-ID ties, independent of batch size.
+        finite(logits)?;
+        let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        prob.extend(logits.iter().map(|&x| (x - max).exp()));
+        let sum = prob.iter().sum::<f32>();
+        for p in &mut prob {
+            *p /= sum;
+        }
+        let selected = top_k(&prob, k)?;
+        let mass = selected.iter().map(|&i| prob[i]).sum::<f32>();
+        (selected, mass)
+    };
     if !mass.is_finite() || mass <= 0. {
         return Err(Error::Malformed("Qwen4 router mass".into()));
     }
-    // GGML clamps the selected sum to the smallest normal F16.
-    let denominator = mass.max(1.0 / 16384.0);
+    // Only GGML clamps the selected sum to the smallest normal F16.
+    let denominator = if ggml.is_some() {
+        mass.max(1.0 / 16384.0)
+    } else {
+        mass
+    };
     Ok(selected
         .into_iter()
         .map(move |i| (i, prob[i] / denominator)))
 }
 
-fn swiglu(gate: &mut [f32], up: &[f32]) {
+fn swiglu(rows: &Rows<'_, '_>, gate: &mut [f32], up: &[f32]) {
     debug_assert_eq!(gate.len(), up.len());
-    ggml_source_silu_in_place(gate);
+    rows.silu_in_place(gate);
     for (x, &v) in gate.iter_mut().zip(up) {
         *x *= v;
     }
@@ -303,12 +345,25 @@ mod tests {
     use super::{GgmlBatch, route};
 
     #[test]
+    fn original_routes_normalize_selected_mass_in_rank_order() {
+        let logits = [0., 2f32.ln(), -2., 0.];
+        let mut ranks = route(None, &logits, 2).unwrap();
+        for (id, expected) in [(1, 2. / 3.), (0, 1. / 3.)] {
+            let (chosen, weight) = ranks.next().unwrap();
+            assert_eq!(chosen, id);
+            assert!((weight - expected).abs() <= f32::EPSILON);
+        }
+        assert_eq!(ranks.next(), None);
+        assert!(route(None, &[0., f32::NAN], 1).is_err());
+    }
+
+    #[test]
     fn ranked_weights_match_ggml_haswell() {
         // ggml_soft_max -> argsort_top_k -> get_rows -> sum_rows -> div.
         let logits: Vec<_> = (0..256)
             .map(|i| (((i * 59 + 7) % 257) - 128) as f32 / 32.)
             .collect();
-        let actual = route(GgmlBatch::Vector, &logits, 8)
+        let actual = route(Some(GgmlBatch::Vector), &logits, 8)
             .unwrap()
             .map(|(i, w)| (i, w.to_bits()));
         assert!(actual.eq([
@@ -322,12 +377,12 @@ mod tests {
             (113, 0x3de4e3c4)
         ]));
         assert!(
-            route(GgmlBatch::Reference, &[0.; 4], 2)
+            route(Some(GgmlBatch::Reference), &[0.; 4], 2)
                 .unwrap()
                 .eq([(0, 0.5), (1, 0.5)])
         );
         assert!(
-            route(GgmlBatch::Tiled, &[0.; 256], 8)
+            route(Some(GgmlBatch::Tiled), &[0.; 256], 8)
                 .unwrap()
                 .map(|(id, _)| id)
                 .eq([176, 161, 162, 163, 164, 165, 166, 167])

@@ -29,11 +29,11 @@ coverage. Keep exact source variants separate within each quantization.
 | Qwen3.5 2B | ROCm | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen3.8 27B | CPU | run/scope/–/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen3.8 27B | ROCm | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
-| Qwen4 35B-A3B | CPU | –/–/–/– | run/scope/–/gap | run/scope/–/gap | part/–/–/– | part/–/–/– |
+| Qwen4 35B-A3B | CPU | run/scope/–/– | run/scope/–/gap | run/scope/–/gap | run/scope/–/– | run/scope/–/– |
 | Qwen4 35B-A3B | ROCm | –/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– |
 
-- 32/40 have real execution; 27/40 have some public delivery. The
-  remaining eight Qwen4 cells need native execution, not just format support.
+- 35/40 have real execution; 27/40 have some public delivery. The
+  remaining five Qwen4 ROCm cells need execution, not just format support.
 - [27B GGUF](#execution-foundations): CPU `run` and CPU/ROCm `serve` on
   Unsloth UD-IQ1_M and UD-IQ2_XXS. Short text agreed with llama.cpp;
   independent whole-model logits and state remain open. Linux CPU and ROCm
@@ -43,8 +43,9 @@ coverage. Keep exact source variants separate within each quantization.
   `run`/`serve` or upstream speed claim.
 - [CPU GGUF](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md): 0.8B Q8_0/Q4_K_M,
   2B Q8_0 and mixed Q4_0. Public Q4 does not imply all Q4 mixes. The
-  [Qwen4](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md) split UD-Q8_K_XL and
-  UD-Q4_K_XL checks are private; timings vs Haswell are not matched serving.
+  [Qwen4 CPU checks](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#original-and-split-cpu-execution)
+  cover original BF16 and split UD-Q8_K_XL, UD-Q4_K_XL, UD-IQ2_XXS and
+  UD-IQ1_M privately. Timings vs Haswell are not matched serving.
 - [ROCm](#execution-foundations): 0.8B Q8_0/Q4_K_M at 4K, selected
   mixed Q4_0 at 512 only. [Short public serving](../serving-and-speculation/TODO.md#serving-and-speculation)
   on **both** CPU and ROCm: 2B Q8_0/Q4_K_M and both sizes of UD-IQ2_XXS
@@ -76,10 +77,13 @@ coverage. Keep exact source variants separate within each quantization.
   and [short cached HTTP](../serving-and-speculation/TODO.md#serving-and-speculation)
   passed. Longer grouped prompts and multi-request delivery remain open.
 - [x] [Qwen4 original source](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-original-safetensors):
-  X2 managed publication and isolated reopening at 128 GiB. No execution credit.
-- [ ] Finish native Qwen4 MoE: original SafeTensors roles, split GGUFs,
-  lookup and sparse attention semantics, shared expert projections and
-  device execution. Qualify independent sessions and public delivery.
+  X2 managed publication and isolated reopening at 128 GiB. Reuse the
+  [two low-bit snapshots](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-low-bit-snapshots).
+- [x] [Qwen4 CPU MoE](#execution-foundations): original SafeTensors roles,
+  sharded PLE, fused indexer, selected planes and all four split GGUFs.
+- [ ] Qwen4 on ROCm: dense, shared and routed projections, authenticated
+  gathers, device execution and state. Qualify independent whole sessions
+  across the sparse cutoff and public delivery.
 - [ ] Close remaining source, context, concurrency and eligibility gaps
   across **all 40**. Batch tests on representative real consumers. Preserve
   independent roots, arithmetic, admission and physical completion. No
@@ -91,6 +95,14 @@ coverage. Keep exact source variants separate within each quantization.
 
 ## Execution foundations
 
+- [x] **Qwen4 CPU, X2.** [All five weight families](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#original-and-split-cpu-execution)
+  ran private raw SDK generation under 4 GiB. Session pressure, cancelled
+  commit, retry, split vs whole prefill, feedback and shutdown passed.
+  All 248,320 logits agreed bitwise within each source. Original BF16
+  uses FP32 source arithmetic; no Torch or cross-format parity claim.
+  Focused cache, tensor-window, GDN and Qwen4 tests and strict Clippy passed.
+  All 13 isolated A1 `scripts/check.sh` phases passed, resuming `gpu`,
+  `cpu`, `cache`, `native-protocol` and `native-ui` after bounded stops.
 - [x] **Windowed 27B GGUF, X2 gfx1151.** The [resident program](../../../crates/zerogravity-gpu/src/resident_program.rs)
   binds declared matrices against the same authenticated source used by
   CPU. Admit full device residency, not just the windows. [Transfer lifetime](../memory-and-streaming/TODO.md#memory-and-streaming)

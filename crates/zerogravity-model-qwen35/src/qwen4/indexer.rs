@@ -3,25 +3,20 @@
 //! Selected groups restrict this query only; later queries can select them again.
 use super::{
     Error, LayerType, Result, TextSource, VerifiedTensorSource, check_cancelled,
+    rows::{Input, Projection, Rows},
     state::{Scope, StateReservation, extent, slots},
 };
 use std::ops::Range;
 use std::sync::{Arc, atomic::AtomicBool};
-use zerogravity_artifacts::{
-    codecs::dequantize,
-    source_weights::{VerifiedProjection, WindowWorkspace},
-};
-use zerogravity_cpu::{
-    ops::{source_dot_f32, top_k_mask},
-    source::GgufInput,
-};
+use zerogravity_artifacts::source_weights::WindowWorkspace;
+use zerogravity_cpu::ops::{GgmlBatch, source_dot_f32, top_k_mask};
 
 /// Compressed keys are append-only. The unfinished group has two sums:
 /// the accepted prefix and the current private attempt.
 pub struct Indexer {
     layer: usize,
-    q: VerifiedProjection,
-    k: VerifiedProjection,
+    qk: Projection,
+    k: Option<Projection>,
     groups: Groups,
     position: usize,
     partial: Vec<f32>,
@@ -125,32 +120,45 @@ impl TextSource {
             rotate,
             theta_scale,
         };
-        let name = |role: &str| format!("blk.{layer}.indexer.{role}.weight");
-        let source = self.source();
-        let q = source.gguf_projection(&name("q_proj"))?;
-        let k = source.gguf_projection(&name("k_proj"))?;
+        let role = |name: &str| format!("blk.{layer}.indexer.{name}");
+        let rows = Rows {
+            source: self.source(),
+            cancelled,
+            batch: GgmlBatch::Reference,
+        };
+        let (qk, k) = if rows.source.gguf_architecture().is_some() {
+            (
+                rows.matrix(&role("q_proj"))?,
+                Some(rows.matrix(&role("k_proj"))?),
+            )
+        } else {
+            let qk = rows.matrix(&role("qk_proj"))?;
+            if qk.rows() as u64 != (c.indexer_n_heads + 1) * c.indexer_head_dim
+                || qk.columns() as u64 != c.hidden_size
+            {
+                return Err(Error::Malformed("Qwen4 indexer QK geometry".into()));
+            }
+            (qk, None)
+        };
         // Scores and ranking remain scratch, not compressed history.
-        // Two gammas, Q/K results and F32-width transient activation.
+        // Two gammas, K and the activation. Q retains the full projection
+        // allocation even after splitting off K on original sources.
         let count = state.capacity / shape.ratio;
-        let words = (3 + c.indexer_n_heads) * c.indexer_head_dim + c.hidden_size;
-        let workspace = source.reserve_workspace(extent(
+        let words = 3 * c.indexer_head_dim + qk.rows() as u64 + c.hidden_size;
+        let workspace = rows.source.reserve_workspace(extent(
             u128::from(words) * 4 + count as u128 * (4 + size_of::<usize>() as u128),
         )?)?;
-        let norm = |role: &str| -> Result<Vec<f32>> {
-            let gamma = source.parameter(&name(role))?;
-            let w = source.read_complete_parameter(&gamma, Some(cancelled))?;
-            let values = dequantize(gamma.tensor().kind, w.as_slice(), gamma.elements())?;
-            if values.iter().any(|v| !v.is_finite()) {
-                return Err(Error::Malformed("nonfinite QSA norm".into()));
-            }
-            Ok(values)
-        };
         let partial = vec![0.; shape.width];
-        let groups = Groups::new(shape, state.capacity, norm("q_norm")?, norm("k_norm")?)?;
+        let groups = Groups::new(
+            shape,
+            state.capacity,
+            rows.parameter(&role("q_norm"))?,
+            rows.parameter(&role("k_norm"))?,
+        )?;
         check_cancelled(cancelled)?;
         Ok(Indexer {
             layer,
-            q,
+            qk,
             k,
             groups,
             position: 0,
@@ -190,28 +198,35 @@ pub(super) struct Projected {
     queries: Vec<f32>,
     first_selection: usize,
     first_sparse: usize,
+    // Row zero of the query buffer: the sparse suffix on GGUF, the full tile on native.
+    first_query: usize,
 }
 
 impl IndexAttempt<'_> {
     /// Consume the same mixed hidden row used by the main Q/K/V projections.
     /// A failed row invalidates the entire proposal, including earlier rows.
     pub fn push(&mut self, hidden: &[f32]) -> Result<IndexSelection<'_>> {
-        if hidden.len() != self.index.k.columns() || hidden.iter().any(|x| !x.is_finite()) {
+        let width = self.index.qk.columns();
+        if hidden.len() != width || hidden.iter().any(|x| !x.is_finite()) {
             self.failed = true;
             return Err(Error::Malformed("indexer hidden row".into()));
         }
         let source = self.index.source().clone();
-        let mut input = GgufInput::new(&source, hidden, self.cancelled);
-        let mut projected = self.project(&mut input, 0)?;
+        let rows = Rows {
+            source: &source,
+            cancelled: self.cancelled,
+            batch: GgmlBatch::Reference,
+        };
+        let mut projected = rows.with_input(hidden, width, |input| self.project(input, 0))?;
         Ok(self
             .append(&mut projected, 0)?
             .expect("requested QSA selection"))
     }
 
-    // Only a suffix may need query scores. Do not read Q for a dense prefix.
+    // Only GGUF can skip reading Q for a dense prefix.
     pub(super) fn project(
         &mut self,
-        input: &mut GgufInput<'_>,
+        input: &mut Input<'_>,
         first_selection: usize,
     ) -> Result<Projected> {
         if self.failed {
@@ -224,16 +239,22 @@ impl IndexAttempt<'_> {
         if count > index.state.capacity - self.next {
             return Err(Error::Limit("indexer capacity".into()));
         }
-        // State-only rows need neither selection nor scores. Visible dense
-        // rows need a selection but no Q dot, even on a mixed tile.
+        // State-only rows need no selection. Dense rows need no scores.
         let first_sparse = (first_selection..count)
             .find(|&i| index.groups.sparse(self.next + i + 1))
             .unwrap_or(count);
-        let keys = input.project(&index.k)?;
-        let queries = if first_sparse == count {
-            Vec::new()
+        let (keys, queries, first_query) = if let Some(k) = &index.k {
+            let keys = input.project(k)?;
+            let queries = if first_sparse == count {
+                Vec::new()
+            } else {
+                input.project_suffix(&index.qk, first_sparse)?
+            };
+            (keys, queries, first_sparse)
         } else {
-            input.project_suffix(&index.q, first_sparse)?
+            let g = &index.groups.shape;
+            let (queries, keys) = input.project_pair(&index.qk, None, g.heads * g.width)?;
+            (keys, queries, 0)
         };
         self.failed = false;
         Ok(Projected {
@@ -241,6 +262,7 @@ impl IndexAttempt<'_> {
             queries,
             first_selection,
             first_sparse,
+            first_query,
         })
     }
 
@@ -252,15 +274,15 @@ impl IndexAttempt<'_> {
         self.failed = true;
         check_cancelled(self.cancelled)?;
         let index = &mut *self.index;
-        let k = index.k.rows();
-        let q = index.q.rows();
+        let k = index.groups.shape.width;
+        let q = index.groups.shape.heads * k;
         let key = &projected.keys[row * k..][..k];
         let query = if row < projected.first_selection {
             None
         } else if row < projected.first_sparse {
             Some(&mut [][..])
         } else {
-            Some(&mut projected.queries[(row - projected.first_sparse) * q..][..q])
+            Some(&mut projected.queries[(row - projected.first_query) * q..][..q])
         };
         let selection = index.groups.append(self.next, key, query)?;
         check_cancelled(self.cancelled)?;

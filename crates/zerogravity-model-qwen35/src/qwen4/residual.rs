@@ -6,16 +6,17 @@ mod ple;
 
 use super::{
     Binding, Error, Lookup, LookupHistory, Result, TextConfig, TextSource, check_cancelled,
-    rows::Rows,
+    rows::{Projection, Rows},
     state::{Scope, StateReservation, zeros},
 };
 use experts::Experts;
 use ple::Ple;
 use std::sync::{Arc, atomic::AtomicBool};
-use zerogravity_artifacts::source_weights::{
-    GatheredRows, VerifiedMatrix, VerifiedProjection, WindowWorkspace,
+use zerogravity_artifacts::source_weights::{GatheredRows, VerifiedMatrix, WindowWorkspace};
+use zerogravity_core::{
+    accelerator::program::MatrixAxes,
+    optimization::{CausalTail, OutputRows},
 };
-use zerogravity_core::optimization::{CausalTail, OutputRows};
 use zerogravity_cpu::ops::GgmlBatch;
 
 #[derive(Clone, Copy)]
@@ -102,12 +103,14 @@ impl<'m> Binding<'m> {
         let rows = Rows {
             source: model.source(),
             cancelled,
-            batch: GgmlBatch::Vector,
+            batch: GgmlBatch::Reference,
         };
-        let embedding = rows.source.matrix(
-            "token_embd.weight",
-            zerogravity_core::accelerator::program::MatrixAxes::InputOutput,
-        )?;
+        let axes = if rows.source.gguf_architecture().is_some() {
+            MatrixAxes::InputOutput
+        } else {
+            MatrixAxes::OutputInput
+        };
+        let embedding = rows.source.matrix(&rows.weight("token_embd")?, axes)?;
         let gather_span = embedding
             .max_gather_rows()
             .min(model.lookup.max_gather_tokens());
@@ -380,25 +383,27 @@ impl ResidualAttempt<'_, '_> {
 
 struct Mixer {
     norm: Vec<f32>,
-    down: VerifiedProjection,
-    inject: Option<VerifiedProjection>,
-    up: VerifiedProjection,
+    down: Projection,
+    inject: Option<Projection>,
+    up: Projection,
 }
 
 impl Mixer {
     fn bind(rows: &Rows<'_, '_>, prefix: &str, scatter: bool) -> Result<Self> {
         let merged = format!("{prefix}_down_inject");
-        let (down, inject) =
-            if scatter && rows.source.tensor_info(&format!("{merged}.weight")).is_ok() {
-                (rows.matrix(&merged)?, None)
-            } else {
-                (
-                    rows.matrix(&format!("{prefix}_down"))?,
-                    scatter
-                        .then(|| rows.matrix(&format!("{prefix}_inject")))
-                        .transpose()?,
-                )
-            };
+        let (down, inject) = if scatter
+            && rows.source.gguf_architecture().is_some()
+            && rows.source.tensor_info(&rows.weight(&merged)?).is_ok()
+        {
+            (rows.matrix(&merged)?, None)
+        } else {
+            (
+                rows.matrix(&format!("{prefix}_down"))?,
+                scatter
+                    .then(|| rows.matrix(&format!("{prefix}_inject")))
+                    .transpose()?,
+            )
+        };
         Ok(Self {
             norm: rows.parameter(&format!("{prefix}_norm"))?,
             down,
@@ -422,7 +427,7 @@ impl Mixer {
         for v in &mut low {
             *v *= scale;
         }
-        zerogravity_cpu::ops::ggml_source_silu_in_place(&mut low);
+        rows.silu_in_place(&mut low);
         for v in &mut scatter {
             *v = 2. * crate::sigmoid(*v * scale);
         }

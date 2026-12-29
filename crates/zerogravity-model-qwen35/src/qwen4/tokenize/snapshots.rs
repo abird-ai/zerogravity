@@ -1,4 +1,4 @@
-//! Pair original text files with one independently approved split weight family.
+//! Pair original text files with an independently approved weight family.
 use super::super::Cached;
 use super::{
     AtomicBool, Binding, Error, MAX_CONFIG, MAX_RANK_BYTES, NativeTokenizer, Result, TextSource,
@@ -26,7 +26,7 @@ impl NativeTokenizer<'_> {
         };
         Some(TextSnapshotIds {
             original: &cached.original_sha256,
-            weights: cached.model.source().verified_shard_index_sha256(),
+            weights: &cached.weights_sha256,
         })
     }
 }
@@ -64,22 +64,31 @@ impl NativeTokenizer<'static> {
         let ranks = asset("tiktoken.model", FileRole::Auxiliary, MAX_RANK_BYTES as u64)?;
         let tokens = asset("tokenizer_config.json", FileRole::Tokenizer, MAX_CONFIG)?;
         let generation = asset("generation_config.json", FileRole::Config, MAX_CONFIG)?;
-        let plan = weights.prepare_split_gguf_windows(limits, host)?;
-        // Bounded above by 19 MiB. Account config parsing and the bounded
-        // PLE head directory until the retained model takes over.
+        let index = weights
+            .manifest()
+            .entries()
+            .iter()
+            .find(|e| e.role() == FileRole::Index);
+        let plan = if let Some(index) = index {
+            if weights.manifest().source() != original.manifest().source()
+                || weights.entry("config.json")?.digest() != config.digest()
+            {
+                return Err(Error::Malformed(
+                    "Qwen4 original weights/config mismatch".into(),
+                ));
+            }
+            weights.indexed_safetensors_windows(index.path(), limits, host)?
+        } else {
+            weights.prepare_split_gguf_windows(limits, host)?
+        };
+        // File copies only. The model admits its parser and retained metadata.
         let _staging = host.arbiter.admit(
             &host.resource,
             host.owner.clone(),
-            &[
-                AllocationRequest {
-                    kind: AllocationClass::TransferStaging,
-                    bytes: config.bytes() + ranks.bytes() + tokens.bytes() + generation.bytes(),
-                },
-                AllocationRequest {
-                    kind: AllocationClass::Scratch,
-                    bytes: 16 * config.bytes() + (64 << 10),
-                },
-            ],
+            &[AllocationRequest {
+                kind: AllocationClass::TransferStaging,
+                bytes: config.bytes() + ranks.bytes() + tokens.bytes() + generation.bytes(),
+            }],
         )?;
         let read = |entry: &zerogravity_artifacts::cache::ManifestEntry| {
             check_cancelled(cancelled)?;
@@ -89,20 +98,25 @@ impl NativeTokenizer<'static> {
         let ranks = read(ranks)?;
         let tokens = read(tokens)?;
         let generation = read(generation)?;
-        let model = TextSource::open(plan, &json, config.digest(), cancelled)?;
+        let model = if index.is_some() {
+            TextSource::bind_cancellable(
+                plan.open_cancellable(cancelled)?,
+                &json,
+                config.digest(),
+                cancelled,
+            )?
+        } else {
+            TextSource::open(plan, &json, config.digest(), cancelled)?
+        };
         check_cancelled(cancelled)?;
-        // Config bytes bound the retained strings and layer tags. Keep the
-        // two original digests and one (offset, size) per lookup head.
-        let metadata = model.source().reserve_workspace(
-            size_of::<Cached>()
-                + 2 * size_of::<usize>()
-                + json.len()
-                + 2 * 64
-                + 2 * model.config().heads_per_ngram as usize * size_of::<(u64, u64)>(),
-        )?;
+        // Cached owner, Arc counts and both manifest digests.
+        let metadata = model
+            .source()
+            .reserve_workspace(size_of::<Cached>() + 2 * size_of::<usize>() + 2 * 64)?;
         let binding = Binding::Cached(Arc::new(Cached {
             model,
             original_sha256: expected.original.to_owned(),
+            weights_sha256: expected.weights.to_owned(),
             _metadata: metadata,
         }));
         Self::build(binding, &ranks, &tokens, &generation, cancelled)

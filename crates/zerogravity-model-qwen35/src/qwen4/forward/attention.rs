@@ -1,7 +1,7 @@
 //! Append the current KV row before consuming the mask. Omissions affect this query
 //! only; future queries can recover entire previously omitted groups.
 use super::{
-    Error, IndexAttempt, Result, Rows, TextConfig, VerifiedProjection, WindowWorkspace,
+    Error, IndexAttempt, Projection, Result, Rows, TextConfig, WindowWorkspace,
     state::{StateReservation, extent, slots},
 };
 use crate::accelerator::{
@@ -11,10 +11,10 @@ use std::sync::Arc;
 
 pub(super) struct Attention {
     preserve_mask_lanes: bool,
-    q: VerifiedProjection,
-    k: VerifiedProjection,
-    v: VerifiedProjection,
-    output: VerifiedProjection,
+    q: Projection,
+    k: Projection,
+    v: Projection,
+    output: Projection,
     q_norm: Vec<f32>,
     k_norm: Vec<f32>,
     keys: KvSlabs,
