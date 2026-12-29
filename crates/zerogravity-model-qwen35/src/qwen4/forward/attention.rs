@@ -10,7 +10,7 @@ use crate::accelerator::{
     AttentionQkRegion, AttentionSoftmaxRegion, AttentionValueRegion, KvBank, KvBankGeometry,
     KvQuery, KvSlabs, RopeKvRegion, WindowTransform,
 };
-use std::sync::{Arc, atomic::AtomicBool};
+use std::sync::Arc;
 
 pub(super) struct Attention<'m> {
     preserve_mask_lanes: bool,
@@ -39,16 +39,6 @@ impl History<'_> {
         match self {
             Self::Host(host) => host.keys.len().min(host.values.len()),
             Self::Device(bank) => bank.frontier(),
-        }
-    }
-
-    fn append(&mut self, key: &[f32], value: &[f32], cancelled: &AtomicBool) -> Result<()> {
-        match self {
-            Self::Host(host) => {
-                host.keys.append(key)?;
-                host.values.append(value)
-            }
-            Self::Device(bank) => bank.append(key, value, cancelled),
         }
     }
 }
@@ -148,11 +138,13 @@ impl<'m> Attention<'m> {
         let kv_heads = c.num_key_value_heads as usize;
         let head_width = c.head_dim as usize;
         let (rotate, theta_scale) = c.rotary();
-        // The state-only path does not pass through RopeKvRegion::validate.
-        if !(first_output == 0 || 0.0 < theta_scale && theta_scale <= 1.0) {
+        // State-only and projected rows do not pass through RopeKvRegion::validate.
+        if (first_output != 0 || rows.projector.is_some())
+            && !(0.0 < theta_scale && theta_scale <= 1.0)
+        {
             return Err(Error::Malformed("invalid source RoPE scale".into()));
         }
-        let (mut projected, q, k, v) =
+        let (mut projected, mut q, mut k, v) =
             rows.with_input(input, c.hidden_size as usize, |hidden| {
                 let projected = index.project(hidden, first_output)?;
                 let k = hidden.project(&self.k)?;
@@ -168,77 +160,122 @@ impl<'m> Attention<'m> {
         let need_positions = rows.projector.is_some() || self.preserve_mask_lanes;
         let mut positions = Vec::new();
         for (i, (k, v)) in k
-            .chunks_exact(self.k.rows())
+            .chunks_exact_mut(self.k.rows())
             .zip(v.chunks_exact(self.v.rows()))
             .enumerate()
         {
             let selection = index.append(&mut projected, i)?;
-            let mut key = rows.normalize_heads(k, &self.k_norm, kv_heads, c.rms_norm_eps)?;
             let position = self.history.frontier();
-            if i < first_output {
-                // K and V persist even when no later layer consumes this row.
-                if position > i32::MAX as usize {
-                    return Err(Error::Malformed("invalid source RoPE position".into()));
-                }
-                for head in key.chunks_exact_mut(head_width) {
-                    crate::source_rope_head(head, position, rotate, theta_scale);
-                }
-                if rows.projector.is_some() && !crate::all_finite_f32(&key) {
-                    return Err(Error::Malformed("nonfinite Qwen4 rotary key".into()));
-                }
-                self.history.append(&key, v, rows.cancelled)?;
-                continue;
+            if position > i32::MAX as usize {
+                return Err(Error::Malformed("invalid source RoPE position".into()));
             }
-            let selection = selection.expect("requested QSA selection");
-            let q = &q[(i - first_output) * self.q.rows()..][..self.q.rows()];
-            let (mut query, mut gate) =
-                crate::split_interleaved_query_gate(q, query_heads, head_width)?;
-            let kv = crate::source_rope_kv(RopeKvRegion {
-                source_identity,
-                operation: "attn_rope",
-                query: &rows.normalize_heads(&query, &self.q_norm, query_heads, c.rms_norm_eps)?,
-                key: &key,
-                value: v,
-                query_heads,
-                kv_heads,
-                head_width,
-                rotate,
-                theta_scale,
-                position,
-            })?;
-            self.history.append(&kv.key, &kv.value, rows.cancelled)?;
-
-            positions.clear();
-            if need_positions && selection.len() != position + 1 {
-                positions.reserve_exact(selection.len());
-                positions.extend(selection.positions());
-            }
-            match (&self.history, rows.projector) {
+            let live = if i < first_output {
+                None
+            } else {
+                let selection = selection.expect("requested QSA selection");
+                positions.clear();
+                if need_positions && selection.len() != position + 1 {
+                    positions.reserve_exact(selection.len());
+                    positions.extend(selection.positions());
+                }
+                let raw = &mut q[(i - first_output) * self.q.rows()..][..self.q.rows()];
+                Some((raw, selection))
+            };
+            match (&mut self.history, rows.projector) {
                 (History::Device(bank), Some(projector)) => {
-                    // The rotated query is separate; reuse the raw Q row for PV.
+                    // Normalize and rotate the private projection buffers in place.
+                    let prepare = |values: &mut [f32], gamma: &[f32], heads: usize| -> Result<()> {
+                        if gamma.len() != head_width
+                            || heads.checked_mul(head_width) != Some(values.len())
+                        {
+                            return Err(Error::Malformed("Qwen4 rotary head geometry".into()));
+                        }
+                        projector.transform(
+                            WindowTransform::Rms {
+                                width: head_width,
+                                eps: c.rms_norm_eps,
+                                gamma,
+                                values,
+                            },
+                            rows.cancelled,
+                        )?;
+                        projector.transform(
+                            WindowTransform::Rotary {
+                                width: head_width,
+                                rotate,
+                                theta_scale,
+                                position,
+                                values,
+                            },
+                            rows.cancelled,
+                        )?;
+                        if !crate::all_finite_f32(values) {
+                            return Err(Error::State("invalid Qwen4 rotary output".into()));
+                        }
+                        Ok(())
+                    };
+                    prepare(k, &self.k_norm, kv_heads)?;
+                    bank.append(k, v, rows.cancelled)?;
+                    let Some((raw, _)) = live else { continue };
+                    let (mut query, mut gate) =
+                        crate::split_interleaved_query_gate(raw, query_heads, head_width)?;
+                    prepare(&mut query, &self.q_norm, query_heads)?;
+                    // Reuse the consumed Q/gate row for PV.
+                    let output = &mut raw[..query.len()];
                     bank.attend(
                         KvQuery {
-                            query: &kv.query,
+                            query: &query,
                             positions: &positions,
                             preserve_lanes: self.preserve_mask_lanes,
                             scale: (head_width as f32).sqrt().recip(),
                         },
-                        &mut query,
+                        output,
                         rows.cancelled,
                     )?;
-                    if !crate::all_finite_f32(&query) {
+                    if !crate::all_finite_f32(output) {
                         return Err(Error::State("invalid Qwen4 KV bank output".into()));
                     }
                     projector.transform(
                         WindowTransform::SigmoidMul {
                             gate: &mut gate,
-                            value: &query,
+                            value: output,
                         },
                         rows.cancelled,
                     )?;
                     attended.extend_from_slice(&gate);
                 }
                 (History::Host(host), None) => {
+                    let mut key =
+                        rows.normalize_heads(k, &self.k_norm, kv_heads, c.rms_norm_eps)?;
+                    let Some((raw, selection)) = live else {
+                        // K and V persist even when no later layer consumes this row.
+                        for head in key.chunks_exact_mut(head_width) {
+                            crate::source_rope_head(head, position, rotate, theta_scale);
+                        }
+                        host.append(&key, v)?;
+                        continue;
+                    };
+                    let (query, gate) =
+                        crate::split_interleaved_query_gate(raw, query_heads, head_width)?;
+                    let kv = crate::source_rope_kv(RopeKvRegion {
+                        source_identity,
+                        operation: "attn_rope",
+                        query: &rows.normalize_heads(
+                            &query,
+                            &self.q_norm,
+                            query_heads,
+                            c.rms_norm_eps,
+                        )?,
+                        key: &key,
+                        value: v,
+                        query_heads,
+                        kv_heads,
+                        head_width,
+                        rotate,
+                        theta_scale,
+                        position,
+                    })?;
+                    host.append(&kv.key, &kv.value)?;
                     let mut output = host.attend(rows, c, &kv.query, &selection, &positions)?;
                     for (x, g) in output.iter_mut().zip(gate) {
                         *x *= crate::sigmoid(g);
@@ -257,6 +294,11 @@ impl<'m> Attention<'m> {
 }
 
 impl HostKv {
+    fn append(&mut self, key: &[f32], value: &[f32]) -> Result<()> {
+        self.keys.append(key)?;
+        self.values.append(value)
+    }
+
     fn attend(
         &self,
         rows: &Rows<'_, '_>,

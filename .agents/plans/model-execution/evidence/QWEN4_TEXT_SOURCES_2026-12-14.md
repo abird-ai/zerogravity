@@ -370,9 +370,38 @@ after a device refusal.
   sibling publication, further use and shutdown. After drop, all retained
   the 512 MiB reservation plus host backend and staging. Both healthy and
   fault cases returned to 272,351,232 VRAM bytes and empty KFD at retirement.
-- Host still owns token hashing, GDN coefficients, scatter gate preparation,
-  PLE residual addition, rotary and QSA. No independent whole sparse session,
-  fully device-resident inference or public Qwen4 delivery claim.
+- This check kept token hashing, GDN coefficients, scatter gate preparation,
+  PLE residual addition, rotary and QSA on the host.
+
+### X2 rotary and sparse selection
+
+- [HIP pooling](../../../../crates/zerogravity-gpu/src/resident_program/window_projection/pool.rs)
+  owns append-only keys and three partial sum slots per attention layer.
+  Ordered sums, group mean, RMS and source rotation at group start;
+  query rotation at absolute position. Score in head order, break ties by
+  lower group ID and return chronological groups. The model checks IDs and
+  adds the unfinished tail. No host shadow of the pooled state.
+- [Q8 selector](../../../../crates/zerogravity-gpu/src/resident_inference/portable_qualification/window_projection.rs):
+  actual layer 3 Q/K and norms, varying prompt embedding rows and a zero
+  row for a cutoff tie. Not whole-model hidden activations. Dense at 2,051,
+  first sparse at 2,052. Every sparse mask and tie flag matched CPU through
+  2,060, including the first 512 groups at the all-equal cutoff at 2,056.
+  Cancelled a launched group closure, drained and retried. Discarded a
+  different continuation through 2,054. All committed pooled and partial
+  words matched before and after discard at 2,051 and at 2,057 and 2,060.
+- Same 4 GiB host and 512 MiB provider. Capacity 512 added 670,720 bytes to
+  reach 220,118,016 device bytes/session. Two fit, third refused. Partial
+  admission and first-tile pressure released capacity. All five matched all
+  248,320 CPU logits and state at 5 and 6 (11751, 13) and duplicate-row
+  state at 14, including cancellation, discard and retry. BF16 / IQ1_M /
+  IQ2_XXS / Q4_K_XL / Q8_K_XL checks including CPU: 132.98 / 50.92 / 69.60 /
+  78.18 / 132.95 s. Not benchmarks.
+- IQ1_M: interrupted a pooled key write, KV, recurrence, convolution and
+  projection in separate processes. Each fenced pending publication, reuse
+  and clean shutdown. PCI retained 512 MiB after drop. For the pooled write
+  the host held 809,326,811 bytes including staging against a 272,434,267
+  source baseline. All checks returned to 272,351,232 VRAM bytes and empty
+  KFD at retirement. No whole sparse session or public route claim.
 
 ### X2 Q8 text composition
 

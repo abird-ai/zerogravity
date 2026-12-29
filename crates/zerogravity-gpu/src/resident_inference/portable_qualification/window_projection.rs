@@ -54,8 +54,22 @@ fn physical_hip_projected_operators() -> Result<()> {
     run(Check::Operators)
 }
 
+#[cfg(feature = "hardware-abort-probe")]
+#[test]
+#[ignore = "release X2 gfx1151; interrupted pooled state write in a fresh process"]
+fn physical_hip_pool_unknown() -> Result<()> {
+    run(Check::Interrupt(Fault::Pool))
+}
+
+#[test]
+#[ignore = "release X2 gfx1151; approved Qwen4 GGUF indexer across the sparse boundary"]
+fn physical_hip_projected_selector() -> Result<()> {
+    run(Check::Selector)
+}
+
 enum Check {
     Session,
+    Selector,
     Operators,
     #[cfg(feature = "hardware-abort-probe")]
     Interrupt(Fault),
@@ -64,13 +78,10 @@ enum Check {
 #[cfg(feature = "hardware-abort-probe")]
 #[derive(Clone, Copy)]
 enum Fault {
-    #[cfg(feature = "hardware-abort-probe")]
+    Pool,
     Kv,
-    #[cfg(feature = "hardware-abort-probe")]
     Convolution,
-    #[cfg(feature = "hardware-abort-probe")]
     Projection,
-    #[cfg(feature = "hardware-abort-probe")]
     Recurrence,
 }
 
@@ -162,8 +173,11 @@ fn run(check: Check) -> Result<()> {
         * 512
         * (config.layer_types.len() - layers)
         * (config.num_key_value_heads * config.head_dim) as usize;
-    let state_bytes =
-        size_of::<f32>() * (3 * (layers * (matrix + convolution) as usize + ple as usize) + kv);
+    let pools = (config.layer_types.len() - layers)
+        * config.indexer_head_dim as usize
+        * ((512 / config.indexer_compress_ratio as usize).max(1) + 3);
+    let state_bytes = size_of::<f32>()
+        * (3 * (layers * (matrix + convolution) as usize + ple as usize) + kv + pools);
     // Pressure after the first layer must retire previously admitted banks.
     let partial = attach(state_bytes - 1)?;
     assert!(matches!(
@@ -217,6 +231,9 @@ fn run(check: Check) -> Result<()> {
         ranked_rows(&projector, &cancel)?;
         mapped_attention(&projector, &cancel)?;
         assert!(!arbiter.snapshot(&key)?.fenced);
+    } else if matches!(check, Check::Selector) {
+        pooled_selection(model, &projector, prompt.ids(), &cancel)?;
+        assert!(!arbiter.snapshot(&key)?.fenced);
     } else {
         let mut gpu = model.projected_session(512, &projector, &cancel)?;
         let mut cpu = model.session(512, &cancel)?;
@@ -249,6 +266,7 @@ fn run(check: Check) -> Result<()> {
                 let initial = sibling.binding();
                 let held = host_bytes()?;
                 let (hook, expected) = match fault {
+                    Fault::Pool => (&projector.interrupt_pool, "interrupted pooled append"),
                     Fault::Kv => (&projector.interrupt_kv, "interrupted KV append"),
                     Fault::Convolution => (
                         &projector.interrupt_convolution,
@@ -582,5 +600,165 @@ fn mapped_attention(projector: &HipWindowProjector, cancel: &AtomicBool) -> Resu
         "Mapped attention: {} masks exact in compact and preserved modes",
         cases.len()
     );
+    Ok(())
+}
+
+// Real GGUF indexer projections on source embedding rows, not hidden states
+// from a long traversal. Feed one zero row to force a tie at the cutoff.
+fn pooled_selection(
+    model: &zerogravity_model_qwen35::qwen4::TextSource,
+    projector: &HipWindowProjector,
+    ids: &[u32],
+    cancel: &AtomicBool,
+) -> Result<()> {
+    use zerogravity_core::{
+        accelerator::{PoolGeometry, PoolRow},
+        session_root::SessionAuthority,
+    };
+    let c = model.config();
+    let source = model.source();
+    assert!(source.gguf_architecture().is_some());
+    let layer = c
+        .layer_types
+        .iter()
+        .position(|&l| l == zerogravity_model_qwen35::qwen4::LayerType::FullAttention)
+        .unwrap();
+    let ratio = c.indexer_compress_ratio as usize;
+    let heads = c.indexer_n_heads as usize;
+    let width = c.indexer_head_dim as usize;
+    let limit = c.indexer_budget as usize / ratio;
+    let (rotate, theta_scale) = c.rotary();
+    let capacity = 2060;
+    assert_eq!((limit + 1) * ratio, 2052);
+    let mut authority = SessionAuthority::new(source.source_identity())?;
+    let shape = PoolGeometry {
+        capacity,
+        width,
+        heads,
+        ratio,
+        rotate,
+        theta_scale,
+        eps: c.rms_norm_eps,
+        scale: (width as f32).sqrt().recip(),
+    };
+    let mut bank = projector.pool_bank(authority.binding(), shape, cancel)?;
+    let mut index = model.indexer(layer, capacity, cancel)?;
+    let _workspace = source.reserve_workspace(2 << 20)?;
+    let embed = source.gguf_lookup("token_embd.weight")?;
+    let rows = source.gather_lookup(&embed, ids.len(), ids.iter().map(|&t| t as usize), cancel)?;
+    let hidden = c.hidden_size as usize;
+    let mut inputs = rows.values().to_vec();
+    inputs.resize((ids.len() + 1) * hidden, 0.);
+    let name = |role: &str| format!("blk.{layer}.indexer.{role}.weight");
+    let projection =
+        |role| projector.project_gguf(&source.gguf_projection(&name(role))?, &inputs, cancel);
+    let gamma = |role| {
+        let p = source.parameter(&name(role))?;
+        let w = source.read_complete_parameter(&p, Some(cancel))?;
+        zerogravity_artifacts::codecs::dequantize(p.tensor().kind, w.as_slice(), p.elements())
+    };
+    let keys = projection("k_proj")?;
+    let queries = projection("q_proj")?;
+    let key_gamma = gamma("k_norm")?;
+    let query_gamma = gamma("q_norm")?;
+    let mut selected = vec![usize::MAX; limit];
+    let mut ties = 0;
+    // Cross the first sparse boundary twice; discard one proposal that
+    // completed a group and started another, then recover three prior keys.
+    for (end, discard) in [(2051, false), (2054, true), (2057, false), (2060, false)] {
+        let first = index.position();
+        let root = authority.begin_advance((end - first) as u64)?;
+        bank.begin(&authority)?;
+        assert_eq!(bank.frontier(), first);
+        #[cfg(feature = "hardware-abort-probe")]
+        if discard {
+            projector.cancel_pool.store(true, Ordering::Release);
+            let err = bank
+                .append(
+                    PoolRow {
+                        key: &keys[..width],
+                        key_gamma: &key_gamma,
+                        query: &queries[..heads * width],
+                        query_gamma: &query_gamma,
+                        selected: &mut selected,
+                    },
+                    cancel,
+                )
+                .unwrap_err();
+            assert!(
+                matches!(err, Error::State(ref text) if text == "cancelled after window dispatch"),
+                "{err}"
+            );
+            cancel.store(false, Ordering::Release);
+            assert_eq!(bank.frontier(), first);
+            bank.begin(&authority)?;
+        }
+        let mut attempt = index.begin(cancel);
+        for p in first..end {
+            let token = if p == 2055 {
+                ids.len()
+            } else {
+                (p + 2 * (p / ratio) + usize::from(discard)) % ids.len()
+            };
+            let cpu = attempt.push(&inputs[token * hidden..][..hidden])?;
+            let groups = (p + 1) / ratio;
+            let sparse = groups > limit;
+            selected.fill(usize::MAX);
+            let tied = bank.append(
+                PoolRow {
+                    key: &keys[token * width..][..width],
+                    key_gamma: &key_gamma,
+                    query: if sparse {
+                        &queries[token * heads * width..][..heads * width]
+                    } else {
+                        &[]
+                    },
+                    query_gamma: &query_gamma,
+                    selected: if sparse { &mut selected } else { &mut [] },
+                },
+                cancel,
+            )?;
+            assert_eq!(tied, cpu.cutoff_tied(), "QSA tie at {p}");
+            if sparse {
+                let positions = selected
+                    .iter()
+                    .flat_map(|&g| g * ratio..(g + 1) * ratio)
+                    .chain(groups * ratio..p + 1);
+                assert!(cpu.positions().eq(positions), "QSA selection at {p}");
+                ties += usize::from(tied);
+                if p == 2055 {
+                    assert!(tied && selected.iter().copied().eq(0..limit));
+                }
+            } else if p == 2050 {
+                assert!(cpu.positions().eq(0..2051));
+            }
+        }
+        assert_eq!(bank.frontier(), end);
+        if discard {
+            cancel.store(true, Ordering::Release);
+            assert!(attempt.commit().is_err());
+            cancel.store(false, Ordering::Release);
+        } else {
+            let key = projector.physical_key()?;
+            let transition = authority.prepare_publish(root)?;
+            ResourceArbiter::process_shared().with_unfenced(&key, || {
+                projector.check_publication()?;
+                attempt.commit()?;
+                Ok(transition.commit())
+            })?;
+        }
+        let base = authority.binding();
+        assert_eq!(index.position() as u64, base.frontier());
+        let (pools, partial) = index.committed_pool()?;
+        let mut received = vec![f32::NAN; pools.len()];
+        let mut sum = vec![f32::NAN; width];
+        bank.readback(base, &mut received, &mut sum)?;
+        exact_words(pools, &received, "pooled keys")?;
+        exact_words(partial, &sum, "partial sum")?;
+        eprintln!(
+            "QSA layer {layer}: all pooled and partial words identical at {}, proposed={end} discarded={discard}, ties={ties}",
+            base.frontier()
+        );
+    }
     Ok(())
 }

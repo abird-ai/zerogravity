@@ -836,6 +836,14 @@ impl EmbeddingRegion<'_> {
 /// token-major slices; stream index precedes column within each token.
 /// A failed operation invalidates the private attempt, never its committed state.
 pub enum WindowTransform<'a> {
+    /// Rotate the split halves of each head at a single absolute position.
+    Rotary {
+        width: usize,
+        rotate: usize,
+        theta_scale: f32,
+        position: usize,
+        values: &'a mut [f32],
+    },
     /// Normalize the whole row before ranking. Lower index wins ties;
     /// renormalize selected weights in rank order. Numeric IDs are exact.
     SoftmaxTopK {
@@ -946,6 +954,49 @@ pub trait KvBank: Send + Sync {
         start: usize,
         keys: &mut [f32],
         values: &mut [f32],
+    ) -> Result<()>;
+}
+
+/// Group consecutive raw keys before normalization and rotation. Capacity
+/// counts tokens, not completed groups; each group uses its start position.
+#[derive(Clone, Copy, Debug)]
+pub struct PoolGeometry {
+    pub capacity: usize,
+    pub width: usize,
+    pub heads: usize,
+    pub ratio: usize,
+    pub rotate: usize,
+    pub theta_scale: f32,
+    pub eps: f32,
+    pub scale: f32,
+}
+
+/// Append one raw row. With a nonempty query, write the selected complete
+/// group IDs in ascending order. Empty query and output skip selection.
+pub struct PoolRow<'a> {
+    pub key: &'a [f32],
+    pub key_gamma: &'a [f32],
+    pub query: &'a [f32],
+    pub query_gamma: &'a [f32],
+    pub selected: &'a mut [usize],
+}
+
+/// Session-private compressed history and partial sums. Only the live
+/// authority advances the committed prefix or discards an abandoned draft.
+pub trait PoolBank: Send + Sync {
+    fn begin(&mut self, authority: &crate::session_root::SessionAuthority) -> Result<()>;
+    fn frontier(&self) -> usize;
+    /// Return whether the last selected score tied an omitted score.
+    fn append(
+        &mut self,
+        row: PoolRow<'_>,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<bool>;
+    fn readback(
+        &self,
+        base: crate::session_root::RootBinding,
+        keys: &mut [f32],
+        partial: &mut [f32],
     ) -> Result<()>;
 }
 

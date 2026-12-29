@@ -4,7 +4,9 @@ mod gather;
 mod kv;
 mod ordered;
 mod physical;
+mod pool;
 mod recurrent;
+mod rotary;
 use super::{arg, grid, threads};
 use crate::{
     hip::{half_rows::HalfRows, packed_rows::PackedRows},
@@ -43,6 +45,10 @@ pub struct HipWindowProjector {
     pub(crate) interrupt_after_launch: AtomicBool,
     #[cfg(all(test, feature = "hardware-abort-probe"))]
     pub(crate) interrupt_recurrence: AtomicBool,
+    #[cfg(all(test, feature = "hardware-abort-probe"))]
+    pub(crate) cancel_pool: AtomicBool,
+    #[cfg(all(test, feature = "hardware-abort-probe"))]
+    pub(crate) interrupt_pool: AtomicBool,
     #[cfg(all(test, feature = "hardware-abort-probe"))]
     pub(crate) interrupt_kv: AtomicBool,
     #[cfg(all(test, feature = "hardware-abort-probe"))]
@@ -88,6 +94,10 @@ impl HipWindowProjector {
             interrupt_after_launch: AtomicBool::new(false),
             #[cfg(all(test, feature = "hardware-abort-probe"))]
             interrupt_recurrence: AtomicBool::new(false),
+            #[cfg(all(test, feature = "hardware-abort-probe"))]
+            cancel_pool: AtomicBool::new(false),
+            #[cfg(all(test, feature = "hardware-abort-probe"))]
+            interrupt_pool: AtomicBool::new(false),
             #[cfg(all(test, feature = "hardware-abort-probe"))]
             interrupt_kv: AtomicBool::new(false),
             #[cfg(all(test, feature = "hardware-abort-probe"))]
@@ -186,6 +196,14 @@ impl WindowProjector for HipWindowProjector {
         cancelled: &AtomicBool,
     ) -> Result<()> {
         self.transform_rows(op, cancelled)
+    }
+    fn pool_bank(
+        &self,
+        base: zerogravity_core::session_root::RootBinding,
+        shape: zerogravity_core::accelerator::PoolGeometry,
+        cancelled: &AtomicBool,
+    ) -> Result<Box<dyn zerogravity_core::accelerator::PoolBank + '_>> {
+        pool::open(self, base, shape, cancelled)
     }
     fn kv_bank(
         &self,

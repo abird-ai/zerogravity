@@ -29,23 +29,6 @@ fn unpack(bytes: &Bytes, output: &mut [f32]) {
 }
 
 impl<'a, Shape> Bank<'a, Shape> {
-    fn check_initial(
-        owner: &HipWindowProjector,
-        initial: RootBinding,
-        cancelled: &AtomicBool,
-    ) -> Result<()> {
-        active(cancelled)?;
-        if initial.source() != owner.source.source_identity()
-            || initial.frontier() != 0
-            || initial.root() != 0
-        {
-            return Err(Error::State(
-                "resident recurrence requires a fresh session on its bound source".into(),
-            ));
-        }
-        Ok(())
-    }
-
     fn allocate(
         owner: &'a HipWindowProjector,
         initial: RootBinding,
@@ -186,7 +169,7 @@ impl<'a> Bank<'a, GdnBankGeometry> {
         shape: GdnBankGeometry,
         cancelled: &AtomicBool,
     ) -> Result<Box<dyn GdnBank + 'a>> {
-        Self::check_initial(owner, initial, cancelled)?;
+        owner.require_fresh(initial, cancelled)?;
         if shape.width != 128
             || !(1..=64).contains(&shape.heads)
             || shape.key_heads == 0
@@ -294,7 +277,7 @@ impl<'a> Bank<'a, usize> {
         channels: usize,
         cancelled: &AtomicBool,
     ) -> Result<Box<dyn ConvBank + 'a>> {
-        Self::check_initial(owner, initial, cancelled)?;
+        owner.require_fresh(initial, cancelled)?;
         // Four FP32 taps per channel are the largest ordered kernel binding.
         if !(1..=u32::MAX as usize / 16).contains(&channels)
             || (16 * channels) as u64 > owner.service.client().properties().memory.max_page_size

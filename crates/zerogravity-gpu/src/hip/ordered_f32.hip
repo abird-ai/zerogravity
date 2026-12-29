@@ -210,8 +210,8 @@ void zg_f32_vector_dot(const float* weights, const float* inputs, float* output,
     }
 }
 
-// Bitonic permutation of the rounded probabilities. Each pair has a
-// single writer; alternate the direction of adjacent runs until the last.
+// Bitonic permutation of rounded scores, breaking ties by lower index.
+// Each pair has a single writer; alternate adjacent runs until the last.
 __device__ __forceinline__ void rank_probabilities(const float* p, unsigned short* order,
                                                    unsigned padded) {
     for (unsigned span = 2; span <= padded; span <<= 1) {
@@ -229,6 +229,78 @@ __device__ __forceinline__ void rank_probabilities(const float* p, unsigned shor
             }
             __syncthreads();
         }
+    }
+}
+
+extern "C" __global__ __launch_bounds__(128)
+void zg_f32_pool_sum(const float* key, const float* prior, float* next, float* pooled,
+                     unsigned* status, const unsigned long long* info) {
+    const unsigned i = blockIdx.x*128 + threadIdx.x;
+    if (i >= info[0]) return;
+    // Copy the first key (including -0) without consuming stale partials.
+    const float sum = info[1] ? ordered_add(prior[i], key[i]) : key[i];
+    const bool complete = info[2] != 0;
+    const float mean = complete ? ordered_mul(sum, __uint_as_float(unsigned(info[3]))) : 0.0f;
+    next[i] = complete ? 0.0f : sum;
+    pooled[i] = mean;
+    if (!finite_word(sum) || !finite_word(mean)) atomicOr(status, ZG_NONFINITE_VALUE);
+}
+
+// Four independent Wave32 dots per round, including a partial final round.
+extern "C" __global__ __launch_bounds__(128)
+void zg_f32_pool_select(const float* query, const float* keys, float* output,
+                        unsigned* status, const unsigned long long* info) {
+    const unsigned width = info[0], heads = info[1], complete = unsigned(info[2]), k = info[2] >> 32;
+    const float scale = __uint_as_float(unsigned(info[3]));
+    const unsigned tid = threadIdx.x, lane = tid % 32;
+    __shared__ float scores[ZG_TOP_K_MAX];
+    __shared__ unsigned short order[ZG_TOP_K_MAX];
+    for (unsigned group = tid / 32; group < complete; group += 4) {
+        float score = 0.0f;
+        bool invalid = false;
+        for (unsigned h = 0; h < heads; ++h) {
+            const float dot = source_wave_dot(query + h*width, keys + group*width, width);
+            // Lane zero includes the scalar tail. ReLU can hide a nonfinite dot.
+            if (!lane) {
+                invalid |= !finite_word(dot);
+                score = __builtin_fmaf(fmaxf(dot, 0.0f), scale, score);
+            }
+        }
+        if (!lane) {
+            if (invalid || !finite_word(score)) {
+                atomicOr(status, ZG_NONFINITE_VALUE);
+                score = 0.0f;
+            }
+            scores[group] = score;
+        }
+    }
+    unsigned padded = 1;
+    while (padded < complete) padded <<= 1;
+    for (unsigned i = tid; i < padded; i += 128) {
+        order[i] = i;
+        if (i >= complete) scores[i] = -1.0f;
+    }
+    __syncthreads();
+    rank_probabilities(scores, order, padded);
+
+    // Compact the winning prefix in group order, not rank order. The entire
+    // first wave ballots each tile, including lanes beyond the final group.
+    if (tid >= 32) return;
+    const unsigned last = order[k - 1];
+    const float cutoff = scores[last];
+    unsigned count = 0;
+    for (unsigned base = 0; base < complete; base += 32) {
+        const unsigned id = base + lane;
+        const float score = id < complete ? scores[id] : -1.0f;
+        const bool keep = score > cutoff || (score == cutoff && id <= last);
+        const unsigned mask = unsigned(__ballot(keep));
+        const unsigned index = count + __builtin_popcount(mask & ((1u << lane) - 1));
+        if (keep && index < k) output[index] = float(id);
+        count += __builtin_popcount(mask);
+    }
+    if (!lane) {
+        if (count != k) atomicOr(status, ZG_INVALID_REDUCTION);
+        output[k] = scores[order[k]] == cutoff ? 1.0f : 0.0f;
     }
 }
 
@@ -518,6 +590,29 @@ void zg_f32_add(const float* left, const float* right, float* output,
 
 // GGML rope_multi pair ownership. Use the source angle table and
 // split halves, with a rounded second product inside the first FMA.
+__device__ __forceinline__ void rotate_split_pair(const float* src, const float* trig, float* dst,
+    unsigned j, unsigned width, unsigned pairs, unsigned* status) {
+    const unsigned lane = j % width;
+    if (lane >= 2*pairs) {
+        dst[j] = src[j];
+        if (!finite_word(src[j])) atomicOr(status, ZG_NONFINITE_VALUE);
+    } else if (lane < pairs) {
+        const float a = src[j], b = src[j+pairs], s = trig[2*lane], c = trig[2*lane+1];
+        const float x = __builtin_fmaf(a, c, -ordered_mul(b, s));
+        const float y = __builtin_fmaf(a, s, ordered_mul(b, c));
+        dst[j] = x;
+        dst[j+pairs] = y;
+        if (!finite_word(x) || !finite_word(y)) atomicOr(status, ZG_NONFINITE_VALUE);
+    }
+}
+
+extern "C" __global__ __launch_bounds__(128)
+void zg_f32_rotary(const float* input, const float* trig, float* output,
+                   unsigned* status, const unsigned long long* info) {
+    const unsigned i = blockIdx.x*128 + threadIdx.x;
+    if (i < info[0]) rotate_split_pair(input, trig, output, i, info[1], info[2], status);
+}
+
 extern "C" __global__ __launch_bounds__(128)
 void zg_f32_rope(const float* q, const float* k, const float* v, const float* trig,
                  float* query, float* key, float* value, unsigned* status,
@@ -533,16 +628,5 @@ void zg_f32_rope(const float* q, const float* k, const float* v, const float* tr
     }
     const float* src = i < nq ? q : k;
     float* dst = i < nq ? query : key;
-    const unsigned j = i < nq ? i : i - nq, lane = j % width;
-    if (lane >= 2*pairs) {
-        dst[j] = src[j];
-        if (!finite_word(src[j])) atomicOr(status, ZG_NONFINITE_VALUE);
-    } else if (lane < pairs) {
-        const float a = src[j], b = src[j+pairs], s = trig[2*lane], c = trig[2*lane+1];
-        const float x = __builtin_fmaf(a, c, -ordered_mul(b, s));
-        const float y = __builtin_fmaf(a, s, ordered_mul(b, c));
-        dst[j] = x;
-        dst[j+pairs] = y;
-        if (!finite_word(x) || !finite_word(y)) atomicOr(status, ZG_NONFINITE_VALUE);
-    }
+    rotate_split_pair(src, trig, dst, i < nq ? i : i - nq, width, pairs, status);
 }

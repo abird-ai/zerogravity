@@ -128,7 +128,7 @@ impl TextConfig {
 
     /// Validated text axes use the same position in all three sections.
     #[cfg(feature = "cpu")]
-    pub(super) fn rotary(&self) -> (usize, f32) {
+    pub fn rotary(&self) -> (usize, f32) {
         let width = self.rope_parameters.width() as usize;
         (
             width,

@@ -91,11 +91,15 @@ impl StateReservation {
             2 * attention as u128 * capacity as u128 * slab
         };
         let groups = capacity as u128 / u128::from(c.indexer_compress_ratio);
-        let key = indexers as u128 * u128::from(c.indexer_head_dim);
+        let key = if projected {
+            0
+        } else {
+            indexers as u128 * u128::from(c.indexer_head_dim)
+        };
 
         // Host state has committed and draft copies. QSA appends pooled
         // keys once; only the incomplete group needs two independent sums.
-        // Projected KV and recurrence have separate device leases.
+        // Projected KV, pooled keys, partial sums and recurrence use device leases.
         let (history, matrix) = gdn_layout(c);
         let gdn = if projected { 0 } else { history + matrix };
         if !matches!(scope, Scope::Indexer(_)) && c.ple_conv_kernel_size != 4 {

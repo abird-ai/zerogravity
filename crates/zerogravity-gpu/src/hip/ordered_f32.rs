@@ -18,9 +18,11 @@ use cubecl_server::kernel::{
 };
 use zerogravity_core::{Error, Result};
 
+pub(crate) const MAX_HEAD_WIDTH: usize = 4096;
 pub(crate) const MAX_TOP_K_WIDTH: usize = 4096;
-// FP32 probabilities, u16 permutation and one FP32 subtotal per eight lanes.
-const TOP_K_SHARED_BYTES: usize = MAX_TOP_K_WIDTH * (4 + 2) + MAX_TOP_K_WIDTH / 8 * 4;
+// FP32 scores and u16 permutation. Softmax also needs one subtotal per eight lanes.
+const RANK_SHARED_BYTES: usize = MAX_TOP_K_WIDTH * (4 + 2);
+const TOP_K_SHARED_BYTES: usize = RANK_SHARED_BYTES + MAX_TOP_K_WIDTH / 8 * 4;
 
 const SOURCE: &str = concat!(
     include_str!("ordered.hip"),
@@ -103,6 +105,36 @@ pub(crate) enum Operation<'a> {
         inputs: [&'a Handle; 3],
         trig: &'a Handle,
         outputs: [&'a Handle; 3],
+    },
+    /// One position, shared trig table across all heads.
+    Rotary {
+        width: usize,
+        pairs: usize,
+        input: &'a Handle,
+        trig: &'a Handle,
+        output: &'a Handle,
+    },
+    /// One raw key at zero-based `phase`. Only the final phase emits a mean.
+    PoolSum {
+        phase: usize,
+        ratio: usize,
+        key: &'a Handle,
+        prior: &'a Handle,
+        next: &'a Handle,
+        pooled: &'a Handle,
+    },
+    /// Rank only the complete prefix of `[capacity, width]` pooled keys.
+    /// Write `k` ascending numeric group IDs and a numeric cutoff tie flag.
+    PoolSelect {
+        width: usize,
+        heads: usize,
+        capacity: usize,
+        complete: usize,
+        k: usize,
+        scale: f32,
+        query: &'a Handle,
+        keys: &'a Handle,
+        output: &'a Handle,
     },
     Softmax {
         capacity: usize,
@@ -214,12 +246,13 @@ pub(crate) enum Operation<'a> {
 
 impl Operation<'_> {
     /// For stream and ranked operations `n` counts output elements, including
-    /// both words of each `SoftmaxTopK` pair.
+    /// both words of each `SoftmaxTopK` pair and the `PoolSelect` tie flag.
+    /// `PoolSum` takes the common width of its four bindings.
     ///
     /// # Safety
     /// Qualified gfx1151 Wave32 FP mode, original typed flight with disjoint
     /// writes, immutable source tables and initialized status. Retain every
-    /// binding through physical completion.
+    /// binding through physical completion and check status before publication.
     pub(crate) unsafe fn enqueue(
         self,
         client: &Client,
@@ -267,7 +300,7 @@ impl Operation<'_> {
                 .filter(|&b| b <= u32::MAX as usize)
                 .ok_or_else(|| Error::Limit("FP32 ranked extent".into()))
         };
-        let mut ranked = None;
+        let mut checked = None;
         let mut grid = n.div_ceil(128);
         let mut info = [n as u64, 0, 0, 0];
         let masked = matches!(self, Self::MaskedSoftmax { .. });
@@ -279,7 +312,7 @@ impl Operation<'_> {
                 gamma,
                 output,
             } => {
-                if !(1..=4096).contains(&width)
+                if !(1..=MAX_HEAD_WIDTH).contains(&width)
                     || !n.is_multiple_of(width)
                     || !eps.is_finite()
                     || eps <= 0.
@@ -350,6 +383,90 @@ impl Operation<'_> {
                     ],
                 )
             }
+            Self::Rotary {
+                width,
+                pairs,
+                input,
+                trig,
+                output,
+            } => {
+                if !(1..=MAX_HEAD_WIDTH).contains(&width)
+                    || !(1..=width / 2).contains(&pairs)
+                    || !n.is_multiple_of(width)
+                {
+                    return Err(Error::State("FP32 rotary geometry".into()));
+                }
+                checked = Some((output, None, 0));
+                info[1] = width as u64;
+                info[2] = pairs as u64;
+                (
+                    "zg_f32_rotary",
+                    &[read(input), (trig, pairs * 8, 4, ReadOnly), write(output)],
+                )
+            }
+            Self::PoolSum {
+                phase,
+                ratio,
+                key,
+                prior,
+                next,
+                pooled,
+            } => {
+                if n > MAX_HEAD_WIDTH || phase >= ratio {
+                    return Err(Error::State("FP32 pool sum geometry".into()));
+                }
+                checked = Some((next, Some(pooled), 0));
+                info[1] = u64::from(phase != 0);
+                info[2] = u64::from(phase + 1 == ratio);
+                info[3] = u64::from((ratio as f32).recip().to_bits());
+                (
+                    "zg_f32_pool_sum",
+                    &[read(key), read(prior), write(next), write(pooled)],
+                )
+            }
+            Self::PoolSelect {
+                width,
+                heads,
+                capacity,
+                complete,
+                k,
+                scale,
+                query,
+                keys,
+                output,
+            } => {
+                // The source score uses a distinct FP64 fold for a ragged tail.
+                if !(1..=MAX_HEAD_WIDTH).contains(&width)
+                    || !width.is_multiple_of(32)
+                    || heads == 0
+                    || !(1..=MAX_TOP_K_WIDTH).contains(&capacity)
+                    || complete > capacity
+                    || !(1..complete).contains(&k)
+                    || k != n - 1
+                    || !scale.is_finite()
+                    || scale <= 0.
+                {
+                    return Err(Error::State("FP32 pool selection geometry".into()));
+                }
+                let query_bytes = ranked_bytes(4 * width, heads)?;
+                let key_bytes = ranked_bytes(4 * width, capacity)?;
+                grid = 1;
+                checked = Some((output, None, RANK_SHARED_BYTES));
+                info = [
+                    width as u64,
+                    heads as u64,
+                    ((k as u64) << 32) | complete as u64,
+                    u64::from(scale.to_bits()),
+                ];
+                (
+                    "zg_f32_pool_select",
+                    &[
+                        (query, query_bytes, 4, ReadOnly),
+                        (keys, key_bytes, 4, ReadOnly),
+                        write(output),
+                    ],
+                )
+            }
             Self::MaskedSoftmax {
                 capacity,
                 valid,
@@ -412,7 +529,7 @@ impl Operation<'_> {
                 }
                 grid = n / (2 * k);
                 let logits_bytes = ranked_bytes(4 * width, grid)?;
-                ranked = Some((output, TOP_K_SHARED_BYTES));
+                checked = Some((output, None, TOP_K_SHARED_BYTES));
                 info = [width as u64, k as u64, u64::from(vector), 0];
                 (
                     "zg_f32_softmax_top_k",
@@ -438,7 +555,7 @@ impl Operation<'_> {
                     return Err(Error::State("FP32 ranked sum geometry".into()));
                 }
                 let rows_bytes = ranked_bytes(bytes, ranks)?;
-                ranked = Some((output, 0));
+                checked = Some((output, None, 0));
                 info = [n as u64, width as u64, ranks as u64, 0];
                 (
                     "zg_f32_ranked_sum",
@@ -634,7 +751,7 @@ impl Operation<'_> {
                 .map(|&(h, b, a, _)| (h, b, a))
                 .chain([(status, 4, 4)]),
         )?;
-        if let Some((output, shared_bytes)) = ranked {
+        if let Some((output, second, shared_bytes)) = checked {
             let limits = client.properties();
             let hw = &limits.hardware;
             // check_launch covers grid x/y and exact views. Include the sticky
@@ -647,20 +764,28 @@ impl Operation<'_> {
                 || hw.max_shared_memory_size < shared_bytes
                 || hw.max_bindings < bindings.len() as u32 + 2
             {
-                return Err(Error::Unsupported("HIP ranked launch limits".into()));
+                return Err(Error::Unsupported("HIP FP32 launch limits".into()));
             }
             let page = limits.memory.max_page_size;
             if std::mem::size_of_val(&info) as u64 > page
                 || bindings.iter().any(|&(_, b, _, _)| b as u64 > page)
             {
-                return Err(Error::Limit("HIP ranked binding extent".into()));
+                return Err(Error::Limit("HIP FP32 binding extent".into()));
             }
             let flags = BufferRange::new(status)?;
             let result = BufferRange::new(output)?;
+            let second = second.map(BufferRange::new).transpose()?;
+            let overlaps_second =
+                |view: &BufferRange| second.as_ref().is_some_and(|s| s.overlaps(view));
+            if overlaps_second(&result) {
+                return Err(Error::State("overlapping HIP FP32 outputs".into()));
+            }
             for &(handle, _, _, io) in bindings {
                 let view = BufferRange::new(handle)?;
-                if flags.overlaps(&view) || (matches!(io, ReadOnly) && result.overlaps(&view)) {
-                    return Err(Error::State("overlapping HIP ranked writes".into()));
+                let aliases_read =
+                    matches!(io, ReadOnly) && (result.overlaps(&view) || overlaps_second(&view));
+                if flags.overlaps(&view) || aliases_read {
+                    return Err(Error::State("overlapping HIP FP32 writes".into()));
                 }
             }
         }

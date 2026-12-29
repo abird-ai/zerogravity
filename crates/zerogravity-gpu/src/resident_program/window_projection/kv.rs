@@ -6,7 +6,7 @@ use crate::{
     hip::{ordered_attention::WindowAttention, ordered_f32::Operation},
     program_kernels::{checked_copy_words, copy_strided_words},
     resident_leases::ResidentLease,
-    resident_program::{BufferRange, checked_sum},
+    resident_program::checked_sum,
 };
 use cubecl::server::Handle;
 use futures_lite::future::block_on;
@@ -32,15 +32,7 @@ pub(super) fn open<'a>(
     shape: KvBankGeometry,
     cancelled: &AtomicBool,
 ) -> Result<Box<dyn KvBank + 'a>> {
-    active(cancelled)?;
-    if base.source() != owner.source.source_identity()
-        || base.source() != owner.service.source_identity()
-        || base.root() != 0
-        || base.session_epoch() != 0
-        || base.frontier() != 0
-    {
-        return Err(Error::State("HIP KV requires a fresh bound session".into()));
-    }
+    owner.require_fresh(base, cancelled)?;
     if !(1..=MAX_WIDTH).contains(&shape.capacity)
         || shape.width != 256
         || shape.heads == 0
@@ -119,37 +111,13 @@ impl Bank<'_> {
         Ok(base.frontier() as usize)
     }
 
-    fn staging(&self, transfer: usize) -> Result<Arc<WindowWorkspace>> {
-        let bytes = transfer
-            .checked_mul(4)
-            .and_then(|n| n.checked_add(16384))
-            .ok_or_else(|| Error::Limit("HIP KV transfer extent".into()))?;
-        Ok(Arc::new(
-            self.owner.source.reserve_transfer_workspace(bytes)?,
-        ))
-    }
-
     fn handles<const N: usize>(
         &self,
         accesses: &[(ResidentLease, DeviceAccess); N],
     ) -> Result<[Handle; N]> {
-        let leases = accesses.iter().map(|(lease, _)| lease);
-        if !self.owner.service.pairwise_disjoint_iter(leases)? {
-            return Err(Error::State("overlapping HIP KV leases".into()));
-        }
-        let handles = accesses.each_ref().map(|(lease, _)| lease.handle());
-        for (handle, (lease, _)) in handles.iter().zip(accesses) {
-            BufferRange::new(handle)?.require_exact_len(lease.bytes())?;
-        }
-        Ok(handles)
+        self.owner.check_bank_accesses(accesses)?;
+        Ok(accesses.each_ref().map(|(lease, _)| lease.handle()))
     }
-}
-
-fn append_status(read: &[Bytes]) -> Result<()> {
-    if read.len() != 1 || read[0][..] != [0; 4] {
-        return Err(Error::State("HIP KV append status".into()));
-    }
-    Ok(())
 }
 
 // Internal holes preserve absolute reduction lanes without a PV operation.
@@ -204,7 +172,7 @@ impl KvBank for Bank<'_> {
         let owner = self.owner;
         let root = self.base.root();
         let bytes = 4 * (2 * width + 1);
-        let host = self.staging(bytes + 4)?;
+        let host = owner.staging(bytes + 4)?;
         let request = AllocationRequest {
             kind: AllocationClass::Scratch,
             bytes: bytes as u64,
@@ -252,11 +220,11 @@ impl KvBank for Bank<'_> {
                 return Err(Error::State("interrupted KV append".into()));
             }
             if cancelled.load(Ordering::Acquire) {
-                append_status(&flight.retire_cancelled_with_readback(&back).await?)?;
+                physical::append_status(&flight.retire_cancelled_with_readback(&back).await?)?;
                 return Err(Error::State("cancelled after window dispatch".into()));
             }
             flight
-                .complete_with_readback(&self.planes, &back, append_status)
+                .complete_with_readback(&self.planes, &back, physical::append_status)
                 .await
                 .map(drop)
         }))?;
@@ -292,7 +260,7 @@ impl KvBank for Bank<'_> {
         let root = self.base.root();
         let bytes = checked_sum([8 * len, 4 * pitch, 8 * n, 4])?;
         let _map = owner.source.reserve_workspace(4 * pitch)?;
-        let host = self.staging(8 * len + 4 * pitch + 8)?;
+        let host = owner.staging(8 * len + 4 * pitch + 8)?;
         let request = AllocationRequest {
             kind: AllocationClass::Scratch,
             bytes: bytes as u64,
@@ -379,7 +347,7 @@ impl KvBank for Bank<'_> {
         let bytes = 4 * len;
         let total = checked_sum([bytes, bytes])?;
         let owner = self.owner;
-        let host = self.staging(total)?;
+        let host = owner.staging(total)?;
         let request = AllocationRequest {
             kind: AllocationClass::KvCache,
             bytes: total as u64,

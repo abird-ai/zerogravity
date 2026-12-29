@@ -1753,6 +1753,12 @@ pub trait WindowProjector: Send + Sync {
         op: zerogravity_core::accelerator::WindowTransform<'_>,
         cancelled: &AtomicBool,
     ) -> Result<()>;
+    fn pool_bank(
+        &self,
+        base: zerogravity_core::session_root::RootBinding,
+        shape: zerogravity_core::accelerator::PoolGeometry,
+        cancelled: &AtomicBool,
+    ) -> Result<Box<dyn zerogravity_core::accelerator::PoolBank + '_>>;
     fn kv_bank(
         &self,
         base: zerogravity_core::session_root::RootBinding,

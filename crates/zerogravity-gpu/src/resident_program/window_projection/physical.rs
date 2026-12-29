@@ -8,6 +8,51 @@ use crate::resident_leases::{
 use zerogravity_artifacts::source_weights::WindowWorkspace;
 
 impl HipWindowProjector {
+    pub(super) fn require_fresh(
+        &self,
+        base: zerogravity_core::session_root::RootBinding,
+        cancelled: &AtomicBool,
+    ) -> Result<()> {
+        active(cancelled)?;
+        if base.source() != self.source.source_identity()
+            || base.source() != self.service.source_identity()
+            || base.root() != 0
+            || base.session_epoch() != 0
+            || base.frontier() != 0
+        {
+            return Err(Error::State(
+                "HIP bank requires a fresh bound session".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn staging(&self, transfer: usize) -> Result<Arc<WindowWorkspace>> {
+        let bytes = transfer
+            .checked_mul(4)
+            .and_then(|n| n.checked_add(16384))
+            .ok_or_else(|| Error::Limit("HIP window transfer extent".into()))?;
+        Ok(Arc::new(self.source.reserve_transfer_workspace(bytes)?))
+    }
+
+    pub(super) fn check_bank_accesses(
+        &self,
+        accesses: &[(ResidentLease, DeviceAccess)],
+    ) -> Result<()> {
+        let leases = accesses.iter().map(|(lease, _)| lease);
+        if !self.service.pairwise_disjoint_iter(leases.clone())? {
+            return Err(Error::State("overlapping HIP bank leases".into()));
+        }
+        for lease in leases {
+            let handle = lease.handle();
+            crate::resident_program::BufferRange::new(&handle)?.require_exact_len(lease.bytes())?;
+            if !handle.offset_start.unwrap_or(0).is_multiple_of(4) {
+                return Err(Error::State("unaligned HIP bank binding".into()));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn with_slot<T>(
         &self,
         allocations: &[AllocationRequest],
@@ -84,6 +129,13 @@ impl HipWindowProjector {
         flight.retain_completion_owner(host.clone())?;
         Ok(flight)
     }
+}
+
+pub(super) fn append_status(read: &[Bytes]) -> Result<()> {
+    if read.len() != 1 || read[0][..] != [0; 4] {
+        return Err(Error::State("HIP bank append status".into()));
+    }
+    Ok(())
 }
 
 pub(super) fn validate_readout(bytes: &[Bytes], count: usize, len: usize) -> Result<()> {

@@ -4,8 +4,9 @@ mod attention;
 mod gdn;
 
 use super::{
-    Binding, Error, IndexAttempt, Indexer, LayerType, LookupHistory, ResidualStack, Result,
-    TextConfig, TextSource, WindowProjector, check_cancelled,
+    Binding, Error, IndexAttempt, LayerType, LookupHistory, ResidualStack, Result, TextConfig,
+    TextSource, WindowProjector, check_cancelled,
+    indexer::LayerIndex,
     residual::PromptTiles,
     rows::{Projection, Rows},
     state::{self, Scope, StateReservation, extent},
@@ -32,7 +33,7 @@ pub struct TextSession<'m> {
 
 enum Layer<'m> {
     Linear(Gdn<'m>),
-    Full(Attention<'m>, Box<Indexer>),
+    Full(Attention<'m>, Box<LayerIndex<'m>>),
 }
 
 enum Pending<'a, 'm> {
@@ -172,7 +173,7 @@ impl<'m> Binding<'m> {
         let workspace = source.reserve_operator_buffers(
             extent(4 * u128::from(c.vocab_size))?,
             count * (size_of::<Layer>() + size_of::<Pending>())
-                + state.attention_layers * size_of::<Indexer>()
+                + state.attention_layers * size_of::<LayerIndex>()
                 + 4 * c.hidden_size as usize,
         )?;
         let residuals =
@@ -199,7 +200,12 @@ impl<'m> Binding<'m> {
                         projector,
                         authority.binding(),
                     )?,
-                    Box::new(self.bind_indexer(i, Arc::clone(&state), cancelled)?),
+                    Box::new(self.bind_layer_index(
+                        i,
+                        Arc::clone(&state),
+                        authority.binding(),
+                        cancelled,
+                    )?),
                 ),
             });
         }
@@ -252,7 +258,8 @@ impl<'m> TextSession<'m> {
                     super::same_words(left.committed(a)?, right.committed(b)?)
                 }
                 (Layer::Full(a, i), Layer::Full(b, j)) => {
-                    a.same_prefix(b, self.binding(), other.binding())? && i.same_state(j)
+                    a.same_prefix(b, self.binding(), other.binding())?
+                        && i.same_state(j, self.binding(), other.binding())?
                 }
                 _ => false,
             };
@@ -315,11 +322,9 @@ impl<'m> TextSession<'m> {
             layers.push(match layer {
                 Layer::Linear(gdn) => Pending::Linear(gdn.begin(root.base())),
                 Layer::Full(attention, index) => {
-                    if index.position() as u64 != base {
-                        return Err(Error::State("Qwen4 indexer frontier".into()));
-                    }
+                    let index = index.begin(&self.authority, cancelled)?;
                     attention.begin(&self.authority)?;
-                    Pending::Full(attention, index.begin(cancelled))
+                    Pending::Full(attention, index)
                 }
             });
         }

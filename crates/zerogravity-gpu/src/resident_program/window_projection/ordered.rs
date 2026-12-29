@@ -68,6 +68,13 @@ impl HipWindowProjector {
         }
         active(cancelled)?;
         match op {
+            Rotary {
+                width,
+                rotate,
+                theta_scale,
+                position,
+                values,
+            } => self.rotate(width, rotate, theta_scale, position, values, cancelled)?,
             SoftmaxTopK {
                 width,
                 k,

@@ -6,9 +6,11 @@ use super::{
     rows::{Input, Projection, Rows},
     state::{Scope, StateReservation, extent, slots},
 };
+use crate::session_root::{RootBinding, SessionAuthority};
 use std::ops::Range;
 use std::sync::{Arc, atomic::AtomicBool};
 use zerogravity_artifacts::source_weights::WindowWorkspace;
+use zerogravity_core::accelerator::{PoolBank, PoolGeometry, PoolRow};
 use zerogravity_cpu::ops::{GgmlBatch, source_dot_f32, top_k_mask};
 
 /// Compressed keys are append-only. The unfinished group has two sums:
@@ -24,8 +26,15 @@ pub struct Indexer {
     state: Arc<StateReservation>,
 }
 
+// Only session layers can borrow a projector and advance a device bank.
+pub(super) struct LayerIndex<'m> {
+    index: Indexer,
+    bank: Option<Box<dyn PoolBank + 'm>>,
+}
+
 pub struct IndexAttempt<'a> {
     index: &'a mut Indexer,
+    bank: Option<&'a mut dyn PoolBank>,
     cancelled: &'a AtomicBool,
     next: usize,
     failed: bool,
@@ -82,15 +91,46 @@ struct Groups {
 }
 
 #[cfg(feature = "diagnostic-cpu-checkpoint")]
-impl Indexer {
-    pub(super) fn same_state(&self, other: &Self) -> bool {
-        let shape = &self.groups.shape;
-        let end = self.position / shape.ratio * shape.width;
-        self.position == other.position
-            && super::same_words(&self.partial, &other.partial)
-            && self.groups.keys.len() >= end
-            && other.groups.keys.len() >= end
-            && super::same_words(&self.groups.keys[..end], &other.groups.keys[..end])
+impl LayerIndex<'_> {
+    pub(super) fn same_state(
+        &self,
+        other: &LayerIndex<'_>,
+        base: RootBinding,
+        other_base: RootBinding,
+    ) -> Result<bool> {
+        self.with_committed(base, |keys, partial| {
+            other.with_committed(other_base, |other_keys, other_partial| {
+                Ok(
+                    super::same_words(keys, other_keys)
+                        && super::same_words(partial, other_partial),
+                )
+            })
+        })
+    }
+
+    // Borrow CPU words or admit one layer's published prefix and unfinished sum.
+    // A dropped attempt may have left the physical cursor beyond this root.
+    fn with_committed(
+        &self,
+        base: RootBinding,
+        compare: impl FnOnce(&[f32], &[f32]) -> Result<bool>,
+    ) -> Result<bool> {
+        let index = &self.index;
+        if index.position as u64 != base.frontier() {
+            return Ok(false);
+        }
+        let g = &index.groups.shape;
+        let end = extent((index.position / g.ratio) as u128 * g.width as u128)?;
+        let Some(bank) = &self.bank else {
+            let (keys, partial) = index.committed_pool()?;
+            return compare(keys, partial);
+        };
+        let words = end as u128 + g.width as u128;
+        let _lease = index.source().reserve_workspace(extent(4 * words)?)?;
+        let mut buffer = super::state::zeros(extent(words)?)?;
+        let (keys, partial) = buffer.split_at_mut(end);
+        bank.readback(base, keys, partial)?;
+        compare(keys, partial)
     }
 }
 
@@ -116,8 +156,35 @@ impl TextSource {
     }
 }
 
-impl Binding<'_> {
-    pub(super) fn bind_indexer(
+impl<'m> Binding<'m> {
+    pub(super) fn bind_layer_index(
+        &self,
+        layer: usize,
+        state: Arc<StateReservation>,
+        base: RootBinding,
+        cancelled: &AtomicBool,
+    ) -> Result<LayerIndex<'m>> {
+        let index = self.bind_indexer(layer, state, cancelled)?;
+        let bank = if let Some(projector) = self.projector() {
+            let g = &index.groups.shape;
+            let shape = PoolGeometry {
+                capacity: index.state.capacity,
+                width: g.width,
+                heads: g.heads,
+                ratio: g.ratio,
+                rotate: g.rotate,
+                theta_scale: g.theta_scale,
+                eps: g.eps,
+                scale: (g.width as f32).sqrt().recip(),
+            };
+            Some(projector.pool_bank(base, shape, cancelled)?)
+        } else {
+            None
+        };
+        Ok(LayerIndex { index, bank })
+    }
+
+    fn bind_indexer(
         &self,
         layer: usize,
         state: Arc<StateReservation>,
@@ -151,21 +218,34 @@ impl Binding<'_> {
             }
             (qk, None)
         };
-        // Scores and ranking remain scratch, not compressed history.
         // Two gammas, K and the activation. Q retains the full projection
         // allocation even after splitting off K on original sources.
         let count = state.capacity / shape.ratio;
+        let projected = self.projector().is_some();
+        // Device ranking returns only selected IDs, never a score plane.
+        let (scores, order) = if projected {
+            (0, if count > shape.limit { shape.limit } else { 0 })
+        } else {
+            (count, count)
+        };
         let words = 3 * c.indexer_head_dim + qk.rows() as u64 + c.hidden_size;
         let workspace = rows.source.reserve_workspace(extent(
-            u128::from(words) * 4 + count as u128 * (4 + size_of::<usize>() as u128),
+            4 * (u128::from(words) + scores as u128) + order as u128 * size_of::<usize>() as u128,
         )?)?;
-        let partial = vec![0.; shape.width];
-        let groups = Groups::new(
-            shape,
-            state.capacity,
-            rows.parameter(&role("q_norm"))?,
-            rows.parameter(&role("k_norm"))?,
-        )?;
+        let query_gamma = rows.parameter(&role("q_norm"))?;
+        let key_gamma = rows.parameter(&role("k_norm"))?;
+        let (groups, partial) = if projected {
+            (
+                Groups::with_order(shape, order, query_gamma, key_gamma),
+                Vec::new(),
+            )
+        } else {
+            let partial = vec![0.; shape.width];
+            (
+                Groups::new(shape, state.capacity, query_gamma, key_gamma)?,
+                partial,
+            )
+        };
         check_cancelled(cancelled)?;
         Ok(Indexer {
             layer,
@@ -180,7 +260,41 @@ impl Binding<'_> {
     }
 }
 
+impl LayerIndex<'_> {
+    pub(super) fn begin<'a>(
+        &'a mut self,
+        authority: &SessionAuthority,
+        cancelled: &'a AtomicBool,
+    ) -> Result<IndexAttempt<'a>> {
+        if self.index.position() as u64 != authority.binding().frontier() {
+            return Err(Error::State("Qwen4 indexer frontier".into()));
+        }
+        let mut attempt = self.index.begin(cancelled);
+        if let Some(bank) = &mut self.bank {
+            bank.begin(authority)?;
+            if bank.frontier() != attempt.next {
+                return Err(Error::State("Qwen4 pool frontier".into()));
+            }
+            attempt.bank = Some(&mut **bank);
+        }
+        Ok(attempt)
+    }
+}
+
 impl Indexer {
+    /// Committed host state only. Draft keys past the frontier are private.
+    #[cfg(feature = "diagnostic-cpu-checkpoint")]
+    pub fn committed_pool(&self) -> Result<(&[f32], &[f32])> {
+        let shape = &self.groups.shape;
+        let words = extent((self.position / shape.ratio) as u128 * shape.width as u128)?;
+        let keys = self
+            .groups
+            .keys
+            .get(..words)
+            .filter(|_| self.partial.len() == shape.width)
+            .ok_or_else(|| Error::State("missing committed Qwen4 pool".into()))?;
+        Ok((keys, &self.partial))
+    }
     pub fn layer(&self) -> usize {
         self.layer
     }
@@ -197,6 +311,7 @@ impl Indexer {
         self.groups.sum.copy_from_slice(&self.partial);
         IndexAttempt {
             index: self,
+            bank: None,
             cancelled,
             next,
             failed: false,
@@ -296,7 +411,13 @@ impl IndexAttempt<'_> {
         } else {
             Some(&mut projected.queries[(row - projected.first_query) * q..][..q])
         };
-        let selection = index.groups.append(self.next, key, query)?;
+        let selection = if let Some(bank) = self.bank.as_deref_mut() {
+            index
+                .groups
+                .append_projected(bank, self.next, key, query.as_deref(), self.cancelled)?
+        } else {
+            index.groups.append(self.next, key, query)?
+        };
         check_cancelled(self.cancelled)?;
         self.next += 1;
         self.failed = false;
@@ -312,7 +433,13 @@ impl IndexAttempt<'_> {
 
     pub(super) fn validate(&self) -> Result<usize> {
         check_cancelled(self.cancelled)?;
-        if self.failed || self.next == self.index.position {
+        if self.failed
+            || self.next == self.index.position
+            || self
+                .bank
+                .as_ref()
+                .is_some_and(|b| b.frontier() != self.next)
+        {
             return Err(Error::State("invalid indexer proposal".into()));
         }
         Ok(self.next)
@@ -320,7 +447,10 @@ impl IndexAttempt<'_> {
 
     pub(super) fn publish(self) {
         self.index.position = self.next;
-        std::mem::swap(&mut self.index.partial, &mut self.index.groups.sum);
+        // The logical root alone publishes a device draft.
+        if self.bank.is_none() {
+            std::mem::swap(&mut self.index.partial, &mut self.index.groups.sum);
+        }
     }
 }
 
@@ -342,6 +472,23 @@ impl Geometry {
 }
 
 impl Groups {
+    fn with_order(
+        shape: Geometry,
+        order: usize,
+        query_gamma: Vec<f32>,
+        key_gamma: Vec<f32>,
+    ) -> Self {
+        Self {
+            shape,
+            query_gamma,
+            key_gamma,
+            sum: Vec::new(),
+            keys: Vec::new(),
+            scores: Vec::new(),
+            order: vec![0; order],
+        }
+    }
+
     fn new(
         shape: Geometry,
         capacity: usize,
@@ -353,14 +500,63 @@ impl Groups {
             sum: vec![0.; shape.width],
             keys: slots(count * shape.width)?,
             scores: vec![0.; count],
-            order: vec![0; count],
-            shape,
-            query_gamma,
-            key_gamma,
+            ..Self::with_order(shape, count, query_gamma, key_gamma)
         })
     }
+
     fn sparse(&self, visible: usize) -> bool {
         visible / self.shape.ratio > self.shape.limit
+    }
+
+    fn selection(&self, visible: usize, tied: bool) -> IndexSelection<'_> {
+        let g = &self.shape;
+        let (count, first) = if self.sparse(visible) {
+            (g.limit, visible / g.ratio * g.ratio)
+        } else {
+            (0, 0)
+        };
+        IndexSelection {
+            groups: &self.order[..count],
+            ratio: g.ratio,
+            tail: first..visible,
+            tied,
+        }
+    }
+
+    fn append_projected(
+        &mut self,
+        bank: &mut dyn PoolBank,
+        position: usize,
+        key: &[f32],
+        query: Option<&[f32]>,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<IndexSelection<'_>>> {
+        let visible = position + 1;
+        let complete = visible / self.shape.ratio;
+        let (raw, count) = match query {
+            Some(raw) if self.sparse(visible) => (raw, self.shape.limit),
+            _ => (&[][..], 0),
+        };
+        let selected = &mut self.order[..count];
+        // An unwritten ID must not silently reuse the preceding row's mask.
+        selected.fill(usize::MAX);
+        let tied = bank.append(
+            PoolRow {
+                key,
+                key_gamma: &self.key_gamma,
+                query: raw,
+                query_gamma: &self.query_gamma,
+                selected,
+            },
+            cancelled,
+        )?;
+        if (count == 0 && tied)
+            || selected.last().is_some_and(|&id| id >= complete)
+            || !selected.is_sorted_by(|a, b| a < b)
+        {
+            return Err(Error::State("invalid Qwen4 pool selection".into()));
+        }
+        Ok(query.map(|_| self.selection(visible, tied)))
     }
 
     fn append(
@@ -398,12 +594,7 @@ impl Groups {
             return Ok(None);
         };
         if !self.sparse(visible) {
-            return Ok(Some(IndexSelection {
-                groups: &[],
-                ratio: g.ratio,
-                tail: 0..visible,
-                tied: false,
-            }));
+            return Ok(Some(self.selection(visible, false)));
         }
         debug_assert_eq!(query.len(), g.width * g.heads);
         for head in query.chunks_exact_mut(g.width) {
@@ -427,12 +618,7 @@ impl Groups {
             }
         }
         let tied = top_k_mask(scores, g.limit, &mut self.order[..complete])?;
-        Ok(Some(IndexSelection {
-            groups: &self.order[..g.limit],
-            ratio: g.ratio,
-            tail: complete * g.ratio..visible,
-            tied,
-        }))
+        Ok(Some(self.selection(visible, tied)))
     }
 }
 
