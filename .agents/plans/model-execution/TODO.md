@@ -27,16 +27,17 @@ coverage. Keep exact source variants separate within each quantization.
 | Qwen3.5 0.8B | ROCm | run/scope/yes/gap | run/scope/4K/gap | run/scope/4K/gap | run/scope/yes/– | run/scope/8K/– |
 | Qwen3.5 2B | CPU | run/scope/–/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen3.5 2B | ROCm | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
-| Qwen3.8 27B | CPU | run/scope/–/– | part/–/–/– | part/–/–/– | run/scope/yes/– | run/scope/yes/– |
+| Qwen3.8 27B | CPU | run/scope/–/– | part/–/–/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen3.8 27B | ROCm | run/scope/yes/gap | part/–/–/– | part/–/–/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen4 35B-A3B | CPU | –/–/–/– | run/scope/–/gap | run/scope/–/gap | part/–/–/– | part/–/–/– |
 | Qwen4 35B-A3B | ROCm | –/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– |
 
-- 28/40 have real execution; 23/40 have some public delivery. The
-  remaining 12 need native execution, not just format support.
+- 29/40 have real execution; 24/40 have some public delivery. The
+  remaining 11 need native execution, not just format support.
 - [27B GGUF](#execution-foundations): CPU `run` and CPU/ROCm `serve` on
   Unsloth UD-IQ1_M and UD-IQ2_XXS. Short text agreed with llama.cpp;
-  independent whole-model logits and state remain open.
+  independent whole-model logits and state remain open. Linux CPU `serve`
+  also ran a complete cached UD-Q4_K_M snapshot at a 4 GiB host limit.
 - [Indexed CPU BF16](#execution-foundations): private raw SDK and HTTP
   on 0.8B and 2B; streamed 5 + 1 SDK on 27B. No chat, ordinary
   `run`/`serve` or upstream speed claim.
@@ -69,8 +70,8 @@ coverage. Keep exact source variants separate within each quantization.
 - [~] Extend [private indexed CPU delivery](../serving-and-speculation/TODO.md#serving-and-speculation)
   beyond short 27B SDK completion to populated decode, cancellation,
   independent state/logit checks, wider contexts and public eligibility.
-  Complete shared multi-request scheduling. Extend 27B GGUF to Q4/Q8
-  with bounded storage where needed and qualify longer grouped prompts.
+  Complete shared multi-request scheduling. Extend 27B CPU windows to Q8,
+  use bounded GGUF upload for ROCm Q4/Q8 and qualify longer grouped prompts.
 - [ ] Finish native Qwen4 MoE: original SafeTensors roles, split GGUFs,
   lookup and sparse attention semantics, shared expert projections and
   device execution. Qualify independent sessions and public delivery.
@@ -85,6 +86,20 @@ coverage. Keep exact source variants separate within each quantization.
 
 ## Execution foundations
 
+- [x] **27B UD-Q4_K_M, Linux CPU on X2.** [Sealed GGUF windows](../memory-and-streaming/TODO.md#memory-and-streaming)
+  feed the existing dense forward. Reuse GGUF gathers, sibling packs and
+  tiled dots with the logical prompt reduction. No full tensor borrow or
+  resident-provider fallback. [Ordinary cached serving](../serving-and-speculation/TODO.md#serving-and-speculation)
+  passed under a 4 GiB host limit.
+  - [Release replay](../../../crates/zerogravity/tests/qwen_real_model.rs):
+    live pressure refused without advancing, retry selected ` Paris` (11751).
+    Whole vs 4+1 prompt, decode, restore and replay agreed on all 248,320
+    logits and 112 domains. Foreign restore, pre-cancel and invalid ID
+    refused. Host ledger returned to baseline. Internal agreement only;
+    no upstream parity, extended context, Q8 or GPU claim.
+  - All 13 A1 isolated `scripts/check.sh` phases passed, including single
+    and split GGUF binding tests. CPU, SDK, native protocol and UI resumed
+    after the 165 s limit. GPU checks were feature boundaries only.
 - [x] **27B grouped GGUF ROCm, X2 gfx1151.** Same two originals as
   below. The recorded step repeats the compact 16-head Q/K bank across
   48 values. State, coefficients and output follow the value heads.

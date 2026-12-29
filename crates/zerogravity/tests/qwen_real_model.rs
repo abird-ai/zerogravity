@@ -74,19 +74,20 @@ fn scaled_gguf_plan_and_cpu_replay() {
 fn check_replay(
     model: &std::sync::Arc<zerogravity::qwen35::LoadedQwenModel>,
     mut whole: zerogravity::qwen35::QwenDenseCpu,
-    tokens: &[u32; 9],
+    tokens: &[u32],
     expected: Vec<f32>,
 ) {
     let mut split = model.new_session().unwrap();
+    let last = tokens.len() - 1;
     assert!(
         split
-            .prefill_prompt_chunk(&tokens[..8], 0, tokens.len())
+            .prefill_prompt_chunk(&tokens[..last], 0, tokens.len())
             .unwrap()
             .is_empty()
     );
     assert_eq!(
         split
-            .prefill_prompt_chunk(&tokens[8..], 8, tokens.len())
+            .prefill_prompt_chunk(&tokens[last..], last, tokens.len())
             .unwrap(),
         expected
     );
@@ -114,6 +115,88 @@ fn check_replay(
         split.snapshot().domain_values(),
         whole.snapshot().domain_values()
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "isolated release, ZG_GGUF_CACHE, ZG_GGUF_SNAPSHOT and ZG_QWEN_CONFIG"]
+fn windowed_gguf_prompt_and_decode_replay() -> zerogravity::Result<()> {
+    use zerogravity::qwen35::LoadedQwenModel;
+    use zerogravity::resource_arbiter::{
+        AllocationClass, AllocationRequest, PhysicalDeviceKey, ResourceArbiter, ResourceOwner,
+        TransferAdmission,
+    };
+    use zerogravity_artifacts::{
+        SourceWeights,
+        cache::{CacheOptions, CacheStore},
+        source_weights::WindowOpenLimits,
+    };
+    let root = std::env::var_os("ZG_GGUF_CACHE").unwrap();
+    let cache = CacheStore::open_existing(CacheOptions::new(Some(root.into()), 64 << 30))?;
+    let lease = cache.open_snapshot_descriptors(&std::env::var("ZG_GGUF_SNAPSHOT").unwrap())?;
+    let config = std::fs::read(std::env::var_os("ZG_QWEN_CONFIG").unwrap())?;
+    let admission = TransferAdmission {
+        arbiter: ResourceArbiter::process_shared(),
+        resource: PhysicalDeviceKey::new("host", "system-ram")?,
+        owner: ResourceOwner::new("gguf", "window-replay")?,
+    };
+    let host = &admission.arbiter;
+    let key = &admission.resource;
+    let budget = 4_u64 << 30;
+    host.register(key.clone(), budget)?;
+    let reserved = || host.snapshot(key).unwrap().reserved;
+    let baseline = reserved();
+    let reserve = |bytes| {
+        host.admit(
+            key,
+            admission.owner.clone(),
+            &[AllocationRequest {
+                kind: AllocationClass::Scratch,
+                bytes,
+            }],
+        )
+    };
+    let scratch = reserve(2 << 30)?;
+    let limits = WindowOpenLimits {
+        max_source_bytes: 32 << 30,
+        ..Default::default()
+    };
+    let plan = lease.prepare_gguf_windows(limits, &admission)?;
+    let weights = SourceWeights::from_windowed_gguf(plan, &false.into())?;
+    let windows = weights.gguf_windows().unwrap().clone();
+    drop(lease);
+    assert!(weights.tensor_bytes("token_embd.weight").is_err());
+    let model = LoadedQwenModel::from_source(weights, &config)?;
+    model.require_unscaled_gguf()?;
+    let mut whole = model.new_session()?;
+    let root = whole.root_id();
+    let pressure = reserve(budget - reserved())?;
+    assert!(matches!(
+        whole.forward(760),
+        Err(zerogravity::Error::Resource(_))
+    ));
+    assert_eq!(whole.root_id(), root);
+    drop(pressure);
+    // The capital of France is
+    let tokens = [760, 6511, 314, 9338, 369];
+    let expected = whole.prefill_transaction(&tokens)?;
+    let winner = expected
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .unwrap()
+        .0;
+    eprintln!(
+        "windowed source={} reserved={} logits={} domains={} winner={winner}",
+        windows.source_bytes(),
+        reserved(),
+        expected.len(),
+        whole.snapshot().domain_values().len()
+    );
+    check_replay(&model, whole, &tokens, expected);
+    drop((model, windows, scratch));
+    assert_eq!(reserved(), baseline);
+    Ok(())
 }
 
 #[test]

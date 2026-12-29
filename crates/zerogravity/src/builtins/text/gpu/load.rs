@@ -146,7 +146,7 @@ pub(crate) fn load_gpu_router_declared(
             weights: source,
             tokenizer,
             max_token_bytes,
-        } = local::load(alias, selected, &host, target, context)?;
+        } = local::load(alias, selected, &host, target, context, None)?;
         let hidden_width =
             usize::try_from(source.model().geometry().hidden_size).map_err(|_| {
                 ServiceError::new(400, "source_hidden", "invalid Qwen source hidden width")

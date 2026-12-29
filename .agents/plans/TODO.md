@@ -14,9 +14,11 @@ across the [40 combinations](model-execution/TODO.md#qwen-execution-matrix).
 served both Qwen3.5 sizes in Q8, Q4, Q2 and Q1. One-bit answers were poor.
 On gfx1151, 0.8B Q1_0 reached 8K and Q8_0 generated 513 tokens separately.
 27B GGUF UD-IQ1_M and UD-IQ2_XXS passed short CPU `run` and CPU/ROCm
-`serve` checks. Indexed BF16 CPU delivery remains private, including
-a short streamed 27B SDK completion. Continue native MoE, 27B GGUF
-Q4/Q8, wider contexts and remaining serving gaps.
+`serve` checks. Linux CPU `serve` also ran cached 27B UD-Q4_K_M via
+[verified windows](memory-and-streaming/TODO.md#memory-and-streaming) at
+4 GiB host. Indexed BF16 CPU delivery remains private, including a short
+streamed 27B SDK completion. Continue native MoE, 27B Q8 on CPU and
+Q4/Q8 on ROCm, wider contexts and remaining serving gaps.
 Batch correctness and lifecycle checks. No per-route performance campaigns
 during this implementation pass.
 

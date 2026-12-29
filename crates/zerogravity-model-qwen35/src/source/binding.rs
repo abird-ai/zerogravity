@@ -432,7 +432,14 @@ impl crate::LoadedQwenModel {
                 Error::Unsupported("matrix role absent from original source layer".into())
             });
         }
-        SourceTensor::from_source(self, &self.gguf_matrix_name(role), MatrixAxes::InputOutput)
+        let name = self.gguf_matrix_name(role);
+        #[cfg(all(feature = "cache", target_os = "linux"))]
+        if let Some(source) = self.weights.gguf_windows() {
+            return source
+                .matrix(&name, MatrixAxes::InputOutput)?
+                .source_tensor();
+        }
+        SourceTensor::from_source(self, &name, MatrixAxes::InputOutput)
     }
     pub(crate) fn scaled_projection_descriptor(
         &self,

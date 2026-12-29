@@ -66,7 +66,13 @@ impl HostSource<'_> {
     }
     fn validate_tensor(&self, tensor: &SourceTensor) -> Result<()> {
         match self {
-            Self::Loaded(source) => tensor.validate_source(*source),
+            Self::Loaded(source) => {
+                #[cfg(all(feature = "cache", target_os = "linux"))]
+                if let Some(windows) = source.weights.gguf_windows() {
+                    return windows.bind_declared_matrix(tensor).map(|_| ());
+                }
+                tensor.validate_source(*source)
+            }
             #[cfg(all(feature = "source-binding", target_os = "linux"))]
             Self::Windows(source) => source.validate_matrix(tensor),
         }
@@ -199,8 +205,7 @@ pub(super) struct HostMath<'engine, 'state, 'trace> {
     #[cfg(all(feature = "source-binding", target_os = "linux"))]
     pub(crate) initial_core_tape:
         Option<Arc<std::sync::Mutex<crate::source::binding::InitialCoreTape>>>,
-    #[cfg(all(feature = "source-binding", target_os = "linux"))]
-    cancelled: Option<&'engine std::sync::atomic::AtomicBool>,
+    pub(super) cancelled: Option<&'engine std::sync::atomic::AtomicBool>,
 }
 impl<'engine, 'state, 'trace> HostMath<'engine, 'state, 'trace> {
     pub fn new(
@@ -225,7 +230,6 @@ impl<'engine, 'state, 'trace> HostMath<'engine, 'state, 'trace> {
             trace,
             position,
             batch: GgmlBatch::Vector,
-            #[cfg(all(feature = "source-binding", target_os = "linux"))]
             cancelled: None,
             #[cfg(all(feature = "source-binding", target_os = "linux"))]
             initial_core_tape: None,
@@ -251,7 +255,6 @@ impl<'engine, 'state, 'trace> HostMath<'engine, 'state, 'trace> {
             trace: None,
             position: 0,
             batch: GgmlBatch::Vector,
-            #[cfg(all(feature = "source-binding", target_os = "linux"))]
             cancelled: None,
             #[cfg(all(feature = "source-binding", target_os = "linux"))]
             initial_core_tape: None,
@@ -712,14 +715,18 @@ impl MathematicalBackend for HostMath<'_, '_, '_> {
         }
         let token = u32::try_from(token)
             .map_err(|_| Error::Malformed("embedding ID exceeds source token domain".into()))?;
-        Ok(HostValue::new(self.engine()?.embedding_region(token)?))
+        Ok(HostValue::new(
+            self.engine()?.embedding_region(token, self.cancelled)?,
+        ))
     }
     fn project(&mut self, tensor: SourceTensor, input: &HostValue) -> Result<HostValue> {
         self.legacy_precision(&[input])?;
         self.tensor(&tensor)?;
-        Ok(HostValue::new(
-            self.engine()?.project(&tensor.name, input.as_slice()?)?,
-        ))
+        Ok(HostValue::new(self.engine()?.project(
+            &tensor.name,
+            input.as_slice()?,
+            self.cancelled,
+        )?))
     }
     fn project_gguf_scaled(
         &mut self,
@@ -1279,10 +1286,11 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Token {
             math.tensor(&tensor)?;
             *name = tensor.name;
         }
-        let outputs = GgmlBatch::Vector.matvec_siblings(
+        let outputs = GgmlBatch::Vector.matvec_siblings_cancellable(
             &model.weights,
             names.each_ref().map(String::as_str),
             input[0].as_slice()?,
+            math.cancelled,
         )?;
         Ok(outputs.map(|values| [HostValue::new(values)]))
     }
@@ -1437,7 +1445,12 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_
                         Weight::Scaled(projection) => {
                             source.project_scaled_suffix(*batch, projection, first)?
                         }
-                        Weight::Bare(name) => source.project_suffix(*batch, name, first)?,
+                        Weight::Bare(name) => source.project_suffix_cancellable(
+                            *batch,
+                            name,
+                            first,
+                            self.cancelled,
+                        )?,
                     });
                     *slab = Some((values, tile.len() - first, *rows));
                 }

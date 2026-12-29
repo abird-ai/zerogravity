@@ -7,6 +7,13 @@ all unfinished requirements and actual qualification limits.
 
 **Stage 3 — implementation first.** Follow the [Qwen matrix](../model-execution/TODO.md#qwen-execution-matrix).
 
+- [x] **Public cached 27B UD-Q4_K_M, Linux CPU on X2.** Ordinary
+  `serve --offline` selected the [complete role-bound snapshot](../memory-and-streaming/TODO.md#memory-and-streaming)
+  by digest. One worker and slot, no prefix cache, 512 positions, output
+  cap 8, 4 GiB host. `/v1/completions` rejected 9 with `invalid_max_tokens`
+  (400), then `The capital of France is` returned ` Paris.` (5 + 2,
+  `length`, 200). Shutdown joined handlers and workers, KFD empty, VRAM
+  unchanged. Not a local-file, `run`, chat or throughput qualification.
 - [x] **Public Qwen3.8 27B GGUF CPU and ROCm, X2.** [Unsloth UD-IQ1_M and
   UD-IQ2_XXS](../model-execution/TODO.md#execution-foundations), original
   read-only sidecars, explicit local files. Release, one worker and slot,

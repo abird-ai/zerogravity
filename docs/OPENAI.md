@@ -69,6 +69,27 @@ zerogravity serve --model local=./Qwen3.8-27B-UD-IQ2_XXS.gguf \
   --provider-mib 20480 --device-mib 24576
 ```
 
+### Cached 27B Q4 on Linux CPU
+
+For `UD-Q4_K_M`, use a complete cached snapshot with one weight file,
+matching original `config.json` and `tokenizer.json` under their respective
+roles. Set `SNAPSHOT` to that snapshot’s digest, not a file hash or a
+component digest. These settings served a five-token prompt and two
+output tokens:
+
+```sh
+zerogravity serve --offline --model local="$SNAPSHOT" --backend cpu \
+  --workers 1 --active-per-worker 1 --no-prefix-cache \
+  --max-context 512 --max-output 8 --host-mib 4096
+```
+
+When the cached GGUF exceeds the configured host limit, Linux CPU `serve`
+verifies it at startup and reads authenticated rows on demand. The 4 GiB
+limit is a tested budget, not a minimum. This does not apply to a bare
+file path, `run` or GPU serving.
+
+### Embedding and listener settings
+
 The same runtime can be embedded through the Rust SDK's
 `Runtime::server()` / `serving::ServerBuilder`. The CLI, SDK and local
 control UI share the original model and resource owners. Cold

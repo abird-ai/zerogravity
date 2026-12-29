@@ -93,7 +93,7 @@ fn private_gguf_completion() -> Check {
     // The same complete, role-bound snapshot stays ineligible for public serving.
     let source = crate::prepare::source::CachedGguf::pinned(&root, &digest)?;
     let source = crate::prepare::source::GgufSource::Cached(Box::new(source));
-    let refused = super::local::load(ALIAS, &source, &host, None, config.max_context)
+    let refused = super::local::load(ALIAS, &source, &host, None, config.max_context, None)
         .err()
         .expect("public scaled GGUF must refuse");
     assert!(matches!(refused.into_core(), crate::Error::Unsupported(_)));

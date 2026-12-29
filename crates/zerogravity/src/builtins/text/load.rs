@@ -6,8 +6,12 @@ pub(super) fn load_models(
     host: &ServingHost,
     max_context: usize,
 ) -> Result<BTreeMap<String, Arc<dyn LogitModel>>, ServiceError> {
+    let limit = host
+        .snapshot()
+        .ok_or_else(|| ServiceError::new(500, "host_state", "host budget unavailable"))?
+        .0;
     declared.prepare(|id, source, target, _| {
-        let loaded = super::super::local::load(id, source, host, target, max_context)?;
+        let loaded = super::super::local::load(id, source, host, target, max_context, Some(limit))?;
         prepare(loaded, host, id, max_context, false)
     })
 }

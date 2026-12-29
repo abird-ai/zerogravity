@@ -43,11 +43,15 @@ enum SourceStorage {
         any(target_os = "linux", target_os = "macos", windows)
     ))]
     Safetensors(Vec<Vec<u8>>),
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    GgufWindows(VerifiedTensorSource),
 }
 impl SourceStorage {
     fn total_bytes(&self) -> usize {
         match self {
             Self::Gguf { bytes, .. } => bytes.len(),
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Self::GgufWindows(source) => source.source_bytes() as usize,
             #[cfg(all(
                 feature = "cache",
                 any(target_os = "linux", target_os = "macos", windows)
@@ -251,6 +255,43 @@ impl SourceWeights {
     pub fn from_admitted_gguf(parsed: Artifact, admission: &TransferAdmission) -> Result<Self> {
         let memory = Self::admit_gguf(parsed.info.file_len, admission)?;
         Self::materialize_gguf(parsed, Some(memory))
+    }
+
+    /// Authenticate the entire unscaled GGUF before exposing metadata. The
+    /// source retains the admitted directory and extents, not the payload.
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    pub fn from_windowed_gguf(
+        plan: VerifiedWindowPlan,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<Self> {
+        usize::try_from(plan.source_bytes())
+            .map_err(|_| Error::Limit("GGUF source length".into()))?;
+        let source = plan.open_cancellable(cancelled)?;
+        let architecture = source
+            .gguf_architecture()
+            .ok_or_else(|| Error::Unsupported("expected GGUF windows".into()))?
+            .to_owned();
+        Ok(Self {
+            source_identity: source.source_identity(),
+            source: SourceStorage::GgufWindows(source),
+            #[cfg(feature = "state-checkpoint")]
+            gguf_digest: std::sync::OnceLock::new(),
+            tensors: HashMap::new(),
+            shards: HashMap::new(),
+            architecture,
+            verified_shard_index_sha256: None,
+            verified_bundle_sha256: None,
+            verified_single_sha256: None,
+            _memory: None,
+        })
+    }
+
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    pub fn gguf_windows(&self) -> Option<&VerifiedTensorSource> {
+        match &self.source {
+            SourceStorage::GgufWindows(source) => Some(source),
+            _ => None,
+        }
     }
 
     fn materialize_gguf(parsed: Artifact, memory: Option<GlobalResourceLease>) -> Result<Self> {
@@ -576,8 +617,7 @@ impl SourceWeights {
         }
     }
 
-    /// Total immutable owned source bytes, either one GGUF or the sum of
-    /// complete indexed Safetensors shards (including their file headers).
+    /// Complete source extent including headers, not resident memory.
     pub fn source_len(&self) -> usize {
         self.source.total_bytes()
     }
@@ -585,7 +625,14 @@ impl SourceWeights {
     /// Borrow exact *owned* tensor names, not index/path claims. Useful
     /// for detecting forbidden unexpected family-specific weights.
     pub fn tensor_names(&self) -> impl Iterator<Item = &str> {
-        self.tensors.keys().map(String::as_str)
+        let names = self.tensors.keys().map(String::as_str);
+        #[cfg(all(feature = "cache", target_os = "linux"))]
+        let names = names.chain(
+            self.gguf_windows()
+                .into_iter()
+                .flat_map(VerifiedTensorSource::tensor_names),
+        );
+        names
     }
 
     /// Original pinned index digest of this *owned* safetensors collection,
@@ -677,10 +724,18 @@ impl SourceWeights {
     }
 
     pub fn contains(&self, key: &str) -> bool {
+        #[cfg(all(feature = "cache", target_os = "linux"))]
+        if let Some(source) = self.gguf_windows() {
+            return source.tensor_info(key).is_ok();
+        }
         self.tensors.contains_key(key)
     }
 
     pub fn tensor(&self, key: &str) -> Result<&TensorInfo> {
+        #[cfg(all(feature = "cache", target_os = "linux"))]
+        if let Some(windows) = self.gguf_windows() {
+            return windows.tensor_info(key);
+        }
         self.tensors
             .get(key)
             .ok_or_else(|| Error::Malformed(format!("required source tensor '{key}' missing")))
@@ -710,6 +765,12 @@ impl SourceWeights {
                 "foreign tensor metadata for owned source".into(),
             ));
         }
+        #[cfg(all(feature = "cache", target_os = "linux"))]
+        if self.gguf_windows().is_some() {
+            return Err(Error::Unsupported(
+                "GGUF windows do not provide whole borrowed tensors".into(),
+            ));
+        }
         let shard = *self
             .shards
             .get(&t.name)
@@ -736,6 +797,16 @@ impl SourceWeights {
         VerifiedShardPlan::prepare(index_json, expected_index_sha256, shards, limits, admission)
     }
 
+    fn decode_parameter(&self, t: &TensorInfo, count: usize) -> Result<Vec<f32>> {
+        #[cfg(all(feature = "cache", target_os = "linux"))]
+        if let Some(source) = self.gguf_windows() {
+            let parameter = source.dense_parameter(&t.name, &t.shape)?;
+            let window = source.read_complete_parameter(&parameter, None)?;
+            return dequantize(t.kind, window.as_slice(), count);
+        }
+        dequantize(t.kind, self.bytes(t)?, count)
+    }
+
     pub fn vector(&self, name: &str) -> Result<Vec<f32>> {
         let t = self.tensor(name)?;
         if t.shape.len() != 1 {
@@ -746,7 +817,7 @@ impl SourceWeights {
         if count > 1_000_000 {
             return Err(Error::Limit("reference vector too large".into()));
         }
-        dequantize(t.kind, self.bytes(t)?, count)
+        self.decode_parameter(t, count)
     }
 
     pub fn embedding_region<'a>(
@@ -784,7 +855,7 @@ impl SourceWeights {
             ));
         }
         let count = (t.shape[0] * t.shape[1]) as usize;
-        dequantize(t.kind, self.bytes(t)?, count)
+        self.decode_parameter(t, count)
     }
 
     pub fn architecture(&self) -> &str {

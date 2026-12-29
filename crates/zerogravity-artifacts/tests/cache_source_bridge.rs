@@ -226,6 +226,33 @@ mod split {
             ..Default::default()
         }
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn single_gguf_keeps_the_manifest_role_and_authenticated_extents() {
+        let fixture = Fixture::new();
+        let store = fixture.open();
+        let bytes = gguf("gamma", [1.0, -2.0]);
+        let (id, _) = publish(&store, &bytes, FileRole::Weights);
+        let snapshot = store.open_snapshot_descriptors(&id).unwrap();
+        let h = host();
+        assert!(snapshot.prepare_split_gguf_windows(limits(), &h).is_err());
+        let plan = || snapshot.prepare_gguf_windows(limits(), &h).unwrap();
+        assert!(SourceWeights::from_windowed_gguf(plan(), &AtomicBool::new(true)).is_err());
+        let source = SourceWeights::from_windowed_gguf(plan(), &AtomicBool::new(false)).unwrap();
+        assert_eq!(source.vector("gamma").unwrap(), [1.0, -2.0]);
+        assert!(source.tensor_bytes("gamma").is_err());
+        drop(source);
+        assert_eq!(h.arbiter.snapshot(&h.resource).unwrap().reserved, 0);
+        let (id, _) = publish(&store, &bytes, FileRole::Auxiliary);
+        assert!(
+            store
+                .open_snapshot_descriptors(&id)
+                .unwrap()
+                .prepare_gguf_windows(limits(), &h)
+                .is_err()
+        );
+    }
+
     #[test]
     fn verified_rows_and_experts_retain_their_actual_shard() {
         let fixture = Fixture::new();

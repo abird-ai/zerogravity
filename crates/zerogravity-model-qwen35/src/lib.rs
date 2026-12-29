@@ -1076,7 +1076,22 @@ impl QwenDenseCpu {
         }
     }
 
-    fn project(&self, name: &str, input: &[f32]) -> Result<Vec<f32>> {
+    fn project(
+        &self,
+        name: &str,
+        input: &[f32],
+        _cancelled: Option<&AtomicBool>,
+    ) -> Result<Vec<f32>> {
+        #[cfg(all(feature = "cache", target_os = "linux"))]
+        if self.weights.gguf_windows().is_some() {
+            if self.kernel.is_some() {
+                return Err(Error::Unsupported(
+                    "windowed GGUF requires direct CPU execution".into(),
+                ));
+            }
+            return zerogravity_cpu::source::SourceBatch::new(&self.weights, &[input])
+                .project_suffix_cancellable(self.gemv_batch(), name, 0, _cancelled);
+        }
         self.gemv_batch()
             .matvec_with_source(&self.weights, name, input, self.kernel.as_deref())
     }
@@ -1149,7 +1164,23 @@ impl QwenDenseCpu {
         source_grouped_rms_normalize(input, weights, groups, eps)
     }
 
-    fn embedding_region(&self, token: u32) -> Result<Vec<f32>> {
+    fn embedding_region(&self, token: u32, _cancelled: Option<&AtomicBool>) -> Result<Vec<f32>> {
+        #[cfg(all(feature = "cache", target_os = "linux"))]
+        if let Some(source) = self.weights.gguf_windows() {
+            if self.kernel.is_some() {
+                return Err(Error::Unsupported(
+                    "windowed GGUF requires direct CPU execution".into(),
+                ));
+            }
+            let table = source.gguf_lookup("token_embd.weight")?;
+            let values = source.gather_lookup(
+                &table,
+                1,
+                std::iter::once(token as usize),
+                _cancelled.unwrap_or(&AtomicBool::new(false)),
+            )?;
+            return Ok(values.values().to_vec());
+        }
         let r = self.weights.embedding_region(token, "token_embd.weight")?;
         if let Some(kernel) = &self.kernel {
             match kernel.try_embedding(r)? {
@@ -1492,7 +1523,7 @@ impl QwenDenseCpu {
     fn run_token(&self, token: u32, draft: &mut QwenState) -> Result<Vec<f32>> {
         // Keep the dependent CPU projections on the pool for the whole
         // token. Provider callbacks and reference sessions stay on the caller.
-        let mut run = || self.forward_token(token, draft, true, None);
+        let mut run = || self.forward_token(token, draft, true, None, None);
         let logits = if self.native_ggml() {
             zerogravity_cpu::runtime::in_worker(run)
         } else {
@@ -1715,7 +1746,7 @@ impl QwenDenseCpu {
             if batch.is_vector()
                 && let &[token] = tile
             {
-                logits = session.forward_token(token, prepared, readout, trace)?;
+                logits = session.forward_token(token, prepared, readout, trace, cancelled)?;
             } else {
                 let rows = host_math::Prompt {
                     position: prepared.position,
@@ -1725,6 +1756,7 @@ impl QwenDenseCpu {
                 };
                 let mut math = host_math::HostMath::new(session, prepared, trace);
                 math.batch = batch;
+                math.cancelled = cancelled;
                 let run = || {
                     forward::forward_rows(
                         session.model.as_ref(),
@@ -1767,7 +1799,7 @@ impl QwenDenseCpu {
         let mut draft = self.state.clone();
         draft.attempt = Some(attempt);
         let mut records = Vec::with_capacity(self.layers.len() * 7);
-        let logits = self.forward_token(token, &mut draft, true, Some(&mut records))?;
+        let logits = self.forward_token(token, &mut draft, true, Some(&mut records), None)?;
         self.validate_state(&draft)?;
         if !logits.iter().all(|v| v.is_finite()) {
             return Err(Error::Malformed("nonfinite traced model logits".into()));
@@ -1803,6 +1835,7 @@ impl QwenDenseCpu {
         state: &mut QwenState,
         need_logits: bool,
         trace: Option<&mut Vec<LayerObservation>>,
+        cancelled: Option<&AtomicBool>,
     ) -> Result<Vec<f32>> {
         let position = state.position;
         let valid_tokens = position
@@ -1814,6 +1847,7 @@ impl QwenDenseCpu {
             valid_tokens,
         };
         let mut math = host_math::HostMath::new(self, state, trace);
+        math.cancelled = cancelled;
         match forward::forward_rows(
             self.model.as_ref(),
             &mut math,

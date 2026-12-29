@@ -5,7 +5,14 @@ Updated: 29 December 2026 (Singapore). **Stage 3a/3b — finish the
 before benchmarking.** Implement across CPU and ROCm first. Stages 1
 and 2 are accepted in scope.
 
-**[27B GGUF CPU and ROCm](../plans/model-execution/TODO.md#execution-foundations).**
+**[27B GGUF Q4 on CPU](../plans/model-execution/TODO.md#execution-foundations).**
+On X2, Unsloth UD-Q4_K_M (16,564,259,744 B) ran with a 4 GiB host
+limit. Authenticated row windows covered prefill, decode and full state
+replay. [Cached CPU serving](../plans/serving-and-speculation/TODO.md#serving-and-speculation)
+returned ` Paris.` (5 + 2). Requires one role-bound snapshot. No Q4
+local-path, `run`, GPU, long-context or independent parity claim.
+
+**[27B GGUF Q1/Q2 on CPU and ROCm](../plans/model-execution/TODO.md#execution-foundations).**
 X2 served Unsloth UD-IQ1_M and UD-IQ2_XXS at 512-position capacity.
 Short completions on both backends agreed with CPU `run` and same-file
 llama.cpp. With grouped recurrence and original-byte gathers, gfx1151
@@ -1407,10 +1414,32 @@ unchanged model/GPU qualification.
 Work on `pvl-a1` main only. Follow [Start here](#1-start-here) and the
 [live execution checklist](../plans/model-execution/TODO.md#execution-foundations).
 
-**Goal: finish Stage 3.** The [matrix](../plans/model-execution/TODO.md#qwen-execution-matrix)
-is the live checklist. Continue bounded 27B Q4/Q8 storage, native
-routed MoE and wider contexts. Reuse verified
-data-only bundles in X2’s managed cache: `qwen3.8-27b-gguf-unsloth-hf-bundle-4af51b35`
+**Stage 3 pickup — 29 Dec.** The [matrix](../plans/model-execution/TODO.md#qwen-execution-matrix)
+counts 29/40 executing, 24/40 with some public delivery. The latest
+27B Q4 CPU batch passed all 13 isolated A1 phases and X2 replay and
+HTTP checks. No active jobs to inherit. No push authorization.
+
+1. **Next: 27B Q8_0 on CPU.** Published `Qwen3.8-27B-Q8_0.gguf`
+   (29,047,086,048 B) is not yet acquired. Use the [Q4 source revision,
+   original sidecars and X2 cache](../plans/memory-and-streaming/TODO.md#memory-and-streaming)
+   with [managed components](../plans/model-acquisition/README.md#explicit-components).
+   Set file/snapshot limits for the real size. Resume through the same
+   managed pull after a bounded interruption. Do not raise the RAM cap.
+2. Reuse `windowed_gguf_prompt_and_decode_replay` in
+   [qwen_real_model](../../crates/zerogravity/tests/qwen_real_model.rs)
+   (`cpu,model-qwen35`, release, ignored). Set `ZG_GGUF_CACHE` to X2’s
+   `models-qwen38-gguf`, `ZG_GGUF_SNAPSHOT` to the weight manifest and
+   `ZG_QWEN_CONFIG` to the verified original config. Check actual logits,
+   state, refusal and release. Keep any 165 s timeout open. For [HTTP](../../docs/OPENAI.md#cached-27b-q4-on-linux-cpu)
+   bind the three existing blobs with CacheStore into one role-complete
+   snapshot, not three separate digests. No benchmark yet.
+3. **ROCm Q4/Q8:** reuse the verified row reader for bounded upload;
+   the resident GPU path still requires borrowed whole tensors. Preserve
+   physical admission, flight ownership and quarantine. Then continue
+   native routed MoE, BF16 delivery and wider contexts across the matrix.
+
+**Other live work.**
+Reuse verified data-only bundles in X2’s managed cache: `qwen3.8-27b-gguf-unsloth-hf-bundle-4af51b35`
 for 27B IQ1/IQ2, `one08-mj` and `one2b-mj` for Q1_0/IQ1_M, `low08-ud` and
 `low2b-ud` for the tested Q2 mixes. Don't infer general accuracy from
 backend agreement. Separate the public CPU arithmetic from ReferenceV1
@@ -1429,11 +1458,8 @@ Do not start new benchmarks or tune individual paths until all matrix
 implementation gaps are closed. Existing measurements remain evidence
 only at their tested scope.
 
-- All 13 A1 isolated gate phases passed on the `b8f6db0e` implementation,
-  resuming interrupted phases on unchanged code under the 165 s cap.
-  GPU feature boundaries are separate from the physical checks. The owner
-  requested the four commits through `b8f6db0e` be pushed; `origin/main`
-  matched that commit. No standing push authorization.
+- GPU feature checks do not establish physical execution. The prior
+  push through `b8f6db0e` did not authorize further pushes.
 - Reuse [private AXERA delivery](#scaled-gguf), including the 4 GiB host
   pressure, cancellation, retry and HTTP checks. The bounded upstream
   quality comparison (+4.71% perplexity vs Q8_0 on one excerpt) is not

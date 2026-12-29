@@ -1,4 +1,4 @@
-//! One role-bound split family from a single immutable snapshot manifest.
+//! One role-bound GGUF or split family from a single immutable snapshot manifest.
 use super::*;
 use crate::artifact::ArtifactInfo;
 use crate::cache::{FileRole, SnapshotDescriptorLease};
@@ -12,13 +12,26 @@ impl SnapshotDescriptorLease {
         limits: WindowOpenLimits,
         admission: &TransferAdmission,
     ) -> Result<VerifiedWindowPlan> {
+        if self.manifest().source_layout().weights < 2 {
+            return Err(Error::Unsupported(
+                "expected a split GGUF weight family".into(),
+            ));
+        }
+        self.prepare_gguf_windows(limits, admission)
+    }
+
+    /// One unsplit weight or a complete numbered family, never an auxiliary
+    /// file or a subset. All descriptors remain bound to the same manifest.
+    pub fn prepare_gguf_windows(
+        &self,
+        limits: WindowOpenLimits,
+        admission: &TransferAdmission,
+    ) -> Result<VerifiedWindowPlan> {
         let manifest = self.manifest();
         let layout = manifest.source_layout();
         let count = layout.weights;
-        if !(2..=64).contains(&count) || layout.gguf != count {
-            return Err(Error::Unsupported(
-                "expected one split GGUF weight family".into(),
-            ));
+        if !(1..=64).contains(&count) || layout.gguf != count {
+            return Err(Error::Unsupported("expected one GGUF weight family".into()));
         }
 
         // Manifest paths are sorted; five-digit ordinals sort numerically.
@@ -27,16 +40,18 @@ impl SnapshotDescriptorLease {
             .iter()
             .filter(|e| e.role() == FileRole::Weights)
             .collect();
-        let prefix = entries[0]
-            .path()
-            .strip_suffix(&format!("-00001-of-{count:05}.gguf"))
-            .filter(|s| !s.is_empty() && !s.ends_with('/'))
-            .ok_or_else(|| {
-                Error::Malformed("missing first GGUF part or mismatched count".into())
-            })?;
-        for (i, entry) in entries.iter().enumerate() {
-            if entry.path() != format!("{prefix}-{:05}-of-{count:05}.gguf", i + 1) {
-                return Err(Error::Malformed("incomplete or mixed GGUF family".into()));
+        if count > 1 {
+            let prefix = entries[0]
+                .path()
+                .strip_suffix(&format!("-00001-of-{count:05}.gguf"))
+                .filter(|s| !s.is_empty() && !s.ends_with('/'))
+                .ok_or_else(|| {
+                    Error::Malformed("missing first GGUF part or mismatched count".into())
+                })?;
+            for (i, entry) in entries.iter().enumerate() {
+                if entry.path() != format!("{prefix}-{:05}-of-{count:05}.gguf", i + 1) {
+                    return Err(Error::Malformed("incomplete or mixed GGUF family".into()));
+                }
             }
         }
 
@@ -56,7 +71,11 @@ impl SnapshotDescriptorLease {
         // byte counts and whole-file hashes. Never synthesize a HF index.
         let index_sha256 = self.manifest_sha256.clone();
         let mut bundle = Sha256::new();
-        bundle.update(b"zerogravity.gguf.split.v1\0");
+        if count > 1 {
+            bundle.update(b"zerogravity.gguf.split.v1\0");
+        } else {
+            bundle.update(b"zerogravity.gguf.single.v1\0");
+        }
         bundle.update(index_sha256.as_bytes());
         let mut shards = Vec::with_capacity(count);
         for entry in entries {
@@ -68,7 +87,7 @@ impl SnapshotDescriptorLease {
             });
         }
         Ok(VerifiedWindowPlan {
-            directory: Directory::SplitGguf(Family::default()),
+            directory: Directory::Gguf(Family::default()),
             index_sha256,
             bundle_sha256: format!("{:x}", bundle.finalize()),
             shards,
@@ -96,16 +115,23 @@ impl Family {
         count: usize,
         max_tensors: usize,
     ) -> Result<()> {
-        let part = info
-            .gguf_split
-            .ok_or_else(|| Error::Malformed("missing GGUF split header".into()))?;
-        if part.ordinal as usize != ordinal
-            || part.count as usize != count
-            || part.total_tensors > max_tensors
-        {
-            return Err(Error::Malformed(
-                "GGUF split header differs from family".into(),
-            ));
+        let total = match info.gguf_split {
+            None if count == 1 => info.tensors.len(),
+            Some(part)
+                if count > 1
+                    && part.ordinal as usize == ordinal
+                    && part.count as usize == count =>
+            {
+                part.total_tensors
+            }
+            _ => {
+                return Err(Error::Malformed(
+                    "GGUF split header differs from family".into(),
+                ));
+            }
+        };
+        if total > max_tensors {
+            return Err(Error::Limit("GGUF tensor count".into()));
         }
         if ordinal == 0 {
             let architecture = info
@@ -116,8 +142,8 @@ impl Family {
                     Error::Malformed("missing or invalid GGUF split architecture".into())
                 })?;
             self.architecture = Some(architecture.to_owned());
-            self.total = part.total_tensors;
-        } else if part.total_tensors != self.total
+            self.total = total;
+        } else if total != self.total
             || (info.architecture.is_some() && info.architecture != self.architecture)
         {
             return Err(Error::Malformed("inconsistent GGUF split directory".into()));
@@ -191,7 +217,7 @@ impl VerifiedWindowPlan {
         consumers: Consumers<'_>,
         cancelled: &AtomicBool,
     ) -> Result<VerifiedTensorSource> {
-        if !matches!(self.directory, Directory::SplitGguf(_)) {
+        if !matches!(self.directory, Directory::Gguf(_)) {
             return Err(Error::Unsupported("expected split GGUF".into()));
         }
         self.open_inner(Some(cancelled), consumers)

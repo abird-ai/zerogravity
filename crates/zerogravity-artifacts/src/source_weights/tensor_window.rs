@@ -62,7 +62,7 @@ struct WindowInput {
 
 enum Directory {
     Safetensors(SafetensorsIndex),
-    SplitGguf(gguf::Family),
+    Gguf(gguf::Family),
 }
 
 #[must_use]
@@ -411,7 +411,7 @@ impl VerifiedWindowPlan {
                     drop(prefix);
                     parse_safetensors(&mut reader, bytes)?
                 }
-                Directory::SplitGguf(family) => {
+                Directory::Gguf(family) => {
                     let info = crate::artifact::parse_gguf_bounded(
                         &mut reader,
                         bytes,
@@ -457,7 +457,7 @@ impl VerifiedWindowPlan {
                 }
                 (None, gguf::Scales::default())
             }
-            Directory::SplitGguf(family) => {
+            Directory::Gguf(family) => {
                 let architecture = family.finish(tensors.len())?;
                 source_not_cancelled(cancelled)?;
                 let scales = consumers.bind(
@@ -1412,6 +1412,23 @@ fn visit_row_tiles<W>(
 }
 
 impl VerifiedMatrix {
+    /// Descriptor of a complete matrix. An expert plane is not a standalone tensor.
+    pub fn source_tensor(&self) -> Result<SourceTensor> {
+        if self.tensor().shape.len() != 2 {
+            return Err(Error::Unsupported(
+                "expert plane has no whole matrix descriptor".into(),
+            ));
+        }
+        Ok(SourceTensor {
+            source: self.source_identity(),
+            name: self.tensor().name.clone(),
+            kind: self.tensor().kind,
+            axes: self.axes,
+            columns: self.columns,
+            rows: self.rows,
+        })
+    }
+
     /// Bound a tile by actual encoded row size and the caller's geometry.
     /// A single wide row still has to pass the source's ordinary read limits.
     pub fn tile_rows(&self, target_bytes: usize, max_rows: usize) -> usize {

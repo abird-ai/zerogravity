@@ -177,8 +177,8 @@ impl GgufRoutes {
 pub(super) struct AdmittedGguf {
     model: Arc<LoadedQwenModel>,
     _weight_charge: GlobalResourceLease,
-    // SourceWeights retains the exact raw-byte charge.
-    raw_bytes: u64,
+    // Full payload for direct sources; retained metadata for verified windows.
+    storage_bytes: u64,
     cache_snapshot: Option<String>,
 }
 impl AdmittedGguf {
@@ -191,7 +191,7 @@ impl AdmittedGguf {
     pub(super) fn host_reserved_bytes(&self) -> crate::Result<u64> {
         self._weight_charge
             .reserved_bytes()?
-            .checked_add(self.raw_bytes)
+            .checked_add(self.storage_bytes)
             .ok_or_else(|| crate::Error::Limit("source reservation extent overflow".into()))
     }
 }
@@ -241,6 +241,7 @@ pub(super) fn load(
     host: &ServingHost,
     expected_target: Option<&str>,
     context: usize,
+    cpu_host_limit: Option<u64>,
 ) -> Result<GgufModel, ServiceError> {
     let loaded = load_source(
         alias,
@@ -248,6 +249,7 @@ pub(super) fn load(
         host,
         expected_target,
         context,
+        cpu_host_limit,
         &Default::default(),
     )?;
     loaded.weights.model().require_unscaled_gguf()?;
@@ -267,7 +269,7 @@ pub(super) fn pinned_cpu(
 ) -> Result<GgufModel, ServiceError> {
     let pinned = crate::prepare::source::CachedGguf::pinned(root, digest)?;
     let source = GgufSource::Cached(Box::new(pinned));
-    load_source(alias, &source, host, None, context, cancelled)
+    load_source(alias, &source, host, None, context, None, cancelled)
 }
 
 fn load_source(
@@ -276,6 +278,7 @@ fn load_source(
     host: &ServingHost,
     expected_target: Option<&str>,
     context: usize,
+    _cpu_host_limit: Option<u64>,
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> Result<GgufModel, ServiceError> {
     // Preserve the held regular descriptor and the original tokenizer-first
@@ -411,7 +414,7 @@ fn load_source(
         }
         other => ServiceError::inference(other),
     })?;
-    let model = match source {
+    let (model, storage_bytes) = match source {
         GgufSource::Local(_) => {
             let artifact =
                 held.expect("held local source")
@@ -426,7 +429,7 @@ fn load_source(
             let admission = host.transfer_admission(alias, "immutable-local-source")?;
             let weights =
                 zerogravity_artifacts::SourceWeights::from_admitted_gguf(artifact, &admission)?;
-            LoadedQwenModel::from_source(weights, &config)?
+            (LoadedQwenModel::from_source(weights, &config)?, raw_bytes)
         }
         #[cfg(all(
             feature = "cache",
@@ -446,14 +449,35 @@ fn load_source(
             LoadedQwenModel::validate_gguf_info(&artifact.info, &geometry)
                 .map_err(ServiceError::inference)?;
             let admission = host.transfer_admission(alias, "immutable-cached-source")?;
-            let weights = zerogravity_artifacts::SourceWeights::from_verified_artifact(
-                artifact,
-                source.weights.bytes(),
-                source.weights.digest(),
-                &admission,
-            )
-            .map_err(ServiceError::inference)?;
-            LoadedQwenModel::from_source(weights, &config).map_err(ServiceError::inference)?
+            // Select by configured capacity before allocation. Never retry a failed
+            // admission with another strategy, or hand windows to a resident GPU.
+            let materialize = || -> crate::Result<_> {
+                let weights = zerogravity_artifacts::SourceWeights::from_verified_artifact(
+                    artifact,
+                    source.weights.bytes(),
+                    source.weights.digest(),
+                    &admission,
+                )?;
+                Ok((weights, raw_bytes))
+            };
+            #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+            let (weights, bytes) = if _cpu_host_limit.is_some_and(|limit| raw_bytes > limit) {
+                let limits = zerogravity_artifacts::source_weights::WindowOpenLimits {
+                    max_source_bytes: raw_bytes,
+                    ..Default::default()
+                };
+                let plan = lease.prepare_gguf_windows(limits, &admission)?;
+                let bytes = plan.metadata_reserved_bytes();
+                (
+                    zerogravity_artifacts::SourceWeights::from_windowed_gguf(plan, cancelled)?,
+                    bytes,
+                )
+            } else {
+                materialize()?
+            };
+            #[cfg(not(all(feature = "cpu", feature = "cache", target_os = "linux")))]
+            let (weights, bytes) = materialize()?;
+            (LoadedQwenModel::from_source(weights, &config)?, bytes)
         }
     };
     drop(config);
@@ -468,7 +492,7 @@ fn load_source(
     let weights = Arc::new(AdmittedGguf {
         model,
         _weight_charge: weight_charge,
-        raw_bytes,
+        storage_bytes,
         cache_snapshot,
     });
     let max_token_bytes = tokenizer

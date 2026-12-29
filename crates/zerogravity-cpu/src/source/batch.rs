@@ -101,6 +101,32 @@ impl GgmlBatch {
         names: [&str; N],
         input: &[f32],
     ) -> Result<[Vec<f32>; N]> {
+        self.matvec_siblings_cancellable(source, names, input, None)
+    }
+
+    pub fn matvec_siblings_cancellable<const N: usize>(
+        self,
+        source: &SourceWeights,
+        names: [&str; N],
+        input: &[f32],
+        _cancelled: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<[Vec<f32>; N]> {
+        #[cfg(all(feature = "cache", target_os = "linux"))]
+        if let Some(windows) = source.gguf_windows() {
+            let active = std::sync::atomic::AtomicBool::new(false);
+            let inputs = [input];
+            let mut tile = super::GgufInput::batch_with(
+                windows,
+                &inputs,
+                self.single(),
+                _cancelled.unwrap_or(&active),
+            );
+            let mut result = [const { Vec::new() }; N];
+            for (out, name) in result.iter_mut().zip(names) {
+                *out = tile.project(&windows.gguf_projection(name)?)?;
+            }
+            return Ok(result);
+        }
         let cpu = SourceCpu::new(source);
         let mut jobs = [const { None }; N];
         for (job, name) in jobs.iter_mut().zip(names) {
@@ -215,6 +241,27 @@ impl<'a> SourceBatch<'a> {
         name: &str,
         first: usize,
     ) -> Result<Vec<f32>> {
+        self.project_suffix_cancellable(batch, name, first, None)
+    }
+
+    pub fn project_suffix_cancellable(
+        &mut self,
+        batch: GgmlBatch,
+        name: &str,
+        first: usize,
+        _cancelled: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Vec<f32>> {
+        #[cfg(all(feature = "cache", target_os = "linux"))]
+        if let Some(windows) = self.source.gguf_windows() {
+            let active = std::sync::atomic::AtomicBool::new(false);
+            return super::GgufInput::batch_with(
+                windows,
+                self.tile.inputs,
+                batch,
+                _cancelled.unwrap_or(&active),
+            )
+            .project_suffix(&windows.gguf_projection(name)?, first);
+        }
         let cpu = SourceCpu::new(self.source);
         let scale = cpu.gguf_projection_scale(name);
         let matrix = cpu.projection(name, self.tile.input(first)?, scale.is_some())?;
