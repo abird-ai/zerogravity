@@ -1221,11 +1221,11 @@ impl CacheStore {
             observe(progress);
         }
         check_cancel(cancel)?;
-        Ok(SnapshotLease {
+        Ok(SnapshotLease(SnapshotDescriptorLease {
             manifest_sha256: digest.to_owned(),
             manifest,
             files,
-        })
+        }))
     }
 
     pub fn verify_snapshot(&self, digest: &str) -> Result<SnapshotLease> {

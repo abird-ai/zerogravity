@@ -5,6 +5,12 @@ set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
 
+**[Indexed BF16 CPU windows](../model-execution/TODO.md#execution-foundations):**
+when the original weights exceed configured host capacity, authenticate
+all shards before reading rows. Keep only compact parameters, descriptors
+and metadata between calls. Charge windows, roots, drafts and scratch to
+the same host. No fallback on failed admission or new eviction policy.
+
 **[Dynamic FP8 CPU state](../model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#host-admission--16-dec):**
 the original host arbiter covers simultaneous proposals, retained
 roots, outputs and transient workspace. Short Surogate pressure and

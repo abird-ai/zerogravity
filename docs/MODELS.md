@@ -34,7 +34,9 @@ does not enable the public route. Only text input and output are supported.
 
 The [private CPU worker](../.agents/plans/serving-and-speculation/TODO.md#serving-and-speculation)
 completed raw SDK and HTTP requests on the indexed 0.8B and 2B originals.
-This does not enable CPU `run`, `serve` or chat for these weights.
+On 27B it streamed the original shards under a 4 GiB host budget for a
+five-token prompt and one SDK output token. This does not enable CPU
+`run`, `serve` or chat for these weights.
 
 [Acquire a snapshot](CLI.md#discover-and-manage-model-sources) ·
 [Serve on GPU](OPENAI.md#original-source-gpu-serving-policy)

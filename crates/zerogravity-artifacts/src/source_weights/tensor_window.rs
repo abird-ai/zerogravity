@@ -604,6 +604,10 @@ impl VerifiedTensorSource {
         };
         Ok(result)
     }
+    /// Additional CPU state and scratch must compete on the source's host.
+    pub fn host_admission(&self) -> Result<zerogravity_core::resource_arbiter::HostAdmission> {
+        self.0._metadata.host_admission()
+    }
     pub fn source_identity(&self) -> SourceIdentity {
         self.0.identity
     }

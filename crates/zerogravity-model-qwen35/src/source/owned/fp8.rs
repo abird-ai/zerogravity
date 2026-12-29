@@ -125,7 +125,7 @@ impl<'a> QwenOriginalText<'a> {
         }
         let other_tensor_count = check_namespace(&text_names, source.tensor_names())?;
         Ok(Self {
-            source,
+            source: super::Payload::Owned(source),
             config,
             text_names,
             expected_config_sha256: expected_config_sha256.into(),

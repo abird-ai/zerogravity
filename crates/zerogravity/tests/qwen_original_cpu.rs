@@ -1116,6 +1116,81 @@ mod original_bf16_diagnostic_tests {
     }
 
     #[test]
+    fn sealed_bf16_prompt_and_decode_match_owned_domains_and_logits() -> zerogravity::Result<()> {
+        use std::sync::atomic::AtomicBool;
+        use zerogravity::qwen35::source::owned::QwenOriginalWindowText;
+        use zerogravity_artifacts::source_weights::WindowOpenLimits;
+        let fixture = Fixture::new();
+        let (source, cfg, index, admission, key) = loaded_encoded(
+            &fixture,
+            config(),
+            |_, i| (i + 1) as f32 / 16.,
+            |_, rank| if rank >= 2 { "BF16" } else { "F32" },
+        );
+        let reserved = || admission.arbiter.snapshot(&key).unwrap().reserved;
+        let before = reserved();
+        {
+            let name = "single.safetensors";
+            let path = fixture.root.join(name);
+            let bytes = fs::read(&path).unwrap();
+            let shard = ExpectedSourceShard::new(
+                name.into(),
+                Artifact::open(&path)?,
+                bytes.len() as u64,
+                sha(&bytes),
+            )?;
+            let windows = SourceWeights::prepare_verified_windows(
+                &index,
+                &sha(&index),
+                vec![shard],
+                WindowOpenLimits {
+                    max_source_bytes: 1 << 20,
+                    max_metadata_bytes: 12 << 20,
+                    max_shards: 1,
+                    max_tensors: 128,
+                    scan_chunk_bytes: 1024,
+                },
+                &admission,
+            )?
+            .without_window_cache()
+            .open()?;
+            let text = QwenOriginalWindowText::bind(windows, &cfg, &sha(&cfg), &sha(&index))?;
+            let streamed = CpuSource::bind_windowed_bf16(text, &AtomicBool::new(false))?;
+            let owned = CpuSource::bind_indexed_bf16(&source, &cfg, &sha(&cfg), &sha(&index))?;
+            assert_ne!(
+                streamed.binding().source_identity(),
+                owned.binding().source_identity()
+            );
+            let left = LayerMath::bf16_cpu_avx2_diagnostic(&owned);
+            let right = LayerMath::bf16_cpu_avx2_diagnostic(&streamed);
+            let (direct, tiled) = (StateBridge::new(&left), StateBridge::new(&right));
+            assert!(right.bind_diagnostic_greedy_head().is_err());
+            let (mut a, mut b) = (
+                direct.coordinator_for_model(1)?,
+                tiled.coordinator_for_model(1)?,
+            );
+            assert!(tiled.prepare_diagnostic_token_bf16(&a, 0).is_err());
+            let ids = [2, 3, 4, 5];
+            let mut pending = Default::default();
+            for (i, id) in ids.iter().enumerate() {
+                direct.prefill_diagnostic_bf16(&mut a, &[*id])?;
+                tiled.advance_prompt(&mut b, &ids[i..], &mut pending)?;
+                assert!(a.root().domains == b.root().domains);
+            }
+            let x = direct
+                .prepare_diagnostic_token_bf16(&a, 6)?
+                .publish(&mut a)?;
+            let y = tiled
+                .prepare_diagnostic_token_bf16(&b, 6)?
+                .publish(&mut b)?;
+            assert_eq!(x.payload, y.payload);
+            assert!(a.root().domains == b.root().domains);
+        }
+        assert_eq!(reserved(), before);
+        Ok(())
+    }
+
+    #[test]
     fn cpu_avx2_profile_has_distinct_root_schema_and_abandoned_candidate_is_private() {
         let fixture = Fixture::new();
         let (source, cfg, index, _, _) = loaded_encoded(

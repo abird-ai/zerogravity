@@ -138,6 +138,34 @@ pub fn project_bf16_rows(
     rows: usize,
 ) -> crate::Result<Vec<f32>> {
     use crate::Error;
+    let (outputs, columns, count) = geometry(source, weights, input, rows)?;
+    let mut result = Vec::new();
+    result
+        .try_reserve_exact(count)
+        .map_err(|_| Error::Limit("BF16 projection output allocation".into()))?;
+    if result.capacity() != count {
+        return Err(Error::Limit("BF16 projection output capacity".into()));
+    }
+    result.resize(count, 0.0);
+    rows_into(
+        weights.packed_bytes,
+        input,
+        &mut result,
+        outputs,
+        columns,
+        outputs,
+        super::norm::round_bf16,
+    )?;
+    Ok(result)
+}
+
+fn geometry(
+    source: crate::accelerator::SourceIdentity,
+    weights: zerogravity_core::source::SourceTensorRef<'_>,
+    input: &[f32],
+    rows: usize,
+) -> crate::Result<(usize, usize, usize)> {
+    use crate::Error;
     use zerogravity_core::{
         encoding::{ScalarDType, StoredTensorEncoding},
         numerics::ActivationPrecision,
@@ -171,28 +199,70 @@ pub fn project_bf16_rows(
         .checked_mul(rows)
         .filter(|n| n.checked_mul(4).is_some())
         .ok_or_else(|| Error::Limit("BF16 projection output extent".into()))?;
-    let mut result = Vec::new();
-    result
-        .try_reserve_exact(count)
-        .map_err(|_| Error::Limit("BF16 projection output allocation".into()))?;
-    if result.capacity() != count {
-        return Err(Error::Limit("BF16 projection output capacity".into()));
+    Ok((outputs, columns, count))
+}
+
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+/// Unrounded full-width Torch dots for a contiguous range of output
+/// channels within each row of a larger token-major projection.
+pub(crate) fn accumulate_bf16_rows_into(
+    source: crate::accelerator::SourceIdentity,
+    weights: zerogravity_core::source::SourceTensorRef<'_>,
+    input: &[f32],
+    rows: usize,
+    result: &mut [f32],
+    stride: usize,
+) -> crate::Result<()> {
+    use crate::Error;
+    let (outputs, columns, _) = geometry(source, weights, input, rows)?;
+    if stride < outputs
+        || stride
+            .checked_mul(rows - 1)
+            .and_then(|n| n.checked_add(outputs))
+            != Some(result.len())
+        || stride.checked_mul(2).is_none()
+    {
+        return Err(Error::Malformed(
+            "BF16 projection destination stride".into(),
+        ));
     }
-    result.resize(count, 0.0);
+    rows_into(
+        weights.packed_bytes,
+        input,
+        result,
+        outputs,
+        columns,
+        stride,
+        |value| {
+            if value.is_finite() {
+                Ok(value)
+            } else {
+                Err(Error::Malformed(
+                    "nonfinite BF16 projection accumulation".into(),
+                ))
+            }
+        },
+    )
+}
+
+fn rows_into(
+    matrix: &[u8],
+    input: &[f32],
+    result: &mut [f32],
+    outputs: usize,
+    columns: usize,
+    stride: usize,
+    finish: impl Fn(f32) -> crate::Result<f32> + Sync,
+) -> crate::Result<()> {
+    use crate::Error;
     let row_bytes = columns * 2;
     let min_rows = (32 * 1024 / row_bytes).max(1);
     // Every weight enters each ordered dot. A nonfinite weight (even with
-    // zero activation) produces a nonfinite dot and the cast refuses it.
-    let project = |weight: &[u8], activation: &[f32]| {
-        super::norm::round_bf16(dot_bf16_cpu_avx2(weight, activation))
-    };
-    for (input, output) in input
-        .chunks(2 * columns)
-        .zip(result.chunks_mut(2 * outputs))
-    {
+    // zero activation) produces a nonfinite dot and the consumer refuses it.
+    let project = |weight: &[u8], activation: &[f32]| finish(dot_bf16_cpu_avx2(weight, activation));
+    for (input, output) in input.chunks(2 * columns).zip(result.chunks_mut(2 * stride)) {
         let (first, second) = input.split_at(columns);
-        let (a, b) = output.split_at_mut(outputs);
-        let matrix = weights.packed_bytes;
+        let (a, rest) = output.split_at_mut(outputs);
         crate::runtime::record_generic_rayon();
         if second.is_empty() {
             a.par_iter_mut()
@@ -203,6 +273,7 @@ pub fn project_bf16_rows(
                     Ok::<_, Error>(())
                 })?;
         } else {
+            let b = &mut rest[stride - outputs..stride];
             (a, b, matrix.par_chunks_exact(row_bytes))
                 .into_par_iter()
                 .with_min_len(min_rows)
@@ -213,7 +284,7 @@ pub fn project_bf16_rows(
                 })?;
         }
     }
-    Ok(result)
+    Ok(())
 }
 
 #[cfg(test)]

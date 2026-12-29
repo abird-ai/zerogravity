@@ -7,6 +7,14 @@ all unfinished requirements and actual qualification limits.
 
 **Stage 3 — implementation first.** Follow the [Qwen matrix](../model-execution/TODO.md#qwen-execution-matrix).
 
+- [x] **Windowed original CPU, X2.** The [private worker](../../../crates/zerogravity/src/builtins/text/tests/indexed.rs)
+  ran Qwen3.8 27B BF16 at 4 GiB host, one slot and 2,048-position
+  capacity. With only 32 MiB headroom the SDK returned 503, zero
+  commits. Retry of `The capital of France is` committed five positions
+  and returned ` Paris` (11751). Shutdown restored 16,001,819 B with
+  no pending charge after the caller dropped the refusal stream. The
+  first test retained that stream past shutdown. No 27B HTTP, long
+  decode, independent parity or public CPU claim.
 - [x] **One-bit GGUF and wider ROCm delivery, X2.** Release
   `cpu,qwen35-hip,serve`, one worker and slot, no prefix cache,
   6 GiB host, 4 GiB provider and 6 GiB device on gfx1151.
@@ -46,8 +54,10 @@ all unfinished requirements and actual qualification limits.
     returned the same answer with 1,082 model steps and commits.
   - Canceled load, cold and live pressure refusal (zero commits),
     cancellation after first text, peer completion and isolated retry
-    passed. Shutdown returned both ledgers to the 16,049,563 B process
-    baseline. [State and numerical scope](../model-execution/TODO.md#execution-foundations).
+    passed. Both owned sources passed again with the window-capable
+    binary, including all 81 state frontiers, logits, SDK, HTTP and
+    shutdown to its 16,001,819 B baseline (previously 16,049,563 B).
+    [State and numerical scope](../model-execution/TODO.md#execution-foundations).
     No public registration, implicit chat, performance or broad quality claim.
 - [x] **Ordinary GGUF through 4K on Linux gfx1151.** X2 release
   `qwen35-hip,serve` without qualification features; original 0.8B

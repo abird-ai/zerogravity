@@ -266,18 +266,41 @@ impl QwenTokenizer {
         &self,
         config: &crate::source::safetensors::QwenTextConfig,
     ) -> Result<u32> {
-        if self.source != Some(&source::BASE)
-            || config.geometry().vocab_size < bounds::VOCAB_ENTRIES + source::BASE.added_tokens
-        {
+        if self.source != Some(&source::BASE) {
             return Err(Error::Unsupported(
                 "incompatible Qwen Base vocabulary".into(),
             ));
         }
+        self.completion_eos(config)
+    }
+
+    /// Indexed originals also stop at the authenticated turn delimiter.
+    pub fn indexed_completion_stops(
+        &self,
+        config: &crate::source::safetensors::QwenTextConfig,
+    ) -> Result<[u32; 2]> {
+        let eos = self.completion_eos(config)?;
+        if self.eos == eos || u64::from(self.eos) >= config.geometry().vocab_size {
+            return Err(Error::Unsupported(
+                "incompatible Qwen turn delimiter".into(),
+            ));
+        }
+        Ok([eos, self.eos])
+    }
+
+    fn completion_eos(&self, config: &crate::source::safetensors::QwenTextConfig) -> Result<u32> {
+        let vocab = config.geometry().vocab_size;
+        if self
+            .source
+            .is_none_or(|s| vocab < bounds::VOCAB_ENTRIES + s.added_tokens)
+        {
+            return Err(Error::Unsupported("incompatible Qwen vocabulary".into()));
+        }
         let end = self.lock()?.token_to_id("<|endoftext|>");
         config
             .single_eos()
-            .filter(|&id| Some(id) == end)
-            .ok_or_else(|| Error::Unsupported("Qwen Base EOS disagreement".into()))
+            .filter(|&id| Some(id) == end && u64::from(id) < vocab)
+            .ok_or_else(|| Error::Unsupported("Qwen EOS disagreement".into()))
     }
 
     /// Retained source-owner inventory for the approved profile.

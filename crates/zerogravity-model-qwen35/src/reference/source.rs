@@ -6,17 +6,17 @@
 //! CPU project/embed and quant source decoder used by existing GGUF math.
 //! A compiled original HF tensor layout is NOT a runnable model.
 use crate::accelerator::MatVecKernel;
-use crate::source::owned::QwenOriginalText;
+use crate::source::owned::{QwenOriginalText, QwenOriginalWindowText};
 use crate::{Error, Result};
 use std::collections::BTreeMap;
+use std::sync::atomic::AtomicBool;
 use zerogravity_artifacts::SourceWeights;
 use zerogravity_artifacts::codecs::dequantize;
 use zerogravity_core::encoding::{ScalarDType, StoredTensorEncoding};
 use zerogravity_core::source::{SourceTensorRef, TensorSource};
 use zerogravity_cpu::source::fp8::BlockScaledE4M3;
 
-/// One borrowed verified Safetensors allocation and exact Qwen text geometry.
-/// This does not mint any new model/source identity or resource reservation.
+/// One verified Safetensors owner and exact Qwen text geometry.
 pub struct CpuSource<'a> {
     bound: QwenOriginalText<'a>,
     fp8: BTreeMap<String, BlockScaledE4M3<'a>>,
@@ -69,6 +69,42 @@ impl<'a> CpuSource<'a> {
             }
         }
         Ok(cpu)
+    }
+
+    /// Sealed matrices, compact parameters and state share the original
+    /// host owner. No whole-file materialization or inferred fallback.
+    pub fn bind_windowed_bf16(
+        source: QwenOriginalWindowText,
+        cancelled: &AtomicBool,
+    ) -> Result<CpuSource<'static>> {
+        let host = source.source().host_admission()?;
+        Ok(CpuSource {
+            bound: source.into_windowed_bf16(cancelled)?,
+            host,
+            fp8: BTreeMap::new(),
+            mtp: false,
+        })
+    }
+
+    pub(super) fn project_windowed(
+        &self,
+        name: &str,
+        input: &[f32],
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<Option<Vec<f32>>> {
+        let Some((source, matrix)) = self.bound.window_matrix(name)? else {
+            return Ok(None);
+        };
+        let tile = matrix.tile_rows(8 << 20, matrix.rows());
+        zerogravity_cpu::source::window_projection::project_output_first(
+            source,
+            matrix,
+            input,
+            zerogravity_core::numerics::ProjectionContract::TorchCpuBf16Avx2,
+            tile,
+            cancelled,
+        )
+        .map(Some)
     }
 
     /// Borrow a verified single-file checkpoint. Bind and validate all
@@ -136,7 +172,7 @@ impl<'a> CpuSource<'a> {
             ));
         }
         let specs = self.bound.config().mtp_specs()?;
-        let source = self.bound.source_weights();
+        let source = self.bound.source_weights()?;
         for spec in &specs {
             spec.validate_header(source.tensor(&spec.name)?)?;
             let tensor = TensorSource::tensor(source, &spec.name)?;
@@ -168,7 +204,7 @@ impl<'a> CpuSource<'a> {
 
     fn diagnostic_tensor(&self, name: &str) -> Result<SourceTensorRef<'_>> {
         if self.mtp && name.starts_with("mtp.") {
-            TensorSource::tensor(self.bound.source_weights(), name)
+            TensorSource::tensor(self.bound.source_weights()?, name)
         } else {
             self.bound.text_tensor(name)
         }
@@ -220,6 +256,27 @@ impl<'a> CpuSource<'a> {
     /// Contiguous original HF token embedding [vocab,hidden], borrowed from
     /// the same immutable verified source. No whole weight transposition.
     pub fn embed(&self, token: u32) -> Result<Vec<f32>> {
+        const NAME: &str = "model.language_model.embed_tokens.weight";
+        if let Some((source, matrix)) = self.bound.window_matrix(NAME)? {
+            let row = token as usize;
+            if row >= matrix.rows() {
+                return Err(Error::Malformed(
+                    "embedding token outside vocabulary".into(),
+                ));
+            }
+            let expected = crate::accelerator::program::SourceTensor {
+                source: source.source_identity(),
+                name: NAME.into(),
+                kind: matrix.tensor().kind,
+                axes: matrix.axes(),
+                columns: matrix.columns(),
+                rows: matrix.rows(),
+            };
+            let window = source.read_rows(matrix, row..row + 1)?;
+            return zerogravity_cpu::source::window_embedding::embedding_bf16_window(
+                &expected, token, &window, None, None,
+            );
+        }
         zerogravity_cpu::source::source_reference_embedding(self.bound.embedding_region(token)?)
     }
 

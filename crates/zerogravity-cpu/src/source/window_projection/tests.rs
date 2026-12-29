@@ -205,6 +205,23 @@ fn row_partitions_match_complete_kernel_and_retain_full_unrounded_identity() {
     assert!(result.is_err());
     assert_eq!(source.window_cache_stats().unwrap().hits, hits + 1);
     assert_eq!(reserved(&host), META);
+    // Distinct token rows, a paired and odd tail, and a short final
+    // output tile. Never round intermediate accumulations to BF16.
+    let inputs = [input.clone(), vec![1.; 65], vec![-0.5; 65]].concat();
+    let expected = inputs
+        .chunks_exact(65)
+        .flat_map(|x| fixture.complete_reference(&host, NAME, x))
+        .collect::<Vec<_>>();
+    let batch = project_output_first(
+        &source,
+        &matrix,
+        &inputs,
+        ProjectionContract::TorchCpuBf16Avx2,
+        3,
+        None,
+    )
+    .unwrap();
+    assert_eq!(bits(&batch), bits(&expected));
     // Row1 is exactly1+2^-10. The wrapper must not round this to BF16.
     assert_eq!(assembled[1].to_bits(), 0x3f80_2000);
     drop((matrix, source));

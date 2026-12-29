@@ -80,6 +80,7 @@ impl OriginalCpuSession {
         } else {
             LayerMath::bf16_cpu_avx2_diagnostic(source)
         };
+        let math = math.with_cancellation(cancelled);
         let bridge = StateBridge::new(&math).with_cancellation(cancelled);
         let id = match self.selected {
             Some(id) if self.stops.contains(&id) => {

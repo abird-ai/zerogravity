@@ -88,7 +88,7 @@ pub fn project_output_first(
     tile_rows: usize,
     cancelled: Option<&AtomicBool>,
 ) -> Result<Vec<f32>> {
-    use super::projection::{output_first_projection_with_profile, output_first_rows_into};
+    use super::projection::output_first_rows_into;
     use zerogravity_core::source::SourceTensorRef;
 
     not_cancelled(cancelled)?;
@@ -106,9 +106,9 @@ pub fn project_output_first(
         ));
     }
     let count = inputs.len() / width;
-    if profile == ProjectionContract::TorchCpuBf16Avx2 && count != 1 {
+    if profile == ProjectionContract::TorchCpuBf16Avx2 && count > 64 {
         return Err(Error::Unsupported(
-            "Torch window projection requires a single input".into(),
+            "Torch window projection row limit".into(),
         ));
     }
     let len = count
@@ -138,16 +138,14 @@ pub fn project_output_first(
                 || not_cancelled(cancelled),
             ),
             ProjectionContract::TorchCpuBf16Avx2 => {
-                let part = output_first_projection_with_profile(
+                crate::numerics::torch_cpu::projection::accumulate_bf16_rows_into(
                     source.source_identity(),
-                    name,
                     tensor,
                     inputs,
-                    None,
-                    profile,
-                )?;
-                dst.copy_from_slice(&part);
-                Ok(())
+                    count,
+                    dst,
+                    stride,
+                )
             }
         }
     })?;

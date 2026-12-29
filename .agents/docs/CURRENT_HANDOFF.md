@@ -23,8 +23,9 @@ output head. [Answers varied](../plans/serving-and-speculation/TODO.md#serving-a
 **[Private indexed CPU BF16](../plans/model-execution/TODO.md#execution-foundations).**
 X2 0.8B and 2B: 8/4-row causal windows matched serial logits and all 42
 state domains. Both completed raw SDK and HTTP requests, with pressure,
-cancellation and retry. One 0.8B prompt reached 1,081 IDs. No CPU public
-route. Large windowed originals and wider state remain open.
+cancellation and retry. One 0.8B prompt reached 1,081 IDs. The same worker
+streamed the 27B original under a 4 GiB host budget for a 5 + 1 SDK
+completion. No 27B CPU parity, long-context or public route claim.
 
 **[Ordinary ROCm GGUF through 4K](../plans/serving-and-speculation/TODO.md#serving-and-speculation).**
 X2 gfx1151: original 0.8B Q8_0/Q4_K_M served 4,088 + 8 and matched
@@ -1399,15 +1400,16 @@ Work on `pvl-a1` main only. Follow [Start here](#1-start-here) and the
 [live execution checklist](../plans/model-execution/TODO.md#execution-foundations).
 
 **Goal: finish Stage 3.** The [matrix](../plans/model-execution/TODO.md#qwen-execution-matrix)
-is the live checklist. Continue native routed MoE, windowed CPU originals
-and wider GGUF contexts. Reuse verified data-only bundles in X2’s managed
+is the live checklist. Continue native routed MoE, 27B GGUF and wider
+contexts. Reuse verified data-only bundles in X2’s managed
 cache: `one08-mj` and `one2b-mj` for Q1_0/IQ1_M, `low08-ud` and
 `low2b-ud` for the tested Q2 mixes. Don't infer general accuracy from
 backend agreement. Separate the public CPU arithmetic from ReferenceV1
 when checking the weak one-bit answers against independent implementations.
 Use the existing [CPU worker](../../crates/zerogravity/src/builtins/text/original_cpu.rs)
-for indexed BF16. Check state and weight fit before attempting 27B:
-fully owned shards and the present BF16 root envelope are insufficient.
+for indexed BF16. At 27B, extend the short windowed check to populated
+decode, cancellation and independent logits and state. Keep windows and
+live state on the source's host ledger; no full-shard copies on X2.
 Reuse the packed HIP tiles and full-state 8K controls. For longer GGUF
 contexts extend ordered softmax and KV together, not only profile limits.
 Keep semantics in model crates and common work in the lowest shared owner.

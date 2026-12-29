@@ -35,6 +35,68 @@ fn indexed_bf16_interleaved() -> Check {
     )
 }
 
+#[test]
+#[ignore = "managed original 27B, isolated release worker"]
+fn indexed_bf16_windowed_completion() -> Check {
+    const PIN: &str = "98cea13c169310196c4d8a113765f8fe58ab7a7961f0d1be69212c70dba8015e";
+    let config = TextConfig {
+        workers: 1,
+        active_per_worker: 1,
+        max_context: 2048,
+        max_output: 8,
+        host_mib: 4096,
+        max_pending: Some(1),
+    };
+    let host = ServingHost::new(config.host_mib)?;
+    let admission = host.transfer_admission(ALIAS, "startup")?;
+    crate::cpu::runtime::admit_global_rayon(&admission)?;
+    crate::tokenize_admission::approve_arbiter(&admission, "bootstrap")?;
+    let totals = || host.budget_snapshot().unwrap().totals();
+    let baseline = totals();
+    let runtime = Runtime::builder().build()?;
+    original_cpu::load(
+        &runtime,
+        ALIAS,
+        cache(),
+        Source::IndexedBf16(PIN),
+        config,
+        &AtomicBool::new(false),
+    )?;
+    let retained = totals();
+    eprintln!("windowed original loaded host={retained:?}");
+    let pressure = leave_headroom(&host, 32 << 20)?;
+    let mut refused = submit(&runtime, "The capital of France is", 1)?;
+    assert!(matches!(refused.next()?, Some(ResponseEvent::Error(e)) if e.status == 503));
+    assert!(refused.next()?.is_none());
+    assert_eq!(
+        runtime
+            .scheduler_snapshot()?
+            .unwrap()
+            .counters
+            .committed_roots,
+        0
+    );
+    drop((refused, pressure));
+    let reply = complete(&runtime, "The capital of France is", 1)?;
+    let committed = runtime
+        .scheduler_snapshot()?
+        .unwrap()
+        .counters
+        .committed_roots;
+    eprintln!(
+        "windowed original reply={:?} ids={} prompt={} committed={committed}",
+        reply["output"], reply["ids"], reply["prompt"]
+    );
+    assert_eq!(reply["prompt"], 5);
+    assert_eq!(committed, 5);
+    assert_eq!(reply["ids"], serde_json::json!([11751]));
+    assert_eq!(reply["output"], " Paris");
+    runtime.shutdown()?;
+    assert_eq!(totals(), baseline);
+    eprintln!("windowed original released host={baseline:?}");
+    Ok(())
+}
+
 fn cache() -> CacheOptions {
     CacheOptions::new(None, 96 << 30)
 }

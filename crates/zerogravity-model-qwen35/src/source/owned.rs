@@ -1,5 +1,5 @@
 //! Original (not converted GGUF) Qwen dense-text source bindings.
-//! One immutable SourceWeights allocation, verified sharded or single-file
+//! One immutable source, verified owned or windowed sharded or single-file
 //! content and caller-authorized config. Never synthesize an index.
 //!
 //! This is NOT a trained HF inference pathway: tokenization, BF16 numerical
@@ -10,10 +10,13 @@ use super::safetensors::{QwenTextConfig, QwenTextStateBytes};
 use crate::artifact::TensorInfo;
 use crate::{Error, Result};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::AtomicBool;
 use zerogravity_artifacts::source_weights::SourceWeights;
-use zerogravity_artifacts::source_weights::{VerifiedTensorSource, WindowWorkspace};
-use zerogravity_core::accelerator::{EmbeddingRegion, SourceIdentity};
+use zerogravity_artifacts::source_weights::{
+    VerifiedMatrix, VerifiedTensorSource, WindowWorkspace,
+};
+use zerogravity_core::accelerator::{EmbeddingRegion, SourceIdentity, program::MatrixAxes};
 use zerogravity_core::encoding::StoredTensorEncoding;
 use zerogravity_core::source::{SourceTensorRef, TensorSource};
 
@@ -35,10 +38,23 @@ fn verified_config(config_json: &[u8], expected: &str) -> Result<QwenTextConfig>
     QwenTextConfig::from_json(config_json)
 }
 
+enum Payload<'a> {
+    Owned(&'a SourceWeights),
+    Windowed(Box<WindowPayload>),
+}
+
+struct WindowPayload {
+    matrices: BTreeMap<String, VerifiedMatrix>,
+    parameters: BTreeMap<String, Box<[u8]>>,
+    source: VerifiedTensorSource,
+    _parameters: WindowWorkspace,
+    _metadata: WindowWorkspace,
+}
+
 /// Immutable source-bound *ordinary text* view. It retains NO duplicate
 /// large model allocation; the borrow cannot outlive the owner/host-RAM lease.
 pub struct QwenOriginalText<'a> {
-    source: &'a SourceWeights,
+    source: Payload<'a>,
     config: QwenTextConfig,
     text_names: BTreeSet<String>,
     expected_config_sha256: String,
@@ -68,7 +84,7 @@ impl<'a> QwenOriginalText<'a> {
             TensorSource::tensor(source, name)?.validate()?;
         }
         Ok(Self {
-            source,
+            source: Payload::Owned(source),
             config,
             text_names: allowed,
             expected_config_sha256: expected_config_sha256.into(),
@@ -82,21 +98,56 @@ impl<'a> QwenOriginalText<'a> {
         &self.expected_config_sha256
     }
     #[cfg(feature = "cpu")]
-    pub(crate) fn source_weights(&self) -> &SourceWeights {
-        self.source
+    pub(crate) fn source_weights(&self) -> Result<&SourceWeights> {
+        match self.source {
+            Payload::Owned(w) => Ok(w),
+            Payload::Windowed(_) => Err(Error::Unsupported(
+                "operation requires fully owned original weights".into(),
+            )),
+        }
     }
     /// Exact sharded bundle digest or the original single-file digest.
     pub fn source_bundle_sha256(&self) -> &str {
-        self.source
-            .verified_bundle_sha256()
-            .or_else(|| self.source.verified_single_sha256())
-            .expect("QwenOriginalText only binds verified source contents")
+        match &self.source {
+            Payload::Owned(w) => w
+                .verified_bundle_sha256()
+                .or_else(|| w.verified_single_sha256())
+                .expect("verified source"),
+            Payload::Windowed(w) => w.source.verified_bundle_sha256(),
+        }
     }
     pub fn verified_index_sha256(&self) -> Option<&str> {
-        self.source.verified_shard_index_sha256()
+        match &self.source {
+            Payload::Owned(w) => w.verified_shard_index_sha256(),
+            Payload::Windowed(w) => Some(w.source.verified_shard_index_sha256()),
+        }
     }
     pub fn source_identity(&self) -> SourceIdentity {
-        self.source.source_identity()
+        match &self.source {
+            Payload::Owned(w) => w.source_identity(),
+            Payload::Windowed(w) => w.source.source_identity(),
+        }
+    }
+    pub fn host_reserved_bytes(&self) -> Result<u64> {
+        match &self.source {
+            Payload::Owned(w) => w.host_reserved_bytes(),
+            Payload::Windowed(w) => Ok(w.source.metadata_reserved_bytes()
+                + w._parameters.bytes() as u64
+                + w._metadata.bytes() as u64),
+        }
+    }
+    pub fn window_matrix(
+        &self,
+        name: &str,
+    ) -> Result<Option<(&VerifiedTensorSource, &VerifiedMatrix)>> {
+        match &self.source {
+            Payload::Owned(_) => Ok(None),
+            Payload::Windowed(w) => w
+                .matrices
+                .get(name)
+                .map(|m| Some((&w.source, m)))
+                .ok_or_else(|| Error::Unsupported(format!("not a bound text matrix: {name}"))),
+        }
     }
     pub fn text_tensor_count(&self) -> usize {
         self.text_names.len()
@@ -116,7 +167,20 @@ impl<'a> QwenOriginalText<'a> {
                 "not an ordinary Qwen text tensor".into(),
             ));
         }
-        TensorSource::tensor(self.source, name)
+        match &self.source {
+            Payload::Owned(w) => TensorSource::tensor(*w, name),
+            Payload::Windowed(w) => {
+                let info = w.source.tensor_info(name)?;
+                let packed_bytes = w.parameters.get(name).ok_or_else(|| {
+                    Error::Unsupported("matrix requires verified row windows".into())
+                })?;
+                Ok(SourceTensorRef {
+                    kind: info.kind,
+                    shape: &info.shape,
+                    packed_bytes,
+                })
+            }
+        }
     }
     /// Build the existing *source-typed* CPU embedding view directly over
     /// original HF [vocab,hidden] bytes; this does not copy/transpose data.
@@ -259,6 +323,54 @@ impl QwenOriginalWindowText {
             _workspace: workspace,
         })
     }
+    /// Keep small original parameters, not their enclosing authentication
+    /// chunks. Matrices remain sealed and are read a row tile at a time.
+    pub fn into_windowed_bf16(self, cancelled: &AtomicBool) -> Result<QwenOriginalText<'static>> {
+        use zerogravity_core::encoding::ScalarDType;
+        let source = self.source;
+        let mut matrices = BTreeMap::new();
+        let mut bytes = 0usize;
+        for name in &self.text_names {
+            let info = source.tensor_info(name)?;
+            if info.shape.len() >= 2 && info.kind != StoredTensorEncoding::Scalar(ScalarDType::Bf16)
+            {
+                return Err(Error::Unsupported(format!("non-BF16 Qwen matrix: {name}")));
+            }
+            if info.shape.len() == 2 {
+                matrices.insert(name.clone(), source.matrix(name, MatrixAxes::OutputInput)?);
+            } else {
+                let _ = source.dense_parameter(name, &info.shape)?;
+                bytes = bytes
+                    .checked_add(info.byte_len as usize)
+                    .ok_or_else(|| Error::Limit("original parameter storage".into()))?;
+            }
+        }
+        let charge = source.reserve_workspace(bytes)?;
+        let mut parameters = BTreeMap::new();
+        for name in &self.text_names {
+            if matrices.contains_key(name) {
+                continue;
+            }
+            let info = source.tensor_info(name)?;
+            let parameter = source.dense_parameter(name, &info.shape)?;
+            let raw = source.read_complete_parameter(&parameter, Some(cancelled))?;
+            parameters.insert(name.clone(), Box::from(raw.as_slice()));
+        }
+        Ok(QwenOriginalText {
+            source: Payload::Windowed(Box::new(WindowPayload {
+                matrices,
+                parameters,
+                source,
+                _parameters: charge,
+                _metadata: self._workspace,
+            })),
+            config: self.config,
+            text_names: self.text_names,
+            expected_config_sha256: self.config_sha256,
+            other_tensor_count: self.other_tensors,
+        })
+    }
+
     pub fn source(&self) -> &VerifiedTensorSource {
         &self.source
     }

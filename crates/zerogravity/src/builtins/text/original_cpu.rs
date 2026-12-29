@@ -3,7 +3,7 @@
 use super::arc_owner_bytes;
 use crate::{
     Runtime,
-    cache::{CacheOptions, CacheStore, FileRole, ManifestEntry, SnapshotLease},
+    cache::{CacheOptions, CacheStore, FileRole, ManifestEntry, SnapshotDescriptorLease},
     runtime::TextConfig,
     tokenize::QwenTokenizer,
     tokenize_admission::{self, Retained},
@@ -96,7 +96,7 @@ impl TextTokenizer for Tokens {
 #[derive(Yokeable)]
 struct Bound<'a>(CpuSource<'a>);
 pub(crate) struct Model {
-    bound: Yoke<Bound<'static>, Box<SourceWeights>>,
+    bound: Yoke<Bound<'static>, Option<Box<SourceWeights>>>,
     tokens: Arc<Tokens>,
     snapshot: Box<str>,
     context: usize,
@@ -136,7 +136,7 @@ impl PreparedModel for Model {
                 revision: None,
             },
             self.cpu().binding().config().geometry().layers.len(),
-            self.bound.backing_cart().host_reserved_bytes()?,
+            self.cpu().binding().host_reserved_bytes()?,
         ))
     }
     fn validate_chat(&self) -> Service<()> {
@@ -182,7 +182,7 @@ fn assets<'a>(entries: &'a [ManifestEntry], source: Source<'_>) -> Result<[&'a M
 pub(super) fn prepare(
     host: &ServingHost,
     alias: &str,
-    lease: &SnapshotLease,
+    lease: &SnapshotDescriptorLease,
     source: Source<'_>,
     context: usize,
     active: usize,
@@ -242,40 +242,90 @@ pub(super) fn prepare(
             approved_snapshot.len() as u64,
         ])?,
     )?;
-    let weights = if let Some(spec) = indexed {
-        lease.indexed_safetensors(
+    // Select by immutable source extent and configured capacity, never by
+    // transient pressure. Both paths retain this lease's exact descriptors
+    // through authentication; a failed admission does not switch strategies.
+    let limit = host
+        .budget_snapshot()
+        .ok_or_else(|| Error::State("missing host budget".into()))?
+        .limit_bytes;
+    let weight_bytes = lease
+        .manifest()
+        .entries()
+        .iter()
+        .filter(|e| e.role() == FileRole::Weights)
+        .try_fold(0u64, |n, e| {
+            n.checked_add(e.bytes())
+                .ok_or_else(|| Error::Limit("indexed weight extent".into()))
+        })?;
+    let bound = if let Some(spec) = indexed
+        && weight_bytes > limit
+    {
+        let plan = lease.indexed_safetensors_windows(
             file.path(),
-            zerogravity_artifacts::source_weights::SourceOpenLimits {
-                max_owned_bytes: spec.max_source,
+            zerogravity_artifacts::source_weights::WindowOpenLimits {
+                max_source_bytes: spec.max_source,
                 max_metadata_bytes: 64 << 20,
                 max_shards: spec.shard_count,
                 max_tensors: spec.tensor_limit,
+                scan_chunk_bytes: 1 << 20,
             },
             &admission,
-        )?
+        )?;
+        let verified = plan
+            .without_window_cache()
+            .open_cancellable(cancelled)
+            .map_err(|e| execution_error(e, cancelled))?;
+        let text = zerogravity_model_qwen35::source::owned::QwenOriginalWindowText::bind(
+            verified,
+            &cfg,
+            config.digest(),
+            file.digest(),
+        )?;
+        let cpu = CpuSource::bind_windowed_bf16(text, cancelled)
+            .map_err(|e| execution_error(e, cancelled))?;
+        Yoke::new_owned(Bound(cpu))
     } else {
-        lease.single_safetensors(file.path(), 2 << 30, &admission)?
+        let weights = if let Some(spec) = indexed {
+            lease.indexed_safetensors(
+                file.path(),
+                zerogravity_artifacts::source_weights::SourceOpenLimits {
+                    max_owned_bytes: spec.max_source,
+                    max_metadata_bytes: 64 << 20,
+                    max_shards: spec.shard_count,
+                    max_tensors: spec.tensor_limit,
+                },
+                &admission,
+            )?
+        } else {
+            lease.single_safetensors(file.path(), 2 << 30, &admission)?
+        };
+        check_cancelled(cancelled)?;
+        Yoke::<Bound<'static>, _>::try_attach_to_cart(Box::new(weights), |w| {
+            match source {
+                Source::IndexedBf16(_) => {
+                    CpuSource::bind_indexed_bf16(w, &cfg, config.digest(), file.digest())
+                }
+                Source::DynamicFp8(_) => {
+                    CpuSource::bind_dynamic_fp8(w, &cfg, config.digest(), file.digest())
+                }
+            }
+            .map(Bound)
+        })?
+        .wrap_cart_in_option()
     };
     check_cancelled(cancelled)?;
-    let bound = Yoke::<Bound<'static>, _>::try_attach_to_cart(Box::new(weights), |w| {
-        match source {
-            Source::IndexedBf16(_) => {
-                CpuSource::bind_indexed_bf16(w, &cfg, config.digest(), file.digest())
-            }
-            Source::DynamicFp8(_) => {
-                CpuSource::bind_dynamic_fp8(w, &cfg, config.digest(), file.digest())
-            }
-        }
-        .map(Bound)
-    })?;
     let cpu = &bound.get().0;
-    let eos = native.base_completion_eos(cpu.binding().config())?;
+    let config = cpu.binding().config();
     let (math, stops) = match source {
         Source::IndexedBf16(_) => (
             LayerMath::bf16_cpu_avx2_diagnostic(cpu),
-            [eos, native.eos()],
+            native.indexed_completion_stops(config)?,
         ),
-        Source::DynamicFp8(_) => (LayerMath::dynamic_fp8_diagnostic(cpu)?, [eos; 2]),
+        Source::DynamicFp8(_) => (
+            LayerMath::dynamic_fp8_diagnostic(cpu)?,
+            [native.base_completion_eos(config)?; 2],
+        ),
     };
     StateBridge::new(&math).diagnostic_state_bytes(context as u64)?;
     let token_charge = host.admit(
@@ -421,7 +471,7 @@ pub(crate) fn load(
         let model = {
             let store = CacheStore::open_existing(cache)?;
             let lease = store
-                .open_snapshot_cancellable(source.snapshot(), cancelled)
+                .open_snapshot_descriptors_cancellable(source.snapshot(), cancelled)
                 .map_err(|e| execution_error(e, cancelled))?;
             crate::cpu::runtime::admit_global_rayon(
                 &host.transfer_admission(alias, "global-rayon")?,

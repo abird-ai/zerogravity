@@ -254,12 +254,14 @@ pub fn gdn_coefficients(
 /// All functions work on private values and remain outside SessionAuthority.
 pub struct LayerMath<'borrow, 'source> {
     cpu: &'borrow CpuSource<'source>,
+    cancelled: Option<&'borrow std::sync::atomic::AtomicBool>,
     dtype: Precision,
 }
 impl<'borrow, 'source> LayerMath<'borrow, 'source> {
     pub fn new(cpu: &'borrow CpuSource<'source>) -> Self {
         Self {
             cpu,
+            cancelled: None,
             dtype: Precision::F32,
         }
     }
@@ -267,6 +269,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
     pub fn bf16_diagnostic(cpu: &'borrow CpuSource<'source>) -> Self {
         Self {
             cpu,
+            cancelled: None,
             dtype: Precision::Bf16Diagnostic,
         }
     }
@@ -275,6 +278,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
     pub fn bf16_cpu_avx2_diagnostic(cpu: &'borrow CpuSource<'source>) -> Self {
         Self {
             cpu,
+            cancelled: None,
             dtype: Precision::Bf16CpuAvx2Diagnostic,
         }
     }
@@ -297,8 +301,16 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         }
         Ok(Self {
             cpu,
+            cancelled: None,
             dtype: Precision::DynamicFp8Diagnostic,
         })
+    }
+    pub(super) fn with_cancellation(
+        mut self,
+        cancelled: &'borrow std::sync::atomic::AtomicBool,
+    ) -> Self {
+        self.cancelled = Some(cancelled);
+        self
     }
     pub(super) fn host(&self) -> &zerogravity_core::resource_arbiter::HostAdmission {
         &self.cpu.host
@@ -333,6 +345,13 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             return self.cpu.project(name, input, None);
         }
         let rounded_input = self.round(input)?;
+        if self.dtype == Precision::Bf16CpuAvx2Diagnostic
+            && let Some(values) = self
+                .cpu
+                .project_windowed(name, &rounded_input, self.cancelled)?
+        {
+            return self.round(&values);
+        }
         let profile = match self.dtype {
             Precision::Bf16CpuAvx2Diagnostic => {
                 zerogravity_core::numerics::ProjectionContract::TorchCpuBf16Avx2
@@ -395,12 +414,18 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
                 "compact greedy readout requires indexed BF16 AVX2 math".into(),
             ));
         }
-        Bf16GreedyHead::bind(self.cpu.binding().source_weights(), self.head_tensor_name())
+        Bf16GreedyHead::bind(
+            self.cpu.binding().source_weights()?,
+            self.head_tensor_name(),
+        )
     }
 
     pub(super) fn validate_greedy_head(&self, head: &Bf16GreedyHead<'_>) -> Result<()> {
         if self.dtype != Precision::Bf16CpuAvx2Diagnostic
-            || !head.is_bound_to(self.cpu.binding().source_weights(), self.head_tensor_name())
+            || !head.is_bound_to(
+                self.cpu.binding().source_weights()?,
+                self.head_tensor_name(),
+            )
         {
             return Err(Error::State(
                 "foreign compact Qwen head or numerical profile".into(),
@@ -599,6 +624,9 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             return Err(Error::Unsupported(
                 "Qwen projection rows require indexed BF16 AVX2 math".into(),
             ));
+        }
+        if let Some(values) = self.cpu.project_windowed(name, input, self.cancelled)? {
+            return self.round(&values);
         }
         zerogravity_cpu::numerics::torch_cpu::projection::project_bf16_rows(
             self.source_identity(),

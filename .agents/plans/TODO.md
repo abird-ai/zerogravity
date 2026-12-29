@@ -13,8 +13,9 @@ across the [40 combinations](model-execution/TODO.md#qwen-execution-matrix).
 [Ordinary CPU and ROCm](serving-and-speculation/TODO.md#serving-and-speculation)
 served both Qwen3.5 sizes in Q8, Q4, Q2 and Q1. One-bit answers were poor.
 On gfx1151, 0.8B Q1_0 reached 8K and Q8_0 generated 513 tokens separately.
-Indexed BF16 CPU delivery remains private. Continue native MoE, large
-windowed originals, longer contexts and remaining serving gaps.
+Indexed BF16 CPU delivery remains private, including a short streamed
+27B SDK completion. Continue native MoE, 27B GGUF, wider state and
+contexts, and remaining serving gaps.
 Batch correctness and lifecycle checks. No per-route performance campaigns
 during this implementation pass.
 

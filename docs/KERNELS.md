@@ -204,6 +204,10 @@ The private single-slot worker stages up to eight causal positions.
 FFN and Gated DeltaNet projections share weight reads. Attention uses
 its original per-position reductions. Only one position commits per
 turn; memory pressure can shorten the tile or select a serial step.
+When indexed weights exceed the configured host budget, the same worker
+reads [verified output rows](../crates/zerogravity-cpu/src/source/window_projection.rs)
+from the original shards. Each dot still spans the full input width.
+Owned and windowed weights use the same AVX2 reduction and BF16 casts.
 
 **[ROCm GGUF prefill][matrix].** All 24 unscaled GGML projections
 support [packed tiles][gpuq] of 16, eight, four or two consecutive

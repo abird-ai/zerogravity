@@ -329,11 +329,14 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         let total = sizes.total()?;
         // Encoded root policy only; live roots, drafts and scratch still
         // compete independently on the source host arbiter.
+        // Indexed BF16 is bounded by its actual domain shapes below, not
+        // a fixed sum smaller than a valid model's initial recurrent state.
         let max_bytes = match precision {
-            Precision::DynamicFp8Diagnostic => 256 << 20,
-            _ => 128 << 20,
+            Precision::Bf16CpuAvx2Diagnostic if self.math.index_sha256().is_some() => None,
+            Precision::DynamicFp8Diagnostic => Some(256 << 20),
+            _ => Some(128 << 20),
         };
-        if total > max_bytes {
+        if max_bytes.is_some_and(|limit| total > limit) {
             return Err(Error::Limit(
                 "original Qwen total state exceeds diagnostic bound".into(),
             ));
