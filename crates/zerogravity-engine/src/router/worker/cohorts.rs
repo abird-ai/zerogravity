@@ -163,7 +163,12 @@ fn execute_cohorts<A: Executor>(
     let widths = widths
         .iter()
         .copied()
-        .filter(|&n| n <= ceiling)
+        .filter(|&n| {
+            n <= ceiling
+                && (phase == Phase::Decode
+                    || n == 1
+                    || zerogravity_core::provider::is_cohort_width(n))
+        })
         .collect::<Vec<_>>();
     let planned = match waves::partition_supported_cohorts(rows.len(), &widths) {
         Ok(widths) => widths,

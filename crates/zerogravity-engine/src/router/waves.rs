@@ -226,11 +226,11 @@ pub fn partition_supported_cohorts(
 ) -> Result<Vec<usize>, ServiceError> {
     if count > 64
         || widths.is_empty()
-        || widths.len() > zerogravity_core::provider::COHORT_WIDTHS.len()
+        || widths.len() > zerogravity_core::provider::DECODE_WIDTHS.len()
         || widths.last() != Some(&1)
         || widths
             .iter()
-            .any(|&n| n != 1 && !zerogravity_core::provider::is_cohort_width(n))
+            .any(|&n| n != 1 && !zerogravity_core::provider::is_decode_width(n))
         || widths.windows(2).any(|p| p[0] <= p[1])
     {
         return Err(ServiceError::new(
@@ -524,12 +524,19 @@ mod tests {
         );
         assert_eq!(partition_supported_cohorts(8, &[4, 1]).unwrap(), [4, 4]);
         assert_eq!(partition_supported_cohorts(3, &[1]).unwrap(), [1, 1, 1]);
+        let widths = zerogravity_core::provider::decode_widths(8);
+        for survivors in 2..=8 {
+            assert_eq!(
+                partition_supported_cohorts(8 + survivors, widths).unwrap(),
+                [8, survivors]
+            );
+        }
         for bad in [
             &[][..],
             &[8, 4][..],
             &[8, 8, 1][..],
             &[1, 4][..],
-            &[3, 1][..],
+            &[9, 1][..],
         ] {
             assert!(partition_supported_cohorts(8, bad).is_err());
         }

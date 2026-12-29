@@ -55,7 +55,7 @@ impl Operation {
     // Same width-dependent bindings at cold preparation and launch. Scalar
     // arguments and ordinary CubeCL metadata do not add KV/activation planes.
     pub(crate) fn fits(self, members: usize, max_bindings: u32) -> bool {
-        zerogravity_core::provider::is_cohort_width(members)
+        zerogravity_core::provider::is_decode_width(members)
             && max_bindings as usize
                 >= match self {
                     Self::Append => 4 * members + 3,
@@ -341,7 +341,7 @@ pub(crate) unsafe fn launch_paged_members(
     use crate::hip::ordered_attention::{OrderedAttention, page_geometry};
     if !g.compact_kv
         || !g.native_grouped()
-        || !zerogravity_core::provider::is_cohort_width(frontiers.len())
+        || !zerogravity_core::provider::is_decode_width(frontiers.len())
         || frontiers.len() > 8
         || rows > 64
     {
@@ -449,7 +449,7 @@ mod tests {
     #[test]
     fn cached_members_require_actual_bindings_and_score_bytes() {
         let g = Geometry::new(24, 4, 32768).unwrap();
-        for m in [2, 4, 8] {
+        for m in 2..=8 {
             for (op, n) in [
                 (Operation::Append, 4 * m + 3),
                 (Operation::Attention, m + 4),

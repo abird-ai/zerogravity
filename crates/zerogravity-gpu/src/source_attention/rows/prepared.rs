@@ -5,7 +5,7 @@ use cubecl_server::kernel::CubeKernel;
 
 fn widths(client: &Client, limit: usize, op: members::Operation) -> impl Iterator<Item = usize> {
     let limits = members::Limits::new(client, limit);
-    zerogravity_core::provider::COHORT_WIDTHS
+    zerogravity_core::provider::DECODE_WIDTHS
         .into_iter()
         .filter(move |&m| limits.admits(op, m))
 }
@@ -69,7 +69,7 @@ pub(crate) fn paged_member_kernels(
             packed_query: true,
         }));
     }
-    for &members in zerogravity_core::provider::cohort_widths(limit) {
+    for &members in zerogravity_core::provider::decode_widths(limit) {
         let b = || BufferCompilationArg { inplace: None };
         kernels.push(Box::new(
             grouped_values::probability_members::ProbabilityMembers::new(

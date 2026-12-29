@@ -29,17 +29,26 @@ pub use text::{ExecutionDescription, ObservationSupport, PreparedTextProgram, Te
 pub const MAX_COHORT_MEMBERS: usize = 64;
 pub const COHORT_WIDTHS: [usize; 7] = [64, 32, 16, 8, 4, 2, 1];
 
+/// Decode may also use small, unpadded survivor groups. This does not
+/// widen configured capacities or multi-token prefill shapes.
+pub const DECODE_WIDTHS: [usize; 11] = [64, 32, 16, 8, 7, 6, 5, 4, 3, 2, 1];
+
+pub const fn is_decode_width(width: usize) -> bool {
+    (width >= 2 && width <= 8) || is_cohort_width(width)
+}
+
 pub const fn is_cohort_width(width: usize) -> bool {
     width >= 2 && width <= MAX_COHORT_MEMBERS && width.is_power_of_two()
 }
 
 /// Descending unpadded widths, including the singleton fallback.
 pub fn cohort_widths(ceiling: usize) -> &'static [usize] {
-    let first = COHORT_WIDTHS
-        .iter()
-        .position(|&width| width <= ceiling)
-        .unwrap_or(COHORT_WIDTHS.len());
-    &COHORT_WIDTHS[first..]
+    &COHORT_WIDTHS[COHORT_WIDTHS.partition_point(|&n| n > ceiling)..]
+}
+
+/// For providers that prepare every small decode width, including fallback.
+pub fn decode_widths(ceiling: usize) -> &'static [usize] {
+    &DECODE_WIDTHS[DECODE_WIDTHS.partition_point(|&n| n > ceiling)..]
 }
 
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

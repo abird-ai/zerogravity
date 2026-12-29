@@ -126,7 +126,7 @@ impl Cold {
         requests: &'a [ForwardPlan],
         emit_logits: bool,
     ) -> Result<Vec<&'a zerogravity_core::accelerator::program::TextInvocation>> {
-        if !zerogravity_core::provider::is_cohort_width(requests.len()) {
+        if !zerogravity_core::provider::is_decode_width(requests.len()) {
             return Err(Error::Unsupported("text cohort width".into()));
         }
         let calls = requests
@@ -138,6 +138,11 @@ impl Cold {
             && first.phase() == InvocationPhase::Decode
             && first.tokens().len() == 1
             && emit_logits;
+        if !independent_bases && !zerogravity_core::provider::is_cohort_width(requests.len()) {
+            return Err(Error::Unsupported(
+                "partial cohort requires native decode".into(),
+            ));
+        }
         if calls.iter().any(|call| {
             call.phase() != first.phase()
                 || call.tokens().len() != first.tokens().len()

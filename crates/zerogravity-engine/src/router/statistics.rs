@@ -28,6 +28,7 @@ pub struct WorkStats {
     pub(crate) fused_state_only_rows: AtomicU64,
     pub(crate) fused_greedy_batches: AtomicU64,
     pub(crate) cohorts_by_width: [AtomicU64; 6],
+    partial_decode_batches: [AtomicU64; 4],
     pub(crate) cohort_admission_refusals: AtomicU64,
     pub(crate) fused_rows: AtomicU64,
     pub(crate) fused_projections: AtomicU64,
@@ -76,6 +77,9 @@ pub struct Counters {
     pub fused_state_only_rows: u64,
     pub fused_greedy_batches: u64,
     pub cohorts_by_width: [u64; 6],
+    /// Widths 3, 5, 6, 7. Preserve the existing power-of-two wire counters.
+    #[serde(default)]
+    pub partial_decode_batches: [u64; 4],
     pub cohort_admission_refusals: u64,
     pub fused_rows: u64,
     pub fused_projections: u64,
@@ -117,6 +121,9 @@ impl WorkStats {
             fused_greedy_batches: self.fused_greedy_batches.load(Ordering::Acquire),
             cohorts_by_width: std::array::from_fn(|i| {
                 self.cohorts_by_width[i].load(Ordering::Relaxed)
+            }),
+            partial_decode_batches: std::array::from_fn(|i| {
+                self.partial_decode_batches[i].load(Ordering::Relaxed)
             }),
             cohort_admission_refusals: self.cohort_admission_refusals.load(Ordering::Acquire),
             fused_rows: self.fused_rows.load(Ordering::Acquire),
@@ -162,6 +169,11 @@ impl WorkStats {
             if zerogravity_core::provider::is_cohort_width(c.cohort_width) {
                 self.cohorts_by_width[c.cohort_width.ilog2() as usize - 1]
                     .fetch_add(1, Ordering::Relaxed);
+            } else if let Some(i) = [3, 5, 6, 7]
+                .iter()
+                .position(|&width| width == c.cohort_width)
+            {
+                self.partial_decode_batches[i].fetch_add(1, Ordering::Relaxed);
             }
         }
     }

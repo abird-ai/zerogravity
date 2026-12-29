@@ -3414,12 +3414,20 @@ weights, trust or device-configuration changes implied.
   143,227 dispatches returned, down from 202,079. Ordinary repeat
   +13–28%, ahead of the earlier vLLM rate only at 2048:128. Exact
   singleton, mixed C2/4/8, Reference64 and cold cancellation passed.
-- [ ] Optimize real partial decode waves, especially 5–7 live lanes. Keep
-  exact state, admission and no padding; seven lanes still take 4+2+1
-  traversals. The earlier text variation did not recur in paired wire
-  runs. Capture first differing feedback if it recurs; not a replay proof.
-- [ ] Next X2-07: prioritize actual selected2B C8 1K and27B C8
-  Standard residual deficits; reprofile and choose largest
+- [x] [Unpadded HIP decode](../../docs/CURRENT_BASELINE.md#unpadded-decode):
+  real 3/5/6/7 lanes, power-of-two prefill and configured ceilings unchanged.
+  Seven-lane median commit spacing ~67 → 26 ms at 1024:256. All four
+  raw C8 rates ahead of vLLM in both orders; Auto length guard 3/8,
+  explicit Reference64 7/8 comparisons. No default arithmetic change.
+  All 4,640 Reference64 IDs matched the old binary. X2 mixed widths 2–8,
+  cancellation, prefix and pressure checks passed, as did 48 engine and
+  7 GPU host tests and the benchmark self-test.
+- [ ] Replay the 1K final full prefill chunk with forced 4+2 assignments:
+  only inferred width switchers changed Auto IDs. Check the first differing
+  state at 1,024, before request 7 diverges at output index 2. Keep
+  Reference64 as an independent control.
+- [ ] Next X2-07: prioritize remaining 2B C8 1K first-text and 27B C8
+  Standard deficits; reprofile and choose largest
   credible exact shared improvement, including packed QK/host
   submission and larger-model projection. Keep remaining0.8B
   singleton TTFT and context-scaling costs tracked. R1024

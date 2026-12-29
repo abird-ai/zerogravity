@@ -238,13 +238,17 @@ async fn check_singleton(model: &Arc<ResidentTextModel>, plan: &QwenForwardPlan,
     );
 }
 
-async fn check_width(model: &Arc<ResidentTextModel>, plan: &QwenForwardPlan, prompts: &[Vec<u32>]) {
-    let width = prompts.len();
+async fn check_width(
+    model: &Arc<ResidentTextModel>,
+    plan: &QwenForwardPlan,
+    prompts: &[Vec<u32>],
+    width: usize,
+) {
     let true_length = |row: usize| [SHORT, LONG][row % 2];
     let mut reference: Vec<Vec<Reference>> = (0..width).map(|_| Vec::new()).collect();
-    // Two controls, not one per row: keep the same lane, peers' batch width,
-    // actual token history and physical decode shape in each control. Never
-    // relabel an advanced root. All four runs independently replay prefill.
+    // Aligned controls keep each lane's history in a power-of-two group.
+    // Remove trailing peers only for the independent mixed-frontier runs;
+    // compare every surviving state and logit against the original width.
     for (aligned, compact) in [
         (Some(SHORT), false),
         (Some(LONG), false),
@@ -254,7 +258,12 @@ async fn check_width(model: &Arc<ResidentTextModel>, plan: &QwenForwardPlan, pro
         let mut sessions = Vec::new();
         let mut reads = Vec::new();
         let length = |row| aligned.unwrap_or_else(|| true_length(row));
-        for (row, prompt) in prompts.iter().enumerate() {
+        let peers = if aligned.is_some() {
+            prompts.len()
+        } else {
+            width
+        };
+        for (row, prompt) in prompts[..peers].iter().enumerate() {
             let mut session = model.session().await.unwrap();
             let call = plan
                 .bind_invocation(
@@ -273,7 +282,7 @@ async fn check_width(model: &Arc<ResidentTextModel>, plan: &QwenForwardPlan, pro
                 .collect::<Vec<_>>()
         };
         for step in 0..=DECODE_STEPS {
-            assert_eq!(reads.len(), width);
+            assert_eq!(reads.len(), peers);
             let mut calls = Vec::new();
             for (row, (session, read)) in sessions.iter().zip(&reads).enumerate() {
                 let frontier = length(row) + step;
@@ -290,7 +299,7 @@ async fn check_width(model: &Arc<ResidentTextModel>, plan: &QwenForwardPlan, pro
                         .unwrap(),
                     );
                 }
-                if length(row) != true_length(row) {
+                if row >= width || length(row) != true_length(row) {
                     continue;
                 } // aligned filler peer
                 let state = domains(session, frontier, plan).await;
@@ -482,8 +491,8 @@ fn native_hip_ragged_decode_matches_aligned_peers() {
         block_on(async {
             if max_width <= 8 {
                 check_singleton(&model, plan, &prompts[0]).await;
-                for width in [2, 4, 8].into_iter().filter(|&width| width <= max_width) {
-                    check_width(&model, plan, &prompts[..width]).await;
+                for width in 2..=max_width {
+                    check_width(&model, plan, &prompts[..width.next_power_of_two()], width).await;
                 }
             } else {
                 // Same real model, tokens and numerical oracle. Independent
@@ -494,7 +503,7 @@ fn native_hip_ragged_decode_matches_aligned_peers() {
                     .take(max_width)
                     .cloned()
                     .collect::<Vec<_>>();
-                check_width(&model, plan, &rows).await;
+                check_width(&model, plan, &rows, max_width).await;
             }
         })
     }));

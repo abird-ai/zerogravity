@@ -19,9 +19,9 @@ pub(crate) struct GreedySubmission {
 /// Two original per-row reduction workspaces plus dense terminal records.
 /// External independent 12-byte output packets remain separately admitted.
 pub(crate) fn workspace_bytes(vocabulary: usize, rows: usize) -> Result<[usize; 3]> {
-    if rows != 1 && !zerogravity_core::provider::is_cohort_width(rows) {
+    if rows != 1 && !zerogravity_core::provider::is_decode_width(rows) {
         return Err(Error::Unsupported(
-            "native greedy rows must be 1/2/4/8".into(),
+            "unsupported native greedy row count".into(),
         ));
     }
     let original = crate::resident_greedy::workspace_bytes(vocabulary)?;
@@ -38,7 +38,7 @@ pub(crate) fn workspace_bytes(vocabulary: usize, rows: usize) -> Result<[usize; 
 /// source-exact greedy reduction from a row of three-word records.
 #[allow(dead_code)]
 pub(crate) fn continuation_workspace_bytes(source_count: usize, rows: usize) -> Result<[usize; 3]> {
-    if !zerogravity_core::provider::is_cohort_width(rows)
+    if !zerogravity_core::provider::is_decode_width(rows)
         || source_count == 0
         || source_count > program_kernels::MAX_WORD_OPS
     {
@@ -503,7 +503,7 @@ pub(crate) fn widened_bf16_kernels(
             )))
         };
     }
-    for &rows in zerogravity_core::provider::cohort_widths(max_rows) {
+    for &rows in zerogravity_core::provider::decode_widths(max_rows) {
         let sizes = workspace_bytes(vocabulary, rows)?;
         let strides = [sizes[0] / 4 / rows, sizes[1] / 4 / rows];
         let mut count = program_kernels::argmax_partial_count(vocabulary, TILE)?;
@@ -836,7 +836,7 @@ mod tests {
 
     #[test]
     fn trained_vocabulary_has_complete_original_row_workspaces() {
-        for rows in [1usize, 2, 4, 8] {
+        for rows in 1usize..=8 {
             assert_eq!(
                 workspace_bytes(248_320, rows).unwrap(),
                 [11_640 * rows, 48 * rows, 12 * rows]
@@ -847,7 +847,7 @@ mod tests {
 
     #[test]
     fn refuse_unbounded_or_empty_native_greedy_geometry() {
-        for rows in [0, 3, 9, usize::MAX] {
+        for rows in [0, 9, usize::MAX] {
             assert!(workspace_bytes(248_320, rows).is_err());
         }
         for vocabulary in [0, program_kernels::MAX_WORD_OPS + 1, usize::MAX] {

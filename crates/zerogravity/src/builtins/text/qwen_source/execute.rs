@@ -694,7 +694,11 @@ impl Executor for SourceText {
                 .all(|row| work.state_only == row.prefill_has_successor()),
             Phase::Decode => !work.state_only,
         };
-        if !zerogravity_core::provider::is_cohort_width(work.cohort_width)
+        let valid_width = match work.phase {
+            Phase::Prefill => zerogravity_core::provider::is_cohort_width(work.cohort_width),
+            Phase::Decode => zerogravity_core::provider::is_decode_width(work.cohort_width),
+        };
+        if !valid_width
             || rows.len() != work.cohort_width
             || !phase_matches
             || !output_matches

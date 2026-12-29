@@ -316,7 +316,7 @@ impl TokenMetrics {
                         .is_some_and(|root| root.session_id == 0 || root.root == 0)
                     || gpu.fused_cohort.is_some_and(|cohort| {
                         cohort.publication_sequence == 0
-                            || !zerogravity_core::provider::is_cohort_width(cohort.width)
+                            || !zerogravity_core::provider::is_decode_width(cohort.width)
                     })
             })
         {
@@ -642,7 +642,7 @@ mod tests {
                 producer_root: None,
                 fused_cohort: Some(FusedCohortObservation {
                     publication_sequence: 1,
-                    width: 3,
+                    width: 9,
                 }),
             },
         ] {

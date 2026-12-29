@@ -760,6 +760,7 @@ pub(crate) fn load_router(
         ));
     }
     let unequal_decode = resident.supports_unequal_decode_frontiers();
+    let widths = resident.decode_cohort_widths();
     let model = Arc::new(Model {
         resident: Mutex::new(Some(resident)),
         prefix_cache: Mutex::new(prefix_cache),
@@ -805,7 +806,7 @@ pub(crate) fn load_router(
                     unequal_decode,
                     cohort_width: profile.cohort_width,
                     cohorts: Cohorts::Fused {
-                        widths: zerogravity_core::provider::cohort_widths(profile.cohort_width),
+                        widths,
                         split_prefix: true,
                         retry: RetryOrder::Regroup,
                     },

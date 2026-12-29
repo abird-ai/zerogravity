@@ -48,18 +48,18 @@ impl<const M: usize, const C: usize, const R: bool> CubeKernel for CachedGdn<M, 
             "#define ZG_MEMBERS {M}\n#define ZG_COLUMNS {C}\n#define ZG_REGISTERS {}\n",
             usize::from(R)
         );
-        if M > 8 {
+        if M > 1 {
             use std::fmt::Write;
             source.push_str("#define ZG_EXTRA_PRIORS ");
-            for member in 8..M {
+            for member in 1..M {
                 write!(source, "const float* prior{member}, ").unwrap();
             }
             source.push_str("\n#define ZG_EXTRA_CANDIDATES ");
-            for member in 8..M {
+            for member in 1..M {
                 write!(source, "float* next{member}, ").unwrap();
             }
             source.push_str("\n#define ZG_EXTRA_SELECT ");
-            for member in 8..M {
+            for member in 1..M {
                 write!(
                     source,
                     "case {member}: prior = prior{member}; next = next{member}; break; "
@@ -93,7 +93,7 @@ impl<const M: usize, const C: usize, const R: bool> CachedGdn<M, C, R> {
         candidates: &[Handle],
         [decay, key, activated, beta, query, core, status]: [&Handle; 7],
     ) -> Result<()> {
-        if (M != 1 && !zerogravity_core::provider::is_cohort_width(M))
+        if (M != 1 && !zerogravity_core::provider::is_decode_width(M))
             || !matches!(C, 16 | 32 | 64)
             || priors.len() != M
             || candidates.len() != M
@@ -166,14 +166,18 @@ impl<const M: usize, const C: usize, const R: bool> CachedGdn<M, C, R> {
 type Selected<const M: usize> = CachedGdn<M, 32, false>;
 
 pub(crate) fn kernels(max_members: usize) -> impl Iterator<Item = Box<dyn CubeKernel>> {
-    zerogravity_core::provider::COHORT_WIDTHS
+    zerogravity_core::provider::DECODE_WIDTHS
         .into_iter()
         .filter(move |&m| m <= max_members)
         .map(|m| -> Box<dyn CubeKernel> {
             match m {
                 1 => Selected::<1>::kernel(),
                 2 => Selected::<2>::kernel(),
+                3 => Selected::<3>::kernel(),
                 4 => Selected::<4>::kernel(),
+                5 => Selected::<5>::kernel(),
+                6 => Selected::<6>::kernel(),
+                7 => Selected::<7>::kernel(),
                 8 => Selected::<8>::kernel(),
                 16 => Selected::<16>::kernel(),
                 32 => Selected::<32>::kernel(),
@@ -197,7 +201,11 @@ pub(crate) unsafe fn enqueue_cached(
         match priors.len() {
             1 => Selected::<1>::enqueue(client, heads, prefix, priors, candidates, operands),
             2 => Selected::<2>::enqueue(client, heads, prefix, priors, candidates, operands),
+            3 => Selected::<3>::enqueue(client, heads, prefix, priors, candidates, operands),
             4 => Selected::<4>::enqueue(client, heads, prefix, priors, candidates, operands),
+            5 => Selected::<5>::enqueue(client, heads, prefix, priors, candidates, operands),
+            6 => Selected::<6>::enqueue(client, heads, prefix, priors, candidates, operands),
+            7 => Selected::<7>::enqueue(client, heads, prefix, priors, candidates, operands),
             8 => Selected::<8>::enqueue(client, heads, prefix, priors, candidates, operands),
             16 => Selected::<16>::enqueue(client, heads, prefix, priors, candidates, operands),
             32 => Selected::<32>::enqueue(client, heads, prefix, priors, candidates, operands),

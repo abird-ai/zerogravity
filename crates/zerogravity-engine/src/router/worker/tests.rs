@@ -498,7 +498,13 @@ fn prelaunch_capacity_reduces_only_supported_cohorts_without_padding() {
 fn known_completed_cancel_drops_ready_before_regrouping_survivors() {
     let mut rig = Rig::new();
     let log = Arc::default();
-    let policy = policy(8, RetryOrder::Regroup);
+    let mut policy = policy(8, RetryOrder::Regroup);
+    // Seven remaining prefill rows must still split even with dense decode support.
+    policy.cohorts = Cohorts::Fused {
+        widths: zerogravity_core::provider::decode_widths(8),
+        split_prefix: true,
+        retry: RetryOrder::Regroup,
+    };
     let mut rows = rig.rows(1, 8, vec![Action::ReadyCancel], policy, &log);
     turn(&mut rows, &rig, policy);
     assert!(rows.is_empty());

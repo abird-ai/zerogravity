@@ -908,7 +908,7 @@ struct ResidentCohortRoots {
 }
 impl ResidentCohortRoots {
     fn new(source: SourceIdentity, bindings: &[RootBinding]) -> Result<Self> {
-        if !source.is_bound() || !zerogravity_core::provider::is_cohort_width(bindings.len()) {
+        if !source.is_bound() || !zerogravity_core::provider::is_decode_width(bindings.len()) {
             return Err(Error::Limit(
                 "resident completion cohort source/size".into(),
             ));
@@ -2117,13 +2117,13 @@ mod tests {
             .iter()
             .map(SessionAuthority::binding)
             .collect::<Vec<_>>();
-        for count in [2, 4, 8] {
+        for count in 2..=8 {
             let cohort = ResidentCohortRoots::new(source, &bindings[..count]).unwrap();
             cohort
                 .require_exact(bindings[..count].iter().copied())
                 .unwrap();
         }
-        for count in [0, 1, 3, 5, 6, 7, 9] {
+        for count in [0, 1, 9] {
             assert!(ResidentCohortRoots::new(source, &bindings[..count]).is_err());
         }
         assert!(ResidentCohortRoots::new(SourceIdentity::unbound(), &bindings[..2]).is_err());

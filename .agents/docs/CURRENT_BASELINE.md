@@ -8,10 +8,11 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 ## Where performance stands
 
-- [29 Dec 2B C8](#2b-c8-bf16-on-x2): recovering the optimized path on
-  the rebuilt rocBLAS raised native throughput 23–42% across four 1K/2K
-  cells in paired traces. All 5,675 output IDs matched. The later ordinary
-  repeat gained 13–28% but trailed the earlier vLLM rates in three cells.
+- [29 Dec 2B C8](#unpadded-decode): native HIP led fresh vLLM in raw
+  throughput and P95 completion latency on all four 1K/2K cells in both
+  orders. Auto passed 3/8 length guards. Explicit Reference64 passed all
+  four forward comparisons but not the reversed 2K:256 comparison.
+  P95 first text still trailed on 1K.
 - [11 Dec original BF16, X2 ROCm vs vLLM](../plans/model-execution/evidence/ROCM_NUMERIC_WORKLOAD_BASELINE_2026-12-11.md#read-the-crossed-axes):
   Qwen3.5 2B native raw throughput led at 2K and 8K and trailed at 1K
   on the uncached Medium prompts. This held at one and eight concurrent
@@ -120,8 +121,8 @@ The two earlier text changes did not reproduce in the instrumented waves,
 even with different tail assignments. Not a proof of determinism. On
 1024:256, median commit spacing by number of requests still generating
 at that output ordinal was 26.3 ms at eight, 66.6 at seven, 45.3 at six,
-44.7 at five and 23.4 at four. Seven survivors require 4+2+1 independent
-passes today. Optimize those partial waves without introducing fake rows.
+44.7 at five and 23.4 at four. Seven survivors still required 4+2+1
+independent passes at this point.
 
 Ordinary repeat without token tracing, same order as before recovery.
 All 32 texts, usage, stops and dispatch totals matched the recovered
@@ -138,6 +139,79 @@ these are separate measured waves, not a tracing cost estimate. Reused
 
 Only 2048:128 cleared the earlier cross-provider length guard. Its raw
 lead returned. No all-workload lead or consistent first-text gain.
+
+### Unpadded decode
+
+Same 2B source, X2, release, serving limits, uncached Medium waves and
+warmup as above. Compared to `e70999c0`, the native worker handles 3/5/6/7
+survivors directly. No fabricated rows, change in arithmetic policy or
+prefill widening. At 1K:256, seven survivors took 25.9 ms median between
+commits, down from ~67 ms across 4+2+1. On the equal-ID trace, forward
+dispatches fell 143,227 → 109,394. This is measured delivery spacing,
+not isolated kernel time.
+
+Ordinary reported output tok/s. First native candidate, then old native
+control, vLLM forward and reverse in one warm process, native reverse in
+a fresh process. Last column: estimated equal-total native/vLLM ratios
+by order, not observed speedups. Identical prompt bytes, input token
+counts (1,005–1,044 or 2,017–2,063) and caps; greedy output may differ.
+
+| Input:cap | Old | Auto F / R | vLLM F / R | Output Auto vs vLLM F / R | Length guard F / R | Estimated F / R |
+|---|---:|---:|---:|---:|---|---:|
+| 1024:128 | 151.08 | 180.58 / 179.64 | 153.92 / 153.65 | 944:953 / 940:940 | fail / fail | 1.177 / 1.169 |
+| 2048:128 | 136.75 | 142.02 / 140.85 | 115.98 / 116.36 | 1016:1024 / 1016:1021 | pass / pass | 1.229 / 1.213 |
+| 1024:256 | 130.90 | 163.66 / 163.27 | 147.14 / 147.86 | 1236:1224 / 1227:1237 | fail / pass | 1.110 / 1.106 |
+| 2048:256 | 129.36 | 151.23 / 154.03 | 117.69 / 116.78 | 1545:1463 / 1545:1473 | fail / fail | 1.260 / 1.297 |
+
+Auto P95 completion fell vs vLLM in all eight comparisons, e.g. 1K:256
+7.55/7.51 vs 8.32/8.36 s. P95 first text at 1K:128 and 1K:256 still
+cost 58–88 ms more; both 2K cells led. Do not report a workload ratio
+where a lane failed the length guard (98 vs 75 or 223 vs 156).
+
+**Replay.** Auto's first 1K trace differed from control on two texts per
+cap. First divergence for request 7 was output index 2 at width eight,
+before any survivor group. On 1K:256 request 1 also changed at index 54
+at width eight. On 1K:128 request 4 changed at index 97 after regrouping.
+An independent candidate repeat matched control on every 1K output ID;
+both 2K traces matched on the first run.
+
+The 1K traces have 17 fused state-only batches covering 126 rows:
+15 × 8, then 4+2 for the six prompts longer than 1,024. Reconstructing
+that last full chunk from session order, **only requests crossing the
+4+2 split changed**: 4 and 7 at cap 128, 1 and 7 at cap 256. Neither
+membership nor IDs changed on repeat. Reference64 changed membership
+(3 and 7, then 3 and 8) without changing IDs. This isolates a testable
+128 vs 256 projection-row difference, not a direct trace of prefill
+state or proof of causality.
+
+**Explicit `--projection-arithmetic reference64`.** Separate warmed
+native process, same workload. One ordinary forward pass against the two
+vLLM passes above. All four forward comparisons met the length bound;
+reversed 2048:256 missed (157 vs 125). Not a default change.
+
+| Input:cap | Output | Raw tok/s | P95 first / complete s | Forward raw lead | Estimated F / R |
+|---|---:|---:|---:|---:|---:|
+| 1024:128 | 940 | 180.82 | 1.861 / 5.196 | 17.5% | 1.180 / 1.177 |
+| 2048:128 | 1000 | 141.13 | 3.597 / 7.082 | 21.7% | 1.229 / 1.224 |
+| 1024:256 | 1245 | 172.37 | 1.879 / 7.220 | 17.1% | 1.167 / 1.164 |
+| 2048:256 | 1455 | 149.03 | 3.592 / 9.761 | 26.6% | 1.268 / 1.281 |
+
+All 32 Reference64 texts repeated between wire and ordinary waves. Against
+`e70999c0` with Reference64 and tracing on both, all 4,640 output IDs,
+texts and stops matched. Throughput in table order rose 31.0%, 11.5%,
+34.0%, 35.4%. Only 5/32 texts matched vLLM forward. No cross-provider
+numerical or quality claim.
+
+**Physical differential.** At each width 2–8, mixed 31/47 frontiers
+matched independently replayed power-of-two controls through two decode
+steps: all state domains, full logits, greedy ID/max bits, compact feedback,
+foreign packet and withheld/reordered publication. Singleton matched the
+historical witness. Reference64 at 2048 + 1 matched C1/2/4/8. Cold prefix
+leader and follower cancellation, scope isolation and pressure passed
+(four waits, two hits, exact survivors, zero occupied pages).
+All measured workers exited 0, groups gone, VRAM back to 272,351,232
+bytes, KFD empty. vLLM reported norm casts, attention fallback, Triton
+JIT and a shutdown semaphore cleanup warning.
 
 ## Resident GGUF on X2
 

@@ -711,7 +711,7 @@ impl PreparedBf16Projection {
         let (words, _) = row_extents(ids.len(), width, width)?;
         if ids.iter().any(|&id| id as usize >= rows)
             || device_tokens
-                .is_some_and(|tokens| !zerogravity_core::provider::is_cohort_width(tokens.len()))
+                .is_some_and(|tokens| !zerogravity_core::provider::is_decode_width(tokens.len()))
             || device_tokens.is_some_and(|tokens| tokens.len() != ids.len())
             || scratch.role() != BufferRole::Scratch
             || status.role() != BufferRole::Scratch

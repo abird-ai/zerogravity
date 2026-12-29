@@ -294,9 +294,12 @@ The [uncached BF16 comparison](../docs/CURRENT_BASELINE.md#where-performance-sta
 shows why workload matters: 2B led vLLM in throughput at 2K/8K and
 trailed at 1K on 11 Dec. The [29 Dec C8 regression](../docs/CURRENT_BASELINE.md#catalogue-recovery)
 was a fallback on a rebuilt rocBLAS catalogue. Authenticating its
-reindexed solutions gained 13–28% untraced, 23–42% traced. Prioritize
-partial-wave decode at 1K:256 and retain the native replay check.
-The 0.8B prefill deficit and quantized HIP gap remain.
+reindexed solutions gained 13–28% untraced, 23–42% traced.
+[Unpadded decode](../docs/CURRENT_BASELINE.md#unpadded-decode) then led
+vLLM in raw throughput on all four C8 cells in both orders. Retain
+length guards; 1K first text, Auto replay variation, broader C1/C8 and
+longer contexts remain. The 0.8B prefill deficit and quantized HIP gap
+remain.
 Preserve existing packed GDN, exact/reference vs native projections,
 compact device feedback, resident source/workspace reuse, direct
 compact paged attention/append, guarded aligned prefill, cohort

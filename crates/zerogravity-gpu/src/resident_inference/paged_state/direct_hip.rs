@@ -455,7 +455,7 @@ impl ResidentPagedKvAppend {
         let geometry =
             rows::Geometry::new(query_heads, kv_heads, first.capacity)?.with_compact_kv(true);
         if !geometry.native_grouped()
-            || !zerogravity_core::provider::is_cohort_width(members.len())
+            || !zerogravity_core::provider::is_decode_width(members.len())
             || members.len() > 8
         {
             return Ok(None);

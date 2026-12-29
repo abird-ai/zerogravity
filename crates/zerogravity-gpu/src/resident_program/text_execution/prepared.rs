@@ -436,7 +436,7 @@ pub(super) fn kernels(
                         );
                     }
                 }
-                for rows in [2usize, 4, 8] {
+                for rows in 2..=greedy_width.unwrap_or(1).min(8) {
                     add!(
                         super::kernels::convolution_cohort::ConvolutionCohort,
                         32,
@@ -755,7 +755,7 @@ pub(super) fn kernels(
                         n
                     );
                     for &rows in
-                        zerogravity_core::provider::cohort_widths(greedy_width.unwrap_or(8))
+                        zerogravity_core::provider::decode_widths(greedy_width.unwrap_or(8))
                     {
                         add!(
                             crate::source_rotary::kernels::apply::Apply,
@@ -860,7 +860,7 @@ pub(super) fn kernels(
                         tensor.columns,
                         pitch
                     );
-                    for &members in zerogravity_core::provider::cohort_widths(width)
+                    for &members in zerogravity_core::provider::decode_widths(width)
                         .iter()
                         .filter(|&&m| m > 1)
                     {

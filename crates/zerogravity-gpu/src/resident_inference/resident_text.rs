@@ -937,6 +937,16 @@ impl ResidentTextModel {
         }
     }
 
+    /// Actual unpadded widths prepared for this model's decode flights.
+    pub fn decode_cohort_widths(&self) -> &'static [usize] {
+        let ceiling = self.admission.cohort_width;
+        if self.contract == NumericalContract::HipRocBlasBf16MixedV2 {
+            zerogravity_core::provider::decode_widths(ceiling)
+        } else {
+            zerogravity_core::provider::cohort_widths(ceiling)
+        }
+    }
+
     /// Compact readout and committed-token feedback are part of the selected
     /// original native route, not of a host-side generation loop.
     fn supports_device_greedy(&self) -> bool {

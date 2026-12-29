@@ -452,7 +452,7 @@ impl OrderedAttention {
         [input, table, output, zero, status]: [&Handle; 5],
     ) -> Result<()> {
         if !matches!((heads, kv_heads), (8, 2) | (24, 4))
-            || !zerogravity_core::provider::is_cohort_width(frontiers.len())
+            || !zerogravity_core::provider::is_decode_width(frontiers.len())
             || frontiers.len() > 8
             || frontiers.iter().any(|&tokens| {
                 !valid(
