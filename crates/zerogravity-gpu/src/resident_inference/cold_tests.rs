@@ -431,7 +431,7 @@ fn projection_storage_reuse_cannot_bypass_embedding_codec_validation() {
         assert_eq!(validate_profile_plan(&plan).unwrap(), (256, 32));
         let error = preflight_profile(&source, &plan).err().unwrap();
         assert!(
-            matches!(error, Error::Unsupported(message) if message == "source embedding GPU codec is Q8_0/Q6_K only")
+            matches!(error, Error::Unsupported(message) if message == format!("GPU embedding codec {kind:?}"))
         );
         // The fixture reached real source validation of the preceding nodes;
         // refusal belongs to Embed support rather than initial profile shape.

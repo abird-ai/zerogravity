@@ -4,7 +4,7 @@ use crate::source_arithmetic::fused;
 use cubecl::prelude::*;
 
 #[cube]
-fn factors(packed: &[u8], base: usize, group: usize) -> (i32, i32) {
+pub(crate) fn factors(packed: &[u8], base: usize, group: usize) -> (i32, i32) {
     // Upper two bits of groups 0..4 complete the nibbles for 4..8.
     let at = base + group % 4;
     let s = packed[at + 4] as u32;
@@ -21,7 +21,7 @@ fn factors(packed: &[u8], base: usize, group: usize) -> (i32, i32) {
 
 /// One low/high nibble pair, plus the original Q5_K high-bit plane.
 #[cube]
-fn codes(
+pub(crate) fn codes(
     packed: &[u8],
     base: usize,
     pair: usize,

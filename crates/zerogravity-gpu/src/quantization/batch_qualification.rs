@@ -15,7 +15,7 @@ use zerogravity_cpu::source::source_reference_projection;
 
 const ROWS: usize = 64;
 
-pub(super) fn packed_source(scheme: QuantScheme, columns: usize) -> Result<Vec<u8>> {
+pub(crate) fn packed_source(scheme: QuantScheme, columns: usize) -> Result<Vec<u8>> {
     let (width, stride) = Quantized(scheme).block();
     let blocks = columns / width as usize;
     let mut source = Vec::with_capacity(ROWS * blocks * stride as usize);

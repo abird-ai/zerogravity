@@ -860,6 +860,65 @@ fn tiny_source_plan_and_shared_reference_are_closed_without_a_device() -> Result
 
 #[cfg(all(feature = "hip", target_os = "linux"))]
 #[test]
+#[ignore = "X2 gfx1151; original-byte gather through the physical provider cache"]
+fn physical_hip_affine_embedding() -> Result<()> {
+    use crate::{
+        quantization::batch_qualification::packed_source, resident_provider::CubeResidentProvider,
+    };
+    use zerogravity_core::{
+        accelerator::{EmbeddingRegion, RegionExecution},
+        encoding::QuantScheme::{Q4K, Q5K},
+    };
+
+    let device = Backend::Hip.device();
+    Backend::Hip.validate(&device)?;
+    let width = 512;
+    let provider = CubeResidentProvider::new(
+        device,
+        ["embedding".into()],
+        width,
+        PROVIDER,
+        DEVICE,
+        ResourceOwner::new("affine-embedding", "gather")?,
+    )?;
+    let key = provider.physical_key();
+    for scheme in [Q4K, Q5K] {
+        let kind = StoredTensorEncoding::Quantized(scheme);
+        let row_bytes = kind.byte_len(width as u64)? as usize;
+        let mut packed = packed_source(scheme, width)?;
+        // Exact negative zero and the smallest positive half in adjacent blocks.
+        packed[..4].copy_from_slice(&[0, 128, 0, 0]);
+        packed[row_bytes / 2..][..2].copy_from_slice(&1u16.to_le_bytes());
+        let source_identity = SourceIdentity::for_new_allocation()?;
+        let vocabulary = packed.len() / row_bytes;
+        for row in [0, vocabulary - 1] {
+            let region = EmbeddingRegion {
+                source_identity,
+                tensor_name: "embedding",
+                kind,
+                packed_weights: &packed,
+                token: row as u32,
+                width,
+                vocabulary,
+            };
+            let RegionExecution::Completed(actual) =
+                futures_lite::future::block_on(provider.try_embedding_async(region))?
+            else {
+                return Err(Error::Unsupported("affine embedding not executed".into()));
+            };
+            let expected = dequantize(kind, &packed[row * row_bytes..][..row_bytes], width)?;
+            exact_words(&expected, &actual, "affine embedding")?;
+        }
+    }
+    drop(provider);
+    let budget = ResourceArbiter::process_shared().snapshot(&key)?;
+    assert_eq!(budget.reserved, 0);
+    assert!(!budget.fenced);
+    Ok(())
+}
+
+#[cfg(all(feature = "hip", target_os = "linux"))]
+#[test]
 #[ignore = "release X2 gfx1151; ZEROGRAVITY_TEST_GGUF with adjacent original config.json"]
 fn physical_hip_gguf_wide_state() -> Result<()> {
     // A complete KV plane exceeds one bounded copy and finite certificate.

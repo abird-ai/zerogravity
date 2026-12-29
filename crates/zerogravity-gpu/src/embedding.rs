@@ -1,18 +1,42 @@
-//! Draft source-byte embedding gather for Q8_0 and Q6_K GGUF tensors.
+//! Source-byte embedding gather for single and batched GGUF tokens.
 //!
 //! No row is dequantized or copied on the host during token execution. The
-//! runtime token is one resident u32, permitting direct GPU sampler binding.
+//! runtime token per request is one resident u32, permitting direct GPU sampler binding.
 //! Caller-owned admission, source identity, completion and quarantine remain
 //! mandatory; this module neither submits work nor publishes model state.
+use crate::quantization::affine_k;
 use crate::source_float::{round_source, widen_source};
 use cubecl::prelude::*;
 use zerogravity_core::Error;
 use zerogravity_core::Result;
-use zerogravity_core::encoding::StoredTensorEncoding;
+use zerogravity_core::encoding::{QuantScheme, StoredTensorEncoding};
 
 pub(crate) const TOKEN_OUT_OF_RANGE: u32 = 1;
 pub(crate) const NONFINITE_SCALE: u32 = 2;
 pub(crate) const NONFINITE_OUTPUT: u32 = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum EmbeddingCodec {
+    Q8_0,
+    Q6K,
+    Q4K,
+    Q5K,
+}
+
+impl TryFrom<StoredTensorEncoding> for EmbeddingCodec {
+    type Error = Error;
+
+    fn try_from(kind: StoredTensorEncoding) -> Result<Self> {
+        use StoredTensorEncoding::Quantized;
+        match kind {
+            Quantized(QuantScheme::Q8_0) => Ok(Self::Q8_0),
+            Quantized(QuantScheme::Q6K) => Ok(Self::Q6K),
+            Quantized(QuantScheme::Q4K) => Ok(Self::Q4K),
+            Quantized(QuantScheme::Q5K) => Ok(Self::Q5K),
+            _ => Err(Error::Unsupported(format!("GPU embedding codec {kind:?}"))),
+        }
+    }
+}
 
 /// Shape/admission metadata only; no model-name-specific behavior or source
 /// allocation is introduced. Each output channel has one complete status word.
@@ -21,24 +45,14 @@ pub(crate) struct EmbeddingLayout {
     pub source_bytes: usize,
     /// Runtime token, FP32 output, and per-output u32 status. Excludes source.
     pub workspace_bytes: usize,
-    pub q6_k: bool,
+    pub codec: EmbeddingCodec,
 }
 
 impl EmbeddingLayout {
     pub fn new(kind: StoredTensorEncoding, vocabulary: usize, width: usize) -> Result<Self> {
-        let (block_width, block_bytes, q6_k) = match kind {
-            StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q8_0) => {
-                (32, 34, false)
-            }
-            StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q6K) => {
-                (256, 210, true)
-            }
-            _ => {
-                return Err(Error::Unsupported(
-                    "source embedding GPU codec is Q8_0/Q6_K only".into(),
-                ));
-            }
-        };
+        let codec = EmbeddingCodec::try_from(kind)?;
+        let (block_width, block_bytes) = kind.block();
+        let block_width = block_width as usize;
         if vocabulary == 0
             || width == 0
             || !width.is_multiple_of(block_width)
@@ -51,7 +65,7 @@ impl EmbeddingLayout {
         }
         let blocks_per_row = width / block_width;
         let row_bytes = blocks_per_row
-            .checked_mul(block_bytes)
+            .checked_mul(block_bytes as usize)
             .ok_or_else(|| Error::Limit("source embedding row byte overflow".into()))?;
         let source_bytes = row_bytes
             .checked_mul(vocabulary)
@@ -68,7 +82,7 @@ impl EmbeddingLayout {
         Ok(Self {
             source_bytes,
             workspace_bytes,
-            q6_k,
+            codec,
         })
     }
 }
@@ -109,81 +123,128 @@ pub(crate) fn signed_byte(byte: u8) -> i32 {
     signed
 }
 
-/// One launch reads the runtime token and original compressed row, writes each
-/// decoded FP32 value and its status. Any nonzero status rejects the WHOLE
-/// region; zeroed invalid values are never accepted as model answers.
-///
-/// Bind exactly `layout.source_bytes` u8 source elements, one u32 token,
-/// `layout.width` FP32 outputs and `layout.width` u32 statuses. Host metadata
-/// must first pass EmbeddingLayout::new; every handle participates in existing
-/// physical admission/retention. The token itself is checked on the device.
+#[cube]
+fn signed_value(
+    packed: &[u8],
+    row: usize,
+    i: usize,
+    #[comptime] width: usize,
+    #[comptime] codec: EmbeddingCodec,
+) -> (f32, u32) {
+    let (scale_bits, code, local_scale) = if comptime!(codec == EmbeddingCodec::Q6K) {
+        let base = (row * (width / 256) + i / 256) * 210;
+        let scale_bits =
+            u32::cast_from(packed[base + 208]) | (u32::cast_from(packed[base + 209]) << 8u32);
+        let half = (i % 256) / 128;
+        let group = (i % 128) / 32;
+        let lane = i % 32;
+        let low = u32::cast_from(packed[base + half * 64 + (group % 2) * 32 + lane]);
+        let high = u32::cast_from(packed[base + 128 + half * 32 + lane]);
+        let mut nibble = low & 15u32;
+        if group >= 2usize {
+            nibble = low >> 4u32;
+        }
+        let code =
+            i32::cast_from(nibble | (((high >> u32::cast_from(2 * group)) & 3u32) << 4u32)) - 32i32;
+        let local_scale = signed_byte(packed[base + 192 + half * 8 + group * 2 + lane / 16]);
+        (scale_bits, code, local_scale)
+    } else {
+        let base = (row * (width / 32) + i / 32) * 34;
+        let scale_bits = u32::cast_from(packed[base]) | (u32::cast_from(packed[base + 1]) << 8u32);
+        (scale_bits, signed_byte(packed[base + 2 + i % 32]), 1i32)
+    };
+    if (scale_bits & 0x7c00u32) == 0x7c00u32 {
+        (0.0f32, NONFINITE_SCALE)
+    } else {
+        let d = half_to_float(scale_bits);
+        let scale = f32::cast_from(local_scale);
+        let value = f32::cast_from(code);
+        let sign = (u32::reinterpret(d) ^ u32::reinterpret(scale) ^ u32::reinterpret(value))
+            & 0x80000000u32;
+        // Q6_K first evaluates d * signed block scale in source F32.
+        // This product is exact: binary16 has at most 11 significant
+        // bits, and i8 adds at most 7. No physical intermediate store
+        // is needed before the final source-rounded code product.
+        let decoded = round_source(
+            widen_source(d) * widen_source(scale) * widen_source(value),
+            sign,
+        );
+        (decoded, 0u32)
+    }
+}
+
+#[cube]
+fn affine_value(
+    packed: &[u8],
+    row: usize,
+    i: usize,
+    #[comptime] width: usize,
+    #[comptime] high_plane: bool,
+) -> (f32, u32) {
+    let stride = if high_plane { 176usize } else { 144usize };
+    let base = (row * (width / 256) + i / 256) * stride;
+    let d = u32::cast_from(packed[base]) | (u32::cast_from(packed[base + 1]) << 8u32);
+    let dm = u32::cast_from(packed[base + 2]) | (u32::cast_from(packed[base + 3]) << 8u32);
+    if (d & 0x7c00u32) == 0x7c00u32 || (dm & 0x7c00u32) == 0x7c00u32 {
+        (0.0f32, NONFINITE_SCALE)
+    } else {
+        let group = i % 256 / 32;
+        let (scale, minimum) = affine_k::factors(packed, base, group);
+        let (lo, hi) = affine_k::codes(packed, base, group / 2, i % 32, high_plane);
+        let mut code = lo;
+        if group % 2 == 1usize {
+            code = hi;
+        }
+        // Both products are exact in source f32 (11 + 6 + 5 bits). Only
+        // (-0) - (+0) yields negative zero, never nonzero cancellation.
+        let product = widen_source(half_to_float(d)) * f64::cast_from(scale * code);
+        let offset = widen_source(half_to_float(dm)) * f64::cast_from(minimum);
+        let sign = (d & !dm & 0x8000u32) << 16u32;
+        (round_source(product - offset, sign), 0u32)
+    }
+}
+
+/// Bind the validated source, `batch` resident token IDs and `batch * width`
+/// FP32 outputs and u32 statuses. A nonzero status rejects the whole region.
 #[cube(launch_unchecked)]
 pub(crate) fn gather_quantized(
     packed: &[u8],
-    token: &[u32],
+    tokens: &[u32],
     output: &mut [f32],
     status: &mut [u32],
     #[comptime] vocabulary: usize,
     #[comptime] width: usize,
-    #[comptime] q6_k: bool,
+    #[comptime] batch: usize,
+    #[comptime] codec: EmbeddingCodec,
 ) {
-    let i = ABSOLUTE_POS;
-    if i < width {
-        let mut flags = 0u32;
-        let mut decoded = 0.0f32;
-        if token[0] >= u32::cast_from(vocabulary) {
-            flags = TOKEN_OUT_OF_RANGE;
+    let at = ABSOLUTE_POS;
+    if at < batch * width {
+        let token = tokens[at / width];
+        if token >= u32::cast_from(vocabulary) {
+            output[at] = 0.0f32;
+            status[at] = TOKEN_OUT_OF_RANGE;
         } else {
-            let row = usize::cast_from(token[0]);
-            let (scale_bits, code, local_scale) = if q6_k {
-                let base = (row * (width / 256) + i / 256) * 210;
-                let scale_bits = u32::cast_from(packed[base + 208])
-                    | (u32::cast_from(packed[base + 209]) << 8u32);
-                let half = (i % 256) / 128;
-                let group = (i % 128) / 32;
-                let lane = i % 32;
-                let low = u32::cast_from(packed[base + half * 64 + (group % 2) * 32 + lane]);
-                let high = u32::cast_from(packed[base + 128 + half * 32 + lane]);
-                let mut nibble = low & 15u32;
-                if group >= 2usize {
-                    nibble = low >> 4u32;
-                }
-                let code =
-                    i32::cast_from(nibble | (((high >> u32::cast_from(2 * group)) & 3u32) << 4u32))
-                        - 32i32;
-                let local_scale =
-                    signed_byte(packed[base + 192 + half * 8 + group * 2 + lane / 16]);
-                (scale_bits, code, local_scale)
+            let row = usize::cast_from(token);
+            let i = at % width;
+            let (decoded, flags) =
+                if comptime!(codec == EmbeddingCodec::Q4K || codec == EmbeddingCodec::Q5K) {
+                    affine_value(
+                        packed,
+                        row,
+                        i,
+                        width,
+                        comptime!(codec == EmbeddingCodec::Q5K),
+                    )
+                } else {
+                    signed_value(packed, row, i, width, codec)
+                };
+            if (u32::reinterpret(decoded) & 0x7f800000u32) == 0x7f800000u32 {
+                output[at] = 0.0f32;
+                status[at] = NONFINITE_OUTPUT;
             } else {
-                let base = (row * (width / 32) + i / 32) * 34;
-                let scale_bits =
-                    u32::cast_from(packed[base]) | (u32::cast_from(packed[base + 1]) << 8u32);
-                (scale_bits, signed_byte(packed[base + 2 + i % 32]), 1i32)
-            };
-            if (scale_bits & 0x7c00u32) == 0x7c00u32 {
-                flags = NONFINITE_SCALE;
-            } else {
-                let d = half_to_float(scale_bits);
-                let scale = f32::cast_from(local_scale);
-                let value = f32::cast_from(code);
-                let sign =
-                    (u32::reinterpret(d) ^ u32::reinterpret(scale) ^ u32::reinterpret(value))
-                        & 0x80000000u32;
-                // Q6_K first evaluates d * signed block scale in source F32.
-                // This product is exact: binary16 has at most 11 significant
-                // bits, and i8 adds at most 7. No physical intermediate store
-                // is needed before the final source-rounded code product.
-                decoded = round_source(
-                    widen_source(d) * widen_source(scale) * widen_source(value),
-                    sign,
-                );
-                if (u32::reinterpret(decoded) & 0x7f800000u32) == 0x7f800000u32 {
-                    flags = NONFINITE_OUTPUT;
-                    decoded = 0.0f32;
-                }
+                output[at] = decoded;
+                status[at] = flags;
             }
         }
-        output[i] = decoded;
-        status[i] = flags;
     }
 }

@@ -11,8 +11,9 @@ Updated: 29 December 2026.
 [Qwen CPU and ROCm target](FULL_IMPLEMENTATION_PLAN.md#qwen-cpu-and-rocm-performance-target)
 across the [40 combinations](model-execution/TODO.md#qwen-execution-matrix).
 Shared gfx1151 packed projections cover 24 formats; ordinary 0.8B Q8_0
-and Q4_K_M reached 4K. [Private CPU BF16](serving-and-speculation/TODO.md#serving-and-speculation)
-serves indexed 0.8B and 2B. Continue native MoE, real low-bit sources,
+and Q4_K_M reached 4K. [Ordinary CPU and ROCm](serving-and-speculation/TODO.md#serving-and-speculation)
+served published 0.8B and 2B IQ2_XXS and Q2_K_XL at short context.
+Indexed BF16 CPU delivery remains private. Continue native MoE, Q1 sources,
 large windowed originals, longer contexts and remaining serving gaps.
 Batch correctness and lifecycle checks. No per-route performance campaigns
 during this implementation pass.

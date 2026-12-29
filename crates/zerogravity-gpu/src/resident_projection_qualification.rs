@@ -1,7 +1,6 @@
 //! H23 host-only equivalence over actual admitted immutable GPU bindings.
 //! This diagnostic neither allocates/uploads GPU data nor launches any kernel.
 use super::*;
-use std::{hint::black_box, time::Instant};
 
 fn failure(detail: impl std::fmt::Display) -> Error {
     Error::State(format!("H23 prepared projection: {detail}"))
@@ -113,7 +112,6 @@ fn negative_constructors(
 
 impl ResidentProgram {
     /// Compare cached views to H22 and explicit typed-node ownership.
-    /// Timing covers host construction/lookup only, never inference.
     pub(crate) fn qualify_projection_bindings(&self, client: &Client) -> Result<()> {
         let bindings = self.legacy()?;
         if bindings.projections.len() != self.plan.nodes().len()
@@ -122,7 +120,7 @@ impl ResidentProgram {
         {
             return Err(failure("node cache/source coverage differs"));
         }
-        let mut quantized = Vec::new();
+        let mut quantized = 0usize;
         let mut f32_nodes = 0usize;
         let mut negative_cases = 0usize;
         let mut statuses: Vec<BufferRange> = Vec::new();
@@ -274,10 +272,10 @@ impl ResidentProgram {
                 t.layout.ok_or_else(|| failure("quant layout"))?,
                 cached,
             )?;
-            quantized.push((index, tensor));
+            quantized += 1;
         }
         let cached_count = bindings.projections.iter().filter(|p| p.is_some()).count();
-        if quantized.is_empty() || cached_count != quantized.len() {
+        if quantized == 0 || cached_count != quantized {
             return Err(failure("quantized/status/coordinate totals differ"));
         }
         let vector_bytes = std::mem::size_of_val(bindings.projections.as_slice());
@@ -287,44 +285,8 @@ impl ResidentProgram {
         let host_cache_bytes = vector_bytes
             .checked_add(binding_bytes)
             .ok_or_else(|| Error::Limit("H23 host cache footprint overflow".into()))?;
-        for &(index, tensor) in &quantized {
-            black_box(legacy(self, client, index, tensor)?);
-            black_box(&bindings.projections[index]);
-        }
-        let measure = |cached: bool| -> Result<u128> {
-            let start = Instant::now();
-            for _ in 0..100 {
-                for &(index, tensor) in &quantized {
-                    if cached {
-                        let binding = black_box(bindings).projections[black_box(index)]
-                            .as_deref()
-                            .ok_or_else(|| failure("cache changed during host measurement"))?;
-                        black_box(binding);
-                    } else {
-                        black_box(legacy(
-                            black_box(self),
-                            black_box(client),
-                            black_box(index),
-                            black_box(tensor),
-                        )?);
-                    }
-                }
-            }
-            Ok(start.elapsed().as_nanos())
-        };
-        let mut legacy_ns = [0u128; 5];
-        let mut cached_ns = [0u128; 5];
-        for round in 0..5 {
-            if round % 2 == 0 {
-                legacy_ns[round] = measure(false)?;
-                cached_ns[round] = measure(true)?;
-            } else {
-                cached_ns[round] = measure(true)?;
-                legacy_ns[round] = measure(false)?;
-            }
-        }
         println!(
-            "H23_PREPARED_PROJECTION_BINDINGS_PASS node_slots={} quantized_operations={cached_count} f32_operations={f32_nodes} unique_quant_source_tensors={} repeated_source_operations={repeated_sources} exact_handle_coordinate_checks={handle_checks} unique_per_operation_statuses={} malformed_constructor_refusals={negative_cases} host_cache_element_bytes={} host_vector_element_bytes={vector_bytes} host_binding_payload_bytes={binding_bytes} logical_host_cache_bytes={host_cache_bytes} host_vec_header_bytes={} allocator_bookkeeping=unmeasured no_gpu_allocations_or_uploads=true host_binding_only=true full_binding_loops_per_round=100 rounds=5 alternating_order=true legacy_round_ns={legacy_ns:?} cached_round_ns={cached_ns:?} timing_threshold=none model_throughput_claim=none launch_prepare_validation=unchanged",
+            "H23_PREPARED_PROJECTION_BINDINGS_PASS node_slots={} quantized_operations={cached_count} f32_operations={f32_nodes} unique_quant_source_tensors={} repeated_source_operations={repeated_sources} exact_handle_coordinate_checks={handle_checks} unique_per_operation_statuses={} malformed_constructor_refusals={negative_cases} host_cache_element_bytes={} host_vector_element_bytes={vector_bytes} host_binding_payload_bytes={binding_bytes} logical_host_cache_bytes={host_cache_bytes} host_vec_header_bytes={} allocator_bookkeeping=unmeasured no_gpu_allocations_or_uploads=true host_binding_only=true launch_prepare_validation=unchanged",
             bindings.projections.len(),
             sources.len(),
             statuses.len(),

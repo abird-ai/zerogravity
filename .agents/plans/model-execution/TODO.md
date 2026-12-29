@@ -23,10 +23,10 @@ coverage. Keep exact source variants separate within each quantization.
 
 | Model | Backend | Original BF16 | GGUF Q8 | GGUF Q4 | GGUF Q2 | GGUF Q1 |
 |---|---|---|---|---|---|---|
-| Qwen3.5 0.8B | CPU | run/scope/–/– | run/scope/yes/gap | run/scope/yes/gap | part/diag/–/– | part/diag/–/– |
-| Qwen3.5 0.8B | ROCm | run/scope/yes/gap | run/scope/4K/gap | run/scope/4K/gap | part/diag/–/– | part/diag/–/– |
-| Qwen3.5 2B | CPU | run/scope/–/– | run/scope/–/– | run/scope/yes/– | part/–/–/– | part/–/–/– |
-| Qwen3.5 2B | ROCm | run/scope/yes/gap | run/scope/–/– | part/–/–/– | part/–/–/– | part/–/–/– |
+| Qwen3.5 0.8B | CPU | run/scope/–/– | run/scope/yes/gap | run/scope/yes/gap | run/scope/yes/– | part/diag/–/– |
+| Qwen3.5 0.8B | ROCm | run/scope/yes/gap | run/scope/4K/gap | run/scope/4K/gap | run/scope/yes/– | part/diag/–/– |
+| Qwen3.5 2B | CPU | run/scope/–/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | part/–/–/– |
+| Qwen3.5 2B | ROCm | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | part/–/–/– |
 | Qwen3.8 27B | CPU | part/diag/–/– | part/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– |
 | Qwen3.8 27B | ROCm | run/scope/yes/gap | part/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– |
 | Qwen4 35B-A3B | CPU | –/–/–/– | run/scope/–/gap | run/scope/–/gap | part/–/–/– | part/–/–/– |
@@ -39,9 +39,10 @@ coverage. Keep exact source variants separate within each quantization.
   [Qwen4](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md) split UD-Q8_K_XL and
   UD-Q4_K_XL checks are private; timings vs Haswell are not matched serving.
 - [ROCm](#execution-foundations): 0.8B Q8_0/Q4_K_M at 4K, selected
-  mixed Q4_0 at 512 only. The 2B Q8_0 check is direct, not serving.
-  [Requantized low-bit checks](evidence/ROCM_AFFINE_K_2026-12-14.md#mixed-q2_k-and-q3_k)
-  and individual dots cannot qualify genuine Q2/Q1 files or their quality.
+  mixed Q4_0 at 512 only. [Short public serving](../serving-and-speculation/TODO.md#serving-and-speculation)
+  on **both** CPU and ROCm: 2B Q8_0/Q4_K_M and both sizes of UD-IQ2_XXS
+  and UD-Q2_K_XL. [Requantized low-bit checks](evidence/ROCM_AFFINE_K_2026-12-14.md#mixed-q2_k-and-q3_k)
+  and individual dots cannot qualify other files or their quality.
   `part` for untested GGUFs credits shared codec work only, not model loading.
 
 ### Implementation order
@@ -51,7 +52,7 @@ coverage. Keep exact source variants separate within each quantization.
   on gfx1151 for 0.8B Q4_K_M and Q8_0. [Profile](../../../crates/zerogravity/src/builtins/text/gpu/load.rs)
   and [physical capacity](../../../crates/zerogravity-gpu/src/resident_program.rs)
   share the padding and reciprocal bound. No change to CUDA or Vulkan.
-- [ ] Extend real mixed-source gathers and projections, residency, longer
+- [~] Extend real mixed-source gathers and projections, residency, longer
   contexts and delivery across the matrix. Beyond 4K, extend the exact
   softmax reciprocal and KV domains before widening admission.
 - [~] Extend [private indexed CPU delivery](../serving-and-speculation/TODO.md#serving-and-speculation)
@@ -71,6 +72,31 @@ coverage. Keep exact source variants separate within each quantization.
   peers and unmeasured workloads remain open.
 
 ## Execution foundations
+
+- [x] **Published mixed GGUF, X2 CPU and gfx1151.** Unsloth Qwen3.5
+  0.8B and 2B UD-IQ2_XXS (95 IQ2_XXS projections, tied Q5_K) and
+  UD-Q2_K_XL (52 and 50 Q2_K projections respectively, tied Q6_K), plus
+  2B Q4_K_M. Verified HF bundles `low08-ud` and `low2b-ud` in X2's
+  managed cache, original sidecars bound read-only. No requantization.
+  - [Shared gather](../../../crates/zerogravity-gpu/src/embedding.rs):
+    single and batched tokens reuse the affine projection bit planes.
+    Q4_K and Q5_K physical provider first/last rows matched the scalar
+    codec bitwise on miss and hit, including signed zero and subnormal
+    scales. No published Q4_K **embedding** claim.
+  - [Full-model checks](../../../crates/zerogravity-gpu/src/resident_inference/portable_qualification.rs):
+    all five files matched CPU ReferenceV1 through tiled and split prompt,
+    PV padding transition, decode at 260/512 and replay (248,320 logits,
+    42 domains). Queued cancellation, stale refusal, zero final reservations.
+    Binding checks retain coordinate, overlap and malformed-input coverage
+    without the old host timing loop. Healthy pressure and unknown completion
+    passed separately; unknown retained 24 handles and fenced 64 MiB until
+    exit. KFD drained and VRAM returned to 274,448,384 B.
+  - [Ordinary serving](../serving-and-speculation/TODO.md#serving-and-speculation)
+    is a separate short check. Not general quality, longer context or
+    independent upstream parity. Published Q1 inputs remain open.
+  - A1 cold tied-source refusal passed. All 13 isolated `scripts/check.sh`
+    phases passed, resuming `gpu`, `cpu-product` and `native-ui` after
+    the 165 s cap.
 
 - [x] **Indexed BF16 CPU execution, X2.** The [held snapshot](../../../crates/zerogravity-artifacts/src/cache/leases.rs)
   supplies the authenticated index and original shards under one host
@@ -105,7 +131,7 @@ coverage. Keep exact source variants separate within each quantization.
   4,097th token refused without publication. All 248,320 logits and
   42 state domains exact vs CPU ReferenceV1 at 4,096 and after restore
   and replay. Unsloth 2B Q8_0: same parity at 260 in a 512-slot session,
-  not public delivery. All three: tiled vs split readout, queued
+  with short public delivery checked later. All three: tiled vs split readout, queued
   cancellation, stale refusal and zero final reservation. Healthy
   pressure and unknown completion controls passed; unknown retained
   24 handles and a fenced 64 MiB until process exit. KFD cleared and

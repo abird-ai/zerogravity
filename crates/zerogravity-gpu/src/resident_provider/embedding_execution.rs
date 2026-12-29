@@ -108,7 +108,7 @@ impl CubeResidentProvider {
             }
             None => {
                 // The shared descriptor validates original half scales and
-                // preserves original Q8_0/Q6_K bytes, once per source miss.
+                // preserves original block bytes, once per source miss.
                 // It never computes a token-row embedding or dynamic scale.
                 let source = StaticSource::from_region(source_region)?;
                 if source.0.gpu_bytes != source_bytes
@@ -177,7 +177,8 @@ impl CubeResidentProvider {
                 BufferArg::from_raw_parts(status.clone(), region.width),
                 region.vocabulary,
                 region.width,
-                layout.q6_k,
+                1,
+                layout.codec,
             );
         }
         #[cfg(feature = "hardware-abort-probe")]

@@ -46,6 +46,8 @@ This does not enable CPU `run`, `serve` or chat for these weights.
 | Qwen3.5 0.8B · [Q4_K_M][affine] | ◑ | — | — | ● |
 | Qwen3.5 0.8B · [Q8_0][resident] | ◑ | — | — | ● |
 | Qwen3.5 0.8B · [mixed Q4_0][mixed] | ◑ | ◑ | ○ | ● |
+| Qwen3.5 0.8B and 2B · [UD-IQ2_XXS and UD-Q2_K_XL](../.agents/plans/serving-and-speculation/TODO.md#serving-and-speculation) | ◑ | — | — | ◑ |
+| Qwen3.5 2B · [Q4_K_M and Q8_0](../.agents/plans/serving-and-speculation/TODO.md#serving-and-speculation) | ◑ | — | — | ◑ |
 | Qwen3.5 2B · [mixed Q4_0][mixed] | — | ◑ | — | ● |
 
 - **CPU:** put the matching `config.json` and `tokenizer.json` beside the file.
@@ -64,7 +66,9 @@ This does not enable CPU `run`, `serve` or chat for these weights.
   Q8_0 +0.16%. Neither check establishes general answer quality, throughput
   parity or GPU context coverage. A separate [Unsloth 2B Q8_0 CPU diagnostic][cpu-2b-q8]
   matched all 157 greedy decisions on Standard. [At 8K and 16K][cpu-2b-q8-long]
-  it matched all 325 decisions and 80,704,000 logits. No public route was qualified.
+  it matched all 325 decisions and 80,704,000 logits. The separate public
+  2B Q8_0 and Q4_K_M checks covered short requests at 512-position
+  capacity on CPU and ROCm, not long-context serving.
 - **GPU:** [`serve`][serve] accepts 512–4,096 context positions in steps
   of 256 on Linux gfx1151, subject to memory admission. Reserve room for
   output (up to 512). Other GPU GGUF routes stay at 512 positions.
@@ -76,6 +80,11 @@ This does not enable CPU `run`, `serve` or chat for these weights.
   Earlier [2K requests][hashes] were substantially slower than
   [llama.cpp HIP][packed] on the same files; continuations differed.
   The [Vulkan test][vulkan] on RADV covered one input and one output token.
+- **Published Q2 mixes:** Unsloth UD-IQ2_XXS uses Q5_K for the tied
+  embedding and output, UD-Q2_K_XL uses Q6_K. On a short completion
+  at 512-position capacity, CPU and ROCm agreed for each file. Only the
+  two 2B files followed the one-word instruction exactly. No general
+  accuracy or long-context claim.
 - **File mix matters.** Q4_K_M also uses Q5_K, Q6_K and Q8_0. The
   [CUDA-tested files][batch] use Q4_0 and Q8_0, plus Q4_1 and Q6_K on 2B.
   A supported [weight type](KERNELS.md#quantization) is not a tested checkpoint.

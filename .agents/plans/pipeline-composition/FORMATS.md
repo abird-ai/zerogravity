@@ -52,6 +52,13 @@ CubeCL body. This inventory does not revoke or expand earlier bounded evidence.
 | [GGML NVFP4, F8_E4M3](#external-ggml-scales) | 64 / 36, 1 / 1 plus external F32 | [× Q8_0, × F32 respectively](../model-execution/evidence/CPU_GGML_EXTERNAL_SCALES_2026-12-14.md) | None | None | None | Not granted |
 | BF16 precision | Existing: exact 16-bit decode | Explicit numerical bodies/windows | Native/shared bodies; qualify selected path | Shared bodies; qualify selected path | Shared bodies; qualify selected path | Adapter/source/profile specific |
 
+[Embedding gathers](../../../crates/zerogravity-gpu/src/embedding.rs) share
+one single/batched source-byte kernel for Q8_0, Q6_K, Q4_K and Q5_K.
+Affine K reuses the projection factors and code planes, not its Q8_K
+activation or correction order. [Published Q2 mixes](../model-execution/TODO.md#execution-foundations)
+use Q5_K (UD-IQ2_XXS) or Q6_K (UD-Q2_K_XL) for the tied embedding/head.
+Q4_K gather has a gfx1151 fixture, not a trained embedding check.
+
 The [shared GPU row diagnostic](../../../crates/zerogravity-gpu/src/quantization/batch_qualification.rs)
 adds Q4_K/Q5_K × signed Q8_K to the four portable dots. It grants no
 device or model eligibility.

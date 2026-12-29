@@ -34,6 +34,12 @@ command works with `Qwen3.5-0.8B-Q4_K_M.gguf` (Q4_K/Q5_K projections,
 Q6_K embedding and tied head). The mixed Q4_0 file with a Q8_0
 embedding and head was checked at 512, not at full 4,096-position
 capacity.
+
+For the published Unsloth Qwen3.5 0.8B and 2B `UD-IQ2_XXS` and
+`UD-Q2_K_XL` mixes, use the matching sidecars for that size. Both CPU
+and gfx1151 completed short [raw requests](../.agents/plans/serving-and-speculation/TODO.md#serving-and-speculation)
+with `--max-context 512 --max-output 32`. Output quality varies: the
+0.8B IQ2_XXS file did not answer the test prompt within eight tokens.
 This does not enable general GPU `run`.
 
 The same runtime can be embedded through the Rust SDK's

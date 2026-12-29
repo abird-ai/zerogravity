@@ -7,6 +7,17 @@ all unfinished requirements and actual qualification limits.
 
 **Stage 3 — implementation first.** Follow the [Qwen matrix](../model-execution/TODO.md#qwen-execution-matrix).
 
+- [x] **Published Qwen3.5 GGUF mixes, CPU and ROCm.** X2 ordinary release
+  `cpu,qwen35-hip,serve`, one worker and slot, 512 positions, no prefix
+  cache, 6 GiB host and (on gfx1151) 4 GiB provider / 6 GiB device.
+  Unsloth UD-IQ2_XXS and UD-Q2_K_XL at both sizes, plus 2B Q4_K_M and
+  Q8_0 with matching original sidecars. All 12 `/v1/completions` requests
+  agreed across backends on text, finish and usage. On the 19-ID
+  [Paris prompt](../../../crates/zerogravity/src/builtins/text/tests.rs),
+  all four 2B files stopped after `Paris` (one ID). At 0.8B, Q2_K_XL stopped
+  after `Paris.` (two); IQ2_XXS reopened thinking and exhausted eight IDs
+  without answering. Execution only, not answer quality. All workers joined;
+  KFD empty and VRAM back to baseline. [Direct state checks](../model-execution/TODO.md#execution-foundations).
 - [x] **Private indexed BF16 CPU completions.** X2 release, 2,048-position
   capacity, original 0.8B at 3 GiB with one active slot and 2B at 6 GiB
   with two interleaved slots. The [shared worker](../../../crates/zerogravity/src/builtins/text/original_cpu.rs)

@@ -21,7 +21,6 @@ impl PreparedStateTransport {
         }
     }
 }
-use crate::source_float::{round_source, widen_source};
 
 fn transport_shape(layout: StateLayout) -> Shape {
     match layout {
@@ -887,7 +886,7 @@ impl BatchProgram {
                         .as_ref()
                         .expect("embedding status");
                     let elements = self.rows * tensor.columns;
-                    batch_embedding::launch_unchecked(
+                    crate::embedding::gather_quantized::launch_unchecked(
                         client,
                         grid(elements),
                         threads(),
@@ -898,10 +897,7 @@ impl BatchProgram {
                         tensor.rows,
                         tensor.columns,
                         self.rows,
-                        tensor.kind
-                            == StoredTensorEncoding::Quantized(
-                                zerogravity_core::encoding::QuantScheme::Q6K,
-                            ),
+                        crate::embedding::EmbeddingCodec::try_from(tensor.kind)?,
                     );
                     crate::resident_bindings::merge_status::launch_unchecked(
                         client,
@@ -1671,81 +1667,5 @@ fn batch_coefficient_input(
         output[h * 4 + 1] = beta[h];
         output[h * 4 + 2] = dt[h % heads];
         output[h * 4 + 3] = a[h % heads];
-    }
-}
-
-/// Original embedding equation, with only request/token offsets added.
-#[cube(launch_unchecked)]
-fn batch_embedding(
-    packed: &[u8],
-    tokens: &[u32],
-    output: &mut [f32],
-    status: &mut [u32],
-    #[comptime] vocabulary: usize,
-    #[comptime] width: usize,
-    #[comptime] batch: usize,
-    #[comptime] q6_k: bool,
-) {
-    let at = ABSOLUTE_POS;
-    if at < batch * width {
-        let request = at / width;
-        let i = at % width;
-        let mut flags = 0u32;
-        let mut decoded = 0.0f32;
-        if tokens[request] >= u32::cast_from(vocabulary) {
-            flags = crate::embedding::TOKEN_OUT_OF_RANGE;
-        } else {
-            let row = usize::cast_from(tokens[request]);
-            let (scale_bits, code, local_scale) = if q6_k {
-                let base = (row * (width / 256) + i / 256) * 210;
-                let scale_bits = u32::cast_from(packed[base + 208])
-                    | (u32::cast_from(packed[base + 209]) << 8u32);
-                let half = (i % 256) / 128;
-                let group = (i % 128) / 32;
-                let lane = i % 32;
-                let low = u32::cast_from(packed[base + half * 64 + (group % 2) * 32 + lane]);
-                let high = u32::cast_from(packed[base + 128 + half * 32 + lane]);
-                let mut nibble = low & 15u32;
-                if group >= 2usize {
-                    nibble = low >> 4u32;
-                }
-                let code =
-                    i32::cast_from(nibble | (((high >> u32::cast_from(2 * group)) & 3u32) << 4u32))
-                        - 32i32;
-                let local_scale = crate::embedding::signed_byte(
-                    packed[base + 192 + half * 8 + group * 2 + lane / 16],
-                );
-                (scale_bits, code, local_scale)
-            } else {
-                let base = (row * (width / 32) + i / 32) * 34;
-                let scale_bits =
-                    u32::cast_from(packed[base]) | (u32::cast_from(packed[base + 1]) << 8u32);
-                (
-                    scale_bits,
-                    crate::embedding::signed_byte(packed[base + 2 + i % 32]),
-                    1i32,
-                )
-            };
-            if (scale_bits & 0x7c00u32) == 0x7c00u32 {
-                flags = crate::embedding::NONFINITE_SCALE;
-            } else {
-                let d = crate::embedding::half_to_float(scale_bits);
-                let scale = f32::cast_from(local_scale);
-                let value = f32::cast_from(code);
-                let sign =
-                    (u32::reinterpret(d) ^ u32::reinterpret(scale) ^ u32::reinterpret(value))
-                        & 0x80000000u32;
-                decoded = round_source(
-                    widen_source(d) * widen_source(scale) * widen_source(value),
-                    sign,
-                );
-                if (u32::reinterpret(decoded) & 0x7f800000u32) == 0x7f800000u32 {
-                    flags = crate::embedding::NONFINITE_OUTPUT;
-                    decoded = 0.0f32;
-                }
-            }
-        }
-        output[at] = decoded;
-        status[at] = flags;
     }
 }

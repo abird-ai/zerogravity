@@ -317,6 +317,7 @@ operations needs no new backend switch; a new lowering still needs its own
 | [Qwen4 PLE][streams] · stream gates and [dilated F16 convolution][ple-dot] | — | — | — | ◑† |
 | BF16 · gather, widen, pack, transpose | ◑ | ◑ | ○† | ◑† |
 | [GGUF embedding][embed] · Q8_0 / Q6_K row decode | ◑ | ◔ | ◔ | ◑ |
+| [Affine GGUF embedding](../.agents/plans/model-execution/TODO.md#execution-foundations) · Q5_K tied rows; Q4_K device fixture only | ◑ | — | — | ◑ |
 | Tied embedding / output weights · reuse backing | ◑ | ◑ | ◔ | ◑ |
 | Streamed BF16 projection weights | ○† | ◑ | — | ○† |
 

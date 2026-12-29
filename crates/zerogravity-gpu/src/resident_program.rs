@@ -2876,10 +2876,8 @@ impl ResidentProgram {
                         arg(status, tensor.columns),
                         tensor.rows,
                         tensor.columns,
-                        tensor.kind
-                            == StoredTensorEncoding::Quantized(
-                                zerogravity_core::encoding::QuantScheme::Q6K,
-                            ),
+                        1,
+                        crate::embedding::EmbeddingCodec::try_from(tensor.kind)?,
                     );
                     crate::resident_bindings::merge_status::launch_unchecked(
                         client,

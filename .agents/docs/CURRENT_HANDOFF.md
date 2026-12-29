@@ -5,6 +5,13 @@ Updated: 29 December 2026 (Singapore). **Stage 3a/3b — finish the
 before benchmarking.** Implement across CPU and ROCm first. Stages 1
 and 2 are accepted in scope.
 
+**[Published mixed GGUF](../plans/model-execution/TODO.md#execution-foundations).**
+X2 CPU and gfx1151: ordinary short requests matched for 0.8B and 2B
+UD-IQ2_XXS and UD-Q2_K_XL, plus 2B Q4_K_M and Q8_0. Direct logits and
+state matched at 260/512. The Q5_K gather uses the same source as the
+output head. [Answers varied](../plans/serving-and-speculation/TODO.md#serving-and-speculation);
+0.8B IQ2_XXS exhausted eight tokens without answering. No quality claim.
+
 **[Private indexed CPU BF16](../plans/model-execution/TODO.md#execution-foundations).**
 X2 0.8B and 2B: 8/4-row causal windows matched serial logits and all 42
 state domains. Both completed raw SDK and HTTP requests, with pressure,
@@ -14,8 +21,8 @@ route. Large windowed originals and wider state remain open.
 **[Ordinary ROCm GGUF through 4K](../plans/serving-and-speculation/TODO.md#serving-and-speculation).**
 X2 gfx1151: original 0.8B Q8_0/Q4_K_M served 4,088 + 8 and matched
 CPU ReferenceV1 state and logits in separate 4,096-position tests.
-All 24 unscaled packed dots passed prefill and decode. Original 2B Q8_0
-has a short direct check only. No new benchmark or broader quality claim.
+All 24 unscaled packed dots passed prefill and decode. The short
+2B and Q2 checks above do not establish 4K support.
 
 **Private FP8 CPU delivery is complete in the requested L5 scope.**
 [Fresh 8K GDN](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#fresh-8k-gdn-comparison)
@@ -1384,8 +1391,13 @@ Work on `pvl-a1` main only. Follow [Start here](#1-start-here) and the
 [live execution checklist](../plans/model-execution/TODO.md#execution-foundations).
 
 **Goal: finish Stage 3.** The [matrix](../plans/model-execution/TODO.md#qwen-execution-matrix)
-is the live checklist. Continue real mixed low-bit sources and native
-routed MoE, large windowed CPU originals and wider GGUF contexts.
+is the live checklist. Continue published Q1 sourcing and native routed
+MoE, large windowed CPU originals and wider GGUF contexts. Public HF
+metadata lists Q1_0 and IQ1_M/S for both small `Majipa/Qwen3.5-<size>-GGUF`
+repos; `mradermacher/Qwen3.5-<size>-i1-GGUF` lists IQ1_M/S. Not downloaded
+or validated. Check provenance and actual tensor mixes before claiming Q1.
+Reuse `low08-ud` and `low2b-ud` in X2’s managed cache for the tested Q2
+sources; the bundles are data only.
 Use the existing [CPU worker](../../crates/zerogravity/src/builtins/text/original_cpu.rs)
 for indexed BF16. Check state and weight fit before attempting 27B:
 fully owned shards and the present BF16 root envelope are insufficient.
