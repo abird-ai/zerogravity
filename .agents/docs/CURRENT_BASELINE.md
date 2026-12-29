@@ -8,9 +8,10 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 ## Where performance stands
 
-- [29 Dec 2B C8](#2b-c8-bf16-on-x2): lower native raw throughput on
-  all four 1K/2K cells. Only 2K:128 passed the per-request length guard.
-  Two native 1K:128 texts changed between launches. Recheck before tuning.
+- [29 Dec 2B C8](#2b-c8-bf16-on-x2): recovering the optimized path on
+  the rebuilt rocBLAS raised native throughput 23–42% across four 1K/2K
+  cells in paired traces. All 5,675 output IDs matched. The later ordinary
+  repeat gained 13–28% but trailed the earlier vLLM rates in three cells.
 - [11 Dec original BF16, X2 ROCm vs vLLM](../plans/model-execution/evidence/ROCM_NUMERIC_WORKLOAD_BASELINE_2026-12-11.md#read-the-crossed-axes):
   Qwen3.5 2B native raw throughput led at 2K and 8K and trailed at 1K
   on the uncached Medium prompts. This held at one and eight concurrent
@@ -53,6 +54,8 @@ With AOT and Triton caches warm, vLLM started in 32.17 s. It reported
 F32 norm casts to BF16 and Triton paged attention fallback. Original
 source identity does not imply identical provider arithmetic.
 
+### Before recovery
+
 29 Dec · packaged native / vLLM. All 32 prompts, input counts and caps
 matched by request ID. Rates are actual reported output per offered
 second. Post-first: median service time after first text divided by
@@ -77,6 +80,64 @@ remaining tokens per request, not physical ITL.
   kernel. The older 2K C8 lead did not reproduce here.
 - All three measured lifetimes exited 0, workers retired, VRAM restored
   and KFD empty. No fault-injection or scaled GGUF GPU claim.
+
+### Catalogue recovery
+
+The rebuilt 7.2.4 no longer matched either arithmetic fingerprint. The
+safe stock fallback was real, not a change in model or delivered work.
+Comparing the two gfx1151 catalogues by name: identical solution records
+apart from indices, identical GPU instructions and matching order within
+each batch kind (392 BBS rows each). Pointer and strided families exchanged
+positions. Explicit nonbatched IDs moved by 526. Use the corresponding
+three solutions only on the authenticated build. FP32 NN/NT/TN also
+matched after reindexing. Unknown builds and override settings stay stock.
+
+Instrumented control `ed682c35` → recovered, same X2 runtime and workload,
+per-token observations on both. All 40 requests matched by ID, prompt,
+input usage, cap, generated IDs, text and finish. Zero failed GPU quanta
+or cohort admission refusals. Both processes exited 0 and returned to
+idle VRAM and empty KFD. Single waves in order, not a confidence interval.
+
+| Input:cap | Output | Forward dispatches | Raw tok/s | Gain | Post-first ms/token |
+|---|---:|---:|---:|---:|---:|
+| 1024:128 | 940 | 123030 → 89699 | 113.00 → 154.25 | 36.5% | 50.24 → 33.91 |
+| 1024:128 repeat | 940 | 123030 → 89699 | 113.10 → 153.71 | 35.9% | 50.07 → 33.98 |
+| 1024:256 | 1234 | 202079 → 143227 | 93.75 → 132.76 | 41.6% | 50.77 → 34.11 |
+| 2048:128 | 1016 | 115002 → 88611 | 110.09 → 135.17 | 22.8% | 42.24 → 29.53 |
+| 2048:256 | 1545 | 223524 → 161838 | 96.51 → 130.09 | 34.8% | 49.97 → 33.97 |
+
+On both the recovered and logging-enabled stock paths, the original 2B
+singleton matched the prior [state/logit witness](../plans/model-execution/evidence/PERFORMANCE_HISTORY.md#6-dec--x2-rocm-qualified-cold-full-k-selection)
+through two decode steps, including greedy bits, compact feedback and
+withheld publication. C2/4/8 mixed 31/47 frontiers matched aligned peers.
+Reference64 C1/2/4/8 matched all domains and logits at 2048 + 1.
+Cold prefix leader/follower cancellation, scope isolation and pressure
+passed (four waits, two hits, exact survivors and zero occupied pages).
+All four test processes returned to 272,351,232 bytes and empty KFD,
+three after a brief driver release delay.
+
+The two earlier text changes did not reproduce in the instrumented waves,
+even with different tail assignments. Not a proof of determinism. On
+1024:256, median commit spacing by number of requests still generating
+at that output ordinal was 26.3 ms at eight, 66.6 at seven, 45.3 at six,
+44.7 at five and 23.4 at four. Seven survivors require 4+2+1 independent
+passes today. Optimize those partial waves without introducing fake rows.
+
+Ordinary repeat without token tracing, same order as before recovery.
+All 32 texts, usage, stops and dispatch totals matched the recovered
+traces. Exit 0, idle VRAM, empty KFD. Rates varied between launches;
+these are separate measured waves, not a tracing cost estimate. Reused
+29 Dec vLLM results above, not a fresh interleaved comparison.
+
+| Input:cap | Native before → after tok/s | Gain | P95 first text s | Post-first ms/token | Earlier vLLM tok/s |
+|---|---:|---:|---:|---:|---:|
+| 1024:128 | 113.29 → 137.57 | 21.4% | 1.971 | 38.26 | 152.62 |
+| 2048:128 | 110.69 → 124.72 | 12.7% | 3.837 | 34.03 | 114.62 |
+| 1024:256 | 92.71 → 118.44 | 27.7% | 2.000 | 38.83 | 147.78 |
+| 2048:256 | 96.12 → 116.60 | 21.3% | 3.843 | 38.98 | 118.81 |
+
+Only 2048:128 cleared the earlier cross-provider length guard. Its raw
+lead returned. No all-workload lead or consistent first-text gain.
 
 ## Resident GGUF on X2
 

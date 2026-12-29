@@ -42,13 +42,46 @@ const INSPECTED: [u8; 32] = [
     0xec, 0x6b, 0xcb, 0x62, 0x6e, 0x97, 0x59, 0x25, 0x47, 0xbd, 0xf7, 0x50, 0x95, 0x26, 0x4c, 0x10,
     0xa5, 0x39, 0xc7, 0x67, 0x08, 0xa6, 0x21, 0x40, 0x9b, 0xb1, 0x6a, 0x28, 0x53, 0xc1, 0x70, 0xb7,
 ];
+const REINDEXED: [u8; 32] = [
+    0xb0, 0xb9, 0x45, 0x4d, 0xff, 0x7c, 0xdf, 0xce, 0x07, 0x63, 0xe8, 0x67, 0x1e, 0xc6, 0x15, 0xb2,
+    0x3f, 0x37, 0xcf, 0xad, 0x6c, 0x86, 0xad, 0x2b, 0xad, 0x50, 0xb7, 0x54, 0x60, 0x5a, 0xfc, 0x23,
+];
 const TABLE: &str = "TensileLibrary_Type_BB_HPA_Contraction_l_Alik_Bljk_Cijk_Dijk_gfx1151";
+
+// Solution numbers are local to the Tensile catalogue, not the SONAME.
+// The second build reorders pointer/strided batches. Only the latter
+// supply explicit solutions; their kernels and within-family order match.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Solution {
+    Linear,
+    Cyclic,
+    NarrowCyclic,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Catalogue {
+    Original,
+    Reindexed,
+}
+
+impl Catalogue {
+    pub(super) fn index(self, solution: Solution) -> i32 {
+        match (self, solution) {
+            (Self::Original, Solution::Linear) => -1162084922,
+            (Self::Original, Solution::Cyclic) => -1162084925,
+            (Self::Original, Solution::NarrowCyclic) => -1162084928,
+            (Self::Reindexed, Solution::Linear) => -1162085448,
+            (Self::Reindexed, Solution::Cyclic) => -1162085451,
+            (Self::Reindexed, Solution::NarrowCyclic) => -1162085454,
+        }
+    }
+}
 
 // Same authenticated BBS TN catalogue. These admitted wider products retain
 // stock64 and its terminal tail's K16 accumulation (linear or cyclic,
 // with the original logical output-column tile). Explicit solution avoids
 // stock's N96 traversal switch. Other rows keep the original partition.
-pub(super) fn reference64_solution(op: RocBlasGemm) -> Option<i32> {
+pub(super) fn reference64_solution(op: RocBlasGemm) -> Option<Solution> {
     if !op.bf16 {
         return None;
     }
@@ -56,8 +89,8 @@ pub(super) fn reference64_solution(op: RocBlasGemm) -> Option<i32> {
     // at larger physical widths; unlisted tails retain the original tiling.
     if matches!(op.requests, 65..=512 | 1024) {
         match (op.rows, op.columns, op.weight_pitch) {
-            (2048 | 4096 | 6144, 2048, 2112) | (2048, 6144, 6208) => return Some(-1162084922),
-            (512, 2048, 2112) => return Some(-1162084928),
+            (2048 | 4096 | 6144, 2048, 2112) | (2048, 6144, 6208) => return Some(Solution::Linear),
+            (512, 2048, 2112) => return Some(Solution::NarrowCyclic),
             _ => {}
         }
     }
@@ -65,12 +98,12 @@ pub(super) fn reference64_solution(op: RocBlasGemm) -> Option<i32> {
         return None;
     }
     let solution = match (op.rows, op.columns, op.weight_pitch) {
-        (1024, 2048, 2112) | (1024, 3584, 3584) | (2048, 1024, 1088) => -1162084922,
-        (3584 | 4096 | 6144, 1024, 1088) => -1162084925,
+        (1024, 2048, 2112) | (1024, 3584, 3584) | (2048, 1024, 1088) => Solution::Linear,
+        (3584 | 4096 | 6144, 1024, 1088) => Solution::Cyclic,
         (5120, 6144, 6208) | (5120, 17408, 17472) | (6144 | 10240 | 12288 | 17408, 5120, 5184)
             if matches!(op.requests, 65..=128 | 256) =>
         {
-            -1162084925
+            Solution::Cyclic
         }
         _ => return None,
     };
@@ -79,7 +112,7 @@ pub(super) fn reference64_solution(op: RocBlasGemm) -> Option<i32> {
 
 // Same linear K16 reduction as stock N512 on the authenticated closure.
 // Retain stock for the large down projection, where this solution loses.
-pub(super) fn stock_prefill_solution(op: RocBlasGemm) -> Option<i32> {
+pub(super) fn stock_prefill_solution(op: RocBlasGemm) -> Option<Solution> {
     if !op.bf16 || op.requests != 512 || op.weight_pitch != op.columns + 64 {
         return None;
     }
@@ -87,7 +120,7 @@ pub(super) fn stock_prefill_solution(op: RocBlasGemm) -> Option<i32> {
         (op.rows, op.columns),
         (5120, 6144) | (6144 | 10240 | 12288 | 17408, 5120)
     )
-    .then_some(-1162084922)
+    .then_some(Solution::Linear)
 }
 
 fn loaded() -> Vec<PathBuf> {
@@ -150,6 +183,11 @@ fn catalogue(library: &Path) -> Option<PathBuf> {
 const INSPECTED_F32: [u8; 32] = [
     0x02, 0x4c, 0x55, 0xe8, 0x9c, 0xb0, 0x56, 0xe7, 0x6d, 0xe1, 0x49, 0xd4, 0x4e, 0x51, 0xf2, 0x02,
     0x36, 0xcd, 0x7d, 0xaf, 0x5d, 0x65, 0x26, 0x86, 0x31, 0xf6, 0x7a, 0x61, 0x3f, 0xd0, 0x7a, 0x68,
+];
+
+const REINDEXED_F32: [u8; 32] = [
+    0xca, 0xa1, 0xac, 0x58, 0x08, 0x63, 0x61, 0x29, 0x03, 0xae, 0x6b, 0x90, 0xe5, 0x3e, 0x66, 0x66,
+    0x0a, 0x82, 0x90, 0x1b, 0x31, 0x97, 0xae, 0xe0, 0x87, 0xf9, 0x44, 0xa8, 0x68, 0x34, 0x23, 0xb7,
 ];
 
 fn identity(library: &Path, catalogue: &Path, f32_products: bool) -> Option<[u8; 32]> {
@@ -224,15 +262,22 @@ fn same_architecture() -> bool {
     })
 }
 
-pub(super) fn matches(provider: &Provider) -> bool {
-    matches_identity(provider, false)
+pub(super) fn projections(provider: &Provider) -> Option<Catalogue> {
+    match inspected_identity(provider, false)? {
+        INSPECTED => Some(Catalogue::Original),
+        REINDEXED => Some(Catalogue::Reindexed),
+        _ => None,
+    }
 }
 
 pub(super) fn matches_f32_products(provider: &Provider) -> bool {
-    matches_identity(provider, true)
+    matches!(
+        inspected_identity(provider, true),
+        Some(INSPECTED_F32 | REINDEXED_F32)
+    )
 }
 
-fn matches_identity(provider: &Provider, f32_products: bool) -> bool {
+fn inspected_identity(provider: &Provider, f32_products: bool) -> Option<[u8; 32]> {
     // Do not bypass user-requested numeric checks, alternate selection,
     // architecture overrides, or any previous external provider initialization.
     if std::env::vars_os().any(|(key, value)| {
@@ -255,31 +300,23 @@ fn matches_identity(provider: &Provider, f32_products: bool) -> bool {
             }
         }
     }) {
-        return false;
+        return None;
     }
     let paths = loaded();
     let [library] = paths.as_slice() else {
-        return false;
+        return None;
     };
     // Verify the actual retained entry's object, not another same-name file.
     let mut info = std::mem::MaybeUninit::<libc::Dl_info>::uninit();
     if unsafe { libc::dladdr(provider.api.gemm as *const c_void, info.as_mut_ptr()) } == 0 {
-        return false;
+        return None;
     }
     let info = unsafe { info.assume_init() };
     if info.dli_fname.is_null()
         || unsafe { CStr::from_ptr(info.dli_fname) }.to_bytes() != library.as_os_str().as_bytes()
     {
-        return false;
+        return None;
     }
-    let Some(catalogue) = catalogue(library) else {
-        return false;
-    };
-    identity(library, &catalogue, f32_products)
-        == Some(if f32_products {
-            INSPECTED_F32
-        } else {
-            INSPECTED
-        })
-        && same_architecture()
+    let digest = identity(library, &catalogue(library)?, f32_products)?;
+    same_architecture().then_some(digest)
 }

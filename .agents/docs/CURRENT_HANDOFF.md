@@ -86,9 +86,10 @@ for actual remaining work, not older “next” prose.
   requests, cancellation, pressure, cold fit and raw text. HTTP checks
   covered 1K input, 576-token output, usage, both refusal paths,
   retry and shutdown.
-- **Stage 3b:** BF16 tuning reopened on X2 gfx1151. Independent tier
-  eviction stays parked after H8g. [Measured gains and losses](CURRENT_BASELINE.md)
-  do not establish general parity.
+- **Stage 3b:** [Recovered the gfx1151 BF16 fast path](CURRENT_BASELINE.md#catalogue-recovery)
+  on X2's rebuilt rocBLAS 7.2.4. Native 2B C8 gained 13–28% in
+  ordinary serving and 23–42% in paired traces. No general parity.
+  Independent tier eviction stays parked after H8g.
 
 **This is the sole repository-wide continuation guide.** It replaces all
 dated handoffs, next-agent prompts, reading inventories and historical
@@ -1371,9 +1372,10 @@ Work in end-to-end batches. Reuse the results below; qualify changed
 behavior and real risks together, not one helper or format at a time.
 
 - Resume the A1 isolated gate at `cpu` through `tooling` on the warm
-  target. For the F8 changes, `source` and `gpu` (feature boundaries)
-  passed; the 165 s cap interrupted `cpu` during `mcp_http`. All 13
-  phases passed on the earlier private AXERA revision `229bb65c`.
+  target. After catalogue recovery, `source` and `gpu` (feature boundaries)
+  passed; the 165 s cap interrupted `cpu` during `run_unified`. No full
+  gate acceptance yet. All 13 phases passed on the earlier private AXERA
+  revision `229bb65c`.
 - Reuse [private AXERA delivery](#scaled-gguf), including the 4 GiB host
   pressure, cancellation, retry and HTTP checks. The bounded upstream
   quality comparison (+4.71% perplexity vs Q8_0 on one excerpt) is not
@@ -1382,9 +1384,12 @@ behavior and real risks together, not one helper or format at a time.
   across the sparse cutoff, not another captured-layer replay. The F8
   export has no model metadata. Use the A1 managed snapshot, not a new
   download; the by-name projection warned about a cache file length limit.
-  For 3b, [2B C8 feedback](CURRENT_BASELINE.md#2b-c8-bf16-on-x2) showed
-  two changed native texts at 1024:128 across launches. Isolate the first
-  different decision before optimizing post-first service; 27B C8 remains.
+- For 3b prioritize [2B C8 partial decode](CURRENT_BASELINE.md#catalogue-recovery),
+  especially 1024:256. Compare unpadded 5–7 survivor widths against
+  4+1, 4+2 and 4+2+1. Don't just admit widths in the scheduler: preparation,
+  kernels, accounting and cancellation must agree. The earlier two changed
+  native texts didn't recur with token IDs; capture first divergent feedback
+  if seen again. 27B C8 remains.
   On X2 use the installed Nix glibc 2.44 interpreter and library path on
   a scratch release copy. Direct loader invocation breaks cold HIPRTC
   child re-exec. Do not change the host or primary Cargo output.

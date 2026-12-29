@@ -8,8 +8,10 @@ all unfinished requirements and actual qualification limits.
 **Stage 3a:** support [native quantized execution](../model-execution/TODO.md#execution-foundations).
 Take obvious substantial wins and compare ready paths early. Collective
 tuning waits for the execution foundations. The separate BF16 campaign
-resumed on X2 gfx1151 on 29 Dec. Serialize resource-intensive runs and
-builds. Keep the Renoir hold and the cancelled recurrence.
+resumed on X2 gfx1151 on 29 Dec. [Catalogue recovery](../../docs/CURRENT_BASELINE.md#catalogue-recovery)
+raised original 2B C8 throughput 13–28% untraced, 23–42% traced.
+Next: partial-wave decode, especially 1024:256. Serialize resource-intensive
+runs and builds. Keep the Renoir hold and the cancelled recurrence.
 
 When selected, follow the [backend order](../FULL_IMPLEMENTATION_PLAN.md#delivery-order):
 ROCm workload gaps first, CUDA numerical/state closure then performance,

@@ -61,16 +61,16 @@ impl StockBbsProvider {
     /// The exact unstaggered full-K selection contract on the inspected
     /// gfx1151 runtime closure. Already-loaded/unknown providers stay stock.
     pub fn supports_full_k_projection(&self) -> bool {
-        self.1 && full_k::matches(&self.0)
+        self.1 && full_k::projections(&self.0).is_some()
     }
 
     /// Cold opt-in to explicit BF16 solutions on the inspected stock closure.
     /// Retains the same provider/actor; unknown catalogue identities refuse.
     #[must_use]
     pub fn prepare_ordered_bf16_projections(&mut self) -> bool {
-        let qualified = self.supports_full_k_projection();
-        self.0.api.ordered_bf16_projections = qualified;
-        qualified
+        let catalogue = self.1.then(|| full_k::projections(&self.0)).flatten();
+        self.0.api.ordered_bf16_projections = catalogue;
+        catalogue.is_some()
     }
 
     /// Original FP32 strided-batched selection closure for ordered small products.
@@ -114,7 +114,7 @@ pub struct RocBlasGemm {
     transpose_left: bool,
     transpose_right: bool,
     bf16: bool,
-    solution: i32,
+    solution: Option<full_k::Solution>,
 }
 impl RocBlasGemm {
     fn dim(n: usize) -> Result<i32, ServerError> {
@@ -146,7 +146,7 @@ impl RocBlasGemm {
             transpose_left: false,
             transpose_right: true,
             bf16: true,
-            solution: 0,
+            solution: None,
         };
         op.extents()?;
         Ok(op)
@@ -169,7 +169,7 @@ impl RocBlasGemm {
             transpose_left,
             transpose_right,
             bf16: false,
-            solution: 0,
+            solution: None,
         };
         op.extents()?;
         Ok(op)
@@ -178,14 +178,14 @@ impl RocBlasGemm {
     /// Requires the prepared ordered BF16 provider capability.
     /// None means use the original row partition, not another solution.
     pub fn reference64_region(mut self) -> Option<Self> {
-        self.solution = full_k::reference64_solution(self)?;
+        self.solution = Some(full_k::reference64_solution(self)?);
         Some(self)
     }
 
     /// Alternate solution preserving the stock whole-product reduction.
     /// Independent of the reference64 contract; requires the prepared capability.
     pub fn stock_prefill_equivalent(mut self) -> Option<Self> {
-        self.solution = full_k::stock_prefill_solution(self)?;
+        self.solution = Some(full_k::stock_prefill_solution(self)?);
         Some(self)
     }
 
@@ -335,7 +335,7 @@ pub(crate) struct Api {
     workspace: SetWorkspace,
     pub(crate) workspace_bytes: usize,
     gemm: Gemm,
-    ordered_bf16_projections: bool,
+    ordered_bf16_projections: Option<full_k::Catalogue>,
     pair: Option<pair::GemmBatchedEx>,
     sgemm_batched: SgemmBatched,
     strsm_batched: StrsmBatched,
@@ -383,7 +383,7 @@ impl Provider {
             workspace: symbol(&library, b"rocblas_set_workspace\0")?,
             workspace_bytes: ROCBLAS_WORKSPACE_BYTES,
             gemm: symbol(&library, b"rocblas_gemm_ex\0")?,
-            ordered_bf16_projections: false,
+            ordered_bf16_projections: None,
             pair: None,
             sgemm_batched: symbol(&library, b"rocblas_sgemm_strided_batched\0")?,
             strsm_batched: symbol(&library, b"rocblas_strsm_strided_batched\0")?,
@@ -495,9 +495,11 @@ impl Api {
         let handle = handle as *mut c_void;
         let [weights, input, output, workspace] = ptrs;
         let (alpha, beta) = (1.0f32, 0.0f32);
-        if op.solution != 0 && !self.ordered_bf16_projections {
-            return Err(failure("rocBLAS ordered BF16 projection not admitted"));
-        }
+        let index = match (op.solution, self.ordered_bf16_projections) {
+            (None, _) => 0,
+            (Some(solution), Some(catalogue)) => catalogue.index(solution),
+            (Some(_), None) => return Err(failure("rocBLAS ordered BF16 projection not admitted")),
+        };
         unsafe {
             self.bind(handle, stream, workspace)?;
             if op.bf16 {
@@ -524,8 +526,8 @@ impl Api {
                         168,
                         op.rows,
                         151,
-                        i32::from(op.solution != 0),
-                        op.solution,
+                        i32::from(op.solution.is_some()),
+                        index,
                         0,
                     ),
                     "gemm_ex",

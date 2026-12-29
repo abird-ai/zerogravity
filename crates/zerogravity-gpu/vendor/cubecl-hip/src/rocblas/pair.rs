@@ -61,7 +61,7 @@ impl RocBlasGemm {
         self,
         workspace_bytes: usize,
     ) -> Result<[usize; 7], ServerError> {
-        if !self.bf16 || self.batches != 1 || self.rows <= 1 || self.solution != 0 {
+        if !self.bf16 || self.batches != 1 || self.rows <= 1 || self.solution.is_some() {
             return Err(failure(
                 "rocBLAS pair requires a stock BF16 TN matrix projection",
             ));

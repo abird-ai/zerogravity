@@ -3407,8 +3407,17 @@ weights, trust or device-configuration changes implied.
   32/32 per arm, four 1K/2K waves. Native trailed vLLM in raw tok/s
   throughout; only 2048:128 passed the output-length guard. Both native
   launches agreed on counts and stops but differed on two 1K:128 texts.
-- [ ] Isolate that native text variation with fixed lane membership and
-  per-step feedback before selecting new math. Profile post-first service.
+- [x] [Recover gfx1151 catalogue selection](../../docs/CURRENT_BASELINE.md#catalogue-recovery):
+  the rebuilt 7.2.4 moved explicit strided solutions and disabled the
+  optimized BF16/FP32 paths. Bind IDs to exact closures. All 5,675 IDs
+  matched control, 23–42% higher throughput. On 1024:256 the earlier
+  143,227 dispatches returned, down from 202,079. Ordinary repeat
+  +13–28%, ahead of the earlier vLLM rate only at 2048:128. Exact
+  singleton, mixed C2/4/8, Reference64 and cold cancellation passed.
+- [ ] Optimize real partial decode waves, especially 5–7 live lanes. Keep
+  exact state, admission and no padding; seven lanes still take 4+2+1
+  traversals. The earlier text variation did not recur in paired wire
+  runs. Capture first differing feedback if it recurs; not a replay proof.
 - [ ] Next X2-07: prioritize actual selected2B C8 1K and27B C8
   Standard residual deficits; reprofile and choose largest
   credible exact shared improvement, including packed QK/host
