@@ -867,7 +867,7 @@ fn physical_hip_affine_embedding() -> Result<()> {
     };
     use zerogravity_core::{
         accelerator::{EmbeddingRegion, RegionExecution},
-        encoding::QuantScheme::{Q4K, Q5K},
+        encoding::QuantScheme::{Iq2Xxs, Q2K, Q4K, Q5K},
     };
 
     let device = Backend::Hip.device();
@@ -882,13 +882,14 @@ fn physical_hip_affine_embedding() -> Result<()> {
         ResourceOwner::new("affine-embedding", "gather")?,
     )?;
     let key = provider.physical_key();
-    for scheme in [Q4K, Q5K] {
+    for scheme in [Q4K, Q5K, Q2K, Iq2Xxs] {
         let kind = StoredTensorEncoding::Quantized(scheme);
         let row_bytes = kind.byte_len(width as u64)? as usize;
         let mut packed = packed_source(scheme, width)?;
         // Exact negative zero and the smallest positive half in adjacent blocks.
-        packed[..4].copy_from_slice(&[0, 128, 0, 0]);
-        packed[row_bytes / 2..][..2].copy_from_slice(&1u16.to_le_bytes());
+        let d = if scheme == Q2K { 80 } else { 0 };
+        packed[d..][..4].copy_from_slice(&[0, 128, 0, 0]);
+        packed[row_bytes / 2 + d..][..2].copy_from_slice(&1u16.to_le_bytes());
         let source_identity = SourceIdentity::for_new_allocation()?;
         let vocabulary = packed.len() / row_bytes;
         for row in [0, vocabulary - 1] {
@@ -934,11 +935,32 @@ fn physical_hip_gguf_packed_prompt() -> Result<()> {
 
 #[cfg(all(test, feature = "hip", target_os = "linux"))]
 fn hip_gguf_state(capacity: usize) -> Result<()> {
+    use zerogravity_artifacts::{SourceWeights, artifact::Artifact};
+    use zerogravity_core::resource_arbiter::TransferAdmission;
     use zerogravity_model_qwen35::LoadedQwenModel;
 
     assert!(!cfg!(debug_assertions), "release-only physical comparison");
     let path = std::path::PathBuf::from(std::env::var_os("ZEROGRAVITY_TEST_GGUF").unwrap());
-    let source = LoadedQwenModel::open(&path, &path.with_file_name("config.json"))?;
+    let admission = TransferAdmission {
+        arbiter: ResourceArbiter::process_shared(),
+        resource: PhysicalDeviceKey::new("host", "system-ram")?,
+        owner: ResourceOwner::new("gguf", "reference")?,
+    };
+    let host = &admission.arbiter;
+    let key = &admission.resource;
+    host.register_matching(key.clone(), HOST)?;
+    let baseline = host.snapshot(key)?.reserved;
+    let scratch = host.admit(
+        key,
+        admission.owner.clone(),
+        &[AllocationRequest {
+            kind: AllocationClass::Scratch,
+            bytes: 2 << 30,
+        }],
+    )?;
+    let weights = SourceWeights::from_admitted_gguf(Artifact::open(&path)?, &admission)?;
+    let source =
+        LoadedQwenModel::from_source(weights, &std::fs::read(path.with_file_name("config.json"))?)?;
     let mut cpu = source.new_reference_session()?;
     let plan = source.forward_plan(capacity, true, true)?;
     #[cfg(feature = "hip-source")]
@@ -946,7 +968,7 @@ fn hip_gguf_state(capacity: usize) -> Result<()> {
     futures_lite::future::block_on(async {
         let device = Backend::Hip.device();
         Backend::Hip.validate(&device)?;
-        let model = ResidentModel::load(device, source, plan, 4 << 30, 6 << 30).await?;
+        let model = ResidentModel::load(device, source, plan, 20 << 30, 24 << 30).await?;
         let key = model.service.physical_key();
         model
             .workspace
@@ -1015,7 +1037,7 @@ fn hip_gguf_state(capacity: usize) -> Result<()> {
                 tiled.chunk_bytes
             );
 
-            if capacity == 512 {
+            if capacity == 512 && std::env::var_os("ZEROGRAVITY_TEST_GGUF_SHORT").is_none() {
                 // Cross the first PV padding boundary in an eight-row tail after a full tile.
                 // The decode and replay below check all domains after the switch.
                 let next: Vec<_> = (0..256 - tokens.len())
@@ -1088,8 +1110,11 @@ fn hip_gguf_state(capacity: usize) -> Result<()> {
             expected.len(),
             domains.len()
         );
-        Ok(())
-    })
+        Ok::<_, Error>(())
+    })?;
+    drop((cpu, scratch));
+    assert_eq!(host.snapshot(key)?.reserved, baseline);
+    Ok(())
 }
 
 #[cfg(feature = "hip")]

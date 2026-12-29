@@ -33,7 +33,7 @@ void zg_f32_gdn(const float* prior, const float* query, const float* key,
     const unsigned lane = threadIdx.x % 32;
     const unsigned col = blockIdx.x * 4 + threadIdx.x / 32;
     const unsigned head = col / 128;
-    const unsigned row = head * 128 + lane;
+    const unsigned row = (head % ZG_KEY_HEADS) * 128 + lane;
     const unsigned at = col * 128 + lane;
     const float gain = coeff[3 * head];
     float state[4], k[4];

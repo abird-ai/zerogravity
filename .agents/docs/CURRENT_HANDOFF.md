@@ -5,12 +5,13 @@ Updated: 29 December 2026 (Singapore). **Stage 3a/3b — finish the
 before benchmarking.** Implement across CPU and ROCm first. Stages 1
 and 2 are accepted in scope.
 
-**[27B GGUF CPU](../plans/model-execution/TODO.md#execution-foundations).**
-X2 `run` and `serve` on Unsloth UD-IQ1_M and UD-IQ2_XXS. Short text
-matched same-file llama.cpp after fixing untied output selection. Full
-logits and 112 domains matched internal split and restore/replay checks.
-The source owns its exact host reservation. No 27B GPU GGUF or extended
-context claim. [Next work](#7-continuing-from-another-session).
+**[27B GGUF CPU and ROCm](../plans/model-execution/TODO.md#execution-foundations).**
+X2 served Unsloth UD-IQ1_M and UD-IQ2_XXS at 512-position capacity.
+Short completions on both backends agreed with CPU `run` and same-file
+llama.cpp. With grouped recurrence and original-byte gathers, gfx1151
+matched CPU ReferenceV1 on all 248,320 logits and 112 domains through
+split prefill and restore/replay. No long-context or multi-request claim.
+[Next work](#7-continuing-from-another-session).
 
 **[Published one-bit GGUF](../plans/model-execution/TODO.md#execution-foundations).**
 X2 CPU and gfx1151 ran both sizes of Majipa Q1_0 and IQ1_M, including
@@ -1407,8 +1408,8 @@ Work on `pvl-a1` main only. Follow [Start here](#1-start-here) and the
 [live execution checklist](../plans/model-execution/TODO.md#execution-foundations).
 
 **Goal: finish Stage 3.** The [matrix](../plans/model-execution/TODO.md#qwen-execution-matrix)
-is the live checklist. Continue grouped GGUF recurrence on ROCm, bounded
-27B Q4/Q8 storage, native routed MoE and wider contexts. Reuse verified
+is the live checklist. Continue bounded 27B Q4/Q8 storage, native
+routed MoE and wider contexts. Reuse verified
 data-only bundles in X2’s managed cache: `qwen3.8-27b-gguf-unsloth-hf-bundle-4af51b35`
 for 27B IQ1/IQ2, `one08-mj` and `one2b-mj` for Q1_0/IQ1_M, `low08-ud` and
 `low2b-ud` for the tested Q2 mixes. Don't infer general accuracy from

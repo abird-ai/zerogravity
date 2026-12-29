@@ -2077,9 +2077,12 @@ impl MathematicalBackend for PlanBuilder {
     ) -> Result<PlanValue> {
         if width == 0
             || q.shape != k.shape
-            || q.shape != v.shape
+            || !matches!(q.shape, ValueShape::Vector(_))
+            || !matches!(v.shape, ValueShape::Vector(_))
+            || q.elements == 0
             || !q.elements.is_multiple_of(width)
-            || (q.elements / width).checked_mul(3) != Some(coefficients.elements)
+            || !v.elements.is_multiple_of(q.elements)
+            || (v.elements / width).checked_mul(3) != Some(coefficients.elements)
         {
             return Err(Error::Malformed("plan recurrent geometry".into()));
         }
@@ -2088,7 +2091,7 @@ impl MathematicalBackend for PlanBuilder {
             name,
             PlanOperation::Recurrent { width },
             &[*q, *k, *v, *coefficients],
-            q.shape,
+            v.shape,
             Some(effect),
         )
     }
@@ -2762,6 +2765,28 @@ mod tests {
         assert_eq!(effects.len(), 1);
         assert_eq!(effects[0].read.ordinal, 0);
         assert_eq!(effects[0].write.ordinal, 1);
+    }
+
+    #[test]
+    fn recurrent_output_and_coefficients_follow_the_value_bank() {
+        let domain = RecurrentDomain(0);
+        let mut b = builder(vec![StateSlot::Recurrent(domain)]);
+        let values = input(&mut b, 192);
+        let view = |b: &mut PlanBuilder, n| b.view(&values, TensorView::vector(0, n)).unwrap();
+        let q = view(&mut b, 64);
+        let wrong_tile = view(&mut b, 128);
+        let short = view(&mut b, 6);
+        let coefficients = view(&mut b, 18);
+        for (key, coeff) in [(&q, &short), (&wrong_tile, &coefficients)] {
+            assert!(
+                b.recurrent_step("invalid", domain, key, key, &values, coeff, 32)
+                    .is_err()
+            );
+        }
+        let out = b
+            .recurrent_step("grouped", domain, &q, &q, &values, &coefficients, 32)
+            .unwrap();
+        assert_eq!(b.elements(&out), 192);
     }
 
     #[test]

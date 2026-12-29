@@ -59,6 +59,7 @@ fn hip_f32_gdn_columns() -> Result<()> {
         enqueue_f32(
             &client,
             1,
+            1,
             [&previous, q, &k, &v, &coeff, &next, &out, &status],
         )
     };

@@ -86,6 +86,17 @@ impl BatchProgram {
                 "resident native batch rows must be 2/4/8".into(),
             ));
         }
+        // A flat repetition over a multi-request bank would mix sessions.
+        for node in original.plan.nodes() {
+            if matches!(node.operation, PlanOperation::Recurrent { .. })
+                && original.values[node.inputs[0].0 as usize].elements
+                    != original.values[node.inputs[2].0 as usize].elements
+            {
+                return Err(Error::Unsupported(
+                    "native batch needs request-local grouped recurrence".into(),
+                ));
+            }
+        }
         let mut budget = original.preflight.clone();
         let scale = |n: usize| {
             n.checked_mul(rows)
@@ -305,6 +316,7 @@ impl BatchProgram {
                 token: allocator.empty(ResidentBufferRole::Parameter, bytes(rows, 4)?)?,
                 exp_tables: original.legacy()?.exp_tables.clone(),
                 trig_tables: original.legacy()?.trig_tables.clone(),
+                embedding_grid: original.legacy()?.embedding_grid.clone(),
             })),
         };
         for handle in inner.owned_handles() {
@@ -891,7 +903,11 @@ impl BatchProgram {
                         grid(elements),
                         threads(),
                         arg(&t.packed, t.elements),
-                        arg(&self.inner.legacy()?.token, self.rows),
+                        arg(
+                            &legacy.embedding_grid,
+                            legacy.embedding_grid.size_in_used() as usize,
+                        ),
+                        arg(&legacy.token, self.rows),
                         arg(&output(0).handle, elements),
                         arg(status, elements),
                         tensor.rows,

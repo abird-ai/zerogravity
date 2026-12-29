@@ -46,7 +46,7 @@ at both sizes, but none followed the instruction. On gfx1151, with
 and 0.8B Q8_0 served 37 + 513. These are separate limits checks, not
 quality or throughput results. This does not enable general GPU `run`.
 
-For **Qwen3.8 27B on CPU**, put the original 27B `config.json` and
+For **Qwen3.8 27B on CPU or ROCm**, put the original 27B `config.json` and
 `tokenizer.json` alongside the [tested GGUF](MODELS.md#text-generation).
 The following settings served short `/v1/completions` requests with
 both `UD-IQ2_XXS` and `UD-IQ1_M`. The host budget includes the full
@@ -56,6 +56,17 @@ weight file, tokenizer and session state. It is not a minimum RAM estimate.
 zerogravity serve --offline --model local=./Qwen3.8-27B-UD-IQ2_XXS.gguf \
   --backend cpu --workers 1 --active-per-worker 1 --no-prefix-cache \
   --max-context 512 --max-output 16 --host-mib 9728
+```
+
+On Linux gfx1151, use the explicit local GGUF profile. This form takes
+local paths, not model names. The provider and device limits below are
+budgets, not measured memory requirements.
+
+```sh
+zerogravity serve --model local=./Qwen3.8-27B-UD-IQ2_XXS.gguf \
+  --backend rocm --source-profile gguf --workers 1 --active-per-worker 1 \
+  --max-context 512 --max-output 16 --host-mib 9728 --no-prefix-cache \
+  --provider-mib 20480 --device-mib 24576
 ```
 
 The same runtime can be embedded through the Rust SDK's

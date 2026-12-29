@@ -1196,11 +1196,6 @@ impl LoadedQwenModel {
         capture: bool,
     ) -> Result<ForwardPlan> {
         self.require_execution_profile()?;
-        if self.geometry.recurrent_key_heads != self.geometry.recurrent_value_heads {
-            return Err(Error::Unsupported(
-                "grouped GGUF recurrence requires direct CPU execution".into(),
-            ));
-        }
         if prefix_capacity == 0 || prefix_capacity > self.geometry.max_position_embeddings as usize
         {
             return Err(Error::Limit(

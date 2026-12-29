@@ -19,6 +19,8 @@ pub(crate) const NONFINITE_OUTPUT: u32 = 4;
 pub(crate) enum EmbeddingCodec {
     Q8_0,
     Q6K,
+    Q2K,
+    Iq2Xxs,
     Q4K,
     Q5K,
 }
@@ -31,10 +33,22 @@ impl TryFrom<StoredTensorEncoding> for EmbeddingCodec {
         match kind {
             Quantized(QuantScheme::Q8_0) => Ok(Self::Q8_0),
             Quantized(QuantScheme::Q6K) => Ok(Self::Q6K),
+            Quantized(QuantScheme::Q2K) => Ok(Self::Q2K),
+            Quantized(QuantScheme::Iq2Xxs) => Ok(Self::Iq2Xxs),
             Quantized(QuantScheme::Q4K) => Ok(Self::Q4K),
             Quantized(QuantScheme::Q5K) => Ok(Self::Q5K),
             _ => Err(Error::Unsupported(format!("GPU embedding codec {kind:?}"))),
         }
+    }
+}
+
+/// Shared original codec grid, not expanded embedding rows.
+pub(crate) fn codebook(kind: StoredTensorEncoding) -> Option<&'static [i8]> {
+    match kind {
+        StoredTensorEncoding::Quantized(QuantScheme::Iq2Xxs) => {
+            zerogravity_artifacts::codecs::iq::codebook(QuantScheme::Iq2Xxs)
+        }
+        _ => None,
     }
 }
 
@@ -43,7 +57,7 @@ impl TryFrom<StoredTensorEncoding> for EmbeddingCodec {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct EmbeddingLayout {
     pub source_bytes: usize,
-    /// Runtime token, FP32 output, and per-output u32 status. Excludes source.
+    /// Runtime token, optional grid, FP32 output, and per-output u32 status. Excludes source.
     pub workspace_bytes: usize,
     pub codec: EmbeddingCodec,
 }
@@ -77,7 +91,7 @@ impl EmbeddingLayout {
         }
         let workspace_bytes = width
             .checked_mul(8)
-            .and_then(|n| n.checked_add(4))
+            .and_then(|n| n.checked_add(4 + codebook(kind).map_or(0, <[i8]>::len)))
             .ok_or_else(|| Error::Limit("source embedding workspace overflow".into()))?;
         Ok(Self {
             source_bytes,
@@ -179,22 +193,52 @@ fn affine_value(
     row: usize,
     i: usize,
     #[comptime] width: usize,
-    #[comptime] high_plane: bool,
+    #[comptime] codec: EmbeddingCodec,
 ) -> (f32, u32) {
-    let stride = if high_plane { 176usize } else { 144usize };
+    let high_plane = comptime!(codec == EmbeddingCodec::Q5K);
+    let stride = if comptime!(codec == EmbeddingCodec::Q2K) {
+        84usize
+    } else if high_plane {
+        176usize
+    } else {
+        144usize
+    };
     let base = (row * (width / 256) + i / 256) * stride;
-    let d = u32::cast_from(packed[base]) | (u32::cast_from(packed[base + 1]) << 8u32);
-    let dm = u32::cast_from(packed[base + 2]) | (u32::cast_from(packed[base + 3]) << 8u32);
+    let factors = base
+        + if comptime!(codec == EmbeddingCodec::Q2K) {
+            80usize
+        } else {
+            0usize
+        };
+    let d = u32::cast_from(packed[factors]) | (u32::cast_from(packed[factors + 1]) << 8u32);
+    let dm = u32::cast_from(packed[factors + 2]) | (u32::cast_from(packed[factors + 3]) << 8u32);
     if (d & 0x7c00u32) == 0x7c00u32 || (dm & 0x7c00u32) == 0x7c00u32 {
         (0.0f32, NONFINITE_SCALE)
     } else {
         let group = i % 256 / 32;
-        let (scale, minimum) = affine_k::factors(packed, base, group);
-        let (lo, hi) = affine_k::codes(packed, base, group / 2, i % 32, high_plane);
-        let mut code = lo;
-        if group % 2 == 1usize {
-            code = hi;
-        }
+        let (scale, minimum, code) = if comptime!(codec == EmbeddingCodec::Q2K) {
+            let pair = u32::cast_from(packed[base + i % 256 / 16]);
+            let bits = u32::cast_from(packed[base + 16 + group / 4 * 32 + i % 32]);
+            (
+                i32::cast_from(pair & 15u32),
+                i32::cast_from(pair >> 4u32),
+                i32::cast_from((bits >> u32::cast_from(2 * (group % 4))) & 3u32),
+            )
+        } else {
+            let (scale, minimum) = affine_k::factors(packed, base, group);
+            let (lo, hi) = affine_k::codes(
+                packed,
+                base,
+                group / 2,
+                i % 32,
+                comptime!(codec == EmbeddingCodec::Q5K),
+            );
+            let mut code = lo;
+            if group % 2 == 1usize {
+                code = hi;
+            }
+            (scale, minimum, code)
+        };
         // Both products are exact in source f32 (11 + 6 + 5 bits). Only
         // (-0) - (+0) yields negative zero, never nonzero cancellation.
         let product = widen_source(half_to_float(d)) * f64::cast_from(scale * code);
@@ -204,11 +248,46 @@ fn affine_value(
     }
 }
 
+#[cube]
+fn iq2_xxs_value(
+    packed: &[u8],
+    grid: &[u8],
+    row: usize,
+    i: usize,
+    #[comptime] width: usize,
+) -> (f32, u32) {
+    let block = (row * (width / 256) + i / 256) * 66;
+    let d = u32::cast_from(packed[block]) | (u32::cast_from(packed[block + 1]) << 8u32);
+    if (d & 0x7c00u32) == 0x7c00u32 {
+        (0.0f32, NONFINITE_SCALE)
+    } else {
+        let group = block + 2 + (i % 256 / 32) * 8;
+        let meta = u32::cast_from(packed[group + 4])
+            | (u32::cast_from(packed[group + 5]) << 8u32)
+            | (u32::cast_from(packed[group + 6]) << 16u32)
+            | (u32::cast_from(packed[group + 7]) << 24u32);
+        let part = i % 32 / 8;
+        let index = usize::cast_from(packed[group + part]);
+        let bits = (meta >> u32::cast_from(7 * part)) & 127u32;
+        let signs = bits | ((bits.count_ones() & 1u32) << 7u32);
+        let sign = (signs >> u32::cast_from(i % 8)) & 1u32;
+        let magnitude = (1u32 + 2u32 * (meta >> 28u32)) * u32::cast_from(grid[index * 8 + i % 8]);
+        // Half times odd eighths is exact; round the final code product once.
+        let value = widen_source(half_to_float(d)) * 0.125f64 * f64::cast_from(magnitude);
+        let rounded = round_source(value, (d & 0x8000u32) << 16u32);
+        (
+            f32::reinterpret(u32::reinterpret(rounded) ^ (sign << 31u32)),
+            0u32,
+        )
+    }
+}
+
 /// Bind the validated source, `batch` resident token IDs and `batch * width`
 /// FP32 outputs and u32 statuses. A nonzero status rejects the whole region.
 #[cube(launch_unchecked)]
 pub(crate) fn gather_quantized(
     packed: &[u8],
+    grid: &[u8],
     tokens: &[u32],
     output: &mut [f32],
     status: &mut [u32],
@@ -226,18 +305,17 @@ pub(crate) fn gather_quantized(
         } else {
             let row = usize::cast_from(token);
             let i = at % width;
-            let (decoded, flags) =
-                if comptime!(codec == EmbeddingCodec::Q4K || codec == EmbeddingCodec::Q5K) {
-                    affine_value(
-                        packed,
-                        row,
-                        i,
-                        width,
-                        comptime!(codec == EmbeddingCodec::Q5K),
-                    )
-                } else {
-                    signed_value(packed, row, i, width, codec)
-                };
+            let (decoded, flags) = if comptime!(codec == EmbeddingCodec::Iq2Xxs) {
+                iq2_xxs_value(packed, grid, row, i, width)
+            } else if comptime!(
+                codec == EmbeddingCodec::Q2K
+                    || codec == EmbeddingCodec::Q4K
+                    || codec == EmbeddingCodec::Q5K
+            ) {
+                affine_value(packed, row, i, width, codec)
+            } else {
+                signed_value(packed, row, i, width, codec)
+            };
             if (u32::reinterpret(decoded) & 0x7f800000u32) == 0x7f800000u32 {
                 output[at] = 0.0f32;
                 status[at] = NONFINITE_OUTPUT;

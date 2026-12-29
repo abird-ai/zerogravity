@@ -44,6 +44,18 @@ pub(crate) fn packed_source(scheme: QuantScheme, columns: usize) -> Result<Vec<u
                     source.extend((0..16).map(|i| (((row + block + i) % 11) as i32 - 5) as u8));
                     source.extend(half(0.5 + (row % 5) as f32 * 0.125));
                 }
+                Q2K | Iq2Xxs => {
+                    let start = source.len();
+                    source.extend(
+                        (0..stride as usize)
+                            .map(|i| (row * 197 + block * 19 + i * 71 + i / 7) as u8),
+                    );
+                    let d = start + if scheme == Q2K { 80 } else { 0 };
+                    source[d..][..2].copy_from_slice(&half(0.25 + (row % 5) as f32 * 0.125));
+                    if scheme == Q2K {
+                        source[d + 2..][..2].copy_from_slice(&half(0.375));
+                    }
+                }
                 Q4K | Q5K => {
                     // Vary all six factor bits, high planes and minimum lanes.
                     source.extend((0x3300u16 + (row * blocks + block) as u16).to_le_bytes());

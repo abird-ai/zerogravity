@@ -28,13 +28,13 @@ coverage. Keep exact source variants separate within each quantization.
 | Qwen3.5 2B | CPU | run/scope/–/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen3.5 2B | ROCm | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen3.8 27B | CPU | run/scope/–/– | part/–/–/– | part/–/–/– | run/scope/yes/– | run/scope/yes/– |
-| Qwen3.8 27B | ROCm | run/scope/yes/gap | part/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– |
+| Qwen3.8 27B | ROCm | run/scope/yes/gap | part/–/–/– | part/–/–/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen4 35B-A3B | CPU | –/–/–/– | run/scope/–/gap | run/scope/–/gap | part/–/–/– | part/–/–/– |
 | Qwen4 35B-A3B | ROCm | –/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– | part/–/–/– |
 
-- 26/40 have real execution; 21/40 have some public delivery. The
-  remaining 14 need native execution, not just format support.
-- [27B GGUF CPU](#execution-foundations): public `run` and `serve` on
+- 28/40 have real execution; 23/40 have some public delivery. The
+  remaining 12 need native execution, not just format support.
+- [27B GGUF](#execution-foundations): CPU `run` and CPU/ROCm `serve` on
   Unsloth UD-IQ1_M and UD-IQ2_XXS. Short text agreed with llama.cpp;
   independent whole-model logits and state remain open.
 - [Indexed CPU BF16](#execution-foundations): private raw SDK and HTTP
@@ -70,7 +70,7 @@ coverage. Keep exact source variants separate within each quantization.
   beyond short 27B SDK completion to populated decode, cancellation,
   independent state/logit checks, wider contexts and public eligibility.
   Complete shared multi-request scheduling. Extend 27B GGUF to Q4/Q8
-  with bounded storage where needed, and grouped recurrence on ROCm.
+  with bounded storage where needed and qualify longer grouped prompts.
 - [ ] Finish native Qwen4 MoE: original SafeTensors roles, split GGUFs,
   lookup and sparse attention semantics, shared expert projections and
   device execution. Qualify independent sessions and public delivery.
@@ -85,12 +85,33 @@ coverage. Keep exact source variants separate within each quantization.
 
 ## Execution foundations
 
+- [x] **27B grouped GGUF ROCm, X2 gfx1151.** Same two originals as
+  below. The recorded step repeats the compact 16-head Q/K bank across
+  48 values. State, coefficients and output follow the value heads.
+  [HIP](../../../crates/zerogravity-gpu/src/hip/f32_gdn.hip) indexes the
+  compact bank directly. Flat multi-request CUDA batches reject this layout.
+  - Original Q2_K and IQ2_XXS [gathers](../../../crates/zerogravity-gpu/src/embedding.rs)
+    passed direct provider comparisons including signed zero and subnormal
+    scales. IQ2_XXS uses the admitted shared codec grid, not expanded rows.
+  - [Release comparison](../../../crates/zerogravity-gpu/src/resident_inference/portable_qualification.rs)
+    on each file: 497 projection bindings, 3 + 32 prompt tokens (32 vs
+    17+15), decode and restore/replay. All 248,320 logits and 112 state
+    domains bitwise equal to CPU ReferenceV1. Queue cancellation and stale
+    commit refusal passed. Host reservations returned to baseline, device
+    reservations to zero. Short mode (`ZEROGRAVITY_TEST_GGUF_SHORT=1`):
+    36 positions used at 512 capacity, not the 259-position padding check.
+  - Separate physical probes: sibling roots, cold pressure and completed
+    abandonment passed. Unknown completion after a cached launch kept the
+    root, fenced the device and retained source, service and 24 handles
+    until process retirement. [HTTP results](../serving-and-speculation/TODO.md#serving-and-speculation).
+  - All 13 isolated A1 `scripts/check.sh` phases passed. Resumed CPU,
+    SDK, native protocol and UI after the 165 s process limit.
 - [x] **27B grouped GGUF CPU, X2.** Managed data-only bundle
   `unsloth/Qwen3.8-27B-GGUF@4af51b3542f775b0a8e4b310bfb3f17e01c306c9`,
   UD-IQ1_M and UD-IQ2_XXS with original Qwen3.8 sidecars, no conversion.
   The [dense forward](../../../crates/zerogravity-model-qwen35/src/forward.rs)
   shares the normalized 16-head Q/K tile across 48 value heads, with
-  separate convolution and state extents. Recorded providers still refuse.
+  separate convolution and state extents.
   - Whole vs split replay first agreed even with wrong text. Independent
     controls caught unscaled readout using the lookup table instead of
     `output.weight`. Both files have a separate Q3_K head. Corrected

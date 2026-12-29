@@ -55,7 +55,8 @@ impl CubeResidentProvider {
         let output_bytes = value_bytes
             .checked_mul(2)
             .ok_or_else(|| Error::Limit("source embedding readback bytes overflow".into()))?;
-        let dynamic_bytes = 4usize;
+        let table = crate::embedding::codebook(region.kind);
+        let dynamic_bytes = 4usize + table.map_or(0, <[i8]>::len);
         if dynamic_bytes.checked_add(output_bytes) != Some(layout.workspace_bytes) {
             return Err(Error::State(
                 "source embedding workspace differs from layout".into(),
@@ -152,12 +153,17 @@ impl CubeResidentProvider {
         let mut in_flight =
             InFlightRegion::submit(&mut resident, &self.events, dynamic_bytes, output_bytes)?;
         let token = client.create_from_slice(u32::as_bytes(&[region.token]));
+        let grid = table.map_or_else(
+            || source.clone(),
+            |v| client.create_from_slice(i8::as_bytes(v)),
+        );
         let output = client.empty(value_bytes);
         let status = client.empty(value_bytes);
         in_flight.retain_gpu_buffers(
             &client,
             &[
                 source.clone(),
+                grid.clone(),
                 token.clone(),
                 output.clone(),
                 status.clone(),
@@ -172,6 +178,7 @@ impl CubeResidentProvider {
                 CubeCount::Static(count.div_ceil(32), 1, 1),
                 CubeDim::new_1d(32),
                 BufferArg::from_raw_parts(source, source_bytes),
+                BufferArg::from_raw_parts(grid, table.map_or(source_bytes, <[i8]>::len)),
                 BufferArg::from_raw_parts(token, 1),
                 BufferArg::from_raw_parts(output.clone(), region.width),
                 BufferArg::from_raw_parts(status.clone(), region.width),

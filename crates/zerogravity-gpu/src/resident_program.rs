@@ -755,6 +755,13 @@ impl ResidentProgramSource {
     }
 }
 
+fn embedding_grid(plan: &ForwardPlan) -> Option<&'static [i8]> {
+    plan.nodes().iter().find_map(|node| match &node.operation {
+        PlanOperation::Embed { tensor, .. } => crate::embedding::codebook(tensor.kind),
+        _ => None,
+    })
+}
+
 struct LegacyProgram {
     tensors: BTreeMap<String, ResidentTensor>,
     constants: Vec<Handle>,
@@ -768,6 +775,7 @@ struct LegacyProgram {
     token: Handle,
     exp_tables: Handle,
     trig_tables: Handle,
+    embedding_grid: Handle,
 }
 
 #[cfg(all(feature = "hip-source", target_os = "linux"))]
@@ -1040,6 +1048,7 @@ impl ResidentProgram {
             source_bytes,
             crate::source_transcendentals::TABLES.len() * 8,
             crate::source_trig::TRIG_TABLES.len() * 8,
+            embedding_grid(plan).map_or(0, <[i8]>::len),
             4,
         ])?; // shared no-bias dummy
         let mut seen = BTreeMap::<String, SourceTensor>::new();
@@ -1220,7 +1229,7 @@ impl ResidentProgram {
                         "resident convolution exceeds source bounds".into(),
                     ));
                 }
-                PlanOperation::Recurrent { width } if input(0)? / width > 64 => {
+                PlanOperation::Recurrent { width } if input(2)? / width > 64 => {
                     return Err(Error::Unsupported(
                         "resident recurrent head count exceeds source bounds".into(),
                     ));
@@ -1279,7 +1288,7 @@ impl ResidentProgram {
                     input(0)? * 16,
                 ],
                 PlanOperation::Recurrent { width } => {
-                    let v = input(0)?;
+                    let v = input(2)?;
                     state_specs.insert(
                         node.state
                             .ok_or_else(|| Error::Malformed("recurrence missing effect".into()))?
@@ -1521,6 +1530,10 @@ impl ResidentProgram {
             allocate: &mut allocate,
         };
         let dummy = allocation.upload(ResidentBufferRole::Source, f32::as_bytes(&[0.0]))?;
+        let embedding_grid = match embedding_grid(&plan) {
+            Some(table) => allocation.upload(ResidentBufferRole::Source, i8::as_bytes(table))?,
+            None => dummy.clone(),
+        };
         let mut tensors = BTreeMap::new();
         let projected: BTreeSet<_> = plan
             .nodes()
@@ -1668,6 +1681,7 @@ impl ResidentProgram {
             owned_ranges: OwnedRanges::new(client.service_id()),
             body: ResidentProgramBody::Legacy(Box::new(LegacyProgram {
                 tensors,
+                embedding_grid,
                 constants,
                 scratch,
                 node_status,
@@ -1823,6 +1837,7 @@ impl ResidentProgram {
             legacy.token.clone(),
             legacy.exp_tables.clone(),
             legacy.trig_tables.clone(),
+            legacy.embedding_grid.clone(),
         ];
         for t in legacy.tensors.values() {
             handles.extend([t.packed.clone(), t.scales.clone(), t.biases.clone()]);
@@ -2871,6 +2886,10 @@ impl ResidentProgram {
                         grid(tensor.columns),
                         threads(),
                         arg(&t.packed, t.elements),
+                        arg(
+                            &legacy.embedding_grid,
+                            legacy.embedding_grid.size_in_used() as usize,
+                        ),
                         arg(&legacy.token, 1),
                         arg(&output(0).handle, tensor.columns),
                         arg(status, tensor.columns),
@@ -3217,13 +3236,14 @@ impl ResidentProgram {
                     Ok(12)
                 }
                 PlanOperation::Recurrent { width } => {
-                    let n = input(0).elements;
+                    let n = input(2).elements;
                     let m = n * width;
                     let effect = node.state.expect("recurrent effect");
                     #[cfg(all(feature = "hip-source", target_os = "linux"))]
                     if legacy.ordered_producer(&node.operation) {
                         crate::hip::gdn::enqueue_f32(
                             client,
+                            input(0).elements / width,
                             n / width,
                             [
                                 &vector(effect.read).handle,
@@ -3238,16 +3258,22 @@ impl ResidentProgram {
                         )?;
                         return Ok(1);
                     }
+                    // Pack complete Q/K tiles into the existing value-sized planes.
+                    let mut count = 1; // decay
                     for i in 0..3 {
-                        self.copy::<false>(
-                            client,
-                            &input(i).handle,
-                            n,
-                            s(0),
-                            n * 3,
-                            TensorView::vector(0, n),
-                            n * i,
-                        );
+                        let len = input(i).elements;
+                        for offset in (0..n).step_by(len) {
+                            self.copy::<false>(
+                                client,
+                                &input(i).handle,
+                                len,
+                                s(0),
+                                n * 3,
+                                TensorView::vector(0, len),
+                                n * i + offset,
+                            );
+                            count += 1;
+                        }
                     }
                     crate::gdn_recurrent::decay::launch_unchecked(
                         client,
@@ -3259,7 +3285,6 @@ impl ResidentProgram {
                         *width,
                         m,
                     );
-                    let mut count = 4;
                     count += self.recurrent_dot(client, s(1), s(0), s(3), s(4), s(2), *width, n, n);
                     crate::gdn_recurrent::residual::launch_unchecked(
                         client,

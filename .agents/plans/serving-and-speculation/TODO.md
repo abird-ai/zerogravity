@@ -7,18 +7,19 @@ all unfinished requirements and actual qualification limits.
 
 **Stage 3 — implementation first.** Follow the [Qwen matrix](../model-execution/TODO.md#qwen-execution-matrix).
 
-- [x] **Public Qwen3.8 27B GGUF CPU, X2.** [Unsloth UD-IQ1_M and
+- [x] **Public Qwen3.8 27B GGUF CPU and ROCm, X2.** [Unsloth UD-IQ1_M and
   UD-IQ2_XXS](../model-execution/TODO.md#execution-foundations), original
   read-only sidecars, explicit local files. Release, one worker and slot,
   512 positions, 16 output cap, 9,728 MiB host and no prefix cache.
-  - On both servers `/v1/completions` rejected 17 output tokens with
-    `400 invalid_max_tokens`, then the 19-ID Paris prompt returned `Paris`
-    (one token, stop). `The capital of France is` gave ` Paris.\n` (5 + 3,
-    length) on both HTTP and `run --raw` with default headroom. Both
-    continuations agreed with greedy CPU llama.cpp, F32 KV, no flash
-    attention or repacking. Not reference logit parity or chat validation.
-  - Small tied 0.8B Q1_0 still returned newlines on the instruction.
-    All servers joined, KFD empty and VRAM unchanged. No 27B GPU GGUF claim.
+  - [ROCm settings](../../../docs/OPENAI.md): gfx1151, explicit GGUF,
+    20,480 MiB provider and 24,576 MiB device caps. Both files on each
+    backend rejected 17 output tokens with `400 invalid_max_tokens`, then
+    `/v1/completions` returned `Paris` (19 + 1, stop) and ` Paris.\n` for
+    `The capital of France is` (5 + 3, length). All workers joined. KFD
+    empty and VRAM back to 274,448,384 B after each GPU process.
+  - Text matched CPU `run --raw` and greedy CPU llama.cpp, F32 KV, no
+    flash attention or repacking. Not upstream logit parity, chat or
+    general accuracy. Small tied 0.8B Q1_0 returned only newlines.
 - [x] **Windowed original CPU, X2.** The [private worker](../../../crates/zerogravity/src/builtins/text/tests/indexed.rs)
   ran Qwen3.8 27B BF16 at 4 GiB host, one slot and 2,048-position
   capacity. With only 32 MiB headroom the SDK returned 503, zero

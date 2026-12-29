@@ -222,12 +222,15 @@ const F32_SOURCE: &str = concat!(
 );
 
 /// ReferenceV1: contiguous keys per column, FP32 state and output.
-struct F32Gdn;
+struct F32Gdn {
+    key_heads: usize,
+}
 
 impl KernelMetadata for F32Gdn {
     fn id(&self) -> KernelId {
         KernelId::new::<Self>().cube_dim(Dim3::new_1d(128)).info((
             const { source_hash(F32_SOURCE) },
+            self.key_heads,
             crate::program_kernels::NONFINITE_VALUE,
         ))
     }
@@ -251,7 +254,8 @@ impl CubeKernel for F32Gdn {
     fn source(&self) -> Option<PrecompiledSource> {
         Some(PrecompiledSource {
             source: format!(
-                "#define ZG_NONFINITE_VALUE {}u\n{F32_SOURCE}",
+                "#define ZG_KEY_HEADS {}u\n#define ZG_NONFINITE_VALUE {}u\n{F32_SOURCE}",
+                self.key_heads,
                 crate::program_kernels::NONFINITE_VALUE
             ),
             entrypoint_name: "zg_f32_gdn".into(),
@@ -265,10 +269,11 @@ impl CubeKernel for F32Gdn {
 /// disjoint private proposal/output and initialized attempt status.
 pub(crate) unsafe fn enqueue_f32(
     client: &Client,
+    key_heads: usize,
     heads: usize,
     [prior, query, key, value, coeff, next, output, status]: [&Handle; 8],
 ) -> Result<()> {
-    if !(1..=64).contains(&heads) {
+    if !(1..=64).contains(&heads) || key_heads == 0 || !heads.is_multiple_of(key_heads) {
         return Err(Error::State("FP32 GDN head count".into()));
     }
     let columns = heads * 128;
@@ -278,8 +283,8 @@ pub(crate) unsafe fn enqueue_f32(
     use BufferIOAttr::*;
     let bindings = [
         (prior, state, ReadOnly),
-        (query, vector, ReadOnly),
-        (key, vector, ReadOnly),
+        (query, key_heads * 128 * 4, ReadOnly),
+        (key, key_heads * 128 * 4, ReadOnly),
         (value, vector, ReadOnly),
         (coeff, heads * 3 * 4, ReadOnly),
         (next, state, WriteOnly),
@@ -291,7 +296,11 @@ pub(crate) unsafe fn enqueue_f32(
     for (h, _, access) in bindings {
         args = args.with_buffer_io(h.clone().binding(), access);
     }
-    client.launch(Box::new(F32Gdn), CubeCount::Static(grid as u32, 1, 1), args);
+    client.launch(
+        Box::new(F32Gdn { key_heads }),
+        CubeCount::Static(grid as u32, 1, 1),
+        args,
+    );
     Ok(())
 }
 
