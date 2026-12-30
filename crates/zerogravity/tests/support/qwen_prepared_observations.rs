@@ -115,10 +115,9 @@ fn prepared_source_observation_contract() -> Result<()> {
                 AllocationClass, AllocationRequest, PhysicalDeviceKey, ResourceArbiter,
                 ResourceOwner,
             };
-            let ResidentTextPolicy::Hip(budget) = &provider.policy else {
-                unreachable!()
-            };
-            let Device::Hip(selected) = &provider.device else {
+            let (ResidentTextPolicy::Hip(budget), Device::Hip(selected)) =
+                (&provider.policy, &provider.device)
+            else {
                 unreachable!()
             };
             let observed = zerogravity::gpu::observe_hip_device(selected.clone())
