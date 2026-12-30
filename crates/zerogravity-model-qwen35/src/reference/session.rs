@@ -1,9 +1,11 @@
-//! Greedy feedback over a single admitted original-source state root.
-use super::{layer::LayerMath, source::CpuSource, state::StateBridge};
+//! Greedy feedback over independently admitted original-source state roots.
+use super::{PreparedCpuPair, layer::LayerMath, source::CpuSource, state::StateBridge};
 use crate::{Error, Result};
 use std::sync::atomic::AtomicBool;
 use zerogravity_core::{
-    numerics::greedy_finite, session_root::RootBinding, state::TaskCoordinator,
+    numerics::greedy_finite,
+    session_root::RootBinding,
+    state::{StateRoot, TaskCoordinator},
 };
 
 pub struct OriginalCpuSession {
@@ -62,9 +64,47 @@ impl OriginalCpuSession {
         self.owner.binding()
     }
 
+    /// Immutable analytical state at the committed binding, never a draft.
+    pub fn root(&self) -> &StateRoot {
+        self.owner.root()
+    }
+
     /// Last committed readout, including EOS. Not yet consumed by this root.
     pub fn selected(&self) -> Option<u32> {
         self.selected
+    }
+
+    fn pending(&self) -> Result<Option<u32>> {
+        if self.selected.is_some_and(|id| self.stops.contains(&id)) {
+            return Err(Error::State("Qwen session already stopped".into()));
+        }
+        Ok(self.selected)
+    }
+
+    /// Decode one pending ID per root. Keep the source owner alive until
+    /// commit or discard. None means cancellation or insufficient joint
+    /// credit before computation. Errors never authorize a retry.
+    pub fn prepare_decode_pair(
+        source: &CpuSource<'_>,
+        sessions: [&Self; 2],
+        cancelled: [&AtomicBool; 2],
+    ) -> Result<Option<PreparedCpuPair>> {
+        if !source.supports_decode_pair() {
+            return Err(Error::Unsupported(
+                "CPU decode pair requires owned indexed BF16".into(),
+            ));
+        }
+        let math = LayerMath::bf16_cpu_avx2_diagnostic(source);
+        let [first, second] = sessions.map(|session| {
+            session
+                .pending()?
+                .ok_or_else(|| Error::State("Qwen pair requires completed prompts".into()))
+        });
+        StateBridge::new(&math).prepare_decode_pair(
+            sessions.map(|session| &session.owner),
+            [first?, second?],
+            cancelled,
+        )
     }
 
     /// Consume one prompt token or the previous readout. Supply the same
@@ -82,10 +122,7 @@ impl OriginalCpuSession {
         };
         let math = math.with_cancellation(cancelled);
         let bridge = StateBridge::new(&math).with_cancellation(cancelled);
-        let id = match self.selected {
-            Some(id) if self.stops.contains(&id) => {
-                return Err(Error::State("Qwen session already stopped".into()));
-            }
+        let id = match self.pending()? {
             Some(id) => id,
             None => {
                 let remaining = prompt
@@ -109,5 +146,21 @@ impl OriginalCpuSession {
         draft.publish(&mut self.owner)?;
         self.selected = Some(next);
         Ok(())
+    }
+}
+
+impl PreparedCpuPair {
+    /// Publish both roots and their greedy feedback, or neither on cancellation.
+    pub fn commit(
+        self,
+        [first, second]: [&mut OriginalCpuSession; 2],
+        cancelled: [&AtomicBool; 2],
+    ) -> Result<bool> {
+        let Some([a, b]) = self.publish([&mut first.owner, &mut second.owner], cancelled)? else {
+            return Ok(false);
+        };
+        first.selected = Some(a);
+        second.selected = Some(b);
+        Ok(true)
     }
 }

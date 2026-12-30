@@ -1,4 +1,4 @@
-//! Original Safetensors text on the sequential CPU worker.
+//! Original Safetensors text on one admitted CPU worker.
 use super::arc_owner_bytes;
 use crate::{
     cache::{CacheOptions, CacheStore, FileRole, ManifestEntry, SnapshotDescriptorLease},
@@ -31,11 +31,15 @@ use zerogravity_engine::{
         Router, ServiceError,
         pending::{self, ServingHost},
         validate_alias, validate_config,
+        waves::{Phase, ROW_SCRATCH_CREDIT},
         worker::{Active, SchedulerSnapshot},
     },
 };
 use zerogravity_model_qwen35::{
-    reference::{OriginalCpuSession, layer::LayerMath, source::CpuSource, state::StateBridge},
+    reference::{
+        OriginalCpuSession, PreparedCpuPair, layer::LayerMath, source::CpuSource,
+        state::StateBridge,
+    },
     source::{
         binding::{OriginalWindowOperators, QwenNumericalProfile, WindowCpuSession},
         safetensors::QwenTextConfig,
@@ -508,11 +512,23 @@ impl Session {
 }
 
 struct OriginalCpu;
+
+// A pending pair owns both source-bound drafts. Retain the exact model
+// until publication or discard, including when the worker loses a peer.
+struct DecodePair {
+    prepared: PreparedCpuPair,
+    model: Arc<Model>,
+}
+
+fn incompatible_pair() -> ServiceError {
+    ServiceError::new(500, "cpu_cohort", "incompatible CPU decode pair")
+}
+
 impl Executor for OriginalCpu {
     type Model = Arc<Model>;
     type State = Session;
     type Lease = ();
-    type Ready = std::convert::Infallible;
+    type Ready = DecodePair;
     fn open(
         model: &Self::Model,
         _: &str,
@@ -575,6 +591,100 @@ impl Executor for OriginalCpu {
             }),
         })
     }
+    fn cohort_eligible(row: &Active<Self>) -> bool {
+        matches!(row.state, Session::Direct(_))
+            && row.cursor == row.prompt.len()
+            && row.packet_presented
+            && !row.is_parked()
+            && Self::has_feedback(&row.state)
+    }
+    fn compatible(first: &Active<Self>, row: &Active<Self>) -> bool {
+        Arc::ptr_eq(&first.model, &row.model)
+    }
+    fn validate_cohort(rows: &[Active<Self>], work: CohortWork) -> Service<()> {
+        if !matches!(work.phase, Phase::Decode)
+            || work.state_only
+            || work.cohort_width != 2
+            || rows.len() != 2
+            || !rows.iter().all(Self::cohort_eligible)
+            || !Self::compatible(&rows[0], &rows[1])
+        {
+            return Err(incompatible_pair());
+        }
+        Ok(())
+    }
+    fn prepare(rows: &mut [Active<Self>], _: CohortWork) -> Service<Preparation<Self::Ready>> {
+        let [a, b] = rows else {
+            return Err(incompatible_pair());
+        };
+        let (Binding::Direct(cpu), Session::Direct(left), Session::Direct(right)) =
+            (&a.model.bound, &a.state, &b.state)
+        else {
+            return Err(incompatible_pair());
+        };
+        let flags = [a.cancelled.as_ref(), b.cancelled.as_ref()];
+        let result = crate::cpu::runtime::in_worker(|| {
+            OriginalCpuSession::prepare_decode_pair(&cpu.get().0, [left, right], flags)
+        });
+        let prepared = match result {
+            Ok(Some(prepared)) => prepared,
+            Ok(None) if flags.iter().any(|flag| flag.load(Ordering::Acquire)) => {
+                return Ok(Preparation::CancelledBeforeLaunch);
+            }
+            Ok(None) => return Ok(Preparation::Capacity),
+            Err(error) => return Err(ServiceError::inference(error)),
+        };
+        let shared = prepared.shared_projections();
+        Ok(Preparation::Ready(Completed {
+            completion: Completion {
+                quanta: 2,
+                model_tokens: 2,
+                fused_projections: shared,
+                cohort_width: 2,
+                ..Default::default()
+            },
+            fused: shared != 0,
+            ready: DecodePair {
+                prepared,
+                model: a.model.clone(),
+            },
+        }))
+    }
+    fn commit(
+        ready: Self::Ready,
+        rows: &mut [Active<Self>],
+        _: CohortWork,
+    ) -> Service<Publication> {
+        let [a, b] = rows else {
+            return Err(incompatible_pair());
+        };
+        if !Arc::ptr_eq(&ready.model, &a.model) || !Self::compatible(a, b) {
+            return Err(incompatible_pair());
+        }
+        let (Session::Direct(left), Session::Direct(right)) = (&mut a.state, &mut b.state) else {
+            return Err(incompatible_pair());
+        };
+        if !ready
+            .prepared
+            .commit([left, right], [&a.cancelled, &b.cancelled])
+            .map_err(ServiceError::inference)?
+        {
+            return Ok(Publication::Discarded);
+        }
+        let observed_at = Instant::now();
+        Ok(Publication::Committed(
+            (0..2)
+                .map(|_| {
+                    Ok(Published {
+                        consumed: 1,
+                        readout: true,
+                        observed_at,
+                        observation: None,
+                    })
+                })
+                .collect(),
+        ))
+    }
     fn diagnostics(
         _: &BTreeMap<String, Self::Model>,
         snapshot: &SchedulerSnapshot,
@@ -634,6 +744,8 @@ pub(crate) fn load_router(
         )?
     };
     check_cancelled(cancelled)?;
+    let paired = config.active_per_worker >= 2
+        && matches!(&model.bound, Binding::Direct(cpu) if cpu.get().0.supports_decode_pair());
     Router::with_executor::<OriginalCpu>(
         BTreeMap::from([(alias.to_owned(), model)]),
         host,
@@ -644,6 +756,25 @@ pub(crate) fn load_router(
             output: config.max_output,
             max_pending: config.max_pending,
             policy: match source {
+                Source::IndexedBf16(_) if paired => WorkPolicy::Waves(WavePolicy {
+                    initial_fill: None,
+                    max_members: 2,
+                    max_tokens: 2,
+                    max_scratch: 2 * ROW_SCRATCH_CREDIT,
+                    fairness: Fairness {
+                        round_tokens: config.active_per_worker + 2,
+                        prefill_age_rounds: 2,
+                    },
+                    prefill_quantum: 1,
+                    unequal_prefill: false,
+                    unequal_decode: true,
+                    cohorts: Cohorts::Fused {
+                        widths: &[2, 1],
+                        split_prefix: false,
+                        retry: RetryOrder::NextRound,
+                    },
+                    cohort_width: 2,
+                }),
                 Source::IndexedBf16(_) | Source::TorchBf16(_) => {
                     WorkPolicy::interleaved(config.active_per_worker, 1)
                 }

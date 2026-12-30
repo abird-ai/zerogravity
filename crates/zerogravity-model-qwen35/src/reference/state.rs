@@ -23,8 +23,10 @@ use zerogravity_cpu::numerics::{append_validated_le, torch_cpu::attention::rows:
 use zerogravity_cpu::source::greedy::{Bf16GreedyHead, GreedyWinner};
 
 mod mtp;
+mod pair;
 mod prompt;
 mod verification;
+pub use pair::PreparedCpuPair;
 pub use prompt::PromptWindow;
 pub use verification::{GreedyReadout, PreparedGreedy};
 
@@ -818,6 +820,36 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         Ok(total)
     }
 
+    fn embed_rows<const ROWS: usize>(&self, tokens: [u32; ROWS]) -> Result<[Vec<f32>; ROWS]> {
+        let mut embedded = [const { Vec::new() }; ROWS];
+        let width = self.math.hidden_width()?;
+        for (dst, token) in embedded.iter_mut().zip(tokens) {
+            *dst = self.math.embed_token(token)?;
+            if dst.len() != width {
+                return Err(Error::State("original Qwen embedding hidden width".into()));
+            }
+        }
+        Ok(embedded)
+    }
+
+    fn validate_proposal(
+        root: &StateRoot,
+        domains: &[PreparedDomain],
+        mut remaining: u64,
+    ) -> Result<()> {
+        for entry in domains {
+            remaining = remaining
+                .checked_sub(entry.bytes.len() as u64)
+                .ok_or_else(|| Error::State("original Qwen state larger than planned".into()))?;
+        }
+        if domains.len() != root.domains.len() || remaining != 0 {
+            return Err(Error::State(
+                "incomplete original Qwen full-model state proposal".into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn forward_rows<const ROWS: usize>(
         &self,
         root: &StateRoot,
@@ -829,16 +861,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
     ) -> Result<([Vec<f32>; ROWS], Vec<PreparedDomain>)> {
         let geometry = self.math.geometry();
         let next_frontier = root.frontier + ROWS as u64;
-        // Model-source token index/embedding validation occurs before
-        // registering a single tentative state change.
-        let mut embedded = [const { Vec::new() }; ROWS];
-        let width = self.math.hidden_width()?;
-        for (dst, token) in embedded.iter_mut().zip(tokens) {
-            *dst = self.math.embed_token(token)?;
-            if dst.len() != width {
-                return Err(Error::State("original Qwen embedding hidden width".into()));
-            }
-        }
+        let embedded = self.embed_rows(tokens)?;
         if let Some(t) = recorder.as_deref_mut() {
             t.observe(MODEL_LAYER, "embedding", &embedded[0])?;
         }
@@ -958,23 +981,10 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                 .checked_sub(self.bind_appends(&mut draft, capacity)?)
                 .ok_or_else(|| Error::State("Qwen KV capacity exceeds draft".into()))?;
         }
-        for entry in &domains {
-            remaining = remaining
-                .checked_sub(entry.bytes.len() as u64)
-                .ok_or_else(|| Error::State("original Qwen state larger than planned".into()))?;
-        }
         if self.math.mtp_enabled() {
-            let proposed = self.advance_mtp(root, next_frontier, tokens, &last)?;
-            remaining = remaining
-                .checked_sub(proposed.bytes.len() as u64)
-                .ok_or_else(|| Error::State("Qwen MTP state larger than planned".into()))?;
-            domains.push(proposed);
+            domains.push(self.advance_mtp(root, next_frontier, tokens, &last)?);
         }
-        if domains.len() != root.domains.len() || remaining != 0 {
-            return Err(Error::State(
-                "incomplete original Qwen full-model state proposal".into(),
-            ));
-        }
+        Self::validate_proposal(root, &domains, remaining)?;
         self.check_cancelled()?;
         let output = project(last.each_ref().map(Vec::as_slice), recorder.as_mut())?;
         self.check_cancelled()?;

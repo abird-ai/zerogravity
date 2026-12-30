@@ -97,7 +97,10 @@ coverage. Keep exact source variants separate within each quantization.
   beyond short populated 27B decode and three natural HF positions to
   wider independent histories and contexts. Two live HTTP requests passed on all
   three sizes; queue pressure, cancellation and SDK stream resume on 0.8B
-  and 2B. Longer concurrent 27B histories remain open.
+  and 2B. Both sizes shared resident BF16 FFN and readout projections
+  across independent decode rows. All logits and domains matched isolation;
+  both served mixed arrivals including 1,028+64. Windowed requests stay
+  interleaved. Longer concurrent 27B histories remain open.
 - [x] **27B ROCm Q4/Q8.** Verified rows and matching scale/bias planes
   into the original device leases. [ReferenceV1 checks](#execution-foundations)
   and [short cached HTTP](../serving-and-speculation/TODO.md#serving-and-speculation)

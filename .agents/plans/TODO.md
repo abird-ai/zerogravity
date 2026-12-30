@@ -35,7 +35,9 @@ served 8K on gfx1151, as did all six 0.8B files. At 27B cached Q4 and Q8
 and both IQ files handled queue overflow and stream cancellation on both
 backends. ROCm delivered Q4 1,025+32, Q8 231+32 and IQ2 1,028+64. The
 27B BF16 ROCm mixed wave included 1,028+64 and actual fused pairs and a
-triple. Qwen4 Q4 served 513+2 on CPU and 37+8 on ROCm.
+triple. Both smaller indexed CPU originals shared FFN and output projections
+across unequal histories during mixed serving with 1,028+64. Qwen4 Q4
+served 513+2 under pressure and 1,046+2 alone on CPU and 37+8 on ROCm.
 [Independent checks](model-execution/TODO.md#execution-foundations):
 27B mixed Torch matched HF AVX2 logits and state on three greedy steps.
 Poor one-bit replies reproduced in llama.cpp. Extend populated contexts,

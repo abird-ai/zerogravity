@@ -161,6 +161,12 @@ impl<'a> CpuSource<'a> {
         })
     }
 
+    /// Windowed projections require additional staging credit after draft
+    /// admission. Only owned weights can admit a complete pair up front.
+    pub fn supports_decode_pair(&self) -> bool {
+        self.indexed_bf16 && !self.mtp && self.bound.source_weights().is_ok()
+    }
+
     pub(super) fn is_indexed_bf16(&self) -> bool {
         self.indexed_bf16
     }

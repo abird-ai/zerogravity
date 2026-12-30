@@ -105,12 +105,18 @@ selected PCI device and available memory after authentication. The default
 raise `--device-mib`: each MiB above 2,048 also increases the provider by
 one MiB. Qwen4 ROCm accepts at most 16,384 positions. The loader checks
 whether the active sessions fit together. These are admission budgets,
-not whole-process memory measurements. One direct model,
-one worker, no cohort or prefix retention. Omit `--source-profile`.
+not whole-process memory measurements. Use one direct model and one
+worker. Omit `--source-profile`, `--cohort-width` and prefix retention.
 
 For two concurrent requests, set `--active-per-worker 2` on that worker.
-It interleaves requests rather than fusing them. Qwen4 ROCm groups up to
-eight prompt positions from the same request per turn. Add
+With indexed 0.8B and 2B BF16 weights resident in host memory, two ready
+CPU decode requests can share feed-forward and output projections, even
+at different positions.
+Each keeps its own attention and recurrent state. A lone request does not
+wait for a partner. If the two drafts cannot fit together, the worker
+tries them separately. The mixed Torch 27B CPU and Qwen4 routes still
+interleave requests. Qwen4 ROCm groups up to eight prompt positions
+from the same request per turn. Add
 `--max-pending-requests 1` to allow one more request to wait; a full queue
 returns HTTP 429 `queue_full`. On Qwen4 Q4, `--max-context 16384` with
 `--device-mib 4096` supported two active short requests and a queued peer.

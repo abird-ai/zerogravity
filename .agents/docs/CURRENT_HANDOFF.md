@@ -50,8 +50,10 @@ output head. [Answers varied](../plans/serving-and-speculation/TODO.md#serving-a
 **[Indexed CPU BF16](../plans/model-execution/TODO.md#execution-foundations).**
 X2 0.8B and 2B: 8/4-row causal windows matched serial logits and all 42
 state domains. Both completed raw SDK and HTTP requests, with pressure,
-cancellation and retry. One 0.8B prompt reached 1,081 IDs. The same worker
-streamed 27B at 4 GiB: 5 + 2 SDK with Torch projections, 1 + 2 HTTP
+cancellation and retry. With resident weights, both shared FFN and head
+projections across unequal decode histories. Each row matched all isolated
+logits and domains. Both served 1,028+64 alongside shorter peers. The
+same worker streamed 27B at 4 GiB: 5 + 2 SDK with Torch projections, 1 + 2 HTTP
 with the explicit mixed Torch profile. Only the mixed profile matched
 independent HF logits and state: two teacher-forced and three greedy
 positions (AVX2 including oneDNN). The product uses that profile for 27B.
@@ -1448,7 +1450,9 @@ and the verified-window controls. Each new push needs authorization.
    [Public interleaving](../plans/serving-and-speculation/TODO.md#serving-and-speculation)
    passed at 4 GiB on indexed CPU 0.8B, 2B and 27B and Qwen4 Q4 ROCm.
    Queue pressure, peer isolation, SDK park/resume and cancellation covered
-   the smaller CPU originals. 27B CPU used short mixed Torch windows only;
+   the smaller CPU originals. With resident weights (4/6 GiB host), both
+   also paired CPU decode in a mixed wave including 1,028+64. Windowed
+   execution stays interleaved. 27B CPU used short mixed Torch windows only;
    keep FP8 and the two 27B BF16 CPU arithmetic profiles distinct. Native
    gfx1151 BF16 served 1,028+64 alongside three shorter completions and a
    live cancellation. Four active, one pending, 429 on overflow, 14 fused
@@ -1466,7 +1470,8 @@ and the verified-window controls. Each new push needs authorization.
    positions per request, then one feedback token. Not CPU GGML batches.
    [Q4 pressure](../plans/serving-and-speculation/TODO.md#serving-and-speculation)
    at 16K capacity: two active plus one pending, 429, live disconnect,
-   9+2 and 5+2. Preserve 4 GiB host, physical publication fence,
+   9+2 and 5+2. CPU Q4 served 513+2 with pressure and 1,046+2 alone.
+   Preserve 4 GiB host, physical publication fence,
    quarantine and bitwise checks. No CPU fallback.
 3. Q8 layer 3 matched CPU masks and pooled state through 2,060 rows,
    including a cutoff tie and rollback. Inputs were embedding rows, not

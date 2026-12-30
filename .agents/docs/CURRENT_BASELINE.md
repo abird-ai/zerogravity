@@ -393,7 +393,7 @@ Optimized vLLM with a 4,096 batch ceiling compiled the graph but missed
 attempts closed endpoints and groups; VRAM restored and KFD empty.
 These results precede the wider-region change; no timing claim for it.
 
-**Qwen4 35B-A3B — private CPU only.** X2, [split Q4/Q8 GGUFs](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-snapshots)
+**Qwen4 35B-A3B — earlier private CPU measurements.** X2, [split Q4/Q8 GGUFs](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-snapshots)
 with the original tokenizer. One release run each, in that order, eight
 Rayon threads, 4 GiB host budget, streamed GGML prefill. First 512 raw
 IDs of the engineering excerpt starting after five paragraphs; verified
@@ -407,10 +407,14 @@ identical prompt bytes and round trip. No warmup or page-cache control.
 Request times exclude open. Same eight greedy IDs and text, both length
 stops at frontier 519. Both returned to the 107,318-byte worker reservation;
 VRAM unchanged and KFD empty. Not Standard, a quality test, HIP serving
-or a vLLM comparison. The [native loader](../../crates/zerogravity-model-qwen35/src/qwen4/mod.rs)
-requires split `qwen4exp` GGUF, not original BF16 SafeTensors. Installed
-vLLM registers `Qwen4ExpForConditionalGeneration`, not the source's
-`Qwen4MoeForConditionalGeneration`. Do not relabel either route.
+or a vLLM comparison. The [public loader](../plans/model-execution/TODO.md#qwen-execution-matrix)
+now accepts the indexed original as well as split `qwen4exp` GGUF.
+X2 registration recheck, 30 Dec: installed vLLM 0.33.0+rocm72 registers
+`Qwen4ExpForConditionalGeneration`, not the original's
+`Qwen4MoeForConditionalGeneration`. Transformers 5.20.2 has `qwen4_exp`,
+not `qwen4_moe_text`. No matched original provider established. The HIP
+llama.cpp 1.1.1 plugin is installed separately from the default server.
+These are installation checks, not launches or placement results.
 
 ## Resident GGUF on X2
 

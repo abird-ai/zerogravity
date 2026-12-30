@@ -25,7 +25,13 @@ pub(super) fn submit(runtime: &Runtime, input: &str, limit: usize) -> Check<Box<
 
 pub(super) fn complete(runtime: &Runtime, input: &str, limit: usize) -> Check<serde_json::Value> {
     let start = Instant::now();
-    let mut request = submit(runtime, input, limit)?;
+    drain(submit(runtime, input, limit)?, start)
+}
+
+pub(super) fn drain(
+    mut request: Box<dyn OutputStream>,
+    start: Instant,
+) -> Check<serde_json::Value> {
     let mut ids = Vec::new();
     let mut text = String::new();
     let mut first = None;

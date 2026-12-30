@@ -38,8 +38,35 @@ all unfinished requirements and actual qualification limits.
     passed. All 13 isolated `scripts/check.sh` phases passed with bounded
     resumes, including the interrupted SDK phase. Rust 3,387 passed,
     0 failed, 196 ignored. Existing GPU and `ash` warnings remain.
-- [x] **Public interleaved requests, Linux X2.** Indexed BF16 CPU shares
-  Qwen4’s single-worker scheduler, not fused batching. [Setup](../../../docs/OPENAI.md#managed-indexed-and-qwen4-text-on-linux):
+- [x] **Paired indexed CPU decode, X2.** [One worker](../../../crates/zerogravity/src/builtins/text/original_cpu.rs)
+  can group two ready resident BF16 rows with unequal histories. The
+  windowed path also needs transfer credit during computation, so it
+  stays interleaved rather than risking a late staging refusal. Attention,
+  GDN and KV remain independent; [FFN and readout](../../../crates/zerogravity-model-qwen35/src/reference/state/pair.rs)
+  share weight projections. Stage both roots before the last cancellation
+  check; neither advances on cancellation. Host pressure before computation
+  can reduce to singletons. No waiting for a peer, no GPU receipts, no
+  change to mixed Torch 27B, FP8, Qwen4 or GGUF execution.
+  - [Real release checks](../../../crates/zerogravity/src/builtins/text/tests/indexed.rs):
+    0.8B and 2B, each at one and five positions. Refused at 1 MiB host
+    credit, cancelled one peer after preparation and retried. All 248,320
+    logits and 42 domains per row matched independent singleton execution.
+    SDK 2B published three pairs and both outputs matched isolation. Rechecked
+    pressure, cancellation, HTTP and shutdown, host back to 16,001,819 B.
+  - Public CPU `serve`, 4/6 GiB host respectively, no prefix cache,
+    2,048 context, four active plus one pending. Both completed 1,028+64
+    on engineering prose, 15+32, 19+16 and queued 5+2. Overflow returned
+    429. Disconnect after one streamed token cancelled only that request.
+    1,214 tokens and commits each; one and ten actual pairs (73 and 730
+    shared projections), no GPU or fused sampler counts. Workers joined;
+    17,818 B lazy backing above cold at idle, VRAM restored and KFD empty.
+    Earlier 0.8B with a 65+16 peer had no paired turn; 2B windowed at
+    4 GiB exceeded the process deadline. Neither is paired evidence.
+  - A1: all 13 isolated workspace phases passed with bounded resumes;
+    3,388 Rust passes, 0 failures, 196 ignored. Existing optional GPU
+    and `ash` warnings remain.
+- [x] **Public interleaved requests, Linux X2.** Before paired decode,
+  indexed BF16 CPU shared Qwen4’s single-worker scheduler, not fused batching. [Setup](../../../docs/OPENAI.md#managed-indexed-and-qwen4-text-on-linux):
   offline `serve`, two active, one pending, 512 positions, 4 GiB host.
   - 0.8B and 2B: observed two active plus one queued, then 429 `queue_full`.
     Disconnect after the first SSE token cancelled only that request.
@@ -134,7 +161,13 @@ all unfinished requirements and actual qualification limits.
     Joined handlers and workers; empty KFD, 274,448,384 B VRAM. Not a
     16K history or fused multi-request kernel. Separately CPU served
     513+2 through the 512-row logical boundary, ` Paris.` at three
-    commits and 514 model tokens, same cleanup.
+    commits and 514 model tokens, same cleanup. Repeated under pressure
+    with a 5+2 queued peer and a live disconnect: 429 on overflow, six
+    commits and 525 model tokens. With one slot, engineering prose
+    produced `The main` (1,046+2, four commits and 1,047 model tokens).
+    The initial shorter deadline cancelled after 1,024 positions. Final
+    run checked the Qwen4 token count and allowed retirement within the
+    same extended deadline; host backing, VRAM and KFD as above.
 - [x] **27B BF16 mixed wave, X2 gfx1151.** Ordinary `serve --offline`,
   native arithmetic, 16 GiB host / 80 GiB device, one worker, four active,
   one pending, no prefix cache, 2,048 context, 128 output. New arrivals

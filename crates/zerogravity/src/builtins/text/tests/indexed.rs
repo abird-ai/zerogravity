@@ -2,7 +2,7 @@
 use super::{
     PARIS, ResponseEvent, ServingHost, cancel, leave_headroom,
     original_cpu::{self, Source},
-    raw::{ALIAS, complete, submit},
+    raw::{ALIAS, complete, drain, submit},
 };
 use crate::{
     Runtime,
@@ -223,6 +223,71 @@ fn cache() -> CacheOptions {
     CacheOptions::new(None, 96 << 30)
 }
 
+#[cfg(feature = "diagnostic-cpu-checkpoint")]
+fn check_pair(model: &original_cpu::Model, host: &ServingHost) -> Check {
+    use zerogravity_core::numerics::greedy_finite;
+    use zerogravity_model_qwen35::reference::OriginalCpuSession;
+    let source = model.cpu();
+    let math = LayerMath::bf16_cpu_avx2_diagnostic(source);
+    let bridge = StateBridge::new(&math);
+    let start = || OriginalCpuSession::for_completion(source, 1, [248044, 248046]);
+    let live = AtomicBool::new(false);
+    let mut pair = [start()?, start()?];
+    let mut controls = [
+        bridge.coordinator_for_model(1)?,
+        bridge.coordinator_for_model(1)?,
+    ];
+    let mut next = [0; 2];
+    for (i, prompt) in [",", "The capital of France is"].iter().enumerate() {
+        let ids = model.tokenizer().prompt_tokens(prompt, false)?;
+        for _ in &ids {
+            pair[i].advance(source, &ids, &live)?;
+        }
+        let (&last, prefix) = ids.split_last().unwrap();
+        if !prefix.is_empty() {
+            bridge.prefill_diagnostic_bf16(&mut controls[i], prefix)?;
+        }
+        let step = bridge.prepare_diagnostic_token_bf16(&controls[i], last)?;
+        next[i] = greedy_finite(step.logits())?.0;
+        step.publish(&mut controls[i])?;
+        assert_eq!(pair[i].selected(), Some(next[i]));
+    }
+    let before = pair.each_ref().map(OriginalCpuSession::binding);
+    assert_ne!(before[0].frontier(), before[1].frontier());
+    let prepare = |pair: &[OriginalCpuSession; 2]| {
+        OriginalCpuSession::prepare_decode_pair(source, pair.each_ref(), [&live; 2])
+    };
+    let pressure = leave_headroom(host, 1 << 20)?;
+    assert!(prepare(&pair)?.is_none());
+    drop(pressure);
+    let ready = prepare(&pair)?.expect("admitted pair");
+    assert!(!ready.commit(pair.each_mut(), [&live, &AtomicBool::new(true)])?);
+    assert_eq!(pair.each_ref().map(OriginalCpuSession::binding), before);
+    let ready = prepare(&pair)?.expect("retry");
+    assert!(ready.shared_projections() > 0);
+    for i in 0..2 {
+        let step = bridge.prepare_diagnostic_token_bf16(&controls[i], next[i])?;
+        assert!(
+            ready.logits()[i]
+                .iter()
+                .map(|v| v.to_bits())
+                .eq(step.logits().iter().map(|v| v.to_bits()))
+        );
+        next[i] = greedy_finite(step.logits())?.0;
+        step.publish(&mut controls[i])?;
+    }
+    assert!(ready.commit(pair.each_mut(), [&live; 2])?);
+    for i in 0..2 {
+        assert_eq!(pair[i].selected(), Some(next[i]));
+        assert_eq!(pair[i].binding().frontier(), before[i].frontier() + 1);
+        assert!(pair[i].root().domains == controls[i].root().domains);
+    }
+    eprintln!(
+        "CPU decode pair: refusal, cancelled publication, retry, both full logits and all domains exact"
+    );
+    Ok(())
+}
+
 fn exercise(pin: &str, host_mib: usize, active: usize) -> Check {
     let config = TextConfig {
         workers: 1,
@@ -255,6 +320,8 @@ fn exercise(pin: &str, host_mib: usize, active: usize) -> Check {
         assert!(prepare(Source::DynamicFp8(pin)).is_err());
         let model = prepare(source)?;
         drop(lease);
+        #[cfg(feature = "diagnostic-cpu-checkpoint")]
+        check_pair(&model, &host)?;
         let tokenizer = model.tokenizer();
         assert!(tokenizer.is_stop(248044) && tokenizer.is_stop(248046));
         let mut ids = tokenizer.prompt_tokens(PARIS, false)?.repeat(4);
@@ -378,7 +445,30 @@ fn exercise(pin: &str, host_mib: usize, active: usize) -> Check {
     assert_eq!(retry["ids"], serde_json::json!([57590]));
     assert_eq!(retry["output"], "Paris");
     assert_eq!(retry["finish"], "stop");
-    if active == 1 {
+    if active > 1 {
+        let inputs = [" 1 2 3 4 5 6 7 ", " 1 2 3 4 5 6 7 8 9 "];
+        let before = runtime.scheduler_snapshot()?.unwrap().counters;
+        let start = std::time::Instant::now();
+        let pending = inputs.map(|prompt| submit(&runtime, prompt, 16));
+        let replies = pending.map(|request| drain(request?, start));
+        for (prompt, reply) in inputs.into_iter().zip(replies) {
+            let concurrent = reply?;
+            let single = complete(&runtime, prompt, 16)?;
+            for key in ["prompt", "ids", "output", "finish"] {
+                assert_eq!(concurrent[key], single[key]);
+            }
+        }
+        let after = runtime.scheduler_snapshot()?.unwrap().counters;
+        let pairs = after.cohort_publications - before.cohort_publications;
+        assert!(pairs > 0);
+        assert_eq!(after.cohort_rows - before.cohort_rows, 2 * pairs);
+        assert_eq!(after.fused_batches - before.fused_batches, pairs);
+        assert!(after.fused_projections > before.fused_projections);
+        assert_eq!(after.gpu_forwards, before.gpu_forwards);
+        assert_eq!(after.fused_sampler, before.fused_sampler);
+        assert_eq!(after.failed, before.failed);
+        eprintln!("{pairs} paired CPU decodes; unequal histories matched isolation");
+    } else {
         // Cross many KV slabs through tokenization and the single-slot
         // scheduler. Lookahead must not inflate usage or commit counters.
         let corpus = include_str!("../../../../../../tools/serve-workloads/engineering.md");
