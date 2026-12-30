@@ -26,9 +26,9 @@ coverage. Keep exact source variants separate within each quantization.
 
 | Model | Backend | Original BF16 | GGUF Q8 | GGUF Q4 | GGUF Q2 | GGUF Q1 |
 |---|---|---|---|---|---|---|
-| Qwen3.5 0.8B | CPU | run/scope/8K/– | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/– | run/scope/16K+/– |
+| Qwen3.5 0.8B | CPU | run/scope/8K/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/– | run/scope/16K+/– |
 | Qwen3.5 0.8B | ROCm | run/scope/yes/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/– | run/scope/16K+/– |
-| Qwen3.5 2B | CPU | run/scope/8K/– | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/– | run/scope/16K+/– |
+| Qwen3.5 2B | CPU | run/scope/8K/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/– | run/scope/16K+/– |
 | Qwen3.5 2B | ROCm | run/scope/yes/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/– | run/scope/16K+/– |
 | Qwen3.8 27B | CPU | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen3.8 27B | ROCm | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
@@ -190,11 +190,58 @@ coverage. Keep exact source variants separate within each quantization.
   upstream on matching weights. Investigate individual losses;
   no aggregate acceptance. Partial runs, unsupported formats, unavailable
   peers and unmeasured workloads remain open. [31 Dec X2 results](../../docs/CURRENT_BASELINE.md#same-file-gguf-serving-on-x2):
-  C1 at 1K/2K + 64 on 0.8B Q4_K_M and Q8_0 and 2B Q4_K_M, plus all
+  C1 at 1K/2K + 64 on Q4_K_M and Q8_0 at both small sizes, plus all
   C2–C8 widths at 1K + 64 for 0.8B Q4_K_M. CPU and HIP losses in both
-  orders, including identical 2,063-input Q8_0 continuations.
+  orders, including byte-identical Q8_0 continuations.
 
 ## Execution foundations
+
+- [x] **CPU Q8_0 and ordered HIP prompt tiles, X2.** [CPU VNNI](../../../crates/zerogravity-cpu/src/source/quantization/avx2/small.rs)
+  pairs 16 unscaled resident GGML vector readers. Subtract the input
+  bias in i32, including four simultaneous (−128)² products. Eight FP32
+  chains per input, 576 B within two 320 B slabs. Tails, scaled, windowed
+  and Reference unchanged. Packed dots and Haswell logits matched exactly
+  at 257+2 on both small Q8s and 0.8B Q4_K_M. Q4 both sizes: 513-row
+  transactional parity, cancellation, retry and atomic failure passed.
+  - [HIP schedule](../../../crates/zerogravity-gpu/src/resident_program/prefill.rs):
+    common-root four-tap convolution writes both final banks, RoPE derives
+    exact consecutive positions and private Q/K/V rows. Independent
+    requests retain distinct positions. Widen vector finite checks. Real
+    32-token tiles vs split/restore/replay: all 248,320 logits and 42
+    domains exact. Forward dispatches 4,757 → 2,957 (0.8B Q4, capacity
+    1,024), 4,697 → 2,897 (2B Q8, capacity 2,048). +31,744 B arena each.
+  - Rechecked 0.8B Q1_0 through 16,640 vs retained ReferenceV1, 27B Q4
+    16+8 at 4 GiB host (11,705 → 8,185 dispatches), stale refusal and
+    replay. Qwen4 projected Q4 matched CPU Reference at 5 and 6, state
+    through 14; two sessions admitted, third refused. VRAM/KFD restored.
+  - Physical cancellation-sensitive products, intermediate overflow,
+    both banks, stale/pressure and cancellation passed. Unequal histories
+    at C4/C8 (0.8B Q4/2B IQ2) and C2 (27B Q4, 112 domains), two decodes
+    exact. Unknown completion fenced 1,733 handles without publication.
+    Mixed 0.8B CPU Q8 and HIP Q4: four active, one pending, 429, live
+    disconnect, four replies exact vs isolated including 1,028+64. Only
+    17,818 B of queue backing retained. [Timings and limits](../../docs/CURRENT_BASELINE.md#cpu-q8-and-hip-ordered-tiles).
+  - Assembled with BF16 below: all 13 isolated check phases passed,
+    resuming at CPU, SDK and native protocol after time limits. Completed
+    phases: 3,395 Rust passes, 197 ignored.
+
+- [x] **Indexed CPU BF16 reader and state reuse, X2.** Full 64-column
+  blocks share one AVX-512F weight widening across four inputs. Retain
+  all 64 independent FP32 chains, the Torch AVX2 tree and empty tail.
+  The [GDN window](../../../crates/zerogravity-model-qwen35/src/reference/layer.rs)
+  decodes parameters once and reuses each private bank after staging
+  the intermediate state. Parallel heads, ordered positions, immutable
+  predecessor and per-token publication. FP8 stays on its own operator.
+  - Unrounded dot bits and strided padding matched independent dots,
+    including a ninth reader. At both small sizes all 42 domains matched
+    serial through 81 frontiers, all 248,320 final logits exact. Pressure,
+    cancelled pair, retry and release to 16,001,819 B passed. At 27B,
+    mixed Torch matched HF AVX2 on all 128 state components at 8, 16, 17
+    and 18, plus logits at 17 and 18. Not a long-history HF comparison.
+  - [Public C1](../../docs/CURRENT_BASELINE.md#original-bf16-cpu-serving-on-x2)
+    at both small sizes, 1,033/2,063+64: faster in both orders than the
+    prior build but slower than vLLM CPU. Fresh processes only. Repeated
+    long-request failures excluded.
 
 - [x] **CPU GGML prompt reuse, X2.** [Exclusive resident turns](../../../crates/zerogravity-model-qwen35/src/cpu_append.rs)
   use full projection tiles within the layer span (128 vs 32 on both

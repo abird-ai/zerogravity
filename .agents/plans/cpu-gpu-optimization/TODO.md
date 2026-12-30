@@ -19,9 +19,14 @@ variants. Keep reusable primitives even when a selector loses.
   [Same-file GGUF](../../docs/CURRENT_BASELINE.md#same-file-gguf-serving-on-x2)
   trails on CPU and gfx1151. [Temporal GDN and prompt slabs](../../docs/CURRENT_BASELINE.md#hip-prompt-row-reuse)
   and [bounded CPU spans, projection balance and SIMD](../../docs/CURRENT_BASELINE.md#cpu-ggml-prompt-reuse)
-  improved both orders of eight old/new cells per backend. Next: reduce
-  HIP per-position work and weight traffic, share CPU decode projections
-  across ready sessions. Cover remaining sources, prompt and output
+  improved both orders of eight old/new cells per backend. [CPU Q8 and
+  ordered HIP tiles](../../docs/CURRENT_BASELINE.md#cpu-q8-and-hip-ordered-tiles)
+  cut elapsed time again in six cells per backend, not consistently
+  post-first latency. [CPU BF16](../../docs/CURRENT_BASELINE.md#original-bf16-cpu-serving-on-x2)
+  improved with four-reader widening and private bank reuse but trailed
+  fresh vLLM CPU on both sizes. Next: reduce HIP per-position attention
+  and weight traffic, share CPU decode projections across ready sessions.
+  Cover remaining sources, prompt and output
   lengths, mixed requests and widths through saturation. No model-name
   or benchmark switches.
 

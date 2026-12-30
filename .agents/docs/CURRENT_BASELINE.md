@@ -418,6 +418,45 @@ not `qwen4_moe_text`. No matched original provider established. The HIP
 llama.cpp 1.1.1 plugin is installed separately from the default server.
 These are installation checks, not launches or placement results.
 
+## Original BF16 CPU serving on X2
+
+31 Dec · [reader and state reuse](../plans/model-execution/TODO.md#execution-foundations)
+vs `c56a7e84` and nixpkgs vLLM CPU 0.24.0. Managed originals `d7c7bf56…`
+(0.8B) and `88606494…` (2B); same files and tokenizer, greedy raw
+`/v1/completions` SSE, no prefix cache. One worker/slot, 3,072 context,
+16 threads. ZG host limit 4/6 GiB. vLLM’s own `CpuPlatform` selected
+by its plugin entry point (no `+cpu` suffix), 16 physical cores, eager
+BF16, language only, CPU_ATTN, 1 GiB KV space, 2,048 batch tokens.
+Not identical arithmetic or enforced host budgets. RSS below is maximum
+child RSS, **not** the sum of vLLM’s multiprocess resident memory.
+
+**Fresh server only.** A 1,027+8 warmup before the long request led to
+repeated token zero (`!`); asking for log probabilities exposed NaN on
+both models. With 32+8 then 1,033+12, a subsequent short request also
+failed on 0.8B. Do not count these as completions or infer the cause.
+Instead, each server took the same distinct 32+8 warmup and **one**
+measured request, first of eight Medium prompts capped at 64. The vLLM
+warmup and timed text matched separate nonstreaming controls with finite
+log probabilities for every token. No sustained vLLM result.
+
+Prior ZG, new ZG, vLLM, then reverse. All requests completed +64 at
+`length`; identical prior/new text, different from vLLM in every cell.
+**New ZG / vLLM**; the prior elapsed column is ZG only. First text includes
+prefill and service; post-first is remaining elapsed / 63, not kernel time.
+
+| Size · inputs | Prior elapsed s | Output tok/s | First text s | Elapsed s | Post-first ms/token | P95 SSE gap ms | Peak RSS MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 0.8B · 1,033 | 9.58–9.62 | 7.2–7.5 / 26.3–27.0 | 6.62–7.05 / 0.46–0.66 | 8.49–8.90 / 2.37–2.43 | 29.2–29.7 / 28.1–30.4 | 33 / 33 | 2,452 / 4,547 |
+| 0.8B · 2,063 | 18.17–18.30 | 3.86–3.87 / 11.5–14.8 | 14.39–14.49 / 2.21–2.58 | 16.53–16.58 / 4.33–5.55 | 33.1–34.0 / 33.7–47.2 | 37 / 38–39 | 2,633 / 4,710 |
+| 2B · 1,033 | 15.21–15.23 | 4.6–4.7 / 7.3–15.0 | 10.36–10.55 / 0.78–1.57 | 13.61–13.89 / 4.27–8.80 | 51.7–53.0 / 55.4–114.8 | 57–60 / 88–247 | 4,995 / 8,278 |
+| 2B · 2,063 | 27.80–28.05 | 2.50–2.55 / 8.4–8.6 | 21.48–22.11 / 2.65–3.74 | 25.10–25.62 / 7.44–7.59 | 55.6–57.6 / 61.1–76.0 | 58–63 / 62–95 | 5,551 / 8,273 |
+
+Every ZG elapsed time fell (7.5–11.4% paired), chiefly before first
+text. Some post-first times rose vs prior (2B at 2,063: 54.5–55.4 →
+55.6–57.6 ms/token). Still lost every cell to vLLM despite faster 2B
+post-first delivery. Two orders, not confidence intervals. No prefix hits,
+clean worker shutdown and no incremental VRAM or KFD clients.
+
 ## Same-file GGUF serving on X2
 
 31 Dec · Qwen3.5 0.8B Q4_K_M (`bd258782e35f7f45…`), `8ce88f2a`
@@ -597,6 +636,35 @@ Peak RSS MiB (Q4; Q8): CPU 800 / 916; 2,228 / 2,178. HIP 1,354 / 790;
 3,836 / 1,078. Sampled HIP VRAM deltas 1,210 / 918; 3,248 / 2,302 MiB.
 All HIP controls reported 25/25 layers offloaded. Workers joined and X2
 returned to baseline after every arm.
+
+### CPU Q8 and HIP ordered tiles
+
+[Sixteen CPU readers and common-root HIP tiles](../plans/model-execution/TODO.md#execution-foundations)
+vs `c56a7e84`, X2, **old → new**, not llama.cpp. Same server settings,
+first of eight (C4: 1,033/1,044/1,029/1,026 inputs), +64, `length`.
+3,072 positions per sequence (C4: 2,048; 8K: 9,216). Both orders, fresh
+servers. Identical text in all pairs. First text and elapsed: P95 seconds.
+
+| Backend · file · C · input | First text | Elapsed | Output tok/s | Mean post-first ms/token |
+|---|---:|---:|---:|---:|
+| CPU · 0.8B Q8 · 1 · 1,033 | 1.18–1.19 → 0.98–0.99 | 1.98 → 1.77–1.80 | 32.2–32.3 → 35.5–36.0 | 12.5–12.8 → 12.6–12.7 |
+| CPU · 0.8B Q8 · 1 · 2,063 | 2.59–2.61 → 2.06–2.11 | 3.45–3.47 → 2.90–2.95 | 18.5 → 21.7–22.0 | 13.6–13.7 → 13.3–13.4 |
+| CPU · 0.8B Q8 · 1 · 8,197 | 11.94–12.16 → 10.19–10.23 | 13.03–13.28 → 11.27–11.34 | 4.82–4.91 → 5.65–5.68 | 17.3–17.8 → 17.1–17.6 |
+| CPU · 0.8B Q8 · 4 · ~1K | 6.99–7.07 → 5.57–5.62 | 10.25–10.26 → 8.83–8.93 | 24.9–25.0 → 28.7–29.0 | 50.9–52.2 → 51.4–53.5 |
+| CPU · 2B Q8 · 1 · 1,033 | 2.50–2.51 → 1.87–1.98 | 4.15–4.16 → 3.43–3.52 | 15.4 → 18.2–18.6 | 26.1–26.2 → 24.4–24.8 |
+| CPU · 2B Q8 · 1 · 2,063 | 5.23–5.32 → 4.03–4.04 | 6.88–6.98 → 5.65–5.68 | 9.2–9.3 → 11.3 | 26.3–26.4 → 25.7–26.1 |
+| HIP · 0.8B Q4 · 1 · 1,033 | 3.29–3.37 → 2.78–2.80 | 4.18–4.27 → 3.69–3.73 | 15.0–15.3 → 17.1–17.4 | 14.1–14.2 → 14.1–15.1 |
+| HIP · 0.8B Q4 · 1 · 2,063 | 5.67–5.83 → 4.95–4.99 | 6.57–6.74 → 5.86–5.98 | 9.5–9.7 → 10.7–10.9 | 14.4–14.5 → 14.4–15.8 |
+| HIP · 0.8B Q4 · 1 · 8,197 | 29.19–29.25 → 25.68–25.69 | 30.41–30.46 → 26.90–26.91 | 2.10–2.11 → 2.38 | 19.3 → 19.2–19.5 |
+| HIP · 0.8B Q4 · 4 · ~1K | 9.90–10.10 → 9.00–9.02 | 12.18–12.29 → 11.19–11.24 | 20.8–21.0 → 22.8–22.9 | 34.8–36.2 → 34.7–35.2 |
+| HIP · 2B Q8 · 1 · 1,033 | 4.19–4.26 → 3.71–3.75 | 5.85–5.91 → 5.36–5.42 | 10.8–10.9 → 11.8–11.9 | 26.2–26.4 → 26.2–26.5 |
+| HIP · 2B Q8 · 1 · 2,063 | 8.53–8.55 → 8.17–8.23 | 10.21–10.22 → 9.84–9.89 | 6.3 → 6.5 | 26.6–26.7 → 26.4–26.5 |
+
+Elapsed fell 9–19% on CPU and 3–13% on HIP, mostly before first text.
+Not a decode gain: CPU C4 P95 SSE gap 55–57 → 58–63 ms, max RSS
+1,189 → 1,275 MiB. HIP Q4 2K P95 gap 15.5 → 20.6 ms in one order;
+sampled VRAM deltas changed by <1 MiB throughout. All processes retired;
+no additional attribution among HIP changes.
 
 ## Resident GGUF on X2
 
