@@ -543,7 +543,33 @@ pub(in crate::source) fn eight_dot<'a, const STRIPED: bool>(
 #[cfg_attr(not(test), allow(dead_code))]
 pub(super) mod affine_slabs;
 
-pub(in crate::source) use paired_affine::sixteen_dot;
+pub(in crate::source) fn sixteen_dot(
+    kind: StoredTensorEncoding,
+    packs: &[QuantizedActivation; 16],
+    batch: GgmlBatch,
+) -> Option<impl Fn(&[u8]) -> [f32; 16] + '_> {
+    enum Tile<A> {
+        Affine(A),
+        Q8(Vec<small::Q8Slab16>),
+    }
+    let tile = if kind == Quantized(Q8_0) && batch == GgmlBatch::Vector {
+        if !available()
+            || !is_x86_feature_detected!("avx512f")
+            || !is_x86_feature_detected!("avx512vnni")
+        {
+            return None;
+        }
+        // SAFETY: AVX2 and AVX-512F checked above.
+        Tile::Q8(unsafe { small::prepare_q8(packs)? })
+    } else {
+        Tile::Affine(paired_affine::sixteen_dot(kind, packs, batch)?)
+    };
+    Some(move |row: &[u8]| match &tile {
+        Tile::Affine(dot) => dot(row),
+        // SAFETY: only constructed with AVX2/FMA/F16C and AVX-512F/VNNI.
+        Tile::Q8(slabs) => unsafe { small::dot_q8(row, slabs) },
+    })
+}
 
 // The original borrowed layout remains available without a selector.
 #[cfg_attr(not(test), allow(dead_code))]

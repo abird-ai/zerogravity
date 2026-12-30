@@ -959,6 +959,27 @@ mod tests {
             } else {
                 expected
             };
+            #[cfg(target_arch = "x86_64")]
+            if scheme == QuantScheme::Q8_0 && avx2::available() {
+                // Column zero keeps four (-128) * (-128) products per lane.
+                // Rotate whole blocks to distinguish both halves and their scales.
+                let packs = std::array::from_fn(|j| {
+                    let mut col = blocks.clone();
+                    col.rotate_left(j);
+                    QuantizedActivation::Small(col)
+                });
+                let dot = sixteen_dot(kind, &packs, GgmlBatch::Vector);
+                if is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512vnni") {
+                    assert_eq!(
+                        dot.unwrap()(&row).map(f32::to_bits),
+                        packs
+                            .each_ref()
+                            .map(|p| dot_row_with_activation(kind, &row, &[], p).to_bits())
+                    );
+                } else {
+                    assert!(dot.is_none());
+                }
+            }
             for (rows, reference) in [(7, expected), (8, single)] {
                 assert_eq!(
                     row_dot(kind, rows, &[], &activation, GgmlBatch::Reference)(&row).to_bits(),

@@ -1,7 +1,76 @@
-//! GGML llamafile tinyBLAS_Q0_AVX products over eight direct inputs.
-//! Transpose activation groups, not weights: one four-code dot per
-//! column in each vector. Preserve all eight FP32 chains until the end.
+//! Direct GGML small-block products. Stage activations, not weights.
+//! Preserve all eight FP32 chains per input until the final reduction.
 use super::*;
+
+fn columns<const N: usize>(packs: &[QuantizedActivation; N]) -> Option<[&[Q8SmallBlock]; N]> {
+    let mut cols: [&[Q8SmallBlock]; N] = [&[]; N];
+    for (dst, pack) in cols.iter_mut().zip(packs) {
+        let QuantizedActivation::Small(blocks) = pack else {
+            return None;
+        };
+        *dst = blocks;
+    }
+    Some(cols)
+}
+
+// Two whole input blocks per vector, tokens j and j+8. No Q8_1 sums:
+// 576 bytes per 16 inputs, within the two 320-byte eight-input slabs.
+pub(super) struct Q8Slab16 {
+    pairs: [__m512i; 8],
+    scales: [f32; 16],
+}
+
+#[target_feature(enable = "avx2,avx512f")]
+pub(super) fn prepare_q8(packs: &[QuantizedActivation; 16]) -> Option<Vec<Q8Slab16>> {
+    let cols = columns(packs)?;
+    let bias = _mm512_set1_epi32(i32::from_le_bytes([128; 4]));
+    let mut slabs = Vec::with_capacity(cols[0].len());
+    for b in 0..cols[0].len() {
+        let inputs = cols.map(|col| &col[b]);
+        let pairs = std::array::from_fn(|j| {
+            let lo = load_input(&inputs[j].qs);
+            let hi = load_input(&inputs[j + 8].qs);
+            let pair = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(lo), hi);
+            _mm512_xor_si512(pair, bias)
+        });
+        slabs.push(Q8Slab16 {
+            pairs,
+            scales: inputs.map(|x| x.d),
+        });
+    }
+    Some(slabs)
+}
+
+#[target_feature(enable = "avx2,fma,f16c,avx512f,avx512vnni")]
+pub(super) fn dot_q8(row: &[u8], slabs: &[Q8Slab16]) -> [f32; 16] {
+    let mut lanes = [_mm512_setzero_ps(); 8];
+    let bias = _mm512_set1_epi32(i32::from_le_bytes([128; 4]));
+    let indices = std::array::from_fn::<_, 8, _>(|j| {
+        let lo = _mm512_set1_epi32(j as i32);
+        let hi = _mm512_set1_epi32((j + 8) as i32);
+        _mm512_mask_blend_epi32(0xff00, lo, hi)
+    });
+    for (w, slab) in row.as_chunks::<34>().0.iter().zip(slabs) {
+        let d = half(u16::from_le_bytes([w[0], w[1]]));
+        // SAFETY: one complete vector of sixteen activation scales.
+        let scales = unsafe { _mm512_loadu_ps(slab.scales.as_ptr()) };
+        let scales = _mm512_mul_ps(_mm512_set1_ps(d), scales);
+        let weights = _mm512_broadcast_i64x4(load(w.last_chunk().unwrap()));
+        // (x + 128) * w - 128 * w, per four signed weights. No byte
+        // negation or saturating pair, even for four (-128) * (-128).
+        let zero = _mm512_setzero_si512();
+        let correction = _mm512_sub_epi32(zero, _mm512_dpbusd_epi32(zero, bias, weights));
+        for j in 0..8 {
+            let dot = _mm512_dpbusd_epi32(correction, slab.pairs[j], weights);
+            let scale = _mm512_permutexvar_ps(indices[j], scales);
+            lanes[j] = _mm512_fmadd_ps(_mm512_cvtepi32_ps(dot), scale, lanes[j]);
+        }
+    }
+    let lo = lanes.map(|v| _mm512_castps512_ps256(v));
+    let hi = lanes.map(|v| _mm256_castpd_ps(_mm512_extractf64x4_pd::<1>(_mm512_castps_pd(v))));
+    let values = [lo, hi].map(|rows| crate::avx2::sum8_rows(rows));
+    *values.as_flattened().first_chunk().unwrap()
+}
 
 #[repr(C, align(32))]
 pub(super) struct Slab {
@@ -20,13 +89,7 @@ pub(super) fn prepare(
         Quantized(Q4_1 | Q5_1) => false,
         _ => return None,
     };
-    let mut cols: [&[Q8SmallBlock]; 8] = [&[]; 8];
-    for (dst, pack) in cols.iter_mut().zip(packs) {
-        let QuantizedActivation::Small(blocks) = pack else {
-            return None;
-        };
-        *dst = blocks;
-    }
+    let cols = columns(packs)?;
     let mut slabs = Vec::with_capacity(cols[0].len());
     let mut min = _mm256_setzero_si256();
     for b in 0..cols[0].len() {

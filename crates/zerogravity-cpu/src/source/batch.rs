@@ -409,17 +409,17 @@ impl PackedBatch<'_> {
         batch: GgmlBatch,
     ) -> Result<()> {
         let row_bytes = checked_row_bytes(matrix)?;
-        // Select once per window. Any short tail or unsupported activation
-        // (including a signed Q8 extreme) retains its ordered row dots.
+        // Select once per window. Short tails keep the narrower dots,
+        // including the single-row fallback for Q8 extremes without VNNI.
         #[cfg(target_arch = "x86_64")]
         let (pairs, wide, narrow, paired, wide_len, tiled) = {
             use super::{
-                QuantScheme::{Q4K, Q5K},
+                QuantScheme::{Q4K, Q5K, Q8_0},
                 StoredTensorEncoding::Quantized,
             };
             let mut groups = self.packs.as_chunks::<16>().0.iter();
             let pairs: [_; MAX_ROWS / 16] = std::array::from_fn(|_| {
-                if !STRIPED {
+                if !STRIPED || (scale.is_some() && matrix.kind == Quantized(Q8_0)) {
                     return None;
                 }
                 groups
