@@ -23,6 +23,79 @@ mod qwen_source_http;
 #[path = "support/qwen_prepared_observations.rs"]
 mod qwen_prepared_observations;
 
+#[cfg(all(feature = "cpu", feature = "model-qwen35", target_os = "linux"))]
+#[test]
+#[ignore = "managed indexed CPU original; isolated release process"]
+fn indexed_cpu_unread_stream_parks_resumes_and_retires() -> Result<(), Box<dyn std::error::Error>> {
+    use std::time::{Duration, Instant};
+    use zerogravity::{Service, loading, run::config, run_policy::Backend};
+
+    let name = std::env::var("ZEROGRAVITY_INDEXED_MODEL")?;
+    let (request, settings) = config::resolve_serving(
+        None,
+        config::RunOverrides {
+            backend: Some(Backend::Cpu),
+            ..Default::default()
+        },
+        vec![loading::route(Some("local"), &name)?],
+        &std::env::current_dir()?,
+    )?;
+    let service = Service::builder().build_blocking()?;
+    let client = service.client();
+    let models = client
+        .load_prepared_routes(request, settings, None)
+        .wait()?;
+    let run = |limit| {
+        models[0]
+            .run("The capital of France is")
+            .chat(false)
+            .max_tokens(limit)
+    };
+    let wait_for = |active, parked| {
+        let deadline = Instant::now() + Duration::from_secs(45);
+        loop {
+            let counts = client
+                .runtime()
+                .scheduler_snapshot()
+                .unwrap()
+                .unwrap()
+                .counters;
+            assert_eq!(counts.failed, 0);
+            if (counts.active, counts.parked) == (active, parked) {
+                break counts;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "active={}, parked={}",
+                counts.active,
+                counts.parked
+            );
+            std::thread::park_timeout(Duration::from_millis(10));
+        }
+    };
+    let isolated = run(24).wait()?;
+    assert_eq!(isolated.usage().completion_tokens, 24);
+    let unread = run(24).stream_blocking()?;
+    let before = wait_for(1, 1);
+    let peer = run(2).wait()?;
+    assert_eq!(peer.text(), " Paris.");
+    let after = wait_for(1, 1);
+    assert_eq!(after.committed_roots - before.committed_roots, 6);
+    let resumed = unread.wait()?;
+    assert_eq!(resumed.text(), isolated.text());
+    assert_eq!(resumed.usage(), isolated.usage());
+    assert_eq!(resumed.finish_reason, isolated.finish_reason);
+
+    let mut cancelled = run(24).stream_blocking()?;
+    wait_for(1, 1);
+    cancelled.cancel()?;
+    assert_eq!(cancelled.wait().unwrap_err().status, 499);
+    assert_eq!(wait_for(0, 0).cancelled, 1);
+    assert_eq!(run(2).wait()?.text(), peer.text());
+    service.shutdown_blocking()?;
+    Ok(())
+}
+
 #[cfg(all(feature = "qwen35-cuda-serving", target_os = "linux"))]
 fn qwen_cuda_native_runtime(paged: bool) -> Runtime {
     use zerogravity::{

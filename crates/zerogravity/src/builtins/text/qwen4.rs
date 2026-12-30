@@ -37,7 +37,6 @@ use zerogravity_engine::{
         Router, ServiceError,
         pending::ServingHost,
         validate_alias, validate_config,
-        waves::ROW_SCRATCH_CREDIT,
         worker::{Active, SchedulerSnapshot},
     },
 };
@@ -505,21 +504,7 @@ impl Prepared {
                 context,
                 output: self.config.max_output,
                 max_pending: self.config.max_pending,
-                policy: WorkPolicy::Waves(WavePolicy {
-                    initial_fill: None,
-                    max_members: 1,
-                    max_tokens: quantum,
-                    max_scratch: ROW_SCRATCH_CREDIT,
-                    fairness: Fairness {
-                        round_tokens: quantum.saturating_add(active),
-                        prefill_age_rounds: 2,
-                    },
-                    prefill_quantum: quantum,
-                    unequal_prefill: false,
-                    unequal_decode: false,
-                    cohorts: Cohorts::None,
-                    cohort_width: 0,
-                }),
+                policy: WorkPolicy::interleaved(active, quantum),
             },
         )
     }

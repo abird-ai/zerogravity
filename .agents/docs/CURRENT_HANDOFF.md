@@ -1427,12 +1427,13 @@ Keep the [27B snapshots](../plans/memory-and-streaming/TODO.md#memory-and-stream
 for [offline cached serving](../../docs/OPENAI.md#cached-27b-q4-and-q8-on-linux-cpu-and-rocm)
 and the verified-window controls. Each new push needs authorization.
 
-1. **Next: indexed BF16 CPU multi-request scheduling through product routes.** Reuse the
-   [existing worker](../../crates/zerogravity/src/builtins/text/original_cpu.rs)
-   and scheduler for mixed lengths, queue saturation, blocked-output
-   progress, resume and cancellation. Compare with isolation on 0.8B and
-   2B, then check short two-root 27B windows at 4 GiB as fit permits.
-   Keep FP8 and the two 27B BF16 arithmetic profiles distinct.
+1. **Next: wider mixed-source ROCm contexts through ordinary serving.**
+   Extend the existing GGUF checks, keeping exact source variants separate.
+   [Public interleaving](../plans/serving-and-speculation/TODO.md#serving-and-speculation)
+   passed at 4 GiB on indexed CPU 0.8B, 2B and 27B and Qwen4 Q4 ROCm.
+   Queue pressure, peer isolation, SDK park/resume and cancellation covered
+   the smaller CPU originals. 27B used short mixed Torch windows only;
+   keep FP8 and the two 27B BF16 arithmetic profiles distinct.
 2. Keep [all five X2 Qwen4 sources](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#original-and-split-cpu-execution)
    under `models-qwen4-{original,q4,q8,low}` (128/40/64/64 GiB).
    No new pull, quota change or managed cleanup.

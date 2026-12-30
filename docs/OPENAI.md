@@ -91,6 +91,13 @@ selected PCI device and available memory after authentication. The default
 admission budgets, not whole-process memory measurements. One direct model,
 one worker, no cohort or prefix retention. Omit `--source-profile`.
 
+For two concurrent requests, set `--active-per-worker 2` on that worker.
+It interleaves requests rather than fusing them. Add `--max-pending-requests 1`
+to allow one more request to wait; a full queue returns HTTP 429 `queue_full`.
+If an SDK `stream_blocking()` consumer falls behind, a full output buffer
+pauses that request only. Resume reading or cancel it. If the buffer stays
+blocked for 30 seconds, the scheduler reports `backpressure_timeout`.
+
 ```sh
 curl http://127.0.0.1:8000/v1/completions -H 'Content-Type: application/json' \
   -d '{"model":"local","prompt":"The capital of France is","max_tokens":2,"temperature":0}'

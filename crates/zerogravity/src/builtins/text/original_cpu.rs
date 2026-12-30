@@ -643,7 +643,12 @@ pub(crate) fn load_router(
             context: config.max_context,
             output: config.max_output,
             max_pending: config.max_pending,
-            policy: WorkPolicy::Sequential,
+            policy: match source {
+                Source::IndexedBf16(_) | Source::TorchBf16(_) => {
+                    WorkPolicy::interleaved(config.active_per_worker, 1)
+                }
+                Source::DynamicFp8(_) => WorkPolicy::Sequential,
+            },
         },
     )
 }

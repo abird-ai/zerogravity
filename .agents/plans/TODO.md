@@ -26,8 +26,10 @@ including n-gram lookup and GDN coefficients, with host-managed windows,
 intermediates and publication. [Q8 CPU state](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-independent-sparse-sessions)
 matched independent Haswell sessions through 2,084. All five passed
 [private HIP scheduling](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-private-scheduled-hip-delivery),
-peer cancellation and loopback HTTP. Next: indexed BF16 CPU multi-request
-scheduling under queue and output pressure.
+peer cancellation and loopback HTTP. Two concurrent public requests passed
+on each indexed CPU original and Qwen4 Q4 ROCm. The smaller originals also
+passed queue overflow, disconnect and SDK stream resume. Next: extend
+real mixed-source ROCm context coverage through ordinary serving.
 Batch correctness and lifecycle checks. No per-route performance campaigns
 during this implementation pass.
 

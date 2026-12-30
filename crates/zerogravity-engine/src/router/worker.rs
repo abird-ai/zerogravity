@@ -568,6 +568,11 @@ fn run<A: Executor>(
         if matches!(config.policy, WorkPolicy::Waves(_)) {
             active.retain(|row| {
                 if row.cancelled.load(Ordering::Acquire) {
+                    // The last parked row may retire before another wave can
+                    // refresh the single worker's published count.
+                    if row.blocked_since.is_some() {
+                        stats.parked.fetch_sub(1, Ordering::Relaxed);
+                    }
                     terminal_error(&row.errors, super::dispatch::cancelled_error());
                     stats.cancelled.fetch_add(1, Ordering::Relaxed);
                     false

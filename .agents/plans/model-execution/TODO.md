@@ -75,8 +75,9 @@ coverage. Keep exact source variants separate within each quantization.
   softmax reciprocal and KV domains before widening admission.
 - [~] Extend [indexed CPU delivery](../serving-and-speculation/TODO.md#serving-and-speculation)
   beyond short populated 27B decode and the two HF positions to wider
-  independent histories and contexts. Complete shared
-  multi-request scheduling.
+  independent histories and contexts. Two live HTTP requests passed on all
+  three sizes; queue pressure, cancellation and SDK stream resume on 0.8B
+  and 2B. Longer concurrent 27B histories remain open.
 - [x] **27B ROCm Q4/Q8.** Verified rows and matching scale/bias planes
   into the original device leases. [ReferenceV1 checks](#execution-foundations)
   and [short cached HTTP](../serving-and-speculation/TODO.md#serving-and-speculation)

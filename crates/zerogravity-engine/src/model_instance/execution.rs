@@ -91,6 +91,28 @@ pub enum WorkPolicy {
     /// Every eligible row gets one fair round; output-blocked rows are parked.
     Waves(WavePolicy),
 }
+impl WorkPolicy {
+    /// Independent rows with resumable presentation. A full output channel
+    /// parks only its own row; no cohort or fused backend is required.
+    pub fn interleaved(active: usize, quantum: usize) -> Self {
+        Self::Waves(WavePolicy {
+            initial_fill: None,
+            max_members: 1,
+            max_tokens: quantum,
+            max_scratch: crate::router::waves::ROW_SCRATCH_CREDIT,
+            fairness: Fairness {
+                round_tokens: quantum.saturating_add(active),
+                prefill_age_rounds: 2,
+            },
+            prefill_quantum: quantum,
+            unequal_prefill: false,
+            unequal_decode: false,
+            cohorts: Cohorts::None,
+            cohort_width: 0,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct WorkerConfig {
     pub workers: usize,

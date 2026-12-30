@@ -7,6 +7,24 @@ all unfinished requirements and actual qualification limits.
 
 **Stage 3 — implementation first.** Follow the [Qwen matrix](../model-execution/TODO.md#qwen-execution-matrix).
 
+- [x] **Public interleaved requests, Linux X2.** Indexed BF16 CPU shares
+  Qwen4’s single-worker scheduler, not fused batching. [Setup](../../../docs/OPENAI.md#managed-indexed-and-qwen4-text-on-linux):
+  offline `serve`, two active, one pending, 512 positions, 4 GiB host.
+  - 0.8B and 2B: observed two active plus one queued, then 429 `queue_full`.
+    Disconnect after the first SSE token cancelled only that request.
+    Peers (33+4 and 5+2) matched isolated retries in text, usage and finish.
+    SDK: a full output channel parked a 24-token stream while a 5+2 peer
+    made all six commits. Resume matched isolation; cancel returned 499,
+    cleared active and parked counts and allowed retry.
+  - 27B mixed Torch: two live roots, comma-space → `1` (2+1), comma →
+    space (1+1), three commits. `run` rechecked comma → ` 1` (1+2).
+    CPU-only VRAM baseline changed by 2 MiB; KFD empty, no worker left.
+  - Qwen4 Q4 gfx1151: simultaneous 5+2 and 5+1 completions, 11 commits,
+    no failure. VRAM 274,448,384 B and KFD empty before and after. Across
+    servers only lazy FIFO backing remained charged above cold host usage
+    at idle. All handlers and workers joined.
+  - Strict CPU+HIP CLI/SDK lint and all 13 isolated check phases passed
+    with bounded resumes (Rust 3,387 passed, 0 failed, 196 ignored).
 - [x] **Product text routes, 30 Dec · Linux X2.** Ordinary release `run` and
   `serve` used the shared SDK loader, offline managed sources, private
   loopback and 4 GiB host admission. [Usage](../../../docs/OPENAI.md#managed-indexed-and-qwen4-text-on-linux).
