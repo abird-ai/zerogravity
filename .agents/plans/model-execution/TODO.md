@@ -28,8 +28,8 @@ coverage. Keep exact source variants separate within each quantization.
 |---|---|---|---|---|---|---|
 | Qwen3.5 0.8B | CPU | run/scope/8K/– | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/– | run/scope/16K+/– |
 | Qwen3.5 0.8B | ROCm | run/scope/yes/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/– | run/scope/16K+/– |
-| Qwen3.5 2B | CPU | run/scope/8K/– | run/scope/16K+/– | run/scope/16K+/– | run/scope/16K+/– | run/scope/16K+/– |
-| Qwen3.5 2B | ROCm | run/scope/yes/gap | run/scope/16K+/– | run/scope/16K+/– | run/scope/16K+/– | run/scope/16K+/– |
+| Qwen3.5 2B | CPU | run/scope/8K/– | run/scope/16K+/– | run/scope/16K+/gap | run/scope/16K+/– | run/scope/16K+/– |
+| Qwen3.5 2B | ROCm | run/scope/yes/gap | run/scope/16K+/– | run/scope/16K+/gap | run/scope/16K+/– | run/scope/16K+/– |
 | Qwen3.8 27B | CPU | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen3.8 27B | ROCm | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen4 35B-A3B | CPU | run/scope/yes/– | run/scope/yes/gap | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– |
@@ -186,9 +186,59 @@ coverage. Keep exact source variants separate within each quantization.
 - [~] Benchmark every length and concurrency against the specified
   upstream on matching weights. Investigate individual losses;
   no aggregate acceptance. Partial runs, unsupported formats, unavailable
-  peers and unmeasured workloads remain open.
+  peers and unmeasured workloads remain open. [31 Dec X2 results](../../docs/CURRENT_BASELINE.md#same-file-gguf-serving-on-x2):
+  C1 at 1K/2K + 64 on 0.8B Q4_K_M and Q8_0 and 2B Q4_K_M, plus all
+  C2–C8 widths at 1K + 64 for 0.8B Q4_K_M. CPU and HIP losses in both
+  orders, including identical 2,063-input Q8_0 continuations.
 
 ## Execution foundations
+
+- [x] **CPU GGML prompt reuse, X2.** [Exclusive resident turns](../../../crates/zerogravity-model-qwen35/src/cpu_append.rs)
+  use full projection tiles within the layer span (128 vs 32 on both
+  small models). Shared workers, raw-only and windowed sources keep the
+  shorter quantum. Preserve logical GGML batches, admission and a single
+  cancellable publication. Narrow K projections balance ranges across
+  available workers. AVX-512 VNNI pairs XOR stripes for 16-column affine K;
+  AVX-512F shares dense prompt keys and values and keeps each width-128
+  recurrent column live through both dots. Original reductions and AVX2
+  fallback. Correct scalar GDN's empty-tail sign to match AVX2 and HIP.
+  - X2 [real replay](../../../crates/zerogravity/tests/qwen_real_model.rs):
+    Haswell complete logits exact at 257+2 on both Q4_K_M sizes and 0.8B
+    Q8_0 (128 + 128 + 1), 19+8 on 0.8B IQ1_M and 65+2 on windowed 27B Q4
+    (30 + 30 + 5). Both small Q4 files matched exclusive vs interleaved
+    logits, feedback and state fingerprint across 513 inputs; cancellation
+    at readout, retry and device errors preserved the predecessor.
+  - Mixed 0.8B Q4 at four active plus one pending: overflow 429, stream
+    cancellation, four replies exact vs isolated, only queue backing
+    retained. The short 5+2 reply was ` the capital` on both builds,
+    not ` Paris.`. Indexed CPU one/two-slot refusal, cancellation, peer,
+    retry and release passed. Qwen4 IQ2 exact at 5+2 for CPU GGML vs
+    Haswell and separately CPU Reference vs HIP. Signed underflow tested
+    on scalar, selected SIMD and physical HIP. Assembled 0.8B Q4 CPU
+    release delivered 16,389+128 over HTTP. All 13 isolated check phases
+    passed (resumed at CPU, CPU product and native protocol after time
+    limits; 3,394 Rust passes, 197 ignored across completed phases).
+    [Timings](../../docs/CURRENT_BASELINE.md#cpu-ggml-prompt-reuse).
+
+- [x] **Ordered HIP prompt recurrence, X2.** The [row schedule](../../../crates/zerogravity-gpu/src/resident_program/prefill.rs)
+  batches regular strided views and GDN coefficients. A singleton ordered
+  GDN span carries each column in registers across an even prompt tile.
+  Start from the immutable root or the preceding tile’s private result;
+  write both final banks. Independent decode roots never enter this path.
+  Dense QK and AV check each output in the producer, retaining raw dots,
+  future mask and exact source padding. No precision or commit change.
+  - Real 32-position tiles, split prefill and replay: 0.8B Q4_K_M at
+    1,024 capacity and 2B Q8_0 at 2,048 matched all 248,320 logits and
+    42 domains. Dispatches 9,293 → 4,757 and 9,233 → 4,697 respectively,
+    with 1,024 extra arena bytes. Replayed 0.8B Q1_0 through 16,640
+    against the retained CPU ReferenceV1 result. 27B Q4 16+8, 112 domains,
+    all logits and replay at 4 GiB host. Stale commits refused.
+  - Dense score and value overflow, intermediate GDN readout overflow,
+    Log1p, packed rows and independent width 2/4/8 cohorts passed. Qwen4
+    projected Q4 matched state through 14, logits at 5 and 6. Healthy,
+    pressure, cancellation and unknown completion checks passed, including
+    quarantine of 1,733 handles with no publication. VRAM and KFD restored
+    after process retirement. [Timings](../../docs/CURRENT_BASELINE.md#same-file-gguf-serving-on-x2).
 
 - [x] **Indexed BF16 CPU prompt windows, X2.** [Torch projections](../../../crates/zerogravity-cpu/src/numerics/torch_cpu/projection.rs)
   use the existing output stripes across 3–32 readers. Retain the ordered

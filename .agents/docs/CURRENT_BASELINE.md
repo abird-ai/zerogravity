@@ -493,6 +493,85 @@ rose from 13.9–14.3 / 5.0 to 64.3–64.8 / 12.3–12.6. Peak RSS 1,354–1,355
 measured request without reported prefix hits. This does not establish
 text parity or saturation beyond C8.
 
+**Other files, same build.** C1, first of eight, 3,072 positions. Both
+servers delivered 1,033+64 and 2,063+64 (`length`) in both orders after
+1,027+8 and 2,050+8. Same Q8_0 (`0ad885ffd4bb022f…`) or Q4_K_M
+(`aaf42c8b7c3cab2b…`) per pair. All HIP controls reported 25/25 layers.
+Only the 2,063-input Q8_0 replies matched across engines on both devices.
+
+| Backend · source · inputs | Output tok/s | First text s | End-to-end s | Post-first ms/token | P95 SSE gap ms |
+|---|---:|---:|---:|---:|---:|
+| CPU · 0.8B Q8 · 1,033 | 25.1–25.8 / 38.3–43.1 | 1.70–1.74 / 0.82–1.04 | 2.48–2.54 / 1.48–1.67 | 12.3–12.7 / 10.1–10.6 | 13 / 12–14 |
+| CPU · 0.8B Q8 · 2,063 | 14.3 / 25.4–27.3 | 3.61–3.65 / 1.55–1.78 | 4.47–4.48 / 2.34–2.52 | 13.0–13.9 / 11.8–12.6 | 14–17 / 14–16 |
+| HIP · 0.8B Q8 · 1,033 | 13.1–13.4 / 124.8–127.7 | 3.74–3.85 / 0.12 | 4.76–4.89 / 0.50–0.51 | 16.3–16.5 / 6.0–6.2 | 17–19 / 6–7 |
+| HIP · 0.8B Q8 · 2,063 | 7.8–7.9 / 107.0–109.3 | 7.01–7.13 / 0.20–0.21 | 8.06–8.18 / 0.59–0.60 | 16.6–16.7 / 6.0–6.2 | 17–19 / 6–7 |
+| CPU · 2B Q4 · 1,033 | 19.0–19.6 / 32.1–33.5 | 2.16–2.19 / 0.99–1.07 | 3.27–3.36 / 1.91–1.99 | 17.5–18.6 / 14.6–14.7 | 20–23 / 17 |
+| CPU · 2B Q4 · 2,063 | 11.3–11.4 / 18.9–19.7 | 4.43–4.44 / 2.12–2.30 | 5.62–5.68 / 3.24–3.39 | 18.8–19.9 / 17.4–17.8 | 20–23 / 21–23 |
+| HIP · 2B Q4 · 1,033 | 10.6–10.7 / 80.3–82.7 | 4.66–4.72 / 0.24 | 5.96–6.02 / 0.77–0.79 | 20.6 / 8.5–8.8 | 22 / 9 |
+| HIP · 2B Q4 · 2,063 | 6.1–6.2 / 65.7–66.4 | 9.02–9.10 / 0.42–0.43 | 10.34–10.42 / 0.96–0.97 | 20.9–21.0 / 8.5–8.8 | 22 / 9 |
+
+Q8 / Q4 cases respectively: max CPU RSS MiB 1,090 vs 1,017 and 1,501 vs
+1,978. HIP RSS 1,880 vs 813 and 2,672 vs 1,005. Sampled HIP VRAM delta
+1,668 vs 1,138 and 2,206 vs 1,676 MiB. Both lost mainly on first text.
+
+### HIP prompt row reuse
+
+[Ordered recurrence and batched views](../plans/model-execution/TODO.md#execution-foundations)
+vs the original `8ce88f2a` release, fresh servers in both orders. Same
+configuration and prompt populations as above, including 64 actual outputs
+and `length`. All old/new text matched. First text and elapsed are P95
+seconds. C4 uses the same four distinct requests. 8K uses 9,216 slots per
+sequence and the first of eight prompts. **Old → new**, not upstream.
+
+| File · C · actual input | First text | Elapsed | Output tok/s | Mean post-first ms/token |
+|---|---:|---:|---:|---:|
+| 0.8B Q4 · 1 · 1,028 | 3.86–4.03 → 3.21–3.33 | 4.75–4.93 → 4.12–4.25 | 13.0–13.5 → 15.1–15.5 | 14.0–14.3 → 14.4–14.5 |
+| 0.8B Q4 · 1 · 2,048 | 6.61–6.91 → 4.78–4.81 | 7.55–7.81 → 5.71–5.73 | 8.2–8.5 → 11.2 | 14.3–14.9 → 14.5–14.8 |
+| 0.8B Q4 · 1 · 8,197 | 37.32–38.19 → 29.19–29.20 | 38.55–39.41 → 30.40–30.43 | 1.62–1.66 → 2.10–2.11 | 19.3–19.5 → 19.3–19.5 |
+| 0.8B Q4 · 4 · ~1K | 12.51–13.20 → 10.00–10.10 | 14.92–15.58 → 12.21–12.43 | 16.4–17.2 → 20.6–21.0 | 37.7–38.2 → 35.1–37.0 |
+| 0.8B Q8 · 1 · 1,033 | 3.89–4.13 → 3.24–3.31 | 4.92–5.18 → 4.28–4.38 | 12.4–13.0 → 14.6–14.9 | 16.3–16.7 → 16.6–16.9 |
+| 0.8B Q8 · 1 · 2,063 | 7.19–7.48 → 5.62–5.66 | 8.23–8.56 → 6.70–6.73 | 7.5–7.8 → 9.5 | 16.6–17.1 → 17.0–17.2 |
+| 2B Q4 · 1 · 1,033 | 4.54–4.75 → 4.10–4.18 | 5.84–6.05 → 5.48–5.53 | 10.6–10.9 → 11.6–11.7 | 20.6–20.7 → 21.4–21.8 |
+| 2B Q4 · 1 · 2,063 | 8.88–9.06 → 7.65–7.83 | 10.23–10.37 → 8.97–9.18 | 6.2–6.3 → 7.0–7.1 | 20.9–21.4 → 21.1–21.4 |
+
+Retain four-column affine K. The same batch with eight columns on full
+Q4_K/Q5_K prompt tiles passed arithmetic but lost both 2B comparisons
+(6.57 vs 5.89–6.01 s; 10.69–10.80 vs 10.23–10.56 s) and 0.8B Q4 at
+1,028. The generic kernel remains. Q8 used unchanged projection selection
+in that trial. No separate attribution among the other changes. Gains are
+in prefill; some single-request intervals rose, especially 2B at 1K
+(P95 SSE gap 21.1–21.9 → 23.2–23.5 ms). Sampled VRAM deltas changed
+by <1 MiB in retained pairs. Still well behind llama.cpp HIP at 1K/2K.
+
+### CPU GGML prompt reuse
+
+[Resident spans and SIMD kernels](../plans/model-execution/TODO.md#execution-foundations),
+X2 Zen 5 vs `8ce88f2a`, same methods and prompt populations as the HIP
+old/new comparison above. Both orders delivered the same text, counts
+and `length` on every request. **Old → new**, P95 times in seconds.
+
+| File · C · actual input | First text | Elapsed | Output tok/s | Mean post-first ms/token |
+|---|---:|---:|---:|---:|
+| 0.8B Q4 · 1 · 1,028 | 1.26–1.30 → 0.77–0.79 | 1.92–1.94 → 1.43–1.45 | 32.9–33.3 → 43.8–44.8 | 10.3–10.4 → 10.1–10.8 |
+| 0.8B Q4 · 1 · 2,048 | 2.70–2.75 → 1.53–1.58 | 3.41–3.42 → 2.19–2.24 | 18.7–18.8 → 28.6–29.3 | 10.4–11.4 → 10.4–10.5 |
+| 0.8B Q4 · 1 · 8,197 | 13.13–13.15 → 8.63–8.68 | 14.05–14.17 → 9.55–9.62 | 4.52–4.56 → 6.65–6.70 | 14.5–16.2 → 14.6–14.9 |
+| 0.8B Q4 · 4 · ~1K | 5.32–5.36 → 4.96–4.97 | 7.94–8.03 → 7.57–7.64 | 31.9–32.2 → 33.5–33.8 | 41.8–42.5 → 41.8–42.5 |
+| 0.8B Q8 · 1 · 1,033 | 1.77–1.80 → 1.23–1.24 | 2.54–2.58 → 2.03–2.06 | 24.7–25.1 → 31.1–31.5 | 12.3–12.5 → 12.8–13.0 |
+| 0.8B Q8 · 1 · 2,063 | 3.56–3.58 → 2.56–2.67 | 4.44–4.45 → 3.38–3.53 | 14.4 → 18.1–18.9 | 13.9 → 13.1–13.7 |
+| 2B Q4 · 1 · 1,033 | 2.10–2.15 → 1.45–1.54 | 3.21–3.28 → 2.54–2.65 | 19.5–20.0 → 24.2–25.2 | 17.5–17.9 → 17.3–17.6 |
+| 2B Q4 · 1 · 2,063 | 4.38–4.51 → 3.12–3.15 | 5.57–5.70 → 4.31–4.35 | 11.2–11.5 → 14.7–14.8 | 18.9 → 18.9–19.1 |
+
+All eight improved elapsed time, mostly prefill. The first batch (spans,
+VNNI and range balance only) already delivered 2.27–2.33 s and 9.15–9.47 s
+at 2,048 and 8,197 on Q4. Wide attention and recurrence together: mixed
+increment, including slower 8K vs that trial; no individual attribution.
+Peak RSS MiB, old → new: 0.8B Q4 C1 through 2K 812 → 807, 8K 1,058 →
+1,012, C4 950 → 971; Q8 1,077 → 1,081; 2B 1,497 → 1,534. P95 SSE gap
+at C4 46–47 → 45–46 ms; Q8 at 1,033 rose from 12.9–13.1 to 13.6–13.9 ms.
+Still slower than the prior llama.cpp 1K/2K measurements. These are not
+new upstream pairs or a claim for other ISAs. Timings predate the scalar
+GDN signed-zero correction; X2 used the unchanged wide recurrence.
+
 ## Resident GGUF on X2
 
 The measurements below predate [ordinary 4K delivery](../plans/serving-and-speculation/TODO.md#serving-and-speculation)

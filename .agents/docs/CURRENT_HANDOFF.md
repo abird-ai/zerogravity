@@ -1553,9 +1553,17 @@ now. X2 llama.cpp 1.1.1 `1579b02` has distinct CPU and HIP servers.
 [0.8B Q4_K_M](CURRENT_BASELINE.md#same-file-gguf-serving-on-x2) lost both
 orders at 1K + 64 across C1–C8 on CPU and gfx1151, and at 2K + 64 C1.
 The 128-cap CPU runs stopped at different lengths. Keep those out of
-matched comparisons. Verify placement at launch. No original BF16 CPU
-peer established; check the CPU nixpkgs vLLM build separately from the
-GPU environments. Installed vLLM ROCm does not register the original Qwen4 architecture.
+matched comparisons. Both backends also trailed on 0.8B Q8 and 2B Q4
+at C1. [HIP row reuse](CURRENT_BASELINE.md#hip-prompt-row-reuse) and
+[CPU prompt reuse](CURRENT_BASELINE.md#cpu-ggml-prompt-reuse) improved
+elapsed time vs `8ce88f2a` in both orders on eight cases per backend,
+not matched wins against llama.cpp. Verify placement at launch.
+The locked nixpkgs CPU vLLM 0.24.0 has CPU kernels but no `+cpu` version
+suffix. Use the platform plugin entry point to select its own
+`vllm.platforms.cpu.CpuPlatform`. Original 0.8B and 2B served sensible
+short nonstreaming replies, but exclude the first 0.8B timed process:
+both measured outputs were 64 repetitions of `!`. Recheck warm and
+streaming outputs before comparing. Installed vLLM ROCm does not register the original Qwen4 architecture.
 Do not substitute Exp or count unavailable comparisons as wins.
 
 - GPU feature checks do not establish physical execution. The prior

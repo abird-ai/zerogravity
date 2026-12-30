@@ -15,12 +15,15 @@ variants. Keep reusable primitives even when a selector loses.
 - [ ] Compose the same operators for wider BF16 regions and routed experts.
   Share scheduling, state storage and fit; specialize only kernel work that
   needs different hardware or encoding. Validate consumers in batches.
-- [ ] Continue the [matched campaign](../FULL_IMPLEMENTATION_PLAN.md#qwen-cpu-and-rocm-performance-target).
-  [Same-file Q4_K_M](../../docs/CURRENT_BASELINE.md#same-file-gguf-serving-on-x2)
-  trails on CPU and gfx1151. Investigate CPU projection balance and bounded
-  prompt spans, HIP weight reuse and repeated per-position launches. Cover
-  remaining sources, prompt and output lengths, mixed requests and widths
-  through saturation. No model-name or benchmark switches.
+- [~] Continue the [matched campaign](../FULL_IMPLEMENTATION_PLAN.md#qwen-cpu-and-rocm-performance-target).
+  [Same-file GGUF](../../docs/CURRENT_BASELINE.md#same-file-gguf-serving-on-x2)
+  trails on CPU and gfx1151. [Temporal GDN and prompt slabs](../../docs/CURRENT_BASELINE.md#hip-prompt-row-reuse)
+  and [bounded CPU spans, projection balance and SIMD](../../docs/CURRENT_BASELINE.md#cpu-ggml-prompt-reuse)
+  improved both orders of eight old/new cells per backend. Next: reduce
+  HIP per-position work and weight traffic, share CPU decode projections
+  across ready sessions. Cover remaining sources, prompt and output
+  lengths, mixed requests and widths through saturation. No model-name
+  or benchmark switches.
 
 Earlier X2 results: [catalogue recovery](../../docs/CURRENT_BASELINE.md#catalogue-recovery)
 raised original 2B C8 throughput 13–28% untraced, 23–42% traced.
