@@ -27,17 +27,22 @@ Qwen4 runs forward arithmetic on HIP,
 including n-gram lookup and GDN coefficients, with host-managed windows,
 intermediates and publication. [Q8 CPU state](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-independent-sparse-sessions)
 matched independent Haswell sessions through 2,084. [Q4 HIP](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-sparse-hip-continuation)
-continued 2,051 CPU Reference positions through sparse selection,
-rollback and feedback to 2,053 with exact state and logits. All five passed
+computed 2,051 positions in bounded segments independently of CPU
+Reference. Exact state, rollback, sparse selection and both readouts
+matched through 2,053. All five passed
 [private HIP scheduling](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-private-scheduled-hip-delivery),
 peer cancellation and loopback HTTP. Two concurrent public requests passed
 on each indexed CPU original and Qwen4 Q4 ROCm. The smaller originals also
-passed queue overflow, disconnect and SDK stream resume. All six 2B GGUFs
-served 8K and 16K+ on gfx1151, as did all six 0.8B files. On 16,389
-engineering inputs Q8_0 delivered 128 tokens at 0.8B and eight at 2B.
+passed queue overflow, disconnect and SDK stream resume. All six GGUFs
+per small size served 16K+ on CPU and gfx1151. On 16,389 engineering
+inputs Q8_0 delivered 128 tokens at 0.8B on both backends; at 2B it
+delivered 32 on CPU and eight on gfx1151.
 At 27B cached Q4 and Q8
 and both IQ files handled queue overflow and stream cancellation on both
-backends. On gfx1151 all four 27B GGUFs published paired decode in
+backends. At 4 GiB, Q4 admitted two 8K CPU sessions. With 16K slots
+both cached files admitted one, refused a second and recovered.
+Q4 CPU also completed 211+2 and 37+8 separately.
+On gfx1151 all four 27B GGUFs published paired decode in
 mixed waves: Q4 and both IQ files served 1,028+64, Q8 257+4 (`stop`).
 Q8 also matched isolated 231+32 under queue and disconnect pressure.
 2B Q8 also paired rows with 2,048+56. The 27B BF16 ROCm mixed wave
@@ -45,11 +50,13 @@ included 1,028+64 and actual fused pairs and a triple. Both smaller indexed CPU 
 across unequal histories during mixed serving with 1,028+64. At 27B
 mixed Torch CPU served 17+2 alone and 8+2 with queued 5+2, overload
 and cancellation, at 4 GiB. Qwen4 Q4
-served 513+2 under pressure and 1,046+2 alone on CPU and 37+8 and
-65+2 on ROCm. Multi-row expert intermediates now stay on device.
+served 641+2 under pressure and 1,046+2 alone on CPU and 37+8 and
+113+2 on ROCm. At 32K ROCm capacity (not prompt length), 33+2 and 5+2
+survived overload and two disconnects. Multi-row expert and recurrent
+normalization intermediates stay on device.
 [Independent checks](model-execution/TODO.md#execution-foundations):
-27B mixed Torch matched HF AVX2 logits and state on three singletons
-and at positions four and five with a shared four-row prompt.
+27B mixed Torch matched HF AVX2 through two complete CPU prompt
+windows (state at 8 and 16, state and all logits at 17 and 18).
 Poor one-bit replies reproduced in llama.cpp. Extend populated contexts,
 Qwen4 device execution and mixed-length delivery under admitted budgets.
 Batch correctness and lifecycle checks. No per-route performance campaigns

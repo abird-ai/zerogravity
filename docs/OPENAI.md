@@ -67,6 +67,15 @@ engineering prose. The 0.8B model generated 256 tokens; 2B stopped
 naturally after 86. At 16,640 capacity both sizes of UD-IQ2_XXS,
 UD-Q2_K_XL and IQ1_M, plus 2B Q1_0, completed the same input with
 32 generated tokens. Some results were repetitive.
+
+On Linux CPU, use `--backend cpu --host-mib 6144 --workers 1`
+with `--active-per-worker 1 --no-prefix-cache --max-context 18432 --max-output 128`.
+Both sizes of Q8_0, Q4_K_M, UD-IQ2_XXS, UD-Q2_K_XL, Q1_0 and IQ1_M
+served the same 16,389-token input. The 0.8B Q8_0 and Q4_K_M runs
+returned 128 tokens, the others 32. The one-bit files produced
+repetitive text or whitespace. A successful request does not establish
+answer quality.
+
 For one-shot inference, see
 [GGUF `run`](CLI.md#running-gguf-on-linux-cpu-and-rocm).
 
@@ -114,7 +123,8 @@ Use `--backend cpu` for Qwen4 CPU. Explicit ROCm on gfx1151 rechecks the
 selected PCI device and available memory after authentication. The default
 2 GiB device envelope includes a 512 MiB window provider. For more state,
 raise `--device-mib`: each MiB above 2,048 also increases the provider by
-one MiB. Qwen4 ROCm accepts at most 16,384 positions. The loader checks
+one MiB. Qwen4 ROCm accepts up to 32,768 positions, including feedback.
+Allow `prompt_tokens + max_tokens - 1` positions. The loader checks
 whether the active sessions fit together. These are admission budgets,
 not whole-process memory measurements. Use one direct model and one
 worker. Omit `--source-profile`, `--cohort-width` and prefix retention.
@@ -130,10 +140,15 @@ interleave requests. The 27B CPU worker reads each matrix window for
 up to eight prompt positions per turn. Qwen4 ROCm groups up to 16
 with a single active slot, or eight when multiple slots share the
 worker. Each turn uses one request's own history. Add
-`--max-pending-requests 1` to allow one more request to wait; a full queue
-returns HTTP 429 `queue_full`. On Qwen4 Q4, `--max-context 16384` with
-`--device-mib 4096` supported two active short requests and a queued peer.
-That checks capacity and cancellation, not a populated 16K prompt.
+`--max-pending-requests 1` to allow one more request to wait. A full queue
+returns HTTP 429 `queue_full`. If a queued client disconnects, a new request
+can reuse its slot before the worker finishes the current turn. This does
+not free an active request's slot or bypass memory admission.
+
+On Qwen4 Q4, `--max-context 16384 --device-mib 4096` and
+`--max-context 32768 --device-mib 8192` each supported two active short
+requests and a queued peer. These checks cover capacity and cancellation,
+not a populated 16K or 32K prompt.
 If an SDK `stream_blocking()` consumer falls behind, a full output buffer
 pauses that request only. Resume reading or cancel it. If the buffer stays
 blocked for 30 seconds, the scheduler reports `backpressure_timeout`.
@@ -173,7 +188,10 @@ zerogravity serve --offline --model local="$SNAPSHOT" --backend rocm \
 ```
 
 Linux CPU `run` and `serve` use authenticated rows when the cached weight exceeds
-the host limit. ROCm uploads cached GGUF in verified windows but still
+the host limit. Each active CPU request reserves one KV history at the
+configured context length, even for a short prompt. Reduce `--max-context`
+or `--active-per-worker` if simultaneous requests exceed the host budget.
+ROCm uploads cached GGUF in verified windows but still
 requires room for the full resident model, state and workspace on device.
 The tested budgets are not minima. `auto` does not select ROCm for GGUF.
 Both [CLI runs](CLI.md#running-gguf-on-linux-cpu-and-rocm) and HTTP requests
@@ -183,6 +201,12 @@ one queued request, change both examples to `--active-per-worker 2
 on both backends returned `429 queue_full` on overload and finished two
 short requests after a streaming client disconnected. This checks live
 sessions, not a populated 2K prompt.
+
+At `--host-mib 4096` on CPU, Q4 also admitted two active requests at
+`--max-context 8192`. At `--max-context 16384`, both Q4 and Q8 admitted
+one active request and refused a second with `503 host_budget`. The
+original request finished and a retry succeeded. These limits describe
+reserved capacity, not the number of prompt tokens processed.
 
 For opt-in ROCm decode batching, keep the above 2,048 context and use
 `--active-per-worker 4 --cohort-width 4 --max-pending-requests 1`.

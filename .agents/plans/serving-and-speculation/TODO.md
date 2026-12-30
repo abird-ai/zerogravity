@@ -7,6 +7,96 @@ all unfinished requirements and actual qualification limits.
 
 **Stage 3 — implementation first.** Follow the [Qwen matrix](../model-execution/TODO.md#qwen-execution-matrix).
 
+- [x] **Refill under load, X2.** [Count admission](../../../crates/zerogravity-engine/src/router/pending.rs)
+  can move one cancelled pending job to the charged spare; preserve live
+  FIFO order. Workers or retiring listeners drop the sender outside locks
+  with the worker reentrancy guard. No eviction of live peers. Independent
+  rows present committed text before starting the next slow peer; cohort
+  boundaries and backpressure still apply. Gated tests cover repeated
+  replacement, listener wakeup and text before a blocked encoder returns.
+  - A cancelled sender still owns its model reader even when the last
+    replacement ticket is dropped. Preserve the hint across spare reuse;
+    drain and return the charged spare before propagating a callback panic.
+    Reentrant listener retirement refuses before the producer wait. A
+    synchronous last-runtime drop on a worker closes admission without
+    joining itself or a blocked peer. The shared inventory survives through
+    worker exit; the final normally exiting worker retires the group once.
+    A1: 143 router tests passed including detached two-worker cleanup.
+  - [Qwen4 Q4 ROCm](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-device-side-expert-chains-and-wide-attention):
+    32,768 slots, 4 GiB host. `run` refused a 2 GiB device envelope without
+    output; 8 GiB returned ` Paris.` (5+2). `serve`, same budget, one worker,
+    two active plus one pending; discovery reported 32,768. Full live queue
+    returned 429 both before and after replacing a disconnected 13-token
+    request. Counters unchanged at one commit / five tokens across the
+    replacement. Disconnected after streamed ` Paris`; 33+2 and queued 5+2
+    returned ` Paris.`. Nine commits / 45 model tokens, one active cancel,
+    no failed or parked rows, only 17,796 B FIFO backing above cold host.
+    Workers joined, VRAM 274,448,384 B and KFD empty. Not 32K public prefill.
+    Same results after the worker inventory change. One active slot also
+    returned ` Paris.` on 113+2 (repeated filler; nine commits / 114 model
+    tokens). On CPU at 2,048 capacity, the same two disconnects, overloads
+    and replacement at one commit / five tokens left 641+2 and 5+2 →
+    ` Paris.`. Six commits / 653 model tokens, one active cancellation,
+    no failures or parked rows, idle host +17,818 B. Shutdown joined.
+  - Indexed 27B mixed Torch CPU, 4 GiB host, 2,048 positions. Same two
+    overloads and both disconnects. Replacement admitted at the same
+    one-commit / five-token frontier. Surviving 16+1 → ` Paris` and
+    queued 5+2 → ` Paris.`. Five commits / 27 model tokens, one active
+    cancel, no failures or parked rows. Idle host +17,818 B lazy queue
+    only; shutdown joined, VRAM and KFD restored.
+- [x] **Append-only GGUF ownership.** [CPU serving session](../../../crates/zerogravity-model-qwen35/src/cpu_append.rs)
+  reserves one KV history including its row handles and counters, two
+  recurrent banks, prompt scratch, padded attention and two readouts.
+  Private append moves the lists and truncates on failure. Only the
+  source owns the zero template. No fork or rewind on this envelope.
+  The snapshot-capable interface retains its separate larger allowance.
+  - Price the serving turn against the physical projection tile at load;
+    a 32-row turn for 27B used to read the same matrix for 30 then two.
+    Preserve GGML logical batches and direct planned chunk overrides.
+  - X2 27B Q4/Q8 [windowed CPU replay](../../../crates/zerogravity/tests/qwen_real_model.rs):
+    exact 4,097-slot credit admitted, one byte short refused. Both used
+    `30+30+5` turns for 65 input tokens and matched all 248,320 Haswell
+    logits at both decisions (`11751, 13`). The admitted 2B IQ1_M path
+    also matched eight decisions on the 19-token instruction. The first
+    supervisor reread an edited shell tail after all three passes; checked
+    each result and reran IQ1_M with the corrected supervisor.
+  - Cached 27B CPU, 4 GiB, 16,384 positions: Q4 `run` 5+2 → ` Paris.`.
+    Q4 and Q8 `serve` admitted one, refused a concurrent request with
+    `503 host_budget` at 3,176,261,486 / 3,176,255,150 B charged. Q4 97+2
+    and Q8 9+2 finished; both retried 5+2 → ` Paris.` without reload.
+    At 8,192 positions Q4 admitted two active plus one pending, overflow
+    429. Disconnected after streamed ` Paris`; 65+2 and 5+2 → ` Paris.`.
+    All three servers joined; idle host +17,818 B FIFO only, VRAM/KFD
+    restored. Reservations, not populated 8K/16K histories.
+  - Q4 CPU at 16,384 after the worker change: 211+2 → `\nParis` with
+    repeated filler, 37+8 → `16 17 18` counting from 1–15. The first
+    counting assertion expected 31 prompt IDs, missing six split digits;
+    HTTP reported 37. Corrected the client and repeated through idle host
+    +17,818 B and joined shutdown. Both servers restored VRAM and KFD.
+- [x] **Long GGUF CPU HTTP, X2.** [Ordinary completions](../../../docs/OPENAI.md),
+  no prefix reuse, one worker and active slot, 6 GiB host, 18,432 context,
+  128 max output. Engineering prose, 16,389 actual prompt tokens. Q4_K_M
+  and Q8_0 returned 128 tokens at 0.8B, 32 at 2B. Both UD-IQ2_XXS and
+  UD-Q2_K_XL and Majipa Q1_0 at both sizes, plus 0.8B IQ1_M, returned 32.
+  2B Q8_0 also served 8,193+32 at 9,216 capacity. All length stops, 12
+  Rayon threads. Repetition on 0.8B IQ2 and nonanswers on one-bit files.
+  - 2B IQ1_M admitted but missed the client deadline in prefill at both
+    12 and 16 threads. [Tiled AVX2](../../../crates/zerogravity-cpu/src/source/quantization/avx2.rs)
+    folds the IQ1 shift into signed eighths once across up to eight columns.
+    Keep separate floating chains on vector dots. IQ1_S and IQ1_M matched
+    the portable and Haswell controls. Real 2B IQ1_M matched all 248,320
+    Haswell logits at each of eight decisions on the 19-token instruction.
+    At both 12 and 16 threads the same 16,389+32 request finished within
+    the original deadline (length stop, repeated `100%`). Also repeated
+    0.8B IQ1_M at 12 threads. No quality or speed claim.
+    All successes retained only 17,818 B lazy FIFO backing above cold host.
+    Workers joined and VRAM 274,448,384 B / empty KFD restored after
+    every request, including both timeouts.
+  - A1: all 13 private `scripts/check.sh` phases passed on the assembled
+    scheduler, append, Qwen4 HIP and IQ1 changes. Resumed `gpu`, `cpu`
+    (twice), `sdk`, `cpu-product`, `native-protocol` and `native-ui` at
+    bounded stops. Rust 3,392 passed, 0 failed, 197 ignored. Existing
+    optional GPU and `ash` warnings remain.
 - [x] **Ordinary GGUF `run`, Linux X2.** [Commands](../../../docs/CLI.md#running-gguf-on-linux-cpu-and-rocm).
   The resident planner accepts one local or cached GGUF on explicit ROCm.
   CPU selects it for oversized cached weights or explicit MiB limits. No

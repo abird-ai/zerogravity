@@ -11,8 +11,12 @@ On gfx1151, all 248,320 logits and 112 domains matched CPU ReferenceV1
 through split prefill and decode replay. [Cached `run` and `serve`](../plans/serving-and-speculation/TODO.md#serving-and-speculation)
 returned ` Paris.` (5 + 2) on both files and backends. On that prompt,
 both CPU runs matched every llama.cpp Haswell logit at both decisions.
+CPU matched on 65+2 too (30+30+5 versus one Haswell prompt batch).
 Both backends served overlapping requests, queued a third, rejected
-overload and isolated a stream disconnect. ROCm stages the source in
+overload and isolated a stream disconnect. At 4 GiB Q4 admitted two CPU
+requests with 8K slots. With 16K slots both files admitted one, refused
+the second and recovered. These are reservations. Q4 CPU completed
+211+2 and 37+8 separately. ROCm stages the source in
 windows but requires full device residency. Packed decode paired rows
 in mixed arrivals including Q4 1,028+64 or Q8 257+4 (`stop`); Q8 also
 delivered identical 231+32 alone and under queue and disconnect pressure.
@@ -48,7 +52,10 @@ X2 CPU and gfx1151: ordinary short requests matched for 0.8B and 2B
 UD-IQ2_XXS and UD-Q2_K_XL, plus 2B Q4_K_M and Q8_0. Direct logits and
 state matched at 260/512. The Q5_K gather uses the same source as the
 output head. [Answers varied](../plans/serving-and-speculation/TODO.md#serving-and-speculation);
-0.8B IQ2_XXS exhausted eight tokens without answering. No quality claim.
+0.8B IQ2_XXS exhausted eight tokens without answering. CPU reproduced
+all eight full Haswell logit vectors. Both sizes of UD-Q2_K_XL, 2B
+UD-IQ2_XXS and 2B Q4_K_M also matched through stop on the same 19-token
+instruction. No general quality claim.
 
 **[Indexed CPU BF16](../plans/model-execution/TODO.md#execution-foundations).**
 X2 0.8B and 2B: 8/4-row causal windows matched serial logits and all 42
@@ -63,9 +70,15 @@ Mixed Torch also served 8+2 and queued 5+2 during cancellation and
 independent HF logits and state: two teacher-forced and three greedy
 positions (AVX2 including oneDNN). On the same greedy trajectory,
 a four-row prompt followed by one decode matched all logits and state
-at four and five. The product uses that profile for 27B.
+at four and five. An 18-position extension matched all 128 state
+components at 8, 16, 17 and 18 and both readouts at 17 and 18. The
+product uses that profile for 27B.
 
-**[Ordinary ROCm GGUF at 8K and 16K+](../plans/serving-and-speculation/TODO.md#serving-and-speculation).**
+**[Ordinary GGUF at 8K and 16K+](../plans/serving-and-speculation/TODO.md#serving-and-speculation).**
+X2 CPU, 6 GiB host: all six files per size served 16,389 actual inputs.
+0.8B Q4_K_M and Q8_0 generated 128 tokens, the others 32. Tiled IQ1
+folds its shift into integer eighths. Rechecked 2B IQ1_M against all
+Haswell logits on eight short decisions. Not a quality claim.
 X2 gfx1151: original 0.8B Q8_0/Q4_K_M served 4,088 + 8 and matched
 CPU ReferenceV1 state and logits in separate 4,096-position tests.
 All 24 unscaled packed dots passed prefill and decode. All six selected
@@ -1455,7 +1468,7 @@ and the verified-window controls. Each new push needs authorization.
 1. **Extend populated histories and concurrent delivery at 27B.** Keep
    budgets and exact sources separate. Use `--offline` with the shared
    [GGUF loader](../../docs/CLI.md#running-gguf-on-linux-cpu-and-rocm).
-   Both small sizes served 8K and 16K+ on all six GGUFs on gfx1151.
+   Both small sizes served 16K+ on all six GGUFs on CPU and gfx1151.
    [Public interleaving](../plans/serving-and-speculation/TODO.md#serving-and-speculation)
    passed at 4 GiB on indexed CPU 0.8B, 2B and 27B and Qwen4 Q4 ROCm.
    Queue pressure, peer isolation, SDK park/resume and cancellation covered
@@ -1463,7 +1476,9 @@ and the verified-window controls. Each new push needs authorization.
    also paired CPU decode in a mixed wave including 1,028+64. Windowed
    execution stays interleaved. 27B CPU shares each projection window
    across up to eight prompt rows. HTTP 17+2 alone; 8+2 and 5+2 during
-   overload and live cancellation. Keep FP8 and the two 27B BF16 CPU
+   overload and live cancellation. Separately, 16+1 survived alongside a
+   replacement 5+2 after both pending and active disconnects. Keep FP8
+   and the two 27B BF16 CPU
    arithmetic profiles distinct. Native
    gfx1151 BF16 served 1,028+64 alongside three shorter completions and a
    live cancellation. Four active, one pending, 429 on overflow, 14 fused
@@ -1481,23 +1496,30 @@ and the verified-window controls. Each new push needs authorization.
    [Scheduled HIP](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-private-scheduled-hip-delivery)
    passed two live roots, cancellation, retry, pressure, private HTTP and
    shutdown on all five. Projected turns consume up to 16 prompt positions
-   with one slot (Q4 65+2), eight otherwise, then one feedback token.
+   with one slot (Q4 113+2), eight otherwise, then one feedback token.
    Multi-row experts retain gate/up through down projection on device.
    For ` 1 `, [independent controls](../plans/serving-and-speculation/TODO.md#serving-and-speculation)
    attribute the Q4 digit difference to GGML versus Reference arithmetic.
+   Both Qwen4 IQ files matched Haswell on 5+2 CPU GGML; HIP matched
+   CPU Reference separately. Original BF16 HIP restart at 19 matched
+   uninterrupted Reference CPU including cancellation and feedback to 21.
    [Q4 pressure](../plans/serving-and-speculation/TODO.md#serving-and-speculation)
-   at 16K capacity: two active plus one pending, 429, live disconnect,
-   17+2 and 5+2. CPU Q4 served 513+2 with pressure and 1,046+2 alone.
+   at 32K capacity (8 GiB device): two active plus one pending, 429,
+   pending replacement before another commit, live disconnect, 33+2
+   and 5+2. CPU Q4 served 641+2 and 5+2 through both disconnects and
+   1,046+2 alone.
    Preserve 4 GiB host, physical publication fence,
    quarantine and bitwise checks. No CPU fallback.
 3. Q8 layer 3 matched CPU masks and pooled state through 2,060 rows,
    including a cutoff tie and rollback. Inputs were embedding rows, not
-   trunk activations. Mapped attention separately matched compact and
-   preserved lane CPU oracles at 16,384 with interior gaps. [Q4 full-trunk
+   trunk activations. Mapped attention matched compact and preserved
+   lane CPU oracles at 32,768 with interior gaps. Synthetic pooled keys
+   exercised the 4,097- and 8,192-group rankings. [Q4 full-trunk
    continuation](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-sparse-hip-continuation)
-   imported 2,051 engineering tokens from CPU Reference into fresh HIP
-   banks, rolled back an alternate fourth group member and matched all
-   state and logits at 2,052 and 2,053. Not public 2K HIP prefill.
+   matched independent CPU Reference and HIP state at 2,051 engineering
+   positions. HIP used only its own checkpoints across 22 processes.
+   Rolled back an alternate fourth group member and matched all state
+   and logits at 2,052 and 2,053. Not public 2K HIP prefill.
    Longer whole sessions and sustained concurrency remain open. No benchmarking yet.
 
 **Other live work.**
@@ -1510,8 +1532,9 @@ Use the existing [CPU worker](../../crates/zerogravity/src/builtins/text/origina
 for indexed BF16. At 27B keep the [two numerical profiles](../plans/model-execution/TODO.md#execution-foundations)
 separate. Dynamic Torch CPU attention supports 1–32,768 positions subject
 to admission; the recorder remains bounded to 64. HF inputs `11, 353`
-are not natural feedback `11, 220, 16, 24, 24`. Wider independent comparisons, contexts
-and eligibility remain open. No full-shard copies on X2.
+are not natural feedback beginning `11, 220, 16, 24, 24`. Two full CPU
+prompt windows, terminal row and one feedback passed against HF AVX2.
+Longer contexts and eligibility remain open. No full-shard copies on X2.
 Reuse packed HIP tiles, ordered rows through 32,768 and the 16,640-state
 comparison. Use `ZEROGRAVITY_TEST_GGUF_REFERENCE=emit` for the CPU pass,
 then supply the resulting reference digest for the same file and capacity

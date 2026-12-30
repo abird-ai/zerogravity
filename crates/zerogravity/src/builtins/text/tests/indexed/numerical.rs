@@ -7,6 +7,7 @@ use zerogravity_core::{
     accelerator::program::{ConvDomain, KvDomain, RecurrentDomain, StateSlot},
     numerics::greedy_finite,
 };
+use zerogravity_model_qwen35::source::binding::WindowCpuSession;
 
 #[derive(Deserialize)]
 struct Manifest {
@@ -157,8 +158,8 @@ fn compare(host: &ServingHost, prompt: bool) -> Check {
     assert!(operators.cpu_session(65, &cancel).is_err());
     let mut session = operators.dynamic_cpu_session(calls, &cancel)?;
     assert_eq!(session.domain_count(), 112);
-    // In prompt mode the HF trajectory supplies the entire prompt except
-    // the last input. Compare the terminal readout/state, then real feedback.
+    // Replay the HF trajectory as ordinary prompt windows. Check every
+    // committed boundary, then feed back the terminal prompt decision.
     let mut ids = Vec::new();
     if prompt {
         assert!(natural && calls >= 3);
@@ -210,7 +211,8 @@ fn compare(host: &ServingHost, prompt: bool) -> Check {
             Ok(next)
         };
         ids.push(input);
-        if prompt && call + 2 < calls {
+        let output = !prompt || call + 2 >= calls;
+        if !output && ids.len() < WindowCpuSession::PROMPT_ROWS {
             feedback = expected.selected;
             previous_logits = Some(&logits.sha256);
             continue;
@@ -231,7 +233,14 @@ fn compare(host: &ServingHost, prompt: bool) -> Check {
             assert!(cancel.swap(false, Ordering::AcqRel));
             assert_eq!(session.binding(), before);
         }
-        let next = session.prompt(&ids, true, &cancel, readout)?;
+        let next = session.prompt(&ids, output, &cancel, |values| {
+            if output {
+                readout(values)
+            } else {
+                assert!(values.is_none());
+                Ok(expected.selected)
+            }
+        })?;
         eprintln!("{} input row(s) committed as one root", ids.len());
         ids.clear();
         feedback = next;
@@ -260,8 +269,9 @@ fn compare(host: &ServingHost, prompt: bool) -> Check {
         }
         let count = seen.len();
         assert_eq!(count, 128);
+        let checked = if output { "logits and " } else { "" };
         eprintln!(
-            "{mode} {call}: id={input} selected={next} logits and {count} state components exact in {:?}",
+            "{mode} {call}: id={input} next={next} {checked}{count} state components exact in {:?}",
             start.elapsed()
         );
     }
