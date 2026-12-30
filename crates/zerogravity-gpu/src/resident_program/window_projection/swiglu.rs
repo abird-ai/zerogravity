@@ -1,4 +1,4 @@
-//! One row, one full authenticated tile per matrix and one physical flight.
+//! Independent token rows, one full authenticated tile per matrix and one physical flight.
 use super::tile::{Plan, Upload, requests};
 use super::*;
 use crate::{
@@ -49,6 +49,7 @@ struct Projections<'a> {
     up: Option<Upload<'a>>,
     down: Upload<'a>,
     width: usize,
+    elements: usize,
 }
 
 impl HipWindowProjector {
@@ -64,7 +65,11 @@ impl HipWindowProjector {
         self.service.ensure_usable()?;
         let client = self.service.client();
         let width = down.columns;
-        if input.len() != gate.columns
+        if gate.columns == 0
+            || width == 0
+            || down.rows == 0
+            || input.is_empty()
+            || !input.len().is_multiple_of(gate.columns)
             || input.iter().any(|x| !x.is_finite())
             || up.is_some_and(|u| u.columns != gate.columns || u.rows != width)
             || width.checked_mul(if up.is_some() { 1 } else { 2 }) != Some(gate.rows)
@@ -72,20 +77,25 @@ impl HipWindowProjector {
         {
             return Err(Error::Malformed("HIP SwiGLU operands or capture".into()));
         }
+        let n = input.len() / gate.columns;
         let limits = client.properties();
+        let max_grid = limits.hardware.max_cube_count.0 as usize;
         let mut producers = [Some(gate), up].into_iter().flatten();
-        if producers
-            .clone()
-            .chain([down])
-            .any(|m| m.tile != m.rows || m.rows > 8 << 20)
-            || producers.any(|m| {
-                matches!(m.tensor.kind, StoredTensorEncoding::Scalar(_)) && m.rows > MAX_WORD_OPS
+        if n > 16
+            || width > max_grid / n
+            || producers.clone().chain([down]).any(|m| {
+                m.tile != m.rows || m.rows > (8 << 20) / n || (m.rows * n).div_ceil(32) > max_grid
             })
-            || width > limits.hardware.max_cube_count.0 as usize
+            || producers.any(|m| {
+                matches!(m.tensor.kind, StoredTensorEncoding::Scalar(_))
+                    && m.rows > MAX_WORD_OPS / n
+            })
         {
             return Ok(None);
         }
-        let plan = |m: Matrix<'_>| Plan::new(client, m.tensor.kind, m.columns, m.rows, 1);
+        let elements = width * n;
+        let output_len = down.rows * n;
+        let plan = |m: Matrix<'_>| Plan::new(client, m.tensor.kind, m.columns, m.rows, n);
         let g = plan(gate)?;
         let u = up.map(plan).transpose()?;
         let d = plan(down)?;
@@ -99,15 +109,16 @@ impl HipWindowProjector {
         let table_bytes = tables.map_or(0, <[u8]>::len);
         let inputs = checked_sum([size_of_val(input), table_bytes])?;
         // One activation, one zero-initialized sticky word, no host gate/up.
-        let scratch = checked_sum(
-            plans
-                .clone()
-                .map(|p| p.scratch)
-                .chain([inputs, 4 * width, 4]),
-        )?;
+        let scratch =
+            checked_sum(
+                plans
+                    .clone()
+                    .map(|p| p.scratch)
+                    .chain([inputs, 4 * elements, 4]),
+            )?;
         let fresh = checked_sum([weights, scratch])?;
         if fresh > self.service.remaining_capacity()?
-            || (12 * width + 4 + table_bytes) as u64 > limits.memory.max_page_size
+            || (12 * elements + 4 + table_bytes) as u64 > limits.memory.max_page_size
         {
             return Ok(None);
         }
@@ -116,7 +127,7 @@ impl HipWindowProjector {
                 plans
                     .clone()
                     .map(|p| p.transfer)
-                    .chain([inputs, 4 * down.rows, 8]),
+                    .chain([inputs, 4 * output_len, 8]),
             )?;
         let source = &self.source;
         // Hold the uncached window bound through transfer admission only.
@@ -136,6 +147,7 @@ impl HipWindowProjector {
                         up,
                         down,
                         width,
+                        elements,
                     };
                     block_on(self.with_slot(
                         &requests(weights, scratch),
@@ -150,7 +162,7 @@ impl HipWindowProjector {
                 None => run(None),
             }
         })?;
-        let mut output = vec![0.; down.rows];
+        let mut output = vec![0.; output_len];
         Readout {
             values,
             _host: host,
@@ -171,7 +183,6 @@ impl HipWindowProjector {
         use BufferRole::Scratch;
         use DeviceAccess::{Read, Write};
         let client = self.service.client();
-        let width = dots.width;
         let mut init = self.initialize(0, host)?;
         let input = init.upload_bytes(f32::as_bytes(input), Scratch)?;
         let mut accesses = vec![(input.clone(), Read)];
@@ -181,7 +192,7 @@ impl HipWindowProjector {
             .as_ref()
             .map(|u| u.bind(&mut init, &mut accesses, &input))
             .transpose()?;
-        let activated = init.allocate_empty(4 * width, Scratch)?;
+        let activated = init.allocate_empty(4 * dots.elements, Scratch)?;
         let down = dots.down.bind(&mut init, &mut accesses, &activated)?;
         let status = init.upload_zeroed(4, Scratch)?;
         accesses.extend([(activated.clone(), Write), (status.clone(), Write)]);
@@ -200,21 +211,24 @@ impl HipWindowProjector {
             down.output.readback(0, down.output.bytes())?,
             status.readback(0, 4)?,
         ];
-        let g = gate.output.view(0, 4 * width)?;
-        let u = match &up {
-            Some(up) => up.output.handle(),
-            None => gate.output.view(4 * width, 4 * width)?,
-        };
+        let g = gate.output.handle();
+        let u = up.as_ref().map(|u| u.output.handle());
         let out = activated.handle();
-        let op = match &tables {
-            None => Operation::Silu {
+        let op = match (u.as_ref(), tables.as_ref()) {
+            (None, tables) => Operation::MergedSilu {
+                width: dots.width,
                 input: &g,
-                multiplier: Some(&u),
+                tables,
                 output: &out,
             },
-            Some(tables) => Operation::ScalarSilu {
+            (Some(u), None) => Operation::Silu {
                 input: &g,
-                multiplier: Some(&u),
+                multiplier: Some(u),
+                output: &out,
+            },
+            (Some(u), Some(tables)) => Operation::ScalarSilu {
+                input: &g,
+                multiplier: Some(u),
                 tables,
                 output: &out,
             },
@@ -224,10 +238,10 @@ impl HipWindowProjector {
         let down_dot = down.prepare(client)?;
         let flags = status.handle();
         // SAFETY: all bindings checked before arm. Each original lease occurs
-        // once; merged outputs use disjoint views. The same queue orders every
+        // once; merged halves share a read-only binding. The queue orders every
         // producer, its finite/status certificate and the consuming kernel.
         let flight = unsafe {
-            op.enqueue_with(client, width, &flags, || {
+            op.enqueue_with(client, dots.elements, &flags, || {
                 active(cancelled)?;
                 let flight = self.arm(0, &accesses, host)?;
                 gate_dot()?;

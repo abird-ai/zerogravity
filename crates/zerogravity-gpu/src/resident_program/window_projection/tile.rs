@@ -305,12 +305,12 @@ impl Bound {
     /// Preserve both packed certificates and the finite result check when
     /// the projection no longer crosses the host boundary.
     pub(super) fn certify(&self, client: &Client, status: &Handle) {
-        let n = self.plan.rows;
-        // SAFETY: single-row flight, exact prepared buffers and initialized
-        // sticky word. The selector bounds the certificate extent and grid.
+        let words = self.plan.rows * self.plan.n;
+        // SAFETY: exact token-major buffers and initialized sticky word.
+        // The selector bounds the full certificate extent and grid.
         unsafe {
             if let Some(p) = &self.packed {
-                let blocks = p.layout.blocks;
+                let blocks = p.layout.blocks * self.plan.n;
                 // Exact coverage even for a sub-wave plane: the unchecked
                 // merge need not short-circuit its status load on excess lanes.
                 let lanes = 1u32 << blocks.trailing_zeros().min(5);
@@ -324,24 +324,24 @@ impl Bound {
                 );
                 crate::resident_bindings::merge_packed_rows::launch_unchecked(
                     client,
-                    grid(n),
+                    grid(words),
                     threads(),
-                    arg(&p.rows.handle(), n),
-                    arg(&self.output.handle(), n),
+                    arg(&p.rows.handle(), words),
+                    arg(&self.output.handle(), words),
                     arg(status, 1),
-                    n,
+                    words,
                 );
             } else {
                 crate::program_kernels::certify_finite_strided::launch_unchecked(
                     client,
-                    grid(n),
+                    grid(words),
                     threads(),
-                    arg(&self.output.handle(), n),
+                    arg(&self.output.handle(), words),
                     arg(status, 1),
                     0,
-                    n as u32,
+                    words as u32,
                     1,
-                    n,
+                    words,
                 );
             }
         }

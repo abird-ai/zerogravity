@@ -125,9 +125,11 @@ CPU decode requests can share feed-forward and output projections, even
 at different positions.
 Each keeps its own attention and recurrent state. A lone request does not
 wait for a partner. If the two drafts cannot fit together, the worker
-tries them separately. The mixed Torch 27B CPU and Qwen4 routes still
-interleave requests. Qwen4 ROCm groups up to eight prompt positions
-from the same request per turn. Add
+tries them separately. The mixed Torch 27B CPU and Qwen4 routes
+interleave requests. The 27B CPU worker reads each matrix window for
+up to eight prompt positions per turn. Qwen4 ROCm groups up to 16
+with a single active slot, or eight when multiple slots share the
+worker. Each turn uses one request's own history. Add
 `--max-pending-requests 1` to allow one more request to wait; a full queue
 returns HTTP 429 `queue_full`. On Qwen4 Q4, `--max-context 16384` with
 `--device-mib 4096` supported two active short requests and a queued peer.

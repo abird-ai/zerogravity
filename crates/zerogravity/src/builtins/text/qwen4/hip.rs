@@ -11,10 +11,6 @@ use zerogravity_artifacts::source_weights::WindowProjector;
 use zerogravity_core::resource_arbiter::{PhysicalDeviceKey, ResourceOwner};
 use zerogravity_model_qwen35::qwen4::GreedyStep;
 
-// Reuse each authenticated projection window across a bounded prompt tile.
-// Decode, peer roots and publication boundaries stay independent.
-pub(super) const PREFILL: usize = 8;
-
 pub(crate) enum HipPlacement {
     Deferred(HipWindowAdmission),
     #[cfg(test)]
@@ -36,7 +32,10 @@ struct Execution {
     _lease: GlobalResourceLease,
 }
 
-pub(super) struct Owner(Mutex<Option<Arc<Execution>>>);
+pub(super) struct Owner {
+    pub(super) prefill: usize,
+    execution: Mutex<Option<Arc<Execution>>>,
+}
 
 // One worker, one flight at a time. Leave room inside the provider for
 // packed tiles, activations and attention scratch beside all live banks.
@@ -93,6 +92,9 @@ impl Owner {
         let projector =
             HipWindowProjector::attach(&physical, native.model().source(), owner, model_bytes)
                 .map_err(|e| execution_error(e, cancelled))?;
+        // Fill a projection tile for one slot. Keep the existing shorter
+        // turn when another request may need the worker.
+        let prefill = if config.active_per_worker == 1 { 16 } else { 8 };
         // Keep all rows live together on the original host and projector.
         // Drop them before shutdown on any error; real opens still readmit.
         let probe = (|| {
@@ -104,7 +106,7 @@ impl Owner {
                 rows.push(native.projected_greedy_session(
                     &projector,
                     config.max_context,
-                    PREFILL,
+                    prefill,
                     cancelled,
                 )?);
                 if i == 0 {
@@ -120,16 +122,19 @@ impl Owner {
             projector.shutdown()?;
             return Err(execution_error(e, cancelled));
         }
-        Ok(Self(Mutex::new(Some(Arc::new(Execution {
-            projector,
-            native: native.clone(),
-            _lease: lease,
-        })))))
+        Ok(Self {
+            prefill,
+            execution: Mutex::new(Some(Arc::new(Execution {
+                projector,
+                native: native.clone(),
+                _lease: lease,
+            }))),
+        })
     }
 
     fn with_execution<T>(&self, f: impl FnOnce(&Arc<Execution>) -> Result<T>) -> Result<T> {
         let slot = self
-            .0
+            .execution
             .lock()
             .map_err(|_| Error::State("HIP owner poisoned".into()))?;
         let execution = slot
@@ -146,19 +151,19 @@ impl Owner {
         let execution = self.with_execution(|execution| Ok(execution.clone()))?;
         Yoke::<Bound<'static>, _>::try_attach_to_cart(execution, |cart| {
             cart.native
-                .projected_greedy_session(&cart.projector, context, PREFILL, cancelled)
+                .projected_greedy_session(&cart.projector, context, self.prefill, cancelled)
                 .map(Bound)
         })
         .map(Session)
     }
 
     pub(super) fn pending(&self) -> bool {
-        !self.0.lock().is_ok_and(|slot| slot.is_none())
+        !self.execution.lock().is_ok_and(|slot| slot.is_none())
     }
 
     pub(super) fn retire(&self) -> Result<()> {
         let mut slot = self
-            .0
+            .execution
             .lock()
             .map_err(|_| Error::State("HIP owner poisoned".into()))?;
         let Some(owner) = slot.take() else {

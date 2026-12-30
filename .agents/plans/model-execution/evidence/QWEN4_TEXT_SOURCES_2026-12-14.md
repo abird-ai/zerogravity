@@ -468,6 +468,14 @@ after a device refusal.
   insufficient preliminary credit leaves separate HIP tiles eligible;
   no fallback after admission. Windows and output publication remain
   host-managed. No claim of full residency or throughput improvement.
+- Extended the flight to contiguous rows, including non-power-of-two
+  expert counts. Check all block and output certificates, not just row
+  zero. Four independent embeddings on Q4 (split) and BF16 (merged
+  routed gate/up) matched separate HIP projections and activation on
+  shared and routed experts. A Q4 interval violation in the **last** row
+  refused the flight. Both rechecked all 13 mapped masks through 16,384.
+  [Three-token profile comparison](../../serving-and-speculation/TODO.md#serving-and-speculation):
+  the GGML and Reference winners differed; each matched its own control.
 - Q4 and original BF16, first shared and a nonzero routed expert: full
   flights accepted for separate and merged inputs, output bitwise equal
   to separate HIP operations. A finite out-of-range Q4 gate refused
@@ -495,6 +503,28 @@ after a device refusal.
   and preserved lane orders matched CPU bitwise including gaps on both
   sides of 8K. Q8 layer 3 rechecked through 2,060 with tie and discarded
   suffix. These use synthetic KV or embedding rows, not a full 16K trunk.
+
+### X2 Q4 sparse HIP continuation
+
+30 Dec · [Full trunk](../../../../crates/zerogravity-gpu/src/resident_inference/portable_qualification/window_projection.rs),
+UD-Q4_K_XL, isolated release, 4 GiB host, 512 MiB provider / 2 GiB device.
+
+- CPU Reference computed 2,051 native IDs from the engineering prompt,
+  saving after 256, seven more chunks of 224, then 227 positions.
+  [Private continuation](../../../../crates/zerogravity-model-qwen35/src/qwen4/forward/checkpoint.rs)
+  separates vector and GGML arithmetic and binds source, IDs and calls.
+  Restored twice into fresh sessions. One retained CPU state; the other
+  moved to admitted HIP banks with the same authority. No live-root overlay.
+- All domains agreed after import, including the unfinished group of
+  three. Cancelled publication after evaluating a different fourth token;
+  the root and every committed word were unchanged. Retried with the real
+  token. All 248,320 logits and every committed state word matched CPU
+  at 2,052 (first sparse selection, next ID 369) and 2,053 (feedback,
+  next ID 524). Host and provider charges retired; VRAM returned to
+  274,448,384 B after driver retirement, KFD empty.
+- This is a projected continuation, not 2K public HIP prefill, upstream
+  GGML equality or 16K whole-model evidence. The [independent Q8 CPU
+  comparison](#x2-q8-independent-sparse-sessions) uses GGML reductions.
 
 ### X2 Q8 text composition
 

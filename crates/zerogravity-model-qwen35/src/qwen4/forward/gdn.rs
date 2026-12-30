@@ -67,7 +67,47 @@ pub(super) struct GdnAttempt<'a, 'm> {
     cursor: usize,
 }
 
+fn geometry(c: &TextConfig, grouped: bool) -> GdnBankGeometry {
+    GdnBankGeometry {
+        width: c.linear_key_head_dim as usize,
+        key_heads: c.linear_num_key_heads as usize,
+        heads: c.linear_num_value_heads as usize,
+        grouped,
+    }
+}
+
 impl<'m> Gdn<'m> {
+    #[cfg(feature = "diagnostic-cpu-checkpoint")]
+    pub(super) fn project_import(
+        &mut self,
+        import: &super::checkpoint::Import<'m, '_>,
+    ) -> Result<()> {
+        let (history, matrix) = super::state::gdn_layout(import.config);
+        if self.bank.is_some() || self.active.len() != extent(history + matrix)? {
+            return Err(Error::State("Qwen4 expected CPU GDN prefix".into()));
+        }
+        let (conv, matrix) = self.active.split_at(extent(history)?);
+        let channels = import.config.linear_widths().0 as usize;
+        self.bank = Some(DeviceState {
+            convolution: import.projector.import_conv_bank(
+                import.base,
+                channels,
+                conv,
+                import.cancel,
+            )?,
+            matrix: import.projector.import_gdn_bank(
+                import.base,
+                geometry(import.config, false),
+                matrix,
+                import.cancel,
+            )?,
+        });
+        self.active = Vec::new();
+        self.draft = Vec::new();
+        self.committed = 0;
+        Ok(())
+    }
+
     pub(super) fn bind(
         rows: &Rows<'_, '_>,
         c: &TextConfig,
@@ -101,12 +141,7 @@ impl<'m> Gdn<'m> {
             return Err(Error::Malformed("Qwen4 SSM requires negative decay".into()));
         }
         let bank = if let Some(projector) = projector {
-            let geometry = GdnBankGeometry {
-                width: d as usize,
-                key_heads: c.linear_num_key_heads as usize,
-                heads: heads as usize,
-                grouped: original,
-            };
+            let geometry = geometry(c, original);
             Some(DeviceState {
                 convolution: projector.conv_bank(base, channels as usize, rows.cancelled)?,
                 matrix: projector.gdn_bank(base, geometry, rows.cancelled)?,

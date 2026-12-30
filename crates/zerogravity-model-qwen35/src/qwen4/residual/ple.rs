@@ -2,8 +2,8 @@
 //! contains normalized gated values, not the raw embeddings or GDN inputs.
 use super::super::state::{next_plane, slots, zeros};
 use super::{
-    Binding, Error, Projection, Result, RootBinding, Rows, StateReservation, TextConfig,
-    WindowWorkspace, finite, normalize,
+    AtomicBool, Binding, Error, Projection, Result, RootBinding, Rows, StateReservation,
+    TextConfig, TextSource, WindowWorkspace, check_cancelled, finite, normalize,
 };
 use zerogravity_core::{
     accelerator::{ConvBank, ConvBankStep, WindowTransform},
@@ -44,6 +44,35 @@ fn projected_base(base: Option<RootBinding>) -> Result<RootBinding> {
     base.ok_or_else(|| Error::State("Qwen4 projected PLE requires a session root".into()))
 }
 
+impl<'m> History<'m> {
+    fn device(
+        model: &TextSource,
+        base: RootBinding,
+        cancelled: &AtomicBool,
+        open: impl Fn(usize) -> Result<Box<dyn ConvBank + 'm>>,
+    ) -> Result<Self> {
+        let count = model.config().ngram_size as usize;
+        let metadata = model
+            .source()
+            .reserve_workspace(count * size_of::<Lane>())?;
+        let mut lanes = slots(count)?;
+        for index in 0..count {
+            check_cancelled(cancelled)?;
+            lanes.push(Lane {
+                bank: open(index)?,
+                committed: 0,
+                cursor: 0,
+            });
+        }
+        check_cancelled(cancelled)?;
+        Ok(Self::Device {
+            draft_base: base,
+            lanes,
+            _metadata: metadata,
+        })
+    }
+}
+
 impl<'m> Ple<'m> {
     pub(super) fn bind(
         binding: &Binding<'m>,
@@ -58,22 +87,9 @@ impl<'m> Ple<'m> {
         let key_norm = rows.parameter(&role("norm_key"))?;
         let history = if let Some(projector) = binding.projector() {
             let base = projected_base(base)?;
-            let count = model.config().ngram_size as usize;
-            let metadata = rows.source.reserve_workspace(count * size_of::<Lane>())?;
-            let mut lanes = slots(count)?;
-            for _ in 0..count {
-                super::check_cancelled(rows.cancelled)?;
-                lanes.push(Lane {
-                    bank: projector.conv_bank(base, key_norm.len(), rows.cancelled)?,
-                    committed: 0,
-                    cursor: 0,
-                });
-            }
-            History::Device {
-                draft_base: base,
-                lanes,
-                _metadata: metadata,
-            }
+            History::device(model, base, rows.cancelled, |_| {
+                projector.conv_bank(base, key_norm.len(), rows.cancelled)
+            })?
         } else {
             History::Host {
                 committed: zeros(state.ple_words)?,
@@ -148,7 +164,7 @@ impl<'m> Ple<'m> {
             .zip(value.chunks_exact(width))
             .enumerate()
         {
-            super::check_cancelled(rows.cancelled)?;
+            check_cancelled(rows.cancelled)?;
             query.copy_from_slice(residual);
             normalize(rows, c, gated, &self.key_norm)?;
             normalize(rows, c, &mut query, &self.query_norm)?;
@@ -254,7 +270,28 @@ impl<'m> Ple<'m> {
 }
 
 #[cfg(feature = "diagnostic-cpu-checkpoint")]
-impl Ple<'_> {
+impl<'m> Ple<'m> {
+    pub(super) fn project_import(
+        &mut self,
+        model: &TextSource,
+        projector: &'m dyn zerogravity_artifacts::source_weights::WindowStateImport,
+        base: RootBinding,
+        cancelled: &AtomicBool,
+    ) -> Result<()> {
+        let committed = self.committed_host()?;
+        let channels = self.key_norm.len();
+        let stride = 3 * channels;
+        if stride.checked_mul(model.config().ngram_size as usize) != Some(committed.len()) {
+            return Err(Error::State("Qwen4 PLE prefix extent".into()));
+        }
+        self.history = History::device(model, base, cancelled, |index| {
+            let start = index * stride;
+            let seed = &committed[start..start + stride];
+            projector.import_conv_bank(base, channels, seed, cancelled)
+        })?;
+        Ok(())
+    }
+
     // Lane order is fixed, even when the next token resumes mid-cycle.
     pub(super) fn committed_host(&self) -> Result<&[f32]> {
         let History::Host { committed, .. } = &self.history else {

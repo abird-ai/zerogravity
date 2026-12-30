@@ -66,6 +66,24 @@ all unfinished requirements and actual qualification limits.
   admits one position at a time. Check the retained prior bank plus the
   next candidate and terminal packets before launching the first step;
   a late refusal must not masquerade as a prelaunch retry.
+- [x] **Windowed 27B mixed Torch CPU prompts, X2.** [Causal prompt
+  rows](../model-execution/TODO.md#execution-foundations), one worker,
+  4 GiB host, 2,048 context, 128 output, no prefix cache. Previously
+  the 9+2 request hit the client deadline after four prompt positions;
+  cancellation and join succeeded. At the same deadline and budget, 9+2
+  and 17+2 returned ` Paris.` in three and four commits respectively
+  (10 and 18 model tokens). Repeated filler, not long-document evidence.
+  - Two active, one pending. Overflow returned 429, disconnected after
+    streamed ` Paris`. Both surviving peers (8+2 and queued 5+2) gave
+    ` Paris.`. One cancellation, five commits, 20 model tokens, zero
+    failures or parked rows. All three runs retained only 17,818 B lazy
+    FIFO backing above cold host usage. Workers joined, KFD empty and
+    VRAM 274,448,384 B. No cross-request fusion on this CPU profile.
+  - Assembled with packed rounding, Qwen4 multi-row experts and sparse
+    continuation. A1 strict model, GPU, SDK and CPU+HIP/HIP-only CLI lint
+    passed. All 13 isolated workspace phases passed with bounded resumes:
+    Rust 3,390 passed, 0 failed, 197 ignored. Existing optional GPU and
+    `ash` warnings remain.
 - [x] **Paired indexed CPU decode, X2.** [One worker](../../../crates/zerogravity/src/builtins/text/original_cpu.rs)
   can group two ready resident BF16 rows with unequal histories. The
   windowed path also needs transfer credit during computation, so it
@@ -169,7 +187,14 @@ all unfinished requirements and actual qualification limits.
     not instruction quality or a numerical comparison. At 16,389+8 on
     Q8_0 the 153 s client deadline interrupted 0.8B at 15,776 and 2B at
     10,368 model tokens. Both servers joined and physical use returned
-    to baseline. Neither produced an answer. Keep 16K Q8 open.
+    to baseline. Neither produced an answer on that revision.
+  - With [single-round packed FMA](../model-execution/TODO.md#execution-foundations)
+    and compact masked QK writes, Q8_0 served the same engineering prompt
+    at 16,640 capacity: 0.8B 16,389+128 (640 commits, 16,516 model
+    tokens), 2B 16,389+8 (520 commits, 16,396 model tokens). Both reached
+    `length` within the unchanged deadline. Idle host +17,818 B lazy FIFO
+    only, workers joined, 274,448,384 B VRAM and empty KFD. Not a timing
+    comparison or full-state check at that length.
   - `run --raw --context 2048 -n 513` on 0.8B Q8_0 and 2B Q4_K_M:
     direct CPU and ROCm each continued a 37-token counting prompt for
     all 513 tokens.
@@ -188,12 +213,17 @@ all unfinished requirements and actual qualification limits.
     bank allocation with 1,891,328 B left (`resource_exhausted`). No
     output or retained physical charge.
   - Qwen4 Q4 `serve`, 4 GiB host and 4 GiB device, 16,384 **capacity**,
-    two active, one pending. Prompt turns now group up to eight rows
-    from one request. A five-token stream, 9+2 and 5+2 filled the queue;
+    two active, one pending. Prompt turns group up to eight rows with
+    multiple slots, 16 with one. A five-token stream, 9+2 and 5+2 filled the queue;
     429 on overflow. Disconnect after ` Paris` cancelled only the stream,
     both peers returned ` Paris.`. 21 tokens, six commits; only 17,796 B
     lazy FIFO backing at idle. Also served 37+8 (`16 17 18`, 44 model
-    tokens, 12 commits). CPU at 2,048 capacity passed the same pressure
+    tokens, 12 commits). With one slot and multi-row expert flights,
+    65+2 gave ` Paris.` in six commits over 66 model tokens, with the
+    same idle backing. Retested two slots after accounting for concurrent
+    upload copies: 17+2 and queued 5+2 both ` Paris.`, 429 overflow, one
+    live cancellation, 29 model tokens in seven commits. Same cleanup.
+    CPU at 2,048 capacity passed the same pressure
     and disconnect schedule (21 tokens, five commits, 17,818 B backing).
     Joined handlers and workers; empty KFD, 274,448,384 B VRAM. Not a
     16K history or fused multi-request kernel. Separately CPU served
@@ -209,8 +239,14 @@ all unfinished requirements and actual qualification limits.
     refilled the pending slot twice after overload and disconnect. Four
     completions (5+6, 5+2, 1+2, 3+2), 13 commits over 27 model tokens.
     One cancellation, no failed or parked work, same cleanup. For ` 1 `
-    CPU gave `2 ` and ROCm `1 `, each reproduced in isolation. This rules
-    out a queue-only difference, not an arithmetic error.
+    CPU gave `2 ` and ROCm `1 `, each reproduced in isolation.
+    [Same-file controls](../../../crates/zerogravity-gpu/src/resident_inference/portable_qualification/window_projection.rs)
+    on IDs `220,16,220`: CPU GGML matched llama.cpp 1.1.1 Haswell and
+    HIP matched CPU Reference, each on both 248,320-word readouts with
+    its own feedback. HIP and Reference committed state matched both
+    times. First-step logits for `1`/`2` were 12.247181/12.392775 on
+    GGML and 12.253689/12.223226 on Reference. The profile changes the
+    winner before feedback, not the queue or sampling.
 - [x] **27B BF16 mixed wave, X2 gfx1151.** Ordinary `serve --offline`,
   native arithmetic, 16 GiB host / 80 GiB device, one worker, four active,
   one pending, no prefix cache, 2,048 context, 128 output. New arrivals
@@ -232,6 +268,8 @@ all unfinished requirements and actual qualification limits.
     peers finished ` Paris.`. No residual request charges, 17,818 B lazy
     FIFO, clean shutdown, VRAM 274,448,384 B and empty KFD. Host sessions
     publish internally; no native GPU dispatch or root counters.
+    Separately cached Q4 CPU served 129+2 at 4 GiB (`\nParis` on
+    repeated filler, 2,048 capacity). Same idle backing and shutdown.
   - Local UD-IQ1_M and UD-IQ2_XXS on **both** backends at 9,728 MiB
     host and 24 GiB ROCm device. Same pressure schedule with a 65+2 CPU
     or 257+2 ROCm peer and 5+2 queued. Both ` Paris.`. Both peers then
@@ -252,7 +290,12 @@ all unfinished requirements and actual qualification limits.
     Q8 counted 1–80 as **231**, not 160, input tokens and returned 32.
     With the count corrected, 262 model tokens, 39 commits, only 17,818 B
     lazy backing retained, successful shutdown and physical release after
-    driver retirement. Not a performance comparison.
+    driver retirement. A second 231+32 run with two active and one
+    pending matched the isolated continuation and usage. Queued 5+2
+    returned ` Paris.`, overflow 429, one live SSE cancellation, no
+    failures or parked rows. 43 commits, 274 model tokens, same idle
+    backing and physical release. No paired publication in this schedule;
+    paired decode checked separately above. Not a performance comparison.
 - [x] **Public cached 27B UD-Q4_K_M and Q8_0, Linux CPU and ROCm on X2.** Ordinary
   `serve --offline` selected each [complete role-bound snapshot](../memory-and-streaming/TODO.md#memory-and-streaming)
   by digest. One worker and slot, no prefix cache, 512 positions, output

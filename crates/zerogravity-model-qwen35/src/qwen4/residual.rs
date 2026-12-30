@@ -218,7 +218,26 @@ impl<'m> ResidualStack<'m> {
 }
 
 #[cfg(feature = "diagnostic-cpu-checkpoint")]
-impl ResidualStack<'_> {
+impl<'m> ResidualStack<'m> {
+    pub(super) fn project_import(
+        &mut self,
+        projector: &'m dyn zerogravity_artifacts::source_weights::WindowStateImport,
+        base: RootBinding,
+        state: Arc<StateReservation>,
+        cancelled: &AtomicBool,
+    ) -> Result<()> {
+        let Binding::Borrowed(model) = self.binding else {
+            return Err(Error::State("Qwen4 expected borrowed CPU residuals".into()));
+        };
+        if self.position() != base.frontier() || self._state.capacity != state.capacity {
+            return Err(Error::State("Qwen4 residual import extent".into()));
+        }
+        self.ple.project_import(model, projector, base, cancelled)?;
+        self.binding = Binding::Projected(model, projector);
+        self._state = state;
+        Ok(())
+    }
+
     pub(super) fn prefix_previous(&self) -> [u32; 2] {
         self.history.previous()
     }

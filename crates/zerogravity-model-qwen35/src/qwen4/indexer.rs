@@ -91,7 +91,42 @@ struct Groups {
 }
 
 #[cfg(feature = "diagnostic-cpu-checkpoint")]
-impl LayerIndex<'_> {
+impl<'m> LayerIndex<'m> {
+    pub(super) fn project_import(
+        &mut self,
+        projector: &'m dyn zerogravity_artifacts::source_weights::WindowStateImport,
+        base: RootBinding,
+        state: Arc<StateReservation>,
+        cancelled: &AtomicBool,
+    ) -> Result<()> {
+        let index = &mut self.index;
+        if self.bank.is_some()
+            || index.position as u64 != base.frontier()
+            || index.state.capacity != state.capacity
+        {
+            return Err(Error::State("Qwen4 host indexer import extent".into()));
+        }
+        check_cancelled(cancelled)?;
+        let bank = projector.import_pool_bank(
+            base,
+            index.pool_geometry(),
+            index.committed_pool()?,
+            cancelled,
+        )?;
+        check_cancelled(cancelled)?;
+        if bank.frontier() != index.position {
+            return Err(Error::State("Qwen4 imported pool frontier".into()));
+        }
+        // The admitted CPU order buffer already covers any sparse selection.
+        index.groups.scores = Vec::new();
+        index.groups.keys = Vec::new();
+        index.groups.sum = Vec::new();
+        index.partial = Vec::new();
+        index.state = state;
+        self.bank = Some(bank);
+        Ok(())
+    }
+
     pub(super) fn write_prefix(
         &self,
         end: usize,
@@ -198,18 +233,7 @@ impl<'m> Binding<'m> {
     ) -> Result<LayerIndex<'m>> {
         let index = self.bind_indexer(layer, state, cancelled)?;
         let bank = if let Some(projector) = self.projector() {
-            let g = &index.groups.shape;
-            let shape = PoolGeometry {
-                capacity: index.state.capacity,
-                width: g.width,
-                heads: g.heads,
-                ratio: g.ratio,
-                rotate: g.rotate,
-                theta_scale: g.theta_scale,
-                eps: g.eps,
-                scale: (g.width as f32).sqrt().recip(),
-            };
-            Some(projector.pool_bank(base, shape, cancelled)?)
+            Some(projector.pool_bank(base, index.pool_geometry(), cancelled)?)
         } else {
             None
         };
@@ -314,6 +338,20 @@ impl LayerIndex<'_> {
 }
 
 impl Indexer {
+    fn pool_geometry(&self) -> PoolGeometry {
+        let g = &self.groups.shape;
+        PoolGeometry {
+            capacity: self.state.capacity,
+            width: g.width,
+            heads: g.heads,
+            ratio: g.ratio,
+            rotate: g.rotate,
+            theta_scale: g.theta_scale,
+            eps: g.eps,
+            scale: (g.width as f32).sqrt().recip(),
+        }
+    }
+
     /// Committed host state only. Draft keys past the frontier are private.
     #[cfg(feature = "diagnostic-cpu-checkpoint")]
     pub fn committed_pool(&self) -> Result<(&[f32], &[f32])> {

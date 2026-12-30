@@ -43,7 +43,54 @@ impl History<'_> {
     }
 }
 
+fn geometry(c: &TextConfig, capacity: usize) -> KvBankGeometry {
+    KvBankGeometry {
+        capacity,
+        heads: c.num_attention_heads as usize,
+        kv_heads: c.num_key_value_heads as usize,
+        width: c.head_dim as usize,
+    }
+}
+
 impl<'m> Attention<'m> {
+    #[cfg(feature = "diagnostic-cpu-checkpoint")]
+    pub(super) fn project_import(
+        &mut self,
+        import: &super::checkpoint::Import<'m, '_>,
+    ) -> Result<()> {
+        let History::Host(host) = &self.history else {
+            return Err(Error::State("Qwen4 expected CPU KV prefix".into()));
+        };
+        let end = extent(import.base.frontier().into())?;
+        let shape = geometry(import.config, import.capacity);
+        let width = shape.kv_heads * shape.width;
+        if self.history.frontier() < end
+            || host.keys.width() != Some(width)
+            || host.values.width() != Some(width)
+        {
+            return Err(Error::State("Qwen4 incomplete KV prefix".into()));
+        }
+        // Stage just this layer's published slabs. Padding belongs to the bank.
+        let words = extent(end as u128 * width as u128)?;
+        let _workspace = import
+            .projector
+            .source()
+            .reserve_transfer_workspace(extent(8 * words as u128)?)?;
+        let mut keys = slots(words)?;
+        let mut values = slots(words)?;
+        for p in 0..end {
+            keys.extend_from_slice(&host.keys[p]);
+            values.extend_from_slice(&host.values[p]);
+        }
+        self.history = History::Device(import.projector.import_kv_bank(
+            import.base,
+            shape,
+            (&keys, &values),
+            import.cancel,
+        )?);
+        Ok(())
+    }
+
     pub(super) fn bind(
         rows: &Rows<'_, '_>,
         c: &TextConfig,
@@ -76,12 +123,7 @@ impl<'m> Attention<'m> {
             .source
             .reserve_workspace(extent(views + positions + 4 * (scratch + 2 * d))?)?;
         let history = if let Some(projector) = projector {
-            let shape = KvBankGeometry {
-                capacity: state.capacity,
-                heads: c.num_attention_heads as usize,
-                kv_heads: c.num_key_value_heads as usize,
-                width: c.head_dim as usize,
-            };
+            let shape = geometry(c, state.capacity);
             History::Device(projector.kv_bank(base, shape, rows.cancelled)?)
         } else {
             History::Host(HostKv {

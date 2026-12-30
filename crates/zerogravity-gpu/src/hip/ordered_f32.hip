@@ -181,12 +181,15 @@ __device__ __forceinline__ void apply_silu(const float* input, const float* mult
     const double* tables, float* output, unsigned* status, const unsigned long long* info) {
     const unsigned i = blockIdx.x*128 + threadIdx.x;
     if (i >= info[0]) return;
-    const float x = input[i];
+    // Zero width keeps the ordinary flat bindings. Merged rows alternate gate and up.
+    const unsigned width = info[2];
+    const unsigned gate = width ? i + (i / width) * width : i;
+    const float x = input[gate];
     if (!Scalar && (!finite_word(x) || fabsf(x) > 256.0f)) atomicOr(status, ZG_INTERVAL);
     const float e = Scalar ? scalar_exp(-x, tables) : vector_exp(-x);
     // Do not multiply x by a rounded sigmoid here.
     float y = rounded_quotient(x, ordered_add(1.0f, e));
-    if (info[1]) y = ordered_mul(y, multiplier[i]);
+    if (info[1]) y = ordered_mul(y, multiplier[gate + width]);
     output[i] = y;
     if (!finite_word(y)) atomicOr(status, ZG_NONFINITE_VALUE);
 }

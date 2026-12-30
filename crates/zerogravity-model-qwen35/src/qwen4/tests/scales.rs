@@ -452,25 +452,35 @@ fn logical_expert_batches_survive_physical_tails() {
         let mut changed = ids.clone();
         changed[0] ^= 1;
         assert!(restore(&[&changed]).is_err());
-        let mut restored = restore(&[&ids]).unwrap().into_session();
-        assert_ne!(restored.binding().session(), prefix.session());
-        assert!(session.same_committed_state(&restored).unwrap());
-        let a = session.prepare(&[3], &cancel).unwrap();
-        let b = restored.prepare(&[3], &cancel).unwrap();
-        assert!(super::super::same_words(
-            a.logits().unwrap(),
-            b.logits().unwrap()
-        ));
-        a.commit().unwrap();
-        b.commit().unwrap();
-        assert!(session.same_committed_state(&restored).unwrap());
-        drop(restored);
+        let restore_vector = || CpuPrefix::restore_vector(&model, 64, &file, &[&ids], &cancel);
+        assert!(matches!(restore_vector(), Err(Error::Malformed(_))));
+        let check_continuation = |control: &mut TextSession<'_>, saved: CpuPrefix<'_>| {
+            let mut restored = saved.into_session();
+            assert_ne!(restored.binding().session(), control.binding().session());
+            assert!(control.same_committed_state(&restored).unwrap());
+            let a = control.prepare(&[3], &cancel).unwrap();
+            let b = restored.prepare(&[3], &cancel).unwrap();
+            assert!(super::super::same_words(
+                a.logits().unwrap(),
+                b.logits().unwrap()
+            ));
+            a.commit().unwrap();
+            b.commit().unwrap();
+            assert!(control.same_committed_state(&restored).unwrap());
+        };
+        check_continuation(&mut session, restore(&[&ids]).unwrap());
         let mut bytes = std::fs::read(&file).unwrap();
         *bytes.last_mut().unwrap() ^= 1;
         std::fs::write(&file, bytes).unwrap();
         let before = source.workspace_reserved_bytes().unwrap();
         assert!(restore(&[&ids]).is_err());
         assert_eq!(source.workspace_reserved_bytes().unwrap(), before);
+
+        let mut vector = CpuPrefix::start_vector(&model, 64, &cancel).unwrap();
+        vector.extend(&ids, false, &cancel, |_| Ok(())).unwrap();
+        vector.save(&file, &cancel).unwrap();
+        assert!(matches!(restore(&[&ids]), Err(Error::Malformed(_))));
+        check_continuation(&mut vector.into_session(), restore_vector().unwrap());
     }
     drop(session);
     assert_eq!(source.workspace_reserved_bytes().unwrap(), ready);

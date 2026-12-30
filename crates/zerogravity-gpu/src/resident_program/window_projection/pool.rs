@@ -34,9 +34,10 @@ pub(super) fn open<'a>(
     owner: &'a HipWindowProjector,
     base: RootBinding,
     shape: PoolGeometry,
+    seed: Option<(&[f32], &[f32])>,
     cancelled: &AtomicBool,
 ) -> Result<Box<dyn PoolBank + 'a>> {
-    owner.require_fresh(base, cancelled)?;
+    owner.require_fresh(base, seed.is_some(), cancelled)?;
     let width = shape.width;
     if shape.capacity == 0
         || shape.capacity - 1 > i32::MAX as usize
@@ -83,6 +84,13 @@ pub(super) fn open<'a>(
     {
         return Err(Error::Limit("HIP pool page or launch extent".into()));
     }
+    if base.frontier() > shape.capacity as u64 {
+        return Err(Error::Limit("HIP pool frontier exceeds capacity".into()));
+    }
+    let cursor = base.frontier() as usize;
+    let (keys, partial) = seed.unzip();
+    let keys = physical::checked_seed(keys, cursor / shape.ratio * width)?;
+    let partial = physical::checked_seed(partial, width)?;
     let requests = [
         AllocationRequest {
             kind: AllocationClass::KvCache,
@@ -95,12 +103,12 @@ pub(super) fn open<'a>(
     ];
     let total = checked_sum([plane, 3 * row])?;
     let metadata = owner.source.reserve_workspace(size_of::<Bank<'_>>())?;
-    let host = Arc::new(owner.source.reserve_transfer_workspace(total)?);
+    let host = owner.plane_staging(checked_sum([plane, row])?)?;
     let (keys, sums) = block_on(owner.with_slot(&requests, total, Some(cancelled), async {
         let mut init = owner.initialize(base.root(), &host)?;
-        let keys = init.allocate_zeroed_root(plane)?;
+        let keys = physical::initial_plane(&mut init, plane, keys)?;
         let sums = [
-            init.allocate_zeroed_root(row)?,
+            physical::initial_plane(&mut init, row, partial)?,
             init.allocate_empty(row, BufferRole::RecurrentState)?,
             init.allocate_empty(row, BufferRole::RecurrentState)?,
         ];
@@ -122,7 +130,7 @@ pub(super) fn open<'a>(
         sums,
         saved: 0,
         working: 0,
-        cursor: 0,
+        cursor,
         _metadata: metadata,
     }))
 }

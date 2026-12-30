@@ -38,6 +38,7 @@ impl<'a, Shape> Bank<'a, Shape> {
         shape: Shape,
         bytes: usize,
         grid: usize,
+        seed: Option<&[f32]>,
         cancelled: &AtomicBool,
     ) -> Result<Self> {
         let props = owner.service.client().properties();
@@ -46,11 +47,12 @@ impl<'a, Shape> Bank<'a, Shape> {
         {
             return Err(Error::Limit("HIP recurrent plane or grid extent".into()));
         }
+        let seed = physical::checked_seed(seed, bytes / 4)?;
         let total = bytes
             .checked_mul(3)
             .ok_or_else(|| Error::Limit("HIP recurrent bank extent".into()))?;
         let metadata = owner.source.reserve_workspace(size_of::<Self>())?;
-        let host = Arc::new(owner.source.reserve_transfer_workspace(total)?);
+        let host = owner.plane_staging(bytes)?;
         let slots = block_on(owner.with_slot(
             &[AllocationRequest {
                 kind: AllocationClass::RecurrentState,
@@ -61,7 +63,7 @@ impl<'a, Shape> Bank<'a, Shape> {
             async {
                 let mut init = owner.initialize(initial.root(), &host)?;
                 let slots = [
-                    init.allocate_zeroed_root(bytes)?,
+                    physical::initial_plane(&mut init, bytes, seed)?,
                     init.allocate_empty(bytes, BufferRole::RecurrentState)?,
                     init.allocate_empty(bytes, BufferRole::RecurrentState)?,
                 ];
@@ -172,9 +174,10 @@ impl<'a> Bank<'a, GdnBankGeometry> {
         owner: &'a HipWindowProjector,
         initial: RootBinding,
         shape: GdnBankGeometry,
+        seed: Option<&[f32]>,
         cancelled: &AtomicBool,
     ) -> Result<Box<dyn GdnBank + 'a>> {
-        owner.require_fresh(initial, cancelled)?;
+        owner.require_fresh(initial, seed.is_some(), cancelled)?;
         if shape.width != 128
             || !(1..=MAX_HEADS).contains(&shape.heads)
             || shape.key_heads == 0
@@ -195,7 +198,7 @@ impl<'a> Bank<'a, GdnBankGeometry> {
         let bytes = shape.width * shape.width * shape.heads * 4;
         let grid = shape.heads * shape.width / 4;
         Ok(Box::new(Self::allocate(
-            owner, initial, shape, bytes, grid, cancelled,
+            owner, initial, shape, bytes, grid, seed, cancelled,
         )?))
     }
 }
@@ -346,9 +349,10 @@ impl<'a> Bank<'a, usize> {
         owner: &'a HipWindowProjector,
         initial: RootBinding,
         channels: usize,
+        seed: Option<&[f32]>,
         cancelled: &AtomicBool,
     ) -> Result<Box<dyn ConvBank + 'a>> {
-        owner.require_fresh(initial, cancelled)?;
+        owner.require_fresh(initial, seed.is_some(), cancelled)?;
         // Four FP32 taps per channel are the largest ordered kernel binding.
         if !(1..=u32::MAX as usize / 16).contains(&channels)
             || (16 * channels) as u64 > owner.service.client().properties().memory.max_page_size
@@ -361,6 +365,7 @@ impl<'a> Bank<'a, usize> {
             channels,
             3 * channels * 4,
             channels.div_ceil(128),
+            seed,
             cancelled,
         )?))
     }

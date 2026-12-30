@@ -30,9 +30,10 @@ pub(super) fn open<'a>(
     owner: &'a HipWindowProjector,
     base: RootBinding,
     shape: KvBankGeometry,
+    seed: Option<(&[f32], &[f32])>,
     cancelled: &AtomicBool,
 ) -> Result<Box<dyn KvBank + 'a>> {
-    owner.require_fresh(base, cancelled)?;
+    owner.require_fresh(base, seed.is_some(), cancelled)?;
     if !(1..=MAX_WIDTH).contains(&shape.capacity)
         || shape.width != 256
         || shape.heads == 0
@@ -62,9 +63,16 @@ pub(super) fn open<'a>(
     {
         return Err(Error::Limit("HIP KV page or grid extent".into()));
     }
+    if base.frontier() > shape.capacity as u64 {
+        return Err(Error::Limit("HIP KV frontier exceeds capacity".into()));
+    }
+    let cursor = base.frontier() as usize;
+    let (keys, values) = seed.unzip();
+    let keys = physical::checked_seed(keys, cursor * row)?;
+    let values = physical::checked_seed(values, cursor * row)?;
     let total = checked_sum([plane, plane])?;
     let metadata = owner.source.reserve_workspace(size_of::<Bank<'_>>())?;
-    let host = Arc::new(owner.source.reserve_transfer_workspace(total)?);
+    let host = owner.plane_staging(total)?;
     let planes = block_on(owner.with_slot(
         &[AllocationRequest {
             kind: AllocationClass::KvCache,
@@ -75,8 +83,8 @@ pub(super) fn open<'a>(
         async {
             let mut init = owner.initialize(base.root(), &host)?;
             let planes = [
-                init.allocate_zeroed_root(plane)?,
-                init.allocate_zeroed_root(plane)?,
+                physical::initial_plane(&mut init, plane, keys)?,
+                physical::initial_plane(&mut init, plane, values)?,
             ];
             owner.settle(init, planes.iter()).await?;
             if !owner.service.pairwise_disjoint(&planes)?
@@ -92,7 +100,7 @@ pub(super) fn open<'a>(
         base,
         shape,
         planes,
-        cursor: 0,
+        cursor,
         _metadata: metadata,
     }))
 }

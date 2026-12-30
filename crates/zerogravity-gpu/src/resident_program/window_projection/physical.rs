@@ -6,25 +6,64 @@ use crate::resident_leases::{
     ResidentInitialization, ResidentLease, ResidentReadback, ResidentSubmission,
 };
 use zerogravity_artifacts::source_weights::WindowWorkspace;
+use zerogravity_core::numerics::all_finite_f32;
+
+/// Validate before arming any initialization, including the other plane of a pair.
+pub(super) fn checked_seed(seed: Option<&[f32]>, words: usize) -> Result<&[f32]> {
+    match seed {
+        None => Ok(&[]),
+        Some(data) if data.len() == words && all_finite_f32(data) => Ok(data),
+        Some(_) => Err(Error::Malformed("invalid HIP bank seed".into())),
+    }
+}
+
+/// One admitted payload per new plane, including any unused capacity.
+pub(super) fn initial_plane(
+    init: &mut ResidentInitialization<'_>,
+    bytes: usize,
+    prefix: &[f32],
+) -> Result<ResidentLease> {
+    if prefix.is_empty() {
+        return init.allocate_zeroed_root(bytes);
+    }
+    let lease = init.allocate_empty(bytes, BufferRole::RecurrentState)?;
+    let mut data = vec![0; bytes];
+    data[..size_of_val(prefix)].copy_from_slice(f32::as_bytes(prefix));
+    init.upload_owned_into(&lease, Bytes::from_bytes_vec(data))?;
+    Ok(lease)
+}
 
 impl HipWindowProjector {
     pub(super) fn require_fresh(
         &self,
         base: zerogravity_core::session_root::RootBinding,
+        imported: bool,
         cancelled: &AtomicBool,
     ) -> Result<()> {
         active(cancelled)?;
-        if base.source() != self.source.source_identity()
+        let fresh = if imported {
+            base.root() == 1 && base.session_epoch() == 1 && base.frontier() > 0
+        } else {
+            base.root() == 0 && base.session_epoch() == 0 && base.frontier() == 0
+        };
+        if !fresh
+            || base.source() != self.source.source_identity()
             || base.source() != self.service.source_identity()
-            || base.root() != 0
-            || base.session_epoch() != 0
-            || base.frontier() != 0
         {
             return Err(Error::State(
                 "HIP bank requires a fresh bound session".into(),
             ));
         }
         Ok(())
+    }
+
+    // Owned plane payloads and the runtime's concurrent upload copies.
+    // Uninitialized draft planes have no host allocation.
+    pub(super) fn plane_staging(&self, payload: usize) -> Result<Arc<WindowWorkspace>> {
+        let bytes = payload
+            .checked_mul(2)
+            .ok_or_else(|| Error::Limit("HIP bank transfer extent".into()))?;
+        Ok(Arc::new(self.source.reserve_transfer_workspace(bytes)?))
     }
 
     pub(super) fn staging(&self, transfer: usize) -> Result<Arc<WindowWorkspace>> {

@@ -21,7 +21,10 @@ use std::{
 };
 use zerogravity_artifacts::{
     artifact::TensorInfo,
-    source_weights::{VerifiedMatrix, VerifiedProjection, VerifiedTensorSource, WindowProjector},
+    source_weights::{
+        VerifiedMatrix, VerifiedProjection, VerifiedTensorSource, WindowProjector,
+        WindowStateImport,
+    },
 };
 use zerogravity_core::{
     Error, Result,
@@ -259,11 +262,11 @@ impl HipWindowProjector {
                 packed_weights: bytes,
                 activation: &inputs[..columns],
             };
-            // Use only admitted physical pack widths; no padding or cross-request rows.
+            // Whole independent rows, including an unpadded expert tail.
             let mut start = 0;
             while start < count {
                 active(cancelled)?;
-                let n = 1usize << (count - start).min(16).ilog2();
+                let n = (count - start).min(16);
                 let x = &inputs[start * columns..(start + n) * columns];
                 let readout = futures_lite::future::block_on(self.tile(matrix, x, n, cancelled))?;
                 for (dst, src) in output[start * rows..]
@@ -312,7 +315,7 @@ impl WindowProjector for HipWindowProjector {
         shape: zerogravity_core::accelerator::PoolGeometry,
         cancelled: &AtomicBool,
     ) -> Result<Box<dyn zerogravity_core::accelerator::PoolBank + '_>> {
-        pool::open(self, base, shape, cancelled)
+        pool::open(self, base, shape, None, cancelled)
     }
     fn kv_bank(
         &self,
@@ -320,7 +323,7 @@ impl WindowProjector for HipWindowProjector {
         shape: zerogravity_core::accelerator::KvBankGeometry,
         cancelled: &AtomicBool,
     ) -> Result<Box<dyn zerogravity_core::accelerator::KvBank + '_>> {
-        kv::open(self, base, shape, cancelled)
+        kv::open(self, base, shape, None, cancelled)
     }
     fn conv_bank(
         &self,
@@ -328,7 +331,7 @@ impl WindowProjector for HipWindowProjector {
         channels: usize,
         cancelled: &AtomicBool,
     ) -> Result<Box<dyn zerogravity_core::accelerator::ConvBank + '_>> {
-        recurrent::Bank::open_conv(self, base, channels, cancelled)
+        recurrent::Bank::open_conv(self, base, channels, None, cancelled)
     }
     fn gdn_bank(
         &self,
@@ -336,7 +339,7 @@ impl WindowProjector for HipWindowProjector {
         geometry: zerogravity_core::accelerator::GdnBankGeometry,
         cancelled: &AtomicBool,
     ) -> Result<Box<dyn zerogravity_core::accelerator::GdnBank + '_>> {
-        recurrent::Bank::open(self, base, geometry, cancelled)
+        recurrent::Bank::open(self, base, geometry, None, cancelled)
     }
     fn source(&self) -> &VerifiedTensorSource {
         &self.source
@@ -423,6 +426,45 @@ impl WindowProjector for HipWindowProjector {
         cancelled: &AtomicBool,
     ) -> Result<Vec<f32>> {
         self.project_matrix(Matrix::original(&self.source, weight)?, inputs, cancelled)
+    }
+}
+
+impl WindowStateImport for HipWindowProjector {
+    fn import_pool_bank(
+        &self,
+        base: zerogravity_core::session_root::RootBinding,
+        shape: zerogravity_core::accelerator::PoolGeometry,
+        seed: (&[f32], &[f32]),
+        cancelled: &AtomicBool,
+    ) -> Result<Box<dyn zerogravity_core::accelerator::PoolBank + '_>> {
+        pool::open(self, base, shape, Some(seed), cancelled)
+    }
+    fn import_kv_bank(
+        &self,
+        base: zerogravity_core::session_root::RootBinding,
+        shape: zerogravity_core::accelerator::KvBankGeometry,
+        seed: (&[f32], &[f32]),
+        cancelled: &AtomicBool,
+    ) -> Result<Box<dyn zerogravity_core::accelerator::KvBank + '_>> {
+        kv::open(self, base, shape, Some(seed), cancelled)
+    }
+    fn import_conv_bank(
+        &self,
+        base: zerogravity_core::session_root::RootBinding,
+        channels: usize,
+        seed: &[f32],
+        cancelled: &AtomicBool,
+    ) -> Result<Box<dyn zerogravity_core::accelerator::ConvBank + '_>> {
+        recurrent::Bank::open_conv(self, base, channels, Some(seed), cancelled)
+    }
+    fn import_gdn_bank(
+        &self,
+        base: zerogravity_core::session_root::RootBinding,
+        geometry: zerogravity_core::accelerator::GdnBankGeometry,
+        seed: &[f32],
+        cancelled: &AtomicBool,
+    ) -> Result<Box<dyn zerogravity_core::accelerator::GdnBank + '_>> {
+        recurrent::Bank::open(self, base, geometry, Some(seed), cancelled)
     }
 }
 

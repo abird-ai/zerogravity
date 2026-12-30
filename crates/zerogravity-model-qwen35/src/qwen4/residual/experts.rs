@@ -416,7 +416,7 @@ fn try_swiglu(
     let Input::Contiguous {
         rows,
         values,
-        count: 1,
+        count,
     } = hidden
     else {
         return Ok(None);
@@ -426,7 +426,10 @@ fn try_swiglu(
     };
     let cancel = rows.cancelled;
     check_cancelled(cancel)?;
-    if split != down.columns() || down.rows() != values.len() {
+    if split != down.columns()
+        || down.rows() != gate.columns()
+        || gate.columns().checked_mul(*count) != Some(values.len())
+    {
         return Err(Error::Malformed("Qwen4 expert projection geometry".into()));
     }
     let output = match (gate, up, down) {
@@ -444,7 +447,7 @@ fn try_swiglu(
     };
     check_cancelled(cancel)?;
     if let Some(output) = &output
-        && (output.len() != down.rows() || !crate::all_finite_f32(output))
+        && (output.len() != values.len() || !crate::all_finite_f32(output))
     {
         return Err(Error::State("invalid Qwen4 projected expert".into()));
     }

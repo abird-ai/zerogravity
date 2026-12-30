@@ -191,6 +191,13 @@ pub(crate) enum Operation<'a> {
         tables: &'a Handle,
         output: &'a Handle,
     },
+    /// `[token, (gate, up), channel]` to `[token, channel]` in one pass.
+    MergedSilu {
+        width: usize,
+        input: &'a Handle,
+        tables: Option<&'a Handle>,
+        output: &'a Handle,
+    },
     /// Reduce `[token, stream, channel]` to `[token, channel]`.
     Mix {
         width: usize,
@@ -620,6 +627,25 @@ impl Operation<'_> {
                         write(output),
                     ],
                 )
+            }
+            Self::MergedSilu {
+                width,
+                input,
+                tables: t,
+                output,
+            } => {
+                stream_width(width, 1)?;
+                info[1] = 1;
+                info[2] = width as u64;
+                checked = Some((output, None, 0));
+                let pair = || (input, 2 * bytes, 4, ReadOnly);
+                match t {
+                    Some(t) => (
+                        "zg_f32_scalar_silu",
+                        &[pair(), pair(), tables(t), write(output)],
+                    ),
+                    None => ("zg_f32_silu", &[pair(), pair(), write(output)]),
+                }
             }
             Self::Mix {
                 width,

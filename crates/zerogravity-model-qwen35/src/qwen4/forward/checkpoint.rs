@@ -1,6 +1,9 @@
-//! Private local GGML continuation. The trailer detects corruption, not
+//! Private local GGUF continuation. The trailer detects corruption, not
 //! forgery. Import only into fresh, admitted CPU state, never a live root.
-use super::{Layer, RootBinding, TextSession, TextSource, check_cancelled};
+use super::{
+    Binding, Layer, ResourceArbiter, RootBinding, Scope, StateReservation, TextConfig, TextSession,
+    TextSource, check_cancelled,
+};
 use crate::{Error, Result};
 use sha2::{Digest, Sha256};
 use std::{
@@ -9,16 +12,33 @@ use std::{
     sync::atomic::AtomicBool,
 };
 use zerogravity_artifacts::checkpoint::{self as io, IO_WORKSPACE_BYTES};
+use zerogravity_artifacts::source_weights::WindowStateImport;
 
-const FORMAT: &[u8; 8] = b"ZQ4GML01";
 const HEADER: usize = 8 + 8 + 2 * 4 + 32;
 const BLOCK: usize = 16 * 1024;
 
-/// Only complete GGML calls may advance the prefix. Replaying the same IDs
-/// with different batch boundaries can change the expert reductions.
+// The format magic also separates the history digests by arithmetic.
+fn magic(session: &TextSession<'_>) -> &'static [u8; 8] {
+    if session.ggml {
+        b"ZQ4GML01"
+    } else {
+        b"ZQ4VEC01"
+    }
+}
+
+/// Both profiles bind complete calls. Replaying the same IDs with different
+/// batch boundaries can change GGML expert reductions.
 pub struct CpuPrefix<'m> {
     session: TextSession<'m>,
     history: Sha256,
+}
+
+pub(super) struct Import<'m, 'a> {
+    pub projector: &'m dyn WindowStateImport,
+    pub config: &'m TextConfig,
+    pub capacity: usize,
+    pub base: RootBinding,
+    pub cancel: &'a AtomicBool,
 }
 
 fn record(history: &mut Sha256, tokens: &[u32]) {
@@ -30,13 +50,32 @@ fn record(history: &mut Sha256, tokens: &[u32]) {
 
 impl<'m> CpuPrefix<'m> {
     pub fn start(model: &'m TextSource, capacity: usize, cancel: &AtomicBool) -> Result<Self> {
-        let session = model.ggml_session(capacity, cancel)?;
+        Ok(Self::fresh(model.ggml_session(capacity, cancel)?))
+    }
+
+    /// GGUF only, with fixed Reference vector reductions.
+    pub fn start_vector(
+        model: &'m TextSource,
+        capacity: usize,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
+        check_cancelled(cancel)?;
+        if model.source().gguf_architecture().is_none() {
+            return Err(Error::Unsupported(
+                "Qwen4 vector prefixes require a GGUF source".into(),
+            ));
+        }
+        Ok(Self::fresh(model.session(capacity, cancel)?))
+    }
+
+    fn fresh(session: TextSession<'m>) -> Self {
+        let model = session.binding.model();
         let history = Sha256::new()
-            .chain_update(FORMAT)
+            .chain_update(magic(&session))
             .chain_update(model.config_sha256())
             .chain_update(model.source().verified_shard_index_sha256())
             .chain_update(model.source().verified_bundle_sha256());
-        Ok(Self { session, history })
+        Self { session, history }
     }
 
     pub fn session(&self) -> &TextSession<'m> {
@@ -45,6 +84,61 @@ impl<'m> CpuPrefix<'m> {
 
     pub fn into_session(self) -> TextSession<'m> {
         self.session
+    }
+
+    /// Move a freshly restored vector prefix into new, private device banks.
+    /// Retain the original authority and bound weights. Any failure drops the
+    /// entire candidate, including banks already filled by earlier layers.
+    pub fn into_projected(
+        self,
+        projector: &'m dyn WindowStateImport,
+        cancel: &AtomicBool,
+    ) -> Result<TextSession<'m>> {
+        check_cancelled(cancel)?;
+        let mut s = self.session;
+        let base = s.binding();
+        let Binding::Borrowed(model) = s.binding else {
+            return Err(Error::State("expected restored CPU prefix".into()));
+        };
+        if s.ggml
+            || base.root() != 1
+            || base.session_epoch() != 1
+            || base.frontier() == 0
+            || !model.source().same_issuer(projector.source())
+        {
+            return Err(Error::State(
+                "expected fresh vector prefix of this source".into(),
+            ));
+        }
+        let capacity = s.state.capacity;
+        let state = StateReservation::admit(model, Scope::Projected(capacity))?;
+        let import = Import {
+            projector,
+            config: model.config(),
+            capacity,
+            base,
+            cancel,
+        };
+        s.residuals
+            .project_import(projector, base, state.clone(), cancel)?;
+        for layer in &mut s.layers {
+            check_cancelled(cancel)?;
+            match layer {
+                Layer::Linear(gdn) => gdn.project_import(&import)?,
+                Layer::Full(kv, index) => {
+                    kv.project_import(&import)?;
+                    index.project_import(projector, base, state.clone(), cancel)?;
+                }
+            }
+        }
+        s.binding = Binding::Projected(model, projector);
+        s.state = state;
+        let key = projector.physical_key()?;
+        ResourceArbiter::process_shared().with_unfenced(&key, || {
+            projector.check_publication()?;
+            check_cancelled(cancel)
+        })?;
+        Ok(s)
     }
 
     pub fn extend(
@@ -63,7 +157,7 @@ impl<'m> CpuPrefix<'m> {
 
     fn header(&self, end: usize, previous: [u32; 2]) -> [u8; HEADER] {
         let mut bytes = [0; HEADER];
-        bytes[..8].copy_from_slice(FORMAT);
+        bytes[..8].copy_from_slice(magic(&self.session));
         bytes[8..16].copy_from_slice(&(end as u64).to_le_bytes());
         bytes[16..20].copy_from_slice(&previous[0].to_le_bytes());
         bytes[20..24].copy_from_slice(&previous[1].to_le_bytes());
@@ -128,30 +222,45 @@ impl<'m> CpuPrefix<'m> {
         expected: &[&[u32]],
         cancel: &AtomicBool,
     ) -> Result<Self> {
-        let mut prefix = Self::start(model, capacity, cancel)?;
+        Self::start(model, capacity, cancel)?.import(path, expected, cancel)
+    }
+
+    /// Restore only a fixed Reference vector prefix, never GGML state.
+    pub fn restore_vector(
+        model: &'m TextSource,
+        capacity: usize,
+        path: &Path,
+        expected: &[&[u32]],
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
+        Self::start_vector(model, capacity, cancel)?.import(path, expected, cancel)
+    }
+
+    fn import(mut self, path: &Path, expected: &[&[u32]], cancel: &AtomicBool) -> Result<Self> {
+        let model = self.session.binding.model();
         let mut history = model.initial_history();
         for &tokens in expected {
             check_cancelled(cancel)?;
             let end = model.lookup_end(history, tokens)?;
-            if end > capacity as u64 {
+            if end > self.session.state.capacity as u64 {
                 return Err(Error::Limit("Qwen4 restored prefix capacity".into()));
             }
             history.advance_ids(tokens, end);
-            record(&mut prefix.history, tokens);
+            record(&mut self.history, tokens);
         }
         let end = history.position() as usize;
-        let bytes = prefix.bytes(end)?;
-        let header = prefix.header(end, history.previous());
+        let bytes = self.bytes(end)?;
+        let header = self.header(end, history.previous());
         let _io = model
             .source()
             .reserve_workspace(IO_WORKSPACE_BYTES as usize + BLOCK)?;
-        let s = &mut prefix.session;
+        let s = &mut self.session;
         io::read_checked(path, bytes, |input, length| {
             let mut found = [0; HEADER];
             input.read_exact(&mut found)?;
             if length != bytes || found != header {
                 return Err(Error::Malformed(
-                    "Qwen4 GGML prefix source, history or extent".into(),
+                    "Qwen4 prefix arithmetic, source, history or extent".into(),
                 ));
             }
             let mut reader = Reader {
@@ -174,7 +283,7 @@ impl<'m> CpuPrefix<'m> {
         check_cancelled(cancel)?;
         let import = s.authority.begin_import(history.position())?;
         s.authority.prepare_publish(import)?.commit();
-        Ok(prefix)
+        Ok(self)
     }
 }
 

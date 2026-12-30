@@ -20,6 +20,24 @@ fn physical_hip_projected_session() -> Result<()> {
     run(Check::Session)
 }
 
+#[test]
+#[ignore = "release X2 gfx1151; Qwen4 Q4 and independent same-file Haswell logits"]
+fn physical_hip_projected_profiles() -> Result<()> {
+    run(Check::Profiles)
+}
+
+#[test]
+#[ignore = "release X2; extend a private Qwen4 GGUF CPU vector prefix"]
+fn physical_hip_vector_prefix() -> Result<()> {
+    run(Check::Prefix)
+}
+
+#[test]
+#[ignore = "release X2 gfx1151; continue a verified CPU vector prefix across sparse selection"]
+fn physical_hip_projected_sparse_session() -> Result<()> {
+    run(Check::Sparse)
+}
+
 #[cfg(feature = "hardware-abort-probe")]
 #[test]
 #[ignore = "release X2 gfx1151; real interrupted dispatch in a fresh isolated process"]
@@ -76,6 +94,9 @@ fn physical_hip_projected_selector() -> Result<()> {
 
 enum Check {
     Session,
+    Profiles,
+    Prefix,
+    Sparse,
     Selector,
     Operators,
     #[cfg(feature = "hardware-abort-probe")]
@@ -103,8 +124,6 @@ fn run(check: Check) -> Result<()> {
         std::env::var("ZG_NATIVE_GPU_ISOLATION").as_deref(),
         Ok("unshare-user-network" | "bubblewrap-child-network-namespace")
     ));
-    let device = Backend::Hip.device();
-    Backend::Hip.validate(&device)?;
     let admission = TransferAdmission {
         arbiter: ResourceArbiter::process_shared(),
         resource: PhysicalDeviceKey::new("host", "system-ram")?,
@@ -144,6 +163,14 @@ fn run(check: Check) -> Result<()> {
         )?
     };
     assert_eq!(native.snapshot_ids(), Some(approved));
+    if matches!(check, Check::Prefix) {
+        sparse_session(&native, None, &cancel)?;
+        drop(native);
+        assert_eq!(host_bytes()?, baseline);
+        return Ok(());
+    }
+    let device = Backend::Hip.device();
+    Backend::Hip.validate(&device)?;
     let model = native.model();
     let prompt = native.encode("The capital of France is")?;
     assert_eq!(prompt.ids().len(), 5);
@@ -238,9 +265,13 @@ fn run(check: Check) -> Result<()> {
     if matches!(check, Check::Operators) {
         ngram_rows(&projector, &cancel)?;
         ranked_rows(&projector, &cancel)?;
-        expert_swiglu(&projector, prompt.ids()[0], &cancel)?;
+        expert_swiglu(&projector, &prompt.ids()[..4], &cancel)?;
         mapped_attention(&projector, &cancel)?;
         assert!(!arbiter.snapshot(&key)?.fenced);
+    } else if matches!(check, Check::Profiles) {
+        compare_profiles(&native, &projector, &cancel)?;
+    } else if matches!(check, Check::Sparse) {
+        sparse_session(&native, Some(&projector), &cancel)?;
     } else if matches!(check, Check::Selector) {
         pooled_selection(model, &projector, prompt.ids(), &cancel)?;
         assert!(!arbiter.snapshot(&key)?.fenced);
@@ -404,6 +435,159 @@ fn run(check: Check) -> Result<()> {
     Ok(())
 }
 
+// Each CPU invocation appends the last part of the specified history. The
+// projected invocation imports the complete history, never a GGML prefix.
+fn sparse_session(
+    native: &NativeTokenizer<'_>,
+    projector: Option<&HipWindowProjector>,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    use std::path::PathBuf;
+    use zerogravity_model_qwen35::qwen4::CpuPrefix;
+
+    let model = native.model();
+    let c = model.config();
+    let ratio = c.indexer_compress_ratio as usize;
+    let first_sparse = (c.indexer_budget as usize / ratio + 1) * ratio;
+    let capacity = first_sparse + ratio;
+    let prefix = PathBuf::from(std::env::var_os("ZEROGRAVITY_TEST_VECTOR_PREFIX").unwrap());
+    let prompt =
+        std::fs::read_to_string(std::env::var_os("ZEROGRAVITY_TEST_VECTOR_PROMPT").unwrap())
+            .unwrap();
+    let encoded = native.encode(&prompt)?;
+    let ids = encoded.ids();
+    assert!(ids.len() >= capacity);
+    let mut end = 0;
+    let mut history = Vec::new();
+    for bound in std::env::var("ZEROGRAVITY_TEST_VECTOR_ENDS")
+        .unwrap()
+        .split(',')
+    {
+        let next = bound.parse::<usize>().unwrap();
+        assert!((end + 1..first_sparse).contains(&next));
+        history.push(&ids[end..next]);
+        end = next;
+    }
+    let Some(projector) = projector else {
+        let chunk = history.pop().unwrap();
+        let mut cpu = if history.is_empty() {
+            assert!(!prefix.exists());
+            CpuPrefix::start_vector(model, capacity, cancel)?
+        } else {
+            CpuPrefix::restore_vector(model, capacity, &prefix, &history, cancel)?
+        };
+        let base = cpu.extend(chunk, false, cancel, |_| Ok(()))?;
+        assert_eq!(base.frontier() as usize, end);
+        cpu.save(&prefix, cancel)?;
+        eprintln!("Vector prefix committed and saved through {end}");
+        return Ok(());
+    };
+    assert_eq!(end + 1, first_sparse);
+    let restore = || CpuPrefix::restore_vector(model, capacity, &prefix, &history, cancel);
+    let mut cpu = restore()?.into_session();
+    let saved = restore()?;
+    let base = saved.session().binding();
+    let mut gpu = saved.into_projected(projector, cancel)?;
+    assert_eq!(gpu.binding(), base);
+    assert!(gpu.same_committed_state(&cpu)?);
+    eprintln!("All committed domains matched after import at {end}");
+    // Finish the partial group with different input, then abandon that bank.
+    let alternate = (ids[end] + 1) % c.vocab_size as u32;
+    let discard = gpu.prepare(&[alternate], cancel)?;
+    cancel.store(true, Ordering::Release);
+    assert!(discard.commit().is_err());
+    cancel.store(false, Ordering::Release);
+    assert_eq!(gpu.binding(), base);
+    assert!(gpu.same_committed_state(&cpu)?);
+    let mut token = ids[end];
+    for position in first_sparse..=first_sparse + 1 {
+        let control = cpu.prepare(&[token], cancel)?;
+        let attempt = gpu.prepare(&[token], cancel)?;
+        let logits = control.logits().unwrap();
+        assert_eq!(logits.len(), c.vocab_size as usize);
+        exact_words(logits, attempt.logits().unwrap(), "sparse continuation")?;
+        token = greedy_finite(logits)?.0;
+        assert_eq!(control.commit()?.frontier() as usize, position);
+        assert_eq!(attempt.commit()?.frontier() as usize, position);
+        assert!(gpu.same_committed_state(&cpu)?);
+        eprintln!("Sparse CPU/HIP logits and state exact at {position}, next={token}");
+    }
+    Ok(())
+}
+
+// Reproduce the short peer from the mixed HTTP queue. Compare only like
+// arithmetic and let each profile feed back its own first decision.
+fn compare_profiles(
+    native: &NativeTokenizer<'_>,
+    projector: &HipWindowProjector,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let prompt = native.encode(" 1 ")?;
+    let ids = std::env::var("ZG_LLAMA_PROMPT_IDS")
+        .unwrap()
+        .split(',')
+        .map(|s| s.parse::<u32>().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(prompt.ids(), ids);
+    assert_eq!(ids.len(), 3);
+    let model = native.model();
+    let width = model.config().vocab_size as usize;
+    let _workspace = model.source().reserve_workspace(3 * width * 4)?;
+    let bytes = std::fs::read(std::env::var_os("ZG_LLAMA_LOGITS").unwrap()).unwrap();
+    assert_eq!(bytes.len(), 2 * width * 4);
+    let mut matrix = model.ggml_session(512, cancel)?;
+    let mut feedback = [0];
+    for (step, row) in bytes.chunks_exact(width * 4).enumerate() {
+        let input = if step == 0 { prompt.ids() } else { &feedback };
+        let attempt = matrix.prepare(input, cancel)?;
+        let expected: Vec<_> = row
+            .as_chunks()
+            .0
+            .iter()
+            .copied()
+            .map(f32::from_le_bytes)
+            .collect();
+        let logits = attempt.logits().unwrap();
+        exact_words(&expected, logits, "Haswell GGML")?;
+        feedback[0] = greedy_finite(logits)?.0;
+        assert_eq!(
+            native.token_bytes(feedback[0])?,
+            if step == 0 { b"2" } else { b" " }
+        );
+        attempt.commit()?;
+    }
+    drop(matrix);
+    let mut reference = model.session(512, cancel)?;
+    let mut projected = model.projected_session(512, projector, cancel)?;
+    for step in 0..2 {
+        let input = if step == 0 { prompt.ids() } else { &feedback };
+        let cpu = reference.prepare(input, cancel)?;
+        let gpu = projected.prepare(input, cancel)?;
+        let logits = cpu.logits().unwrap();
+        assert_eq!(logits.len(), width);
+        exact_words(logits, gpu.logits().unwrap(), "vector vs HIP")?;
+        feedback[0] = greedy_finite(logits)?.0;
+        assert_eq!(
+            native.token_bytes(feedback[0])?,
+            if step == 0 { b"1" } else { b" " }
+        );
+        if step == 0 {
+            for digit in ["1", "2"] {
+                let encoded = native.encode(digit)?;
+                let &[id] = encoded.ids() else {
+                    panic!("digit must be one token")
+                };
+                let at = id as usize;
+                let ggml = f32::from_le_bytes(bytes[4 * at..4 * at + 4].try_into().unwrap());
+                eprintln!("digit {digit} ({id}): GGML={ggml} vector={}", logits[at]);
+            }
+        }
+        assert_eq!(gpu.commit()?.frontier(), cpu.commit()?.frontier());
+        assert!(projected.same_committed_state(&reference)?);
+    }
+    Ok(())
+}
+
 // Rank probabilities, not logits. The losing weights all underflow to
 // zero: increasing raw logits would incorrectly choose the highest IDs.
 fn ranked_rows(projector: &HipWindowProjector, cancel: &AtomicBool) -> Result<()> {
@@ -472,17 +656,33 @@ fn ranked_rows(projector: &HipWindowProjector, cancel: &AtomicBool) -> Result<()
     exact_words(&[3., -1.], &output, "ranked then shared")
 }
 
-// One real embedding, one shared expert and one nonzero routed plane. Compare
-// the full-tile flight with the former separate HIP projections and SiLU.
-fn expert_swiglu(projector: &HipWindowProjector, token: u32, cancel: &AtomicBool) -> Result<()> {
+// Real embeddings, one shared expert and one nonzero routed plane.
+// Compare the full-tile flight with separate HIP projections and SiLU.
+fn expert_swiglu(
+    projector: &HipWindowProjector,
+    tokens: &[u32],
+    cancel: &AtomicBool,
+) -> Result<()> {
     use zerogravity_core::accelerator::program::MatrixAxes;
 
     let source = projector.source();
     let gguf = source.gguf_architecture().is_some();
     let merged = !gguf || source.tensor_info("blk.0.ffn_gate_up_exps.weight").is_ok();
-    let _workspace = source.reserve_workspace(64 << 10)?;
+    let n = tokens.len();
+    let _workspace = source.reserve_workspace(n * (64 << 10))?;
     let activate = |mut gate: Vec<f32>, up: Option<Vec<f32>>| -> Result<_> {
-        let up = up.unwrap_or_else(|| gate.split_off(gate.len() / 2));
+        let up = up.unwrap_or_else(|| {
+            // Original merged experts interleave gate and up per token.
+            let width = gate.len() / (2 * n);
+            let mut up = Vec::with_capacity(n * width);
+            for row in 0..n {
+                let at = row * 2 * width;
+                up.extend_from_slice(&gate[at + width..at + 2 * width]);
+                gate.copy_within(at..at + width, row * width);
+            }
+            gate.truncate(n * width);
+            up
+        });
         projector.transform(
             WindowTransform::Silu {
                 values: &mut gate,
@@ -493,10 +693,10 @@ fn expert_swiglu(projector: &HipWindowProjector, token: u32, cancel: &AtomicBool
         )?;
         Ok(gate)
     };
-    let id = [token as usize].into_iter();
+    let ids = tokens.iter().map(|&id| id as usize);
     if gguf {
         let embed = source.gguf_lookup("token_embd.weight")?;
-        let row = source.gather_lookup(&embed, 1, id, cancel)?;
+        let row = source.gather_lookup(&embed, n, ids, cancel)?;
         let input = row.values();
         let shared = |role: &str| source.gguf_projection(&format!("blk.0.ffn_{role}_shexp.weight"));
         let routed = |role: &str| {
@@ -518,9 +718,14 @@ fn expert_swiglu(projector: &HipWindowProjector, token: u32, cancel: &AtomicBool
             let project = |p| projector.project_gguf(p, input, cancel);
             let gates = project(&gate)?;
             if label == "shared" {
-                // A finite out-of-range gate must not poison the next flight.
-                let scale = 320. / gates.iter().map(|x| x.abs()).fold(0., f32::max);
-                let large: Vec<_> = input.iter().map(|x| x * scale).collect();
+                // Only the last row exceeds the interval. Refuse the flight
+                // without poisoning the next submission.
+                let last = &gates[gates.len() - gate.rows()..];
+                let scale = 320. / last.iter().map(|x| x.abs()).fold(0., f32::max);
+                let mut large = input.to_vec();
+                for x in &mut large[input.len() - gate.columns()..] {
+                    *x *= scale;
+                }
                 assert!(matches!(
                     projector.try_swiglu_gguf(&gate, up.as_ref(), &down, &large, cancel),
                     Err(Error::Unsupported(s)) if s.contains("SiLU outside")
@@ -535,7 +740,7 @@ fn expert_swiglu(projector: &HipWindowProjector, token: u32, cancel: &AtomicBool
             "model.language_model.embed_tokens.weight",
             MatrixAxes::OutputInput,
         )?;
-        let row = source.gather_rows(&embed, 1, id, cancel)?;
+        let row = source.gather_rows(&embed, n, ids, cancel)?;
         let input = row.values();
         let mlp = "model.language_model.layers.0.mlp";
         let shared = |role: &str| {
@@ -557,7 +762,9 @@ fn expert_swiglu(projector: &HipWindowProjector, token: u32, cancel: &AtomicBool
             exact_words(&expected, &actual, label)?;
         }
     }
-    eprintln!("Shared and routed (merged={merged}) full-tile SwiGLU matched separate HIP ops");
+    eprintln!(
+        "Shared and routed (merged={merged}, rows={n}) full-tile SwiGLU matched separate HIP ops"
+    );
     Ok(())
 }
 

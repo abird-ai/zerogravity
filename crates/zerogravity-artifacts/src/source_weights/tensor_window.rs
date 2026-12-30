@@ -1812,9 +1812,10 @@ pub trait WindowProjector: Send + Sync {
         inputs: &[f32],
         cancelled: &AtomicBool,
     ) -> Result<Vec<f32>>;
-    /// One row: down(SiLU(gate(input)) * up(input)). Absent `up` means
-    /// contiguous gate then up rows, each `down.columns()` wide. `None`
-    /// declines before admission; errors never authorize a retry or fallback.
+    /// Per token: down(SiLU(gate(input)) * up(input)) on contiguous input rows.
+    /// Absent `up` means each token's gate and up halves are adjacent, each
+    /// `down.columns()` wide. Returns token-major down rows. `None` declines
+    /// before admission; errors never authorize a retry or fallback.
     fn try_swiglu_gguf(
         &self,
         gate: &VerifiedProjection,
@@ -1844,4 +1845,40 @@ pub trait WindowProjector: Send + Sync {
         inputs: &[f32],
         cancelled: &AtomicBool,
     ) -> Result<Vec<f32>>;
+}
+
+/// Construct new banks from the first verified import into a fresh session.
+/// The model owns source, arithmetic and history validation. No existing bank
+/// is rewritten; keep the complete candidate private through physical checks.
+pub trait WindowStateImport: WindowProjector {
+    /// Completed pooled keys followed by a separate unfinished sum.
+    fn import_pool_bank(
+        &self,
+        base: zerogravity_core::session_root::RootBinding,
+        shape: zerogravity_core::accelerator::PoolGeometry,
+        seed: (&[f32], &[f32]),
+        cancelled: &AtomicBool,
+    ) -> Result<Box<dyn zerogravity_core::accelerator::PoolBank + '_>>;
+    /// Token-major keys and values through the published frontier only.
+    fn import_kv_bank(
+        &self,
+        base: zerogravity_core::session_root::RootBinding,
+        shape: zerogravity_core::accelerator::KvBankGeometry,
+        seed: (&[f32], &[f32]),
+        cancelled: &AtomicBool,
+    ) -> Result<Box<dyn zerogravity_core::accelerator::KvBank + '_>>;
+    fn import_conv_bank(
+        &self,
+        base: zerogravity_core::session_root::RootBinding,
+        channels: usize,
+        seed: &[f32],
+        cancelled: &AtomicBool,
+    ) -> Result<Box<dyn zerogravity_core::accelerator::ConvBank + '_>>;
+    fn import_gdn_bank(
+        &self,
+        base: zerogravity_core::session_root::RootBinding,
+        geometry: zerogravity_core::accelerator::GdnBankGeometry,
+        seed: &[f32],
+        cancelled: &AtomicBool,
+    ) -> Result<Box<dyn zerogravity_core::accelerator::GdnBank + '_>>;
 }

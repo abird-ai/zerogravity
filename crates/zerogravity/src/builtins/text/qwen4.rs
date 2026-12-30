@@ -140,8 +140,8 @@ impl Model {
 
     fn quantum(&self) -> usize {
         #[cfg(all(feature = "hip", target_os = "linux"))]
-        if self.hip.is_some() {
-            return hip::PREFILL;
+        if let Some(owner) = &self.hip {
+            return owner.prefill;
         }
         GgmlBatch::MICROBATCH_ROWS
     }
