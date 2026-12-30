@@ -36,13 +36,14 @@ state matched at 260/512. The Q5_K gather uses the same source as the
 output head. [Answers varied](../plans/serving-and-speculation/TODO.md#serving-and-speculation);
 0.8B IQ2_XXS exhausted eight tokens without answering. No quality claim.
 
-**[Private indexed CPU BF16](../plans/model-execution/TODO.md#execution-foundations).**
+**[Indexed CPU BF16](../plans/model-execution/TODO.md#execution-foundations).**
 X2 0.8B and 2B: 8/4-row causal windows matched serial logits and all 42
 state domains. Both completed raw SDK and HTTP requests, with pressure,
 cancellation and retry. One 0.8B prompt reached 1,081 IDs. The same worker
 streamed 27B at 4 GiB: 5 + 2 SDK with Torch projections, 1 + 2 HTTP
 with the explicit mixed Torch profile. Only the latter matched independent
-HF logits and state on two **teacher-forced** positions. Neither is public.
+HF logits and state on two **teacher-forced** positions. The product uses
+the mixed profile for 27B.
 
 **[Ordinary ROCm GGUF through 4K](../plans/serving-and-speculation/TODO.md#serving-and-speculation).**
 X2 gfx1151: original 0.8B Q8_0/Q4_K_M served 4,088 + 8 and matched
@@ -84,7 +85,7 @@ Q8_0 prefill beat Haswell-only at 8K and Long in both orders,
 split 1K and 2K.
 Only the reverse Q8_0 order had no overlapping work of our own.
 [Qwen4 Q8 state-only prefill](#qwen4-35b-a3b-text) is
-qualified on X2 CPU; public routes remain off.
+qualified on X2 CPU. See [current product scope](#7-continuing-from-another-session).
 The [private ordered verifier](../plans/serving-and-speculation/TODO.md#exact-speculative-baseline)
 now accepts exact compact BF16 readouts through the same transaction.
 [The Q4 proxy](../plans/cpu-gpu-optimization/TODO.md#exact-algebraic-execution)
@@ -1003,7 +1004,7 @@ Flash-Next claim. Do not repeat accepted CPU sweeps without a relevant change.
     exact packed weights and scales under original leases saved 64.7 MiB.
     The previously refused 256-slot session ran at 3 GiB and matched all
     119 Haswell readouts through stop; all charges released. No wider fit
-    or timing claim. Streaming remains default and public routes stay off.
+    or timing claim. Streaming remains default.
 12. [Native Q8 conversation](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#native-q8-conversation):
     original high-effort text history through the private SDK matched
     llama.cpp on 57 prompt IDs and 119 output bytes through stop. Two
@@ -1016,8 +1017,7 @@ Flash-Next claim. Do not repeat accepted CPU sweeps without a relevant change.
     stream and terminal expose only the answer and keep the original
     completion count. [Reasoning usage and replay](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#reasoning-usage-and-replay)
     carry that count through native and HTTP results; only the answer is
-    stored. Next: broader quality, fit and interactive latency. Public
-    routes stay off.
+    stored. Next: broader quality, fit and interactive latency.
 
 ### Dynamic FP8 CPU
 
@@ -1418,12 +1418,16 @@ Work on `pvl-a1` main only. Follow [Start here](#1-start-here) and the
 
 **Stage 3 pickup — 30 Dec.** The [matrix](../plans/model-execution/TODO.md#qwen-execution-matrix)
 counts 40/40 executing, including five [hybrid Qwen4 ROCm sessions](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-token-addressing-and-gdn-coefficients),
-27/40 with some public delivery. This is execution coverage only.
+with public serving on all 40 specific source/backend pairs. [X2 `run` and
+`serve`](../plans/serving-and-speculation/TODO.md#serving-and-speculation) covered
+all 13 previously private pairs. Ship ordinary SDK, CLI and HTTP routes
+with each implementation; do not defer user-facing integration. This is
+not full quality, concurrency, context or performance coverage.
 Keep the [27B snapshots](../plans/memory-and-streaming/TODO.md#memory-and-streaming)
 for [offline cached serving](../../docs/OPENAI.md#cached-27b-q4-and-q8-on-linux-cpu-and-rocm)
 and the verified-window controls. Each new push needs authorization.
 
-1. **Next: private indexed BF16 CPU multi-request scheduling.** Reuse the
+1. **Next: indexed BF16 CPU multi-request scheduling through product routes.** Reuse the
    [existing worker](../../crates/zerogravity/src/builtins/text/original_cpu.rs)
    and scheduler for mixed lengths, queue saturation, blocked-output
    progress, resume and cancellation. Compare with isolation on 0.8B and
@@ -1444,7 +1448,7 @@ and the verified-window controls. Each new push needs authorization.
 3. Q8 layer 3 matched CPU masks and pooled state through 2,060 rows,
    including a cutoff tie and rollback. Inputs were embedding rows, not
    trunk activations. Wider contexts and sustained concurrency remain open.
-   No public Qwen4 route or benchmarking yet.
+   No benchmarking yet.
 
 **Other live work.**
 Reuse verified data-only bundles in X2’s managed cache: `qwen3.8-27b-gguf-unsloth-hf-bundle-4af51b35`
@@ -1454,7 +1458,8 @@ backend agreement. Separate the public CPU arithmetic from ReferenceV1
 when checking the weak one-bit answers against independent implementations.
 Use the existing [CPU worker](../../crates/zerogravity/src/builtins/text/original_cpu.rs)
 for indexed BF16. At 27B keep the [two numerical profiles](../plans/model-execution/TODO.md#execution-foundations)
-separate. The Torch session supports 1–64 positions. HF inputs `11, 353`
+separate. Dynamic Torch CPU supports 1–2,048 positions subject to
+admission; the recorder remains bounded to 64. HF inputs `11, 353`
 are not natural feedback `11, 220`. Wider independent comparisons, contexts
 and eligibility remain open. No full-shard copies on X2.
 Reuse the packed HIP tiles and full-state 8K controls. For longer GGUF
@@ -1468,7 +1473,7 @@ implementation gaps are closed. Existing measurements remain evidence
 only at their tested scope.
 
 - GPU feature checks do not establish physical execution. The prior
-  push through `b8f6db0e` did not authorize further pushes.
+  push through `1daf65a6` did not authorize further pushes.
 - Reuse [private AXERA delivery](#scaled-gguf), including the 4 GiB host
   pressure, cancellation, retry and HTTP checks. The bounded upstream
   quality comparison (+4.71% perplexity vs Q8_0 on one excerpt) is not

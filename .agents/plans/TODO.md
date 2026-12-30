@@ -16,11 +16,12 @@ On gfx1151, 0.8B Q1_0 reached 8K and Q8_0 generated 513 tokens separately.
 27B GGUF UD-IQ1_M and UD-IQ2_XXS passed short CPU `run` and CPU/ROCm
 `serve` checks. Linux CPU and ROCm `serve` also ran cached 27B UD-Q4_K_M
 and Q8_0 via [verified windows](memory-and-streaming/TODO.md#memory-and-streaming)
-at 4 GiB host. Indexed BF16 CPU delivery remains private, including 27B
-feedback and HTTP. Explicit Torch windows matched two HF teacher positions. [Qwen4 CPU](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#original-and-split-cpu-execution)
-and [hybrid ROCm](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-token-addressing-and-gdn-coefficients)
-ran all five weight families privately at 4 GiB host. **40/40 executing,
-27/40 with some public delivery.** Qwen4 runs forward arithmetic on HIP,
+at 4 GiB host. [Product `run` and `serve`](serving-and-speculation/TODO.md#serving-and-speculation)
+passed on all three indexed CPU originals and all five Qwen4 weight
+families on CPU and explicit ROCm at 4 GiB host. **40/40 executing with
+public serving in scope.** Deliver new routes through ordinary clients
+in the implementation phase, not as a later registration task.
+Qwen4 runs forward arithmetic on HIP,
 including n-gram lookup and GDN coefficients, with host-managed windows,
 intermediates and publication. [Q8 CPU state](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-independent-sparse-sessions)
 matched independent Haswell sessions through 2,084. All five passed

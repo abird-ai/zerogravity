@@ -2,19 +2,30 @@
 //! and source together, and owns its own publication authority and state banks.
 use super::{
     AllocationClass, Arc, AtomicBool, Error, GlobalResourceLease, GreedySession, Native, Result,
-    Service, ServingHost, arc_owner_bytes, execution_error,
+    Service, ServingHost, arc_owner_bytes, check_cancelled, execution_error,
 };
-use crate::gpu::{HipWindowProjector, ResidentPhysical};
+use crate::{gpu::HipWindowProjector, loading::qwen_source::HipWindowAdmission};
 use std::sync::Mutex;
 use yoke::{Yoke, Yokeable};
-use zerogravity_core::resource_arbiter::ResourceOwner;
+use zerogravity_artifacts::source_weights::WindowProjector;
+use zerogravity_core::resource_arbiter::{PhysicalDeviceKey, ResourceOwner};
 use zerogravity_model_qwen35::qwen4::GreedyStep;
 
 pub(super) const PREFILL: usize = 1;
 
-pub(crate) struct HipPlacement {
-    pub physical: Arc<ResidentPhysical>,
-    pub model_bytes: usize,
+pub(crate) enum HipPlacement {
+    Deferred(HipWindowAdmission),
+    #[cfg(test)]
+    Admitted {
+        physical: Arc<crate::gpu::ResidentPhysical>,
+        model_bytes: usize,
+    },
+}
+
+impl From<HipWindowAdmission> for HipPlacement {
+    fn from(admission: HipWindowAdmission) -> Self {
+        Self::Deferred(admission)
+    }
 }
 
 struct Execution {
@@ -40,13 +51,22 @@ impl Owner {
             AllocationClass::ImmutableWeights,
             arc_owner_bytes::<Execution>()?,
         )?;
-        let projector = HipWindowProjector::attach(
-            &placement.physical,
-            native.model().source(),
-            ResourceOwner::new(alias, "hip")?,
-            placement.model_bytes,
-        )
-        .map_err(|e| execution_error(e, cancelled))?;
+        let owner = ResourceOwner::new(alias, "hip")?;
+        check_cancelled(cancelled)?;
+        let (physical, model_bytes) = match placement {
+            HipPlacement::Deferred(admission) => admission
+                .open()
+                .map_err(|e| execution_error(e, cancelled))?,
+            #[cfg(test)]
+            HipPlacement::Admitted {
+                physical,
+                model_bytes,
+            } => (physical, model_bytes),
+        };
+        check_cancelled(cancelled)?;
+        let projector =
+            HipWindowProjector::attach(&physical, native.model().source(), owner, model_bytes)
+                .map_err(|e| execution_error(e, cancelled))?;
         // Probe the actual projected layout, not a CPU root. Admission is
         // repeated on open under the then-current host and device pressure.
         let probe = native
@@ -64,13 +84,23 @@ impl Owner {
         })))))
     }
 
-    pub(super) fn open(&self, context: usize, cancelled: &AtomicBool) -> Result<Session> {
-        let execution = self
+    fn with_execution<T>(&self, f: impl FnOnce(&Arc<Execution>) -> Result<T>) -> Result<T> {
+        let slot = self
             .0
             .lock()
-            .map_err(|_| Error::State("HIP owner poisoned".into()))?
-            .clone()
+            .map_err(|_| Error::State("HIP owner poisoned".into()))?;
+        let execution = slot
+            .as_ref()
             .ok_or_else(|| Error::State("HIP owner retired".into()))?;
+        f(execution)
+    }
+
+    pub(super) fn device(&self) -> Result<PhysicalDeviceKey> {
+        self.with_execution(|execution| execution.projector.physical_key())
+    }
+
+    pub(super) fn open(&self, context: usize, cancelled: &AtomicBool) -> Result<Session> {
+        let execution = self.with_execution(|execution| Ok(execution.clone()))?;
         Yoke::<Bound<'static>, _>::try_attach_to_cart(execution, |cart| {
             cart.native
                 .projected_greedy_session(&cart.projector, context, PREFILL, cancelled)

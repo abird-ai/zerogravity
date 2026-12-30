@@ -381,9 +381,23 @@ impl CacheEntry {
     /// Host-build hint shared by inventory and local control clients, not admission.
     pub fn route_label(route: crate::loading::CachedRoute) -> &'static str {
         use crate::loading::CachedRoute;
+        const UNAVAILABLE: &str = "No canonical execution route";
         match route {
             #[cfg(feature = "model-qwen35")]
-            CachedRoute::OriginalQwen { .. } => "Original Qwen · GPU candidate",
+            CachedRoute::OriginalQwen { cpu, cuda, hip } => match (cpu, cuda || hip) {
+                (true, true) => "Original Qwen · CPU or GPU candidate",
+                (true, false) => "Original Qwen · CPU candidate",
+                (false, true) => "Original Qwen · GPU candidate",
+                (false, false) => UNAVAILABLE,
+            },
+            #[cfg(feature = "model-qwen35")]
+            CachedRoute::Qwen4 { hip } => {
+                if hip {
+                    "Qwen4 · CPU or explicit ROCm candidate"
+                } else {
+                    "Qwen4 · CPU candidate"
+                }
+            }
             CachedRoute::Gguf if cfg!(all(target_os = "linux", feature = "hip")) => {
                 if cfg!(feature = "cpu") {
                     "GGUF · CPU or explicit ROCm candidate"
@@ -392,7 +406,7 @@ impl CacheEntry {
                 }
             }
             CachedRoute::Gguf => "GGUF · CPU candidate",
-            CachedRoute::Refused { .. } => "No canonical execution route",
+            CachedRoute::Refused { .. } => UNAVAILABLE,
         }
     }
 }

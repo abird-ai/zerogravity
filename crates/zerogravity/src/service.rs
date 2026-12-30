@@ -339,7 +339,7 @@ impl Shared {
         self: &Arc<Self>,
         work: impl FnOnce(&Runtime, &Arc<AtomicBool>) -> Result<T> + Send + 'static,
     ) -> Operation<T> {
-        self.submit_with(None, work, |_| RetainedValue::Done)
+        self.submit_with(None, None, work, |_| RetainedValue::Done)
     }
     pub(crate) fn submit_recorded<T: Send + 'static>(
         self: &Arc<Self>,
@@ -347,15 +347,17 @@ impl Shared {
         work: impl FnOnce(&Runtime, &Arc<AtomicBool>) -> Result<T> + Send + 'static,
         project: impl FnOnce(&T) -> RetainedValue + Send + 'static,
     ) -> Operation<T> {
-        self.submit_with(Some(kind), work, project)
+        self.submit_with(Some(kind), None, work, project)
     }
-    fn submit_with<T: Send + 'static>(
+    pub(crate) fn submit_with<T: Send + 'static>(
         self: &Arc<Self>,
         kind: Option<OperationKind>,
+        cancel: Option<Arc<AtomicBool>>,
         work: impl FnOnce(&Runtime, &Arc<AtomicBool>) -> Result<T> + Send + 'static,
         project: impl FnOnce(&T) -> RetainedValue + Send + 'static,
     ) -> Operation<T> {
-        self.submit_reserved_with(None, kind, work, project).0
+        self.submit_reserved_with(None, kind, cancel.unwrap_or_default(), work, project)
+            .0
     }
     pub(crate) fn reserve_recorded(
         self: &Arc<Self>,
@@ -392,14 +394,11 @@ impl Shared {
         self: &Arc<Self>,
         reservation: Option<ReservedOperation>,
         kind: Option<OperationKind>,
+        cancel: Arc<AtomicBool>,
         work: impl FnOnce(&Runtime, &Arc<AtomicBool>) -> Result<T> + Send + 'static,
         project: impl FnOnce(&T) -> RetainedValue + Send + 'static,
     ) -> (Operation<T>, bool) {
         let completion = Arc::new(Completion::default());
-        let cancel = reservation.as_ref().map_or_else(
-            || Arc::new(AtomicBool::new(false)),
-            |reservation| Arc::clone(&reservation.cancel),
-        );
         debug_assert!(
             reservation
                 .as_ref()
@@ -591,7 +590,9 @@ impl ReservedOperation {
     ) -> Result<Operation<T>> {
         let shared = Arc::clone(&self.shared);
         let kind = self.kind;
-        let (operation, sent) = shared.submit_reserved_with(Some(self), Some(kind), work, project);
+        let cancel = Arc::clone(&self.cancel);
+        let (operation, sent) =
+            shared.submit_reserved_with(Some(self), Some(kind), cancel, work, project);
         if sent {
             Ok(operation)
         } else {

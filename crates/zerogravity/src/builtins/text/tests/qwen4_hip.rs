@@ -1,4 +1,4 @@
-//! Explicit private placement. No backend fallback or public load variant.
+//! Explicit pre-admitted HIP placement for physical comparisons.
 use super::{
     ResponseEvent, cancel,
     raw::{ALIAS, complete, submit},
@@ -12,8 +12,15 @@ use crate::{
     runtime::TextConfig,
 };
 use std::sync::atomic::AtomicBool;
-use zerogravity_core::resource_arbiter::{PhysicalDeviceKey, ResourceArbiter};
-use zerogravity_engine::{router::pending::ServingHost, scheduler::SchedulerLimits};
+use zerogravity_core::{
+    provider::ProviderKind,
+    resource_arbiter::{PhysicalDeviceKey, ResourceArbiter},
+};
+use zerogravity_engine::{
+    diagnostics::{LayerDevice, LayerPlacement},
+    router::pending::ServingHost,
+    scheduler::SchedulerLimits,
+};
 use zerogravity_model_qwen35::qwen4::TextSnapshotIds;
 
 type Check = Result<(), Box<dyn std::error::Error>>;
@@ -66,7 +73,7 @@ fn placed(check: impl FnOnce(&Runtime, &ServingHost, &ResidentPhysical) -> Check
         512 << 10,
         LoadOptions {
             text: config,
-            hip: Some(HipPlacement {
+            hip: Some(HipPlacement::Admitted {
                 physical: physical.clone(),
                 model_bytes: cap,
             }),
@@ -74,6 +81,21 @@ fn placed(check: impl FnOnce(&Runtime, &ServingHost, &ResidentPhysical) -> Check
         },
         &AtomicBool::new(false),
     )?;
+    let details = runtime.models().resolve(ALIAS)?.prepared().describe()?;
+    assert_eq!(
+        details.execution.unwrap().selected.provider,
+        ProviderKind::Hip
+    );
+    let placement = details.layer_placement.unwrap();
+    let device = LayerDevice::Device {
+        device: key.clone(),
+    };
+    assert_eq!(
+        LayerPlacement::single(placement.total_layers, device),
+        Some(placement)
+    );
+    assert_eq!(details.prefix_sharing, Some(false));
+    assert!(details.memory.is_none() && details.state_policy.is_none());
     assert_eq!(physical.resident_bytes()?, 0);
     assert_eq!(physical.available_model_capacity()?, 0);
     eprintln!("HIP {weights} admitted, host={:?}", totals());

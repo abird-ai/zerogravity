@@ -1,13 +1,21 @@
 use super::*;
 
+#[cfg(all(
+    cache_host,
+    feature = "model-qwen35",
+    any(feature = "cpu", all(target_os = "linux", feature = "hip"))
+))]
+mod cached;
+
 #[derive(Clone, Copy, Default)]
-pub(super) struct Mode {
+pub(super) struct Mode<'a> {
     pub interactive: bool,
     pub offer: bool,
     pub pull: bool,
+    pub cache_root: Option<&'a Path>,
 }
 
-pub(super) fn run(request: Request, mode: Mode, cancellation: &Arc<AtomicBool>) -> Result<()> {
+pub(super) fn run(request: Request, mode: Mode<'_>, cancellation: &Arc<AtomicBool>) -> Result<()> {
     run_impl(request, devices::discover, mode, cancellation)
 }
 
@@ -46,7 +54,7 @@ pub(super) fn run_with_discovery(
 fn run_impl(
     mut request: Request,
     mut discover: impl FnMut() -> Result<devices::Inventory>,
-    mode: Mode,
+    mode: Mode<'_>,
     cancellation: &Arc<AtomicBool>,
 ) -> Result<()> {
     if cancellation.load(std::sync::atomic::Ordering::Acquire) {
@@ -86,6 +94,14 @@ fn run_impl(
         inventory.devices.len()
     );
     #[cfg(all(
+        cache_host,
+        feature = "model-qwen35",
+        any(feature = "cpu", all(target_os = "linux", feature = "hip"))
+    ))]
+    if let Some(digest) = cached::selected(&mut request, i, &inventory)? {
+        return cached::run(request, digest, mode, cancellation);
+    }
+    #[cfg(all(
         feature = "model-qwen35",
         feature = "cache",
         feature = "text",
@@ -95,7 +111,13 @@ fn run_impl(
     if let Some(backend) =
         super::qwen_source::selected_backend(&request, &request.graph.models[i], &inventory)?
     {
-        return super::qwen_source::run(request, inventory, backend, mode.interactive);
+        return super::qwen_source::run(
+            request,
+            inventory,
+            backend,
+            mode.interactive,
+            mode.cache_root,
+        );
     }
     if request.numerical.as_deref() == Some("native") {
         return Err(Error::Unsupported(
@@ -111,10 +133,10 @@ fn run_impl(
         qwen35_cuda::require_route_capability()?;
         return qwen35_cuda::run_route(request, inventory);
     }
-    gguf(request, inventory, mode.interactive, cancellation)
+    gguf(request, inventory, mode, cancellation)
 }
 #[cfg(not(all(feature = "cpu", feature = "model-qwen35", feature = "text")))]
-fn gguf(_: Request, _: devices::Inventory, _: bool, _: &Arc<AtomicBool>) -> Result<()> {
+fn gguf(_: Request, _: devices::Inventory, _: Mode<'_>, _: &Arc<AtomicBool>) -> Result<()> {
     Err(Error::Unsupported(
         "GGUF run requires compiled features cpu, model-qwen35 and text".into(),
     ))
@@ -123,10 +145,10 @@ fn gguf(_: Request, _: devices::Inventory, _: bool, _: &Arc<AtomicBool>) -> Resu
 fn gguf(
     request: Request,
     inventory: devices::Inventory,
-    interactive: bool,
+    mode: Mode<'_>,
     cancellation: &Arc<AtomicBool>,
 ) -> Result<()> {
-    let plan = zerogravity::run::cpu::Plan::new(request, inventory)?;
+    let plan = zerogravity::run::cpu::Plan::new_in(request, inventory, mode.cache_root)?;
     if plan.dry_run() {
         println!(
             "{}",
@@ -152,7 +174,7 @@ fn gguf(
         || plan.diagnostics().audit_layers_jsonl.is_some()
         || std::env::var_os("ZEROGRAVITY_DIAGNOSTIC_LOGITS").is_some()
     {
-        if interactive {
+        if mode.interactive {
             return Err(Error::Unsupported(
                 "CPU diagnostics require one explicit prompt".into(),
             ));
@@ -164,30 +186,50 @@ fn gguf(
         .as_str()
         .unwrap_or("CPU source")
         .to_owned();
-    let mut task = plan.task().clone();
+    let task = plan.task().clone();
     #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     let _signals = crate::signals::CancellationSignals::register(cancellation.clone())?;
+    run_text(
+        &alias,
+        &target,
+        "CPU · cpu:0",
+        task,
+        mode.interactive,
+        cancellation,
+        |client| {
+            crate::output::emit!(Verbose, "Selected CPU source: {source_label}");
+            client.load_routes(zerogravity::models::ModelLoadRequest::CpuPlanned(plan))
+        },
+    )
+}
+
+#[cfg(all(
+    feature = "model-qwen35",
+    any(feature = "cpu", all(target_os = "linux", feature = "hip"))
+))]
+fn run_text(
+    alias: &str,
+    target: &str,
+    route: &str,
+    mut task: Task,
+    interactive: bool,
+    cancellation: &AtomicBool,
+    load: impl FnOnce(
+        &zerogravity::Client,
+    ) -> zerogravity::service::Operation<Vec<zerogravity::ModelHandle>>,
+) -> Result<()> {
     crate::command_host::with_default_service(|client| {
-        let models = crate::command_host::wait_operation(
-            client.load_routes(zerogravity::models::ModelLoadRequest::CpuPlanned(plan)),
-            cancellation,
-        )?;
+        let models = crate::command_host::wait_operation(load(client), cancellation)?;
         let model = models
             .into_iter()
             .find(|model| model.reference().alias == alias)
-            .ok_or_else(|| Error::State("loaded CPU registration absent".into()))?;
+            .ok_or_else(|| Error::State("loaded model registration absent".into()))?;
         if cancellation.load(std::sync::atomic::Ordering::Acquire) {
             return Err(Error::State(
                 "run cancelled before request admission".into(),
             ));
         }
-        crate::output::emit!(
-            Status,
-            "{} · CPU · cpu:0 · context {}",
-            target,
-            task.context
-        );
-        crate::output::emit!(Verbose, "Selected CPU source: {source_label}");
+        crate::output::emit!(Status, "{target} · {route} · context {}", task.context);
         if interactive {
             let generate = |prompt| invoke(&model, prompt, &task, cancellation);
             #[cfg(any(
@@ -195,17 +237,24 @@ fn gguf(
                 all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))
             ))]
             {
-                super::input::session_cancellable(&target, generate, cancellation)
+                super::input::session_cancellable(target, generate, cancellation)
             }
             #[cfg(not(any(
                 windows,
                 all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))
             )))]
             {
-                super::input::session(&target, generate)
+                super::input::session(target, generate)
             }
         } else {
+            #[cfg(feature = "cpu")]
             let prompt = super::input::prompt(task.prompt.take(), cancellation)?;
+            // input::prepare has already collected non-interactive stdin.
+            #[cfg(not(feature = "cpu"))]
+            let prompt = task
+                .prompt
+                .take()
+                .ok_or_else(|| bad("missing run prompt"))?;
             invoke(&model, prompt, &task, cancellation)
         }
     })
@@ -286,6 +335,12 @@ pub(super) fn invoke(
             Poll::Pending => {}
             Poll::Ready(Some(Ok(zerogravity::client::RunEvent::Output(_)))) => {}
             Poll::Ready(Some(Ok(zerogravity::client::RunEvent::Done(result)))) => {
+                if result.text().is_empty() && result.usage().reasoning_tokens == task.max_tokens {
+                    crate::output::emit!(
+                        Warning,
+                        "The model used the token limit for reasoning before answering. Increase --max-tokens."
+                    );
+                }
                 println!("{}", result.text());
                 crate::output::emit!(
                     Status,

@@ -1,4 +1,4 @@
-//! Private native text composition. Only the model publishes state and selects feedback.
+//! Native Qwen4 text composition. Only the model publishes state and selects feedback.
 #[cfg(all(feature = "hip", target_os = "linux"))]
 mod hip;
 #[cfg(all(feature = "hip", target_os = "linux"))]
@@ -7,8 +7,9 @@ pub(crate) use hip::HipPlacement;
 mod tests;
 
 use super::arc_owner_bytes;
+#[cfg(test)]
+use crate::Runtime;
 use crate::{
-    Runtime,
     cache::{CacheOptions, CacheStore},
     runtime::TextConfig,
 };
@@ -20,14 +21,17 @@ use std::{
     },
     time::Instant,
 };
+use zerogravity_artifacts::artifact::ArtifactFormat;
 use zerogravity_core::{
     Error, Result,
     identity::SourceIdentity,
+    provider::{ExecutionDescription, ExecutionMode, ProviderKind, SelectedMode},
     resource_arbiter::{AllocationClass, GlobalResourceLease},
     task::{TextInput, Utf8Carry},
 };
 use zerogravity_cpu::ops::GgmlBatch;
 use zerogravity_engine::{
+    diagnostics::{ArtifactDescription, LayerDevice, LayerPlacement, ModelDetails},
     model_instance::{PreparedModel, PromptBounds, TextTokenizer, execution::*},
     router::{
         Router, ServiceError,
@@ -122,6 +126,19 @@ struct Model {
 }
 
 impl Model {
+    fn placement(&self) -> Result<(ProviderKind, LayerDevice)> {
+        #[cfg(all(feature = "hip", target_os = "linux"))]
+        if let Some(owner) = &self.hip {
+            return Ok((
+                ProviderKind::Hip,
+                LayerDevice::Device {
+                    device: owner.device()?,
+                },
+            ));
+        }
+        Ok((ProviderKind::Cpu, LayerDevice::HostCpu))
+    }
+
     fn quantum(&self) -> usize {
         #[cfg(all(feature = "hip", target_os = "linux"))]
         if self.hip.is_some() {
@@ -174,6 +191,37 @@ impl PreparedModel for Model {
     }
     fn vocabulary_size(&self) -> u64 {
         self.tokens.native.model().config().vocab_size
+    }
+    fn describe(&self) -> Result<ModelDetails> {
+        let native = &self.tokens.native;
+        let model = native.model();
+        let (provider, device) = self.placement()?;
+        Ok(ModelDetails {
+            artifact: Some(ArtifactDescription {
+                family: "qwen4".into(),
+                format: if model.source().gguf_architecture().is_some() {
+                    ArtifactFormat::Gguf
+                } else {
+                    ArtifactFormat::Safetensors
+                },
+                cache_snapshot: native.snapshot_ids().map(|ids| ids.weights.to_owned()),
+                revision: None,
+            }),
+            execution: Some(ExecutionDescription {
+                selected: SelectedMode {
+                    provider,
+                    mode: ExecutionMode::Native,
+                },
+                numerical_profile: None,
+                text_calls: None,
+                program: None,
+                region: None,
+            }),
+            // Windowed layer execution does not imply resident weights or state.
+            layer_placement: LayerPlacement::single(model.config().layer_types.len(), device),
+            prefix_sharing: Some(false),
+            ..Default::default()
+        })
     }
 }
 
@@ -318,9 +366,20 @@ impl LoadOptions {
     }
 }
 
-/// The runtime owns the load slot through source IO, worker startup and
-/// publication. No public load variant or fallback to another adapter.
-#[cfg_attr(not(test), expect(dead_code, reason = "no public Qwen4 route"))]
+/// Prepare the verified source and start workers inside the caller's load slot.
+pub(crate) fn load_router(
+    alias: &str,
+    cache: CacheOptions,
+    approved: TextSnapshotIds<'_>,
+    scan_chunk_bytes: usize,
+    options: LoadOptions,
+    cancelled: &AtomicBool,
+) -> Service<Router> {
+    Prepared::from_cache(alias, cache, approved, scan_chunk_bytes, options, cancelled)?
+        .into_router(cancelled)
+}
+
+#[cfg(test)]
 pub(crate) fn load(
     runtime: &Runtime,
     alias: &str,
@@ -332,8 +391,7 @@ pub(crate) fn load(
 ) -> Service<()> {
     runtime.engine.configure_text(|| {
         options.text.validate_limits(runtime.engine.limits())?;
-        Prepared::from_cache(alias, cache, approved, scan_chunk_bytes, options, cancelled)?
-            .into_router(cancelled)
+        load_router(alias, cache, approved, scan_chunk_bytes, options, cancelled)
     })
 }
 

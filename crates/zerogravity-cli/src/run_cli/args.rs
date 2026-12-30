@@ -132,6 +132,13 @@ pub(super) fn parse(args: &[String], alias: Option<&str>) -> Result<Arguments> {
         match canonical {
             "--native-artifacts" => a.native_artifacts = Some(v),
             "--snapshot" => a.snapshot = Some(v),
+            "--cache" => {
+                let root = PathBuf::from(v);
+                if !root.is_absolute() {
+                    return Err(bad("--cache requires an absolute path"));
+                }
+                a.cache_root = Some(root);
+            }
             "--config" => a.config = Some(v),
             "--profile" => a.profile = Some(v),
             "--model" => a.model = Some(v),

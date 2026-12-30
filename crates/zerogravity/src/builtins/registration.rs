@@ -11,6 +11,52 @@ pub(crate) fn load_text(
     _operational: &crate::operational::Log,
 ) -> Result<Router, ServiceError> {
     match request {
+        #[cfg(all(feature = "cpu", feature = "model-qwen35", target_os = "linux"))]
+        ModelLoadRequest::Windowed(load) => {
+            use super::text::{original_cpu, qwen4};
+            use crate::loading::{WindowedSource, WindowedText};
+            use crate::models::qwen_source_inventory::CpuDecoder;
+            let WindowedText {
+                alias,
+                cache,
+                snapshot,
+                source,
+                config,
+                cancel,
+            } = *load;
+            config.validate_limits(limits)?;
+            let indexed = match source {
+                WindowedSource::Indexed(CpuDecoder::Reference) => {
+                    original_cpu::Source::IndexedBf16(&snapshot)
+                }
+                WindowedSource::Indexed(CpuDecoder::MixedTorch) => {
+                    original_cpu::Source::TorchBf16(&snapshot)
+                }
+                WindowedSource::Qwen4 {
+                    #[cfg(feature = "hip")]
+                    hip,
+                } => {
+                    return qwen4::load_router(
+                        &alias,
+                        cache,
+                        crate::qwen35::qwen4::TextSnapshotIds {
+                            original: crate::models::qwen4::TEXT,
+                            weights: &snapshot,
+                        },
+                        512 << 10,
+                        qwen4::LoadOptions {
+                            text: config,
+                            #[cfg(feature = "hip")]
+                            hip: hip.map(Into::into),
+                            answer_only_chat: true,
+                            ..Default::default()
+                        },
+                        &cancel,
+                    );
+                }
+            };
+            original_cpu::load_router(&alias, cache, indexed, config, &cancel)
+        }
         #[cfg(all(feature = "cpu", feature = "model-qwen35", feature = "text"))]
         ModelLoadRequest::CpuPlanned(plan) => {
             validate_limits(1, 1, Some(1), limits)?;

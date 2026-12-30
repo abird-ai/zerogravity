@@ -7,11 +7,36 @@ all unfinished requirements and actual qualification limits.
 
 **Stage 3 — implementation first.** Follow the [Qwen matrix](../model-execution/TODO.md#qwen-execution-matrix).
 
+- [x] **Product text routes, 30 Dec · Linux X2.** Ordinary release `run` and
+  `serve` used the shared SDK loader, offline managed sources, private
+  loopback and 4 GiB host admission. [Usage](../../../docs/OPENAI.md#managed-indexed-and-qwen4-text-on-linux).
+  - All 13 new combinations passed both entrypoints: indexed 0.8B, 2B
+    and 27B on CPU; Qwen4 BF16, UD-Q8_K_XL, UD-Q4_K_XL, UD-IQ2_XXS
+    and UD-IQ1_M on CPU and explicit gfx1151 ROCm. `run` capacity 2,048;
+    HTTP one active slot, 512 positions. `/v1/models` and completions
+    returned 200. All returned ` Paris.` (5+2) except 27B mixed Torch:
+    comma → ` 1` (1+2). HTTP usage and `length` matched each case.
+  - Qwen4 ROCm: 512 MiB provider, 2 GiB device envelope. HIP placement
+    reported after load. Each server joined its workers. Deferred driver
+    release rechecked: 272,351,232 B VRAM, KFD empty before the next run.
+  - Structured chat: 0.8B CPU returned two tokens at the cap. Qwen4 Q4
+    CPU returned an empty answer at two reasoning tokens; four messages
+    produced `Paris.` and natural stop, 57+28 (26 reasoning). CLI default
+    chat now allows 128; the two-token cap warned, Q4 and IQ2 returned
+    `Paris` for a one-word request. Unconstrained Q4 wording reached the
+    150 s inner deadline. No interactive speed or broad quality claim.
+  - Reopened the [documented Q4 pair](../../../docs/CLI.md#qwen4-text-snapshots)
+    offline with both manifest pins. No new download. Diagnostic details
+    without authentication were refused; ordinary loopback used defaults.
+  - A1: strict CPU+HIP and HIP-only CLI/SDK lint, then all 13 isolated
+    `scripts/check.sh` phases passed with bounded warm resumes. Rust
+    3,387 passed, 0 failed, 194 ignored in completed phases. Existing
+    optional GPU/dependency warnings remain.
 - [x] **Private scheduled Qwen4 HIP, X2.** [All five sources](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-private-scheduled-hip-delivery)
   supported two live requests at 4 GiB host and 512 positions. A peer
   matched isolation across cancellation. Retry, pressure refusal without
   a commit, 5+2 private HTTP and physical retirement passed. Interleaving,
-  not fused batching. Public `run` and `serve` remain off.
+  not fused batching.
 - [x] **Public cached 27B UD-Q4_K_M and Q8_0, Linux CPU and ROCm on X2.** Ordinary
   `serve --offline` selected each [complete role-bound snapshot](../memory-and-streaming/TODO.md#memory-and-streaming)
   by digest. One worker and slot, no prefix cache, 512 positions, output
@@ -51,8 +76,8 @@ all unfinished requirements and actual qualification limits.
   - Both: 32 MiB headroom → 503 without a commit, retry succeeded.
     Cancellation after ID 220 returned 499 then EOF; fresh retry selected
     220 again. Shutdown restored 16,001,819 B with no pending charge.
-    Rechecked 0.8B and 2B private SDK, HTTP and peer cases. No public
-    route, long 27B decode or performance claim.
+    Rechecked 0.8B and 2B private SDK, HTTP and peer cases. No long
+    27B decode or performance claim.
 - [x] **One-bit GGUF and wider ROCm delivery, X2.** Release
   `cpu,qwen35-hip,serve`, one worker and slot, no prefix cache,
   6 GiB host, 4 GiB provider and 6 GiB device on gfx1151.
@@ -96,7 +121,7 @@ all unfinished requirements and actual qualification limits.
     binary, including all 81 state frontiers, logits, SDK, HTTP and
     shutdown to its 16,001,819 B baseline (previously 16,049,563 B).
     [State and numerical scope](../model-execution/TODO.md#execution-foundations).
-    No public registration, implicit chat, performance or broad quality claim.
+    Historical raw checks only; no performance or broad quality claim.
 - [x] **Ordinary GGUF through 4K on Linux gfx1151.** X2 release
   `qwen35-hip,serve` without qualification features; original 0.8B
   Unsloth Q4_K_M and Q8_0, original sidecars, no prefix cache, 4 GiB
@@ -1556,9 +1581,9 @@ not all backends or MCP. Optional tiering follows the resident path.
   empty answer and counts all generated IDs as reasoning. Exact replay
   checked with the existing serving fixture; [private Q8](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#reasoning-usage-and-replay)
   checked the count on real source.
-- [ ] **Public Qwen4 routing readiness.** Keep `run` and `serve` off until
-  broader quality, fit and interactive latency qualify. No reasoning
-  controls, typed reasoning history, hidden token IDs or fallback parser.
+- [x] **Public Qwen4 routing.** See the [product checks](#serving-and-speculation).
+- [ ] Broader quality, fit and interactive latency. No reasoning controls,
+  typed reasoning history, hidden token IDs or fallback parser.
 
 ### P3A — canonical original-source serving readiness — 27 Nov
 

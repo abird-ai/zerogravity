@@ -69,6 +69,39 @@ zerogravity serve --model local=./Qwen3.8-27B-UD-IQ2_XXS.gguf \
   --provider-mib 20480 --device-mib 24576
 ```
 
+### Managed indexed and Qwen4 text on Linux
+
+Select a [cached indexed original](MODELS.md#original-bf16--safetensors) or
+[paired Qwen4 snapshots](CLI.md#qwen4-text-snapshots). Run one server at a
+time. `CACHE` below is the absolute managed root containing both Qwen4
+manifests. Omit `--cache` for the default XDG root.
+
+```sh
+zerogravity serve --offline --model local=qwen3.5-2b --backend cpu \
+  --workers 1 --active-per-worker 1 --host-mib 4096 --max-context 512 --max-output 128
+
+zerogravity serve --offline --model local=qwen4-35b-a3b-q4 --cache "$CACHE" \
+  --backend rocm --workers 1 --active-per-worker 1 --host-mib 4096 \
+  --max-context 512 --max-output 128
+```
+
+Use `--backend cpu` for Qwen4 CPU. Explicit ROCm on gfx1151 rechecks the
+selected PCI device and available memory after authentication. The default
+2 GiB device envelope includes a 512 MiB window provider. These are
+admission budgets, not whole-process memory measurements. One direct model,
+one worker, no cohort or prefix retention. Omit `--source-profile`.
+
+```sh
+curl http://127.0.0.1:8000/v1/completions -H 'Content-Type: application/json' \
+  -d '{"model":"local","prompt":"The capital of France is","max_tokens":2,"temperature":0}'
+```
+
+For `/v1/chat/completions`, Qwen4 uses a fixed reasoning frame. Hidden tokens
+count in `usage.completion_tokens_details.reasoning_tokens` and consume the
+output limit. If `finish_reason` is `length` with an empty answer, increase
+both the server and request limits. Windowed inference can exceed interactive
+timeouts; a short successful request is not a latency guarantee.
+
 ### Cached 27B Q4 and Q8 on Linux CPU and ROCm
 
 For `UD-Q4_K_M` or `Q8_0`, use a complete cached snapshot with one weight

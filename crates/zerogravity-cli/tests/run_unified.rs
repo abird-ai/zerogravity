@@ -194,7 +194,9 @@ fn actual_same_cpu_inference_local_alias_config_xdg_and_cached_provider_forms() 
         vec!["--offline", "run", "./model.gguf", "a", "--pull"],
         vec!["run", "./model.gguf", "--pull", "--dry-run"],
         vec!["run", "./model.gguf", "a", "--prompt-file", "missing.txt"],
-        vec!["run", "qwen3.5-2b", "a", "--backend", "cpu", "--pull"],
+        // Never authorize transfer of a real CPU recipe. Qwen4 has no recipe.
+        vec!["run", "qwen3.5-2b", "a", "--backend", "cpu", "--offline"],
+        vec!["run", "qwen4-35b-a3b-q4", "a", "--backend", "cpu", "--pull"],
     ] {
         let output = run(&f.0, &invalid);
         assert_eq!(
@@ -243,6 +245,18 @@ fn actual_same_cpu_inference_local_alias_config_xdg_and_cached_provider_forms() 
     let yaml = "schema: zerogravity.pipeline.v2\nmodel:\n  - id: tiny\n    target: qwen3.5-0.8b\n    source: ./model.gguf\nrun:\n  entrypoint: {model: tiny}\n  backend: cpu\n  device: [cpu:0]\n  headroom: '0'\n  task: {prompt: a, raw: true, max_tokens: 1, context: 8}\n";
     std::fs::write(f.0.join("run.yaml"), yaml).unwrap();
     assert_eq!(passed(run(&f.0, &["run", "run.yaml"])), baseline);
+    let local = run(
+        &f.0,
+        &[
+            "run",
+            "run.yaml",
+            "--cache",
+            f.0.to_str().unwrap(),
+            "--dry-run",
+        ],
+    );
+    assert_eq!(local.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&local.stderr).contains("--cache"));
     std::fs::create_dir_all(f.0.join("config/abird/zerogravity")).unwrap();
     let absolute = yaml.replace("./model.gguf", f.0.join("model.gguf").to_str().unwrap())
         + "ui:\n  progress: never\n";
@@ -516,6 +530,38 @@ fn cached(root: &Path, common: &[&str], baseline: &[u8]) {
                 )),
                 baseline
             );
+            // This synthetic tokenizer is not approved for resident execution.
+            // Check cold selection in both directions without falling back to XDG.
+            let empty = root.join("unused-cache");
+            let dry = ["--offline", "run", "local-fixture", "--dry-run"];
+            let overridden = fixture_cli(root)
+                .env("XDG_CACHE_HOME", &empty)
+                .args(dry)
+                .args(["--format=json", "--cache"])
+                .arg(&cache)
+                .args(common)
+                .output()
+                .unwrap();
+            let detail = String::from_utf8_lossy(&overridden.stderr);
+            assert!(overridden.status.success(), "{detail}");
+            let decision: serde_json::Value = serde_json::from_slice(&overridden.stdout).unwrap();
+            assert_eq!(decision["snapshot"], digest);
+            let inline = format!("--cache={}", empty.display());
+            for (flags, reason) in [
+                (vec!["--cache"], "requires a value"),
+                (vec!["--cache", "relative"], "absolute path"),
+                (
+                    vec!["--cache", cache.to_str().unwrap(), &inline],
+                    "duplicate --cache",
+                ),
+                (vec![inline.as_str()], "not cached"),
+            ] {
+                let output = run(root, &[&dry[..], &flags].concat());
+                assert_eq!(output.status.code(), Some(2));
+                let detail = String::from_utf8_lossy(&output.stderr);
+                assert!(detail.contains(reason), "{detail}");
+            }
+            assert!(!empty.exists());
             let verified = run(
                 root,
                 &["model", "verify", &explicit_digest, "--format=json"],

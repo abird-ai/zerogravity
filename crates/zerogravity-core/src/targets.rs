@@ -81,12 +81,15 @@ pub enum ExecutionStatus {
     /// A separate source-specific path exists, NOT proof this registry member
     /// or its upstream HF source can execute.
     Qwen35ResidentGgufBaseline,
+    /// Requires an approved source, compiled backend and live admission.
+    ManagedText,
     NotImplemented,
 }
 impl ExecutionStatus {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Qwen35ResidentGgufBaseline => "source-specific-qwen35-gguf-baseline-only",
+            Self::ManagedText => "source-bound-text",
             Self::NotImplemented => "NOT IMPLEMENTED",
         }
     }
@@ -132,7 +135,7 @@ const fn target(
         note,
     }
 }
-use ExecutionStatus::{NotImplemented as NI, Qwen35ResidentGgufBaseline as QB};
+use ExecutionStatus::{ManagedText as MT, NotImplemented as NI};
 use SourceLayout::{
     DiffusersAssembly as DA, GgufSelection as GG, IndexedSafetensors as IX, NemoArchive as NA,
     SingleSafetensors as SS, Unknown as U,
@@ -164,7 +167,7 @@ pub const MODEL_TARGETS: &[ModelTarget] = &[
         Some("Qwen/Qwen3.5-0.8B"),
         IX,
         VM,
-        QB,
+        MT,
         false,
         "Exact HF checkpoint and separately qualified local Qwen3.5 GGUF are distinct sources.",
     ),
@@ -175,7 +178,7 @@ pub const MODEL_TARGETS: &[ModelTarget] = &[
         Some("Qwen/Qwen3.5-2B"),
         IX,
         VM,
-        QB,
+        MT,
         false,
         "First large-source CPU/GPU target. HF and original resident GGUF are distinct.",
     ),
@@ -186,9 +189,20 @@ pub const MODEL_TARGETS: &[ModelTarget] = &[
         Some("Qwen/Qwen3.8-27B"),
         IX,
         VM,
-        NI,
+        MT,
         false,
-        "18-shard source metadata verified. Trained CPU/GPU and SSD execution not implemented.",
+        "Indexed BF16 and separately acquired GGUF text sources; CPU or ROCm.",
+    ),
+    target(
+        "qwen4-35b-a3b",
+        1,
+        L,
+        Some("Qwen/Qwen4-35B-A3B"),
+        IX,
+        VM,
+        MT,
+        false,
+        "Paired text and weight snapshots: original BF16 or split GGUF on CPU or ROCm.",
     ),
     target(
         "qwen3.8-flash-next",
@@ -509,6 +523,12 @@ pub fn find(slug: &str) -> Option<&'static ModelTarget> {
 impl ModelTarget {
     /// Guard against treating the priority/source manifest as load readiness.
     pub fn require_source_bound_execution(&self) -> Result<()> {
+        if self.execution_status == ExecutionStatus::ManagedText {
+            return Err(Error::Unsupported(format!(
+                "model target '{}' requires an approved text source and backend admission",
+                self.slug
+            )));
+        }
         Err(Error::Unsupported(format!(
             "model target '{}' execution NOT IMPLEMENTED for this source; inspect the source-specific runtime qualification",
             self.slug
@@ -555,7 +575,7 @@ mod tests {
         for slug in ["deepseek-v4.1-flash", "glm5.3-flash"] {
             assert!(find(slug).unwrap().payload_hold);
         }
-        assert_eq!(find("qwen3.5-2b").unwrap().execution_status, QB);
+        assert_eq!(find("qwen3.5-2b").unwrap().execution_status, MT);
         assert_eq!(find("gemma4-26b-a4b-it").unwrap().execution_status, NI);
         assert!(find("../bogus").is_none());
     }

@@ -26,6 +26,7 @@ pub(super) struct Options {
     request: Request,
     settings: ServeDoc,
     pending_override: Option<Option<usize>>,
+    cache_root: Option<PathBuf>,
     pull: bool,
     offline: bool,
     ask_before_pull: bool,
@@ -44,6 +45,7 @@ struct Parsed {
     prefix_resident_entries: Option<Option<usize>>,
     file: Option<String>,
     profile: Option<String>,
+    cache_root: Option<PathBuf>,
     pull: bool,
     offline: bool,
     // Old advanced options and explicit local-only routes retain their
@@ -133,6 +135,14 @@ impl Invocation {
                     p.explicit_local |= local;
                     p.canonical |= !local;
                     p.models.push(route(Some(id), source)?);
+                }
+                "--cache" => {
+                    let root = PathBuf::from(value);
+                    if !root.is_absolute() {
+                        return Err(invalid("--cache requires an absolute path"));
+                    }
+                    p.cache_root = Some(root);
+                    p.canonical = true;
                 }
                 "--config" => p.file = Some(value.into()),
                 "--profile" => {
@@ -396,6 +406,7 @@ impl Invocation {
             request,
             settings,
             pending_override: p.pending,
+            cache_root: p.cache_root,
             pull: p.pull,
             offline: p.offline,
             ask_before_pull: preferences.1.ask_before_pull.unwrap_or(true),
@@ -411,6 +422,7 @@ pub(super) fn run(
         request,
         settings,
         pending_override,
+        cache_root,
         pull,
         offline,
         ask_before_pull,
@@ -448,6 +460,7 @@ pub(super) fn run(
                 &format!("Selected route · {route}"),
             )
         },
+        cache_root.as_deref(),
     )?
     else {
         return Ok(());
@@ -509,6 +522,7 @@ serve:
                 doc.request.graph.models[0].source.as_deref(),
                 Some(root.join("./weights.gguf").to_str().unwrap())
             );
+            assert!(doc.cache_root.is_none());
             assert_eq!(doc.request.task.context, 64);
             assert_eq!(doc.request.task.max_tokens, 256);
             assert!(doc.request.task.prompt.is_none());
@@ -648,6 +662,7 @@ serve:
                 parse(&["--model", "legacy=./model.gguf", "--device-mib", "4096"]),
                 Ok(Invocation::Legacy(_))
             ));
+            let cache = root.to_str().unwrap();
             let Invocation::Canonical(overridden) = parse(&[
                 "--config",
                 path,
@@ -658,6 +673,8 @@ serve:
                 "1",
                 "--max-pending-requests",
                 "none",
+                "--cache",
+                cache,
                 "--offline",
             ])
             .unwrap() else {
@@ -676,6 +693,15 @@ serve:
             assert_eq!(overridden.request.task.max_tokens, 1);
             assert_eq!(overridden.pending_override, Some(None));
             assert!(overridden.offline);
+            assert_eq!(overridden.cache_root.as_deref(), Some(root.as_path()));
+            let inline = format!("--cache={cache}");
+            assert!(matches!(
+                parse(&["--model", "local=./weights.gguf", &inline]),
+                Ok(Invocation::Canonical(options)) if options.cache_root.as_deref() == Some(root.as_path())
+            ));
+            assert!(parse(&["by-name:tiny", "--cache", "relative"]).is_err());
+            assert!(parse(&["by-name:tiny", &inline, "--cache", cache]).is_err());
+            assert!(parse(&["by-name:tiny", "--cache"]).is_err());
             assert!(parse(&["--offline", "tiny", "--pull"]).is_err());
             assert!(parse(&["--config", path, "--profile", "other"]).is_err());
             assert!(parse(&["tiny", "--batch-mode", "fused"]).is_err());

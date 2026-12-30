@@ -323,7 +323,7 @@ fn exercise(pin: &str, host_mib: usize, active: usize) -> Check {
     load(false)?;
     let snapshot = runtime.snapshot()?;
     let caps = snapshot.catalog[0].capabilities.as_ref().unwrap();
-    assert!(!caps.chat_allowed && !caps.realtime_text);
+    assert!(caps.chat_allowed && !caps.realtime_text);
     assert_eq!(
         caps.details
             .artifact

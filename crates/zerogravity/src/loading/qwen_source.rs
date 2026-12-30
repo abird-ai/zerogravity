@@ -166,11 +166,11 @@ pub fn require_source_backend(
                 return Err(cuda);
             }
             Err(Error::Unsupported(format!(
-                "No eligible original-source Qwen GPU route. CUDA: {cuda}; ROCm/HIP: {hip}. Check the runtime environment and selected devices, or use a supported GGUF for CPU."
+                "No eligible original-source Qwen GPU route. CUDA: {cuda}; ROCm/HIP: {hip}. Check the runtime environment and selected devices."
             )))
         }
         Backend::Cpu | Backend::Vulkan => Err(Error::Unsupported(
-            "Original-source Qwen execution currently requires CUDA or ROCm/HIP; CPU and Vulkan are not eligible for this source route. Select an eligible GPU or a supported GGUF for CPU.".into(),
+            "Original Qwen GPU execution requires CUDA or ROCm/HIP.".into(),
         )),
     }
 }
@@ -449,7 +449,7 @@ fn hip_budget(_: &Request, _: &devices::Inventory, _: Option<usize>) -> Result<(
 }
 
 #[cfg(feature = "hip")]
-fn gguf_memory(observed: &crate::gpu::HipDeviceMetadata, pci: &str) -> Result<(u64, u64)> {
+fn hip_memory(observed: &crate::gpu::HipDeviceMetadata, pci: &str) -> Result<(u64, u64)> {
     // Apply headroom to the same local/driver intersection as HIP preadmission.
     let local = crate::placement::LocalVramObservation::observe(
         &std::path::Path::new("/sys/bus/pci/devices").join(pci),
@@ -459,6 +459,81 @@ fn gguf_memory(observed: &crate::gpu::HipDeviceMetadata, pci: &str) -> Result<(u
         observed.free_memory,
         observed.integrated,
     )
+}
+
+/// An unscoped window projector has no native HF context reservation. Keep
+/// its provider limit independent of both free memory and the device cap.
+#[cfg(all(feature = "hip", feature = "cpu"))]
+pub struct HipWindowAdmission {
+    pci: String,
+    headroom: Headroom,
+    device_bytes: u64,
+}
+
+#[cfg(all(feature = "hip", feature = "cpu"))]
+impl HipWindowAdmission {
+    const PROVIDER_BYTES: usize = 512 << 20;
+
+    pub(super) fn select(
+        request: &Request,
+        inventory: &devices::Inventory,
+        device_mib: Option<usize>,
+    ) -> Result<Self> {
+        devices::fresh(inventory)?;
+        let (observed, pci) = observe_selected_hip(&devices::allowed(request, inventory)?)?;
+        let device_bytes = (device_mib.unwrap_or(2048) as u64)
+            .checked_mul(1 << 20)
+            .ok_or_else(|| Error::Limit("device-mib overflow".into()))?;
+        let admission = Self {
+            pci,
+            headroom: request.headroom.clone(),
+            device_bytes,
+        };
+        admission.check(&observed)?;
+        Ok(admission)
+    }
+
+    fn check(&self, observed: &crate::gpu::HipDeviceMetadata) -> Result<()> {
+        let (ceiling, available) = hip_memory(observed, &self.pci)?;
+        let usable = available
+            .min(ceiling)
+            .saturating_sub(self.headroom.bytes(ceiling, true)?);
+        if self.device_bytes < Self::PROVIDER_BYTES as u64 {
+            return Err(Error::resource(
+                "HIP memory",
+                "window provider",
+                Self::PROVIDER_BYTES as u64,
+                self.device_bytes,
+            ));
+        }
+        if self.device_bytes > usable {
+            return Err(Error::resource(
+                "HIP memory",
+                "window device envelope after headroom",
+                self.device_bytes,
+                usable,
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn open(self) -> Result<(std::sync::Arc<crate::gpu::ResidentPhysical>, usize)> {
+        let (observed, pci) = observe_hip(|pci| pci == self.pci)?;
+        self.check(&observed)?;
+        let expected = crate::resource_arbiter::PhysicalDeviceKey::new("pci", &pci)?;
+        let physical = crate::gpu::ResidentPhysical::new(
+            devices::GpuBackend::Hip.device()?,
+            Self::PROVIDER_BYTES,
+            self.device_bytes,
+        )?;
+        if physical.physical_key() != expected {
+            return Err(Error::State(
+                "HIP identity changed while opening the window provider".into(),
+            ));
+        }
+        let capacity = physical.available_model_capacity()?;
+        Ok((physical, capacity))
+    }
 }
 
 /// Cold selection only. Source preparation can outlive the initial observation.
@@ -473,7 +548,7 @@ pub struct HipGgufAdmission {
 impl HipGgufAdmission {
     pub(crate) fn revalidate(&self) -> Result<()> {
         let (observed, pci) = observe_hip(|pci| pci == self.pci)?;
-        let (ceiling, available) = gguf_memory(&observed, &pci)?;
+        let (ceiling, available) = hip_memory(&observed, &pci)?;
         hip_fit(&self.headroom, ceiling, available, Some(self.required_mib))?;
         Ok(())
     }
@@ -488,7 +563,7 @@ pub(super) fn hip_gguf_limits(
     devices::fresh(inventory)?;
     let allowed = devices::allowed(request, inventory)?;
     let (observed, pci) = observe_selected_hip(&allowed)?;
-    let (ceiling, available) = gguf_memory(&observed, &pci)?;
+    let (ceiling, available) = hip_memory(&observed, &pci)?;
     let (device_mib, provider_mib, required_mib) =
         gguf_limits(&request.headroom, ceiling, available, device_mib)?;
     let admission = HipGgufAdmission {

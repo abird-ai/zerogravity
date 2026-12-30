@@ -452,6 +452,27 @@ fn windowed_native_generation() -> TestResult {
         model.source().verified_shard_index_sha256() != approved.weights,
         indexed
     );
+    let details = prepared.model.describe()?;
+    let artifact = details.artifact.unwrap();
+    assert_eq!(artifact.family, "qwen4");
+    assert_eq!(artifact.cache_snapshot.as_deref(), Some(approved.weights));
+    assert_eq!(
+        artifact.format,
+        if indexed {
+            ArtifactFormat::Safetensors
+        } else {
+            ArtifactFormat::Gguf
+        }
+    );
+    assert_eq!(
+        details.execution.unwrap().selected.provider,
+        ProviderKind::Cpu
+    );
+    assert_eq!(
+        details.layer_placement,
+        LayerPlacement::single(model.config().layer_types.len(), LayerDevice::HostCpu)
+    );
+    assert_eq!(details.prefix_sharing, Some(false));
     if indexed {
         assert!(model.ggml_session(config.max_context, &cancel).is_err());
     } else {

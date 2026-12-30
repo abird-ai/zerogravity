@@ -2,12 +2,24 @@
 use super::execute::Mode;
 use super::*;
 
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(cache_host)]
+use zerogravity::loading::{
+    CachedRoute, cached_route,
+    source::{MissingSource, Selection, bind, select_model_in},
+};
+
+#[cfg(cache_host)]
 pub(super) fn resolve(
     request: &mut Request,
     inventory: &devices::Inventory,
-    mode: Mode,
+    mode: Mode<'_>,
 ) -> Result<()> {
+    #[cfg(windows)]
+    if mode.pull {
+        return Err(Error::Unsupported(
+            "run --pull is unavailable on Windows; use model pull for explicit acquisition, not execution qualification".into(),
+        ));
+    }
     let Entrypoint::Model(id) = &request.entrypoint else {
         return Ok(());
     };
@@ -18,6 +30,11 @@ pub(super) fn resolve(
         .position(|model| &model.id == id)
         .ok_or_else(|| bad("direct entrypoint model absent"))?;
     if request.graph.models[i].native_artifacts.is_some() {
+        if mode.cache_root.is_some() {
+            return Err(bad(
+                "--cache cannot select local native diagnostic artifacts",
+            ));
+        }
         if mode.pull {
             return Err(bad(
                 "--pull cannot acquire finite native diagnostic artifacts",
@@ -25,53 +42,101 @@ pub(super) fn resolve(
         }
         return Ok(());
     }
-    match select_model(&mut request.graph.models[i])? {
+    match select_model_in(&mut request.graph.models[i], mode.cache_root)? {
         Selection::Missing(missing) => {
             let digest =
                 acquire_missing(request, inventory, mode.offer, mode.pull, &missing, None)?;
             bind(&mut request.graph.models[i], digest)?;
         }
         Selection::Cached(snapshot) => {
-            // The exact original snapshot cannot fall through to the GGUF
-            // loader just because this CLI lacks its execution backend.
-            #[cfg(feature = "model-qwen35")]
-            if zerogravity::models::qwen_target_for_snapshot(&snapshot.digest).is_some()
-                && !cfg!(all(
-                    feature = "text",
-                    any(feature = "cuda", feature = "hip")
-                ))
+            // Never reinterpret an unsupported source-bound snapshot as generic GGUF.
+            if let CachedRoute::Refused { reason, .. } =
+                cached_route(&snapshot.digest, snapshot.manifest.source_layout())
             {
-                return Err(Error::Unsupported("Original Qwen requires a compiled CUDA or ROCm text route; choose a supported GGUF for CPU".into()));
+                return Err(Error::Unsupported(reason.into()));
             }
-            // Read the same selected metadata in minimal cache-only builds.
-            let _ = snapshot;
+        }
+        Selection::Local if mode.cache_root.is_some() => {
+            return Err(bad("--cache cannot be used with a local model source"));
         }
         Selection::Local => {}
     }
     Ok(())
 }
 
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
-use zerogravity::loading::source::MissingSource;
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
-pub(crate) use zerogravity::loading::source::{Selection, bind, select_model};
-
-#[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
-pub(super) fn resolve(_: &mut Request, _: &devices::Inventory, mode: Mode) -> Result<()> {
+#[cfg(not(cache_host))]
+pub(super) fn resolve(_: &mut Request, _: &devices::Inventory, mode: Mode<'_>) -> Result<()> {
     let _ = mode.offer;
+    if mode.cache_root.is_some() {
+        return Err(Error::Unsupported(
+            "--cache requires cache support on this platform".into(),
+        ));
+    }
     if mode.pull {
         return Err(Error::Unsupported(
-            if cfg!(windows) {
-                "run --pull is unavailable on Windows; use model pull for explicit acquisition, not execution qualification"
-            } else {
-                "--pull requires acquisition on a platform with a supported execution route"
-            }.into(),
+            "--pull requires acquisition on a platform with a supported execution route".into(),
         ));
     }
     Ok(())
 }
 
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "acquisition",
+    feature = "model-qwen35",
+    feature = "text",
+    target_os = "linux",
+    any(feature = "cpu", feature = "cuda", feature = "hip")
+))]
+fn acquisition_backend(
+    request: &Request,
+    inventory: &devices::Inventory,
+    target: &str,
+) -> Result<&'static str> {
+    #[cfg(feature = "cpu")]
+    if zerogravity::loading::indexed_cpu_selected(request, inventory, target)? {
+        zerogravity::devices::fresh(inventory)?;
+        if request.graph.models.len() != 1
+            || !request.graph.pipelines.is_empty()
+            || !request.graph.routes.is_empty()
+            || request.graph.models.iter().any(|model| {
+                model.model_config.is_some()
+                    || model.tokenizer.is_some()
+                    || model.native_artifacts.is_some()
+            })
+            || request.task.teacher_ids.is_some()
+            || request.diagnostics.audit_logits_jsonl.is_some()
+            || request.diagnostics.audit_layers_jsonl.is_some()
+            || std::env::var_os("ZEROGRAVITY_DIAGNOSTIC_LOGITS").is_some()
+            || request.draft_device.is_some()
+            || request
+                .provenance
+                .get("task.prefill_chunk")
+                .is_some_and(|origin| *origin != Origin::Builtin)
+        {
+            return Err(Error::Unsupported(
+                "automatic indexed CPU acquisition requires one direct model with original sidecars and no diagnostic, draft or prefill overrides".into(),
+            ));
+        }
+        if request.task.max_tokens > request.task.context {
+            return Err(bad("max-tokens exceeds indexed CPU context"));
+        }
+        return Ok("CPU");
+    }
+    #[cfg(any(feature = "cuda", feature = "hip"))]
+    if let Some(backend) = super::qwen_source::select_backend(request, inventory, target)? {
+        use super::qwen_source::SelectedBackend;
+        super::qwen_source::preflight_acquisition(request, inventory, backend)?;
+        return Ok(match backend {
+            SelectedBackend::Cuda => "CUDA",
+            SelectedBackend::Hip => "ROCm",
+        });
+    }
+    Err(Error::Unsupported(
+        "no eligible original Qwen acquisition route".into(),
+    ))
+}
+
+#[cfg(cache_host)]
 pub(crate) fn acquire_missing(
     request: &Request,
     inventory: &devices::Inventory,
@@ -87,27 +152,23 @@ pub(crate) fn acquire_missing(
         feature = "acquisition",
         feature = "model-qwen35",
         feature = "text",
-        any(feature = "cuda", feature = "hip")
+        target_os = "linux",
+        any(feature = "cpu", feature = "cuda", feature = "hip")
     ))]
     {
         let name = &missing.target;
         let recipe = zerogravity::models::QwenPullRecipe::for_target(name)?;
-        let backend = super::qwen_source::select_backend(request, inventory, recipe.target())?
-            .ok_or_else(|| Error::Unsupported("approved original HF source has no eligible compiled GPU route; choose an explicitly acquired GGUF for CPU".into()))?;
-        // Preserve selected device/profile and source-geometry refusal BEFORE
-        // any network intent. The original loader remains final admission.
-        super::qwen_source::preflight_acquisition(request, inventory, backend)?;
+        let backend = acquisition_backend(request, inventory, recipe.target())?;
         let disk = missing.disk.unwrap_or(crate::pull::default_disk_limit());
         if recipe.bytes() > disk {
             return Err(Error::Limit("approved source exceeds existing cache disk policy; acquire explicitly with sufficient disk limit".into()));
         }
         crate::output::emit!(
             Status,
-            "Model {name} not cached · {} @ {} · {:.2} GiB · {:?}",
+            "Model {name} not cached · {} @ {} · {:.2} GiB · {backend}",
             recipe.repository(),
             recipe.revision(),
-            recipe.bytes() as f64 / (1024.0 * 1024.0 * 1024.0),
-            backend
+            recipe.bytes() as f64 / (1024.0 * 1024.0 * 1024.0)
         );
         if !pull && !super::input::confirm_download()? {
             return Err(Error::Unsupported(
@@ -121,12 +182,13 @@ pub(crate) fn acquire_missing(
         feature = "acquisition",
         feature = "model-qwen35",
         feature = "text",
-        any(feature = "cuda", feature = "hip")
+        target_os = "linux",
+        any(feature = "cpu", feature = "cuda", feature = "hip")
     )))]
     {
         let _ = (inventory, &missing.root, missing.disk, cancel);
         if pull {
-            Err(Error::Unsupported("automatic catalog acquisition requires the optional acquisition and qualified source-bound GPU features; use explicit model pull".into()))
+            Err(Error::Unsupported("automatic catalog acquisition requires acquisition and a supported Linux CPU or GPU text route; use explicit model pull".into()))
         } else {
             Err(missing.not_cached())
         }

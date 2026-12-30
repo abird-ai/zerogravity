@@ -17,9 +17,9 @@ for that model, format and backend across workloads, not just a faster
 
 | Model | ROCm | CUDA | Vulkan | CPU |
 |---|:---:|:---:|:---:|:---:|
-| [Qwen3.5 0.8B][q08] | ● | ● | — | — |
-| [Qwen3.5 2B][q2] | ● [★][native2b] | ● | — | — |
-| [Qwen3.8 27B][q27] | ● | — | — | — |
+| [Qwen3.5 0.8B][q08] | ● | ● | — | ● |
+| [Qwen3.5 2B][q2] | ● [★][native2b] | ● | — | ● |
+| [Qwen3.8 27B][q27] | ● | — | — | ● |
 
 [Qwen3.5 2B on ROCm][native2b] (`--numerical native`, no prefix reuse)
 led vLLM on raw throughput at eight concurrent requests with 1K and 2K
@@ -32,11 +32,12 @@ Use an [approved cached snapshot][sources] with its original tokenizer.
 [device 0, SM86][loader] for these snapshots. The 27B [streamed CUDA test][ssd]
 does not enable the public route. Only text input and output are supported.
 
-The [private CPU worker](../.agents/plans/serving-and-speculation/TODO.md#serving-and-speculation)
-completed raw SDK and HTTP requests on the indexed 0.8B and 2B originals.
-On 27B it streamed the original shards under a 4 GiB host budget for a
-five-token prompt and one SDK output token. This does not enable CPU
-`run`, `serve` or chat for these weights.
+Linux CPU `run` and `serve` use the same indexed originals. One worker
+reads verified windows when the payload exceeds the host budget. The 27B
+route uses mixed Torch arithmetic and a 2,048-position ceiling. A short
+request ran at 4 GiB; the dynamic attention operator was tested at the
+ceiling, not an entire 2K generation. Loading and generation can be slow.
+Only two teacher-forced 27B positions have independent HF comparisons.
 
 [Acquire a snapshot](CLI.md#discover-and-manage-model-sources) ·
 [Serve on GPU](OPENAI.md#original-source-gpu-serving-policy)
@@ -134,15 +135,32 @@ checks. The [earlier cross-engine timings][cpu-timing] still favored
 llama.cpp. See [kernel measurements](KERNELS.md#measurements) for
 timing boundaries and baselines.
 
-## Previews and diagnostics
-
-The following results **do not enable public `run` or `serve`**.
-A matching output checks a specific model, input and arithmetic profile,
-not general answer quality or serving speed.
-
 ### Qwen4-35B-A3B
 
-**Private CPU generation.** Each two-file [GGUF checkpoint][q4gg] used
+On Linux, use [two verified snapshots in the same cache](CLI.md#qwen4-text-snapshots).
+The name selects the weight manifest; the loader also requires the matching
+original configuration and tokenizer. Explicit cache names take precedence.
+
+| Name | Weights | CPU | ROCm (gfx1151) |
+|---|---|:---:|:---:|
+| `qwen4-35b-a3b` | Indexed BF16 | ● | ● |
+| `qwen4-35b-a3b-q8` | UD-Q8_K_XL | ● | ● |
+| `qwen4-35b-a3b-q4` | UD-Q4_K_XL | ● | ● |
+| `qwen4-35b-a3b-iq2` | UD-IQ2_XXS | ● | ● |
+| `qwen4-35b-a3b-iq1` | UD-IQ1_M | ● | ● |
+
+- [Run or serve](OPENAI.md#managed-indexed-and-qwen4-text-on-linux) with one
+  worker. Auto chooses CPU. Explicit ROCm runs forward arithmetic and state
+  on the GPU with host-managed windows, transfers and token history. No
+  silent CPU fallback. Both require a CPU-enabled build.
+- Text only. Chat uses the native high-effort frame and returns only the
+  answer. Reasoning counts toward `--max-tokens` (128 by default for Qwen4
+  CLI chat). A short cap can yield no visible text. Use `--raw` for literal
+  completions. No tools, vision, speculative decoding or prefix sharing.
+- The public checks covered short generation on every listed pair. They do
+  not establish long-context performance, interactive speed or quality.
+
+**CPU reference checks.** Each two-file [GGUF checkpoint][q4gg] used
 the [original text configuration and tokenizer][native-q4] from a
 [separately verified source][supplier]. Rust and llama.cpp 1.1.1 Haswell
 each generated a greedy continuation from the same 27-token, single-user
@@ -179,7 +197,11 @@ and every output byte. Q4 and Q8 produced different continuations.
   with correct answers and natural stops, but took ~34 minutes to first
   token. Neither check establishes general concurrency or chat quality.
 
-No public chat route, tools, vision, speculative decoding or GPU result.
+## Previews and diagnostics
+
+The following results **do not enable public `run` or `serve`**.
+A matching output checks a specific model, input and arithmetic profile,
+not general answer quality or serving speed.
 
 ### Dynamic FP8
 
@@ -408,8 +430,7 @@ These smaller controls complement the real checkpoint tests above.
    checks beyond [private 2.5K generation][fp8-classes]. Device and
    product eligibility remain open.
 3. [Qwen4-35B-A3B][q4]: extend text and tokenizer checks, assess
-   concurrent memory use and public eligibility. GPU execution remains
-   unverified. [Qwen3.8-Flash-Next][flash] is a separate, later target.
+   concurrent memory use and longer CPU and ROCm sessions. [Qwen3.8-Flash-Next][flash] is a separate, later target.
 
 See the [execution checklist][execution] for the remaining checks.
 The tables below group candidates by task, not delivery order.

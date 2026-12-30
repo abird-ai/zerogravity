@@ -56,9 +56,10 @@ To try a fresh host without stopping an existing one:
 nix develop -c cargo run -- --offline tui --embedded
 ```
 
-For an original Qwen Safetensors snapshot, PCI detection alone is not enough:
-Auto needs a usable CUDA or HIP runtime binding before model admission. This
-route does not fall back to CPU; use a supported GGUF for CPU execution.
+For indexed Qwen3.5/3.8 originals, Auto prefers an eligible GPU and can
+select CPU on Linux when no GPU backend is eligible. PCI detection alone
+is not sufficient. A capacity failure or failed load never triggers a retry
+on another backend. Qwen4 defaults to CPU; select `--backend rocm` explicitly.
 
 ## Start and run
 
@@ -85,8 +86,19 @@ device. An explicitly constrained profile also retains its inherited
 choice. Backend-wide choices select an eligible device; exact GPU
 choices bind that backend to a physical PCI identity. Unavailable
 backend-wide routes are shown with a reason, not selectable.
-The ordinary CPU text route currently uses GGUF; original Qwen
-Safetensors snapshots use their qualified CUDA/ROCm routes.
+On Linux, use an [approved original](MODELS.md#original-bf16--safetensors)
+or a [paired Qwen4 source](#qwen4-text-snapshots) as well as GGUF:
+
+```sh
+zerogravity run qwen3.5-0.8b --offline --backend cpu 'Hello'
+zerogravity run qwen3.5-2b --offline --backend cpu --raw -n 2 'The capital of France is'
+zerogravity run qwen3.8-27b --offline --backend cpu --dry-run --prompt 'Hello'
+```
+
+`run` and `serve` accept `--cache ABS_PATH` for a managed model root.
+This replaces the default XDG cache for the command; it does not search
+other roots. `--pull` can acquire an exact indexed Qwen3.5/3.8 recipe
+when supported. It is not a general downloader. No acquisition on dry-run.
 
 For supported Qwen3.5 GGUFs, `-d cpu:0` selects packed projections
 automatically on x86-64 with AVX2, FMA and F16C. Other CPUs use
@@ -206,6 +218,58 @@ fetch an alternate quant or borrow sidecars from another repository. Use
 Explicit direct object URLs keep the object acquisition route. The
 provider browser does not bypass payload holds, cache verification, or
 runtime admission.
+
+### Qwen4 text snapshots
+
+Choose one [weight family](MODELS.md#qwen4-35b-a3b). Both its weights
+and the **original** text assets must be in the same managed cache. A
+single shard, an arbitrary GGUF or a substitute tokenizer will not work.
+For example, save this Q4 selection as `qwen4.json`:
+
+```json
+{
+  "schema": "zerogravity.pull.components.v1",
+  "components": [
+    {
+      "label": "original", "role": "tiktoken_text", "provider": "huggingface",
+      "repository": "Qwen/Qwen4-35B-A3B",
+      "revision": "c93e56b88723044caa5fb44d752795e41f7a0cc8",
+      "files": ["config.json", "generation_config.json", "tokenizer_config.json", "tiktoken.model"]
+    },
+    {
+      "label": "weights", "role": "weights", "provider": "huggingface",
+      "repository": "unsloth/Qwen4-35B-A3B-GGUF",
+      "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+      "files": [
+        "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+        "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"
+      ]
+    }
+  ]
+}
+```
+
+```sh
+CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/abird/zerogravity/models-qwen4-q4"
+zerogravity pull components qwen4.json --cache "$CACHE" --dry-run \
+  --disk-limit-bytes 42949672960 --max-snapshot-bytes 37000000000 --max-file-bytes 37000000000
+```
+
+Review the pinned files, license, available space and transfer size (~36 GB).
+To acquire them, repeat without `--dry-run`. Use the same root for execution:
+
+```sh
+zerogravity run qwen4-35b-a3b-q4 --offline --cache "$CACHE" --backend cpu \
+  --raw --max-tokens 2 --prompt 'The capital of France is'
+```
+
+For Q8 replace both occurrences of `UD-Q4_K_XL` in each path with
+`UD-Q8_K_XL`. For `UD-IQ1_M` or `UD-IQ2_XXS` use the corresponding paths
+and weight revision `e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda`.
+For BF16 use the original repository and revision for `weights` too,
+selecting just `model.safetensors.index.json` to resolve all 33 shards.
+Adjust the size limits and use an adequately sized cache for each family;
+Q8 needs ~62 GB of payload and BF16 ~114 GB. See the [component contract](../.agents/plans/model-acquisition/README.md#explicit-components).
 
 ## Cached models
 

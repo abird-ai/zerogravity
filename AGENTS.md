@@ -274,6 +274,13 @@ identities and historical evidence while migrating actual consumers.
 
 ### Production code and qualification support
 
+- **Deliver models through the product in the same phase.** Connect each
+  supported source/backend to the shared SDK loader, ordinary `run` and
+  `serve`, and applicable discovery and controls. Verify real generation and
+  HTTP delivery, cancellation and release; document acquisition, usage and
+  limits. A private worker or test-only HTTP adapter is not delivery. Keep
+  diagnostics separate and report concrete blockers rather than silently
+  deferring registration or exposing unsupported behavior.
 - **Shared inference primitives.** Keep model-neutral operations, resource
   owners and execution mechanisms in shared libraries. Keep cold configuration,
   discovery and diagnostics out of inference loops. Claim speedups only where

@@ -135,7 +135,7 @@ pub(super) fn prepare(
     feature = "model-qwen35",
     feature = "text",
     target_os = "linux",
-    any(feature = "cuda", feature = "hip")
+    any(feature = "cpu", feature = "cuda", feature = "hip")
 ))]
 pub(crate) fn confirm_download() -> Result<bool> {
     eprint!("Download and use this exact source? [y/N] ");

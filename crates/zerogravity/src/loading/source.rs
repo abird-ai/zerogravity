@@ -184,7 +184,9 @@ pub fn select_model_in(
 ))]
 pub fn bind(model: &mut crate::pipeline::ModelInstance, digest: String) -> Result<()> {
     #[cfg(feature = "model-qwen35")]
-    if let Some(target) = crate::models::qwen_target_for_snapshot(&digest) {
+    if let Some(target) = crate::models::qwen_target_for_snapshot(&digest).or_else(|| {
+        crate::models::qwen4::for_snapshot(&digest).map(|_| crate::models::qwen4::TARGET)
+    }) {
         if !model.target.is_empty() && model.target != target {
             return Err(bad(
                 "declared model target differs from exact approved source",

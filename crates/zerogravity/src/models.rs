@@ -49,6 +49,8 @@ impl From<QwenCudaStatePolicy> for crate::gpu::CudaSourceStatePolicy {
     }
 }
 #[cfg(feature = "model-qwen35")]
+pub mod qwen4;
+#[cfg(feature = "model-qwen35")]
 #[path = "qwen35_source/source_inventory.rs"]
 pub(crate) mod qwen_source_inventory;
 
@@ -125,6 +127,15 @@ pub fn find_named_cached(
             ));
         }
         return Ok(Some(selected));
+    }
+    #[cfg(feature = "model-qwen35")]
+    if let Some(digest) = qwen4::snapshot_for_name(name) {
+        if pin.is_some_and(|pin| pin != digest) {
+            return Err(Error::Malformed(
+                "explicit snapshot does not match the approved Qwen4 source".into(),
+            ));
+        }
+        return metadata.snapshot_optional(digest);
     }
     #[cfg(feature = "model-qwen35")]
     if qwen_source_inventory::for_target(name).is_some() {
@@ -257,6 +268,9 @@ impl PrefixSsdConfig {
 /// One atomic route set. Host text additions preserve the existing scheduler
 /// and owners; other executors require explicit drain/reprepare.
 pub enum ModelLoadRequest {
+    /// Managed source with a bounded host window and optional accelerator.
+    #[cfg(all(feature = "cpu", feature = "model-qwen35", target_os = "linux"))]
+    Windowed(Box<crate::loading::WindowedText>),
     /// Adopt the original direct CPU plan in the catalog's cold load slot.
     #[cfg(all(feature = "cpu", feature = "model-qwen35", feature = "text"))]
     CpuPlanned(crate::run::cpu::Plan),
@@ -370,6 +384,8 @@ impl ModelLoadRequest {
         match self {
             #[cfg(all(feature = "cpu", feature = "model-qwen35", feature = "text"))]
             ModelLoadRequest::CpuPlanned(plan) => vec![plan.model_alias().to_owned()],
+            #[cfg(all(feature = "cpu", feature = "model-qwen35", target_os = "linux"))]
+            ModelLoadRequest::Windowed(load) => vec![load.alias.clone()],
             ModelLoadRequest::CpuText { declared, .. } => {
                 declared.iter().map(|(alias, _)| alias.clone()).collect()
             }
@@ -531,13 +547,26 @@ impl<'a> ModelCatalog<'a> {
             ));
         }
         if status.phase == crate::diagnostics::RuntimePhase::Empty {
-            return self.runtime.engine.configure_text(|| {
+            #[cfg(all(feature = "cpu", feature = "model-qwen35", target_os = "linux"))]
+            let cancel = match &request {
+                ModelLoadRequest::Windowed(load) => Some(load.cancel.clone()),
+                _ => None,
+            };
+            let load = || {
                 crate::builtins::load_text(
                     request,
                     self.runtime.engine.limits(),
                     self.runtime.operational(),
                 )
-            });
+            };
+            #[cfg(all(feature = "cpu", feature = "model-qwen35", target_os = "linux"))]
+            if let Some(cancel) = cancel {
+                return self
+                    .runtime
+                    .engine
+                    .configure_text_cancellable(&cancel, load);
+            }
+            return self.runtime.engine.configure_text(load);
         }
         match request {
             #[cfg(all(feature = "cpu", feature = "text", feature = "cache"))]

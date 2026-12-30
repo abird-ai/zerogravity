@@ -299,8 +299,10 @@ pub(super) fn help() {
         "USAGE: zerogravity serve MODEL... | --model ID=MODEL [--model ID=MODEL ...]\n\
              zerogravity serve [--config FILE | --profile NAME] [MODEL...]\n\
              Canonical routes: local GGUF or cached model names/digests/provider locators.\n\
+             --cache ABS_PATH overrides the XDG model cache root for lookup and pulls.\n\
              --backend auto|cpu|cuda|rocm|vulkan, --device ID, --headroom LIMIT, --pull, --offline.\n\
-             CPU GGUF, one cached GGUF with explicit Linux ROCm, or one approved original GPU source shared by aliases.\n\
+             CPU: GGUF or supported cached original Qwen models.\n\
+             GPU: one cached GGUF with explicit Linux ROCm or one approved original source shared by aliases.\n\
              Original GPU: --numerical source|native (native ROCm), --cohort-width auto|0|2|4|8 (2: ROCm).\n\
              ROCm: --device-mib auto|MiB sets the device envelope within live headroom.\n\
              Original native ROCm: --projection-arithmetic auto|reference64 (cold plan, independent of cache).\n\

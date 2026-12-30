@@ -520,8 +520,8 @@ fn execute_plan(
 #[cfg(all(
     feature = "model-qwen35",
     feature = "text",
-    any(feature = "cuda", feature = "hip"),
-    unix
+    target_os = "linux",
+    any(feature = "cpu", feature = "cuda", feature = "hip")
 ))]
 pub(super) fn default_disk_limit() -> u64 {
     DISK_DEFAULT
@@ -533,8 +533,8 @@ pub(super) fn default_disk_limit() -> u64 {
 #[cfg(all(
     feature = "model-qwen35",
     feature = "text",
-    any(feature = "cuda", feature = "hip"),
-    unix
+    target_os = "linux",
+    any(feature = "cpu", feature = "cuda", feature = "hip")
 ))]
 pub(super) fn acquire_for_run(
     recipe: &zerogravity::models::QwenPullRecipe,
@@ -601,8 +601,8 @@ pub(super) fn acquire_for_run(
 #[cfg(all(
     feature = "model-qwen35",
     feature = "text",
-    any(feature = "cuda", feature = "hip"),
-    unix
+    target_os = "linux",
+    any(feature = "cpu", feature = "cuda", feature = "hip")
 ))]
 fn transfer_recipe(
     operation: zerogravity::control::DownloadOperation<'_>,

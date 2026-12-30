@@ -41,6 +41,7 @@ pub(super) fn run(
     inventory: devices::Inventory,
     backend: SelectedBackend,
     interactive: bool,
+    cache_root: Option<&Path>,
 ) -> Result<()> {
     let Entrypoint::Model(id) = &request.entrypoint else {
         return Err(bad(
@@ -53,7 +54,7 @@ pub(super) fn run(
         .iter()
         .find(|model| &model.id == id)
         .ok_or_else(|| bad("direct entrypoint model absent"))?;
-    let resolved = resolve(model, id)?;
+    let resolved = resolve(model, id, cache_root)?;
     let native = request.numerical.as_deref() == Some("native");
     crate::output::emit!(
         Verbose,
@@ -215,7 +216,11 @@ fn target(model: &zerogravity::pipeline::ModelInstance) -> Option<String> {
     }
 }
 
-fn resolve(model: &zerogravity::pipeline::ModelInstance, alias: &str) -> Result<Resolved> {
+fn resolve(
+    model: &zerogravity::pipeline::ModelInstance,
+    alias: &str,
+    cache_root: Option<&Path>,
+) -> Result<Resolved> {
     let target =
         target(model).ok_or_else(|| Error::Unsupported("not a Qwen source target".into()))?;
     let source = model
@@ -229,7 +234,7 @@ fn resolve(model: &zerogravity::pipeline::ModelInstance, alias: &str) -> Result<
                 .into(),
         ));
     }
-    let root = zerogravity::cache::paths::process_root(None)?;
+    let root = zerogravity::cache::paths::process_root(cache_root)?;
     let metadata = CacheMetadata::open(&root)?;
     let snapshot =
         zerogravity::models::select_cached(&metadata, &selector, model.snapshot.as_deref())?;

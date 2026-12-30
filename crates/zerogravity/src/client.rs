@@ -195,8 +195,9 @@ impl Client {
     /// Load an already resolved plan through the original atomic catalog owner.
     pub fn load_plan(&self, plan: crate::loading::Plan) -> Operation<Vec<ModelHandle>> {
         let client = self.clone();
-        self.shared.submit_recorded(
-            OperationKind::Load,
+        self.shared.submit_with(
+            Some(OperationKind::Load),
+            plan.cancellation(),
             move |runtime, cancel| {
                 if cancel.load(std::sync::atomic::Ordering::Acquire) {
                     return Err(

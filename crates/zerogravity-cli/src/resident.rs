@@ -25,6 +25,7 @@ pub(crate) fn prepare(
     pending_override: Option<Option<usize>>,
     acquisition: Acquisition,
     observe_route: &dyn Fn(&str),
+    cache_root: Option<&std::path::Path>,
 ) -> Result<Option<Plan>, ServiceError> {
     #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     let acquire = if acquisition.offer || acquisition.pull {
@@ -58,7 +59,7 @@ pub(crate) fn prepare(
             "serve --pull is unavailable on Windows; use model pull for explicit acquisition, not execution qualification",
         ));
     }
-    zerogravity::loading::prepare_with_acquisition(
+    zerogravity::loading::prepare_with_acquisition_in(
         request,
         settings,
         pending_override,
@@ -71,6 +72,7 @@ pub(crate) fn prepare(
             acquire: None,
         },
         observe_route,
+        cache_root,
     )
 }
 
@@ -87,30 +89,31 @@ impl CachedRoute {
         use zerogravity::run_policy::Backend;
         let backend = execution.backend.as_ref();
         let device = execution.device.as_deref();
-        match self.0 {
-            Route::Refused { .. } => backend.is_none() && device.is_none(),
-            Route::Gguf => {
-                let cpu = cfg!(feature = "cpu") && matches!(device, None | Some("cpu:0"));
-                let rocm = cfg!(all(target_os = "linux", feature = "hip"))
-                    && device.is_none_or(|id| id.starts_with("pci:"));
-                match backend {
-                    // Inherit the profile's backend and any device pin not overridden here.
-                    None => cpu || rocm,
-                    Some(Backend::Auto | Backend::Cpu) => cpu,
-                    Some(Backend::Rocm) => rocm,
-                    _ => false,
-                }
-            }
+        let (cpu, cuda, hip) = match self.0 {
+            Route::Refused { .. } => return backend.is_none() && device.is_none(),
+            Route::Gguf => (
+                cfg!(feature = "cpu"),
+                false,
+                cfg!(all(target_os = "linux", feature = "hip")),
+            ),
             #[cfg(feature = "model-qwen35")]
-            Route::OriginalQwen { cuda, hip } => {
-                device != Some("cpu:0")
-                    && match backend {
-                        None | Some(Backend::Auto) => cuda || hip,
-                        Some(Backend::Cuda) => cuda,
-                        Some(Backend::Rocm) => hip,
-                        _ => false,
-                    }
-            }
+            Route::OriginalQwen { cpu, cuda, hip } => (cpu, cuda, hip),
+            #[cfg(feature = "model-qwen35")]
+            Route::Qwen4 { hip } => (true, false, hip),
+        };
+        let cpu = cpu && matches!(device, None | Some("cpu:0"));
+        let gpu = device.is_none_or(|id| id.starts_with("pci:"));
+        let cuda = cuda && gpu;
+        let rocm = hip && gpu;
+        match (self.0, backend) {
+            #[cfg(feature = "model-qwen35")]
+            (Route::OriginalQwen { .. }, None | Some(Backend::Auto)) => cpu || cuda || rocm,
+            // GGUF can inherit a ROCm profile. Qwen4 needs an explicit ROCm choice.
+            (Route::Gguf, None) => cpu || rocm,
+            (_, None | Some(Backend::Auto | Backend::Cpu)) => cpu,
+            (_, Some(Backend::Cuda)) => cuda,
+            (_, Some(Backend::Rocm)) => rocm,
+            (_, Some(Backend::Vulkan)) => false,
         }
     }
     /// Expose unavailable backend-wide routes with a reason, not as
@@ -138,8 +141,6 @@ impl CachedRoute {
                     return None;
                 }
                 choice.refusal = choice.refusal.or(Some(match (self.0, backend) {
-                    #[cfg(feature = "model-qwen35")]
-                    (Route::OriginalQwen { .. }, Some(Backend::Cpu)) => "GGUF required",
                     (Route::Gguf, Some(Backend::Auto)) => "Select ROCm explicitly",
                     _ => "Not supported for this source",
                 }));
@@ -189,9 +190,11 @@ mod tests {
         let cpu = cfg!(feature = "cpu");
         let hip = cfg!(all(target_os = "linux", feature = "hip"));
         let hip_only = CachedRoute(Route::OriginalQwen {
+            cpu: false,
             cuda: false,
             hip: true,
         });
+        assert_eq!(hip_only.label(), "Original Qwen · GPU candidate");
         for (backend, gguf_ok, hip_ok) in [
             (Backend::Auto, cpu, true),
             (Backend::Cpu, cpu, false),
@@ -225,7 +228,14 @@ mod tests {
             .iter()
             .find(|c| c.execution.backend == Some(Backend::Cpu))
             .unwrap();
-        assert!(cpu_choice.refusal.is_some());
+        assert_eq!(
+            cpu_choice.refusal,
+            Some(if cpu {
+                "Not supported for this source"
+            } else {
+                "Not compiled"
+            })
+        );
         assert!(
             missing
                 .choices(&choices)
@@ -255,18 +265,71 @@ mod tests {
             ..Default::default()
         };
         assert!(cached_route("unapproved", original).refusal().is_some());
-        #[cfg(all(
-            target_os = "linux",
-            feature = "model-qwen35",
-            feature = "text",
-            feature = "hip"
-        ))]
+        #[cfg(all(target_os = "linux", any(feature = "cpu", feature = "hip")))]
         assert_eq!(
             cached_route(
                 zerogravity::models::qwen_source_snapshot("qwen3.8-27b").unwrap(),
                 original
             ),
-            hip_only
+            CachedRoute(Route::OriginalQwen {
+                cpu,
+                cuda: false,
+                hip,
+            })
         );
+    }
+
+    #[test]
+    fn qwen_auto_respects_device_pins_and_qwen4_requires_explicit_rocm() {
+        let original = |cuda| {
+            CachedRoute(Route::OriginalQwen {
+                cpu: true,
+                cuda,
+                hip: false,
+            })
+        };
+        let qwen4 = |hip| CachedRoute(Route::Qwen4 { hip });
+        for (route, label) in [
+            (original(false), "Original Qwen · CPU candidate"),
+            (original(true), "Original Qwen · CPU or GPU candidate"),
+            (qwen4(false), "Qwen4 · CPU candidate"),
+            (qwen4(true), "Qwen4 · CPU or explicit ROCm candidate"),
+        ] {
+            assert_eq!(route.label(), label);
+            for backend in [None, Some(Backend::Auto), Some(Backend::Cpu)] {
+                let mut choice = Execution {
+                    backend,
+                    device: None,
+                };
+                assert!(route.permits(&choice));
+                choice.device = Some("cpu:0".into());
+                assert!(route.permits(&choice));
+            }
+        }
+        let gpu = "pci:0000:01:00.0";
+        let mut pinned = Execution::on_device(gpu.into());
+        for backend in [None, Some(Backend::Auto), Some(Backend::Cuda)] {
+            pinned.backend = backend;
+            assert!(!original(false).permits(&pinned));
+            assert!(original(true).permits(&pinned));
+            assert!(!qwen4(true).permits(&pinned));
+        }
+        pinned.backend = Some(Backend::Cpu);
+        assert!(!original(true).permits(&pinned));
+        assert!(!qwen4(true).permits(&pinned));
+        pinned.device = Some("cpu:0".into());
+        pinned.backend = Some(Backend::Cuda);
+        assert!(!original(true).permits(&pinned));
+        pinned.backend = Some(Backend::Rocm);
+        assert!(!qwen4(true).permits(&pinned));
+        for device in [None, Some(gpu.into())] {
+            let rocm = Execution {
+                backend: Some(Backend::Rocm),
+                device,
+            };
+            assert!(!original(true).permits(&rocm));
+            assert!(!qwen4(false).permits(&rocm));
+            assert!(qwen4(true).permits(&rocm));
+        }
     }
 }

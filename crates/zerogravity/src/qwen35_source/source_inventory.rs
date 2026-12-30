@@ -9,6 +9,14 @@ use sha2::{Digest, Sha256};
 
 const MIB: usize = 1024 * 1024;
 
+/// Arithmetic belongs to the approved checkpoint, not its caller's alias or
+/// the amount of available RAM.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CpuDecoder {
+    Reference,
+    MixedTorch,
+}
+
 // The same inventory is used by model-only selection and authenticated
 // window ingestion. Only the latter needs the complete member closure.
 #[cfg_attr(
@@ -16,6 +24,8 @@ const MIB: usize = 1024 * 1024;
     allow(dead_code)
 )]
 pub(crate) struct Spec {
+    #[cfg_attr(not(feature = "cpu"), allow(dead_code))]
+    pub(crate) cpu_decoder: CpuDecoder,
     pub(crate) target: &'static str,
     pub(crate) family: &'static str,
     pub(crate) repository: &'static str,
@@ -39,6 +49,7 @@ pub(crate) struct Spec {
 // Keep the legacy manifest valid, but never manufacture it by stripping facts.
 const QWEN08: Spec = Spec {
     target: "qwen3.5-0.8b",
+    cpu_decoder: CpuDecoder::Reference,
     family: "0.8b",
     snapshot_sha: "2814682c31ff3b26be3edd5cbef59f2c01246021ee6523b18a9e6d9e76151634",
     repository: "Qwen/Qwen3.5-0.8B",
@@ -63,6 +74,7 @@ static SPECS: &[Spec] = &[
     },
     Spec {
         target: "qwen3.5-2b",
+        cpu_decoder: CpuDecoder::Reference,
         family: "2b",
         snapshot_sha: "88606494611dfa37253320ef82c88ca6ae6f665ac873fec28859fafd216dbf52",
         repository: "Qwen/Qwen3.5-2B",
@@ -80,6 +92,7 @@ static SPECS: &[Spec] = &[
     },
     Spec {
         target: "qwen3.8-27b",
+        cpu_decoder: CpuDecoder::MixedTorch,
         family: "27b",
         snapshot_sha: "98cea13c169310196c4d8a113765f8fe58ab7a7961f0d1be69212c70dba8015e",
         repository: "Qwen/Qwen3.8-27B",

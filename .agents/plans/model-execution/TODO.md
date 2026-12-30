@@ -26,31 +26,31 @@ coverage. Keep exact source variants separate within each quantization.
 
 | Model | Backend | Original BF16 | GGUF Q8 | GGUF Q4 | GGUF Q2 | GGUF Q1 |
 |---|---|---|---|---|---|---|
-| Qwen3.5 0.8B | CPU | run/scope/–/– | run/scope/yes/gap | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– |
+| Qwen3.5 0.8B | CPU | run/scope/yes/– | run/scope/yes/gap | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– |
 | Qwen3.5 0.8B | ROCm | run/scope/yes/gap | run/scope/4K/gap | run/scope/4K/gap | run/scope/yes/– | run/scope/8K/– |
-| Qwen3.5 2B | CPU | run/scope/–/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
+| Qwen3.5 2B | CPU | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen3.5 2B | ROCm | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
-| Qwen3.8 27B | CPU | run/scope/–/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
+| Qwen3.8 27B | CPU | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen3.8 27B | ROCm | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
-| Qwen4 35B-A3B | CPU | run/scope/–/– | run/scope/–/gap | run/scope/–/gap | run/scope/–/– | run/scope/–/– |
-| Qwen4 35B-A3B | ROCm | hybrid/scope/–/– | hybrid/scope/–/– | hybrid/scope/–/– | hybrid/scope/–/– | hybrid/scope/–/– |
+| Qwen4 35B-A3B | CPU | run/scope/yes/– | run/scope/yes/gap | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– |
+| Qwen4 35B-A3B | ROCm | hybrid/scope/yes/– | hybrid/scope/yes/– | hybrid/scope/yes/– | hybrid/scope/yes/– | hybrid/scope/yes/– |
 
 - 40/40 have real execution, including [five hybrid Qwen4 cells](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-token-addressing-and-gdn-coefficients);
-  27/40 have some public delivery. This does **not** close implementation
+  40/40 have [public serving](../serving-and-speculation/TODO.md#serving-and-speculation) on specific source/backend pairs. This does **not** close implementation
   or qualify benchmarking. Keep device state, contexts and serving open.
 - [27B GGUF](#execution-foundations): CPU `run` and CPU/ROCm `serve` on
   Unsloth UD-IQ1_M and UD-IQ2_XXS. Short text agreed with llama.cpp;
   independent whole-model logits and state remain open. Linux CPU and ROCm
   `serve` ran complete cached UD-Q4_K_M and Q8_0 snapshots at 4 GiB host.
-- [Indexed CPU BF16](#execution-foundations): private raw SDK and HTTP
-  on 0.8B, 2B and 27B. At 27B only the explicit mixed Torch session
-  matched the two HF teacher positions. No chat, ordinary `run`/`serve`
-  or upstream speed claim.
+- [Indexed CPU BF16](#execution-foundations): ordinary Linux `run` and
+  `serve` on 0.8B, 2B and 27B. At 27B the product uses mixed Torch
+  windows, not the reference decoder. Independent HF coverage: two
+  teacher-forced positions only.
 - [CPU GGUF](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md): 0.8B Q8_0/Q4_K_M,
   2B Q8_0 and mixed Q4_0. Public Q4 does not imply all Q4 mixes. The
   [Qwen4 CPU checks](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#original-and-split-cpu-execution)
   cover original BF16 and split UD-Q8_K_XL, UD-Q4_K_XL, UD-IQ2_XXS and
-  UD-IQ1_M privately. Timings vs Haswell are not matched serving.
+  UD-IQ1_M. Timings vs Haswell are not matched serving.
 - [ROCm](#execution-foundations): 0.8B Q8_0/Q4_K_M at 4K, selected
   mixed Q4_0 at 512 only. [Short public serving](../serving-and-speculation/TODO.md#serving-and-speculation)
   on **both** CPU and ROCm: 2B Q8_0/Q4_K_M and both sizes of UD-IQ2_XXS
@@ -73,9 +73,9 @@ coverage. Keep exact source variants separate within each quantization.
 - [~] Extend real mixed-source gathers and projections, residency, longer
   contexts and delivery across the matrix. Beyond 8K, extend the exact
   softmax reciprocal and KV domains before widening admission.
-- [~] Extend [private indexed CPU delivery](../serving-and-speculation/TODO.md#serving-and-speculation)
+- [~] Extend [indexed CPU delivery](../serving-and-speculation/TODO.md#serving-and-speculation)
   beyond short populated 27B decode and the two HF positions to wider
-  independent histories, contexts and public eligibility. Complete shared
+  independent histories and contexts. Complete shared
   multi-request scheduling.
 - [x] **27B ROCm Q4/Q8.** Verified rows and matching scale/bias planes
   into the original device leases. [ReferenceV1 checks](#execution-foundations)
@@ -104,7 +104,12 @@ coverage. Keep exact source variants separate within each quantization.
   through 2,084, including restart with a partial group and both readouts.
 - [x] [Qwen4 private scheduled HIP delivery](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-private-scheduled-hip-delivery)
   across all five sources. Two live roots, cancellation, retry, pressure,
-  private HTTP and shutdown. Public delivery remains on hold.
+  private HTTP and shutdown.
+- [x] **Public routes, 30 Dec.** [X2 product checks](../serving-and-speculation/TODO.md#serving-and-speculation)
+  for all three indexed CPU and ten paired Qwen4 CPU/ROCm combinations.
+  Dynamic mixed Torch attention used 2,047 prior positions plus one new
+  row in an analytic CPU test; captured steps retain the 64-position bound.
+  Not an end-to-end 2K HF comparison.
 - [ ] Close remaining source, context, concurrency and eligibility gaps
   across **all 40**. Batch tests on representative real consumers. Preserve
   independent roots, arithmetic, admission and physical completion. No

@@ -1,8 +1,6 @@
-//! Private raw Safetensors completion on the existing sequential CPU worker.
-//! No public route, automatic selection or fallback.
+//! Original Safetensors text on the sequential CPU worker.
 use super::arc_owner_bytes;
 use crate::{
-    Runtime,
     cache::{CacheOptions, CacheStore, FileRole, ManifestEntry, SnapshotDescriptorLease},
     runtime::TextConfig,
     tokenize::QwenTokenizer,
@@ -24,10 +22,11 @@ use zerogravity_core::{
     numerics::greedy_finite,
     resource_arbiter::{AllocationClass, GlobalResourceLease},
     session_root::RootBinding,
+    task::TextInput,
 };
 use zerogravity_engine::{
     diagnostics::{ArtifactDescription, ModelDetails},
-    model_instance::{PreparedModel, TextTokenizer, execution::*},
+    model_instance::{PreparedModel, PromptBounds, TextTokenizer, execution::*},
     router::{
         Router, ServiceError,
         pending::{self, ServingHost},
@@ -67,8 +66,17 @@ impl<'a> Source<'a> {
 struct Tokens {
     native: QwenTokenizer,
     stops: [u32; 2],
+    chat_allowed: bool,
     _retained: Retained,
     _charge: GlobalResourceLease,
+}
+impl Tokens {
+    fn for_prompt(&self, chat: bool) -> Result<&QwenTokenizer> {
+        if chat && !self.chat_allowed {
+            return Err(Error::Unsupported("raw completion only".into()));
+        }
+        Ok(&self.native)
+    }
 }
 impl TextTokenizer for Tokens {
     fn eos(&self) -> u32 {
@@ -81,16 +89,25 @@ impl TextTokenizer for Tokens {
         self.native.prompt_token_bound(n, chat)
     }
     fn admitted_prompt_scratch_bound(&self, n: usize, chat: bool) -> Result<u64> {
-        if chat {
-            return Err(Error::Unsupported("raw completion only".into()));
-        }
-        self.native.admitted_prompt_scratch_bound(n, false)
+        self.for_prompt(chat)?
+            .admitted_prompt_scratch_bound(n, chat)
     }
     fn prompt_tokens(&self, text: &str, chat: bool) -> Result<Vec<u32>> {
-        if chat {
-            return Err(Error::Unsupported("raw completion only".into()));
-        }
-        self.native.prompt_tokens(text, false)
+        self.for_prompt(chat)?.prompt_tokens(text, chat)
+    }
+    fn semantic_prompt_bound(&self, input: &TextInput) -> Result<PromptBounds> {
+        let tokenizer = self.for_prompt(input.is_chat())?;
+        let bytes = tokenizer.semantic_prompt_bytes(input)?;
+        // The measured bytes already include the complete chat frame.
+        Ok(PromptBounds {
+            input_bytes: bytes,
+            tokens: tokenizer.prompt_token_bound(bytes, false),
+            scratch_bytes: tokenizer.admitted_prompt_scratch_bound(bytes, false)?,
+        })
+    }
+    fn semantic_prompt_tokens(&self, input: &TextInput) -> Result<Vec<u32>> {
+        self.for_prompt(input.is_chat())?
+            .semantic_prompt_tokens(input)
     }
     fn decode_scratch_bound(&self, n: usize) -> usize {
         self.native.decode_scratch_bound(n)
@@ -177,7 +194,11 @@ impl PreparedModel for Model {
         ))
     }
     fn validate_chat(&self) -> Service<()> {
-        Err(ServiceError::new(400, "raw_only", "raw completion only"))
+        if self.tokens.chat_allowed {
+            Ok(())
+        } else {
+            Err(ServiceError::new(400, "raw_only", "raw completion only"))
+        }
     }
 }
 
@@ -373,7 +394,7 @@ pub(super) fn prepare(
     check_cancelled(cancelled)?;
     let stops = match &bound {
         Binding::Torch(ops) => {
-            ops.validate_cpu_session(context)?;
+            ops.validate_dynamic_cpu_session(context)?;
             native.indexed_completion_stops(ops.owner().config())?
         }
         Binding::Direct(cpu) => {
@@ -403,6 +424,7 @@ pub(super) fn prepare(
     let tokens = Arc::new(Tokens {
         native,
         stops,
+        chat_allowed: indexed.is_some(),
         _retained: retained,
         _charge: token_charge,
     });
@@ -509,7 +531,7 @@ impl Executor for OriginalCpu {
             }
             Binding::Torch(ops) => Session::Torch {
                 session: ops
-                    .cpu_session(model.context, cancelled)
+                    .dynamic_cpu_session(model.context, cancelled)
                     .map_err(|e| execution_error(e, cancelled))?,
                 selected: None,
             },
@@ -561,11 +583,74 @@ impl Executor for OriginalCpu {
     }
 }
 
-/// The runtime holds its load slot through verification, startup and any
-/// unpublished worker retirement. The snapshot must be approved by the caller.
-#[cfg_attr(not(test), expect(dead_code, reason = "no public original CPU route"))]
-pub(crate) fn load(
-    runtime: &Runtime,
+/// Build the unpublished router inside the caller's validated runtime load slot.
+pub(crate) fn load_router(
+    alias: &str,
+    cache: CacheOptions,
+    source: Source<'_>,
+    config: TextConfig,
+    cancelled: &AtomicBool,
+) -> Service<Router> {
+    validate_alias(alias)?;
+    validate_config(
+        1,
+        config.workers,
+        config.active_per_worker,
+        config.max_context,
+        config.max_output,
+        config.max_pending,
+    )?;
+    if config.workers != 1 {
+        return Err(ServiceError::new(
+            400,
+            "invalid_config",
+            "original CPU requires one sequential worker",
+        ));
+    }
+    if matches!(source, Source::TorchBf16(_))
+        && config.max_context > OriginalWindowOperators::MAX_DYNAMIC_CPU_POSITIONS
+    {
+        return Err(ServiceError::new(
+            400,
+            "invalid_config",
+            "context exceeds Torch CPU step capacity",
+        ));
+    }
+    let host = ServingHost::new(config.host_mib)?;
+    let model = {
+        let store = CacheStore::open_existing(cache)?;
+        let lease = store
+            .open_snapshot_descriptors_cancellable(source.snapshot(), cancelled)
+            .map_err(|e| execution_error(e, cancelled))?;
+        crate::cpu::runtime::admit_global_rayon(&host.transfer_admission(alias, "global-rayon")?)?;
+        prepare(
+            &host,
+            alias,
+            &lease,
+            source,
+            config.max_context,
+            config.active_per_worker,
+            cancelled,
+        )?
+    };
+    check_cancelled(cancelled)?;
+    Router::with_executor::<OriginalCpu>(
+        BTreeMap::from([(alias.to_owned(), model)]),
+        host,
+        WorkerConfig {
+            workers: config.workers,
+            active: config.active_per_worker,
+            context: config.max_context,
+            output: config.max_output,
+            max_pending: config.max_pending,
+            policy: WorkPolicy::Sequential,
+        },
+    )
+}
+
+#[cfg(test)]
+pub(super) fn load(
+    runtime: &crate::Runtime,
     alias: &str,
     cache: CacheOptions,
     source: Source<'_>,
@@ -574,63 +659,7 @@ pub(crate) fn load(
 ) -> Service<()> {
     runtime.engine.configure_text_cancellable(cancelled, || {
         config.validate_limits(runtime.engine.limits())?;
-        validate_alias(alias)?;
-        validate_config(
-            1,
-            config.workers,
-            config.active_per_worker,
-            config.max_context,
-            config.max_output,
-            config.max_pending,
-        )?;
-        if config.workers != 1 {
-            return Err(ServiceError::new(
-                400,
-                "invalid_config",
-                "original CPU requires one sequential worker",
-            ));
-        }
-        if matches!(source, Source::TorchBf16(_))
-            && config.max_context > OriginalWindowOperators::MAX_STEP_POSITIONS
-        {
-            return Err(ServiceError::new(
-                400,
-                "invalid_config",
-                "context exceeds Torch CPU step capacity",
-            ));
-        }
-        let host = ServingHost::new(config.host_mib)?;
-        let model = {
-            let store = CacheStore::open_existing(cache)?;
-            let lease = store
-                .open_snapshot_descriptors_cancellable(source.snapshot(), cancelled)
-                .map_err(|e| execution_error(e, cancelled))?;
-            crate::cpu::runtime::admit_global_rayon(
-                &host.transfer_admission(alias, "global-rayon")?,
-            )?;
-            prepare(
-                &host,
-                alias,
-                &lease,
-                source,
-                config.max_context,
-                config.active_per_worker,
-                cancelled,
-            )?
-        };
-        check_cancelled(cancelled)?;
-        Router::with_executor::<OriginalCpu>(
-            BTreeMap::from([(alias.to_owned(), model)]),
-            host,
-            WorkerConfig {
-                workers: config.workers,
-                active: config.active_per_worker,
-                context: config.max_context,
-                output: config.max_output,
-                max_pending: config.max_pending,
-                policy: WorkPolicy::Sequential,
-            },
-        )
+        load_router(alias, cache, source, config, cancelled)
     })
 }
 

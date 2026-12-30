@@ -118,7 +118,7 @@ pub use cpu::load_router;
 #[cfg(all(feature = "cpu", feature = "cache"))]
 pub(crate) use cpu::{load_router_declared, prepare_addition};
 
-// Private CPU preparation. No run/serve registration.
+// Source-bound text executors.
 #[cfg(all(feature = "cpu", feature = "model-qwen35", target_os = "linux"))]
 pub(crate) mod original_cpu;
 #[cfg(all(

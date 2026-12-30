@@ -13,6 +13,12 @@ pub mod pull;
     any(feature = "cuda", feature = "hip")
 ))]
 pub mod qwen_source;
+#[cfg(all(target_os = "linux", feature = "cpu", feature = "model-qwen35"))]
+mod windowed;
+#[cfg(all(target_os = "linux", feature = "cpu", feature = "model-qwen35"))]
+pub(crate) use windowed::WindowedSource;
+#[cfg(all(target_os = "linux", feature = "cpu", feature = "model-qwen35"))]
+pub use windowed::{WindowedText, indexed_cpu_selected};
 #[cfg(all(
     feature = "cache",
     any(target_os = "linux", target_os = "macos", windows)
@@ -98,11 +104,20 @@ enum Load {
         feature = "text",
         feature = "cache",
         target_os = "linux",
-        any(feature = "cuda", feature = "hip")
+        any(feature = "cpu", feature = "cuda", feature = "hip")
     ))]
     Native(crate::models::ModelLoadRequest),
 }
 impl Plan {
+    /// Share the planner flag with the supervised operation through publication.
+    pub(crate) fn cancellation(&self) -> Option<Arc<AtomicBool>> {
+        #[cfg(all(target_os = "linux", feature = "cpu", feature = "model-qwen35"))]
+        if let Load::Native(crate::models::ModelLoadRequest::Windowed(load)) = &self.load {
+            return Some(load.cancel.clone());
+        }
+        None
+    }
+
     pub(crate) fn aliases(&self) -> Vec<String> {
         match &self.load {
             Load::Declared(models, _, _) => models.iter().map(|model| model.id.clone()).collect(),
@@ -111,7 +126,7 @@ impl Plan {
                 feature = "text",
                 feature = "cache",
                 target_os = "linux",
-                any(feature = "cuda", feature = "hip")
+                any(feature = "cpu", feature = "cuda", feature = "hip")
             ))]
             Load::Native(request) => request.aliases(),
         }
@@ -127,7 +142,7 @@ impl Plan {
                 feature = "text",
                 feature = "cache",
                 target_os = "linux",
-                any(feature = "cuda", feature = "hip")
+                any(feature = "cpu", feature = "cuda", feature = "hip")
             ))]
             Load::Native(request) => control.load(request),
         }
@@ -230,7 +245,7 @@ pub fn prepare_with_acquisition(
     )
 }
 
-fn prepare_with_acquisition_in(
+pub fn prepare_with_acquisition_in(
     request: Request,
     settings: ServeDoc,
     pending_override: Option<Option<usize>>,
@@ -328,7 +343,12 @@ fn limits(max_active: usize, max_queued: Option<usize>) -> SchedulerLimits {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CachedRoute {
     #[cfg(feature = "model-qwen35")]
+    Qwen4 {
+        hip: bool,
+    },
+    #[cfg(feature = "model-qwen35")]
     OriginalQwen {
+        cpu: bool,
         cuda: bool,
         hip: bool,
     },
@@ -364,14 +384,21 @@ pub fn cached_route(digest: &str, layout: crate::cache::SourceLayout) -> CachedR
     if let Some(target) = crate::models::qwen_target_for_snapshot(digest) {
         let cuda = cfg!(all(target_os = "linux", feature = "cuda")) && target != "qwen3.8-27b";
         let hip = cfg!(all(target_os = "linux", feature = "hip"));
-        return if cuda || hip {
-            OriginalQwen { cuda, hip }
-        } else if target == "qwen3.8-27b" {
-            uncompiled(
-                "Original Qwen 27B requires the qualified Linux ROCm route; CUDA support is not yet qualified",
-            )
+        let cpu = cfg!(all(target_os = "linux", feature = "cpu"));
+        return if cpu || cuda || hip {
+            OriginalQwen { cpu, cuda, hip }
         } else {
-            uncompiled("Original Qwen requires a compiled Linux CUDA or ROCm source route")
+            uncompiled("Original Qwen requires Linux CPU, ROCm or an eligible CUDA source route")
+        };
+    }
+    #[cfg(feature = "model-qwen35")]
+    if crate::models::qwen4::for_snapshot(digest).is_some() {
+        return if cfg!(all(target_os = "linux", feature = "cpu")) {
+            Qwen4 {
+                hip: cfg!(feature = "hip"),
+            }
+        } else {
+            uncompiled("Qwen4 requires Linux CPU support, including for ROCm host operations")
         };
     }
     if let Some(reason) = layout.single_gguf_refusal() {
@@ -440,7 +467,9 @@ fn prepare_routes(
             }
             source::Selection::Cached(snapshot) => {
                 match cached_route(&snapshot.digest, snapshot.manifest.source_layout()) {
-                    CachedRoute::OriginalQwen { .. } => Some(snapshot.digest),
+                    CachedRoute::OriginalQwen { .. } | CachedRoute::Qwen4 { .. } => {
+                        Some(snapshot.digest)
+                    }
                     CachedRoute::Gguf => None,
                     CachedRoute::Refused { code, reason } => {
                         return Err(ServiceError::from_core(
@@ -455,7 +484,7 @@ fn prepare_routes(
         if let Some(digest) = original_digest {
             if original.as_ref().is_some_and(|old| *old != digest) {
                 return Err(invalid(
-                    "original GPU serving currently supports one distinct approved snapshot shared by aliases",
+                    "source-bound serving requires one distinct approved weight snapshot",
                 ));
             }
             original = Some(digest);
@@ -469,15 +498,80 @@ fn prepare_routes(
         return Err(core(missing.not_cached()));
     }
     if gguf && original.is_some() {
-        return Err(invalid(
-            "mixed GGUF and original GPU source serving is not qualified",
-        ));
+        return Err(invalid("cannot mix generic GGUF and source-bound serving"));
     }
     let inventory = crate::devices::discover().map_err(core)?;
     if acquisition.requested() {
         return Ok(None);
     }
     if let Some(digest) = original {
+        #[cfg(all(
+            target_os = "linux",
+            any(feature = "cpu", feature = "cuda", feature = "hip")
+        ))]
+        let acquire = || -> Result<bool, ServiceError> {
+            if let Some(missing) = &missing {
+                match acquisition
+                    .acquire
+                    .as_ref()
+                    .expect("explicit acquisition checked")(
+                    &request,
+                    &inventory,
+                    missing,
+                    acquisition.cancel.clone(),
+                ) {
+                    Ok(acquired) if acquired == digest => {}
+                    Ok(_) => return Err(invalid("acquisition returned a different snapshot")),
+                    Err(error) => {
+                        #[cfg(feature = "acquisition")]
+                        if acquisition.requested()
+                            && crate::control::DownloadStatus::from_error(&error)
+                                == crate::control::DownloadStatus::Cancelled
+                        {
+                            return Ok(false);
+                        }
+                        return Err(core(error));
+                    }
+                }
+            }
+            Ok(!acquisition.requested())
+        };
+        #[cfg(all(target_os = "linux", feature = "cpu"))]
+        if let Some(source) =
+            windowed::select(&request, &inventory, &digest, &settings).map_err(core)?
+        {
+            let config = crate::runtime::TextConfig {
+                workers: 1,
+                active_per_worker: active,
+                max_context: request.task.context,
+                max_output: request.task.max_tokens,
+                host_mib: settings.host_mib.unwrap_or(DEFAULT_HOST_MIB),
+                max_pending: pending,
+            };
+            check_host(&request, &inventory, config.host_mib)?;
+            observe_route(source.label());
+            if !acquire()? {
+                return Ok(None);
+            }
+            if missing.is_some() {
+                let fresh = crate::devices::discover().map_err(core)?;
+                windowed::require_cpu(&request, &fresh).map_err(core)?;
+                check_host(&request, &fresh, config.host_mib)?;
+            }
+            let load = WindowedText::new(
+                request.graph.models.remove(0).id,
+                cache_root,
+                digest,
+                source,
+                config,
+                acquisition.cancel,
+            )
+            .map_err(core)?;
+            return Ok(Some(Plan {
+                limits: limits(active, pending),
+                load: Load::Native(crate::models::ModelLoadRequest::Windowed(Box::new(load))),
+            }));
+        }
         #[cfg(all(target_os = "linux", any(feature = "cuda", feature = "hip")))]
         {
             if settings.workers.unwrap_or(1) != 1 {
@@ -518,31 +612,7 @@ fn prepare_routes(
                     "canonical device-mib currently requires original ROCm source",
                 ));
             }
-            if let Some(missing) = &missing {
-                match acquisition
-                    .acquire
-                    .as_ref()
-                    .expect("explicit acquisition checked")(
-                    &request,
-                    &inventory,
-                    missing,
-                    acquisition.cancel.clone(),
-                ) {
-                    Ok(acquired) if acquired == digest => {}
-                    Ok(_) => return Err(invalid("acquisition returned a different snapshot")),
-                    Err(error) => {
-                        #[cfg(feature = "acquisition")]
-                        if acquisition.requested()
-                            && crate::control::DownloadStatus::from_error(&error)
-                                == crate::control::DownloadStatus::Cancelled
-                        {
-                            return Ok(None);
-                        }
-                        return Err(core(error));
-                    }
-                }
-            }
-            if acquisition.requested() {
+            if !acquire()? {
                 return Ok(None);
             }
             // Consent/transfer can outlive the original observation. Refresh
@@ -597,7 +667,7 @@ fn prepare_routes(
             return Err(ServiceError::new(
                 400,
                 "backend_not_compiled",
-                "Original-source Qwen requires a compiled Linux CUDA or ROCm/HIP source route; use a supported GGUF for CPU.",
+                "No compiled Linux source backend supports this request.",
             ));
         }
     }
@@ -698,6 +768,30 @@ fn prepare_routes(
             ));
         }
     };
+    check_host(&request, &inventory, host_mib)?;
+    for model in &mut request.graph.models {
+        model.target = crate::prepare::gguf_target_in(model, request.task.context, cache_root)
+            .map_err(core)?;
+    }
+    Ok(Some(Plan {
+        limits: limits(workers * active, pending),
+        load: Load::Declared(
+            request.graph.models,
+            policy,
+            cache_root.map(std::path::Path::to_path_buf),
+        ),
+    }))
+}
+
+#[cfg(all(
+    feature = "model-qwen35",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+fn check_host(
+    request: &Request,
+    inventory: &crate::devices::Inventory,
+    host_mib: usize,
+) -> Result<(), ServiceError> {
     // GPU compute allowlists exclude CPU, not the source's host backing.
     let host = inventory
         .devices
@@ -721,18 +815,7 @@ fn prepare_routes(
             usable,
         )));
     }
-    for model in &mut request.graph.models {
-        model.target = crate::prepare::gguf_target_in(model, request.task.context, cache_root)
-            .map_err(core)?;
-    }
-    Ok(Some(Plan {
-        limits: limits(workers * active, pending),
-        load: Load::Declared(
-            request.graph.models,
-            policy,
-            cache_root.map(std::path::Path::to_path_buf),
-        ),
-    }))
+    Ok(())
 }
 
 #[cfg(test)]
@@ -826,6 +909,33 @@ mod tests {
                 .to_string()
                 .contains("local serving source cannot carry a cache snapshot pin")
         );
+    }
+
+    #[cfg(all(feature = "model-qwen35", feature = "cpu", target_os = "linux"))]
+    #[test]
+    fn split_weights_require_an_exact_pair_and_matching_target() {
+        use crate::models::qwen4;
+        let weights = qwen4::snapshot_for_name("qwen4-35b-a3b-q8").unwrap();
+        let layout = crate::cache::SourceLayout {
+            weights: 2,
+            gguf: 2,
+            ..Default::default()
+        };
+        assert!(matches!(
+            cached_route(weights, layout),
+            CachedRoute::Qwen4 { .. }
+        ));
+        assert!(matches!(
+            cached_route(qwen4::TEXT, layout),
+            CachedRoute::Refused { .. }
+        ));
+        let mut model = route(Some("local"), "qwen4-35b-a3b-q8").unwrap();
+        model.target = "qwen3.8-27b".into();
+        assert!(source::bind(&mut model, weights.into()).is_err());
+        model.target.clear();
+        source::bind(&mut model, weights.into()).unwrap();
+        assert_eq!(model.target, qwen4::TARGET);
+        assert_eq!(model.snapshot.as_deref(), Some(weights));
     }
 
     #[cfg(all(feature = "model-qwen35", feature = "hip", target_os = "linux"))]
