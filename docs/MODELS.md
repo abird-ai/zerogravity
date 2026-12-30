@@ -34,10 +34,12 @@ does not enable the public route. Only text input and output are supported.
 
 Linux CPU `run` and `serve` use the same indexed originals. One worker
 reads verified windows when the payload exceeds the host budget. The 27B
-route uses mixed Torch arithmetic and a 2,048-position ceiling. A short
-request ran at 4 GiB; the dynamic attention operator was tested at the
-ceiling, not an entire 2K generation. Loading and generation can be slow.
-Only two teacher-forced 27B positions have independent HF comparisons.
+route uses mixed Torch arithmetic with a 32,768-position limit, subject to
+host admission. A short request ran at 4 GiB. Only an attention row, not
+a whole generation, was tested at the limit. Loading and generation can be slow.
+[Independent HF comparisons](../.agents/plans/model-execution/TODO.md#execution-foundations)
+matched all logits and committed state at two teacher-forced and three
+greedy positions using AVX2. Other CPU kernel choices can round differently.
 
 [Acquire a snapshot](CLI.md#discover-and-manage-model-sources) ·
 [Serve on GPU](OPENAI.md#original-source-gpu-serving-policy)
@@ -75,15 +77,15 @@ Only two teacher-forced 27B positions have independent HF comparisons.
   it matched all 325 decisions and 80,704,000 logits. Separate public
   CPU `serve` checks on 2B Q8_0 and Q4_K_M used 512-position capacity.
 - **GPU:** [Linux ROCm `run`](CLI.md#running-gguf-on-linux-cpu-and-rocm) and
-  [`serve`][serve] accept 512–8,192 context positions in steps
+  [`serve`][serve] accept 512–32,768 context positions in steps
   of 256 on Linux gfx1151, subject to memory admission. Output is bounded
   by the configured context; prompt plus output minus one must fit.
   Other GPU GGUF routes stay at 512 positions.
   [Q4_K_M and Q8_0](../.agents/plans/model-execution/TODO.md#execution-foundations)
   each delivered 4,088 + 8 tokens. A separate direct test matched CPU
   ReferenceV1 logits and state at position 4,096. Mixed Q4_0 was checked
-  at 512 only. At 2B the six tested Q8_0, Q4_K_M, Q2 and Q1 files
-  served 4,095 + 2; UD-IQ2_XXS also served 8,191 + 2. These are HTTP
+  at 512 only. At 0.8B and 2B, all six tested Q8_0, Q4_K_M, Q2 and Q1
+  files per size reached 8,192 positions. These are HTTP
   checks, not state comparisons. [Packed prefill][packed] uses 16/8/4/2 positions when
   admitted, with single-vector decode and odd tails.
   Earlier [2K requests][hashes] were substantially slower than
@@ -92,17 +94,28 @@ Only two teacher-forced 27B positions have independent HF comparisons.
 - **27B CPU and ROCm:** use the [Unsloth GGUFs](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF)
   with the [original 27B][q27] sidecars. UD-IQ1_M and UD-IQ2_XXS ran with
   `run --raw` and [`serve`][serve] on CPU and gfx1151. Two short HTTP
-  completions matched llama.cpp text. Local files load fully into host
-  RAM. Both commands on Linux CPU and gfx1151 also completed
+  completions matched llama.cpp text. On CPU, both files matched every
+  llama.cpp Haswell logit for a five-token completion prompt and a
+  19-token instruction (two decisions each, including the instruction’s
+  stop token). Local files load fully into host RAM. Both commands also completed
   short requests on cached UD-Q4_K_M and Q8_0 snapshots under a 4 GiB host
-  limit. CPU reads verified rows on demand; ROCm uploads the full model
-  in windows with a 48 GiB device envelope. Longer prompts and general
-  accuracy are unverified.
+  limit. CPU reads verified rows on demand. Both cached files matched
+  llama.cpp Haswell on every logit over two decisions from a five-token
+  prompt. ROCm uploads the full model in windows with a 48 GiB device
+  envelope. Both backends served overlapping completions. On gfx1151,
+  Q4 also served 1,025 input and 32 output tokens; Q8 served 231 + 32.
+  These checks do not establish general answer quality or long-context fit.
 - **Qwen3.5 one-bit mixes:** Majipa Q1_0 and IQ1_M completed short requests on
   CPU and ROCm, but **none followed the one-word instruction**. Q1_0
   returned only newlines; 0.8B IQ1_M text differed between backends.
-  On gfx1151, 0.8B Q1_0 also delivered 8,184 + 9 and matched CPU
-  ReferenceV1 state and logits in a separate 8,192-position check.
+  For this 19-token instruction, all four CPU files matched llama.cpp
+  Haswell on every logit over eight greedy decisions. The poor CPU replies
+  also occur upstream. On 0.8B IQ1_M, ROCm matched every logit from
+  CPU ReferenceV1 over those same eight decisions. ReferenceV1 and the
+  default CPU arithmetic selected different first tokens.
+  On gfx1151, 0.8B Q1_0 delivered 8,184 + 9 and 16,389 + 8. It matched
+  CPU ReferenceV1 state and logits at 8,192 and 16,640 positions in
+  separate checks.
   This is execution coverage, not a recommendation for text quality.
 - **Qwen3.5 Q2 mixes:** Unsloth UD-IQ2_XXS uses Q5_K for the tied
   embedding and output, UD-Q2_K_XL uses Q6_K. On a short completion
@@ -154,8 +167,10 @@ original configuration and tokenizer. Explicit cache names take precedence.
 
 - [Run or serve](OPENAI.md#managed-indexed-and-qwen4-text-on-linux) with one
   worker. Auto chooses CPU. Explicit ROCm runs forward arithmetic and state
-  on the GPU with host-managed windows, transfers and token history. No
-  silent CPU fallback. Both require a CPU-enabled build.
+  on the GPU with host-managed windows, transfers and token history.
+  When an expert’s weights fit in full tiles, gate/up, activation and
+  down projection can stay on device without intermediate readback.
+  No silent CPU fallback. Both require a CPU-enabled build.
 - Text only. Chat uses the native high-effort frame and returns only the
   answer. Reasoning counts toward `--max-tokens` (128 by default for Qwen4
   CLI chat). A short cap can yield no visible text. Use `--raw` for literal

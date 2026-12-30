@@ -474,11 +474,18 @@ pub struct Request {
 }
 impl Request {
     pub fn validate_policy(&self) -> Result<()> {
-        self.validate_text_policy(128, 32_768)
+        let diagnostic = self.diagnostics.audit_logits_jsonl.is_some()
+            || self.diagnostics.audit_layers_jsonl.is_some()
+            || self.task.teacher_ids.is_some();
+        let output = if diagnostic {
+            128
+        } else {
+            STANDARD_SERVING_OUTPUT_TOKENS
+        };
+        self.validate_text_policy(output, 32_768)
     }
 
-    /// Serving reuses the same source/device policy, with the original
-    /// serving adapter's output bound rather than the one-shot CPU bound.
+    /// Serving also supports the native provider's extended text limits.
     pub fn validate_serving_policy(&self) -> Result<()> {
         if self.numerical.as_deref() == Some("native") {
             self.validate_text_policy(MAX_SERVING_OUTPUT_TOKENS, MAX_SERVING_CONTEXT_TOKENS)

@@ -19,7 +19,7 @@ forward arithmetic and resident numerical state, host-coordinated windows,
 intermediate transfers, ID history and publication;
 `part` = components or derived controls only;
 `scope` = bounded real-source checks, `diag` = diagnostic only;
-`yes` = specific public file/backend, `4K`/`8K` = gfx1151 at 4,096/8,192 positions;
+`yes` = specific public file/backend, `4K`/`8K`/`16K+` = observed gfx1151 history;
 `gap` = prior comparison with losses or incomplete coverage. `–` means
 missing or not established, never exempt. No cell has full competitive
 coverage. Keep exact source variants separate within each quantization.
@@ -27,9 +27,9 @@ coverage. Keep exact source variants separate within each quantization.
 | Model | Backend | Original BF16 | GGUF Q8 | GGUF Q4 | GGUF Q2 | GGUF Q1 |
 |---|---|---|---|---|---|---|
 | Qwen3.5 0.8B | CPU | run/scope/yes/– | run/scope/yes/gap | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– |
-| Qwen3.5 0.8B | ROCm | run/scope/yes/gap | run/scope/4K/gap | run/scope/4K/gap | run/scope/yes/– | run/scope/8K/– |
+| Qwen3.5 0.8B | ROCm | run/scope/yes/gap | run/scope/8K/gap | run/scope/16K+/gap | run/scope/8K/– | run/scope/16K+/– |
 | Qwen3.5 2B | CPU | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
-| Qwen3.5 2B | ROCm | run/scope/yes/gap | run/scope/4K/– | run/scope/4K/– | run/scope/8K/– | run/scope/4K/– |
+| Qwen3.5 2B | ROCm | run/scope/yes/gap | run/scope/8K/– | run/scope/16K+/– | run/scope/8K/– | run/scope/8K/– |
 | Qwen3.8 27B | CPU | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen3.8 27B | ROCm | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen4 35B-A3B | CPU | run/scope/yes/– | run/scope/yes/gap | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– |
@@ -40,26 +40,37 @@ coverage. Keep exact source variants separate within each quantization.
   on specific source/backend pairs. This does **not** close implementation
   or qualify benchmarking. Keep device state, contexts and serving open.
 - [27B GGUF](#execution-foundations): CPU and ROCm `run` and `serve` on
-  Unsloth UD-IQ1_M and UD-IQ2_XXS. Short text agreed with llama.cpp;
-  independent whole-model logits and state remain open. Both commands ran
-  complete cached UD-Q4_K_M and Q8_0 snapshots at 4 GiB host.
+  Unsloth UD-IQ1_M and UD-IQ2_XXS. Both commands also ran complete cached
+  UD-Q4_K_M and Q8_0 at 4 GiB host. All four matched llama.cpp 1.1.1
+  Haswell CPU bitwise for 248,320 logits at each decision on `The capital
+  of France is` (five IDs, independent greedy continuation `11751, 13`).
+  Both low-bit files also matched through EOG on the 19-token one-word
+  instruction (`57590, 248046`). F32 KV, no flash, repacking, BLAS or
+  offload. No independent long-history or internal-state claim.
 - [Indexed CPU BF16](#execution-foundations): ordinary Linux `run` and
   `serve` on 0.8B, 2B and 27B. At 27B the product uses mixed Torch
   windows, not the reference decoder. Independent HF coverage: two
-  teacher-forced positions only.
+  teacher-forced and three natural greedy positions, not long histories.
 - [CPU GGUF](evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md): 0.8B Q8_0/Q4_K_M,
   2B Q8_0 and mixed Q4_0. Public Q4 does not imply all Q4 mixes. The
   [Qwen4 CPU checks](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#original-and-split-cpu-execution)
   cover original BF16 and split UD-Q8_K_XL, UD-Q4_K_XL, UD-IQ2_XXS and
   UD-IQ1_M. Timings vs Haswell are not matched serving.
-- [ROCm](#execution-foundations): 0.8B Q8_0/Q4_K_M at 4K, selected
-  mixed Q4_0 at 512 only. [Short public serving](../serving-and-speculation/TODO.md#serving-and-speculation)
+- [ROCm](#execution-foundations): 0.8B Q8_0, both Q2s and IQ1_M
+  at 8K, Q1_0 and Q4_K_M through 16K+, selected mixed Q4_0 at 512 only. [Short public serving](../serving-and-speculation/TODO.md#serving-and-speculation)
   on **both** CPU and ROCm: 2B Q8_0/Q4_K_M and both sizes of UD-IQ2_XXS
   and UD-Q2_K_XL, plus Majipa Q1_0 and IQ1_M at both sizes.
-  At 2B all six tested GGUFs served 4,095 + 2 on gfx1151. Only UD-IQ2_XXS
-  was tested at 8,191 + 2. These are HTTP checks, not full-state comparisons.
+  At 2B all six tested GGUFs served 4,095 + 2 and 8,191 + 2 on gfx1151.
+  Both sizes of Q4_K_M served 16,389 engineering-prose input tokens
+  (+256 at 0.8B, +86 with natural stop at 2B). Separately 0.8B Q8_0
+  and 2B Q4_K_M generated 513 tokens on both CPU and ROCm. These are
+  delivery checks, not full-state comparisons.
   Public CPU and ROCm use different arithmetic. None of these Q1 files followed
-  the one-word instruction. [Requantized low-bit checks](evidence/ROCM_AFFINE_K_2026-12-14.md#mixed-q2_k-and-q3_k)
+  the one-word instruction. All four CPU runs reproduced independent
+  llama.cpp logits across that instruction and eight greedy decisions.
+  On 0.8B IQ1_M the [backend difference](../serving-and-speculation/TODO.md#serving-and-speculation)
+  reproduced between two CPU arithmetic profiles: gfx1151 matched CPU
+  ReferenceV1 bitwise at all eight steps, not public CPU GGML. [Requantized low-bit checks](evidence/ROCM_AFFINE_K_2026-12-14.md#mixed-q2_k-and-q3_k)
   and individual dots cannot qualify other files or their quality.
   `part` for untested GGUFs credits shared codec work only, not model loading.
 
@@ -72,19 +83,27 @@ coverage. Keep exact source variants separate within each quantization.
   share the padding and reciprocal bound. No change to CUDA or Vulkan.
 - [x] Extend the shared gfx1151 GGUF path to 8K, with full-state and
   HTTP checks on 0.8B Q1_0. Separately deliver 513 tokens on Q8_0.
-  The 0.8B 8K cell applies only to Q1_0, not IQ1_M.
+  IQ1_M subsequently passed HTTP at 8K, not a full-state comparison.
+- [x] **0.8B Q1_0 beyond 16K on gfx1151.** HIP ordered rows through
+  32,768. Whole-model [16,389+8 HTTP](../serving-and-speculation/TODO.md#serving-and-speculation)
+  and separate 16,640-position physical check. A combined traversal hit
+  the 160 s limit; split full CPU ReferenceV1 and HIP traversals matched
+  over 248,320 logits and all 42 typed state domains (word digests),
+  including restore/replay. Stale commit and one more token refused;
+  physical charge zero, VRAM and KFD restored. Not 32K model evidence.
 - [~] Extend real mixed-source gathers and projections, residency, longer
-  contexts and delivery across the matrix. Beyond 8K, extend the exact
-  softmax reciprocal and KV domains before widening admission.
+  contexts and delivery across the matrix.
 - [~] Extend [indexed CPU delivery](../serving-and-speculation/TODO.md#serving-and-speculation)
-  beyond short populated 27B decode and the two HF positions to wider
-  independent histories and contexts. Two live HTTP requests passed on all
+  beyond short populated 27B decode and three natural HF positions to
+  wider independent histories and contexts. Two live HTTP requests passed on all
   three sizes; queue pressure, cancellation and SDK stream resume on 0.8B
   and 2B. Longer concurrent 27B histories remain open.
 - [x] **27B ROCm Q4/Q8.** Verified rows and matching scale/bias planes
   into the original device leases. [ReferenceV1 checks](#execution-foundations)
   and [short cached HTTP](../serving-and-speculation/TODO.md#serving-and-speculation)
-  passed. Longer grouped prompts and multi-request delivery remain open.
+  passed. Both files also passed two active plus one pending, overload,
+  disconnect and isolated replay on gfx1151. Q4 delivered 1,025+32.
+  Longer concurrent histories and wider independent coverage remain open.
 - [x] [Qwen4 original source](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-original-safetensors):
   X2 managed publication and isolated reopening at 128 GiB. Reuse the
   [two low-bit snapshots](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-low-bit-snapshots).
@@ -103,6 +122,11 @@ coverage. Keep exact source variants separate within each quantization.
   resident pooled keys and transactional sums. Layer 3 Q8 through 2,060.
 - [x] [Qwen4 HIP token addressing and coefficients](#execution-foundations):
   n-gram rows, GDN Log1p, stream scaling, scatter gates and PLE addition.
+- [x] [Qwen4 HIP device-side expert chains](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-device-side-expert-chains-and-wide-attention):
+  Q4 and original shared and routed SwiGLU matched separate operations;
+  checked refusal and interrupted submission. All five sources matched
+  short CPU state and logits. Mapped attention exact through
+  16,384 KV rows. Not a whole-model long-context result.
 - [x] [Qwen4 Q8 whole-session CPU state](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-independent-sparse-sessions)
   across the sparse cutoff. Independent Haswell equality at six frontiers
   through 2,084, including restart with a partial group and both readouts.
@@ -125,6 +149,15 @@ coverage. Keep exact source variants separate within each quantization.
 
 ## Execution foundations
 
+- [x] **Published Q1, independent CPU check on X2.** Majipa Q1_0 and
+  IQ1_M at 0.8B and 2B. [Real replay tests](../../../crates/zerogravity/tests/qwen_real_model.rs)
+  accept `ZG_LLAMA_PROMPT_IDS` (CSV) and `ZG_LLAMA_LOGITS` (consecutive
+  little-endian full F32 vocabulary rows). Same-file llama.cpp 1.1.1,
+  Haswell only, four threads, no BLAS, repacking, flash or GPU, F32 KV.
+  One batched 19-ID `PARIS` prompt including special tokens, then each
+  implementation fed back its own greedy IDs. All 32 × 248,320 words
+  and selections identical. Both Q1_0s repeated line breaks; neither
+  IQ1_M obeyed the request either. Not a GPU or internal-state comparison.
 - [x] **Qwen4 scheduled HIP, X2 gfx1151.** All five [private workers](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-private-scheduled-hip-delivery)
   at 4 GiB host matched isolated peer output during cancellation and served
   5+2 over loopback. CPU IQ1_M and Q4_K_XL rechecked all 248,320 logits,
@@ -297,8 +330,8 @@ coverage. Keep exact source variants separate within each quantization.
   The [private worker](../../../crates/zerogravity/src/builtins/text/original_cpu.rs)
   distinguishes reference decoding with Torch projections (`IndexedBf16`)
   from mixed Torch arithmetic throughout (`TorchBf16`). The latter always
-  uses verified windows, SiLU GDN and gated attention, 1–64 single-token
-  positions and four convolution frames. The [shared session](../../../crates/zerogravity-model-qwen35/src/source/binding/window/cpu.rs)
+  uses verified windows, SiLU GDN and gated attention, single-token turns
+  and four convolution frames. Captured steps remain limited to 64. The [shared session](../../../crates/zerogravity-model-qwen35/src/source/binding/window/cpu.rs)
   publishes only after successful readout and cancellation checks.
   - **Negative control:** both profiles selected 220 then 16 from 11.
     Reference vs Torch differed on 198,165 then 209,185 logits and 108
@@ -309,10 +342,19 @@ coverage. Keep exact source variants separate within each quantization.
     **forced** 353 selected 220 and 2688. At both commits, exact digests of
     all 248,320 BF16 logits and 112 domains (128 components): Conv4,
     key-major FP32 recurrence and K/V reordered to head-major. Late cancel
-    after cached logits left the binding unchanged; retry matched. Not an
-    independent comparison of natural feedback, all intermediates or long
-    contexts. [SDK and HTTP](../serving-and-speculation/TODO.md#serving-and-speculation)
-    exercised natural feedback separately at 4 GiB.
+    after cached logits left the binding unchanged; retry matched.
+  - **Natural greedy feedback, 30 Dec.** Fresh HF text forward, 851 raw
+    source parameters across 18 shards, Transformers 5.17.0 eager, PyTorch
+    2.13.0+cpu, four threads. Constrain ATen, oneDNN and MKL to AVX2.
+    `11 → 220 → 16 → 24`: Rust at 4 GiB matched all 248,320 BF16 logits,
+    selected maxima and 128 state components at **each** step. Late cancel
+    at the second readout left the binding unchanged; replay and host
+    retirement passed. Rechecked the pinned teacher independently.
+    With only ATen constrained, the upstream CPU build differed from the
+    teacher in two first-layer Conv4 values and 256 recurrent values at
+    input 11. Constraining oneDNN/MKL or disabling MKLDNN removed that
+    first-layer difference. No tolerance change, claim about unrestricted
+    kernels, all intermediates or long contexts.
   - Strict lint and all 13 isolated A1 `scripts/check.sh` phases passed;
     resumed `cpu`, `cpu-product` and `native-protocol` under the 165 s cap.
 

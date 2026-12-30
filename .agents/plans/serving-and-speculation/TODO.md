@@ -86,6 +86,97 @@ all unfinished requirements and actual qualification limits.
   matched isolation across cancellation. Retry, pressure refusal without
   a commit, 5+2 private HTTP and physical retirement passed. Interleaving,
   not fused batching.
+- [~] **Wide contexts and resource controls, X2.** Release CLI, offline,
+  private loopback on gfx1151. HTTP and physical tests are distinct.
+  - A1 combined gate for these changes, the CPU worker and Qwen4 device
+    flights: strict CPU+HIP and HIP-only SDK/CLI lint, CLI budget refusal
+    and SDK configuration passed. All 13 isolated `scripts/check.sh`
+    phases passed, resuming incomplete phases after process deadlines
+    (3,388 Rust passes, 0 failures, 196 ignored). Existing optional GPU
+    and `ash` warnings remain. Not matrix-wide performance eligibility.
+  - 0.8B Q1_0: `--max-context 16640`, one active slot, 6 GiB host and
+    24 GiB device. 16,389 + 8 (`length`, whitespace), 16,396 model tokens
+    over 520 commits. Only lazy FIFO backing at idle; joined workers and
+    274,448,384 B VRAM, empty KFD. Repeated filler, not quality evidence.
+  - 2B Q4_K_M delivered 16,389 + 8 at the same limits (` Paris.` then
+    a repeated question). On [engineering prose](../../../tools/serve-workloads/README.md)
+    with a 256-token cap, 0.8B Q4_K_M served 16,389 + 256 (`length`,
+    18,432 capacity); 2B Q4_K_M served 8,193 + 103 and 16,389 + 86
+    (`stop`, 9,216 and 18,432 capacity). 16,644, 8,296 and 16,475 model
+    tokens. No prefix cache. All four retired to 17,818 B lazy backing
+    above cold, workers joined,
+    VRAM restored and KFD empty. Not independent accuracy checks.
+  - `run --raw --context 2048 -n 513` on 0.8B Q8_0 and 2B Q4_K_M:
+    direct CPU and ROCm each continued a 37-token counting prompt for
+    all 513 tokens.
+  - Real 8K completions now cover all 12 small GGUFs. In addition to
+    0.8B Q1_0 and 2B UD-IQ2_XXS above, the remaining ten each refused
+    8,191 + 3 with 400 `context_overflow` and zero commits, then served
+    8,191 + 2 at `length` (257 commits). Same 6/24 GiB host/device
+    budgets, 17,818 B lazy backing only, joined handlers, empty KFD and
+    restored VRAM. Q8 and Q4 returned ` Paris.` on both sizes. At 0.8B
+    IQ2_XXS returned ` Paris,`, UD-Q2_K_XL ` in the`, IQ1_M ` 2`. At
+    2B UD-Q2_K_XL returned ` Paris.`, Q1_0 two spaces, IQ1_M ` a very`.
+  - Indexed 0.8B BF16 `run --numerical native` at 16,384 MiB host and
+    24,576 MiB device. Dry-run reported both limits and no reservation;
+    actual 5+2 → ` Paris.`. Qwen4 Q4 ROCm rejected context 16,385 as
+    `limit_exceeded`. With 16,384 and the 2 GiB envelope, refused a 6 MiB
+    bank allocation with 1,891,328 B left (`resource_exhausted`). No
+    output or retained physical charge.
+  - Qwen4 Q4 `serve`, 4 GiB host and 4 GiB device, 16,384 **capacity**,
+    two active, one pending. Prompt turns now group up to eight rows
+    from one request. A five-token stream, 9+2 and 5+2 filled the queue;
+    429 on overflow. Disconnect after ` Paris` cancelled only the stream,
+    both peers returned ` Paris.`. 21 tokens, six commits; only 17,796 B
+    lazy FIFO backing at idle. Also served 37+8 (`16 17 18`, 44 model
+    tokens, 12 commits). CPU at 2,048 capacity passed the same pressure
+    and disconnect schedule (21 tokens, five commits, 17,818 B backing).
+    Joined handlers and workers; empty KFD, 274,448,384 B VRAM. Not a
+    16K history or fused multi-request kernel. Separately CPU served
+    513+2 through the 512-row logical boundary, ` Paris.` at three
+    commits and 514 model tokens, same cleanup.
+- [x] **27B BF16 mixed wave, X2 gfx1151.** Ordinary `serve --offline`,
+  native arithmetic, 16 GiB host / 80 GiB device, one worker, four active,
+  one pending, no prefix cache, 2,048 context, 128 output. New arrivals
+  filled a live worker, 429 `queue_full` on overflow. Cancelled one
+  37-token prompt after first streamed content. Four peers completed:
+  engineering prose 1,028+64, counting 15+32, repeated filler 65+16 and
+  queued 5+2 (` Paris.`). Actual fusion: 14 pairs and one triple, 31 rows,
+  7,455 shared projections, no cohort refusal or failed request. At idle
+  no active, pending or parked rows and only 17,796 B lazy backing above
+  cold host. Clean join; asynchronous VRAM release outlasted two rechecks,
+  then verified 274,448,384 B and empty KFD. No throughput claim.
+- [x] **CPU backpressure and 27B GGUF, X2.** The shared worker parks
+  each full stream independently, rotates ready sessions and charges
+  each refused open against its refill round. Two blocked streams, a
+  progressing peer, cancellation, 32-token resume and complete release
+  passed in the [engine test](../../../crates/zerogravity-engine/src/router/cpu_tests.rs).
+  - Public CPU at 4 GiB: cached Q4 33+2 or Q8 9+2, a queued 5+2 and
+    a 5+128 stream. 429 on overload. Disconnected after ` Paris`, both
+    peers finished ` Paris.`. No residual request charges, 17,818 B lazy
+    FIFO, clean shutdown, VRAM 274,448,384 B and empty KFD. Host sessions
+    publish internally; no native GPU dispatch or root counters.
+  - Local UD-IQ1_M and UD-IQ2_XXS on **both** backends at 9,728 MiB
+    host and 24 GiB ROCm device. Same pressure schedule with a 65+2 CPU
+    or 257+2 ROCm peer and 5+2 queued. Both ` Paris.`. Both peers then
+    matched isolated retries including usage. One cancellation, no
+    failed or parked requests, same lazy backing and physical baseline.
+    On engineering text UD-IQ2_XXS also completed 1,028+64 on gfx1151
+    (96 commits and 1,091 model tokens) with the same cleanup.
+- [x] **Overlapping cached 27B GGUF, X2 (`c381ea47`).** Ordinary loopback
+  `serve`, one worker, two active, one pending, context 2,048, output
+  limit 128, no prefix cache, 4 GiB host. CPU Q4 33+2 and Q8 32+2 each
+  overlapped 5+2; both replies ` Paris.`. gfx1151 (48 GiB device) ran
+  65+2 beside a streaming request, queued 5+2, returned `429 queue_full`
+  on overflow, cancelled one live disconnect and reproduced both completed
+  replies and usage in isolation. Only 17,818 B of lazy queue backing
+  remained before shutdown. All workers joined; VRAM 274,448,384 B, KFD empty.
+  - Q4 also completed 1,025+32 on repeated filler. Q8 513+24 exceeded
+    the 144 s client deadline including load; 257+4 stopped naturally.
+    Q8 counted 1–80 as **231**, not 160, input tokens and returned 32.
+    With the count corrected, 262 model tokens, 39 commits, only 17,818 B
+    lazy backing retained, successful shutdown and physical release after
+    driver retirement. Not a performance comparison.
 - [x] **Public cached 27B UD-Q4_K_M and Q8_0, Linux CPU and ROCm on X2.** Ordinary
   `serve --offline` selected each [complete role-bound snapshot](../memory-and-streaming/TODO.md#memory-and-streaming)
   by digest. One worker and slot, no prefix cache, 512 positions, output
@@ -137,7 +228,12 @@ all unfinished requirements and actual qualification limits.
     “The Parisian”; 0.8B diverged (` I can write to the end with the`
     on CPU, `I can.` then `000` on ROCm). CPU uses GGML prompt reductions
     and Log1p GDN, not the [ReferenceV1 control](../model-execution/TODO.md#execution-foundations).
-    Independent same-file correctness remains open.
+    The CPU replies also occurred in same-file llama.cpp Haswell; all
+    248,320 logits matched for each of eight greedy decisions per file.
+    With the same IDs on 0.8B IQ1_M, **CPU ReferenceV1** agreed with
+    gfx1151 on every logit across all eight decisions, starting at 40
+    (`I`) rather than GGML's 353 (` I`). The difference starts before
+    feedback; neither arithmetic profile answered correctly.
   - gfx1151 `--max-context 8192 --max-output 1024`: 0.8B Q1_0 refused
     8,184 + 10 (`400 context_overflow`), then served 8,184 + 9 (8,192
     consumed, mostly newlines). Unsloth 0.8B Q8_0 delivered 37 + 513

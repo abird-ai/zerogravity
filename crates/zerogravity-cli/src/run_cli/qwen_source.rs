@@ -1,4 +1,5 @@
 //! CLI adapter onto the same source-bound Qwen Runtime used by serving.
+use super::execute::Mode;
 use super::*;
 use zerogravity::cache::{CacheMetadata, CacheOptions};
 use zerogravity::models::QwenServingProfile;
@@ -37,11 +38,10 @@ pub(super) fn selected_backend(
 }
 
 pub(super) fn run(
-    request: Request,
-    inventory: devices::Inventory,
+    request: &Request,
+    inventory: &devices::Inventory,
     backend: SelectedBackend,
-    interactive: bool,
-    cache_root: Option<&Path>,
+    mode: Mode<'_>,
 ) -> Result<()> {
     let Entrypoint::Model(id) = &request.entrypoint else {
         return Err(bad(
@@ -54,7 +54,17 @@ pub(super) fn run(
         .iter()
         .find(|model| &model.id == id)
         .ok_or_else(|| bad("direct entrypoint model absent"))?;
-    let resolved = resolve(model, id, cache_root)?;
+    let resolved = resolve(model, id, mode.cache_root)?;
+    run_resolved(request, inventory, backend, mode, resolved)
+}
+
+fn run_resolved(
+    request: &Request,
+    inventory: &devices::Inventory,
+    backend: SelectedBackend,
+    mode: Mode<'_>,
+    resolved: Resolved,
+) -> Result<()> {
     let native = request.numerical.as_deref() == Some("native");
     crate::output::emit!(
         Verbose,
@@ -70,79 +80,69 @@ pub(super) fn run(
         ));
     }
 
-    if request.diagnostics.dry_run {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "schema": "zerogravity.run.decision.v1",
-                "model": resolved.target,
-                "snapshot": resolved.snapshot,
-                "backend": match backend { SelectedBackend::Cuda => "cuda", SelectedBackend::Hip => "rocm" },
-                "numerical": if native { "hip-rocblas-bf16-mixed-v2" } else { "source" },
-                "context": request.task.context,
-                "max_tokens": request.task.max_tokens,
-                "source": "canonical-cache-snapshot",
-                "reservation": "none",
-                "dry_run": true,
-            }))
-            .map_err(|error| Error::State(error.to_string()))?
-        );
-        return Ok(());
-    }
-
-    if request.task.teacher_ids.is_some()
-        || request.diagnostics.audit_logits_jsonl.is_some()
-        || request.diagnostics.audit_layers_jsonl.is_some()
+    let dry_run = request.diagnostics.dry_run;
+    if !dry_run
+        && (request.task.teacher_ids.is_some()
+            || request.diagnostics.audit_logits_jsonl.is_some()
+            || request.diagnostics.audit_layers_jsonl.is_some())
     {
         return Err(Error::Unsupported(
             "source-bound GPU run does not expose CPU teacher/audit diagnostics".into(),
         ));
     }
 
-    if request.diagnostics.explain {
-        crate::output::emit!(Explicit,
-            "{}",
-            serde_json::to_string(&serde_json::json!({
-                "schema": "zerogravity.run.decision.v1",
-                "model": resolved.target,
-                "snapshot": resolved.snapshot,
-                "backend": match backend { SelectedBackend::Cuda => "cuda", SelectedBackend::Hip => "rocm" },
-                "numerical": if native { "hip-rocblas-bf16-mixed-v2" } else { "source" },
-                "context": request.task.context,
-                "max_tokens": request.task.max_tokens,
-                "source": "canonical-cache-snapshot",
-            }))
-            .map_err(|error| Error::State(error.to_string()))?
-        );
+    // Validate the same cold envelope before reporting a plan or starting a service.
+    let load = load_request(
+        request,
+        inventory,
+        backend,
+        vec![resolved.alias.clone()],
+        resolved.cache,
+        resolved.snapshot.clone(),
+        SourceLoadOptions {
+            profile: QwenServingProfile {
+                active: 1,
+                context: request.task.context,
+                output: request.task.max_tokens,
+                max_pending: Some(1),
+                cohort_width: 0,
+                prefix_retention: Default::default(),
+                projection_arithmetic: Default::default(),
+            },
+            cohort_width: None,
+            device_mib: mode.device_mib,
+            host_mib: mode.host_mib,
+        },
+    )?;
+    if dry_run || request.diagnostics.explain {
+        let mut decision = serde_json::json!({
+            "schema": "zerogravity.run.decision.v1",
+            "model": resolved.target,
+            "snapshot": resolved.snapshot,
+            "backend": match backend { SelectedBackend::Cuda => "cuda", SelectedBackend::Hip => "rocm" },
+            "numerical": if native { "hip-rocblas-bf16-mixed-v2" } else { "source" },
+            "context": request.task.context,
+            "max_tokens": request.task.max_tokens,
+            "source": "canonical-cache-snapshot",
+        });
+        if let Some(limit) = mode.host_mib {
+            decision["host_mib"] = limit.into();
+        }
+        if let Some(limit) = mode.device_mib {
+            decision["device_mib"] = limit.into();
+        }
+        if dry_run {
+            decision["dry_run"] = true.into();
+            decision["reservation"] = "none".into();
+            return crate::output::json(&decision);
+        }
+        crate::output::emit!(Explicit, "{decision}");
     }
 
     crate::command_host::with_default_service(|client| {
         let cancellation = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         #[cfg(feature = "acquisition")]
         let _signals = crate::signals::CancellationSignals::register(cancellation.clone())?;
-        let profile = QwenServingProfile {
-            active: 1,
-            context: request.task.context,
-            output: request.task.max_tokens,
-            max_pending: Some(1),
-            cohort_width: 0,
-            prefix_retention: Default::default(),
-            projection_arithmetic: Default::default(),
-        };
-        let load = load_request(
-            &request,
-            &inventory,
-            backend,
-            vec![resolved.alias.clone()],
-            resolved.cache.clone(),
-            resolved.snapshot.clone(),
-            SourceLoadOptions {
-                profile,
-                cohort_width: None,
-                device_mib: None,
-                host_mib: None,
-            },
-        )?;
         let models = crate::command_host::wait_operation(client.load_routes(load), &cancellation)?;
         let model = models
             .into_iter()
@@ -186,7 +186,7 @@ pub(super) fn run(
             );
         }
         let invoke = |prompt| super::execute::invoke(&model, prompt, &request.task, &cancellation);
-        if interactive {
+        if mode.interactive {
             #[cfg(feature = "acquisition")]
             {
                 super::input::session_cancellable(&resolved.target, invoke, &cancellation)
@@ -271,3 +271,6 @@ fn prompt(value: Option<String>) -> Result<String> {
     }
     Ok(text)
 }
+
+#[cfg(test)]
+mod tests;

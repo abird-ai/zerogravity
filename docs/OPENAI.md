@@ -24,8 +24,9 @@ zerogravity serve --offline --model local=./Qwen3.5-0.8B-Q8_0.gguf \
   --max-context 512 --max-output 8 --device-mib 8192
 ```
 
-Linux gfx1151 accepts 512–8,192 context positions in steps of 256,
-subject to memory admission. Set `--max-output` between 1 and the
+Linux gfx1151 accepts 512–32,768 context positions in steps of 256,
+subject to model geometry and memory admission. This is a configuration
+limit, not a tested prompt length for every file. Set `--max-output` between 1 and the
 configured context length and allow room for the prompt.
 The last selected token is returned without another forward, so the
 worker checks `prompt_tokens + max_tokens - 1 <= max_context`.
@@ -42,13 +43,20 @@ with `--max-context 512 --max-output 32`. Output quality varies: the
 The [Majipa Q1_0 and IQ1_M files](MODELS.md#text-generation) also ran
 at both sizes, but none followed the instruction. On gfx1151, with
 `--max-context 8192 --max-output 1024`, 0.8B Q1_0 served 8,184 + 9,
-and 0.8B Q8_0 served 37 + 513. These are separate limits checks, not
-quality or throughput results.
+and 0.8B Q8_0 served 37 + 513. With `--max-context 16640`, Q1_0
+also served 16,389 + 8 (6 GiB host and 24 GiB device budget). The output
+was whitespace. These are separate limits checks, not quality or
+throughput results.
 
-On gfx1151, the six tested 2B GGUF files each accepted 4,095 input tokens
+On gfx1151, all six tested 2B GGUF files served 8,191 input tokens
 plus two output tokens and refused a third with `context_overflow`.
-`UD-IQ2_XXS` also passed 8,191 + 2. These checks used 4,096 MiB host and
-8,192 MiB device budgets. For one-shot inference, see
+At 0.8B the five files other than Q1_0 passed the same check. The newer
+8K runs used 6,144 MiB host and 24,576 MiB device limits, not measured
+memory requirements. With the same budgets, no prefix cache and
+`--max-context 18432 --max-output 256`, Q4_K_M served 16,389 tokens of
+engineering prose. The 0.8B model generated 256 tokens; 2B stopped
+naturally after 86.
+For one-shot inference, see
 [GGUF `run`](CLI.md#running-gguf-on-linux-cpu-and-rocm).
 
 For **Qwen3.8 27B on CPU or ROCm**, put the original 27B `config.json` and
@@ -93,13 +101,20 @@ zerogravity serve --offline --model local=qwen4-35b-a3b-q4 --cache "$CACHE" \
 
 Use `--backend cpu` for Qwen4 CPU. Explicit ROCm on gfx1151 rechecks the
 selected PCI device and available memory after authentication. The default
-2 GiB device envelope includes a 512 MiB window provider. These are
-admission budgets, not whole-process memory measurements. One direct model,
+2 GiB device envelope includes a 512 MiB window provider. For more state,
+raise `--device-mib`: each MiB above 2,048 also increases the provider by
+one MiB. Qwen4 ROCm accepts at most 16,384 positions. The loader checks
+whether the active sessions fit together. These are admission budgets,
+not whole-process memory measurements. One direct model,
 one worker, no cohort or prefix retention. Omit `--source-profile`.
 
 For two concurrent requests, set `--active-per-worker 2` on that worker.
-It interleaves requests rather than fusing them. Add `--max-pending-requests 1`
-to allow one more request to wait; a full queue returns HTTP 429 `queue_full`.
+It interleaves requests rather than fusing them. Qwen4 ROCm groups up to
+eight prompt positions from the same request per turn. Add
+`--max-pending-requests 1` to allow one more request to wait; a full queue
+returns HTTP 429 `queue_full`. On Qwen4 Q4, `--max-context 16384` with
+`--device-mib 4096` supported two active short requests and a queued peer.
+That checks capacity and cancellation, not a populated 16K prompt.
 If an SDK `stream_blocking()` consumer falls behind, a full output buffer
 pauses that request only. Resume reading or cancel it. If the buffer stays
 blocked for 30 seconds, the scheduler reports `backpressure_timeout`.
@@ -143,7 +158,12 @@ the host limit. ROCm uploads cached GGUF in verified windows but still
 requires room for the full resident model, state and workspace on device.
 The tested budgets are not minima. `auto` does not select ROCm for GGUF.
 Both [CLI runs](CLI.md#running-gguf-on-linux-cpu-and-rocm) and HTTP requests
-used complete snapshots, not bare file paths. Long contexts are unverified.
+used complete snapshots, not bare file paths. For two active requests and
+one queued request, change both examples to `--active-per-worker 2
+--max-pending-requests 1 --max-context 2048 --max-output 128`. Both files
+on both backends returned `429 queue_full` on overload and finished two
+short requests after a streaming client disconnected. This checks live
+sessions, not fused execution or a populated 2K prompt.
 
 ### Embedding and listener settings
 
@@ -280,10 +300,11 @@ zerogravity serve --offline --model local=qwen3.5-0.8b \
 
 The native arithmetic profile is explicit; source arithmetic remains the
 default. Cohort width is automatic when omitted: the current aligned
-native source route selects 8 for active capacity 8, 4 for capacity
-4–7, or sequential otherwise. CUDA retains its existing capacity-aware
-smart preparation. Use --cohort-width auto|0|4|8 to override a profile
-(0 is sequential); unsupported or unfitted plans refuse. The configured
+native ROCm route selects 8 for active capacity 8 or more, 4 for
+4–7, 2 for 2–3 and sequential execution for a single slot. CUDA retains
+its existing capacity-aware smart preparation. Use
+`--cohort-width auto|0|2|4|8` to override a profile (0 is sequential,
+2 is ROCm only); unsupported or unfitted plans refuse. The configured
 active-session count and actual cohort widths are separate from client
 concurrency. No change to the original explicit SDK profile semantics.
 

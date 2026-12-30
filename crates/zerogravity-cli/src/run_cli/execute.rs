@@ -109,11 +109,6 @@ fn run_impl(
     if resident::selected(&mut request, i, &inventory, mode, _cached_gguf_bytes)? {
         return resident::run(request, mode, cancellation);
     }
-    if mode.has_limits() {
-        return Err(Error::Unsupported(
-            "--host-mib and --device-mib require a supported resident text route".into(),
-        ));
-    }
     #[cfg(all(
         feature = "model-qwen35",
         feature = "cache",
@@ -124,13 +119,12 @@ fn run_impl(
     if let Some(backend) =
         super::qwen_source::selected_backend(&request, &request.graph.models[i], &inventory)?
     {
-        return super::qwen_source::run(
-            request,
-            inventory,
-            backend,
-            mode.interactive,
-            mode.cache_root,
-        );
+        return super::qwen_source::run(&request, &inventory, backend, mode);
+    }
+    if mode.has_limits() {
+        return Err(Error::Unsupported(
+            "--host-mib and --device-mib require a supported resident text route".into(),
+        ));
     }
     if request.numerical.as_deref() == Some("native") {
         return Err(Error::Unsupported(
@@ -161,6 +155,12 @@ fn gguf(
     mode: Mode<'_>,
     cancellation: &Arc<AtomicBool>,
 ) -> Result<()> {
+    let diagnostic_logits = std::env::var_os("ZEROGRAVITY_DIAGNOSTIC_LOGITS").is_some();
+    if diagnostic_logits && request.task.max_tokens > 128 {
+        return Err(Error::Limit(
+            "CPU diagnostics support up to 128 tokens".into(),
+        ));
+    }
     let plan = zerogravity::run::cpu::Plan::new_in(request, inventory, mode.cache_root)?;
     if plan.dry_run() {
         println!(
@@ -185,7 +185,7 @@ fn gguf(
     if plan.task().teacher_ids.is_some()
         || plan.diagnostics().audit_logits_jsonl.is_some()
         || plan.diagnostics().audit_layers_jsonl.is_some()
-        || std::env::var_os("ZEROGRAVITY_DIAGNOSTIC_LOGITS").is_some()
+        || diagnostic_logits
     {
         if mode.interactive {
             return Err(Error::Unsupported(

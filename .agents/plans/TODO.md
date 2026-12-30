@@ -12,7 +12,8 @@ Updated: 30 December 2026.
 across the [40 combinations](model-execution/TODO.md#qwen-execution-matrix).
 [Ordinary CPU and ROCm](serving-and-speculation/TODO.md#serving-and-speculation)
 served both Qwen3.5 sizes in Q8, Q4, Q2 and Q1. One-bit answers were poor.
-On gfx1151, 0.8B Q1_0 reached 8K and Q8_0 generated 513 tokens separately.
+On gfx1151, 0.8B Q1_0 reached 16,640 positions. Q4_K_M served 16,389
+inputs at both sizes. 0.8B Q8_0 generated 513 tokens on CPU and ROCm.
 27B GGUF UD-IQ1_M and UD-IQ2_XXS passed short CPU `run` and CPU/ROCm
 `serve` checks. Linux CPU and ROCm `serve` also ran cached 27B UD-Q4_K_M
 and Q8_0 via [verified windows](memory-and-streaming/TODO.md#memory-and-streaming)
@@ -30,8 +31,15 @@ matched independent Haswell sessions through 2,084. All five passed
 peer cancellation and loopback HTTP. Two concurrent public requests passed
 on each indexed CPU original and Qwen4 Q4 ROCm. The smaller originals also
 passed queue overflow, disconnect and SDK stream resume. All six 2B GGUFs
-served 4K on gfx1151, UD-IQ2_XXS also 8K. Next: populated histories and
-concurrent 27B delivery under the established memory limits.
+served 8K on gfx1151, as did all six 0.8B files. At 27B cached Q4 and Q8
+and both IQ files handled queue overflow and stream cancellation on both
+backends. ROCm delivered Q4 1,025+32, Q8 231+32 and IQ2 1,028+64. The
+27B BF16 ROCm mixed wave included 1,028+64 and actual fused pairs and a
+triple. Qwen4 Q4 served 513+2 on CPU and 37+8 on ROCm.
+[Independent checks](model-execution/TODO.md#execution-foundations):
+27B mixed Torch matched HF AVX2 logits and state on three greedy steps.
+Poor one-bit replies reproduced in llama.cpp. Extend populated contexts,
+Qwen4 device execution and mixed-length delivery under admitted budgets.
 Batch correctness and lifecycle checks. No per-route performance campaigns
 during this implementation pass.
 

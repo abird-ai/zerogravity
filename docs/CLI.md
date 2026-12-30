@@ -95,6 +95,19 @@ zerogravity run qwen3.5-2b --offline --backend cpu --raw -n 2 'The capital of Fr
 zerogravity run qwen3.8-27b --offline --backend cpu --dry-run --prompt 'Hello'
 ```
 
+Ordinary `run` accepts `--max-tokens` up to 1,024; teacher and audit
+requests remain limited to 128. The prompt and generated history must fit
+the selected model, context and budget. For indexed ROCm originals, `run`
+accepts `--device-mib`; an explicit `--host-mib` requires `--numerical native`
+and 16,384–1,048,576 MiB. For example:
+
+```sh
+zerogravity run qwen3.5-0.8b --offline --backend rocm --numerical native \
+  --host-mib 16384 --device-mib 24576 --raw -n 2 'The capital of France is'
+```
+
+`--dry-run` reports explicit limits. It does not reserve memory or establish live fit.
+
 `run` and `serve` accept `--cache ABS_PATH` for a managed model root.
 This replaces the default XDG cache for the command; it does not search
 other roots. `--pull` can acquire an exact indexed Qwen3.5/3.8 recipe

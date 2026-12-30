@@ -59,7 +59,7 @@ fn typed_documents_and_atomic_profile_edits_share_the_same_owner() {
     for invalid in [
         set("ui.color", "green"),
         set("run.headroom", "100%"),
-        set("run.task.max_tokens", "129"),
+        set("run.task.max_tokens", "1025"),
         set("serve.listen", "localhost:8000"),
         set("serve.workers", "0"),
         set("serve.cohort_width", "3"),
@@ -79,6 +79,11 @@ fn typed_documents_and_atomic_profile_edits_share_the_same_owner() {
         assert!(missing.change(invalid).is_err(), "{invalid:?}");
         assert!(!root.0.exists());
     }
+    cfg::validate(
+        &path,
+        b"schema: zerogravity.pipeline.v2\nrun: {task: {max_tokens: 513}}\n",
+    )
+    .unwrap();
     for listen in ["0.0.0.0:8000", "[::]:0", "192.0.2.1:8000"] {
         let yaml = format!("schema: zerogravity.pipeline.v2\nserve: {{listen: '{listen}'}}\n");
         let doc = cfg::validate(&path, yaml.as_bytes()).unwrap();

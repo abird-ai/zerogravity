@@ -9,26 +9,36 @@ and 2 are accepted in scope.
 X2: Unsloth UD-Q4_K_M and Q8_0 used verified windows at 4 GiB host.
 On gfx1151, all 248,320 logits and 112 domains matched CPU ReferenceV1
 through split prefill and decode replay. [Cached `run` and `serve`](../plans/serving-and-speculation/TODO.md#serving-and-speculation)
-returned ` Paris.` (5 + 2) on both files and backends. ROCm still needs
-full device residency. No local-file, long-context or independent parity
-claim for these files.
+returned ` Paris.` (5 + 2) on both files and backends. On that prompt,
+both CPU runs matched every llama.cpp Haswell logit at both decisions.
+Both backends served overlapping requests, queued a third, rejected
+overload and isolated a stream disconnect. ROCm still needs full device
+residency. Q4 also delivered 1,025 + 32 and Q8 delivered 231 + 32.
+No general long-context claim.
 
 **[27B GGUF Q1/Q2 on CPU and ROCm](../plans/model-execution/TODO.md#execution-foundations).**
 X2 served Unsloth UD-IQ1_M and UD-IQ2_XXS at 512-position capacity.
 Both backends passed `run` using a 9,728 MiB host budget. Short HTTP
-completions agreed with CPU `run` and same-file llama.cpp. With grouped
-recurrence and original-byte gathers, gfx1151 matched CPU ReferenceV1
+completions agreed with CPU `run` and same-file llama.cpp. CPU also
+matched all llama.cpp logits on 5+2 and through the stop decision on a
+19-token instruction. With grouped recurrence and original-byte gathers,
+gfx1151 matched CPU ReferenceV1
 on all 248,320 logits and 112 domains through
-split prefill and restore/replay. No long-context or multi-request claim.
+split prefill and restore/replay. At 2,048 capacity both files on both
+backends passed queue pressure and a disconnect, then matched isolation
+for the 65+2 CPU or 257+2 ROCm peer and 5+2 queued request.
 [Next work](#7-continuing-from-another-session).
 
 **[Published one-bit GGUF](../plans/model-execution/TODO.md#execution-foundations).**
 X2 CPU and gfx1151 ran both sizes of Majipa Q1_0 and IQ1_M, including
 2B merged GDN weights. Bitwise ReferenceV1 logits and state on 0.8B
-Q1_0 at 8,192, the other three at 260/512. [Ordinary serving](../plans/serving-and-speculation/TODO.md#serving-and-speculation):
-8,184 + 9 on 0.8B Q1_0, 37 + 513 on Q8_0 (ROCm). No one-bit file
+Q1_0 through 16,640, the other three at 260/512. [Ordinary serving](../plans/serving-and-speculation/TODO.md#serving-and-speculation):
+16,389 + 8 on 0.8B Q1_0, 37 + 513 on Q8_0 (also `run` on CPU and ROCm). No one-bit file
 followed the short instruction. 0.8B IQ1_M text differed on CPU and
-ROCm; independent same-file correctness is open.
+ROCm. All four CPU runs reproduced every llama.cpp Haswell logit for
+eight decisions on that exact 19-token instruction. The differing ROCm
+reply matched CPU ReferenceV1 bit for bit on every logit; public CPU
+uses GGML prompt reductions and Log1p.
 
 **[Published mixed GGUF](../plans/model-execution/TODO.md#execution-foundations).**
 X2 CPU and gfx1151: ordinary short requests matched for 0.8B and 2B
@@ -42,16 +52,18 @@ X2 0.8B and 2B: 8/4-row causal windows matched serial logits and all 42
 state domains. Both completed raw SDK and HTTP requests, with pressure,
 cancellation and retry. One 0.8B prompt reached 1,081 IDs. The same worker
 streamed 27B at 4 GiB: 5 + 2 SDK with Torch projections, 1 + 2 HTTP
-with the explicit mixed Torch profile. Only the latter matched independent
-HF logits and state on two **teacher-forced** positions. The product uses
-the mixed profile for 27B.
+with the explicit mixed Torch profile. Only the mixed profile matched
+independent HF logits and state: two teacher-forced and three greedy
+positions (AVX2 including oneDNN). The product uses that profile for 27B.
 
-**[Ordinary ROCm GGUF through 4K](../plans/serving-and-speculation/TODO.md#serving-and-speculation).**
+**[Ordinary ROCm GGUF through 8K](../plans/serving-and-speculation/TODO.md#serving-and-speculation).**
 X2 gfx1151: original 0.8B Q8_0/Q4_K_M served 4,088 + 8 and matched
 CPU ReferenceV1 state and logits in separate 4,096-position tests.
-All 24 unscaled packed dots passed prefill and decode. At 2B all six
-public GGUFs served 4,095 + 2 and UD-IQ2_XXS served 8,191 + 2. These
-HTTP results do not extend full-state evidence.
+All 24 unscaled packed dots passed prefill and decode. All six selected
+GGUFs per size served 8K on gfx1151. On engineering prose Q4_K_M
+served 16,389 + 256 at 0.8B and 8,193 + 103 and 16,389 + 86 (natural
+stops) at 2B. Both 0.8B Q8_0 and 2B Q4_K_M passed 37 + 513 via `run`
+on CPU and gfx1151. These results do not extend full-state evidence.
 
 **Private FP8 CPU delivery is complete in the requested L5 scope.**
 [Fresh 8K GDN](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#fresh-8k-gdn-comparison)
@@ -1429,15 +1441,18 @@ Keep the [27B snapshots](../plans/memory-and-streaming/TODO.md#memory-and-stream
 for [offline cached serving](../../docs/OPENAI.md#cached-27b-q4-and-q8-on-linux-cpu-and-rocm)
 and the verified-window controls. Each new push needs authorization.
 
-1. **Next: populated histories and concurrent delivery at 27B.** Keep
+1. **Extend populated histories and concurrent delivery at 27B.** Keep
    budgets and exact sources separate. Use `--offline` with the shared
    [GGUF loader](../../docs/CLI.md#running-gguf-on-linux-cpu-and-rocm).
-   At 2B all six GGUFs served 4K on gfx1151, UD-IQ2_XXS also 8K.
+   At 2B all six GGUFs served 4K and 8K on gfx1151.
    [Public interleaving](../plans/serving-and-speculation/TODO.md#serving-and-speculation)
    passed at 4 GiB on indexed CPU 0.8B, 2B and 27B and Qwen4 Q4 ROCm.
    Queue pressure, peer isolation, SDK park/resume and cancellation covered
-   the smaller CPU originals. 27B used short mixed Torch windows only;
-   keep FP8 and the two 27B BF16 arithmetic profiles distinct.
+   the smaller CPU originals. 27B CPU used short mixed Torch windows only;
+   keep FP8 and the two 27B BF16 CPU arithmetic profiles distinct. Native
+   gfx1151 BF16 served 1,028+64 alongside three shorter completions and a
+   live cancellation. Four active, one pending, 429 on overflow, 14 fused
+   pairs and one triple. Not evidence of fusion on other routes.
 2. Keep [all five X2 Qwen4 sources](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#original-and-split-cpu-execution)
    under `models-qwen4-{original,q4,q8,low}` (128/40/64/64 GiB).
    No new pull, quota change or managed cleanup.
@@ -1447,13 +1462,17 @@ and the verified-window controls. Each new push needs authorization.
    The host coordinates sources, intermediate transfers and publication.
    [Scheduled HIP](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-private-scheduled-hip-delivery)
    passed two live roots, cancellation, retry, pressure, private HTTP and
-   shutdown on all five. Keep CPU GGML batches separate from one-position
-   projected reference turns. Preserve the 4 GiB process ledger, physical
-   publication fence, quarantine and bitwise checks. No CPU fallback.
+   shutdown on all five. Projected turns now consume up to eight prompt
+   positions per request, then one feedback token. Not CPU GGML batches.
+   [Q4 pressure](../plans/serving-and-speculation/TODO.md#serving-and-speculation)
+   at 16K capacity: two active plus one pending, 429, live disconnect,
+   9+2 and 5+2. Preserve 4 GiB host, physical publication fence,
+   quarantine and bitwise checks. No CPU fallback.
 3. Q8 layer 3 matched CPU masks and pooled state through 2,060 rows,
    including a cutoff tie and rollback. Inputs were embedding rows, not
-   trunk activations. Wider contexts and sustained concurrency remain open.
-   No benchmarking yet.
+   trunk activations. Mapped attention separately matched compact and
+   preserved lane CPU oracles at 16,384 with interior gaps. Longer whole
+   sessions and sustained concurrency remain open. No benchmarking yet.
 
 **Other live work.**
 Reuse verified data-only bundles in X2’s managed cache: `qwen3.8-27b-gguf-unsloth-hf-bundle-4af51b35`
@@ -1463,12 +1482,14 @@ backend agreement. Separate the public CPU arithmetic from ReferenceV1
 when checking the weak one-bit answers against independent implementations.
 Use the existing [CPU worker](../../crates/zerogravity/src/builtins/text/original_cpu.rs)
 for indexed BF16. At 27B keep the [two numerical profiles](../plans/model-execution/TODO.md#execution-foundations)
-separate. Dynamic Torch CPU supports 1–2,048 positions subject to
-admission; the recorder remains bounded to 64. HF inputs `11, 353`
-are not natural feedback `11, 220`. Wider independent comparisons, contexts
+separate. Dynamic Torch CPU attention supports 1–32,768 positions subject
+to admission; the recorder remains bounded to 64. HF inputs `11, 353`
+are not natural feedback `11, 220, 16`. Wider independent comparisons, contexts
 and eligibility remain open. No full-shard copies on X2.
-Reuse the packed HIP tiles and full-state 8K controls. For longer GGUF
-contexts extend ordered softmax and KV together, not only profile limits.
+Reuse packed HIP tiles, ordered rows through 32,768 and the 16,640-state
+comparison. Use `ZEROGRAVITY_TEST_GGUF_REFERENCE=emit` for the CPU pass,
+then supply the resulting reference digest for the same file and capacity
+on HIP if both full traversals cannot fit one worker deadline.
 Keep semantics in model crates and common work in the lowest shared owner.
 No model-name selectors, duplicate kernels, per-cell fixtures or evidence
 infrastructure.
@@ -1478,7 +1499,7 @@ implementation gaps are closed. Existing measurements remain evidence
 only at their tested scope.
 
 - GPU feature checks do not establish physical execution. The prior
-  push through `1daf65a6` did not authorize further pushes.
+  push through `c381ea47` did not authorize further pushes.
 - Reuse [private AXERA delivery](#scaled-gguf), including the 4 GiB host
   pressure, cancellation, retry and HTTP checks. The bounded upstream
   quality comparison (+4.71% perplexity vs Q8_0 on one excerpt) is not
