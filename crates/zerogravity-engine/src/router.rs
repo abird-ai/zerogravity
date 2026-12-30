@@ -22,7 +22,7 @@ pub fn resolve(runtime: &Runtime, alias: &str) -> Result<ModelInstance> {
     runtime.resolve_text(alias)
 }
 
-// Set once per worker, including capture destruction; never per token/step.
+// Guard worker lifetimes and listener-side retirement of pending readers.
 thread_local! {
     static ON_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }

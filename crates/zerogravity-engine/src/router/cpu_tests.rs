@@ -460,24 +460,96 @@ fn cancellation_retires_queued_and_active_work_but_not_the_shared_source() {
     let host = HostPool::isolated(256).unwrap();
     let gate = Arc::new(Gate::default());
     let model = MockModel::new(&host, Some(gate.clone()));
-    let mut router = router(&host, &model);
-    let first = router.request(request(&"a".repeat(65))).unwrap();
+    let runtime = crate::Runtime::builder().build().unwrap();
+    runtime
+        .configure_text(|| {
+            Router::new(
+                BTreeMap::from([("model".into(), model.clone() as Arc<dyn LogitModel>)]),
+                1,
+                1,
+                128,
+                16,
+                host.clone(),
+                Some(2),
+            )
+        })
+        .unwrap();
+    let first = runtime.request_text(request(&"a".repeat(65))).unwrap();
     gate.entered();
-    let queued = router.request(request("later")).unwrap();
+    let peer = runtime.request_text(request("peer")).unwrap();
+    let listener = Arc::new(crate::router::ListenerPrefixScope::fresh().unwrap());
+    let ingress = host
+        .charge("model", "ingress", AllocationClass::Scratch, 128)
+        .unwrap();
+    let queued = runtime
+        .request_semantic_ingress(
+            request("later").into(),
+            vec![ingress],
+            Some(listener.request()),
+        )
+        .unwrap();
+    let full = runtime.scheduler_snapshot().unwrap().unwrap().queue;
+    assert_eq!((full.pending, full.in_progress), (2, 0));
+    let overflow = || {
+        let error = runtime.request_text(request("overflow")).err().unwrap();
+        assert_eq!((error.status, error.code), (429, "queue_full"));
+        assert_eq!(runtime.scheduler_snapshot().unwrap().unwrap().queue, full);
+    };
     first.cancel();
-    drop(queued);
+    overflow(); // An active cancellation cannot evict a live peer.
+    queued.cancel();
+    drop(runtime.request_text(request("dropped")).unwrap());
+    let replacement = runtime.request_text(request("x")).unwrap();
+    overflow();
+    // No terminal publication (and hence no client wake) during admission.
+    assert!(matches!(
+        queued.events.try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
+    // A listener sweep may wake a synchronous client before it releases the
+    // model reader. It must have the same reentrant-join guard as a worker.
+    struct Retiring(Arc<crate::router::ListenerPrefixScope>);
+    impl std::task::Wake for Retiring {
+        fn wake(self: Arc<Self>) {
+            assert_eq!(self.0.retire().unwrap_err().code, "prefix_scope_worker");
+        }
+    }
+    let waker = std::task::Waker::from(Arc::new(Retiring(listener.clone())));
+    assert!(
+        queued
+            .events
+            .poll_recv(&mut std::task::Context::from_waker(&waker))
+            .is_pending()
+    );
+    listener.retire().unwrap();
+    assert!(!crate::router::on_worker_thread());
+    assert!(matches!(
+        queued.events.try_recv(),
+        Ok(ResponseEvent::Error(error)) if error.code == "cancelled"
+    ));
     gate.release();
-    router.shutdown().unwrap();
+    assert_eq!(done(&peer), "AB");
+    assert_eq!(done(&replacement), "AB");
+    runtime.shutdown().unwrap();
     assert_eq!(
         model.next.load(Ordering::Acquire),
-        1,
-        "cancelled queued request never creates a session"
+        3,
+        "cancelled queued requests never create a session"
     );
     assert_eq!(
         *model.log.lock().unwrap(),
-        [(0, "new", 0), (0, "chunk", 32)]
+        [
+            (0, "new", 0),
+            (0, "chunk", 32),
+            (1, "new", 0),
+            (1, "last", 4),
+            (1, "decode", 4),
+            (2, "new", 0),
+            (2, "last", 1),
+            (2, "decode", 1),
+        ]
     );
-    drop((first, router));
+    drop((first, peer, queued, replacement, runtime));
     assert_eq!(host.serving_bytes(), 0);
     assert!(
         host.snapshot().unwrap().1 > 0,
@@ -1750,7 +1822,12 @@ fn mixed_encoder_and_generation_share_fifo_slots_and_rounds() {
         .request_embeddings(embedding_request("embed-alias", &[1, 2, 3]))
         .unwrap();
     first.entered();
-    let text_reply = router.request(request("a")).unwrap();
+    let text_reply = router
+        .request(Request {
+            stream: true,
+            ..request("a")
+        })
+        .unwrap();
     assert_eq!(text_reply.id, batch.id + 1);
     assert_eq!(router.queue_snapshot().pending, 1);
     assert_eq!(
@@ -1772,6 +1849,13 @@ fn mixed_encoder_and_generation_share_fifo_slots_and_rounds() {
             .any(|(_, stage, _)| *stage == "last"),
         "a text quantum must run between the encoder sequences"
     );
+    assert!(
+        matches!(
+            text_reply.events.try_recv(),
+            Ok(ResponseEvent::Text(token)) if token == "A"
+        ),
+        "committed text must not wait for the next encoder call"
+    );
     third.release();
     let result = batch
         .events
@@ -1780,6 +1864,10 @@ fn mixed_encoder_and_generation_share_fifo_slots_and_rounds() {
         .unwrap();
     assert_eq!(result.values(), [1., 1., 2., 1., 3., 1.]);
     assert_eq!(result.input_tokens(), 3);
+    assert!(matches!(
+        text_reply.events.recv_timeout(Duration::from_secs(5)),
+        Ok(ResponseEvent::Text(token)) if token == "B"
+    ));
     assert_eq!(done(&text_reply), "AB");
     drop((batch, text_reply));
     let id = snapshots[0].registration_id;

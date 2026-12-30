@@ -448,7 +448,7 @@ fn eligible<A: Executor>(
         stats.cancelled.fetch_add(1, Ordering::Relaxed);
         return None;
     }
-    if row.cursor < row.prompt.len() {
+    if row.cursor < row.prompt.len() || (row.packet_presented && !row.is_parked()) {
         return Some(row);
     }
     match row.present(stats) {
@@ -500,7 +500,19 @@ pub fn advance_single<A: Executor>(
         Ok(progress) => {
             stats.completed.fetch_add(1, Ordering::Relaxed);
             if progress == Progress::Forwarded {
-                active.push_back(row);
+                // Independent rows can deliver before a slow peer runs. Keep
+                // cohort members and their retries at the same round boundary.
+                let next = match row.policy {
+                    WorkPolicy::Sequential
+                    | WorkPolicy::Waves(WavePolicy {
+                        cohorts: Cohorts::None,
+                        ..
+                    }) => eligible(row, active, stats),
+                    WorkPolicy::Waves(_) => Some(row),
+                };
+                if let Some(row) = next {
+                    active.push_back(row);
+                }
             }
         }
         Err(error) => fail(&row, stats, error),
@@ -512,27 +524,43 @@ pub(super) struct ActiveFinite {
     _active: ActiveCharge,
 }
 
-pub(crate) struct WorkerCaptures<A: Executor> {
+pub(super) struct WorkerGroup<A: Executor> {
+    pub(super) models: Arc<super::registry::Registry<A>>,
+    pub(super) host: HostPool,
+    pub(super) stats: Arc<WorkStats>,
+    pub(super) config: WorkerConfig,
+    pub(super) _inventory: Arc<super::dispatch::WorkerInventory>,
+}
+pub(super) struct WorkerCaptures<A: Executor> {
     pub(super) queue: WorkerQueue<Work>,
-    pub models: Arc<super::registry::Registry<A>>,
-    pub host: HostPool,
-    pub stats: Arc<WorkStats>,
-    pub config: WorkerConfig,
+    pub(super) group: Arc<WorkerGroup<A>>,
 }
 impl<A: Executor> WorkerCaptures<A> {
-    pub fn run(self) {
+    pub(super) fn run(self) {
         let _worker = super::WorkerScope::enter();
-        // The consumed, exactly-priced captures remain inside the worker scope.
-        run::<A>(self.queue, self.models, self.host, self.stats, self.config);
+        let group = self.group;
+        run(self.queue, &group);
+        // All rows and consumer handles are gone. Keep device retirement on
+        // the last worker, not the joining caller or a synchronous waker.
+        if let Some(group) = Arc::into_inner(group)
+            && let Err(error) = group.models.retire_all()
+        {
+            group.stats.failed.fetch_add(1, Ordering::Relaxed);
+            group
+                .stats
+                .retirement_error
+                .get_or_init(|| error.to_string());
+        }
     }
 }
-fn run<A: Executor>(
-    queue: WorkerQueue<Work>,
-    models: Arc<super::registry::Registry<A>>,
-    host: HostPool,
-    stats: Arc<WorkStats>,
-    config: WorkerConfig,
-) {
+fn run<A: Executor>(queue: WorkerQueue<Work>, group: &WorkerGroup<A>) {
+    let WorkerGroup {
+        models,
+        host,
+        stats,
+        ..
+    } = group;
+    let config = group.config;
     let mut active = VecDeque::<Active<A>>::with_capacity(config.active);
     let mut finite = VecDeque::<ActiveFinite>::with_capacity(if models.has_finite_tasks() {
         config.active
@@ -642,7 +670,7 @@ fn run<A: Executor>(
                         job,
                         model,
                         config,
-                        &host,
+                        host,
                         stats.clone(),
                         active.is_empty()
                             && finite.is_empty()
@@ -668,16 +696,12 @@ fn run<A: Executor>(
         }
         if active.is_empty() && finite.is_empty() {
             if closing {
-                if let Err(error) = models.retire_all() {
-                    stats.failed.fetch_add(1, Ordering::Relaxed);
-                    stats.retirement_error.get_or_init(|| error.to_string());
-                }
                 return;
             }
             continue;
         }
         if let Some(mut task) = finite.pop_front()
-            && task.job.step(&stats)
+            && task.job.step(stats)
         {
             finite.push_back(task);
         }
@@ -687,14 +711,14 @@ fn run<A: Executor>(
         match config.policy {
             WorkPolicy::Sequential => {
                 let row = active.pop_front().expect("nonempty active queue");
-                advance_single(row, &mut active, &stats);
+                advance_single(row, &mut active, stats);
                 if finite.is_empty() && !active.is_empty() && active.iter().all(Active::is_parked) {
                     std::thread::sleep(Duration::from_millis(2));
                 }
             }
             WorkPolicy::Waves(policy) => {
                 let progressed =
-                    advance_wave(&mut active, &mut eligible_rows, &mut parked, &stats, policy);
+                    advance_wave(&mut active, &mut eligible_rows, &mut parked, stats, policy);
                 if !progressed && !active.is_empty() {
                     std::thread::sleep(Duration::from_millis(2));
                 }

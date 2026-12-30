@@ -1,4 +1,4 @@
-//! Explicit self-join refusals; no successful inference or device execution.
+//! Worker reentrancy and retirement; no successful inference or device execution.
 use super::*;
 use crate::router::{WorkerScope, on_worker_thread};
 use zerogravity_core::identity::SourceIdentity;
@@ -57,22 +57,22 @@ fn loader_self_shutdown_refuses_before_mutating_or_waiting_on_admission() {
     }
 }
 
+type ShutdownProbe = (Runtime, signals::SyncSender<Observation>);
+type Release = signals::SyncSender<()>;
 struct WorkerProbe {
-    entered: signals::SyncSender<()>,
-    release: std::sync::Mutex<signals::Receiver<()>>,
-    observed: signals::SyncSender<Observation>,
+    entered: signals::SyncSender<Release>,
+    observed: Option<ShutdownProbe>,
 }
 struct RefusingModel {
     source: SourceIdentity,
-    runtime: Runtime,
     worker: Option<WorkerProbe>,
-    dropped: Option<signals::SyncSender<Observation>>,
+    dropped: Option<ShutdownProbe>,
     _source_charge: GlobalResourceLease,
 }
 impl Drop for RefusingModel {
     fn drop(&mut self) {
-        if let Some(observed) = &self.dropped {
-            observed.send(probe(&self.runtime)).unwrap();
+        if let Some((runtime, observed)) = &self.dropped {
+            observed.send(probe(runtime)).unwrap();
         }
     }
 }
@@ -103,22 +103,24 @@ impl LogitModel for RefusingModel {
     }
     fn new_session(self: Arc<Self>) -> crate::Result<Box<dyn TextSession>> {
         let probe = self.worker.as_ref().expect("expected worker probe");
-        probe.entered.send(()).unwrap();
-        received(&probe.release.lock().unwrap());
-        probe.observed.send(self::probe(&self.runtime)).unwrap();
+        let (release, wait) = signals::sync_channel(1);
+        probe.entered.send(release).unwrap();
+        received(&wait);
+        if let Some((runtime, observed)) = &probe.observed {
+            observed.send(self::probe(runtime)).unwrap();
+        }
         Err(crate::Error::Unsupported("no test inference".into()))
     }
 }
 fn model_router(
-    runtime: &Runtime,
+    workers: usize,
     worker: Option<WorkerProbe>,
-    dropped: Option<signals::SyncSender<Observation>>,
+    dropped: Option<ShutdownProbe>,
     pending: Option<usize>,
 ) -> (Router, HostPool) {
     let host = HostPool::isolated(256).unwrap();
     let model: Arc<dyn LogitModel> = Arc::new(RefusingModel {
         source: SourceIdentity::for_new_allocation().unwrap(),
-        runtime: runtime.clone(),
         worker,
         dropped,
         _source_charge: host
@@ -127,7 +129,7 @@ fn model_router(
     });
     let router = Router::new(
         BTreeMap::from([("probe".into(), model)]),
-        1,
+        workers,
         1,
         16,
         1,
@@ -138,35 +140,91 @@ fn model_router(
     (router, host)
 }
 
+fn gated_router(
+    runtime: &Runtime,
+    observed: Option<signals::SyncSender<Observation>>,
+) -> (HostPool, signals::Receiver<Release>) {
+    let (entered_tx, entered_rx) = signals::sync_channel(1);
+    let (router, host) = model_router(
+        runtime.limits().max_active,
+        Some(WorkerProbe {
+            entered: entered_tx,
+            observed: observed.map(|tx| (runtime.clone(), tx)),
+        }),
+        None,
+        Some(1),
+    );
+    runtime.configure_text(|| Ok(router)).unwrap();
+    (host, entered_rx)
+}
+fn gated_request(
+    runtime: &Runtime,
+    entered: &signals::Receiver<Release>,
+) -> (RequestEvents, Release) {
+    let receipt = runtime
+        .request_text(Request {
+            model: "probe".into(),
+            input: "x".into(),
+            chat: false,
+            max_tokens: 1,
+            stream: false,
+            token_metrics: None,
+        })
+        .unwrap();
+    (receipt, received(entered))
+}
+
+#[test]
+fn sender_wake_can_drop_last_runtime_without_joining_or_releasing_live_inventory() {
+    struct LastRuntime(Runtime, HostPool, signals::SyncSender<()>);
+    impl std::task::Wake for LastRuntime {
+        fn wake(self: Arc<Self>) {
+            assert!(on_worker_thread());
+            let LastRuntime(runtime, host, done) = Arc::into_inner(self).unwrap();
+            let held = host.serving_bytes();
+            drop(runtime);
+            assert_eq!(host.serving_bytes(), held);
+            done.send(()).unwrap();
+        }
+    }
+    let runtime = Runtime::builder()
+        .limits(SchedulerLimits {
+            max_active: 2,
+            ..Default::default()
+        })
+        .build()
+        .unwrap();
+    let (host, entered) = gated_router(&runtime, None);
+    let (receipt, release) = gated_request(&runtime, &entered);
+    let (peer, release_peer) = gated_request(&runtime, &entered);
+    let (done, dropped) = signals::sync_channel(1);
+    let waker = std::task::Waker::from(Arc::new(LastRuntime(runtime, host.clone(), done)));
+    assert!(
+        receipt
+            .events
+            .poll_recv(&mut std::task::Context::from_waker(&waker))
+            .is_pending()
+    );
+    drop(waker);
+    release.send(()).unwrap();
+    // Joining even just the peer would wait on this callback.
+    received(&dropped);
+    release_peer.send(()).unwrap();
+    drop((receipt, peer));
+    let deadline = Instant::now() + WAIT;
+    while host.snapshot().unwrap().1 != 0 {
+        assert!(Instant::now() < deadline, "detached worker did not retire");
+        thread::yield_now();
+    }
+}
+
 #[test]
 fn actual_worker_self_shutdown_refuses_in_ready_and_joining_phases() {
     for racing in [false, true] {
         let runtime = Runtime::builder().build().unwrap();
-        let (entered_tx, entered_rx) = signals::sync_channel(1);
-        let (release_tx, release_rx) = signals::sync_channel(1);
         let (observed_tx, observed_rx) = signals::sync_channel(1);
-        let (router, host) = model_router(
-            &runtime,
-            Some(WorkerProbe {
-                entered: entered_tx,
-                release: std::sync::Mutex::new(release_rx),
-                observed: observed_tx,
-            }),
-            None,
-            Some(1),
-        );
-        runtime.configure_text(|| Ok(router)).unwrap();
-        let receipt = runtime
-            .request_text(Request {
-                model: "probe".into(),
-                input: "x".into(),
-                chat: false,
-                max_tokens: 1,
-                stream: false,
-                token_metrics: None,
-            })
-            .unwrap();
-        received(&entered_rx);
+        let (host, entered) = gated_router(&runtime, Some(observed_tx));
+        let (receipt, release_tx) = gated_request(&runtime, &entered);
         let shutdown = racing.then(|| shutting_down(runtime.clone()));
         if racing {
             // A second caller proves the first owns Joining and is waiting for
@@ -202,7 +260,12 @@ fn source_destructor_self_shutdown_refuses_during_load_rejection_and_retirement(
         let (observed_tx, observed_rx) = signals::sync_channel(1);
         // None exceeds the runtime's default count ceiling: rejected load must
         // still retire its real worker/source outside the mutex while Loading.
-        let (router, host) = model_router(&runtime, None, Some(observed_tx), accepted.then_some(1));
+        let (router, host) = model_router(
+            1,
+            None,
+            Some((runtime.clone(), observed_tx)),
+            accepted.then_some(1),
+        );
         let owned = runtime.clone();
         let (done_tx, done_rx) = signals::sync_channel(1);
         let operation = thread::spawn(move || {

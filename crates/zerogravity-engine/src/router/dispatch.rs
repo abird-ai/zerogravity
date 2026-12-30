@@ -760,6 +760,11 @@ impl Work {
         }
     }
 }
+// Retained through both the router's join handles and the last worker's cleanup.
+pub(super) struct WorkerInventory {
+    _workers: ServingCharge,
+    _control: ServingCharge,
+}
 pub struct Router {
     models: Arc<dyn registry::Models>,
     host: HostPool,
@@ -767,12 +772,9 @@ pub struct Router {
     stats: Arc<WorkStats>,
     active_limit: usize,
     workers: Vec<thread::JoinHandle<()>>,
-    // Non-payload worker inventory (handles, consumer state, captures, names).
-    // Declared after `workers` so the joins/handles pay out first.
-    _worker_charge: ServingCharge,
     next_id: AtomicU64,
     config: WorkerConfig,
-    _control_charge: ServingCharge,
+    _inventory: Arc<WorkerInventory>,
 }
 impl Router {
     /// Model-free transport fixture: the original idle CPU worker/queue/host,
@@ -1055,6 +1057,8 @@ impl Router {
             "shared-control",
             AllocationClass::Scratch,
             pending::checked_sum(&[
+                arc_bytes::<WorkerInventory>()?,
+                arc_bytes::<worker::WorkerGroup<A>>()?,
                 arc_bytes::<registry::Registry<A>>()?,
                 arc_bytes::<WorkStats>()?,
                 arc_bytes::<PendingQueue<Work>>()?,
@@ -1112,51 +1116,41 @@ impl Router {
             Some(worker_name_bound(config.workers)),
             extra,
         )?;
-        let mut handles: Vec<thread::JoinHandle<()>> = Vec::with_capacity(config.workers);
-        for index in 0..config.workers {
-            let receiver = match queue.worker() {
-                Ok(receiver) => receiver,
-                Err(error) => {
-                    queue.close();
-                    for handle in handles.drain(..) {
-                        let _ = handle.join();
-                    }
-                    return Err(error);
-                }
-            };
-            let captures = worker::WorkerCaptures::<A> {
-                queue: receiver,
-                models: models.clone(),
-                host: host.clone(),
-                stats: stats.clone(),
-                config,
-            };
-            match thread::Builder::new()
-                .name(format!("zg-decode-{index}"))
-                .spawn(move || captures.run())
-            {
-                Ok(handle) => handles.push(handle),
-                Err(error) => {
-                    queue.close();
-                    for handle in handles.drain(..) {
-                        let _ = handle.join();
-                    }
-                    return Err(ServiceError::from_core(500, "worker_spawn", error.into()));
-                }
-            }
-        }
-        Ok(Self {
-            models,
-            host,
+        let inventory = Arc::new(WorkerInventory {
+            _workers: worker_charge,
+            _control: control_charge,
+        });
+        let mut router = Self {
+            models: models.clone(),
+            host: host.clone(),
             queue,
-            stats,
+            stats: stats.clone(),
             active_limit,
-            workers: handles,
-            _worker_charge: worker_charge,
+            workers: Vec::with_capacity(config.workers),
             next_id: AtomicU64::new(1),
             config,
-            _control_charge: control_charge,
-        })
+            _inventory: inventory.clone(),
+        };
+        // Drop the startup reference before Router closes and joins a partial pool.
+        let group = Arc::new(worker::WorkerGroup::<A> {
+            models,
+            host,
+            stats,
+            config,
+            _inventory: inventory,
+        });
+        for index in 0..config.workers {
+            let captures = worker::WorkerCaptures {
+                queue: router.queue.worker()?,
+                group: group.clone(),
+            };
+            let handle = thread::Builder::new()
+                .name(format!("zg-decode-{index}"))
+                .spawn(move || captures.run())
+                .map_err(|error| ServiceError::from_core(500, "worker_spawn", error.into()))?;
+            router.workers.push(handle);
+        }
+        Ok(router)
     }
     pub fn model(&self, alias: &str) -> Option<ModelInstance> {
         registry::instance(self.models.as_ref(), alias)
@@ -1649,7 +1643,7 @@ impl Router {
             self.config.output,
         )?;
         let id = self.next_request_id()?;
-        let ticket = self.queue.reserve()?;
+        let ticket = self.queue.reserve_with(Some(Work::is_cancelled))?;
         let (job, receipt) = SpeechJob::prepare(
             (task, request),
             model,
@@ -1706,7 +1700,7 @@ impl Router {
             model.vocabulary_size(),
         )?;
         let id = self.next_request_id()?;
-        let ticket = self.queue.reserve()?;
+        let ticket = self.queue.reserve_with(Some(Work::is_cancelled))?;
         let (job, receipt) =
             EmbeddingJob::prepare(request, model, reader, &self.host, &self.queue, id, context)?;
         self.queue
@@ -1806,7 +1800,7 @@ impl Router {
         let id = self.next_request_id()?;
         // Count/admission reservation precedes every request-derived
         // allocation and queue publication.
-        let ticket = self.queue.reserve()?;
+        let ticket = self.queue.reserve_with(Some(Work::is_cancelled))?;
         let request_bytes = pending::checked_sum(&[
             pending::heap_strings(&[&request.model])?,
             request
@@ -1947,15 +1941,26 @@ impl Router {
         self.models.close_deferred();
         self.queue.close();
     }
-    pub fn shutdown(&mut self) -> std::io::Result<()> {
+    fn close_and_join(&mut self) -> std::io::Result<()> {
         self.close_admission();
+        // A synchronous wake can drop the last Runtime. Neither this worker
+        // nor a peer waiting on its callback can be joined from here.
+        if super::on_worker_thread() {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
         let mut failed = false;
         for handle in self.workers.drain(..) {
             failed |= handle.join().is_err();
         }
         if failed {
             Err(std::io::Error::other("CPU serving worker panicked"))
-        } else if let Some(error) = self.stats.retirement_error.get() {
+        } else {
+            Ok(())
+        }
+    }
+    pub fn shutdown(&mut self) -> std::io::Result<()> {
+        self.close_and_join()?;
+        if let Some(error) = self.stats.retirement_error.get() {
             Err(std::io::Error::other(format!(
                 "source retirement failed: {error}"
             )))
@@ -1968,7 +1973,7 @@ impl Router {
 }
 impl Drop for Router {
     fn drop(&mut self) {
-        let _ = self.shutdown();
+        let _ = self.close_and_join();
     }
 }
 /// Conservative estimate when the caller hasn't specified observation intent.

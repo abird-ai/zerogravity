@@ -543,17 +543,16 @@ impl<T> Slots<T> {
     }
 }
 
-/// FIFO backing plus an equal-capacity, pre-admitted spare array. The spare is
-/// empty at rest; cancellation compaction swaps live entries into it and uses
-/// the old array as the retirement owner, so no allocation occurs at cancel
-/// time. Both arrays carry independent exact charges, so growth and retirement
-/// can never release one array's charge while the other array is still live.
+/// FIFO backing plus an equal-capacity, pre-admitted spare array. Admission
+/// can park cancelled entries in the spare until an unlocked sweep retires
+/// them. Both arrays keep their own exact charges through growth and retirement.
 struct Ring<T> {
     live: Slots<T>,
     spare: Option<Slots<T>>,
+    // Occupied prefix of the spare; never part of the live FIFO.
+    deferred: usize,
     head: usize,
     len: usize,
-    generation: u64,
 }
 impl<T> Ring<T> {
     fn capacity(&self) -> usize {
@@ -566,6 +565,29 @@ impl<T> Ring<T> {
         let index = self.index(self.len);
         self.live.slots[index] = Some(item);
         self.len += 1;
+    }
+    // Only inspect cancellation flags here. Dropping a sender can synchronously
+    // wake a client under the caller's lifecycle or task-binding lock.
+    fn defer_one(&mut self, cancelled: fn(&T) -> bool) -> bool {
+        if self.spare.is_none() || self.deferred == self.capacity() {
+            return false;
+        }
+        let Some(offset) = (0..self.len).find(|&i| {
+            self.live.slots[self.index(i)]
+                .as_ref()
+                .is_some_and(cancelled)
+        }) else {
+            return false;
+        };
+        // Move just this entry to the head without reordering its live peers.
+        for i in (1..=offset).rev() {
+            let (a, b) = (self.index(i - 1), self.index(i));
+            self.live.slots.swap(a, b);
+        }
+        let item = self.pop_front();
+        self.spare.as_mut().expect("checked spare").slots[self.deferred] = item;
+        self.deferred += 1;
+        true
     }
     fn pop_front(&mut self) -> Option<T> {
         if self.len == 0 {
@@ -632,12 +654,21 @@ impl<T> Payload<T> {
         let mut replacement = Ring {
             live,
             spare: Some(spare),
+            deferred: 0,
             head: 0,
             len: 0,
-            generation,
         };
         let old = self.ring.take();
         if let Some(mut old) = old {
+            // Other reserved tickets can still grow the FIFO before a sweep.
+            // Never retire deferred senders on the enqueueing thread.
+            if old.deferred != 0 {
+                let n = old.deferred;
+                let source = old.spare.as_mut().expect("deferred spare");
+                let target = replacement.spare.as_mut().expect("new spare");
+                target.slots[..n].swap_with_slice(&mut source.slots[..n]);
+                replacement.deferred = n;
+            }
             while let Some(value) = old.pop_front() {
                 replacement.push(value);
             }
@@ -817,6 +848,12 @@ impl<T> PendingQueue<T> {
         CancelToken::new(&self.control, charge)
     }
     pub fn reserve(&self) -> Result<AdmissionTicket, ServiceError> {
+        self.reserve_with(None)
+    }
+    pub(super) fn reserve_with(
+        &self,
+        cancelled: Option<fn(&T) -> bool>,
+    ) -> Result<AdmissionTicket, ServiceError> {
         let mut state = self.control.state.lock().expect("pending queue control");
         if state.closed || state.consumers == 0 {
             return Err(ServiceError::new(
@@ -826,13 +863,21 @@ impl<T> PendingQueue<T> {
             ));
         }
         if let Some(limit) = self.control.max_pending {
-            let total = state
-                .pending
-                .checked_add(state.in_progress)
-                .ok_or_else(|| {
-                    ServiceError::new(429, "queue_full", "pending request count limit reached")
-                })?;
-            if total >= limit {
+            // Retry the count check once under the same lock. Leave the hint
+            // set for the worker/listener sweep; admission must not run Drop.
+            if state.pending.saturating_add(state.in_progress) >= limit
+                && state.pending != 0
+                && let Some(cancelled) = cancelled
+                && self.control.cancelled_hint.load(Ordering::Acquire)
+            {
+                let mut payload = self.payload.lock().expect("pending queue payload");
+                if let Some(ring) = &mut payload.ring
+                    && ring.defer_one(cancelled)
+                {
+                    state.pending -= 1;
+                }
+            }
+            if state.pending.saturating_add(state.in_progress) >= limit {
                 return Err(ServiceError::new(
                     429,
                     "queue_full",
@@ -894,17 +939,38 @@ impl<T> PendingQueue<T> {
     /// happens at cancellation time. If the spare is briefly busy, the hint is
     /// restored so a later worker round retries rather than losing the sweep.
     pub fn sweep<F: Fn(&T) -> bool>(&self, cancelled: F) -> Result<usize, ServiceError> {
-        if !self.control.cancelled_hint.swap(false, Ordering::AcqRel) {
+        if !self.control.cancelled_hint.load(Ordering::Acquire) {
             return Ok(0);
         }
         let mut state = self.control.state.lock().expect("pending queue control");
-        if state.pending == 0 {
-            // Cancellation may precede publication of its reserved ticket.
-            // Keep the hint until a nonempty sweep observes that item.
-            self.restore_cancel_hint();
+        let mut payload = self.payload.lock().expect("pending queue payload");
+        if let Some(ring) = &mut payload.ring
+            && ring.deferred != 0
+        {
+            let retired = ring.spare.take().expect("deferred spare");
+            ring.deferred = 0;
+            drop(payload);
+            drop(state);
+            self.retire(retired);
+            state = self.control.state.lock().expect("pending queue control");
+            payload = self.payload.lock().expect("pending queue payload");
+            // Admission can refill the spare and then drop its ticket. Even
+            // with an empty FIFO, that deferred sender still owns a reader.
+            if payload.ring.as_ref().is_some_and(|r| r.deferred != 0) {
+                return Ok(0); // Leave the admission hint set for the next sweep.
+            }
+        }
+        // Consume the hint under the same lock as the admission count check.
+        // A reserved ticket can be cancelled before it enters the live FIFO.
+        if !self.control.cancelled_hint.swap(false, Ordering::AcqRel) {
             return Ok(0);
         }
-        let mut payload = self.payload.lock().expect("pending queue payload");
+        if state.in_progress != 0 {
+            self.restore_cancel_hint();
+        }
+        if state.pending == 0 {
+            return Ok(0);
+        }
         let Some(ring) = payload.ring.as_mut() else {
             self.restore_cancel_hint();
             return Ok(0);
@@ -933,15 +999,27 @@ impl<T> PendingQueue<T> {
         // Swap the compacted live array in. The old live array carries its own
         // exact charge with it, so retirement cannot release the charge before
         // the array is empty even if another enqueue grows the ring meanwhile.
-        let generation = ring.generation;
-        let mut retired = std::mem::replace(&mut ring.live, spare);
+        let retired = std::mem::replace(&mut ring.live, spare);
         ring.head = 0;
         ring.len = live;
         state.pending = state.pending.saturating_sub(removed);
         drop(payload);
         drop(state);
-        for slot in retired.slots.iter_mut() {
-            slot.take();
+        self.retire(retired);
+        Ok(removed)
+    }
+
+    fn retire(&self, mut retired: Slots<T>) {
+        // A synchronous client waker can panic in a sender's destructor.
+        // Finish draining and return the charged spare before propagating it.
+        let mut panic = None;
+        for slot in &mut retired.slots {
+            if let Some(item) = slot.take()
+                && let Err(error) =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(item)))
+            {
+                panic.get_or_insert(error);
+            }
         }
         let mut payload = self.payload.lock().expect("pending queue payload");
         let mut orphan = None;
@@ -950,7 +1028,7 @@ impl<T> PendingQueue<T> {
             // spare. A smaller old array from before a concurrent growth is
             // dropped outside both queue locks rather than adopted.
             if ring.spare.is_none()
-                && retired.generation == generation
+                && retired.generation == ring.live.generation
                 && retired.capacity() == ring.live.capacity()
             {
                 ring.spare = Some(retired);
@@ -963,7 +1041,9 @@ impl<T> PendingQueue<T> {
         drop(payload);
         drop(orphan);
         self.control.ready.notify_all();
-        Ok(removed)
+        if let Some(error) = panic {
+            std::panic::resume_unwind(error);
+        }
     }
 
     fn restore_cancel_hint(&self) {
@@ -1108,7 +1188,7 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_reserved_ticket_survives_an_empty_sweep_until_publication() {
+    fn cancelled_reserved_ticket_survives_sweeps_until_publication() {
         let admission = host(512);
         let queue = PendingQueue::<(CancelToken, usize)>::new(admission.clone(), None).unwrap();
         let worker = queue.worker().unwrap();
@@ -1117,9 +1197,15 @@ mod tests {
         cancel.cancel();
         // The job is admitted, but it is not in the queue yet.
         assert_eq!(queue.sweep(|entry| entry.0.is_cancelled()).unwrap(), 0);
+        // A live peer may also arrive and survive an intervening sweep.
+        queue
+            .enqueue(queue.reserve().unwrap(), (queue.cancel_token(None), 1))
+            .unwrap();
+        assert_eq!(queue.sweep(|entry| entry.0.is_cancelled()).unwrap(), 0);
         queue.enqueue(ticket, (cancel, 7)).unwrap();
-        assert_eq!(queue.snapshot().pending, 1);
+        assert_eq!(queue.snapshot().pending, 2);
         assert_eq!(queue.sweep(|entry| entry.0.is_cancelled()).unwrap(), 1);
+        assert!(matches!(queue.try_pop(|_| false), Pop::Item((_, 1))));
         assert_eq!(queue.snapshot().pending, 0);
         drop((worker, queue));
         assert_eq!(admission.serving_bytes(), 0);
@@ -1287,6 +1373,35 @@ mod tests {
             Pop::Item(_)
         ));
         assert_eq!(queue.snapshot().pending, 0);
+    }
+
+    #[test]
+    fn failed_replacement_retires_the_last_sender_and_returns_the_spare_on_unwind() {
+        #[derive(Debug)]
+        struct Sender(bool);
+        impl Drop for Sender {
+            fn drop(&mut self) {
+                assert!(!self.0, "client wake panicked");
+            }
+        }
+        let queue = PendingQueue::<(CancelToken, Sender)>::new(host(512), Some(1)).unwrap();
+        let _worker = queue.worker().unwrap();
+        let cancelled = |item: &(CancelToken, Sender)| item.0.is_cancelled();
+        for panic in [true, false] {
+            let token = queue.cancel_token(None);
+            queue
+                .enqueue(queue.reserve().unwrap(), (token.clone(), Sender(panic)))
+                .unwrap();
+            token.cancel();
+            drop(queue.reserve_with(Some(cancelled)).unwrap());
+            assert_eq!(queue.snapshot().pending, 0);
+            assert_eq!(Arc::strong_count(token.flag()), 2);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                queue.sweep(cancelled).unwrap();
+            }));
+            assert_eq!(result.is_err(), panic);
+            assert_eq!(Arc::strong_count(token.flag()), 1);
+        }
     }
 
     #[test]

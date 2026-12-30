@@ -118,8 +118,24 @@ impl ListenerPrefixScope {
     /// protocol tasks (which cancel their receipts). Never hold a runtime,
     /// model, queue or cache lock across the producer wait. The original
     /// registry, even during concurrent unload, owns prefix invalidation.
-    pub fn retire(self) -> Result<PrefixCacheEviction, ServiceError> {
+    /// A synchronous worker callback cannot wait on its own producer.
+    /// Leave ownership with the listener so it can still run the barrier.
+    pub fn retire(&self) -> Result<PrefixCacheEviction, ServiceError> {
+        if super::on_worker_thread() {
+            return Err(ServiceError::new(
+                409,
+                "prefix_scope_worker",
+                "cannot retire a listener prefix scope from an engine worker",
+            ));
+        }
         let mut state = self.0.state.lock().expect("listener prefix scope");
+        if state.closed {
+            return Err(ServiceError::new(
+                409,
+                "prefix_scope_retired",
+                "listener prefix retirement already started",
+            ));
+        }
         state.closed = true;
         while state.active != 0 {
             let queue = state
@@ -128,8 +144,10 @@ impl ListenerPrefixScope {
                 .and_then(|binding| binding.queue.upgrade());
             drop(state);
             if let Some(queue) = queue {
-                // The original cancellation sweep also runs when the worker
-                // is occupied by unrelated work. Never cancel a live peer.
+                // Dropping a sender can synchronously wake a client while
+                // the retired job still holds its model reader. Refuse self-join
+                // and selective unload just as on the worker.
+                let _worker = super::WorkerScope::enter();
                 queue.sweep(Work::is_cancelled)?;
             }
             state = self.0.state.lock().expect("listener prefix scope");
