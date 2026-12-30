@@ -312,9 +312,13 @@ impl OrderedAttention {
     ) -> Result<()> {
         use BufferIOAttr::*;
         let layout = F32Layout::dense(g, capacity, valid)?;
+        // Four waves compute four keys. Past the last such group each
+        // thread clears one future column, still covering both full planes.
+        let active = valid.div_ceil(4);
+        let clear = (capacity - active * 4).div_ceil(128);
         Self::F32Scores.enqueue(
             client,
-            layout.score_grid,
+            [active + clear, g.query_heads],
             &[
                 (query, layout.vector, ReadOnly),
                 (keys, layout.cache, ReadOnly),

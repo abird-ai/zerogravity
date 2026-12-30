@@ -21,16 +21,19 @@ Shared owners:
 - [Source factors and available dot paths](../quantization.rs): portable,
   resident wave32, optional or mandatory packed. Check the actual client,
   subgroup and launch limits separately. No staged fallback for packed-only.
-- [gfx1151 packed rows](../hip/packed_rows.rs): shared 16/8/4/2-position
-  tiles and single-vector decode for all 24 unscaled GGML weight types.
+- [gfx1151 packed rows](../hip/packed_rows.rs): one to sixteen whole
+  activation rows, including odd expert counts. Decode a fragment for
+  four, two or one columns without padding. Q8_0 and Q6_K convert the
+  corrected integer lane to FP32 and use one [fused rounding](../hip/packed_rows/tests.rs),
+  not a cast through FP64. The portable CubeCL policy is independent.
   Per-output certificates also cover direct dots without composite scales.
   Aligned Q4_0 uses the code-only device stride; Q1_0/Q2_0 index several
   independent Q8_0 groups per weight block. Embeddings are separate.
 - [Activation row](../../../zerogravity-core/src/numerics.rs): codec and
   columns, distinct from weight blocks. Only reuse on the same live input;
   [resident bindings](../resident_program/projection.rs) require adjacent
-  projections and identical storage. A serial step, HIP prompt tile and
-  CUDA request cohort each start a new run. No cross-step cache.
+  projections and identical storage. Each serial step, prompt tile or
+  request cohort starts a new run. No cross-step cache.
 - [Dynamic activation coding](activation.rs) and [fused preparation](activation_fused.rs):
   one block check per pack; [matrix-local composites](../device_activation.rs)
   use the request's parameters and the original weight row.

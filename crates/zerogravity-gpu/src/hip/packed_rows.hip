@@ -342,12 +342,11 @@ __device__ __forceinline__ void project(
                 // Independent even/odd chains, joined before the lane sum.
                 if (i & 1) corrections[t] = mad(scale, products[t], corrections[t]);
                 else sums[t] = mad(scale, products[t], sums[t]);
-            } else if constexpr (F == Q8_0 || F == Q6_K)
-                // Q6_K corrections can exceed 24 bits. Source rounds the integer
-                // lane to FP32 before the wide emulation of the FP32 FMA.
-                sums[t] = float(double(scale) * double(float(products[t])) + double(sums[t]));
-            else
+            } else {
+                // Round the corrected integer lane to FP32 (Q6_K can exceed
+                // 24 bits), then fuse once. Widening can lose a midpoint bit.
                 sums[t] = mad(scale, products[t], sums[t]);
+            }
         }
     }
     #pragma unroll

@@ -159,7 +159,9 @@ impl PreparedBlocks {
 }
 
 fn geometry(layout: &ActivationLayout, batch: usize) -> Result<Geometry> {
-    if ![1, 2, 4, 8, 16].contains(&batch) {
+    // One workgroup per whole block. Routed expert rows need not come
+    // in powers of two; neither the launch nor the layout uses padding.
+    if !(1..=16).contains(&batch) {
         return Err(Error::Malformed("fused activation batch size".into()));
     }
     layout.validate()?;
@@ -394,7 +396,7 @@ mod tests {
             StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q5K),
             StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q6K),
         ] {
-            for batch in [1, 2, 4, 8, 16] {
+            for batch in 1..=16 {
                 let l = ActivationLayout::new(kind, 1024, 8).unwrap();
                 let g = geometry(&l, batch).unwrap();
                 assert_eq!(g.columns, 1024 * batch);
@@ -417,14 +419,14 @@ mod tests {
     }
 
     #[test]
-    fn geometry_refuses_padding_and_forged_codec_or_shader_counts() {
+    fn geometry_refuses_bad_extents_and_forged_codec_or_shader_counts() {
         let l = ActivationLayout::new(
             StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_1),
             64,
             8,
         )
         .unwrap();
-        for batch in [0, 3, 5, 7, 9, usize::MAX] {
+        for batch in [0, 17, usize::MAX] {
             assert!(geometry(&l, batch).is_err());
         }
         for bad in [

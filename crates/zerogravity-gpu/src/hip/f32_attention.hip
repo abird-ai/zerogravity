@@ -43,6 +43,19 @@ __device__ __forceinline__ void f32_scores(const float* query, const float* keys
     const unsigned long long* info) {
     const unsigned pitch=info[0], visible=info[1], groups=info[2], kv=info[3];
     const unsigned head=blockIdx.y, lane=threadIdx.x%32, column=4*blockIdx.x+attention_wave();
+    if constexpr(!Window) {
+        // Finish the partial four-column group with the wave code below.
+        // Remaining groups only initialize the dense observation suffix.
+        const unsigned active=(visible+3)/4;
+        if(blockIdx.x>=active) {
+            const unsigned future=4*active+(blockIdx.x-active)*blockDim.x+threadIdx.x;
+            if(future<pitch) {
+                dots[head*pitch+future]=0.0f;
+                scores[head*pitch+future]=__uint_as_float(0xff800000u);
+            }
+            return;
+        }
+    }
     unsigned flags=0;
     const unsigned token=Window ? f32_window_row(mapping,column,visible,flags) : column;
     float dot=0.0f;

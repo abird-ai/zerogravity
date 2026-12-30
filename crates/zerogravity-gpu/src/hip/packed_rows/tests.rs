@@ -50,7 +50,7 @@ fn hip_packed_input_rows() -> Result<()> {
                 6 << 30,
             )?;
             let key = service.physical_key();
-            for inputs in [16, 2, 1] {
+            for inputs in [16, 3, 2, 1] {
                 compare(&service, StoredTensorEncoding::Quantized(scheme), inputs).await?;
             }
             assert_eq!(service.resident_bytes()?, 0);
@@ -103,6 +103,22 @@ async fn compare(
     let mut xs = (0..l.columns * inputs)
         .map(|i| ((i * 37 + i / 9) % 239) as f32 / 87.0 - 1.0)
         .collect::<Vec<_>>();
+    if kind == StoredTensorEncoding::Quantized(QuantScheme::Q8_0) {
+        // 68 * (1025/1024)^2 is an FP32 midpoint. The first block adds
+        // 2^-48, lost if the second FMA rounds through FP64 (0x42884408).
+        w[..3 * 34].fill(0);
+        xs[..l.columns].fill(0.);
+        for (block, bits, code, scale) in [
+            (0, 0x0001u16, 1, f32::from_bits(0x3380_0000)),
+            (1, 0x3c01, 68, 1025. / 1024.),
+        ] {
+            let at = block * 34;
+            w[at..at + 2].copy_from_slice(&bits.to_le_bytes());
+            w[at + 2] = code;
+            xs[block * 32] = scale;
+            xs[block * 32 + 31] = 127. * scale;
+        }
+    }
     if kind == StoredTensorEncoding::Quantized(QuantScheme::Q6K) {
         // First corrected lane = -30,439,741: converting directly to F64
         // instead of rounding to F32 before scaling changes the final row.
@@ -133,6 +149,9 @@ async fn compare(
                 ..matrix
             },
         )?);
+    }
+    if kind == StoredTensorEncoding::Quantized(QuantScheme::Q8_0) {
+        assert_eq!(expected[0].to_bits(), 0x4288_4409);
     }
     let biases = if l.with_bias { desc.biases() } else { &[0.0] };
     let weights = [
