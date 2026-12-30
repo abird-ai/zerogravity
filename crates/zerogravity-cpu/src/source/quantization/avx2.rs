@@ -490,7 +490,7 @@ pub(in crate::source) fn eight_dot<'a, const STRIPED: bool>(
         // SAFETY: AVX2 checked above.
         Slabs::Small(unsafe { small::prepare(kind, packs)? })
     } else {
-        if batch != GgmlBatch::Tiled || !matches!(kind, Quantized(Q4K | Q5K | Q6K)) {
+        if batch != GgmlBatch::Tiled || !matches!(kind, Quantized(Q4K | Q5K | Q6K | Iq1S | Iq1M)) {
             return None;
         }
         let [a, b, c, d, e, f, g, h] = packs.each_ref().map(|pack| match pack {
@@ -504,7 +504,7 @@ pub(in crate::source) fn eight_dot<'a, const STRIPED: bool>(
             Quantized(Q6K) if STRIPED => {
                 Slabs::Six(blocks.map(|x| unsafe { stripe_q6(x) }).collect())
             }
-            Quantized(Q6K) => Slabs::Borrowed(columns, Vec::new()),
+            Quantized(Q6K | Iq1S | Iq1M) => Slabs::Borrowed(columns, Vec::new()),
             _ if STRIPED => Slabs::Affine(
                 blocks
                     .map(|x| unsafe { stripe(AffineSlab8::new(x)) })
@@ -579,10 +579,8 @@ pub(super) fn dot_k<const C: usize>(
         Quantized(Iq2Xxs) => grid(iq::Iq2Xxs, row, blocks, tiled),
         Quantized(Iq2Xs) => grid(iq::Iq2Xs, row, blocks, tiled),
         Quantized(Iq3Xxs) => grid(iq::Iq3Xxs, row, blocks, tiled),
-        Quantized(Iq1S) => grid(iq::Iq1S, row, blocks, tiled),
         Quantized(Iq3S) => grid(iq::Iq3S, row, blocks, tiled),
         Quantized(Iq2S) => grid(iq::Iq2S, row, blocks, tiled),
-        Quantized(Iq1M) => grid(iq::Iq1M, row, blocks, tiled),
         Quantized(Iq4Xs) => iq4_xs(row, blocks, tiled),
         Quantized(Tq1_0) => ternary::<54, C>(row, blocks),
         Quantized(Tq2_0) => ternary::<66, C>(row, blocks),
@@ -596,7 +594,7 @@ pub(super) fn dot_k<const C: usize>(
             blocks,
             tiled,
         ),
-        Quantized(Q4K | Q5K | Q6K) => {
+        Quantized(Q4K | Q5K | Q6K | Iq1S | Iq1M) => {
             if tiled {
                 k_columns::<C, true>(kind, row, blocks, &[])
             } else {
@@ -626,6 +624,8 @@ fn k_columns<const N: usize, const TILED: bool>(
             slabs,
         ),
         Quantized(Q6K) => q6_k::<N, TILED>(row, xs),
+        Quantized(Iq1S) => grid(iq::Iq1S, row, xs, TILED),
+        Quantized(Iq1M) => grid(iq::Iq1M, row, xs, TILED),
         _ => unreachable!("validated K-block columns"),
     }
 }
@@ -934,6 +934,16 @@ fn iq4_xs<const C: usize>(row: &[u8], blocks: [&[Q8KBlock]; C], tiled: bool) -> 
     if tiled { out } else { lanes.map(|v| sum8(v)) }
 }
 
+#[target_feature(enable = "avx2")]
+fn grid_shifts(shifts: [i8; 4]) -> __m256i {
+    // Sign-extend each ±1 and set the low bit in all eight bytes.
+    let signs = _mm256_cvtepi8_epi64(_mm_cvtsi32_si128(i32::from_le_bytes(
+        shifts.map(|v| v as u8),
+    )));
+    _mm256_or_si256(signs, _mm256_set1_epi8(1))
+}
+
+#[inline]
 #[target_feature(enable = "avx2,fma,f16c")]
 fn grid<const N: usize, G: Grid<N>, const C: usize>(
     _: G,
@@ -941,6 +951,7 @@ fn grid<const N: usize, G: Grid<N>, const C: usize>(
     blocks: [&[Q8KBlock]; C],
     tiled: bool,
 ) -> [f32; C] {
+    let fold = tiled && G::CORRECTION != Correction::None;
     let mut lanes = [_mm256_setzero_ps(); C];
     let mut delta = [_mm256_setzero_ps(); C];
     let mut scalar = [0.; C];
@@ -957,11 +968,21 @@ fn grid<const N: usize, G: Grid<N>, const C: usize>(
             );
             // SAFETY: four 8-byte grid entries, shared across input columns.
             let entries = unsafe { _mm256_loadu_si256(group.codes.as_ptr().cast()) };
-            let weights = _mm256_sign_epi8(entries, packed_signs(negative.map(|x| !x)));
+            let weights = if fold {
+                // IQ1 tiled dots reduce 8*dot + shift before rounding. Fold
+                // each ternary entry once for all columns (magnitude ≤ 9).
+                let eighths = _mm256_sign_epi8(_mm256_set1_epi8(8), entries);
+                _mm256_add_epi8(eighths, grid_shifts(group.shifts))
+            } else {
+                _mm256_sign_epi8(entries, packed_signs(negative.map(|x| !x)))
+            };
             for j in 0..C {
                 let input = load_input(&inputs[j].qs.as_chunks::<32>().0[g]);
                 let pairs = signed_pairs(weights, input);
                 dot[j] = _mm256_add_epi32(dot[j], _mm256_madd_epi16(pairs, factors));
+                if tiled {
+                    continue;
+                }
                 match G::CORRECTION {
                     Correction::None => {}
                     Correction::PerBlock => {
@@ -969,11 +990,7 @@ fn grid<const N: usize, G: Grid<N>, const C: usize>(
                         shift[j] += sum * i32::from(group.scales[0]) * i32::from(group.shifts[0]);
                     }
                     Correction::PerLane => {
-                        let signs = _mm256_cvtepi8_epi64(_mm_cvtsi32_si128(i32::from_le_bytes(
-                            group.shifts.map(|v| v as u8),
-                        )));
-                        let signed =
-                            _mm256_sign_epi8(input, _mm256_or_si256(signs, _mm256_set1_epi8(1)));
+                        let signed = _mm256_sign_epi8(input, grid_shifts(group.shifts));
                         let pairs = _mm256_maddubs_epi16(_mm256_set1_epi8(1), signed);
                         shifts[j] = _mm256_add_epi32(shifts[j], _mm256_madd_epi16(pairs, factors));
                     }
@@ -984,11 +1001,8 @@ fn grid<const N: usize, G: Grid<N>, const C: usize>(
         for j in 0..C {
             let a = inputs[j];
             if tiled {
-                let block = super::grid_block::<N, G>(
-                    scale,
-                    sum_i32(dot[j]),
-                    shift[j] + sum_i32(shifts[j]),
-                );
+                let factor = if fold { 0.125 } else { G::FACTOR };
+                let block = (scale * factor) * sum_i32(dot[j]) as f32;
                 scalar[j] = block.mul_add(a.d, scalar[j]);
                 continue;
             }

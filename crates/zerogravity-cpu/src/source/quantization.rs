@@ -1295,7 +1295,11 @@ mod tests {
                 }
                 if matches!(
                     scheme,
-                    QuantScheme::Q4K | QuantScheme::Q5K | QuantScheme::Q6K
+                    QuantScheme::Q4K
+                        | QuantScheme::Q5K
+                        | QuantScheme::Q6K
+                        | QuantScheme::Iq1S
+                        | QuantScheme::Iq1M
                 ) {
                     let expected = std::array::from_fn::<_, 8, _>(|c| {
                         portable_dot(kind, &row, &columns[c], &packs[c], batch).to_bits()
