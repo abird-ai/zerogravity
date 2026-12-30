@@ -199,22 +199,22 @@ pub(crate) fn window_source_token<B: MathematicalBackend>(
     math: &mut B,
     states: &mut [crate::source::binding::SourceLayerState<B::Value>],
     token: B::Index,
-    position: usize,
-    output: crate::source::binding::SourceOutput,
+    step: crate::source::binding::SourceStep,
     observer: impl crate::source::binding::SourceObserver<B::Value>,
 ) -> Result<B::Value> {
-    if position >= crate::source::binding::OriginalWindowOperators::MAX_STEP_POSITIONS
+    if step.position >= step.capacity
+        || step.capacity as u64 > source.geometry().max_position_embeddings
         || states.len() != source.geometry().layers.len()
     {
         return Err(Error::State("source actual state/position".into()));
     }
-    if output.logits && output.layers != source.geometry().layers.len() {
+    if step.logits && step.layers != source.geometry().layers.len() {
         return Err(Error::State("source vocabulary requires all layers".into()));
     }
     let layers = source
         .geometry()
         .layers
-        .get(..output.layers)
+        .get(..step.layers)
         .filter(|layers| !layers.is_empty())
         .ok_or_else(|| Error::State("source layer extent".into()))?;
     let mut adapter = SourceDecoder {
@@ -222,9 +222,9 @@ pub(crate) fn window_source_token<B: MathematicalBackend>(
         math,
         states,
         token: Some(token),
-        position,
+        position: step.position,
         observer,
-        output,
+        logits: step.logits,
         evolved: None,
     };
     crate::hybrid_decoder::compose(layers, &mut adapter)
@@ -1392,7 +1392,7 @@ struct SourceDecoder<'a, B: MathematicalBackend, O> {
     token: Option<B::Index>,
     position: usize,
     observer: O,
-    output: crate::source::binding::SourceOutput,
+    logits: bool,
     evolved: Option<(usize, crate::source::binding::SourceLayerState<B::Value>)>,
 }
 #[cfg(all(feature = "source-binding", target_os = "linux"))]
@@ -1677,7 +1677,7 @@ impl<B: MathematicalBackend, O: crate::source::binding::SourceObserver<B::Value>
                 "source decoder has unpublished adapter state".into(),
             ));
         }
-        if !self.output.logits {
+        if !self.logits {
             return Ok(branch);
         }
         let normalized = pure_zero_centered_rms_slice(

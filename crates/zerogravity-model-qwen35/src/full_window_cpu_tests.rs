@@ -360,6 +360,33 @@ fn initial_tape_reserves_before_copy_and_retains_same_source_until_drop() {
 }
 
 #[test]
+fn dynamic_cpu_context_is_scoped_and_charges_only_live_state() {
+    let f = Fixture::new();
+    let mut loaded = source(&f);
+    let mut config: Value = serde_json::from_slice(&loaded.config).unwrap();
+    config["text_config"]["max_position_embeddings"] = json!(4096);
+    loaded.config = serde_json::to_vec(&config).unwrap();
+    let (raw, host) = windows(&f, &loaded);
+    let source = Arc::new(bind_windows(raw, &loaded));
+    let cancel = AtomicBool::new(false);
+    let baseline = reserved(&host);
+    assert!(source.cpu_session(65, &cancel).is_err());
+    assert!(source.diagnostic_session(65, None).is_err());
+    assert!(source.dynamic_cpu_session(2049, &cancel).is_err());
+    assert_eq!(reserved(&host), baseline);
+
+    let short = source.dynamic_cpu_session(1, &cancel).unwrap();
+    let initial = reserved(&host);
+    drop(short);
+    let mut session = source.dynamic_cpu_session(2048, &cancel).unwrap();
+    assert_eq!(reserved(&host), initial);
+    session.step(11, false, &cancel, |_| Ok(())).unwrap();
+    assert_eq!(session.binding().frontier(), 1);
+    drop(session);
+    assert_eq!(reserved(&host), baseline);
+}
+
+#[test]
 fn window_cpu_rejects_incompatible_gate_before_state_allocation() {
     let f = Fixture::new();
     let mut loaded = source(&f);

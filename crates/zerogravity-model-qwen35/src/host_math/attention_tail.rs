@@ -20,7 +20,7 @@ impl HostMath<'_, '_, '_> {
                 "eager CPU attention provider/profile".into(),
             ));
         }
-        let (q, kv, tokens) = input.geometry.validate(input.position)?;
+        let (q, kv, tokens) = input.geometry.validate_dynamic_cpu(input.position)?;
         let mut inputs = vec![input.query, input.key, input.value, input.gate];
         if let Some((k, v)) = input.prior {
             inputs.extend([k, v]);
@@ -40,9 +40,10 @@ impl HostMath<'_, '_, '_> {
                 ));
             }
         }
+        // Both successor KV planes and all temporaries share the bounded ticket.
         let count = 3 * q + kv + 2 * tokens * kv + 3 * input.geometry.query_heads * tokens;
         let workspace = self.prepare_output(Some(input.query), count, 8192)?;
-        let values = zerogravity_cpu::numerics::torch_cpu::attention::eager_bf16(
+        let values = zerogravity_cpu::numerics::torch_cpu::attention::eager_bf16_dynamic(
             self.source.source_identity(),
             TorchCpuAttentionInputs {
                 query: input.query.as_slice()?,

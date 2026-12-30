@@ -5,7 +5,7 @@ use crate::accelerator::program::{
     ConvDomain, KvDomain, MathematicalBackend, PlanValue, RecurrentDomain, SourceStateBinding,
     StandaloneExpProfile, StateSlot, TensorView, TextCallGeometry, TextStepBindings,
 };
-use crate::source::binding::{SourceLayerState, SourceOutput};
+use crate::source::binding::{SourceLayerState, SourceStep};
 use std::sync::Arc;
 
 // Former backend wrapper: RecordedWindowToken; bindings now live in core.
@@ -17,20 +17,19 @@ fn one(values: Vec<PlanValue>) -> Result<PlanValue> {
 }
 impl OriginalWindowOperators {
     /// Record actual source geometry at a requested frontier, without token IDs.
-    /// The explicit CPU attention arithmetic currently supports at most64 tokens;
-    /// backend kernel coverage and admission remain independent requirements.
+    /// Recorded steps retain their own bound; dynamic CPU admission does not apply.
     pub fn record_source_token(
         self: &Arc<Self>,
         position: usize,
         capacity: usize,
     ) -> Result<TextStepBindings> {
         if capacity == 0
-            || capacity > 64
+            || capacity > Self::MAX_STEP_POSITIONS
             || position >= capacity
             || capacity as u64 > self.geometry().max_position_embeddings
         {
             return Err(Error::Unsupported(
-                "source token CPU arithmetic context bound".into(),
+                "recorded source token context bound".into(),
             ));
         }
         if self.geometry().layers.is_empty() || self.geometry().layers.len() > 64 {
@@ -116,8 +115,9 @@ impl OriginalWindowOperators {
             &mut math,
             &mut states,
             PlanBuilder::inputs().token,
-            position,
-            SourceOutput {
+            SourceStep {
+                position,
+                capacity,
                 layers: self.geometry().layers.len(),
                 logits: true,
             },

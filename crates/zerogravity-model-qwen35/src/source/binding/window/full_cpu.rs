@@ -4,7 +4,7 @@ mod initial;
 use super::cpu::{CpuLayerState, read_state};
 use crate::accelerator::program::StateSlot;
 use crate::host_math::{HostMath, HostValue};
-use crate::source::binding::{SourceObserver, SourceOutput};
+use crate::source::binding::SourceObserver;
 pub use initial::InitialCoreStage;
 pub(crate) use initial::InitialCoreTape;
 use std::sync::Arc;
@@ -72,31 +72,24 @@ impl<V: Clone> SourceObserver<V> for Option<WindowDiagnosticTrace<'_, V>> {
 }
 
 fn diagnostic_token(
-    source: &OriginalWindowOperators,
+    session: &WindowCpuSession,
     math: &mut HostMath<'_, '_, '_>,
     states: &mut [CpuLayerState],
     token: u32,
-    position: usize,
     trace: Option<WindowDiagnosticTrace<'_>>,
 ) -> Result<HostValue> {
-    let output = if trace.as_ref().is_some_and(|trace| trace.prefix) {
-        SourceOutput {
-            layers: 10,
-            logits: false,
-        }
+    let prefix = trace.as_ref().is_some_and(|trace| trace.prefix);
+    let layers = if prefix {
+        10
     } else {
-        SourceOutput {
-            layers: source.geometry().layers.len(),
-            logits: true,
-        }
+        session.source.geometry().layers.len()
     };
     crate::forward::window_source_token(
-        source,
+        &session.source,
         math,
         states,
         token as usize,
-        position,
-        output,
+        session.source_step(layers, !prefix),
         trace,
     )
 }
@@ -323,11 +316,10 @@ impl OriginalWindowDiagnosticSession {
                 };
                 math.initial_core_tape = inner.clone();
                 let logits = diagnostic_token(
-                    &session.source,
+                    session,
                     &mut math,
                     proposed,
                     token,
-                    session.binding().frontier() as usize,
                     trace_layer9.map(|layer9| WindowDiagnosticTrace {
                         boundaries: &mut boundaries,
                         layer9,

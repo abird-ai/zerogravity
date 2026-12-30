@@ -15,7 +15,9 @@ pub(crate) enum SourceLayerState<V> {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct SourceOutput {
+pub(crate) struct SourceStep {
+    pub(crate) position: usize,
+    pub(crate) capacity: usize,
     pub(crate) layers: usize,
     pub(crate) logits: bool,
 }

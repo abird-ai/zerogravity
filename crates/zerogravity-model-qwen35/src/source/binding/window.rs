@@ -2,7 +2,7 @@
 use super::*;
 use crate::accelerator::program::{
     EmbeddingContract, NumericalProfile, PlanBuilder, ProjectionContract, RecordedOperatorSlice,
-    SourceParameter,
+    SourceParameter, TorchCpuAttentionGeometry,
 };
 use crate::operator_slice::OperatorSliceSource;
 use crate::source::owned::QwenOriginalWindowText;
@@ -17,8 +17,11 @@ pub struct OriginalWindowOperators {
     _metadata: WindowWorkspace,
 }
 impl OriginalWindowOperators {
-    /// Single-token traversal, not an initial multi-token invocation.
-    pub const MAX_STEP_POSITIONS: usize = 64;
+    /// Recorded steps and bounded diagnostic sessions.
+    pub const MAX_STEP_POSITIONS: usize = TorchCpuAttentionGeometry::MAX_STEP_POSITIONS;
+    /// Single-row CPU sessions with dynamically admitted KV and workspace.
+    pub const MAX_DYNAMIC_CPU_POSITIONS: usize =
+        TorchCpuAttentionGeometry::MAX_DYNAMIC_CPU_POSITIONS;
 
     pub fn bind(
         source: VerifiedTensorSource,

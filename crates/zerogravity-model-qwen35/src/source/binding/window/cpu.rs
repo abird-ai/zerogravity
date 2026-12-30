@@ -2,7 +2,7 @@
 use super::*;
 use crate::accelerator::program::{ActivationPrecision, StateSlot, TorchCpuGdnContract};
 use crate::host_math::{HostMath, HostValue};
-use crate::source::binding::{SourceLayerState, SourceOutput};
+use crate::source::binding::{SourceLayerState, SourceStep};
 use zerogravity_artifacts::source_weights::ParameterWindow;
 use zerogravity_core::session_root::{RootBinding, SessionAuthority};
 
@@ -72,6 +72,14 @@ impl OriginalWindowOperators {
     }
 
     pub fn validate_cpu_session(&self, capacity: usize) -> Result<()> {
+        self.validate_cpu_capacity(capacity, Self::MAX_STEP_POSITIONS)
+    }
+
+    pub fn validate_dynamic_cpu_session(&self, capacity: usize) -> Result<()> {
+        self.validate_cpu_capacity(capacity, Self::MAX_DYNAMIC_CPU_POSITIONS)
+    }
+
+    fn validate_cpu_capacity(&self, capacity: usize, limit: usize) -> Result<()> {
         let config = self.owner().config();
         if config.gdn_output_gate() != crate::source::safetensors::GdnOutputGate::Silu
             || !config.attention_output_gate()
@@ -80,11 +88,9 @@ impl OriginalWindowOperators {
                 "source-window CPU requires SiLU GDN and gated attention".into(),
             ));
         }
-        if capacity == 0
-            || capacity > Self::MAX_STEP_POSITIONS
-            || capacity as u64 > self.geometry().max_position_embeddings
-        {
-            return Err(Error::Limit("source-window CPU capacity 1..64".into()));
+        let max = self.geometry().max_position_embeddings.min(limit as u64);
+        if capacity == 0 || capacity as u64 > max {
+            return Err(Error::Limit(format!("source-window CPU capacity 1..{max}")));
         }
         Ok(())
     }
@@ -99,6 +105,18 @@ impl OriginalWindowOperators {
         self.open_cpu(capacity, true, Some(cancel))
     }
 
+    /// Same single-token schedule and full convolution cache. Successor KV
+    /// is admitted on the source host at each actual frontier, not at capacity.
+    pub fn dynamic_cpu_session(
+        self: &Arc<Self>,
+        capacity: usize,
+        cancel: &AtomicBool,
+    ) -> Result<WindowCpuSession> {
+        check_cancel(Some(cancel))?;
+        self.validate_dynamic_cpu_session(capacity)?;
+        self.init_cpu(capacity, true, Some(cancel))
+    }
+
     pub(super) fn open_cpu(
         self: &Arc<Self>,
         capacity: usize,
@@ -107,6 +125,15 @@ impl OriginalWindowOperators {
     ) -> Result<WindowCpuSession> {
         check_cancel(cancel)?;
         self.validate_cpu_session(capacity)?;
+        self.init_cpu(capacity, full_convolution, cancel)
+    }
+
+    fn init_cpu(
+        self: &Arc<Self>,
+        capacity: usize,
+        full_convolution: bool,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<WindowCpuSession> {
         let metadata = self.source().reserve_workspace(256 * 1024)?;
         let math = HostMath::for_window_operator_slice(self, cancel, None);
         let mut layers = Vec::with_capacity(self.geometry().layers.len());
@@ -161,6 +188,15 @@ impl WindowCpuSession {
             .sum()
     }
 
+    pub(super) fn source_step(&self, layers: usize, logits: bool) -> SourceStep {
+        SourceStep {
+            position: self.binding().frontier() as usize,
+            capacity: self.capacity,
+            layers,
+            logits,
+        }
+    }
+
     /// Consume the final readout before publishing. A failed consumer or
     /// cancellation discards the entire proposal, including populated KV.
     pub fn step<T>(
@@ -178,11 +214,7 @@ impl WindowCpuSession {
                 &mut math,
                 proposed,
                 token as usize,
-                session.binding().frontier() as usize,
-                SourceOutput {
-                    layers: source.geometry().layers.len(),
-                    logits: readout,
-                },
+                session.source_step(source.geometry().layers.len(), readout),
                 (),
             )?;
             consume(if readout {

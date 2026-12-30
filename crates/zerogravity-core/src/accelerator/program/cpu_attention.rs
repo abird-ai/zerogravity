@@ -10,14 +10,26 @@ pub struct TorchCpuAttentionGeometry {
     pub theta: f32,
 }
 impl TorchCpuAttentionGeometry {
+    pub const MAX_STEP_POSITIONS: usize = 64;
+    pub const MAX_DYNAMIC_CPU_POSITIONS: usize = 2048;
+
     pub fn validate(self, position: usize) -> Result<(usize, usize, usize)> {
+        self.validate_bounded(position, Self::MAX_STEP_POSITIONS)
+    }
+
+    /// One current CPU row with dynamically sized prior KV, not a recorded step.
+    pub fn validate_dynamic_cpu(self, position: usize) -> Result<(usize, usize, usize)> {
+        self.validate_bounded(position, Self::MAX_DYNAMIC_CPU_POSITIONS)
+    }
+
+    fn validate_bounded(self, position: usize, limit: usize) -> Result<(usize, usize, usize)> {
         if !(1..=24).contains(&self.query_heads)
             || !(1..=4).contains(&self.kv_heads)
             || !self.query_heads.is_multiple_of(self.kv_heads)
             || self.width != 256
             || self.rotary != 64
             || self.theta.to_bits() != 10_000_000f32.to_bits()
-            || position >= 64
+            || position >= limit
         {
             return Err(Error::Unsupported(
                 "bounded CPU eager attention geometry/position".into(),

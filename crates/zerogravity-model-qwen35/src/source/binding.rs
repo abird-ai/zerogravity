@@ -17,7 +17,7 @@ pub use raw_state::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum QwenNumericalProfile {
     GgufReferenceV1,
-    /// Mixed-source CPU target. No automatic selection or public route.
+    /// Mixed-source CPU target for the original window decoder.
     /// Preserves original F32 parameters; not the all-BF16 loader or CUDA FLA.
     OriginalHfTorchCpuSlowBf16Avx2,
 }
@@ -161,7 +161,7 @@ pub use window::full_cpu::{
     WindowDiagnosticLayer9Stage, WindowDiagnosticOutput, WindowDiagnosticReadback,
 };
 #[cfg(all(feature = "source-binding", target_os = "linux"))]
-pub(crate) use window::traversal::{SourceLayerState, SourceObserver, SourceOutput, SourceStage};
+pub(crate) use window::traversal::{SourceLayerState, SourceObserver, SourceStage, SourceStep};
 #[cfg(all(feature = "source-binding", target_os = "linux"))]
 pub use window::{OriginalWindowOperators, WindowOperatorPlan};
 #[cfg(all(feature = "source-binding", target_os = "linux", feature = "cpu"))]

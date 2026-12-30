@@ -105,8 +105,29 @@ pub fn eager_bf16(
     cancelled: Option<&AtomicBool>,
 ) -> Result<TorchCpuAttentionValues<Vec<f32>>> {
     check(cancelled)?;
+    let shape = input.geometry.validate(input.position)?;
+    eager_bf16_validated(source, input, cancelled, shape)
+}
+
+/// Same single-row arithmetic for a dynamically admitted CPU session. The
+/// caller must reserve the full successor KV and temporary outputs together.
+pub fn eager_bf16_dynamic(
+    source: SourceIdentity,
+    input: TorchCpuAttentionInputs<'_, [f32]>,
+    cancelled: Option<&AtomicBool>,
+) -> Result<TorchCpuAttentionValues<Vec<f32>>> {
+    check(cancelled)?;
+    let shape = input.geometry.validate_dynamic_cpu(input.position)?;
+    eager_bf16_validated(source, input, cancelled, shape)
+}
+
+fn eager_bf16_validated(
+    source: SourceIdentity,
+    input: TorchCpuAttentionInputs<'_, [f32]>,
+    cancelled: Option<&AtomicBool>,
+    (q, kv, tokens): (usize, usize, usize),
+) -> Result<TorchCpuAttentionValues<Vec<f32>>> {
     let g = input.geometry;
-    let (q, kv, tokens) = g.validate(input.position)?;
     if !source.is_bound()
         || input.query.len() != q
         || input.gate.len() != q
