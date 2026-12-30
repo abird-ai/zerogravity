@@ -2,6 +2,76 @@
 use super::*;
 use crate::accelerator::program::{TorchCpuGdnContract, TorchCpuGdnInputs, TorchCpuGdnValues};
 impl HostMath<'_, '_, '_> {
+    /// Share a weight traversal, not a reduction. Retain one charged
+    /// token-major result and borrow the rows for causal operators.
+    pub(crate) fn project_window_rows(
+        &mut self,
+        tensor: SourceTensor,
+        inputs: &[HostValue],
+    ) -> Result<Vec<HostValue>> {
+        self.check_torch_cancel()?;
+        let HostSource::Windows(source) = &self.source else {
+            return Err(Error::Unsupported(
+                "prompt projections require source windows".into(),
+            ));
+        };
+        self.tensor(&tensor)?;
+        source.validate_projection_matrix(&tensor)?;
+        let count = inputs.len();
+        if self.region_kernel.is_some() || !(1..=64).contains(&count) {
+            return Err(Error::Unsupported(
+                "window prompt projection profile or rows".into(),
+            ));
+        }
+        for input in inputs {
+            if input.elements != tensor.columns
+                || input.precision != ActivationPrecision::Bf16WidenedF32
+                || input.source != Some(source.source_identity())
+                || input.profile != Some(NumericalProfile::TorchCpuAvx2Bf16MixedV1)
+                || input
+                    .data
+                    .workspace
+                    .as_ref()
+                    .is_none_or(|w| !source.source().same_issuer(w.source()))
+            {
+                return Err(Error::State(
+                    "window projection input width, profile or issuer".into(),
+                ));
+            }
+        }
+        // The source role bounds both dimensions before multiplying by count.
+        let words = count * tensor.columns;
+        let rows = tensor.rows;
+        let (output, _scratch) = source.source().reserve_operator_buffers_split(
+            (4 * rows * count).max(64 << 10),
+            (4 * words).max(64 << 10),
+        )?;
+        let mut packed = Vec::new();
+        packed
+            .try_reserve_exact(words)
+            .map_err(|_| Error::Limit("window projection inputs".into()))?;
+        for input in inputs {
+            packed.extend_from_slice(input.as_slice()?);
+        }
+        let mut values = source.project(&tensor, &packed, self.cancelled)?;
+        if values.len() != rows * count {
+            return Err(Error::State("window projection result size".into()));
+        }
+        for value in &mut values {
+            *value = round_bf16(*value)?;
+        }
+        let result = HostValue::typed(
+            values,
+            ActivationPrecision::Bf16WidenedF32,
+            source.source_identity(),
+            source.program_numerical_profile(),
+        )?
+        .retain_workspace(Some(Arc::new(output)))?;
+        (0..count)
+            .map(|i| self.view(&result, TensorView::vector(i * rows, rows)))
+            .collect()
+    }
+
     pub(crate) fn window_zeros(
         &self,
         n: usize,
@@ -124,7 +194,6 @@ impl HostMath<'_, '_, '_> {
             return Err(Error::Unsupported("diagnostic GDN profile/provider".into()));
         }
         let (channels, value, state) = c.validate(source.source_identity())?;
-        source.require_gdn_contract(c)?;
         for (v, n, precision) in [
             (input.qkv, channels, ActivationPrecision::Bf16WidenedF32),
             (input.gate, value, ActivationPrecision::Bf16WidenedF32),

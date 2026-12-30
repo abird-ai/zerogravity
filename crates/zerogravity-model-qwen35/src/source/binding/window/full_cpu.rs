@@ -282,7 +282,7 @@ impl OriginalWindowDiagnosticSession {
     ) -> Result<WindowDiagnosticOutput> {
         let logits = self
             .inner
-            .advance(token, cancel, !prefix, |session, proposed| {
+            .advance(&[token], cancel, !prefix, |session, proposed| {
                 let count = session
                     .layers
                     .len()

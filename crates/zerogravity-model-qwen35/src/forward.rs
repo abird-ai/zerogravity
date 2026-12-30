@@ -4,11 +4,12 @@
 use super::{LoadedQwenModel, layer_tensor};
 use crate::accelerator::program::{
     AttentionGeometry, ConvDomain, ForwardInputs, ForwardPlan, KvDomain, MathematicalBackend,
-    PlanBuilder, RecurrentDomain, RopeGeometry, SourceVector, StateSlot, TensorView,
-    ZeroCenteredRmsContract,
+    PlanBuilder, RecurrentDomain, RopeGeometry, SourceParameter, SourceVector, StateSlot,
+    TensorView, ZeroCenteredRmsContract,
 };
 use crate::config::LayerKind;
 use crate::operator_slice::OperatorSliceSource;
+use crate::operator_slice::attention::{AttentionProjectionValues, AttentionRoles};
 use crate::source::binding::{QwenMatrixRole, QwenParameterRole};
 use crate::{Error, Result};
 use zerogravity_core::optimization::{CausalTail, OutputRows};
@@ -192,6 +193,11 @@ fn source_ffn_layer<B: MathematicalBackend>(
     })
 }
 
+#[cfg(all(feature = "source-binding", target_os = "linux", feature = "cpu"))]
+mod window_rows;
+#[cfg(all(feature = "source-binding", target_os = "linux", feature = "cpu"))]
+pub(crate) use window_rows::window_source_prompt;
+
 /// One original family traversal; state producers belong to the backend.
 #[cfg(all(feature = "source-binding", target_os = "linux"))]
 pub(crate) fn window_source_token<B: MathematicalBackend>(
@@ -202,7 +208,21 @@ pub(crate) fn window_source_token<B: MathematicalBackend>(
     step: crate::source::binding::SourceStep,
     observer: impl crate::source::binding::SourceObserver<B::Value>,
 ) -> Result<B::Value> {
-    if step.position >= step.capacity
+    let (layers, mut adapter) = source_decoder(source, math, states, step, 1, observer)?;
+    adapter.token = Some(token);
+    crate::hybrid_decoder::compose(layers, &mut adapter)
+}
+
+#[cfg(all(feature = "source-binding", target_os = "linux"))]
+fn source_decoder<'a, B: MathematicalBackend, O>(
+    source: &'a crate::source::binding::OriginalWindowOperators,
+    math: &'a mut B,
+    states: &'a mut [crate::source::binding::SourceLayerState<B::Value>],
+    step: crate::source::binding::SourceStep,
+    rows: usize,
+    observer: O,
+) -> Result<(&'a [LayerKind], SourceDecoder<'a, B, O>)> {
+    if rows > step.capacity.saturating_sub(step.position)
         || step.capacity as u64 > source.geometry().max_position_embeddings
         || states.len() != source.geometry().layers.len()
     {
@@ -217,17 +237,17 @@ pub(crate) fn window_source_token<B: MathematicalBackend>(
         .get(..step.layers)
         .filter(|layers| !layers.is_empty())
         .ok_or_else(|| Error::State("source layer extent".into()))?;
-    let mut adapter = SourceDecoder {
+    let adapter = SourceDecoder {
         source,
         math,
         states,
-        token: Some(token),
+        token: None,
         position: step.position,
         observer,
         logits: step.logits,
         evolved: None,
     };
-    crate::hybrid_decoder::compose(layers, &mut adapter)
+    Ok((layers, adapter))
 }
 
 /// One final source-bound attention block followed by the existing output tail.
@@ -372,8 +392,7 @@ pub(crate) fn attention_projection_norm_slice<B: MathematicalBackend>(
     input: &B::Value,
 ) -> Result<crate::operator_slice::attention::AttentionProjectionValues<B::Value>> {
     use crate::accelerator::program::ActivationPrecision;
-    use crate::operator_slice::attention::{AttentionProjectionValues, attention_roles};
-    let roles = attention_roles(model, layer)?;
+    let roles = crate::operator_slice::attention::attention_roles(model, layer)?;
     if math.elements(input) != roles.hidden
         || math.precision(input) != ActivationPrecision::Bf16WidenedF32
     {
@@ -381,11 +400,35 @@ pub(crate) fn attention_projection_norm_slice<B: MathematicalBackend>(
             "attention slice typed full hidden input".into(),
         ));
     }
+    let heads = attention_heads(&roles);
     let query_gate_projection =
         math.project_profiled(roles.query, input, model.projection_contract())?;
     let key_projection = math.project_profiled(roles.key, input, model.projection_contract())?;
     let value_projection =
         math.project_profiled(roles.value, input, model.projection_contract())?;
+    attention_head_norm(
+        math,
+        heads,
+        [roles.query_norm, roles.key_norm],
+        [query_gate_projection, key_projection, value_projection],
+    )
+}
+
+fn attention_heads(roles: &AttentionRoles) -> AttentionGeometry {
+    AttentionGeometry {
+        query_heads: roles.query_heads,
+        kv_heads: roles.kv_heads,
+        width: roles.width,
+    }
+}
+
+fn attention_head_norm<B: MathematicalBackend>(
+    math: &mut B,
+    roles: AttentionGeometry,
+    [query_norm, key_norm]: [SourceParameter; 2],
+    [query_gate_projection, key_projection, value_projection]: [B::Value; 3],
+) -> Result<AttentionProjectionValues<B::Value>> {
+    use crate::accelerator::program::ActivationPrecision;
     for (value, elements) in [
         (&query_gate_projection, roles.query_heads * roles.width * 2),
         (&key_projection, roles.kv_heads * roles.width),
@@ -414,12 +457,12 @@ pub(crate) fn attention_projection_norm_slice<B: MathematicalBackend>(
     )?;
     let gate = math.contiguous(&gate_view)?;
     let normalized_query = math.zero_centered_rms_profiled(
-        roles.query_norm,
+        query_norm,
         &query,
         ZeroCenteredRmsContract::TorchCpuBf16Avx2,
     )?;
     let normalized_key = math.zero_centered_rms_profiled(
-        roles.key_norm,
+        key_norm,
         &key_projection,
         ZeroCenteredRmsContract::TorchCpuBf16Avx2,
     )?;
@@ -1385,6 +1428,40 @@ pub(crate) fn gguf_gdn_upstream_slice<M: MathematicalBackend>(
 }
 
 #[cfg(all(feature = "source-binding", target_os = "linux"))]
+fn source_gdn_inputs<V>(
+    layer: usize,
+    mut project: impl FnMut(QwenMatrixRole) -> Result<V>,
+) -> Result<[V; 4]> {
+    use crate::hybrid_decoder::ProjectionGroup;
+    let roles = ProjectionGroup::GdnInput.roles(layer);
+    let coefficients = ProjectionGroup::GdnCoefficients.roles(layer);
+    Ok([
+        project(roles[0])?,
+        project(roles[1])?,
+        project(coefficients[1])?,
+        project(coefficients[0])?,
+    ])
+}
+
+#[cfg(all(feature = "source-binding", target_os = "linux"))]
+fn source_attention_output(layer: usize, kind: LayerKind) -> QwenMatrixRole {
+    if kind == LayerKind::FullAttention {
+        QwenMatrixRole::AttentionOutput(layer)
+    } else {
+        QwenMatrixRole::GdnOutput(layer)
+    }
+}
+
+#[cfg(all(feature = "source-binding", target_os = "linux"))]
+fn source_ffn_inputs<V>(
+    layer: usize,
+    mut project: impl FnMut(QwenMatrixRole) -> Result<V>,
+) -> Result<[V; 2]> {
+    let roles = crate::hybrid_decoder::ProjectionGroup::FfnInput.roles(layer);
+    Ok([project(roles[0])?, project(roles[1])?])
+}
+
+#[cfg(all(feature = "source-binding", target_os = "linux"))]
 struct SourceDecoder<'a, B: MathematicalBackend, O> {
     source: &'a crate::source::binding::OriginalWindowOperators,
     math: &'a mut B,
@@ -1406,6 +1483,40 @@ impl<B: MathematicalBackend, O: crate::source::binding::SourceObserver<B::Value>
         value: &B::Value,
     ) {
         self.observer.stage(layer, stage, value);
+    }
+    fn checked_attention_roles(&self, layer: usize) -> Result<AttentionRoles> {
+        // Reject the wrong frontier before any Q/K/V producer.
+        let r = crate::operator_slice::attention::attention_roles(self.source, layer)?;
+        let crate::source::binding::SourceLayerState::Attention { keys, values } =
+            &self.states[layer]
+        else {
+            return Err(Error::State(
+                "diagnostic source attention state domain mismatch".into(),
+            ));
+        };
+        match (keys.as_ref(), values.as_ref()) {
+            (None, None) if self.position == 0 => Ok(r),
+            (Some(k), Some(v))
+                if self.math.elements(k) == self.position * r.kv_heads * r.width
+                    && self.math.elements(v) == self.math.elements(k) =>
+            {
+                Ok(r)
+            }
+            _ => Err(Error::State(
+                "diagnostic exact source KV producer/frontier".into(),
+            )),
+        }
+    }
+    fn install_evolved(&mut self, layer: usize) -> Result<()> {
+        let (actual, state) = self
+            .evolved
+            .take()
+            .ok_or_else(|| Error::State("source layer state producer absent".into()))?;
+        if actual != layer {
+            return Err(Error::State("source layer state producer identity".into()));
+        }
+        self.states[layer] = state;
+        Ok(())
     }
 }
 #[cfg(all(feature = "source-binding", target_os = "linux"))]
@@ -1456,12 +1567,9 @@ impl<B: MathematicalBackend, O: crate::source::binding::SourceObserver<B::Value>
     }
     fn gdn_inputs(&mut self, layer: usize, normal: &B::Value) -> Result<Self::GdnInputs> {
         use crate::source::binding::SourceStage as S;
-        let roles = crate::hybrid_decoder::ProjectionGroup::GdnInput.roles(layer);
-        let coefficients = crate::hybrid_decoder::ProjectionGroup::GdnCoefficients.roles(layer);
-        let qkv = pure_projection_slice(self.source, self.math, roles[0], normal)?;
-        let gate = pure_projection_slice(self.source, self.math, roles[1], normal)?;
-        let alpha = pure_projection_slice(self.source, self.math, coefficients[1], normal)?;
-        let beta = pure_projection_slice(self.source, self.math, coefficients[0], normal)?;
+        let [qkv, gate, alpha, beta] = source_gdn_inputs(layer, |role| {
+            pure_projection_slice(self.source, self.math, role, normal)
+        })?;
         self.observe(layer, S::Qkv, &qkv);
         self.observe(layer, S::Z, &gate);
         self.observe(layer, S::B, &beta);
@@ -1526,32 +1634,13 @@ impl<B: MathematicalBackend, O: crate::source::binding::SourceObserver<B::Value>
         layer: usize,
         normal: &B::Value,
     ) -> Result<Self::AttentionInputs> {
-        // Preserve prior geometry refusal before the original projected producers.
-        let r = crate::operator_slice::attention::attention_roles(self.source, layer)?;
-        let crate::source::binding::SourceLayerState::Attention { keys, values } =
-            &self.states[layer]
-        else {
-            return Err(Error::State(
-                "diagnostic source attention state domain mismatch".into(),
-            ));
-        };
-        match (keys.as_ref(), values.as_ref()) {
-            (None, None) if self.position == 0 => {}
-            (Some(k), Some(v))
-                if self.math.elements(k) == self.position * r.kv_heads * r.width
-                    && self.math.elements(v) == self.math.elements(k) => {}
-            _ => {
-                return Err(Error::State(
-                    "diagnostic exact source KV producer/frontier".into(),
-                ));
-            }
-        }
+        self.checked_attention_roles(layer)?;
         attention_projection_norm_slice(self.source, self.math, layer, normal)
     }
     fn attention_evolve(&mut self, layer: usize, p: Self::AttentionInputs) -> Result<B::Value> {
         use crate::accelerator::program::{TorchCpuAttentionGeometry, TorchCpuAttentionInputs};
         use crate::source::binding::SourceLayerState;
-        let r = crate::operator_slice::attention::attention_roles(self.source, layer)?;
+        let r = self.checked_attention_roles(layer)?;
         let SourceLayerState::Attention { keys, values } = &self.states[layer] else {
             return Err(Error::State(
                 "diagnostic source attention state domain mismatch".into(),
@@ -1592,23 +1681,12 @@ impl<B: MathematicalBackend, O: crate::source::binding::SourceObserver<B::Value>
         kind: LayerKind,
         value: B::Value,
     ) -> Result<B::Value> {
-        let role = if kind == LayerKind::FullAttention {
-            QwenMatrixRole::AttentionOutput(layer)
-        } else {
-            QwenMatrixRole::GdnOutput(layer)
-        };
+        let role = source_attention_output(layer, kind);
         let branch = pure_projection_slice(self.source, self.math, role, &value)?;
         if kind == LayerKind::LinearAttention {
             self.observe(layer, crate::source::binding::SourceStage::GdnOut, &branch);
         }
-        let (actual, state) = self
-            .evolved
-            .take()
-            .ok_or_else(|| Error::State("source layer state producer absent".into()))?;
-        if actual != layer {
-            return Err(Error::State("source layer state producer identity".into()));
-        }
-        self.states[layer] = state;
+        self.install_evolved(layer)?;
         Ok(branch)
     }
     fn post_attention_norm(
@@ -1633,9 +1711,9 @@ impl<B: MathematicalBackend, O: crate::source::binding::SourceObserver<B::Value>
     }
     fn ffn_inputs(&mut self, layer: usize, normal: &B::Value) -> Result<Self::FfnInputs> {
         use crate::source::binding::SourceStage as S;
-        let roles = crate::hybrid_decoder::ProjectionGroup::FfnInput.roles(layer);
-        let gate = pure_projection_slice(self.source, self.math, roles[0], normal)?;
-        let up = pure_projection_slice(self.source, self.math, roles[1], normal)?;
+        let [gate, up] = source_ffn_inputs(layer, |role| {
+            pure_projection_slice(self.source, self.math, role, normal)
+        })?;
         self.observe(layer, S::FfnGate, &gate);
         self.observe(layer, S::FfnUp, &up);
         Ok([gate, up])

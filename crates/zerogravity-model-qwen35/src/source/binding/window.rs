@@ -237,7 +237,7 @@ impl OriginalWindowOperators {
             raw.elements(),
         )?;
         check_cancel(cancelled)?;
-        Ok(output.output_bf16().to_vec())
+        Ok(output.into_output_bf16())
     }
     #[cfg(feature = "cpu")]
     pub(crate) fn project(
@@ -248,41 +248,16 @@ impl OriginalWindowOperators {
     ) -> Result<Vec<f32>> {
         self.validate_projection_matrix(tensor)?;
         check_cancel(cancelled)?;
-        if input.len() != tensor.columns {
-            return Err(Error::Malformed(
-                "window projection original full input width".into(),
-            ));
-        }
-        let matrix = self
-            .source()
-            .matrix(&tensor.name, MatrixAxes::OutputInput)?;
-        let mut output = Vec::new();
-        output
-            .try_reserve_exact(tensor.rows)
-            .map_err(|_| Error::Limit("private window complete output".into()))?;
-        matrix.visit_tiles(self.source(), 128, cancelled, |rows, window| {
-            let result = zerogravity_cpu::source::window_projection::project_bf16_window(
-                tensor,
-                rows.clone(),
-                window,
-                input,
-                None,
-                cancelled,
-            )?;
-            if result.identity().descriptor() != tensor
-                || result.identity().row_range() != rows
-                || output.len() != rows.start
-                || result.accumulations().len() != rows.len()
-            {
-                return Err(Error::State("window projection complete row cover".into()));
-            }
-            output.extend_from_slice(result.accumulations());
-            Ok(())
-        })?;
+        let matrix = self.source().bind_declared_matrix(tensor)?;
+        let output = zerogravity_cpu::source::window_projection::project_output_first(
+            self.source(),
+            &matrix,
+            input,
+            self.projection_contract(),
+            matrix.rows(),
+            cancelled,
+        )?;
         check_cancel(cancelled)?;
-        if output.len() != tensor.rows {
-            return Err(Error::State("window projection missing rows".into()));
-        }
         Ok(output)
     }
 }

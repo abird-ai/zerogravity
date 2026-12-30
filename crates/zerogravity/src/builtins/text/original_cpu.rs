@@ -55,7 +55,7 @@ type Service<T> = std::result::Result<T, ServiceError>;
 pub(crate) enum Source<'a> {
     /// Torch BF16 projections with the reference decoder.
     IndexedBf16(&'a str),
-    /// Mixed Torch arithmetic throughout; single-token source windows only.
+    /// Mixed Torch arithmetic with shared prompt projection windows.
     TorchBf16(&'a str),
     DynamicFp8(&'a str),
 }
@@ -140,6 +140,13 @@ pub(crate) struct Model {
     _charge: GlobalResourceLease,
 }
 impl Model {
+    fn quantum(&self) -> usize {
+        match self.bound {
+            Binding::Torch(_) => self.context.min(WindowCpuSession::PROMPT_ROWS),
+            Binding::Direct(_) => 1,
+        }
+    }
+
     fn config(&self) -> &QwenTextConfig {
         match &self.bound {
             Binding::Direct(cpu) => cpu.get().0.binding().config(),
@@ -482,26 +489,32 @@ impl Session {
             Self::Torch { selected, .. } => *selected,
         }
     }
-    fn advance(&mut self, model: &Model, prompt: &[u32], cancelled: &AtomicBool) -> Result<()> {
+    fn advance(
+        &mut self,
+        model: &Model,
+        prompt: &[u32],
+        count: usize,
+        cancelled: &AtomicBool,
+    ) -> Result<()> {
         match (self, &model.bound) {
             (Self::Direct(session), Binding::Direct(cpu)) => {
                 session.advance(&cpu.get().0, prompt, cancelled)
             }
             (Self::Torch { session, selected }, Binding::Torch(_)) => {
-                let (token, readout) = match *selected {
-                    Some(id) if model.tokens.is_stop(id) => {
+                let (tokens, readout) = match selected.as_ref() {
+                    Some(&id) if model.tokens.is_stop(id) => {
                         return Err(Error::State("Qwen session already stopped".into()));
                     }
-                    Some(id) => (id, true),
+                    Some(id) => (std::slice::from_ref(id), true),
                     None => {
                         let pos = session.binding().frontier() as usize;
-                        let id = *prompt
-                            .get(pos)
-                            .ok_or_else(|| Error::State("missing Qwen prompt token".into()))?;
-                        (id, pos + 1 == prompt.len())
+                        let ids = prompt
+                            .get(pos..pos + count)
+                            .ok_or_else(|| Error::State("missing Qwen prompt rows".into()))?;
+                        (ids, pos + count == prompt.len())
                     }
                 };
-                *selected = session.step(token, readout, cancelled, |logits| {
+                *selected = session.prompt(tokens, readout, cancelled, |logits| {
                     logits.map(|xs| greedy_finite(xs).map(|p| p.0)).transpose()
                 })?;
                 Ok(())
@@ -554,8 +567,8 @@ impl Executor for OriginalCpu {
         };
         Ok((session, ()))
     }
-    fn prefill(_: &Self::Model) -> Prefill {
-        Prefill::Chunks(1)
+    fn prefill(model: &Self::Model) -> Prefill {
+        Prefill::Chunks(model.quantum())
     }
     fn group(_: &Self::Model) -> usize {
         0
@@ -571,20 +584,22 @@ impl Executor for OriginalCpu {
         s.selected().is_some()
     }
     fn single(row: &mut Active<Self>) -> Service<SingleCompleted> {
+        let count = row.prefill_count().max(1);
         crate::cpu::runtime::in_worker(|| {
-            row.state.advance(&row.model, &row.prompt, &row.cancelled)
+            row.state
+                .advance(&row.model, &row.prompt, count, &row.cancelled)
         })
         .map_err(|e| execution_error(e, &row.cancelled))?;
         let readout = Self::has_feedback(&row.state);
         Ok(SingleCompleted {
             completion: Completion {
-                model_tokens: 1,
+                model_tokens: count as u64,
                 committed_roots: 1,
                 state_only: !readout,
                 ..Default::default()
             },
             published: Ok(Published {
-                consumed: 1,
+                consumed: count,
                 readout,
                 observed_at: Instant::now(),
                 observation: None,
@@ -744,6 +759,7 @@ pub(crate) fn load_router(
         )?
     };
     check_cancelled(cancelled)?;
+    let quantum = model.quantum();
     let paired = config.active_per_worker >= 2
         && matches!(&model.bound, Binding::Direct(cpu) if cpu.get().0.supports_decode_pair());
     Router::with_executor::<OriginalCpu>(
@@ -776,7 +792,7 @@ pub(crate) fn load_router(
                     cohort_width: 2,
                 }),
                 Source::IndexedBf16(_) | Source::TorchBf16(_) => {
-                    WorkPolicy::interleaved(config.active_per_worker, 1)
+                    WorkPolicy::interleaved(config.active_per_worker, quantum)
                 }
                 Source::DynamicFp8(_) => WorkPolicy::Sequential,
             },

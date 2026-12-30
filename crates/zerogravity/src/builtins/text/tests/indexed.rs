@@ -80,11 +80,12 @@ fn torch_bf16_windowed_prefill() -> Check {
     windowed(Source::TorchBf16(PIN), |runtime, _| {
         let before = runtime.scheduler_snapshot()?.unwrap().counters;
         // Same history as the HTTP request after its first feedback token,
-        // but the comma is now a state-only prefill step.
+        // but the comma and space now share one prompt publication.
         let reply = complete(runtime, ", ", 1)?;
         let after = runtime.scheduler_snapshot()?.unwrap().counters;
-        eprintln!("Torch state-only prefill reply={reply}");
-        check_steps(before, after, 2);
+        eprintln!("Torch prompt window reply={reply}");
+        assert_eq!(after.model_tokens - before.model_tokens, 2);
+        assert_eq!(after.committed_roots - before.committed_roots, 1);
         assert_eq!(reply["prompt"], 2);
         assert_eq!(reply["ids"], serde_json::json!([16]));
         assert_eq!(reply["output"], "1");

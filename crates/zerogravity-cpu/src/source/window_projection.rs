@@ -120,6 +120,10 @@ pub fn project_output_first(
         .map_err(|_| Error::Limit("matrix window output allocation".into()))?;
     output.resize(len, 0.);
     let name = &matrix.tensor().name;
+    // Leave room for unaligned endpoints under the authenticated reader's
+    // 32-chunk bound. The caller may impose a smaller working set.
+    let bytes = (16 * source.staging_chunk_bytes()).min(8 << 20);
+    let tile_rows = matrix.tile_rows(bytes, tile_rows);
     matrix.visit_tiles(source, tile_rows, cancelled, |rows, window| {
         let tensor = SourceTensorRef {
             kind: matrix.tensor().kind,
@@ -138,6 +142,11 @@ pub fn project_output_first(
                 || not_cancelled(cancelled),
             ),
             ProjectionContract::TorchCpuBf16Avx2 => {
+                // Authenticate finite learned words once per transported tile,
+                // before applying any of the original single-row dots.
+                if !zerogravity_core::encoding::bf16_bytes_are_finite(tensor.packed_bytes) {
+                    return Err(Error::Malformed("nonfinite BF16 window weights".into()));
+                }
                 crate::numerics::torch_cpu::projection::accumulate_bf16_rows_into(
                     source.source_identity(),
                     tensor,

@@ -112,18 +112,28 @@ impl Record {
 #[test]
 #[ignore = "managed 27B and HF teacher or natural capture, isolated release worker"]
 fn indexed_bf16_windowed_teacher() -> Check {
+    windowed(false)
+}
+
+#[test]
+#[ignore = "managed 27B and HF natural capture, isolated release worker"]
+fn indexed_bf16_windowed_prompt() -> Check {
+    windowed(true)
+}
+
+fn windowed(prompt: bool) -> Check {
     let host = ServingHost::new(4096)?;
     let admission = host.transfer_admission(ALIAS, "startup")?;
     crate::cpu::runtime::admit_global_rayon(&admission)?;
     crate::tokenize_admission::approve_arbiter(&admission, "bootstrap")?;
     let totals = || host.budget_snapshot().unwrap().totals();
     let baseline = totals();
-    let result = compare(&host);
+    let result = compare(&host, prompt);
     assert_eq!(totals(), baseline);
     result
 }
 
-fn compare(host: &ServingHost) -> Check {
+fn compare(host: &ServingHost, prompt: bool) -> Check {
     let start = Instant::now();
     let spec = crate::models::qwen_source_inventory::for_target("qwen3.8-27b").unwrap();
     let lease = CacheStore::open_existing(cache())?.open_snapshot_descriptors(spec.snapshot_sha)?;
@@ -147,6 +157,12 @@ fn compare(host: &ServingHost) -> Check {
     assert!(operators.cpu_session(65, &cancel).is_err());
     let mut session = operators.dynamic_cpu_session(calls, &cancel)?;
     assert_eq!(session.domain_count(), 112);
+    // In prompt mode the HF trajectory supplies the entire prompt except
+    // the last input. Compare the terminal readout/state, then real feedback.
+    let mut ids = Vec::new();
+    if prompt {
+        assert!(natural && calls >= 3);
+    }
     let mut feedback = 11;
     let mut previous_logits = None;
     for (call, expected) in manifest.calls[..calls].iter().enumerate() {
@@ -193,7 +209,13 @@ fn compare(host: &ServingHost) -> Check {
             }
             Ok(next)
         };
-        if call == 1 {
+        ids.push(input);
+        if prompt && call + 2 < calls {
+            feedback = expected.selected;
+            previous_logits = Some(&logits.sha256);
+            continue;
+        }
+        if !prompt && call == 1 {
             // Late cancellation must discard even a complete candidate. Retry
             // from the same populated root, then check all its new words.
             let before = session.binding();
@@ -209,7 +231,9 @@ fn compare(host: &ServingHost) -> Check {
             assert!(cancel.swap(false, Ordering::AcqRel));
             assert_eq!(session.binding(), before);
         }
-        let next = session.step(input, true, &cancel, readout)?;
+        let next = session.prompt(&ids, true, &cancel, readout)?;
+        eprintln!("{} input row(s) committed as one root", ids.len());
+        ids.clear();
         feedback = next;
         previous_logits = Some(&logits.sha256);
         assert_eq!(session.binding().frontier(), call as u64 + 1);

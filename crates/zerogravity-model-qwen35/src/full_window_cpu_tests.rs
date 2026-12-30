@@ -3,7 +3,7 @@ use super::*;
 use crate::accelerator::program::{ConvDomain, KvDomain, RecurrentDomain, StateSlot};
 use std::sync::atomic::Ordering;
 
-fn source(f: &Fixture) -> Loaded {
+fn tiny_config() -> Vec<u8> {
     let mut cfg: Value = serde_json::from_slice(&config(false)).unwrap();
     let c = &mut cfg["text_config"];
     c["num_hidden_layers"] = json!(2);
@@ -19,9 +19,13 @@ fn source(f: &Fixture) -> Loaded {
     c["partial_rotary_factor"] = json!(0.25);
     c["rope_parameters"]["partial_rotary_factor"] = json!(0.25);
     c["rope_parameters"]["rope_theta"] = json!(10_000_000.);
+    serde_json::to_vec(&cfg).unwrap()
+}
+
+fn source(f: &Fixture) -> Loaded {
     source_with_config(
         f,
-        serde_json::to_vec(&cfg).unwrap(),
+        tiny_config(),
         true,
         |name, _, bits| {
             if name == "model.language_model.embed_tokens.weight"
@@ -384,6 +388,96 @@ fn dynamic_cpu_context_is_scoped_and_charges_only_live_state() {
     assert_eq!(session.binding().frontier(), 1);
     drop(session);
     assert_eq!(reserved(&host), baseline);
+}
+
+#[test]
+fn mixed_torch_bf16_prompt_matches_serial_after_late_cancel_retry_and_decode() {
+    use crate::source::binding::WindowCpuSession;
+
+    fn same_committed(serial: &WindowCpuSession, prompt: &WindowCpuSession) {
+        assert_eq!(serial.binding().frontier(), prompt.binding().frontier());
+        assert_eq!(prompt.domain_count(), 3);
+        #[cfg(feature = "diagnostic-cpu-checkpoint")]
+        for slot in [
+            StateSlot::Conv(ConvDomain(0)),
+            StateSlot::Recurrent(RecurrentDomain(0)),
+            StateSlot::Kv(KvDomain(1)),
+        ] {
+            let expected = serial.state(slot).unwrap();
+            let actual = prompt.state(slot).unwrap();
+            assert_eq!(expected.len(), actual.len());
+            for (a, b) in expected.into_iter().zip(actual) {
+                same(a, b);
+            }
+        }
+    }
+
+    let f = Fixture::new();
+    let loaded = source_with_config(
+        &f,
+        tiny_config(),
+        true,
+        |_, i, _| {
+            // Vary successive embedding and projection rows instead of zeroing state.
+            let value = ((i % 17) as f32 - 8.) / 256.;
+            (value.to_bits() >> 16) as u16
+        },
+        |_| {},
+    );
+    let (raw, host) = windows(&f, &loaded);
+    let source = Arc::new(bind_windows(raw, &loaded));
+    let cancel = AtomicBool::new(false);
+    let prefix = [11, 13, 2, 7, 4, 6, 11, 9];
+    let tail = [3, 15, 5];
+    let capacity = prefix.len() + tail.len() + 1;
+    let mut serial = source.dynamic_cpu_session(capacity, &cancel).unwrap();
+    let mut prompt = source.dynamic_cpu_session(capacity, &cancel).unwrap();
+    for token in prefix {
+        serial.step(token, false, &cancel, |_| Ok(())).unwrap();
+    }
+    prompt
+        .prompt(&prefix, false, &cancel, |logits| {
+            assert!(logits.is_none());
+            Ok(())
+        })
+        .unwrap();
+    let populated = prompt.binding();
+    assert_eq!(populated.root(), 1);
+    same_committed(&serial, &prompt);
+
+    let baseline = reserved(&host);
+    assert!(
+        prompt
+            .prompt(&tail, true, &cancel, |logits| {
+                assert_eq!(logits.unwrap().len(), 16);
+                cancel.store(true, Ordering::Release);
+                Ok(())
+            })
+            .is_err()
+    );
+    assert!(cancel.load(Ordering::Acquire));
+    assert_eq!(prompt.binding(), populated);
+    assert_eq!(reserved(&host), baseline);
+    same_committed(&serial, &prompt);
+
+    cancel.store(false, Ordering::Release);
+    let read = |logits: Option<&[f32]>| Ok(logits.unwrap().to_vec());
+    let (&last, rest) = tail.split_last().unwrap();
+    for &token in rest {
+        serial.step(token, false, &cancel, |_| Ok(())).unwrap();
+    }
+    let expected = serial.step(last, true, &cancel, read).unwrap();
+    let actual = prompt.prompt(&tail, true, &cancel, read).unwrap();
+    same(&expected, &actual);
+    assert_eq!(prompt.binding().root(), populated.root() + 1);
+    same_committed(&serial, &prompt);
+
+    let expected = serial.step(8, true, &cancel, read).unwrap();
+    let actual = prompt.step(8, true, &cancel, read).unwrap();
+    same(&expected, &actual);
+    same_committed(&serial, &prompt);
+    drop((serial, prompt, source));
+    assert_eq!(reserved(&host), 0);
 }
 
 #[test]

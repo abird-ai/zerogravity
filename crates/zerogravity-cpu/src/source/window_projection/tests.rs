@@ -222,6 +222,22 @@ fn row_partitions_match_complete_kernel_and_retain_full_unrounded_identity() {
     )
     .unwrap();
     assert_eq!(bits(&batch), bits(&expected));
+    // Four 130-byte rows exceed the 32-chunk reader limit at 16 bytes.
+    // A full-matrix ceiling must still yield legal transport windows.
+    {
+        let small = fixture.open_with_chunk(&host, 16);
+        let matrix = small.matrix(NAME, MatrixAxes::OutputInput).unwrap();
+        let tiled = project_output_first(
+            &small,
+            &matrix,
+            &inputs,
+            ProjectionContract::TorchCpuBf16Avx2,
+            matrix.rows(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(bits(&tiled), bits(&expected));
+    }
     // Row1 is exactly1+2^-10. The wrapper must not round this to BF16.
     assert_eq!(assembled[1].to_bits(), 0x3f80_2000);
     drop((matrix, source));

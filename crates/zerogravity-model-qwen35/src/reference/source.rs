@@ -121,13 +121,12 @@ impl<'a> CpuSource<'a> {
         let Some((source, matrix)) = self.bound.window_matrix(name)? else {
             return Ok(None);
         };
-        let tile = matrix.tile_rows(8 << 20, matrix.rows());
         zerogravity_cpu::source::window_projection::project_output_first(
             source,
             matrix,
             input,
             zerogravity_core::numerics::ProjectionContract::TorchCpuBf16Avx2,
-            tile,
+            matrix.rows(),
             cancelled,
         )
         .map(Some)

@@ -571,6 +571,11 @@ impl MathematicalBackend for HostMath<'_, '_, '_> {
         ActivationPrecision::Bf16WidenedF32.validate_values(input.as_slice()?)?;
         #[cfg(all(feature = "source-binding", target_os = "linux"))]
         if let HostSource::Windows(source) = &self.source {
+            if input.elements != tensor.columns {
+                return Err(Error::Malformed(
+                    "window projection original full input width".into(),
+                ));
+            }
             source.validate_projection_matrix(&tensor)?;
         }
         #[cfg(all(feature = "source-binding", target_os = "linux"))]

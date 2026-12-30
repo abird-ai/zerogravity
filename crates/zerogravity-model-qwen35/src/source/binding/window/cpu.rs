@@ -172,6 +172,8 @@ impl OriginalWindowOperators {
 }
 
 impl WindowCpuSession {
+    pub const PROMPT_ROWS: usize = 8;
+
     pub fn binding(&self) -> RootBinding {
         self.authority.binding()
     }
@@ -206,17 +208,34 @@ impl WindowCpuSession {
         cancel: &AtomicBool,
         consume: impl FnOnce(Option<&[f32]>) -> Result<T>,
     ) -> Result<T> {
-        self.advance(token, Some(cancel), true, |session, proposed| {
+        self.prompt(&[token], readout, cancel, consume)
+    }
+
+    /// One root transaction for consecutive prompt positions. The source
+    /// matrices are shared; recurrence and attention evolve in token order.
+    pub fn prompt<T>(
+        &mut self,
+        tokens: &[u32],
+        readout: bool,
+        cancel: &AtomicBool,
+        consume: impl FnOnce(Option<&[f32]>) -> Result<T>,
+    ) -> Result<T> {
+        self.advance(tokens, Some(cancel), true, |session, proposed| {
             let source = &session.source;
             let mut math = HostMath::for_window_operator_slice(source, Some(cancel), None);
-            let output = crate::forward::window_source_token(
-                source,
-                &mut math,
-                proposed,
-                token as usize,
-                session.source_step(source.geometry().layers.len(), readout),
-                (),
-            )?;
+            let step = session.source_step(source.geometry().layers.len(), readout);
+            let output = if let [token] = tokens {
+                crate::forward::window_source_token(
+                    source,
+                    &mut math,
+                    proposed,
+                    *token as usize,
+                    step,
+                    (),
+                )?
+            } else {
+                crate::forward::window_source_prompt(source, &mut math, proposed, tokens, step)?
+            };
             consume(if readout {
                 Some(output.as_slice()?)
             } else {
@@ -227,18 +246,21 @@ impl WindowCpuSession {
 
     pub(super) fn advance<T>(
         &mut self,
-        token: u32,
+        tokens: &[u32],
         cancel: Option<&AtomicBool>,
         publish: bool,
         evaluate: impl FnOnce(&Self, &mut [CpuLayerState]) -> Result<T>,
     ) -> Result<T> {
         check_cancel(cancel)?;
-        if u64::from(token) >= self.source.geometry().vocab_size
-            || self.binding().frontier() >= self.capacity as u64
+        if !(1..=Self::PROMPT_ROWS).contains(&tokens.len())
+            || tokens
+                .iter()
+                .any(|&id| u64::from(id) >= self.source.geometry().vocab_size)
+            || self.binding().frontier() + tokens.len() as u64 > self.capacity as u64
         {
             return Err(Error::Limit("source-window token/capacity".into()));
         }
-        let attempt = self.authority.begin_advance(1)?;
+        let attempt = self.authority.begin_advance(tokens.len() as u64)?;
         // Clone only the handles. Producers replace immutable, charged buffers.
         let mut proposed = self.layers.clone();
         let result = evaluate(self, &mut proposed)?;
