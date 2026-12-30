@@ -50,7 +50,7 @@ fn hip_packed_input_rows() -> Result<()> {
                 6 << 30,
             )?;
             let key = service.physical_key();
-            for inputs in [16, 1] {
+            for inputs in [16, 2, 1] {
                 compare(&service, StoredTensorEncoding::Quantized(scheme), inputs).await?;
             }
             assert_eq!(service.resident_bytes()?, 0);

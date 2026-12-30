@@ -2544,10 +2544,6 @@ impl ForwardCandidateState {
     }
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(feature = "cuda-cublas", all(feature = "hip-source", feature = "hip"))
-))]
 fn dedupe_resident_accesses(
     mut accesses: Vec<(ResidentLease, DeviceAccess)>,
 ) -> Result<Vec<(ResidentLease, DeviceAccess)>> {

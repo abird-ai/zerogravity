@@ -114,9 +114,15 @@ impl PackedRows {
         };
         let parameters = prefix(parameters, extent(blocks, PARAMETER_WORDS)?)?;
         let codes = prefix(codes, extent(inputs, layout.columns)?)?;
-        // Four prompt columns share each decoded weight fragment. Decode
-        // and uneven batches keep one independent vector per workgroup.
-        let columns = if inputs.is_multiple_of(4) { 4 } else { 1 };
+        // Share each decoded fragment across four columns, or a pair
+        // when only two independent rows fit. Never pad the input.
+        let columns = if inputs.is_multiple_of(4) {
+            4
+        } else if inputs.is_multiple_of(2) {
+            2
+        } else {
+            1
+        };
         let grid = [layout.rows.div_ceil(THREADS as usize / 8), inputs / columns];
         let buffers = [
             (packed, extent(layout.weight_count, dot.stride())?, 2),

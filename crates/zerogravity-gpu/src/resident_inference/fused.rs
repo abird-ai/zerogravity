@@ -1,6 +1,26 @@
 //! Native multi-row lowering, with original per-session logical/physical owners.
 use super::*;
 
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+mod packed;
+
+// Both lowerings retain the same physical flight and all-row publisher.
+enum CohortProgram<'a> {
+    Batch(&'a mut BatchProgram, Vec<Vec<StateBinding>>),
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    Packed(&'a mut ResidentProgram, &'a packed::Rows),
+}
+
+impl CohortProgram<'_> {
+    fn sampler(&self) -> Result<&[Handle; 3]> {
+        match self {
+            Self::Batch(program, _) => Ok(program.greedy_workspace()),
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            Self::Packed(_, rows) => rows.sampler(),
+        }
+    }
+}
+
 pub(super) enum FusedExecution {
     Native,
     #[cfg(all(
@@ -69,8 +89,21 @@ fn graph_readout(
 }
 
 impl ResidentModel {
-    /// Diagnostic native CUDA batch. Every original ForwardPlan node executes
-    /// over all rows; only the existing cohort commit may publish their roots.
+    /// Only an admitted HIP tile can lower independent packed rows. The
+    /// CUDA word tile uses different projections and state transports.
+    pub fn supports_packed_cohort(&self) -> bool {
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        {
+            !self.native_batch
+                && self.prompt.is_some_and(|widths| widths.maximum >= 8)
+                && crate::backend::is_gfx1151(self.service.client())
+        }
+        #[cfg(not(all(feature = "hip-source", target_os = "linux")))]
+        false
+    }
+
+    /// Full-vocabulary control on CUDA or packed HIP. Only the existing
+    /// cohort commit may publish the independent roots.
     pub async fn prepare_logits_fused_cohort(
         self: &Arc<Self>,
         rows: &[(&ResidentSession, u32)],
@@ -377,9 +410,15 @@ impl ResidentModel {
         } else {
             ResidentOutput::Logits
         };
-        if !self.native_batch {
+        let packed_decode = self.supports_packed_cohort()
+            && matches!(execution, FusedExecution::Native)
+            && output == ResidentOutput::Logits
+            && prior.is_none()
+            && position_offset == 0
+            && advance_count == 1;
+        if !self.native_batch && !packed_decode {
             return Err(Error::Unsupported(
-                "native resident batch requires CUDA".into(),
+                "resident cohort needs CUDA or a packed HIP single-step readout".into(),
             ));
         }
         let bases = rows.iter().map(|(s, _)| s.binding()).collect::<Vec<_>>();
@@ -469,6 +508,10 @@ impl ResidentModel {
         } else {
             0
         };
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        let packed = packed_decode
+            .then(|| packed::Layout::new(self.vocab as usize, rows.len(), readout))
+            .transpose()?;
         let allocation = self.allocation.lock().await;
         // This lock follows any prior actual terminal completion. Account the
         // complete candidate/packet/workspace footprint before retiring an idle
@@ -614,7 +657,14 @@ impl ResidentModel {
                     )
                     .ok_or_else(|| Error::Limit("native graph reclaimable bytes overflow".into()))?
             };
-            let workspace_bytes = if same_band {
+            let workspace_bytes = if !self.native_batch {
+                #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                {
+                    packed.as_ref().expect("packed plan").bytes()?
+                }
+                #[cfg(not(all(feature = "hip-source", target_os = "linux")))]
+                unreachable!("packed admission checked above")
+            } else if same_band {
                 0
             } else {
                 BatchProgram::preflight(&workspace.program, rows.len())?.owned_bytes()?
@@ -734,8 +784,8 @@ impl ResidentModel {
             // A different row band may retire the previous idle workspace.
             workspace.batch = None;
         }
-        let batch_budget = BatchProgram::preflight(&workspace.program, rows.len())?;
-        if workspace.batch.is_none() {
+        if self.native_batch && workspace.batch.is_none() {
+            let batch_budget = BatchProgram::preflight(&workspace.program, rows.len())?;
             let required = batch_budget.owned_bytes()?;
             let available = self.service.remaining_capacity()?;
             if required > available {
@@ -746,8 +796,6 @@ impl ResidentModel {
                     available as u64,
                 ));
             }
-        }
-        if workspace.batch.is_none() {
             slot.begin_submission()?;
             let mut initialization = self.service.begin_initialization(bases[0].root())?;
             let mut leases = Vec::new();
@@ -825,54 +873,80 @@ impl ResidentModel {
             slot = ticket.wait().await?;
             workspace = self.workspace.lock().await;
         }
-        let batch = workspace.batch.as_ref().unwrap();
-        batch
-            .program
-            .validate_runtime(self.service.client(), &parameters, &bindings)?;
         let device_buffers = device_tokens.map(|tokens| {
             tokens
                 .iter()
                 .map(|token| DeviceBuffer::new(token.lease.handle(), 3))
                 .collect::<Vec<_>>()
         });
-        if let Some(tokens) = &device_buffers {
-            batch.program.validate_device_tokens(
-                self.service.client(),
-                &parameters,
-                &bindings,
-                tokens,
-            )?;
-        }
         let packet_handles = packets
             .iter()
             .map(ResidentLease::handle)
             .collect::<Vec<_>>();
-        if matches!(readout, Readout::Greedy) {
-            let logits = batch
+        let workspace = &mut *workspace;
+        let expected_count = workspace.program.plan().proposed_domains().len();
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        let packed_rows;
+        let (mut program, mut accesses) = if let Some(batch) = workspace.batch.as_mut() {
+            batch
                 .program
-                .logits()
-                .ok_or_else(|| Error::State("native batch missing logit geometry".into()))?;
-            crate::resident_batch_greedy::validate(
-                self.service.client(),
-                &logits.handle,
-                self.vocab as usize,
-                rows.len(),
-                batch.program.greedy_workspace(),
-                &packet_handles,
-                &batch.program.status(),
-            )?;
-        }
-        let handles = batch.program.execution_handles(output);
-        let mut accesses = workspace
-            .leases
-            .iter()
-            .chain(&batch.leases)
-            .filter(|(l, _)| handles.iter().any(|h| same_handle(h, &l.handle())))
-            .cloned()
-            .collect::<Vec<_>>();
-        for handle in handles {
-            lease_for(&accesses, &handle)?;
-        }
+                .validate_runtime(self.service.client(), &parameters, &bindings)?;
+            if let Some(tokens) = &device_buffers {
+                batch.program.validate_device_tokens(
+                    self.service.client(),
+                    &parameters,
+                    &bindings,
+                    tokens,
+                )?;
+            }
+            if matches!(readout, Readout::Greedy) {
+                let logits = batch
+                    .program
+                    .logits()
+                    .ok_or_else(|| Error::State("native batch missing logit geometry".into()))?;
+                crate::resident_batch_greedy::validate(
+                    self.service.client(),
+                    &logits.handle,
+                    self.vocab as usize,
+                    rows.len(),
+                    batch.program.greedy_workspace(),
+                    &packet_handles,
+                    &batch.program.status(),
+                )?;
+            }
+            let handles = batch.program.execution_handles(output);
+            let accesses = workspace
+                .leases
+                .iter()
+                .chain(&batch.leases)
+                .filter(|(l, _)| handles.iter().any(|h| same_handle(h, &l.handle())))
+                .cloned()
+                .collect::<Vec<_>>();
+            for handle in handles {
+                lease_for(&accesses, &handle)?;
+            }
+            (CohortProgram::Batch(&mut batch.program, bindings), accesses)
+        } else {
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            {
+                let mut accesses = workspace.logit_accesses.clone();
+                packed_rows = packed.expect("packed plan").bind(
+                    &self.service,
+                    &workspace.program,
+                    &parameters,
+                    bindings,
+                    device_buffers.as_deref(),
+                    &packet_handles,
+                    &mut accesses,
+                )?;
+                (
+                    CohortProgram::Packed(&mut workspace.program, &packed_rows),
+                    accesses,
+                )
+            }
+            #[cfg(not(all(feature = "hip-source", target_os = "linux")))]
+            unreachable!("batch workspace prepared above")
+        };
         if let Some(tokens) = device_tokens {
             accesses.extend(
                 tokens
@@ -886,15 +960,18 @@ impl ResidentModel {
                 .cloned()
                 .map(|lease| (lease, DeviceAccess::Write)),
         );
-        for (prior, candidate) in priors.iter().zip(&candidates) {
+        // Forked sessions can retain the same complete, immutable prefix.
+        // Pin each validated prior once; never merge private writes.
+        let reads = priors
+            .iter()
+            .flat_map(|domains| domains.iter())
+            .flat_map(|domain| &domain.leases)
+            .cloned()
+            .map(|lease| (lease, DeviceAccess::Read))
+            .collect();
+        accesses.extend(dedupe_resident_accesses(reads)?);
+        for candidate in &candidates {
             self.validate_domains(candidate, false)?;
-            accesses.extend(
-                prior
-                    .iter()
-                    .flat_map(|d| d.leases.iter())
-                    .cloned()
-                    .map(|l| (l, DeviceAccess::Read)),
-            );
             accesses.extend(
                 candidate
                     .iter()
@@ -911,28 +988,39 @@ impl ResidentModel {
             any(feature = "qualification", feature = "cuda-native")
         ))]
         let mut flight = flight;
-        let program = &mut workspace.batch.as_mut().unwrap().program;
-        let launch_native = |program: &mut BatchProgram| {
+        let launch_native = |program: &mut BatchProgram, bindings: &[Vec<StateBinding>]| {
             if let Some(tokens) = &device_buffers {
                 program.launch_device_tokens(
                     self.service.client(),
                     &parameters,
-                    &bindings,
+                    bindings,
                     tokens,
                     output,
                 )
             } else {
-                program.launch(self.service.client(), &parameters, &bindings, output)
+                program.launch(self.service.client(), &parameters, bindings, output)
             }
         };
         use zerogravity_core::provider::ExecutionMode;
-        let (mut submitted, execution_mode) = match &execution {
-            FusedExecution::Native => (launch_native(program)?, ExecutionMode::Native),
+        let (mut submitted, execution_mode) = match (&mut program, &execution) {
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            (CohortProgram::Packed(program, packed), _) => (
+                program.launch_packed_cohort(
+                    self.service.client(),
+                    &packed.positions,
+                    device_buffers.as_deref(),
+                    &packed.logits,
+                )?,
+                ExecutionMode::Native,
+            ),
+            (CohortProgram::Batch(program, bindings), FusedExecution::Native) => {
+                (launch_native(program, bindings)?, ExecutionMode::Native)
+            }
             #[cfg(all(
                 feature = "cuda",
                 any(feature = "qualification", feature = "cuda-native")
             ))]
-            FusedExecution::Production => {
+            (CohortProgram::Batch(..), FusedExecution::Production) => {
                 return Err(Error::State(
                     "production graph selector remained unresolved before submission".into(),
                 ));
@@ -941,18 +1029,19 @@ impl ResidentModel {
                 feature = "cuda",
                 any(feature = "qualification", feature = "cuda-native")
             ))]
-            FusedExecution::CaptureWarm => (launch_native(program)?, ExecutionMode::Native),
+            (CohortProgram::Batch(program, bindings), FusedExecution::CaptureWarm) => {
+                (launch_native(program, bindings)?, ExecutionMode::Native)
+            }
             #[cfg(all(
                 feature = "cuda",
                 any(feature = "qualification", feature = "cuda-native")
             ))]
-            FusedExecution::Graph(graph) => (
-                graph.launch(&mut flight, program, &parameters, &bindings)?,
+            (CohortProgram::Batch(program, bindings), FusedExecution::Graph(graph)) => (
+                graph.launch(&mut flight, program, &parameters, bindings)?,
                 ExecutionMode::Graph,
             ),
         };
-        let expected = workspace.program.plan().proposed_domains();
-        if submitted.proposals.len() != expected.len() * rows.len()
+        if submitted.proposals.len() != expected_count * rows.len()
             || submitted.fused_dispatches == 0
         {
             return Err(Error::State(
@@ -970,7 +1059,7 @@ impl ResidentModel {
                 &logits.handle,
                 self.vocab as usize,
                 rows.len(),
-                workspace.batch.as_ref().unwrap().program.greedy_workspace(),
+                program.sampler()?,
                 &packet_handles,
                 &submitted.status,
             )?;
@@ -991,6 +1080,7 @@ impl ResidentModel {
                 .store(flight.handles().len(), std::sync::atomic::Ordering::Release);
             std::future::pending::<()>().await;
         }
+        let expected = workspace.program.plan().proposed_domains();
         for ((actual, wanted), domains) in submitted
             .proposals
             .chunks_exact(expected.len())

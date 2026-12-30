@@ -1,6 +1,9 @@
 //! Opt-in physical completion probes. Learned GGUF input only in its explicit test.
 #![allow(dead_code)]
 use super::*;
+#[cfg(all(test, feature = "hip-source", target_os = "linux"))]
+#[path = "portable_qualification/gguf_cohort.rs"]
+mod gguf_cohort;
 #[cfg(all(feature = "hip", feature = "hardware-abort-probe"))]
 #[path = "portable_qualification/shared_physical.rs"]
 mod shared_physical;
@@ -539,8 +542,13 @@ async fn drop_after_cached_launch(
     model: &ResidentModel,
     session: &ResidentSession,
 ) -> Result<usize> {
+    drop_after_launch(model, session.prepare(&[11], true)).await
+}
+
+#[cfg(feature = "hardware-abort-probe")]
+async fn drop_after_launch(model: &ResidentModel, work: impl Future) -> Result<usize> {
     model.abort_after_launch.store(1, Ordering::Release);
-    let mut future = Box::pin(session.prepare(&[11], true));
+    let mut future = Box::pin(work);
     // Drive the SAME original future through asynchronous initialization/queue
     // waits; a first Pending alone proves no launch. The owned supervisor is
     // the hard deadline; no busy loop or timeout-based resource release.
@@ -937,6 +945,7 @@ fn physical_hip_gguf_wide_state() -> Result<()> {
 #[test]
 #[ignore = "release X2 gfx1151; ZEROGRAVITY_TEST_GGUF or ZG_GGUF_CACHE + ZG_GGUF_SNAPSHOT"]
 fn physical_hip_gguf_packed_prompt() -> Result<()> {
+    // ZEROGRAVITY_TEST_GGUF_COHORT=2/4/8 or abort: independent decode only.
     hip_gguf_state(512, gguf_cache()?)
 }
 
@@ -1116,6 +1125,12 @@ fn hip_gguf_state(capacity: usize, cache: Option<(std::path::PathBuf, String)>) 
             "release-only physical comparison".into(),
         ));
     }
+    #[cfg(feature = "hip-source")]
+    let cohort = if capacity == 512 {
+        gguf_cohort::probe()?
+    } else {
+        None
+    };
     let admission = TransferAdmission {
         arbiter: ResourceArbiter::process_shared(),
         resource: PhysicalDeviceKey::new("host", "system-ram")?,
@@ -1210,6 +1225,14 @@ fn hip_gguf_state(capacity: usize, cache: Option<(std::path::PathBuf, String)>) 
             #[cfg(not(feature = "hip-source"))]
             Some(_) => return Err(Error::Unsupported("GGUF windows require hip-source".into())),
         };
+        #[cfg(feature = "hip-source")]
+        if let Some(probe) = cohort {
+            return match probe {
+                gguf_cohort::Probe::Decode(width) => gguf_cohort::check(model, width).await,
+                #[cfg(feature = "hardware-abort-probe")]
+                gguf_cohort::Probe::Abort => gguf_cohort::abort(model).await,
+            };
+        }
         let key = model.service.physical_key();
         model
             .workspace
@@ -1421,7 +1444,19 @@ fn hip_gguf_state(capacity: usize, cache: Option<(std::path::PathBuf, String)>) 
     drop((cpu, scratch));
     #[cfg(feature = "hip-source")]
     drop(wide);
-    assert_eq!(host.snapshot(key)?.reserved, baseline);
+    #[cfg(all(feature = "hip-source", feature = "hardware-abort-probe"))]
+    if matches!(cohort, Some(gguf_cohort::Probe::Abort)) {
+        return Ok(()); // Unknown completion retains the source until process retirement.
+    }
+    let released = host.snapshot(key)?;
+    assert_eq!(released.reserved, baseline);
+    #[cfg(feature = "hip-source")]
+    if let Some(gguf_cohort::Probe::Decode(width)) = cohort {
+        assert!(!released.fenced);
+        eprintln!(
+            "HIP_GGUF_COHORT_PASS width={width} host_reserved={baseline} physical_reserved=0"
+        );
+    }
     Ok(())
 }
 

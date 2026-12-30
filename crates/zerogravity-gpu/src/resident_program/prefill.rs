@@ -1,6 +1,6 @@
-//! Transpose a sealed GGUF step over consecutive positions. Only row-independent
-//! operations widen. Between them, run each position through the entire span
-//! before reusing either private state bank (in particular, append through AV).
+//! Transpose a sealed GGUF step over prompt positions or independent requests.
+//! Only row-independent operations widen. Run each ordered span (in particular,
+//! append through AV) with one position's private state before moving on.
 use super::row_schedule::{RowSchedule, Span, chunks};
 use super::*;
 
@@ -16,6 +16,17 @@ pub(crate) struct Position {
     pub parameters: RuntimeParameters,
     pub states: Vec<StateBinding>,
     pub reuse_kv: bool,
+}
+
+impl Position {
+    fn candidate(&self, slot: StateSlot) -> &StateBuffers {
+        &self
+            .states
+            .iter()
+            .find(|b| b.slot == slot)
+            .expect("validated state")
+            .candidate
+    }
 }
 
 pub(super) struct Frame<'a> {
@@ -319,112 +330,311 @@ impl ResidentProgram {
         positions: &[Position],
         output: ResidentOutput,
     ) -> Result<usize> {
-        let legacy = self.legacy()?;
-        let tile = legacy.prefill.as_ref().expect("prepared prompt");
+        let tile = self.legacy()?.prefill.as_ref().expect("prepared prompt");
         let mut count = 0;
         for (range, readout) in chunks(positions.len(), tile.widths.maximum, output) {
-            let chunk = &positions[range];
-            let group = tile.group(chunk.len());
-            for span in &tile.spans {
-                for call in span.calls(chunk.len()) {
-                    let row = call.start;
-                    let position = &chunk[row];
-                    let values = if span.wide {
-                        &group.wide
-                    } else {
-                        &tile.rows[row]
-                    };
-                    let mut execution = NativeExecution::new(None);
-                    execution.tile = Some(Frame {
-                        values,
-                        projections: if span.wide {
-                            &group.projections
-                        } else {
-                            &legacy.projections
-                        },
-                        rows: call.len(),
-                        reuse_kv: position.reuse_kv,
-                    });
-                    for i in span.nodes.clone() {
-                        let node = &self.plan.state_nodes()[i];
-                        if matches!(node.operation, PlanOperation::Embed { .. }) {
-                            // SAFETY: original token slot; vocabulary checked before submission.
-                            unsafe {
-                                crate::resident_bindings::write_token::launch_unchecked(
-                                    client,
-                                    grid(1),
-                                    threads(),
-                                    arg(&legacy.token, 1),
-                                    position.parameters.token,
-                                );
-                            }
-                            count += 1;
-                        }
-                        count += self.launch_node(
-                            client,
-                            i,
-                            node,
-                            position.parameters,
-                            &position.states,
-                            &execution,
-                        )?;
-                        // The fused producer checked every output and proposal word
-                        // before bank reuse. Terminal proposal checks still apply.
-                        #[cfg(all(feature = "hip-source", target_os = "linux"))]
-                        if legacy.certifies_output(i, &node.operation) {
-                            continue;
-                        }
-                        if matches!(node.operation, PlanOperation::AppendKv) {
-                            continue;
-                        }
-                        if !matches!(node.operation, PlanOperation::View(_)) {
-                            for (out, id) in node.outputs.iter().enumerate() {
-                                let v = &values[id.0 as usize];
-                                if let PlanOperation::AttentionQk { geometry, .. } = &node.operation
-                                    && out == 1
-                                {
-                                    self.certify_causal(
-                                        client,
-                                        v,
-                                        position.parameters.valid_tokens,
-                                        geometry.query_heads,
-                                    );
-                                    count += 1;
-                                } else {
-                                    count += self.certify(client, &v.handle, v.elements);
-                                }
-                            }
-                        }
-                        // Certify before the next position can overwrite this bank.
-                        if let Some(effect) = node.state {
-                            let state = position
-                                .states
-                                .iter()
-                                .find(|b| b.slot == effect.write.slot)
-                                .expect("validated state");
-                            for v in state.candidate.buffers() {
-                                count += self.certify(client, &v.handle, v.elements);
-                            }
-                        }
-                    }
-                }
-            }
+            count += self.enqueue_tile(client, tile, &positions[range], None)?.0;
             if let Some(row) = readout {
-                for &id in &tile.readout {
-                    let source = &tile.rows[row][id];
-                    count += self.copy_dense(
-                        client,
-                        &source.handle,
-                        source.elements,
-                        0,
-                        &self.values[id].handle,
-                        source.elements,
-                        0,
-                        source.elements,
-                    );
-                }
+                count += self.copy_readout(client, tile, row);
             }
         }
         Ok(count)
+    }
+
+    /// One prepared width. Count wide dots separately from packs, merges and checks.
+    fn enqueue_tile(
+        &self,
+        client: &Client,
+        tile: &Tile,
+        positions: &[Position],
+        feedback: Option<&[DeviceBuffer]>,
+    ) -> Result<(usize, usize)> {
+        let legacy = self.legacy()?;
+        let group = tile.group(positions.len());
+        let mut count = 0;
+        let mut fused = 0;
+        for span in &tile.spans {
+            for call in span.calls(positions.len()) {
+                let row = call.start;
+                let position = &positions[row];
+                let packet = feedback.map(|tokens| &tokens[row]);
+                let (values, projections) = if span.wide {
+                    (&group.wide, &group.projections)
+                } else {
+                    (&tile.rows[row], &legacy.projections)
+                };
+                let mut execution = NativeExecution::new(None);
+                execution.tile = Some(Frame {
+                    values,
+                    projections,
+                    rows: call.len(),
+                    reuse_kv: position.reuse_kv,
+                });
+                for i in span.nodes.clone() {
+                    count += self.enqueue_row_node(client, i, position, packet, &execution)?;
+                    if span.wide && group.projections[i].is_some() {
+                        fused += 1;
+                    }
+                }
+            }
+        }
+        Ok((count, fused))
+    }
+
+    fn enqueue_row_node(
+        &self,
+        client: &Client,
+        i: usize,
+        position: &Position,
+        feedback: Option<&DeviceBuffer>,
+        execution: &NativeExecution<'_>,
+    ) -> Result<usize> {
+        let legacy = self.legacy()?;
+        let node = &self.plan.nodes()[i];
+        let mut count = 0;
+        if matches!(node.operation, PlanOperation::Embed { .. }) {
+            if let Some(packet) = feedback {
+                self.copy::<false>(
+                    client,
+                    &packet.handle,
+                    packet.elements,
+                    &legacy.token,
+                    1,
+                    TensorView::vector(0, 1),
+                    0,
+                );
+            } else {
+                // SAFETY: original token slot; vocabulary checked before submission.
+                unsafe {
+                    crate::resident_bindings::write_token::launch_unchecked(
+                        client,
+                        grid(1),
+                        threads(),
+                        arg(&legacy.token, 1),
+                        position.parameters.token,
+                    );
+                }
+            }
+            count += 1;
+        }
+        count += self.launch_node(
+            client,
+            i,
+            node,
+            position.parameters,
+            &position.states,
+            execution,
+        )?;
+        // Fused producers and the tile append check all written words.
+        // Terminal proposal checks still apply.
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        if legacy.certifies_output(i, &node.operation) {
+            return Ok(count);
+        }
+        if matches!(node.operation, PlanOperation::AppendKv) {
+            return Ok(count);
+        }
+        if !matches!(node.operation, PlanOperation::View(_)) {
+            let values = execution
+                .tile
+                .as_ref()
+                .map_or(self.values.as_slice(), |frame| frame.values);
+            for (out, id) in node.outputs.iter().enumerate() {
+                let v = &values[id.0 as usize];
+                if let PlanOperation::AttentionQk { geometry, .. } = &node.operation
+                    && out == 1
+                {
+                    self.certify_causal(
+                        client,
+                        v,
+                        position.parameters.valid_tokens,
+                        geometry.query_heads,
+                    );
+                    count += 1;
+                } else {
+                    count += self.certify(client, &v.handle, v.elements);
+                }
+            }
+        }
+        // Certify before the next prompt position can overwrite this bank.
+        if let Some(effect) = node.state {
+            for v in position.candidate(effect.write.slot).buffers() {
+                count += self.certify(client, &v.handle, v.elements);
+            }
+        }
+        Ok(count)
+    }
+
+    fn copy_readout(&self, client: &Client, tile: &Tile, row: usize) -> usize {
+        let mut count = 0;
+        for &id in &tile.readout {
+            let source = &tile.rows[row][id];
+            count += self.copy_dense(
+                client,
+                &source.handle,
+                source.elements,
+                0,
+                &self.values[id].handle,
+                source.elements,
+                0,
+                source.elements,
+            );
+        }
+        count
+    }
+}
+
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+impl ResidentProgram {
+    pub(crate) fn packed_status(&self) -> Handle {
+        self.status.clone()
+    }
+
+    pub(crate) fn validate_packed_cohort(
+        &self,
+        client: &Client,
+        positions: &[Position],
+        feedback: Option<&[DeviceBuffer]>,
+        logits: &DeviceBuffer,
+    ) -> Result<()> {
+        use zerogravity_core::accelerator::program::ValueShape;
+
+        let legacy = self.legacy()?;
+        let rows = positions.len();
+        if !legacy.gfx1151_wave32
+            || !matches!(rows, 2 | 4 | 8)
+            || legacy
+                .prefill
+                .as_ref()
+                .is_none_or(|tile| tile.flags.is_some() || rows > tile.widths.maximum)
+        {
+            return Err(Error::Unsupported(
+                "packed cohort requires one prepared gfx1151 tile of 2/4/8 rows".into(),
+            ));
+        }
+        if feedback.is_some_and(|tokens| tokens.len() != rows) {
+            return Err(Error::Malformed("packed cohort packet count".into()));
+        }
+        // The loaded token profile binds the embedding and logits to one vocabulary.
+        let shape = self
+            .plan
+            .logits()
+            .map(|id| self.plan.values()[id.0 as usize]);
+        let Some(ValueShape::Vector(vocab)) = shape else {
+            return Err(Error::Unsupported(
+                "packed cohort requires vector logits".into(),
+            ));
+        };
+        let elements = vocab
+            .checked_mul(rows)
+            .ok_or_else(|| Error::Limit("packed cohort logits extent".into()))?;
+        self.validate_prompt(client, positions)?;
+
+        // Immutable priors may be shared. No packet, output or private write
+        // may alias another row, a committed input or the prepared program.
+        let mut bound = OwnedRanges::new(client.service_id());
+        for position in positions {
+            if position.reuse_kv {
+                return Err(Error::State("packed cohort cannot reuse prompt KV".into()));
+            }
+            if feedback.is_none() && position.parameters.token as usize >= vocab {
+                return Err(Error::Malformed("packed cohort token out of range".into()));
+            }
+            for state in &position.states {
+                if state.mode != StateBindingMode::Distinct {
+                    return Err(Error::State("packed cohort requires private state".into()));
+                }
+                for prior in state.prior.buffers() {
+                    let range = BufferRange::new(&prior.handle)?;
+                    if self.owned_ranges.overlaps(&range) {
+                        return Err(Error::State("packed cohort prior aliases program".into()));
+                    }
+                    bound.insert(range)?;
+                }
+            }
+        }
+        let mut reserve = |range: BufferRange| {
+            if self.owned_ranges.overlaps(&range) || bound.overlaps(&range) {
+                return Err(Error::State("packed cohort binding overlap".into()));
+            }
+            bound.insert(range)
+        };
+        reserve(logits.check(client, elements)?)?;
+        for token in feedback.unwrap_or_default() {
+            reserve(token.check(client, crate::program_kernels::ARGMAX_RECORD_WORDS)?)?;
+        }
+        for position in positions {
+            for state in &position.states {
+                for candidate in state.candidate.buffers() {
+                    reserve(BufferRange::new(&candidate.handle)?)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn launch_packed_cohort(
+        &mut self,
+        client: &Client,
+        positions: &[Position],
+        feedback: Option<&[DeviceBuffer]>,
+        logits: &DeviceBuffer,
+    ) -> Result<ResidentSubmission> {
+        self.validate_packed_cohort(client, positions, feedback, logits)?;
+        let tile = self
+            .legacy()?
+            .prefill
+            .as_ref()
+            .expect("validated packed tile");
+        let output = &self.values[self.plan.logits().expect("validated logits").0 as usize];
+        // SAFETY: one original status word for the entire flight, including all heads.
+        unsafe {
+            crate::program_kernels::clear_step_status::launch_unchecked(
+                client,
+                grid(1),
+                threads(),
+                arg(&self.status, 1),
+            );
+        }
+        let (body, fused_dispatches) = self.enqueue_tile(client, tile, positions, feedback)?;
+        let mut dispatches = 1 + body;
+        let mut proposals =
+            Vec::with_capacity(positions.len() * self.plan.proposed_domains().len());
+        let execution = NativeExecution::new(None);
+        for (row, position) in positions.iter().enumerate() {
+            // Restore the serial inputs and run the original suffix with its own pack.
+            dispatches += self.copy_readout(client, tile, row);
+            let packet = feedback.map(|tokens| &tokens[row]);
+            for i in self.plan.state_nodes().len()..self.plan.nodes().len() {
+                dispatches += self.enqueue_row_node(client, i, position, packet, &execution)?;
+            }
+            // The sealed vector fits one word dispatch. Certify as we export it.
+            self.copy::<true>(
+                client,
+                &output.handle,
+                output.elements,
+                &logits.handle,
+                logits.elements,
+                TensorView::vector(0, output.elements),
+                row * output.elements,
+            );
+            dispatches += 1;
+            for version in self.plan.proposed_domains() {
+                let candidate = position.candidate(version.slot);
+                for v in candidate.buffers() {
+                    dispatches += self.certify(client, &v.handle, v.elements);
+                }
+                proposals.push((*version, candidate.clone()));
+            }
+        }
+        Ok(ResidentSubmission {
+            logits: Some(logits.clone()),
+            proposals,
+            #[cfg(all(feature = "cuda-native-qualification", target_os = "linux"))]
+            cohort_proposals: None,
+            status: self.packed_status(),
+            dispatches,
+            fused_dispatches,
+        })
     }
 }
