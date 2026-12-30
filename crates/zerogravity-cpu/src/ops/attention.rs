@@ -254,6 +254,7 @@ fn qk_avx2(
     // Amortize the gather over at least eight pairs. Reuse one 16 KiB
     // block per worker stripe, copying cache lines rather than calling
     // memcpy for each head. No change to the retained KV layout.
+    let wide = group.is_multiple_of(4) && is_x86_feature_detected!("avx512f");
     let mut panel = Aligned([[0.; 256]; QK_BLOCK]);
     for (block, keys) in keys.chunks(QK_BLOCK).enumerate() {
         for (x, k) in panel.0.iter_mut().zip(keys) {
@@ -267,13 +268,36 @@ fn qk_avx2(
                 *dst = *src;
             }
         }
-        qk_block(
-            &panel.0[..keys.len()],
-            0,
-            block * QK_BLOCK,
-            columns,
-            &paired,
-        );
+        let staged = &panel.0[..keys.len()];
+        let first = block * QK_BLOCK;
+        if wide {
+            // SAFETY: AVX-512F checked above; groups of four share a causal extent.
+            unsafe { qk_panel(staged, first, columns) };
+        } else {
+            qk_block(staged, 0, first, columns, &paired);
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma,avx512f")]
+fn qk_panel(keys: &[[f32; 256]], first: usize, columns: &mut [Column<'_>]) {
+    for cols in columns.as_chunks_mut::<4>().0 {
+        let queries = cols.each_ref().map(|c| c.query.first_chunk().unwrap());
+        let n = cols[0].dots.len().saturating_sub(first).min(keys.len());
+        let (pairs, tail) = keys[..n].as_chunks::<2>();
+        for (j, pair) in pairs.iter().enumerate() {
+            let dots = source_f32::wide::dots(queries, pair);
+            for (c, dot) in cols.iter_mut().zip(dots) {
+                c.dots[first + 2 * j..][..2].copy_from_slice(&dot);
+            }
+        }
+        if let Some(last) = tail.first() {
+            let dots = source_f32::wide::dots(queries, std::array::from_ref(last));
+            for (c, [dot]) in cols.iter_mut().zip(dots) {
+                c.dots[first + n - 1] = dot;
+            }
+        }
     }
 }
 
@@ -1136,6 +1160,41 @@ fn panel_lane<const HEADS: usize, const TOKENS: usize, const C: usize>(
     }
 }
 
+// Share each value pair over eight heads without changing the eight token lanes.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma,avx512f")]
+fn panel_lane_wide<const TOKENS: usize, const C: usize>(
+    sums: &mut [&mut [f32; C]; 8],
+    x: &[&[f32; C]; TOKENS],
+    w: &[&[f32; TOKENS]; 8],
+    lane: usize,
+) {
+    use source_f32::wide::{load, store};
+    use std::arch::x86_64::{_mm512_fmadd_ps, _mm512_set1_ps};
+    const { assert!(C.is_multiple_of(32)) };
+    for c in (0..C / 16).step_by(2) {
+        let mut partial = sums.each_ref().map(|h| {
+            let row = h.as_chunks::<16>().0;
+            [load(&row[c]), load(&row[c + 1])]
+        });
+        for t in (lane..TOKENS).step_by(8) {
+            let row = x[t].as_chunks::<16>().0;
+            let a = load(&row[c]);
+            let b = load(&row[c + 1]);
+            for ([lo, hi], weights) in partial.iter_mut().zip(w) {
+                let p = _mm512_set1_ps(weights[t]);
+                *lo = _mm512_fmadd_ps(a, p, *lo);
+                *hi = _mm512_fmadd_ps(b, p, *hi);
+            }
+        }
+        for (h, [lo, hi]) in sums.iter_mut().zip(partial) {
+            let row = h.as_chunks_mut::<16>().0;
+            store(&mut row[c], lo);
+            store(&mut row[c + 1], hi);
+        }
+    }
+}
+
 // Traverse short token panels one reduction lane at a time. A pair of
 // channel vectors for each sibling fits alongside the shared values.
 #[cfg(target_arch = "x86_64")]
@@ -1150,6 +1209,7 @@ fn dense_tile<const HEADS: usize, const C: usize>(
     let sums = &mut storage.0;
     let common = probabilities[0].len();
     let (panels, tail) = r.values[..common].as_chunks::<PANEL>();
+    let wide = HEADS.is_multiple_of(8) && is_x86_feature_detected!("avx512f");
     for (p, rows) in panels.iter().enumerate() {
         let x = rows
             .each_ref()
@@ -1163,7 +1223,17 @@ fn dense_tile<const HEADS: usize, const C: usize>(
                 }
             }
             let mut lane_sums = sums.each_mut().map(|h| &mut h[lane]);
-            if HEADS >= 8 {
+            if wide {
+                for (hs, ps) in lane_sums
+                    .as_chunks_mut::<8>()
+                    .0
+                    .iter_mut()
+                    .zip(w.as_chunks::<8>().0)
+                {
+                    // SAFETY: checked AVX-512F on this worker.
+                    unsafe { panel_lane_wide(hs, &x, ps, lane) };
+                }
+            } else if HEADS >= 8 {
                 // Queries share the panel, not the register bank.
                 for (hs, ps) in lane_sums
                     .as_chunks_mut::<4>()

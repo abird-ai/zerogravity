@@ -7,11 +7,21 @@ use zerogravity_core::resource_arbiter::{GlobalResourceLease, TransferAdmission}
 pub struct CpuAppendSession(QwenDenseCpu);
 
 impl LoadedQwenModel {
-    /// Bound serving turns by the projection tile to avoid reopening a whole
-    /// matrix for a short tail. GGML still splits at logical batch boundaries.
-    pub fn cpu_prefill_rows(&self) -> usize {
+    /// Yield between projection tiles when sharing a worker with other sessions.
+    pub fn cpu_prefill_quantum(&self) -> usize {
         let (span, projection) = self.prompt_tiles(super::GgufArithmetic::Ggml);
         span.min(projection)
+    }
+
+    /// An exclusive resident turn can keep several full tiles in the layer
+    /// workspace. GGML reductions still split at logical batch boundaries.
+    pub fn cpu_prefill_rows(&self) -> usize {
+        #[cfg(all(feature = "cache", target_os = "linux"))]
+        if self.gguf_windows().is_some() {
+            return self.cpu_prefill_quantum();
+        }
+        let (span, projection) = self.prompt_tiles(super::GgufArithmetic::Ggml);
+        span - span % projection.min(span)
     }
 
     /// One KV history, two recurrent banks and the peak untraced workspace.

@@ -49,11 +49,60 @@ pub(in crate::source) fn sixteen_dot(
     // Four tokens per vector leave two accumulators per band. Decode
     // the codes and scales only once for all sixteen columns.
     let slabs = stripes(kind, packs, batch)?;
-    // SAFETY: prepare checked AVX2/FMA/F16C and the activation layout.
+    let vnni = is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512vnni");
+    // SAFETY: prepare checked AVX2/FMA/F16C and the layout. Check VNNI once per tile.
     Some(move |row: &[u8]| unsafe {
-        let values = striped_row(kind, row, &slabs, [[0.; 8]; 2]);
+        let values = match kind {
+            Quantized(Q4K) if vnni => vnni_dot(
+                row.as_chunks::<144>().0.iter().map(AffineKBlock::q4),
+                &slabs,
+            ),
+            Quantized(Q5K) if vnni => vnni_dot(
+                row.as_chunks::<176>().0.iter().map(AffineKBlock::q5),
+                &slabs,
+            ),
+            _ => striped_row(kind, row, &slabs, [[0.; 8]; 2]),
+        };
         *values.as_flattened().first_chunk().unwrap()
     })
+}
+
+#[target_feature(enable = "avx2,fma,f16c,avx512f,avx512vnni")]
+fn vnni_dot<'a>(
+    weights: impl Iterator<Item = AffineKBlock<'a>>,
+    slabs: &[[StripedSlab8<false, true>; 2]],
+) -> [[f32; 8]; 2] {
+    let mut acc = [_mm256_setzero_ps(); 2];
+    for (w, bands) in weights.zip(slabs) {
+        let mut dots = [[_mm512_setzero_si512(); 2]; 2];
+        for_affine_groups(&w, |group, codes, _| {
+            // Pair adjacent XOR permutations. Only select the four defined qwords.
+            let codes = _mm512_castsi256_si512(codes);
+            let w01 = _mm512_permutexvar_epi64(_mm512_set_epi64(2, 3, 0, 1, 3, 2, 1, 0), codes);
+            let w23 = _mm512_permutexvar_epi64(_mm512_set_epi64(0, 1, 2, 3, 1, 0, 3, 2), codes);
+            // Eight products fit a signed word (8 * 31 * 128). Multiply its
+            // sign extension by zero, not by a second copy of the scale.
+            let scale = _mm512_set1_epi32(i32::from(w.scales[group]));
+            for (sums, slab) in dots.iter_mut().zip(bands) {
+                for (sum, x) in sums.iter_mut().zip(&slab.codes[group]) {
+                    // SAFETY: four contiguous YMM vectors, two per unaligned load.
+                    let lo = unsafe { _mm512_loadu_si512(x.as_ptr().cast()) };
+                    let hi = unsafe { _mm512_loadu_si512(x.as_ptr().add(2).cast()) };
+                    let p = _mm512_dpbusd_epi32(_mm512_setzero_si512(), w01, lo);
+                    let p = _mm512_dpbusd_epi32(p, w23, hi);
+                    *sum = _mm512_dpwssd_epi32(*sum, p, scale);
+                }
+            }
+        });
+        let dots = dots.map(|sums| {
+            let [a, b] = sums.map(|s| {
+                _mm256_add_epi32(_mm512_castsi512_si256(s), _mm512_extracti64x4_epi64::<1>(s))
+            });
+            _mm256_hadd_epi32(a, b)
+        });
+        acc = accumulate_stripes(&w, bands, dots, acc);
+    }
+    acc.map(|v| finish_k8(v))
 }
 
 // Optional K blocking for larger rows. Revisit the same activation

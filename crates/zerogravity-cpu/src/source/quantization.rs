@@ -1395,6 +1395,34 @@ mod tests {
         }
     }
 
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn affine_stripes_keep_extreme_signed_products() {
+        if !avx2::available() {
+            return;
+        }
+        let kind = StoredTensorEncoding::Quantized(QuantScheme::Q5K);
+        let mut row = [0xff; 176]; // maximum codes, scales and minima
+        row[..4].copy_from_slice(&[0, 0x3c, 0, 0x38]);
+        let packs = std::array::from_fn(|col| {
+            let x = (17 * col as i16 - 128) as i8;
+            QuantizedActivation::Big(vec![Q8KBlock {
+                qs: [x; 256],
+                sums: [16 * i16::from(x); 16],
+                sums32: [32 * i16::from(x); 8],
+                d: 1.,
+            }])
+        });
+        let batch = GgmlBatch::Tiled;
+        let actual = avx2::sixteen_dot(kind, &packs, batch).unwrap()(&row);
+        assert_eq!(
+            actual.map(f32::to_bits),
+            packs
+                .each_ref()
+                .map(|p| portable_dot(kind, &row, &[], p, batch).to_bits())
+        );
+    }
+
     #[test]
     fn small_activation_keeps_ties_even_half_scales_and_zero() {
         for scheme in [QuantScheme::Q4_0, QuantScheme::Q4_1, QuantScheme::Q8_0] {

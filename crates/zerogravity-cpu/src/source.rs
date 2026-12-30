@@ -533,7 +533,10 @@ fn streaming_ranges(region: MatVecRegion<'_>, row_bytes: usize) -> Option<(usize
         )
     {
         let ahead = if row_bytes <= 1024 { 4 } else { 2 };
-        return Some((RANGE / row_bytes, ahead));
+        // Let a narrow projection use the whole pool without splitting tiny ranges.
+        let balanced = region.rows.div_ceil(crate::runtime::current_workers());
+        let rows = balanced.clamp(GEMV_GRAIN_BYTES / row_bytes, RANGE / row_bytes);
+        return Some((rows, ahead));
     }
     None
 }

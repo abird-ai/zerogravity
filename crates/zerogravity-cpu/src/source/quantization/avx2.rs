@@ -449,24 +449,37 @@ fn striped_dot<'a, const N: usize, const PAIRS: bool, const XOR: bool>(
                 }
             }
         });
-        let bases = _mm_cvtph_ps(_mm_cvtsi32_si128(i32::from_le_bytes(w.bases)));
-        let d = _mm256_set1_ps(_mm_cvtss_f32(bases));
-        let dm = _mm_cvtss_f32(_mm_shuffle_ps::<0x55>(bases, bases));
-        acc = std::array::from_fn(|i| {
-            let sums = dots[i];
+        let dots = dots.map(|sums| {
             let mut dot = _mm256_hadd_epi32(sums[0], sums[1]);
             if PAIRS {
                 dot = _mm256_hadd_epi32(dot, _mm256_hadd_epi32(sums[2], sums[3]));
             }
-            bands[i].meta.accumulate_columns(
-                dm,
-                w.mins,
-                _mm256_mul_ps(d, _mm256_cvtepi32_ps(dot)),
-                acc[i],
-            )
+            dot
         });
+        acc = accumulate_stripes(&w, bands, dots, acc);
     }
     acc.map(|v| finish_k8(v))
+}
+
+#[inline]
+#[target_feature(enable = "avx2,fma,f16c")]
+fn accumulate_stripes<const N: usize, const PAIRS: bool, const XOR: bool>(
+    w: &AffineKBlock<'_>,
+    bands: &[StripedSlab8<PAIRS, XOR>; N],
+    dots: [__m256i; N],
+    acc: [__m256; N],
+) -> [__m256; N] {
+    let bases = _mm_cvtph_ps(_mm_cvtsi32_si128(i32::from_le_bytes(w.bases)));
+    let d = _mm256_set1_ps(_mm_cvtss_f32(bases));
+    let dm = _mm_cvtss_f32(_mm_shuffle_ps::<0x55>(bases, bases));
+    std::array::from_fn(|i| {
+        bands[i].meta.accumulate_columns(
+            dm,
+            w.mins,
+            _mm256_mul_ps(d, _mm256_cvtepi32_ps(dots[i])),
+            acc[i],
+        )
+    })
 }
 
 // GGML's eight-column integer contraction over original weight blocks.

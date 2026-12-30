@@ -491,10 +491,59 @@ fn step_avx2<const DECAY: bool>(
     // Expose the full four-chunk column to the optimizer without changing
     // the recurrence or reduction tree for other widths.
     if q.len() == 128 && k.len() == 128 {
+        if DECAY && is_x86_feature_detected!("avx512f") {
+            // SAFETY: checked AVX2, FMA, AVX-512F and this worker's FP controls.
+            return unsafe {
+                step_wide(
+                    state,
+                    q.first_chunk().unwrap(),
+                    k.first_chunk().unwrap(),
+                    v,
+                    coeff,
+                    output,
+                )
+            };
+        }
         step_columns(state, 128, v, output, update)
     } else {
         step_columns(state, q.len(), v, output, update)
     }
+}
+
+// A full column fits in eight registers. Keep the rounded decay live
+// through prediction, then store only the final rank-one update.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma,avx512f")]
+fn step_wide(
+    state: &mut [f32],
+    q: &[f32; 128],
+    k: &[f32; 128],
+    v: &[f32],
+    coeff: GdnCoefficients,
+    output: &mut [f32],
+) -> Result<()> {
+    use source_f32::wide::{load, reduce, store};
+    use std::arch::x86_64::*;
+    let q = q.as_chunks::<16>().0;
+    let k = k.as_chunks::<16>().0;
+    let gain = _mm512_set1_ps(coeff.gain);
+    step_columns(state, 128, v, output, |col, value| {
+        let chunks = col.as_chunks_mut::<16>().0;
+        let mut prediction = [_mm512_setzero_ps(); 2];
+        let prior: [_; 8] = std::array::from_fn(|i| {
+            let x = _mm512_mul_ps(load(&chunks[i]), gain);
+            prediction[i % 2] = _mm512_fmadd_ps(x, load(&k[i]), prediction[i % 2]);
+            x
+        });
+        let delta = _mm512_set1_ps((value - (reduce(prediction) + 0.0)) * coeff.beta);
+        let mut sums = [_mm512_setzero_ps(); 2];
+        for (i, x) in prior.into_iter().enumerate() {
+            let updated = _mm512_fmadd_ps(load(&k[i]), delta, x);
+            sums[i % 2] = _mm512_fmadd_ps(updated, load(&q[i]), sums[i % 2]);
+            store(&mut chunks[i], updated);
+        }
+        (reduce(sums) + 0.0) * coeff.scale
+    })
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -510,7 +559,7 @@ fn column_avx2<const DECAY: bool>(
     let prediction = if DECAY {
         update_dot_avx2::<true>(col, k, k, coeff.gain)
     } else {
-        source_f32::dot_avx2(col, k)
+        source_f32::dot_avx2(col, k) + 0.0
     };
     let delta = (value - prediction) * coeff.beta;
     update_dot_avx2::<false>(col, k, q, delta) * coeff.scale
@@ -568,6 +617,15 @@ fn step<const DECAY: bool>(
     output: &mut [f32],
     dot: impl Fn(&[f32], &[f32]) -> f32,
 ) -> Result<()> {
+    // GDN adds an empty +0 tail. The generic dot's empty iterator sums to -0.
+    let dot = |a: &[f32], b: &[f32]| {
+        let sum = dot(a, b);
+        if a.len().is_multiple_of(32) {
+            sum + 0.0
+        } else {
+            sum
+        }
+    };
     step_columns(state, q.len(), v, output, |col, value| {
         if DECAY {
             for s in col.iter_mut() {
@@ -690,6 +748,38 @@ mod tests {
                 1.
             );
         }
+    }
+
+    #[test]
+    fn empty_gdn_dot_tail_adds_positive_zero() {
+        let tiny = [f32::MIN_POSITIVE; 128];
+        let v = [-0.; 128];
+        let coeff = GdnCoefficients {
+            gain: 1.,
+            beta: 1.,
+            scale: 1.,
+        };
+        let mut state = vec![-f32::MIN_POSITIVE; 128 * 128];
+        state[0] = -0.;
+        let mut scalar = state.clone();
+        let mut output = [0.; 128];
+        let mut expected = [0.; 128];
+        step::<true>(
+            &mut scalar,
+            &tiny,
+            &tiny,
+            &v,
+            coeff,
+            &mut expected,
+            source_f32::dot,
+        )
+        .unwrap();
+        source_gdn_recurrent_step(&mut state, &tiny, &tiny, &v, coeff, &mut output).unwrap();
+        // Prediction +0 leaves delta -0; the readout underflows to -0 before its tail.
+        assert_eq!(scalar[0].to_bits(), (-0.0f32).to_bits());
+        assert_eq!(expected.map(f32::to_bits), [0; 128]);
+        assert_eq!(state[0].to_bits(), scalar[0].to_bits());
+        assert_eq!(output.map(f32::to_bits), expected.map(f32::to_bits));
     }
 
     #[test]

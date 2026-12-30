@@ -241,7 +241,7 @@ pub(crate) fn prepare_addition(
             "live addition must preserve the current scheduler and host budget; drain and reprepare to change them",
         ));
     }
-    let models = load::load_models(declared.resolve()?, host, config.max_context)?;
+    let models = load::load_models(declared.resolve()?, host, config)?;
     let alias = models
         .keys()
         .next()
@@ -272,7 +272,7 @@ pub(crate) fn load_router_declared(
     )?;
     let declared = declared.resolve()?;
     let host = ServingHost::new(host_mib)?;
-    let models = load::load_models(declared, &host, max_context)?;
+    let models = load::load_models(declared, &host, config)?;
     start(models, host, config)
 }
 
@@ -312,7 +312,7 @@ pub(super) fn load_private_gguf(
         if cancelled.load(std::sync::atomic::Ordering::Acquire) {
             return Err(ServiceError::new(499, "cancelled", "GGUF load cancelled"));
         }
-        let model = load::prepare(loaded?, &host, alias, config.max_context, true)?;
+        let model = load::prepare(loaded?, &host, alias, config, true)?;
         start(BTreeMap::from([(alias.to_owned(), model)]), host, config)
     })
 }

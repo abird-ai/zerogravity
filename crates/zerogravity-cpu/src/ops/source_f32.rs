@@ -29,6 +29,9 @@ SOFTWARE.
 use crate::{Error, Result, accelerator::SiluRegion};
 use zerogravity_core::numerics::all_finite_f32;
 
+#[cfg(target_arch = "x86_64")]
+pub(super) mod wide;
+
 fn validate_rms_input(input: &[f32], eps: f32) -> Result<()> {
     if !eps.is_finite() || eps <= 0.0 {
         return Err(Error::Malformed("invalid source RMSNorm geometry".into()));

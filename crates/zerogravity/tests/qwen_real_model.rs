@@ -722,13 +722,13 @@ fn actual_qwen_two_chunk_cpu_prefill_skips_intermediate_logits_without_state_dri
 #[test]
 #[ignore = "requires SHA-verified Qwen3.5 0.8B and 2B models, costs real CPU execution"]
 fn actual_qwen_prefill_chunking_transaction_parity_both_models() {
-    use zerogravity::qwen35::QwenDenseCpu;
+    use zerogravity::qwen35::LoadedQwenModel;
     let tokens = [11u32, 353, 1044, 264, 220, 17, 15, 1007];
     for root in ["qwen35-0.8b", "qwen35-2b"] {
         let dir = common::workspace_path("target/models").join(root);
-        let make = || {
-            QwenDenseCpu::open_reference(&dir.join("model.gguf"), &dir.join("config.json")).unwrap()
-        };
+        let model =
+            LoadedQwenModel::open(&dir.join("model.gguf"), &dir.join("config.json")).unwrap();
+        let make = || model.new_reference_session().unwrap();
         // Serial decode and independent prompt submissions are invariant
         // under the explicit vector contract, not under GGML matrix math.
         let mut sequential = make();
@@ -812,7 +812,6 @@ fn actual_qwen_prefill_chunking_transaction_parity_both_models() {
         assert_eq!(block.position(), 0);
 
         // Same logical GGML prompt, including a single-row physical tail.
-        let model = block.loaded_model();
         let mut whole = model.new_session().unwrap();
         let mut sliced = model.new_session().unwrap();
         let ids = &suffix[..33];
@@ -856,6 +855,33 @@ fn actual_qwen_prefill_chunking_transaction_parity_both_models() {
             expected
         );
         assert_eq!(sliced.state_fingerprint(), whole.state_fingerprint());
+
+        // Exclusive and interleaved turns must agree across GGML's 512-row
+        // boundary, including the final vector row and subsequent feedback.
+        let mut ids = tokens.repeat(64);
+        ids.push(271);
+        let serve = |rows| {
+            let mut session = model.new_session().unwrap();
+            let mut logits = Vec::new();
+            for (i, tile) in ids.chunks(rows).enumerate() {
+                logits = session
+                    .prefill_prompt_chunk(tile, i * rows, ids.len())
+                    .unwrap();
+                assert_eq!(logits.is_empty(), session.position() != ids.len());
+            }
+            let next = session.forward(11).unwrap();
+            (logits, next, session.state_fingerprint())
+        };
+        let (prompt, next, state) = serve(model.cpu_prefill_rows());
+        let (other_prompt, other_next, other_state) = serve(model.cpu_prefill_quantum());
+        assert_eq!(state, other_state);
+        for (a, b) in [(prompt, other_prompt), (next, other_next)] {
+            assert!(
+                a.into_iter()
+                    .map(f32::to_bits)
+                    .eq(b.into_iter().map(f32::to_bits))
+            );
+        }
     }
 }
 
@@ -1178,7 +1204,7 @@ fn qwen_source_matvec_specialization_fallback_and_device_failure_are_atomic() {
         let reason = paused
             .prefill_prompt_chunk_cancellable(&prompts[1..], 1, prompts.len(), Some(&cancel.0))
             .unwrap_err();
-        assert!(reason.to_string().contains("prefill cancelled"));
+        assert!(matches!(reason, Error::State(msg) if msg == "Qwen CPU forward cancelled"));
         assert_eq!((paused.root_id(), paused.position()), before);
         assert_eq!(paused.snapshot().domain_values(), prefix.domain_values());
         let retry = paused

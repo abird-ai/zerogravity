@@ -1615,6 +1615,7 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_
             self.tokens.len() >= 8 && batch == GgmlBatch::Tiled && math.region_kernel.is_none()
         }) else {
             return self.map(|r, input| {
+                QwenDenseCpu::check_cancelled(self.cancelled)?;
                 let x = attention_input(model, math, i, row(r), input)?;
                 attention_output(math, i, &x)
             });
