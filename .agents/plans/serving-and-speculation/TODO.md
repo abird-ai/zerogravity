@@ -7,6 +7,11 @@ all unfinished requirements and actual qualification limits.
 
 **Stage 3 — implementation first.** Follow the [Qwen matrix](../model-execution/TODO.md#qwen-execution-matrix).
 
+- [x] **Private scheduled Qwen4 HIP, X2.** [All five sources](../model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-private-scheduled-hip-delivery)
+  supported two live requests at 4 GiB host and 512 positions. A peer
+  matched isolation across cancellation. Retry, pressure refusal without
+  a commit, 5+2 private HTTP and physical retirement passed. Interleaving,
+  not fused batching. Public `run` and `serve` remain off.
 - [x] **Public cached 27B UD-Q4_K_M and Q8_0, Linux CPU and ROCm on X2.** Ordinary
   `serve --offline` selected each [complete role-bound snapshot](../memory-and-streaming/TODO.md#memory-and-streaming)
   by digest. One worker and slot, no prefix cache, 512 positions, output
@@ -114,9 +119,8 @@ all unfinished requirements and actual qualification limits.
   is complete across the matrix.
 
 [Qwen4 CPU](../model-execution/TODO.md#quantized-execution--13-dec)
-used the same scheduler for private Q4 and streamed Q8 SDK checks.
-These do not enable public serving, establish concurrent fit or qualify
-speculation. See [model execution](../model-execution/TODO.md#execution-foundations)
+uses the same scheduler with logical GGML batches for GGUF. CPU SDK
+checks do not establish HIP fit, public eligibility or speculation. See [model execution](../model-execution/TODO.md#execution-foundations)
 for FP8 admission and remaining integration.
 
 **Parked after H8g:** independent tier eviction. Broader prefix reuse and

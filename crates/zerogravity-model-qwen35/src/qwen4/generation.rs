@@ -50,9 +50,18 @@ pub struct Generation<'a, T> {
 
 /// A scheduler supplies the original prompt by reference on each turn.
 /// The last published selection is private feedback, never a caller input.
-pub struct GreedySession {
-    cursor: Cursor<'static>,
+pub struct GreedySession<'a> {
+    cursor: Cursor<'a>,
+    chunk: usize,
     tokenizer: Arc<NativeTokenizer<'static>>,
+}
+
+/// A full forward completed. Publication can still fail, e.g. on a late
+/// cancellation, without advancing the root or selecting feedback.
+pub struct GreedyStep {
+    pub tokens: usize,
+    pub readout: bool,
+    pub published: Result<()>,
 }
 
 struct Cursor<'a> {
@@ -75,14 +84,39 @@ impl NativeTokenizer<'static> {
         self: &Arc<Self>,
         capacity: usize,
         cancelled: &AtomicBool,
-    ) -> Result<GreedySession> {
+    ) -> Result<GreedySession<'static>> {
         Ok(GreedySession {
+            chunk: GgmlBatch::MICROBATCH_ROWS,
             cursor: Cursor {
                 session: self.binding.bind_session(
                     capacity,
                     self.model().source().gguf_architecture().is_some(),
                     cancelled,
                 )?,
+                selected: None,
+            },
+            tokenizer: self.clone(),
+        })
+    }
+
+    /// Reference reductions on a single source-bound projector. Each
+    /// scheduler turn publishes at most `chunk` prompt positions.
+    pub fn projected_greedy_session<'a>(
+        self: &'a Arc<Self>,
+        projector: &'a dyn super::WindowProjector,
+        capacity: usize,
+        chunk: usize,
+        cancelled: &AtomicBool,
+    ) -> Result<GreedySession<'a>> {
+        if chunk == 0 {
+            return Err(Error::Limit("Qwen4 projected prefill span".into()));
+        }
+        Ok(GreedySession {
+            chunk,
+            cursor: Cursor {
+                session: self
+                    .model()
+                    .projected_session(capacity, projector, cancelled)?,
                 selected: None,
             },
             tokenizer: self.clone(),
@@ -248,7 +282,8 @@ impl Decode<'_> {
             Input::Feedback => &[],
             Input::Finished(_) => return Ok(None),
         };
-        let (id, bytes) = self.cursor.readout(tokenizer, ids, cancelled)?;
+        let publish = self.cursor.prepare_readout(tokenizer, ids, cancelled)?;
+        let (id, bytes) = publish()?;
         if tokenizer.is_stop(id) {
             self.input = Input::Finished(FinishReason::Stop(id));
             return Ok(None);
@@ -278,12 +313,12 @@ impl Cursor<'_> {
             .map(Some)
     }
 
-    fn readout<'v>(
-        &mut self,
+    fn prepare_readout<'a, 'v: 'a>(
+        &'a mut self,
         tokenizer: &'v NativeTokenizer<'_>,
         tail: &[u32],
-        cancelled: &AtomicBool,
-    ) -> Result<(u32, &'v [u8])> {
+        cancelled: &'a AtomicBool,
+    ) -> Result<impl FnOnce() -> Result<(u32, &'v [u8])> + 'a> {
         let ids = match &self.selected {
             Some(id) if tokenizer.is_stop(*id) => {
                 return Err(Error::State("Qwen4 generation stopped".into()));
@@ -292,19 +327,22 @@ impl Cursor<'_> {
             None => tail,
         };
         let attempt = self.session.prepare(ids, cancelled)?;
-        let logits = attempt
-            .logits()
-            .ok_or_else(|| Error::State("missing Qwen4 readout".into()))?;
-        let (id, _) = greedy_finite(logits)?;
-        // Refuse padded rows before changing the root or feedback.
-        let bytes = tokenizer.token_bytes(id)?;
-        attempt.commit()?;
-        self.selected = Some(id);
-        Ok((id, bytes))
+        let selected = &mut self.selected;
+        Ok(move || {
+            let logits = attempt
+                .logits()
+                .ok_or_else(|| Error::State("missing Qwen4 readout".into()))?;
+            let (id, _) = greedy_finite(logits)?;
+            // Refuse padded rows before changing the root or feedback.
+            let bytes = tokenizer.token_bytes(id)?;
+            attempt.commit()?;
+            *selected = Some(id);
+            Ok((id, bytes))
+        })
     }
 }
 
-impl GreedySession {
+impl GreedySession<'_> {
     pub fn binding(&self) -> RootBinding {
         self.cursor.session.binding()
     }
@@ -314,27 +352,42 @@ impl GreedySession {
         self.cursor.selected
     }
 
-    /// Consume one complete logical prompt batch, then one private feedback
+    /// Consume one scheduled prompt chunk, then one private feedback
     /// token per turn. The caller retains the same prompt until readout.
     pub fn advance(&mut self, prompt: &[u32], cancelled: &AtomicBool) -> Result<()> {
+        self.step(prompt, cancelled)?.published
+    }
+
+    /// As `advance`, but distinguish completed computation from publication.
+    pub fn step(&mut self, prompt: &[u32], cancelled: &AtomicBool) -> Result<GreedyStep> {
         let tail = if self.selected().is_none() {
             let start = self.binding().frontier() as usize;
             let pending = prompt
                 .get(start..)
                 .filter(|ids| !ids.is_empty())
                 .ok_or_else(|| Error::State("Qwen4 prompt exhausted".into()))?;
-            if self
-                .cursor
-                .prefill(pending, GgmlBatch::MICROBATCH_ROWS, cancelled)?
-                .is_some()
-            {
-                return Ok(());
+            if pending.len() > self.chunk {
+                let attempt =
+                    self.cursor
+                        .session
+                        .advance(&pending[..self.chunk], false, cancelled)?;
+                return Ok(GreedyStep {
+                    tokens: self.chunk,
+                    readout: false,
+                    published: attempt.commit().map(drop),
+                });
             }
             pending
         } else {
             &[]
         };
-        self.cursor.readout(&self.tokenizer, tail, cancelled)?;
-        Ok(())
+        let publish = self
+            .cursor
+            .prepare_readout(&self.tokenizer, tail, cancelled)?;
+        Ok(GreedyStep {
+            tokens: tail.len().max(1),
+            readout: true,
+            published: publish().map(drop),
+        })
     }
 }

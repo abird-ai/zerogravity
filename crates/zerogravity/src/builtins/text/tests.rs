@@ -10,6 +10,8 @@ mod dynamic_fp8;
 mod gguf;
 #[cfg(all(feature = "model-qwen35", target_os = "linux"))]
 mod indexed;
+#[cfg(all(feature = "model-qwen35", feature = "hip", target_os = "linux"))]
+mod qwen4_hip;
 #[cfg(all(feature = "model-qwen35", target_os = "linux"))]
 mod raw;
 

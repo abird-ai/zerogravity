@@ -434,6 +434,30 @@ after a device refusal.
   expert work, moves intermediates, owns logical ID history, validates and
   publishes. Not fused residency, GGML parity, whole sparse replay or serving.
 
+### X2 private scheduled HIP delivery
+
+- The [private adapter](../../../../crates/zerogravity/src/builtins/text/qwen4/hip.rs)
+  holds one source-bound projector per model. Each worker row owns a
+  separate greedy session and device banks. One position per turn, no
+  cross-request packing. Completion and publication are counted separately.
+  CPU GGUF still uses logical GGML batches. No fallback.
+- Initial IQ1_M load refused the CPU serving host key. The source, HIP
+  workspace, worker and transport now share the original process `system-ram`
+  domain. [Release checks](../../../../crates/zerogravity/src/builtins/text/tests/qwen4_hip.rs):
+  4 GiB host, 512 MiB provider under a 2 GiB device limit, one worker,
+  two slots, 512 positions, output cap 8. Private network, gfx1151.
+- BF16 and all four split GGUFs: observed two populated sessions together
+  (440,236,032–440,236,408 resident bytes). Cancelled comma after ID 220
+  (499 then EOF), retried from scratch with the same ID. Peer `The` matched
+  its isolated IDs, text and usage: `2614, 513` on BF16, Q4 and Q8;
+  `220, 17` on IQ1_M and IQ2_XXS. Not cross-format equivalence.
+- At 1 MiB remaining host credit, 503 and no commit. After pressure release
+  all five served `The capital of France is` → ` Paris.` over private
+  loopback, IDs `11751, 13`, 5+2 uncached, four state-only steps and two
+  readouts. Every process restored the host baseline of 59,595 B with no
+  serving charge, returned the provider unfenced, then retired to empty KFD
+  and 272,351,232 VRAM bytes. No public route or interactive latency claim.
+
 ### X2 Q8 text composition
 
 - 912 tensors: 335 F32, one F16, 341 BF16 and 235 Q8_0. The PLE table

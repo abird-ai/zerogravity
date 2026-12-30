@@ -290,7 +290,7 @@ impl<'m> TextSession<'m> {
         self.advance(tokens, false, cancelled)?.commit()
     }
 
-    fn advance<'a>(
+    pub(super) fn advance<'a>(
         &'a mut self,
         tokens: &[u32],
         readout: bool,

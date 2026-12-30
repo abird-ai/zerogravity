@@ -102,9 +102,9 @@ coverage. Keep exact source variants separate within each quantization.
 - [x] [Qwen4 Q8 whole-session CPU state](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-independent-sparse-sessions)
   across the sparse cutoff. Independent Haswell equality at six frontiers
   through 2,084, including restart with a partial group and both readouts.
-- [~] Qwen4 private scheduled HIP delivery. Preserve logical GGML batches
-  on CPU; projected HIP uses reference arithmetic. Public delivery remains
-  on hold.
+- [x] [Qwen4 private scheduled HIP delivery](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-private-scheduled-hip-delivery)
+  across all five sources. Two live roots, cancellation, retry, pressure,
+  private HTTP and shutdown. Public delivery remains on hold.
 - [ ] Close remaining source, context, concurrency and eligibility gaps
   across **all 40**. Batch tests on representative real consumers. Preserve
   independent roots, arithmetic, admission and physical completion. No
@@ -116,6 +116,14 @@ coverage. Keep exact source variants separate within each quantization.
 
 ## Execution foundations
 
+- [x] **Qwen4 scheduled HIP, X2 gfx1151.** All five [private workers](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-private-scheduled-hip-delivery)
+  at 4 GiB host matched isolated peer output during cancellation and served
+  5+2 over loopback. CPU IQ1_M and Q4_K_XL rechecked all 248,320 logits,
+  cancelled publication, feedback and SDK delivery. A1 model tests and
+  strict standalone CPU and HIP lint passed, including the HIP-only
+  observation fixture. All 13 isolated workspace phases passed, resuming
+  `cpu`, `sdk`, `native-protocol` and `native-ui` after bounded stops.
+  No change to device arithmetic or public selection.
 - [x] **Qwen4 HIP token addressing and coefficients, X2 gfx1151.**
   [All five sources](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-token-addressing-and-gdn-coefficients)
   matched short CPU logits and state at 4 GiB. Full-width addresses across

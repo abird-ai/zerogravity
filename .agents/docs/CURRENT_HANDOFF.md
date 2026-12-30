@@ -1421,13 +1421,14 @@ counts 40/40 executing, including five [hybrid Qwen4 ROCm sessions](../plans/mod
 27/40 with some public delivery. This is execution coverage only.
 Keep the [27B snapshots](../plans/memory-and-streaming/TODO.md#memory-and-streaming)
 for [offline cached serving](../../docs/OPENAI.md#cached-27b-q4-and-q8-on-linux-cpu-and-rocm)
-and the verified-window controls. No push authorization.
+and the verified-window controls. Each new push needs authorization.
 
-1. **Next: scheduled private Qwen4 HIP delivery.** Reuse the
-   [native worker](../../crates/zerogravity/src/builtins/text/qwen4.rs)
-   and the verified source's attached projector. Compare isolation with
-   two populated roots, peer cancellation, retry and shutdown. Keep CPU
-   GGML batching separate from projected reference arithmetic.
+1. **Next: private indexed BF16 CPU multi-request scheduling.** Reuse the
+   [existing worker](../../crates/zerogravity/src/builtins/text/original_cpu.rs)
+   and scheduler for mixed lengths, queue saturation, blocked-output
+   progress, resume and cancellation. Compare with isolation on 0.8B and
+   2B, then check short two-root 27B windows at 4 GiB as fit permits.
+   Keep FP8 and the two 27B BF16 arithmetic profiles distinct.
 2. Keep [all five X2 Qwen4 sources](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#original-and-split-cpu-execution)
    under `models-qwen4-{original,q4,q8,low}` (128/40/64/64 GiB).
    No new pull, quota change or managed cleanup.
@@ -1435,13 +1436,15 @@ and the verified-window controls. No push authorization.
    All five passed 5+1 and eight more state-only tokens with HIP forward
    arithmetic, including n-gram rows, GDN coefficients and PLE addition.
    The host coordinates sources, intermediate transfers and publication.
-   Extend to private scheduling. Preserve drafts, the publication fence,
-   4 GiB host ledger, cancellation, quarantine and bitwise state checks.
-   No CPU retry after a device refusal.
+   [Scheduled HIP](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-private-scheduled-hip-delivery)
+   passed two live roots, cancellation, retry, pressure, private HTTP and
+   shutdown on all five. Keep CPU GGML batches separate from one-position
+   projected reference turns. Preserve the 4 GiB process ledger, physical
+   publication fence, quarantine and bitwise checks. No CPU fallback.
 3. Q8 layer 3 matched CPU masks and pooled state through 2,060 rows,
    including a cutoff tie and rollback. Inputs were embedding rows, not
-   trunk activations. Wider contexts and concurrency remain open. No public
-   Qwen4 route or benchmarking yet.
+   trunk activations. Wider contexts and sustained concurrency remain open.
+   No public Qwen4 route or benchmarking yet.
 
 **Other live work.**
 Reuse verified data-only bundles in X2’s managed cache: `qwen3.8-27b-gguf-unsloth-hf-bundle-4af51b35`

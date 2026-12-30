@@ -33,7 +33,7 @@ pub use forward::checkpoint::CpuPrefix;
 pub use forward::{TextAttempt, TextSession};
 #[cfg(all(feature = "cpu", feature = "text"))]
 pub use generation::{
-    FinishReason, Greedy, GreedySession, OwnedGreedy, Prefill, TextStep, TextStream,
+    FinishReason, Greedy, GreedySession, GreedyStep, OwnedGreedy, Prefill, TextStep, TextStream,
 };
 #[cfg(feature = "cpu")]
 pub use indexer::{IndexAttempt, IndexSelection, Indexer};

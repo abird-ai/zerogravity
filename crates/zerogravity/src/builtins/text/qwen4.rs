@@ -1,4 +1,8 @@
-//! Private CPU composition. Only the model publishes state and selects feedback.
+//! Private native text composition. Only the model publishes state and selects feedback.
+#[cfg(all(feature = "hip", target_os = "linux"))]
+mod hip;
+#[cfg(all(feature = "hip", target_os = "linux"))]
+pub(crate) use hip::HipPlacement;
 #[cfg(test)]
 mod tests;
 
@@ -111,8 +115,47 @@ impl TextTokenizer for Tokens {
 }
 
 struct Model {
+    #[cfg(all(feature = "hip", target_os = "linux"))]
+    hip: Option<hip::Owner>,
     tokens: Arc<Tokens>,
     context: usize,
+}
+
+impl Model {
+    fn quantum(&self) -> usize {
+        #[cfg(all(feature = "hip", target_os = "linux"))]
+        if self.hip.is_some() {
+            return hip::PREFILL;
+        }
+        GgmlBatch::MICROBATCH_ROWS
+    }
+
+    fn open(&self, cancelled: &AtomicBool) -> Result<Session> {
+        #[cfg(all(feature = "hip", target_os = "linux"))]
+        if let Some(owner) = &self.hip {
+            return owner.open(self.context, cancelled).map(Session::Hip);
+        }
+        self.tokens
+            .native
+            .greedy_session(self.context, cancelled)
+            .map(Session::Cpu)
+    }
+}
+
+enum Session {
+    Cpu(GreedySession<'static>),
+    #[cfg(all(feature = "hip", target_os = "linux"))]
+    Hip(hip::Session),
+}
+
+impl Session {
+    fn current(&self) -> &GreedySession<'_> {
+        match self {
+            Self::Cpu(session) => session,
+            #[cfg(all(feature = "hip", target_os = "linux"))]
+            Self::Hip(session) => session.current(),
+        }
+    }
 }
 
 impl PreparedModel for Model {
@@ -146,7 +189,7 @@ fn execution_error(error: Error, cancelled: &AtomicBool) -> ServiceError {
 
 impl Executor for NativeText {
     type Model = Arc<Model>;
-    type State = GreedySession;
+    type State = Session;
     type Lease = ();
     type Ready = std::convert::Infallible;
 
@@ -157,55 +200,74 @@ impl Executor for NativeText {
         _: &ServingHost,
     ) -> Service<(Self::State, ())> {
         let session = model
-            .tokens
-            .native
-            .greedy_session(model.context, cancelled)
+            .open(cancelled)
             .map_err(|e| execution_error(e, cancelled))?;
         Ok((session, ()))
     }
-    fn prefill(_: &Self::Model) -> Prefill {
-        Prefill::Chunks(GgmlBatch::MICROBATCH_ROWS)
+    fn prefill(model: &Self::Model) -> Prefill {
+        Prefill::Chunks(model.quantum())
     }
     fn group(_: &Self::Model) -> usize {
         0 // No physical cohorts.
     }
     fn frontier(state: &Self::State) -> usize {
-        state.binding().frontier() as usize
+        state.current().binding().frontier() as usize
     }
     fn selected(state: &mut Self::State) -> Service<u32> {
         state
+            .current()
             .selected()
             .ok_or_else(|| ServiceError::new(500, "missing_feedback", "no committed readout"))
     }
     fn has_feedback(state: &Self::State) -> bool {
-        state.selected().is_some()
+        state.current().selected().is_some()
     }
     fn single(row: &mut Active<Self>) -> Service<SingleCompleted> {
-        let start = Self::frontier(&row.state);
-        row.state
-            .advance(&row.prompt, &row.cancelled)
-            .map_err(|e| execution_error(e, &row.cancelled))?;
-        let consumed = Self::frontier(&row.state) - start;
-        let readout = Self::has_feedback(&row.state);
+        let (step, forwards) = match &mut row.state {
+            Session::Cpu(session) => (session.step(&row.prompt, &row.cancelled), 0),
+            #[cfg(all(feature = "hip", target_os = "linux"))]
+            Session::Hip(session) => (session.step(&mut row.prompt, &row.cancelled), 1),
+        };
+        let error = |e| execution_error(e, &row.cancelled);
+        let step = step.map_err(error)?;
         Ok(SingleCompleted {
             completion: Completion {
-                model_tokens: consumed as u64,
-                committed_roots: 1,
-                state_only: !readout,
+                forwards,
+                model_tokens: step.tokens as u64,
+                committed_roots: u64::from(step.published.is_ok()),
+                state_only: !step.readout,
                 ..Default::default()
             },
-            published: Ok(Published {
-                consumed,
-                readout,
+            published: step.published.map_err(error).map(|()| Published {
+                consumed: step.tokens,
+                readout: step.readout,
                 observed_at: Instant::now(),
                 observation: None,
             }),
         })
     }
+    #[cfg(all(feature = "hip", target_os = "linux"))]
+    fn retirement_pending(models: &BTreeMap<String, Self::Model>) -> bool {
+        models
+            .values()
+            .filter_map(|m| m.hip.as_ref())
+            .any(hip::Owner::pending)
+    }
+    #[cfg(all(feature = "hip", target_os = "linux"))]
+    fn retire(models: &BTreeMap<String, Self::Model>) -> Service<()> {
+        for owner in models.values().filter_map(|m| m.hip.as_ref()) {
+            owner.retire().map_err(ServiceError::inference)?;
+        }
+        Ok(())
+    }
     fn diagnostics(
-        _: &BTreeMap<String, Self::Model>,
+        _models: &BTreeMap<String, Self::Model>,
         snapshot: &SchedulerSnapshot,
     ) -> Service<serde_json::Value> {
+        #[cfg(all(feature = "hip", target_os = "linux"))]
+        if _models.values().any(|model| model.hip.is_some()) {
+            return Ok(serde_json::json!({"kind":"native_hip", "host":snapshot.host}));
+        }
         Ok(serde_json::json!({"kind":"native_cpu", "host":snapshot.host}))
     }
 }
@@ -223,7 +285,7 @@ fn check_cancelled(cancelled: &AtomicBool) -> Service<()> {
         return Err(ServiceError::new(
             499,
             "cancelled",
-            "CPU preparation cancelled",
+            "Qwen4 preparation cancelled",
         ));
     }
     Ok(())
@@ -234,7 +296,26 @@ fn check_cancelled(cancelled: &AtomicBool) -> Service<()> {
 pub(crate) struct LoadOptions {
     pub text: TextConfig,
     pub retain_readout: bool,
+    #[cfg(all(feature = "hip", target_os = "linux"))]
+    pub hip: Option<HipPlacement>,
     pub answer_only_chat: bool,
+}
+
+impl LoadOptions {
+    fn host(&self) -> Service<ServingHost> {
+        #[cfg(all(feature = "hip", target_os = "linux"))]
+        if self.hip.is_some() {
+            if self.retain_readout {
+                return Err(ServiceError::new(
+                    400,
+                    "invalid_config",
+                    "retained readout requires CPU",
+                ));
+            }
+            return ServingHost::system_ram(self.text.host_mib);
+        }
+        ServingHost::new(self.text.host_mib)
+    }
 }
 
 /// The runtime owns the load slot through source IO, worker startup and
@@ -279,11 +360,11 @@ impl Prepared {
             return Err(ServiceError::new(
                 400,
                 "invalid_config",
-                "CPU waves require one worker",
+                "Qwen4 waves require one worker",
             ));
         }
         check_cancelled(cancelled)?;
-        let host = ServingHost::new(config.host_mib)?;
+        let host = options.host()?;
         let admission = host.transfer_admission(alias, "native-text")?;
         let native = crate::prepare::qwen4_from_cache(
             &CacheStore::open_existing(cache)?,
@@ -312,9 +393,30 @@ impl Prepared {
                 .retain_readout(cancelled)
                 .map_err(|e| execution_error(e, cancelled))?;
         }
-        native.model().check_session_capacity(config.max_context)?;
+        let native = Arc::new(native);
+        #[cfg(all(feature = "hip", target_os = "linux"))]
+        let hip = options
+            .hip
+            .map(|placement| {
+                hip::Owner::attach(
+                    placement,
+                    &host,
+                    alias,
+                    &native,
+                    config.max_context,
+                    cancelled,
+                )
+            })
+            .transpose()?;
+        #[cfg(all(feature = "hip", target_os = "linux"))]
+        let cpu = hip.is_none();
+        #[cfg(not(all(feature = "hip", target_os = "linux")))]
+        let cpu = true;
+        if cpu {
+            native.model().check_session_capacity(config.max_context)?;
+        }
         let tokens = Arc::new(Tokens {
-            native: Arc::new(native),
+            native,
             answer_only_chat: options.answer_only_chat,
             _lease: lease,
         });
@@ -322,6 +424,8 @@ impl Prepared {
             host,
             alias: alias.to_owned(),
             model: Arc::new(Model {
+                #[cfg(all(feature = "hip", target_os = "linux"))]
+                hip,
                 tokens,
                 context: config.max_context,
             }),
@@ -333,7 +437,7 @@ impl Prepared {
         check_cancelled(cancelled)?;
         let context = self.config.max_context;
         let active = self.config.active_per_worker;
-        let quantum = context.min(GgmlBatch::MICROBATCH_ROWS);
+        let quantum = context.min(self.model.quantum());
         Router::with_executor::<NativeText>(
             BTreeMap::from([(self.alias, self.model)]),
             self.host,

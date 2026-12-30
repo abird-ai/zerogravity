@@ -330,10 +330,9 @@ fn check_worker_handoff(tok: NativeTokenizer<'static>) {
     assert_ne!(prefix.session(), other.binding().session());
     // The scheduler supplies the prompt, never the next feedback ID.
     let base = other.binding();
-    assert!(matches!(
-        other.advance(&[b'?' as u32], &cancel),
-        Err(Error::Malformed(_))
-    ));
+    let rejected = other.step(&[b'?' as u32], &cancel).unwrap();
+    assert_eq!((rejected.tokens, rejected.readout), (1, true));
+    assert!(matches!(rejected.published, Err(Error::Malformed(_))));
     assert_eq!((other.binding(), other.selected()), (base, None));
     other.advance(&[b'p' as u32], &cancel).unwrap();
     assert_eq!(other.selected(), Some(259));

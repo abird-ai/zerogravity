@@ -59,6 +59,14 @@ impl HostBudgetSnapshot {
 }
 impl ServingHost {
     pub fn new(configured_mib: usize) -> Result<Self, ServiceError> {
+        Self::registered(configured_mib, "zerogravity-serve-cpu")
+    }
+    /// Native backends require the original process system RAM domain for
+    /// both their source workspaces and every serving allocation.
+    pub fn system_ram(configured_mib: usize) -> Result<Self, ServiceError> {
+        Self::registered(configured_mib, "system-ram")
+    }
+    fn registered(configured_mib: usize, name: &str) -> Result<Self, ServiceError> {
         if !(256..=1_048_576).contains(&configured_mib) {
             return Err(ServiceError::new(
                 400,
@@ -68,8 +76,7 @@ impl ServingHost {
         }
         let bytes = (configured_mib as u64) * 1024 * 1024;
         let arbiter = ResourceArbiter::process_shared();
-        let key = PhysicalDeviceKey::new("host", "zerogravity-serve-cpu")
-            .map_err(ServiceError::inference)?;
+        let key = PhysicalDeviceKey::new("host", name).map_err(ServiceError::inference)?;
         match arbiter.register_matching(key.clone(), bytes) {
             Ok(()) => {}
             Err(_) => {
