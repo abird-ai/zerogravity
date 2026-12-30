@@ -324,6 +324,7 @@ pub struct QwenDenseCpu {
     model: Arc<LoadedQwenModel>,
     kernel: Option<Arc<dyn MatVecKernel>>,
     arithmetic: GgufArithmetic,
+    max_state_bytes: usize,
     state: QwenState,
     authority: SessionAuthority,
 }
@@ -874,6 +875,54 @@ impl LoadedQwenModel {
         QwenDenseCpu::from_shared(self.clone())
     }
 
+    /// One live CPU root. The host must also admit the append draft and scratch.
+    #[cfg(feature = "cpu")]
+    pub fn cpu_root_bytes(&self, context: usize) -> Result<usize> {
+        if context == 0 || context as u64 > self.geometry.max_position_embeddings {
+            return Err(Error::Limit("invalid CPU session context".into()));
+        }
+        self.state_specs.iter().try_fold(0usize, |bytes, spec| {
+            let words = match *spec {
+                StateSpec::Delta { conv, state } => conv.checked_add(state),
+                StateSpec::Full { kv_width } => {
+                    kv_width.checked_mul(context).and_then(|n| n.checked_mul(2))
+                }
+            };
+            words
+                .and_then(|n| n.checked_mul(size_of::<f32>()))
+                .and_then(|n| bytes.checked_add(n))
+                .ok_or_else(|| Error::Limit("CPU session state size overflow".into()))
+        })
+    }
+
+    /// Live root, private append candidate and activation/logit scratch.
+    #[cfg(feature = "cpu")]
+    pub fn cpu_session_bytes(&self, context: usize) -> Result<u64> {
+        (self.cpu_root_bytes(context)? as u64)
+            .checked_mul(2)
+            .and_then(|n| n.checked_add(QwenDenseCpu::SCRATCH_BYTES as u64))
+            .ok_or_else(|| Error::Limit("CPU session envelope overflow".into()))
+    }
+
+    /// The executor retains the matching exclusive charge through session drop.
+    /// Standalone sessions and portable checkpoints keep their own limit.
+    #[cfg(feature = "cpu")]
+    pub fn new_admitted_session(
+        self: &Arc<Self>,
+        context: usize,
+        admission: &zerogravity_core::resource_arbiter::TransferAdmission,
+        charge: &zerogravity_core::resource_arbiter::GlobalResourceLease,
+    ) -> Result<QwenDenseCpu> {
+        let available = charge.bytes_in_domain(&admission.arbiter, &admission.resource)?;
+        let required = self.cpu_session_bytes(context)?;
+        if available < required {
+            return Err(Error::resource("host", "CPU session", required, available));
+        }
+        let mut session = self.new_session()?;
+        session.max_state_bytes = self.cpu_root_bytes(context)?;
+        Ok(session)
+    }
+
     /// Explicit vector reductions and ReferenceV1 GDN for providers and v1 checkpoints.
     #[cfg(feature = "cpu")]
     pub fn new_reference_session(self: &Arc<Self>) -> Result<QwenDenseCpu> {
@@ -1031,6 +1080,7 @@ impl QwenDenseCpu {
             model,
             kernel: None,
             arithmetic,
+            max_state_bytes: MAX_QWEN_STATE_BYTES,
             state: QwenState {
                 layers,
                 position: 0,
@@ -1087,8 +1137,9 @@ impl QwenDenseCpu {
         &self,
         name: &str,
         input: &[f32],
-        _cancelled: Option<&AtomicBool>,
+        cancelled: Option<&AtomicBool>,
     ) -> Result<Vec<f32>> {
+        Self::check_cancelled(cancelled)?;
         #[cfg(all(feature = "cache", target_os = "linux"))]
         if self.weights.gguf_windows().is_some() {
             if self.kernel.is_some() {
@@ -1097,7 +1148,7 @@ impl QwenDenseCpu {
                 ));
             }
             return zerogravity_cpu::source::SourceBatch::new(&self.weights, &[input])
-                .project_suffix_cancellable(self.gemv_batch(), name, 0, _cancelled);
+                .project_suffix_cancellable(self.gemv_batch(), name, 0, cancelled);
         }
         self.gemv_batch()
             .matvec_with_source(&self.weights, name, input, self.kernel.as_deref())
@@ -1521,16 +1572,21 @@ impl QwenDenseCpu {
         let attempt = self.authority.begin_advance(1)?;
         let mut draft = self.state.clone();
         draft.attempt = Some(attempt);
-        let logits = self.run_token(token, &mut draft)?;
+        let logits = self.run_token(token, &mut draft, None)?;
         self.validate_state(&draft)?;
         Ok((logits, draft))
     }
 
     // Validate the draft at its first boundary: escape or publication.
-    fn run_token(&self, token: u32, draft: &mut QwenState) -> Result<Vec<f32>> {
+    fn run_token(
+        &self,
+        token: u32,
+        draft: &mut QwenState,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<Vec<f32>> {
         // Keep the dependent CPU projections on the pool for the whole
         // token. Provider callbacks and reference sessions stay on the caller.
-        let mut run = || self.forward_token(token, draft, true, None, None);
+        let mut run = || self.forward_token(token, draft, true, None, cancelled);
         let logits = if self.native_ggml() {
             zerogravity_cpu::runtime::in_worker(run)
         } else {
@@ -1542,16 +1598,14 @@ impl QwenDenseCpu {
         Ok(logits)
     }
 
-    const MAX_CPU_SESSION_BYTES: usize = MAX_QWEN_STATE_BYTES;
-
     fn check_cancelled(cancelled: Option<&AtomicBool>) -> Result<()> {
         if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-            return Err(Error::State("Qwen CPU prefill cancelled".into()));
+            return Err(Error::State("Qwen CPU forward cancelled".into()));
         }
         Ok(())
     }
 
-    /// Small-model CPU logical admission, before any candidate memory is
+    /// CPU logical admission, before any candidate memory is
     /// allocated. This does not replace the physical ResourceArbiter.
     fn check_admission(&self, tokens: usize) -> Result<()> {
         if self.kernel.is_some() {
@@ -1587,9 +1641,9 @@ impl QwenDenseCpu {
             .approximate_bytes()
             .checked_add(growth)
             .ok_or_else(|| Error::Limit("session state byte estimate overflow".into()))?;
-        if expected > Self::MAX_CPU_SESSION_BYTES {
+        if expected > self.max_state_bytes {
             return Err(Error::Limit(
-                "CPU session state admission exceeds 1 GiB budget".into(),
+                "CPU session state exceeds its admitted budget".into(),
             ));
         }
         Ok(())
@@ -1828,11 +1882,23 @@ impl QwenDenseCpu {
     }
 
     pub fn forward(&mut self, token: u32) -> Result<Vec<f32>> {
+        self.forward_cancellable(token, None)
+    }
+
+    /// Poll between layer operations and fence publication of the new root.
+    pub fn forward_cancellable(
+        &mut self,
+        token: u32,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<Vec<f32>> {
+        Self::check_cancelled(cancelled)?;
         self.check_admission(1)?;
         let attempt = self.authority.begin_advance(1)?;
         let mut draft = AppendDraft::new(self, attempt);
-        let logits = draft.session.run_token(token, &mut draft.state)?;
-        draft.publish(None)?;
+        let logits = draft
+            .session
+            .run_token(token, &mut draft.state, cancelled)?;
+        draft.publish(cancelled)?;
         Ok(logits)
     }
 
@@ -2148,10 +2214,13 @@ mod tests {
             assert_eq!(session.state_fingerprint(), future.fingerprint());
             let attempt = session.authority.begin_advance(1).unwrap();
             let mut pending = AppendDraft::new(&mut session, attempt);
-            pending.session.run_token(17, &mut pending.state).unwrap();
+            pending
+                .session
+                .run_token(17, &mut pending.state, None)
+                .unwrap();
             assert_eq!(pending.state.fingerprint(), draft_hash);
             assert!(matches!(pending.publish(Some(&AtomicBool::new(true))),
-                Err(Error::State(msg)) if msg == "Qwen CPU prefill cancelled"));
+                Err(Error::State(msg)) if msg == "Qwen CPU forward cancelled"));
             assert_eq!(session.authority.binding(), stable);
             assert_eq!(session.state_fingerprint(), future.fingerprint());
             assert_eq!(session.state_bytes(), future.approximate_bytes());

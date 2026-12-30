@@ -70,7 +70,7 @@ impl Executor for HostLogits {
         )?;
         let session = model
             .clone()
-            .new_session()
+            .new_charged_session(&admission, &state_charge)
             .map_err(ServiceError::inference)?;
         Ok((
             State {
@@ -116,7 +116,7 @@ impl Executor for HostLogits {
         !state.logits.is_empty()
     }
     fn single(row: &mut Active<Self>) -> Result<SingleCompleted, ServiceError> {
-        let (consumed, readout) = if row.cursor < row.prompt.len() {
+        let (consumed, readout, logits) = if row.cursor < row.prompt.len() {
             let end = row.cursor + row.prefill_count();
             let tokens = &row.prompt[row.cursor..end];
             let logits = row.state.session.prefill_prompt_chunk_cancellable(
@@ -125,11 +125,7 @@ impl Executor for HostLogits {
                 row.prompt.len(),
                 &row.cancelled,
             );
-            if row.cancelled.load(Ordering::Acquire) {
-                return Err(super::dispatch::cancelled_error());
-            }
-            row.state.logits = logits.map_err(ServiceError::inference)?;
-            (end - row.cursor, end == row.prompt.len())
+            (end - row.cursor, end == row.prompt.len(), logits)
         } else {
             let id = row.state.selected.take().ok_or_else(|| {
                 ServiceError::new(
@@ -138,13 +134,13 @@ impl Executor for HostLogits {
                     "host-logit selection was not presented",
                 )
             })?;
-            row.state.logits = row
-                .state
-                .session
-                .forward(id)
-                .map_err(ServiceError::inference)?;
-            (1, true)
+            let logits = row.state.session.forward_cancellable(id, &row.cancelled);
+            (1, true, logits)
         };
+        if row.cancelled.load(Ordering::Acquire) {
+            return Err(super::dispatch::cancelled_error());
+        }
+        row.state.logits = logits.map_err(ServiceError::inference)?;
         Ok(SingleCompleted {
             // CPU adapters do not invent native dispatch/root receipt counters.
             completion: Completion::default(),

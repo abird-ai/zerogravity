@@ -635,7 +635,7 @@ impl Executor for SourceText {
             rows != 0
                 && rows <= row.model.source.plan.max_chunk_rows()
                 && !row.packet_presented
-                && row.blocked_since.is_none()
+                && !row.is_parked()
                 && row.state.feedback.is_none()
                 && frontier == row.cursor
                 && frontier
@@ -643,7 +643,7 @@ impl Executor for SourceText {
                     .is_some_and(|end| end <= row.model.source.plan.context_capacity_tokens())
         } else {
             row.packet_presented
-                && row.blocked_since.is_none()
+                && !row.is_parked()
                 && row.state.feedback.as_ref().is_some_and(|feedback| {
                     feedback.root == row.state.session.binding()
                         && feedback.device.is_some() == device_greedy

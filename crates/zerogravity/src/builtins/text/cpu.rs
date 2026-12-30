@@ -30,12 +30,12 @@ struct Model {
     max_token_bytes: usize,
     raw_only: bool,
 }
-struct Session {
+struct Session<Owner> {
     session: QwenDenseCpu,
     // Retire actual session readers before the original immutable-source lease.
-    _source: Arc<Model>,
+    _source: Owner,
 }
-impl TextSession for Session {
+impl<Owner: Send> TextSession for Session<Owner> {
     fn prefill_chunk_without_logits(&mut self, tokens: &[u32]) -> crate::Result<()> {
         self.session.prefill_chunk_without_logits(tokens)
     }
@@ -59,6 +59,13 @@ impl TextSession for Session {
     ) -> crate::Result<Vec<f32>> {
         self.session
             .prefill_prompt_chunk_cancellable(tokens, offset, total, Some(cancelled))
+    }
+    fn forward_cancellable(
+        &mut self,
+        token: u32,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> crate::Result<Vec<f32>> {
+        self.session.forward_cancellable(token, Some(cancelled))
     }
     fn forward(&mut self, token: u32) -> crate::Result<Vec<f32>> {
         self.session.forward(token)
@@ -147,12 +154,26 @@ impl LogitModel for Model {
     fn session_scratch_bytes(&self) -> u64 {
         // Original projection credit plus the now-boxed session's allocation.
         crate::cpu::runtime::RAYON_PROJECTION_INJECTOR_BYTES
-            + std::mem::size_of::<Session>() as u64
+            + std::mem::size_of::<Session<Arc<Model>>>() as u64
             + 64
     }
     fn new_session(self: Arc<Self>) -> crate::Result<Box<dyn TextSession>> {
         Ok(Box::new(Session {
             session: self.weights.model().new_session()?,
+            _source: self,
+        }))
+    }
+    fn new_charged_session(
+        self: Arc<Self>,
+        admission: &crate::resource_arbiter::TransferAdmission,
+        charge: &super::GlobalResourceLease,
+    ) -> crate::Result<Box<dyn TextSession>> {
+        let session =
+            self.weights
+                .model()
+                .new_admitted_session(self.max_context, admission, charge)?;
+        Ok(Box::new(Session {
+            session,
             _source: self,
         }))
     }

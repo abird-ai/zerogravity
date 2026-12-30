@@ -45,7 +45,7 @@ impl PrefixOracle {
             assert!(lane.token_commit_observed_at.is_none());
             assert!(lane.token_observation.is_none());
             assert!(!lane.packet_presented);
-            assert!(lane.blocked_since.is_none());
+            assert!(!lane.is_parked());
             assert_eq!(lane.output.generated_token_count(), 0);
         } else {
             let expected = best(&expected);
@@ -370,7 +370,7 @@ fn parked_decode_does_not_block_prefix(fixture: &Fixture) {
         .find(|lane| lane.state.session.binding().session().get() == decode_id)
         .unwrap();
     assert_eq!(parked.state.session.binding(), parked_root);
-    assert!(parked.packet_presented && parked.blocked_since.is_some());
+    assert!(parked.packet_presented && parked.is_parked());
     references[&decode_id].snapshot(&parked_snapshot);
     for lane in &active {
         let id = lane.state.session.binding().session().get();

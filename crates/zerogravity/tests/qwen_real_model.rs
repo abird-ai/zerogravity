@@ -117,6 +117,107 @@ fn check_replay(
     );
 }
 
+const GGUF_REPLAY_SCRATCH: u64 = 2 << 30;
+
+fn gguf_prompt_and_decode(
+    model: &std::sync::Arc<zerogravity::qwen35::LoadedQwenModel>,
+    replay: impl FnOnce(zerogravity::qwen35::QwenDenseCpu) -> zerogravity::Result<()>,
+) -> zerogravity::Result<()> {
+    use std::io::Read;
+    use zerogravity::{Error, numerics::greedy_finite, qwen35::QwenDenseCpu};
+
+    let mut session = model.new_session()?;
+    let (path, ids) = match (
+        std::env::var_os("ZG_LLAMA_LOGITS"),
+        std::env::var("ZG_LLAMA_PROMPT_IDS"),
+    ) {
+        (None, Err(std::env::VarError::NotPresent)) => return replay(session),
+        (Some(path), Ok(ids)) => (path, ids),
+        _ => {
+            return Err(Error::InvalidInput(
+                "provide both ZG_LLAMA_LOGITS and ZG_LLAMA_PROMPT_IDS".into(),
+            ));
+        }
+    };
+    let prompt = ids
+        .split(',')
+        .map(|id| id.trim().parse::<u32>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| Error::InvalidInput("invalid ZG_LLAMA_PROMPT_IDS".into()))?;
+    const VOCAB: usize = 248_320;
+    const ROW_BYTES: usize = VOCAB * size_of::<f32>();
+    let mut file = std::fs::File::open(path)?;
+    let bytes = file.metadata()?.len();
+    let steps = bytes / ROW_BYTES as u64;
+    if !bytes.is_multiple_of(ROW_BYTES as u64) || !(1..=128).contains(&steps) {
+        return Err(Error::InvalidInput(format!(
+            "ZG_LLAMA_LOGITS: expected 1..=128 rows of {ROW_BYTES} bytes, got {bytes} bytes"
+        )));
+    }
+    // Keep the zero template, live root, append draft and row buffers within scratch.
+    let fixed = model.initialized_cpu_state_bytes() + QwenDenseCpu::SCRATCH_BYTES + 2 * ROW_BYTES;
+    let root = model.cpu_root_bytes(prompt.len() + steps as usize - 1)?;
+    if root > (GGUF_REPLAY_SCRATCH as usize).saturating_sub(fixed) / 2 {
+        return Err(Error::Limit(
+            "llama.cpp comparison exceeds replay scratch".into(),
+        ));
+    }
+
+    let mut raw = vec![0; ROW_BYTES];
+    let mut reference = vec![0.0; VOCAB];
+    let mut feedback = None;
+    let mut failed = false;
+    for step in 0..steps {
+        file.read_exact(&mut raw)?;
+        for (i, value) in reference.iter_mut().enumerate() {
+            *value = float_at(&raw, i * size_of::<f32>());
+        }
+        let reference_id = greedy_finite(&reference)?.0;
+        let actual = match feedback {
+            None => session.prefill_transaction(&prompt)?,
+            Some(id) => session.forward(id)?,
+        };
+        if actual.len() != VOCAB {
+            return Err(Error::State(format!(
+                "expected {VOCAB} logits, got {}",
+                actual.len()
+            )));
+        }
+        let actual_id = greedy_finite(&actual)?.0;
+        feedback = Some(actual_id);
+        let mut first = None;
+        let mut mismatched = 0;
+        let mut max_abs_error = 0.0_f64;
+        for (i, (&a, &r)) in actual.iter().zip(&reference).enumerate() {
+            if a.to_bits() != r.to_bits() {
+                first.get_or_insert(i);
+                mismatched += 1;
+                max_abs_error = max_abs_error.max((f64::from(a) - f64::from(r)).abs());
+            }
+        }
+        eprintln!(
+            "llama.cpp step={step} mismatched={mismatched}/{VOCAB} actual_greedy={actual_id} \
+             reference_greedy={reference_id} max_abs_error={max_abs_error:e}"
+        );
+        if let Some(i) = first {
+            let (a, r) = (actual[i], reference[i]);
+            eprintln!(
+                "first difference step={step} logit={i}: actual={a} ({:#010x}) reference={r} ({:#010x})",
+                a.to_bits(),
+                r.to_bits()
+            );
+        }
+        failed |= mismatched != 0 || actual_id != reference_id;
+    }
+    if file.read(&mut [0])? != 0 {
+        return Err(Error::InvalidInput("trailing ZG_LLAMA_LOGITS bytes".into()));
+    }
+    if failed {
+        return Err(Error::State("llama.cpp logits or greedy IDs differ".into()));
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "isolated release, ZG_GGUF_CACHE, ZG_GGUF_SNAPSHOT and ZG_QWEN_CONFIG"]
@@ -157,7 +258,7 @@ fn windowed_gguf_prompt_and_decode_replay() -> zerogravity::Result<()> {
             }],
         )
     };
-    let scratch = reserve(2 << 30)?;
+    let scratch = reserve(GGUF_REPLAY_SCRATCH)?;
     let limits = WindowOpenLimits {
         max_source_bytes: 32 << 30,
         ..Default::default()
@@ -169,35 +270,37 @@ fn windowed_gguf_prompt_and_decode_replay() -> zerogravity::Result<()> {
     assert!(weights.tensor_bytes("token_embd.weight").is_err());
     let model = LoadedQwenModel::from_source(weights, &config)?;
     model.require_unscaled_gguf()?;
-    let mut whole = model.new_session()?;
-    let root = whole.root_id();
-    let pressure = reserve(budget - reserved())?;
-    assert!(matches!(
-        whole.forward(760),
-        Err(zerogravity::Error::Resource(_))
-    ));
-    assert_eq!(whole.root_id(), root);
-    drop(pressure);
-    // The capital of France is
-    let tokens = [760, 6511, 314, 9338, 369];
-    let expected = whole.prefill_transaction(&tokens)?;
-    let winner = expected
-        .iter()
-        .enumerate()
-        .max_by(|a, b| a.1.total_cmp(b.1))
-        .unwrap()
-        .0;
-    eprintln!(
-        "windowed source={} reserved={} logits={} domains={} winner={winner}",
-        windows.source_bytes(),
-        reserved(),
-        expected.len(),
-        whole.snapshot().domain_values().len()
-    );
-    check_replay(&model, whole, &tokens, expected);
+    let result = gguf_prompt_and_decode(&model, |mut whole| {
+        let root = whole.root_id();
+        let pressure = reserve(budget - reserved())?;
+        assert!(matches!(
+            whole.forward(760),
+            Err(zerogravity::Error::Resource(_))
+        ));
+        assert_eq!(whole.root_id(), root);
+        drop(pressure);
+        // The capital of France is
+        let tokens = [760, 6511, 314, 9338, 369];
+        let expected = whole.prefill_transaction(&tokens)?;
+        let winner = expected
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .unwrap()
+            .0;
+        eprintln!(
+            "windowed source={} reserved={} logits={} domains={} winner={winner}",
+            windows.source_bytes(),
+            reserved(),
+            expected.len(),
+            whole.snapshot().domain_values().len()
+        );
+        check_replay(&model, whole, &tokens, expected);
+        Ok(())
+    });
     drop((model, windows, scratch));
     assert_eq!(reserved(), baseline);
-    Ok(())
+    result
 }
 
 #[test]
@@ -254,27 +357,29 @@ fn admitted_gguf_prompt_and_decode_replay() -> zerogravity::Result<()> {
     drop(pressure);
     assert_eq!(reserved(), baseline);
     // Two independent sessions, snapshots, readouts and full domain comparisons.
-    let scratch = reserve(2 << 30)?;
+    let scratch = reserve(GGUF_REPLAY_SCRATCH)?;
     let weights = SourceWeights::from_admitted_gguf(Artifact::open(&path)?, &admission)?;
-    assert_eq!(reserved(), baseline + (2 << 30) + size);
+    assert_eq!(reserved(), baseline + GGUF_REPLAY_SCRATCH + size);
     let model = LoadedQwenModel::from_source(weights, &config)?;
     model.require_unscaled_gguf()?;
     let head =
         model.matrix_descriptor(zerogravity::qwen35::source::binding::QwenMatrixRole::Output)?;
     assert_eq!(head.name, expected_head);
     let tokens = [760, 10708, 513, 760, 10708, 513, 760, 10708, 513];
-    let mut whole = model.new_session()?;
-    let expected = whole.prefill_transaction(&tokens)?;
-    eprintln!(
-        "{} logits, {} domains, {} bytes of state",
-        expected.len(),
-        whole.snapshot().domain_values().len(),
-        whole.state_bytes()
-    );
-    check_replay(&model, whole, &tokens, expected);
+    let result = gguf_prompt_and_decode(&model, |mut whole| {
+        let expected = whole.prefill_transaction(&tokens)?;
+        eprintln!(
+            "{} logits, {} domains, {} bytes of state",
+            expected.len(),
+            whole.snapshot().domain_values().len(),
+            whole.state_bytes()
+        );
+        check_replay(&model, whole, &tokens, expected);
+        Ok(())
+    });
     drop((model, scratch));
     assert_eq!(reserved(), baseline);
-    Ok(())
+    result
 }
 
 #[test]

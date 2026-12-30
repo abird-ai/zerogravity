@@ -734,6 +734,7 @@ impl MathematicalBackend for HostMath<'_, '_, '_> {
         input: &HostValue,
     ) -> Result<HostValue> {
         self.legacy_precision(&[input])?;
+        QwenDenseCpu::check_cancelled(self.cancelled)?;
         let engine = self.engine()?;
         Ok(HostValue::new(engine.gemv_batch().matvec_gguf_scaled(
             &engine.weights,
@@ -1280,6 +1281,7 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Token {
             return self.0.project_outputs(model, math, roles, input);
         }
         math.legacy_precision(&[&input[0]])?;
+        QwenDenseCpu::check_cancelled(math.cancelled)?;
         let mut names = [const { String::new() }; N];
         for (name, (role, _)) in names.iter_mut().zip(roles) {
             let tensor = model.matrix_descriptor(role)?;

@@ -51,7 +51,7 @@ pub(super) fn validate(rows: &[Row], work: CohortWork) -> Result<(), ServiceErro
                         && (r.cursor != r.prompt.len()
                             || !r.packet_presented
                             || r.state.device_token.is_none()
-                            || r.blocked_since.is_some()))
+                            || r.is_parked()))
             }) || (work.state_only && (work.phase != Phase::Prefill || work.cohort_width == 0))
                 || (work.cohort_width != 0
                     && (!matches!(work.cohort_width, 2 | 4 | 8) || rows.len() != work.cohort_width))

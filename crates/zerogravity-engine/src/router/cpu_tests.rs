@@ -335,6 +335,71 @@ fn scheduler_bounds_prefill_quanta_and_round_robins_independent_sessions() {
 }
 
 #[test]
+fn unread_host_streams_park_independently_and_release_credit() {
+    let host = HostPool::isolated(256).unwrap();
+    let model = MockModel::new(&host, None);
+    let mut router = Router::new(
+        BTreeMap::from([("model".into(), model.clone() as Arc<dyn LogitModel>)]),
+        1,
+        3,
+        128,
+        32,
+        host.clone(),
+        Some(16),
+    )
+    .unwrap();
+    let unread = || {
+        router
+            .request(Request {
+                stream: true,
+                max_tokens: 32,
+                ..request("x")
+            })
+            .unwrap()
+    };
+    let first = unread();
+    let second = unread();
+    let wait_parked = |expected| {
+        let start = std::time::Instant::now();
+        while router.scheduler_snapshot().counters.parked != expected {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::yield_now();
+        }
+    };
+    wait_parked(2);
+    assert_eq!(done(&router.request(request("peer")).unwrap()), "AB");
+    second.cancel();
+    wait_parked(1);
+    let mut streamed = String::new();
+    loop {
+        match first.events.recv_timeout(Duration::from_secs(5)).unwrap() {
+            ResponseEvent::Text(text) => streamed.push_str(&text),
+            ResponseEvent::Done {
+                output,
+                completion_tokens,
+                ..
+            } => {
+                assert_eq!(completion_tokens, 32);
+                assert_eq!(output, streamed);
+                assert_eq!(streamed, format!("A{}", "B".repeat(31)));
+                break;
+            }
+            ResponseEvent::Error(error) => panic!("{error}"),
+            _ => panic!("unexpected token observation"),
+        }
+    }
+    wait_parked(0);
+    router.shutdown().unwrap();
+    let counters = router.scheduler_snapshot().counters;
+    assert_eq!(
+        (counters.active, counters.failed, counters.cancelled),
+        (0, 0, 1)
+    );
+    drop((first, second, router, model));
+    assert_eq!(host.snapshot().unwrap().1, 0);
+}
+
+#[test]
 fn preadmitted_sessions_preserve_prefill_and_the_original_host_envelope() {
     use crate::{model_instance::execution::Executor, router::host::HostLogits};
 

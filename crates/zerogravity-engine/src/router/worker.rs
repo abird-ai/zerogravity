@@ -28,17 +28,37 @@ pub struct SchedulerSnapshot {
     pub cohort_width: usize,
     pub counters: Counters,
 }
-pub(crate) struct ActiveCharge(Arc<WorkStats>);
+pub(crate) struct ActiveCharge {
+    stats: Arc<WorkStats>,
+    blocked_since: Option<Instant>,
+}
 impl WorkStats {
     pub(crate) fn enter(self: &Arc<Self>) -> ActiveCharge {
         let active = self.active.fetch_add(1, Ordering::AcqRel) + 1;
         self.peak.fetch_max(active, Ordering::AcqRel);
-        ActiveCharge(self.clone())
+        ActiveCharge {
+            stats: self.clone(),
+            blocked_since: None,
+        }
+    }
+}
+impl ActiveCharge {
+    fn park(&mut self) -> Instant {
+        *self.blocked_since.get_or_insert_with(|| {
+            self.stats.parked.fetch_add(1, Ordering::Relaxed);
+            Instant::now()
+        })
+    }
+    fn resume(&mut self) {
+        if self.blocked_since.take().is_some() {
+            self.stats.parked.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 }
 impl Drop for ActiveCharge {
     fn drop(&mut self) {
-        self.0.active.fetch_sub(1, Ordering::AcqRel);
+        self.resume();
+        self.stats.active.fetch_sub(1, Ordering::AcqRel);
     }
 }
 /// Executor-private physical state is dropped first; its source-reader lease
@@ -57,12 +77,11 @@ pub struct Active<A: Executor> {
     pub packet_presented: bool,
     /// Eligible prefill rounds deferred by decode protection.
     pub prefill_wait_rounds: usize,
-    pub blocked_since: Option<Instant>,
     pub token_commit_observed_at: Option<Instant>,
     pub token_observation: Option<GpuTokenObservation>,
     context: usize,
     policy: WorkPolicy,
-    _active: ActiveCharge,
+    active: ActiveCharge,
     _prompt_charge: Option<ServingCharge>,
     _transport: Option<Arc<ServingCharge>>,
     _source_lease: A::Lease,
@@ -188,12 +207,11 @@ impl<A: Executor> Active<A> {
             prefix_sharing,
             packet_presented: false,
             prefill_wait_rounds: 0,
-            blocked_since: None,
             token_commit_observed_at: None,
             token_observation: None,
             context: config.context,
             policy: config.policy,
-            _active: active,
+            active,
             _prompt_charge: prompt_admission.map(|admission| admission.retained),
             _transport: transport,
             _source_lease: source_lease,
@@ -293,32 +311,10 @@ impl<A: Executor> Active<A> {
             reader.complete();
         }
     }
+    pub fn is_parked(&self) -> bool {
+        self.active.blocked_since.is_some()
+    }
     pub fn present(&mut self, stats: &WorkStats) -> Result<Presentation, ServiceError> {
-        if matches!(self.policy, WorkPolicy::Sequential) {
-            let id = A::selected(&mut self.state)?;
-            let committed = self
-                .token_commit_observed_at
-                .ok_or_else(missing_observation)?;
-            let before = self.output.generated_token_count();
-            let presented = self
-                .output
-                .accept_observed(id, committed, self.token_observation);
-            self.observe_output(before, committed);
-            stats.output_tokens.fetch_add(
-                (self.output.generated_token_count() - before) as u64,
-                Ordering::Relaxed,
-            );
-            if matches!(presented, Ok(true)) {
-                self.complete_output();
-            }
-            return presented.map(|done| {
-                if done {
-                    Presentation::Finished
-                } else {
-                    Presentation::Ready
-                }
-            });
-        }
         let shown = if self.packet_presented {
             self.output.resume()?
         } else {
@@ -331,11 +327,11 @@ impl<A: Executor> Active<A> {
                 .output
                 .present_observed(id, committed, self.token_observation);
             self.observe_output(before, committed);
-            let shown = shown?;
             stats.output_tokens.fetch_add(
                 (self.output.generated_token_count() - before) as u64,
                 Ordering::Relaxed,
             );
+            let shown = shown?;
             self.packet_presented = true;
             shown
         };
@@ -343,8 +339,7 @@ impl<A: Executor> Active<A> {
             self.complete_output();
         }
         if shown == Presentation::Blocked {
-            let since = self.blocked_since.get_or_insert_with(Instant::now);
-            if since.elapsed() >= Duration::from_secs(30) {
+            if self.active.park().elapsed() >= Duration::from_secs(30) {
                 return Err(ServiceError::new(
                     503,
                     "backpressure_timeout",
@@ -352,21 +347,21 @@ impl<A: Executor> Active<A> {
                 ));
             }
         } else {
-            self.blocked_since = None;
+            self.active.resume();
         }
         Ok(shown)
     }
     /// One existing source quantum, including bounded presentation. Caller
     /// owns fair ordering/attempt accounting; no in-flight future may escape.
     pub fn step(&mut self, stats: &WorkStats) -> Result<Progress, ServiceError> {
-        if self.cursor >= self.prompt.len() {
+        if self.cursor >= self.prompt.len() && (!self.packet_presented || self.is_parked()) {
             match self.present(stats)? {
                 Presentation::Finished => return Ok(Progress::Finished),
                 Presentation::Blocked => return Ok(Progress::Parked),
                 Presentation::Ready => {}
             }
         }
-        if matches!(self.policy, WorkPolicy::Waves(_)) && self.cancelled.load(Ordering::Acquire) {
+        if self.cancelled.load(Ordering::Acquire) {
             return Ok(Progress::Cancelled);
         }
         let completed = A::single(self)?;
@@ -419,7 +414,7 @@ impl<A: Executor> Active<A> {
             self.token_observation = published.observation;
             self.token_commit_observed_at = Some(published.observed_at);
             self.packet_presented = false;
-            self.blocked_since = None;
+            debug_assert!(!self.is_parked());
         }
         Ok(())
     }
@@ -486,18 +481,8 @@ pub fn advance_single<A: Executor>(
     active: &mut VecDeque<Active<A>>,
     stats: &WorkStats,
 ) {
-    let mut row = if matches!(row.policy, WorkPolicy::Sequential) {
-        if row.cancelled.load(Ordering::Acquire) {
-            terminal_error(&row.errors, super::dispatch::cancelled_error());
-            stats.cancelled.fetch_add(1, Ordering::Relaxed);
-            return;
-        }
-        row
-    } else {
-        let Some(row) = eligible(row, active, stats) else {
-            return;
-        };
-        row
+    let Some(mut row) = eligible(row, active, stats) else {
+        return;
     };
     if matches!(row.policy, WorkPolicy::Sequential)
         && let Err(error) = row.refresh_prefix()
@@ -565,22 +550,15 @@ fn run<A: Executor>(
     let cancelled = Work::is_cancelled;
     loop {
         let _ = queue.sweep(cancelled);
-        if matches!(config.policy, WorkPolicy::Waves(_)) {
-            active.retain(|row| {
-                if row.cancelled.load(Ordering::Acquire) {
-                    // The last parked row may retire before another wave can
-                    // refresh the single worker's published count.
-                    if row.blocked_since.is_some() {
-                        stats.parked.fetch_sub(1, Ordering::Relaxed);
-                    }
-                    terminal_error(&row.errors, super::dispatch::cancelled_error());
-                    stats.cancelled.fetch_add(1, Ordering::Relaxed);
-                    false
-                } else {
-                    true
-                }
-            });
-        }
+        active.retain(|row| {
+            if row.cancelled.load(Ordering::Acquire) {
+                terminal_error(&row.errors, super::dispatch::cancelled_error());
+                stats.cancelled.fetch_add(1, Ordering::Relaxed);
+                false
+            } else {
+                true
+            }
+        });
         if !closing {
             // Collect an initial burst only when no existing work is ready.
             // Singleton and live-decode paths never wait for new arrivals.
@@ -592,7 +570,9 @@ fn run<A: Executor>(
             };
             let mut fill_until: Option<Instant> = None;
             let mut filling = initial_fill.is_some();
-            while active.len() + finite.len() < config.active {
+            // Refused opens also spend a turn. Continuous invalid ingress
+            // must not starve active rows or their output deadlines.
+            for _ in active.len() + finite.len()..config.active {
                 let next = if active.is_empty() && finite.is_empty() {
                     let wait = if matches!(config.policy, WorkPolicy::Sequential) {
                         30
@@ -708,6 +688,9 @@ fn run<A: Executor>(
             WorkPolicy::Sequential => {
                 let row = active.pop_front().expect("nonempty active queue");
                 advance_single(row, &mut active, &stats);
+                if finite.is_empty() && !active.is_empty() && active.iter().all(Active::is_parked) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
             }
             WorkPolicy::Waves(policy) => {
                 let progressed =
@@ -738,15 +721,10 @@ pub fn advance_wave<A: Executor>(
         }
     }
     std::mem::swap(active, parked);
-    stats.parked.store(active.len(), Ordering::Relaxed);
     if ready.is_empty() {
         return false;
     }
     advance_round(ready, active, stats, policy);
-    stats.parked.store(
-        active.iter().filter(|r| r.blocked_since.is_some()).count(),
-        Ordering::Relaxed,
-    );
     true
 }
 

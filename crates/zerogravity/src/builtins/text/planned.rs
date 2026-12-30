@@ -1,5 +1,5 @@
 //! Adopt direct CPU preparation without replacing its source or session credit.
-use super::{QwenDenseCpu, session_budget};
+use super::{Session, session_budget};
 use crate::prepare::selection::PreparedCpu;
 use crate::resource_arbiter::{AllocationClass, GlobalResourceLease, TransferAdmission};
 use std::collections::BTreeMap;
@@ -90,40 +90,6 @@ impl Drop for Claim {
         self.0.busy.store(false, Ordering::Release);
     }
 }
-struct Session {
-    session: QwenDenseCpu,
-    // Actual state/readers retire before exclusive credit becomes reusable.
-    _claim: Claim,
-}
-impl TextSession for Session {
-    fn prefill_chunk_without_logits(&mut self, tokens: &[u32]) -> crate::Result<()> {
-        self.session.prefill_chunk_without_logits(tokens)
-    }
-    fn prefill_transaction(&mut self, tokens: &[u32]) -> crate::Result<Vec<f32>> {
-        self.session.prefill_transaction(tokens)
-    }
-    fn prefill_prompt_chunk(
-        &mut self,
-        tokens: &[u32],
-        offset: usize,
-        total: usize,
-    ) -> crate::Result<Vec<f32>> {
-        self.session.prefill_prompt_chunk(tokens, offset, total)
-    }
-    fn prefill_prompt_chunk_cancellable(
-        &mut self,
-        tokens: &[u32],
-        offset: usize,
-        total: usize,
-        cancelled: &std::sync::atomic::AtomicBool,
-    ) -> crate::Result<Vec<f32>> {
-        self.session
-            .prefill_prompt_chunk_cancellable(tokens, offset, total, Some(cancelled))
-    }
-    fn forward(&mut self, token: u32) -> crate::Result<Vec<f32>> {
-        self.session.forward(token)
-    }
-}
 impl PreparedModel for Model {
     fn source(&self) -> crate::identity::SourceIdentity {
         self.source.prepared.model().source_identity()
@@ -192,7 +158,7 @@ impl LogitModel for Model {
     }
     fn session_scratch_bytes(&self) -> u64 {
         crate::cpu::runtime::RAYON_PROJECTION_INJECTOR_BYTES
-            + std::mem::size_of::<Session>() as u64
+            + std::mem::size_of::<Session<Claim>>() as u64
             + 64
     }
     fn prefill(&self) -> Prefill {
@@ -207,9 +173,6 @@ impl LogitModel for Model {
         self: Arc<Self>,
         admission: &TransferAdmission,
     ) -> crate::Result<Option<Box<dyn TextSession>>> {
-        self.source
-            .envelope
-            .bytes_in_domain(&admission.arbiter, &admission.resource)?;
         self._adapter_charge
             .bytes_in_domain(&admission.arbiter, &admission.resource)?;
         self.busy
@@ -218,10 +181,14 @@ impl LogitModel for Model {
                 crate::Error::State("planned CPU session envelope is already in use".into())
             })?;
         let claim = Claim(self);
-        let session = claim.0.source.prepared.model().new_session()?;
+        let session = claim.0.source.prepared.model().new_admitted_session(
+            claim.0.source.context,
+            admission,
+            &claim.0.source.envelope,
+        )?;
         Ok(Some(Box::new(Session {
             session,
-            _claim: claim,
+            _source: claim,
         })))
     }
 }
@@ -238,13 +205,6 @@ pub(crate) fn load_planned_router(plan: crate::run::cpu::Plan) -> Result<Router,
         ));
     }
     let task = plan.task();
-    if !(1..=128).contains(&task.max_tokens) {
-        return Err(ServiceError::new(
-            400,
-            "invalid_config",
-            "direct CPU output must be 1..128 tokens",
-        ));
-    }
     validate_aliases([plan.model_alias()])?;
     validate_config(1, 1, 1, task.context, task.max_tokens, Some(1))?;
     let alias = plan.model_alias().to_owned();
@@ -278,7 +238,7 @@ pub(crate) fn load_planned_router(plan: crate::run::cpu::Plan) -> Result<Router,
     )?);
     let adapter_bytes = zerogravity_engine::router::pending::checked_sum(&[
         super::super::arc_owner_bytes::<Model>()?,
-        std::mem::size_of::<Session>() as u64 + 64,
+        std::mem::size_of::<Session<Claim>>() as u64 + 64,
     ])?;
     let adapter_charge = host.admit(
         &alias,

@@ -645,9 +645,10 @@ fn credit_park(fixture: &Fixture) {
         round(&mut active, &fixture.stats);
         update(&active, &mut references);
         right_trace.drain();
-        if active.iter().any(|lane| {
-            lane.state.session.binding().session().get() == left_id && lane.blocked_since.is_some()
-        }) {
+        if active
+            .iter()
+            .any(|lane| lane.state.session.binding().session().get() == left_id && lane.is_parked())
+        {
             break;
         }
     }
@@ -655,7 +656,7 @@ fn credit_park(fixture: &Fixture) {
         .iter()
         .find(|lane| lane.state.session.binding().session().get() == left_id)
         .expect("slow source request finished without a credit boundary");
-    assert!(parked.blocked_since.is_some());
+    assert!(parked.is_parked());
     assert!(parked.packet_presented);
     let binding = parked.state.session.binding();
     let packet = parked
@@ -1097,9 +1098,10 @@ fn wide_credit_park(fixture: &Fixture) {
         for row in observed.iter_mut().skip(1) {
             row.trace.drain();
         }
-        if active.iter().any(|lane| {
-            lane.state.session.binding().session().get() == slow_id && lane.blocked_since.is_some()
-        }) {
+        if active
+            .iter()
+            .any(|lane| lane.state.session.binding().session().get() == slow_id && lane.is_parked())
+        {
             break;
         }
     }
@@ -1112,7 +1114,7 @@ fn wide_credit_park(fixture: &Fixture) {
         .iter()
         .find(|lane| lane.state.session.binding().session().get() == slow_id)
         .unwrap();
-    assert!(slow.blocked_since.is_some());
+    assert!(slow.is_parked());
     assert!(slow.packet_presented);
     let binding = slow.state.session.binding();
     let token = slow.state.device_token.as_ref().unwrap();
@@ -1138,7 +1140,7 @@ fn wide_credit_park(fixture: &Fixture) {
             .find(|lane| lane.state.session.binding().session().get() == slow_id)
             .unwrap();
         assert_eq!(slow.state.session.binding(), binding);
-        assert!(slow.packet_presented && slow.blocked_since.is_some());
+        assert!(slow.packet_presented && slow.is_parked());
         let token = slow.state.device_token.as_ref().unwrap();
         assert_eq!((token.id, token.max_bits), packet);
         for row in observed.iter_mut().skip(1) {
@@ -1297,7 +1299,7 @@ fn unequal_arrival_metrics(name: &str) {
         first.step(&fixture.stats).unwrap(),
         Progress::Parked
     ));
-    assert!(first.packet_presented && first.blocked_since.is_some());
+    assert!(first.packet_presented && first.is_parked());
     let parked = first.state.session.binding();
 
     let (mut second, mut second_trace) = fixture.lane_configured("b", 6, EVENTS_PER_REQUEST, true);

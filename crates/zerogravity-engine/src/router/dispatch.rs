@@ -447,7 +447,7 @@ impl GeneratedText {
         Ok(self)
     }
 
-    /// Sequential policy: bounded output refusal terminates this presenter.
+    /// Fail-fast wrapper for callers that cannot resume blocked output.
     #[cfg(test)]
     pub(crate) fn accept(&mut self, id: u32) -> Result<bool, ServiceError> {
         self.accept_committed(id, Instant::now())
@@ -486,7 +486,7 @@ impl GeneratedText {
         &self.generated
     }
 
-    /// Stage one already-committed token exactly once. The GPU owner resumes
+    /// Stage one already-committed token exactly once. The worker resumes
     /// blocked delivery before advancing this packet or presenting another.
     #[cfg(test)]
     pub(crate) fn present(&mut self, id: u32) -> Result<Presentation, ServiceError> {
@@ -1948,7 +1948,6 @@ impl Router {
         self.queue.close();
     }
     pub fn shutdown(&mut self) -> std::io::Result<()> {
-        let before = self.stats.failed.load(Ordering::Acquire);
         self.close_admission();
         let mut failed = false;
         for handle in self.workers.drain(..) {
@@ -1960,10 +1959,7 @@ impl Router {
             Err(std::io::Error::other(format!(
                 "source retirement failed: {error}"
             )))
-        } else if self.models.retirement_pending()
-            || (matches!(self.config.policy, WorkPolicy::Waves(_))
-                && self.stats.failed.load(Ordering::Acquire) != before)
-        {
+        } else if self.models.retirement_pending() {
             Err(std::io::Error::other("source retirement failed"))
         } else {
             Ok(())
@@ -2524,7 +2520,7 @@ mod tests {
     }
 
     #[test]
-    fn cpu_wrapper_refuses_backpressure_and_does_not_resume_a_partial_terminal() {
+    fn fail_fast_wrapper_refuses_backpressure_and_does_not_resume_a_partial_terminal() {
         let (sender, receiver) = mpsc::sync_channel(1);
         assert!(
             sender

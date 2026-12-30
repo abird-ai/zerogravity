@@ -111,6 +111,14 @@ pub trait TextSession: Send {
         self.prefill_prompt_chunk(tokens, offset, total)
     }
     fn forward(&mut self, token: u32) -> Result<Vec<f32>>;
+    /// Same cancellation boundary as prompt chunks, for committed feedback.
+    fn forward_cancellable(
+        &mut self,
+        token: u32,
+        _cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<Vec<f32>> {
+        self.forward(token)
+    }
 }
 
 /// One immutable, admitted source shared by aliases and independent sessions.
@@ -147,6 +155,14 @@ pub trait LogitModel: PreparedModel {
     fn max_session_bytes(&self) -> u64;
     fn session_scratch_bytes(&self) -> u64;
     fn new_session(self: Arc<Self>) -> Result<Box<dyn TextSession>>;
+    /// The executor keeps this session's charge alive until its state retires.
+    fn new_charged_session(
+        self: Arc<Self>,
+        _admission: &zerogravity_core::resource_arbiter::TransferAdmission,
+        _charge: &zerogravity_core::resource_arbiter::GlobalResourceLease,
+    ) -> Result<Box<dyn TextSession>> {
+        self.new_session()
+    }
     /// Reuse an original prepared session envelope in this exact host domain.
     /// A returned session retains its source and admission through destruction.
     fn new_preadmitted_session(
