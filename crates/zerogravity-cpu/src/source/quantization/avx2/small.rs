@@ -15,46 +15,61 @@ fn columns<const N: usize>(packs: &[QuantizedActivation; N]) -> Option<[&[Q8Smal
 
 // Two whole input blocks per vector, tokens j and j+8. No Q8_1 sums:
 // 576 bytes per 16 inputs, within the two 320-byte eight-input slabs.
-pub(super) struct Q8Slab16 {
+// Q8_0 weights need unsigned inputs; Q1_0 signs the original bytes.
+pub(super) struct Q8Slab16<const BIASED: bool> {
     pairs: [__m512i; 8],
-    scales: [f32; 16],
+    scales: __m512,
+}
+
+#[inline]
+#[target_feature(enable = "avx2,avx512f")]
+fn input_pair(a: &Q8SmallBlock, b: &Q8SmallBlock) -> __m512i {
+    join(load_input(&a.qs), load_input(&b.qs))
 }
 
 #[target_feature(enable = "avx2,avx512f")]
-pub(super) fn prepare_q8(packs: &[QuantizedActivation; 16]) -> Option<Vec<Q8Slab16>> {
+pub(super) fn prepare_q8<const BIASED: bool>(
+    packs: &[QuantizedActivation; 16],
+) -> Option<Vec<Q8Slab16<BIASED>>> {
     let cols = columns(packs)?;
     let bias = _mm512_set1_epi32(i32::from_le_bytes([128; 4]));
     let mut slabs = Vec::with_capacity(cols[0].len());
     for b in 0..cols[0].len() {
         let inputs = cols.map(|col| &col[b]);
         let pairs = std::array::from_fn(|j| {
-            let lo = load_input(&inputs[j].qs);
-            let hi = load_input(&inputs[j + 8].qs);
-            let pair = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(lo), hi);
-            _mm512_xor_si512(pair, bias)
+            let pair = input_pair(inputs[j], inputs[j + 8]);
+            if BIASED {
+                _mm512_xor_si512(pair, bias)
+            } else {
+                pair
+            }
         });
-        slabs.push(Q8Slab16 {
-            pairs,
-            scales: inputs.map(|x| x.d),
-        });
+        let scales = inputs.map(|x| x.d);
+        // SAFETY: one complete vector of sixteen activation scales.
+        let scales = unsafe { _mm512_loadu_ps(scales.as_ptr()) };
+        slabs.push(Q8Slab16 { pairs, scales });
     }
     Some(slabs)
 }
 
-#[target_feature(enable = "avx2,fma,f16c,avx512f,avx512vnni")]
-pub(super) fn dot_q8(row: &[u8], slabs: &[Q8Slab16]) -> [f32; 16] {
-    let mut lanes = [_mm512_setzero_ps(); 8];
-    let bias = _mm512_set1_epi32(i32::from_le_bytes([128; 4]));
-    let indices = std::array::from_fn::<_, 8, _>(|j| {
+#[inline]
+#[target_feature(enable = "avx512f")]
+fn scale_indices() -> [__m512i; 8] {
+    std::array::from_fn(|j| {
         let lo = _mm512_set1_epi32(j as i32);
         let hi = _mm512_set1_epi32((j + 8) as i32);
         _mm512_mask_blend_epi32(0xff00, lo, hi)
-    });
+    })
+}
+
+#[target_feature(enable = "avx2,fma,f16c,avx512f,avx512vnni")]
+pub(super) fn dot_q8(row: &[u8], slabs: &[Q8Slab16<true>]) -> [f32; 16] {
+    let mut lanes = [_mm512_setzero_ps(); 8];
+    let bias = _mm512_set1_epi32(i32::from_le_bytes([128; 4]));
+    let indices = scale_indices();
     for (w, slab) in row.as_chunks::<34>().0.iter().zip(slabs) {
         let d = half(u16::from_le_bytes([w[0], w[1]]));
-        // SAFETY: one complete vector of sixteen activation scales.
-        let scales = unsafe { _mm512_loadu_ps(slab.scales.as_ptr()) };
-        let scales = _mm512_mul_ps(_mm512_set1_ps(d), scales);
+        let scales = _mm512_mul_ps(_mm512_set1_ps(d), slab.scales);
         let weights = _mm512_broadcast_i64x4(load(w.last_chunk().unwrap()));
         // (x + 128) * w - 128 * w, per four signed weights. No byte
         // negation or saturating pair, even for four (-128) * (-128).
@@ -66,8 +81,74 @@ pub(super) fn dot_q8(row: &[u8], slabs: &[Q8Slab16]) -> [f32; 16] {
             lanes[j] = _mm512_fmadd_ps(_mm512_cvtepi32_ps(dot), scale, lanes[j]);
         }
     }
+    finish16(lanes)
+}
+
+// A set Q1_0 bit means +1. Negate clear bits in bytes, so -128 wraps
+// to itself just as in GGML's PSIGNB, then sum four signed codes per lane.
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw,avx512vnni")]
+fn q1_pair(x: __m512i, positive: u64) -> __m512 {
+    let zero = _mm512_setzero_si512();
+    let signed = _mm512_mask_sub_epi8(x, !positive, zero, x);
+    _mm512_cvtepi32_ps(_mm512_dpbusd_epi32(zero, _mm512_set1_epi8(1), signed))
+}
+
+#[target_feature(enable = "avx2,fma,f16c,avx512f,avx512bw,avx512vnni")]
+pub(super) fn dot_q1(row: &[u8], slabs: &[Q8Slab16<false>]) -> [f32; 16] {
+    let mut lanes = [_mm512_setzero_ps(); 8];
+    let indices = scale_indices();
+    let groups = slabs.as_chunks::<4>().0;
+    for (w, group) in row.as_chunks::<18>().0.iter().zip(groups) {
+        let mut sub = [_mm512_setzero_ps(); 8];
+        for (&bytes, slab) in w[2..].as_chunks::<4>().0.iter().zip(group) {
+            let bits = u64::from(u32::from_le_bytes(bytes));
+            let positive = bits | (bits << 32);
+            for j in 0..8 {
+                let dot = q1_pair(slab.pairs[j], positive);
+                let scale = _mm512_permutexvar_ps(indices[j], slab.scales);
+                sub[j] = _mm512_fmadd_ps(scale, dot, sub[j]);
+            }
+        }
+        let d = _mm512_set1_ps(half(u16::from_le_bytes([w[0], w[1]])));
+        for j in 0..8 {
+            lanes[j] = _mm512_fmadd_ps(d, sub[j], lanes[j]);
+        }
+    }
+    finish16(lanes)
+}
+
+// Pair consecutive groups instead of readers. Only the integer dots are
+// independent: fold both halves in order before applying the weight scale.
+#[target_feature(enable = "avx2,fma,f16c,avx512f,avx512bw,avx512vnni")]
+pub(in crate::source::quantization) fn dot_q1_single(row: &[u8], blocks: &[Q8SmallBlock]) -> f32 {
+    let mut lanes = _mm256_setzero_ps();
+    let groups = blocks.as_chunks::<4>().0;
+    for (w, group) in row.as_chunks::<18>().0.iter().zip(groups) {
+        let mut sub = _mm256_setzero_ps();
+        let pairs = group.as_chunks::<2>().0;
+        for (&bytes, [a, b]) in w[2..].as_chunks::<8>().0.iter().zip(pairs) {
+            let dot = q1_pair(input_pair(a, b), u64::from_le_bytes(bytes));
+            sub = _mm256_fmadd_ps(_mm256_set1_ps(a.d), _mm512_castps512_ps256(dot), sub);
+            sub = _mm256_fmadd_ps(_mm256_set1_ps(b.d), high_half(dot), sub);
+        }
+        let d = _mm256_set1_ps(half(u16::from_le_bytes([w[0], w[1]])));
+        lanes = _mm256_fmadd_ps(d, sub, lanes);
+    }
+    sum8(lanes)
+}
+
+#[inline]
+#[target_feature(enable = "avx2,avx512f")]
+fn high_half(v: __m512) -> __m256 {
+    _mm256_castpd_ps(_mm512_extractf64x4_pd::<1>(_mm512_castps_pd(v)))
+}
+
+#[inline]
+#[target_feature(enable = "avx2,avx512f")]
+fn finish16(lanes: [__m512; 8]) -> [f32; 16] {
     let lo = lanes.map(|v| _mm512_castps512_ps256(v));
-    let hi = lanes.map(|v| _mm256_castpd_ps(_mm512_extractf64x4_pd::<1>(_mm512_castps_pd(v))));
+    let hi = lanes.map(|v| high_half(v));
     let values = [lo, hi].map(|rows| crate::avx2::sum8_rows(rows));
     *values.as_flattened().first_chunk().unwrap()
 }

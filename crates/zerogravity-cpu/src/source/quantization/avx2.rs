@@ -1,7 +1,9 @@
 //! Direct GGUF blocks. Same integer groups and floating reduction as the
 //! portable source dots; no weight repack or widened weight cache.
 mod float;
+mod paired_low;
 mod small;
+pub(super) use small::dot_q1_single;
 // GGML 4×2 retained for comparison; eight-column stripes won on L5.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(super) mod q8;
@@ -23,6 +25,10 @@ pub(super) fn available() -> bool {
     is_x86_feature_detected!("avx2")
         && is_x86_feature_detected!("fma")
         && is_x86_feature_detected!("f16c")
+}
+
+pub(super) fn vnni() -> bool {
+    available() && is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512vnni")
 }
 
 // GGML quantize_row_q8_0: the two saturating packs operate independently
@@ -543,6 +549,27 @@ pub(in crate::source) fn eight_dot<'a, const STRIPED: bool>(
 #[cfg_attr(not(test), allow(dead_code))]
 pub(super) mod affine_slabs;
 
+#[inline]
+#[target_feature(enable = "avx512f")]
+fn join(lo: __m256i, hi: __m256i) -> __m512i {
+    _mm512_inserti64x4::<1>(_mm512_castsi256_si512(lo), hi)
+}
+
+type Bands<'a> = [[&'a Q8KBlock; 8]; 2];
+
+fn paired_k_blocks(packs: &[QuantizedActivation; 16]) -> Option<impl Iterator<Item = Bands<'_>>> {
+    let mut columns: [&[Q8KBlock]; 16] = [&[]; 16];
+    for (dst, pack) in columns.iter_mut().zip(packs) {
+        let QuantizedActivation::Big(blocks) = pack else {
+            return None;
+        };
+        *dst = blocks;
+    }
+    Some((0..columns[0].len()).map(move |b| {
+        std::array::from_fn(|band| std::array::from_fn(|j| &columns[8 * band + j][b]))
+    }))
+}
+
 pub(in crate::source) fn sixteen_dot(
     kind: StoredTensorEncoding,
     packs: &[QuantizedActivation; 16],
@@ -550,24 +577,48 @@ pub(in crate::source) fn sixteen_dot(
 ) -> Option<impl Fn(&[u8]) -> [f32; 16] + '_> {
     enum Tile<A> {
         Affine(A),
-        Q8(Vec<small::Q8Slab16>),
+        Q8(Vec<small::Q8Slab16<true>>),
+        Q1(Vec<small::Q8Slab16<false>>),
+        Iq2Xxs(Vec<paired_low::Readers>),
+        Iq1M(Vec<paired_low::Readers>),
+        Iq1S(Vec<paired_low::Readers>),
+        Low(Vec<paired_low::WithSums>),
     }
-    let tile = if kind == Quantized(Q8_0) && batch == GgmlBatch::Vector {
-        if !available()
-            || !is_x86_feature_detected!("avx512f")
-            || !is_x86_feature_detected!("avx512vnni")
-        {
+    let tile = if matches!(kind, Quantized(Q4K | Q5K)) {
+        Tile::Affine(paired_affine::sixteen_dot(kind, packs, batch)?)
+    } else {
+        if !vnni() {
             return None;
         }
         // SAFETY: AVX2 and AVX-512F checked above.
-        Tile::Q8(unsafe { small::prepare_q8(packs)? })
-    } else {
-        Tile::Affine(paired_affine::sixteen_dot(kind, packs, batch)?)
+        unsafe {
+            match (kind, batch) {
+                (Quantized(Q8_0), GgmlBatch::Vector) => Tile::Q8(small::prepare_q8(packs)?),
+                (Quantized(Q1_0), GgmlBatch::Vector) if is_x86_feature_detected!("avx512bw") => {
+                    Tile::Q1(small::prepare_q8(packs)?)
+                }
+                (Quantized(Iq2Xxs), GgmlBatch::Tiled) => {
+                    Tile::Iq2Xxs(paired_low::prepare_grid(packs)?)
+                }
+                (Quantized(Iq1M), GgmlBatch::Tiled) => Tile::Iq1M(paired_low::prepare_grid(packs)?),
+                (Quantized(Iq1S), GgmlBatch::Tiled) => Tile::Iq1S(paired_low::prepare_grid(packs)?),
+                (Quantized(Q2K), GgmlBatch::Tiled) => Tile::Low(paired_low::prepare_low(packs)?),
+                _ => return None,
+            }
+        }
     };
-    Some(move |row: &[u8]| match &tile {
-        Tile::Affine(dot) => dot(row),
-        // SAFETY: only constructed with AVX2/FMA/F16C and AVX-512F/VNNI.
-        Tile::Q8(slabs) => unsafe { small::dot_q8(row, slabs) },
+    // SAFETY: non-affine tiles require AVX2/FMA/F16C and AVX-512F/VNNI;
+    // Q1 also requires AVX-512BW, checked above.
+    Some(move |row: &[u8]| unsafe {
+        match &tile {
+            Tile::Affine(dot) => dot(row),
+            Tile::Q8(slabs) => small::dot_q8(row, slabs),
+            Tile::Q1(slabs) => small::dot_q1(row, slabs),
+            Tile::Iq2Xxs(slabs) => paired_low::grid(iq::Iq2Xxs, row, slabs),
+            Tile::Iq1M(slabs) => paired_low::grid(iq::Iq1M, row, slabs),
+            Tile::Iq1S(slabs) => paired_low::grid(iq::Iq1S, row, slabs),
+            Tile::Low(slabs) => paired_low::q2_k(row, slabs),
+        }
     })
 }
 
@@ -984,6 +1035,21 @@ fn grid_shifts(shifts: [i8; 4]) -> __m256i {
 
 #[inline]
 #[target_feature(enable = "avx2,fma,f16c")]
+fn grid_weights(group: &iq::Group, negative: [u8; 4], fold: bool) -> __m256i {
+    // SAFETY: four 8-byte grid entries, shared across input columns.
+    let entries = unsafe { _mm256_loadu_si256(group.codes.as_ptr().cast()) };
+    if fold {
+        // IQ1 tiled dots reduce 8*dot + shift before rounding. Fold
+        // each ternary entry once for all columns (magnitude ≤ 9).
+        let eighths = _mm256_sign_epi8(_mm256_set1_epi8(8), entries);
+        _mm256_add_epi8(eighths, grid_shifts(group.shifts))
+    } else {
+        _mm256_sign_epi8(entries, packed_signs(negative.map(|x| !x)))
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx2,fma,f16c")]
 fn grid<const N: usize, G: Grid<N>, const C: usize>(
     _: G,
     row: &[u8],
@@ -1005,16 +1071,7 @@ fn grid<const N: usize, G: Grid<N>, const C: usize>(
                 _mm_set1_epi16(group.scales[1]),
                 _mm_set1_epi16(group.scales[0]),
             );
-            // SAFETY: four 8-byte grid entries, shared across input columns.
-            let entries = unsafe { _mm256_loadu_si256(group.codes.as_ptr().cast()) };
-            let weights = if fold {
-                // IQ1 tiled dots reduce 8*dot + shift before rounding. Fold
-                // each ternary entry once for all columns (magnitude ≤ 9).
-                let eighths = _mm256_sign_epi8(_mm256_set1_epi8(8), entries);
-                _mm256_add_epi8(eighths, grid_shifts(group.shifts))
-            } else {
-                _mm256_sign_epi8(entries, packed_signs(negative.map(|x| !x)))
-            };
+            let weights = grid_weights(&group, negative, fold);
             for j in 0..C {
                 let input = load_input(&inputs[j].qs.as_chunks::<32>().0[g]);
                 let pairs = signed_pairs(weights, input);
@@ -1145,6 +1202,18 @@ fn two_bit_groups(bytes: &[u8; 64]) -> [__m256i; 8] {
     groups
 }
 
+#[inline]
+#[target_feature(enable = "avx2")]
+fn for_low_groups(w: &LowKBlock<'_>, mut visit: impl FnMut(usize, __m256i, __m256i)) {
+    // SAFETY: sixteen signed subscales, one per 16 codes.
+    let sub = unsafe { _mm_loadu_si128(w.scales.as_ptr().cast()) };
+    let banks = scale_banks(_mm256_cvtepi8_epi16(sub));
+    for (g, codes) in two_bit_groups(w.low).into_iter().enumerate() {
+        let i = 2 * (g % 4);
+        visit(g, codes, scale_words(banks[g / 4], i, i + 1));
+    }
+}
+
 #[target_feature(enable = "avx2,fma,f16c")]
 fn low_k<'a, const C: usize>(
     weights: impl Iterator<Item = LowKBlock<'a>>,
@@ -1174,13 +1243,8 @@ fn low_k<'a, const C: usize>(
             }
             LowKExtra::High(bits) => Some(load(bits)),
         };
-        // SAFETY: sixteen signed subscales, one per 16 codes.
-        let sub = unsafe { _mm_loadu_si128(w.scales.as_ptr().cast()) };
-        let banks = scale_banks(_mm256_cvtepi8_epi16(sub));
         let mut dot = [_mm256_setzero_si256(); C];
-        for (g, codes) in two_bit_groups(w.low).into_iter().enumerate() {
-            let i = 2 * (g % 4);
-            let factors = scale_words(banks[g / 4], i, i + 1);
+        for_low_groups(&w, |g, codes, factors| {
             let bias = high.as_mut().map(|bits| {
                 let clear = _mm256_andnot_si256(*bits, _mm256_set1_epi8(1));
                 *bits = _mm256_srli_epi16::<1>(*bits);
@@ -1195,7 +1259,7 @@ fn low_k<'a, const C: usize>(
                 }
                 dot[j] = _mm256_add_epi32(dot[j], _mm256_madd_epi16(pairs, factors));
             }
-        }
+        });
         let d = half(w.d);
         for j in 0..C {
             let a = inputs[j];
@@ -1358,13 +1422,19 @@ fn finish_k8<const N: usize>(tile: __m256) -> [f32; N] {
 
 #[inline]
 #[target_feature(enable = "avx2,f16c")]
-fn for_q6_groups(w: &[u8; 210], mut visit: impl FnMut(usize, __m256i, __m256i)) -> (f32, __m256i) {
+fn q6_scales(w: &[u8; 210]) -> (f32, __m256i) {
     let d = i32::from(u16::from_le_bytes([w[208], w[209]]));
     let d = _mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128(d)));
     let scales: &[u8; 16] = w[192..208].try_into().unwrap();
     // SAFETY: sixteen signed subscales, one per 16 codes.
     let sub = unsafe { _mm_loadu_si128(scales.as_ptr().cast()) };
-    let sub16 = _mm256_cvtepi8_epi16(sub);
+    (d, _mm256_cvtepi8_epi16(sub))
+}
+
+#[inline]
+#[target_feature(enable = "avx2,f16c")]
+fn for_q6_groups(w: &[u8; 210], mut visit: impl FnMut(usize, __m256i, __m256i)) -> (f32, __m256i) {
+    let (d, sub16) = q6_scales(w);
     let planes = w.as_chunks::<32>().0;
     for (half, scales) in scale_banks(sub16).into_iter().enumerate() {
         let mut high = load(&planes[4 + half]);
@@ -1382,6 +1452,51 @@ fn for_q6_groups(w: &[u8; 210], mut visit: impl FnMut(usize, __m256i, __m256i)) 
         }
     }
     (d, sub16)
+}
+
+// Two adjacent groups per vector. Fold their integer lanes before the
+// original 16-code zero-point correction and eight independent FP32 FMAs.
+#[target_feature(enable = "avx2,fma,f16c,avx512f,avx512bw,avx512vnni")]
+pub(super) fn q6_vector(row: &[u8], blocks: &[Q8KBlock]) -> f32 {
+    let mut lanes = _mm256_setzero_ps();
+    // One index per 128-bit lane: eight product pairs share a subscale.
+    const S: i64 = 0x0001_0001_0001_0001;
+    let indices = _mm512_setr_epi64(0, 0, S, S, 2 * S, 2 * S, 3 * S, 3 * S);
+    for (w, a) in row.as_chunks::<210>().0.iter().zip(blocks) {
+        let (d, sub) = q6_scales(w);
+        let mut dot = _mm512_setzero_si512();
+        let planes = w.as_chunks::<32>().0;
+        for half in 0..2 {
+            let h = _mm512_broadcast_i64x4(load(&planes[4 + half]));
+            let high = _mm512_mask_srli_epi16::<2>(h, 0xffff0000, h);
+            // SAFETY: a full 64-byte low plane, unaligned.
+            let low = unsafe { _mm512_loadu_si512(w.as_chunks::<64>().0[half].as_ptr().cast()) };
+            for (j, (l, h)) in [
+                (low, high),
+                (_mm512_srli_epi16::<4>(low), _mm512_srli_epi16::<4>(high)),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let g = 2 * half + j;
+                let lo = _mm512_and_si512(l, _mm512_set1_epi8(15));
+                let hi = _mm512_and_si512(h, _mm512_set1_epi8(3));
+                let codes = _mm512_or_si512(lo, _mm512_slli_epi16::<4>(hi));
+                let index = _mm512_add_epi16(indices, _mm512_set1_epi16(4 * g as i16));
+                let scales = _mm512_permutexvar_epi16(index, _mm512_castsi256_si512(sub));
+                // SAFETY: one full 64-code group. Two products fit a signed word.
+                let x = unsafe { _mm512_loadu_si512(a.qs.as_chunks::<64>().0[g].as_ptr().cast()) };
+                dot = _mm512_dpwssd_epi32(dot, _mm512_maddubs_epi16(codes, x), scales);
+            }
+        }
+        let total = _mm256_add_epi32(
+            _mm512_castsi512_si256(dot),
+            _mm512_extracti64x4_epi64::<1>(dot),
+        );
+        let correction = _mm256_slli_epi32::<5>(_mm256_madd_epi16(sums(a), sub));
+        lanes = add_scaled(lanes, a.d * d, _mm256_sub_epi32(total, correction));
+    }
+    sum8(lanes)
 }
 
 // Q6_K scales change at 16 codes. Pair two tokens inside each

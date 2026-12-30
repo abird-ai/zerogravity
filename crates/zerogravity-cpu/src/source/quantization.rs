@@ -219,6 +219,14 @@ pub(super) fn row_dot<'a>(
         || float.is_some())
         && avx2::available();
     #[cfg(target_arch = "x86_64")]
+    let wide = {
+        use zerogravity_core::encoding::QuantScheme::{Q1_0, Q6K};
+        batch == GgmlBatch::Vector
+            && matches!(kind, StoredTensorEncoding::Quantized(Q1_0 | Q6K))
+            && avx2::vnni()
+            && is_x86_feature_detected!("avx512bw")
+    };
+    #[cfg(target_arch = "x86_64")]
     let sign_q8 = simd
         && kind == StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q8_0)
         && matches!(activation, QuantizedActivation::Small(xs) if avx2::can_sign(xs));
@@ -228,6 +236,8 @@ pub(super) fn row_dot<'a>(
             // SAFETY: the matrix dispatch checked every required feature.
             return unsafe {
                 match activation {
+                    QuantizedActivation::Big(blocks) if wide => avx2::q6_vector(row, blocks),
+                    QuantizedActivation::Small(blocks) if wide => avx2::dot_q1_single(row, blocks),
                     QuantizedActivation::Small(blocks) => {
                         avx2::dot_small(kind, batch, rows, row, [blocks], sign_q8)[0]
                     }
@@ -960,8 +970,9 @@ mod tests {
                 expected
             };
             #[cfg(target_arch = "x86_64")]
-            if scheme == QuantScheme::Q8_0 && avx2::available() {
-                // Column zero keeps four (-128) * (-128) products per lane.
+            if matches!(scheme, QuantScheme::Q8_0 | QuantScheme::Q1_0) && avx2::available() {
+                // Column zero keeps four (-128) * (-128) products per Q8 lane
+                // or wrapping byte negation of -128 in Q1.
                 // Rotate whole blocks to distinguish both halves and their scales.
                 let packs = std::array::from_fn(|j| {
                     let mut col = blocks.clone();
@@ -969,7 +980,14 @@ mod tests {
                     QuantizedActivation::Small(col)
                 });
                 let dot = sixteen_dot(kind, &packs, GgmlBatch::Vector);
-                if is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512vnni") {
+                if is_x86_feature_detected!("avx512f")
+                    && is_x86_feature_detected!("avx512vnni")
+                    && (scheme == QuantScheme::Q8_0 || is_x86_feature_detected!("avx512bw"))
+                {
+                    assert_eq!(
+                        row_dot(kind, 1, &[], &activation, GgmlBatch::Vector)(&row).to_bits(),
+                        expected.to_bits()
+                    );
                     assert_eq!(
                         dot.unwrap()(&row).map(f32::to_bits),
                         packs
@@ -1316,6 +1334,27 @@ mod tests {
                 }
                 if matches!(
                     scheme,
+                    QuantScheme::Iq2Xxs | QuantScheme::Q2K | QuantScheme::Iq1M | QuantScheme::Iq1S
+                ) {
+                    let paired = packs.first_chunk().unwrap();
+                    let dot = sixteen_dot(kind, paired, batch);
+                    if is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512vnni")
+                    {
+                        let actual = dot.unwrap()(&row).map(f32::to_bits);
+                        assert_eq!(actual[0], block);
+                        assert_eq!(
+                            actual,
+                            paired
+                                .each_ref()
+                                .map(|p| portable_dot(kind, &row, &[], p, batch).to_bits()),
+                            "paired low-bit tile {scheme:?}"
+                        );
+                    } else {
+                        assert!(dot.is_none());
+                    }
+                }
+                if matches!(
+                    scheme,
                     QuantScheme::Q4K
                         | QuantScheme::Q5K
                         | QuantScheme::Q6K
@@ -1418,13 +1457,10 @@ mod tests {
 
     #[cfg(target_arch = "x86_64")]
     #[test]
-    fn affine_stripes_keep_extreme_signed_products() {
+    fn paired_stripes_keep_extreme_signed_products() {
         if !avx2::available() {
             return;
         }
-        let kind = StoredTensorEncoding::Quantized(QuantScheme::Q5K);
-        let mut row = [0xff; 176]; // maximum codes, scales and minima
-        row[..4].copy_from_slice(&[0, 0x3c, 0, 0x38]);
         let packs = std::array::from_fn(|col| {
             let x = (17 * col as i16 - 128) as i8;
             QuantizedActivation::Big(vec![Q8KBlock {
@@ -1434,14 +1470,32 @@ mod tests {
                 d: 1.,
             }])
         });
-        let batch = GgmlBatch::Tiled;
-        let actual = avx2::sixteen_dot(kind, &packs, batch).unwrap()(&row);
-        assert_eq!(
-            actual.map(f32::to_bits),
-            packs
-                .each_ref()
-                .map(|p| portable_dot(kind, &row, &[], p, batch).to_bits())
-        );
+        let check = |scheme, row: &[u8]| {
+            let kind = StoredTensorEncoding::Quantized(scheme);
+            let batch = GgmlBatch::Tiled;
+            let actual = sixteen_dot(kind, &packs, batch).unwrap()(row);
+            assert_eq!(
+                actual.map(f32::to_bits),
+                packs
+                    .each_ref()
+                    .map(|p| portable_dot(kind, row, &[], p, batch).to_bits()),
+                "{scheme:?}"
+            );
+        };
+        let mut row = [0xff; 176]; // maximum codes, scales and minima
+        row[..4].copy_from_slice(&[0, 0x3c, 0, 0x38]);
+        check(QuantScheme::Q5K, &row);
+        if is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512vnni") {
+            let mut affine = [0xff; 84];
+            affine[80..].copy_from_slice(&row[..4]);
+            check(QuantScheme::Q2K, &affine);
+            let mut grid = [0xff; 66]; // all negative signs, including against -128
+            grid[..2].copy_from_slice(&row[..2]);
+            check(QuantScheme::Iq2Xxs, &grid);
+            let mut shifted = [0x87; 56]; // opposite shifts within each 16-code group
+            shifted[48..].copy_from_slice(&[7, 0, 7, 0, 7, 0xc0, 7, 0x30]);
+            check(QuantScheme::Iq1M, &shifted);
+        }
     }
 
     #[test]

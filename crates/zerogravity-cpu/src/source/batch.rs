@@ -414,12 +414,12 @@ impl PackedBatch<'_> {
         #[cfg(target_arch = "x86_64")]
         let (pairs, wide, narrow, paired, wide_len, tiled) = {
             use super::{
-                QuantScheme::{Q4K, Q5K, Q8_0},
+                QuantScheme::{Q1_0, Q4K, Q5K, Q8_0},
                 StoredTensorEncoding::Quantized,
             };
             let mut groups = self.packs.as_chunks::<16>().0.iter();
             let pairs: [_; MAX_ROWS / 16] = std::array::from_fn(|_| {
-                if !STRIPED || (scale.is_some() && matrix.kind == Quantized(Q8_0)) {
+                if !STRIPED || (scale.is_some() && matches!(matrix.kind, Quantized(Q1_0 | Q8_0))) {
                     return None;
                 }
                 groups

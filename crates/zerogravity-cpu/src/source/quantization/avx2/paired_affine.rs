@@ -10,22 +10,9 @@ fn prepare<'a, T>(
     if batch != GgmlBatch::Tiled || !matches!(kind, Quantized(Q4K | Q5K)) || !available() {
         return None;
     }
-    let mut columns: [&[Q8KBlock]; 16] = [&[]; 16];
-    for (dst, pack) in columns.iter_mut().zip(packs) {
-        let QuantizedActivation::Big(blocks) = pack else {
-            return None;
-        };
-        *dst = blocks;
-    }
     Some(
-        (0..columns[0].len())
-            .map(|b| {
-                std::array::from_fn(|band| {
-                    layout(AffineSlab8::new(std::array::from_fn(|j| {
-                        &columns[8 * band + j][b]
-                    })))
-                })
-            })
+        paired_k_blocks(packs)?
+            .map(|bands| bands.map(|band| layout(AffineSlab8::new(band))))
             .collect(),
     )
 }
