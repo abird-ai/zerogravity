@@ -28,8 +28,8 @@ coverage. Keep exact source variants separate within each quantization.
 |---|---|---|---|---|---|---|
 | Qwen3.5 0.8B | CPU | run/scope/8K/– | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/– | run/scope/16K+/– |
 | Qwen3.5 0.8B | ROCm | run/scope/yes/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/– | run/scope/16K+/– |
-| Qwen3.5 2B | CPU | run/scope/8K/– | run/scope/16K+/– | run/scope/16K+/gap | run/scope/16K+/– | run/scope/16K+/– |
-| Qwen3.5 2B | ROCm | run/scope/yes/gap | run/scope/16K+/– | run/scope/16K+/gap | run/scope/16K+/– | run/scope/16K+/– |
+| Qwen3.5 2B | CPU | run/scope/8K/– | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/– | run/scope/16K+/– |
+| Qwen3.5 2B | ROCm | run/scope/yes/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/– | run/scope/16K+/– |
 | Qwen3.8 27B | CPU | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen3.8 27B | ROCm | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen4 35B-A3B | CPU | run/scope/yes/– | run/scope/yes/gap | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– |
@@ -40,6 +40,9 @@ coverage. Keep exact source variants separate within each quantization.
   on specific source/backend pairs. The implementation pass includes
   representative real numerical, serving, resource and physical checks
   below. This is not universal workload, quality or all-resident coverage.
+- [Same-file comparisons](../../docs/CURRENT_BASELINE.md#follow-up-same-file-serving):
+  both small Q8_0 and Q4_K_M files trailed llama.cpp at C1 1K/2K +64
+  on CPU and gfx1151. Rechecked 0.8B Q4 after the prompt optimizations.
 - [27B GGUF](#execution-foundations): CPU and ROCm `run` and `serve` on
   Unsloth UD-IQ1_M and UD-IQ2_XXS. Both commands also ran complete cached
   UD-Q4_K_M and Q8_0 at 4 GiB host. All four matched llama.cpp 1.1.1

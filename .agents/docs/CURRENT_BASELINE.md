@@ -572,6 +572,32 @@ Still slower than the prior llama.cpp 1K/2K measurements. These are not
 new upstream pairs or a claim for other ISAs. Timings predate the scalar
 GDN signed-zero correction; X2 used the unchanged wide recurrence.
 
+### Follow-up same-file serving
+
+`c56a7e84` vs the same llama.cpp servers and settings, first of eight,
+C1, 3,072 positions. Distinct 1,027+8 and 2,050+8 warmups. Both orders
+completed +64 (`length`), no prefix hits. **ZG / llama.cpp**. 0.8B Q4_K_M
+is the same `bd258782e35f7f45…` file, 2B Q8_0 is `1b04acba82481755…`.
+Not a direct delta against the first-of-three population above.
+
+| Backend · source · inputs | Output tok/s | First text s | End-to-end s | Post-first ms/token | P95 SSE gap ms |
+|---|---:|---:|---:|---:|---:|
+| CPU · 0.8B Q4 · 1,033 | 44.3–46.5 / 57.8–61.8 | 0.75–0.80 / 0.55–0.58 | 1.38–1.44 / 1.03–1.11 | 10.0–10.3 / 7.8–8.4 | 10–11 / 10–11 |
+| CPU · 0.8B Q4 · 2,063 | 26.1–27.6 / 32.1–39.0 | 1.63–1.72 / 1.11–1.48 | 2.32–2.45 / 1.64–2.00 | 11.0–11.5 / 8.3–8.4 | 11–14 / 10 |
+| HIP · 0.8B Q4 · 1,033 | 15.4–15.5 / 146.9–149.5 | 3.22–3.24 / 0.12–0.13 | 4.12–4.14 / 0.43 | 14.2–14.4 / 4.7–5.0 | 16 / 5 |
+| HIP · 0.8B Q4 · 2,063 | 9.7–9.8 / 120.7–122.2 | 5.65–5.72 / 0.22 | 6.56–6.62 / 0.52–0.53 | 14.4–14.5 / 4.8–4.9 | 15 / 5 |
+| CPU · 2B Q8 · 1,033 | 15.6–16.3 / 20.6–20.8 | 2.42–2.48 / 1.63 | 3.92–4.10 / 3.08–3.10 | 23.8–25.7 / 23.1–23.3 | 26–30 / 25–27 |
+| CPU · 2B Q8 · 2,063 | 9.2–9.5 / 12.1–13.0 | 5.10–5.35 / 3.43–3.78 | 6.72–6.98 / 4.91–5.29 | 25.8–25.9 / 23.5–24.0 | 28–30 / 27 |
+| HIP · 2B Q8 · 1,033 | 10.7–10.9 / 50.5–64.8 | 4.25–4.34 / 0.23–0.29 | 5.89–5.99 / 0.99–1.27 | 26.1–26.2 / 12.0–15.4 | 27 / 12–30 |
+| HIP · 2B Q8 · 2,063 | 6.5 / 54.8–55.3 | 8.09–8.22 / 0.40 | 9.77–9.88 / 1.16–1.17 | 26.4–26.7 / 11.9–12.1 | 27–28 / 12 |
+
+All eight lost elapsed time and first text in both orders. Only Q8 CPU at
+both lengths and Q8 HIP at 1,033 matched reply bytes across providers.
+Peak RSS MiB (Q4; Q8): CPU 800 / 916; 2,228 / 2,178. HIP 1,354 / 790;
+3,836 / 1,078. Sampled HIP VRAM deltas 1,210 / 918; 3,248 / 2,302 MiB.
+All HIP controls reported 25/25 layers offloaded. Workers joined and X2
+returned to baseline after every arm.
+
 ## Resident GGUF on X2
 
 The measurements below predate [ordinary 4K delivery](../plans/serving-and-speculation/TODO.md#serving-and-speculation)
