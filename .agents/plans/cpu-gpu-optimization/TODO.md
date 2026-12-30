@@ -5,9 +5,9 @@ set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
 
-**Stage 3 — implementation first.** The [Qwen execution matrix](../model-execution/TODO.md#qwen-execution-matrix)
-tracks coverage, not kernel variants. Finish shared CPU/ROCm work before
-benchmarking. Keep reusable primitives even when a selector loses.
+**Stage 3 — matched CPU and ROCm comparisons.** The [Qwen execution matrix](../model-execution/TODO.md#qwen-execution-matrix)
+tracks 40 specific source/backend pairs with ordinary delivery, not kernel
+variants. Keep reusable primitives even when a selector loses.
 
 - [ ] Extend packed projection, gather and sibling input reuse across
   physical tiles, decode and mixed low-bit roles. Route by actual layout,
@@ -15,8 +15,12 @@ benchmarking. Keep reusable primitives even when a selector loses.
 - [ ] Compose the same operators for wider BF16 regions and routed experts.
   Share scheduling, state storage and fit; specialize only kernel work that
   needs different hardware or encoding. Validate consumers in batches.
-- [ ] Once implementation is complete, run the [matched campaign](../FULL_IMPLEMENTATION_PLAN.md#qwen-cpu-and-rocm-performance-target).
-  Attribute losses to shared operations; no model-name or benchmark switches.
+- [ ] Continue the [matched campaign](../FULL_IMPLEMENTATION_PLAN.md#qwen-cpu-and-rocm-performance-target).
+  [Same-file Q4_K_M](../../docs/CURRENT_BASELINE.md#same-file-gguf-serving-on-x2)
+  trails on CPU and gfx1151. Investigate CPU projection balance and bounded
+  prompt spans, HIP weight reuse and repeated per-position launches. Cover
+  remaining sources, prompt and output lengths, mixed requests and widths
+  through saturation. No model-name or benchmark switches.
 
 Earlier X2 results: [catalogue recovery](../../docs/CURRENT_BASELINE.md#catalogue-recovery)
 raised original 2B C8 throughput 13–28% untraced, 23–42% traced.

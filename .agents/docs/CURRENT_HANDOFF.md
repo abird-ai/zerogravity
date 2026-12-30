@@ -1550,8 +1550,12 @@ The implementation pass covered all selected pairs, including real
 mixed serving, numerical controls and physical failure checks. Compare
 [matched workloads](../plans/FULL_IMPLEMENTATION_PLAN.md#qwen-cpu-and-rocm-performance-target)
 now. X2 llama.cpp 1.1.1 `1579b02` has distinct CPU and HIP servers.
-Verify layer placement at launch. No original BF16 CPU peer established;
-installed vLLM ROCm does not register the original Qwen4 architecture.
+[0.8B Q4_K_M](CURRENT_BASELINE.md#same-file-gguf-serving-on-x2) lost both
+orders at 1K + 64 across C1–C8 on CPU and gfx1151, and at 2K + 64 C1.
+The 128-cap CPU runs stopped at different lengths. Keep those out of
+matched comparisons. Verify placement at launch. No original BF16 CPU
+peer established; check the CPU nixpkgs vLLM build separately from the
+GPU environments. Installed vLLM ROCm does not register the original Qwen4 architecture.
 Do not substitute Exp or count unavailable comparisons as wins.
 
 - GPU feature checks do not establish physical execution. The prior

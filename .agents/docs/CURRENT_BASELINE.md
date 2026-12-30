@@ -1,6 +1,6 @@
 # Current performance baseline
 
-Reconciled 29 December 2026. Native HIP prefix baseline: H8g
+Reconciled 31 December 2026. Native HIP prefix baseline: H8g
 direct export screen vs H8f `9c8046eb`.
 This is the measured-result entrance, not a second handoff or priority
 queue. See the [current handoff](CURRENT_HANDOFF.md) and
@@ -8,6 +8,8 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 ## Where performance stands
 
+- [31 Dec 0.8B Q4_K_M](#same-file-gguf-serving-on-x2): the first equal-work
+  comparisons lost to llama.cpp on CPU and HIP. Keep these separate from BF16.
 - [29 Dec 0.8B and 2B, C1/C8](#four-model-comparison-scope):
   both single-request paths led in throughput at 2K and 8K. At 1K
   0.8B trailed and 2B nearly tied. At 8K:128, C8 throughput led by
@@ -415,6 +417,81 @@ X2 registration recheck, 30 Dec: installed vLLM 0.33.0+rocm72 registers
 not `qwen4_moe_text`. No matched original provider established. The HIP
 llama.cpp 1.1.1 plugin is installed separately from the default server.
 These are installation checks, not launches or placement results.
+
+## Same-file GGUF serving on X2
+
+31 Dec · Qwen3.5 0.8B Q4_K_M (`bd258782e35f7f45…`), `8ce88f2a`
+vs llama.cpp 1.1.1 `1579b02`. Same original GGUF and prompt bytes,
+private `/v1/completions` streams, distinct 8-output warmup before each
+wave, greedy, no prefix cache. Fresh servers Z/L then L/Z; two observations
+per engine, not confidence intervals. One ZG worker, 16 Rayon/OMP threads,
+6 GiB host and on gfx1151 24 GiB device. llama-server 16 threads incl.
+batch, CPU build `-ngl 0` or HIP `-ngl all`, slots = concurrency, no
+prompt cache, RAM cache or context shift. Same hardware and slot lengths,
+not identical arithmetic, KV formats or enforced memory caps. Layer
+placement is not operator tracing. Services exited cleanly and X2 returned
+to 274,448,384 B VRAM and no KFD clients.
+
+[Medium](../../tools/serve-workloads/README.md#medium-crossed-inputoutput-family)
+with cap **64**, not the default 128/256. First of three prompts at C1,
+3,072 positions. All eight engine pairs below delivered the same counts
+(`length`), not the same text. CPU cap 128 excluded: stopped after 78 vs
+114 and 94 vs 114. Entries are **ZG / llama.cpp**, ranges over both orders.
+First text includes prefill and serving. Post-first is elapsed after first
+text divided by remaining tokens, not a device decode timer or true ITL.
+
+| Backend · actual inputs | Output tok/s | First text s | End-to-end s | Post-first ms/token | P95 SSE gap ms |
+|---|---:|---:|---:|---:|---:|
+| CPU · 1,028 | 32.2–33.4 / 50.8–52.1 | 1.29–1.32 / 0.74 | 1.91–1.99 / 1.23–1.26 | 10.0–10.7 / 7.8–8.3 | 10.4–11.5 / 8.2–10.7 |
+| CPU · 2,048 | 18.5–19.3 / 37.6–38.3 | 2.62–2.78 / 1.15–1.18 | 3.32–3.46 / 1.67–1.70 | 10.8–11.0 / 8.3–8.4 | 11.6–12.0 / 9.3–9.5 |
+| HIP · 1,028 | 12.7–13.7 / 154.7–158.1 | 3.77–4.15 / 0.10 | 4.65–5.05 / 0.40–0.41 | 14.0–14.3 / 4.7–4.9 | 14.5–15.7 / 5.1–5.5 |
+| HIP · 2,048 | 7.7–8.6 / 123.8–127.7 | 6.56–7.38 / 0.20 | 7.46–8.29 / 0.50–0.52 | 14.3–14.5 / 4.8–5.0 | 15.0–15.1 / 5.4–5.6 |
+
+C1 max RSS MiB across both lengths: CPU 760–787 / 916, HIP 1,354–1,355 /
+788–790. Sampled HIP VRAM delta (0.5 s) 1,210 / 917 MiB. Separate HIP
+placement check: 25/25 layers offloaded to ROCm0.
+
+**Concurrency sweep.** First C of eight prompts, actual inputs 1,033,
+1,044, 1,029, 1,026, 1,005, 1,022, 1,028, 1,029. Distinct 1,027+8 warmup,
+2,048 positions per slot. One simultaneous wave per fresh server, not a
+sustained arrival test. Output tok/s uses all delivered tokens over offered
+wall time. Latencies are within-wave P95. Do not compare this C1 to the
+three-prompt population as a revision delta.
+
+| Backend · C | Output tok/s | First text s | End-to-end s | P95 SSE gap ms | Peak RSS MiB |
+|---|---:|---:|---:|---:|---:|
+| CPU · 1 | 31.8–33.1 / 56.8–57.5 | 1.28–1.34 / 0.61–0.63 | 1.93–2.01 / 1.11–1.12 | 11–12 / 8–10 | 731–750 / 901–902 |
+| CPU · 2 | 32.2–32.6 / 63.4–68.1 | 2.62–2.63 / 1.12–1.26 | 3.93–3.98 / 1.88–2.02 | 23–24 / 13–15 | 785–823 / 987–988 |
+| CPU · 3 | 32.6–33.1 / 67.2–67.3 | 3.88–3.91 / 1.76–1.85 | 5.79–5.89 / 2.85 | 33–35 / 18–22 | 856–876 / 1,075 |
+| CPU · 4 | 32.2–32.3 / 72.7–73.1 | 5.25–5.29 / 2.31–2.32 | 7.91–7.94 / 3.50–3.52 | 45 / 22–25 | 920–929 / 1,163–1,164 |
+| CPU · 5 | 32.3–32.8 / 67.1–73.1 | 6.46–6.65 / 2.97–3.36 | 9.76–9.92 / 4.38–4.76 | 59–60 / 25–33 | 977–1,004 / 1,250 |
+| CPU · 6 | 32.3–32.6 / 73.1 | 7.74–8.01 / 3.70–3.71 | 11.79–11.88 / 5.25 | 68–70 / 29 | 1,035–1,077 / 1,336 |
+| CPU · 7 | 31.9–32.2 / 69.5–75.7 | 9.33–9.42 / 4.10–4.47 | 13.89–14.05 / 5.92–6.45 | 81 / 38–59 | 1,138–1,243 / 1,421–1,423 |
+| CPU · 8 | 31.6–32.3 / 73.8–76.1 | 10.62–10.73 / 4.78–5.04 | 15.85–16.19 / 6.72–6.93 | 95–97 / 37–41 | 1,181–1,252 / 1,508–1,527 |
+
+CPU lost every width on throughput and latency despite lower RSS. Mean
+post-first ms/token grew from 10.4–10.5 / 7.8–8.0 to 84.2–87.7 / 38.6–42.0.
+No throughput uplift from concurrency for ZG.
+
+HIP used the largest available power-of-two decode cohort up to C (no
+cohort at C1). llama.cpp reported 25/25 layers on ROCm0 throughout.
+
+| HIP · C | Output tok/s | First text s | End-to-end s | P95 SSE gap ms | Sampled VRAM Δ MiB |
+|---|---:|---:|---:|---:|---:|
+| 1 | 12.8–13.3 / 140.9–145.2 | 3.94–4.08 / 0.13–0.14 | 4.82–4.98 / 0.44–0.45 | 14–17 / 5 | 1,138 / 904 |
+| 2 | 13.6–14.2 / 205.3–210.3 | 7.23–7.42 / 0.23–0.25 | 9.03–9.39 / 0.61–0.62 | 22–27 / 7 | 1,216 / 951 |
+| 3 | 15.1–15.3 / 242.0–248.4 | 10.59–10.82 / 0.36–0.37 | 12.51–12.74 / 0.77–0.79 | 33 / 7–8 | 1,300 / 993 |
+| 4 | 16.8–17.0 / 270.7–280.8 | 12.68–12.84 / 0.47–0.48 | 15.09–15.21 / 0.91–0.94 | 30–35 / 8–10 | 1,540 / 1,040 |
+| 5 | 16.4 / 294.7–296.2 | 16.52–16.53 / 0.58 | 19.46–19.47 / 1.08 | 44–45 / 9 | 1,624 / 1,084 |
+| 6 | 16.7–16.9 / 306.8–309.0 | 19.45–19.58 / 0.70 | 22.71–22.96 / 1.24–1.25 | 49–52 / 10–11 | 1,702 / 1,127–1,128 |
+| 7 | 16.7–16.9 / 313.8–321.0 | 22.96–23.22 / 0.80–0.82 | 26.57–26.84 / 1.39–1.43 | 67–68 / 11–12 | 1,786 / 1,170–1,172 |
+| 8 | 18.1–18.3 / 322.2–326.8 | 24.43–24.56 / 0.91–0.92 | 27.91–28.29 / 1.56–1.59 | 48–67 / 12 | 3,402 / 1,216 |
+
+HIP lost every width, mostly before first text. Mean post-first ms/token
+rose from 13.9–14.3 / 5.0 to 64.3–64.8 / 12.3–12.6. Peak RSS 1,354–1,355 /
+789–1,082 MiB. All 64 CPU/HIP arms delivered the full 64 tokens per
+measured request without reported prefix hits. This does not establish
+text parity or saturation beyond C8.
 
 ## Resident GGUF on X2
 
