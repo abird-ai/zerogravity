@@ -227,6 +227,25 @@ fn arg(handle: &Handle, elements: usize) -> BufferArg {
     unsafe { BufferArg::from_raw_parts(handle.clone(), elements) }
 }
 
+/// Repeat a validated per-position selection in one strided copy. A
+/// non-dense selection must have the same stride across position boundaries.
+fn row_view(view: TensorView, input: usize, rows: usize) -> Option<TensorView> {
+    if rows == 1 {
+        return Some(view);
+    }
+    let mut wide = view;
+    if view.is_contiguous() {
+        wide.width = view.elements().ok()?;
+        wide.rows = rows;
+        wide.row_stride = input;
+    } else if view.rows.checked_mul(view.row_stride) == Some(input) {
+        wide.rows = view.rows.checked_mul(rows)?;
+    } else {
+        return None;
+    }
+    (wide.elements().ok()? <= crate::program_kernels::MAX_WORD_OPS).then_some(wide)
+}
+
 /// Every View is already physically packed by this lowerer. Contiguous can
 /// therefore name that same immutable dense value without allocating/copying.
 /// Resolve chains to earlier original values; never alias a range or a state.
@@ -810,10 +829,18 @@ impl LegacyProgram {
     /// Every output and any proposed state are checked at the producer.
     fn certifies_output(&self, index: usize, op: &PlanOperation) -> bool {
         self.ordered_producer(op)
+            || self.ordered_attention(op)
             || matches!(
                 self.projections[index].as_deref(),
                 Some(PreparedProjection::Packed { .. })
             )
+    }
+
+    fn ordered_attention(&self, op: &PlanOperation) -> bool {
+        self.gfx1151_wave32
+            && matches!(op,
+            PlanOperation::AttentionQk { geometry, .. } | PlanOperation::AttentionValue { geometry, .. }
+            if geometry.width == ORDERED_HEAD_WIDTH)
     }
 
     fn ordered_producer(&self, op: &PlanOperation) -> bool {
@@ -2914,6 +2941,7 @@ impl ResidentProgram {
                     output: out,
                 },
                 PlanOperation::Coefficients { dt, a, scale } => Operation::Coefficients {
+                    heads: input(0).elements / rows,
                     log1p: false,
                     alpha: first,
                     beta: &input(1).handle,
@@ -3157,7 +3185,8 @@ impl ResidentProgram {
                         input(0).elements,
                         &output(0).handle,
                         output(0).elements,
-                        *view,
+                        row_view(*view, input(0).elements / rows, rows)
+                            .ok_or_else(|| Error::State("invalid resident row view".into()))?,
                         0,
                     );
                     Ok(1)
@@ -3610,7 +3639,7 @@ impl ResidentProgram {
                 } => {
                     let (keys, _) = kv(*version);
                     #[cfg(all(feature = "hip-source", target_os = "linux"))]
-                    if legacy.gfx1151_wave32 && g.width == ORDERED_HEAD_WIDTH {
+                    if legacy.ordered_attention(&node.operation) {
                         crate::hip::ordered_attention::OrderedAttention::f32_scores(
                             client,
                             *g,
@@ -3622,6 +3651,7 @@ impl ResidentProgram {
                                 &keys.handle,
                                 &output(0).handle,
                                 &output(1).handle,
+                                &self.status,
                             ],
                         )?;
                         return Ok(1);
@@ -3725,13 +3755,18 @@ impl ResidentProgram {
                 } => {
                     let (_, values) = kv(*version);
                     #[cfg(all(feature = "hip-source", target_os = "linux"))]
-                    if legacy.gfx1151_wave32 && g.width == ORDERED_HEAD_WIDTH {
+                    if legacy.ordered_attention(&node.operation) {
                         crate::hip::ordered_attention::OrderedAttention::f32_values(
                             client,
                             *g,
                             cap,
                             p.valid_tokens,
-                            [&input(0).handle, &values.handle, &output(0).handle],
+                            [
+                                &input(0).handle,
+                                &values.handle,
+                                &output(0).handle,
+                                &self.status,
+                            ],
                         )?;
                         return Ok(1);
                     }

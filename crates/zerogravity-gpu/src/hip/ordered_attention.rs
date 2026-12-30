@@ -301,14 +301,15 @@ impl OrderedAttention {
     }
 
     /// The resident flight owns disjoint full views. Keys are the private
-    /// append result, including its cleared suffix. Keep the raw dot output.
+    /// append result, including its cleared suffix. Keep the raw dot output
+    /// and certify both planes on the flight's initialized sticky status.
     pub(crate) unsafe fn f32_scores(
         client: &Client,
         g: AttentionGeometry,
         capacity: usize,
         valid: usize,
         scale: f32,
-        [query, keys, dots, scores]: [&Handle; 4],
+        [query, keys, dots, scores, status]: [&Handle; 5],
     ) -> Result<()> {
         use BufferIOAttr::*;
         let layout = F32Layout::dense(g, capacity, valid)?;
@@ -324,6 +325,7 @@ impl OrderedAttention {
                 (keys, layout.cache, ReadOnly),
                 (dots, layout.plane, WriteOnly),
                 (scores, layout.plane, WriteOnly),
+                (status, 1, ReadWrite),
             ],
             &layout.score_info(scale),
         )
@@ -336,7 +338,7 @@ impl OrderedAttention {
         g: AttentionGeometry,
         capacity: usize,
         valid: usize,
-        [probabilities, values, output]: [&Handle; 3],
+        [probabilities, values, output, status]: [&Handle; 4],
     ) -> Result<()> {
         use BufferIOAttr::*;
         let layout = F32Layout::dense(g, capacity, valid)?;
@@ -347,6 +349,7 @@ impl OrderedAttention {
                 (probabilities, layout.plane, ReadOnly),
                 (values, layout.cache, ReadOnly),
                 (output, layout.vector, WriteOnly),
+                (status, 1, ReadWrite),
             ],
             &layout.value_info(valid.next_multiple_of(256)),
         )

@@ -340,6 +340,7 @@ impl Bank<'_, GdnBankGeometry> {
                     let flight = if let Some((scale, buffers)) = &producer {
                         let [alpha, beta, dt, a, tables, softplus, raw] = buffers;
                         Operation::Coefficients {
+                            heads: shape.heads,
                             log1p: true,
                             alpha,
                             beta,

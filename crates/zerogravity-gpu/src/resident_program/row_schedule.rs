@@ -113,6 +113,9 @@ impl RowSchedule {
                 && !matches!(
                     node.operation,
                     PlanOperation::Project { .. }
+                        | PlanOperation::View(_)
+                        | PlanOperation::Contiguous
+                        | PlanOperation::Coefficients { .. }
                         | PlanOperation::Rms { .. }
                         | PlanOperation::Add
                         | PlanOperation::Silu { .. }

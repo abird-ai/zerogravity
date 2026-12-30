@@ -223,6 +223,7 @@ const F32_SOURCE: &str = concat!(
 
 /// ReferenceV1: contiguous keys per column, FP32 state and output.
 struct F32Gdn {
+    prompt: bool,
     key_heads: usize,
     // Contiguous value heads per Q/K head; zero selects tiled indexing.
     group_size: usize,
@@ -232,6 +233,7 @@ impl KernelMetadata for F32Gdn {
     fn id(&self) -> KernelId {
         KernelId::new::<Self>().cube_dim(Dim3::new_1d(128)).info((
             const { source_hash(F32_SOURCE) },
+            self.prompt,
             self.key_heads,
             self.group_size,
             crate::program_kernels::NONFINITE_VALUE,
@@ -262,7 +264,12 @@ impl CubeKernel for F32Gdn {
                 self.group_size,
                 crate::program_kernels::NONFINITE_VALUE
             ),
-            entrypoint_name: "zg_f32_gdn".into(),
+            entrypoint_name: if self.prompt {
+                "zg_f32_gdn_rows"
+            } else {
+                "zg_f32_gdn"
+            }
+            .into(),
             lang: "hip",
         })
     }
@@ -290,33 +297,88 @@ pub(crate) unsafe fn enqueue_f32_heads(
     key_heads: usize,
     heads: usize,
     grouped: bool,
+    operands: [&Handle; 8],
+) -> Result<()> {
+    unsafe { enqueue_f32_rows(client, key_heads, heads, grouped, operands, None) }
+}
+
+pub(crate) struct Prompt<'a> {
+    pub rows: usize,
+    pub alternate: &'a Handle,
+    pub continuation: bool,
+}
+
+/// # Safety
+/// As for `enqueue_f32`. Prompt tiles must belong to one ordered flight with
+/// two distinct private banks. `prior` always names the immutable root. For
+/// continuation tiles `next` is also the previous tile's final state.
+pub(crate) unsafe fn enqueue_f32_rows(
+    client: &Client,
+    key_heads: usize,
+    heads: usize,
+    grouped: bool,
     [prior, query, key, value, coeff, next, output, status]: [&Handle; 8],
+    prompt: Option<Prompt<'_>>,
 ) -> Result<()> {
     if !(1..=64).contains(&heads) || key_heads == 0 || !heads.is_multiple_of(key_heads) {
         return Err(Error::State("FP32 GDN head count".into()));
     }
-    let columns = heads * 128;
-    let vector = columns * 4;
-    let state = vector * 128;
-    let grid = columns / 4;
     use BufferIOAttr::*;
+    let columns = heads * 128;
+    let state = columns * 128 * 4;
+    let grid = columns / 4;
+    let (rows, access) = if let Some(tile) = &prompt {
+        if tile.rows < 2
+            || !tile.rows.is_multiple_of(2)
+            || tile.rows > u32::MAX as usize / (columns * 4)
+        {
+            return Err(Error::State("FP32 GDN prompt rows".into()));
+        }
+        (
+            tile.rows,
+            if tile.continuation {
+                ReadWrite
+            } else {
+                WriteOnly
+            },
+        )
+    } else {
+        (1, WriteOnly)
+    };
+    let vector = rows * columns * 4;
     let bindings = [
         (prior, state, ReadOnly),
-        (query, key_heads * 128 * 4, ReadOnly),
-        (key, key_heads * 128 * 4, ReadOnly),
+        (query, rows * key_heads * 128 * 4, ReadOnly),
+        (key, rows * key_heads * 128 * 4, ReadOnly),
         (value, vector, ReadOnly),
-        (coeff, heads * 3 * 4, ReadOnly),
-        (next, state, WriteOnly),
+        (coeff, rows * heads * 3 * 4, ReadOnly),
+        (next, state, access),
         (output, vector, WriteOnly),
         (status, 4, ReadWrite),
     ];
-    check_launch(client, [grid, 1], bindings.map(|(h, n, _)| (h, n, 4)))?;
+    check_launch(
+        client,
+        [grid, 1],
+        bindings
+            .map(|(h, n, _)| (h, n, 4))
+            .into_iter()
+            .chain(prompt.as_ref().map(|t| (t.alternate, state, 4))),
+    )?;
     let mut args = KernelArguments::new();
     for (h, _, access) in bindings {
         args = args.with_buffer_io(h.clone().binding(), access);
     }
+    if let Some(tile) = &prompt {
+        args = args
+            .with_buffer_io(tile.alternate.clone().binding(), WriteOnly)
+            .with_info(MetadataBindingInfo::custom(vec![
+                rows as u64,
+                u64::from(tile.continuation),
+            ]));
+    }
     client.launch(
         Box::new(F32Gdn {
+            prompt: prompt.is_some(),
             key_heads,
             group_size: if grouped { heads / key_heads } else { 0 },
         }),

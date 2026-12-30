@@ -260,6 +260,8 @@ pub(crate) enum Operation<'a> {
         output: &'a Handle,
     },
     Coefficients {
+        /// The same dt and A vectors apply to each row of alpha and beta.
+        heads: usize,
         /// Use exp().ln_1p() softplus instead of the ReferenceV1 log(1+exp()).
         log1p: bool,
         alpha: &'a Handle,
@@ -791,6 +793,7 @@ impl Operation<'_> {
                 &[read(gate), read(value), tables(t), write(output)],
             ),
             Self::Coefficients {
+                heads,
                 log1p,
                 alpha,
                 beta,
@@ -802,15 +805,19 @@ impl Operation<'_> {
                 softplus,
                 raw,
             } => {
+                if heads == 0 || !n.is_multiple_of(heads) {
+                    return Err(Error::State("FP32 coefficient head geometry".into()));
+                }
                 info[1] = u64::from(scale.to_bits());
                 info[2] = u64::from(log1p);
+                info[3] = heads as u64;
                 (
                     "zg_f32_coefficients",
                     &[
                         read(alpha),
                         read(beta),
-                        read(dt),
-                        read(a),
+                        (dt, heads * 4, 4, ReadOnly),
+                        (a, heads * 4, 4, ReadOnly),
                         tables(t),
                         (packed, bytes * 3, 4, WriteOnly),
                         write(softplus),

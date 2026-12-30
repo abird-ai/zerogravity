@@ -67,21 +67,21 @@ __device__ __forceinline__ void f32_scores(const float* query, const float* keys
         const unsigned at=head*pitch+column;
         const float score=token<visible ? ordered_mul(dot,__uint_as_float(unsigned(info[4])))
                                         : __uint_as_float(0xff800000u);
-        if constexpr(Window) {
-            if(token<visible && !finite_word(score)) flags|=ZG_NONFINITE_VALUE;
-            if(flags) atomicOr(status,flags);
-        } else {
+        if constexpr(!Window) {
             // Keep the original raw observations, including +0 for future keys.
             dots[at]=dot;
+            if(!finite_word(dot)) flags|=ZG_NONFINITE_VALUE;
         }
+        if(token<visible && !finite_word(score)) flags|=ZG_NONFINITE_VALUE;
+        if(flags) atomicOr(status,flags);
         scores[at]=score;
     }
 }
 
 extern "C" __global__ __launch_bounds__(128)
 void zg_f32_scores(const float* query, const float* keys, float* dots, float* scores,
-                   const unsigned long long* info) {
-    f32_scores<false>(query,keys,nullptr,dots,scores,nullptr,info);
+                   unsigned* status, const unsigned long long* info) {
+    f32_scores<false>(query,keys,nullptr,dots,scores,status,info);
 }
 
 extern "C" __global__ __launch_bounds__(128)
@@ -141,17 +141,15 @@ __device__ __forceinline__ void f32_values(const float* probabilities, const flo
         const float lo=ordered_add(partial[0][lane],partial[1][lane]);
         const float hi=ordered_add(partial[2][lane],partial[3][lane]);
         const float y=ordered_add(lo,hi);
-        if constexpr(Window) {
-            if(!finite_word(y)) atomicOr(status,ZG_NONFINITE_VALUE);
-        }
+        if(!finite_word(y)) atomicOr(status,ZG_NONFINITE_VALUE);
         output[head*256+dim]=y;
     }
 }
 
 extern "C" __global__ __launch_bounds__(128)
 void zg_f32_values(const float* probabilities, const float* values, float* output,
-                   const unsigned long long* info) {
-    f32_values<false>(probabilities,values,nullptr,output,nullptr,info);
+                   unsigned* status, const unsigned long long* info) {
+    f32_values<false>(probabilities,values,nullptr,output,status,info);
 }
 
 extern "C" __global__ __launch_bounds__(128)

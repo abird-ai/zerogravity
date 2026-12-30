@@ -103,6 +103,41 @@ fn hip_f32_gdn_columns() -> Result<()> {
     );
     assert_eq!(&read(&previous)[..], f32::as_bytes(&prior));
 
+    // The first readout overflows inside a tile. Both private banks are
+    // finite and the second output is clean; the earlier fault must survive.
+    let tile_status = client.create_from_slice(u32::as_bytes(&[0x40]));
+    let alternate = client.empty(prior.len() * 4);
+    let outputs = client.empty(2 * query.len() * 4);
+    let qs = upload(&[overflow, query].concat());
+    let ks = upload(&key.repeat(2));
+    let vs = upload(&value.repeat(2));
+    let cs = upload(&[1.0, 1.0, 0.125].repeat(2));
+    // SAFETY: one initial two-row tile, independent private banks and a fresh status.
+    unsafe {
+        enqueue_f32_rows(
+            &client,
+            1,
+            1,
+            false,
+            [&previous, &qs, &ks, &vs, &cs, &next, &outputs, &tile_status],
+            Some(Prompt {
+                rows: 2,
+                alternate: &alternate,
+                continuation: false,
+            }),
+        )?;
+    }
+    assert_eq!(&read(&alternate)[..], f32::as_bytes(&expected));
+    assert!(
+        f32::from_bytes(&read(&outputs))[128..]
+            .iter()
+            .all(|v| v.is_finite())
+    );
+    assert_eq!(
+        &read(&tile_status)[..],
+        u32::as_bytes(&[0x40 | crate::program_kernels::NONFINITE_VALUE])
+    );
+
     // Same bindings, different Q/K order. With zero prior and unit values
     // and coefficients, each updated column is K and the readout is K dot Q.
     let mut q = [1.0; 2 * 128];

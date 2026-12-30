@@ -178,8 +178,19 @@ impl Layout {
                     packed = true;
                     RowMode::Wide
                 }
-                // Wave32 gates do not use staged scratch.
-                PlanOperation::Silu { .. } | PlanOperation::SigmoidGate => RowMode::Wide,
+                // The row copy and Wave32 producers do not use staged scratch.
+                PlanOperation::View(view) => {
+                    let input = plan.values()[node.inputs[0].0 as usize].capacity_elements()?;
+                    if row_view(*view, input, rows).is_some() {
+                        RowMode::Wide
+                    } else {
+                        RowMode::Ordered
+                    }
+                }
+                PlanOperation::Contiguous
+                | PlanOperation::Coefficients { .. }
+                | PlanOperation::Silu { .. }
+                | PlanOperation::SigmoidGate => RowMode::Wide,
                 _ => return RowMode::basic(node, plan, base, rows),
             })
         })?;
@@ -333,7 +344,9 @@ impl ResidentProgram {
         let tile = self.legacy()?.prefill.as_ref().expect("prepared prompt");
         let mut count = 0;
         for (range, readout) in chunks(positions.len(), tile.widths.maximum, output) {
-            count += self.enqueue_tile(client, tile, &positions[range], None)?.0;
+            count += self
+                .enqueue_tile(client, tile, &positions[range], Some(&positions[0]), None)?
+                .0;
             if let Some(row) = readout {
                 count += self.copy_readout(client, tile, row);
             }
@@ -347,6 +360,7 @@ impl ResidentProgram {
         client: &Client,
         tile: &Tile,
         positions: &[Position],
+        _prompt_root: Option<&Position>,
         feedback: Option<&[DeviceBuffer]>,
     ) -> Result<(usize, usize)> {
         let legacy = self.legacy()?;
@@ -354,6 +368,24 @@ impl ResidentProgram {
         let mut count = 0;
         let mut fused = 0;
         for span in &tile.spans {
+            // Only a singleton ordered span can use row slabs throughout.
+            // Teacher-forced cohorts have no packet either, but no common root.
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            if let Some(root) = _prompt_root
+                && legacy.gfx1151_wave32
+                && !span.wide
+                && span.nodes.len() == 1
+                && self.enqueue_recurrence(
+                    client,
+                    span.nodes.start,
+                    root,
+                    positions,
+                    &group.wide,
+                )?
+            {
+                count += 1;
+                continue;
+            }
             for call in span.calls(positions.len()) {
                 let row = call.start;
                 let position = &positions[row];
@@ -486,6 +518,74 @@ impl ResidentProgram {
 
 #[cfg(all(feature = "hip-source", target_os = "linux"))]
 impl ResidentProgram {
+    fn enqueue_recurrence(
+        &self,
+        client: &Client,
+        index: usize,
+        root: &Position,
+        positions: &[Position],
+        values: &[DeviceBuffer],
+    ) -> Result<bool> {
+        use crate::hip::gdn;
+        let node = &self.plan.nodes()[index];
+        let rows = positions.len();
+        if !matches!(node.operation, PlanOperation::Recurrent { width: 128 })
+            || client.properties().hardware.max_bindings < 10
+            || node.inputs.iter().chain(&node.outputs).any(|id| {
+                let i = id.0 as usize;
+                values[i].elements != self.values[i].elements * rows
+            })
+        {
+            return Ok(false);
+        }
+        let slot = node.state.expect("recurrent effect").write.slot;
+        let initial = root
+            .states
+            .iter()
+            .find(|s| s.slot == slot)
+            .expect("validated state");
+        let (
+            StateBuffers::Vector(prior),
+            StateBuffers::Vector(alternate),
+            StateBuffers::Vector(next),
+        ) = (
+            &initial.prior,
+            positions[rows - 2].candidate(slot),
+            positions[rows - 1].candidate(slot),
+        )
+        else {
+            return Err(Error::State("invalid prompt recurrent banks".into()));
+        };
+        let input = |i: usize| &values[node.inputs[i].0 as usize];
+        // SAFETY: execute_inner binds even chunks of one prompt to the
+        // immutable root and alternating private banks on the same flight.
+        // Each tile finishes in `next`, read in place only on continuation.
+        unsafe {
+            gdn::enqueue_f32_rows(
+                client,
+                input(0).elements / rows / 128,
+                input(2).elements / rows / 128,
+                false,
+                [
+                    &prior.handle,
+                    &input(0).handle,
+                    &input(1).handle,
+                    &input(2).handle,
+                    &input(3).handle,
+                    &next.handle,
+                    &values[node.outputs[0].0 as usize].handle,
+                    &self.status,
+                ],
+                Some(gdn::Prompt {
+                    rows,
+                    alternate: &alternate.handle,
+                    continuation: positions[0].parameters.position != root.parameters.position,
+                }),
+            )?;
+        }
+        Ok(true)
+    }
+
     pub(crate) fn packed_status(&self) -> Handle {
         self.status.clone()
     }
@@ -596,7 +696,8 @@ impl ResidentProgram {
                 arg(&self.status, 1),
             );
         }
-        let (body, fused_dispatches) = self.enqueue_tile(client, tile, positions, feedback)?;
+        let (body, fused_dispatches) =
+            self.enqueue_tile(client, tile, positions, None, feedback)?;
         let mut dispatches = 1 + body;
         let mut proposals =
             Vec::with_capacity(positions.len() * self.plan.proposed_domains().len());

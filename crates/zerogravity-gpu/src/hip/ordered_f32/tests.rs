@@ -56,6 +56,46 @@ fn hip_ordered_f32_rows() -> Result<()> {
         2,
     )?;
     check(&dots, &[weights[32].mul_add(inputs[32], inputs[0]), -4.]);
+    // Dense certificates skip the intentional -infinity suffix, but not
+    // overflow at the scaled score or the value readout.
+    use crate::hip::ordered_attention::OrderedAttention;
+    use zerogravity_core::accelerator::program::AttentionGeometry;
+    let g = AttentionGeometry {
+        query_heads: 1,
+        kv_heads: 1,
+        width: 256,
+    };
+    let mut kv = vec![0.; 256 * 256];
+    kv[0] = f32::MAX;
+    let cache = upload(&kv);
+    let mut first = [0.; 256];
+    first[0] = 1.;
+    let q = upload(&first);
+    let dots = client.empty(256 * 4);
+    let masked = client.empty(256 * 4);
+    let value = client.empty(256 * 4);
+    let dense = |scale, p: &[f32]| -> Result<u32> {
+        let flags = client.create_from_slice(u32::as_bytes(&[0x40]));
+        let probs = upload(p);
+        // SAFETY: independent full views, zeroed suffix and same-queue status read.
+        unsafe {
+            OrderedAttention::f32_scores(
+                &client,
+                g,
+                256,
+                1,
+                scale,
+                [&q, &cache, &dots, &masked, &flags],
+            )?;
+            OrderedAttention::f32_values(&client, g, 256, 1, [&probs, &cache, &value, &flags])?;
+        }
+        Ok(u32::from_bytes(&client.read_one(flags).unwrap())[0])
+    };
+    assert_eq!(dense(1., &first)?, 0x40);
+    assert_eq!(dense(2., &first)?, 0x40 | NONFINITE_VALUE);
+    first[0] = 2.;
+    assert_eq!(dense(1., &first)?, 0x40 | NONFINITE_VALUE);
+
     // Descending prefixes, poisoned future, partial groups and gradual underflow.
     let cap = MAX_WIDTH;
     let out = client.empty(cap * 4);
@@ -190,6 +230,7 @@ fn hip_ordered_f32_rows() -> Result<()> {
     let raw = client.empty(4 * n);
     run(
         Operation::Coefficients {
+            heads: n,
             log1p: false,
             alpha: &input,
             beta: &input,
@@ -271,6 +312,7 @@ fn hip_log1p_coefficients() -> Result<()> {
         let packed = client.empty(12 * n);
         let status = client.create_from_slice(u32::as_bytes(&[0x40]));
         let op = Operation::Coefficients {
+            heads: n,
             log1p: true,
             alpha: &alpha,
             beta: &beta,

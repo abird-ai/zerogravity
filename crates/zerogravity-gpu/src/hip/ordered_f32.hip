@@ -522,14 +522,15 @@ void zg_f32_coefficients(const float* alpha, const float* beta, const float* dt,
     const unsigned i = blockIdx.x*128 + threadIdx.x;
     if (i >= info[0]) return;
     const bool use_log1p = info[2] != 0;
+    const unsigned h = i % unsigned(info[3]);
     if (use_log1p) {
         if (!finite_word(alpha[i]) || !finite_word(beta[i]) ||
-            !finite_word(dt[i]) || !finite_word(a[i])) atomicOr(status, ZG_NONFINITE_VALUE);
+            !finite_word(dt[h]) || !finite_word(a[h])) atomicOr(status, ZG_NONFINITE_VALUE);
     } else if (!finite_word(alpha[i]) || !finite_word(beta[i]) ||
                fabsf(alpha[i]) > 128.0f || fabsf(beta[i]) > 128.0f) {
         atomicOr(status, ZG_INTERVAL);
     }
-    const float x = ordered_add(alpha[i], dt[i]);
+    const float x = ordered_add(alpha[i], dt[h]);
     float sp = x;
     if (x <= 20.0f) {
         const float e = scalar_exp(x, tables);
@@ -540,7 +541,7 @@ void zg_f32_coefficients(const float* alpha, const float* beta, const float* dt,
             sp = x < -20.0f ? e : scalar_log(ordered_add(1.0f, e), tables);
         }
     }
-    const float log_gain = ordered_mul(sp, a[i]);
+    const float log_gain = ordered_mul(sp, a[h]);
     const float gain = scalar_exp(log_gain, tables), b = sigmoid(beta[i], tables);
     const float scale = __uint_as_float(unsigned(info[1]));
     softplus[i] = sp;
