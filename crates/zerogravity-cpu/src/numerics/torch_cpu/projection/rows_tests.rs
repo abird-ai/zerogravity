@@ -83,6 +83,30 @@ fn shared_rows_match_independent_dots_with_an_odd_token_and_column_tail() {
 }
 
 #[test]
+fn striped_bf16_dots_preserve_unrounded_bits_and_padding() {
+    // Cancellation across different exponent ranges exposes a changed FMA tree.
+    let bf16 = |i: usize| {
+        let mantissa = (i * 73 % 509) as f32 - 254.;
+        mantissa * 2f32.powi((i * 53 % 27) as i32 - 21)
+    };
+    let (outputs, stride) = (33, 36);
+    for (rows, columns) in [(4, 1024), (9, 3584)] {
+        let weights: Vec<_> = (0..columns * outputs)
+            .flat_map(|i| ((bf16(i).to_bits() >> 16) as u16).to_le_bytes())
+            .collect();
+        let input: Vec<_> = (0..columns * rows).map(|i| bf16(17 * i + 3)).collect();
+        let mut actual = vec![-1.; (rows - 1) * stride + outputs];
+        rows_into(&weights, &input, &mut actual, outputs, columns, stride, Ok).unwrap();
+        for (x, y) in input.chunks_exact(columns).zip(actual.chunks(stride)) {
+            for (weight, value) in weights.chunks_exact(columns * 2).zip(y) {
+                assert_eq!(value.to_bits(), dot_bf16_cpu_avx2(weight, x).to_bits());
+            }
+            assert!(y[outputs..].iter().all(|&v| v == -1.));
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires the independently captured pinned Torch CPU projection archive"]
 fn original_linear_rows_are_exact() {
     use sha2::{Digest, Sha256};

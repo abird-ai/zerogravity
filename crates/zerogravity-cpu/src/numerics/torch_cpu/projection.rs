@@ -84,6 +84,35 @@ fn native_dot<T: Copy>(row: &[T], x: impl AsRef<[f32]>, widen: impl Fn(T) -> f32
     finish(row, x, widen, crate::avx2::sum8(sums[0]))
 }
 
+// Each ZMM holds two adjacent Torch accumulators. Widen the source once
+// for four readers, keeping all 64 independent FMA chains per reader.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma,avx512f")]
+fn dot_four(weight: &[u8], input: [&[[f32; 64]]; 4]) -> [f32; 4] {
+    use std::arch::x86_64::*;
+    let mut sums = [[_mm512_setzero_ps(); 4]; 4];
+    for (block, words) in weight.as_chunks::<128>().0.iter().enumerate() {
+        let rows = input.map(|row| &row[block]);
+        for (i, packed) in words.as_chunks::<32>().0.iter().enumerate() {
+            // SAFETY: 16 complete unaligned BF16 words, little endian on x86.
+            let bits = unsafe { _mm256_loadu_si256(packed.as_ptr().cast()) };
+            let w = _mm512_castsi512_ps(_mm512_slli_epi32::<16>(_mm512_cvtepu16_epi32(bits)));
+            for (row, sum) in rows.iter().zip(&mut sums) {
+                // SAFETY: four complete vectors in each 64-element row block.
+                let x = unsafe { _mm512_loadu_ps(row.as_ptr().add(16 * i)) };
+                sum[i] = _mm512_fmadd_ps(w, x, sum[i]);
+            }
+        }
+    }
+    sums.map(|[a, b, c, d]| {
+        let pairs = _mm512_add_ps(_mm512_add_ps(a, c), _mm512_add_ps(b, d));
+        let lo = _mm512_castps512_ps256(pairs);
+        let hi = _mm256_castpd_ps(_mm512_extractf64x4_pd::<1>(_mm512_castps_pd(pairs)));
+        // Same final reduction and empty-tail addition as native_dot.
+        crate::avx2::sum8(_mm256_add_ps(lo, hi)) + 0.0
+    })
+}
+
 fn dot<T: Copy>(row: &[T], x: &[f32], widen: impl Fn(T) -> f32) -> f32 {
     let aligned = x.len() / 64 * 64;
     let mut registers = [[0.0f32; 8]; 8];
@@ -262,6 +291,11 @@ fn rows_into(
     let project = |weight: &[u8], activation: &[f32]| finish(dot_bf16_cpu_avx2(weight, activation));
     let readers = input.len() / columns;
     if (3..=crate::source::STRIPE_ROWS).contains(&readers) {
+        #[cfg(target_arch = "x86_64")]
+        let wide = columns.is_multiple_of(64)
+            && is_x86_feature_detected!("avx2")
+            && is_x86_feature_detected!("fma")
+            && is_x86_feature_detected!("avx512f");
         // Split output channels once. Each stripe visits all readers before
         // advancing to the next weight row, including a partial final stride.
         return crate::source::project_stripes(
@@ -271,6 +305,29 @@ fn rows_into(
             result,
             stride,
             |out, weights, start| {
+                #[cfg(target_arch = "x86_64")]
+                let (out, input) = if wide {
+                    let (groups, tail) = out.as_chunks_mut::<4>();
+                    let mut inputs = input;
+                    for group in groups {
+                        let rows = std::array::from_fn(|_| {
+                            inputs.split_off(..columns).unwrap().as_chunks::<64>().0
+                        });
+                        for (i, weight) in weights.chunks_exact(row_bytes).enumerate() {
+                            // SAFETY: checked ISA, complete rows and no column tail.
+                            let values = unsafe { dot_four(weight, rows) };
+                            for (y, value) in group.iter_mut().zip(values) {
+                                y[start + i] = finish(value)?;
+                            }
+                        }
+                    }
+                    (tail, inputs)
+                } else {
+                    (out, input)
+                };
+                if out.is_empty() {
+                    return Ok(());
+                }
                 for (i, weight) in weights.chunks_exact(row_bytes).enumerate() {
                     for (y, x) in out.iter_mut().zip(input.chunks_exact(columns)) {
                         y[start + i] = project(weight, x)?;

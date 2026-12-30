@@ -1453,15 +1453,38 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
                 "GDN original source projection width".into(),
             ));
         }
+        // Decode immutable parameters once for the whole causal window.
+        // Dynamic FP8 takes the original tensors directly instead.
+        let params = if self.dtype == Precision::DynamicFp8Diagnostic {
+            None
+        } else {
+            let weights = self
+                .cpu
+                .binding()
+                .text_tensor(&format!("{p}.conv1d.weight"))?;
+            let conv_weight_len = qkv
+                .checked_mul(kernel)
+                .ok_or_else(|| Error::Limit("Qwen GDN conv source size".into()))?;
+            Some((
+                zerogravity_artifacts::codecs::dequantize(
+                    weights.kind,
+                    weights.packed_bytes,
+                    conv_weight_len,
+                )?,
+                self.cpu.vector(&format!("{p}.A_log"))?,
+                self.cpu.vector(&format!("{p}.dt_bias"))?,
+                self.cpu.vector(&format!("{p}.norm.weight"))?,
+                vec![1.0 / (kd as f32).sqrt(); kd],
+            ))
+        };
         let step = |raw: &[f32],
                     z: &[f32],
                     alpha: &[f32],
                     beta: &[f32],
-                    previous: GdnHistory<'_>,
+                    advanced: Option<GdnPrefix>,
                     mut trace: Option<&mut TraceRecorder>| {
-            let previous_conv = previous.convolution;
-            let previous_recurrent = previous.recurrent;
-            if self.dtype == Precision::DynamicFp8Diagnostic {
+            let Some((conv_weights, a_log, dt, norm, l2_gamma)) = &params else {
+                let previous = advanced.as_ref().map_or(previous, GdnPrefix::history);
                 use zerogravity_core::accelerator::program::{
                     StandaloneExpProfile, TorchCpuGdnPhase,
                 };
@@ -1477,8 +1500,8 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
                         gate: z,
                         alpha,
                         beta,
-                        history: previous_conv,
-                        state: previous_recurrent,
+                        history: previous.convolution,
+                        state: previous.recurrent,
                         phase: if previous.position == 0 {
                             TorchCpuGdnPhase::InitialOne
                         } else {
@@ -1496,22 +1519,18 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
                     None,
                 )?;
                 return Ok((done.gated, done.history, done.state));
-            }
-            let weights = self
-                .cpu
-                .binding()
-                .text_tensor(&format!("{p}.conv1d.weight"))?;
-            let conv_weight_len = qkv
-                .checked_mul(kernel)
-                .ok_or_else(|| Error::Limit("Qwen GDN conv source size".into()))?;
-            let conv_weights = zerogravity_artifacts::codecs::dequantize(
-                weights.kind,
-                weights.packed_bytes,
-                conv_weight_len,
-            )?;
-            let mut next_conv = previous_conv.to_vec();
+            };
+            // Only recycle a private bank after its intermediate root was
+            // staged. The published predecessor and retained prefixes stay immutable.
+            let (mut next_conv, mut next_state) = match advanced {
+                Some(prefix) => (
+                    Arc::unwrap_or_clone(prefix.convolution),
+                    Arc::unwrap_or_clone(prefix.recurrent),
+                ),
+                None => (previous.convolution.to_vec(), previous.recurrent.to_vec()),
+            };
             let mut raw_conv = vec![0.0; qkv];
-            zerogravity_cpu::ops::gdn_conv_step(raw, &conv_weights, &mut next_conv, &mut raw_conv)?;
+            zerogravity_cpu::ops::gdn_conv_step(raw, conv_weights, &mut next_conv, &mut raw_conv)?;
             // Original causal conv and SiLU each produce the input dtype.
             let conv = self.round(&raw_conv)?;
             let mixed: Vec<f32> = conv
@@ -1529,28 +1548,28 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             let q = repeat_qk_to_value_heads(&mixed[..ktotal], nk, nv, kd)?;
             let key = repeat_qk_to_value_heads(&mixed[ktotal..2 * ktotal], nk, nv, kd)?;
             let v = &mixed[2 * ktotal..];
-            let l2_gamma = vec![1.0 / (kd as f32).sqrt(); kd];
-            let q = crate::source_grouped_rms_normalize(&q, &l2_gamma, nv, 1e-6 / kd as f32)?;
-            let key = crate::source_grouped_rms_normalize(&key, &l2_gamma, nv, 1e-6 / kd as f32)?;
-            let a_log = self.cpu.vector(&format!("{p}.A_log"))?;
-            let dt = self.cpu.vector(&format!("{p}.dt_bias"))?;
-            let mut ready = gdn_coefficients(self.source_identity(), alpha, beta, &dt, &a_log, kd)?;
+            let q = crate::source_grouped_rms_normalize(&q, l2_gamma, nv, 1e-6 / kd as f32)?;
+            let key = crate::source_grouped_rms_normalize(&key, l2_gamma, nv, 1e-6 / kd as f32)?;
+            let mut ready = gdn_coefficients(self.source_identity(), alpha, beta, dt, a_log, kd)?;
             // Upstream beta=b.sigmoid() retains input BF16 dtype.
             // Decay and softplus remain FP32, recurrent state stays FP32.
             for coefficient in &mut ready.coefficients {
                 coefficient.beta = self.dtype.round(coefficient.beta)?;
             }
-            let mut next_state = previous_recurrent.to_vec();
             let mut core = vec![0.0; vtotal];
-            zerogravity_cpu::ops::GdnRecurrentHeads::new(
+            let heads = zerogravity_cpu::ops::GdnRecurrentHeads::new(
                 kd,
                 &q,
                 &key,
                 v,
                 &ready.coefficients,
                 &mut next_state,
-            )?
-            .step(&mut core)?;
+            )?;
+            if ROWS > 1 {
+                heads.par_step(&mut core)?;
+            } else {
+                heads.step(&mut core)?;
+            }
             // FLA recurrent accumulator remains FP32; only its core output
             // returns in the original query dtype. GDN gated RMS then casts
             // norm before raw learned weight, applies SiLU(gate.float()),
@@ -1564,15 +1583,9 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             if let Some(t) = trace {
                 t.observe(layer, "gdn_recurrent_fp32", &next_state)?;
             }
-            let weights = self.cpu.vector(&format!("{p}.norm.weight"))?;
-            let fused = self.dtype.gated_rms(
-                self.source_identity(),
-                &core,
-                z,
-                &weights,
-                nv,
-                self.eps()?,
-            )?;
+            let fused =
+                self.dtype
+                    .gated_rms(self.source_identity(), &core, z, norm, nv, self.eps()?)?;
             Ok::<_, Error>((fused, next_conv, next_state))
         };
         let mut advanced = None;
@@ -1583,15 +1596,14 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             .zip(alpha.chunks_exact(nv))
             .zip(beta.chunks_exact(nv));
         for (i, (((raw, z), alpha), beta)) in inputs.enumerate() {
-            let current = advanced.as_ref().map_or(previous, GdnPrefix::history);
             if let Some(prefix) = &advanced {
                 check_cancelled()?;
-                validate_state(current)?;
+                validate_state(GdnPrefix::history(prefix))?;
                 intermediate(i - 1, prefix)?;
             }
             let (fused, convolution, recurrent) =
-                step(raw, z, alpha, beta, current, trace.as_deref_mut())?;
-            if advanced.is_none() {
+                step(raw, z, alpha, beta, advanced, trace.as_deref_mut())?;
+            if i == 0 {
                 projected_input = fused;
             } else {
                 projected_input.extend(fused);
@@ -1599,7 +1611,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             advanced = Some(GdnPrefix {
                 source: self.source_identity(),
                 layer,
-                position: current.position + 1,
+                position: previous.position + i + 1,
                 convolution: Arc::new(convolution),
                 recurrent: Arc::new(recurrent),
             });
