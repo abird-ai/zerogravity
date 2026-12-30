@@ -373,6 +373,54 @@ impl HostKv {
 
 #[cfg(feature = "diagnostic-cpu-checkpoint")]
 impl Attention<'_> {
+    pub(super) fn write_prefix(
+        &self,
+        end: usize,
+        writer: &mut crate::qwen4::checkpoint::Writer<'_>,
+    ) -> Result<()> {
+        let History::Host(host) = &self.history else {
+            return Err(Error::Unsupported("Qwen4 device KV checkpoint".into()));
+        };
+        // Either list may still contain unpublished rows from a failed attempt.
+        if self.history.frontier() < end
+            || (end != 0
+                && (host.keys.width() != Some(self.k.rows())
+                    || host.values.width() != Some(self.v.rows())))
+        {
+            return Err(Error::State("Qwen4 incomplete KV prefix".into()));
+        }
+        for position in 0..end {
+            writer.words(&host.keys[position])?;
+            writer.words(&host.values[position])?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn read_prefix(
+        &mut self,
+        end: usize,
+        reader: &mut crate::qwen4::checkpoint::Reader<'_>,
+    ) -> Result<()> {
+        let History::Host(host) = &mut self.history else {
+            return Err(Error::Unsupported("Qwen4 device KV checkpoint".into()));
+        };
+        if !host.keys.is_empty() || !host.values.is_empty() {
+            return Err(Error::State("Qwen4 nonempty KV restore target".into()));
+        }
+        // Reuse the layer's admitted attention scratch for a single KV row.
+        if self.k.rows() != self.v.rows() {
+            return Err(Error::State("Qwen4 inconsistent KV widths".into()));
+        }
+        let mut row = super::state::zeros(self.k.rows())?;
+        for _ in 0..end {
+            reader.words(&mut row)?;
+            host.keys.append(&row)?;
+            reader.words(&mut row)?;
+            host.values.append(&row)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn same_prefix(
         &self,
         other: &Self,

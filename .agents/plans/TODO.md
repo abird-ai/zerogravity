@@ -22,8 +22,9 @@ and [hybrid ROCm](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-t
 ran all five weight families privately at 4 GiB host. **40/40 executing,
 27/40 with some public delivery.** Qwen4 runs forward arithmetic on HIP,
 including n-gram lookup and GDN coefficients, with host-managed windows,
-intermediates and publication. Next: whole sparse Qwen4 sessions and
-scheduled HIP delivery.
+intermediates and publication. [Q8 CPU state](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-independent-sparse-sessions)
+matched independent Haswell sessions through 2,084. Next: scheduled HIP
+delivery with interleaved roots and cancellation.
 Batch correctness and lifecycle checks. No per-route performance campaigns
 during this implementation pass.
 

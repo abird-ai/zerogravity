@@ -1,6 +1,8 @@
 //! A single contiguous, unpadded text sequence. All layers advance under
 //! one SessionAuthority. Scratch beyond a committed frontier is invisible.
 mod attention;
+#[cfg(feature = "diagnostic-cpu-checkpoint")]
+pub(super) mod checkpoint;
 mod gdn;
 
 use super::{

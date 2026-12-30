@@ -290,6 +290,32 @@ impl GdnAttempt<'_, '_> {
     }
 }
 
+#[cfg(feature = "diagnostic-cpu-checkpoint")]
+impl Gdn<'_> {
+    fn require_host(&self) -> Result<()> {
+        if self.bank.is_some() {
+            return Err(Error::Unsupported("Qwen4 GDN prefix requires CPU".into()));
+        }
+        Ok(())
+    }
+
+    pub(super) fn write_prefix(
+        &self,
+        writer: &mut crate::qwen4::checkpoint::Writer<'_>,
+    ) -> Result<()> {
+        self.require_host()?;
+        writer.words(&self.active)
+    }
+
+    pub(super) fn read_prefix(
+        &mut self,
+        reader: &mut crate::qwen4::checkpoint::Reader<'_>,
+    ) -> Result<()> {
+        self.require_host()?;
+        reader.words(&mut self.active)
+    }
+}
+
 // Reuse one layer of admitted state for the entire comparison.
 #[cfg(feature = "diagnostic-cpu-checkpoint")]
 pub(super) struct Readback {

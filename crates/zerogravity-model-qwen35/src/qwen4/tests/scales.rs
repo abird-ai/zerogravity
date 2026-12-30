@@ -427,6 +427,51 @@ fn logical_expert_batches_survive_physical_tails() {
             .eq(continuation)
     );
     drop(next);
+    #[cfg(feature = "diagnostic-cpu-checkpoint")]
+    {
+        let file = path.join("ggml-prefix");
+        let mut saved = CpuPrefix::start(&model, 64, &cancel).unwrap();
+        saved
+            .extend(&ids, false, &cancel, |x| {
+                assert!(x.is_none());
+                Ok(())
+            })
+            .unwrap();
+        // Leave an unpublished suffix in append-only physical storage.
+        assert!(
+            saved
+                .extend(&[3], true, &cancel, |_| Err(Error::State(
+                    "reject readout".into()
+                )))
+                .is_err()
+        );
+        saved.save(&file, &cancel).unwrap();
+        drop(saved);
+        let restore = |chunks: &[&[u32]]| CpuPrefix::restore(&model, 64, &file, chunks, &cancel);
+        assert!(restore(&[&ids[..8], &ids[8..]]).is_err());
+        let mut changed = ids.clone();
+        changed[0] ^= 1;
+        assert!(restore(&[&changed]).is_err());
+        let mut restored = restore(&[&ids]).unwrap().into_session();
+        assert_ne!(restored.binding().session(), prefix.session());
+        assert!(session.same_committed_state(&restored).unwrap());
+        let a = session.prepare(&[3], &cancel).unwrap();
+        let b = restored.prepare(&[3], &cancel).unwrap();
+        assert!(super::super::same_words(
+            a.logits().unwrap(),
+            b.logits().unwrap()
+        ));
+        a.commit().unwrap();
+        b.commit().unwrap();
+        assert!(session.same_committed_state(&restored).unwrap());
+        drop(restored);
+        let mut bytes = std::fs::read(&file).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        std::fs::write(&file, bytes).unwrap();
+        let before = source.workspace_reserved_bytes().unwrap();
+        assert!(restore(&[&ids]).is_err());
+        assert_eq!(source.workspace_reserved_bytes().unwrap(), before);
+    }
     drop(session);
     assert_eq!(source.workspace_reserved_bytes().unwrap(), ready);
     drop(model);

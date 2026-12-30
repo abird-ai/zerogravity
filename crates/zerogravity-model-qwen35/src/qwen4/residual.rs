@@ -217,6 +217,37 @@ impl<'m> ResidualStack<'m> {
     }
 }
 
+#[cfg(feature = "diagnostic-cpu-checkpoint")]
+impl ResidualStack<'_> {
+    pub(super) fn prefix_previous(&self) -> [u32; 2] {
+        self.history.previous()
+    }
+
+    pub(super) fn write_prefix(
+        &self,
+        end: usize,
+        writer: &mut crate::qwen4::checkpoint::Writer<'_>,
+    ) -> Result<()> {
+        if self.position() != end as u64 {
+            return Err(Error::State("Qwen4 residual frontier".into()));
+        }
+        writer.words(self.ple.committed_host()?)
+    }
+
+    pub(super) fn read_prefix(
+        &mut self,
+        history: LookupHistory,
+        reader: &mut crate::qwen4::checkpoint::Reader<'_>,
+    ) -> Result<()> {
+        if self.position() != 0 {
+            return Err(Error::State("Qwen4 residual state is not fresh".into()));
+        }
+        reader.words(self.ple.committed_host_mut()?)?;
+        self.history = history;
+        Ok(())
+    }
+}
+
 impl ResidualAttempt<'_, '_> {
     fn gather(&mut self) -> Result<()> {
         let tokens = self

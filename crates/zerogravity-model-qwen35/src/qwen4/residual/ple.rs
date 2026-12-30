@@ -253,6 +253,24 @@ impl<'m> Ple<'m> {
     }
 }
 
+#[cfg(feature = "diagnostic-cpu-checkpoint")]
+impl Ple<'_> {
+    // Lane order is fixed, even when the next token resumes mid-cycle.
+    pub(super) fn committed_host(&self) -> Result<&[f32]> {
+        let History::Host { committed, .. } = &self.history else {
+            return Err(Error::Unsupported("Qwen4 PLE prefix requires CPU".into()));
+        };
+        Ok(committed)
+    }
+
+    pub(super) fn committed_host_mut(&mut self) -> Result<&mut [f32]> {
+        let History::Host { committed, .. } = &mut self.history else {
+            return Err(Error::Unsupported("Qwen4 PLE prefix requires CPU".into()));
+        };
+        Ok(committed)
+    }
+}
+
 // Borrow host lanes directly; reuse one admitted lane per projected side.
 #[cfg(feature = "diagnostic-cpu-checkpoint")]
 pub(super) struct Readback<'a> {

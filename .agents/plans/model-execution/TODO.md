@@ -99,9 +99,12 @@ coverage. Keep exact source variants separate within each quantization.
   resident pooled keys and transactional sums. Layer 3 Q8 through 2,060.
 - [x] [Qwen4 HIP token addressing and coefficients](#execution-foundations):
   n-gram rows, GDN Log1p, stream scaling, scatter gates and PLE addition.
-- [~] Qwen4 private scheduled delivery and independent whole sessions across
-  the sparse cutoff. Preserve logical GGML batches on CPU; projected HIP
-  uses reference arithmetic. Public delivery remains on hold.
+- [x] [Qwen4 Q8 whole-session CPU state](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-independent-sparse-sessions)
+  across the sparse cutoff. Independent Haswell equality at six frontiers
+  through 2,084, including restart with a partial group and both readouts.
+- [~] Qwen4 private scheduled HIP delivery. Preserve logical GGML batches
+  on CPU; projected HIP uses reference arithmetic. Public delivery remains
+  on hold.
 - [ ] Close remaining source, context, concurrency and eligibility gaps
   across **all 40**. Batch tests on representative real consumers. Preserve
   independent roots, arithmetic, admission and physical completion. No
@@ -1110,9 +1113,9 @@ coverage. Keep exact source variants separate within each quantization.
   broader output quality and concurrency, interactive latency and product
   presentation/delivery. Reuse accepted cancellation and lifecycle
   checks where unchanged. Tools, typed reasoning history and other modes
-  are outside this path. Whole-session Q8 state equivalence is still open.
-  Qualify GPU execution separately when authorized. Keep public `run` and
-  `serve` off.
+  are outside this path. [Independent Q8 state](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-independent-sparse-sessions)
+  is scoped to the CPU engineering history. Qualify scheduled GPU execution
+  separately. Keep public `run` and `serve` off.
   Defer Flash-Next; derive its own roles and geometry rather than aliasing
   Qwen4. See [device and model follow-ups](../cpu-gpu-optimization/TODO.md#quantized-rocm-and-qwen4-35b-a3b).
 

@@ -50,6 +50,126 @@ pub(super) fn load_q8(
     Ok((runtime, host, baseline))
 }
 
+#[cfg(feature = "diagnostic-cpu-checkpoint")]
+#[test]
+#[ignore = "managed Qwen4 Q8 and an isolated private directory for numerical replay"]
+fn sparse_cpu_prefix() -> TestResult {
+    use crate::qwen35::qwen4::CpuPrefix;
+    use std::{
+        fs::File,
+        io::{BufWriter, Write},
+        path::PathBuf,
+    };
+    use zerogravity_core::numerics::greedy_finite;
+    let dir = PathBuf::from(std::env::var("ZEROGRAVITY_QWEN4_REPLAY_DIR")?);
+    let prior: usize = std::env::var("ZEROGRAVITY_QWEN4_REPLAY_FROM")?.parse()?;
+    let end: usize = std::env::var("ZEROGRAVITY_QWEN4_REPLAY_TO")?.parse()?;
+    let path = |n| dir.join(format!("prefix-{n}.bin"));
+    let alias = "native-q8";
+    let stop = AtomicBool::new(false);
+    let config = TextConfig {
+        host_mib: 4096,
+        max_context: 2304,
+        ..Default::default()
+    };
+    let host = ServingHost::new(config.host_mib)?;
+    crate::cpu::runtime::admit_global_rayon(&host.transfer_admission(alias, "global-rayon")?)?;
+    let totals = || host.budget_snapshot().unwrap().totals();
+    let baseline = totals();
+    let start = Instant::now();
+    let run = || -> TestResult {
+        let prepared = Prepared::from_cache(
+            alias,
+            q8_cache()?,
+            Q8,
+            512 << 10,
+            LoadOptions {
+                text: config,
+                ..Default::default()
+            },
+            &stop,
+        )?;
+        let native = &prepared.model.tokens.native;
+        let model = native.model();
+        let encoded = native.encode(CORPUS)?;
+        let prompt = &encoded.ids()[..2083];
+        let mut batches: Vec<_> = prompt.chunks(GgmlBatch::MICROBATCH_ROWS).collect();
+        batches.push(&[11]);
+        let mut boundaries = vec![0];
+        for batch in &batches {
+            boundaries.push(*boundaries.last().unwrap() + batch.len());
+        }
+        let index = |n| {
+            boundaries
+                .iter()
+                .position(|&v| v == n)
+                .expect("whole batch boundary")
+        };
+        assert!(prior < end);
+        let range = index(prior)..index(end);
+        let _io = model.source().reserve_workspace(128 << 10)?;
+        // Keep actual native inputs and logits available for comparison outside the engine.
+        let write =
+            |kind: &str, words: &mut dyn Iterator<Item = u32>| -> zerogravity_core::Result<()> {
+                let mut file = BufWriter::new(File::create_new(dir.join(kind))?);
+                for word in words {
+                    file.write_all(&word.to_le_bytes())?;
+                }
+                file.flush()?;
+                Ok(())
+            };
+        let mut prefix = if prior == 0 {
+            write(
+                "native-ids.bin",
+                &mut batches.iter().flat_map(|batch| batch.iter().copied()),
+            )?;
+            CpuPrefix::start(model, config.max_context, &stop)?
+        } else {
+            CpuPrefix::restore(
+                model,
+                config.max_context,
+                &path(prior),
+                &batches[..range.start],
+                &stop,
+            )?
+        };
+        assert_eq!(prefix.session().binding().frontier(), prior as u64);
+        eprintln!(
+            "ready at {prior}: {:?} host={:?}",
+            start.elapsed(),
+            totals()
+        );
+        for i in range {
+            let n = boundaries[i + 1];
+            let readout = n >= prompt.len();
+            let root = prefix.extend(batches[i], readout, &stop, |values| {
+                assert_eq!(values.is_some(), readout);
+                if let Some(logits) = values {
+                    assert_eq!(logits.len(), 248320);
+                    let next = greedy_finite(logits)?.0;
+                    assert_eq!(next, if n == prompt.len() { 11 } else { 524 });
+                    write(
+                        &format!("native-{n}.f32"),
+                        &mut logits.iter().map(|x| x.to_bits()),
+                    )?;
+                    eprintln!("frontier={n} greedy={next}");
+                }
+                Ok(())
+            })?;
+            assert_eq!(root.frontier(), n as u64);
+            if readout || n == end {
+                prefix.save(&path(n), &stop)?;
+            }
+            eprintln!("committed {n}: {:?} host={:?}", start.elapsed(), totals());
+        }
+        Ok(())
+    };
+    let result = run();
+    eprintln!("released host={:?}", totals());
+    assert_eq!(totals(), baseline);
+    result
+}
+
 #[test]
 #[ignore = "requires both approved Qwen4 Q8 snapshots"]
 fn state_only_prefill_continues_with_exact_logits() -> TestResult {

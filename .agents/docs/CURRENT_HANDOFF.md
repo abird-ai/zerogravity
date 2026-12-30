@@ -1423,11 +1423,11 @@ Keep the [27B snapshots](../plans/memory-and-streaming/TODO.md#memory-and-stream
 for [offline cached serving](../../docs/OPENAI.md#cached-27b-q4-and-q8-on-linux-cpu-and-rocm)
 and the verified-window controls. No push authorization.
 
-1. **Next: Qwen4 Q8 CPU whole-session state across the sparse cutoff.**
-   Separate the [engineering operator capture from journal logits](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#original-and-split-cpu-execution).
-   Preserve four whole 512-ID GGML batches then 35 and singleton feedback.
-   Resume authenticated, bounded state at committed batch boundaries;
-   do not split expert counts to meet the 165 s limit.
+1. **Next: scheduled private Qwen4 HIP delivery.** Reuse the
+   [native worker](../../crates/zerogravity/src/builtins/text/qwen4.rs)
+   and the verified source's attached projector. Compare isolation with
+   two populated roots, peer cancellation, retry and shutdown. Keep CPU
+   GGML batching separate from projected reference arithmetic.
 2. Keep [all five X2 Qwen4 sources](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#original-and-split-cpu-execution)
    under `models-qwen4-{original,q4,q8,low}` (128/40/64/64 GiB).
    No new pull, quota change or managed cleanup.
@@ -1470,9 +1470,10 @@ only at their tested scope.
   pressure, cancellation, retry and HTTP checks. The bounded upstream
   quality comparison (+4.71% perplexity vs Q8_0 on one excerpt) is not
   general quality acceptance. No need to recover the scratch import.
-- Open CPU gap: independent Qwen4 Q8 whole-session state
-  across the sparse cutoff, not another captured-layer replay. The F8
-  export has no model metadata. Use the A1 managed snapshot, not a new
+- [Qwen4 Q8 CPU](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-independent-sparse-sessions)
+  now matches complete independent state and logits across the cutoff.
+  Retain the 512 × 4, 35, 1 GGML schedule.
+- The F8 export has no model metadata. Use the A1 managed snapshot, not a new
   download; the by-name projection warned about a cache file length limit.
 - Retain [original BF16 comparisons](CURRENT_BASELINE.md#unpadded-decode)
   for later loss investigation, not as a benchmark queue.
@@ -1519,8 +1520,9 @@ record concurrent delivery and the BF16 comparison. No job to resume.
   the final 53. Neither model missed a stop. This does not establish
   general quality or eligibility for ordinary FP8 `run` or `serve`.
 
-**P2 — CPU checks complete in scope.** [Qwen4 Q8](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-sparse-state-replay)
-matched on captured layer inputs across the sparse cutoff.
+**P2 — CPU checks complete in scope.** [Qwen4 Q8](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-independent-sparse-sessions)
+matched independent Haswell state through 2,084, including a process
+restart with three unpooled keys at 2,083.
 [Unsloth 2B Q8_0](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#unsloth-2b-q8_0-at-8k-and-16k)
 matched every logit and decision at 8K and 16K. The [fresh GDN comparison](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#fresh-8k-gdn-comparison)
 supersedes recovery of the October IDs, not the historical findings.

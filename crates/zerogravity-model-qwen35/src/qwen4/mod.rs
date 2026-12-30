@@ -25,6 +25,10 @@ mod tests;
 
 use crate::{Error, Result};
 pub use config::{LayerType, TextConfig};
+#[cfg(all(feature = "cpu", feature = "diagnostic-cpu-checkpoint"))]
+use forward::checkpoint;
+#[cfg(all(feature = "cpu", feature = "diagnostic-cpu-checkpoint"))]
+pub use forward::checkpoint::CpuPrefix;
 #[cfg(feature = "cpu")]
 pub use forward::{TextAttempt, TextSession};
 #[cfg(all(feature = "cpu", feature = "text"))]

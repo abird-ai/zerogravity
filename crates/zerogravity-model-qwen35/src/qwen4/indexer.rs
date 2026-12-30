@@ -92,6 +92,38 @@ struct Groups {
 
 #[cfg(feature = "diagnostic-cpu-checkpoint")]
 impl LayerIndex<'_> {
+    pub(super) fn write_prefix(
+        &self,
+        end: usize,
+        writer: &mut crate::qwen4::checkpoint::Writer<'_>,
+    ) -> Result<()> {
+        if self.bank.is_some() || self.index.position() != end {
+            return Err(Error::State("Qwen4 host indexer frontier".into()));
+        }
+        let (keys, partial) = self.index.committed_pool()?;
+        writer.words(keys)?;
+        writer.words(partial)
+    }
+
+    pub(super) fn read_prefix(
+        &mut self,
+        end: usize,
+        reader: &mut crate::qwen4::checkpoint::Reader<'_>,
+    ) -> Result<()> {
+        let index = &mut self.index;
+        if self.bank.is_some() || index.position != 0 || !index.groups.keys.is_empty() {
+            return Err(Error::State("Qwen4 expected fresh host indexer".into()));
+        }
+        let g = &index.groups.shape;
+        let words = extent((end / g.ratio) as u128 * g.width as u128)?;
+        index.groups.keys.resize(words, 0.);
+        reader.words(&mut index.groups.keys)?;
+        // Always present, including at group boundaries. begin() seeds the draft sum.
+        reader.words(&mut index.partial)?;
+        index.position = end;
+        Ok(())
+    }
+
     pub(super) fn same_state(
         &self,
         other: &LayerIndex<'_>,

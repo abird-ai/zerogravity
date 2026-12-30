@@ -478,6 +478,43 @@ used 512 KiB authentication chunks and a 3 GiB host budget.
   count; corrected only the probe and reused the completed Haswell arm.
   No state-byte, snapshot restore, retained readout, performance or GPU claim.
 
+### X2 Q8 independent sparse sessions
+
+30 Dec · [Same split GGUF and native text](#x2-q8-snapshots). Independent
+CPU traversals from empty state. Both tokenizers agreed on the first 2,083
+raw IDs of [engineering.md](../../../../tools/serve-workloads/engineering.md).
+Four logical 512-ID batches, then 35 and singleton ID 11. No imported
+activations. Four threads, 2,304 positions, private network and a 165 s
+process limit. Not the [journal history](#x2-q8-sparse-prefill-and-retry).
+
+- Callback-free llama.cpp 1.1.1 (`1579b02`), Haswell only, lazy mmap,
+  F32 KV, flash and repacking off. Exported sequence 0 with flags 0;
+  verified byte-for-byte reserialization on re-entry at 512 and 1,536.
+  The initial driver link needed libllama's own glibc, not the older
+  compiler runtime.
+- [Rust replay](../../../../crates/zerogravity/src/builtins/text/qwen4/tests.rs):
+  release, 512 KiB authentication, 4 GiB host. State-only full batches.
+  [Private GGML continuation](../../../../crates/zerogravity-model-qwen35/src/qwen4/forward/checkpoint.rs)
+  binds the verified source, config, ordered IDs and call boundaries.
+  Trusted local file with checked integrity, not an authenticated exchange
+  format. Import only into a fresh, admitted root after validation. Each
+  process returned to the 59,615 B Rayon baseline with no pending charge.
+- **Bitwise state equality** at 512, 1,024, 1,536, 2,048, 2,083 and
+  2,084. Compared both lookup predecessors, dilated PLE history reordered
+  by lane, 30 GDN convolution histories and matrices, ten K/V prefixes
+  (transpose upstream V), completed QSA keys from each fourth cell and
+  ordered FP32 sums of incomplete raw keys. Excluded padding and drafts.
+- At 2,083: 38,536,448 active FP32 words, 520 pools plus three raw keys
+  per attention layer. At 2,084: 38,547,968 words, 521 pools and zero
+  partial sums. Both **248,320-logit** vectors matched bitwise, selecting
+  11 then 524. Repeated the tail from 2,048 and restarted from 2,083
+  before feedback; both results still exact. Not a comparison of all
+  intermediates, other files, HIP, serving eligibility or performance.
+- Synthetic replay excluded an abandoned suffix, rejected changed IDs,
+  batch boundaries and a damaged trailer, and matched state and next logits.
+  Strict lint and all 13 private A1 `scripts/check.sh` phases passed;
+  resumed `cpu`, `cpu-product` and `native-protocol` under the process cap.
+
 ### X2 Q8 sparse state replay
 
 27 Dec · [Same approved Q8 pair](#x2-q8-snapshots), L5 `b5e3fb10`

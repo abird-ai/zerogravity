@@ -256,6 +256,20 @@ impl LookupHistory {
     }
 }
 
+#[cfg(all(feature = "cpu", feature = "diagnostic-cpu-checkpoint"))]
+impl LookupHistory {
+    pub(super) fn previous(&self) -> [u32; 2] {
+        self.previous
+    }
+
+    pub(super) fn advance_ids(&mut self, tokens: &[u32], end: u64) {
+        for &token in tokens {
+            self.previous = tail(token, self.previous[0], self.eos);
+        }
+        self.position = end;
+    }
+}
+
 pub struct Lookup {
     rows: GatheredRows,
     next: LookupHistory,
