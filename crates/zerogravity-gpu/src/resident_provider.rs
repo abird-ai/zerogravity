@@ -1338,12 +1338,20 @@ impl CubeResidentProvider {
     /// Uses the same physical queue/admission/retention/readback as model regions.
     #[cfg(feature = "qualification")]
     pub async fn qualify_softmax_reciprocals(&self) -> Result<()> {
-        let mut inputs = vec![f64::from_bits(0x3ff0000018000024)];
-        for e in 0..=12u64 {
+        let midpoint = f64::from_bits(0x3ff0000018000024);
+        let mut inputs = vec![midpoint];
+        let width = if matches!(self.device, Device::Hip(_)) {
+            let width = crate::attention_softmax::MAX_WIDTH;
+            inputs.push(midpoint * (width / 2) as f64);
+            width
+        } else {
+            4096
+        };
+        for e in 0..=u64::from(width.ilog2()) {
             let bits = (1023 + e) << 52;
             for delta in [-1i64, 0, 1] {
                 let value = f64::from_bits(bits.wrapping_add_signed(delta));
-                if (1.0..=4096.0).contains(&value) {
+                if (1.0..=width as f64).contains(&value) {
                     inputs.push(value);
                 }
             }
@@ -1394,7 +1402,7 @@ impl CubeResidentProvider {
             &[input.clone(), reciprocal.clone(), inverse.clone()],
         )?;
         let grid = CubeCount::Static((count as u32).div_ceil(32), 1, 1);
-        // SAFETY: all source sums are finite in1..4096; complete bounded buffers.
+        // SAFETY: finite sums in the reciprocal domain; complete bounded buffers.
         unsafe {
             crate::attention_softmax::reciprocal::launch_unchecked(
                 &client,

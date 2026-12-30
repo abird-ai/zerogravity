@@ -217,13 +217,16 @@ pub(crate) fn totals(
         output[h] = total;
     }
 }
-/// Row extent bounds the sum: every masked exponential is in [0, 1].
-pub(crate) const MAX_WIDTH: usize = 8192;
+/// A visible maximum contributes 1. Each eight-lane subtotal is bounded
+/// by its live lane count, so the ordered total is in [1, width].
+pub(crate) const MAX_WIDTH: usize = 32_768;
 const MAX_SUM: f64 = MAX_WIDTH as f64;
 
 /// Exact RN-even binary64 reciprocal for the attested softmax sum domain.
-/// Division is implemented with integer quotient/remainder, not a device
-/// approximate divide. The separately stored double is rounded again to f32.
+/// For sum = m * 2^(e-52), 0 <= e <= 15. Powers of two invert exactly;
+/// otherwise the normalized reciprocal has exponent -e-1 and significand
+/// 2^105 / m. The quotient fits 53 bits, and 2*rem < 2*m < 2^54.
+/// Round by the remainder before the separate binary64 -> binary32 step.
 #[allow(clippy::manual_range_contains)] // Scalar CubeCL IR does not use std ranges.
 #[cube(launch_unchecked)]
 pub(crate) fn reciprocal(input: &[f64], output: &mut [f64], #[comptime] heads: usize) {
@@ -308,9 +311,13 @@ mod tests {
     #[ignore = "million-input exact binary64 reciprocal host fingerprint; no GPU proof"]
     fn exact_reciprocal_preserves_source_double_then_single_rounding() {
         let s = f64::from_bits(0x3ff0000018000024);
-        let q = exact_reciprocal(s);
-        assert_eq!(q.to_bits(), 0x3fefffffd0000000);
-        assert_eq!((q as f32).to_bits(), 0x3f7ffffe);
+        for scale in [1.0, super::MAX_SUM / 2.0] {
+            let q = exact_reciprocal(s * scale);
+            let double = f64::from_bits(0x3fefffffd0000000) / scale;
+            let single = f32::from_bits(0x3f7ffffe) / scale as f32;
+            assert_eq!(q.to_bits(), double.to_bits());
+            assert_eq!((q as f32).to_bits(), single.to_bits());
+        }
         let mut rng = 0x1234abcd9876fedcu64;
         let exponent = u64::from(super::MAX_WIDTH.ilog2());
         for i in 0..1_000_000u64 {

@@ -63,13 +63,29 @@ fn hip_ordered_f32_rows() -> Result<()> {
         .map(|i| -((i * 131 % 4093) as f32) / 41.0)
         .collect();
     scores[..8].copy_from_slice(&[-0., 0., -88., -103., -104., -f32::MAX, -0.25, -0.5]);
-    // Equal logits exercise reciprocal sums beyond the old limit. Then
-    // cross the local/output staging boundary with nonuniform masked rows.
-    for valid in [cap, cap - 1, 4097, 4096, 2043, 257, 9, 8, 1] {
+    // Equal logits exercise both the power-of-two and long-division paths
+    // above 8K. Mixed rows check the ordered fold and the LDS handoff.
+    let mut uniform = vec![1.0; cap];
+    for valid in [
+        cap,
+        cap - 1,
+        cap - 2,
+        16_640,
+        16_385,
+        16_384,
+        8193,
+        8192,
+        4097,
+        4096,
+        2043,
+        257,
+        9,
+        8,
+        1,
+    ] {
         scores[valid..].fill(f32::NAN);
-        let uniform;
-        let scores = if valid == cap {
-            uniform = vec![1.0; cap];
+        uniform[valid..].fill(f32::NAN);
+        let scores = if valid >= cap - 1 || valid == 8193 {
             &uniform
         } else {
             &scores
@@ -84,14 +100,15 @@ fn hip_ordered_f32_rows() -> Result<()> {
         .probabilities;
         expected.resize(cap, 0.);
         let input = upload(scores);
-        let op = |valid| Operation::Softmax {
+        let op = |capacity, valid| Operation::Softmax {
             scores: &input,
             probabilities: &out,
-            capacity: cap,
+            capacity,
             valid,
         };
-        assert!(run(op(cap + 1), cap).is_err());
-        run(op(valid), cap)?;
+        assert!(run(op(cap, cap + 1), cap).is_err());
+        assert!(run(op(cap + 1, valid), cap + 1).is_err());
+        run(op(cap, valid), cap)?;
         check(&out, &expected);
     }
     let tables = client.create_from_slice(f64::as_bytes(&crate::source_transcendentals::TABLES));

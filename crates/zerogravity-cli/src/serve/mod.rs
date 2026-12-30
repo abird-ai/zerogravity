@@ -326,7 +326,7 @@ pub(super) fn help() {
              WebSocket /v1/realtime?model=ID (qualified CPU text).\n\
              Speech synthesis, image generation, audio Realtime and WebRTC unavailable.\n\
              Qwen3.5 greedy text CPU or resident GPU, no inference fallback. \
-             GPU GGUF: workers=1, context=512 (ROCm: 512..8192 by 256), output<=context. Default interleaved; fused enables \
+             GPU GGUF: workers=1, context=512 (ROCm: 512..32768 by 256), output<=context. Default interleaved; fused enables \
              CUDA 2/4/8-row compatible prompt tails and independent decode frontiers \
              with active>=rows. Default rows=2; survivors regroup without padding. \
              Prefill groups require equal frontiers; unmatched rows run as singletons. \

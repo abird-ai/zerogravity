@@ -71,7 +71,7 @@ pub(crate) fn validate_profile(
         return Err(ServiceError::new(
             400,
             "invalid_gpu_profile",
-            "GPU serve requires workers=1, context=512 (ROCm: 512..8192 by 256), active=1..8, \
+            "GPU serve requires workers=1, context=512 (ROCm: 512..32768 by 256), active=1..8, \
                  output=1..context, provider/device 256..65536 MiB and provider<=device",
         ));
     }
@@ -312,7 +312,7 @@ mod tests {
             max_pending: None,
         };
         assert!(validate_profile(GpuBackend::Cuda, &profile).is_ok());
-        for context in [1280, 2304, 4096, 4352, 8192] {
+        for context in [1280, 2304, 4096, 4352, 8192, 8448, 16_384, 16_640, 32_768] {
             let wide = GpuProfile {
                 context,
                 output: context,
@@ -323,6 +323,7 @@ mod tests {
                 cfg!(all(feature = "hip", target_os = "linux")),
             );
             assert!(validate_profile(GpuBackend::Cuda, &wide).is_err());
+            assert!(validate_profile(GpuBackend::VulkanAmd, &wide).is_err());
         }
         for bad in [
             GpuProfile {
@@ -342,7 +343,11 @@ mod tests {
                 ..profile
             },
             GpuProfile {
-                context: 8448,
+                context: 16_383,
+                ..profile
+            },
+            GpuProfile {
+                context: 33_024,
                 ..profile
             },
             GpuProfile {

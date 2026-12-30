@@ -40,6 +40,14 @@ use zerogravity_core::source::TensorSource;
 use zerogravity_model_qwen35::LoadedQwenModel;
 
 const SCRATCH_SLOTS: usize = 12;
+const KV_PADDING: usize = 256;
+const ORDERED_HEAD_WIDTH: usize = 256;
+const MAX_STAGED_CONTEXT: usize = 8192;
+pub(crate) const HIP_GGUF_MAX_CONTEXT: usize = if cfg!(feature = "hip-source") {
+    crate::attention_softmax::MAX_WIDTH
+} else {
+    MAX_STAGED_CONTEXT
+};
 
 /// Whole value-padding tiles within the ordered softmax reciprocal domain.
 /// The portable HIP diagnostic remains available without native sources.
@@ -48,8 +56,8 @@ pub fn hip_gguf_context(capacity: usize) -> bool {
         target_os = "linux",
         feature = "hip",
         any(feature = "hip-source", feature = "qualification")
-    )) && (512..=crate::attention_softmax::MAX_WIDTH).contains(&capacity)
-        && capacity.is_multiple_of(256)
+    )) && (512..=HIP_GGUF_MAX_CONTEXT).contains(&capacity)
+        && capacity.is_multiple_of(KV_PADDING)
 }
 
 pub(crate) fn supported_prefix_capacity(capacity: usize, hip: bool) -> bool {
@@ -1097,6 +1105,9 @@ impl ResidentProgram {
         let mut scratch = [4usize; SCRATCH_SLOTS];
         let mut status_bytes = 4usize;
         let mut state_specs = BTreeMap::new();
+        let cap = plan.prefix_capacity();
+        // Only the ordered Wave32 path can omit the staged QK/softmax/PV planes.
+        let ordered_attention = cap > MAX_STAGED_CONTEXT;
         for constant in plan.constants() {
             if constant.source != plan.source() || constant.values.iter().any(|x| !x.is_finite()) {
                 return Err(Error::Malformed(
@@ -1104,8 +1115,8 @@ impl ResidentProgram {
                 ));
             }
         }
-        for node in plan.nodes() {
-            use zerogravity_core::accelerator::program::ParameterSlot;
+        for (index, node) in plan.nodes().iter().enumerate() {
+            use zerogravity_core::accelerator::program::{ParameterSlot, ValueShape};
             let parameter = match &node.operation {
                 PlanOperation::Embed { token, .. } => Some((token.0, ParameterSlot::Token)),
                 PlanOperation::Rope { position, .. }
@@ -1134,7 +1145,8 @@ impl ResidentProgram {
                 }
                 PlanOperation::AttentionQk { geometry, .. }
                 | PlanOperation::AttentionValue { geometry, .. }
-                    if geometry.width == 0
+                    if (ordered_attention && geometry.width != ORDERED_HEAD_WIDTH)
+                        || geometry.width == 0
                         || !geometry.width.is_multiple_of(32)
                         || geometry.width > 512
                         || geometry.query_heads > 64
@@ -1223,7 +1235,6 @@ impl ResidentProgram {
                     .get(i)
                     .ok_or_else(|| Error::Malformed("resident plan input missing".into()))?)
             };
-            let cap = plan.prefix_capacity();
             if let PlanOperation::AttentionQk {
                 state, geometry, ..
             }
@@ -1246,10 +1257,18 @@ impl ResidentProgram {
                 }
             }
             for id in node.inputs.iter().chain(node.outputs.iter()) {
-                if n(*id)? > crate::program_kernels::MAX_WORD_OPS {
-                    return Err(Error::Unsupported(
-                        "resident value exceeds bounded transport domain".into(),
-                    ));
+                // A 64-head causal plane can exceed one word dispatch. Native
+                // attention binds it directly; certificates and readout chunk it.
+                if n(*id)? > crate::program_kernels::MAX_WORD_OPS
+                    && !(ordered_attention
+                        && matches!(
+                            plan.values()[id.0 as usize],
+                            ValueShape::CausalRows { heads: 1..=64, capacity } if capacity == cap
+                        ))
+                {
+                    return Err(Error::Unsupported(format!(
+                        "resident value exceeds bounded transport domain at node {index}"
+                    )));
                 }
             }
             match &node.operation {
@@ -1280,6 +1299,11 @@ impl ResidentProgram {
                         "resident recurrent head count exceeds source bounds".into(),
                     ));
                 }
+                PlanOperation::AttentionValue { padding, .. } if *padding != KV_PADDING => {
+                    return Err(Error::Unsupported(
+                        "resident attention value padding differs from source".into(),
+                    ));
+                }
                 PlanOperation::AttentionSoftmax { heads, .. } if *heads > 64 => {
                     return Err(Error::Unsupported(
                         "resident softmax head count exceeds source bounds".into(),
@@ -1306,7 +1330,17 @@ impl ResidentProgram {
                     let sizes = l.binding_bytes(1)?;
                     // A packed consumer certifies each output row even for
                     // direct dots without a composite scale buffer.
-                    status_bytes = checked_sum([status_bytes, sizes[5], bytes(l.rows, 4)?])?;
+                    let row_flags = bytes(l.rows, 4)?;
+                    status_bytes = checked_sum([status_bytes, sizes[5], row_flags])?;
+                    // Packed prompt rows share these slots. Don't rely on
+                    // incidental space from staged attention to fit their flags.
+                    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                    if ordered_attention && index < plan.state_nodes().len() {
+                        let row = [sizes[0], sizes[1], sizes[2], sizes[5], row_flags];
+                        for (slot, stride) in scratch.iter_mut().zip(row) {
+                            *slot = (*slot).max(bytes(prefill::TILE_ROWS, stride)?);
+                        }
+                    }
                     sizes[..5].to_vec()
                 }
                 PlanOperation::Rms { groups, .. } => vec![input(0)? * 4, groups * 8],
@@ -1363,6 +1397,12 @@ impl ResidentProgram {
                 }
                 PlanOperation::AppendKv => {
                     let slab = input(0)?;
+                    if slab
+                        .checked_mul(cap)
+                        .is_none_or(|n| n > u32::MAX as usize / 4)
+                    {
+                        return Err(Error::Limit("resident KV plane exceeds U32 bytes".into()));
+                    }
                     state_specs.insert(
                         node.state
                             .ok_or_else(|| Error::Malformed("KV append missing effect".into()))?
@@ -1373,6 +1413,13 @@ impl ResidentProgram {
                             capacity: cap,
                         },
                     );
+                    vec![]
+                }
+                PlanOperation::AttentionQk { .. }
+                | PlanOperation::AttentionSoftmax { .. }
+                | PlanOperation::AttentionValue { .. }
+                    if ordered_attention =>
+                {
                     vec![]
                 }
                 PlanOperation::AttentionQk { geometry: g, .. } => {
@@ -1403,16 +1450,7 @@ impl ResidentProgram {
                         h * 4,
                     ]
                 }
-                PlanOperation::AttentionValue {
-                    geometry: g,
-                    padding,
-                    ..
-                } => {
-                    if *padding != 256 {
-                        return Err(Error::Unsupported(
-                            "resident attention value padding differs from source".into(),
-                        ));
-                    }
+                PlanOperation::AttentionValue { geometry: g, .. } => {
                     let c = g.query_heads * g.width;
                     vec![
                         (g.query_heads * cap + cap * g.kv_heads * g.width) * 4,
@@ -1505,12 +1543,43 @@ impl ResidentProgram {
         })
     }
 
-    pub(crate) fn ensure_source_capability(client: &Client, plan: &ForwardPlan) -> Result<()> {
+    pub(crate) fn ensure_source_capability(
+        client: &Client,
+        plan: &ForwardPlan,
+        preflight: &ResidentPreflight,
+    ) -> Result<()> {
         let wave32 = crate::backend::gfx1151_wave32(client);
-        if plan.prefix_capacity() > 512 && !wave32 && !crate::backend::is_cuda_service(client) {
+        if !supported_prefix_capacity(plan.prefix_capacity(), wave32)
+            || (plan.prefix_capacity() > 512 && !wave32 && !crate::backend::is_cuda_service(client))
+        {
             return Err(Error::Unsupported(
                 "wide resident context requires gfx1151 wave32".into(),
             ));
+        }
+        if plan.prefix_capacity() > MAX_STAGED_CONTEXT {
+            let props = client.properties();
+            let hw = &props.hardware;
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            if !crate::hip::gfx1151_wave32(client, 128)
+                || hw.max_cube_dim.0 < 128
+                || hw.max_cube_dim.1 == 0
+                || hw.max_cube_dim.2 == 0
+                || hw.max_cube_count.1 < 64
+                || hw.max_cube_count.2 == 0
+                || hw.max_shared_memory_size < crate::hip::ordered_f32::SOFTMAX_SHARED_BYTES
+                || hw.max_bindings < 9
+            {
+                return Err(Error::Unsupported("ordered HIP attention limits".into()));
+            }
+            // One full-plane append per bank precedes any suffix-only reuse.
+            for state in &preflight.states {
+                let (_, plane) = state.plane_layout()?;
+                if plane.bytes()? as u64 > props.memory.max_page_size
+                    || plane.elements().div_ceil(32) > hw.max_cube_count.0 as usize
+                {
+                    return Err(Error::Limit("ordered HIP state page or grid".into()));
+                }
+            }
         }
         for node in plan.nodes() {
             let PlanOperation::Project { tensor } = &node.operation else {
@@ -1584,7 +1653,7 @@ impl ResidentProgram {
         let preflight = Self::preflight_source(source, &plan)?;
         #[cfg(any(feature = "hip-source", feature = "qualification"))]
         let preflight = prefill::budget(preflight, tile.as_ref())?;
-        Self::ensure_source_capability(client, &plan)?;
+        Self::ensure_source_capability(client, &plan, &preflight)?;
         let mut allocation = ProgramAllocator {
             client,
             allocate: &mut allocate,
@@ -3541,7 +3610,7 @@ impl ResidentProgram {
                 } => {
                     let (keys, _) = kv(*version);
                     #[cfg(all(feature = "hip-source", target_os = "linux"))]
-                    if legacy.gfx1151_wave32 && g.width == 256 {
+                    if legacy.gfx1151_wave32 && g.width == ORDERED_HEAD_WIDTH {
                         crate::hip::ordered_attention::OrderedAttention::f32_scores(
                             client,
                             *g,
@@ -3656,7 +3725,7 @@ impl ResidentProgram {
                 } => {
                     let (_, values) = kv(*version);
                     #[cfg(all(feature = "hip-source", target_os = "linux"))]
-                    if legacy.gfx1151_wave32 && g.width == 256 {
+                    if legacy.gfx1151_wave32 && g.width == ORDERED_HEAD_WIDTH {
                         crate::hip::ordered_attention::OrderedAttention::f32_values(
                             client,
                             *g,
@@ -4183,18 +4252,22 @@ mod tests {
         for capacity in [256, 512] {
             assert!(supported_prefix_capacity(capacity, false));
         }
-        for capacity in [768, 1024, 1280, 2304, 4096, 4352, 8192] {
+        for capacity in [
+            768, 1024, 1280, 2304, 4096, 4352, 8192, 8448, 16_384, 16_640, 32_768,
+        ] {
             let diagnostic = cfg!(all(feature = "qualification", feature = "cuda"))
                 && matches!(capacity, 768 | 1024);
             assert_eq!(supported_prefix_capacity(capacity, false), diagnostic);
             assert_eq!(
                 supported_prefix_capacity(capacity, true),
                 diagnostic
-                    || cfg!(all(
-                        any(feature = "hip-source", feature = "qualification"),
-                        feature = "hip",
-                        target_os = "linux"
-                    ))
+                    || cfg!(all(feature = "hip-source", target_os = "linux"))
+                    || (capacity <= 8192
+                        && cfg!(all(
+                            feature = "qualification",
+                            feature = "hip",
+                            target_os = "linux"
+                        )))
             );
         }
         for capacity in [
@@ -4211,7 +4284,10 @@ mod tests {
             4095,
             4097,
             8193,
-            8448,
+            16_383,
+            16_385,
+            32_769,
+            33_024,
             usize::MAX,
         ] {
             assert!(!supported_prefix_capacity(capacity, true));
@@ -4546,7 +4622,7 @@ mod tests {
                 let plan = model.forward_plan(cap, true, false).unwrap();
                 assert!(ResidentProgram::preflight(model.as_ref(), &plan).is_err());
             }
-            for cap in [768, 1024, 2304, 4096, 8192] {
+            for cap in [768, 1024, 2304, 4096, 8192, 8448, 16_384, 16_640, 32_768] {
                 let plan = model.forward_plan(cap, true, false).unwrap();
                 let result = ResidentProgram::preflight(model.as_ref(), &plan);
                 assert_eq!(

@@ -20,6 +20,8 @@ use zerogravity_core::{Error, Result};
 
 pub(crate) const MAX_HEAD_WIDTH: usize = 4096;
 pub(crate) const MAX_TOP_K_WIDTH: usize = 4096;
+const SOFTMAX_CACHE: usize = 4096;
+pub(crate) const SOFTMAX_SHARED_BYTES: usize = (SOFTMAX_CACHE + SOFTMAX_CACHE / 8) * 4;
 // FP32 scores and u16 permutation. Softmax also needs one subtotal per eight lanes.
 const RANK_SHARED_BYTES: usize = MAX_TOP_K_WIDTH * (4 + 2);
 const TOP_K_SHARED_BYTES: usize = RANK_SHARED_BYTES + MAX_TOP_K_WIDTH / 8 * 4;
@@ -39,6 +41,7 @@ impl KernelMetadata for Kernel {
             self.0,
             const { source_hash(SOURCE) },
             MAX_WIDTH,
+            SOFTMAX_CACHE,
             MAX_TOP_K_WIDTH,
             NONFINITE_VALUE,
             INVALID_REDUCTION,
@@ -64,6 +67,7 @@ impl CubeKernel for Kernel {
         Some(PrecompiledSource {
             source: format!(
                 "#define ZG_SOFTMAX_MAX {MAX_WIDTH}u\n\
+                 #define ZG_SOFTMAX_CACHE {SOFTMAX_CACHE}u\n\
                  #define ZG_TOP_K_MAX {MAX_TOP_K_WIDTH}u\n\
                  #define ZG_NONFINITE_VALUE {NONFINITE_VALUE}u\n\
                  #define ZG_INVALID_REDUCTION {INVALID_REDUCTION}u\n\
@@ -501,6 +505,7 @@ impl Operation<'_> {
                     return Err(Error::State("FP32 softmax geometry".into()));
                 }
                 grid = n / capacity;
+                checked = Some((probabilities, None, SOFTMAX_SHARED_BYTES));
                 info[2] = u64::from(masked);
                 info[..2].copy_from_slice(&[capacity as u64, valid as u64]);
                 (

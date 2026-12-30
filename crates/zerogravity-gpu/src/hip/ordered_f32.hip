@@ -66,8 +66,9 @@ __device__ __forceinline__ float ordered_sum8(float sum) {
     return sum;
 }
 
-// RN-even binary64 1/sum before narrowing. Divide 2^105 by the
-// significand as in attention_softmax::reciprocal; skip leading zeros.
+// Same two roundings as attention_softmax::reciprocal. For m > 2^52,
+// the first 52 quotient bits are zero: start at rem=2^52 and generate
+// the remaining 53. The row exponent affects only the final encoding.
 __device__ __forceinline__ float inverse_sum(double sum) {
     const unsigned long long bits = __double_as_longlong(sum);
     const unsigned long long unit = 1ull << 52;
@@ -91,13 +92,17 @@ __device__ __forceinline__ float inverse_sum(double sum) {
 extern "C" __global__ __launch_bounds__(128)
 void zg_f32_softmax(const float* scores, float* probabilities, unsigned* status,
                     const unsigned long long* info) {
+    #pragma clang fp reassociate(off)
     const unsigned cap = info[0], valid = info[1], tid = threadIdx.x;
     scores += blockIdx.x * cap;
     probabilities += blockIdx.x * cap;
-    // Keep short rows on chip. For wider rows each lane stages its own
-    // exponential in the private result, not another context-sized LDS array.
-    constexpr unsigned cached = 4096;
-    __shared__ float local[cached], partial[(ZG_SOFTMAX_MAX + 7) / 8];
+    // Wide rows stage exponentials in the private result, freeing the
+    // entire local array for ordered subtotals. No context-sized LDS growth.
+    constexpr unsigned cached = ZG_SOFTMAX_CACHE;
+    static_assert(cached / 8 >= 128 && cached % 8 == 0 &&
+                  (ZG_SOFTMAX_MAX + 7) / 8 <= cached, "softmax LDS geometry");
+    __shared__ float local[cached], small[cached / 8];
+    float* partial = valid <= cached ? small : local;
     float* values = valid <= cached ? local : probabilities;
     float high = __uint_as_float(0xff800000u);
     for (unsigned i = tid; i < valid; i += 128) {
@@ -123,8 +128,8 @@ void zg_f32_softmax(const float* scores, float* probabilities, unsigned* status,
     if (tid == 0) {
         double sum = 0.0;
         for (unsigned i = 0; i < (valid + 7) / 8; ++i) sum += double(partial[i]);
-        if (info[2] && (!finite_word(high) || !(sum >= 1.0 && sum <= double(valid)))) {
-            atomicOr(status, ZG_INVALID_REDUCTION);
+        if (!finite_word(high) || !(sum >= 1.0 && sum <= double(valid))) {
+            atomicOr(status, info[2] ? ZG_INVALID_REDUCTION : ZG_NONFINITE_VALUE);
             sum = 1.0;
         }
         partial[0] = inverse_sum(sum);

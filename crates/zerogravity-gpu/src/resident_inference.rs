@@ -1290,7 +1290,7 @@ impl ResidentModel {
         };
         let service =
             physical.attach_model(ResidentSource::Tensor(model.clone()), owner, provider_cap)?;
-        ResidentProgram::ensure_source_capability(service.client(), &plan)?;
+        ResidentProgram::ensure_source_capability(service.client(), &plan, &preflight)?;
         #[cfg(any(feature = "hip-source", feature = "qualification"))]
         let tile = {
             use crate::resident_program::prefill::Layout;
@@ -1304,7 +1304,14 @@ impl ResidentModel {
                     available,
                 )?),
                 #[cfg(all(feature = "hip-source", target_os = "linux"))]
-                _ => Layout::packed(service.client(), &plan, &preflight, available)?,
+                // A prompt needs both private banks in addition to the root.
+                // Never spend the alternate bank's headroom on a row arena.
+                _ => Layout::packed(
+                    service.client(),
+                    &plan,
+                    &preflight,
+                    available.saturating_sub(preflight.candidate_state_bytes),
+                )?,
                 #[cfg(not(all(feature = "hip-source", target_os = "linux")))]
                 _ => None,
             }

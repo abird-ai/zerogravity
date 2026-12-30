@@ -925,8 +925,12 @@ fn physical_hip_affine_embedding() -> Result<()> {
 #[test]
 #[ignore = "release X2 gfx1151; ZEROGRAVITY_TEST_GGUF with adjacent original config.json"]
 fn physical_hip_gguf_wide_state() -> Result<()> {
-    // A complete KV plane exceeds one bounded copy and finite certificate.
-    hip_gguf_state(crate::attention_softmax::MAX_WIDTH, None)
+    // Only the ordered build fills the whole prefix before decode and replay.
+    let capacity = std::env::var_os("ZEROGRAVITY_TEST_GGUF_CONTEXT")
+        .map(|s| s.to_string_lossy().parse::<usize>().expect("context"))
+        .unwrap_or(crate::resident_program::HIP_GGUF_MAX_CONTEXT);
+    assert!(capacity > 512 && crate::resident_program::hip_gguf_context(capacity));
+    hip_gguf_state(capacity, None)
 }
 
 #[cfg(all(feature = "hip-source", target_os = "linux"))]
@@ -1082,6 +1086,27 @@ fn physical_hip_gguf_upload_unknown() -> Result<()> {
     Ok(())
 }
 
+// A long ReferenceV1 traversal plus a complete device traversal can exceed
+// one worker deadline. Compare every word across independent processes.
+#[cfg(all(test, feature = "hip", target_os = "linux"))]
+fn gguf_digest(logits: &[f32], mut domains: Vec<(StateSlot, Vec<f32>)>) -> String {
+    let mut hash = Sha256::new();
+    domains.sort_unstable_by_key(|(slot, _)| *slot);
+    for (name, values) in std::iter::once(("logits".to_owned(), logits)).chain(
+        domains
+            .iter()
+            .map(|(slot, words)| (format!("{slot:?}"), words.as_slice())),
+    ) {
+        hash.update(name);
+        hash.update(values.len().to_le_bytes());
+        for x in values {
+            assert!(x.is_finite());
+            hash.update(x.to_le_bytes());
+        }
+    }
+    format!("{:x}", hash.finalize())
+}
+
 #[cfg(all(test, feature = "hip", target_os = "linux"))]
 fn hip_gguf_state(capacity: usize, cache: Option<(std::path::PathBuf, String)>) -> Result<()> {
     use zerogravity_core::resource_arbiter::TransferAdmission;
@@ -1109,13 +1134,32 @@ fn hip_gguf_state(capacity: usize, cache: Option<(std::path::PathBuf, String)>) 
         }],
     )?;
     let source = gguf_source(cache, &admission)?;
-    let mut cpu = source.new_reference_session()?;
     let plan = source.forward_plan(capacity, true, true)?;
     #[cfg(feature = "hip-source")]
     let base = match source.gguf_windows() {
         Some(windows) => ResidentProgram::preflight_windows(windows, &plan)?,
         None => ResidentProgram::preflight(source.as_ref(), &plan)?,
     };
+    // In addition to the short fixture's scratch, keep room for CPU history,
+    // flattened reference, physical readback and decoded snapshot together.
+    #[cfg(feature = "hip-source")]
+    let wide = if capacity > 512 {
+        Some(
+            host.admit(
+                key,
+                admission.owner.clone(),
+                &[AllocationRequest {
+                    kind: AllocationClass::Scratch,
+                    bytes: (base.prior_state_bytes as u64)
+                        .checked_mul(4)
+                        .ok_or_else(|| Error::Limit("wide GGUF comparison workspace".into()))?,
+                }],
+            )?,
+        )
+    } else {
+        None
+    };
+    let mut cpu = source.new_reference_session()?;
     futures_lite::future::block_on(async {
         let device = Backend::Hip.device();
         Backend::Hip.validate(&device)?;
@@ -1174,10 +1218,31 @@ fn hip_gguf_state(capacity: usize, cache: Option<(std::path::PathBuf, String)>) 
             .program
             .qualify_projection_bindings(model.service.client())?;
         let mut session = model.session().await?;
-        let prompt = [1, 7, 11];
+        let short = std::env::var_os("ZEROGRAVITY_TEST_GGUF_SHORT");
+        let instruction = short.as_deref() == Some(std::ffi::OsStr::new("instruction"));
+        let prompt: &[u32] = if instruction {
+            // Same one-word Paris instruction and empty reasoning frame as the GGML replay.
+            &[
+                248045, 846, 198, 20206, 440, 1066, 279, 3299, 11751, 13, 248046, 198, 248045,
+                74455, 198, 248068, 271, 248069, 271,
+            ]
+        } else {
+            &[1, 7, 11]
+        };
         // Exercise per-node diagnostic status; decode uses only the merged word.
-        let read = session.forward(&prompt, true).await?;
-        exact_words(&cpu.prefill_transaction(&prompt)?, &read.logits, "prefill")?;
+        let read = session.forward(prompt, true).await?;
+        exact_words(&cpu.prefill_transaction(prompt)?, &read.logits, "prefill")?;
+        if instruction {
+            use zerogravity_core::numerics::greedy_finite;
+            let mut ids = [greedy_finite(&read.logits)?.0; 8];
+            for i in 1..ids.len() {
+                let token = ids[i - 1];
+                let read = session.forward(&[token], false).await?;
+                exact_words(&cpu.forward(token)?, &read.logits, "instruction feedback")?;
+                ids[i] = greedy_finite(&read.logits)?.0;
+            }
+            eprintln!("HIP_GGUF_INSTRUCTION ReferenceV1 exact greedy={ids:?}");
+        }
         #[cfg(feature = "hip-source")]
         if capacity == 512 || model.prompt.is_some() {
             use crate::resident_program::prefill::{MAX_FLIGHT_ROWS, ROWS, TILE_ROWS};
@@ -1191,7 +1256,6 @@ fn hip_gguf_state(capacity: usize, cache: Option<(std::path::PathBuf, String)>) 
             drop(workspace);
             // A full tile plus a tail fits one bounded reference traversal
             // even when the largest FFN projections cannot pack two tiles.
-            let short = std::env::var_os("ZEROGRAVITY_TEST_GGUF_SHORT");
             let count = if short.as_deref() == Some(std::ffi::OsStr::new("tail")) {
                 TILE_ROWS + ROWS
             } else {
@@ -1271,6 +1335,12 @@ fn hip_gguf_state(capacity: usize, cache: Option<(std::path::PathBuf, String)>) 
 
         // Exercise real state extents, not just the wide allocation. Keep
         // the last slot for a decoded token and exact restore/replay.
+        let reference = std::env::var("ZEROGRAVITY_TEST_GGUF_REFERENCE").ok();
+        let emit = reference.as_deref() == Some("emit");
+        if let Some(digest) = &reference {
+            assert!(cfg!(feature = "hip-source") && capacity > 512);
+            assert!(emit || (digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())));
+        }
         #[cfg(feature = "hip-source")]
         if capacity > 512 {
             use crate::resident_program::prefill::MAX_FLIGHT_ROWS;
@@ -1280,29 +1350,62 @@ fn hip_gguf_state(capacity: usize, cache: Option<(std::path::PathBuf, String)>) 
                 .map(|i| (71 * i % 30000 + 19) as u32)
                 .collect::<Vec<_>>();
             for chunk in body.chunks(128) {
-                cpu.prefill_chunk_without_logits(chunk)?;
-                for flight in chunk.chunks(MAX_FLIGHT_ROWS) {
-                    session.prefill_without_logits(flight, false).await?;
+                if reference.is_none() || emit {
+                    cpu.prefill_chunk_without_logits(chunk)?;
                 }
+                if !emit {
+                    for flight in chunk.chunks(MAX_FLIGHT_ROWS) {
+                        session.prefill_without_logits(flight, false).await?;
+                    }
+                }
+            }
+            if emit {
+                let logits = cpu.forward(17)?;
+                assert_eq!(cpu.snapshot().position(), capacity);
+                let digest = gguf_digest(&logits, cpu.snapshot().domain_values());
+                drop((session, model));
+                let budget = ResourceArbiter::process_shared().snapshot(&key)?;
+                assert!(!budget.fenced && budget.reserved == 0);
+                eprintln!("CPU_GGUF_REFERENCE capacity={capacity} digest={digest}");
+                return Ok(());
             }
             assert_eq!(session.binding().frontier(), capacity as u64 - 1);
         }
         let saved = session.snapshot();
-        let expected = cpu.forward(17)?;
-        let domains = cpu.snapshot().domain_values();
+        let local = if reference.is_none() {
+            Some((cpu.forward(17)?, cpu.snapshot().domain_values()))
+        } else {
+            None
+        };
         for pass in ["decode", "replay"] {
             let read = session.forward(&[17], false).await?;
+            if cfg!(feature = "hip-source") && capacity > 512 {
+                assert_eq!(session.binding().frontier(), capacity as u64);
+            }
             if session.binding().frontier() == capacity as u64 {
                 let full = session.binding();
                 assert!(session.forward(&[23], false).await.is_err());
                 assert_eq!(session.binding(), full);
             }
-            exact_words(&expected, &read.logits, pass)?;
             let actual = session.snapshot().read_domains().await?;
-            assert_eq!(actual.len(), domains.len());
-            for (slot, words) in &domains {
-                let (_, output) = actual.iter().find(|(id, _)| id == slot).unwrap();
-                exact_words(words, output, &format!("{pass} {slot:?}"))?;
+            eprintln!(
+                "{pass} logits={} domains={}",
+                read.logits.len(),
+                actual.len()
+            );
+            if let Some((expected, domains)) = &local {
+                exact_words(expected, &read.logits, pass)?;
+                assert_eq!(actual.len(), domains.len());
+                for (slot, words) in domains {
+                    let (_, output) = actual.iter().find(|(id, _)| id == slot).unwrap();
+                    exact_words(words, output, &format!("{pass} {slot:?}"))?;
+                }
+            } else {
+                assert_eq!(
+                    &gguf_digest(&read.logits, actual),
+                    reference.as_ref().unwrap(),
+                    "{pass}"
+                );
             }
             session.restore(&saved)?;
         }
@@ -1311,13 +1414,13 @@ fn hip_gguf_state(capacity: usize, cache: Option<(std::path::PathBuf, String)>) 
         assert_eq!(budget.reserved, 0);
         assert!(!budget.fenced);
         eprintln!(
-            "HIP_GGUF_STATE_PASS capacity={capacity} logits={} domains={} stale_refused=true replay=true physical_reserved=0",
-            expected.len(),
-            domains.len()
+            "HIP_GGUF_STATE_PASS capacity={capacity} stale_refused=true replay=true physical_reserved=0"
         );
         Ok::<_, Error>(())
     })?;
     drop((cpu, scratch));
+    #[cfg(feature = "hip-source")]
+    drop(wide);
     assert_eq!(host.snapshot(key)?.reserved, baseline);
     Ok(())
 }
