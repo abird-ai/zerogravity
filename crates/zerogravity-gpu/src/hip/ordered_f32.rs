@@ -114,6 +114,7 @@ pub(crate) enum Operation<'a> {
         output: &'a Handle,
     },
     Rope {
+        rows: usize,
         width: usize,
         pairs: usize,
         kv: usize,
@@ -281,6 +282,18 @@ pub(crate) enum Operation<'a> {
         next: &'a Handle,
         output: &'a Handle,
     },
+    /// Consecutive `[row, channel]` inputs. Only a continuation reads `next`
+    /// in place; `prior` always names the immutable root of the flight.
+    ConvRows {
+        rows: usize,
+        continuation: bool,
+        input: &'a Handle,
+        weights: &'a Handle,
+        prior: &'a Handle,
+        alternate: &'a Handle,
+        next: &'a Handle,
+        output: &'a Handle,
+    },
 }
 
 impl Operation<'_> {
@@ -340,7 +353,9 @@ impl Operation<'_> {
                 .ok_or_else(|| Error::Limit("FP32 ranked extent".into()))
         };
         let mut checked = None;
+        let mut third_output = None;
         let mut grid = n.div_ceil(128);
+        let mut grid_y = 1;
         let mut info = [n as u64, 0, 0, 0];
         let masked = matches!(self, Self::MaskedSoftmax { .. });
         let (entry, bindings): (_, &[_]) = match self {
@@ -390,6 +405,7 @@ impl Operation<'_> {
                 output,
             } => ("zg_f32_add", &[read(left), read(right), write(output)]),
             Self::Rope {
+                rows,
                 width,
                 pairs,
                 kv,
@@ -400,13 +416,18 @@ impl Operation<'_> {
                 if width == 0
                     || !(1..=width / 2).contains(&pairs)
                     || !(1..=n).contains(&kv)
-                    || !n.is_multiple_of(width)
-                    || !kv.is_multiple_of(width)
+                    || rows == 0
+                    || !n.is_multiple_of(rows)
+                    || !kv.is_multiple_of(rows)
+                    || !(n / rows).is_multiple_of(width)
+                    || !(kv / rows).is_multiple_of(width)
                 {
                     return Err(Error::State("FP32 rotary geometry".into()));
                 }
-                grid = (n + 2 * kv).div_ceil(128);
-                info[1] = kv as u64;
+                grid = ((n + 2 * kv) / rows).div_ceil(128);
+                grid_y = rows;
+                info[0] = (n / rows) as u64;
+                info[1] = (kv / rows) as u64;
                 info[2] = width as u64;
                 info[3] = pairs as u64;
                 (
@@ -415,7 +436,7 @@ impl Operation<'_> {
                         read(q),
                         (k, kv * 4, 4, ReadOnly),
                         (v, kv * 4, 4, ReadOnly),
-                        (trig, pairs * 8, 4, ReadOnly),
+                        (trig, rows * pairs * 8, 4, ReadOnly),
                         write(query),
                         (key, kv * 4, 4, WriteOnly),
                         (value, kv * 4, 4, WriteOnly),
@@ -841,6 +862,38 @@ impl Operation<'_> {
                     write(output),
                 ],
             ),
+            Self::ConvRows {
+                rows,
+                continuation,
+                input,
+                weights,
+                prior,
+                alternate,
+                next,
+                output,
+            } => {
+                if rows < 2 || !rows.is_multiple_of(2) || !n.is_multiple_of(rows) {
+                    return Err(Error::State("FP32 convolution prompt geometry".into()));
+                }
+                let channels = n / rows;
+                let history = channels * 3 * 4;
+                let access = if continuation { ReadWrite } else { WriteOnly };
+                checked = Some((output, Some(next), 0));
+                third_output = Some(alternate);
+                grid = channels.div_ceil(128);
+                info = [channels as u64, rows as u64, u64::from(continuation), 0];
+                (
+                    "zg_f32_conv_rows",
+                    &[
+                        read(input),
+                        (weights, channels * 4 * 4, 4, ReadOnly),
+                        (prior, history, 4, ReadOnly),
+                        (alternate, history, 4, WriteOnly),
+                        (next, history, 4, access),
+                        write(output),
+                    ],
+                )
+            }
         };
         // HIP also bounds the number of work-items along a grid axis.
         if grid > u32::MAX as usize / 128 {
@@ -848,7 +901,7 @@ impl Operation<'_> {
         }
         check_launch(
             client,
-            [grid, 1],
+            [grid, grid_y],
             bindings
                 .iter()
                 .map(|&(h, b, a, _)| (h, b, a))
@@ -877,16 +930,19 @@ impl Operation<'_> {
             }
             let flags = BufferRange::new(status)?;
             let result = BufferRange::new(output)?;
-            let second = second.map(BufferRange::new).transpose()?;
-            let overlaps_second =
-                |view: &BufferRange| second.as_ref().is_some_and(|s| s.overlaps(view));
-            if overlaps_second(&result) {
+            let others = [
+                second.map(BufferRange::new).transpose()?,
+                third_output.map(BufferRange::new).transpose()?,
+            ];
+            let overlaps_other =
+                |view: &BufferRange| others.iter().flatten().any(|s| s.overlaps(view));
+            if overlaps_other(&result) || matches!(&others, [Some(a), Some(b)] if a.overlaps(b)) {
                 return Err(Error::State("overlapping HIP FP32 outputs".into()));
             }
             for &(handle, _, _, io) in bindings {
                 let view = BufferRange::new(handle)?;
                 let aliases_read =
-                    matches!(io, ReadOnly) && (result.overlaps(&view) || overlaps_second(&view));
+                    matches!(io, ReadOnly) && (result.overlaps(&view) || overlaps_other(&view));
                 if flags.overlaps(&view) || aliases_read {
                     return Err(Error::State("overlapping HIP FP32 writes".into()));
                 }
@@ -899,7 +955,7 @@ impl Operation<'_> {
         let flight = arm()?;
         client.launch(
             Box::new(Kernel(entry)),
-            CubeCount::Static(grid as u32, 1, 1),
+            CubeCount::Static(grid as u32, grid_y as u32, 1),
             args.with_buffer_io(status.clone().binding(), ReadWrite)
                 .with_info(MetadataBindingInfo::custom(info.to_vec())),
         );

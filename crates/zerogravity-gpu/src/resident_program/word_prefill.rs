@@ -136,7 +136,7 @@ impl Layout {
                         .iter()
                         .filter(|n| n.state.is_some())
                         .count();
-                    state_writes += writes * span.calls(range.len()).count();
+                    state_writes += writes * span.calls(range.len(), true).count();
                 }
                 if terminal.is_some() {
                     readout_copies = schedule.readout.len();

@@ -1,6 +1,6 @@
 //! Ordered source-FP32 angles in the original admitted RoPE scratch.
 //!
-//! Selected CUDA and gfx1151 wave32 single-row paths. The enclosing original
+//! Selected CUDA and gfx1151 wave32 paths. The enclosing original
 //! attempt owns every handle, status, Ready and unknown-completion quarantine.
 use crate::source_float::{round_source, widen_source};
 use cubecl::{client::Client, prelude::*, server::Handle};
@@ -13,7 +13,7 @@ pub(crate) mod qualification;
 pub(crate) const MAX_HALF: usize = 32;
 
 fn words(half: usize, rows: usize) -> Result<usize> {
-    if !(1..=MAX_HALF).contains(&half) || ![1, 2, 4, 8].contains(&rows) {
+    if !(1..=MAX_HALF).contains(&half) || ![1, 2, 4, 8, 16].contains(&rows) {
         return Err(Error::Unsupported("ordered RoPE half/row geometry".into()));
     }
     Ok(half * rows)
@@ -75,7 +75,7 @@ fn disjoint(
 
 #[derive(Clone, Copy)]
 enum Positions<'a> {
-    Single(f32),
+    First(f32),
     Rows(&'a Handle),
 }
 
@@ -111,8 +111,24 @@ impl<'a> PreparedAngles<'a> {
         theta_scale: f32,
         half: usize,
     ) -> Result<Self> {
-        let count = words(half, 1)?;
+        Self::consecutive(client, angles, position, theta_scale, half, 1)
+    }
+
+    /// Prompt positions are exact FP32 integers. Preserve the scalar path's
+    /// full domain (including negative zero) when there is no increment.
+    pub(crate) fn consecutive(
+        client: &Client,
+        angles: &'a Handle,
+        position: f32,
+        theta_scale: f32,
+        half: usize,
+        rows: usize,
+    ) -> Result<Self> {
+        let count = words(half, rows)?;
         scalars(theta_scale, Some(position))?;
+        if rows > 1 && (position.fract() != 0.0 || position > (16_777_216 - (rows - 1)) as f32) {
+            return Err(Error::Limit("inexact consecutive RoPE positions".into()));
+        }
         let _ = buffer(client, angles, count)?;
         crate::source_accumulation::ensure_capability(
             client,
@@ -121,10 +137,10 @@ impl<'a> PreparedAngles<'a> {
         Ok(Self {
             service: client.service_id(),
             angles,
-            positions: Positions::Single(position),
+            positions: Positions::First(position),
             theta_scale,
             half,
-            rows: 1,
+            rows,
         })
     }
 
@@ -173,14 +189,15 @@ impl<'a> PreparedAngles<'a> {
         // index. One lane owns a whole row; no cross-lane dependency exists.
         unsafe {
             match self.positions {
-                Positions::Single(position) => ordered_single::launch_unchecked(
+                Positions::First(position) => ordered_range::launch_unchecked(
                     client,
                     CubeCount::Static(1, 1, 1),
                     CubeDim::new_1d(32),
-                    BufferArg::from_raw_parts(self.angles.clone(), self.half),
+                    BufferArg::from_raw_parts(self.angles.clone(), self.half * self.rows),
                     position,
                     self.theta_scale,
                     self.half,
+                    self.rows,
                 ),
                 Positions::Rows(positions) => ordered_rows::launch_unchecked(
                     client,
@@ -199,15 +216,21 @@ impl<'a> PreparedAngles<'a> {
 }
 
 #[cube(launch_unchecked)]
-fn ordered_single(angles: &mut [f32], position: f32, theta_scale: f32, #[comptime] half: usize) {
-    if ABSOLUTE_POS == 0usize {
-        angles[0] = position;
-        for stage in 1..half {
-            angles[stage] = round_source(
-                widen_source(angles[stage - 1]) * widen_source(theta_scale),
-                0u32,
-            );
-        }
+fn ordered_range(
+    angles: &mut [f32],
+    position: f32,
+    theta_scale: f32,
+    #[comptime] half: usize,
+    #[comptime] rows: usize,
+) {
+    let row = ABSOLUTE_POS;
+    if row < rows {
+        let first = if row == 0usize {
+            position
+        } else {
+            position + f32::cast_from(row)
+        };
+        angle_row(angles, row * half, first, theta_scale, half);
     }
 }
 
@@ -221,14 +244,30 @@ fn ordered_rows(
 ) {
     let row = ABSOLUTE_POS;
     if row < rows {
-        let start = row * half;
-        angles[start] = f32::cast_from(positions[row]);
-        for stage in 1..half {
-            angles[start + stage] = round_source(
-                widen_source(angles[start + stage - 1]) * widen_source(theta_scale),
-                0u32,
-            );
-        }
+        angle_row(
+            angles,
+            row * half,
+            f32::cast_from(positions[row]),
+            theta_scale,
+            half,
+        );
+    }
+}
+
+#[cube]
+fn angle_row(
+    angles: &mut [f32],
+    start: usize,
+    position: f32,
+    theta_scale: f32,
+    #[comptime] half: usize,
+) {
+    angles[start] = position;
+    for stage in 1..half {
+        angles[start + stage] = round_source(
+            widen_source(angles[start + stage - 1]) * widen_source(theta_scale),
+            0u32,
+        );
     }
 }
 
@@ -239,11 +278,11 @@ mod tests {
     #[test]
     fn geometry_preserves_the_existing_bounded_rope_domain() {
         for half in 1..=32 {
-            for rows in [1, 2, 4, 8] {
+            for rows in [1, 2, 4, 8, 16] {
                 assert_eq!(words(half, rows).unwrap(), half * rows);
             }
         }
-        for (half, rows) in [(0, 1), (33, 1), (usize::MAX, 8), (32, 0), (32, 3)] {
+        for (half, rows) in [(0, 1), (33, 1), (usize::MAX, 8), (32, 0), (32, 3), (32, 32)] {
             assert!(words(half, rows).is_err());
         }
     }

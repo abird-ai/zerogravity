@@ -56,6 +56,59 @@ fn hip_ordered_f32_rows() -> Result<()> {
         2,
     )?;
     check(&dots, &[weights[32].mul_add(inputs[32], inputs[0]), -4.]);
+
+    // A four-row tile and a two-row continuation. The first channel cancels
+    // only if the second product rounds before the add.
+    let initial = [-1., 1. + f32::EPSILON, -0., 3., 4., 5.];
+    let taps = [1., 1. - f32::EPSILON, 0.5, 1., -1., 0.5, 0.25, 2.];
+    let prior = upload(&initial);
+    let weights = upload(&taps);
+    let alternate = client.empty(6 * 4);
+    let next = client.empty(6 * 4);
+    let conv_status = client.create_from_slice(u32::as_bytes(&[0x40]));
+    let conv = |frames: &[[f32; 2]], continuation, fault| -> Result<Handle> {
+        let words = frames.as_flattened();
+        let input = upload(words);
+        let output = client.empty(words.len() * 4);
+        let op = Operation::ConvRows {
+            rows: frames.len(),
+            continuation,
+            input: &input,
+            weights: &weights,
+            prior: &prior,
+            alternate: &alternate,
+            next: &next,
+            output: &output,
+        };
+        // SAFETY: distinct private banks retained through the same-queue status read.
+        unsafe { op.enqueue(&client, words.len(), &conv_status)? };
+        assert_eq!(
+            &client.read_one(conv_status.clone()).unwrap()[..],
+            u32::as_bytes(&[0x40 | fault])
+        );
+        Ok(output)
+    };
+    let mut history = initial;
+    let first = [[0., 7.], [3., -0.], [-2., 8.], [5., 1.]];
+    let tail = [[2., -3.], [4., 6.]];
+    for (continuation, frames) in [(false, first.as_slice()), (true, tail.as_slice())] {
+        let output = conv(frames, continuation, 0)?;
+        let mut expected = vec![[0.; 2]; frames.len()];
+        for (i, (frame, out)) in frames.iter().zip(&mut expected).enumerate() {
+            zerogravity_cpu::ops::causal_conv4_step(frame, &taps, &mut history, out)?;
+            if i + 2 == frames.len() {
+                check(&alternate, &history);
+            }
+        }
+        check(&next, &history);
+        check(&output, expected.as_flattened());
+    }
+    // Only the first row overflows. Both final histories and the last row are finite.
+    let output = conv(&[[0., f32::MAX], [0., 0.]], true, NONFINITE_VALUE)?;
+    let result = client.read_one(output).unwrap();
+    assert!(f32::from_bytes(&result)[2..].iter().all(|y| y.is_finite()));
+    check(&prior, &initial);
+
     // Dense certificates skip the intentional -infinity suffix, but not
     // overflow at the scaled score or the value readout.
     use crate::hip::ordered_attention::OrderedAttention;

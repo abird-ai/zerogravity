@@ -554,22 +554,61 @@ void zg_f32_coefficients(const float* alpha, const float* beta, const float* dt,
 }
 
 // Four separately rounded products. No contraction with the running sum.
+__device__ __forceinline__ float conv4(float h0, float h1, float h2, float x, const float* w) {
+    float y = ordered_mul(h0, w[0]);
+    y = ordered_add(y, ordered_mul(h1, w[1]));
+    y = ordered_add(y, ordered_mul(h2, w[2]));
+    return ordered_add(y, ordered_mul(x, w[3]));
+}
+
 extern "C" __global__ __launch_bounds__(128)
 void zg_f32_conv(const float* input, const float* weights, const float* history,
                  float* next, float* output, unsigned* status, const unsigned long long* info) {
     const unsigned i = blockIdx.x*128 + threadIdx.x;
     if (i >= info[0]) return;
     const float x = input[i], h1 = history[3*i+1], h2 = history[3*i+2];
-    float y = ordered_mul(history[3*i], weights[4*i]);
-    y = ordered_add(y, ordered_mul(h1, weights[4*i+1]));
-    y = ordered_add(y, ordered_mul(h2, weights[4*i+2]));
-    y = ordered_add(y, ordered_mul(x, weights[4*i+3]));
+    const float y = conv4(history[3*i], h1, h2, x, weights + 4*i);
     next[3*i] = h1;
     next[3*i+1] = h2;
     next[3*i+2] = x;
     output[i] = y;
     if (!finite_word(h1) || !finite_word(h2) || !finite_word(x) || !finite_word(y))
         atomicOr(status, ZG_NONFINITE_VALUE);
+}
+
+// One thread owns a channel throughout the prompt tile. On continuation
+// it reads its own previous final history before replacing either bank.
+extern "C" __global__ __launch_bounds__(128)
+void zg_f32_conv_rows(const float* input, const float* weights, const float* root,
+                      float* alternate, float* next, float* output, unsigned* status,
+                      const unsigned long long* info) {
+    const unsigned i = blockIdx.x*128 + threadIdx.x;
+    const unsigned channels = info[0], rows = info[1];
+    if (i >= channels) return;
+    const float* history = info[2] ? next : root;
+    const float taps[4] = {weights[4*i], weights[4*i+1], weights[4*i+2], weights[4*i+3]};
+    float h0 = history[3*i], h1 = history[3*i+1], h2 = history[3*i+2];
+    bool invalid = !finite_word(h0) || !finite_word(h1) || !finite_word(h2);
+    float dropped = 0.0f;
+    for (unsigned t = 0; t < rows; ++t) {
+        const unsigned at = t * channels + i;
+        const float x = input[at];
+        const float y = conv4(h0, h1, h2, x, taps);
+        output[at] = y;
+        invalid |= !finite_word(x) || !finite_word(y);
+        dropped = h0;
+        h0 = h1;
+        h1 = h2;
+        h2 = x;
+    }
+    // The last shift discarded the oldest word of the penultimate bank.
+    alternate[3*i] = dropped;
+    alternate[3*i+1] = h0;
+    alternate[3*i+2] = h1;
+    next[3*i] = h0;
+    next[3*i+1] = h1;
+    next[3*i+2] = h2;
+    if (invalid) atomicOr(status, ZG_NONFINITE_VALUE);
 }
 
 // One block owns a row. Tile the rounded products, never the sum:
@@ -684,6 +723,14 @@ void zg_f32_rope(const float* q, const float* k, const float* v, const float* tr
                  float* query, float* key, float* value, unsigned* status,
                  const unsigned long long* info) {
     const unsigned nq = info[0], nk = info[1], width = info[2], pairs = info[3];
+    const unsigned row = blockIdx.y;
+    q += row*nq;
+    k += row*nk;
+    v += row*nk;
+    trig += row*2*pairs;
+    query += row*nq;
+    key += row*nk;
+    value += row*nk;
     const unsigned i = blockIdx.x*128 + threadIdx.x;
     if (i >= nq + nk + nk) return;
     if (i >= nq + nk) {

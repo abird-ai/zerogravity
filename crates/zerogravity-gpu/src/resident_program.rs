@@ -2891,13 +2891,15 @@ impl ResidentProgram {
                 },
                 PlanOperation::Rope { geometry, .. } => {
                     let pairs = geometry.rotate / 2;
-                    trig = physical_layout::subview(s(2), 0, bytes(pairs, 8)?)?;
-                    let angles = crate::rope_angles::PreparedAngles::single(
+                    let words = pairs * rows;
+                    trig = physical_layout::subview(s(2), 0, bytes(words, 8)?)?;
+                    let angles = crate::rope_angles::PreparedAngles::consecutive(
                         client,
                         s(1),
                         p.position as f32,
                         geometry.theta_scale,
                         pairs,
+                        rows,
                     )?;
                     launches += angles.launch(client)?;
                     // SAFETY: original bounded angle and sine/cosine views;
@@ -2905,16 +2907,17 @@ impl ResidentProgram {
                     unsafe {
                         crate::source_trig::sincos_angles::launch_unchecked(
                             client,
-                            grid(pairs),
+                            grid(words),
                             threads(),
-                            arg(s(1), pairs),
+                            arg(s(1), words),
                             arg(&legacy.trig_tables, crate::source_trig::TRIG_TABLES.len()),
-                            arg(&trig, pairs * 2),
-                            pairs,
+                            arg(&trig, words * 2),
+                            words,
                         );
                     }
                     launches += 1;
                     Operation::Rope {
+                        rows,
                         width: geometry.attention.width,
                         pairs,
                         kv: input(1).elements,
@@ -4474,7 +4477,7 @@ mod tests {
         }
         let mut writes = BTreeMap::new();
         for span in &tile.spans {
-            for call in span.calls(tile.rows) {
+            for call in span.calls(tile.rows, true) {
                 for node in &plan.state_nodes()[span.nodes.clone()] {
                     if let Some(effect) = node.state {
                         let next = writes.entry(effect.write.slot).or_insert(0);

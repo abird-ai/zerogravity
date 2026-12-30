@@ -35,13 +35,15 @@ impl RowMode {
 pub(super) struct Span {
     pub(super) nodes: Range<usize>,
     pub(super) wide: bool,
+    consecutive: bool,
 }
 
 impl Span {
     /// One wide call or one complete ordered span per position. Never
     /// interleave two positions inside a state writer/reader chain.
-    pub(super) fn calls(&self, active: usize) -> impl Iterator<Item = Range<usize>> {
-        let (calls, width) = if self.wide { (1, active) } else { (active, 1) };
+    pub(super) fn calls(&self, active: usize, prompt: bool) -> impl Iterator<Item = Range<usize>> {
+        let wide = self.wide && (prompt || !self.consecutive);
+        let (calls, width) = if wide { (1, active) } else { (active, 1) };
         (0..calls).map(move |row| row..row + width)
     }
 }
@@ -107,13 +109,16 @@ impl RowSchedule {
                 RowMode::Ordered => false,
                 RowMode::Unsupported => return Ok(None),
             };
-            // A physical lowering cannot promote a token/position-dependent
-            // operator, an observation or a state access to a single wide call.
+            // Only consecutive prompt positions can share a rotary launch.
+            // Independent rows retain each request's own runtime position.
+            let consecutive = matches!(node.operation, PlanOperation::Rope { .. });
             if wide
+                && !consecutive
                 && !matches!(
                     node.operation,
                     PlanOperation::Project { .. }
                         | PlanOperation::View(_)
+                        | PlanOperation::CheckFinite { .. }
                         | PlanOperation::Contiguous
                         | PlanOperation::Coefficients { .. }
                         | PlanOperation::Rms { .. }
@@ -133,6 +138,7 @@ impl RowSchedule {
                 spans.push(Span {
                     nodes: i..i + 1,
                     wide,
+                    consecutive,
                 });
             }
             if let Some(effect) = node.state
@@ -234,6 +240,17 @@ impl RowSchedule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consecutive_span_keeps_independent_positions_separate() {
+        let rotary = Span {
+            nodes: 1..2,
+            wide: true,
+            consecutive: true,
+        };
+        assert!(rotary.calls(4, true).eq(std::iter::once(0..4)));
+        assert!(rotary.calls(4, false).eq([0..1, 1..2, 2..3, 3..4]));
+    }
 
     #[test]
     fn causal_tails_never_pad_or_read_an_intermediate_row() {

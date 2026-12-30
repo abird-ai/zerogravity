@@ -178,6 +178,13 @@ impl Layout {
                     packed = true;
                     RowMode::Wide
                 }
+                PlanOperation::Rope { geometry, .. }
+                    if geometry.rotate / 2 <= crate::rope_angles::MAX_HALF
+                        && fits(1, geometry.rotate / 2)
+                        && fits(2, geometry.rotate) =>
+                {
+                    RowMode::Wide
+                }
                 // The row copy and Wave32 producers do not use staged scratch.
                 PlanOperation::View(view) => {
                     let input = plan.values()[node.inputs[0].0 as usize].capacity_elements()?;
@@ -186,6 +193,14 @@ impl Layout {
                     } else {
                         RowMode::Ordered
                     }
+                }
+                PlanOperation::CheckFinite { .. }
+                    if matches!(
+                        plan.values()[node.inputs[0].0 as usize],
+                        zerogravity_core::accelerator::program::ValueShape::Vector(_)
+                    ) =>
+                {
+                    RowMode::Wide
                 }
                 PlanOperation::Contiguous
                 | PlanOperation::Coefficients { .. }
@@ -320,6 +335,12 @@ impl ResidentProgram {
         output: ResidentOutput,
     ) -> Result<ResidentSubmission> {
         self.require_prompt_width(positions.len())?;
+        if positions
+            .windows(2)
+            .any(|pair| pair[0].parameters.valid_tokens != pair[1].parameters.position)
+        {
+            return Err(Error::State("nonconsecutive prompt positions".into()));
+        }
         let last = positions.last().expect("nonempty prompt");
         let mut execution = NativeExecution::new(None);
         execution.prompt = Some(positions);
@@ -375,7 +396,7 @@ impl ResidentProgram {
                 && legacy.gfx1151_wave32
                 && !span.wide
                 && span.nodes.len() == 1
-                && self.enqueue_recurrence(
+                && let Some(launches) = self.enqueue_prompt_state(
                     client,
                     span.nodes.start,
                     root,
@@ -383,14 +404,14 @@ impl ResidentProgram {
                     &group.wide,
                 )?
             {
-                count += 1;
+                count += launches;
                 continue;
             }
-            for call in span.calls(positions.len()) {
+            for call in span.calls(positions.len(), _prompt_root.is_some()) {
                 let row = call.start;
                 let position = &positions[row];
                 let packet = feedback.map(|tokens| &tokens[row]);
-                let (values, projections) = if span.wide {
+                let (values, projections) = if call.len() > 1 {
                     (&group.wide, &group.projections)
                 } else {
                     (&tile.rows[row], &legacy.projections)
@@ -404,7 +425,7 @@ impl ResidentProgram {
                 });
                 for i in span.nodes.clone() {
                     count += self.enqueue_row_node(client, i, position, packet, &execution)?;
-                    if span.wide && group.projections[i].is_some() {
+                    if call.len() > 1 && group.projections[i].is_some() {
                         fused += 1;
                     }
                 }
@@ -518,27 +539,32 @@ impl ResidentProgram {
 
 #[cfg(all(feature = "hip-source", target_os = "linux"))]
 impl ResidentProgram {
-    fn enqueue_recurrence(
+    fn enqueue_prompt_state(
         &self,
         client: &Client,
         index: usize,
         root: &Position,
         positions: &[Position],
         values: &[DeviceBuffer],
-    ) -> Result<bool> {
-        use crate::hip::gdn;
+    ) -> Result<Option<usize>> {
+        use crate::hip::{gdn, ordered_f32::Operation};
+
         let node = &self.plan.nodes()[index];
         let rows = positions.len();
-        if !matches!(node.operation, PlanOperation::Recurrent { width: 128 })
-            || client.properties().hardware.max_bindings < 10
+        let bindings = match node.operation {
+            PlanOperation::Conv { .. } => 8,
+            PlanOperation::Recurrent { width: 128 } => 10,
+            _ => return Ok(None),
+        };
+        if client.properties().hardware.max_bindings < bindings
             || node.inputs.iter().chain(&node.outputs).any(|id| {
                 let i = id.0 as usize;
                 values[i].elements != self.values[i].elements * rows
             })
         {
-            return Ok(false);
+            return Ok(None);
         }
-        let slot = node.state.expect("recurrent effect").write.slot;
+        let slot = node.state.expect("vector state effect").write.slot;
         let initial = root
             .states
             .iter()
@@ -554,13 +580,30 @@ impl ResidentProgram {
             positions[rows - 1].candidate(slot),
         )
         else {
-            return Err(Error::State("invalid prompt recurrent banks".into()));
+            return Err(Error::State("invalid prompt vector banks".into()));
         };
         let input = |i: usize| &values[node.inputs[i].0 as usize];
+        let output = &values[node.outputs[0].0 as usize].handle;
+        let continuation = positions[0].parameters.position != root.parameters.position;
         // SAFETY: execute_inner binds even chunks of one prompt to the
         // immutable root and alternating private banks on the same flight.
         // Each tile finishes in `next`, read in place only on continuation.
         unsafe {
+            if let PlanOperation::Conv { weights } = &node.operation {
+                let kernel = Operation::ConvRows {
+                    rows,
+                    continuation,
+                    input: &input(0).handle,
+                    weights: &self.legacy()?.constants[weights.0 as usize],
+                    prior: &prior.handle,
+                    alternate: &alternate.handle,
+                    next: &next.handle,
+                    output,
+                };
+                return kernel
+                    .enqueue(client, input(0).elements, &self.status)
+                    .map(Some);
+            }
             gdn::enqueue_f32_rows(
                 client,
                 input(0).elements / rows / 128,
@@ -573,17 +616,17 @@ impl ResidentProgram {
                     &input(2).handle,
                     &input(3).handle,
                     &next.handle,
-                    &values[node.outputs[0].0 as usize].handle,
+                    output,
                     &self.status,
                 ],
                 Some(gdn::Prompt {
                     rows,
                     alternate: &alternate.handle,
-                    continuation: positions[0].parameters.position != root.parameters.position,
+                    continuation,
                 }),
             )?;
         }
-        Ok(true)
+        Ok(Some(1))
     }
 
     pub(crate) fn packed_status(&self) -> Handle {
