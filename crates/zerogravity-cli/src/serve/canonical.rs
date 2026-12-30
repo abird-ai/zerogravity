@@ -658,6 +658,19 @@ serve:
             };
             assert_eq!(auto.settings.cohort_width, None);
             assert_eq!(auto.settings.device_mib, None);
+            let Invocation::Canonical(gguf) = parse(&[
+                "--model",
+                "local=./model.gguf",
+                "--backend",
+                "rocm",
+                "--cohort-width",
+                "2",
+            ])
+            .unwrap() else {
+                panic!("cohort-width must select the canonical local GGUF route")
+            };
+            assert_eq!(gguf.request.backend, Backend::Rocm);
+            assert_eq!(gguf.settings.cohort_width, Some(2));
             assert!(matches!(
                 parse(&["--model", "legacy=./model.gguf", "--device-mib", "4096"]),
                 Ok(Invocation::Legacy(_))

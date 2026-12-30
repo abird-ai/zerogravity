@@ -98,7 +98,7 @@ fn help(key: &str) -> &'static str {
         "serve.workers" => "Worker count; unset for the selected backend default.",
         "serve.active_per_worker" => "Concurrent admitted rows per worker.",
         "serve.cohort_width" => {
-            "Original GPU cohort: unset for auto, 0 sequential, 2 (ROCm), 4 or 8 within active capacity."
+            "GPU cohort width: auto, 0 (off), 2 (ROCm), 4 or 8 within active capacity. ROCm GGUF: opt-in decode only."
         }
         "serve.device_mib" => {
             "ROCm device envelope in MiB for original weights or one GGUF, subject to live headroom."

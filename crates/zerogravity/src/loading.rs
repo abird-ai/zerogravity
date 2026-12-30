@@ -724,11 +724,11 @@ fn prepare_routes(
                 ));
             }
             if settings.workers.unwrap_or(1) != 1
-                || settings.cohort_width.is_some()
+                || active > crate::builtins::text::gpu::MAX_ACTIVE
                 || settings.prefix_cache == Some(true)
             {
                 return Err(invalid(
-                    "ROCm GGUF requires one worker, no cohort override and no prefix cache",
+                    "ROCm GGUF requires one worker, active=1..8 and no prefix cache",
                 ));
             }
             let (device_mib, provider_mib, admission) =
@@ -741,7 +741,7 @@ fn prepare_routes(
                 output: request.task.max_tokens,
                 provider_mib,
                 device_mib,
-                cohort_width: 0,
+                cohort_width: settings.cohort_width.unwrap_or(0),
                 host_mib,
                 max_pending: pending,
             };
@@ -979,21 +979,31 @@ mod tests {
         };
         assert_eq!(cached_route("unlisted", layout), CachedRoute::Gguf);
 
-        let mut request = request();
-        request.backend = crate::run_policy::Backend::Rocm;
-        let error = prepare(
-            request,
-            ServeDoc {
-                workers: Some(2),
-                ..Default::default()
-            },
-            None,
-            Arc::new(AtomicBool::new(false)),
-            &|_| panic!("invalid worker count reached device selection"),
-        )
-        .err()
-        .expect("multi-worker ROCm GGUF must be refused");
-        assert!(error.message.contains("ROCm GGUF requires one worker"));
+        let cases = [
+            (2, 2, None, false),
+            (1, 16, Some(16), false),
+            (1, 2, Some(2), true),
+        ];
+        for (workers, active, cohort_width, prefix) in cases {
+            let mut request = request();
+            request.backend = crate::run_policy::Backend::Rocm;
+            let error = prepare(
+                request,
+                ServeDoc {
+                    workers: Some(workers),
+                    active_per_worker: Some(active),
+                    cohort_width,
+                    prefix_cache: Some(prefix),
+                    ..Default::default()
+                },
+                None,
+                Arc::new(AtomicBool::new(false)),
+                &|_| panic!("invalid worker policy reached device selection"),
+            )
+            .err()
+            .expect("invalid ROCm GGUF worker policy must be refused");
+            assert!(error.message.contains("ROCm GGUF requires one worker"));
+        }
     }
 
     #[cfg(all(

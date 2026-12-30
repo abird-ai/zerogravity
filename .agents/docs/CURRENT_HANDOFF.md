@@ -12,8 +12,10 @@ through split prefill and decode replay. [Cached `run` and `serve`](../plans/ser
 returned ` Paris.` (5 + 2) on both files and backends. On that prompt,
 both CPU runs matched every llama.cpp Haswell logit at both decisions.
 Both backends served overlapping requests, queued a third, rejected
-overload and isolated a stream disconnect. ROCm still needs full device
-residency. Q4 also delivered 1,025 + 32 and Q8 delivered 231 + 32.
+overload and isolated a stream disconnect. ROCm stages the source in
+windows but requires full device residency. Packed decode paired rows
+in mixed arrivals including Q4 1,028+64 or Q8 257+4 (`stop`); Q8 also
+delivered 231+32 alone.
 No general long-context claim.
 
 **[27B GGUF Q1/Q2 on CPU and ROCm](../plans/model-execution/TODO.md#execution-foundations).**
@@ -32,7 +34,8 @@ for the 65+2 CPU or 257+2 ROCm peer and 5+2 queued request.
 **[Published one-bit GGUF](../plans/model-execution/TODO.md#execution-foundations).**
 X2 CPU and gfx1151 ran both sizes of Majipa Q1_0 and IQ1_M, including
 2B merged GDN weights. Bitwise ReferenceV1 logits and state on 0.8B
-Q1_0 through 16,640, the other three at 260/512. [Ordinary serving](../plans/serving-and-speculation/TODO.md#serving-and-speculation):
+Q1_0 through 16,640, the other three at 260/512. Both IQ1_M files
+and 2B Q1_0 also served 16,389+32 on engineering prose. [Ordinary serving](../plans/serving-and-speculation/TODO.md#serving-and-speculation):
 16,389 + 8 on 0.8B Q1_0, 37 + 513 on Q8_0 (also `run` on CPU and ROCm). No one-bit file
 followed the short instruction. 0.8B IQ1_M text differed on CPU and
 ROCm. All four CPU runs reproduced every llama.cpp Haswell logit for
@@ -58,11 +61,12 @@ with the explicit mixed Torch profile. Only the mixed profile matched
 independent HF logits and state: two teacher-forced and three greedy
 positions (AVX2 including oneDNN). The product uses that profile for 27B.
 
-**[Ordinary ROCm GGUF through 8K](../plans/serving-and-speculation/TODO.md#serving-and-speculation).**
+**[Ordinary ROCm GGUF at 8K and 16K+](../plans/serving-and-speculation/TODO.md#serving-and-speculation).**
 X2 gfx1151: original 0.8B Q8_0/Q4_K_M served 4,088 + 8 and matched
 CPU ReferenceV1 state and logits in separate 4,096-position tests.
 All 24 unscaled packed dots passed prefill and decode. All six selected
-GGUFs per size served 8K on gfx1151. On engineering prose Q4_K_M
+GGUFs per size served 8K on gfx1151. Both sizes of both Q2 mixes
+served 16,389+32 on engineering prose. On the same text Q4_K_M
 served 16,389 + 256 at 0.8B and 8,193 + 103 and 16,389 + 86 (natural
 stops) at 2B. Both 0.8B Q8_0 and 2B Q4_K_M passed 37 + 513 via `run`
 on CPU and gfx1151. These results do not extend full-state evidence.
@@ -1456,7 +1460,10 @@ and the verified-window controls. Each new push needs authorization.
    keep FP8 and the two 27B BF16 CPU arithmetic profiles distinct. Native
    gfx1151 BF16 served 1,028+64 alongside three shorter completions and a
    live cancellation. Four active, one pending, 429 on overflow, 14 fused
-   pairs and one triple. Not evidence of fusion on other routes.
+   pairs and one triple. All four 27B GGUFs separately paired ready
+   decode rows on gfx1151 via `--cohort-width 4`; no waiting or joined
+   prompts. Direct checks at widths 2/4/8 include unequal histories,
+   shared prior reads, pressure, stale packets and interrupted submission.
 2. Keep [all five X2 Qwen4 sources](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#original-and-split-cpu-execution)
    under `models-qwen4-{original,q4,q8,low}` (128/40/64/64 GiB).
    No new pull, quota change or managed cleanup.

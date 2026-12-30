@@ -22,7 +22,7 @@ pub(super) fn choices(key: &str) -> Option<&'static [&'static str]> {
         "run.backend" => &["auto", "cpu", "cuda", "rocm", "vulkan"],
         "run.numerical" => &["source", "native"],
         "run.speculation" => &["auto", "off", "mtp"],
-        "serve.cohort_width" => &["auto", "0", "4", "8"],
+        "serve.cohort_width" => &["auto", "0", "2", "4", "8"],
         "serve.prefix_cache_policy" => &[
             "auto",
             "lru",

@@ -24,6 +24,12 @@ pub(super) fn validate_wave(rows: &[&Row]) -> Result<(), ServiceError> {
         .require_current(&roots)
         .map_err(ServiceError::inference)
 }
+pub(super) fn decode_ready(row: &Row) -> bool {
+    row.cursor == row.prompt.len()
+        && row.packet_presented
+        && !row.is_parked()
+        && row.state.device_token.is_some()
+}
 pub(super) fn validate(rows: &[Row], work: CohortWork) -> Result<(), ServiceError> {
     let Some(first) = rows.first() else {
         return Err(ServiceError::new(
@@ -32,6 +38,18 @@ pub(super) fn validate(rows: &[Row], work: CohortWork) -> Result<(), ServiceErro
             "original cohort has no rows",
         ));
     };
+    let valid_work = match work.cohort_width {
+        0 => first.model.cohort_width == 0 && work.phase == Phase::Prefill && !work.state_only,
+        2 | 4 | 8 => {
+            rows.len() == work.cohort_width
+                && work.cohort_width <= first.model.cohort_width
+                && match work.phase {
+                    Phase::Prefill => first.model.backend == GpuBackend::Cuda,
+                    Phase::Decode => !work.state_only,
+                }
+        }
+        _ => false,
+    };
     let model = first.state.session.resident_model();
     let roots = rows
         .iter()
@@ -39,22 +57,20 @@ pub(super) fn validate(rows: &[Row], work: CohortWork) -> Result<(), ServiceErro
         .collect::<Vec<_>>();
     ResidentBatchRows::new(&roots, first.model.hidden_width)
         .and_then(|batch| {
-            if rows.iter().any(|r| {
-                !Arc::ptr_eq(r.state.session.resident_model(), model)
-                    || r.model.hidden_width != batch.row_elements()
-                    || (work.phase == Phase::Prefill
-                        && (r.cursor >= r.prompt.len()
-                            || r.prefill_has_successor() != work.state_only
-                            || r.prefill_count() != first.prefill_count()
-                            || r.state.device_token.is_some()))
-                    || (work.phase == Phase::Decode
-                        && (r.cursor != r.prompt.len()
-                            || !r.packet_presented
-                            || r.state.device_token.is_none()
-                            || r.is_parked()))
-            }) || (work.state_only && (work.phase != Phase::Prefill || work.cohort_width == 0))
-                || (work.cohort_width != 0
-                    && (!matches!(work.cohort_width, 2 | 4 | 8) || rows.len() != work.cohort_width))
+            if !valid_work
+                || rows.iter().any(|r| {
+                    !Arc::ptr_eq(r.state.session.resident_model(), model)
+                        || r.model.hidden_width != batch.row_elements()
+                        || match work.phase {
+                            Phase::Prefill => {
+                                r.cursor >= r.prompt.len()
+                                    || r.prefill_has_successor() != work.state_only
+                                    || r.prefill_count() != first.prefill_count()
+                                    || r.state.device_token.is_some()
+                            }
+                            Phase::Decode => !decode_ready(r),
+                        }
+                })
             {
                 return Err(crate::Error::State(
                     "incompatible original GPU cohort".into(),

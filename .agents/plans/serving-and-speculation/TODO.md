@@ -38,6 +38,34 @@ all unfinished requirements and actual qualification limits.
     passed. All 13 isolated `scripts/check.sh` phases passed with bounded
     resumes, including the interrupted SDK phase. Rust 3,387 passed,
     0 failed, 196 ignored. Existing GPU and `ash` warnings remain.
+- [x] **Packed ROCm GGUF decode, X2.** [Ordinary server](../../../docs/OPENAI.md)
+  `--cohort-width 4`, 2,048 context, 128 output, four active, one
+  pending, no prefix cache. Opt-in ceilings 2/4/8. Single-request prefill
+  still takes up to 32 positions. [Physical comparison and fault checks](../model-execution/TODO.md#execution-foundations)
+  are separate from these mixed arrivals.
+  - 0.8B Q4_K_M, 27B cached UD-Q4_K_M and local UD-IQ2_XXS and UD-IQ1_M:
+    engineering prose 1,028+64, counting 15+32 and 19+16, queued 5+2.
+    2B Q8_0 served 2,048+56 (`stop`, 2,560 capacity) with those peers.
+    16 actual two-row flights each, 15 published. 27B Q8_0: 257+4
+    (`stop`, repeated filler), same peers, 20 pairs, 19 published.
+    4 GiB host/48 GiB device on cached files; local 6/24 GiB for both
+    small sizes and 9,728 MiB/24 GiB for both local 27B files.
+  - Every run: 429 overflow, disconnect after first streamed content,
+    one cancellation, one discarded pair and zero failed or parked rows.
+    Each pair ran four sampler stages and 186 or 496 shared projections.
+    Both small sizes repeated all four requests alone; identical text,
+    finish and usage. Initial check expected ` Paris.` on 0.8B but its
+    5+2 continuation was ` the capital` in both schedules. All four 27B
+    files and 2B gave ` Paris.`.
+    Idle host +17,818 B lazy backing only, workers joined, KFD empty and
+    VRAM back to 274,448,384 B. No throughput or wider HTTP batch claim.
+  - A1: strict GPU, SDK and CLI lint and targeted policy tests passed.
+    All 13 isolated workspace phases passed with bounded resumes, including
+    the interrupted CPU phase. Rust 3,389 passed, 0 failed, 196 ignored.
+- [ ] **CUDA follow-up, not HIP decode.** The existing temporal cohort
+  admits one position at a time. Check the retained prior bank plus the
+  next candidate and terminal packets before launching the first step;
+  a late refusal must not masquerade as a prelaunch retry.
 - [x] **Paired indexed CPU decode, X2.** [One worker](../../../crates/zerogravity/src/builtins/text/original_cpu.rs)
   can group two ready resident BF16 rows with unequal histories. The
   windowed path also needs transfer credit during computation, so it
@@ -133,6 +161,15 @@ all unfinished requirements and actual qualification limits.
     tokens. No prefix cache. All four retired to 17,818 B lazy backing
     above cold, workers joined,
     VRAM restored and KFD empty. Not independent accuracy checks.
+  - 16,389+32 on engineering prose at 16,640 capacity: 0.8B and 2B
+    UD-IQ2_XXS, UD-Q2_K_XL and IQ1_M, plus 2B Q1_0. Each reached
+    `length` in 544 commits and 16,420 model tokens. Same 6/24 GiB,
+    lazy backing 17,818 B above cold, clean join, VRAM baseline and KFD
+    empty. IQ1_M repeated text, 2B Q1_0 mostly line breaks. Delivery,
+    not instruction quality or a numerical comparison. At 16,389+8 on
+    Q8_0 the 153 s client deadline interrupted 0.8B at 15,776 and 2B at
+    10,368 model tokens. Both servers joined and physical use returned
+    to baseline. Neither produced an answer. Keep 16K Q8 open.
   - `run --raw --context 2048 -n 513` on 0.8B Q8_0 and 2B Q4_K_M:
     direct CPU and ROCm each continued a 37-token counting prompt for
     all 513 tokens.
@@ -168,6 +205,12 @@ all unfinished requirements and actual qualification limits.
     The initial shorter deadline cancelled after 1,024 positions. Final
     run checked the Qwen4 token count and allowed retirement within the
     same extended deadline; host backing, VRAM and KFD as above.
+  - Qwen4 Q4 on both CPU and ROCm: maintained two active requests,
+    refilled the pending slot twice after overload and disconnect. Four
+    completions (5+6, 5+2, 1+2, 3+2), 13 commits over 27 model tokens.
+    One cancellation, no failed or parked work, same cleanup. For ` 1 `
+    CPU gave `2 ` and ROCm `1 `, each reproduced in isolation. This rules
+    out a queue-only difference, not an arithmetic error.
 - [x] **27B BF16 mixed wave, X2 gfx1151.** Ordinary `serve --offline`,
   native arithmetic, 16 GiB host / 80 GiB device, one worker, four active,
   one pending, no prefix cache, 2,048 context, 128 output. New arrivals

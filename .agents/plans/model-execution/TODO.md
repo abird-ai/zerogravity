@@ -27,9 +27,9 @@ coverage. Keep exact source variants separate within each quantization.
 | Model | Backend | Original BF16 | GGUF Q8 | GGUF Q4 | GGUF Q2 | GGUF Q1 |
 |---|---|---|---|---|---|---|
 | Qwen3.5 0.8B | CPU | run/scope/yes/– | run/scope/yes/gap | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– |
-| Qwen3.5 0.8B | ROCm | run/scope/yes/gap | run/scope/8K/gap | run/scope/16K+/gap | run/scope/8K/– | run/scope/16K+/– |
+| Qwen3.5 0.8B | ROCm | run/scope/yes/gap | run/scope/8K/gap | run/scope/16K+/gap | run/scope/16K+/– | run/scope/16K+/– |
 | Qwen3.5 2B | CPU | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
-| Qwen3.5 2B | ROCm | run/scope/yes/gap | run/scope/8K/– | run/scope/16K+/– | run/scope/8K/– | run/scope/8K/– |
+| Qwen3.5 2B | ROCm | run/scope/yes/gap | run/scope/8K/– | run/scope/16K+/– | run/scope/16K+/– | run/scope/16K+/– |
 | Qwen3.8 27B | CPU | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen3.8 27B | ROCm | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen4 35B-A3B | CPU | run/scope/yes/– | run/scope/yes/gap | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– |
@@ -56,13 +56,15 @@ coverage. Keep exact source variants separate within each quantization.
   [Qwen4 CPU checks](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#original-and-split-cpu-execution)
   cover original BF16 and split UD-Q8_K_XL, UD-Q4_K_XL, UD-IQ2_XXS and
   UD-IQ1_M. Timings vs Haswell are not matched serving.
-- [ROCm](#execution-foundations): 0.8B Q8_0, both Q2s and IQ1_M
-  at 8K, Q1_0 and Q4_K_M through 16K+, selected mixed Q4_0 at 512 only. [Short public serving](../serving-and-speculation/TODO.md#serving-and-speculation)
+- [ROCm](#execution-foundations): both small sizes at 8K on Q8_0 and
+  through 16K+ on Q4_K_M, UD-IQ2_XXS, UD-Q2_K_XL, Q1_0 and IQ1_M.
+  Separate 0.8B mixed Q4_0 at 512 only. [Short public serving](../serving-and-speculation/TODO.md#serving-and-speculation)
   on **both** CPU and ROCm: 2B Q8_0/Q4_K_M and both sizes of UD-IQ2_XXS
   and UD-Q2_K_XL, plus Majipa Q1_0 and IQ1_M at both sizes.
   At 2B all six tested GGUFs served 4,095 + 2 and 8,191 + 2 on gfx1151.
   Both sizes of Q4_K_M served 16,389 engineering-prose input tokens
-  (+256 at 0.8B, +86 with natural stop at 2B). Separately 0.8B Q8_0
+  (+256 at 0.8B, +86 with natural stop at 2B). Both Q2 mixes and IQ1_M
+  at both sizes, and 2B Q1_0, served the same prose +32. Separately 0.8B Q8_0
   and 2B Q4_K_M generated 513 tokens on both CPU and ROCm. These are
   delivery checks, not full-state comparisons.
   Public CPU and ROCm use different arithmetic. None of these Q1 files followed
@@ -83,7 +85,7 @@ coverage. Keep exact source variants separate within each quantization.
   share the padding and reciprocal bound. No change to CUDA or Vulkan.
 - [x] Extend the shared gfx1151 GGUF path to 8K, with full-state and
   HTTP checks on 0.8B Q1_0. Separately deliver 513 tokens on Q8_0.
-  IQ1_M subsequently passed HTTP at 8K, not a full-state comparison.
+  IQ1_M subsequently passed HTTP at 16K+, not a full-state comparison.
 - [x] **0.8B Q1_0 beyond 16K on gfx1151.** HIP ordered rows through
   32,768. Whole-model [16,389+8 HTTP](../serving-and-speculation/TODO.md#serving-and-speculation)
   and separate 16,640-position physical check. A combined traversal hit
@@ -152,6 +154,24 @@ coverage. Keep exact source variants separate within each quantization.
 
 ## Execution foundations
 
+- [x] **Independent packed HIP rows on X2.** The [resident tile](../../../crates/zerogravity-gpu/src/resident_program/prefill.rs)
+  widens independent nodes, not stateful spans. Each root binds its own
+  device token, position, KV and GDN. The original readout suffix runs
+  per row; batched greedy produces private packets. Two or four columns
+  share each decoded fragment. All 24 codec tests matched at 16/2/1 rows.
+  - [Physical controls](../../../crates/zerogravity-gpu/src/resident_inference/portable_qualification/gguf_cohort.rs):
+    `ZEROGRAVITY_TEST_GGUF_COHORT=2` on cached 27B Q4 and Q8 at 4 GiB
+    host, `4` on 0.8B Q4, `8` on 2B IQ2. Distinct frontiers, including
+    an immutable fork at widths 4/8. Every teacher logit and all 112/42
+    domains matched isolated HIP sessions. Two packet steps matched
+    isolated selection, max bits and state, even with a changed host ID.
+    496/186 shared projections, four sampler stages per decode. Stale
+    and swapped packets rejected, PCI pressure refused before queueing,
+    discarded Ready retried, zero retained physical and host charge.
+  - `abort` on 0.8B Q8 interrupted a real two-row flight after sampler
+    launch. Neither root advanced, 1,733 handles retained and device
+    fenced. Process retirement restored 274,448,384 B VRAM and empty
+    KFD, also checked after each normal run. No in-process recovery claim.
 - [x] **Published Q1, independent CPU check on X2.** Majipa Q1_0 and
   IQ1_M at 0.8B and 2B. [Real replay tests](../../../crates/zerogravity/tests/qwen_real_model.rs)
   accept `ZG_LLAMA_PROMPT_IDS` (CSV) and `ZG_LLAMA_LOGITS` (consecutive

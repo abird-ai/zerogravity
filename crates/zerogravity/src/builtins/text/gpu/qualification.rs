@@ -155,6 +155,7 @@ impl Fixture {
             context: GPU_CAPACITY,
             hidden_width: source.geometry().hidden_size as usize,
             vocabulary_size: source.geometry().vocab_size,
+            backend: GpuBackend::Cuda,
             cohort_width,
             max_token_bytes,
             readers: Arc::new(AtomicUsize::new(0)),
@@ -243,7 +244,7 @@ impl Fixture {
                 context: GPU_CAPACITY,
                 output: maximum,
                 max_pending: Some(1),
-                policy: policy(8, self.model.cohort_width),
+                policy: policy(self.model.backend, 8, self.model.cohort_width),
             },
             &self._host,
             Arc::clone(&self.stats),
@@ -448,7 +449,7 @@ fn round(active: &mut VecDeque<Row>, stats: &WorkStats) {
     }
     let cohort_width = active[0].model.cohort_width;
     assert!(active.iter().all(|r| r.model.cohort_width == cohort_width));
-    let WorkPolicy::Waves(policy) = policy(8, cohort_width) else {
+    let WorkPolicy::Waves(policy) = policy(active[0].model.backend, 8, cohort_width) else {
         unreachable!()
     };
     zerogravity_engine::router::worker::advance_wave(

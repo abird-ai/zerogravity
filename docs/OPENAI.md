@@ -35,6 +35,15 @@ command works with `Qwen3.5-0.8B-Q4_K_M.gguf` (Q4_K/Q5_K projections,
 Q6_K embedding and tied head). The mixed Q4_0 file with a Q8_0
 embedding and head was checked at 512 only.
 
+For packed GGUF on gfx1151, use `--active-per-worker 4 --cohort-width 4`
+on one worker to let ready requests share decode projections and greedy
+selection. Choose 2, 4 or 8, no larger than the active limit. Keep prefix
+caching off. Each request retains its own position, attention and recurrent
+state. Prompt processing still uses up to 32 positions of one request per
+turn. The worker does not wait to fill a group. If private drafts and
+readouts do not fit together, it tries a smaller group before launching.
+Omit the override to keep the default schedule.
+
 For the published Unsloth Qwen3.5 0.8B and 2B `UD-IQ2_XXS` and
 `UD-Q2_K_XL` mixes, use the matching sidecars for that size. Both CPU
 and gfx1151 completed short [raw requests](../.agents/plans/serving-and-speculation/TODO.md#serving-and-speculation)
@@ -55,7 +64,9 @@ At 0.8B the five files other than Q1_0 passed the same check. The newer
 memory requirements. With the same budgets, no prefix cache and
 `--max-context 18432 --max-output 256`, Q4_K_M served 16,389 tokens of
 engineering prose. The 0.8B model generated 256 tokens; 2B stopped
-naturally after 86.
+naturally after 86. At 16,640 capacity both sizes of UD-IQ2_XXS,
+UD-Q2_K_XL and IQ1_M, plus 2B Q1_0, completed the same input with
+32 generated tokens. Some results were repetitive.
 For one-shot inference, see
 [GGUF `run`](CLI.md#running-gguf-on-linux-cpu-and-rocm).
 
@@ -169,7 +180,13 @@ one queued request, change both examples to `--active-per-worker 2
 --max-pending-requests 1 --max-context 2048 --max-output 128`. Both files
 on both backends returned `429 queue_full` on overload and finished two
 short requests after a streaming client disconnected. This checks live
-sessions, not fused execution or a populated 2K prompt.
+sessions, not a populated 2K prompt.
+
+For opt-in ROCm decode batching, keep the above 2,048 context and use
+`--active-per-worker 4 --cohort-width 4 --max-pending-requests 1`.
+On gfx1151, both cached files shared projections and sampling across
+pairs of requests with different histories. Four is a ceiling, not a
+minimum. The CPU examples do not accept this option.
 
 ### Embedding and listener settings
 

@@ -304,6 +304,8 @@ pub(super) fn help() {
              CPU: GGUF or supported cached original Qwen models.\n\
              GPU: one local or cached GGUF with explicit Linux ROCm or one approved original source shared by aliases.\n\
              Original GPU: --numerical source|native (native ROCm), --cohort-width auto|0|2|4|8 (2: ROCm).\n\
+             ROCm GGUF: --cohort-width 2|4|8 opts into packed decode only; auto or 0 keeps interleaved serving.\n\
+             Requires a compatible resident, one worker, --active-per-worker >= width and no prefix cache.\n\
              ROCm: --device-mib auto|MiB sets the device envelope within live headroom.\n\
              Original native ROCm: --projection-arithmetic auto|reference64 (cold plan, independent of cache).\n\
              Original paged source: --prefix-cache-policy auto|lru|fifo|recompute|recompute-protected|recompute-aged (recompute policies: resident Reference64 only), --prefix-cache-entries auto|0..8, --prefix-cache-idle-secs SECONDS (0 off). Opt-in Reference64 RAM: --prefix-cache-host-mib N, --prefix-cache-resident-entries N (soft target). --prefix-cache-live-promotion true|false (default false, idle-backed selected prefill). Opt-in idle SSD: --prefix-cache-ssd-directory PATH, --prefix-cache-ssd-mib N (0 off), --prefix-cache-ssd-min-free-mib N.\n\
@@ -326,7 +328,7 @@ pub(super) fn help() {
              WebSocket /v1/realtime?model=ID (qualified CPU text).\n\
              Speech synthesis, image generation, audio Realtime and WebRTC unavailable.\n\
              Qwen3.5 greedy text CPU or resident GPU, no inference fallback. \
-             GPU GGUF: workers=1, context=512 (ROCm: 512..32768 by 256), output<=context. Default interleaved; fused enables \
+             GPU GGUF: workers=1, context=512 (ROCm: 512..32768 by 256), output<=context. Default interleaved; legacy --batch-mode fused enables \
              CUDA 2/4/8-row compatible prompt tails and independent decode frontiers \
              with active>=rows. Default rows=2; survivors regroup without padding. \
              Prefill groups require equal frontiers; unmatched rows run as singletons. \

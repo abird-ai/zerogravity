@@ -61,7 +61,7 @@ pub(crate) fn validate_profile(
     let context_ok = profile.context == GPU_CAPACITY
         || (backend == GpuBackend::Hip && crate::gpu::hip_gguf_context(profile.context));
     if profile.workers != 1
-        || !(1..=8).contains(&profile.active)
+        || !(1..=MAX_ACTIVE).contains(&profile.active)
         || !context_ok
         || !(1..=profile.context).contains(&profile.output)
         || !(256..=65536).contains(&profile.provider_mib)
@@ -73,6 +73,16 @@ pub(crate) fn validate_profile(
             "invalid_gpu_profile",
             "GPU serve requires workers=1, context=512 (ROCm: 512..32768 by 256), active=1..8, \
                  output=1..context, provider/device 256..65536 MiB and provider<=device",
+        ));
+    }
+    let width = profile.cohort_width;
+    let fused = backend == GpuBackend::Cuda
+        || (backend == GpuBackend::Hip && cfg!(all(feature = "hip", target_os = "linux")));
+    if width != 0 && (!fused || !matches!(width, 2 | 4 | 8) || profile.active < width) {
+        return Err(ServiceError::new(
+            400,
+            "unsupported_batch_mode",
+            "fused GGUF serving requires CUDA or Linux ROCm, rows=2/4/8 and active>=rows",
         ));
     }
     Ok(())
@@ -99,7 +109,6 @@ pub(crate) fn load_gpu_router_checked(
     check_device: impl Fn() -> crate::Result<()>,
 ) -> Result<Router, ServiceError> {
     let GpuProfile {
-        active,
         context,
         provider_mib,
         device_mib,
@@ -123,17 +132,6 @@ pub(crate) fn load_gpu_router_checked(
         ));
     }
     validate_profile(backend, &profile)?;
-    if cohort_width != 0
-        && (!matches!(cohort_width, 2 | 4 | 8)
-            || backend != GpuBackend::Cuda
-            || active < cohort_width)
-    {
-        return Err(ServiceError::new(
-            400,
-            "unsupported_batch_mode",
-            "fused serving requires CUDA, rows=2/4/8 and active>=rows",
-        ));
-    }
     if !backend.compiled() {
         return Err(ServiceError::new(
             400,
@@ -196,6 +194,14 @@ pub(crate) fn load_gpu_router_checked(
         let resident = block_on(crate::models::prepare_executable(program, &provider))
             .map_err(ServiceError::inference)?
             .into_prepared();
+        if backend == GpuBackend::Hip && cohort_width != 0 && !resident.supports_packed_cohort() {
+            block_on(resident.shutdown_tensor_source()).map_err(ServiceError::inference)?;
+            return Err(ServiceError::new(
+                400,
+                "unsupported_batch_mode",
+                format!("{alias}: prepared ROCm GGUF lacks packed decode for width {cohort_width}"),
+            ));
+        }
         let execution =
             block_on(resident.tensor_source_description()).map_err(ServiceError::inference)?;
         let metadata = adapter_metadata::<Model>(&host, alias, "gpu-model-adapter")?;
@@ -210,13 +216,14 @@ pub(crate) fn load_gpu_router_checked(
             context,
             hidden_width,
             vocabulary_size,
+            backend,
             cohort_width,
             max_token_bytes,
             readers: Arc::new(AtomicUsize::new(0)),
             _metadata: metadata,
         }))
     })?;
-    start(models, profile, host)
+    start(models, backend, profile, host)
 }
 #[cfg(test)]
 mod tests {
@@ -299,6 +306,30 @@ mod tests {
     }
 
     #[test]
+    fn gguf_cohorts_regroup_without_waiting_and_only_cuda_splits_prompts() {
+        for backend in [GpuBackend::Hip, GpuBackend::Cuda] {
+            let WorkPolicy::Waves(default) = policy(backend, 4, 0) else {
+                panic!("expected interleaved waves");
+            };
+            assert!(matches!(default.cohorts, Cohorts::PromptTails));
+            let WorkPolicy::Waves(wave) = policy(backend, 4, 2) else {
+                panic!("expected fused waves");
+            };
+            assert!(wave.initial_fill.is_none() && wave.unequal_decode);
+            let Cohorts::Fused {
+                split_prefix,
+                retry,
+                ..
+            } = wave.cohorts
+            else {
+                panic!("expected native cohorts");
+            };
+            assert_eq!(split_prefix, backend == GpuBackend::Cuda);
+            assert_eq!(retry, RetryOrder::Regroup);
+        }
+    }
+
+    #[test]
     fn gpu_profile_is_bounded_before_any_device_lookup() {
         let profile = GpuProfile {
             workers: 1,
@@ -312,6 +343,28 @@ mod tests {
             max_pending: None,
         };
         assert!(validate_profile(GpuBackend::Cuda, &profile).is_ok());
+        for cohort_width in [2, 4, 8] {
+            let fused = GpuProfile {
+                active: cohort_width,
+                cohort_width,
+                ..profile
+            };
+            assert_eq!(
+                validate_profile(GpuBackend::Hip, &fused).is_ok(),
+                cfg!(all(feature = "hip", target_os = "linux")),
+            );
+            assert!(validate_profile(GpuBackend::Cuda, &fused).is_ok());
+            assert!(validate_profile(GpuBackend::VulkanAmd, &fused).is_err());
+        }
+        for (active, cohort_width) in [(8, 1), (8, 3), (2, 4), (7, 8), (8, 16)] {
+            let bad = GpuProfile {
+                active,
+                cohort_width,
+                ..profile
+            };
+            assert!(validate_profile(GpuBackend::Hip, &bad).is_err());
+            assert!(validate_profile(GpuBackend::Cuda, &bad).is_err());
+        }
         for context in [1280, 2304, 4096, 4352, 8192, 8448, 16_384, 16_640, 32_768] {
             let wide = GpuProfile {
                 context,

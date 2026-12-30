@@ -22,6 +22,7 @@ use zerogravity_engine::router::{
     worker::{Active, SchedulerSnapshot},
 };
 const GPU_CAPACITY: usize = 512;
+pub(crate) const MAX_ACTIVE: usize = 8;
 mod load;
 pub use load::load_gpu_router;
 pub(crate) use load::load_gpu_router_declared;
@@ -58,6 +59,7 @@ struct Model {
     context: usize,
     hidden_width: usize,
     vocabulary_size: u64,
+    backend: GpuBackend,
     cohort_width: usize,
     max_token_bytes: usize,
     readers: Arc<AtomicUsize>,
@@ -149,7 +151,7 @@ struct State {
     device_token: Option<ResidentToken>,
 }
 type Row = Active<NativeText>;
-fn policy(active: usize, cohort_width: usize) -> WorkPolicy {
+fn policy(backend: GpuBackend, active: usize, cohort_width: usize) -> WorkPolicy {
     WorkPolicy::Waves(WavePolicy {
         initial_fill: None,
         max_members: if cohort_width != 0 {
@@ -172,7 +174,8 @@ fn policy(active: usize, cohort_width: usize) -> WorkPolicy {
         } else {
             Cohorts::Fused {
                 widths: &[8, 4, 2, 1],
-                split_prefix: true,
+                // Only CUDA can split prompts into temporal fused cohorts.
+                split_prefix: backend == GpuBackend::Cuda,
                 retry: RetryOrder::Regroup,
             }
         },
@@ -180,6 +183,7 @@ fn policy(active: usize, cohort_width: usize) -> WorkPolicy {
 }
 fn start(
     models: BTreeMap<String, Arc<Model>>,
+    backend: GpuBackend,
     profile: GpuProfile,
     host: ServingHost,
 ) -> Result<Router, ServiceError> {
@@ -192,7 +196,7 @@ fn start(
             context: profile.context,
             output: profile.output,
             max_pending: profile.max_pending,
-            policy: policy(profile.active, profile.cohort_width),
+            policy: policy(backend, profile.active, profile.cohort_width),
         },
     )
 }
@@ -239,10 +243,9 @@ impl Executor for NativeText {
         ))
     }
     fn prefill(model: &Self::Model) -> Prefill {
-        Prefill::Chunks(match model.cohort_width {
-            0 => 32,
-            2 | 4 | 8 => 4,
-            _ => 1,
+        Prefill::Chunks(match (model.backend, model.cohort_width) {
+            (GpuBackend::Cuda, 2 | 4 | 8) => 4,
+            _ => 32,
         })
     }
     fn group(model: &Self::Model) -> usize {
@@ -265,17 +268,23 @@ impl Executor for NativeText {
     }
     fn cohort_eligible(row: &Row) -> bool {
         matches!(row.model.cohort_width, 2 | 4 | 8)
-            && row.cursor < row.prompt.len()
-            && row.state.device_token.is_none()
+            && match row.model.backend {
+                GpuBackend::Hip => cohort::decode_ready(row),
+                GpuBackend::Cuda => {
+                    row.cursor < row.prompt.len() && !Self::has_feedback(&row.state)
+                }
+                _ => false,
+            }
     }
     fn compatible(first: &Row, row: &Row) -> bool {
         Arc::ptr_eq(
             first.state.session.resident_model(),
             row.state.session.resident_model(),
         ) && first.model.hidden_width == row.model.hidden_width
-            && first.cursor < first.prompt.len()
-            && row.cursor < row.prompt.len()
-            && first.prefill_count() == row.prefill_count()
+            && Self::cohort_eligible(first)
+            && Self::cohort_eligible(row)
+            && (first.model.backend == GpuBackend::Hip
+                || first.prefill_count() == row.prefill_count())
     }
     fn single(row: &mut Row) -> Result<SingleCompleted, ServiceError> {
         let (read, consumed, readout) = if row.cursor < row.prompt.len() {
