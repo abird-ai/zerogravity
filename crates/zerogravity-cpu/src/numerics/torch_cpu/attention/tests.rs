@@ -41,10 +41,11 @@ fn analytic_gqa_cached_step_preserves_full_prior_and_staged_bf16_values() {
     assert_eq!(&result.rotated_query[64..256], &q[64..256]);
 }
 #[test]
-fn dynamic_cached_row_uses_all_2048_tokens_without_widening_bounded_steps() {
+fn dynamic_cached_row_uses_the_full_history_without_widening_bounded_steps() {
     let source = SourceIdentity::for_new_allocation().unwrap();
-    let prior = vec![0.0; 2047 * 256];
-    let value = [2048.0; 256];
+    let tokens = TorchCpuAttentionGeometry::MAX_DYNAMIC_CPU_POSITIONS;
+    let prior = vec![0.0; (tokens - 1) * 256];
+    let value = [tokens as f32; 256];
     let input = || TorchCpuAttentionInputs {
         query: &prior[..512],
         key: &prior[..256],
@@ -52,7 +53,7 @@ fn dynamic_cached_row_uses_all_2048_tokens_without_widening_bounded_steps() {
         gate: &prior[..512],
         prior: Some((&prior[..], &prior[..])),
         geometry: geometry(),
-        position: 2047,
+        position: tokens - 1,
     };
     assert!(eager_bf16(source, input(), None).is_err());
     let result = eager_bf16_dynamic(source, input(), None).unwrap();
@@ -60,7 +61,7 @@ fn dynamic_cached_row_uses_all_2048_tokens_without_widening_bounded_steps() {
     assert_eq!(result.context, [1.0; 512]);
     assert_eq!(&result.values[..prior.len()], &prior[..]);
     assert_eq!(&result.values[prior.len()..], &value);
-    assert!(geometry().validate_dynamic_cpu(2048).is_err());
+    assert!(geometry().validate_dynamic_cpu(tokens).is_err());
 }
 
 #[test]

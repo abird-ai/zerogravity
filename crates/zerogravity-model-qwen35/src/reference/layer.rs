@@ -318,6 +318,23 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
     pub fn dtype(&self) -> Precision {
         self.dtype
     }
+    pub(super) fn indexed_bf16_decoder(&self) -> bool {
+        self.dtype == Precision::Bf16CpuAvx2Diagnostic
+            && self.cpu.is_indexed_bf16()
+            && !self.mtp_enabled()
+    }
+    pub(super) fn context_limit(&self) -> u64 {
+        let g = self.geometry();
+        let limit = match self.dtype {
+            Precision::DynamicFp8Diagnostic => 9_216,
+            // Each causal row casts a complete [heads, visible tokens] plane.
+            _ if self.indexed_bf16_decoder() => {
+                32_768.min(Precision::MAX_ELEMENTS as u64 / g.num_attention_heads)
+            }
+            _ => 8_192,
+        };
+        limit.min(g.max_position_embeddings)
+    }
     pub(crate) fn config_sha256(&self) -> &str {
         self.cpu.binding().config_sha256()
     }
@@ -1067,8 +1084,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             .map_err(|_| Error::Limit("Qwen source head width".into()))?;
         let theta = cfg.rope_theta() as f32;
         let rotary = cfg.rotary_dimensions() as usize;
-        if position >= geo.max_position_embeddings as usize
-            || position >= self.dtype.diagnostic_context() as usize
+        if position >= self.context_limit() as usize
             || query_heads == 0
             || kv_heads == 0
             || !query_heads.is_multiple_of(kv_heads)
@@ -1315,10 +1331,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
             return Err(Error::Malformed("Qwen GDN needs input rows".into()));
         };
         self.hidden(first)?;
-        let limit = self
-            .geometry()
-            .max_position_embeddings
-            .min(self.dtype.diagnostic_context()) as usize;
+        let limit = self.context_limit() as usize;
         if previous
             .position
             .checked_add(ROWS)

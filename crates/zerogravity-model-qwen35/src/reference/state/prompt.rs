@@ -96,7 +96,7 @@ impl StateBridge<'_, '_, '_> {
         let Some(&ids) = tokens.first_chunk::<ROWS>() else {
             return Ok(None);
         };
-        if owner.binding().frontier() + ROWS as u64 > self.math.dtype().diagnostic_context()
+        if ROWS as u64 > self.math.context_limit() - owner.binding().frontier()
             || ids
                 .iter()
                 .any(|&x| u64::from(x) >= self.math.geometry().vocab_size)

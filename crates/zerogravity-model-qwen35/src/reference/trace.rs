@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 const SCHEMA: &str = "zerogravity.qwen.original-reference.v1";
 const MAX_REFERENCE_JSON: usize = 32 * 1024 * 1024;
 const MAX_TRACE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_TRACE_POSITIONS: usize = 8_192;
 const MAX_RECORDS: usize = 2048;
 const MAX_RECORD_VALUES: usize = 1_048_576;
 
@@ -135,6 +136,11 @@ impl TraceRecorder {
     /// The 27B Qwen recurrent state is ~3MiB *per* GDN layer; capture
     /// at most ONE selected state layer, never 48 full copies per token.
     pub fn new(position: usize, gdn_state_layer: Option<usize>) -> Result<Self> {
+        if position >= MAX_TRACE_POSITIONS {
+            return Err(Error::Limit(
+                "reference trace position out of bounds".into(),
+            ));
+        }
         if gdn_state_layer.is_some_and(|i| i >= 128) {
             return Err(Error::Limit(
                 "reference trace chosen GDN layer out of bounds".into(),
@@ -360,7 +366,7 @@ impl ReferenceTrace {
             _ => return Err(Error::Unsupported("original reference dtype".into())),
         };
         if p.gdn_state_layer.is_some_and(|i| i >= 128)
-            || p.position >= 8192
+            || p.position >= MAX_TRACE_POSITIONS
             || p.framework_revision.is_empty()
             || p.framework_revision.len() > 128
             || !p.framework_revision.bytes().all(|b| b.is_ascii_graphic())

@@ -372,13 +372,13 @@ fn dynamic_cpu_context_is_scoped_and_charges_only_live_state() {
     let baseline = reserved(&host);
     assert!(source.cpu_session(65, &cancel).is_err());
     assert!(source.diagnostic_session(65, None).is_err());
-    assert!(source.dynamic_cpu_session(2049, &cancel).is_err());
+    assert!(source.dynamic_cpu_session(4097, &cancel).is_err());
     assert_eq!(reserved(&host), baseline);
 
     let short = source.dynamic_cpu_session(1, &cancel).unwrap();
     let initial = reserved(&host);
     drop(short);
-    let mut session = source.dynamic_cpu_session(2048, &cancel).unwrap();
+    let mut session = source.dynamic_cpu_session(4096, &cancel).unwrap();
     assert_eq!(reserved(&host), initial);
     session.step(11, false, &cancel, |_| Ok(())).unwrap();
     assert_eq!(session.binding().frontier(), 1);

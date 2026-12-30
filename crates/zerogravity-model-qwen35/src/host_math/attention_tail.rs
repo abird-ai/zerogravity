@@ -40,9 +40,15 @@ impl HostMath<'_, '_, '_> {
                 ));
             }
         }
-        // Both successor KV planes and all temporaries share the bounded ticket.
-        let count = 3 * q + kv + 2 * tokens * kv + 3 * input.geometry.query_heads * tokens;
+        // Admit both on the same host before allocation. Only the two immutable
+        // successor planes stay charged after the row temporaries retire.
+        let count = 3 * q + kv + 3 * input.geometry.query_heads * tokens;
         let workspace = self.prepare_output(Some(input.query), count, 8192)?;
+        let state = Arc::new(
+            source
+                .source()
+                .reserve_session_state(2 * tokens * kv * size_of::<f32>(), 0)?,
+        );
         let values = zerogravity_cpu::numerics::torch_cpu::attention::eager_bf16_dynamic(
             self.source.source_identity(),
             TorchCpuAttentionInputs {
@@ -59,7 +65,7 @@ impl HostMath<'_, '_, '_> {
             },
             self.cancelled,
         )?;
-        values.try_map(|values| {
+        let retain = |values: Vec<f32>, ticket| {
             if values.capacity() != values.len() {
                 return Err(Error::Limit(
                     "CPU attention combined output capacity".into(),
@@ -71,7 +77,11 @@ impl HostMath<'_, '_, '_> {
                 self.source.source_identity(),
                 self.source.program_numerical_profile(),
             )?
-            .retain_workspace(workspace.clone())
-        })
+            .retain_workspace(ticket)
+        };
+        values.try_map_with_kv(
+            |v| retain(v, workspace.clone()),
+            |v| retain(v, Some(state.clone())),
+        )
     }
 }

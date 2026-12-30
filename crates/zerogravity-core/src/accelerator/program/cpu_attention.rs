@@ -11,7 +11,7 @@ pub struct TorchCpuAttentionGeometry {
 }
 impl TorchCpuAttentionGeometry {
     pub const MAX_STEP_POSITIONS: usize = 64;
-    pub const MAX_DYNAMIC_CPU_POSITIONS: usize = 2048;
+    pub const MAX_DYNAMIC_CPU_POSITIONS: usize = 32_768;
 
     pub fn validate(self, position: usize) -> Result<(usize, usize, usize)> {
         self.validate_bounded(position, Self::MAX_STEP_POSITIONS)
@@ -66,15 +66,17 @@ pub struct TorchCpuAttentionValues<V> {
     pub gated: V,
 }
 impl<V> TorchCpuAttentionValues<V> {
-    pub fn try_map<W>(
+    /// Successor K/V outlive the temporary row and score planes.
+    pub fn try_map_with_kv<W>(
         self,
         mut f: impl FnMut(V) -> Result<W>,
+        mut kv: impl FnMut(V) -> Result<W>,
     ) -> Result<TorchCpuAttentionValues<W>> {
         Ok(TorchCpuAttentionValues {
             rotated_query: f(self.rotated_query)?,
             rotated_key: f(self.rotated_key)?,
-            keys: f(self.keys)?,
-            values: f(self.values)?,
+            keys: kv(self.keys)?,
+            values: kv(self.values)?,
             dots: f(self.dots)?,
             scores: f(self.scores)?,
             probabilities: f(self.probabilities)?,

@@ -262,6 +262,12 @@ fn exercise(pin: &str, host_mib: usize, active: usize) -> Check {
         let (last, prefix) = ids.split_last().unwrap();
         let math = LayerMath::bf16_cpu_avx2_diagnostic(model.cpu());
         let bridge = StateBridge::new(&math);
+        // One decode row after 16K crosses 64 MiB per KV layer on both sources.
+        for positions in [16_385, 32_768] {
+            let state = model.cpu().binding().numerical_state_bytes(positions)?;
+            assert_eq!(bridge.diagnostic_state_bytes(positions)?, state.total()?);
+        }
+        assert!(bridge.diagnostic_state_bytes(32_769).is_err());
         let mut serial = bridge.coordinator_for_model(1)?;
         let mut tiled = bridge.coordinator_for_model(1)?;
         let mut window = Default::default();

@@ -180,7 +180,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         if let Verification::Compact(head) = mode {
             self.math.validate_greedy_head(head)?;
         }
-        let remaining = self.math.dtype().diagnostic_context() - coordinator.root().frontier;
+        let remaining = self.math.context_limit() - coordinator.root().frontier;
         let budget = decision_limit.min(remaining as usize);
         if budget == 0 {
             return Err(Error::Limit("no Qwen greedy decisions admitted".into()));

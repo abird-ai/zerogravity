@@ -34,6 +34,8 @@ pub const CONV_V1: u64 = 0x5157_3802;
 pub const RECURRENT_V1: u64 = 0x5157_3803;
 const APPEND_FROM: u64 = 256;
 const MAX_DOMAIN_BYTES: usize = 64 * 1024 * 1024;
+// Interleaved FP32 K/V, up to 1,024 lanes each at 32K positions.
+const MAX_INDEXED_KV_BYTES: usize = 256 * 1024 * 1024;
 const MAX_QUALIFIED_LAYERS: usize = 128;
 fn named(slot: StateSlot, dtype: Precision) -> (String, u64) {
     let offset = match dtype {
@@ -82,22 +84,16 @@ fn append_encoded(out: &mut Vec<u8>, values: &[f32]) -> Result<()> {
         .map_err(|_| Error::Limit("Qwen domain exceeds finite diagnostic budget".into()))
 }
 
-fn encoded_values(raw: &[u8], count: usize) -> Result<impl Iterator<Item = f32> + '_> {
-    let size = count
-        .checked_mul(4)
-        .ok_or_else(|| Error::Limit("Qwen state count overflow".into()))?;
-    if size > MAX_DOMAIN_BYTES || raw.len() != size {
+fn decode(raw: &[u8], count: usize) -> Result<Vec<f32>> {
+    if count.checked_mul(4) != Some(raw.len()) {
         return Err(Error::Malformed(
             "Qwen original state domain bytes/length".into(),
         ));
     }
-    Ok(raw
+    let result = raw
         .chunks_exact(4)
-        .map(|v| f32::from_le_bytes(v.try_into().expect("four byte chunks"))))
-}
-
-fn decode(raw: &[u8], count: usize) -> Result<Vec<f32>> {
-    let result = encoded_values(raw, count)?.collect::<Vec<_>>();
+        .map(|v| f32::from_le_bytes(v.try_into().expect("four byte chunks")))
+        .collect::<Vec<_>>();
     if !all_finite_f32(&result) {
         return Err(Error::Malformed(
             "nonfinite committed Qwen domain bytes".into(),
@@ -107,6 +103,13 @@ fn decode(raw: &[u8], count: usize) -> Result<Vec<f32>> {
 }
 
 fn view_state(bytes: &[u8], count: usize) -> Result<Cow<'_, [f32]>> {
+    view_domain(bytes, count, MAX_DOMAIN_BYTES)
+}
+
+fn view_domain(bytes: &[u8], count: usize, limit: usize) -> Result<Cow<'_, [f32]>> {
+    if bytes.len() > limit {
+        return Err(Error::Limit("Qwen committed domain exceeds budget".into()));
+    }
     if cfg!(target_endian = "little") {
         // SAFETY: every F32 bit pattern is valid and the slice borrows
         // immutable bytes. Consumers validate precision and finiteness.
@@ -301,9 +304,17 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         self.state_sizes(frontier, None)?.total()
     }
 
+    fn kv_domain_limit(&self) -> usize {
+        if self.math.indexed_bf16_decoder() {
+            MAX_INDEXED_KV_BYTES
+        } else {
+            MAX_DOMAIN_BYTES
+        }
+    }
+
     fn state_sizes(&self, frontier: u64, layer: Option<LayerKind>) -> Result<QwenTextStateBytes> {
         let precision = self.math.dtype();
-        if !(1..=precision.diagnostic_context()).contains(&frontier) {
+        if !(1..=self.math.context_limit()).contains(&frontier) {
             return Err(Error::Limit("original Qwen diagnostic context".into()));
         }
         let layers = match layer.as_ref() {
@@ -319,8 +330,16 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             .math
             .config()
             .state_bytes_for_layers(frontier, linear, full)?;
-        let mtp = layer.is_none() && self.math.mtp_enabled();
-        if mtp {
+        // Each layer of a given kind has the same source geometry. MTP
+        // checks its separate tap and KV domain in mtp_bytes.
+        if sizes.convolution.max(sizes.recurrent) > linear * MAX_DOMAIN_BYTES as u64
+            || sizes.kv > full * self.kv_domain_limit() as u64
+        {
+            return Err(Error::Limit(
+                "original Qwen diagnostic domain budget".into(),
+            ));
+        }
+        if layer.is_none() && self.math.mtp_enabled() {
             sizes.kv = sizes
                 .kv
                 .checked_add(self.mtp_bytes(frontier)?)
@@ -329,7 +348,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         let total = sizes.total()?;
         // Encoded root policy only; live roots, drafts and scratch still
         // compete independently on the source host arbiter.
-        // Indexed BF16 is bounded by its actual domain shapes below, not
+        // Indexed BF16 is bounded by its actual domain shapes, not
         // a fixed sum smaller than a valid model's initial recurrent state.
         let max_bytes = match precision {
             Precision::Bf16CpuAvx2Diagnostic if self.math.index_sha256().is_some() => None,
@@ -339,14 +358,6 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         if max_bytes.is_some_and(|limit| total > limit) {
             return Err(Error::Limit(
                 "original Qwen total state exceeds diagnostic bound".into(),
-            ));
-        }
-        // Each layer of a given kind has the same source geometry.
-        if sizes.convolution.max(sizes.recurrent) > linear * MAX_DOMAIN_BYTES as u64
-            || sizes.kv > (full + u64::from(mtp)) * MAX_DOMAIN_BYTES as u64
-        {
-            return Err(Error::Limit(
-                "original Qwen diagnostic domain budget".into(),
             ));
         }
         Ok(sizes)
@@ -400,7 +411,14 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             // Retain the conservative decoded KV + slab allowance even when
             // borrowing. Include Q/K/V, gates, rotations, score planes and PV.
             let slabs = 2 * u128::from(layer.kv) + 8 * t * size_of::<Arc<[f32]>>() as u128;
-            let rows = 20 * heads * u128::from(g.head_dim) + (3 * heads + 4) * t;
+            // Raw BF16 keeps QK dots/scores, cast scores, softmax
+            // exponentials/probabilities and cast probabilities together.
+            let planes = if self.math.indexed_bf16_decoder() {
+                6
+            } else {
+                3
+            };
+            let rows = 20 * heads * u128::from(g.head_dim) + (planes * heads + 4) * t;
             // Cached FP8 prompt steps keep independent score planes and
             // four-stream PV accumulators live together.
             let live = if self.math.dtype() == Precision::DynamicFp8Diagnostic {
@@ -453,7 +471,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
     /// missing a late layer must refuse before computing any next token.
     fn validate_model_owner(&self, coordinator: &TaskCoordinator) -> Result<()> {
         if coordinator.source_identity() != Some(self.math.source_identity())
-            || coordinator.root().frontier >= self.math.dtype().diagnostic_context()
+            || coordinator.root().frontier >= self.math.context_limit()
         {
             return Err(Error::State(
                 "foreign model root or exhausted original Qwen context".into(),
@@ -770,7 +788,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
     fn append_sizes(&self, next_frontier: u64, sizes: &mut QwenTextStateBytes) -> Result<usize> {
         let limit = next_frontier
             .next_multiple_of(64)
-            .min(self.math.dtype().diagnostic_context());
+            .min(self.math.context_limit());
         // Optional slab padding must not reject a valid final partial page.
         // `sizes` already covers the checked logical frontier.
         let (limit, capacity) = match self.state_sizes(limit, None) {
@@ -898,6 +916,9 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                 })
             })
             .transpose()?;
+        let mut recorder = selected_gdn_state
+            .map(|layer| TraceRecorder::new(root.frontier as usize, layer))
+            .transpose()?;
         let next_frontier = attempt.frontier();
         let mut sizes = self.state_sizes(next_frontier, None)?;
         // Keep small drafts exact. Amortize growth on long FP8 prefill
@@ -924,9 +945,6 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         };
         let (mut draft, _workspace) =
             self.admit::<ROWS>(coordinator, attempt, sizes, true, output_width)?;
-        let mut recorder = selected_gdn_state
-            .map(|layer| TraceRecorder::new(root.frontier as usize, layer))
-            .transpose()?;
         let (last, mut domains) = self.forward_rows(
             root,
             tokens,
@@ -999,7 +1017,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
     }
     fn validate_owner(&self, layer: usize, c: &TaskCoordinator) -> Result<()> {
         if c.source_identity() != Some(self.math.source_identity())
-            || c.root().frontier >= self.math.dtype().diagnostic_context()
+            || c.root().frontier >= self.math.context_limit()
         {
             return Err(Error::State(
                 "foreign Qwen state source or exhausted context".into(),
@@ -1067,7 +1085,8 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                     .and_then(|t| t.checked_mul(elems))
                     .and_then(|t| t.checked_mul(8))
                     .ok_or_else(|| Error::Limit("next Qwen KV bytes overflow".into()))?;
-                if next_count > MAX_DOMAIN_BYTES {
+                let limit = self.kv_domain_limit();
+                if next_count > limit {
                     return Err(Error::Limit(
                         "next Qwen KV prefix exceeds bounded state budget".into(),
                     ));
@@ -1082,7 +1101,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                     .checked_mul(elems)
                     .and_then(|n| n.checked_mul(2))
                     .ok_or_else(|| Error::Limit("Qwen KV element count overflow".into()))?;
-                let history = view_state(bytes, total)?;
+                let history = view_domain(bytes, total, limit)?;
                 let (name, schema) = named(StateSlot::Kv(KvDomain(layer)), self.math.dtype());
                 // At frontier zero there are no activation words to certify.
                 let prefix = append_kv
@@ -1117,8 +1136,9 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                     } else {
                         collected
                     };
-                    append_encoded(dst, key)?;
-                    append_encoded(dst, value)
+                    // Exact admitted full slab or suffix. Never grow it.
+                    append_validated_le(dst, key, ActivationPrecision::F32)?;
+                    append_validated_le(dst, value, ActivationPrecision::F32)
                 };
                 if keep_output {
                     let prior = if self.math.dtype() == Precision::DynamicFp8Diagnostic {

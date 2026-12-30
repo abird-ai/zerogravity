@@ -127,7 +127,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         self.validate_model_owner(coordinator)?;
         if decision_limit < 2
             || coordinator.root().frontier == 0
-            || self.math.dtype().diagnostic_context() - coordinator.root().frontier < 2
+            || self.math.context_limit() - coordinator.root().frontier < 2
         {
             return self.prepare_diagnostic_greedy_bf16(
                 coordinator,

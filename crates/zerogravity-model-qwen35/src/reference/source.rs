@@ -20,6 +20,7 @@ use zerogravity_cpu::source::fp8::BlockScaledE4M3;
 pub struct CpuSource<'a> {
     bound: QwenOriginalText<'a>,
     fp8: BTreeMap<String, BlockScaledE4M3<'a>>,
+    indexed_bf16: bool,
     mtp: bool,
     pub(super) host: zerogravity_core::resource_arbiter::HostAdmission,
 }
@@ -30,17 +31,13 @@ impl<'a> CpuSource<'a> {
         expected_config_sha256: &str,
         expected_index_sha256: &str,
     ) -> Result<Self> {
-        Ok(Self {
-            bound: QwenOriginalText::bind(
-                source,
-                config_json,
-                expected_config_sha256,
-                expected_index_sha256,
-            )?,
-            fp8: BTreeMap::new(),
-            mtp: false,
-            host: source.host_admission()?,
-        })
+        Self::bind_indexed(
+            source,
+            config_json,
+            expected_config_sha256,
+            expected_index_sha256,
+            false,
+        )
     }
 
     /// The indexed CPU worker uses BF16 matrices, with the original
@@ -51,24 +48,52 @@ impl<'a> CpuSource<'a> {
         expected_config_sha256: &str,
         expected_index_sha256: &str,
     ) -> Result<Self> {
-        let cpu = Self::bind(
+        Self::bind_indexed(
+            source,
+            config_json,
+            expected_config_sha256,
+            expected_index_sha256,
+            true,
+        )
+    }
+
+    fn bind_indexed(
+        source: &'a SourceWeights,
+        config_json: &[u8],
+        expected_config_sha256: &str,
+        expected_index_sha256: &str,
+        require_bf16: bool,
+    ) -> Result<Self> {
+        let bound = QwenOriginalText::bind(
             source,
             config_json,
             expected_config_sha256,
             expected_index_sha256,
         )?;
-        for spec in cpu.bound.config().tensor_specs()? {
+        // The generic indexed binding also accepts F16 and F32 matrices.
+        let mut indexed_bf16 = true;
+        for spec in bound.config().tensor_specs()? {
             if spec.shape.len() >= 2
-                && cpu.bound.text_tensor(&spec.name)?.kind
+                && bound.text_tensor(&spec.name)?.kind
                     != StoredTensorEncoding::Scalar(ScalarDType::Bf16)
             {
-                return Err(Error::Unsupported(format!(
-                    "non-BF16 Qwen matrix: {}",
-                    spec.name
-                )));
+                if require_bf16 {
+                    return Err(Error::Unsupported(format!(
+                        "non-BF16 Qwen matrix: {}",
+                        spec.name
+                    )));
+                }
+                indexed_bf16 = false;
+                break;
             }
         }
-        Ok(cpu)
+        Ok(Self {
+            bound,
+            fp8: BTreeMap::new(),
+            indexed_bf16,
+            mtp: false,
+            host: source.host_admission()?,
+        })
     }
 
     /// Sealed matrices, compact parameters and state share the original
@@ -80,6 +105,7 @@ impl<'a> CpuSource<'a> {
         let host = source.source().host_admission()?;
         Ok(CpuSource {
             bound: source.into_windowed_bf16(cancelled)?,
+            indexed_bf16: true,
             host,
             fp8: BTreeMap::new(),
             mtp: false,
@@ -129,9 +155,14 @@ impl<'a> CpuSource<'a> {
         Ok(Self {
             bound,
             fp8,
+            indexed_bf16: false,
             mtp: false,
             host: source.host_admission()?,
         })
+    }
+
+    pub(super) fn is_indexed_bf16(&self) -> bool {
+        self.indexed_bf16
     }
 
     pub(super) fn is_dynamic_fp8(&self) -> bool {

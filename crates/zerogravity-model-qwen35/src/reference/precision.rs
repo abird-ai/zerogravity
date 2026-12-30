@@ -22,12 +22,7 @@ pub enum Precision {
     DynamicFp8Diagnostic,
 }
 impl Precision {
-    pub(super) const fn diagnostic_context(self) -> u64 {
-        match self {
-            Self::DynamicFp8Diagnostic => 9_216,
-            _ => 8_192,
-        }
-    }
+    pub(super) const MAX_ELEMENTS: usize = 1_048_576;
 
     pub const fn is_bf16(self) -> bool {
         !matches!(self, Self::F32)
@@ -61,8 +56,7 @@ impl Precision {
         Ok(rounded)
     }
     pub fn values(self, items: &[f32]) -> Result<Vec<f32>> {
-        const MAX_ELEMENTS: usize = 1_048_576;
-        if items.len() > MAX_ELEMENTS {
+        if items.len() > Self::MAX_ELEMENTS {
             return Err(Error::Limit("original dtype stage maximum elements".into()));
         }
         // A fallible iterator has no exact lower bound. Keep the readout
