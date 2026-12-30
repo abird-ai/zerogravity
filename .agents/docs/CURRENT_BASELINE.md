@@ -8,8 +8,11 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 ## Where performance stands
 
-- [31 Dec 0.8B Q4_K_M](#same-file-gguf-serving-on-x2): the first equal-work
-  comparisons lost to llama.cpp on CPU and HIP. Keep these separate from BF16.
+- [31 Dec Q1_0 CPU](#cpu-one-bit-and-vector-readout): both 2B C1 lengths
+  and 0.8B at 2K beat llama.cpp on elapsed time in both orders; 0.8B at
+  1K split. Identical text, still slower post-first. [Other small GGUF
+  comparisons](#same-file-gguf-serving-on-x2) lost on CPU and HIP.
+  Keep these separate from BF16.
 - [29 Dec 0.8B and 2B, C1/C8](#four-model-comparison-scope):
   both single-request paths led in throughput at 2K and 8K. At 1K
   0.8B trailed and 2B nearly tied. At 8K:128, C8 throughput led by
@@ -665,6 +668,174 @@ Not a decode gain: CPU C4 P95 SSE gap 55–57 → 58–63 ms, max RSS
 1,189 → 1,275 MiB. HIP Q4 2K P95 gap 15.5 → 20.6 ms in one order;
 sampled VRAM deltas changed by <1 MiB throughout. All processes retired;
 no additional attribution among HIP changes.
+
+### Two-bit same-file serving
+
+`67751f80` vs llama.cpp, same C1 3,072-position method as [Q4/Q8](#follow-up-same-file-serving).
+First of eight, warmups 1,027+8 and 2,050+8. All 32 arms delivered
+1,033+64 then 2,063+64 (`length`), no prefix hits. UD-IQ2_XXS (0.8B
+`a369165c8ec45a92…`, 2B `43aedbd2b03a3c2c…`) and UD-Q2_K_XL
+(`8d992fef3b0bd269…`, `dbcf28421dece9c8…`). **ZG / llama.cpp**.
+
+| File · backend · inputs | Output tok/s | First text s | Elapsed s | Post-first ms/token | P95 SSE gap ms |
+|---|---:|---:|---:|---:|---:|
+| 0.8B IQ2 · CPU · 1,033 | 19.7–20.5 / 59.4–60.2 | 2.31–2.40 / 0.55–0.62 | 3.12–3.24 / 1.06–1.08 | 12.8–13.3 / 7.0–8.4 | 13–14 / 9–13 |
+| 0.8B IQ2 · CPU · 2,063 | 11.1–11.2 / 32.7–39.5 | 4.86–4.89 / 1.14–1.32 | 5.72–5.77 / 1.62–1.96 | 13.7–14.0 / 7.5–10.1 | 15 / 10 |
+| 0.8B IQ2 · HIP · 1,033 | 18.0–18.3 / 164.0–165.9 | 2.66–2.73 / 0.12–0.13 | 3.49–3.55 / 0.38–0.39 | 13.1–13.2 / 4.1 | 14 / 5 |
+| 0.8B IQ2 · HIP · 2,063 | 11.3 / 129.5–131.7 | 4.79–4.82 / 0.21–0.22 | 5.64–5.67 / 0.48–0.49 | 13.5 / 4.3 | 15 / 5 |
+| 2B IQ2 · CPU · 1,033 | 9.2–9.3 / 36.7–38.2 | 5.41–5.51 / 0.85–0.88 | 6.89–6.98 / 1.67–1.74 | 23.4–23.5 / 13.1–13.6 | 25–26 / 16–17 |
+| 2B IQ2 · CPU · 2,063 | 5.0–5.1 / 22.9–23.4 | 11.02–11.16 / 1.89 | 12.47–12.68 / 2.74–2.80 | 23.1–24.1 / 13.5–14.5 | 25–26 / 16–18 |
+| 2B IQ2 · HIP · 1,033 | 14.1–14.2 / 97.3–98.1 | 3.38–3.42 / 0.23 | 4.49–4.53 / 0.65–0.66 | 17.6–17.7 / 6.7 | 19 / 7 |
+| 2B IQ2 · HIP · 2,063 | 8.1–8.2 / 75.5–76.7 | 6.64–6.73 / 0.42 | 7.78–7.87 / 0.83–0.85 | 18.1–18.2 / 6.5–6.7 | 19 / 7 |
+| 0.8B Q2 · CPU · 1,033 | 26.9–27.7 / 48.1–55.3 | 1.63–1.74 / 0.67–0.89 | 2.31–2.38 / 1.16–1.33 | 10.1–10.7 / 7.0–7.7 | 10–12 / 8–10 |
+| 0.8B Q2 · CPU · 2,063 | 15.0 / 31.0–35.2 | 3.50–3.57 / 1.28–1.51 | 4.27–4.28 / 1.82–2.06 | 11.2–12.3 / 8.5–8.7 | 12–13 / 9–10 |
+| 0.8B Q2 · HIP · 1,033 | 17.8–18.2 / 153.5–157.2 | 2.66–2.68 / 0.13 | 3.52–3.60 / 0.41 | 13.6–14.6 / 4.3–4.5 | 15–18 / 5 |
+| 0.8B Q2 · HIP · 2,063 | 11.0–11.4 / 122.0–123.7 | 4.73–4.76 / 0.24 | 5.63–5.81 / 0.52 | 14.3–16.7 / 4.3–4.5 | 15–21 / 4–5 |
+| 2B Q2 · CPU · 1,033 | 12.2–12.6 / 27.3–31.8 | 3.90–4.02 / 1.09–1.31 | 5.07–5.22 / 2.01–2.34 | 18.6–19.2 / 14.6–16.4 | 20 / 17–21 |
+| 2B Q2 · CPU · 2,063 | 7.0–7.1 / 19.6–19.8 | 7.77–7.91 / 2.29–2.33 | 8.98–9.08 / 3.23–3.27 | 18.6–19.3 / 14.9–15.0 | 20–21 / 16–17 |
+| 2B Q2 · HIP · 1,033 | 14.0–14.3 / 85.8–86.3 | 3.34–3.37 / 0.28 | 4.48–4.58 / 0.74 | 18.2–19.3 / 7.3 | 19–21 / 8 |
+| 2B Q2 · HIP · 2,063 | 8.1–8.3 / 65.0–65.7 | 6.54–6.67 / 0.53 | 7.75–7.89 / 0.97–0.98 | 19.2–19.3 / 7.1–7.2 | 21–22 / 7–8 |
+
+All lost first text, post-first and elapsed in both orders. Only 0.8B IQ2
+at 2,063 CPU and 1,033 HIP matched text across providers. Peak CPU RSS MiB
+in file order: 621/594, 1,031/1,051, 700/719, 1,248/1,376. HIP RSS
+1,072/782, 2,005/957, 1,246/828, 2,373/1,041. Sampled VRAM delta
+1,113/738, 1,625/1,192, 1,203/822, 1,807/1,382. All HIP controls
+reported 25/25 layers. Workers joined; X2 returned to its lower idle
+baseline (272,351,232 B, no KFD clients) after every arm.
+
+### One-bit same-file serving
+
+Same [two-bit comparison settings](#two-bit-same-file-serving), build and
+actual counts, 32 further arms. IQ1_M (0.8B `127ec72f4210be4e…`, 2B
+`9185687381602fe0…`) and Q1_0 (`d712bed807049494…`, `f53538d7b87b6644…`).
+**ZG / llama.cpp**. All HIP controls reported 26/26 layers offloaded.
+
+| File · backend · inputs | Output tok/s | First text s | Elapsed s | Post-first ms/token | P95 SSE gap ms |
+|---|---:|---:|---:|---:|---:|
+| 0.8B IQ1 · CPU · 1,033 | 21.6–22.3 / 60.4–64.5 | 2.10–2.13 / 0.57–0.62 | 2.86–2.97 / 0.99–1.06 | 12.1–13.3 / 6.7–7.0 | 13–14 / 8–9 |
+| 0.8B IQ1 · CPU · 2,063 | 12.3–12.4 / 37.2–37.8 | 4.31–4.35 / 1.23–1.27 | 5.16–5.21 / 1.69–1.72 | 13.5–13.7 / 7.1–7.3 | 14–15 / 8 |
+| 0.8B IQ1 · HIP · 1,033 | 17.4–18.2 / 170.1–175.2 | 2.71–2.86 / 0.12 | 3.51–3.67 / 0.36–0.37 | 12.8 / 3.9–4.1 | 13–14 / 4–5 |
+| 0.8B IQ1 · HIP · 2,063 | 10.9–11.2 / 133.3–134.3 | 4.85–4.87 / 0.22 | 5.70–5.85 / 0.47–0.48 | 13.5–15.4 / 4.0–4.1 | 17–20 / 4–5 |
+| 2B IQ1 · CPU · 1,033 | 10.2 / 33.0–36.1 | 4.91–4.92 / 0.98–1.17 | 6.25–6.30 / 1.77–1.94 | 21.3–21.9 / 12.1–12.5 | 22–25 / 13–15 |
+| 2B IQ1 · CPU · 2,063 | 5.8 / 21.8–22.1 | 9.65–9.74 / 2.06–2.13 | 11.04–11.12 / 2.90–2.93 | 21.9–22.1 / 12.7–13.3 | 23 / 14–15 |
+| 2B IQ1 · HIP · 1,033 | 12.9–13.5 / 89.9–92.7 | 3.64–3.81 / 0.31–0.32 | 4.73–4.95 / 0.69–0.71 | 17.3–18.2 / 5.9–6.3 | 18–20 / 6–7 |
+| 2B IQ1 · HIP · 2,063 | 7.3–7.4 / 64.0–64.9 | 7.52–7.59 / 0.61 | 8.68–8.76 / 0.99–1.00 | 18.3–18.6 / 6.0–6.1 | 20–21 / 6–7 |
+| 0.8B Q1 · CPU · 1,033 | 33.3–33.4 / 42.9–43.3 | 1.34–1.35 / 1.09–1.12 | 1.92 / 1.48–1.49 | 8.9–9.2 / 5.8–6.2 | 9–10 / 7–8 |
+| 0.8B Q1 · CPU · 2,063 | 18.6–18.8 / 23.5–23.7 | 2.79–2.81 / 2.28–2.32 | 3.41–3.44 / 2.70–2.72 | 9.9–10.0 / 6.4–6.7 | 11 / 7–9 |
+| 0.8B Q1 · HIP · 1,033 | 18.8–19.1 / 178.1–179.3 | 2.58–2.62 / 0.12 | 3.35–3.40 / 0.35–0.36 | 12.2–12.3 / 3.8 | 13 / 4 |
+| 0.8B Q1 · HIP · 2,063 | 11.7–12.0 / 143.8–144.3 | 4.55–4.69 / 0.20 | 5.35–5.48 / 0.44 | 12.6 / 3.8 | 13–14 / 4 |
+| 2B Q1 · CPU · 1,033 | 18.3 / 18.9–19.5 | 2.69–2.70 / 2.61–2.72 | 3.49–3.50 / 3.28–3.39 | 12.6–12.8 / 10.6–10.7 | 13–14 / 11 |
+| 2B Q1 · CPU · 2,063 | 9.9–10.0 / 10.7–10.8 | 5.51–5.57 / 5.18–5.22 | 6.42–6.48 / 5.91–5.99 | 14.3–14.4 / 11.7–12.1 | 15–16 / 16 |
+| 2B Q1 · HIP · 1,033 | 14.7–14.8 / 113.4–117.4 | 3.31 / 0.22 | 4.33–4.35 / 0.54–0.56 | 16.2–16.5 / 5.2–5.4 | 17–18 / 5–6 |
+| 2B Q1 · HIP · 2,063 | 8.2–8.3 / 86.8–88.0 | 6.67–6.79 / 0.39–0.40 | 7.71–7.85 / 0.72–0.74 | 16.6–16.8 / 5.2–5.4 | 17–20 / 5–6 |
+
+All 16 lost elapsed and post-first in both orders. Only 2B Q1 CPU at
+1,033 split first-text wins. Byte matches in both orders: Q1 CPU and
+2B Q1 HIP at both lengths, 0.8B IQ1 CPU at 2,063 and 2B IQ1 HIP at
+1,033. Agreement is not answer quality. Peak CPU RSS MiB in file order:
+599/636, 1,046/1,185, 572/520, 920/858. HIP RSS 1,078/757, 2,024/938,
+1,128/753, 2,054/962. Sampled VRAM delta 1,113/750, 1,625/1,202,
+1,002/642, 1,406/982. No prefix hits. Workers joined and X2 returned
+to the same idle state after every arm.
+
+### Packed HIP producers and causal attention
+
+[Packed status, Q8 wave sharing and closed attention](../plans/model-execution/TODO.md#execution-foundations)
+vs `67751f80`, X2 gfx1151, 16-row tiles on both builds. Same [fresh-server
+pairs](#cpu-q8-and-hip-ordered-tiles), **old → new**. C1 first of eight,
+C4 first four, +64 actual outputs, `length`. Identical old/new text.
+First text and elapsed are P95 seconds. Not new upstream results.
+
+| File · C · input | First text | Elapsed | Output tok/s | Mean post-first ms/token |
+|---|---:|---:|---:|---:|
+| 2B Q8 · 1 · 1,033 | 3.71–3.74 → 3.02–3.06 | 5.35–5.37 → 4.55–4.59 | 11.9 → 13.9–14.1 | 25.8–26.0 → 24.3 |
+| 2B Q8 · 1 · 2,063 | 7.78–7.93 → 5.79–5.83 | 9.43–9.59 → 7.35–7.38 | 6.7–6.8 → 8.7 | 26.3–26.4 → 24.7–24.8 |
+| 0.8B Q4 · 1 · 1,033 | 2.79–2.80 → 2.07–2.10 | 3.67–3.86 → 2.81–2.85 | 16.6–17.4 → 22.4–22.7 | 14.0–16.7 → 11.8–11.9 |
+| 0.8B Q4 · 1 · 2,063 | 4.96–5.00 → 3.33–3.36 | 5.94–6.04 → 4.10–4.12 | 10.6–10.8 → 15.5–15.6 | 15.1–17.2 → 12.1 |
+| 0.8B Q4 · 1 · 8,197 | 25.62–25.63 → 18.75–19.02 | 26.83–27.04 → 19.87–20.13 | 2.37–2.39 → 3.18–3.22 | 19.2–22.4 → 17.6–17.8 |
+| 0.8B Q4 · 4 · ~1K | 8.92–8.93 → 6.44–6.48 | 11.10–11.12 → 8.58–8.67 | 23.0–23.1 → 29.5–29.8 | 34.6–34.7 → 33.9–34.6 |
+| 0.8B IQ2 · 1 · 1,033 | 2.69–2.74 → 1.96–1.98 | 3.52–3.56 → 2.64–2.67 | 17.9–18.2 → 24.0–24.2 | 13.1–13.2 → 10.9 |
+| 0.8B IQ2 · 1 · 2,063 | 4.79–4.83 → 3.15–3.18 | 5.64–5.76 → 3.87–3.91 | 11.1–11.4 → 16.3–16.5 | 13.5–14.9 → 11.4–11.6 |
+
+Elapsed fell 14.5–32.8% paired. P95 SSE gap improved throughout (C4
+26.5–27.3 → 23.8–25.1 ms). Sampled VRAM deltas changed by <1 MiB.
+All retired. No individual attribution among the changes.
+
+### CPU two-bit prompt readers
+
+X2 Zen 5 vs `67751f80`, same C1 setup as [the upstream comparison](#two-bit-same-file-serving).
+**Old → new**, before the one-bit and Q6 vector changes. Identical text,
+64 outputs each, `length`, no prefix hits. Both orders, times in seconds.
+
+| File · input | First text | Elapsed | Output tok/s | Post-first ms/token |
+|---|---:|---:|---:|---:|
+| 0.8B IQ2 · 1,033 | 2.39–2.41 → 1.36–1.38 | 3.22–3.26 → 2.16–2.18 | 19.6–19.9 → 29.3–29.6 | 12.8–13.8 → 12.6–12.8 |
+| 0.8B IQ2 · 2,063 | 4.93 → 2.77–2.83 | 5.79–5.83 → 3.64–3.69 | 11.0–11.1 → 17.3–17.6 | 13.7–14.3 → 13.8–13.9 |
+| 2B IQ2 · 1,033 | 5.46–5.49 → 2.70–2.82 | 6.95–6.98 → 4.09–4.15 | 9.2 → 15.4–15.7 | 23.2–24.1 → 21.1–22.0 |
+| 2B IQ2 · 2,063 | 11.10–11.15 → 5.57–5.65 | 12.58–12.63 → 6.98–7.11 | 5.1 → 9.0–9.2 | 22.7–24.4 → 22.4–23.1 |
+| 0.8B Q2 · 1,033 | 1.71–1.78 → 1.48–1.49 | 2.39–2.45 → 2.14–2.18 | 26.1–26.8 → 29.3–29.9 | 10.7–10.8 → 10.5–10.9 |
+| 0.8B Q2 · 2,063 | 3.49–3.54 → 2.99–3.00 | 4.18–4.27 → 3.71–3.74 | 15.0–15.3 → 17.1–17.2 | 10.8–11.5 → 11.4–11.7 |
+| 2B Q2 · 1,033 | 3.84–3.89 → 3.34–3.41 | 4.98–5.05 → 4.47–4.50 | 12.7–12.9 → 14.2–14.3 | 18.0–18.4 → 17.3–17.8 |
+| 2B Q2 · 2,063 | 7.89–7.91 → 6.88–6.90 | 9.10–9.16 → 8.09–8.12 | 7.0 → 7.9 | 19.1–19.8 → 19.2–19.4 |
+
+Elapsed fell 9.6–44.8%, chiefly prefill. Not a uniform decode gain:
+0.8B Q2 at 2,063 P95 gap 11.7 → 12.8 ms in one order. Peak RSS MiB
+in file order 634 → 615, 1,030 → 1,024, 671 → 695, 1,226 → 1,212.
+Workers joined, GPU idle. Still behind the earlier llama.cpp times.
+
+### CPU one-bit and vector readout
+
+X2 vs `67751f80`, same setup as [the first Q1 pairs](#one-bit-same-file-serving).
+**Old → new**, C1, +64 in both orders, first text and elapsed in seconds.
+Identical text. [Masked Q1, vector Q6 and IQ1 readers](../plans/model-execution/TODO.md#execution-foundations)
+together, not a separate attribution to Q6. Elapsed fell 16.2–26.3%.
+
+| File · input | First text | Elapsed | Output tok/s | Post-first ms/token |
+|---|---:|---:|---:|---:|
+| 0.8B Q1 · 1,033 | 1.28–1.34 → 0.98–1.02 | 1.84–1.89 → 1.50–1.55 | 33.8–34.8 → 41.2–42.6 | 8.8–8.9 → 8.2–8.5 |
+| 0.8B Q1 · 2,063 | 2.78–2.82 → 2.06–2.14 | 3.40–3.42 → 2.61–2.70 | 18.7–18.8 → 23.7–24.6 | 9.5–9.8 → 8.6–8.9 |
+| 2B Q1 · 1,033 | 2.68–2.69 → 1.88–1.92 | 3.54–3.55 → 2.61–2.69 | 18.0–18.1 → 23.8–24.5 | 13.4–13.9 → 11.6–12.3 |
+| 2B Q1 · 2,063 | 5.55–5.61 → 4.05–4.09 | 6.50 → 4.85–4.89 | 9.8–9.9 → 13.1–13.2 | 14.1–15.1 → 12.7 |
+| 0.8B IQ1 · 1,033 | 2.10–2.15 → 1.54–1.61 | 2.89–2.91 → 2.30–2.42 | 22.0–22.2 → 26.5–27.8 | 12.2–12.4 → 12.1–12.9 |
+| 0.8B IQ1 · 2,063 | 4.38–4.39 → 3.27 | 5.21 → 4.11 | 12.3 → 15.6 | 13.1–13.2 → 13.3–13.4 |
+| 2B IQ1 · 1,033 | 4.90–5.02 → 3.40–3.48 | 6.17–6.39 → 4.71–4.84 | 10.0–10.4 → 13.2–13.6 | 20.2–21.8 → 20.8–21.5 |
+| 2B IQ1 · 2,063 | 9.67–9.92 → 6.98–6.99 | 11.01–11.30 → 8.33–8.34 | 5.7–5.8 → 7.7 | 21.2–21.9 → 21.4–21.5 |
+
+**Fresh Q1_0 matched pairs, ZG / llama.cpp CPU.** Both completed the
+same work and text (`length`) without prefix hits. 16 threads, 3,072
+positions, actual inputs below. RSS is maximum across both lengths.
+
+| File · inputs | Output tok/s | First text s | Elapsed s | Post-first ms/token | P95 SSE gap ms | Peak RSS MiB |
+|---|---:|---:|---:|---:|---:|---:|
+| 0.8B · 1,033 | 40.3–41.2 / 40.9–43.8 | 1.02–1.07 / 1.11 | 1.55–1.58 / 1.46–1.56 | 8.2–8.4 / 5.5–7.1 | 8.4–9.0 / 7.3–8.3 | 580 / 520 |
+| 0.8B · 2,063 | 23.8–24.2 / 22.7–23.2 | 2.08–2.13 / 2.33–2.40 | 2.65–2.69 / 2.76–2.82 | 8.9 / 6.6–6.9 | 9.3–10.2 / 7.8–10.0 | 580 / 520 |
+| 2B · 1,033 | 23.3–23.5 / 19.3–19.6 | 1.98–2.02 / 2.60–2.65 | 2.72–2.74 / 3.26–3.31 | 11.5–11.7 / 10.5 | 12.1–12.3 / 12.1–16.3 | 933 / 858 |
+| 2B · 2,063 | 13.1–13.2 / 10.7 | 4.06–4.12 / 5.27–5.29 | 4.84–4.87 / 5.99–6.01 | 11.9–12.5 / 11.3–11.4 | 12.8–13.0 / 12.1–13.0 | 933 / 858 |
+
+2B elapsed wins 16.0–19.1%, 0.8B at 2,063 wins 2.8–6.1%. At 1,033
+0.8B won by 0.7% then lost by 8.5%. First text faster throughout,
+post-first slower throughout. More host memory. Shutdown and retirement
+passed. No accuracy or saturation claim.
+
+### HIP 32-position prefill
+
+X2, [16-row control](#packed-hip-producers-and-causal-attention) →
+32-row tiles, same 32-position scheduling quantum. Fresh servers, both
+orders, same inputs and identical +64 replies, no prefix hits. P95
+first text and elapsed in seconds. Not upstream pairs.
+
+| File · C · input | First text | Elapsed | Output tok/s | Mean post-first ms/token |
+|---|---:|---:|---:|---:|
+| 0.8B Q4 · 1 · 1,033 | 2.06–2.07 → 1.95–1.96 | 2.81–2.82 → 2.70–2.73 | 22.7–22.8 → 23.5–23.7 | 11.9–12.0 → 11.8–12.1 |
+| 0.8B Q4 · 1 · 2,063 | 3.34–3.36 → 2.83–2.89 | 4.13–4.21 → 3.61–3.66 | 15.2–15.5 → 17.5–17.7 | 12.1–13.7 → 12.3 |
+| 0.8B Q4 · 1 · 8,197 | 19.20–19.25 → 15.55–15.59 | 20.33–20.39 → 16.67–16.72 | 3.14–3.15 → 3.83–3.84 | 17.8–18.0 → 17.8–17.9 |
+| 0.8B Q4 · 4 · ~1K | 6.52–6.56 → 6.21–6.27 | 8.67–8.73 → 8.38–8.41 | 29.3–29.5 → 30.4–30.6 | 34.0–34.4 → 34.1–34.4 |
+| 2B Q8 · 1 · 1,033 | 3.09–3.27 → 2.90–2.95 | 4.62–4.81 → 4.43–4.47 | 13.3–13.9 → 14.3–14.4 | 24.3–24.4 → 24.1–24.3 |
+| 2B Q8 · 1 · 2,063 | 5.85–5.87 → 5.38–5.41 | 7.40–7.44 → 6.93–6.95 | 8.6 → 9.2 | 24.5–24.8 → 24.5–24.6 |
+
+Elapsed fell 2.9–18.3%. Post-first mixed; 8K P95 gap rose 19.1 →
+20.4 ms in one order. <1 MiB change in sampled VRAM deltas. All retired.
 
 ## Resident GGUF on X2
 

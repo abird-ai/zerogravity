@@ -26,10 +26,10 @@ coverage. Keep exact source variants separate within each quantization.
 
 | Model | Backend | Original BF16 | GGUF Q8 | GGUF Q4 | GGUF Q2 | GGUF Q1 |
 |---|---|---|---|---|---|---|
-| Qwen3.5 0.8B | CPU | run/scope/8K/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/– | run/scope/16K+/– |
-| Qwen3.5 0.8B | ROCm | run/scope/yes/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/– | run/scope/16K+/– |
-| Qwen3.5 2B | CPU | run/scope/8K/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/– | run/scope/16K+/– |
-| Qwen3.5 2B | ROCm | run/scope/yes/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/– | run/scope/16K+/– |
+| Qwen3.5 0.8B | CPU | run/scope/8K/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
+| Qwen3.5 0.8B | ROCm | run/scope/yes/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
+| Qwen3.5 2B | CPU | run/scope/8K/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
+| Qwen3.5 2B | ROCm | run/scope/yes/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
 | Qwen3.8 27B | CPU | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen3.8 27B | ROCm | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen4 35B-A3B | CPU | run/scope/yes/– | run/scope/yes/gap | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– |
@@ -43,6 +43,11 @@ coverage. Keep exact source variants separate within each quantization.
 - [Same-file comparisons](../../docs/CURRENT_BASELINE.md#follow-up-same-file-serving):
   both small Q8_0 and Q4_K_M files trailed llama.cpp at C1 1K/2K +64
   on CPU and gfx1151. Rechecked 0.8B Q4 after the prompt optimizations.
+  [UD-IQ2_XXS and UD-Q2_K_XL](../../docs/CURRENT_BASELINE.md#two-bit-same-file-serving)
+  and [IQ1_M and Q1_0](../../docs/CURRENT_BASELINE.md#one-bit-same-file-serving)
+  initially lost all 32 further C1 comparisons. [Q1_0 CPU rerun](../../docs/CURRENT_BASELINE.md#cpu-one-bit-and-vector-readout):
+  elapsed wins in both orders on 2B and at 2K on 0.8B. 0.8B at 1K split.
+  Identical text but slower post-first. No fully competitive cell.
 - [27B GGUF](#execution-foundations): CPU and ROCm `run` and `serve` on
   Unsloth UD-IQ1_M and UD-IQ2_XXS. Both commands also ran complete cached
   UD-Q4_K_M and Q8_0 at 4 GiB host. All four matched llama.cpp 1.1.1
@@ -190,11 +195,72 @@ coverage. Keep exact source variants separate within each quantization.
   upstream on matching weights. Investigate individual losses;
   no aggregate acceptance. Partial runs, unsupported formats, unavailable
   peers and unmeasured workloads remain open. [31 Dec X2 results](../../docs/CURRENT_BASELINE.md#same-file-gguf-serving-on-x2):
-  C1 at 1K/2K + 64 on Q4_K_M and Q8_0 at both small sizes, plus all
-  C2–C8 widths at 1K + 64 for 0.8B Q4_K_M. CPU and HIP losses in both
-  orders, including byte-identical Q8_0 continuations.
+  C1 at 1K/2K + 64 on Q4_K_M, Q8_0, UD-IQ2_XXS, UD-Q2_K_XL, IQ1_M
+  and Q1_0 at both small sizes, plus all C2–C8 widths at 1K + 64
+  for 0.8B Q4_K_M. Initial CPU and HIP elapsed losses in both
+  orders, including byte-identical Q8_0 continuations. See Q1 rerun above.
 
 ## Execution foundations
+
+- [x] **One-bit CPU and 32-row HIP prefill, X2.** [Q1_0](../../../crates/zerogravity-cpu/src/source/quantization/avx2/small.rs)
+  signs Q8 bytes with AVX-512 masks, including wrapping −128, for
+  paired groups and 16 readers. Vector Q6_K folds adjacent integer groups
+  before the original correction. Tiled IQ1_M/IQ1_S share IQ2 grid
+  readers, folded eighths and per-half multipliers. All 248,320 logits
+  exact vs Haswell twice on 257+2 for Q1_0, IQ1_M, both Q2 files at both
+  small sizes, 0.8B Q4 and 2B Q8. [Serving results](../../docs/CURRENT_BASELINE.md#cpu-one-bit-and-vector-readout).
+  - [gfx1151 packed prefill](../../../crates/zerogravity-gpu/src/resident_program/prefill.rs):
+    32 rows in the same flight where arena plus peak scratch fit. A byte
+    short falls back to a charged smaller tile. 32 vs 17+15, all logits
+    and domains exact. At 1,024 capacity, 0.8B Q4 and IQ2: 909 launches,
+    3,866,624 extra bytes. At 2,048, 2B Q8: 903, 4,521,984 B. 0.8B Q1
+    through 16,640: 987 on the first 32-row tile, 50,126,848 B. Exact
+    restore and replay. [Elapsed vs 16 rows](../../docs/CURRENT_BASELINE.md#hip-32-position-prefill).
+  - Rechecked 24 formats at 32/16/3/2/1, ordered operators, cohorts,
+    27B Q4 17+7 and 16+8, Qwen4 projected state, pressure, interrupted
+    submission and unknown completion. 2B Q1 CPU and 0.8B Q4 HIP mixed
+    wave, 429 and disconnect: all four replies matched isolation. All
+    device leases retired; idle VRAM/KFD restored.
+  - A1: all 13 private-network `scripts/check.sh` phases passed on the
+    assembled CPU/HIP changes. Resumed at `cpu`, `sdk` and `native-protocol`
+    after local timeouts. Physical results above are separate.
+
+- [x] **Packed HIP producer checks and causal prompt tiles, X2.**
+  [Fused Q8 preparation](../../../crates/zerogravity-gpu/src/quantization/activation_fused.rs)
+  preserves the first signed extremum across lanes. With a spare binding,
+  producers OR failures into the original sticky word and keep diagnostic
+  planes. [Packed dots](../../../crates/zerogravity-gpu/src/hip/packed_rows.hip)
+  share four consecutive Q8_0 blocks among four groups of four readers
+  in a Wave32. Original reduction, no padded inputs. All 24 formats
+  matched at 16/3/2/1 including the Q6 rounding witness. Opposite-signed
+  maxima, nonfinite input and composite overflow exercised separately.
+  - [Dense attention](../../../crates/zerogravity-gpu/src/resident_program/prefill/attention.rs):
+    append, QK, softmax and PV once per eligible prompt tile. Immutable
+    root, two private banks, exact visible and padded extent per row.
+    Charge scratch growth or keep the serial span. No joined histories.
+  - At 16 rows per tile, 32 tokens vs split/restore/replay: all 248,320
+    logits and 42 domains exact. Dispatches 2,957 → 1,635 (0.8B Q4 at
+    1,024), 2,897 → 1,611 (2B Q8 at 2,048), same arenas. 0.8B IQ2 at
+    1,024 also passed with 1,635. Stale commit refused; leases released.
+  - C4/C8/C2 unequal histories (0.8B Q4/2B IQ2/27B Q4) matched isolation
+    through two decodes. Pressure, cancellation and unknown completion
+    passed; interrupted Q8 fenced 1,733 handles with no publication.
+    Mixed CPU 0.8B IQ2 and HIP Q4: four active, one queued, 429, live
+    disconnect. All four replies matched isolated service, including
+    1,028+64. Queue backing only (17,818 B). [Timings](../../docs/CURRENT_BASELINE.md#packed-hip-producers-and-causal-attention).
+  - 27B Q4 16+8 at 4 GiB host: 8,185 → 5,153 launches, 112 domains.
+    0.8B Q1_0 through 16,640 matched retained CPU ReferenceV1 including
+    replay. Qwen4 Q4 projected session: CPU Reference matched at 5 and
+    6, state through 14. Two admitted, third refused. VRAM/KFD restored.
+
+- [x] **CPU two-bit prompt projections, X2.** [16-reader AVX-512 VNNI](../../../crates/zerogravity-cpu/src/source/quantization/avx2/paired_low.rs)
+  for tiled IQ2_XXS and Q2_K. Correct signed products before integer
+  reduction, keep the original Q2_K minima and FP32 order. 4,160/4,672 B
+  per block within two existing Q6 slabs. Signed extremes and all 248,320
+  logits matched on both small sizes of both files at 257+2 (128+128+1
+  vs Haswell full batch); 0.8B Q4 and 2B Q8 rechecked. Q4 transactional
+  parity, cancellation and atomic failure passed. [Elapsed gains](../../docs/CURRENT_BASELINE.md#cpu-two-bit-prompt-readers)
+  vs prior ZG only, not against llama.cpp.
 
 - [x] **CPU Q8_0 and ordered HIP prompt tiles, X2.** [CPU VNNI](../../../crates/zerogravity-cpu/src/source/quantization/avx2/small.rs)
   pairs 16 unscaled resident GGML vector readers. Subtract the input

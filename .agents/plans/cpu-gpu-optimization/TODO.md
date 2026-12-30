@@ -24,8 +24,15 @@ variants. Keep reusable primitives even when a selector loses.
   cut elapsed time again in six cells per backend, not consistently
   post-first latency. [CPU BF16](../../docs/CURRENT_BASELINE.md#original-bf16-cpu-serving-on-x2)
   improved with four-reader widening and private bank reuse but trailed
-  fresh vLLM CPU on both sizes. Next: reduce HIP per-position attention
-  and weight traffic, share CPU decode projections across ready sessions.
+  fresh vLLM CPU on both sizes. Both [one-bit](../../docs/CURRENT_BASELINE.md#one-bit-same-file-serving)
+  and [two-bit](../../docs/CURRENT_BASELINE.md#two-bit-same-file-serving)
+  sources trailed llama.cpp. [16-reader IQ2/Q2_K](../../docs/CURRENT_BASELINE.md#cpu-two-bit-prompt-readers)
+  and [packed HIP producers and causal spans](../../docs/CURRENT_BASELINE.md#packed-hip-producers-and-causal-attention)
+  improved all eight measured cases each vs prior ZG. [32-row HIP](../../docs/CURRENT_BASELINE.md#hip-32-position-prefill)
+  improved six more vs 16 rows. [Q1_0 CPU](../../docs/CURRENT_BASELINE.md#cpu-one-bit-and-vector-readout)
+  beat llama.cpp on elapsed in both orders at 2B 1K/2K and 0.8B 2K;
+  post-first still slower. Next: fix repeated HIP weight streaming and
+  share CPU decode projections across ready sessions.
   Cover remaining sources, prompt and output
   lengths, mixed requests and widths through saturation. No model-name
   or benchmark switches.

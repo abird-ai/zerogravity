@@ -7,6 +7,15 @@ all unfinished requirements and actual qualification limits.
 
 **Stage 3 — matched serving.** Follow the [Qwen matrix](../model-execution/TODO.md#qwen-execution-matrix).
 
+- [x] **Uninterrupted Qwen4 Q4 ROCm, X2.** Public `serve --offline`,
+  no prefix reuse, 4,096 context, one active, 10.5 GiB host and 80 GiB
+  device. Engineering prose 2,082+8, length stop and `[DONE]`, 2,089
+  model tokens, 138 commits. First text 1,688.79 s; elapsed 1,722.90 s.
+  No failures, parked or pending requests. Queue backing +17,796 B;
+  peak RSS 653,228 KiB. VRAM peaked at 1,398,976,512 B and returned
+  to 272,351,232 B with no KFD clients. Joined, exit 0. The projector
+  streamed weights even with room for residency. This is the pre-fix
+  delivery baseline, not a numerical comparison.
 - [x] **Original BF16 CPU at 8K, X2.** `serve --offline` with one active
   slot, one worker, no prefix cache, 6 GiB host, 9,216 context, 128 max
   output, 16 Rayon threads. 0.8B initially reached 7,272 of 8,193 prompt

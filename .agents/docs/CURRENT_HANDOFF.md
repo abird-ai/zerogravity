@@ -967,6 +967,9 @@ Accepted native HIP original BF16 Qwen3.5 0.8B/2B scopes:
 
 ### Qwen4-35B-A3B text
 
+**Historical CPU checkpoint.** The route, host and device restrictions
+in this section are superseded by [current X2 guidance](#7-continuing-from-another-session).
+
 Ordinary greedy CPU generation is qualified on the checked inputs,
 not general chat, product routing, drafts, vision or a physical GPU.
 [Short Q4 traces](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#corrected-short-cpu-traces)
@@ -1455,6 +1458,15 @@ do not rerun unchanged model/GPU qualification.
 Work on `pvl-a1` main only. Follow [Start here](#1-start-here) and the
 [live execution checklist](../plans/model-execution/TODO.md#execution-foundations).
 
+**X2 testing — 31 Dec user direction.** Use the available host and GPU
+capacity after live headroom and admission. The earlier 4 GiB window
+check and 165 s process deadline are not X2 test limits. Run whole
+requests on the public server with adequate response and client deadlines.
+Keep constrained checks for actual fit and refusal contracts, not as the
+performance baseline. Serialize heavy work; preserve isolation, monitor
+progress, verify retirement and clear owned scratch. Leave other owners
+and managed weights alone.
+
 **Stage 3 pickup — 31 Dec.** The [matrix](../plans/model-execution/TODO.md#qwen-execution-matrix)
 counts 40/40 executing, including five [hybrid Qwen4 ROCm sessions](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-token-addressing-and-gdn-coefficients),
 with public [X2 `run` and `serve`](../plans/serving-and-speculation/TODO.md#serving-and-speculation)
@@ -1510,8 +1522,8 @@ and the verified-window controls. Each new push needs authorization.
    pending replacement before another commit, live disconnect, 33+2
    and 5+2. CPU Q4 served 641+2 and 5+2 through both disconnects and
    1,046+2 alone.
-   Preserve 4 GiB host, physical publication fence,
-   quarantine and bitwise checks. No CPU fallback.
+   Preserve physical publication fences, quarantine and bitwise checks.
+   No CPU fallback.
 3. Q8 layer 3 matched CPU masks and pooled state through 2,060 rows,
    including a cutoff tie and rollback. Inputs were embedding rows, not
    trunk activations. Mapped attention matched compact and preserved
@@ -1521,9 +1533,11 @@ and the verified-window controls. Each new push needs authorization.
    matched independent CPU Reference and HIP state at 2,051 engineering
    positions. HIP used only its own checkpoints across 22 processes.
    Rolled back an alternate fourth group member and matched all state
-   and logits at 2,052 and 2,053. Not public 2K HIP prefill.
-   Longer whole sessions and sustained concurrency through saturation
-   still need measurement. Separate host-managed transfers from compute.
+   and logits at 2,052 and 2,053. Separately, [one HTTP request](../plans/serving-and-speculation/TODO.md#serving-and-speculation)
+   completed 2,082+8 in 1,722.90 s. Only 1.30 GiB peak VRAM despite
+   80 GiB device admission. Fix repeated source streaming in the shared
+   HIP projector, then rerun the same request. Longer sessions and
+   concurrency through saturation still need measurement.
 
 **Other live work.**
 Reuse verified data-only bundles in X2’s managed cache: `qwen3.8-27b-gguf-unsloth-hf-bundle-4af51b35`
@@ -1560,7 +1574,16 @@ elapsed time vs `8ce88f2a` in both orders on eight cases per backend,
 not matched wins against llama.cpp. [Sixteen-reader CPU Q8_0 and HIP
 convolution, rotary and finite-check tiles](CURRENT_BASELINE.md#cpu-q8-and-hip-ordered-tiles)
 cut elapsed time again vs `c56a7e84`, including 8K and four concurrent
-requests. No consistent decode gain. Verify placement at launch.
+requests. No consistent decode gain in that batch. Verify placement at launch.
+[Two-bit](CURRENT_BASELINE.md#two-bit-same-file-serving) and [one-bit](CURRENT_BASELINE.md#one-bit-same-file-serving)
+1K/2K +64 C1 comparisons also lost in both orders. [CPU IQ2 and Q2_K](CURRENT_BASELINE.md#cpu-two-bit-prompt-readers)
+then cut elapsed time 9.6–44.8% vs `67751f80`; [HIP producer checks,
+Q8 sharing and causal attention](CURRENT_BASELINE.md#packed-hip-producers-and-causal-attention)
+cut 14.5–32.8% at the original 16-row tile width. Identical replies,
+eight cases each. [32-row HIP](CURRENT_BASELINE.md#hip-32-position-prefill)
+cut another 2.9–18.3% vs 16 rows. [CPU Q1_0](CURRENT_BASELINE.md#cpu-one-bit-and-vector-readout)
+then beat llama.cpp on elapsed in both orders at 2B 1K/2K and 0.8B 2K.
+0.8B 1K split. Post-first still slower. No quality claim.
 The locked nixpkgs CPU vLLM 0.24.0 has CPU kernels but no `+cpu` version
 suffix. Use the platform plugin entry point to select its own
 `vllm.platforms.cpu.CpuPlatform`. [Original 0.8B and 2B](CURRENT_BASELINE.md#original-bf16-cpu-serving-on-x2)
@@ -1641,9 +1664,9 @@ or completed SDK runs. Use the [plan queue](../plans/TODO.md#active) for
 wider work. GGUF CPU tuning and compact key pages remain parked.
 
 Preserve raw Base semantics, ordered W8A8 and the original host ledger.
-Use the root dev shell, `scripts/native-gpu.py --require-private-network`
-and the 165 s process cap. Give the workspace gate exclusive use of
-debug outputs. Sign verified changes locally. No unapproved weights or
+Use the root dev shell and `scripts/native-gpu.py --require-private-network`.
+Keep A1's 165 s bound on local qualification phases, not on X2 requests.
+Give the workspace gate exclusive use of debug outputs. Sign verified changes locally. No unapproved weights or
 hardware, route changes, pushes, deploys or privilege changes.
 
 Continue autonomously across signed checkpoints: implementation first,
