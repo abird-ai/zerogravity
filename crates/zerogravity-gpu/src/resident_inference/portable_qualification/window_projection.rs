@@ -29,6 +29,13 @@ fn physical_hip_projected_unknown() -> Result<()> {
 
 #[cfg(feature = "hardware-abort-probe")]
 #[test]
+#[ignore = "release X2 gfx1151; interrupted single-row SwiGLU flight in a fresh process"]
+fn physical_hip_swiglu_unknown() -> Result<()> {
+    run(Check::Interrupt(Fault::SwiGlu))
+}
+
+#[cfg(feature = "hardware-abort-probe")]
+#[test]
 #[ignore = "release X2 gfx1151; interrupted recurrent state write in a fresh process"]
 fn physical_hip_recurrent_unknown() -> Result<()> {
     run(Check::Interrupt(Fault::Recurrence))
@@ -49,7 +56,7 @@ fn physical_hip_kv_unknown() -> Result<()> {
 }
 
 #[test]
-#[ignore = "release X2 gfx1151; n-grams, mapped attention and routing under the same source ledger"]
+#[ignore = "release X2 gfx1151; n-grams, routing, expert SwiGLU and mapped attention through 16K"]
 fn physical_hip_projected_operators() -> Result<()> {
     run(Check::Operators)
 }
@@ -82,6 +89,7 @@ enum Fault {
     Kv,
     Convolution,
     Projection,
+    SwiGlu,
     Recurrence,
 }
 
@@ -230,6 +238,7 @@ fn run(check: Check) -> Result<()> {
     if matches!(check, Check::Operators) {
         ngram_rows(&projector, &cancel)?;
         ranked_rows(&projector, &cancel)?;
+        expert_swiglu(&projector, prompt.ids()[0], &cancel)?;
         mapped_attention(&projector, &cancel)?;
         assert!(!arbiter.snapshot(&key)?.fenced);
     } else if matches!(check, Check::Selector) {
@@ -281,10 +290,16 @@ fn run(check: Check) -> Result<()> {
                         &projector.interrupt_after_launch,
                         "interrupted window dispatch",
                     ),
+                    Fault::SwiGlu => (&projector.interrupt_swiglu, "interrupted SwiGLU dispatch"),
+                };
+                let probe = if matches!(fault, Fault::SwiGlu) {
+                    &ids[..1]
+                } else {
+                    ids
                 };
                 hook.store(true, Ordering::Release);
                 let error = sibling
-                    .prepare(ids, &cancel)
+                    .prepare(probe, &cancel)
                     .err()
                     .expect("injected failure");
                 assert!(
@@ -338,8 +353,8 @@ fn run(check: Check) -> Result<()> {
             if step == 0 {
                 let base = gpu.binding();
                 #[cfg(feature = "hardware-abort-probe")]
-                {
-                    projector.cancel_recurrence.store(true, Ordering::Release);
+                for hook in [&projector.cancel_recurrence, &projector.cancel_swiglu] {
+                    hook.store(true, Ordering::Release);
                     let error = gpu
                         .prepare(&[next], &cancel)
                         .err()
@@ -457,6 +472,95 @@ fn ranked_rows(projector: &HipWindowProjector, cancel: &AtomicBool) -> Result<()
     exact_words(&[3., -1.], &output, "ranked then shared")
 }
 
+// One real embedding, one shared expert and one nonzero routed plane. Compare
+// the full-tile flight with the former separate HIP projections and SiLU.
+fn expert_swiglu(projector: &HipWindowProjector, token: u32, cancel: &AtomicBool) -> Result<()> {
+    use zerogravity_core::accelerator::program::MatrixAxes;
+
+    let source = projector.source();
+    let gguf = source.gguf_architecture().is_some();
+    let merged = !gguf || source.tensor_info("blk.0.ffn_gate_up_exps.weight").is_ok();
+    let _workspace = source.reserve_workspace(64 << 10)?;
+    let activate = |mut gate: Vec<f32>, up: Option<Vec<f32>>| -> Result<_> {
+        let up = up.unwrap_or_else(|| gate.split_off(gate.len() / 2));
+        projector.transform(
+            WindowTransform::Silu {
+                values: &mut gate,
+                multiplier: Some(&up),
+                vector: gguf,
+            },
+            cancel,
+        )?;
+        Ok(gate)
+    };
+    let id = [token as usize].into_iter();
+    if gguf {
+        let embed = source.gguf_lookup("token_embd.weight")?;
+        let row = source.gather_lookup(&embed, 1, id, cancel)?;
+        let input = row.values();
+        let shared = |role: &str| source.gguf_projection(&format!("blk.0.ffn_{role}_shexp.weight"));
+        let routed = |role: &str| {
+            source
+                .gguf_experts(&format!("blk.0.ffn_{role}_exps.weight"))?
+                .select(1)
+        };
+        let (gate, up) = if merged {
+            (routed("gate_up")?, None)
+        } else {
+            (routed("gate")?, Some(routed("up")?))
+        };
+        let shared = (shared("gate")?, Some(shared("up")?), shared("down")?);
+        let routed = (gate, up, routed("down")?);
+        for (label, (gate, up, down)) in [("shared", shared), ("routed", routed)] {
+            let actual = projector
+                .try_swiglu_gguf(&gate, up.as_ref(), &down, input, cancel)?
+                .unwrap_or_else(|| panic!("{label} GGUF SwiGLU declined"));
+            let project = |p| projector.project_gguf(p, input, cancel);
+            let gates = project(&gate)?;
+            if label == "shared" {
+                // A finite out-of-range gate must not poison the next flight.
+                let scale = 320. / gates.iter().map(|x| x.abs()).fold(0., f32::max);
+                let large: Vec<_> = input.iter().map(|x| x * scale).collect();
+                assert!(matches!(
+                    projector.try_swiglu_gguf(&gate, up.as_ref(), &down, &large, cancel),
+                    Err(Error::Unsupported(s)) if s.contains("SiLU outside")
+                ));
+            }
+            let hidden = activate(gates, up.as_ref().map(project).transpose()?)?;
+            let expected = projector.project_gguf(&down, &hidden, cancel)?;
+            exact_words(&expected, &actual, label)?;
+        }
+    } else {
+        let embed = source.matrix(
+            "model.language_model.embed_tokens.weight",
+            MatrixAxes::OutputInput,
+        )?;
+        let row = source.gather_rows(&embed, 1, id, cancel)?;
+        let input = row.values();
+        let mlp = "model.language_model.layers.0.mlp";
+        let shared = |role: &str| {
+            source.matrix(
+                &format!("{mlp}.shared_expert.{role}_proj.weight"),
+                MatrixAxes::OutputInput,
+            )
+        };
+        let routed = |role: &str| source.expert_matrix(&format!("{mlp}.experts.{role}_proj"), 1);
+        let shared = (shared("gate")?, Some(shared("up")?), shared("down")?);
+        let routed = (routed("gate_up")?, None, routed("down")?);
+        for (label, (gate, up, down)) in [("shared", shared), ("routed", routed)] {
+            let actual = projector
+                .try_swiglu_original(&gate, up.as_ref(), &down, input, cancel)?
+                .unwrap_or_else(|| panic!("{label} original SwiGLU declined"));
+            let project = |p| projector.project_original(p, input, cancel);
+            let hidden = activate(project(&gate)?, up.as_ref().map(project).transpose()?)?;
+            let expected = projector.project_original(&down, &hidden, cancel)?;
+            exact_words(&expected, &actual, label)?;
+        }
+    }
+    eprintln!("Shared and routed (merged={merged}) full-tile SwiGLU matched separate HIP ops");
+    Ok(())
+}
+
 fn ngram_rows(projector: &HipWindowProjector, cancel: &AtomicBool) -> Result<()> {
     use zerogravity_core::accelerator::NgramRows;
     let eos = 248044;
@@ -536,7 +640,7 @@ fn mapped_attention(projector: &HipWindowProjector, cancel: &AtomicBool) -> Resu
     let source_identity = source.source_identity();
     let authority = SessionAuthority::new(source_identity)?;
     let base = authority.binding();
-    let (capacity, heads, kv_heads, width) = (2080, 4, 2, 256);
+    let (capacity, heads, kv_heads, width) = (16_384, 4, 2, 256);
     let shape = KvBankGeometry {
         capacity,
         heads,
@@ -550,8 +654,8 @@ fn mapped_attention(projector: &HipWindowProjector, cancel: &AtomicBool) -> Resu
     );
     bank.begin(&authority)?;
 
-    // Overlapping immutable input windows (~264 KiB), row views and CPU score planes.
-    let _workspace = source.reserve_workspace(1 << 20)?;
+    // Overlapping immutable input windows (~2 MiB), row views and CPU score planes.
+    let _workspace = source.reserve_workspace(8 << 20)?;
     let mut seed = 17u32;
     let mut samples = |n: usize| {
         (0..n)
@@ -587,14 +691,15 @@ fn mapped_attention(projector: &HipWindowProjector, cancel: &AtomicBool) -> Resu
         (2056, &[700, 2052]),
         // No alignment padding to hide an erroneous +0 in the last interior gap.
         (2080, &[416, 2048, 2052, 2056, 2060, 2064, 2068, 2072]),
+        // Keep the last group visible, with holes on both sides of 8K.
+        (capacity, &[28, 4092, 8192, 12_284, 16_376]),
     ];
-    let mut appended = 0;
     for &(visible, omitted) in cases {
-        for p in appended..visible {
+        for p in bank.frontier()..visible {
             bank.append(&keys[span(p)], &values[span(p)], cancel)
                 .inspect_err(|e| eprintln!("mapped attention append position={p}: {e}"))?;
         }
-        appended = visible;
+        assert_eq!(bank.frontier(), visible);
         let mut selected = Vec::with_capacity(visible);
         selected.extend((0..visible).filter(|&p| !omitted.contains(&(p / 4 * 4))));
         let k: Vec<_> = selected.iter().map(|&p| &keys[span(p)]).collect();
@@ -663,7 +768,7 @@ fn mapped_attention(projector: &HipWindowProjector, cancel: &AtomicBool) -> Resu
         }
     }
     eprintln!(
-        "Mapped attention: {} masks exact in compact and preserved modes",
+        "Mapped attention: {} masks exact in compact and preserved modes through {capacity}",
         cases.len()
     );
     Ok(())

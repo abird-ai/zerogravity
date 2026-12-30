@@ -1388,13 +1388,39 @@ impl ResidentSubmission<'_> {
     where
         F: FnOnce(&[Bytes]) -> Result<()>,
     {
+        self.complete_or_discard_with_readback(outputs, cohort, |bytes| {
+            validate(bytes)?;
+            Ok(None)
+        })
+        .await
+    }
+
+    /// Validate while armed. Err quarantines; only a successful validation
+    /// may supply a reason to discard completed work without initializing Writes.
+    pub(crate) async fn complete_or_discard_with_readback(
+        mut self,
+        outputs: &[ResidentLease],
+        cohort: &[ResidentReadback],
+        validate: impl FnOnce(&[Bytes]) -> Result<Option<Error>>,
+    ) -> Result<(ResidentReady, Vec<Bytes>)> {
         if self.cohort.is_some() {
             return Err(Error::State(
                 "resident cohort requires all-row completion".into(),
             ));
         }
         self.check_outputs(outputs)?;
-        let bytes = self.readback_checked(cohort, validate).await?;
+        let mut discard = None;
+        let bytes = self
+            .readback_checked(cohort, |bytes| {
+                discard = validate(bytes)?;
+                Ok(())
+            })
+            .await?;
+        if let Some(reason) = discard {
+            self.request_cancel()?;
+            self.retire_cancelled_after_physical_ready()?;
+            return Err(reason);
+        }
         let ready = self.finish_ready(outputs)?;
         Ok((ready, bytes))
     }
@@ -1411,35 +1437,12 @@ impl ResidentSubmission<'_> {
                 "resident cohort cancellation requires cohort retirement".into(),
             ));
         }
-        {
-            let mut ledger = self
-                .service
-                .ledger
-                .lock()
-                .map_err(|_| Error::State("resident cancellation ledger poisoned".into()))?;
-            ledger.request_cancel(self.event)?;
-        }
+        self.request_cancel()?;
         let bytes = self.readback_checked(cohort, |_| Ok(())).await?;
-        {
-            let mut ledger = self
-                .service
-                .ledger
-                .lock()
-                .map_err(|_| Error::State("resident cancellation ledger poisoned".into()))?;
-            // CancellationRequested + observed physical completion retires the
-            // event pins directly. No Ready/publication authority is created.
-            ledger.report_physical_ready(self.event)?;
-        }
-        self.work
-            .take()
-            .ok_or_else(|| Error::State("resident physical guard absent".into()))?
-            .complete()?;
-        self.armed = false;
+        self.retire_cancelled_after_physical_ready()?;
         Ok(bytes)
     }
 
-    #[cfg(all(feature = "cuda-native", target_os = "linux"))]
-    #[allow(dead_code, reason = "used by staged event-backed in-flight retirement")]
     fn request_cancel(&mut self) -> Result<()> {
         self.service.ensure_usable()?;
         self.service
@@ -1449,8 +1452,7 @@ impl ResidentSubmission<'_> {
             .request_cancel(self.event)
     }
 
-    #[cfg(all(feature = "cuda-native", target_os = "linux"))]
-    #[allow(dead_code, reason = "used by staged event-backed in-flight retirement")]
+    // CancellationRequested + positive completion retires pins without Ready.
     fn retire_cancelled_after_physical_ready(mut self) -> Result<()> {
         self.service.ensure_usable()?;
         {

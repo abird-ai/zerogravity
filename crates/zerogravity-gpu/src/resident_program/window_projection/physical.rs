@@ -68,6 +68,18 @@ impl HipWindowProjector {
         if let Some(flag) = cancelled {
             active(flag)?;
         }
+        let pressure = |available: usize| {
+            Error::resource(
+                "HIP memory",
+                "window operation within model envelope",
+                fresh as u64,
+                available as u64,
+            )
+        };
+        // A single oversized bank would otherwise hit the queue's prepaid cap.
+        if fresh > service.capacity() {
+            return Err(pressure(service.remaining_capacity()?));
+        }
         let mut slot = service
             .queue()
             .submit(service.budget(), service.owner().clone(), allocations, None)?
@@ -78,10 +90,9 @@ impl HipWindowProjector {
         }
         // A fair turn does not guarantee room beside other sessions' banks.
         // Refuse before submitting even the first upload; pressure is recoverable.
-        if fresh > service.remaining_capacity()? {
-            return Err(Error::Limit(
-                "window operation exceeds model envelope".into(),
-            ));
+        let remaining = service.remaining_capacity()?;
+        if fresh > remaining {
+            return Err(pressure(remaining));
         }
         slot.begin_submission()?;
         let result = work.await;
@@ -177,12 +188,29 @@ pub(super) async fn finish_checked(
     cancelled: &AtomicBool,
     validate: impl FnOnce(&[Bytes]) -> Result<()>,
 ) -> Result<Bytes> {
-    if cancelled.load(Ordering::Acquire) {
-        validate(&flight.retire_cancelled_with_readback(back).await?)?;
-        return Err(Error::State("cancelled after window dispatch".into()));
-    }
+    finish_or_discard(flight, outputs, back, cancelled, |bytes| {
+        validate(bytes)?;
+        Ok(None)
+    })
+    .await
+}
+
+pub(super) async fn finish_or_discard(
+    flight: ResidentSubmission<'_>,
+    outputs: &[ResidentLease],
+    back: &[ResidentReadback],
+    cancelled: &AtomicBool,
+    validate: impl FnOnce(&[Bytes]) -> Result<Option<Error>>,
+) -> Result<Bytes> {
     let (_ready, mut read) = flight
-        .complete_with_readback(outputs, back, validate)
+        .complete_or_discard_with_readback(outputs, back, |bytes| {
+            // Cancellation must not mask an invalid numerical certificate.
+            let refusal = validate(bytes)?;
+            if cancelled.load(Ordering::Acquire) {
+                return Ok(Some(Error::State("cancelled after window dispatch".into())));
+            }
+            Ok(refusal)
+        })
         .await?;
     Ok(read.swap_remove(0))
 }

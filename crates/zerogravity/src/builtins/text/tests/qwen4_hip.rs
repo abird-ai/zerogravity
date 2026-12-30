@@ -205,7 +205,7 @@ fn http() -> Check {
                 after.model_tokens,
                 after.committed_roots
             ),
-            (6, 6, 6)
+            (2, 6, 2) // One five-row prefill and one feedback turn.
         );
         Ok(())
     })

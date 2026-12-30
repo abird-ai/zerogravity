@@ -159,7 +159,7 @@ impl Bank<'_> {
         next: usize,
         host: &Arc<WindowWorkspace>,
         cancelled: &AtomicBool,
-    ) -> Result<Vec<Bytes>> {
+    ) -> Result<Bytes> {
         use BufferRole::Scratch;
         use DeviceAccess::{Read, Write};
         let owner = self.owner;
@@ -326,15 +326,10 @@ impl Bank<'_> {
         if closes && self.owner.cancel_pool.swap(false, Ordering::AcqRel) {
             cancelled.store(true, Ordering::Release);
         }
-        let validate = |read: &[Bytes]| validate_append(read, k, complete);
-        if cancelled.load(Ordering::Acquire) {
-            validate(&flight.retire_cancelled_with_readback(&back).await?)?;
-            return Err(Error::State("cancelled after window dispatch".into()));
-        }
-        let (_, read) = flight
-            .complete_with_readback(&outputs, &back, validate)
-            .await?;
-        Ok(read)
+        physical::finish_checked(flight, &outputs, &back, cancelled, |read| {
+            validate_append(read, k, complete)
+        })
+        .await
     }
 }
 
@@ -428,7 +423,7 @@ impl PoolBank for Bank<'_> {
         ))?;
         let mut tied = false;
         if k != 0 {
-            let words = read[0].as_chunks::<4>().0;
+            let words = read.as_chunks::<4>().0;
             for (id, &word) in row.selected.iter_mut().zip(&words[..k]) {
                 *id = f32::from_le_bytes(word) as usize;
             }

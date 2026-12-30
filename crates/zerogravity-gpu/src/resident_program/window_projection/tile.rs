@@ -1,0 +1,398 @@
+//! One authenticated dot, either standalone or within a larger ordered flight.
+use super::*;
+use crate::{
+    hip::{half_rows::HalfRows, packed_rows::PackedRows},
+    host_descriptor::{StaticLayout, StaticSource},
+    quantization::{
+        activation::{ActivationLayout, PARAMETER_WORDS},
+        activation_fused::{BlockBindings, PreparedBlocks},
+    },
+    resident_leases::{ResidentInitialization, ResidentLease},
+    resident_program::checked_sum,
+};
+use cubecl::{
+    client::Client,
+    prelude::{CubeCount, CubeDim},
+    server::Handle,
+};
+use zerogravity_core::encoding::StoredTensorEncoding::{Quantized, Scalar};
+
+#[derive(Clone, Copy)]
+pub(super) struct Plan {
+    kind: StoredTensorEncoding,
+    columns: usize,
+    rows: usize,
+    n: usize,
+    layout: Option<ActivationLayout>,
+    pub source_bytes: usize,
+    pub weights: usize,
+    pub transfer: usize,
+    // Output, pack and certificates. The caller accounts for the input once.
+    pub scratch: usize,
+}
+
+impl Plan {
+    pub(super) fn new(
+        client: &Client,
+        kind: StoredTensorEncoding,
+        columns: usize,
+        rows: usize,
+        n: usize,
+    ) -> Result<Self> {
+        let limits = client.properties();
+        let source = kind
+            .byte_len(columns as u64)?
+            .checked_mul(rows as u64)
+            .filter(|&bytes| bytes <= u32::MAX as u64)
+            .ok_or_else(|| Error::Limit("HIP window source extent".into()))?
+            as usize;
+        if !(1..=16).contains(&n)
+            || source == 0
+            || columns > u32::MAX as usize / (16 * 4)
+            || rows > (u32::MAX as usize / 4) / n
+            || (kind == Scalar(ScalarDType::F32)
+                && (rows * n).div_ceil(32) > limits.hardware.max_cube_count.0 as usize)
+            || rows.div_ceil(16) > limits.hardware.max_cube_count.0 as usize
+            || n > limits.hardware.max_cube_count.1 as usize
+        {
+            return Err(Error::Limit("HIP window tile extent or grid".into()));
+        }
+        let (layout, packed, factors) = match kind {
+            Quantized(_) => {
+                let l = ActivationLayout::new(kind, columns, rows)?;
+                if l.blocks * n > limits.hardware.max_cube_count.0 as usize {
+                    return Err(Error::Limit("HIP window activation grid".into()));
+                }
+                let factors = l.weight_count * 4 + if l.with_bias { l.weight_count * 4 } else { 4 };
+                let packed = StaticLayout::new(kind, columns, rows)?.gpu_bytes;
+                (Some(l), packed, factors)
+            }
+            Scalar(ScalarDType::F32 | ScalarDType::Bf16 | ScalarDType::F16) => (None, source, 0),
+            _ => return Err(Error::Unsupported("HIP window projection encoding".into())),
+        };
+        let pack_words =
+            layout.map_or(0, |l| l.blocks * (PARAMETER_WORDS + 1) + 2 * columns + rows);
+        let scratch = 4 * n * (rows + pack_words);
+        let transfer = source + factors;
+        if transfer.max(scratch + 4 * n * columns) as u64 > limits.memory.max_page_size {
+            return Err(Error::Limit("HIP window tile page bound".into()));
+        }
+        Ok(Self {
+            kind,
+            columns,
+            rows,
+            n,
+            layout,
+            source_bytes: source,
+            weights: packed + factors,
+            transfer,
+            scratch,
+        })
+    }
+
+    /// Decode static factors only after host admission, before any upload.
+    pub(super) fn prepare(self, matrix: MatVecRegion<'_>) -> Result<Upload<'_>> {
+        if (matrix.kind, matrix.columns, matrix.rows) != (self.kind, self.columns, self.rows)
+            || self.layout.is_none() && self.source_bytes != matrix.packed_weights.len()
+        {
+            return Err(Error::State("HIP window tile binding changed".into()));
+        }
+        let converted = match self.kind {
+            Scalar(ScalarDType::Bf16 | ScalarDType::F16) => None,
+            _ => Some(StaticSource::from_region(matrix)?),
+        };
+        Ok(Upload {
+            plan: self,
+            raw: matrix.packed_weights,
+            converted,
+        })
+    }
+}
+
+pub(super) fn requests(weights: usize, scratch: usize) -> [AllocationRequest; 2] {
+    [
+        AllocationRequest {
+            kind: AllocationClass::ImmutableWeights,
+            bytes: weights as u64,
+        },
+        AllocationRequest {
+            kind: AllocationClass::Scratch,
+            bytes: scratch as u64,
+        },
+    ]
+}
+
+pub(super) struct Upload<'a> {
+    plan: Plan,
+    raw: &'a [u8],
+    converted: Option<(StaticSource, Vec<u8>)>,
+}
+
+struct Packed {
+    layout: ActivationLayout,
+    scales: Handle,
+    bias: Handle,
+    parameters: Handle,
+    scaled: Handle,
+    codes: Handle,
+    blocks: ResidentLease,
+    rows: ResidentLease,
+}
+
+pub(super) struct Bound {
+    plan: Plan,
+    weight: Handle,
+    input: Handle,
+    pub output: ResidentLease,
+    packed: Option<Packed>,
+}
+
+impl Upload<'_> {
+    /// The caller binds the input once, including when a prior Write produces it.
+    pub(super) fn bind(
+        &self,
+        init: &mut ResidentInitialization<'_>,
+        accesses: &mut Vec<(ResidentLease, DeviceAccess)>,
+        input: &ResidentLease,
+    ) -> Result<Bound> {
+        use BufferRole::{ImmutableWeights, Scratch};
+        use DeviceAccess::{Read, Write};
+        let plan = self.plan;
+        let mut bind = |lease: ResidentLease, access| {
+            let handle = lease.handle();
+            accesses.push((lease, access));
+            handle
+        };
+        let bytes = self
+            .converted
+            .as_ref()
+            .map_or(self.raw, |(_, v)| v.as_slice());
+        let weight = bind(init.upload_bytes(bytes, ImmutableWeights)?, Read);
+        let output = init.allocate_empty(4 * plan.rows * plan.n, Scratch)?;
+        let packed = if let Some(layout) = plan.layout {
+            let desc = &self.converted.as_ref().expect("packed source").0;
+            let bias = if layout.with_bias {
+                desc.biases()
+            } else {
+                &[0.]
+            };
+            let mut factor = |values: &[f32]| -> Result<_> {
+                let lease = init.upload_bytes(f32::as_bytes(values), ImmutableWeights)?;
+                Ok(bind(lease, Read))
+            };
+            let scales = factor(desc.weight_scales())?;
+            let bias = factor(bias)?;
+            let mut scratch = |words| init.allocate_empty(words * plan.n * 4, Scratch);
+            let packed = Packed {
+                layout,
+                scales,
+                bias,
+                parameters: bind(scratch(layout.blocks * PARAMETER_WORDS)?, Write),
+                scaled: bind(scratch(plan.columns)?, Write),
+                codes: bind(scratch(plan.columns)?, Write),
+                blocks: scratch(layout.blocks)?,
+                rows: scratch(plan.rows)?,
+            };
+            accesses.extend([(packed.blocks.clone(), Write), (packed.rows.clone(), Write)]);
+            Some(packed)
+        } else {
+            None
+        };
+        accesses.push((output.clone(), Write));
+        Ok(Bound {
+            plan,
+            weight,
+            input: input.handle(),
+            output,
+            packed,
+        })
+    }
+}
+
+impl Bound {
+    pub(super) fn has_pack(&self) -> bool {
+        self.packed.is_some()
+    }
+
+    /// Complete all fallible operand preparation before arming the submission.
+    pub(super) fn prepare<'a>(
+        &'a self,
+        client: &'a Client,
+    ) -> Result<impl FnOnce() -> Result<()> + 'a> {
+        let Plan {
+            kind,
+            columns,
+            rows,
+            n,
+            ..
+        } = self.plan;
+        if self.input.size_in_used() != (4 * columns * n) as u64 {
+            return Err(Error::State("HIP window activation extent".into()));
+        }
+        let output = self.output.handle();
+        let packed = if let Some(p) = &self.packed {
+            let pack = PreparedBlocks::prepare(
+                client,
+                &p.layout,
+                n,
+                &BlockBindings {
+                    input: &self.input,
+                    parameters: &p.parameters,
+                    scaled: &p.scaled,
+                    codes: &p.codes,
+                    block_status: &p.blocks.handle(),
+                },
+            )?
+            .for_packed_dot();
+            let dot = PackedRows::prepare(
+                client,
+                &p.layout,
+                n,
+                [
+                    &self.weight,
+                    &p.scales,
+                    &p.bias,
+                    &p.parameters,
+                    &p.codes,
+                    &output,
+                    &p.rows.handle(),
+                ],
+            )?;
+            Some((pack, dot))
+        } else {
+            None
+        };
+        let half = if matches!(kind, Scalar(ScalarDType::Bf16 | ScalarDType::F16)) {
+            Some(HalfRows::prepare(
+                client,
+                kind,
+                columns,
+                rows,
+                n,
+                [&self.weight, &self.input, &output],
+            )?)
+        } else {
+            None
+        };
+        Ok(move || {
+            if let Some((pack, dot)) = packed {
+                pack.launch(client)?;
+                return dot.launch(client);
+            }
+            if let Some(dot) = half {
+                return dot.launch(client);
+            }
+            // SAFETY: StaticSource checked complete F32 rows with a 32-wide
+            // stride. Exact n*columns input and n*rows output, disjoint leases.
+            unsafe {
+                crate::batch_projection::f32_source_batched_projection::launch_unchecked(
+                    client,
+                    grid(rows * n),
+                    threads(),
+                    arg(&self.weight, rows * columns),
+                    arg(&self.input, columns * n),
+                    arg(&output, rows * n),
+                    columns,
+                    rows,
+                    n,
+                    true,
+                );
+            }
+            Ok(())
+        })
+    }
+
+    /// Preserve both packed certificates and the finite result check when
+    /// the projection no longer crosses the host boundary.
+    pub(super) fn certify(&self, client: &Client, status: &Handle) {
+        let n = self.plan.rows;
+        // SAFETY: single-row flight, exact prepared buffers and initialized
+        // sticky word. The selector bounds the certificate extent and grid.
+        unsafe {
+            if let Some(p) = &self.packed {
+                let blocks = p.layout.blocks;
+                // Exact coverage even for a sub-wave plane: the unchecked
+                // merge need not short-circuit its status load on excess lanes.
+                let lanes = 1u32 << blocks.trailing_zeros().min(5);
+                crate::resident_bindings::merge_status::launch_unchecked(
+                    client,
+                    CubeCount::Static(blocks as u32 / lanes, 1, 1),
+                    CubeDim::new_1d(lanes),
+                    arg(&p.blocks.handle(), blocks),
+                    arg(status, 1),
+                    blocks,
+                );
+                crate::resident_bindings::merge_packed_rows::launch_unchecked(
+                    client,
+                    grid(n),
+                    threads(),
+                    arg(&p.rows.handle(), n),
+                    arg(&self.output.handle(), n),
+                    arg(status, 1),
+                    n,
+                );
+            } else {
+                crate::program_kernels::certify_finite_strided::launch_unchecked(
+                    client,
+                    grid(n),
+                    threads(),
+                    arg(&self.output.handle(), n),
+                    arg(status, 1),
+                    0,
+                    n as u32,
+                    1,
+                    n,
+                );
+            }
+        }
+    }
+}
+
+impl HipWindowProjector {
+    pub(super) async fn tile(
+        &self,
+        matrix: MatVecRegion<'_>,
+        x: &[f32],
+        n: usize,
+        cancelled: &AtomicBool,
+    ) -> Result<Readout> {
+        let client = self.service.client();
+        let plan = Plan::new(client, matrix.kind, matrix.columns, matrix.rows, n)?;
+        let len = matrix.rows * n;
+        let scratch = size_of_val(x) + plan.scratch;
+        let flags = plan.layout.map_or(0, |l| n * (l.blocks + l.rows));
+        let transfer = checked_sum([plan.transfer, size_of_val(x), 4 * (len + flags)])?;
+        let host = self.staging(transfer)?;
+        let upload = plan.prepare(matrix)?;
+        let requests = requests(plan.weights, scratch);
+        let values = self
+            .with_slot(&requests, plan.weights + scratch, Some(cancelled), async {
+                let mut init = self.initialize(0, &host)?;
+                let input = init.upload_bytes(f32::as_bytes(x), BufferRole::Scratch)?;
+                let mut accesses = vec![(input.clone(), DeviceAccess::Read)];
+                let dot = upload.bind(&mut init, &mut accesses, &input)?;
+                self.settle(init, accesses.iter().map(|(l, _)| l)).await?;
+                active(cancelled)?;
+                let output = &dot.output;
+                let mut back = vec![output.readback(0, output.bytes())?];
+                if let Some(p) = &dot.packed {
+                    for flags in [&p.blocks, &p.rows] {
+                        back.push(flags.readback(0, flags.bytes())?);
+                    }
+                }
+                let launch = dot.prepare(client)?;
+                let flight = self.arm(0, &accesses, &host)?;
+                launch()?;
+                #[cfg(all(test, feature = "hardware-abort-probe"))]
+                if self.interrupt_after_launch.swap(false, Ordering::AcqRel) {
+                    return Err(Error::State("interrupted window dispatch".into()));
+                }
+                physical::finish(flight, std::slice::from_ref(output), &back, len, cancelled).await
+            })
+            .await?;
+        Ok(Readout {
+            values,
+            _host: host,
+        })
+    }
+}

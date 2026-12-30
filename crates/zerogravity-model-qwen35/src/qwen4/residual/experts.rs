@@ -347,6 +347,15 @@ impl Experts {
         input: &[f32],
         hidden: &mut Input<'_>,
     ) -> Result<(Vec<f32>, Vec<f32>)> {
+        if let Some(down) = try_swiglu(
+            hidden,
+            &self.shared_gate,
+            Some(&self.shared_up),
+            &self.shared_down,
+            self.shared_gate.rows(),
+        )? {
+            return Ok((down, self.share.project(rows, input, hidden)?));
+        }
         let mut gate = hidden.project(&self.shared_gate)?;
         let up = hidden.project(&self.shared_up)?;
         let shared = self.share.project(rows, input, hidden)?;
@@ -382,19 +391,64 @@ impl Experts {
         hidden: &mut Input<'_>,
         expert: usize,
     ) -> Result<Vec<f32>> {
-        let (mut gate, up) = hidden.project_pair(
-            &self.gate.select(expert)?,
-            self.up
-                .as_ref()
-                .map(|up| up.select(expert))
-                .transpose()?
-                .as_ref(),
-            c.moe_intermediate_size as usize,
-        )?;
+        let gate = self.gate.select(expert)?;
+        let up = self.up.as_ref().map(|up| up.select(expert)).transpose()?;
+        let down = self.down.select(expert)?;
+        let split = c.moe_intermediate_size as usize;
+        if let Some(output) = try_swiglu(hidden, &gate, up.as_ref(), &down, split)? {
+            return Ok(output);
+        }
+        let (mut gate, up) = hidden.project_pair(&gate, up.as_ref(), split)?;
         rows.silu_in_place(&mut gate, Some(&up))?;
         drop(up);
-        rows.project(&self.down.select(expert)?, &gate)
+        rows.project(&down, &gate)
     }
+}
+
+fn try_swiglu(
+    hidden: &Input<'_>,
+    gate: &Projection,
+    up: Option<&Projection>,
+    down: &Projection,
+    split: usize,
+) -> Result<Option<Vec<f32>>> {
+    use Projection::{Gguf, Original};
+    let Input::Contiguous {
+        rows,
+        values,
+        count: 1,
+    } = hidden
+    else {
+        return Ok(None);
+    };
+    let Some(projector) = rows.projector else {
+        return Ok(None);
+    };
+    let cancel = rows.cancelled;
+    check_cancelled(cancel)?;
+    if split != down.columns() || down.rows() != values.len() {
+        return Err(Error::Malformed("Qwen4 expert projection geometry".into()));
+    }
+    let output = match (gate, up, down) {
+        (Gguf(g), Some(Gguf(u)), Gguf(d)) => {
+            projector.try_swiglu_gguf(g, Some(u), d, values, cancel)?
+        }
+        (Gguf(g), None, Gguf(d)) => projector.try_swiglu_gguf(g, None, d, values, cancel)?,
+        (Original(g), Some(Original(u)), Original(d)) => {
+            projector.try_swiglu_original(g, Some(u), d, values, cancel)?
+        }
+        (Original(g), None, Original(d)) => {
+            projector.try_swiglu_original(g, None, d, values, cancel)?
+        }
+        _ => return Err(Error::State("mixed Qwen4 expert sources".into())),
+    };
+    check_cancelled(cancel)?;
+    if let Some(output) = &output
+        && (output.len() != down.rows() || !crate::all_finite_f32(output))
+    {
+        return Err(Error::State("invalid Qwen4 projected expert".into()));
+    }
+    Ok(output)
 }
 
 fn accumulate(dst: &mut [f32], values: &[f32], weight: f32) {

@@ -455,14 +455,7 @@ impl Prepared {
         let hip = options
             .hip
             .map(|placement| {
-                hip::Owner::attach(
-                    placement,
-                    &host,
-                    alias,
-                    &native,
-                    config.max_context,
-                    cancelled,
-                )
+                hip::Owner::attach(placement, &host, alias, &native, &config, cancelled)
             })
             .transpose()?;
         #[cfg(all(feature = "hip", target_os = "linux"))]

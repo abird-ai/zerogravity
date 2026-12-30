@@ -458,6 +458,44 @@ after a device refusal.
   serving charge, returned the provider unfenced, then retired to empty KFD
   and 272,351,232 VRAM bytes. No public route or interactive latency claim.
 
+### X2 device-side expert chains and wide attention
+
+30 Dec · isolated release, gfx1151. [Qualification](../../../../crates/zerogravity-gpu/src/resident_inference/portable_qualification/window_projection.rs).
+
+- [Full-tile SwiGLU](../../../../crates/zerogravity-gpu/src/resident_program/window_projection/swiglu.rs):
+  one queue submission binds gate/up, activation, down and numerical
+  checks. Only down and status return to host. Unsupported geometry or
+  insufficient preliminary credit leaves separate HIP tiles eligible;
+  no fallback after admission. Windows and output publication remain
+  host-managed. No claim of full residency or throughput improvement.
+- Q4 and original BF16, first shared and a nonzero routed expert: full
+  flights accepted for separate and merged inputs, output bitwise equal
+  to separate HIP operations. A finite out-of-range Q4 gate refused
+  without publishing or fencing the next flight. Unknown
+  completion blocked sibling publication, retained 442,306,924 device
+  bytes and fenced the 512 MiB provider through shutdown. After exit,
+  274,448,384 B VRAM, KFD empty.
+- All five weight families at 512 positions: 5+1 CPU/HIP comparison
+  matched all 248,320 logits and state at both frontiers, then all state
+  through 14. Two banks admitted, third refused. Cancelled expert flight
+  and complete candidate discarded, populated retry exact. Zero final
+  provider charge. Separate [public 9+2 and 5+2 under pressure](../../serving-and-speculation/TODO.md#serving-and-speculation)
+  used up to eight prompt positions per HIP turn on Q4.
+- With KV and pool certificates checked before retirement, Q8 layer 3
+  discarded 2,054 over committed 2,051 and matched CPU pooled state and
+  partial sums through 2,060 with a tie. Q4 session replay remained exact.
+  Interrupted KV and pool submissions independently fenced publication,
+  retained 440,240,132 / 440,239,260 device bytes and kept the 512 MiB
+  reservation through provider drop. VRAM and KFD restored after exit.
+- Q4 SDK recheck at eight prompt positions per turn: two live roots,
+  cancelled comma, peer matched isolation, retry ID 220. With 1 MiB host
+  left, 503 without a commit; after release 5+2 HTTP returned ` Paris.`
+  in two GPU forwards and commits. Idle host 59,595 B, no serving charge.
+- 13 mapped-attention cases through a real 16,384-row KV bank. Compact
+  and preserved lane orders matched CPU bitwise including gaps on both
+  sides of 8K. Q8 layer 3 rechecked through 2,060 with tie and discarded
+  suffix. These use synthetic KV or embedding rows, not a full 16K trunk.
+
 ### X2 Q8 text composition
 
 - 912 tensors: 335 F32, one F16, 341 BF16 and 235 Q8_0. The PLE table

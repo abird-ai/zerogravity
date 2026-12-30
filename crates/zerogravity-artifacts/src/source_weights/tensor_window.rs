@@ -764,6 +764,24 @@ impl VerifiedTensorSource {
         )
     }
 
+    /// Probe simultaneous uncached windows alongside other host reservations.
+    /// Drop before reading: each visitor still admits its own actual extents.
+    pub fn reserve_window_staging(
+        &self,
+        lengths: impl IntoIterator<Item = usize>,
+    ) -> Result<WindowWorkspace> {
+        let chunk = self.staging_chunk_bytes();
+        let per_chunk = chunk + size_of::<(usize, Range<usize>)>();
+        let bytes = lengths.into_iter().try_fold(0usize, |total, len| {
+            // Each window can start at the last byte of a different scan chunk.
+            len.checked_add(chunk - 1)
+                .and_then(|span| span.div_ceil(chunk).checked_mul(per_chunk))
+                .and_then(|charge| total.checked_add(charge))
+                .ok_or_else(|| Error::Limit("verified window staging extent".into()))
+        })?;
+        self.reserve_transfer_workspace(bytes)
+    }
+
     /// Conservative private output + scratch envelope, under this same owner.
     pub fn reserve_operator_buffers(
         &self,
@@ -1794,6 +1812,26 @@ pub trait WindowProjector: Send + Sync {
         inputs: &[f32],
         cancelled: &AtomicBool,
     ) -> Result<Vec<f32>>;
+    /// One row: down(SiLU(gate(input)) * up(input)). Absent `up` means
+    /// contiguous gate then up rows, each `down.columns()` wide. `None`
+    /// declines before admission; errors never authorize a retry or fallback.
+    fn try_swiglu_gguf(
+        &self,
+        gate: &VerifiedProjection,
+        up: Option<&VerifiedProjection>,
+        down: &VerifiedProjection,
+        input: &[f32],
+        cancelled: &AtomicBool,
+    ) -> Result<Option<Vec<f32>>>;
+    /// Same composition with output-first weights and scalar source SiLU.
+    fn try_swiglu_original(
+        &self,
+        gate: &VerifiedMatrix,
+        up: Option<&VerifiedMatrix>,
+        down: &VerifiedMatrix,
+        input: &[f32],
+        cancelled: &AtomicBool,
+    ) -> Result<Option<Vec<f32>>>;
     fn project_gguf(
         &self,
         weight: &VerifiedProjection,

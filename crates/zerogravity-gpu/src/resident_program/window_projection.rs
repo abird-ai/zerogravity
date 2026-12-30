@@ -7,16 +7,10 @@ mod physical;
 mod pool;
 mod recurrent;
 mod rotary;
+mod swiglu;
+mod tile;
 use super::{arg, grid, threads};
-use crate::{
-    hip::{half_rows::HalfRows, packed_rows::PackedRows},
-    host_descriptor::StaticSource,
-    quantization::{
-        activation::{ActivationLayout, PARAMETER_WORDS},
-        activation_fused::{BlockBindings, PreparedBlocks},
-    },
-    resident_leases::{ResidentPhysical, ResidentService, ResidentSource},
-};
+use crate::resident_leases::{ResidentPhysical, ResidentService, ResidentSource};
 use cubecl::{CubeElement, bytes::Bytes};
 use std::{
     ops::Range,
@@ -39,10 +33,98 @@ use zerogravity_core::{
 
 type TileVisitor<'a> = dyn FnMut(Range<usize>, &[u8]) -> Result<()> + 'a;
 
+#[derive(Clone, Copy)]
+enum Weight<'a> {
+    Gguf(&'a VerifiedProjection),
+    Original(&'a VerifiedMatrix),
+}
+
+/// The same issuer, layout and tile bounds for standalone and chained dots.
+#[derive(Clone, Copy)]
+struct Matrix<'a> {
+    weight: Weight<'a>,
+    tensor: &'a TensorInfo,
+    columns: usize,
+    rows: usize,
+    tile: usize,
+}
+
+impl<'a> Matrix<'a> {
+    fn gguf(source: &VerifiedTensorSource, weight: &'a VerifiedProjection) -> Result<Self> {
+        let rows = weight.rows();
+        let tile = weight.tile_rows(source)?.min(rows);
+        if weight.has_scale() {
+            return Err(Error::Unsupported("HIP window post-dot scales".into()));
+        }
+        if weight.tensor().kind
+            == StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_0)
+            && (!rows.is_multiple_of(8) || !tile.is_multiple_of(8))
+        {
+            return Err(Error::Unsupported(
+                "HIP window Q4_0 needs aligned full and tile rows".into(),
+            ));
+        }
+        Ok(Self {
+            weight: Weight::Gguf(weight),
+            tensor: weight.tensor(),
+            columns: weight.columns(),
+            rows,
+            tile,
+        })
+    }
+
+    fn original(source: &VerifiedTensorSource, weight: &'a VerifiedMatrix) -> Result<Self> {
+        source.require_matrix_binding(weight)?;
+        if source.gguf_architecture().is_some()
+            || weight.axes() != MatrixAxes::OutputInput
+            || !matches!(
+                weight.tensor().kind,
+                StoredTensorEncoding::Scalar(
+                    ScalarDType::Bf16 | ScalarDType::F16 | ScalarDType::F32
+                )
+            )
+        {
+            return Err(Error::Unsupported(
+                "HIP window original matrix layout".into(),
+            ));
+        }
+        Ok(Self {
+            weight: Weight::Original(weight),
+            tensor: weight.tensor(),
+            columns: weight.columns(),
+            rows: weight.rows(),
+            tile: weight.tile_rows(
+                (16 * source.staging_chunk_bytes()).min(4 << 20),
+                weight.rows(),
+            ),
+        })
+    }
+
+    fn visit(
+        self,
+        source: &VerifiedTensorSource,
+        cancelled: &AtomicBool,
+        visit: &mut TileVisitor<'_>,
+    ) -> Result<()> {
+        match self.weight {
+            Weight::Gguf(p) => p.visit_tiles(source, cancelled, |span, window| {
+                visit(span, window.operands().0)
+            }),
+            Weight::Original(m) => m.visit_tiles(source, self.tile, Some(cancelled), |span, w| {
+                visit(span, w.as_slice())
+            }),
+        }
+    }
+}
+
 /// Bounded HIP offload. The caller owns the state selector and session root.
 pub struct HipWindowProjector {
     #[cfg(all(test, feature = "hardware-abort-probe"))]
     pub(crate) interrupt_after_launch: AtomicBool,
+    #[cfg(all(test, feature = "hardware-abort-probe"))]
+    pub(crate) interrupt_swiglu: AtomicBool,
+    #[cfg(all(test, feature = "hardware-abort-probe"))]
+    pub(crate) cancel_swiglu: AtomicBool,
     #[cfg(all(test, feature = "hardware-abort-probe"))]
     pub(crate) interrupt_recurrence: AtomicBool,
     #[cfg(all(test, feature = "hardware-abort-probe"))]
@@ -93,6 +175,10 @@ impl HipWindowProjector {
             #[cfg(all(test, feature = "hardware-abort-probe"))]
             interrupt_after_launch: AtomicBool::new(false),
             #[cfg(all(test, feature = "hardware-abort-probe"))]
+            interrupt_swiglu: AtomicBool::new(false),
+            #[cfg(all(test, feature = "hardware-abort-probe"))]
+            cancel_swiglu: AtomicBool::new(false),
+            #[cfg(all(test, feature = "hardware-abort-probe"))]
             interrupt_recurrence: AtomicBool::new(false),
             #[cfg(all(test, feature = "hardware-abort-probe"))]
             cancel_pool: AtomicBool::new(false),
@@ -111,6 +197,22 @@ impl HipWindowProjector {
 
     pub fn shutdown(self) -> Result<()> {
         self.service.cleanup_and_close_model()
+    }
+
+    fn project_matrix(
+        &self,
+        matrix: Matrix<'_>,
+        inputs: &[f32],
+        cancelled: &AtomicBool,
+    ) -> Result<Vec<f32>> {
+        self.project(
+            matrix.tensor,
+            matrix.columns,
+            matrix.rows,
+            inputs,
+            cancelled,
+            |visit| matrix.visit(&self.source, cancelled, visit),
+        )
     }
 
     // Output allocation is paid by the caller's operator lease. The authenticated
@@ -274,40 +376,45 @@ impl WindowProjector for HipWindowProjector {
             visit(0..1, window.as_slice())
         })
     }
+    fn try_swiglu_gguf(
+        &self,
+        gate: &VerifiedProjection,
+        up: Option<&VerifiedProjection>,
+        down: &VerifiedProjection,
+        input: &[f32],
+        cancelled: &AtomicBool,
+    ) -> Result<Option<Vec<f32>>> {
+        self.try_swiglu(
+            Matrix::gguf(&self.source, gate)?,
+            up.map(|p| Matrix::gguf(&self.source, p)).transpose()?,
+            Matrix::gguf(&self.source, down)?,
+            input,
+            cancelled,
+        )
+    }
+    fn try_swiglu_original(
+        &self,
+        gate: &VerifiedMatrix,
+        up: Option<&VerifiedMatrix>,
+        down: &VerifiedMatrix,
+        input: &[f32],
+        cancelled: &AtomicBool,
+    ) -> Result<Option<Vec<f32>>> {
+        self.try_swiglu(
+            Matrix::original(&self.source, gate)?,
+            up.map(|m| Matrix::original(&self.source, m)).transpose()?,
+            Matrix::original(&self.source, down)?,
+            input,
+            cancelled,
+        )
+    }
     fn project_gguf(
         &self,
         weight: &VerifiedProjection,
         inputs: &[f32],
         cancelled: &AtomicBool,
     ) -> Result<Vec<f32>> {
-        weight.require_binding(&self.source)?;
-        if weight.has_scale() {
-            return Err(Error::Unsupported("HIP window post-dot scales".into()));
-        }
-        if weight.tensor().kind
-            == StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_0)
-            && (!weight.rows().is_multiple_of(8)
-                || !weight
-                    .tile_rows(&self.source)?
-                    .min(weight.rows())
-                    .is_multiple_of(8))
-        {
-            return Err(Error::Unsupported(
-                "HIP window Q4_0 needs aligned full and tile rows".into(),
-            ));
-        }
-        self.project(
-            weight.tensor(),
-            weight.columns(),
-            weight.rows(),
-            inputs,
-            cancelled,
-            |visit| {
-                weight.visit_tiles(&self.source, cancelled, |span, window| {
-                    visit(span, window.operands().0)
-                })
-            },
-        )
+        self.project_matrix(Matrix::gguf(&self.source, weight)?, inputs, cancelled)
     }
     fn project_original(
         &self,
@@ -315,36 +422,7 @@ impl WindowProjector for HipWindowProjector {
         inputs: &[f32],
         cancelled: &AtomicBool,
     ) -> Result<Vec<f32>> {
-        self.source.require_matrix_binding(weight)?;
-        if self.source.gguf_architecture().is_some()
-            || weight.axes() != MatrixAxes::OutputInput
-            || !matches!(
-                weight.tensor().kind,
-                StoredTensorEncoding::Scalar(
-                    ScalarDType::Bf16 | ScalarDType::F16 | ScalarDType::F32
-                )
-            )
-        {
-            return Err(Error::Unsupported(
-                "HIP window original matrix layout".into(),
-            ));
-        }
-        let tile = weight.tile_rows(
-            (16 * self.source.staging_chunk_bytes()).min(4 << 20),
-            weight.rows(),
-        );
-        self.project(
-            weight.tensor(),
-            weight.columns(),
-            weight.rows(),
-            inputs,
-            cancelled,
-            |visit| {
-                weight.visit_tiles(&self.source, tile, Some(cancelled), |span, window| {
-                    visit(span, window.as_slice())
-                })
-            },
-        )
+        self.project_matrix(Matrix::original(&self.source, weight)?, inputs, cancelled)
     }
 }
 
@@ -359,191 +437,5 @@ impl Readout {
         for (value, &word) in output.iter_mut().zip(self.values.as_chunks::<4>().0) {
             *value = f32::from_le_bytes(word);
         }
-    }
-}
-
-impl HipWindowProjector {
-    async fn tile(
-        &self,
-        matrix: MatVecRegion<'_>,
-        x: &[f32],
-        n: usize,
-        cancelled: &AtomicBool,
-    ) -> Result<Readout> {
-        use StoredTensorEncoding::{Quantized, Scalar};
-        let service = &self.service;
-        let client = service.client();
-        let cols = matrix.columns;
-        let rows = matrix.rows;
-        let len = rows
-            .checked_mul(n)
-            .filter(|&words| words <= u32::MAX as usize / 4)
-            .ok_or_else(|| Error::Limit("window tile output size".into()))?;
-        let limits = client.properties();
-        if matrix.packed_weights.len() > u32::MAX as usize
-            || rows.div_ceil(16) > limits.hardware.max_cube_count.0 as usize
-            || n > limits.hardware.max_cube_count.1 as usize
-        {
-            return Err(Error::Limit("HIP window source extent or grid".into()));
-        }
-        let (layout, factor_bytes) = match matrix.kind {
-            Quantized(_) => {
-                let l = ActivationLayout::new(matrix.kind, cols, rows)?;
-                if l.blocks * n > limits.hardware.max_cube_count.0 as usize {
-                    return Err(Error::Limit("HIP window activation grid".into()));
-                }
-                let factors = l.weight_count * 4 + if l.with_bias { l.weight_count * 4 } else { 4 };
-                (Some(l), factors)
-            }
-            Scalar(ScalarDType::F32 | ScalarDType::Bf16 | ScalarDType::F16) => (None, 0),
-            _ => return Err(Error::Unsupported("HIP window projection encoding".into())),
-        };
-        // Fixed metadata, original host copies, factor conversion, bounce storage
-        // and readback. The authenticated input window is independently charged.
-        let input_bytes = size_of_val(x);
-        let weight_bytes = matrix.packed_weights.len() + factor_bytes;
-        let pack_words = layout.map_or(0, |l| {
-            n * (l.blocks * (PARAMETER_WORDS + 1) + 2 * cols + rows)
-        });
-        let scratch_bytes = input_bytes + (len + pack_words) * 4;
-        if (weight_bytes.max(scratch_bytes) as u64) > limits.memory.max_page_size {
-            return Err(Error::Limit("HIP window tile page bound".into()));
-        }
-        let status_words = layout.map_or(0, |l| n * (l.blocks + rows));
-        let transfer = weight_bytes + input_bytes + 4 * (len + status_words);
-        let host = Arc::new(
-            self.source
-                .reserve_transfer_workspace(16384 + 4 * transfer)?,
-        );
-        let prepared = match matrix.kind {
-            Scalar(ScalarDType::Bf16 | ScalarDType::F16) => None,
-            _ => Some(StaticSource::from_region(matrix)?),
-        };
-        let packed = prepared
-            .as_ref()
-            .map_or(matrix.packed_weights, |(_, bytes)| bytes.as_slice());
-        let weights = packed.len() + factor_bytes;
-        let requests = [
-            AllocationRequest {
-                kind: AllocationClass::ImmutableWeights,
-                bytes: weights as u64,
-            },
-            AllocationRequest {
-                kind: AllocationClass::Scratch,
-                bytes: scratch_bytes as u64,
-            },
-        ];
-        let values=self.with_slot(&requests,weights+scratch_bytes,Some(cancelled),async {
-            let mut init=self.initialize(0,&host)?;
-            let weight = init.upload_bytes(packed, BufferRole::ImmutableWeights)?;
-            let input = init.upload_bytes(f32::as_bytes(x), BufferRole::Scratch)?;
-            let output = init.allocate_empty(4 * len, BufferRole::Scratch)?;
-            let mut reads = vec![weight.clone(), input.clone()];
-            let mut writes = vec![output.clone()];
-            let mut back = vec![output.readback(0, output.bytes())?];
-            if let Some(l) = layout {
-                let desc = &prepared.as_ref().expect("packed source").0;
-                let bias = if l.with_bias { desc.biases() } else { &[0.] };
-                for values in [desc.weight_scales(), bias] {
-                    reads.push(
-                        init.upload_bytes(f32::as_bytes(values), BufferRole::ImmutableWeights)?,
-                    );
-                }
-                // Activation parameters, scaled values, codes and both status arrays.
-                for words in [l.blocks * PARAMETER_WORDS, cols, cols, l.blocks, rows] {
-                    writes.push(init.allocate_empty(words * n * 4, BufferRole::Scratch)?);
-                }
-                for status in &writes[4..] {
-                    back.push(status.readback(0, status.bytes())?);
-                }
-            }
-            self.settle(init, reads.iter().chain(&writes)).await?;
-            active(cancelled)?;
-            let arm = || {
-                let accesses = reads
-                    .iter()
-                    .map(|r| (r.clone(), DeviceAccess::Read))
-                    .chain(writes.iter().map(|w| (w.clone(), DeviceAccess::Write)))
-                    .collect::<Vec<_>>();
-                self.arm(0,&accesses,&host)
-            };
-            let flight = match layout {
-                Some(l) => {
-                    let pack = PreparedBlocks::prepare(
-                        client,
-                        &l,
-                        n,
-                        &BlockBindings {
-                            input: &input.handle(),
-                            parameters: &writes[1].handle(),
-                            scaled: &writes[2].handle(),
-                            codes: &writes[3].handle(),
-                            block_status: &writes[4].handle(),
-                        },
-                    )?
-                    .for_packed_dot();
-                    let dot = PackedRows::prepare(
-                        client,
-                        &l,
-                        n,
-                        [
-                            &weight.handle(),
-                            &reads[2].handle(),
-                            &reads[3].handle(),
-                            &writes[1].handle(),
-                            &writes[3].handle(),
-                            &output.handle(),
-                            &writes[5].handle(),
-                        ],
-                    )?;
-                    let flight = arm()?;
-                    pack.launch(client)?;
-                    dot.launch(client)?;
-                    flight
-                }
-                None if matrix.kind == Scalar(ScalarDType::F32) => {
-                    let flight = arm()?;
-                    // SAFETY: StaticSource checked complete F32 rows with a 32-wide
-                    // stride. Exact n*cols input and n*rows output, disjoint leases.
-                    unsafe {
-                        crate::batch_projection::f32_source_batched_projection::launch_unchecked(
-                            client,
-                            grid(len),
-                            threads(),
-                            arg(&weight.handle(), rows * cols),
-                            arg(&input.handle(), x.len()),
-                            arg(&output.handle(), len),
-                            cols,
-                            rows,
-                            n,
-                            true,
-                        );
-                    }
-                    flight
-                }
-                None => {
-                    let dot = HalfRows::prepare(
-                        client,
-                        matrix.kind,
-                        cols,
-                        rows,
-                        n,
-                        [&weight.handle(), &input.handle(), &output.handle()],
-                    )?;
-                    let flight = arm()?;
-                    dot.launch(client)?;
-                    flight
-                }
-            };
-            #[cfg(all(test, feature = "hardware-abort-probe"))]
-            if self.interrupt_after_launch.swap(false, Ordering::AcqRel) {
-                return Err(Error::State("interrupted window dispatch".into()));
-            }
-            physical::finish(flight,std::slice::from_ref(&output),&back,len,cancelled).await
-        }).await?;
-        Ok(Readout {
-            values,
-            _host: host,
-        })
     }
 }

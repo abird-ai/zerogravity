@@ -219,14 +219,15 @@ impl KvBank for Bank<'_> {
             if owner.interrupt_kv.swap(false, Ordering::AcqRel) {
                 return Err(Error::State("interrupted KV append".into()));
             }
-            if cancelled.load(Ordering::Acquire) {
-                physical::append_status(&flight.retire_cancelled_with_readback(&back).await?)?;
-                return Err(Error::State("cancelled after window dispatch".into()));
-            }
-            flight
-                .complete_with_readback(&self.planes, &back, physical::append_status)
-                .await
-                .map(drop)
+            physical::finish_checked(
+                flight,
+                &self.planes,
+                &back,
+                cancelled,
+                physical::append_status,
+            )
+            .await
+            .map(drop)
         }))?;
         self.cursor += 1;
         Ok(())

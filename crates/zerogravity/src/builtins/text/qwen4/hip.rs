@@ -2,7 +2,7 @@
 //! and source together, and owns its own publication authority and state banks.
 use super::{
     AllocationClass, Arc, AtomicBool, Error, GlobalResourceLease, GreedySession, Native, Result,
-    Service, ServingHost, arc_owner_bytes, check_cancelled, execution_error,
+    Service, ServingHost, TextConfig, arc_owner_bytes, check_cancelled, execution_error,
 };
 use crate::{gpu::HipWindowProjector, loading::qwen_source::HipWindowAdmission};
 use std::sync::Mutex;
@@ -11,7 +11,9 @@ use zerogravity_artifacts::source_weights::WindowProjector;
 use zerogravity_core::resource_arbiter::{PhysicalDeviceKey, ResourceOwner};
 use zerogravity_model_qwen35::qwen4::GreedyStep;
 
-pub(super) const PREFILL: usize = 1;
+// Reuse each authenticated projection window across a bounded prompt tile.
+// Decode, peer roots and publication boundaries stay independent.
+pub(super) const PREFILL: usize = 8;
 
 pub(crate) enum HipPlacement {
     Deferred(HipWindowAdmission),
@@ -36,13 +38,33 @@ struct Execution {
 
 pub(super) struct Owner(Mutex<Option<Arc<Execution>>>);
 
+// One worker, one flight at a time. Leave room inside the provider for
+// packed tiles, activations and attention scratch beside all live banks.
+const TURN_BYTES: usize = 32 << 20;
+
+fn check_active_capacity(bank_bytes: usize, active: usize, capacity: usize) -> Result<()> {
+    let required = bank_bytes
+        .checked_mul(active)
+        .and_then(|bytes| bytes.checked_add(TURN_BYTES))
+        .ok_or_else(|| Error::Limit("Qwen4 HIP active state overflow".into()))?;
+    if required > capacity {
+        return Err(Error::resource(
+            "HIP memory",
+            "Qwen4 active banks and one window turn",
+            required as u64,
+            capacity as u64,
+        ));
+    }
+    Ok(())
+}
+
 impl Owner {
     pub(super) fn attach(
         placement: HipPlacement,
         host: &ServingHost,
         alias: &str,
         native: &Arc<Native>,
-        context: usize,
+        config: &TextConfig,
         cancelled: &AtomicBool,
     ) -> Service<Self> {
         let lease = host.admit(
@@ -53,6 +75,10 @@ impl Owner {
         )?;
         let owner = ResourceOwner::new(alias, "hip")?;
         check_cancelled(cancelled)?;
+        HipWindowAdmission::check_context(
+            config.max_context,
+            native.model().config().indexer_compress_ratio,
+        )?;
         let (physical, model_bytes) = match placement {
             HipPlacement::Deferred(admission) => admission
                 .open()
@@ -67,12 +93,29 @@ impl Owner {
         let projector =
             HipWindowProjector::attach(&physical, native.model().source(), owner, model_bytes)
                 .map_err(|e| execution_error(e, cancelled))?;
-        // Probe the actual projected layout, not a CPU root. Admission is
-        // repeated on open under the then-current host and device pressure.
-        let probe = native
-            .model()
-            .projected_session(context, &projector, cancelled)
-            .map(drop);
+        // Keep all rows live together on the original host and projector.
+        // Drop them before shutdown on any error; real opens still readmit.
+        let probe = (|| {
+            let active = config.active_per_worker;
+            let source = native.model().source();
+            let _storage = source.reserve_workspace(active * size_of::<GreedySession<'_>>())?;
+            let mut rows = Vec::with_capacity(active);
+            for i in 0..active {
+                rows.push(native.projected_greedy_session(
+                    &projector,
+                    config.max_context,
+                    PREFILL,
+                    cancelled,
+                )?);
+                if i == 0 {
+                    // This physical owner is dedicated to one model. Price the
+                    // actual layout before initializing further identical rows.
+                    check_active_capacity(physical.resident_bytes()?, active, model_bytes)?;
+                }
+            }
+            // One staging/bounce allowance, separate from HIP's retained host workspace.
+            source.reserve_transfer_workspace(4 * TURN_BYTES).map(drop)
+        })();
         if let Err(e) = probe {
             projector.shutdown()?;
             return Err(execution_error(e, cancelled));
@@ -156,4 +199,16 @@ impl Session {
         *prompt = ids;
         result
     }
+}
+
+#[test]
+fn active_banks_share_one_turn_but_not_state() {
+    let bank = 200 << 20;
+    let bytes = 2 * bank + TURN_BYTES;
+    check_active_capacity(bank, 2, bytes).unwrap();
+    assert!(matches!(
+        check_active_capacity(bank, 2, bytes - 1),
+        Err(Error::Resource(_))
+    ));
+    assert!(check_active_capacity(usize::MAX, 2, bytes).is_err());
 }

@@ -461,33 +461,66 @@ fn hip_memory(observed: &crate::gpu::HipDeviceMetadata, pci: &str) -> Result<(u6
     )
 }
 
-/// An unscoped window projector has no native HF context reservation. Keep
-/// its provider limit independent of both free memory and the device cap.
+/// Unscoped window projector, not the native HF context. Only the provider
+/// portion of the device envelope is available for banks and operator tiles.
 #[cfg(all(feature = "hip", feature = "cpu"))]
 pub struct HipWindowAdmission {
     pci: String,
     headroom: Headroom,
-    device_bytes: u64,
+    budget: crate::provider::ProviderMemoryBudget,
 }
 
 #[cfg(all(feature = "hip", feature = "cpu"))]
 impl HipWindowAdmission {
-    const PROVIDER_BYTES: usize = 512 << 20;
+    const PUBLISHED_POOL_RATIO: u64 = 4;
+
+    pub(crate) fn check_context(context: usize, pool_ratio: u64) -> Result<()> {
+        // Ranking is narrower than dense softmax. Count a partial last group
+        // against the 4096 ranks too, even though the bank stores full groups.
+        let limit = 4096 * pool_ratio.min(Self::PUBLISHED_POOL_RATIO);
+        if context == 0 || context as u64 > limit {
+            return Err(Error::Limit(format!(
+                "Qwen4 ROCm context must be 1..={limit} positions"
+            )));
+        }
+        Ok(())
+    }
+
+    fn budget(
+        context: usize,
+        device_mib: Option<usize>,
+    ) -> Result<crate::provider::ProviderMemoryBudget> {
+        Self::check_context(context, Self::PUBLISHED_POOL_RATIO)?;
+        let device = device_mib
+            .unwrap_or(2048)
+            .checked_mul(1 << 20)
+            .ok_or_else(|| Error::Limit("device-mib overflow".into()))?;
+        // Preserve smaller explicit envelopes and the default 512 MiB provider.
+        // Above 2 GiB keep the same 1536 MiB outside provider credit.
+        let provider = device.saturating_sub(1536 << 20).max(512 << 20);
+        if provider > device {
+            return Err(Error::resource(
+                "HIP memory",
+                "window provider",
+                provider as u64,
+                device as u64,
+            ));
+        }
+        crate::provider::ProviderMemoryBudget::new(provider, device as u64)
+    }
 
     pub(super) fn select(
         request: &Request,
         inventory: &devices::Inventory,
         device_mib: Option<usize>,
     ) -> Result<Self> {
+        let budget = Self::budget(request.task.context, device_mib)?;
         devices::fresh(inventory)?;
         let (observed, pci) = observe_selected_hip(&devices::allowed(request, inventory)?)?;
-        let device_bytes = (device_mib.unwrap_or(2048) as u64)
-            .checked_mul(1 << 20)
-            .ok_or_else(|| Error::Limit("device-mib overflow".into()))?;
         let admission = Self {
             pci,
             headroom: request.headroom.clone(),
-            device_bytes,
+            budget,
         };
         admission.check(&observed)?;
         Ok(admission)
@@ -498,19 +531,11 @@ impl HipWindowAdmission {
         let usable = available
             .min(ceiling)
             .saturating_sub(self.headroom.bytes(ceiling, true)?);
-        if self.device_bytes < Self::PROVIDER_BYTES as u64 {
-            return Err(Error::resource(
-                "HIP memory",
-                "window provider",
-                Self::PROVIDER_BYTES as u64,
-                self.device_bytes,
-            ));
-        }
-        if self.device_bytes > usable {
+        if self.budget.device_bytes() > usable {
             return Err(Error::resource(
                 "HIP memory",
                 "window device envelope after headroom",
-                self.device_bytes,
+                self.budget.device_bytes(),
                 usable,
             ));
         }
@@ -523,8 +548,8 @@ impl HipWindowAdmission {
         let expected = crate::resource_arbiter::PhysicalDeviceKey::new("pci", &pci)?;
         let physical = crate::gpu::ResidentPhysical::new(
             devices::GpuBackend::Hip.device()?,
-            Self::PROVIDER_BYTES,
-            self.device_bytes,
+            self.budget.provider_bytes(),
+            self.budget.device_bytes(),
         )?;
         if physical.physical_key() != expected {
             return Err(Error::State(
@@ -606,6 +631,22 @@ fn gguf_limits(
 #[cfg(all(test, feature = "hip"))]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "cpu")]
+    #[test]
+    fn window_provider_grows_inside_the_device_envelope() {
+        let default = HipWindowAdmission::budget(1024, None).unwrap();
+        assert_eq!(default.device_bytes(), 2 << 30);
+        assert_eq!(default.provider_bytes(), 512 << 20);
+        let larger = HipWindowAdmission::budget(16_384, Some(4096)).unwrap();
+        assert_eq!(larger.provider_bytes(), 2560 << 20);
+        assert_eq!(larger.headroom_bytes(), default.headroom_bytes());
+        assert!(HipWindowAdmission::budget(16_385, Some(4096)).is_err());
+        assert!(HipWindowAdmission::check_context(8193, 2).is_err());
+        assert!(HipWindowAdmission::check_context(16_385, 8).is_err());
+        assert!(HipWindowAdmission::budget(512, Some(511)).is_err());
+        assert!(HipWindowAdmission::budget(512, Some(usize::MAX)).is_err());
+    }
 
     #[test]
     fn gguf_preserves_operator_cap_and_refuses_short_live_fit() {
