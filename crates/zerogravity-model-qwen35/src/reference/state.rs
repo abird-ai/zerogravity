@@ -421,9 +421,11 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                 3
             };
             let rows = 20 * heads * u128::from(g.head_dim) + (planes * heads + 4) * t;
-            // Cached FP8 prompt steps keep independent score planes and
-            // four-stream PV accumulators live together.
-            let live = if self.math.dtype() == Precision::DynamicFp8Diagnostic {
+            // Both cached FP8 and raw indexed BF16 tiles can hold the
+            // independent readers' complete score planes simultaneously.
+            let live = if self.math.dtype() == Precision::DynamicFp8Diagnostic
+                || (self.math.indexed_bf16_decoder() && matches!(ROWS, 4 | 8))
+            {
                 ROWS as u128
             } else {
                 1

@@ -119,6 +119,11 @@ zerogravity serve --offline --model local=qwen4-35b-a3b-q4 --cache "$CACHE" \
   --max-context 512 --max-output 128
 ```
 
+For the original Qwen3.5 0.8B and 2B on CPU, one active slot lets the
+worker share weight reads across prompt positions. Both served 8,193
+input tokens plus 32 generated tokens with `--host-mib 6144 --max-context 9216`
+and `--no-prefix-cache`. These are tested limits, not minimum requirements.
+
 Use `--backend cpu` for Qwen4 CPU. Explicit ROCm on gfx1151 rechecks the
 selected PCI device and available memory after authentication. The default
 2 GiB device envelope includes a 512 MiB window provider. For more state,

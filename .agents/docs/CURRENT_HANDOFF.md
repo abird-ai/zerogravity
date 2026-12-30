@@ -1,9 +1,9 @@
 # ZeroGravity — current handoff
 
-Updated: 30 December 2026 (Singapore). **Stage 3a/3b — finish the
+Updated: 31 December 2026 (Singapore). **Stage 3a/3b — compare the
 [40 Qwen combinations](../plans/model-execution/TODO.md#qwen-execution-matrix)
-before benchmarking.** Implement across CPU and ROCm first. Stages 1
-and 2 are accepted in scope.
+against matched upstreams.** The selected implementations passed scoped
+checks; no blanket performance acceptance. Stages 1 and 2 are accepted in scope.
 
 **[27B GGUF Q4 and Q8 on CPU and ROCm](../plans/model-execution/TODO.md#execution-foundations).**
 X2: Unsloth UD-Q4_K_M and Q8_0 used verified windows at 4 GiB host.
@@ -62,9 +62,10 @@ X2 0.8B and 2B: 8/4-row causal windows matched serial logits and all 42
 state domains. Both completed raw SDK and HTTP requests, with pressure,
 cancellation and retry. With resident weights, both shared FFN and head
 projections across unequal decode histories. Each row matched all isolated
-logits and domains. Both served 1,028+64 alongside shorter peers. The
-same worker streamed 27B at 4 GiB: 5 + 2 SDK with Torch projections,
-17 + 2 HTTP with mixed Torch and two full state-only prompt windows.
+logits and domains. Both served 1,028+64 alongside shorter peers and
+8,193+32 alone at 6 GiB. The same worker streamed 27B at 4 GiB:
+5 + 2 SDK with Torch projections, 17 + 2 HTTP with mixed Torch and
+two full state-only prompt windows.
 Mixed Torch also served 8+2 and queued 5+2 during cancellation and
 429 overload. Only the mixed profile matched
 independent HF logits and state: two teacher-forced and three greedy
@@ -1454,7 +1455,7 @@ do not rerun unchanged model/GPU qualification.
 Work on `pvl-a1` main only. Follow [Start here](#1-start-here) and the
 [live execution checklist](../plans/model-execution/TODO.md#execution-foundations).
 
-**Stage 3 pickup — 30 Dec.** The [matrix](../plans/model-execution/TODO.md#qwen-execution-matrix)
+**Stage 3 pickup — 31 Dec.** The [matrix](../plans/model-execution/TODO.md#qwen-execution-matrix)
 counts 40/40 executing, including five [hybrid Qwen4 ROCm sessions](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-token-addressing-and-gdn-coefficients),
 with public [X2 `run` and `serve`](../plans/serving-and-speculation/TODO.md#serving-and-speculation)
 on all 40 specific source/backend pairs, including all 13 previously
@@ -1465,7 +1466,7 @@ Keep the [27B snapshots](../plans/memory-and-streaming/TODO.md#memory-and-stream
 for [offline cached serving](../../docs/OPENAI.md#cached-27b-q4-and-q8-on-linux-cpu-and-rocm)
 and the verified-window controls. Each new push needs authorization.
 
-1. **Extend populated histories and concurrent delivery at 27B.** Keep
+1. **Compare completed public requests.** Keep
    budgets and exact sources separate. Use `--offline` with the shared
    [GGUF loader](../../docs/CLI.md#running-gguf-on-linux-cpu-and-rocm).
    Both small sizes served 16K+ on all six GGUFs on CPU and gfx1151.
@@ -1473,9 +1474,10 @@ and the verified-window controls. Each new push needs authorization.
    passed at 4 GiB on indexed CPU 0.8B, 2B and 27B and Qwen4 Q4 ROCm.
    Queue pressure, peer isolation, SDK park/resume and cancellation covered
    the smaller CPU originals. With resident weights (4/6 GiB host), both
-   also paired CPU decode in a mixed wave including 1,028+64. Windowed
-   execution stays interleaved. 27B CPU shares each projection window
-   across up to eight prompt rows. HTTP 17+2 alone; 8+2 and 5+2 during
+   also paired CPU decode in a mixed wave including 1,028+64. With one
+   slot and 6 GiB both served 8,193+32. Windowed execution stays
+   interleaved. 27B CPU shares each projection window across up to
+   eight prompt rows. HTTP 17+2 alone; 8+2 and 5+2 during
    overload and live cancellation. Separately, 16+1 survived alongside a
    replacement 5+2 after both pending and active disconnects. Keep FP8
    and the two 27B BF16 CPU
@@ -1520,7 +1522,8 @@ and the verified-window controls. Each new push needs authorization.
    positions. HIP used only its own checkpoints across 22 processes.
    Rolled back an alternate fourth group member and matched all state
    and logits at 2,052 and 2,053. Not public 2K HIP prefill.
-   Longer whole sessions and sustained concurrency remain open. No benchmarking yet.
+   Longer whole sessions and sustained concurrency through saturation
+   still need measurement. Separate host-managed transfers from compute.
 
 **Other live work.**
 Reuse verified data-only bundles in X2’s managed cache: `qwen3.8-27b-gguf-unsloth-hf-bundle-4af51b35`
@@ -1543,9 +1546,13 @@ Keep semantics in model crates and common work in the lowest shared owner.
 No model-name selectors, duplicate kernels, per-cell fixtures or evidence
 infrastructure.
 Batch related changes and validate actual behavior, state and lifetimes.
-Do not start new benchmarks or tune individual paths until all matrix
-implementation gaps are closed. Existing measurements remain evidence
-only at their tested scope.
+The implementation pass covered all selected pairs, including real
+mixed serving, numerical controls and physical failure checks. Compare
+[matched workloads](../plans/FULL_IMPLEMENTATION_PLAN.md#qwen-cpu-and-rocm-performance-target)
+now. X2 llama.cpp 1.1.1 `1579b02` has distinct CPU and HIP servers.
+Verify layer placement at launch. No original BF16 CPU peer established;
+installed vLLM ROCm does not register the original Qwen4 architecture.
+Do not substitute Exp or count unavailable comparisons as wins.
 
 - GPU feature checks do not establish physical execution. The prior
   push through `c381ea47` did not authorize further pushes.

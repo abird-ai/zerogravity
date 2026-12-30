@@ -1,6 +1,7 @@
 //! CPU access and operations over an immutable source owner.
 
 mod batch;
+pub(crate) use batch::{MAX_ROWS as STRIPE_ROWS, project_stripes};
 pub use batch::{SourceBatch, matmul_with_source, projection_batch_rows};
 pub mod fp8;
 #[cfg(all(

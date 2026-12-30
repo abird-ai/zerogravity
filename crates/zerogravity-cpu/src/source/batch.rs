@@ -8,7 +8,7 @@ use crate::ops::GgmlBatch;
 use rayon::prelude::*;
 use zerogravity_core::numerics::ActivationRow;
 
-pub(super) const MAX_ROWS: usize = 32;
+pub(crate) const MAX_ROWS: usize = 32;
 const PLANE_WORDS: usize = 512 * 1024;
 
 /// Up to 2 MiB per live F32 plane. Wider matrices can still use GEMV.
@@ -490,7 +490,7 @@ impl PackedBatch<'_> {
 
 /// Split disjoint output rows across workers, not the prompt. Each stripe
 /// reuses its weight bytes across all inputs, independent of dot profile.
-pub(super) fn project_stripes(
+pub(crate) fn project_stripes(
     weights: &[u8],
     row_bytes: usize,
     rows: usize,

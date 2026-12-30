@@ -1,13 +1,13 @@
 # Plan queue
 
 Owner: @pvl — serialized integration.
-Updated: 30 December 2026.
+Updated: 31 December 2026.
 
 [Current handoff](../docs/CURRENT_HANDOFF.md) ·
 [Full implementation plan](FULL_IMPLEMENTATION_PLAN.md#delivery-order) ·
 [Plan conventions](README.md).
 
-**Stage 3a/3b — implementation before benchmarking.** Complete the
+**Stage 3a/3b — matched comparisons and shared optimization.** Track the
 [Qwen CPU and ROCm target](FULL_IMPLEMENTATION_PLAN.md#qwen-cpu-and-rocm-performance-target)
 across the [40 combinations](model-execution/TODO.md#qwen-execution-matrix).
 [Ordinary CPU and ROCm](serving-and-speculation/TODO.md#serving-and-speculation)
@@ -46,8 +46,10 @@ On gfx1151 all four 27B GGUFs published paired decode in
 mixed waves: Q4 and both IQ files served 1,028+64, Q8 257+4 (`stop`).
 Q8 also matched isolated 231+32 under queue and disconnect pressure.
 2B Q8 also paired rows with 2,048+56. The 27B BF16 ROCm mixed wave
-included 1,028+64 and actual fused pairs and a triple. Both smaller indexed CPU originals shared FFN and output projections
-across unequal histories during mixed serving with 1,028+64. At 27B
+included 1,028+64 and actual fused pairs and a triple. Both smaller
+indexed CPU originals shared FFN and output projections across unequal
+histories during mixed serving with 1,028+64. Both completed 8,193+32
+alone at 6 GiB. At 27B
 mixed Torch CPU served 17+2 alone and 8+2 with queued 5+2, overload
 and cancellation, at 4 GiB. Qwen4 Q4
 served 641+2 under pressure and 1,046+2 alone on CPU and 37+8 and
@@ -57,10 +59,11 @@ normalization intermediates stay on device.
 [Independent checks](model-execution/TODO.md#execution-foundations):
 27B mixed Torch matched HF AVX2 through two complete CPU prompt
 windows (state at 8 and 16, state and all logits at 17 and 18).
-Poor one-bit replies reproduced in llama.cpp. Extend populated contexts,
-Qwen4 device execution and mixed-length delivery under admitted budgets.
-Batch correctness and lifecycle checks. No per-route performance campaigns
-during this implementation pass.
+Poor one-bit replies reproduced in llama.cpp. The selected sources have
+ordinary implementations and representative numerical, context, mixed
+serving and recovery checks. Compare actual completed workloads, not
+route counts or admitted capacity. Keep unmeasured lengths, external
+provider gaps, fit limits and quality exceptions explicit.
 
 **Private exact inference.** [Indexed 2B CPU replay](model-execution/TODO.md#execution-foundations)
 matched eight independent greedy decisions; compact verification and
@@ -74,8 +77,8 @@ without a default change. Wider sources, F8_E4M3 model execution and
 physical backends remain independent qualifications.
 
 Independent GPU/RAM/SSD eviction is parked after H8g. No default change.
-Serialize builds, acquisitions and model runs. After implementation,
-compare every prompt length and concurrency against its matched upstream;
+Serialize builds, acquisitions and model runs. Compare every prompt
+length and concurrency against its matched upstream;
 missing cases stay open. Linux CPU/ROCm first, then CUDA, Vulkan and
 optional compiled providers.
 

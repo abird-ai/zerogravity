@@ -129,7 +129,7 @@ fn finish<T: Copy>(row: &[T], x: &[f32], widen: impl Fn(T) -> f32, mut result: f
 
 /// Token-major source rows against an original `[output,input]` BF16 tensor.
 /// Private BF16 results only; caller admits storage and retains source ownership.
-/// Pairs share a cache-hot weight row, not accumulators. No weight repack or
+/// Readers share a cache-hot weight row, not accumulators. No weight repack or
 /// output transpose. This does not select a model, backend or execution phase.
 pub fn project_bf16_rows(
     source: crate::accelerator::SourceIdentity,
@@ -260,6 +260,26 @@ fn rows_into(
     // Every weight enters each ordered dot. A nonfinite weight (even with
     // zero activation) produces a nonfinite dot and the consumer refuses it.
     let project = |weight: &[u8], activation: &[f32]| finish(dot_bf16_cpu_avx2(weight, activation));
+    let readers = input.len() / columns;
+    if (3..=crate::source::STRIPE_ROWS).contains(&readers) {
+        // Split output channels once. Each stripe visits all readers before
+        // advancing to the next weight row, including a partial final stride.
+        return crate::source::project_stripes(
+            matrix,
+            row_bytes,
+            outputs,
+            result,
+            stride,
+            |out, weights, start| {
+                for (i, weight) in weights.chunks_exact(row_bytes).enumerate() {
+                    for (y, x) in out.iter_mut().zip(input.chunks_exact(columns)) {
+                        y[start + i] = project(weight, x)?;
+                    }
+                }
+                Ok(())
+            },
+        );
+    }
     for (input, output) in input.chunks(2 * columns).zip(result.chunks_mut(2 * stride)) {
         let (first, second) = input.split_at(columns);
         let (a, rest) = output.split_at_mut(outputs);

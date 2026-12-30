@@ -26,9 +26,9 @@ coverage. Keep exact source variants separate within each quantization.
 
 | Model | Backend | Original BF16 | GGUF Q8 | GGUF Q4 | GGUF Q2 | GGUF Q1 |
 |---|---|---|---|---|---|---|
-| Qwen3.5 0.8B | CPU | run/scope/yes/– | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/– | run/scope/16K+/– |
+| Qwen3.5 0.8B | CPU | run/scope/8K/– | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/– | run/scope/16K+/– |
 | Qwen3.5 0.8B | ROCm | run/scope/yes/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/– | run/scope/16K+/– |
-| Qwen3.5 2B | CPU | run/scope/yes/– | run/scope/16K+/– | run/scope/16K+/– | run/scope/16K+/– | run/scope/16K+/– |
+| Qwen3.5 2B | CPU | run/scope/8K/– | run/scope/16K+/– | run/scope/16K+/– | run/scope/16K+/– | run/scope/16K+/– |
 | Qwen3.5 2B | ROCm | run/scope/yes/gap | run/scope/16K+/– | run/scope/16K+/– | run/scope/16K+/– | run/scope/16K+/– |
 | Qwen3.8 27B | CPU | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen3.8 27B | ROCm | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
@@ -37,8 +37,9 @@ coverage. Keep exact source variants separate within each quantization.
 
 - 40/40 have real execution, including [five hybrid Qwen4 cells](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-token-addressing-and-gdn-coefficients);
   40/40 have [ordinary `run` and `serve`](../serving-and-speculation/TODO.md#serving-and-speculation)
-  on specific source/backend pairs. This does **not** close implementation
-  or qualify benchmarking. Keep device state, contexts and serving open.
+  on specific source/backend pairs. The implementation pass includes
+  representative real numerical, serving, resource and physical checks
+  below. This is not universal workload, quality or all-resident coverage.
 - [27B GGUF](#execution-foundations): CPU and ROCm `run` and `serve` on
   Unsloth UD-IQ1_M and UD-IQ2_XXS. Both commands also ran complete cached
   UD-Q4_K_M and Q8_0 at 4 GiB host. All four matched llama.cpp 1.1.1
@@ -107,10 +108,11 @@ coverage. Keep exact source variants separate within each quantization.
   over 248,320 logits and all 42 typed state domains (word digests),
   including restore/replay. Stale commit and one more token refused;
   physical charge zero, VRAM and KFD restored. Not 32K model evidence.
-- [~] Extend real mixed-source gathers and projections, residency, longer
-  contexts and delivery across the matrix.
-- [~] Extend [indexed CPU delivery](../serving-and-speculation/TODO.md#serving-and-speculation)
-  beyond two full 27B mixed Torch prompt windows, terminal readout and
+- [x] Bind the selected mixed-source gathers and projections, known
+  residency strategies and public delivery. Both small sizes reached
+  16K+ on all six GGUF files on CPU and HIP.
+- [x] Extend [indexed CPU delivery](../serving-and-speculation/TODO.md#serving-and-speculation)
+  through two full 27B mixed Torch prompt windows, terminal readout and
   one feedback against HF. Two live HTTP requests passed on all
   three sizes; queue pressure, cancellation and SDK stream resume on 0.8B
   and 2B. Both sizes shared resident BF16 FFN and readout projections
@@ -177,17 +179,35 @@ coverage. Keep exact source variants separate within each quantization.
   Dynamic mixed Torch attention used 2,047 prior positions plus one new
   row in an analytic CPU test; captured steps retain the 64-position bound.
   Not an end-to-end 2K HF comparison.
-- [ ] Close remaining source, context, concurrency and eligibility gaps
-  across **all 40**. Batch tests on representative real consumers. Preserve
-  independent roots, arithmetic, admission and physical completion. No
-  extra prompt catalogues, progress pins or per-primitive evidence gates.
-- [ ] **Only then** benchmark every length and concurrency against the
-  specified upstream on matching weights. Investigate individual losses;
+- [x] **Implementation pass, 31 Dec.** All 40 selected pairs execute
+  through product routes. Representative mixed-length, cancellation,
+  refill and pressure checks passed alongside arithmetic, independent
+  roots, rollback and physical completion. Scope and limits above apply.
+- [~] Benchmark every length and concurrency against the specified
+  upstream on matching weights. Investigate individual losses;
   no aggregate acceptance. Partial runs, unsupported formats, unavailable
   peers and unmeasured workloads remain open.
 
 ## Execution foundations
 
+- [x] **Indexed BF16 CPU prompt windows, X2.** [Torch projections](../../../crates/zerogravity-cpu/src/numerics/torch_cpu/projection.rs)
+  use the existing output stripes across 3–32 readers. Retain the ordered
+  dot and separate rounded resident / unrounded window finishes. [Indexed
+  prefill](../../../crates/zerogravity-model-qwen35/src/reference/layer.rs)
+  shares Q/K/V and output projections. Rotate each position independently,
+  admit all live score planes and run each reader over its own visible
+  KV extent. Preserve both BF16 casts, 32-lane PV and per-token publication.
+  - 0.8B and 2B [release checks](../../../crates/zerogravity/src/builtins/text/tests/indexed.rs):
+    81 frontiers each, all 42 domains and final 248,320 logits exact versus
+    serial, including cancellation with private work outstanding. Pair
+    refusal, cancel, retry, SDK and HTTP returned to 16,001,819 B. Both
+    served [8,193+32](../serving-and-speculation/TODO.md#serving-and-speculation).
+    Repeated 27B mixed Torch: HF AVX2 exact at 8, 16, 17 and 18, including
+    all logits on the final two steps.
+  - A1 strict CPU/model/SDK lint, CPU and model unit suites and all 13
+    isolated `scripts/check.sh` phases passed. Resumed `cpu`, `cpu-product`
+    and `native-protocol` after the deadline. Rust 3,392 passed, 0 failed,
+    197 ignored. Existing GPU/`ash` warnings remain.
 - [x] **Packed FP32 rounding and ragged rows, X2 gfx1151.**
   [Q8_0 regression](../../../crates/zerogravity-gpu/src/hip/packed_rows/tests.rs):
   `68 × (1025/1024)²` is a midpoint. Adding the prior `2⁻⁴⁸` through

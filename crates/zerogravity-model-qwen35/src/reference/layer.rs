@@ -738,7 +738,9 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
                 ));
             }
         };
-        let tiled = matches!(ROWS, 4 | 8) && self.dtype == Precision::DynamicFp8Diagnostic;
+        let indexed = self.indexed_bf16_decoder() && trace.is_none();
+        let tiled =
+            matches!(ROWS, 4 | 8) && (indexed || self.dtype == Precision::DynamicFp8Diagnostic);
         let rows = if tiled && trace.is_none() {
             let name = self.layer(layer, LayerKind::FullAttention)?;
             self.full_attention_inputs_at(layer, &name, hidden, position, None, &cancelled)?
@@ -757,37 +759,52 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         };
         let mut output = [const { Vec::new() }; ROWS];
         if tiled {
-            // Share cache reads, not causal extents. Each step still has
-            // its original one-row QK, softmax, PV tail and sigmoid store.
+            // Share projections, not visible extents or attention reductions.
             let stride = geometry.query_heads * geometry.width;
-            let mut query = Vec::with_capacity(ROWS * stride);
             let mut gated = Vec::with_capacity(ROWS * stride);
             for row in &rows {
                 keys.push(&row.key);
                 values.push(&row.value);
-                query.extend_from_slice(&row.query);
             }
-            let context = prefix.cached_context(
-                attention::rows::Inputs {
-                    source: self.source_identity(),
-                    query: &query,
-                    keys: &keys,
-                    values: &values,
-                    rows: ROWS,
-                    prior_tokens: position,
-                    query_heads: geometry.query_heads,
-                    kv_heads: geometry.kv_heads,
-                    width: geometry.width,
-                },
-                &cancelled,
-            )?;
-            for (row, ctx) in rows.iter().zip(context.chunks_exact(stride)) {
+            if indexed {
+                // Keep the original BF16 casts and 32-lane vector PV for
+                // each reader. No use of the dynamic FP8 attention cache.
+                let heads = zerogravity_cpu::runtime::try_map_rows(&rows, |i, row| {
+                    cancelled()?;
+                    let end = position + i + 1;
+                    self.attention_heads(layer, row, &keys[..end], &values[..end], None)
+                })?;
+                for head in heads {
+                    gated.extend(head);
+                }
                 cancelled()?;
-                gated.extend(attention::sigmoid_gate_bf16(
-                    self.source_identity(),
-                    ctx,
-                    &row.gates,
-                )?);
+            } else {
+                let mut query = Vec::with_capacity(ROWS * stride);
+                for row in &rows {
+                    query.extend_from_slice(&row.query);
+                }
+                let context = prefix.cached_context(
+                    attention::rows::Inputs {
+                        source: self.source_identity(),
+                        query: &query,
+                        keys: &keys,
+                        values: &values,
+                        rows: ROWS,
+                        prior_tokens: position,
+                        query_heads: geometry.query_heads,
+                        kv_heads: geometry.kv_heads,
+                        width: geometry.width,
+                    },
+                    &cancelled,
+                )?;
+                for (row, ctx) in rows.iter().zip(context.chunks_exact(stride)) {
+                    cancelled()?;
+                    gated.extend(attention::sigmoid_gate_bf16(
+                        self.source_identity(),
+                        ctx,
+                        &row.gates,
+                    )?);
+                }
             }
             let name = format!("{}.o_proj.weight", rows[0].tensor_prefix);
             let projected = self.project_rows::<ROWS>(&name, &gated)?;
@@ -916,13 +933,14 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
                     take_row(&mut value),
                 )
             } else {
-                debug_assert_eq!(ROWS, 1);
+                let query = i * qheads * d..(i + 1) * qheads * d;
+                let kv = i * kv_heads * d..(i + 1) * kv_heads * d;
                 let rotated = crate::source_rope_kv(RopeKvRegion {
                     source_identity: self.source_identity(),
                     operation: "qwen.original.full.rope",
-                    query: &norm_query,
-                    key: &norm_key,
-                    value: &value,
+                    query: &norm_query[query],
+                    key: &norm_key[kv.clone()],
+                    value: &value[kv],
                     head_width: d,
                     query_heads: qheads,
                     kv_heads,
@@ -971,15 +989,15 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         prefix: Bf16Prefix<'_>,
         keys: &[Row],
         values: &[Row],
-        mut trace: Option<&mut TraceRecorder>,
+        trace: Option<&mut TraceRecorder>,
     ) -> Result<Vec<f32>> {
-        let FullAttentionGeometry {
-            query_heads: qheads,
-            kv_heads,
-            width: d,
-            ..
-        } = input.geometry;
         if self.dtype == Precision::DynamicFp8Diagnostic {
+            let FullAttentionGeometry {
+                query_heads: qheads,
+                kv_heads,
+                width: d,
+                ..
+            } = input.geometry;
             // Torch BF16 BMM, not the GGML QK/PV reduction below.
             let done = prefix.causal_slabs(
                 attention::rows::Inputs {
@@ -999,6 +1017,24 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
                 attention::sigmoid_gate_bf16(self.source_identity(), &done.context, &input.gates)?;
             return self.project_attention_output(input, &gated);
         }
+        let gated = self.attention_heads(layer, input, keys, values, trace)?;
+        self.project_attention_output(input, &gated)
+    }
+
+    fn attention_heads<Row: AsRef<[f32]> + Sync>(
+        &self,
+        layer: usize,
+        input: &AttentionInput,
+        keys: &[Row],
+        values: &[Row],
+        mut trace: Option<&mut TraceRecorder>,
+    ) -> Result<Vec<f32>> {
+        let FullAttentionGeometry {
+            query_heads: qheads,
+            kv_heads,
+            width: d,
+            ..
+        } = input.geometry;
         let qk = crate::source_attention_qk(AttentionQkRegion {
             source_identity: self.source_identity(),
             operation: "qwen.original.full.qk",
@@ -1015,15 +1051,14 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         // query dtype. Do not fuse away the intermediate BF16 matmul
         // boundary; that would change attention decisions.
         let scores = if self.dtype == Precision::F32 {
-            qk.scores.clone()
+            qk.scores
         } else {
-            let dots = self.round(&qk.dots)?;
-            self.round(
-                &dots
-                    .iter()
-                    .map(|&v| v * (1.0 / (d as f32).sqrt()))
-                    .collect::<Vec<f32>>(),
-            )?
+            let mut scores = self.round(&qk.dots)?;
+            let scale = 1.0 / (d as f32).sqrt();
+            for score in &mut scores {
+                *score = self.dtype.round(*score * scale)?;
+            }
+            scores
         };
         if let Some(t) = trace.as_deref_mut() {
             t.observe(layer, "attention_scores", &scores)?;
@@ -1070,7 +1105,7 @@ impl<'borrow, 'source> LayerMath<'borrow, 'source> {
         } else {
             attended
         };
-        self.project_attention_output(input, &gated)
+        Ok(gated)
     }
 
     fn full_attention_geometry(&self, position: usize) -> Result<FullAttentionGeometry> {

@@ -5,8 +5,18 @@ set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
 
-**Stage 3 — implementation first.** Follow the [Qwen matrix](../model-execution/TODO.md#qwen-execution-matrix).
+**Stage 3 — matched serving.** Follow the [Qwen matrix](../model-execution/TODO.md#qwen-execution-matrix).
 
+- [x] **Original BF16 CPU at 8K, X2.** `serve --offline` with one active
+  slot, one worker, no prefix cache, 6 GiB host, 9,216 context, 128 max
+  output, 16 Rayon threads. 0.8B initially reached 7,272 of 8,193 prompt
+  tokens at the client deadline. The [shared projection and causal
+  window](../model-execution/TODO.md#execution-foundations) completed
+  8,193+32 on both 0.8B and 2B. Same engineering prose, length stops,
+  8,224 committed positions each, no failures, parked rows or active
+  requests at idle. Host +17,818 B lazy queue only. All three workers
+  joined; VRAM restored to 274,448,384 B and KFD empty. Not a 16K
+  indexed CPU result or independent long-history logit comparison.
 - [x] **Refill under load, X2.** [Count admission](../../../crates/zerogravity-engine/src/router/pending.rs)
   can move one cancelled pending job to the charged spare; preserve live
   FIFO order. Workers or retiring listeners drop the sender outside locks
