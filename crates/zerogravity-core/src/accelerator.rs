@@ -306,6 +306,24 @@ pub enum RopeKvExecution {
 pub struct KvSlabs(Vec<Arc<[f32]>>);
 
 impl KvSlabs {
+    /// FP32 payload, allocation counters and one owning slice handle.
+    pub fn row_bytes(width: u64) -> u128 {
+        (u128::from(width) * size_of::<f32>() as u128).next_multiple_of(align_of::<usize>() as u128)
+            + (2 * size_of::<usize>() + size_of::<Arc<[f32]>>()) as u128
+    }
+
+    /// Reserve row handles once. The immutable slabs themselves grow on append.
+    pub fn try_with_capacity(rows: usize) -> Result<Self> {
+        let mut slots = Vec::new();
+        slots
+            .try_reserve_exact(rows)
+            .map_err(|_| Error::Limit("KV row storage".into()))?;
+        if slots.capacity() > rows {
+            return Err(Error::Limit("KV row allocation exceeds admission".into()));
+        }
+        Ok(Self(slots))
+    }
+
     pub fn try_from_rows(rows: Vec<Arc<[f32]>>) -> Result<Self> {
         if let Some(first) = rows.first() {
             let width = first.len();
@@ -1065,8 +1083,32 @@ pub enum GdnBankCoefficients<'a> {
     Log1p(GdnCoefficientRegion<'a>),
 }
 
+/// Apply per-head RMS to the recurrent output, then multiply by sigmoid(gate).
+#[derive(Clone, Copy)]
+pub struct GdnRmsGate<'a> {
+    pub gamma: &'a [f32],
+    pub eps: f32,
+    pub gate: &'a [f32],
+}
+
+impl GdnRmsGate<'_> {
+    pub fn validate(self, shape: GdnBankGeometry) -> Result<()> {
+        if self.gamma.len() != shape.width
+            || shape.heads.checked_mul(shape.width) != Some(self.gate.len())
+            || self.eps <= 0.
+            || !self.eps.is_finite()
+            || !all_finite_f32(self.gamma)
+            || !all_finite_f32(self.gate)
+        {
+            return Err(Error::Malformed("invalid GDN output gate".into()));
+        }
+        Ok(())
+    }
+}
+
 /// A private step under the sole session authority. The caller alternates
 /// the two inactive destinations and never writes the committed plane.
+#[derive(Clone, Copy)]
 pub struct GdnBankStep<'a> {
     pub base: crate::session_root::RootBinding,
     pub prior: usize,
@@ -1126,6 +1168,16 @@ pub trait GdnBank: Send + Sync {
         output: &mut [f32],
         cancelled: &std::sync::atomic::AtomicBool,
     ) -> Result<()>;
+    /// `false` declines before mutation. Errors never authorize replay.
+    fn try_step_gated(
+        &mut self,
+        _step: GdnBankStep<'_>,
+        _gate: GdnRmsGate<'_>,
+        _output: &mut [f32],
+        _cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<bool> {
+        Ok(false)
+    }
     fn readback(
         &self,
         base: crate::session_root::RootBinding,

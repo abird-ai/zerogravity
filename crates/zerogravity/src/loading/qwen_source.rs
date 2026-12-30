@@ -475,9 +475,7 @@ impl HipWindowAdmission {
     const PUBLISHED_POOL_RATIO: u64 = 4;
 
     pub(crate) fn check_context(context: usize, pool_ratio: u64) -> Result<()> {
-        // Ranking is narrower than dense softmax. Count a partial last group
-        // against the 4096 ranks too, even though the bank stores full groups.
-        let limit = 4096 * pool_ratio.min(Self::PUBLISHED_POOL_RATIO);
+        let limit = crate::gpu::HipWindowProjector::pooled_attention_limit(pool_ratio);
         if context == 0 || context as u64 > limit {
             return Err(Error::Limit(format!(
                 "Qwen4 ROCm context must be 1..={limit} positions"
@@ -638,12 +636,12 @@ mod tests {
         let default = HipWindowAdmission::budget(1024, None).unwrap();
         assert_eq!(default.device_bytes(), 2 << 30);
         assert_eq!(default.provider_bytes(), 512 << 20);
-        let larger = HipWindowAdmission::budget(16_384, Some(4096)).unwrap();
+        let larger = HipWindowAdmission::budget(32_768, Some(4096)).unwrap();
         assert_eq!(larger.provider_bytes(), 2560 << 20);
         assert_eq!(larger.headroom_bytes(), default.headroom_bytes());
-        assert!(HipWindowAdmission::budget(16_385, Some(4096)).is_err());
-        assert!(HipWindowAdmission::check_context(8193, 2).is_err());
-        assert!(HipWindowAdmission::check_context(16_385, 8).is_err());
+        assert!(HipWindowAdmission::budget(32_769, Some(4096)).is_err());
+        assert!(HipWindowAdmission::check_context(16_385, 2).is_err());
+        assert!(HipWindowAdmission::check_context(32_769, 8).is_err());
         assert!(HipWindowAdmission::budget(512, Some(511)).is_err());
         assert!(HipWindowAdmission::budget(512, Some(usize::MAX)).is_err());
     }

@@ -20,11 +20,20 @@ use zerogravity_core::{Error, Result};
 
 pub(crate) const MAX_HEAD_WIDTH: usize = 4096;
 pub(crate) const MAX_TOP_K_WIDTH: usize = 4096;
+pub(crate) const MAX_POOL_GROUPS: usize = 8192;
 const SOFTMAX_CACHE: usize = 4096;
 pub(crate) const SOFTMAX_SHARED_BYTES: usize = (SOFTMAX_CACHE + SOFTMAX_CACHE / 8) * 4;
 // FP32 scores and u16 permutation. Softmax also needs one subtotal per eight lanes.
-const RANK_SHARED_BYTES: usize = MAX_TOP_K_WIDTH * (4 + 2);
-const TOP_K_SHARED_BYTES: usize = RANK_SHARED_BYTES + MAX_TOP_K_WIDTH / 8 * 4;
+const RANK_BYTES: usize = size_of::<f32>() + size_of::<u16>();
+const TOP_K_SHARED_BYTES: usize = MAX_TOP_K_WIDTH * RANK_BYTES + MAX_TOP_K_WIDTH / 8 * 4;
+
+pub(crate) fn pool_selection(groups: usize) -> (&'static str, usize) {
+    if groups <= MAX_TOP_K_WIDTH {
+        ("zg_f32_pool_select", MAX_TOP_K_WIDTH * RANK_BYTES)
+    } else {
+        ("zg_f32_pool_select_wide", MAX_POOL_GROUPS * RANK_BYTES)
+    }
+}
 
 const SOURCE: &str = concat!(
     include_str!("ordered.hip"),
@@ -43,6 +52,7 @@ impl KernelMetadata for Kernel {
             MAX_WIDTH,
             SOFTMAX_CACHE,
             MAX_TOP_K_WIDTH,
+            MAX_POOL_GROUPS,
             NONFINITE_VALUE,
             INVALID_REDUCTION,
             OUTSIDE_INTERVAL,
@@ -69,6 +79,7 @@ impl CubeKernel for Kernel {
                 "#define ZG_SOFTMAX_MAX {MAX_WIDTH}u\n\
                  #define ZG_SOFTMAX_CACHE {SOFTMAX_CACHE}u\n\
                  #define ZG_TOP_K_MAX {MAX_TOP_K_WIDTH}u\n\
+                 #define ZG_POOL_MAX {MAX_POOL_GROUPS}u\n\
                  #define ZG_NONFINITE_VALUE {NONFINITE_VALUE}u\n\
                  #define ZG_INVALID_REDUCTION {INVALID_REDUCTION}u\n\
                  #define ZG_INTERVAL {OUTSIDE_INTERVAL}u\n\
@@ -465,7 +476,7 @@ impl Operation<'_> {
                 if !(1..=MAX_HEAD_WIDTH).contains(&width)
                     || !width.is_multiple_of(32)
                     || heads == 0
-                    || !(1..=MAX_TOP_K_WIDTH).contains(&capacity)
+                    || !(1..=MAX_POOL_GROUPS).contains(&capacity)
                     || complete > capacity
                     || !(1..complete).contains(&k)
                     || k != n - 1
@@ -477,7 +488,8 @@ impl Operation<'_> {
                 let query_bytes = ranked_bytes(4 * width, heads)?;
                 let key_bytes = ranked_bytes(4 * width, capacity)?;
                 grid = 1;
-                checked = Some((output, None, RANK_SHARED_BYTES));
+                let (kernel, shared) = pool_selection(complete);
+                checked = Some((output, None, shared));
                 info = [
                     width as u64,
                     heads as u64,
@@ -485,7 +497,7 @@ impl Operation<'_> {
                     u64::from(scale.to_bits()),
                 ];
                 (
-                    "zg_f32_pool_select",
+                    kernel,
                     &[
                         (query, query_bytes, 4, ReadOnly),
                         (keys, key_bytes, 4, ReadOnly),

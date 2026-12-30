@@ -1,4 +1,4 @@
-//! Private local GGUF continuation. The trailer detects corruption, not
+//! Private local continuation. The trailer detects corruption, not
 //! forgery. Import only into fresh, admitted CPU state, never a live root.
 use super::{
     Binding, Layer, ResourceArbiter, RootBinding, Scope, StateReservation, TextConfig, TextSession,
@@ -53,19 +53,24 @@ impl<'m> CpuPrefix<'m> {
         Ok(Self::fresh(model.ggml_session(capacity, cancel)?))
     }
 
-    /// GGUF only, with fixed Reference vector reductions.
+    /// Fixed Reference vector reductions in the bound source's head order.
     pub fn start_vector(
         model: &'m TextSource,
         capacity: usize,
         cancel: &AtomicBool,
     ) -> Result<Self> {
-        check_cancelled(cancel)?;
-        if model.source().gguf_architecture().is_none() {
-            return Err(Error::Unsupported(
-                "Qwen4 vector prefixes require a GGUF source".into(),
-            ));
-        }
         Ok(Self::fresh(model.session(capacity, cancel)?))
+    }
+
+    /// Start a vector prefix directly in private device banks.
+    pub fn start_projected(
+        model: &'m TextSource,
+        projector: &'m dyn WindowStateImport,
+        capacity: usize,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
+        let session = model.projected_session(capacity, projector, cancel)?;
+        Ok(Self::fresh(session))
     }
 
     fn fresh(session: TextSession<'m>) -> Self {
@@ -86,16 +91,24 @@ impl<'m> CpuPrefix<'m> {
         self.session
     }
 
-    /// Move a freshly restored vector prefix into new, private device banks.
-    /// Retain the original authority and bound weights. Any failure drops the
-    /// entire candidate, including banks already filled by earlier layers.
     pub fn into_projected(
         self,
         projector: &'m dyn WindowStateImport,
         cancel: &AtomicBool,
     ) -> Result<TextSession<'m>> {
+        Ok(self.project_vector(projector, cancel)?.into_session())
+    }
+
+    /// Move a freshly restored vector prefix into new, private device banks.
+    /// Keep the authority, weights and call digest. Failure drops the entire
+    /// candidate, including banks already filled by earlier layers.
+    pub fn project_vector(
+        mut self,
+        projector: &'m dyn WindowStateImport,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
         check_cancelled(cancel)?;
-        let mut s = self.session;
+        let s = &mut self.session;
         let base = s.binding();
         let Binding::Borrowed(model) = s.binding else {
             return Err(Error::State("expected restored CPU prefix".into()));
@@ -133,12 +146,25 @@ impl<'m> CpuPrefix<'m> {
         }
         s.binding = Binding::Projected(model, projector);
         s.state = state;
+        self.with_publication(cancel, || Ok(()))?;
+        Ok(self)
+    }
+
+    fn with_publication(
+        &self,
+        cancel: &AtomicBool,
+        publish: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let Some(projector) = self.session.binding.projector() else {
+            check_cancelled(cancel)?;
+            return publish();
+        };
         let key = projector.physical_key()?;
         ResourceArbiter::process_shared().with_unfenced(&key, || {
             projector.check_publication()?;
-            check_cancelled(cancel)
-        })?;
-        Ok(s)
+            check_cancelled(cancel)?;
+            publish()
+        })
     }
 
     pub fn extend(
@@ -176,10 +202,15 @@ impl<'m> CpuPrefix<'m> {
         let n = end as u128;
         let kv = 2 * n * u128::from(c.num_key_value_heads) * u128::from(c.head_dim);
         let index = (n / u128::from(c.indexer_compress_ratio) + 1) * u128::from(c.indexer_head_dim);
+        // Device banks have no corresponding host state reservation.
+        let (history, matrix) = super::state::gdn_layout(c);
+        let ple = u128::from(c.hidden_size)
+            * u128::from(c.hc_count)
+            * (u128::from(c.ple_conv_kernel_size) - 1)
+            * u128::from(c.ngram_size);
         let full = s.state.attention_layers;
-        let words = s.state.ple_words as u128
-            + (s.layers.len() - full) as u128 * s.state.gdn_words as u128
-            + full as u128 * (kv + index);
+        let linear = s.layers.len() - full;
+        let words = ple + linear as u128 * (history + matrix) + full as u128 * (kv + index);
         u64::try_from(HEADER as u128 + 4 * words)
             .map_err(|_| Error::Limit("Qwen4 prefix length".into()))
     }
@@ -187,31 +218,37 @@ impl<'m> CpuPrefix<'m> {
     pub fn save(&self, path: &Path, cancel: &AtomicBool) -> Result<()> {
         check_cancelled(cancel)?;
         let s = &self.session;
-        let end = s.binding().frontier() as usize;
+        let base = s.binding();
+        let end = super::extent(base.frontier().into())?;
         let bytes = self.bytes(end)?;
         let _io = s
             .binding
             .model()
             .source()
             .reserve_workspace(IO_WORKSPACE_BYTES as usize + BLOCK)?;
-        io::write_checked(path, bytes, |output| {
+        let write = |output: &mut dyn Write| {
             output.write_all(&self.header(end, s.residuals.prefix_previous()))?;
             let mut writer = Writer {
                 output,
                 cancel,
                 block: [0; BLOCK],
             };
-            s.residuals.write_prefix(end, &mut writer)?;
+            s.residuals.write_prefix(base, &mut writer)?;
+            let mut recurrent = super::gdn::Readback::new(s)?;
             for layer in &s.layers {
+                check_cancelled(cancel)?;
                 match layer {
-                    Layer::Linear(gdn) => gdn.write_prefix(&mut writer)?,
+                    Layer::Linear(gdn) => writer.words(recurrent.committed(gdn)?)?,
                     Layer::Full(kv, index) => {
-                        kv.write_prefix(end, &mut writer)?;
-                        index.write_prefix(end, &mut writer)?;
+                        kv.write_prefix(base, &mut writer)?;
+                        index.write_prefix(base, &mut writer)?;
                     }
                 }
             }
             check_cancelled(cancel)
+        };
+        io::write_checked_guarded(path, bytes, write, |rename| {
+            self.with_publication(cancel, || rename.commit())
         })
     }
 

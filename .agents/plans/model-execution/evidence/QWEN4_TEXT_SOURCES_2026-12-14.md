@@ -1,8 +1,9 @@
 # Qwen4-35B-A3B text sources · 14 Dec 2026
 
 [X2 Q4 snapshots](#x2-q4-snapshots) and [Q8 snapshots](#x2-q8-snapshots)
-are approved for CPU qualification only. No remote code execution or
-product grant. Both listings declare Apache-2.0; check auxiliary assets separately.
+were initially CPU qualification only. See the [current matrix](../TODO.md#qwen-execution-matrix)
+for subsequent CPU and ROCm delivery. No remote code execution. Both
+listings declare Apache-2.0; check auxiliary assets separately.
 
 The [CPU foundation sweep](CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#cpu-foundation-sweep) reran all ten
 Qwen4 CPU/text tests, including cross-window replay and rollback.
@@ -462,6 +463,16 @@ after a device refusal.
 
 30 Dec · isolated release, gfx1151. [Qualification](../../../../crates/zerogravity-gpu/src/resident_inference/portable_qualification/window_projection.rs).
 
+- [GDN output](../../../../crates/zerogravity-gpu/src/resident_program/window_projection/recurrent.rs):
+  coefficients, recurrence, per-head RMS and sigmoid gate share one HIP
+  submission and numerical status. Core and normalized rows stay local;
+  the final gated row returns to the host. Rows without a downstream
+  consumer skip both transforms. Q4 and original BF16 matched CPU for
+  all 248,320 logits at five and six positions and all committed domains
+  through 14. Cancelled dispatch and publication left the original root
+  intact; retry exact. Interrupted Q4 recurrence fenced both roots and
+  retained 440,336,580 device bytes. The 512 MiB reservation survived
+  provider drop. After exit: 274,448,384 B VRAM, empty KFD.
 - [Full-tile SwiGLU](../../../../crates/zerogravity-gpu/src/resident_program/window_projection/swiglu.rs):
   one queue submission binds gate/up, activation, down and numerical
   checks. Only down and status return to host. Unsupported geometry or
@@ -499,10 +510,61 @@ after a device refusal.
   cancelled comma, peer matched isolation, retry ID 220. With 1 MiB host
   left, 503 without a commit; after release 5+2 HTTP returned ` Paris.`
   in two GPU forwards and commits. Idle host 59,595 B, no serving charge.
-- 13 mapped-attention cases through a real 16,384-row KV bank. Compact
-  and preserved lane orders matched CPU bitwise including gaps on both
-  sides of 8K. Q8 layer 3 rechecked through 2,060 with tie and discarded
-  suffix. These use synthetic KV or embedding rows, not a full 16K trunk.
+- [Pooled selection](../../../../crates/zerogravity-gpu/src/hip/ordered_f32.hip):
+  the same Wave32 score fold and lower-ID tie rule now rank up to 8,192
+  groups. Preflight 24/48 KiB shared memory against bank capacity. Only
+  queries above 4,096 completed groups launch the wider kernel; expert
+  ranking is unchanged. At 4,097 and 8,192 groups a synthetic tied close
+  selected the first 512, then a replacement selected the final group and
+  the first 511. Q8 layer 3 rechecked through 2,060 with cutoff tie and
+  discarded suffix over actual embedding projections.
+- Q4: 14 mapped-attention cases through a 32,768-row synthetic KV bank.
+  Compact and preserved lane orders matched CPU bitwise including gaps
+  either side of 16K. Both workers restored VRAM 274,448,384 B and empty
+  KFD. These are not 32K whole-model generations.
+
+### X2 low-bit arithmetic controls
+
+30 Dec · X2 private release, `The capital of France is` (five IDs).
+On each complete UD-IQ1_M and UD-IQ2_XXS pair, CPU GGML matched the
+same-file llama.cpp 1.1.1 Haswell readout and feedback (248,320 finite
+logits per step, bitwise). HIP matched CPU Reference on every logit and
+committed state word at both frontiers. All four paths independently
+selected 11751 then 13. No equality claim between arithmetic profiles.
+The Q4 ` 1 ` control still chose `2` on both GGML paths and `1` on both
+Reference paths, then space. Host and device charges retired; 274,448,384 B
+VRAM and empty KFD after driver retirement. No long or quality claim.
+
+### X2 original HIP continuation
+
+The [vector prefix](../../../../crates/zerogravity-model-qwen35/src/qwen4/forward/checkpoint.rs)
+binds the configuration, verified index and bundle, full ID history and
+call boundaries. Both new and restored recurrent banks derive value-head
+order from that source: grouped on indexed weights, tiled on converted
+GGUF. The separate GGML format remains GGUF-only. Private qualification,
+not a service snapshot or cross-format import.
+
+30 Dec · X2 private release. The initial isolated release build hit its
+160 s cap; the warm link passed. Original BF16 storage, Reference FP32,
+4 GiB host and 512 MiB provider / 2 GiB device. HIP computed 16+3
+engineering IDs. A fresh process restored the saved state and matched
+every committed domain of an uninterrupted 19-token CPU prefill. An
+alternate fourth group member was cancelled before publication, leaving
+the root and payload unchanged. On retry and feedback all 248,320 logits
+and all state matched at 20 and 21 (next IDs 279 and 3481). Host and
+provider charges retired, KFD empty and VRAM 274,448,384 B after driver
+retirement. The Q4 sparse check below also passed with this import path.
+Not independent upstream BF16 parity or a sparse original-weight result.
+
+- [Atomic publication](../../../../crates/zerogravity-artifacts/src/checkpoint.rs):
+  complete and sync private staging before checking cancellation and the
+  physical fence at rename. Late refusal retained the old file and removed
+  staging. On X2 Q4, rejected a prepared suffix, saved five positions,
+  advanced to six, then rejected the next export during physical readback
+  validation. All previous state restored exactly at five. Provider fenced,
+  charges retained through failed shutdown. Fresh original BF16 restart
+  again matched through 21. Both processes returned to 274,448,384 B VRAM
+  and empty KFD after deferred driver retirement.
 
 ### X2 Q4 sparse HIP continuation
 
@@ -522,9 +584,18 @@ UD-Q4_K_XL, isolated release, 4 GiB host, 512 MiB provider / 2 GiB device.
   at 2,052 (first sparse selection, next ID 369) and 2,053 (feedback,
   next ID 524). Host and provider charges retired; VRAM returned to
   274,448,384 B after driver retirement, KFD empty.
-- This is a projected continuation, not 2K public HIP prefill, upstream
-  GGML equality or 16K whole-model evidence. The [independent Q8 CPU
-  comparison](#x2-q8-independent-sparse-sessions) uses GGML reductions.
+- Separate HIP trajectory from position zero: each worker restores only
+  previously committed HIP state via private host staging into fresh banks.
+  The vector checkpoint binds the same native IDs but records different
+  call boundaries from the CPU control. No input from the CPU-computed
+  prefix until comparison. 21 segments of 96 plus 35 positions (at most
+  16 per commit) under separate 160 s deadlines. All state matched at
+  2,051. Alternate-token rollback, exact state and logits and both next
+  IDs repeated through 2,053. Each worker retired to 274,448,384 B VRAM
+  and empty KFD, including deferred driver releases.
+- These checks are not 2K public HIP prefill, upstream GGML equality
+  or 16K whole-model evidence. The [independent Q8 CPU comparison](#x2-q8-independent-sparse-sessions)
+  uses GGML reductions.
 
 ### X2 Q8 text composition
 

@@ -131,6 +131,8 @@ pub struct HipWindowProjector {
     #[cfg(all(test, feature = "hardware-abort-probe"))]
     pub(crate) interrupt_recurrence: AtomicBool,
     #[cfg(all(test, feature = "hardware-abort-probe"))]
+    pub(crate) reject_readback: AtomicBool,
+    #[cfg(all(test, feature = "hardware-abort-probe"))]
     pub(crate) cancel_pool: AtomicBool,
     #[cfg(all(test, feature = "hardware-abort-probe"))]
     pub(crate) interrupt_pool: AtomicBool,
@@ -183,6 +185,8 @@ impl HipWindowProjector {
             cancel_swiglu: AtomicBool::new(false),
             #[cfg(all(test, feature = "hardware-abort-probe"))]
             interrupt_recurrence: AtomicBool::new(false),
+            #[cfg(all(test, feature = "hardware-abort-probe"))]
+            reject_readback: AtomicBool::new(false),
             #[cfg(all(test, feature = "hardware-abort-probe"))]
             cancel_pool: AtomicBool::new(false),
             #[cfg(all(test, feature = "hardware-abort-probe"))]

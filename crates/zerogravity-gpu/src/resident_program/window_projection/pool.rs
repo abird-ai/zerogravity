@@ -2,7 +2,7 @@
 //! two private slots alternate, even across multiple groups in one attempt.
 use super::*;
 use crate::{
-    hip::ordered_f32::{MAX_HEAD_WIDTH, MAX_TOP_K_WIDTH, Operation},
+    hip::ordered_f32::{MAX_HEAD_WIDTH, MAX_POOL_GROUPS, Operation, pool_selection},
     program_kernels::{checked_copy_words, copy_strided_words},
     resident_leases::ResidentLease,
     resident_program::checked_sum,
@@ -17,6 +17,15 @@ use zerogravity_core::{
     numerics::all_finite_f32,
     session_root::{RootBinding, SessionAuthority},
 };
+
+impl HipWindowProjector {
+    /// Bound both absolute KV lanes and the full final pooled group.
+    pub fn pooled_attention_limit(ratio: u64) -> u64 {
+        ratio
+            .saturating_mul(MAX_POOL_GROUPS as u64)
+            .min(crate::attention_softmax::MAX_WIDTH as u64)
+    }
+}
 
 struct Bank<'a> {
     owner: &'a HipWindowProjector,
@@ -45,7 +54,7 @@ pub(super) fn open<'a>(
         || !width.is_multiple_of(32)
         || shape.heads == 0
         || !(1..=u32::MAX as usize).contains(&shape.ratio)
-        || shape.capacity / shape.ratio > MAX_TOP_K_WIDTH
+        || shape.capacity / shape.ratio > MAX_POOL_GROUPS
         || !shape.rotate.is_multiple_of(2)
         || !(1..=MAX_HALF).contains(&(shape.rotate / 2))
         || shape.rotate > width
@@ -79,8 +88,8 @@ pub(super) fn open<'a>(
         || hw.max_cube_dim.1 == 0
         || hw.max_cube_dim.2 == 0
         || hw.max_bindings < 6
-        // Shared scores and u16 permutation for selection.
-        || hw.max_shared_memory_size < MAX_TOP_K_WIDTH * (4 + 2)
+        // Admit the largest launch before allocating or appending any keys.
+        || hw.max_shared_memory_size < pool_selection(shape.capacity / shape.ratio).1
     {
         return Err(Error::Limit("HIP pool page or launch extent".into()));
     }

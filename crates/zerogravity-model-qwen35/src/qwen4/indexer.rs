@@ -129,15 +129,18 @@ impl<'m> LayerIndex<'m> {
 
     pub(super) fn write_prefix(
         &self,
-        end: usize,
+        base: RootBinding,
         writer: &mut crate::qwen4::checkpoint::Writer<'_>,
     ) -> Result<()> {
-        if self.bank.is_some() || self.index.position() != end {
-            return Err(Error::State("Qwen4 host indexer frontier".into()));
+        let complete = self.with_committed(base, |keys, partial| {
+            writer.words(keys)?;
+            writer.words(partial)?;
+            Ok(true)
+        })?;
+        if !complete {
+            return Err(Error::State("Qwen4 indexer frontier".into()));
         }
-        let (keys, partial) = self.index.committed_pool()?;
-        writer.words(keys)?;
-        writer.words(partial)
+        Ok(())
     }
 
     pub(super) fn read_prefix(
@@ -180,7 +183,7 @@ impl<'m> LayerIndex<'m> {
     fn with_committed(
         &self,
         base: RootBinding,
-        compare: impl FnOnce(&[f32], &[f32]) -> Result<bool>,
+        consume: impl FnOnce(&[f32], &[f32]) -> Result<bool>,
     ) -> Result<bool> {
         let index = &self.index;
         if index.position as u64 != base.frontier() {
@@ -190,14 +193,14 @@ impl<'m> LayerIndex<'m> {
         let end = extent((index.position / g.ratio) as u128 * g.width as u128)?;
         let Some(bank) = &self.bank else {
             let (keys, partial) = index.committed_pool()?;
-            return compare(keys, partial);
+            return consume(keys, partial);
         };
         let words = end as u128 + g.width as u128;
         let _lease = index.source().reserve_workspace(extent(4 * words)?)?;
         let mut buffer = super::state::zeros(extent(words)?)?;
         let (keys, partial) = buffer.split_at_mut(end);
         bank.readback(base, keys, partial)?;
-        compare(keys, partial)
+        consume(keys, partial)
     }
 }
 

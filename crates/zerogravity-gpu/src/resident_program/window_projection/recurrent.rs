@@ -10,6 +10,7 @@ use zerogravity_artifacts::source_weights::WindowWorkspace;
 use zerogravity_core::{
     accelerator::{
         ConvBank, ConvBankStep, GdnBank, GdnBankCoefficients, GdnBankGeometry, GdnBankStep,
+        GdnRmsGate,
     },
     numerics::all_finite_f32,
     session_root::RootBinding,
@@ -157,7 +158,12 @@ impl<'a, Shape> Bank<'a, Shape> {
                 let flight = owner.arm(base.root(), &[(state, DeviceAccess::Read)], &host)?;
                 flight
                     .complete_read_only_readback(&[back], |read| {
-                        physical::validate_readout(read, 1, output.len())
+                        physical::validate_readout(read, 1, output.len())?;
+                        #[cfg(all(test, feature = "hardware-abort-probe"))]
+                        if owner.reject_readback.swap(false, Ordering::AcqRel) {
+                            return Err(Error::State("rejected recurrent readback".into()));
+                        }
+                        Ok(())
                     })
                     .await
             },
@@ -203,10 +209,11 @@ impl<'a> Bank<'a, GdnBankGeometry> {
     }
 }
 
-impl GdnBank for Bank<'_, GdnBankGeometry> {
-    fn step(
+impl Bank<'_, GdnBankGeometry> {
+    fn dispatch(
         &mut self,
         row: GdnBankStep<'_>,
+        gate: Option<GdnRmsGate<'_>>,
         output: &mut [f32],
         cancelled: &AtomicBool,
     ) -> Result<()> {
@@ -239,7 +246,23 @@ impl GdnBank for Bank<'_, GdnBankGeometry> {
                 (inputs, 5 * head_bytes)
             }
         };
-        let io = checked_sum([2 * size_of_val(row.q), 2 * size_of_val(row.v), coeff_io])?;
+        let (gate_io, extra) = if let Some(gate) = gate {
+            gate.validate(shape)?;
+            // Gamma and gate cross once. Core and normalized heads stay local.
+            (
+                size_of_val(gate.gamma) + size_of_val(gate.gate),
+                2 * size_of_val(row.v),
+            )
+        } else {
+            (0, 0)
+        };
+        let scratch = checked_sum([scratch, extra])?;
+        let io = checked_sum([
+            2 * size_of_val(row.q),
+            2 * size_of_val(row.v),
+            coeff_io,
+            gate_io,
+        ])?;
         self.write_slot(
             row.next,
             io,
@@ -248,7 +271,7 @@ impl GdnBank for Bank<'_, GdnBankGeometry> {
             cancelled,
             async |host, len| {
                 let mut init = owner.initialize(root, host)?;
-                let mut accesses = Vec::with_capacity(15);
+                let mut accesses = Vec::with_capacity(if gate.is_some() { 19 } else { 15 });
                 let mut bind = |lease: ResidentLease, access| {
                     let handle = lease.handle();
                     accesses.push((lease, access));
@@ -260,6 +283,11 @@ impl GdnBank for Bank<'_, GdnBankGeometry> {
                 let q = upload(row.q)?;
                 let k = upload(row.k)?;
                 let v = upload(row.v)?;
+                let gate = if let Some(g) = gate {
+                    Some((upload(g.gamma)?, upload(g.gate)?, g.eps))
+                } else {
+                    None
+                };
                 let (packed, producer) = match row.coefficients {
                     Prepared(coefficients) => {
                         let mut words = [[0.; 3]; MAX_HEADS];
@@ -286,6 +314,16 @@ impl GdnBank for Bank<'_, GdnBankGeometry> {
                 let flags = init.upload_zeroed(4, Scratch)?;
                 let out = bind(result.clone(), Write);
                 let status = bind(flags.clone(), Write);
+                let gated = if let Some((gamma, gate, eps)) = gate {
+                    let (_, buffers) = producer
+                        .as_ref()
+                        .ok_or_else(|| Error::State("missing GDN activation tables".into()))?;
+                    let core = bind(init.allocate_empty(4 * len, Scratch)?, Write);
+                    let norm = bind(init.allocate_empty(4 * len, Scratch)?, Write);
+                    Some((core, norm, gamma, gate, eps, &buffers[4]))
+                } else {
+                    None
+                };
                 owner.settle(init, accesses.iter().map(|(l, _)| l)).await?;
                 let back = [result.readback(0, result.bytes())?, flags.readback(0, 4)?];
                 let prior = previous.handle();
@@ -297,10 +335,10 @@ impl GdnBank for Bank<'_, GdnBankGeometry> {
                 };
                 // SAFETY: disjoint original leases, checked Wave32 extents and one
                 // initialized sticky word. The same flight orders the packed write
-                // before the recurrence reads it, with no intervening publication.
+                // before the recurrence and any RMS and sigmoid consumers.
                 let flight = unsafe {
-                    let flight = if let Some((scale, buffers)) = producer {
-                        let [alpha, beta, dt, a, tables, softplus, raw] = &buffers;
+                    let flight = if let Some((scale, buffers)) = &producer {
+                        let [alpha, beta, dt, a, tables, softplus, raw] = buffers;
                         Operation::Coefficients {
                             log1p: true,
                             alpha,
@@ -308,7 +346,7 @@ impl GdnBank for Bank<'_, GdnBankGeometry> {
                             dt,
                             a,
                             tables,
-                            scale,
+                            scale: *scale,
                             packed: &packed,
                             softplus,
                             raw,
@@ -317,13 +355,32 @@ impl GdnBank for Bank<'_, GdnBankGeometry> {
                     } else {
                         arm()?
                     };
+                    let core = gated.as_ref().map_or(&out, |g| &g.0);
                     crate::hip::gdn::enqueue_f32_heads(
                         client,
                         shape.key_heads,
                         shape.heads,
                         shape.grouped,
-                        [&prior, &q, &k, &v, &packed, &next.handle(), &out, &status],
+                        [&prior, &q, &k, &v, &packed, &next.handle(), core, &status],
                     )?;
+                    if let Some((core, norm, gamma, gate, eps, tables)) = gated {
+                        Operation::RmsStreams {
+                            width: shape.width,
+                            streams: 1,
+                            eps,
+                            input: &core,
+                            gamma: &gamma,
+                            output: &norm,
+                        }
+                        .enqueue(client, len, &status)?;
+                        Operation::Sigmoid {
+                            gate: &gate,
+                            value: &norm,
+                            tables,
+                            output: &out,
+                        }
+                        .enqueue(client, len, &status)?;
+                    }
                     flight
                 };
                 #[cfg(all(test, feature = "hardware-abort-probe"))]
@@ -337,6 +394,32 @@ impl GdnBank for Bank<'_, GdnBankGeometry> {
                 physical::finish(flight, &[next, result], &back, len, cancelled).await
             },
         )
+    }
+}
+
+impl GdnBank for Bank<'_, GdnBankGeometry> {
+    fn step(
+        &mut self,
+        row: GdnBankStep<'_>,
+        output: &mut [f32],
+        cancelled: &AtomicBool,
+    ) -> Result<()> {
+        self.dispatch(row, None, output, cancelled)
+    }
+
+    fn try_step_gated(
+        &mut self,
+        row: GdnBankStep<'_>,
+        gate: GdnRmsGate<'_>,
+        output: &mut [f32],
+        cancelled: &AtomicBool,
+    ) -> Result<bool> {
+        // Reuse the coefficient producer's admitted transcendental tables.
+        if !matches!(row.coefficients, GdnBankCoefficients::Log1p(_)) {
+            return Ok(false);
+        }
+        self.dispatch(row, Some(gate), output, cancelled)?;
+        Ok(true)
     }
 
     fn readback(&self, base: RootBinding, slot: usize, output: &mut [f32]) -> Result<()> {

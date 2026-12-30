@@ -244,13 +244,17 @@ impl<'m> ResidualStack<'m> {
 
     pub(super) fn write_prefix(
         &self,
-        end: usize,
+        base: RootBinding,
         writer: &mut crate::qwen4::checkpoint::Writer<'_>,
     ) -> Result<()> {
-        if self.position() != end as u64 {
+        if self.position() != base.frontier() {
             return Err(Error::State("Qwen4 residual frontier".into()));
         }
-        writer.words(self.ple.committed_host()?)
+        let mut readback = ple::Readback::new(self, base)?;
+        for lane in 0..self.binding.model().config().ngram_size as usize {
+            writer.words(readback.lane(lane)?)?;
+        }
+        Ok(())
     }
 
     pub(super) fn read_prefix(

@@ -27,15 +27,40 @@ fn physical_hip_projected_profiles() -> Result<()> {
 }
 
 #[test]
-#[ignore = "release X2; extend a private Qwen4 GGUF CPU vector prefix"]
+#[ignore = "release X2 gfx1151; Qwen4 GGUF and independent same-file Haswell logits"]
+fn physical_hip_projected_replay() -> Result<()> {
+    run(Check::Replay)
+}
+
+#[test]
+#[ignore = "release X2; extend a private Qwen4 CPU vector prefix"]
 fn physical_hip_vector_prefix() -> Result<()> {
     run(Check::Prefix)
 }
 
 #[test]
-#[ignore = "release X2 gfx1151; continue a verified CPU vector prefix across sparse selection"]
+#[ignore = "release X2 gfx1151; extend a private Qwen4 projected prefix"]
+fn physical_hip_projected_prefix() -> Result<()> {
+    run(Check::ProjectedPrefix)
+}
+
+#[test]
+#[ignore = "release X2 gfx1151; projected restart against an uninterrupted CPU session"]
+fn physical_hip_projected_resume() -> Result<()> {
+    run(Check::Resume)
+}
+
+#[test]
+#[ignore = "release X2 gfx1151; compare vector prefixes across sparse selection"]
 fn physical_hip_projected_sparse_session() -> Result<()> {
     run(Check::Sparse)
+}
+
+#[cfg(feature = "hardware-abort-probe")]
+#[test]
+#[ignore = "release X2 gfx1151; rejected physical export in a fresh isolated process"]
+fn physical_hip_export_unknown() -> Result<()> {
+    run(Check::Export)
 }
 
 #[cfg(feature = "hardware-abort-probe")]
@@ -74,7 +99,7 @@ fn physical_hip_kv_unknown() -> Result<()> {
 }
 
 #[test]
-#[ignore = "release X2 gfx1151; n-grams, routing, expert SwiGLU and mapped attention through 16K"]
+#[ignore = "release X2 gfx1151; n-grams, routing, expert SwiGLU and mapped attention through 32K"]
 fn physical_hip_projected_operators() -> Result<()> {
     run(Check::Operators)
 }
@@ -95,10 +120,15 @@ fn physical_hip_projected_selector() -> Result<()> {
 enum Check {
     Session,
     Profiles,
+    Replay,
     Prefix,
+    ProjectedPrefix,
+    Resume,
     Sparse,
     Selector,
     Operators,
+    #[cfg(feature = "hardware-abort-probe")]
+    Export,
     #[cfg(feature = "hardware-abort-probe")]
     Interrupt(Fault),
 }
@@ -164,7 +194,7 @@ fn run(check: Check) -> Result<()> {
     };
     assert_eq!(native.snapshot_ids(), Some(approved));
     if matches!(check, Check::Prefix) {
-        sparse_session(&native, None, &cancel)?;
+        vector_session(&native, None, check, &cancel)?;
         drop(native);
         assert_eq!(host_bytes()?, baseline);
         return Ok(());
@@ -262,16 +292,65 @@ fn run(check: Check) -> Result<()> {
         "Prepared {weights}, provider={capacity}, device={}, refused small envelope, host={before}",
         budget.limit
     );
+    #[cfg(feature = "hardware-abort-probe")]
+    if matches!(check, Check::Export) {
+        use zerogravity_model_qwen35::qwen4::CpuPrefix;
+        let path =
+            std::path::PathBuf::from(std::env::var_os("ZEROGRAVITY_TEST_VECTOR_PREFIX").unwrap());
+        assert!(!path.exists());
+        let ids = prompt.ids();
+        let mut reference = model.session(512, &cancel)?;
+        reference.prefill_without_logits(ids, &cancel)?;
+        let mut gpu = CpuPrefix::start_projected(model, &projector, 512, &cancel)?;
+        let base = gpu.extend(ids, false, &cancel, |_| Ok(()))?;
+        let discarded = gpu.extend(&ids[..1], false, &cancel, |_| {
+            Err(Error::State("discard".into()))
+        });
+        assert!(matches!(discarded, Err(Error::State(s)) if s == "discard"));
+        assert_eq!(gpu.session().binding(), base);
+        gpu.save(&path, &cancel)?;
+        let next = gpu.extend(&ids[..1], false, &cancel, |_| Ok(()))?;
+        let held = host_bytes()?;
+        projector.reject_readback.store(true, Ordering::Release);
+        let error = gpu.save(&path, &cancel).unwrap_err();
+        assert!(
+            matches!(&error, Error::State(s) if s == "rejected recurrent readback"),
+            "{error}"
+        );
+        assert_eq!(gpu.session().binding(), next);
+        assert!(arbiter.snapshot(&key)?.fenced && host_bytes()? > held);
+        let saved = CpuPrefix::restore_vector(model, 512, &path, &[ids], &cancel)?;
+        assert!(saved.session().same_committed_state(&reference)?);
+        drop((gpu, saved, reference));
+        assert!(projector.shutdown().is_err());
+        drop(physical);
+        let retained = arbiter.snapshot(&key)?;
+        assert!(retained.fenced && retained.reserved >= capacity as u64);
+        assert!(host_bytes()? > before + (512 << 20));
+        eprintln!(
+            "Rejected readback fenced the provider; saved frontier {} preserved",
+            base.frontier()
+        );
+        return Ok(());
+    }
     if matches!(check, Check::Operators) {
         ngram_rows(&projector, &cancel)?;
         ranked_rows(&projector, &cancel)?;
         expert_swiglu(&projector, &prompt.ids()[..4], &cancel)?;
         mapped_attention(&projector, &cancel)?;
         assert!(!arbiter.snapshot(&key)?.fenced);
-    } else if matches!(check, Check::Profiles) {
-        compare_profiles(&native, &projector, &cancel)?;
-    } else if matches!(check, Check::Sparse) {
-        sparse_session(&native, Some(&projector), &cancel)?;
+    } else if matches!(check, Check::Profiles | Check::Replay) {
+        compare_profiles(
+            &native,
+            &projector,
+            matches!(check, Check::Profiles),
+            &cancel,
+        )?;
+    } else if matches!(
+        check,
+        Check::ProjectedPrefix | Check::Resume | Check::Sparse
+    ) {
+        vector_session(&native, Some(&projector), check, &cancel)?;
     } else if matches!(check, Check::Selector) {
         pooled_selection(model, &projector, prompt.ids(), &cancel)?;
         assert!(!arbiter.snapshot(&key)?.fenced);
@@ -435,11 +514,12 @@ fn run(check: Check) -> Result<()> {
     Ok(())
 }
 
-// Each CPU invocation appends the last part of the specified history. The
-// projected invocation imports the complete history, never a GGML prefix.
-fn sparse_session(
+// Extend one independently bound trajectory per process. Compare against
+// uninterrupted CPU execution or a separately loaded sparse frontier.
+fn vector_session(
     native: &NativeTokenizer<'_>,
     projector: Option<&HipWindowProjector>,
+    check: Check,
     cancel: &AtomicBool,
 ) -> Result<()> {
     use std::path::PathBuf;
@@ -457,40 +537,76 @@ fn sparse_session(
     let encoded = native.encode(&prompt)?;
     let ids = encoded.ids();
     assert!(ids.len() >= capacity);
-    let mut end = 0;
-    let mut history = Vec::new();
-    for bound in std::env::var("ZEROGRAVITY_TEST_VECTOR_ENDS")
-        .unwrap()
-        .split(',')
-    {
-        let next = bound.parse::<usize>().unwrap();
-        assert!((end + 1..first_sparse).contains(&next));
-        history.push(&ids[end..next]);
-        end = next;
-    }
-    let Some(projector) = projector else {
-        let chunk = history.pop().unwrap();
-        let mut cpu = if history.is_empty() {
-            assert!(!prefix.exists());
-            CpuPrefix::start_vector(model, capacity, cancel)?
-        } else {
-            CpuPrefix::restore_vector(model, capacity, &prefix, &history, cancel)?
-        };
-        let base = cpu.extend(chunk, false, cancel, |_| Ok(()))?;
-        assert_eq!(base.frontier() as usize, end);
-        cpu.save(&prefix, cancel)?;
-        eprintln!("Vector prefix committed and saved through {end}");
-        return Ok(());
+    let segments = |name: &str, span: usize| {
+        let mut end = 0;
+        let mut history = Vec::new();
+        let mut start = 0;
+        for bound in std::env::var(name).unwrap().split(',') {
+            let next = bound.parse::<usize>().unwrap();
+            assert!((end + 1..first_sparse).contains(&next));
+            start = history.len();
+            history.extend(ids[end..next].chunks(span));
+            end = next;
+        }
+        (history, start, end)
     };
-    assert_eq!(end + 1, first_sparse);
-    let restore = || CpuPrefix::restore_vector(model, capacity, &prefix, &history, cancel);
-    let mut cpu = restore()?.into_session();
-    let saved = restore()?;
+    let control = std::env::var_os("ZEROGRAVITY_TEST_CPU_PREFIX").map(PathBuf::from);
+    let projected = match check {
+        Check::Sparse => control.is_some(),
+        Check::Prefix => false,
+        _ => true,
+    };
+    let (history, start, end) = segments(
+        "ZEROGRAVITY_TEST_VECTOR_ENDS",
+        if projected { 16 } else { capacity },
+    );
+    if matches!(check, Check::Prefix | Check::ProjectedPrefix) {
+        let mut session = if start == 0 {
+            assert!(!prefix.exists());
+            match projector {
+                Some(p) => CpuPrefix::start_projected(model, p, capacity, cancel)?,
+                None => CpuPrefix::start_vector(model, capacity, cancel)?,
+            }
+        } else {
+            let saved =
+                CpuPrefix::restore_vector(model, capacity, &prefix, &history[..start], cancel)?;
+            match projector {
+                Some(p) => saved.project_vector(p, cancel)?,
+                None => saved,
+            }
+        };
+        for chunk in &history[start..] {
+            session.extend(chunk, false, cancel, |_| Ok(()))?;
+        }
+        assert_eq!(session.session().binding().frontier() as usize, end);
+        session.save(&prefix, cancel)?;
+        eprintln!("Vector prefix committed and saved through {end}, projected={projected}");
+        return Ok(());
+    }
+    let projector = projector.unwrap();
+    if matches!(check, Check::Sparse) {
+        assert_eq!(end + 1, first_sparse);
+    }
+    assert_eq!((end + 1) % ratio, 0);
+    let mut cpu = if matches!(check, Check::Resume) {
+        assert!(control.is_none());
+        let mut direct = model.session(capacity, cancel)?;
+        direct.prefill_without_logits(&ids[..end], cancel)?;
+        direct
+    } else if let Some(control) = control {
+        assert_ne!(prefix, control);
+        let (calls, _, cpu_end) = segments("ZEROGRAVITY_TEST_CPU_ENDS", capacity);
+        assert_eq!(end, cpu_end);
+        CpuPrefix::restore_vector(model, capacity, &control, &calls, cancel)?.into_session()
+    } else {
+        CpuPrefix::restore_vector(model, capacity, &prefix, &history, cancel)?.into_session()
+    };
+    let saved = CpuPrefix::restore_vector(model, capacity, &prefix, &history, cancel)?;
     let base = saved.session().binding();
     let mut gpu = saved.into_projected(projector, cancel)?;
     assert_eq!(gpu.binding(), base);
     assert!(gpu.same_committed_state(&cpu)?);
-    eprintln!("All committed domains matched after import at {end}");
+    eprintln!("All committed domains matched after import at {end}, independent={projected}");
     // Finish the partial group with different input, then abandon that bank.
     let alternate = (ids[end] + 1) % c.vocab_size as u32;
     let discard = gpu.prepare(&[alternate], cancel)?;
@@ -500,36 +616,41 @@ fn sparse_session(
     assert_eq!(gpu.binding(), base);
     assert!(gpu.same_committed_state(&cpu)?);
     let mut token = ids[end];
-    for position in first_sparse..=first_sparse + 1 {
+    for position in end + 1..=end + 2 {
         let control = cpu.prepare(&[token], cancel)?;
         let attempt = gpu.prepare(&[token], cancel)?;
         let logits = control.logits().unwrap();
         assert_eq!(logits.len(), c.vocab_size as usize);
-        exact_words(logits, attempt.logits().unwrap(), "sparse continuation")?;
+        exact_words(logits, attempt.logits().unwrap(), "vector continuation")?;
         token = greedy_finite(logits)?.0;
         assert_eq!(control.commit()?.frontier() as usize, position);
         assert_eq!(attempt.commit()?.frontier() as usize, position);
         assert!(gpu.same_committed_state(&cpu)?);
-        eprintln!("Sparse CPU/HIP logits and state exact at {position}, next={token}");
+        eprintln!("CPU/HIP logits and state exact at {position}, next={token}");
     }
     Ok(())
 }
 
-// Reproduce the short peer from the mixed HTTP queue. Compare only like
-// arithmetic and let each profile feed back its own first decision.
+// Compare like arithmetic and let each profile feed back its own first
+// decision. The mixed HTTP digit regression has Q4-specific expectations.
 fn compare_profiles(
     native: &NativeTokenizer<'_>,
     projector: &HipWindowProjector,
+    digits: bool,
     cancel: &AtomicBool,
 ) -> Result<()> {
-    let prompt = native.encode(" 1 ")?;
+    let prompt = native.encode(if digits {
+        " 1 "
+    } else {
+        "The capital of France is"
+    })?;
     let ids = std::env::var("ZG_LLAMA_PROMPT_IDS")
         .unwrap()
         .split(',')
         .map(|s| s.parse::<u32>().unwrap())
         .collect::<Vec<_>>();
     assert_eq!(prompt.ids(), ids);
-    assert_eq!(ids.len(), 3);
+    assert_eq!(ids.len(), if digits { 3 } else { 5 });
     let model = native.model();
     let width = model.config().vocab_size as usize;
     let _workspace = model.source().reserve_workspace(3 * width * 4)?;
@@ -550,10 +671,16 @@ fn compare_profiles(
         let logits = attempt.logits().unwrap();
         exact_words(&expected, logits, "Haswell GGML")?;
         feedback[0] = greedy_finite(logits)?.0;
-        assert_eq!(
-            native.token_bytes(feedback[0])?,
-            if step == 0 { b"2" } else { b" " }
+        eprintln!(
+            "Haswell and GGML: {width} logits exact at step {step}, next={}",
+            feedback[0]
         );
+        if digits {
+            assert_eq!(
+                native.token_bytes(feedback[0])?,
+                if step == 0 { b"2" } else { b" " }
+            );
+        }
         attempt.commit()?;
     }
     drop(matrix);
@@ -567,11 +694,17 @@ fn compare_profiles(
         assert_eq!(logits.len(), width);
         exact_words(logits, gpu.logits().unwrap(), "vector vs HIP")?;
         feedback[0] = greedy_finite(logits)?.0;
-        assert_eq!(
-            native.token_bytes(feedback[0])?,
-            if step == 0 { b"1" } else { b" " }
+        eprintln!(
+            "Reference and HIP: {width} logits exact at step {step}, next={}",
+            feedback[0]
         );
-        if step == 0 {
+        if digits {
+            assert_eq!(
+                native.token_bytes(feedback[0])?,
+                if step == 0 { b"1" } else { b" " }
+            );
+        }
+        if digits && step == 0 {
             for digit in ["1", "2"] {
                 let encoded = native.encode(digit)?;
                 let &[id] = encoded.ids() else {
@@ -847,7 +980,7 @@ fn mapped_attention(projector: &HipWindowProjector, cancel: &AtomicBool) -> Resu
     let source_identity = source.source_identity();
     let authority = SessionAuthority::new(source_identity)?;
     let base = authority.binding();
-    let (capacity, heads, kv_heads, width) = (16_384, 4, 2, 256);
+    let (capacity, heads, kv_heads, width) = (32_768, 4, 2, 256);
     let shape = KvBankGeometry {
         capacity,
         heads,
@@ -861,8 +994,8 @@ fn mapped_attention(projector: &HipWindowProjector, cancel: &AtomicBool) -> Resu
     );
     bank.begin(&authority)?;
 
-    // Overlapping immutable input windows (~2 MiB), row views and CPU score planes.
-    let _workspace = source.reserve_workspace(8 << 20)?;
+    // Overlapping immutable input windows (~4 MiB), row views and CPU score planes.
+    let _workspace = source.reserve_workspace(16 << 20)?;
     let mut seed = 17u32;
     let mut samples = |n: usize| {
         (0..n)
@@ -898,8 +1031,9 @@ fn mapped_attention(projector: &HipWindowProjector, cancel: &AtomicBool) -> Resu
         (2056, &[700, 2052]),
         // No alignment padding to hide an erroneous +0 in the last interior gap.
         (2080, &[416, 2048, 2052, 2056, 2060, 2064, 2068, 2072]),
-        // Keep the last group visible, with holes on both sides of 8K.
-        (capacity, &[28, 4092, 8192, 12_284, 16_376]),
+        // Keep the last group visible across both ranking widths.
+        (16_384, &[28, 4092, 8192, 12_284, 16_376]),
+        (capacity, &[28, 8192, 16_380, 16_384, 24_576, 32_760]),
     ];
     for &(visible, omitted) in cases {
         for p in bank.frontier()..visible {
@@ -981,6 +1115,70 @@ fn mapped_attention(projector: &HipWindowProjector, cancel: &AtomicBool) -> Resu
     Ok(())
 }
 
+// Synthetic committed history ending one key before the first wide ranking
+// or the last legal group. Abandon a tied close, then select the new high ID.
+fn wide_pool(
+    projector: &HipWindowProjector,
+    mut shape: zerogravity_core::accelerator::PoolGeometry,
+    limit: usize,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    use zerogravity_artifacts::source_weights::WindowStateImport;
+    use zerogravity_core::{accelerator::PoolRow, session_root::SessionAuthority};
+
+    let source = projector.source();
+    shape.capacity = 32_768;
+    shape.rotate = 2; // Leave the last channel unrotated for a known positive dot.
+    let width = shape.width;
+    let _workspace = source.reserve_workspace(
+        (8192 * width + (shape.heads + 4) * width) * 4 + limit * size_of::<usize>(),
+    )?;
+    let zeros = vec![0.; 8192 * width];
+    let gamma = vec![1.; width];
+    let mut query = vec![0.; shape.heads * width];
+    query[width - 1] = 1.;
+    let mut selected = vec![usize::MAX; limit];
+    for groups in [4097, 8192] {
+        let start = groups * shape.ratio - 1;
+        let mut authority = SessionAuthority::new(source.source_identity())?;
+        let import = authority.begin_import(start as u64)?;
+        let base = authority.prepare_publish(import)?.commit();
+        let mut bank = projector.import_pool_bank(
+            base,
+            shape,
+            (&zeros[..(groups - 1) * width], &zeros[..width]),
+            cancel,
+        )?;
+        for promote in [false, true] {
+            bank.begin(&authority)?;
+            assert_eq!(bank.frontier(), start);
+            selected.fill(usize::MAX);
+            let tied = bank.append(
+                PoolRow {
+                    key: if promote {
+                        &query[..width]
+                    } else {
+                        &zeros[..width]
+                    },
+                    key_gamma: &gamma,
+                    query: &query,
+                    query_gamma: &gamma,
+                    selected: &mut selected,
+                },
+                cancel,
+            )?;
+            assert!(tied);
+            assert!(selected[..limit - 1].iter().copied().eq(0..limit - 1));
+            assert_eq!(
+                selected[limit - 1],
+                if promote { groups - 1 } else { limit - 1 }
+            );
+        }
+        eprintln!("Pooled selection: discarded tie and selected final group of {groups}");
+    }
+    Ok(())
+}
+
 // Real GGUF indexer projections on source embedding rows, not hidden states
 // from a long traversal. Feed one zero row to force a tie at the cutoff.
 fn pooled_selection(
@@ -1019,6 +1217,7 @@ fn pooled_selection(
         eps: c.rms_norm_eps,
         scale: (width as f32).sqrt().recip(),
     };
+    wide_pool(projector, shape, limit, cancel)?;
     let mut bank = projector.pool_bank(authority.binding(), shape, cancel)?;
     let mut index = model.indexer(layer, capacity, cancel)?;
     let _workspace = source.reserve_workspace(2 << 20)?;

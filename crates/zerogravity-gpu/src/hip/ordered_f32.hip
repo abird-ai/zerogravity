@@ -255,14 +255,15 @@ void zg_f32_pool_sum(const float* key, const float* prior, float* next, float* p
 }
 
 // Four independent Wave32 dots per round, including a partial final round.
-extern "C" __global__ __launch_bounds__(128)
-void zg_f32_pool_select(const float* query, const float* keys, float* output,
-                        unsigned* status, const unsigned long long* info) {
+template<unsigned Groups>
+__device__ __forceinline__ void pool_select(const float* query, const float* keys, float* output,
+                                           unsigned* status, const unsigned long long* info) {
+    static_assert(Groups <= 65536 && (Groups & (Groups - 1)) == 0, "pool rank geometry");
     const unsigned width = info[0], heads = info[1], complete = unsigned(info[2]), k = info[2] >> 32;
     const float scale = __uint_as_float(unsigned(info[3]));
     const unsigned tid = threadIdx.x, lane = tid % 32;
-    __shared__ float scores[ZG_TOP_K_MAX];
-    __shared__ unsigned short order[ZG_TOP_K_MAX];
+    __shared__ float scores[Groups];
+    __shared__ unsigned short order[Groups];
     for (unsigned group = tid / 32; group < complete; group += 4) {
         float score = 0.0f;
         bool invalid = false;
@@ -310,6 +311,18 @@ void zg_f32_pool_select(const float* query, const float* keys, float* output,
         if (count != k) atomicOr(status, ZG_INVALID_REDUCTION);
         output[k] = scores[order[k]] == cutoff ? 1.0f : 0.0f;
     }
+}
+
+extern "C" __global__ __launch_bounds__(128)
+void zg_f32_pool_select(const float* query, const float* keys, float* output,
+                        unsigned* status, const unsigned long long* info) {
+    pool_select<ZG_TOP_K_MAX>(query, keys, output, status, info);
+}
+
+extern "C" __global__ __launch_bounds__(128)
+void zg_f32_pool_select_wide(const float* query, const float* keys, float* output,
+                             unsigned* status, const unsigned long long* info) {
+    pool_select<ZG_POOL_MAX>(query, keys, output, status, info);
 }
 
 // One unpadded softmax per block. Padding is only for the permutation:

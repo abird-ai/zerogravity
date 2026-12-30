@@ -14,12 +14,29 @@ use std::{
 const DIGEST_BYTES: u64 = 32;
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
-struct Temp(Option<PathBuf>);
+struct Temp {
+    path: PathBuf,
+    renamed: bool,
+}
 impl Drop for Temp {
     fn drop(&mut self) {
-        if let Some(path) = &self.0 {
-            let _ = fs::remove_file(path);
+        if !self.renamed {
+            let _ = fs::remove_file(&self.path);
         }
+    }
+}
+
+/// One-shot publication. The staging owner stays outside the caller's guard.
+pub struct Rename<'a> {
+    temp: &'a mut Temp,
+    destination: &'a Path,
+}
+
+impl Rename<'_> {
+    pub fn commit(self) -> Result<()> {
+        fs::rename(&self.temp.path, self.destination)?;
+        self.temp.renamed = true;
+        Ok(())
     }
 }
 
@@ -37,13 +54,21 @@ pub fn atomic_write(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> Result<()>,
 ) -> Result<()> {
+    atomic_write_guarded(path, write, |rename| rename.commit())
+}
+
+fn atomic_write_guarded(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<File>) -> Result<()>,
+    guard: impl FnOnce(Rename<'_>) -> Result<()>,
+) -> Result<()> {
     if path.file_name().is_none() {
         return Err(Error::Malformed(
             "checkpoint destination requires a filename".into(),
         ));
     }
     let directory = parent(path);
-    let (temp, file) = loop {
+    let (candidate, file) = loop {
         let id = NEXT_TEMP
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| Error::Limit("checkpoint temporary IDs exhausted".into()))?;
@@ -60,19 +85,27 @@ pub fn atomic_write(
             options.mode(0o600);
         }
         match options.open(&candidate) {
-            Ok(file) => break (Temp(Some(candidate)), file),
+            Ok(file) => break (candidate, file),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error.into()),
         }
+    };
+    let mut temp = Temp {
+        path: candidate,
+        renamed: false,
     };
     let mut writer = BufWriter::with_capacity(BUFFER_BYTES, file);
     write(&mut writer)?;
     writer.flush()?;
     writer.get_ref().sync_all()?;
     drop(writer);
-    let mut temp = temp;
-    fs::rename(temp.0.as_ref().expect("owned staging file"), path)?;
-    temp.0 = None;
+    guard(Rename {
+        temp: &mut temp,
+        destination: path,
+    })?;
+    if !temp.renamed {
+        return Err(Error::State("checkpoint guard skipped rename".into()));
+    }
     #[cfg(unix)]
     File::open(directory)?.sync_all()?;
     Ok(())
@@ -106,14 +139,30 @@ pub fn write_checked(
     payload_bytes: u64,
     write: impl FnOnce(&mut dyn Write) -> Result<()>,
 ) -> Result<()> {
+    write_checked_guarded(path, payload_bytes, write, |rename| rename.commit())
+}
+
+/// As [`write_checked`], but invoke `guard` only after syncing and closing the
+/// complete staging file. Refuse with an error or return [`Rename::commit`]'s
+/// result. Cleanup and directory sync run outside the guard.
+pub fn write_checked_guarded(
+    path: &Path,
+    payload_bytes: u64,
+    write: impl FnOnce(&mut dyn Write) -> Result<()>,
+    guard: impl FnOnce(Rename<'_>) -> Result<()>,
+) -> Result<()> {
     payload_bytes
         .checked_add(DIGEST_BYTES)
         .ok_or_else(|| Error::Limit("checkpoint length overflow".into()))?;
-    atomic_write(path, |writer| {
-        let digest = write_payload(writer, payload_bytes, write)?;
-        writer.write_all(&digest)?;
-        Ok(())
-    })
+    atomic_write_guarded(
+        path,
+        |writer| {
+            let digest = write_payload(writer, payload_bytes, write)?;
+            writer.write_all(&digest)?;
+            Ok(())
+        },
+        guard,
+    )
 }
 
 /// Decode privately from one bounded descriptor; return the candidate only
@@ -163,8 +212,8 @@ mod tests {
         let path = dir.join("state");
         let legacy_part = path.with_extension("part");
         fs::write(&legacy_part, b"another owner's file").unwrap();
-        let read = || {
-            read_checked(&path, 8, |reader, len| {
+        let read = |path: &Path| {
+            read_checked(path, 8, |reader, len| {
                 let mut bytes = vec![0; len as usize];
                 reader.read_exact(&mut bytes)?;
                 Ok(bytes)
@@ -175,7 +224,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert_eq!(read().unwrap(), b"root");
+        assert_eq!(read(&path).unwrap(), b"root");
         assert!(
             write_checked(&path, 4, |w| {
                 w.write_all(b"bad")?;
@@ -190,13 +239,26 @@ mod tests {
             })
             .is_err()
         );
-        assert_eq!(read().unwrap(), b"root");
+        let refused = write_checked_guarded(
+            &path,
+            4,
+            |w| {
+                w.write_all(b"next")?;
+                Ok(())
+            },
+            |rename| {
+                assert_eq!(read(&rename.temp.path).unwrap(), b"next");
+                Err(Error::State("cancelled".into()))
+            },
+        );
+        assert!(matches!(refused, Err(Error::State(reason)) if reason == "cancelled"));
+        assert_eq!(read(&path).unwrap(), b"root");
         assert_eq!(fs::read(&legacy_part).unwrap(), b"another owner's file");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
         let mut file = fs::read(&path).unwrap();
         file[0] ^= 1;
         fs::write(&path, &file).unwrap();
-        assert!(read().is_err());
+        assert!(read(&path).is_err());
         #[cfg(target_os = "linux")]
         {
             use std::os::unix::fs::symlink;

@@ -4,7 +4,7 @@ use super::super::IndexSelection;
 use super::{
     Error, IndexAttempt, Projection, Result, RootBinding, Rows, TextConfig, WindowProjector,
     WindowWorkspace,
-    state::{StateReservation, extent, slots},
+    state::{StateReservation, extent},
 };
 use crate::accelerator::{
     AttentionQkRegion, AttentionSoftmaxRegion, AttentionValueRegion, KvBank, KvBankGeometry,
@@ -76,8 +76,8 @@ impl<'m> Attention<'m> {
             .projector
             .source()
             .reserve_transfer_workspace(extent(8 * words as u128)?)?;
-        let mut keys = slots(words)?;
-        let mut values = slots(words)?;
+        let mut keys = super::state::slots(words)?;
+        let mut values = super::state::slots(words)?;
         for p in 0..end {
             keys.extend_from_slice(&host.keys[p]);
             values.extend_from_slice(&host.values[p]);
@@ -127,8 +127,8 @@ impl<'m> Attention<'m> {
             History::Device(projector.kv_bank(base, shape, rows.cancelled)?)
         } else {
             History::Host(HostKv {
-                keys: KvSlabs::try_from_rows(slots(state.capacity)?)?,
-                values: KvSlabs::try_from_rows(slots(state.capacity)?)?,
+                keys: KvSlabs::try_with_capacity(state.capacity)?,
+                values: KvSlabs::try_with_capacity(state.capacity)?,
             })
         };
         Ok(Self {
@@ -417,23 +417,26 @@ impl HostKv {
 impl Attention<'_> {
     pub(super) fn write_prefix(
         &self,
-        end: usize,
+        base: RootBinding,
         writer: &mut crate::qwen4::checkpoint::Writer<'_>,
     ) -> Result<()> {
-        let History::Host(host) = &self.history else {
-            return Err(Error::Unsupported("Qwen4 device KV checkpoint".into()));
+        let end = extent(base.frontier().into())?;
+        let valid_width = match &self.history {
+            History::Host(host) => {
+                host.keys.width() == Some(self.k.rows())
+                    && host.values.width() == Some(self.v.rows())
+            }
+            History::Device(_) => self.k.rows() == self.v.rows(),
         };
-        // Either list may still contain unpublished rows from a failed attempt.
-        if self.history.frontier() < end
-            || (end != 0
-                && (host.keys.width() != Some(self.k.rows())
-                    || host.values.width() != Some(self.v.rows())))
-        {
+        // A failed attempt may have appended rows beyond the committed root.
+        if self.history.frontier() < end || !valid_width {
             return Err(Error::State("Qwen4 incomplete KV prefix".into()));
         }
+        let mut readback = Readback::new(self, base)?;
         for position in 0..end {
-            writer.words(&host.keys[position])?;
-            writer.words(&host.values[position])?;
+            let (key, value) = readback.row(position)?;
+            writer.words(key)?;
+            writer.words(value)?;
         }
         Ok(())
     }

@@ -7,8 +7,9 @@ use super::{
 };
 use crate::accelerator::{
     ConvBank, ConvBankStep, GdnBank, GdnBankCoefficients, GdnBankGeometry, GdnBankStep,
-    GdnCoefficientRegion, WindowTransform,
+    GdnCoefficientRegion, GdnRmsGate, WindowTransform,
 };
+use zerogravity_artifacts::source_weights::VerifiedTensorSource;
 use zerogravity_cpu::ops::{GdnRecurrentHeads, gdn_conv_step};
 
 struct Pair {
@@ -67,12 +68,12 @@ pub(super) struct GdnAttempt<'a, 'm> {
     cursor: usize,
 }
 
-fn geometry(c: &TextConfig, grouped: bool) -> GdnBankGeometry {
+fn geometry(c: &TextConfig, source: &VerifiedTensorSource) -> GdnBankGeometry {
     GdnBankGeometry {
         width: c.linear_key_head_dim as usize,
         key_heads: c.linear_num_key_heads as usize,
         heads: c.linear_num_value_heads as usize,
-        grouped,
+        grouped: source.gguf_architecture().is_none(),
     }
 }
 
@@ -97,7 +98,7 @@ impl<'m> Gdn<'m> {
             )?,
             matrix: import.projector.import_gdn_bank(
                 import.base,
-                geometry(import.config, false),
+                geometry(import.config, import.projector.source()),
                 matrix,
                 import.cancel,
             )?,
@@ -141,7 +142,7 @@ impl<'m> Gdn<'m> {
             return Err(Error::Malformed("Qwen4 SSM requires negative decay".into()));
         }
         let bank = if let Some(projector) = projector {
-            let geometry = geometry(c, original);
+            let geometry = geometry(c, rows.source);
             Some(DeviceState {
                 convolution: projector.conv_bank(base, channels as usize, rows.cancelled)?,
                 matrix: projector.gdn_bank(base, geometry, rows.cancelled)?,
@@ -269,20 +270,32 @@ impl GdnAttempt<'_, '_> {
                 a: &layer.a,
                 scale,
             };
+            let mut gated = false;
             if let Some(bank) = &mut layer.bank {
-                bank.matrix.step(
-                    GdnBankStep {
-                        base: self.base,
-                        prior: self.cursor,
-                        next,
-                        q,
-                        k,
-                        v,
-                        coefficients: GdnBankCoefficients::Log1p(region),
-                    },
-                    &mut core,
-                    rows.cancelled,
-                )?;
+                let step = GdnBankStep {
+                    base: self.base,
+                    prior: self.cursor,
+                    next,
+                    q,
+                    k,
+                    v,
+                    coefficients: GdnBankCoefficients::Log1p(region),
+                };
+                if i >= first_output {
+                    gated = bank.matrix.try_step_gated(
+                        step,
+                        GdnRmsGate {
+                            gamma: &layer.gamma,
+                            eps: c.rms_norm_eps,
+                            gate,
+                        },
+                        &mut core,
+                        rows.cancelled,
+                    )?;
+                }
+                if !gated {
+                    bank.matrix.step(step, &mut core, rows.cancelled)?;
+                }
                 if !crate::all_finite_f32(&core) {
                     return Err(Error::State("invalid Qwen4 GDN bank output".into()));
                 }
@@ -298,6 +311,10 @@ impl GdnAttempt<'_, '_> {
             }
             self.position += 1;
             if i < first_output {
+                continue;
+            }
+            if gated {
+                gate.copy_from_slice(&core);
                 continue;
             }
             let output = rows.normalize_heads(&core, &layer.gamma, heads, c.rms_norm_eps)?;
@@ -332,14 +349,6 @@ impl Gdn<'_> {
             return Err(Error::Unsupported("Qwen4 GDN prefix requires CPU".into()));
         }
         Ok(())
-    }
-
-    pub(super) fn write_prefix(
-        &self,
-        writer: &mut crate::qwen4::checkpoint::Writer<'_>,
-    ) -> Result<()> {
-        self.require_host()?;
-        writer.words(&self.active)
     }
 
     pub(super) fn read_prefix(

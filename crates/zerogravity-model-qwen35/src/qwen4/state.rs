@@ -80,10 +80,7 @@ impl StateReservation {
         }
 
         // Bound dimensions <= 2^20, layers <= 4096, capacity <= 2^31.
-        // Include both Arc counts and the owning slice handle per K/V row.
-        let width = u128::from(c.num_key_value_heads) * u128::from(c.head_dim);
-        let slab = (4 * width).next_multiple_of(align_of::<usize>() as u128)
-            + (2 * size_of::<usize>() + size_of::<Arc<[f32]>>()) as u128;
+        let slab = crate::accelerator::KvSlabs::row_bytes(c.num_key_value_heads * c.head_dim);
         let projected = matches!(scope, Scope::Projected(_));
         let kv = if projected {
             0
