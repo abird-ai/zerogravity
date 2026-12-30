@@ -37,6 +37,7 @@ pub(super) fn prepare(
         .transpose()?;
     Ok(Arc::new(Model {
         zero_root,
+        prefill_rows: loaded.weights.model().cpu_prefill_rows(),
         weights: loaded.weights,
         tokenizer: loaded.tokenizer,
         max_context,

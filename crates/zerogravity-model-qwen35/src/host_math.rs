@@ -1522,16 +1522,17 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_
                     HostValue::new(raw),
                 )?;
                 let coeffs = unpack_coefficients(x.coefficients.packed.as_slice()?);
-                Ok((x, coeffs))
+                // Release packed triples, softplus and raw gates per row.
+                Ok(([x.q, x.k, x.v], coeffs))
             },
         )?;
         let rows = inputs
             .iter()
-            .map(|(x, coefficients)| {
+            .map(|([q, k, v], coefficients)| {
                 Ok(GdnRow {
-                    q: x.q.as_slice()?,
-                    k: x.k.as_slice()?,
-                    v: x.v.as_slice()?,
+                    q: q.as_slice()?,
+                    k: k.as_slice()?,
+                    v: v.as_slice()?,
                     coefficients,
                 })
             })

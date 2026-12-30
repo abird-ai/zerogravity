@@ -159,8 +159,10 @@ zerogravity run "$SNAPSHOT" --cache "$CACHE" --offline --backend rocm \
 
 These runs share the `serve` loader. The default host budget is 4,096 MiB
 and the default context is 2,048 positions. CPU uses verified windows when
-the cached weight exceeds the budget; ROCm streams the upload but keeps
-the model on device. `--host-mib` and `--device-mib` set admission limits,
+the cached weight exceeds the budget. CPU generation reserves a single KV
+history sized by `--context`; lowering it can leave more room for weight
+windows. ROCm streams the upload but keeps the model on device.
+`--host-mib` and `--device-mib` set admission limits,
 not usage estimates. They require installed sources. Device limits require
 ROCm. Use `--dry-run` to check routing without reserving memory.
 

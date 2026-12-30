@@ -2,14 +2,16 @@ use super::{
     TextTokenizer,
     local::{AdmittedGguf, SourceDeclarations},
 };
-use crate::qwen35::{LoadedQwenModel, QwenDenseCpu, StateSpec};
+use crate::qwen35::{CpuAppendSession, LoadedQwenModel, StateSpec};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use zerogravity_engine::diagnostics::{
     ArtifactDescription, LayerDevice, LayerPlacement, ModelDetails,
 };
-use zerogravity_engine::model_instance::{LogitModel, PreparedModel, TextSession};
+use zerogravity_engine::model_instance::{
+    LogitModel, PreparedModel, TextSession, execution::Prefill,
+};
 use zerogravity_engine::router::{Router, ServiceError, pending::ServingHost, validate_config};
 
 #[path = "budget.rs"]
@@ -27,11 +29,12 @@ struct Model {
     tokenizer: Arc<dyn TextTokenizer>,
     max_context: usize,
     max_session_bytes: u64,
+    prefill_rows: usize,
     max_token_bytes: usize,
     raw_only: bool,
 }
 struct Session<Owner> {
-    session: QwenDenseCpu,
+    session: CpuAppendSession,
     // Retire actual session readers before the original immutable-source lease.
     _source: Owner,
 }
@@ -40,7 +43,8 @@ impl<Owner: Send> TextSession for Session<Owner> {
         self.session.prefill_chunk_without_logits(tokens)
     }
     fn prefill_transaction(&mut self, tokens: &[u32]) -> crate::Result<Vec<f32>> {
-        self.session.prefill_transaction(tokens)
+        self.session
+            .prefill_prompt_chunk(tokens, 0, tokens.len(), None)
     }
     fn prefill_prompt_chunk(
         &mut self,
@@ -48,7 +52,8 @@ impl<Owner: Send> TextSession for Session<Owner> {
         offset: usize,
         total: usize,
     ) -> crate::Result<Vec<f32>> {
-        self.session.prefill_prompt_chunk(tokens, offset, total)
+        self.session
+            .prefill_prompt_chunk(tokens, offset, total, None)
     }
     fn prefill_prompt_chunk_cancellable(
         &mut self,
@@ -58,17 +63,17 @@ impl<Owner: Send> TextSession for Session<Owner> {
         cancelled: &std::sync::atomic::AtomicBool,
     ) -> crate::Result<Vec<f32>> {
         self.session
-            .prefill_prompt_chunk_cancellable(tokens, offset, total, Some(cancelled))
+            .prefill_prompt_chunk(tokens, offset, total, Some(cancelled))
     }
     fn forward_cancellable(
         &mut self,
         token: u32,
         cancelled: &std::sync::atomic::AtomicBool,
     ) -> crate::Result<Vec<f32>> {
-        self.session.forward_cancellable(token, Some(cancelled))
+        self.session.forward(token, Some(cancelled))
     }
     fn forward(&mut self, token: u32) -> crate::Result<Vec<f32>> {
-        self.session.forward(token)
+        self.session.forward(token, None)
     }
 }
 impl PreparedModel for Model {
@@ -148,6 +153,9 @@ pub(super) fn direct_details(
 }
 
 impl LogitModel for Model {
+    fn prefill(&self) -> Prefill {
+        Prefill::Chunks(self.prefill_rows)
+    }
     fn max_session_bytes(&self) -> u64 {
         self.max_session_bytes
     }
@@ -159,7 +167,7 @@ impl LogitModel for Model {
     }
     fn new_session(self: Arc<Self>) -> crate::Result<Box<dyn TextSession>> {
         Ok(Box::new(Session {
-            session: self.weights.model().new_session()?,
+            session: self.weights.model().new_session()?.into(),
             _source: self,
         }))
     }
@@ -171,7 +179,7 @@ impl LogitModel for Model {
         let session =
             self.weights
                 .model()
-                .new_admitted_session(self.max_context, admission, charge)?;
+                .new_admitted_append(self.max_context, admission, charge)?;
         Ok(Box::new(Session {
             session,
             _source: self,

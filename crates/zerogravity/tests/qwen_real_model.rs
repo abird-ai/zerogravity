@@ -121,17 +121,18 @@ const GGUF_REPLAY_SCRATCH: u64 = 2 << 30;
 
 fn gguf_prompt_and_decode(
     model: &std::sync::Arc<zerogravity::qwen35::LoadedQwenModel>,
+    admission: &zerogravity::resource_arbiter::TransferAdmission,
+    scratch: &zerogravity::resource_arbiter::GlobalResourceLease,
     replay: impl FnOnce(zerogravity::qwen35::QwenDenseCpu) -> zerogravity::Result<()>,
 ) -> zerogravity::Result<()> {
     use std::io::Read;
-    use zerogravity::{Error, numerics::greedy_finite, qwen35::QwenDenseCpu};
+    use zerogravity::{Error, numerics::greedy_finite};
 
-    let mut session = model.new_session()?;
     let (path, ids) = match (
         std::env::var_os("ZG_LLAMA_LOGITS"),
         std::env::var("ZG_LLAMA_PROMPT_IDS"),
     ) {
-        (None, Err(std::env::VarError::NotPresent)) => return replay(session),
+        (None, Err(std::env::VarError::NotPresent)) => return replay(model.new_session()?),
         (Some(path), Ok(ids)) => (path, ids),
         _ => {
             return Err(Error::InvalidInput(
@@ -154,15 +155,32 @@ fn gguf_prompt_and_decode(
             "ZG_LLAMA_LOGITS: expected 1..=128 rows of {ROW_BYTES} bytes, got {bytes} bytes"
         )));
     }
-    // Keep the zero template, live root, append draft and row buffers within scratch.
-    let fixed = model.initialized_cpu_state_bytes() + QwenDenseCpu::SCRATCH_BYTES + 2 * ROW_BYTES;
-    let root = model.cpu_root_bytes(prompt.len() + steps as usize - 1)?;
-    if root > (GGUF_REPLAY_SCRATCH as usize).saturating_sub(fixed) / 2 {
+    // The same append-only session as serving, plus the shared zero template
+    // and the independent reference buffers, all within the replay lease.
+    let context = prompt.len() + steps as usize - 1;
+    let fixed = zerogravity::qwen35::StateSpec::initial_bytes(model.state_specs())
+        .saturating_add((2 * ROW_BYTES) as u64);
+    if model.cpu_append_bytes(context)? > GGUF_REPLAY_SCRATCH.saturating_sub(fixed) {
         return Err(Error::Limit(
             "llama.cpp comparison exceeds replay scratch".into(),
         ));
     }
 
+    let mut session = model.new_admitted_append(context, admission, scratch)?;
+    let rows = model.cpu_prefill_rows();
+    let offset = (prompt.len() - 1) / rows * rows;
+    for (i, tile) in prompt[..offset].chunks_exact(rows).enumerate() {
+        assert!(
+            session
+                .prefill_prompt_chunk(tile, i * rows, prompt.len(), None)?
+                .is_empty()
+        );
+    }
+    eprintln!(
+        "{} prompt tokens, {rows} per turn, final {}",
+        prompt.len(),
+        prompt.len() - offset
+    );
     let mut raw = vec![0; ROW_BYTES];
     let mut reference = vec![0.0; VOCAB];
     let mut feedback = None;
@@ -174,8 +192,8 @@ fn gguf_prompt_and_decode(
         }
         let reference_id = greedy_finite(&reference)?.0;
         let actual = match feedback {
-            None => session.prefill_transaction(&prompt)?,
-            Some(id) => session.forward(id)?,
+            None => session.prefill_prompt_chunk(&prompt[offset..], offset, prompt.len(), None)?,
+            Some(id) => session.forward(id, None)?,
         };
         if actual.len() != VOCAB {
             return Err(Error::State(format!(
@@ -270,7 +288,21 @@ fn windowed_gguf_prompt_and_decode_replay() -> zerogravity::Result<()> {
     assert!(weights.tensor_bytes("token_embd.weight").is_err());
     let model = LoadedQwenModel::from_source(weights, &config)?;
     model.require_unscaled_gguf()?;
-    let result = gguf_prompt_and_decode(&model, |mut whole| {
+    // A serving writer owns one set of KV slots even at a ragged capacity.
+    let capacity = 4097;
+    let bytes = model.cpu_append_bytes(capacity)?;
+    assert!(bytes < model.cpu_session_bytes(capacity)?);
+    let short = reserve(bytes - 1)?;
+    assert!(matches!(
+        model.new_admitted_append(capacity, &admission, &short),
+        Err(zerogravity::Error::Resource(_))
+    ));
+    drop(short);
+    let exact = reserve(bytes)?;
+    let session = model.new_admitted_append(capacity, &admission, &exact)?;
+    drop(session);
+    drop(exact);
+    let result = gguf_prompt_and_decode(&model, &admission, &scratch, |mut whole| {
         let root = whole.root_id();
         let pressure = reserve(budget - reserved())?;
         assert!(matches!(
@@ -366,7 +398,7 @@ fn admitted_gguf_prompt_and_decode_replay() -> zerogravity::Result<()> {
         model.matrix_descriptor(zerogravity::qwen35::source::binding::QwenMatrixRole::Output)?;
     assert_eq!(head.name, expected_head);
     let tokens = [760, 10708, 513, 760, 10708, 513, 760, 10708, 513];
-    let result = gguf_prompt_and_decode(&model, |mut whole| {
+    let result = gguf_prompt_and_decode(&model, &admission, &scratch, |mut whole| {
         let expected = whole.prefill_transaction(&tokens)?;
         eprintln!(
             "{} logits, {} domains, {} bytes of state",

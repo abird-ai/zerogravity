@@ -181,7 +181,7 @@ impl LogitModel for Model {
                 crate::Error::State("planned CPU session envelope is already in use".into())
             })?;
         let claim = Claim(self);
-        let session = claim.0.source.prepared.model().new_admitted_session(
+        let session = claim.0.source.prepared.model().new_admitted_append(
             claim.0.source.context,
             admission,
             &claim.0.source.envelope,

@@ -80,6 +80,10 @@ pub use model_source::QwenModelMetadata;
 pub mod operator_slice;
 pub use forward::run_layer_sequence;
 #[cfg(feature = "cpu")]
+mod cpu_append;
+#[cfg(feature = "cpu")]
+pub use cpu_append::CpuAppendSession;
+#[cfg(feature = "cpu")]
 mod host_math;
 
 /// Opt-in trained-model numerical observation at one token/region boundary.
@@ -873,6 +877,36 @@ impl LoadedQwenModel {
     #[cfg(feature = "cpu")]
     pub fn new_session(self: &Arc<Self>) -> Result<QwenDenseCpu> {
         QwenDenseCpu::from_shared(self.clone())
+    }
+
+    // Keep a quarter of scratch for packs, row temporaries and readout.
+    // The layer span can retain several source projection tiles.
+    #[cfg(feature = "cpu")]
+    fn prompt_tiles(&self, arithmetic: GgufArithmetic) -> (usize, usize) {
+        let query_gate = (self.geometry.num_attention_heads as usize)
+            .saturating_mul(self.geometry.head_dim as usize)
+            .saturating_mul(2);
+        let hidden = self.geometry.hidden_size as usize;
+        let mut width = query_gate.max(hidden);
+        let mut channels = 0;
+        for layer in &self.layers {
+            channels = channels.max(layer.conv_kernel.as_ref().map_or(0, |k| k.len() / 4));
+            width = width.max(layer.ffn_dim).max(channels);
+        }
+        let projection = zerogravity_cpu::source::projection_batch_rows(width).max(1);
+        let span = if arithmetic == GgufArithmetic::Ggml {
+            // Eight wide planes normally suffice. Narrow GDN heads can also
+            // retain alpha/beta, packed and unpacked triples, softplus and
+            // raw gate alongside residual, norm, QKV, Z and convolution rows.
+            let heads = self.geometry.recurrent_value_heads.unwrap_or(0) as usize;
+            let gdn = 2 * hidden + 5 * channels + 10 * heads;
+            let row_words = (8 * width).max(gdn);
+            let words = QwenDenseCpu::SCRATCH_BYTES * 3 / 4 / size_of::<f32>();
+            (words / row_words).clamp(1, 128)
+        } else {
+            projection
+        };
+        (span, projection)
     }
 
     /// One live CPU root. The host must also admit the append draft and scratch.
@@ -1727,30 +1761,6 @@ impl QwenDenseCpu {
     /// Per-session activation, program and logit allowance in the CPU host budget.
     pub const SCRATCH_BYTES: usize = 32 << 20;
 
-    // Layer traversal can retain several source projection tiles. At most
-    // eight live planes (residual, norm, QKV, Z, alpha, beta, gated, output);
-    // reserve the remaining quarter for packs, row temporaries and readout.
-    fn prompt_tiles(&self) -> (usize, usize) {
-        let query_gate = (self.geometry.num_attention_heads as usize)
-            .saturating_mul(self.geometry.head_dim as usize)
-            .saturating_mul(2);
-        let width = self.layers.iter().fold(
-            query_gate.max(self.geometry.hidden_size as usize),
-            |width, layer| {
-                let qkv = layer.conv_kernel.as_ref().map_or(0, |k| k.len() / 4);
-                width.max(layer.ffn_dim).max(qkv)
-            },
-        );
-        let projection = zerogravity_cpu::source::projection_batch_rows(width).max(1);
-        let span = if self.arithmetic == GgufArithmetic::Ggml {
-            let plane_words = Self::SCRATCH_BYTES * 3 / 4 / 8 / size_of::<f32>();
-            (plane_words / width).clamp(1, 128)
-        } else {
-            projection
-        };
-        (span, projection)
-    }
-
     fn prefill_transaction_inner(
         &mut self,
         tokens: &[u32],
@@ -1789,7 +1799,7 @@ impl QwenDenseCpu {
             if session.kernel.is_some() || last_token_trace || tokens.len() == 1 {
                 (1, 1)
             } else {
-                session.prompt_tiles()
+                session.prompt_tiles(session.arithmetic)
             };
         let crop_last = session.native_ggml() && !last_token_trace;
         let mut done = 0;
