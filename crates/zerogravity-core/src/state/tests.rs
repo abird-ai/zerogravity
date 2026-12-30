@@ -356,10 +356,24 @@ fn host_bound_publication_rejects_raw_foreign_and_undersized_drafts() {
         16
     );
     drop(scratch);
+
+    // An undersized second draft aborts both publications, including the
+    // first root's fully staged state and readout leases.
+    let mut peer = TaskCoordinator::new_host_bound(1, source, required(), &host).unwrap();
+    let peer_before = snapshot(&peer);
+    let attempt = peer.begin_advance(1).unwrap();
+    let (valid, scratch) = peer.admit_host_draft(&host, attempt, 2, 2, 1, 16).unwrap();
+    drop(scratch);
+    let staged = peer
+        .stage_source_bound_output(source, valid, prepared(1), vec![1])
+        .unwrap();
     assert!(
-        c.publish_source_bound_cancellable(source, draft, prepared(1), vec![0], None)
+        c.stage_source_bound_output(source, draft, prepared(1), vec![0])
             .is_err()
     );
+    assert_eq!(arbiter.snapshot(&key).unwrap().reserved, 8 + 4 + 1);
+    drop(staged);
+    assert_unchanged(&peer, &peer_before);
     assert_unchanged(&c, &before);
     assert_eq!(arbiter.snapshot(&key).unwrap().reserved, 8);
 

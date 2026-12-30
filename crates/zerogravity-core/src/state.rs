@@ -6,7 +6,7 @@
 
 use crate::accelerator::SourceIdentity;
 use crate::resource_arbiter::HostAdmission;
-use crate::session_root::{RootAttempt, RootBinding, SessionAuthority};
+use crate::session_root::{RootAttempt, RootBinding, RootTransition, SessionAuthority};
 use crate::{Error, Result};
 use bytes::Bytes;
 use std::collections::{BTreeMap, btree_map::Entry};
@@ -48,6 +48,50 @@ pub struct CommittedOutput {
     pub epoch: u64,
     pub sequence: u64,
     pub payload: Bytes,
+}
+
+struct StagedRoot<'a> {
+    transition: RootTransition<'a>,
+    current: &'a mut StateRoot,
+    next: StateRoot,
+    output_sequence: &'a mut u64,
+}
+
+impl StagedRoot<'_> {
+    fn commit(self) -> RootBinding {
+        // Retire the old domains only after the authority matches the payload.
+        let _previous = std::mem::replace(self.current, self.next);
+        self.transition.commit()
+    }
+}
+
+/// Exclusive, fully validated proposal. Stage every root and check cancellation
+/// before committing any of them, with no intervening fallible work.
+#[must_use = "dropping a staged output does not publish state"]
+pub struct StagedOutput<'a> {
+    root: StagedRoot<'a>,
+    sequence: u64,
+    payload: Bytes,
+}
+
+impl StagedOutput<'_> {
+    pub fn commit(self) -> CommittedOutput {
+        *self.root.output_sequence = self.sequence;
+        let committed = self.root.commit();
+        CommittedOutput {
+            root_id: committed.root(),
+            epoch: committed.session_epoch(),
+            sequence: self.sequence,
+            payload: self.payload,
+        }
+    }
+}
+
+fn check_cancelled(cancelled: Option<&AtomicBool>) -> Result<()> {
+    if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Err(Error::State("task publication cancelled".into()));
+    }
+    Ok(())
 }
 
 /// A committed in-process root, not a portable checkpoint. Only its issuer
@@ -195,9 +239,21 @@ impl TaskCoordinator {
         payload: Vec<u8>,
         cancelled: Option<&AtomicBool>,
     ) -> Result<CommittedOutput> {
+        let staged = self.stage_source_bound_output(source, attempt.into(), prepared, payload)?;
+        check_cancelled(cancelled)?;
+        Ok(staged.commit())
+    }
+
+    /// Validate and retain a private output until commit or abandonment.
+    pub fn stage_source_bound_output(
+        &mut self,
+        source: SourceIdentity,
+        attempt: TaskDraft,
+        prepared: Vec<PreparedDomain>,
+        payload: Vec<u8>,
+    ) -> Result<StagedOutput<'_>> {
         self.require_source(source)?;
-        self.publish_prepared(attempt.into(), prepared, Some(payload), cancelled)
-            .map(|output| output.expect("publication with readout"))
+        self.stage_output(attempt, prepared, payload)
     }
 
     /// Advance a source-bound root without a delivered output or sequence.
@@ -209,8 +265,10 @@ impl TaskCoordinator {
         cancelled: Option<&AtomicBool>,
     ) -> Result<()> {
         self.require_source(source)?;
-        self.publish_prepared(attempt.into(), prepared, None, cancelled)
-            .map(|_| ())
+        let (root, _) = self.stage_prepared(attempt.into(), prepared, None)?;
+        check_cancelled(cancelled)?;
+        root.commit();
+        Ok(())
     }
 
     fn require_source(&self, source: SourceIdentity) -> Result<()> {
@@ -246,8 +304,9 @@ impl TaskCoordinator {
             .filter(|units| *units > 0)
             .ok_or_else(|| Error::State("frontier did not advance".into()))?;
         let attempt = self.begin_advance(units)?;
-        self.publish_prepared(attempt.into(), prepared, Some(payload), None)
-            .map(|output| output.expect("publication with readout"))
+        Ok(self
+            .stage_output(attempt.into(), prepared, payload)?
+            .commit())
     }
 
     fn prepare_contents(
@@ -301,35 +360,54 @@ impl TaskCoordinator {
         Ok((new_domains, payload))
     }
 
-    fn publish_prepared(
+    fn stage_output(
+        &mut self,
+        attempt: TaskDraft,
+        prepared: Vec<PreparedDomain>,
+        payload: Vec<u8>,
+    ) -> Result<StagedOutput<'_>> {
+        let (root, payload) = self.stage_prepared(attempt, prepared, Some(payload))?;
+        let sequence = root
+            .output_sequence
+            .checked_add(1)
+            .ok_or_else(|| Error::State("output sequence exhausted".into()))?;
+        Ok(StagedOutput {
+            root,
+            sequence,
+            payload: payload.expect("publication with readout"),
+        })
+    }
+
+    fn stage_prepared(
         &mut self,
         TaskDraft { attempt, memory }: TaskDraft,
         prepared: Vec<PreparedDomain>,
         payload: Option<Vec<u8>>,
-        cancelled: Option<&AtomicBool>,
-    ) -> Result<Option<CommittedOutput>> {
+    ) -> Result<(StagedRoot<'_>, Option<Bytes>)> {
         let mut cursors = std::mem::take(&mut self.append);
         let contents = self.prepare_contents(&attempt, memory, &mut cursors, prepared, payload);
         self.append = cursors;
-        let (new_domains, payload) = contents?;
-        let sequence = if payload.is_some() {
-            self.output_sequence
-                .checked_add(1)
-                .ok_or_else(|| Error::State("output sequence exhausted".into()))?
-        } else {
-            self.output_sequence
+        let (domains, payload) = contents?;
+        Ok((self.stage_root(attempt, domains)?, payload))
+    }
+
+    fn stage_root(
+        &mut self,
+        attempt: RootAttempt,
+        domains: BTreeMap<String, DomainVersion>,
+    ) -> Result<StagedRoot<'_>> {
+        let transition = self.authority.prepare_publish(attempt)?;
+        let next = StateRoot {
+            id: transition.next_root(),
+            frontier: transition.frontier(),
+            domains,
         };
-        if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-            return Err(Error::State("task publication cancelled".into()));
-        }
-        let committed = self.install(attempt, new_domains)?;
-        self.output_sequence = sequence;
-        Ok(payload.map(|payload| CommittedOutput {
-            root_id: committed.root(),
-            epoch: committed.session_epoch(),
-            sequence,
-            payload,
-        }))
+        Ok(StagedRoot {
+            transition,
+            current: &mut self.root,
+            next,
+            output_sequence: &mut self.output_sequence,
+        })
     }
 
     fn install(
@@ -337,15 +415,7 @@ impl TaskCoordinator {
         attempt: RootAttempt,
         domains: BTreeMap<String, DomainVersion>,
     ) -> Result<RootBinding> {
-        let transition = self.authority.prepare_publish(attempt)?;
-        // All validation/allocation is complete. Install the full payload and
-        // commit without fallible work, callbacks or awaits between them.
-        self.root = StateRoot {
-            id: transition.next_root(),
-            frontier: transition.frontier(),
-            domains,
-        };
-        Ok(transition.commit())
+        Ok(self.stage_root(attempt, domains)?.commit())
     }
 }
 
