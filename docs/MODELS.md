@@ -46,15 +46,15 @@ Only two teacher-forced 27B positions have independent HF comparisons.
 
 | Model · file | ROCm | CUDA | Vulkan | CPU |
 |---|:---:|:---:|:---:|:---:|
-| Qwen3.5 0.8B · [Q4_K_M][affine] | ◑ | — | — | ● |
-| Qwen3.5 0.8B · [Q8_0][resident] | ◑ | — | — | ● |
+| Qwen3.5 0.8B · [Q4_K_M][affine] | ● | — | — | ● |
+| Qwen3.5 0.8B · [Q8_0][resident] | ● | — | — | ● |
 | Qwen3.5 0.8B · [mixed Q4_0][mixed] | ◑ | ◑ | ○ | ● |
-| Qwen3.5 0.8B and 2B · [UD-IQ2_XXS and UD-Q2_K_XL](../.agents/plans/serving-and-speculation/TODO.md#serving-and-speculation) | ◑ | — | — | ◑ |
-| Qwen3.5 0.8B and 2B · [Majipa Q1_0 and IQ1_M](../.agents/plans/serving-and-speculation/TODO.md#serving-and-speculation) | ◑ | — | — | ◑ |
-| Qwen3.5 2B · [Q4_K_M and Q8_0](../.agents/plans/serving-and-speculation/TODO.md#serving-and-speculation) | ◑ | — | — | ◑ |
+| Qwen3.5 0.8B and 2B · [UD-IQ2_XXS and UD-Q2_K_XL](../.agents/plans/serving-and-speculation/TODO.md#serving-and-speculation) | ● | — | — | ● |
+| Qwen3.5 0.8B and 2B · [Majipa Q1_0 and IQ1_M](../.agents/plans/serving-and-speculation/TODO.md#serving-and-speculation) | ● | — | — | ● |
+| Qwen3.5 2B · [Q4_K_M and Q8_0](../.agents/plans/serving-and-speculation/TODO.md#serving-and-speculation) | ● | — | — | ● |
 | Qwen3.5 2B · [mixed Q4_0][mixed] | — | ◑ | — | ● |
-| Qwen3.8 27B · [UD-IQ1_M and UD-IQ2_XXS](../.agents/plans/serving-and-speculation/TODO.md#serving-and-speculation) | ◑ | — | — | ● |
-| Qwen3.8 27B · [cached UD-Q4_K_M and Q8_0](OPENAI.md#cached-27b-q4-and-q8-on-linux-cpu-and-rocm) | ◑ | — | — | ◑ |
+| Qwen3.8 27B · [UD-IQ1_M and UD-IQ2_XXS](../.agents/plans/serving-and-speculation/TODO.md#serving-and-speculation) | ● | — | — | ● |
+| Qwen3.8 27B · [cached UD-Q4_K_M and Q8_0](OPENAI.md#cached-27b-q4-and-q8-on-linux-cpu-and-rocm) | ● | — | — | ● |
 
 - **CPU:** put the matching `config.json` and `tokenizer.json` beside the file.
   The [Unsloth files][files] (Q4_K_M: 533 MB, Q8_0: 812 MB) use the
@@ -72,26 +72,28 @@ Only two teacher-forced 27B positions have independent HF comparisons.
   Q8_0 +0.16%. Neither check establishes general answer quality, throughput
   parity or GPU context coverage. A separate [Unsloth 2B Q8_0 CPU diagnostic][cpu-2b-q8]
   matched all 157 greedy decisions on Standard. [At 8K and 16K][cpu-2b-q8-long]
-  it matched all 325 decisions and 80,704,000 logits. The separate public
-  2B Q8_0 and Q4_K_M checks covered short requests at 512-position
-  capacity on CPU and ROCm, not long-context serving.
-- **GPU:** [`serve`][serve] accepts 512–8,192 context positions in steps
+  it matched all 325 decisions and 80,704,000 logits. Separate public
+  CPU `serve` checks on 2B Q8_0 and Q4_K_M used 512-position capacity.
+- **GPU:** [Linux ROCm `run`](CLI.md#running-gguf-on-linux-cpu-and-rocm) and
+  [`serve`][serve] accept 512–8,192 context positions in steps
   of 256 on Linux gfx1151, subject to memory admission. Output is bounded
   by the configured context; prompt plus output minus one must fit.
   Other GPU GGUF routes stay at 512 positions.
   [Q4_K_M and Q8_0](../.agents/plans/model-execution/TODO.md#execution-foundations)
   each delivered 4,088 + 8 tokens. A separate direct test matched CPU
   ReferenceV1 logits and state at position 4,096. Mixed Q4_0 was checked
-  at 512 only. [Packed prefill][packed] uses 16/8/4/2 positions when
+  at 512 only. At 2B the six tested Q8_0, Q4_K_M, Q2 and Q1 files
+  served 4,095 + 2; UD-IQ2_XXS also served 8,191 + 2. These are HTTP
+  checks, not state comparisons. [Packed prefill][packed] uses 16/8/4/2 positions when
   admitted, with single-vector decode and odd tails.
   Earlier [2K requests][hashes] were substantially slower than
   [llama.cpp HIP][packed] on the same files; continuations differed.
   The [Vulkan test][vulkan] on RADV covered one input and one output token.
 - **27B CPU and ROCm:** use the [Unsloth GGUFs](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF)
   with the [original 27B][q27] sidecars. UD-IQ1_M and UD-IQ2_XXS ran with
-  CPU `run --raw` and CPU or gfx1151 [`serve`][serve] at 512-position
-  capacity. Two short completions matched llama.cpp text. Local files
-  load fully into host RAM. Linux CPU and gfx1151 `serve` also completed
+  `run --raw` and [`serve`][serve] on CPU and gfx1151. Two short HTTP
+  completions matched llama.cpp text. Local files load fully into host
+  RAM. Both commands on Linux CPU and gfx1151 also completed
   short requests on cached UD-Q4_K_M and Q8_0 snapshots under a 4 GiB host
   limit. CPU reads verified rows on demand; ROCm uploads the full model
   in windows with a 48 GiB device envelope. Longer prompts and general
@@ -106,7 +108,8 @@ Only two teacher-forced 27B positions have independent HF comparisons.
   embedding and output, UD-Q2_K_XL uses Q6_K. On a short completion
   at 512-position capacity, CPU and ROCm agreed for each file. Only the
   two 2B files followed the one-word instruction exactly. No general
-  accuracy or long-context claim.
+  accuracy claim. Both 2B mixes also served 2,047- and 4,095-token prompts
+  with two outputs on gfx1151; 2B Q1_0 did the same but returned spaces.
 - **File mix matters.** Q4_K_M also uses Q5_K, Q6_K and Q8_0. The
   [CUDA-tested files][batch] use Q4_0 and Q8_0, plus Q4_1 and Q6_K on 2B.
   A supported [weight type](KERNELS.md#quantization) is not a tested checkpoint.

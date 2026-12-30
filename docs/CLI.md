@@ -119,8 +119,41 @@ In Rust, use `prefill_prompt_chunk` when splitting a prompt; separate
 local snapshots. For existing ReferenceV1 checkpoints, create a session
 with `model.new_reference_session()` or `QwenDenseCpu::open_reference`.
 
-If the GGUF lacks adjacent sidecars, pass the matching original
-model configuration and tokenizer explicitly:
+### Running GGUF on Linux CPU and ROCm
+
+For a local file, put the matching original `config.json` and `tokenizer.json`
+next to the resolved weight file. Select `--backend rocm` explicitly on
+gfx1151. For example:
+
+```sh
+zerogravity run ./Qwen3.5-0.8B-Q8_0.gguf --offline --backend rocm \
+  --device-mib 8192 --raw -n 2 'The capital of France is'
+zerogravity run ./Qwen3.8-27B-UD-IQ2_XXS.gguf --offline --backend cpu \
+  --host-mib 9728 --raw -n 2 'The capital of France is'
+```
+
+For that 27B file or `UD-IQ1_M` on ROCm, keep `--host-mib 9728` and
+use `--backend rocm --device-mib 24576`. Local weights must fit in host
+memory. For [cached 27B Q4 and Q8](OPENAI.md#cached-27b-q4-and-q8-on-linux-cpu-and-rocm),
+use the full snapshot ID with its two sidecars, not the weight digest:
+
+```sh
+zerogravity run "$SNAPSHOT" --cache "$CACHE" --offline --backend cpu \
+  --raw -n 2 'The capital of France is'
+zerogravity run "$SNAPSHOT" --cache "$CACHE" --offline --backend rocm \
+  --device-mib 49152 --raw -n 2 'The capital of France is'
+```
+
+These runs share the `serve` loader. The default host budget is 4,096 MiB
+and the default context is 2,048 positions. CPU uses verified windows when
+the cached weight exceeds the budget; ROCm streams the upload but keeps
+the model on device. `--host-mib` and `--device-mib` set admission limits,
+not usage estimates. They require installed sources. Device limits require
+ROCm. Use `--dry-run` to check routing without reserving memory.
+
+Ordinary local and smaller cached CPU runs without explicit MiB limits
+retain the direct planner and its diagnostic options. **Only on the direct
+CPU path**, if the GGUF lacks adjacent sidecars, pass them explicitly:
 
 ```sh
 zerogravity run ./Qwen3.5-0.8B-Q4_K_M.gguf -d cpu:0 \

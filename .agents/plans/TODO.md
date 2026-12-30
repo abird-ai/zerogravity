@@ -18,8 +18,9 @@ On gfx1151, 0.8B Q1_0 reached 8K and Q8_0 generated 513 tokens separately.
 and Q8_0 via [verified windows](memory-and-streaming/TODO.md#memory-and-streaming)
 at 4 GiB host. [Product `run` and `serve`](serving-and-speculation/TODO.md#serving-and-speculation)
 passed on all three indexed CPU originals and all five Qwen4 weight
-families on CPU and explicit ROCm at 4 GiB host. **40/40 executing with
-public serving in scope.** Deliver new routes through ordinary clients
+families on CPU and explicit ROCm at 4 GiB host. All 16 [tested GGUFs](../../docs/CLI.md#running-gguf-on-linux-cpu-and-rocm)
+also ran through the CLI on both backends. **40/40 have `run` and `serve`
+on specific sources.** Deliver new routes through ordinary clients
 in the implementation phase, not as a later registration task.
 Qwen4 runs forward arithmetic on HIP,
 including n-gram lookup and GDN coefficients, with host-managed windows,
@@ -28,8 +29,9 @@ matched independent Haswell sessions through 2,084. All five passed
 [private HIP scheduling](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-private-scheduled-hip-delivery),
 peer cancellation and loopback HTTP. Two concurrent public requests passed
 on each indexed CPU original and Qwen4 Q4 ROCm. The smaller originals also
-passed queue overflow, disconnect and SDK stream resume. Next: extend
-real mixed-source ROCm context coverage through ordinary serving.
+passed queue overflow, disconnect and SDK stream resume. All six 2B GGUFs
+served 4K on gfx1151, UD-IQ2_XXS also 8K. Next: populated histories and
+concurrent 27B delivery under the established memory limits.
 Batch correctness and lifecycle checks. No per-route performance campaigns
 during this implementation pass.
 

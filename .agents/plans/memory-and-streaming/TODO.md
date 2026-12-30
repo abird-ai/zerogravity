@@ -6,13 +6,15 @@ are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
 
 **[Windowed GGUF](../model-execution/TODO.md#execution-foundations):**
-Linux CPU serving selects windows when the single cached weight exceeds
-configured host capacity. Explicit Linux ROCm uses windows for every
-cached GGUF. Neither retries failed admission with another strategy.
+Linux CPU `run` and `serve` select windows when the single cached weight
+exceeds configured host capacity. Explicit Linux ROCm uses windows for
+every cached GGUF. Neither retries failed admission with another strategy.
 Verify the whole source before binding, authenticate each staged extent
 and keep only the directory, bounded cache and small decoded parameters
 on host. The [split loader](../../../crates/zerogravity-artifacts/src/source_weights/tensor_window/gguf.rs)
-still requires every numbered part. No new local-path support.
+still requires every numbered part. Local GGUF loads keep the full copy.
+X2 [CLI and HTTP](../serving-and-speculation/TODO.md#serving-and-speculation):
+27B Q4 and Q8, 4 GiB host, 48 GiB total device on gfx1151.
 
 - X2 `models-qwen38-gguf` (64 GiB): Unsloth 27B UD-Q4_K_M
   (16,564,259,744 B) at `4af51b3542f775b0a8e4b310bfb3f17e01c306c9`,

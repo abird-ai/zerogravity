@@ -5,7 +5,7 @@ use super::*;
     feature = "model-qwen35",
     any(feature = "cpu", all(target_os = "linux", feature = "hip"))
 ))]
-mod cached;
+mod resident;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Mode<'a> {
@@ -13,6 +13,14 @@ pub(super) struct Mode<'a> {
     pub offer: bool,
     pub pull: bool,
     pub cache_root: Option<&'a Path>,
+    pub host_mib: Option<usize>,
+    pub device_mib: Option<usize>,
+}
+
+impl Mode<'_> {
+    pub fn has_limits(self) -> bool {
+        self.host_mib.is_some() || self.device_mib.is_some()
+    }
 }
 
 pub(super) fn run(request: Request, mode: Mode<'_>, cancellation: &Arc<AtomicBool>) -> Result<()> {
@@ -84,7 +92,7 @@ fn run_impl(
         request.task.max_tokens
     );
     let mut inventory = discover()?;
-    super::source::resolve(&mut request, &inventory, mode)?;
+    let _cached_gguf_bytes = super::source::resolve(&mut request, &inventory, mode)?;
     if zerogravity::devices::fresh(&inventory).is_err() {
         inventory = discover()?;
     }
@@ -98,8 +106,13 @@ fn run_impl(
         feature = "model-qwen35",
         any(feature = "cpu", all(target_os = "linux", feature = "hip"))
     ))]
-    if let Some(digest) = cached::selected(&mut request, i, &inventory)? {
-        return cached::run(request, digest, mode, cancellation);
+    if resident::selected(&mut request, i, &inventory, mode, _cached_gguf_bytes)? {
+        return resident::run(request, mode, cancellation);
+    }
+    if mode.has_limits() {
+        return Err(Error::Unsupported(
+            "--host-mib and --device-mib require a supported resident text route".into(),
+        ));
     }
     #[cfg(all(
         feature = "model-qwen35",

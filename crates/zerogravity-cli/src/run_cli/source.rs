@@ -8,12 +8,13 @@ use zerogravity::loading::{
     source::{MissingSource, Selection, bind, select_model_in},
 };
 
+/// Return the exact GGUF weight extent, if cached, for cold window selection.
 #[cfg(cache_host)]
 pub(super) fn resolve(
     request: &mut Request,
     inventory: &devices::Inventory,
     mode: Mode<'_>,
-) -> Result<()> {
+) -> Result<Option<u64>> {
     #[cfg(windows)]
     if mode.pull {
         return Err(Error::Unsupported(
@@ -21,7 +22,7 @@ pub(super) fn resolve(
         ));
     }
     let Entrypoint::Model(id) = &request.entrypoint else {
-        return Ok(());
+        return Ok(None);
     };
     let i = request
         .graph
@@ -40,20 +41,35 @@ pub(super) fn resolve(
                 "--pull cannot acquire finite native diagnostic artifacts",
             ));
         }
-        return Ok(());
+        return Ok(None);
     }
     match select_model_in(&mut request.graph.models[i], mode.cache_root)? {
         Selection::Missing(missing) => {
+            if mode.has_limits() && (mode.pull || mode.offer) && !request.diagnostics.dry_run {
+                return Err(Error::Unsupported(
+                    "explicit memory limits require an installed source; pull it separately".into(),
+                ));
+            }
             let digest =
                 acquire_missing(request, inventory, mode.offer, mode.pull, &missing, None)?;
             bind(&mut request.graph.models[i], digest)?;
         }
         Selection::Cached(snapshot) => {
             // Never reinterpret an unsupported source-bound snapshot as generic GGUF.
-            if let CachedRoute::Refused { reason, .. } =
-                cached_route(&snapshot.digest, snapshot.manifest.source_layout())
-            {
-                return Err(Error::Unsupported(reason.into()));
+            match cached_route(&snapshot.digest, snapshot.manifest.source_layout()) {
+                CachedRoute::Refused { reason, .. } => {
+                    return Err(Error::Unsupported(reason.into()));
+                }
+                CachedRoute::Gguf => {
+                    return Ok(snapshot
+                        .manifest
+                        .entries()
+                        .iter()
+                        .find(|entry| entry.role() == zerogravity::cache::FileRole::Weights)
+                        .map(|entry| entry.bytes()));
+                }
+                #[cfg(feature = "model-qwen35")]
+                _ => {}
             }
         }
         Selection::Local if mode.cache_root.is_some() => {
@@ -61,11 +77,15 @@ pub(super) fn resolve(
         }
         Selection::Local => {}
     }
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(not(cache_host))]
-pub(super) fn resolve(_: &mut Request, _: &devices::Inventory, mode: Mode<'_>) -> Result<()> {
+pub(super) fn resolve(
+    _: &mut Request,
+    _: &devices::Inventory,
+    mode: Mode<'_>,
+) -> Result<Option<u64>> {
     let _ = mode.offer;
     if mode.cache_root.is_some() {
         return Err(Error::Unsupported(
@@ -77,7 +97,7 @@ pub(super) fn resolve(_: &mut Request, _: &devices::Inventory, mode: Mode<'_>) -
             "--pull requires acquisition on a platform with a supported execution route".into(),
         ));
     }
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(all(

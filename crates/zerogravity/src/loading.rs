@@ -109,6 +109,24 @@ enum Load {
     Native(crate::models::ModelLoadRequest),
 }
 impl Plan {
+    /// Geometry-derived target of a declared GGUF route, not its user alias.
+    pub fn gguf_target(&self, alias: &str) -> Option<&str> {
+        match &self.load {
+            Load::Declared(models, _, _) => models
+                .iter()
+                .find(|model| model.id == alias)
+                .map(|model| model.target.as_str()),
+            #[cfg(all(
+                feature = "model-qwen35",
+                feature = "text",
+                feature = "cache",
+                target_os = "linux",
+                any(feature = "cpu", feature = "cuda", feature = "hip")
+            ))]
+            Load::Native(_) => None,
+        }
+    }
+
     /// Share the planner flag with the supervised operation through publication.
     pub(crate) fn cancellation(&self) -> Option<Arc<AtomicBool>> {
         #[cfg(all(target_os = "linux", feature = "cpu", feature = "model-qwen35"))]
@@ -698,11 +716,11 @@ fn prepare_routes(
                 || !request.graph.routes.is_empty()
                 || !matches!(
                     (request.graph.models.as_slice(), &request.entrypoint),
-                    ([model], Entrypoint::Model(id)) if model.snapshot.is_some() && model.id == *id
+                    ([model], Entrypoint::Model(id)) if model.id == *id
                 )
             {
                 return Err(invalid(
-                    "canonical ROCm GGUF requires one cached model as the direct entrypoint and no pipelines or routes",
+                    "canonical ROCm GGUF requires one model as the direct entrypoint and no pipelines or routes",
                 ));
             }
             if settings.workers.unwrap_or(1) != 1
@@ -770,6 +788,17 @@ fn prepare_routes(
     };
     check_host(&request, &inventory, host_mib)?;
     for model in &mut request.graph.models {
+        // Use the same sidecar directory as the resident loader, including
+        // when the supplied GGUF path is a symlink into another directory.
+        if model.snapshot.is_none()
+            && let Some(path) = &mut model.source
+        {
+            *path = std::fs::canonicalize(&*path)
+                .map_err(|_| invalid("cannot resolve local GGUF source"))?
+                .into_os_string()
+                .into_string()
+                .map_err(|_| invalid("resolved local GGUF path must be UTF-8"))?;
+        }
         model.target = crate::prepare::gguf_target_in(model, request.task.context, cache_root)
             .map_err(core)?;
     }
@@ -940,7 +969,7 @@ mod tests {
 
     #[cfg(all(feature = "model-qwen35", feature = "hip", target_os = "linux"))]
     #[test]
-    fn explicit_rocm_gguf_requires_a_cache_binding() {
+    fn explicit_rocm_gguf_checks_local_worker_policy_before_device_admission() {
         let layout = crate::cache::SourceLayout {
             weights: 1,
             gguf: 1,
@@ -954,14 +983,17 @@ mod tests {
         request.backend = crate::run_policy::Backend::Rocm;
         let error = prepare(
             request,
-            ServeDoc::default(),
+            ServeDoc {
+                workers: Some(2),
+                ..Default::default()
+            },
             None,
             Arc::new(AtomicBool::new(false)),
-            &|_| panic!("local GGUF selected a canonical ROCm route"),
+            &|_| panic!("invalid worker count reached device selection"),
         )
         .err()
-        .expect("local path requires the legacy GPU profile");
-        assert!(error.message.contains("one cached model"));
+        .expect("multi-worker ROCm GGUF must be refused");
+        assert!(error.message.contains("ROCm GGUF requires one worker"));
     }
 
     #[cfg(all(

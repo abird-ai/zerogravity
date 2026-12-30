@@ -154,6 +154,16 @@ pub(super) fn parse(args: &[String], alias: Option<&str>) -> Result<Arguments> {
             "--device" => a.devices.get_or_insert_with(Vec::new).push(v),
             "--draft-device" => a.draft_device.get_or_insert_with(Vec::new).push(v),
             "--headroom" => a.headroom = Some(Headroom::parse(&v)?),
+            "--host-mib" | "--device-mib" => {
+                let mib = v
+                    .parse()
+                    .map_err(|_| bad(format!("{flag} requires integer MiB")))?;
+                if flag == "--host-mib" {
+                    a.host_mib = Some(mib);
+                } else {
+                    a.device_mib = Some(mib);
+                }
+            }
             "--entrypoint" => a.entrypoint = Some(Entrypoint::parse(&v)?),
             "--numerical" => a.numerical = Some(v),
             "--speculation" => a.speculation = Some(Speculation::parse(&v)?),
@@ -205,8 +215,6 @@ pub(super) fn parse(args: &[String], alias: Option<&str>) -> Result<Arguments> {
                 a.graph.push(canonical.into());
                 a.graph.push(v);
             }
-            // Existing explicit resource flags remain available only as typed
-            // operator policy in a later qualified adapter, never free-memory.
             _ => return Err(bad("unknown run option; use run --help")),
         }
     }

@@ -8,16 +8,17 @@ and 2 are accepted in scope.
 **[27B GGUF Q4 and Q8 on CPU and ROCm](../plans/model-execution/TODO.md#execution-foundations).**
 X2: Unsloth UD-Q4_K_M and Q8_0 used verified windows at 4 GiB host.
 On gfx1151, all 248,320 logits and 112 domains matched CPU ReferenceV1
-through split prefill and decode replay. [Cached HTTP](../plans/serving-and-speculation/TODO.md#serving-and-speculation)
+through split prefill and decode replay. [Cached `run` and `serve`](../plans/serving-and-speculation/TODO.md#serving-and-speculation)
 returned ` Paris.` (5 + 2) on both files and backends. ROCm still needs
-full device residency. No local-file, `run`, long-context or independent
-parity claim for these files.
+full device residency. No local-file, long-context or independent parity
+claim for these files.
 
 **[27B GGUF Q1/Q2 on CPU and ROCm](../plans/model-execution/TODO.md#execution-foundations).**
 X2 served Unsloth UD-IQ1_M and UD-IQ2_XXS at 512-position capacity.
-Short completions on both backends agreed with CPU `run` and same-file
-llama.cpp. With grouped recurrence and original-byte gathers, gfx1151
-matched CPU ReferenceV1 on all 248,320 logits and 112 domains through
+Both backends passed `run` using a 9,728 MiB host budget. Short HTTP
+completions agreed with CPU `run` and same-file llama.cpp. With grouped
+recurrence and original-byte gathers, gfx1151 matched CPU ReferenceV1
+on all 248,320 logits and 112 domains through
 split prefill and restore/replay. No long-context or multi-request claim.
 [Next work](#7-continuing-from-another-session).
 
@@ -48,8 +49,9 @@ the mixed profile for 27B.
 **[Ordinary ROCm GGUF through 4K](../plans/serving-and-speculation/TODO.md#serving-and-speculation).**
 X2 gfx1151: original 0.8B Q8_0/Q4_K_M served 4,088 + 8 and matched
 CPU ReferenceV1 state and logits in separate 4,096-position tests.
-All 24 unscaled packed dots passed prefill and decode. The short
-2B and Q2 checks above do not establish 4K support.
+All 24 unscaled packed dots passed prefill and decode. At 2B all six
+public GGUFs served 4,095 + 2 and UD-IQ2_XXS served 8,191 + 2. These
+HTTP results do not extend full-state evidence.
 
 **Private FP8 CPU delivery is complete in the requested L5 scope.**
 [Fresh 8K GDN](../plans/model-execution/evidence/CPU_GGML_WEIGHT_FAMILIES_2026-12-13.md#fresh-8k-gdn-comparison)
@@ -1418,17 +1420,19 @@ Work on `pvl-a1` main only. Follow [Start here](#1-start-here) and the
 
 **Stage 3 pickup — 30 Dec.** The [matrix](../plans/model-execution/TODO.md#qwen-execution-matrix)
 counts 40/40 executing, including five [hybrid Qwen4 ROCm sessions](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-token-addressing-and-gdn-coefficients),
-with public serving on all 40 specific source/backend pairs. [X2 `run` and
-`serve`](../plans/serving-and-speculation/TODO.md#serving-and-speculation) covered
-all 13 previously private pairs. Ship ordinary SDK, CLI and HTTP routes
+with public [X2 `run` and `serve`](../plans/serving-and-speculation/TODO.md#serving-and-speculation)
+on all 40 specific source/backend pairs, including all 13 previously
+private pairs. Ship ordinary SDK, CLI and HTTP routes
 with each implementation; do not defer user-facing integration. This is
 not full quality, concurrency, context or performance coverage.
 Keep the [27B snapshots](../plans/memory-and-streaming/TODO.md#memory-and-streaming)
 for [offline cached serving](../../docs/OPENAI.md#cached-27b-q4-and-q8-on-linux-cpu-and-rocm)
 and the verified-window controls. Each new push needs authorization.
 
-1. **Next: wider mixed-source ROCm contexts through ordinary serving.**
-   Extend the existing GGUF checks, keeping exact source variants separate.
+1. **Next: populated histories and concurrent delivery at 27B.** Keep
+   budgets and exact sources separate. Use `--offline` with the shared
+   [GGUF loader](../../docs/CLI.md#running-gguf-on-linux-cpu-and-rocm).
+   At 2B all six GGUFs served 4K on gfx1151, UD-IQ2_XXS also 8K.
    [Public interleaving](../plans/serving-and-speculation/TODO.md#serving-and-speculation)
    passed at 4 GiB on indexed CPU 0.8B, 2B and 27B and Qwen4 Q4 ROCm.
    Queue pressure, peer isolation, SDK park/resume and cancellation covered

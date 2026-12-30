@@ -7,6 +7,37 @@ all unfinished requirements and actual qualification limits.
 
 **Stage 3 — implementation first.** Follow the [Qwen matrix](../model-execution/TODO.md#qwen-execution-matrix).
 
+- [x] **Ordinary GGUF `run`, Linux X2.** [Commands](../../../docs/CLI.md#running-gguf-on-linux-cpu-and-rocm).
+  The resident planner accepts one local or cached GGUF on explicit ROCm.
+  CPU selects it for oversized cached weights or explicit MiB limits. No
+  retry on failed admission. The direct CPU planner retains diagnostics.
+  - Release `run --offline --raw`: each of 16 files on CPU and gfx1151
+    generated 5+2. Identical text **on this prompt** across backends:
+    ` Paris.` on all four 27B files, 2B Q8_0, Q4_K_M and both Q2s, and
+    0.8B Q8_0. 0.8B Q4_K_M and both Q2s gave ` the capital`; all four
+    Majipa files gave nonanswers. Original ROCm BF16 also returned ` Paris.`
+    on all three sizes. No general agreement or quality claim.
+  - 27B cached UD-Q4_K_M and Q8_0: default 4 GiB host, 48 GiB ROCm device.
+    Local UD-IQ1_M and UD-IQ2_XXS: 9,728 MiB host and 24 GiB ROCm device,
+    2,048 positions. Default direct CPU IQ1_M at 32K refused live fit.
+    0.8B/2B ROCm: 4 GiB host, 8 GiB device. CLI context settings do not
+    establish populated-context correctness.
+  - 256 MiB host or device refused before generation. SIGINT after
+    admission cancelled 2B Q8 ROCm and cached 27B Q4 CPU; both retried
+    successfully (Auto chose CPU on Q4). Local sidecars must be beside
+    the resolved weight. Rechecked linked path, dry-run targets, 0.8B Q8
+    and 27B IQ2 HTTP. All servers joined. Deferred retirement, including
+    27B Q8 and BF16, rechecked at 274,448,384 B VRAM and empty KFD.
+  - 2B `serve --offline` on gfx1151, one active, no prefix cache: all
+    six files served 4,095 + 2. Q8_0, Q4_K_M, UD-IQ2_XXS and UD-Q2_K_XL
+    returned ` Paris.`. Q1_0 returned two spaces, IQ1_M ` a very`. Both
+    Q2 files and Q1_0 also passed 2,047 + 2. UD-IQ2_XXS passed 8,191 + 2.
+    At every boundary +3 refused with 400 `context_overflow`. These checks
+    used repeated filler, not independent state, long-answer or quality tests.
+  - A1: strict CPU+HIP and HIP-only CLI lint, SDK policy and CLI fixture
+    passed. All 13 isolated `scripts/check.sh` phases passed with bounded
+    resumes, including the interrupted SDK phase. Rust 3,387 passed,
+    0 failed, 196 ignored. Existing GPU and `ash` warnings remain.
 - [x] **Public interleaved requests, Linux X2.** Indexed BF16 CPU shares
   Qwen4’s single-worker scheduler, not fused batching. [Setup](../../../docs/OPENAI.md#managed-indexed-and-qwen4-text-on-linux):
   offline `serve`, two active, one pending, 512 positions, 4 GiB host.
@@ -67,7 +98,7 @@ all unfinished requirements and actual qualification limits.
     fit after source preparation. Auto stays CPU. Detailed errors without
     credentials were refused; normal redacted errors used for both runs.
     KFD empty, VRAM back to 274,448,384 B after driver retirement, not
-    necessarily at worker exit. No local-file, `run`, chat or throughput claim.
+    necessarily at worker exit. No local-file, chat or throughput claim.
 - [x] **Public Qwen3.8 27B GGUF CPU and ROCm, X2.** [Unsloth UD-IQ1_M and
   UD-IQ2_XXS](../model-execution/TODO.md#execution-foundations), original
   read-only sidecars, explicit local files. Release, one worker and slot,

@@ -1,4 +1,4 @@
-//! One-shot and interactive runs over the shared cached text planner.
+//! One-shot and interactive runs over the shared resident text planner.
 use super::*;
 use zerogravity::pipelines::ServeDoc;
 
@@ -6,17 +6,21 @@ pub(super) fn selected(
     request: &mut Request,
     index: usize,
     inventory: &devices::Inventory,
-) -> Result<Option<String>> {
+    mode: Mode<'_>,
+    cached_gguf_bytes: Option<u64>,
+) -> Result<bool> {
     let model = &request.graph.models[index];
     let Some(source) = model.source.as_deref() else {
-        return Ok(None);
+        return Ok(false);
     };
-    // Only a bound cache source, never a local path with a --snapshot pin.
     if model.native_artifacts.is_some() {
-        return Ok(None);
+        return Ok(false);
     }
-    let SourceSelector::Snapshot(digest) = SourceSelector::parse(source)? else {
-        return Ok(None);
+    // A --snapshot pin alone cannot turn a local file into an original.
+    let digest = match SourceSelector::parse(source)? {
+        SourceSelector::Local(_) => return Ok(gguf(request, mode, None)),
+        SourceSelector::Snapshot(digest) => digest,
+        _ => return Ok(false),
     };
     #[cfg(all(target_os = "linux", feature = "cpu"))]
     if zerogravity::models::qwen4::for_snapshot(&digest).is_some() {
@@ -30,7 +34,7 @@ pub(super) fn selected(
         {
             request.task.max_tokens = request.task.context.min(128);
         }
-        return Ok(Some(digest));
+        return Ok(true);
     }
     if let Some(target) = zerogravity::models::qwen_target_for_snapshot(&digest) {
         #[cfg(all(target_os = "linux", feature = "cpu"))]
@@ -43,20 +47,34 @@ pub(super) fn selected(
                     devices.retain(|device| device.selector.starts_with("cpu:"));
                 }
             }
-            return Ok(Some(digest));
+            return Ok(true);
         }
         #[cfg(not(all(target_os = "linux", feature = "cpu")))]
         let _ = (inventory, target);
         // Original GPU runs keep their own adapter, including explicit caches.
-        return Ok(None);
+        return Ok(false);
     }
-    // CPU GGUF keeps the direct planner and its diagnostics in every cache.
-    Ok((request.backend == Backend::Rocm).then_some(digest))
+    Ok(gguf(request, mode, cached_gguf_bytes))
+}
+
+fn gguf(request: &Request, mode: Mode<'_>, cached_bytes: Option<u64>) -> bool {
+    // Keep the direct CPU planner and its diagnostics for ordinary small
+    // sources. Route large snapshots before it can charge a full-file copy.
+    match request.backend {
+        Backend::Rocm => true,
+        Backend::Cpu | Backend::Auto => {
+            mode.has_limits()
+                || (cfg!(target_os = "linux")
+                    && cached_bytes.is_some_and(|bytes| {
+                        bytes > (zerogravity::loading::DEFAULT_HOST_MIB as u64) << 20
+                    }))
+        }
+        _ => false,
+    }
 }
 
 pub(super) fn run(
     mut request: Request,
-    digest: String,
     mode: Mode<'_>,
     cancellation: &Arc<AtomicBool>,
 ) -> Result<()> {
@@ -65,7 +83,7 @@ pub(super) fn run(
         || !request.graph.routes.is_empty()
     {
         return Err(Error::Unsupported(
-            "cached text run requires one direct model without pipelines or routes".into(),
+            "resident text run requires one direct model without pipelines or routes".into(),
         ));
     }
     if request.task.teacher_ids.is_some()
@@ -75,7 +93,7 @@ pub(super) fn run(
         || request.draft_device.is_some()
     {
         return Err(Error::Unsupported(
-            "cached text run does not support teacher/audit diagnostics or --draft-device".into(),
+            "resident text run does not support teacher/audit diagnostics or --draft-device".into(),
         ));
     }
     if request
@@ -84,7 +102,7 @@ pub(super) fn run(
         .is_some_and(|origin| *origin != Origin::Builtin)
     {
         return Err(Error::Unsupported(
-            "cached text run schedules prefill internally; omit --prefill-chunk".into(),
+            "resident text run schedules prefill internally; omit --prefill-chunk".into(),
         ));
     }
     if matches!(
@@ -94,12 +112,9 @@ pub(super) fn run(
         request.task.context = 2048;
     }
     let model = &request.graph.models[0];
+    let digest = model.snapshot.clone();
     let alias = model.id.clone();
-    let target = if model.target.is_empty() {
-        alias.clone()
-    } else {
-        model.target.clone()
-    };
+    let target = model.target.clone();
     let backend = request.backend.label();
     let dry_run = std::mem::take(&mut request.diagnostics.dry_run);
     let explain = request.diagnostics.explain;
@@ -116,6 +131,8 @@ pub(super) fn run(
             workers: Some(1),
             active_per_worker: Some(1),
             max_pending_requests: Some(1),
+            host_mib: mode.host_mib,
+            device_mib: mode.device_mib,
             ..Default::default()
         },
         None,
@@ -129,13 +146,17 @@ pub(super) fn run(
     .ok_or_else(|| Error::State("run cancelled during model preparation".into()))?;
     let route = route
         .into_inner()
-        .ok_or_else(|| Error::State("cached text plan did not select a route".into()))?;
+        .ok_or_else(|| Error::State("resident text plan did not select a route".into()))?;
+    let target = plan
+        .gguf_target(&alias)
+        .map(str::to_owned)
+        .unwrap_or(target);
     if dry_run || explain {
         let mut decision = serde_json::json!({
             "schema": "zerogravity.run.decision.v1",
             "model": target,
-            "snapshot": digest,
-            "source": "canonical-cache-snapshot",
+            "source": if digest.is_some() { "canonical-cache-snapshot" } else { "local-gguf" },
+            "host_mib": mode.host_mib.unwrap_or(zerogravity::loading::DEFAULT_HOST_MIB),
             "backend": backend,
             "selected": route,
             "numerical": "source",
@@ -143,6 +164,12 @@ pub(super) fn run(
             "max_tokens": task.max_tokens,
             "raw": task.raw,
         });
+        if let Some(digest) = &digest {
+            decision["snapshot"] = digest.as_str().into();
+        }
+        if let Some(limit) = mode.device_mib {
+            decision["device_mib"] = limit.into();
+        }
         if dry_run {
             decision["dry_run"] = serde_json::json!(true);
             decision["reservation"] = serde_json::json!("none");
@@ -150,7 +177,9 @@ pub(super) fn run(
         }
         crate::output::emit!(Explicit, "{decision}");
     }
-    crate::output::emit!(Diagnostic, "Snapshot: {digest}");
+    if let Some(digest) = digest {
+        crate::output::emit!(Diagnostic, "Snapshot: {digest}");
+    }
     run_text(
         &alias,
         &target,

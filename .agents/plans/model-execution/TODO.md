@@ -14,7 +14,7 @@ Serialize builds, transfers and model runs. Continue across signed checkpoints.
 [Prior measurements](../../docs/CURRENT_BASELINE.md#four-model-comparison-scope)
 
 Each cell tracks **implementation / correctness / public serving / performance**.
-`run` = real execution (may be private), `hybrid` = full session with ROCm
+`run` = real execution, `hybrid` = full session with ROCm
 forward arithmetic and resident numerical state, host-coordinated windows,
 intermediate transfers, ID history and publication;
 `part` = components or derived controls only;
@@ -29,19 +29,20 @@ coverage. Keep exact source variants separate within each quantization.
 | Qwen3.5 0.8B | CPU | run/scope/yes/– | run/scope/yes/gap | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– |
 | Qwen3.5 0.8B | ROCm | run/scope/yes/gap | run/scope/4K/gap | run/scope/4K/gap | run/scope/yes/– | run/scope/8K/– |
 | Qwen3.5 2B | CPU | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
-| Qwen3.5 2B | ROCm | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
+| Qwen3.5 2B | ROCm | run/scope/yes/gap | run/scope/4K/– | run/scope/4K/– | run/scope/8K/– | run/scope/4K/– |
 | Qwen3.8 27B | CPU | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen3.8 27B | ROCm | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
 | Qwen4 35B-A3B | CPU | run/scope/yes/– | run/scope/yes/gap | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– |
 | Qwen4 35B-A3B | ROCm | hybrid/scope/yes/– | hybrid/scope/yes/– | hybrid/scope/yes/– | hybrid/scope/yes/– | hybrid/scope/yes/– |
 
 - 40/40 have real execution, including [five hybrid Qwen4 cells](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-token-addressing-and-gdn-coefficients);
-  40/40 have [public serving](../serving-and-speculation/TODO.md#serving-and-speculation) on specific source/backend pairs. This does **not** close implementation
+  40/40 have [ordinary `run` and `serve`](../serving-and-speculation/TODO.md#serving-and-speculation)
+  on specific source/backend pairs. This does **not** close implementation
   or qualify benchmarking. Keep device state, contexts and serving open.
-- [27B GGUF](#execution-foundations): CPU `run` and CPU/ROCm `serve` on
+- [27B GGUF](#execution-foundations): CPU and ROCm `run` and `serve` on
   Unsloth UD-IQ1_M and UD-IQ2_XXS. Short text agreed with llama.cpp;
-  independent whole-model logits and state remain open. Linux CPU and ROCm
-  `serve` ran complete cached UD-Q4_K_M and Q8_0 snapshots at 4 GiB host.
+  independent whole-model logits and state remain open. Both commands ran
+  complete cached UD-Q4_K_M and Q8_0 snapshots at 4 GiB host.
 - [Indexed CPU BF16](#execution-foundations): ordinary Linux `run` and
   `serve` on 0.8B, 2B and 27B. At 27B the product uses mixed Torch
   windows, not the reference decoder. Independent HF coverage: two
@@ -54,8 +55,10 @@ coverage. Keep exact source variants separate within each quantization.
 - [ROCm](#execution-foundations): 0.8B Q8_0/Q4_K_M at 4K, selected
   mixed Q4_0 at 512 only. [Short public serving](../serving-and-speculation/TODO.md#serving-and-speculation)
   on **both** CPU and ROCm: 2B Q8_0/Q4_K_M and both sizes of UD-IQ2_XXS
-  and UD-Q2_K_XL, plus Majipa Q1_0 and IQ1_M at both sizes. Public
-  CPU and ROCm use different arithmetic. None of these Q1 files followed
+  and UD-Q2_K_XL, plus Majipa Q1_0 and IQ1_M at both sizes.
+  At 2B all six tested GGUFs served 4,095 + 2 on gfx1151. Only UD-IQ2_XXS
+  was tested at 8,191 + 2. These are HTTP checks, not full-state comparisons.
+  Public CPU and ROCm use different arithmetic. None of these Q1 files followed
   the one-word instruction. [Requantized low-bit checks](evidence/ROCM_AFFINE_K_2026-12-14.md#mixed-q2_k-and-q3_k)
   and individual dots cannot qualify other files or their quality.
   `part` for untested GGUFs credits shared codec work only, not model loading.
@@ -69,7 +72,7 @@ coverage. Keep exact source variants separate within each quantization.
   share the padding and reciprocal bound. No change to CUDA or Vulkan.
 - [x] Extend the shared gfx1151 GGUF path to 8K, with full-state and
   HTTP checks on 0.8B Q1_0. Separately deliver 513 tokens on Q8_0.
-  The 8K cell applies only to Q1_0, not IQ1_M.
+  The 0.8B 8K cell applies only to Q1_0, not IQ1_M.
 - [~] Extend real mixed-source gathers and projections, residency, longer
   contexts and delivery across the matrix. Beyond 8K, extend the exact
   softmax reciprocal and KV domains before widening admission.

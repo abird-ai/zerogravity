@@ -546,6 +546,44 @@ fn cached(root: &Path, common: &[&str], baseline: &[u8]) {
             assert!(overridden.status.success(), "{detail}");
             let decision: serde_json::Value = serde_json::from_slice(&overridden.stdout).unwrap();
             assert_eq!(decision["snapshot"], digest);
+            // Explicit envelopes use the resident planner, without loading
+            // weights or assuming that a local path is a cache identity.
+            std::fs::create_dir(root.join("links")).unwrap();
+            std::os::unix::fs::symlink(root.join("model.gguf"), root.join("links/main.gguf"))
+                .unwrap();
+            for selector in ["local-fixture", "./links/main.gguf"] {
+                let args = [
+                    "run",
+                    selector,
+                    "--dry-run",
+                    "--host-mib=512",
+                    "--backend",
+                    "cpu",
+                ];
+                let output = run(root, &[&args[..], common].concat());
+                assert!(
+                    output.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let plan: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(plan["model"], "qwen3.5-0.8b");
+                assert_eq!(plan["host_mib"], 512);
+                assert_eq!(plan["reservation"], "none");
+                assert_eq!(plan["context"], 8);
+                if selector == "local-fixture" {
+                    assert_eq!(plan["snapshot"], digest);
+                } else {
+                    assert_eq!(plan["source"], "local-gguf");
+                    assert!(plan.get("snapshot").is_none());
+                }
+            }
+            let output = run(
+                root,
+                &[&dry[..], &["--backend", "cpu", "--device-mib", "512"]].concat(),
+            );
+            assert!(!output.status.success());
+            assert!(String::from_utf8_lossy(&output.stderr).contains("cohort/device limits"));
             let inline = format!("--cache={}", empty.display());
             for (flags, reason) in [
                 (vec!["--cache"], "requires a value"),

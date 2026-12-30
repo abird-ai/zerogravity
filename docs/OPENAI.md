@@ -19,10 +19,9 @@ For Qwen3.5 0.8B Q8_0 on Linux ROCm, keep the matching original
 `config.json` and `tokenizer.json` next to the GGUF. For example:
 
 ```sh
-zerogravity serve --model local=./Qwen3.5-0.8B-Q8_0.gguf \
-  --backend rocm --source-profile gguf --workers 1 --active-per-worker 1 \
-  --max-context 4096 --max-output 128 --provider-mib 4096 --device-mib 6144 \
-  --host-mib 6144 --no-prefix-cache
+zerogravity serve --offline --model local=./Qwen3.5-0.8B-Q8_0.gguf \
+  --backend rocm --workers 1 --active-per-worker 1 --no-prefix-cache \
+  --max-context 512 --max-output 8 --device-mib 8192
 ```
 
 Linux gfx1151 accepts 512–8,192 context positions in steps of 256,
@@ -44,7 +43,13 @@ The [Majipa Q1_0 and IQ1_M files](MODELS.md#text-generation) also ran
 at both sizes, but none followed the instruction. On gfx1151, with
 `--max-context 8192 --max-output 1024`, 0.8B Q1_0 served 8,184 + 9,
 and 0.8B Q8_0 served 37 + 513. These are separate limits checks, not
-quality or throughput results. This does not enable general GPU `run`.
+quality or throughput results.
+
+On gfx1151, the six tested 2B GGUF files each accepted 4,095 input tokens
+plus two output tokens and refused a third with `context_overflow`.
+`UD-IQ2_XXS` also passed 8,191 + 2. These checks used 4,096 MiB host and
+8,192 MiB device budgets. For one-shot inference, see
+[GGUF `run`](CLI.md#running-gguf-on-linux-cpu-and-rocm).
 
 For **Qwen3.8 27B on CPU or ROCm**, put the original 27B `config.json` and
 `tokenizer.json` alongside the [tested GGUF](MODELS.md#text-generation).
@@ -58,9 +63,10 @@ zerogravity serve --offline --model local=./Qwen3.8-27B-UD-IQ2_XXS.gguf \
   --max-context 512 --max-output 16 --host-mib 9728
 ```
 
-On Linux gfx1151, use the explicit local GGUF profile. This form takes
-local paths, not model names. The provider and device limits below are
-budgets, not measured memory requirements.
+On Linux gfx1151, use `--backend rocm --device-mib 24576` instead of
+`--backend cpu` above. To set a separate provider limit, the older local
+profile remains available. It takes paths, not model names. These limits
+are budgets, not measured memory requirements.
 
 ```sh
 zerogravity serve --model local=./Qwen3.8-27B-UD-IQ2_XXS.gguf \
@@ -132,11 +138,12 @@ zerogravity serve --offline --model local="$SNAPSHOT" --backend rocm \
   --max-context 512 --max-output 8 --host-mib 4096 --device-mib 49152
 ```
 
-Linux CPU `serve` uses authenticated rows when the cached weight exceeds
+Linux CPU `run` and `serve` use authenticated rows when the cached weight exceeds
 the host limit. ROCm uploads cached GGUF in verified windows but still
 requires room for the full resident model, state and workspace on device.
 The tested budgets are not minima. `auto` does not select ROCm for GGUF.
-These checks do not cover bare file paths, `run` or long contexts.
+Both [CLI runs](CLI.md#running-gguf-on-linux-cpu-and-rocm) and HTTP requests
+used complete snapshots, not bare file paths. Long contexts are unverified.
 
 ### Embedding and listener settings
 
@@ -285,7 +292,7 @@ For a controlled ROCm comparison, optionally add --device-mib 24576
 within actual allocator-reported available memory. An explicit envelope
 does not silently shrink and includes the original context partition.
 --device-mib auto restores live-capacity selection. The canonical
-device envelope also applies to a single cached GGUF on ROCm. Legacy
+device envelope also applies to one local or cached GGUF on ROCm. Legacy
 local diagnostic flags retain their original meaning. The typed
 profile keys serve.cohort_width and serve.device_mib accept integers or
 auto (or omit for automatic). The existing health/catalog and scheduler snapshots

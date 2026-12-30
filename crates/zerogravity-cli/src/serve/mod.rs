@@ -302,7 +302,7 @@ pub(super) fn help() {
              --cache ABS_PATH overrides the XDG model cache root for lookup and pulls.\n\
              --backend auto|cpu|cuda|rocm|vulkan, --device ID, --headroom LIMIT, --pull, --offline.\n\
              CPU: GGUF or supported cached original Qwen models.\n\
-             GPU: one cached GGUF with explicit Linux ROCm or one approved original source shared by aliases.\n\
+             GPU: one local or cached GGUF with explicit Linux ROCm or one approved original source shared by aliases.\n\
              Original GPU: --numerical source|native (native ROCm), --cohort-width auto|0|2|4|8 (2: ROCm).\n\
              ROCm: --device-mib auto|MiB sets the device envelope within live headroom.\n\
              Original native ROCm: --projection-arithmetic auto|reference64 (cold plan, independent of cache).\n\
