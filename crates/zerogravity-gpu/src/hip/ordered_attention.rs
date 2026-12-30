@@ -74,8 +74,10 @@ pub(crate) enum OrderedAttention {
         rows: usize,
         dimensions: usize,
     },
+    F32Append,
     F32Scores,
     F32Values,
+    F32PromptValues,
     WindowScores,
     WindowValues,
 }
@@ -83,8 +85,10 @@ pub(crate) enum OrderedAttention {
 impl OrderedAttention {
     fn entry(self) -> Option<&'static str> {
         match self {
+            Self::F32Append => Some("zg_f32_append"),
             Self::F32Scores => Some("zg_f32_scores"),
             Self::F32Values => Some("zg_f32_values"),
+            Self::F32PromptValues => Some("zg_f32_prompt_values"),
             Self::WindowScores => Some("zg_f32_window_scores"),
             Self::WindowValues => Some("zg_f32_window_values"),
             Self::Scores { keys: 1 } => Some("zg_ordered_scores_1"),
@@ -309,26 +313,11 @@ impl OrderedAttention {
         capacity: usize,
         valid: usize,
         scale: f32,
-        [query, keys, dots, scores, status]: [&Handle; 5],
+        bindings: [&Handle; 5],
     ) -> Result<()> {
-        use BufferIOAttr::*;
-        let layout = F32Layout::dense(g, capacity, valid)?;
-        // Four waves compute four keys. Past the last such group each
-        // thread clears one future column, still covering both full planes.
-        let active = valid.div_ceil(4);
-        let clear = (capacity - active * 4).div_ceil(128);
-        Self::F32Scores.enqueue(
-            client,
-            [active + clear, g.query_heads],
-            &[
-                (query, layout.vector, ReadOnly),
-                (keys, layout.cache, ReadOnly),
-                (dots, layout.plane, WriteOnly),
-                (scores, layout.plane, WriteOnly),
-                (status, 1, ReadWrite),
-            ],
-            &layout.score_info(scale),
-        )
+        let layout = F32Layout::dense(g, capacity, valid, 1)?;
+        // SAFETY: one row of the same private flight.
+        unsafe { layout.scores(client, scale, bindings) }
     }
 
     /// Same original flight and private append as QK. Softmax has zeroed
@@ -338,21 +327,11 @@ impl OrderedAttention {
         g: AttentionGeometry,
         capacity: usize,
         valid: usize,
-        [probabilities, values, output, status]: [&Handle; 4],
+        bindings: [&Handle; 4],
     ) -> Result<()> {
-        use BufferIOAttr::*;
-        let layout = F32Layout::dense(g, capacity, valid)?;
-        Self::F32Values.enqueue(
-            client,
-            layout.value_grid,
-            &[
-                (probabilities, layout.plane, ReadOnly),
-                (values, layout.cache, ReadOnly),
-                (output, layout.vector, WriteOnly),
-                (status, 1, ReadWrite),
-            ],
-            &layout.value_info(valid.next_multiple_of(256)),
-        )
+        let layout = F32Layout::dense(g, capacity, valid, 1)?;
+        // SAFETY: one row of the same private flight.
+        unsafe { layout.values(client, bindings) }
     }
 
     /// Caller has already validated all complete-call views and the qualified
@@ -832,13 +811,14 @@ impl WindowAttention {
                 (output, layout.vector, WriteOnly),
                 (status, 1, ReadWrite),
             ],
-            &layout.value_info(self.visible),
+            &layout.value_info(),
         )
     }
 }
 
 // Shared binding extents in words. Only the dense ABI ties score pitch to KV capacity.
-struct F32Layout {
+pub(crate) struct F32Layout {
+    rows: usize,
     vector: usize,
     cache: usize,
     plane: usize,
@@ -851,17 +831,160 @@ struct F32Layout {
 }
 
 impl F32Layout {
-    fn dense(g: AttentionGeometry, capacity: usize, valid: usize) -> Result<Self> {
+    /// Dense query rows share the latest KV bank. `valid` includes the first
+    /// query; each further row sees exactly one more token.
+    pub(crate) fn dense(
+        g: AttentionGeometry,
+        capacity: usize,
+        valid: usize,
+        rows: usize,
+    ) -> Result<Self> {
         if g.width != 256 || g.query_heads > 64 || !capacity.is_multiple_of(256) {
             return Err(Error::State("native FP32 attention geometry".into()));
         }
-        Self::checked(WindowAttention {
+        let mut layout = Self::checked(WindowAttention {
             heads: g.query_heads,
             kv_heads: g.kv_heads,
             capacity,
             visible: valid,
             pitch: capacity,
-        })
+        })?;
+        if !(1..=capacity - valid + 1).contains(&rows)
+            || layout.plane > u32::MAX as usize / 4 / rows
+        {
+            return Err(Error::Limit("native FP32 attention rows".into()));
+        }
+        layout.rows = rows;
+        layout.vector *= rows;
+        layout.plane *= rows;
+        // Four waves compute four keys. Past the last such group each
+        // thread clears one future column, still covering both full planes.
+        let active = (valid + rows - 1).div_ceil(4);
+        layout.score_grid[0] = active + (capacity - active * 4).div_ceil(128);
+        Ok(layout)
+    }
+
+    /// # Safety
+    /// Even, consecutive rows of one prompt. The immutable root, both disjoint
+    /// private banks and sticky status belong to the same flight. On continuation
+    /// the banks hold the previous tile's penultimate and final prefixes.
+    pub(crate) unsafe fn append(
+        &self,
+        client: &Client,
+        continuation: bool,
+        [
+            root_k,
+            root_v,
+            k,
+            v,
+            alternate_k,
+            alternate_v,
+            next_k,
+            next_v,
+            status,
+        ]: [&Handle; 9],
+    ) -> Result<()> {
+        use BufferIOAttr::*;
+        if !self.rows.is_multiple_of(2) || (continuation && self.visible < 3) {
+            return Err(Error::State("native FP32 prompt append geometry".into()));
+        }
+        let slab = self.kv_heads * 256;
+        let start = (self.visible - 1) * slab;
+        let words = self.rows * slab;
+        let count = if continuation {
+            words + slab
+        } else {
+            self.cache
+        };
+        let access = if continuation { ReadWrite } else { WriteOnly };
+        OrderedAttention::F32Append.enqueue(
+            client,
+            [count / 128, 1],
+            &[
+                (root_k, self.cache, ReadOnly),
+                (root_v, self.cache, ReadOnly),
+                (k, words, ReadOnly),
+                (v, words, ReadOnly),
+                (alternate_k, self.cache, access),
+                (alternate_v, self.cache, access),
+                (next_k, self.cache, access),
+                (next_v, self.cache, access),
+                (status, 1, ReadWrite),
+            ],
+            &[start, start + words, slab, usize::from(continuation)],
+        )
+    }
+
+    /// # Safety
+    /// Same flight as `append`, with its latest bank, disjoint complete
+    /// planes and initialized status retained until physical completion.
+    pub(crate) unsafe fn attend(
+        &self,
+        client: &Client,
+        scale: f32,
+        [query, keys, values]: [&Handle; 3],
+        [dots, scores, probabilities, output]: [&Handle; 4],
+        status: &Handle,
+    ) -> Result<()> {
+        let softmax = super::ordered_f32::Operation::SoftmaxRows {
+            rows: self.rows,
+            capacity: self.pitch,
+            valid: self.visible,
+            scores,
+            probabilities,
+        };
+        // SAFETY: each producer certifies its complete planes before reuse.
+        unsafe {
+            self.scores(client, scale, [query, keys, dots, scores, status])?;
+            softmax.enqueue(client, self.plane, status)?;
+            self.values(client, [probabilities, values, output, status])
+        }
+    }
+
+    unsafe fn scores(
+        &self,
+        client: &Client,
+        scale: f32,
+        [query, keys, dots, scores, status]: [&Handle; 5],
+    ) -> Result<()> {
+        use BufferIOAttr::*;
+        OrderedAttention::F32Scores.enqueue_grid(
+            client,
+            [self.score_grid[0], self.score_grid[1], self.rows],
+            &[
+                (query, self.vector, ReadOnly),
+                (keys, self.cache, ReadOnly),
+                (dots, self.plane, WriteOnly),
+                (scores, self.plane, WriteOnly),
+                (status, 1, ReadWrite),
+            ],
+            &self.score_info(scale),
+        )
+    }
+
+    // A single-row invocation already has a cleared V suffix.
+    unsafe fn values(
+        &self,
+        client: &Client,
+        [probabilities, values, output, status]: [&Handle; 4],
+    ) -> Result<()> {
+        use BufferIOAttr::*;
+        let kernel = if self.rows == 1 {
+            OrderedAttention::F32Values
+        } else {
+            OrderedAttention::F32PromptValues
+        };
+        kernel.enqueue_grid(
+            client,
+            [self.value_grid[0], self.value_grid[1], self.rows],
+            &[
+                (probabilities, self.plane, ReadOnly),
+                (values, self.cache, ReadOnly),
+                (output, self.vector, WriteOnly),
+                (status, 1, ReadWrite),
+            ],
+            &self.value_info(),
+        )
     }
 
     fn checked(view: WindowAttention) -> Result<Self> {
@@ -888,6 +1011,7 @@ impl F32Layout {
                 .ok_or_else(|| Error::Limit("native FP32 attention extent".into()))
         };
         Ok(Self {
+            rows: 1,
             vector: words(heads, 256)?,
             cache: words(capacity, words(kv_heads, 256)?)?,
             plane: words(heads, pitch)?,
@@ -910,10 +1034,8 @@ impl F32Layout {
         ]
     }
 
-    // Dense PV traverses `extent` padded columns. Mapped PV traverses `pitch`
-    // columns with `extent` visible KV rows, independent of the allocation.
-    fn value_info(&self, extent: usize) -> [usize; 4] {
-        [self.pitch, extent, self.groups, self.kv_heads]
+    fn value_info(&self) -> [usize; 4] {
+        [self.pitch, self.visible, self.groups, self.kv_heads]
     }
 }
 
@@ -921,7 +1043,12 @@ impl OrderedAttention {
     fn uses_f32_source(self) -> bool {
         matches!(
             self,
-            Self::F32Scores | Self::F32Values | Self::WindowScores | Self::WindowValues
+            Self::F32Append
+                | Self::F32Scores
+                | Self::F32Values
+                | Self::F32PromptValues
+                | Self::WindowScores
+                | Self::WindowValues
         )
     }
 

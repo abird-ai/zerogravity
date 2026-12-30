@@ -65,6 +65,7 @@ impl Dot {
 struct Kernel {
     dot: Dot,
     columns: usize,
+    certify: bool,
     table_hash: u64,
 }
 
@@ -73,6 +74,7 @@ pub(crate) struct PackedRows {
     grid: [u32; 2],
     shape: [u64; 2],
     handles: [Handle; 7],
+    certificate: Option<Handle>,
 }
 
 impl PackedRows {
@@ -87,6 +89,7 @@ impl PackedRows {
         layout: &ActivationLayout,
         inputs: usize,
         [packed, scales, minima, parameters, codes, output, status]: [&Handle; 7],
+        certificate: Option<&Handle>,
     ) -> Result<Self> {
         layout.validate()?;
         let dot = Dot::select(client, layout.kind)
@@ -114,16 +117,25 @@ impl PackedRows {
         };
         let parameters = prefix(parameters, extent(blocks, PARAMETER_WORDS)?)?;
         let codes = prefix(codes, extent(inputs, layout.columns)?)?;
-        // Share each decoded fragment across four columns, or a pair
-        // when only two independent rows fit. Never pad the input.
-        let columns = if inputs.is_multiple_of(4) {
-            4
+        // A Q8 wave shares four consecutive blocks across four groups of
+        // four inputs. Other widths retain independent eight-lane dots.
+        let (columns, lanes) = if dot.0 == QuantScheme::Q8_0
+            && inputs.is_multiple_of(16)
+            && layout.blocks.is_multiple_of(4)
+            && layout.rows.div_ceil(4) <= client.properties().hardware.max_cube_count.0 as usize
+        {
+            (16, 32)
+        } else if inputs.is_multiple_of(4) {
+            (4, 8)
         } else if inputs.is_multiple_of(2) {
-            2
+            (2, 8)
         } else {
-            1
+            (1, 8)
         };
-        let grid = [layout.rows.div_ceil(THREADS as usize / 8), inputs / columns];
+        let grid = [
+            layout.rows.div_ceil(THREADS as usize / lanes),
+            inputs / columns,
+        ];
         let buffers = [
             (packed, extent(layout.weight_count, dot.stride())?, 2),
             (scales, extent(layout.weight_count, 4)?, 4),
@@ -142,6 +154,12 @@ impl PackedRows {
             (status, extent(results, 4)?, 4),
         ];
         check_launch(client, grid, buffers)?;
+        if let Some(word) = certificate {
+            if client.properties().hardware.max_bindings < 9 {
+                return Err(Error::Unsupported("HIP packed certificate bindings".into()));
+            }
+            BufferRange::check_certificate(word, buffers.map(|(h, _, _)| h))?;
+        }
         for (i, (h, _, _)) in buffers.iter().enumerate() {
             let range = BufferRange::new(h)?;
             for (other, _, _) in &buffers[..i] {
@@ -160,12 +178,18 @@ impl PackedRows {
             kernel: Kernel {
                 dot,
                 columns,
+                certify: certificate.is_some(),
                 table_hash: hasher.finish(),
             },
             grid: grid.map(|n| n as u32),
             shape: [layout.rows as u64, layout.blocks as u64],
             handles: buffers.map(|(h, _, _)| h.clone()),
+            certificate: certificate.cloned(),
         })
+    }
+
+    pub(crate) fn certifies_output(&self) -> bool {
+        self.kernel.certify
     }
 
     /// The enclosing flight retains the originals and prepares matching
@@ -182,6 +206,9 @@ impl PackedRows {
                 BufferIOAttr::WriteOnly
             };
             args = args.with_buffer_io(h.clone().binding(), access);
+        }
+        if let Some(word) = &self.certificate {
+            args = args.with_buffer_io(word.clone().binding(), BufferIOAttr::ReadWrite);
         }
         client.launch(
             Box::new(self.kernel),
@@ -201,6 +228,8 @@ impl KernelMetadata for Kernel {
                 kind.name(),
                 self.dot.stride(),
                 self.columns,
+                self.certify,
+                crate::program_kernels::NONFINITE_VALUE,
                 self.table_hash,
                 const { source_hash(SOURCE) },
             ))
@@ -230,7 +259,12 @@ impl CubeKernel for Kernel {
         let entry = format!("zg_{}_rows", name.to_ascii_lowercase());
         // Instantiate only this dot and its codec table, not every variant
         // for each compilation. No expanded weights or auxiliary binding.
-        let mut source = format!("#define ZG_COLUMNS {}\n{SOURCE}\n", self.columns);
+        let mut source = format!(
+            "#define ZG_COLUMNS {}\n#define ZG_CERTIFY {}\n#define ZG_NONFINITE_VALUE {}u\n{SOURCE}\n",
+            self.columns,
+            u8::from(self.certify),
+            crate::program_kernels::NONFINITE_VALUE
+        );
         let table = self.dot.table();
         let words = table.as_chunks::<4>().0;
         write!(

@@ -1,8 +1,8 @@
 //! Block-local fusion of the original dynamic Q8 preparation.
 //!
 //! The caller retains the original scratch leases, queue slot and completion
-//! guard. No allocation, upload, composite scale, status merge or publication
-//! occurs here. Physical qualification precedes production selection.
+//! guard. Packed consumers can merge failures into the flight's sticky word
+//! while preserving the block diagnostics. No allocation or publication.
 
 use crate::quantization::activation::{ActivationLayout, PARAMETER_WORDS};
 use crate::source_float::{round_source, widen_source};
@@ -76,6 +76,7 @@ pub(crate) struct PreparedBlocks {
     signed_scale: bool,
     with_bias: bool,
     packed_dot: bool,
+    certificate: Option<Handle>,
     handles: [Handle; 5],
 }
 
@@ -95,6 +96,10 @@ impl PreparedBlocks {
         if !selected(client) {
             return Ok(None);
         }
+        // Only packed dots bind the wider common-root prompt directly.
+        if batch > 16 {
+            return Err(Error::Malformed("fused activation batch size".into()));
+        }
         Self::prepare(client, layout, batch, binding).map(Some)
     }
 
@@ -112,6 +117,7 @@ impl PreparedBlocks {
             signed_scale: layout.signed_scale,
             with_bias: layout.with_bias,
             packed_dot: false,
+            certificate: None,
             handles: [
                 binding.input.clone(),
                 binding.parameters.clone(),
@@ -126,9 +132,13 @@ impl PreparedBlocks {
     /// signed K blocks, the sixteen subgroup sums. Original admission and
     /// scratch ownership are unchanged. Never use with a portable consumer.
     #[cfg(all(feature = "hip-source", target_os = "linux"))]
-    pub(crate) fn for_packed_dot(mut self) -> Self {
+    pub(crate) fn for_packed_dot(mut self, certificate: Option<&Handle>) -> Result<Self> {
+        if let Some(word) = certificate {
+            crate::resident_program::BufferRange::check_certificate(word, &self.handles)?;
+        }
         self.packed_dot = true;
-        self
+        self.certificate = certificate.cloned();
+        Ok(self)
     }
 
     /// One launch, cached arguments only. Runtime uncertainty is handled by
@@ -148,6 +158,10 @@ impl PreparedBlocks {
                 BufferArg::from_raw_parts(self.handles[2].clone(), g.columns),
                 BufferArg::from_raw_parts(self.handles[3].clone(), g.columns),
                 BufferArg::from_raw_parts(self.handles[4].clone(), g.blocks),
+                self.certificate
+                    .clone()
+                    .map(|h| BufferArg::from_raw_parts(h, 1))
+                    .into(),
                 self.width,
                 self.signed_scale,
                 self.with_bias,
@@ -161,7 +175,7 @@ impl PreparedBlocks {
 fn geometry(layout: &ActivationLayout, batch: usize) -> Result<Geometry> {
     // One workgroup per whole block. Routed expert rows need not come
     // in powers of two; neither the launch nor the layout uses padding.
-    if !(1..=16).contains(&batch) {
+    if !matches!(batch, 1..=16 | 32) {
         return Err(Error::Malformed("fused activation batch size".into()));
     }
     layout.validate()?;
@@ -191,12 +205,15 @@ pub(crate) fn validate(
     batch: usize,
     binding: &BlockBindings<'_>,
 ) -> Result<()> {
-    if !selected(client) {
+    if !selected(client) || (batch == 32 && !crate::backend::gfx1151_wave32(client)) {
         return Err(Error::Unsupported(
             "fused activation unavailable for this device".into(),
         ));
     }
     let g = geometry(layout, batch)?;
+    if g.blocks > client.properties().hardware.max_cube_count.0 as usize {
+        return Err(Error::Limit("fused activation block grid".into()));
+    }
     let buffers = [
         (binding.input, g.columns),
         (binding.parameters, g.parameters),
@@ -235,6 +252,7 @@ fn prepare_blocks(
     scaled: &mut [f32],
     codes: &mut [i32],
     status: &mut [u32],
+    certificate: ComptimeOption<Box<[Atomic<u32>]>>,
     #[comptime] width: usize,
     #[comptime] signed_scale: bool,
     #[comptime] with_bias: bool,
@@ -244,10 +262,35 @@ fn prepare_blocks(
     let lane = usize::cast_from(UNIT_POS);
     let mut shared = Shared::<[u32]>::new_slice(3usize);
     let mut block_codes = Shared::<[i32]>::new_slice(if packed_dot { width } else { 32usize });
-    if lane == 0usize {
-        let mut largest = 0u32;
-        let mut selected = 0u32;
-        let mut flags = 0u32;
+    let mut largest = 0u32;
+    let mut selected = 0u32;
+    let mut flags = 0u32;
+    if packed_dot {
+        // One Wave32 per block. The lowest source index wins equal
+        // magnitudes, including opposite signs in different lane stripes.
+        let mut first = 0u32;
+        #[unroll]
+        for part in 0..width / 32usize {
+            let at = part * 32usize + lane;
+            let magnitude = u32::reinterpret(input[block * width + at]) & 0x7fffffffu32;
+            if magnitude >= 0x7f800000u32 {
+                flags = crate::quantization::activation::INPUT_NONFINITE;
+            } else if magnitude > largest {
+                largest = magnitude;
+                first = u32::cast_from(at);
+            }
+        }
+        let maximum = plane_max(largest);
+        if largest != maximum {
+            first = u32::cast_from(width);
+        }
+        first = plane_min(first);
+        largest = maximum;
+        flags = plane_max(flags);
+        if lane == 0usize {
+            selected = u32::reinterpret(input[block * width + first as usize]);
+        }
+    } else if lane == 0usize {
         for at in 0..width {
             let bits = u32::reinterpret(input[block * width + at]);
             let magnitude = bits & 0x7fffffffu32;
@@ -258,6 +301,8 @@ fn prepare_blocks(
                 selected = bits;
             }
         }
+    }
+    if lane == 0usize {
         let mut inverse = 0u32;
         let mut d = 0u32;
         if largest != 0u32 {
@@ -348,11 +393,20 @@ fn prepare_blocks(
         let bits = u32::reinterpret(round_source(widen_source(a) * widen_source(d), sign));
         let half = crate::quantization::activation::half_roundtrip_bits(bits);
         parameters[block * 4 + 3] = f32::reinterpret(half);
-        let mut flags = shared[2];
+        flags = shared[2];
         if with_bias && (half & 0x7fffffffu32) >= 0x7f800000u32 {
             flags |= crate::quantization::activation::SUM_NONFINITE;
         }
         status[block] = flags;
+    }
+    #[comptime]
+    match certificate {
+        ComptimeOption::Some(word) => {
+            if lane == 0usize && flags != 0u32 {
+                word[0].fetch_or(8u32);
+            }
+        }
+        ComptimeOption::None => {}
     }
 }
 
@@ -396,7 +450,7 @@ mod tests {
             StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q5K),
             StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q6K),
         ] {
-            for batch in 1..=16 {
+            for batch in (1..=16).chain([32]) {
                 let l = ActivationLayout::new(kind, 1024, 8).unwrap();
                 let g = geometry(&l, batch).unwrap();
                 assert_eq!(g.columns, 1024 * batch);
@@ -426,7 +480,7 @@ mod tests {
             8,
         )
         .unwrap();
-        for batch in [0, 17, usize::MAX] {
+        for batch in [0, 17, 31, 33, usize::MAX] {
             assert!(geometry(&l, batch).is_err());
         }
         for bad in [

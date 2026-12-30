@@ -163,20 +163,21 @@ __device__ __forceinline__ unsigned small4(const unsigned char* w, unsigned lane
     return v;
 }
 
-// Four independent output channels per wave. Each lane owns the same four
-// products as its CPU counterpart, but corrections are grouped by 32 inputs.
+// Four independent output channels per wave, or four input groups sharing
+// one channel. Each eight-lane group retains the same ordered dot.
 template<Format F, unsigned stride>
 __device__ __forceinline__ void project(
     const unsigned char* weights, const float* scales, const float* minima,
     const float* parameters, const int* codes, float* output, unsigned* status,
-    const unsigned long long* info) {
+    unsigned* certificate, const unsigned long long* info) {
     const unsigned rows = info[0], blocks = info[1];
-    const unsigned row = blockIdx.x * (blockDim.x / 8) + threadIdx.x / 8;
-    const unsigned lane = threadIdx.x % 8;
+    constexpr bool wave = ZG_COLUMNS == 16;
+    constexpr unsigned lanes = wave ? 32 : 8;
+    constexpr unsigned N = wave ? 4 : ZG_COLUMNS;
+    const unsigned row = blockIdx.x * (blockDim.x / lanes) + threadIdx.x / lanes;
+    const unsigned group = (threadIdx.x % lanes) / 8, lane = threadIdx.x % 8;
+    const unsigned first = blockIdx.y * ZG_COLUMNS + group * N;
     if (row >= rows) return;
-    // GGML mmq.cuh tiles independent result columns over the same
-    // packed K fragment. Keep our source lane and block order per column.
-    constexpr unsigned N = ZG_COLUMNS;
     constexpr bool lookup = F == MXFP4 || F == IQ4_NL;
     constexpr bool small = F == Q8_0 || F == Q4_0 || F == Q4_1 || F == Q5_0 || F == Q5_1 || lookup;
     constexpr unsigned groups = F == Q1_0 ? 4 : F == Q2_0 ? 2 : 1;
@@ -186,10 +187,31 @@ __device__ __forceinline__ void project(
     float sums[N] = {}, corrections[N] = {};
     unsigned flags[N] = {};
     const unsigned paired = lookup ? blocks & ~1u : blocks / groups;
-    for (unsigned i = 0; i < paired; ++i) {
+    if constexpr (wave) {
+        static_assert(F == Q8_0);
+        for (unsigned i = 0; i < blocks; i += 4) {
+            // Consecutive 34-byte records. Each subgroup loads one weight
+            // block, then all four consume each block in source order.
+            const unsigned id = row * blocks + i + group;
+            const unsigned fragment = small4<F>(weights + id * stride, lane);
+            const float weight = scales[id];
+            #pragma unroll
+            for (unsigned b = 0; b < 4; ++b) {
+                const unsigned v = __shfl(fragment, b * 8 + lane, 32);
+                const float d = __shfl(weight, b * 8, 32);
+                #pragma unroll
+                for (unsigned t = 0; t < N; ++t) {
+                    const unsigned at = (first + t) * blocks + i + b;
+                    const float scale = ordered_mul(d, parameters[4 * at + 2]);
+                    if (!finite_word(scale)) flags[t] |= 8;
+                    sums[t] = mad(scale, dot4(v, codes[8 * at + lane]), sums[t]);
+                }
+            }
+        }
+    } else for (unsigned i = 0; i < paired; ++i) {
         const unsigned id = row * (blocks / groups) + i;
         const unsigned char* w = weights + id * stride;
-        const unsigned input = blockIdx.y * N * blocks + i * groups;
+        const unsigned input = first * blocks + i * groups;
         const int* q = codes + input * record;
         if constexpr (groups > 1) {
             // Q1_0 and Q2_0 span several independently scaled Q8_0 groups.
@@ -367,7 +389,7 @@ __device__ __forceinline__ void project(
         if constexpr (lookup) {
             if (paired != blocks) {
                 const unsigned id = row * blocks + paired;
-                const unsigned input = (blockIdx.y*N + t)*blocks + paired;
+                const unsigned input = (first + t)*blocks + paired;
                 const float scale = ordered_mul(scales[id], parameters[4*input + 2]);
                 if (!finite_word(scale)) flags[t] |= 8;
                 int tail = dot4(small4<F>(weights + id*stride, lane), codes[8*input + lane]);
@@ -384,15 +406,26 @@ __device__ __forceinline__ void project(
         if constexpr (F == Q5_K) correction = ordered_add(correction, 0.0f);
         if constexpr (F == Q4_K || F == Q5_K || F == Q4_1 || F == Q5_1) acc = ordered_add(acc, correction);
         if (!lane) {
-            const unsigned at = (blockIdx.y*N + t)*rows + row;
+            const unsigned at = (first + t)*rows + row;
             output[at] = acc;
             status[at] = flags[t];
+            if constexpr (ZG_CERTIFY) {
+                const unsigned fault = flags[t] | (finite_word(acc) ? 0u : ZG_NONFINITE_VALUE);
+                if (fault) atomicOr(certificate, fault);
+            }
         }
     }
 }
 
+#if ZG_CERTIFY
+#define ZG_CERT_ARG unsigned* certificate,
+#define ZG_CERT_WORD certificate
+#else
+#define ZG_CERT_ARG
+#define ZG_CERT_WORD nullptr
+#endif
 #define PACKED_ROWS(name, format, stride) \
 extern "C" __global__ void name(const unsigned char* w, const float* scales, const float* minima, \
-    const float* parameters, const int* codes, float* out, unsigned* status, const unsigned long long* info) { \
-    project<format, stride>(w, scales, minima, parameters, codes, out, status, info); \
+    const float* parameters, const int* codes, float* out, unsigned* status, ZG_CERT_ARG const unsigned long long* info) { \
+    project<format, stride>(w, scales, minima, parameters, codes, out, status, ZG_CERT_WORD, info); \
 }

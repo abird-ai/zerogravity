@@ -36,6 +36,64 @@ pub(super) struct Span {
     pub(super) nodes: Range<usize>,
     pub(super) wide: bool,
     consecutive: bool,
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    pub(super) attention: Option<Box<Attention>>,
+}
+
+/// One private append and its only readers. The three causal planes must
+/// die inside this span; only the result may outlive the shared scratch.
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+pub(super) struct Attention {
+    pub(super) slot: StateSlot,
+    pub(super) geometry: zerogravity_core::accelerator::program::AttentionGeometry,
+    pub(super) scale: f32,
+    pub(super) inputs: [ValueId; 3],
+    pub(super) planes: [ValueId; 3],
+    pub(super) output: ValueId,
+}
+
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+impl Attention {
+    pub(super) fn closed(nodes: &[PlanNode], offsets: &[Option<usize>]) -> Option<Self> {
+        let [append, qk, softmax, pv] = nodes else {
+            return None;
+        };
+        let PlanOperation::AttentionQk {
+            state,
+            geometry,
+            scale,
+            ..
+        } = qk.operation
+        else {
+            return None;
+        };
+        if !matches!(append.operation, PlanOperation::AppendKv)
+            || append.state?.write != state
+            || !matches!(softmax.operation, PlanOperation::AttentionSoftmax { heads, .. }
+                if heads == geometry.query_heads)
+            || !matches!(pv.operation,
+                PlanOperation::AttentionValue { state: s, geometry: g, padding: KV_PADDING, .. }
+                if s == state && g == geometry)
+            || softmax.inputs.as_slice() != &qk.outputs[1..]
+            || pv.inputs != softmax.outputs
+        {
+            return None;
+        }
+        let inputs = [qk.inputs[0], append.inputs[0], append.inputs[1]];
+        let planes = [qk.outputs[0], qk.outputs[1], softmax.outputs[0]];
+        let output = pv.outputs[0];
+        let slab = |id: ValueId| offsets[id.0 as usize].is_some();
+        (inputs.into_iter().all(slab) && slab(output) && !planes.into_iter().any(slab)).then_some(
+            Self {
+                slot: state.slot,
+                geometry,
+                scale,
+                inputs,
+                planes,
+                output,
+            },
+        )
+    }
 }
 
 impl Span {
@@ -139,6 +197,8 @@ impl RowSchedule {
                     nodes: i..i + 1,
                     wide,
                     consecutive,
+                    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                    attention: None,
                 });
             }
             if let Some(effect) = node.state
@@ -247,7 +307,10 @@ mod tests {
             nodes: 1..2,
             wide: true,
             consecutive: true,
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            attention: None,
         };
+        assert!(rotary.calls(32, true).eq(std::iter::once(0..32)));
         assert!(rotary.calls(4, true).eq(std::iter::once(0..4)));
         assert!(rotary.calls(4, false).eq([0..1, 1..2, 2..3, 3..4]));
     }
@@ -255,6 +318,9 @@ mod tests {
     #[test]
     fn causal_tails_never_pad_or_read_an_intermediate_row() {
         let logits = |n, width| chunks(n, width, ResidentOutput::Logits).collect::<Vec<_>>();
+        assert_eq!(logits(32, 32), [(0..32, Some(31))]);
+        assert_eq!(logits(32, 16), [(0..16, None), (16..32, Some(15))]);
+        assert_eq!(logits(24, 32), [(0..16, None), (16..24, Some(7))]);
         assert_eq!(logits(24, 16), [(0..16, None), (16..24, Some(7))]);
         assert_eq!(logits(16, 8), [(0..8, None), (8..16, Some(7))]);
         assert_eq!(

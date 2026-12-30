@@ -243,7 +243,7 @@ impl Bound {
                     block_status: &p.blocks.handle(),
                 },
             )?
-            .for_packed_dot();
+            .for_packed_dot(None)?;
             let dot = PackedRows::prepare(
                 client,
                 &p.layout,
@@ -257,6 +257,7 @@ impl Bound {
                     &output,
                     &p.rows.handle(),
                 ],
+                None,
             )?;
             Some((pack, dot))
         } else {

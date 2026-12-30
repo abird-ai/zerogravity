@@ -1,13 +1,17 @@
 //! Transpose a sealed GGUF step over prompt positions or independent requests.
-//! Only row-independent operations widen. Run each ordered span (in particular,
-//! append through AV) with one position's private state before moving on.
+//! Widen independent work. Only a common prompt root permits batching an
+//! ordered span; otherwise run it with each position's own private state.
 use super::row_schedule::{RowSchedule, Span, chunks};
 use super::*;
 
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+mod attention;
+
 /// Fallback arena width. Smaller groups reuse the same allocation.
 pub(crate) const ROWS: usize = 8;
+// Keep the original long-context reservation even when a wider tile is possible.
 #[cfg(all(feature = "hip-source", target_os = "linux"))]
-pub(crate) const TILE_ROWS: usize = 2 * ROWS;
+pub(super) const BASE_TILE_ROWS: usize = 2 * ROWS;
 // Bound live bindings and queued work to one serving quantum. Larger
 // direct session calls retain their original step completion boundaries.
 pub(crate) const MAX_FLIGHT_ROWS: usize = 4 * ROWS;
@@ -19,13 +23,15 @@ pub(crate) struct Position {
 }
 
 impl Position {
-    fn candidate(&self, slot: StateSlot) -> &StateBuffers {
-        &self
-            .states
+    fn binding(&self, slot: StateSlot) -> &StateBinding {
+        self.states
             .iter()
             .find(|b| b.slot == slot)
             .expect("validated state")
-            .candidate
+    }
+
+    fn candidate(&self, slot: StateSlot) -> &StateBuffers {
+        &self.binding(slot).candidate
     }
 }
 
@@ -39,9 +45,10 @@ pub(super) struct Frame<'a> {
 /// Only device selection can turn a host schedule into a binding request.
 pub(crate) struct Layout {
     schedule: RowSchedule,
-    // Packed dots borrow scratch[3..5] for flags. Word dots need those
-    // slots for matrix factors and two separate, reusable flag arrays.
-    words: Option<[usize; 7]>,
+    // Peak of the shared slots, not a sum over producers or active widths.
+    scratch: [usize; 5],
+    // Word dots need separate flags. Packed dots borrow scratch[3..5].
+    word_flags: Option<[usize; 2]>,
 }
 
 /// Cold scheduling hint. The locked program rechecks coverage before submission.
@@ -80,11 +87,11 @@ pub(crate) fn budget(
     layout: Option<&Layout>,
 ) -> Result<ResidentPreflight> {
     if let Some(layout) = layout {
-        if let Some(sizes) = layout.words {
-            for (slot, need) in base.scratch.iter_mut().zip(&sizes[..5]) {
-                *slot = (*slot).max(*need);
-            }
-            base.status_bytes = checked_sum([base.status_bytes, sizes[5], sizes[6]])?;
+        for (slot, need) in base.scratch.iter_mut().zip(layout.scratch) {
+            *slot = (*slot).max(need);
+        }
+        if let Some([block, row]) = layout.word_flags {
+            base.status_bytes = checked_sum([base.status_bytes, block, row])?;
         }
         base.workspace_bytes =
             checked_sum(base.scratch.into_iter().chain([layout.schedule.bytes]))?;
@@ -92,8 +99,21 @@ pub(crate) fn budget(
     Ok(base)
 }
 
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+pub(super) fn packed_scratch(l: ActivationLayout, rows: usize) -> Result<[usize; 5]> {
+    let size = |words| bytes(words, 4 * rows);
+    let columns = size(l.columns)?;
+    Ok([
+        size(l.blocks * crate::quantization::activation::PARAMETER_WORDS)?,
+        columns,
+        columns,
+        size(l.blocks)?,
+        size(l.rows)?,
+    ])
+}
+
 impl Layout {
-    pub(super) fn widths(&self) -> Widths {
+    pub(crate) fn widths(&self) -> Widths {
         Widths {
             maximum: self.schedule.rows,
             minimum: 2,
@@ -119,9 +139,11 @@ impl Layout {
 
     #[cfg(feature = "qualification")]
     pub(super) fn from_word(word: word_prefill::Layout) -> Self {
+        let [parameters, scaled, codes, scales, offsets, block, row] = word.bindings;
         Self {
             schedule: word.schedule,
-            words: Some(word.bindings),
+            scratch: [parameters, scaled, codes, scales, offsets],
+            word_flags: Some([block, row]),
         }
     }
 
@@ -132,10 +154,10 @@ impl Layout {
         base: &ResidentPreflight,
         available: usize,
     ) -> Result<Option<Self>> {
-        if !crate::backend::is_gfx1151(client) {
+        if !crate::hip::gfx1151_wave32(client, 128) {
             return Ok(None);
         }
-        for rows in [TILE_ROWS, ROWS] {
+        for rows in [MAX_FLIGHT_ROWS, BASE_TILE_ROWS, ROWS] {
             if let Some(layout) = Self::for_rows(client, plan, base, available, rows)? {
                 return Ok(Some(layout));
             }
@@ -154,35 +176,60 @@ impl Layout {
         use super::row_schedule::RowMode;
         use crate::hip::packed_rows::Dot;
 
+        let props = client.properties();
+        let grid = props.hardware.max_cube_count;
+        if rows > grid.1 as usize {
+            return Ok(None);
+        }
+        // Only the wider candidate may grow pack scratch. The original
+        // widths keep their preflight fit and optional attention policy.
+        let grow = rows > BASE_TILE_ROWS;
         let mut packed = false;
-        let fits = |slot: usize, words: usize| words <= base.scratch[slot] / (4 * rows);
-        let schedule = RowSchedule::build(plan, base, rows, available, |node| {
+        let mut scratch = [0; 5];
+        let arena_limit = available.min(props.memory.max_page_size as usize);
+        let schedule = RowSchedule::build(plan, base, rows, arena_limit, |node| {
             Ok(match &node.operation {
                 PlanOperation::Project { tensor } => {
                     if Dot::select(client, tensor.kind).is_none() {
                         return Ok(RowMode::Unsupported);
                     }
                     let l = ActivationLayout::new(tensor.kind, tensor.columns, tensor.rows)?;
-                    // The dot consumes parameters and codes. Composite scratch
-                    // is free for block/row flags until the next merged status.
-                    if !fits(
-                        0,
-                        l.blocks * crate::quantization::activation::PARAMETER_WORDS,
-                    ) || !fits(1, l.columns)
-                        || !fits(2, l.columns)
-                        || !fits(3, l.blocks)
-                        || !fits(4, l.rows)
-                    {
+                    if l.blocks > grid.0 as usize / rows {
                         return Ok(RowMode::Unsupported);
+                    }
+                    for (i, need) in packed_scratch(l, rows)?.into_iter().enumerate() {
+                        if !grow && need > base.scratch[i] {
+                            return Ok(RowMode::Unsupported);
+                        }
+                        scratch[i] = scratch[i].max(need);
                     }
                     packed = true;
                     RowMode::Wide
                 }
                 PlanOperation::Rope { geometry, .. }
-                    if geometry.rotate / 2 <= crate::rope_angles::MAX_HALF
-                        && fits(1, geometry.rotate / 2)
-                        && fits(2, geometry.rotate) =>
+                    if geometry.rotate / 2 <= crate::rope_angles::MAX_HALF =>
                 {
+                    let angles = bytes(geometry.rotate / 2, rows * 4)?;
+                    if !grow && (angles > base.scratch[1] || 2 * angles > base.scratch[2]) {
+                        return Ok(RowMode::Ordered);
+                    }
+                    scratch[1] = scratch[1].max(angles);
+                    scratch[2] = scratch[2].max(2 * angles);
+                    RowMode::Wide
+                }
+                PlanOperation::Rms { groups, .. } if grow => {
+                    // Only staged RMS needs squares and inverse scratch.
+                    let input = plan.values()[node.inputs[0].0 as usize].capacity_elements()?;
+                    if *groups > grid.0 as usize / rows {
+                        return Ok(RowMode::Unsupported);
+                    }
+                    if input / groups > crate::hip::ordered_f32::MAX_HEAD_WIDTH {
+                        if (input * rows).div_ceil(32) > grid.0 as usize {
+                            return Ok(RowMode::Unsupported);
+                        }
+                        scratch[0] = scratch[0].max(bytes(input, rows * 4)?);
+                        scratch[1] = scratch[1].max(bytes(*groups, rows * 8)?);
+                    }
                     RowMode::Wide
                 }
                 // The row copy and Wave32 producers do not use staged scratch.
@@ -190,6 +237,9 @@ impl Layout {
                     let input = plan.values()[node.inputs[0].0 as usize].capacity_elements()?;
                     if row_view(*view, input, rows).is_some() {
                         RowMode::Wide
+                    } else if grow && row_view(*view, input, BASE_TILE_ROWS).is_some() {
+                        // Don't turn a wide copy into a serial span at the word limit.
+                        RowMode::Unsupported
                     } else {
                         RowMode::Ordered
                     }
@@ -209,9 +259,31 @@ impl Layout {
                 _ => return RowMode::basic(node, plan, base, rows),
             })
         })?;
-        Ok(schedule.filter(|_| packed).map(|schedule| Self {
+        let Some(mut schedule) = schedule.filter(|_| packed) else {
+            return Ok(None);
+        };
+        // The arena and all scratch growth share one incremental allowance.
+        // Attention reuses the pack slots, so charge their joint high-water mark.
+        let remaining = available - schedule.bytes;
+        let fits = |needs: &[usize; 5]| {
+            needs
+                .iter()
+                .zip(base.scratch)
+                .try_fold(remaining, |left, (&need, have)| {
+                    if need as u64 > props.memory.max_page_size {
+                        return None;
+                    }
+                    left.checked_sub(need.saturating_sub(have))
+                })
+                .is_some()
+        };
+        if !fits(&scratch) || !attention::select(client, &mut schedule, &mut scratch, fits) {
+            return Ok(None);
+        }
+        Ok(Some(Self {
             schedule,
-            words: None,
+            scratch,
+            word_flags: None,
         }))
     }
 }
@@ -236,16 +308,17 @@ impl Tile {
         let widths = binding.widths();
         let Layout {
             schedule: layout,
-            words,
+            word_flags,
+            ..
         } = binding;
         if !Arc::ptr_eq(&layout.plan, &program.plan) {
             return Err(Error::State("prefill plan changed".into()));
         }
         let arena = allocation.empty(ResidentBufferRole::Workspace, layout.bytes)?;
-        let flags = if let Some(sizes) = words {
+        let flags = if let Some([block, row]) = word_flags {
             Some([
-                allocation.empty(ResidentBufferRole::Status, sizes[5])?,
-                allocation.empty(ResidentBufferRole::Status, sizes[6])?,
+                allocation.empty(ResidentBufferRole::Status, block)?,
+                allocation.empty(ResidentBufferRole::Status, row)?,
             ])
         } else {
             None
@@ -282,6 +355,8 @@ impl Tile {
         let mut count = widths.maximum;
         while count >= widths.minimum {
             let wide = views(0, count)?;
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            let wide = attention::bind(program, &layout, count, wide)?;
             let projections = program.projection_bindings(
                 client,
                 &wide,
@@ -389,23 +464,34 @@ impl ResidentProgram {
         let mut count = 0;
         let mut fused = 0;
         for span in &tile.spans {
-            // Only a singleton ordered span can use row slabs throughout.
             // Teacher-forced cohorts have no packet either, but no common root.
             #[cfg(all(feature = "hip-source", target_os = "linux"))]
             if let Some(root) = _prompt_root
                 && legacy.gfx1151_wave32
                 && !span.wide
-                && span.nodes.len() == 1
-                && let Some(launches) = self.enqueue_prompt_state(
-                    client,
-                    span.nodes.start,
-                    root,
-                    positions,
-                    &group.wide,
-                )?
             {
-                count += launches;
-                continue;
+                if let Some(attention) = &span.attention {
+                    count += self.enqueue_prompt_attention(
+                        client,
+                        attention,
+                        root,
+                        positions,
+                        &group.wide,
+                    )?;
+                    continue;
+                }
+                if span.nodes.len() == 1
+                    && let Some(launches) = self.enqueue_prompt_state(
+                        client,
+                        span.nodes.start,
+                        root,
+                        positions,
+                        &group.wide,
+                    )?
+                {
+                    count += launches;
+                    continue;
+                }
             }
             for call in span.calls(positions.len(), _prompt_root.is_some()) {
                 let row = call.start;
@@ -565,11 +651,7 @@ impl ResidentProgram {
             return Ok(None);
         }
         let slot = node.state.expect("vector state effect").write.slot;
-        let initial = root
-            .states
-            .iter()
-            .find(|s| s.slot == slot)
-            .expect("validated state");
+        let initial = root.binding(slot);
         let (
             StateBuffers::Vector(prior),
             StateBuffers::Vector(alternate),

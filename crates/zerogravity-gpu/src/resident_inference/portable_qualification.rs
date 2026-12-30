@@ -1268,21 +1268,33 @@ fn hip_gguf_state(capacity: usize, cache: Option<(std::path::PathBuf, String)>) 
         }
         #[cfg(feature = "hip-source")]
         if capacity == 512 || model.prompt.is_some() {
-            use crate::resident_program::prefill::{MAX_FLIGHT_ROWS, ROWS, TILE_ROWS};
+            use crate::resident_program::prefill::{self, Layout, MAX_FLIGHT_ROWS};
             let workspace = model.workspace.lock().await;
-            assert_eq!(
-                workspace.program.prompt_widths().unwrap().prefix(ROWS),
-                ROWS
-            );
+            let widths = workspace.program.prompt_widths().unwrap();
+            let tile_limit = widths.maximum;
+            assert_eq!(model.prompt.unwrap().maximum, tile_limit);
+            assert_eq!(widths.prefix(32), 32);
+            if capacity == 512 && short.is_none() {
+                // The full-width probe must not pass on two narrower tiles.
+                assert_eq!(tile_limit, 32);
+            }
             let extra = workspace.program.budget().owned_bytes()? - base.owned_bytes()?;
             assert!(extra > 0);
+            if tile_limit == 32 {
+                let plan = workspace.program.shared_plan();
+                let select = |limit| Layout::packed(model.service.client(), &plan, &base, limit);
+                assert_eq!(select(extra)?.unwrap().widths().maximum, 32);
+                let fallback = select(extra - 1)?.expect("smaller packed tile");
+                assert!(matches!(fallback.widths().maximum, 8 | 16));
+                let charged = prefill::budget(base.clone(), Some(&fallback))?;
+                assert!(charged.owned_bytes()? - base.owned_bytes()? < extra);
+            }
             drop(workspace);
-            // A full tile plus a tail fits one bounded reference traversal
-            // even when the largest FFN projections cannot pack two tiles.
+            // Keep the same tokens and split even when admission narrows the tile.
             let count = if short.as_deref() == Some(std::ffi::OsStr::new("tail")) {
-                TILE_ROWS + ROWS
+                24
             } else {
-                TILE_ROWS * 2
+                32
             };
             let tokens: Vec<_> = (0..count).map(|i| (37 * i + 23) as u32).collect();
             let before = session.snapshot();
@@ -1295,33 +1307,42 @@ fn hip_gguf_state(capacity: usize, cache: Option<(std::path::PathBuf, String)>) 
             assert_eq!(tiled.chunk_bytes, (expected.len() + 1) * 4);
             exact_words(&expected, &tiled.logits, "tiled prompt")?;
             let domains = cpu.snapshot().domain_values();
-            let actual = session.snapshot().read_domains().await?;
-            assert_eq!(actual.len(), domains.len());
-            for (slot, words) in &domains {
-                exact_words(
-                    words,
-                    &actual.iter().find(|(id, _)| id == slot).unwrap().1,
-                    "tiled state",
-                )?;
-            }
+            let check_state = |actual: &[(StateSlot, Vec<f32>)], label: &str| -> Result<()> {
+                assert_eq!(actual.len(), domains.len());
+                for (slot, words) in &domains {
+                    exact_words(
+                        words,
+                        &actual.iter().find(|(id, _)| id == slot).unwrap().1,
+                        label,
+                    )?;
+                }
+                Ok(())
+            };
+            check_state(&session.snapshot().read_domains().await?, "tiled state")?;
             session.restore(&before)?;
-            let prefix = session
-                .prefill_without_logits(&tokens[..TILE_ROWS + 1], false)
-                .await?;
+            let (first, rest) = tokens.split_at(17);
+            let prefix = session.prefill_without_logits(first, false).await?;
             assert_eq!(
                 (
                     prefix.state_only_steps,
                     prefix.logit_steps,
                     prefix.chunk_bytes
                 ),
-                (TILE_ROWS + 1, 0, 8)
+                (first.len(), 0, 8)
             );
-            let tail = session.forward(&tokens[TILE_ROWS + 1..], false).await?;
+            let tail = session.forward(rest, false).await?;
+            assert_eq!(
+                (tail.state_only_steps, tail.logit_steps, tail.chunk_bytes),
+                (rest.len() - 1, 1, (expected.len() + 2) * 4)
+            );
             exact_words(&expected, &tail.logits, "split prompt")?;
+            check_state(&session.snapshot().read_domains().await?, "split state")?;
             assert!(tiled.dispatches < prefix.dispatches + tail.dispatches);
             eprintln!(
-                "HIP_GGUF_TILE_PASS capacity={capacity} arena={extra} tile_limit={TILE_ROWS} tokens={} logits={} domains={} dispatches={} split={} bytes={}",
+                "HIP_GGUF_TILE_PASS capacity={capacity} extra_bytes={extra} tile_limit={tile_limit} tokens={} split_tokens={}+{} logits={} domains={} dispatches={} split={} bytes={}",
                 tokens.len(),
+                first.len(),
+                rest.len(),
                 expected.len(),
                 domains.len(),
                 tiled.dispatches,
@@ -1330,12 +1351,12 @@ fn hip_gguf_state(capacity: usize, cache: Option<(std::path::PathBuf, String)>) 
             );
 
             if capacity == 512 && short.is_none() {
-                // Cross the first PV padding boundary in an eight-row tail after a full tile.
+                // Cross the first PV padding boundary in the eight-row tail of 16+8.
                 // The decode and replay below check all domains after the switch.
                 let next: Vec<_> = (0..256 - tokens.len())
                     .map(|i| 71 * i as u32 + 19)
                     .collect();
-                let (body, last) = next.split_at(next.len() - TILE_ROWS - ROWS);
+                let (body, last) = next.split_at(next.len() - 24);
                 cpu.prefill_chunk_without_logits(body)?;
                 for chunk in body.chunks(MAX_FLIGHT_ROWS) {
                     session.prefill_without_logits(chunk, false).await?;

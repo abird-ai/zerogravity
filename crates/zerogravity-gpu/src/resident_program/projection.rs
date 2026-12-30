@@ -202,6 +202,10 @@ impl ResidentProgram {
             {
                 use crate::hip::packed_rows::PackedRows;
                 use crate::quantization::activation_fused::{BlockBindings, PreparedBlocks};
+                // All producers retain the original diagnostic planes. Where
+                // an extra binding fits, also signal failures at the source.
+                let certificate =
+                    (client.properties().hardware.max_bindings >= 9).then_some(&self.status);
                 let binding = BlockBindings {
                     input: &values[input.0 as usize].handle,
                     parameters: &legacy.scratch[0],
@@ -216,7 +220,10 @@ impl ResidentProgram {
                 let pack = if reuse {
                     None
                 } else {
-                    Some(PreparedBlocks::prepare(client, &layout, rows, &binding)?.for_packed_dot())
+                    Some(
+                        PreparedBlocks::prepare(client, &layout, rows, &binding)?
+                            .for_packed_dot(certificate)?,
+                    )
                 };
                 let status;
                 let row_status = if rows == 1 {
@@ -242,6 +249,7 @@ impl ResidentProgram {
                         &values[self.plan.nodes()[index].outputs[0].0 as usize].handle,
                         row_status,
                     ],
+                    certificate,
                 )?;
                 return Ok(PreparedProjection::Packed { pack, dot });
             }

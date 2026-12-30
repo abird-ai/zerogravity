@@ -50,8 +50,20 @@ fn hip_packed_input_rows() -> Result<()> {
                 6 << 30,
             )?;
             let key = service.physical_key();
-            for inputs in [16, 3, 2, 1] {
-                compare(&service, StoredTensorEncoding::Quantized(scheme), inputs).await?;
+            let kind = StoredTensorEncoding::Quantized(scheme);
+            for inputs in [32, 16, 3, 2, 1] {
+                compare(&service, kind, inputs, None).await?;
+            }
+            if scheme == QuantScheme::Q8_0 {
+                // A nonfinite input need not corrupt the dot. An overflowing
+                // half scale must also flag the nonfinite result.
+                compare(&service, kind, 16, Some(f32::NAN)).await?;
+                compare(&service, kind, 16, Some(f32::MAX)).await?;
+                compare(&service, kind, 32, Some(f32::NAN)).await?;
+            } else if scheme == QuantScheme::Q2K {
+                // Finite Q8_K scale; only its product with a weight overflows.
+                compare(&service, kind, 16, Some(f32::MAX / 4.)).await?;
+                compare(&service, kind, 32, Some(f32::MAX / 4.)).await?;
             }
             assert_eq!(service.resident_bytes()?, 0);
             assert_eq!(service.pending_events()?, 0);
@@ -68,15 +80,22 @@ async fn compare(
     service: &std::sync::Arc<ResidentService>,
     kind: StoredTensorEncoding,
     inputs: usize,
+    fault: Option<f32>,
 ) -> Result<()> {
-    // Odd block stride, independent inputs, partial final wave.
+    // Odd block strides and partial final waves; Q8 also exercises two
+    // complete four-block groups in one cooperative wave.
     let (width, stride) = kind.block();
     let rows = if kind == StoredTensorEncoding::Quantized(QuantScheme::Q4_0) {
         24
     } else {
         19
     };
-    let l = ActivationLayout::new(kind, 3 * width as usize, rows)?;
+    let blocks = if inputs >= 16 && kind == StoredTensorEncoding::Quantized(QuantScheme::Q8_0) {
+        8
+    } else {
+        3
+    };
+    let l = ActivationLayout::new(kind, blocks * width as usize, rows)?;
     let mut w = (0..l.weight_count * stride as usize)
         .map(|i| (i * 197 + i / 7) as u8)
         .collect::<Vec<_>>();
@@ -131,6 +150,15 @@ async fn compare(
         }
         xs[1] = -124.;
     }
+    let low = kind == StoredTensorEncoding::Quantized(QuantScheme::Q2K);
+    if low {
+        // Earlier in the source, but later in lane order.
+        xs[31] = -4.;
+        xs[32] = 4.;
+        if fault.is_some() {
+            w[80..82].copy_from_slice(&0x7400u16.to_le_bytes()); // 2^14
+        }
+    }
     let matrix = MatVecRegion {
         source_identity: service.source_identity(),
         tensor_name: "packed",
@@ -152,6 +180,11 @@ async fn compare(
     }
     if kind == StoredTensorEncoding::Quantized(QuantScheme::Q8_0) {
         assert_eq!(expected[0].to_bits(), 0x4288_4409);
+    }
+    if let Some(bad) = fault {
+        // Cover both the first and last input groups on the same sticky word.
+        let row = if inputs == 32 { inputs - 1 } else { 0 };
+        xs[row * l.columns + 19] = bad;
     }
     let biases = if l.with_bias { desc.biases() } else { &[0.0] };
     let weights = [
@@ -181,7 +214,7 @@ async fn compare(
                 },
                 AllocationRequest {
                     kind: AllocationClass::Scratch,
-                    bytes: sizes.iter().sum::<usize>() as u64,
+                    bytes: sizes.iter().sum::<usize>() as u64 + 4,
                 },
             ],
             None,
@@ -194,10 +227,13 @@ async fn compare(
         .into_iter()
         .map(|w| init.upload_bytes(w, BufferRole::ImmutableWeights))
         .collect::<Result<Vec<_>>>()?;
-    let writes = sizes
+    let mut writes = sizes
         .into_iter()
         .map(|n| init.allocate_empty(n, BufferRole::Scratch))
         .collect::<Result<Vec<_>>>()?;
+    writes.push(init.upload_bytes(u32::as_bytes(&[0x40]), BufferRole::Scratch)?);
+    let word = writes[6].handle();
+    let certificate = (inputs >= 16).then_some(&word);
     drop(init.complete_sync().await?);
     let client = service.client();
     let pack = PreparedBlocks::prepare(
@@ -212,7 +248,7 @@ async fn compare(
             block_status: &writes[3].handle(),
         },
     )?
-    .for_packed_dot();
+    .for_packed_dot(certificate)?;
     let bind = |status: &Handle| {
         PackedRows::prepare(
             client,
@@ -227,6 +263,7 @@ async fn compare(
                 &writes[4].handle(),
                 status,
             ],
+            certificate,
         )
     };
     assert!(bind(&writes[4].handle()).is_err());
@@ -236,23 +273,39 @@ async fn compare(
         .map(|l| (l.clone(), DeviceAccess::Read))
         .chain(writes.iter().map(|l| (l.clone(), DeviceAccess::Write)))
         .collect::<Vec<_>>();
-    let readbacks = writes[3..]
+    let mut readbacks = writes[3..]
         .iter()
         .map(|l| l.readback(0, l.bytes()))
         .collect::<Result<Vec<_>>>()?;
+    if low && fault.is_none() {
+        readbacks.push(writes[0].readback(0, PARAMETER_WORDS * 4)?);
+    }
     let flight = service.submit(0, &accesses)?;
     pack.launch(client)?;
     dot.launch(client)?;
     let (_ready, read) = flight
         .complete_with_readback(&writes, &readbacks, |v| {
-            if v[0].iter().chain(v[2].iter()).any(|x| *x != 0) {
+            if v[0].iter().any(|x| *x != 0) != (fault.is_some() && !low)
+                || v[2].iter().any(|x| *x != 0) != fault.is_some_and(f32::is_finite)
+            {
                 return Err(Error::State("packed row status".into()));
             }
             Ok(())
         })
         .await?;
     slot.finish()?;
-    assert_eq!(&read[1][..], f32::as_bytes(&expected), "{kind:?}");
+    let flags = match fault {
+        None => {
+            if low {
+                assert_eq!(f32::from_bytes(&read[4])[0], 127. / 4.);
+            }
+            assert_eq!(&read[1][..], f32::as_bytes(&expected), "{kind:?}");
+            0
+        }
+        Some(x) if x.is_nan() => 8,
+        Some(_) => 8 | crate::program_kernels::NONFINITE_VALUE,
+    };
+    assert_eq!(&read[3][..], u32::as_bytes(&[0x40 | flags]));
     eprintln!(
         "PACKED_ROWS_PASS {kind:?} inputs={inputs} outputs={}",
         expected.len()

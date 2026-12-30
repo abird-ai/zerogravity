@@ -149,6 +149,24 @@ impl BufferRange {
         layout.validate_region(actual.bytes.start, actual.bytes.end - actual.bytes.start)
     }
 
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    pub(crate) fn check_certificate<'a>(
+        word: &Handle,
+        operands: impl IntoIterator<Item = &'a Handle>,
+    ) -> Result<()> {
+        let range = Self::new(word)?;
+        range.require_exact_len(4)?;
+        if !word.offset_start.unwrap_or(0).is_multiple_of(4) {
+            return Err(Error::State("unaligned HIP certificate".into()));
+        }
+        for operand in operands {
+            if word.service != operand.service || range.overlaps(&Self::new(operand)?) {
+                return Err(Error::State("invalid HIP certificate binding".into()));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn overlaps(&self, other: &Self) -> bool {
         self.service == other.service
             && self.memory == other.memory
@@ -847,7 +865,8 @@ impl LegacyProgram {
         self.gfx1151_wave32
             && match op {
                 PlanOperation::Rms { gamma, .. } => {
-                    self.constants[gamma.0 as usize].size_in_used() <= 4096 * 4
+                    self.constants[gamma.0 as usize].size_in_used()
+                        <= crate::hip::ordered_f32::MAX_HEAD_WIDTH as u64 * 4
                 }
                 PlanOperation::Rope { geometry, .. } => {
                     geometry.rotate / 2 <= crate::rope_angles::MAX_HALF
@@ -1363,9 +1382,9 @@ impl ResidentProgram {
                     // incidental space from staged attention to fit their flags.
                     #[cfg(all(feature = "hip-source", target_os = "linux"))]
                     if ordered_attention && index < plan.state_nodes().len() {
-                        let row = [sizes[0], sizes[1], sizes[2], sizes[5], row_flags];
-                        for (slot, stride) in scratch.iter_mut().zip(row) {
-                            *slot = (*slot).max(bytes(prefill::TILE_ROWS, stride)?);
+                        let reserved = prefill::packed_scratch(l, prefill::BASE_TILE_ROWS)?;
+                        for (slot, need) in scratch.iter_mut().zip(reserved) {
+                            *slot = (*slot).max(need);
                         }
                     }
                     sizes[..5].to_vec()
@@ -3068,6 +3087,12 @@ impl ResidentProgram {
                         let mut count = 0;
                         if let Some(pack) = pack {
                             count += pack.launch(client)?;
+                        }
+                        if dot.certifies_output() {
+                            dot.launch(client)?;
+                            return Ok(count + 1);
+                        }
+                        if pack.is_some() {
                             let blocks = l.blocks * rows;
                             let block_flags = if rows == 1 {
                                 flags.block.as_ref().expect("quant block status")

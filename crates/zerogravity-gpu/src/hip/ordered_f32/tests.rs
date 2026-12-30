@@ -111,7 +111,7 @@ fn hip_ordered_f32_rows() -> Result<()> {
 
     // Dense certificates skip the intentional -infinity suffix, but not
     // overflow at the scaled score or the value readout.
-    use crate::hip::ordered_attention::OrderedAttention;
+    use crate::hip::ordered_attention::{F32Layout, OrderedAttention};
     use zerogravity_core::accelerator::program::AttentionGeometry;
     let g = AttentionGeometry {
         query_heads: 1,
@@ -148,6 +148,80 @@ fn hip_ordered_f32_rows() -> Result<()> {
     assert_eq!(dense(2., &first)?, 0x40 | NONFINITE_VALUE);
     first[0] = 2.;
     assert_eq!(dense(1., &first)?, 0x40 | NONFINITE_VALUE);
+
+    // A negative min-subnormal times a uniform P rounds to -0. At 255
+    // visible tokens only the padded +0 V turns the result into +0, even
+    // with token 256 already populated. At 256 no extra FMA may execute.
+    let cap = 512;
+    let tiny = -f32::from_bits(1);
+    let bank = |n: usize, x: f32| {
+        let mut words = vec![0.; cap * 256];
+        words[..n * 256].fill(x);
+        words
+    };
+    // Vary a channel unused by Q to expose a stale or misplaced KV slab.
+    let keys = |n: usize| {
+        let mut k = bank(n, 1.);
+        for t in 0..n {
+            k[256 * t + 1] = t as f32;
+        }
+        k
+    };
+    let root_k = upload(&keys(253));
+    let root_v = upload(&bank(253, tiny));
+    let [alt_k, alt_v, next_k, next_v] = [(); 4].map(|_| client.empty(cap * 256 * 4));
+    for (start, rows) in [(253, 32), (285, 4), (289, 2)] {
+        let layout = F32Layout::dense(g, cap, start + 1, rows)?;
+        let k = upload(&keys(start + rows)[start * 256..(start + rows) * 256]);
+        let v = upload(&vec![tiny; rows * 256]);
+        let mut queries = vec![0.; rows * 256];
+        let mut dots = vec![0.; rows * cap];
+        let mut scores = vec![f32::NEG_INFINITY; rows * cap];
+        let mut probabilities = vec![0.; rows * cap];
+        let mut expected = vec![0.; rows * 256];
+        for r in 0..rows {
+            let valid = start + r + 1;
+            let q = (r + 1) as f32;
+            queries[r * 256] = q;
+            let visible = r * cap..r * cap + valid;
+            dots[visible.clone()].fill(q);
+            scores[visible.clone()].fill(q * 0.5);
+            probabilities[visible].fill((1.0 / valid as f64) as f32);
+            if valid == 256 {
+                expected[r * 256..(r + 1) * 256].fill(-0.);
+            }
+        }
+        let query = upload(&queries);
+        let [d, s, p] = [(); 3].map(|_| client.empty(rows * cap * 4));
+        let result = client.empty(rows * 256 * 4);
+        // SAFETY: disjoint full planes retained through same-queue readback.
+        unsafe {
+            layout.append(
+                &client,
+                start != 253,
+                [
+                    &root_k, &root_v, &k, &v, &alt_k, &alt_v, &next_k, &next_v, &status,
+                ],
+            )?;
+            layout.attend(
+                &client,
+                0.5,
+                [&query, &next_k, &next_v],
+                [&d, &s, &p, &result],
+                &status,
+            )?;
+        }
+        check(&alt_k, &keys(start + rows - 1));
+        check(&alt_v, &bank(start + rows - 1, tiny));
+        check(&next_k, &keys(start + rows));
+        check(&next_v, &bank(start + rows, tiny));
+        check(&d, &dots);
+        check(&s, &scores);
+        check(&p, &probabilities);
+        check(&result, &expected);
+    }
+    check(&root_k, &keys(253));
+    check(&root_v, &bank(253, tiny));
 
     // Descending prefixes, poisoned future, partial groups and gradual underflow.
     let cap = MAX_WIDTH;

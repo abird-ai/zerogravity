@@ -158,6 +158,14 @@ pub(crate) enum Operation<'a> {
         scores: &'a Handle,
         probabilities: &'a Handle,
     },
+    /// Consecutive dense rows; `valid` is the first visible prefix.
+    SoftmaxRows {
+        rows: usize,
+        capacity: usize,
+        valid: usize,
+        scores: &'a Handle,
+        probabilities: &'a Handle,
+    },
     /// Only mapped score producers may emit -inf for absent lanes.
     MaskedSoftmax {
         capacity: usize,
@@ -355,7 +363,10 @@ impl Operation<'_> {
         let mut checked = None;
         let mut third_output = None;
         let mut grid = n.div_ceil(128);
-        let mut grid_y = 1;
+        let mut grid_y = match self {
+            Self::SoftmaxRows { rows, .. } => rows,
+            _ => 1,
+        };
         let mut info = [n as u64, 0, 0, 0];
         let masked = matches!(self, Self::MaskedSoftmax { .. });
         let (entry, bindings): (_, &[_]) = match self {
@@ -528,7 +539,14 @@ impl Operation<'_> {
                     ],
                 )
             }
-            Self::MaskedSoftmax {
+            Self::SoftmaxRows {
+                capacity,
+                valid,
+                scores,
+                probabilities,
+                ..
+            }
+            | Self::MaskedSoftmax {
                 capacity,
                 valid,
                 scores,
@@ -542,11 +560,12 @@ impl Operation<'_> {
             } => {
                 if !(1..=MAX_WIDTH).contains(&capacity)
                     || !(1..=capacity).contains(&valid)
-                    || !n.is_multiple_of(capacity)
+                    || !(1..=capacity - valid + 1).contains(&grid_y)
+                    || !n.is_multiple_of(capacity * grid_y)
                 {
                     return Err(Error::State("FP32 softmax geometry".into()));
                 }
-                grid = n / capacity;
+                grid = n / (capacity * grid_y);
                 checked = Some((probabilities, None, SOFTMAX_SHARED_BYTES));
                 info[2] = u64::from(masked);
                 info[..2].copy_from_slice(&[capacity as u64, valid as u64]);

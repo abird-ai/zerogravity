@@ -93,9 +93,10 @@ extern "C" __global__ __launch_bounds__(128)
 void zg_f32_softmax(const float* scores, float* probabilities, unsigned* status,
                     const unsigned long long* info) {
     #pragma clang fp reassociate(off)
-    const unsigned cap = info[0], valid = info[1], tid = threadIdx.x;
-    scores += blockIdx.x * cap;
-    probabilities += blockIdx.x * cap;
+    const unsigned cap = info[0], valid = info[1] + blockIdx.y, tid = threadIdx.x;
+    const unsigned offset = (blockIdx.y * gridDim.x + blockIdx.x) * cap;
+    scores += offset;
+    probabilities += offset;
     // Wide rows stage exponentials in the private result, freeing the
     // entire local array for ordered subtotals. No context-sized LDS growth.
     constexpr unsigned cached = ZG_SOFTMAX_CACHE;
