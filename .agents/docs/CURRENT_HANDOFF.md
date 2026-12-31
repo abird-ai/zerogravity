@@ -1538,7 +1538,10 @@ and the verified-window controls. Each new push needs authorization.
    [shared HIP placement](CURRENT_BASELINE.md#hip-window-weight-placement)
    the same request returned identical text in 367.11 s. 34.24 GiB
    weight leases, 36.04 GiB sampled peak, no streamed matrices. Still
-   host-coordinated. Compare larger GGUFs to llama.cpp on matching files;
+   host-coordinated. [Matched large GGUF](CURRENT_BASELINE.md#large-gguf-serving-on-x2):
+   all eight HIP files and 27B IQ2/IQ1 on CPU trailed at 1K/2K +32.
+   For Qwen4 use the raw user body, not literal chat markers; the two raw
+   endpoints treat those differently. Compare the remaining CPU files;
    longer sessions and concurrency through saturation remain open.
 
 **Other live work.**

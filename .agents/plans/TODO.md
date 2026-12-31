@@ -62,8 +62,10 @@ normalization intermediates stay on device.
 windows (state at 8 and 16, state and all logits at 17 and 18).
 Poor one-bit replies reproduced in llama.cpp. The selected sources have
 ordinary implementations and representative numerical, context, mixed
-serving and recovery checks. Compare actual completed workloads, not
-route counts or admitted capacity. Keep unmeasured lengths, external
+serving and recovery checks. [Large GGUF comparisons](../docs/CURRENT_BASELINE.md#large-gguf-serving-on-x2)
+reached 2K+32 on all eight ROCm files and both 27B CPU IQ files, all
+behind llama.cpp. Compare actual completed workloads, not route counts
+or admitted capacity. Keep unmeasured lengths, external
 provider gaps, fit limits and quality exceptions explicit.
 
 **Private exact inference.** [Indexed 2B CPU replay](model-execution/TODO.md#execution-foundations)

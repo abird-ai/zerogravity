@@ -32,9 +32,12 @@ variants. Keep reusable primitives even when a selector loses.
   improved six more vs 16 rows. [Q1_0 CPU](../../docs/CURRENT_BASELINE.md#cpu-one-bit-and-vector-readout)
   beat llama.cpp on elapsed in both orders at 2B 1K/2K and 0.8B 2K;
   post-first still slower. [Qwen4 HIP placement](../../docs/CURRENT_BASELINE.md#hip-window-weight-placement)
-  cut 2,082+8 from 1,723 to 367 s vs repeated uploads. Next: reduce host
-  activation round trips and share CPU decode projections across ready sessions.
-  Cover remaining sources, prompt and output
+  cut 2,082+8 from 1,723 to 367 s vs repeated uploads. [Large GGUF](../../docs/CURRENT_BASELINE.md#large-gguf-serving-on-x2):
+  still behind llama.cpp at 1K/2K +32 on all eight HIP files and both
+  27B CPU IQ files. At 2,055+32 Qwen4 Q4 HIP matched the text but took
+  425–429 vs 2.61–2.64 s. Prioritize shared expert and recurrent flights,
+  packed weight reuse and wider admitted CPU source scans. Also share CPU
+  decode projections across ready sessions. Cover remaining sources, prompt and output
   lengths, mixed requests and widths through saturation. No model-name
   or benchmark switches.
 

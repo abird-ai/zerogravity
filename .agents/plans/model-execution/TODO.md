@@ -30,15 +30,18 @@ coverage. Keep exact source variants separate within each quantization.
 | Qwen3.5 0.8B | ROCm | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
 | Qwen3.5 2B | CPU | run/scope/8K/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
 | Qwen3.5 2B | ROCm | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
-| Qwen3.8 27B | CPU | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
-| Qwen3.8 27B | ROCm | run/scope/16K+/gap | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
+| Qwen3.8 27B | CPU | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/2K/gap | run/scope/2K/gap |
+| Qwen3.8 27B | ROCm | run/scope/16K+/gap | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap |
 | Qwen4 35B-A3B | CPU | run/scope/yes/– | run/scope/yes/diag | run/scope/yes/diag | run/scope/yes/– | run/scope/yes/– |
-| Qwen4 35B-A3B | ROCm | hybrid/scope/yes/– | hybrid/scope/yes/– | hybrid/scope/2K/– | hybrid/scope/yes/– | hybrid/scope/yes/– |
+| Qwen4 35B-A3B | ROCm | hybrid/scope/yes/– | hybrid/scope/2K/gap | hybrid/scope/2K/gap | hybrid/scope/2K/gap | hybrid/scope/2K/gap |
 
-- Matched serving comparisons in 21/40 cells: [original ROCm](../../docs/CURRENT_BASELINE.md#four-model-comparison-scope)
+- Matched serving comparisons in 31/40 cells: [original ROCm](../../docs/CURRENT_BASELINE.md#four-model-comparison-scope)
   through 27B, [original CPU](../../docs/CURRENT_BASELINE.md#original-bf16-cpu-serving-on-x2)
-  at both small sizes, and both backends on small GGUF. Exclude private
-  Qwen4 Q4/Q8 Haswell timings. Qwen4 original requires a matching provider,
+  at both small sizes, both backends on small GGUF, [large GGUF](../../docs/CURRENT_BASELINE.md#large-gguf-serving-on-x2)
+  on ROCm and 27B IQ1/IQ2 on CPU. All ten new cells trailed llama.cpp
+  at 1K/2K +32 C1 in both orders. Qwen4 matched raw IDs, not templated
+  controls. Exclude private Haswell timings and the mismatched raw frame.
+  Qwen4 original requires a matching provider,
   not Exp. No ratio on failed length guards or incomplete streams.
 
 - 40/40 have real execution, including [five hybrid Qwen4 cells](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-token-addressing-and-gdn-coefficients);

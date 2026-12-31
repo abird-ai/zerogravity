@@ -8,6 +8,8 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 ## Where performance stands
 
+- [27B and Qwen4 ROCm GGUF](#large-gguf-serving-on-x2): Q8, Q4, IQ2 and
+  IQ1 lost at C1 1K and 2K +32. First text accounts for most of the gap.
 - [Qwen4 Q4 ROCm](#hip-window-weight-placement): 2,082+8, same text,
   1,723 → 367 s with 34.24 GiB resident weights. Not an upstream pair.
 - [31 Dec Q1_0 CPU](#cpu-one-bit-and-vector-readout): both 2B C1 lengths
@@ -838,6 +840,123 @@ first text and elapsed in seconds. Not upstream pairs.
 
 Elapsed fell 2.9–18.3%. Post-first mixed; 8K P95 gap rose 19.1 →
 20.4 ms in one order. <1 MiB change in sampled VRAM deltas. All retired.
+
+## Large GGUF serving on X2
+
+31 Dec · `f5b47bc8` / llama.cpp 1.1.1 `1579b02`. Same GGUFs, C1,
+4,096 context on HIP, 3,072 on CPU. Fresh servers in both orders.
+Private `/v1/completions`,
+uncached greedy SSE, distinct 5+1 warmup before each measured request.
+First of eight Medium prompts per length, cap **32**. Same X2 and
+16 threads, one ZG worker, live host budget and auto device admission.
+Not identical KV, arithmetic or enforced memory limits. Ranges over the
+two orders, ZG / llama.cpp. First text includes prompt and HTTP work;
+post-first = remaining elapsed / 31, not timed device kernels.
+
+### Qwen3.8 27B ROCm
+
+Unsloth Q8_0 and UD-Q4_K_M (cache snapshots `59baa4fb…`, `4b25dff6…`),
+UD-IQ2_XXS and UD-IQ1_M (files `f51f7340…`, `1b5165a7…`). gfx1151,
+10.25–11 GiB ZG host. llama-server `-ngl all --load-mode none`: 66/66
+layers on Q8 and Q4, 65/65 on both IQ files, plus 313–1,288 MiB
+ROCm_Host model buffers. Not a claim that every op ran on device.
+Forcing mmap on Q4 did not reach readiness in 3,600 s. Excluded that
+attempt, retained the completed ZG arm; both non-mmap starts took <9 s.
+
+| File · actual inputs | Output tok/s | First text s | Elapsed s | Post-first ms/token | P95 SSE gap ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Q8 · 1,033 | 0.72–0.73 / 4.51–4.52 | 37.41–37.61 / 2.88–2.89 | 44.16–44.40 / 7.08–7.09 | 218–219 / 135 | 223–250 / 138–139 |
+| Q8 · 2,063 | 0.40 / 3.25–3.26 | 73.06–73.13 / 5.63–5.66 | 79.81–79.94 / 9.83–9.85 | 218–220 / 135 | 221–228 / 137–138 |
+| Q4 · 1,033 | 0.96–0.97 / 5.46–5.68 | 28.70–28.77 / 3.06–3.14 | 33.10–33.21 / 5.63–5.83 | 142–143 / 83–87 | 142–143 / 85–110 |
+| Q4 · 2,063 | 0.53 / 3.60–3.96 | 56.26–56.49 / 5.48–6.32 | 60.64–60.87 / 8.08–8.90 | 141 / 83–84 | 144–145 / 85–87 |
+| IQ2 · 1,033 | 1.18 / 7.35–7.37 | 23.95 / 2.92–2.93 | 27.10–27.12 / 4.34–4.35 | 102 / 46 | 102–108 / 47–48 |
+| IQ2 · 2,063 | 0.63–0.64 / 4.41 | 47.29–47.34 / 5.81 | 50.41–50.44 / 7.25–7.26 | 100 / 46–47 | 101–102 / 49 |
+| IQ1 · 1,033 | 1.17–1.18 / 7.57–7.59 | 24.07–24.09 / 2.88 | 27.19–27.27 / 4.21–4.22 | 101–103 / 43 | 106–108 / 44–45 |
+| IQ1 · 2,063 | 0.63 / 4.43 | 47.53–47.69 / 5.86 | 50.60–50.77 / 7.22 | 99 / 44 | 100 / 46 |
+
+Both orders lost all eight. Exact counts, `length`, no prefix hits.
+Text repeated within engines and agreed across engines on Q8 and IQ2
+only. Peak RSS / sampled VRAM delta in MiB (maximum over both starts):
+
+| File | ZG RSS | llama.cpp RSS | ZG VRAM | llama.cpp VRAM |
+| --- | ---: | ---: | ---: | ---: |
+| Q8 | 1,057 | 2,173 | 34,233 | 26,830 |
+| Q4 | 1,061 | 1,619 | 19,501 | 15,738 |
+| IQ2 | 9,201 | 1,273 | 10,684 | 7,589 |
+| IQ1 | 8,711 | 1,360 | 10,176 | 7,383 |
+
+ZG retained the IQ sources on host as well as their device operands.
+All measured servers exited 0; VRAM returned to 272,351,232 B, KFD empty
+including after the failed mmap start.
+
+### Qwen3.8 27B CPU
+
+Same IQ files and prompts as ROCm, llama.cpp CPU `-ngl 0 --load-mode mmap`.
+Both orders trailed on every length. Each server repeated its own text;
+only IQ2 at 1,033 matched across engines. All requests reached `length`
+with zero cached IDs. All exits 0; no VRAM change or KFD clients.
+
+| File · actual inputs | Output tok/s | First text s | Elapsed s | Post-first ms/token | P95 SSE gap ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| IQ2 · 1,033 | 0.42 / 2.05–2.07 | 68.54–69.31 / 11.68–11.73 | 75.90–76.48 / 15.49–15.65 | 231–237 / 123–127 | 249–254 / 139–153 |
+| IQ2 · 2,063 | 0.22 / 1.19 | 140.42–141.19 / 23.04–23.09 | 148.24–149.11 / 26.94–27.00 | 252–256 / 124–128 | 267–273 / 142–145 |
+| IQ1 · 1,033 | 0.43–0.44 / 2.04 | 65.78–67.20 / 11.84–11.87 | 72.94–74.32 / 15.67 | 230–231 / 123–124 | 248–250 / 162–174 |
+| IQ1 · 2,063 | 0.23 / 1.15–1.18 | 132.95–133.68 / 23.30–23.72 | 140.66–141.18 / 27.16–27.77 | 242–249 / 125–130 | 263–264 / 138–151 |
+
+10.25–10.5 GiB ZG host budget. Maximum RSS MiB: IQ2 7,762 / 7,817;
+IQ1 7,339 / 7,371. IQ2 initially refused a 149 MiB cold reservation
+with 98 MiB left after protected commitments. The 3,072-slot pair used
+fresh headroom and the same actual requests, not a disabled guard.
+
+### Qwen4 35B-A3B raw inputs
+
+Qwen4 [raw input](../../crates/zerogravity-model-qwen35/src/qwen4/tokenize/prompt.rs)
+encodes control-looking text literally. llama-server recognizes special
+IDs even on `/v1/completions`. Excluded both initial Q4 HIP timing pairs:
+the Qwen3.5-rendered prompts yielded 1,051 / 1,033 and 2,082 / 2,063 IDs.
+`llama-tokenize --no-parse-special` reproduced both native ID vectors.
+The [placement comparison](#hip-window-weight-placement) used the same
+literal input on both ZG builds and remains valid.
+
+For matched Qwen4 streams use the same Medium user body on both sides,
+without template controls, followed by `\n\nAnswer:\n`. Verified **every**
+ID against `llama-tokenize` on all four split GGUFs using normal control
+recognition: 1,025 and 2,055 inputs and five warmup IDs. No change to raw
+or chat semantics. Not the same prompts as 27B.
+
+### Qwen4 35B-A3B ROCm
+
+Unsloth UD-Q8_K_XL, UD-Q4_K_XL, UD-IQ2_XXS and UD-IQ1_M. ZG host
+9.75–10.75 GiB; [device placement](#hip-window-weight-placement) held
+all selected matrices on all four files. llama-server `-ngl all
+--load-mode none --lazy-mode on`: 42/42 layers, but lazy CPU-mapped
+per-layer embedding (20,752 MiB on Q8, 10,987 MiB otherwise) and
+515 / 273 MiB ROCm_Host model buffers. Not an all-GPU pair.
+
+| File · actual inputs | Output tok/s | First text s | Elapsed s | Post-first ms/token | P95 SSE gap ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Q8 · 1,025 | 0.155 / 13.53–14.16 | 176.98–177.34 / 1.12–1.17 | 205.81–206.35 / 2.26–2.36 | 930–936 / 37–38 | 978–979 / 38–40 |
+| Q8 · 2,055 | 0.063–0.064 / 9.51–9.84 | 469.79–478.72 / 2.09–2.11 | 500.15–509.53 / 3.25–3.36 | 980–994 / 37–40 | 1,014–1,037 / 40–61 |
+| Q4 · 1,025 | 0.189–0.191 / 17.86–18.08 | 143.37–144.77 / 0.96–1.02 | 167.87–169.27 / 1.77–1.79 | 790 / 24–27 | 840–846 / 26 |
+| Q4 · 2,055 | 0.075 / 12.13–12.26 | 398.79–402.34 / 1.78–1.87 | 424.90–428.52 / 2.61–2.64 | 842–845 / 25–27 | 908–917 / 27–29 |
+| IQ2 · 1,025 | 0.195–0.196 / 18.97–19.33 | 141.22–141.40 / 0.99–1.05 | 163.63–164.06 / 1.65–1.69 | 723–731 / 20–21 | 782–794 / 22 |
+| IQ2 · 2,055 | 0.076 / 12.58–12.76 | 394.20–394.83 / 1.86–1.88 | 418.63–419.69 / 2.51–2.54 | 788–802 / 21 | 832–857 / 23–26 |
+| IQ1 · 1,025 | 0.195 / 16.37–18.75 | 141.76–141.85 / 1.09–1.33 | 163.72–163.85 / 1.70–1.95 | 708–710 / 20 | 767–768 / 21–22 |
+| IQ1 · 2,055 | 0.077 / 12.27–12.61 | 392.18–392.80 / 1.92–1.97 | 416.08–416.85 / 2.54–2.61 | 771–776 / 20 | 801–808 / 21–24 |
+
+All eight lost in both orders. No cache hits. Each engine repeated its
+own text; only Q4 agreed across engines at both lengths. Maximum RSS
+and sampled VRAM delta in MiB:
+
+| File | ZG RSS | llama.cpp RSS | ZG VRAM | llama.cpp VRAM |
+| --- | ---: | ---: | ---: | ---: |
+| Q8 | 671 | 2,112 | 62,943 | 37,234 |
+| Q4 | 662 | 2,918 | 36,663 | 23,459 |
+| IQ2 | 644 | 1,622 | 24,440 | 11,823 |
+| IQ1 | 641 | 1,611 | 23,547 | 10,930 |
+
+Each ZG arm committed 3,152 model tokens including warmups, no failures
+or parked requests. All processes exited 0; idle VRAM/KFD restored.
 
 ## Resident GGUF on X2
 
