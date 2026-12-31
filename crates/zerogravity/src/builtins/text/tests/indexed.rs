@@ -239,8 +239,17 @@ fn check_pair(model: &original_cpu::Model, host: &ServingHost) -> Check {
         bridge.coordinator_for_model(1)?,
     ];
     let mut next = [0; 2];
-    for (i, prompt) in [",", "The capital of France is"].iter().enumerate() {
-        let ids = model.tokenizer().prompt_tokens(prompt, false)?;
+    // Mix a short replacement with an append at a backing-growth boundary.
+    // The long reader also crosses the grouped vector attention threshold.
+    let short = model.tokenizer().prompt_tokens(",", false)?;
+    let mut long = model.tokenizer().prompt_tokens(PARIS, false)?.repeat(32);
+    let tail = model
+        .tokenizer()
+        .prompt_tokens("The capital of France is", false)?;
+    long.truncate(512 - tail.len());
+    long.extend(tail);
+    assert_eq!(long.len(), 512);
+    for (i, ids) in [short, long].into_iter().enumerate() {
         for _ in &ids {
             pair[i].advance(source, &ids, &live)?;
         }
@@ -284,7 +293,8 @@ fn check_pair(model: &original_cpu::Model, host: &ServingHost) -> Check {
         assert!(pair[i].root().domains == controls[i].root().domains);
     }
     eprintln!(
-        "CPU decode pair: refusal, cancelled publication, retry, both full logits and all domains exact"
+        "CPU decode pair at {:?}: refusal, cancelled publication, retry, both full logits and all domains exact",
+        before.map(|root| root.frontier())
     );
     Ok(())
 }

@@ -77,18 +77,26 @@ impl StateBridge<'_, '_, '_> {
         let (second, sizes_b) = plan(owners[1])?;
         let frontiers = [first.frontier(), second.frontier()];
         let vocab = self.math.geometry().vocab_size;
+        let append = owners.map(|owner| self.indexed_append(owner));
         // Both ordinary workspaces stay live through the shared FFN and head.
-        let admit = || -> Result<_> {
+        let admit = |[a, b]: [bool; 2]| -> Result<_> {
             Ok([
-                self.admit::<1>(owners[0], first, sizes_a, true, vocab)?,
-                self.admit::<1>(owners[1], second, sizes_b, true, vocab)?,
+                self.admit_rows::<1>(owners[0], first.clone(), sizes_a, vocab, a)?,
+                self.admit_rows::<1>(owners[1], second.clone(), sizes_b, vocab, b)?,
             ])
         };
-        let [(draft_a, _workspace_a), (draft_b, _workspace_b)] = match admit() {
+        // The first slab alone can crowd out the second owner. Release both
+        // optional plans before trying the exact pair, never after evaluation.
+        let joint = match admit(append) {
+            Err(Error::Resource(_)) if append.contains(&true) => admit([false; 2]),
+            result => result,
+        };
+        let [a, b] = match joint {
             Ok(admitted) => admitted,
             Err(Error::Resource(_)) => return Ok(None),
             Err(err) => return Err(err),
         };
+        let append_kv = [a.append_kv, b.append_kv];
         let roots = owners.map(TaskCoordinator::root);
         let mut domains = roots.map(|root| Vec::with_capacity(root.domains.len()));
         let embedded = self.embed_rows(tokens)?;
@@ -106,7 +114,7 @@ impl StateBridge<'_, '_, '_> {
                     frontiers[row],
                     LayerRequest {
                         keep_output: true,
-                        append_kv: None,
+                        append_kv: append_kv[row],
                         earlier: &mut [],
                     },
                     None,
@@ -125,8 +133,8 @@ impl StateBridge<'_, '_, '_> {
         let Some(last) = last.filter(|_| !cancelled()) else {
             return Ok(None);
         };
-        Self::validate_proposal(roots[0], &domains[0], sizes_a.total()?)?;
-        Self::validate_proposal(roots[1], &domains[1], sizes_b.total()?)?;
+        Self::validate_proposal(roots[0], &domains[0], a.proposal_bytes)?;
+        Self::validate_proposal(roots[1], &domains[1], b.proposal_bytes)?;
         let logits = self
             .math
             .final_logits_rows::<2>(last.each_ref().map(Vec::as_slice))?;
@@ -140,7 +148,7 @@ impl StateBridge<'_, '_, '_> {
             selected,
             logits,
             domains,
-            drafts: [draft_a, draft_b],
+            drafts: [a.draft, b.draft],
         }))
     }
 }

@@ -140,7 +140,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             prior,
             attempt,
             inputs,
-            TokenReadout::Logits,
+            TokenReadout::SequenceLogits,
             |rows, _| self.math.final_logits_rows(rows),
         ) {
             Ok(pair) => pair,
@@ -223,7 +223,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
                             prior,
                             attempt,
                             pending_input,
-                            TokenReadout::Logits,
+                            TokenReadout::SequenceLogits,
                         )?
                         .step;
                     let (next, _) = greedy_finite(step.output())?;

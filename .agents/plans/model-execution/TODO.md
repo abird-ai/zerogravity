@@ -26,12 +26,12 @@ coverage. Keep exact source variants separate within each quantization.
 
 | Model | Backend | Original BF16 | GGUF Q8 | GGUF Q4 | GGUF Q2 | GGUF Q1 |
 |---|---|---|---|---|---|---|
-| Qwen3.5 0.8B | CPU | run/scope/8K/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
+| Qwen3.5 0.8B | CPU | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
 | Qwen3.5 0.8B | ROCm | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
-| Qwen3.5 2B | CPU | run/scope/8K/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
+| Qwen3.5 2B | CPU | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
 | Qwen3.5 2B | ROCm | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
-| Qwen3.8 27B | CPU | run/scope/yes/– | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap |
-| Qwen3.8 27B | ROCm | run/scope/16K+/gap | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap |
+| Qwen3.8 27B | CPU | run/scope/yes/– | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap | run/scope/16K+/gap |
+| Qwen3.8 27B | ROCm | run/scope/16K+/gap | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap | run/scope/16K+/gap |
 | Qwen4 35B-A3B | CPU | run/scope/yes/– | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap | run/scope/16K+/gap |
 | Qwen4 35B-A3B | ROCm | hybrid/scope/yes/– | hybrid/scope/2K/gap | hybrid/scope/2K/gap | hybrid/scope/2K/gap | hybrid/scope/2K/gap |
 
@@ -49,6 +49,26 @@ coverage. Keep exact source variants separate within each quantization.
   27B BF16 CPU lacks a fitting matched control. Qwen4 original needs
   a matching provider on both backends, not Exp. No ratio on failed
   length guards or incomplete streams.
+
+- X2 [original CPU](../../docs/CURRENT_BASELINE.md#extended-original-bf16-cpu-serving):
+  0.8B and 2B completed 8,197 and 16,386 +64 twice. Lost to fresh vLLM
+  CPU; exclude 2B 8K +64 on finish reason, matched +32 instead.
+  [27B IQ1](../../docs/CURRENT_BASELINE.md#qwen38-27b-iq1-extended-histories)
+  completed 8,193 and 16,389 +32 on CPU and HIP. Lost to llama.cpp.
+  These are served histories, not independent state comparisons.
+
+- [Indexed BF16 CPU](../../docs/CURRENT_BASELINE.md#indexed-cpu-readout-and-peer-prefill):
+  reuse grouped value loads and publish admitted KV suffixes on readout;
+  private verification still requires complete domains. Stage prompt
+  windows for resident peers when the host budget covers each slot.
+  X2: active 1 and 2, unequal 1/512 pair vs singleton after refusal and
+  cancelled publication, 81 tiled/serial frontiers, 42 domains and all
+  248,320 final logits exact. Retry, stop and release to 16,001,819 B.
+  Four active plus one queued on each small model: overflow 429, live
+  cancellation, 1,028+64, 15+32, 19+16 and 5+2 identical to isolation.
+  Faster 8K/16K C1 and 1K C2 vs `0b8bea5f`, not a vLLM win.
+  All 13 private `scripts/check.sh` phases passed, resuming at CPU,
+  SDK, native protocol and native UI after local time limits.
 
 - 40/40 have real execution, including [five hybrid Qwen4 cells](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-token-addressing-and-gdn-coefficients);
   40/40 have [ordinary `run` and `serve`](../serving-and-speculation/TODO.md#serving-and-speculation)

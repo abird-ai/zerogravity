@@ -1563,8 +1563,13 @@ for 27B IQ1/IQ2, `one08-mj` and `one2b-mj` for Q1_0/IQ1_M, `low08-ud` and
 `low2b-ud` for the tested Q2 mixes. Don't infer general accuracy from
 backend agreement. Separate the public CPU arithmetic from ReferenceV1
 when checking the weak one-bit answers against independent implementations.
-Use the existing [CPU worker](../../crates/zerogravity/src/builtins/text/original_cpu.rs)
-for indexed BF16. At 27B keep the [two numerical profiles](../plans/model-execution/TODO.md#execution-foundations)
+[27B IQ1](CURRENT_BASELINE.md#qwen38-27b-iq1-extended-histories) served
+8K/16K +32 on CPU and HIP. Investigate HIP first text 231 → 1,165 s
+with no measured storage reads at 16K. [Indexed CPU](CURRENT_BASELINE.md#indexed-cpu-readout-and-peer-prefill)
+readout and resident peer prompt reuse cut 16K C1 and 1K C2 latency
+on both small models. C1 still trails [fresh vLLM](CURRENT_BASELINE.md#extended-original-bf16-cpu-serving).
+Use the existing [CPU worker](../../crates/zerogravity/src/builtins/text/original_cpu.rs).
+At 27B keep the [two numerical profiles](../plans/model-execution/TODO.md#execution-foundations)
 separate. Dynamic Torch CPU attention supports 1–32,768 positions subject
 to admission; the recorder remains bounded to 64. HF inputs `11, 353`
 are not natural feedback beginning `11, 220, 16, 24, 24`. Two full CPU

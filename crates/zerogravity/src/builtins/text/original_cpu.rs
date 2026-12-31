@@ -135,7 +135,7 @@ pub(crate) struct Model {
     tokens: Arc<Tokens>,
     snapshot: Box<str>,
     context: usize,
-    single_slot: bool,
+    prompt_window: bool,
     max_token_bytes: usize,
     _charge: GlobalResourceLease,
 }
@@ -403,6 +403,7 @@ pub(super) fn prepare(
         Binding::Direct(Box::new(cpu))
     };
     check_cancelled(cancelled)?;
+    let mut prompt_window = active == 1;
     let stops = match &bound {
         Binding::Torch(ops) => {
             ops.validate_dynamic_cpu_session(context)?;
@@ -422,7 +423,16 @@ pub(super) fn prepare(
                     native.indexed_completion_stops(config)?,
                 )
             };
-            StateBridge::new(&math).diagnostic_state_bytes(context as u64)?;
+            let bridge = StateBridge::new(&math);
+            bridge.diagnostic_state_bytes(context as u64)?;
+            // Keep one publication per turn. Only resident peers can stage
+            // ahead without also competing for unplanned weight transfers.
+            if active > 1 && cpu.supports_decode_pair() {
+                let slot = bridge.prompt_slot_bytes(context as u64)?;
+                prompt_window = host
+                    .budget_snapshot()
+                    .is_some_and(|budget| slot <= budget.remaining_bytes / active as u64);
+            }
             stops
         }
     };
@@ -444,7 +454,7 @@ pub(super) fn prepare(
         tokens,
         snapshot: approved_snapshot.into(),
         context,
-        single_slot: active == 1,
+        prompt_window,
         max_token_bytes,
         _charge: charge,
     }))
@@ -552,7 +562,7 @@ impl Executor for OriginalCpu {
             Binding::Direct(cpu) => {
                 let session =
                     OriginalCpuSession::for_completion(&cpu.get().0, 1, model.tokens.stops)?;
-                Session::Direct(if model.single_slot {
+                Session::Direct(if model.prompt_window {
                     session.with_prompt_window()
                 } else {
                     session

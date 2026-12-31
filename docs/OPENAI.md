@@ -119,8 +119,8 @@ zerogravity serve --offline --model local=qwen4-35b-a3b-q4 --cache "$CACHE" \
   --max-context 512 --max-output 128
 ```
 
-For the original Qwen3.5 0.8B and 2B on CPU, one active slot lets the
-worker share weight reads across prompt positions. Both served 8,193
+For the original Qwen3.5 0.8B and 2B on CPU, the worker can share
+weight reads across up to eight prompt positions. Both served 8,193
 input tokens plus 32 generated tokens with `--host-mib 6144 --max-context 9216`
 and `--no-prefix-cache`. These are tested limits, not minimum requirements.
 
@@ -139,12 +139,13 @@ not whole-process memory measurements. Use one direct model and one
 worker. Omit `--source-profile`, `--cohort-width` and prefix retention.
 
 For two concurrent requests, set `--active-per-worker 2` on that worker.
-With indexed 0.8B and 2B BF16 weights resident in host memory, two ready
-CPU decode requests can share feed-forward and output projections, even
-at different positions.
-Each keeps its own attention and recurrent state. A lone request does not
-wait for a partner. If the two drafts cannot fit together, the worker
-tries them separately. The mixed Torch 27B CPU and Qwen4 routes
+With indexed 0.8B and 2B BF16 weights resident in host memory, the CPU
+worker can prepare prompt positions ahead for each request if the host
+budget covers all active slots. It still commits one position per turn.
+Two ready decode requests can share feed-forward and output projections,
+even at different positions. Each keeps its own attention and recurrent
+state. A lone request does not wait for a partner. If the two drafts
+cannot fit together, the worker tries them separately. The mixed Torch 27B CPU and Qwen4 routes
 interleave requests. The 27B CPU worker reads each matrix window for
 up to eight prompt positions per turn. Qwen4 CPU GGUF shares verified
 weights across slots when the host budget permits. More slots can reduce

@@ -234,10 +234,19 @@ struct LayerRequest<'a> {
     earlier: &'a mut [Vec<PreparedDomain>],
 }
 
+struct AdmittedRows<'a> {
+    draft: TaskDraft,
+    _workspace: GlobalResourceLease,
+    append_kv: Option<&'a TaskCoordinator>,
+    proposal_bytes: u64,
+}
+
 #[derive(Clone, Copy)]
 enum TokenReadout {
     StateOnly,
     Logits,
+    // Private verification always stages complete domains, even on its first step.
+    SequenceLogits,
     Trace(Option<usize>),
     Greedy,
 }
@@ -388,6 +397,25 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         whole_model: bool,
         output_width: u64,
     ) -> Result<(TaskDraft, GlobalResourceLease)> {
+        let (output, scratch) =
+            self.draft_workspace::<ROWS>(attempt.frontier(), sizes, whole_model, output_width)?;
+        coordinator.admit_host_draft(
+            self.math.host(),
+            attempt,
+            sizes.kv,
+            sizes.convolution + sizes.recurrent,
+            output,
+            scratch,
+        )
+    }
+
+    fn draft_workspace<const ROWS: usize>(
+        &self,
+        frontier: u64,
+        sizes: QwenTextStateBytes,
+        whole_model: bool,
+        output_width: u64,
+    ) -> Result<(u64, u64)> {
         let cfg = self.math.config();
         let g = cfg.geometry();
         let hidden = u128::from(g.hidden_size) * ROWS as u128;
@@ -395,7 +423,6 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             u64::try_from(bytes).map_err(|_| Error::Limit("Qwen diagnostic host extent".into()))
         };
         let output = extent(4 * u128::from(output_width))?;
-        let frontier = attempt.frontier();
         let mut peak = 0;
         if sizes.recurrent != 0 {
             let layer = cfg.state_bytes_for_layers(frontier, 1, 0)?;
@@ -441,14 +468,7 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         }
         // Residual, normalization, projection inputs, packs and output rows.
         let scratch = extent(peak + 4 * 16 * hidden)?;
-        coordinator.admit_host_draft(
-            self.math.host(),
-            attempt,
-            sizes.kv,
-            sizes.convolution + sizes.recurrent,
-            output,
-            scratch,
-        )
+        Ok((output, scratch))
     }
 
     /// Register ALL GDN convolution/recurrent and full-attention KV state
@@ -822,6 +842,38 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         Ok(total)
     }
 
+    fn indexed_append(&self, owner: &TaskCoordinator) -> bool {
+        owner.root().frontier >= APPEND_FROM && self.math.indexed_bf16_decoder()
+    }
+
+    fn admit_rows<'a, const ROWS: usize>(
+        &self,
+        owner: &'a TaskCoordinator,
+        attempt: RootAttempt,
+        mut sizes: QwenTextStateBytes,
+        output_width: u64,
+        append: bool,
+    ) -> Result<AdmittedRows<'a>> {
+        debug_assert!(!append || ROWS == 1);
+        let capacity = append
+            .then(|| self.append_sizes(attempt.frontier(), &mut sizes))
+            .transpose()?;
+        let mut proposal_bytes = sizes.total()?;
+        let (mut draft, workspace) =
+            self.admit::<ROWS>(owner, attempt, sizes, true, output_width)?;
+        if let Some(capacity) = capacity {
+            proposal_bytes = proposal_bytes
+                .checked_sub(self.bind_appends(&mut draft, capacity)?)
+                .ok_or_else(|| Error::State("Qwen KV capacity exceeds draft".into()))?;
+        }
+        Ok(AdmittedRows {
+            draft,
+            _workspace: workspace,
+            append_kv: append.then_some(owner),
+            proposal_bytes,
+        })
+    }
+
     fn embed_rows<const ROWS: usize>(&self, tokens: [u32; ROWS]) -> Result<[Vec<f32>; ROWS]> {
         let mut embedded = [const { Vec::new() }; ROWS];
         let width = self.math.hidden_width()?;
@@ -926,7 +978,11 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
         self.check_cancelled()?;
         debug_assert_eq!(attempt.frontier() - root.frontier, ROWS as u64);
         debug_assert!(
-            ROWS == 1 || matches!(readout, TokenReadout::StateOnly | TokenReadout::Logits)
+            ROWS == 1
+                || matches!(
+                    readout,
+                    TokenReadout::StateOnly | TokenReadout::SequenceLogits
+                )
         );
         let selected_gdn_state = match readout {
             TokenReadout::Trace(layer) => Some(layer),
@@ -945,48 +1001,44 @@ impl<'m, 'b, 's> StateBridge<'m, 'b, 's> {
             .map(|layer| TraceRecorder::new(root.frontier as usize, layer))
             .transpose()?;
         let next_frontier = attempt.frontier();
-        let mut sizes = self.state_sizes(next_frontier, None)?;
-        // Keep small drafts exact. Amortize growth on long FP8 prefill
-        // without changing the logical state or the publication interval.
-        let append_capacity = if ROWS == 1
+        let sizes = self.state_sizes(next_frontier, None)?;
+        let append_fp8 = ROWS == 1
             && !readout.has_readout()
             && self.math.dtype() == Precision::DynamicFp8Diagnostic
             && !self.math.mtp_enabled()
-            && root.frontier >= APPEND_FROM
-        {
-            Some(self.append_sizes(next_frontier, &mut sizes)?)
-        } else {
-            None
-        };
-        let mut remaining = sizes.total()?;
+            && root.frontier >= APPEND_FROM;
+        let append_bf16 = ROWS == 1
+            && matches!(readout, TokenReadout::StateOnly | TokenReadout::Logits)
+            && self.indexed_append(coordinator);
         let geometry = self.math.geometry();
         let output_width = match readout {
             TokenReadout::StateOnly => 0,
             TokenReadout::Greedy => 2,
-            TokenReadout::Logits | TokenReadout::Trace(_) => geometry
-                .vocab_size
-                .checked_mul(ROWS as u64)
-                .ok_or_else(|| Error::Limit("original Qwen readout extent".into()))?,
+            TokenReadout::Logits | TokenReadout::SequenceLogits | TokenReadout::Trace(_) => {
+                geometry
+                    .vocab_size
+                    .checked_mul(ROWS as u64)
+                    .ok_or_else(|| Error::Limit("original Qwen readout extent".into()))?
+            }
         };
-        let (mut draft, _workspace) =
-            self.admit::<ROWS>(coordinator, attempt, sizes, true, output_width)?;
-        let (last, mut domains) = self.forward_rows(
-            root,
-            tokens,
-            readout,
-            recorder.as_mut(),
-            append_capacity.map(|_| coordinator),
-            &mut [],
-        )?;
-        if let Some(capacity) = append_capacity {
-            remaining = remaining
-                .checked_sub(self.bind_appends(&mut draft, capacity)?)
-                .ok_or_else(|| Error::State("Qwen KV capacity exceeds draft".into()))?;
-        }
+        let admit = |append| {
+            self.admit_rows::<ROWS>(coordinator, attempt.clone(), sizes, output_width, append)
+        };
+        let AdmittedRows {
+            draft,
+            _workspace,
+            append_kv,
+            proposal_bytes,
+        } = match admit(append_fp8 || append_bf16) {
+            Err(Error::Resource(_)) if append_bf16 => admit(false)?,
+            result => result?,
+        };
+        let (last, mut domains) =
+            self.forward_rows(root, tokens, readout, recorder.as_mut(), append_kv, &mut [])?;
         if self.math.mtp_enabled() {
             domains.push(self.advance_mtp(root, next_frontier, tokens, &last)?);
         }
-        Self::validate_proposal(root, &domains, remaining)?;
+        Self::validate_proposal(root, &domains, proposal_bytes)?;
         self.check_cancelled()?;
         let output = project(last.each_ref().map(Vec::as_slice), recorder.as_mut())?;
         self.check_cancelled()?;

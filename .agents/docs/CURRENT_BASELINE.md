@@ -467,6 +467,57 @@ text. Some post-first times rose vs prior (2B at 2,063: 54.5–55.4 →
 post-first delivery. Two orders, not confidence intervals. No prefix hits,
 clean worker shutdown and no incremental VRAM or KFD clients.
 
+### Extended original BF16 CPU serving
+
+X2, `0b8bea5f`, 17,408 context, 9.75–10.5 GiB ZG host. Same vLLM CPU
+settings, separate fresh 32+8 warmup per timed request. Two observations
+each, ZG first then vLLM first. Independent finite-logprob controls
+reproduced each vLLM warmup and response. No prefix hits. ZG / vLLM:
+
+| Size · input + output | First text s | Elapsed s | Post-first ms/token | P95 SSE gap ms | Output tok/s | Max child RSS MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.8B · 8,197+64 | 74.5–75.3 / 6.6–7.1 | 81.3–81.8 / 8.4–9.0 | 102–107 / 28–30 | 113 / 33–40 | 0.78–0.79 / 7.1–7.6 | 3,042–3,717 / 4,679–4,711 |
+| 0.8B · 16,386+64 | 249.3–249.8 / 13.6–15.6 | 263.7–264.3 / 17.8–18.7 | 228–231 / 34–80 | 234–237 / 41–66 | 0.24 / 3.4–3.6 | 4,181–4,283 / 4,695–4,702 |
+| 2B · 8,197+32 | 103.5–103.8 / 11.5–17.1 | 107.8–108.1 / 13.1–18.9 | 139–140 / 52–59 | 149–156 / 58–68 | 0.30 / 1.7–2.4 | 5,729–6,133 / 8,272–8,292 |
+| 2B · 16,386+64 | 307.8–314.3 / 22.7–25.6 | 324.6–331.5 / 26.8–29.0 | 267–273 / 55–64 | 280–294 / 63–68 | 0.19–0.20 / 2.2–2.4 | 6,814–6,840 / 8,273–8,291 |
+
+All `length`, slower throughout. Identical cross-engine text on 0.8B
+16K and 2B 8K +32 only. Excluded 2B 8K +64 (`length` vs `stop` at 64
+in both orders). One earlier 2B startup refused 10,752 MiB after host
+headroom fell to 10,704; resampled after reading sources. All workers
+joined and X2 returned to baseline. No sustained vLLM claim.
+
+### Indexed CPU readout and peer prefill
+
+X2 vs `0b8bea5f`, same raw originals, two runs per build, +64 `length`.
+C1: 17,408 context, four successive prompts per launch, each after a
+32+8 warmup. Grouped value reads and admitted KV suffix publication
+on ordinary readouts. Prior → new, seconds except post-first ms/token:
+
+| Model · inputs | First text | Elapsed | Post-first |
+| --- | ---: | ---: | ---: |
+| 0.8B · 1,033 | 6.73–6.92 → 6.63–6.72 | 8.52–8.75 → 8.43–8.48 | 28–29 → 28–29 |
+| 0.8B · 2,063 | 14.23–14.25 → 14.03–14.16 | 16.35–16.36 → 16.03–16.14 | 33–34 → 32 |
+| 0.8B · 8,197 | 74.5–75.4 → 68.2–68.6 | 81.4–82.5 → 71.6–72.1 | 109–112 → 54–55 |
+| 0.8B · 16,386 | 250–252 → 182–185 | 266–267 → 187–191 | 238–247 → 86 |
+| 2B · 1,033 | 10.61–10.74 → 10.50–10.58 | 13.82–13.96 → 13.79–13.83 | 51 → 52 |
+| 2B · 2,063 | 21.96–21.97 → 21.45–22.06 | 25.46–25.51 → 24.92–25.56 | 55–56 → 55–56 |
+| 2B · 8,197 | 106 → 98–99 | 115 → 103–104 | 135–136 → 76–78 |
+| 2B · 16,386 | 316 → 245–246 | 333–334 → 252 | 271–273 → 109–110 |
+
+C2: 3,072 context, 1,033 and 1,044 inputs. Also enable per-session
+prompt windows when resident and budgeted. Prior, new, new, prior:
+
+| Model | P95 first text s | P95 elapsed s | Output tok/s | Peak RSS MiB |
+| --- | ---: | ---: | ---: | ---: |
+| 0.8B | 46.1–46.6 → 14.5–14.6 | 48.4–49.0 → 16.7–16.8 | 2.61–2.65 → 7.63–7.64 | 2,282–2,330 → 2,828–2,893 |
+| 2B | 82.6–84.5 → 22.5–23.1 | 86.6–88.3 → 26.5–26.9 | 1.45–1.48 → 4.75–4.84 | 4,865–5,092 → 5,277–5,502 |
+
+Identical usage and replies throughout. Higher C2 RSS. Split 2B C1 2K
+elapsed, slower 2B 1K post-first. Long C1 still behind the fresh vLLM
+measurements above; these A/Bs compare ZG builds only. No prefix hits,
+workers joined, no incremental device use.
+
 ## Same-file GGUF serving on X2
 
 31 Dec · Qwen3.5 0.8B Q4_K_M (`bd258782e35f7f45…`), `8ce88f2a`
@@ -975,6 +1026,25 @@ readiness 60.05 / 73.65 s. Workers joined, both exited 0, no GPU use.
 
 Elapsed speedups 2.27–2.45× / 2.17–2.26× in this storage-bound regime.
 Not a fixed-build order isolation or a resident comparison.
+
+### Qwen3.8 27B IQ1 extended histories
+
+X2 UD-IQ1_M, one pair each, ZG first, 17,408 slots per request, C1.
+27B-tokenized Medium bodies, same compact 5+1 warmup, `length` +32,
+no hits. ZG / llama.cpp. CPU host 10 GiB, HIP host 10.5 GiB and auto
+VRAM. Upstream HIP reported 65/65 layers offloaded.
+
+| Backend · inputs | First text s | Elapsed s | Post-first ms/token | P95 SSE gap ms | Output tok/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CPU · 8,193 | 542 / 97 | 554 / 102 | 379 / 136 | 405 / 160 | 0.058 / 0.315 |
+| CPU · 16,389 | 1,157 / 222 | 1,178 / 227 | 663 / 154 | 685 / 172 | 0.027 / 0.141 |
+| HIP · 8,193 | 231 / 23 | 236 / 24 | 159 / 46 | 159 / 48 | 0.136 / 1.311 |
+| HIP · 16,389 | 1,165 / 48 | 1,173 / 50 | 257 / 48 | 260 / 50 | 0.027 / 0.641 |
+
+Only HIP 8K text matched. Peak RSS MiB: CPU 9,444 / 8,130, HIP
+8,665 / 1,363; sampled HIP VRAM delta 15,117 / 8,225 MiB. Investigate
+HIP prefill scaling; no process storage reads on ZG's 16K HIP request.
+Workers joined, exits 0, VRAM back to 272,351,232 B, KFD empty.
 
 ### Qwen4 35B-A3B raw inputs
 

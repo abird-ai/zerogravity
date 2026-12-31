@@ -54,7 +54,7 @@ impl OriginalCpuSession {
         })
     }
 
-    /// Share source reads within a prompt when no peer needs the worker.
+    /// Share prompt reads within a session. Each turn still publishes one row.
     pub fn with_prompt_window(mut self) -> Self {
         self.prompt_window = Some(Default::default());
         self
