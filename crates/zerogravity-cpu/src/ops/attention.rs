@@ -541,7 +541,7 @@ fn normalize_for_value<'a>(
 /// Multiply each query head's probabilities by its grouped value head.
 /// Slabs and probabilities must be in the same order, dense or selected.
 pub fn source_attention_value(
-    region: AttentionValueRegion<'_, impl AsRef<[f32]>>,
+    region: AttentionValueRegion<'_, impl AsRef<[f32]> + Sync>,
 ) -> Result<Vec<f32>> {
     super::GgmlBatch::Vector.attention_value(region)
 }
@@ -568,9 +568,9 @@ impl super::GgmlBatch {
     /// llamafile SGEMM uses one FMA register per result; vec_dot uses four.
     pub fn attention_value(
         self,
-        region: AttentionValueRegion<'_, impl AsRef<[f32]>>,
+        region: AttentionValueRegion<'_, impl AsRef<[f32]> + Sync>,
     ) -> Result<Vec<f32>> {
-        region.compute(|r| self.value_dispatch(r, None, 0))
+        region.compute(|r| self.dense_value(r))
     }
 
     /// Same dense kernel over the exact finite rows retained by the caller.
@@ -579,15 +579,17 @@ impl super::GgmlBatch {
         region: AttentionValueRegion<'_>,
         values: &KvSlabs,
     ) -> Result<Vec<f32>> {
-        region.compute_retained(values, |r| {
-            #[cfg(target_arch = "x86_64")]
-            if self.is_vector()
-                && let Some(out) = vector_groups(r)
-            {
-                return out;
-            }
-            self.value_dispatch(r, None, 0)
-        })
+        region.compute_retained(values, |r| self.dense_value(r))
+    }
+
+    fn dense_value(self, r: AttentionValueRegion<'_, impl AsRef<[f32]> + Sync>) -> Vec<f32> {
+        #[cfg(target_arch = "x86_64")]
+        if self.is_vector()
+            && let Some(out) = vector_groups(r)
+        {
+            return out;
+        }
+        self.value_dispatch(r, None, 0)
     }
 
     /// (Readers, KV heads per pass) for each balanced causal batch.
@@ -944,7 +946,7 @@ fn values_grouped_avx2<const HEADS: usize>(
 // One reader, four siblings. Split channels, never the token reduction:
 // each task owns all 32 vector lanes and shares every value load.
 #[cfg(target_arch = "x86_64")]
-fn vector_groups(r: AttentionValueRegion<'_>) -> Option<Vec<f32>> {
+fn vector_groups(r: AttentionValueRegion<'_, impl AsRef<[f32]> + Sync>) -> Option<Vec<f32>> {
     use rayon::prelude::*;
     const CHANNELS: usize = 128;
     if !grouped_shape(r, 4, CHANNELS) || !source_f32::avx2_available() {
@@ -982,7 +984,7 @@ fn vector_groups(r: AttentionValueRegion<'_>) -> Option<Vec<f32>> {
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
 fn vector_tile<const C: usize>(
-    r: AttentionValueRegion<'_>,
+    r: AttentionValueRegion<'_, impl AsRef<[f32]>>,
     weights: [&[f32]; 4],
     start: usize,
 ) -> [[f32; C]; 4] {
@@ -1661,6 +1663,24 @@ mod tests {
             let decoded = GgmlBatch::Vector
                 .attention_value_retained(pv, &rows)
                 .unwrap();
+            let views: Vec<&[f32]> = r.keys.iter().map(AsRef::as_ref).collect();
+            let borrowed = source_attention_value(AttentionValueRegion {
+                source_identity: pv.source_identity,
+                operation: pv.operation,
+                probabilities: pv.probabilities,
+                values: &views,
+                head_width: pv.head_width,
+                query_heads: pv.query_heads,
+                kv_heads: pv.kv_heads,
+                padded_tokens: pv.padded_tokens,
+            })
+            .unwrap();
+            assert!(
+                borrowed
+                    .iter()
+                    .map(|x| x.to_bits())
+                    .eq(decoded.iter().map(|x| x.to_bits()))
+            );
             for (actual, expected) in [
                 (out, values::<1, 8>(pv, None, 0, scalar)),
                 (decoded, values::<1, 32>(pv, None, 0, scalar)),
