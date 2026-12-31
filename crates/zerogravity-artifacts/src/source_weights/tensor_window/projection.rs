@@ -21,25 +21,75 @@ pub(super) struct Scale {
     pub(super) axis: ScaleAxis,
 }
 
-// Keep the directory outside the issuer: each retained projection owns that
-// issuer and its authenticated tile leases. No owner cycle, no per-session copy.
+/// A model owns the directory, never the issuer retained by each matrix.
+#[derive(Default)]
+pub struct ProjectionPlacement(std::sync::OnceLock<Box<ProjectionCache>>);
+
+struct ProjectionCache {
+    projections: Vec<VerifiedProjection>,
+    bytes: usize,
+    directory: WindowWorkspace,
+}
+
 #[cfg(target_os = "linux")]
 impl SourceWeights {
-    /// Cold preparation for unscaled, windowed matrices. Select whole projections
-    /// within the caller's spare budget. Never retry a failed read as a miss.
     pub fn retain_gguf_projections(
         &self,
         limit: usize,
         cancelled: &AtomicBool,
         select: impl Fn(&TensorInfo) -> bool,
     ) -> Result<usize> {
-        use super::super::{ProjectionCache, SourceStorage};
-        let SourceStorage::GgufWindows(source, slot) = &self.source else {
+        let super::super::SourceStorage::GgufWindows(source, placement) = &self.source else {
             return Ok(0);
         };
+        placement.retain(source, limit, cancelled, select)
+    }
+
+    /// Resolve against the same immutable issuer, including after partial placement.
+    pub fn with_gguf_projection<T>(
+        &self,
+        name: &str,
+        run: impl FnOnce(&VerifiedProjection) -> Result<T>,
+    ) -> Result<T> {
+        let super::super::SourceStorage::GgufWindows(source, placement) = &self.source else {
+            return Err(Error::State("expected windowed GGUF projection".into()));
+        };
+        if let Some(p) = placement.find(source, name)? {
+            return run(p);
+        }
+        run(&source.gguf_projection(name)?)
+    }
+}
+
+impl ProjectionPlacement {
+    fn cache(&self, source: &VerifiedTensorSource) -> Result<Option<&ProjectionCache>> {
+        let cache = self.0.get().map(Box::as_ref);
+        if cache.is_some_and(|c| !c.directory.source().same_issuer(source)) {
+            return Err(Error::State("foreign GGUF projection directory".into()));
+        }
+        Ok(cache)
+    }
+
+    /// A published directory remains charged even under new admission pressure.
+    pub fn retained_bytes(&self, source: &VerifiedTensorSource) -> Result<usize> {
+        Ok(self.cache(source)?.map_or(0, |c| c.bytes))
+    }
+
+    /// Cold preparation for unscaled, windowed matrices. Select whole projections
+    /// within the caller's spare budget. Never retry a failed read as a miss.
+    pub fn retain(
+        &self,
+        source: &VerifiedTensorSource,
+        limit: usize,
+        cancelled: &AtomicBool,
+        select: impl Fn(&TensorInfo) -> bool,
+    ) -> Result<usize> {
         source_not_cancelled(Some(cancelled))?;
-        if let Some(cache) = slot.get() {
+        if let Some(cache) = self.cache(source)? {
             return Ok(cache.bytes);
+        }
+        if cfg!(windows) || source.gguf_architecture().is_none() {
+            return Ok(0);
         }
         let count = source.0.tensors.len();
         let metadata = size_of::<ProjectionCache>() + count * size_of::<VerifiedProjection>();
@@ -82,9 +132,10 @@ impl SourceWeights {
             let cache = ProjectionCache {
                 projections,
                 bytes,
-                _directory: directory,
+                directory,
             };
-            Ok(slot.get_or_init(|| Box::new(cache)).bytes)
+            let _ = self.0.set(Box::new(cache));
+            Ok(self.cache(source)?.expect("published directory").bytes)
         };
         match prepare() {
             Err(Error::Resource(_)) => {
@@ -95,16 +146,12 @@ impl SourceWeights {
         }
     }
 
-    /// Resolve against the same immutable issuer, including after partial placement.
-    pub fn with_gguf_projection<T>(
+    fn find(
         &self,
+        source: &VerifiedTensorSource,
         name: &str,
-        run: impl FnOnce(&VerifiedProjection) -> Result<T>,
-    ) -> Result<T> {
-        let super::super::SourceStorage::GgufWindows(source, slot) = &self.source else {
-            return Err(Error::State("expected windowed GGUF projection".into()));
-        };
-        if let Some(cache) = slot.get()
+    ) -> Result<Option<&VerifiedProjection>> {
+        if let Some(cache) = self.cache(source)?
             && let Ok(index) = cache
                 .projections
                 .binary_search_by(|p| p.tensor().name.as_str().cmp(name))
@@ -116,10 +163,28 @@ impl SourceWeights {
                 .source
                 .cache_stamp_unchanged()?
             {
-                return run(p);
+                return Ok(Some(p));
             }
         }
-        run(&source.gguf_projection(name)?)
+        Ok(None)
+    }
+
+    /// Resolve prebound matrices without rebinding experts or dropping scales.
+    pub fn resolve<'a>(
+        &'a self,
+        source: &VerifiedTensorSource,
+        projection: &'a VerifiedProjection,
+    ) -> Result<&'a VerifiedProjection> {
+        if !projection.has_scale()
+            && projection.tensor().shape.len() == 2
+            && let Some(p) = self.find(source, &projection.tensor().name)?
+        {
+            if !p.matrix.same_binding(&projection.matrix) {
+                return Err(Error::State("foreign GGUF projection binding".into()));
+            }
+            return Ok(p);
+        }
+        Ok(projection)
     }
 }
 
@@ -317,6 +382,10 @@ impl VerifiedProjection {
             .checked_mul(size_of::<ProjectionWindow>())
             .and_then(|n| n.checked_add(size_of::<Retained>()))
             .ok_or_else(|| Error::Limit("projection tile directory".into()))
+    }
+
+    pub fn is_retained(&self) -> bool {
+        self.retained.get().is_some()
     }
 
     /// Opt in at cold preparation. Keep exact authenticated weights and scales

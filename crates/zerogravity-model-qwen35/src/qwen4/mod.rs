@@ -56,6 +56,8 @@ pub struct TextSource {
     lookup: lookup::Table,
     #[cfg(feature = "cpu")]
     output: rows::Projection,
+    #[cfg(feature = "cpu")]
+    placement: zerogravity_artifacts::source_weights::ProjectionPlacement,
     _metadata: zerogravity_artifacts::source_weights::WindowWorkspace,
 }
 
@@ -172,6 +174,8 @@ impl TextSource {
         Ok(Self {
             #[cfg(feature = "cpu")]
             output: rows::Projection::bind(&source, &original::weight(&source, "output")?)?,
+            #[cfg(feature = "cpu")]
+            placement: Default::default(),
             source,
             config_sha256,
             config,

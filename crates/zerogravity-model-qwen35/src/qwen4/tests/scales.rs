@@ -378,8 +378,17 @@ fn logical_expert_batches_survive_physical_tails() {
     let baseline = source.workspace_reserved_bytes().unwrap();
     let initial = session.binding();
     let ids = traversal::IDS.repeat(3);
+    let visits = || {
+        let stats = source.window_cache_stats().unwrap();
+        stats.hits + stats.misses
+    };
+    let (tiles, scratch) = model.prompt_tiles(ids.len(), true).unwrap();
+    assert_eq!(tiles.projection, ids.len());
+    let wide_bytes = scratch.unwrap().bytes();
     let mut control = model.ggml_session(64, &cancel).unwrap();
+    let before = visits();
     let full = control.prepare(&ids, &cancel).unwrap();
+    let wide_visits = visits() - before;
     let logits: Vec<_> = full.logits().unwrap().iter().map(|x| x.to_bits()).collect();
     full.commit().unwrap();
     let next = control.prepare(&[3], &cancel).unwrap();
@@ -387,10 +396,17 @@ fn logical_expert_batches_survive_physical_tails() {
     drop(next);
     drop(control);
     assert_eq!(source.workspace_reserved_bytes().unwrap(), baseline);
-    // Expert counts stay logical across physical tiles. The one-row
-    // control below also crosses multiple ranked dispatch spans.
-    session.tile_limit = 8;
+    // The wide lease alone fits, but not its concurrent gathers and cold
+    // windows. Fall back to ordinary tiles without splitting logical counts.
+    let available = source.workspace_limit_bytes().unwrap() - baseline;
+    let hold = source
+        .reserve_backend_workspace(available as usize - wide_bytes)
+        .unwrap();
+    let before = visits();
     let split = session.prepare(&ids, &cancel).unwrap();
+    if cfg!(unix) {
+        assert!(wide_visits < visits() - before);
+    }
     assert!(
         split
             .logits()
@@ -401,9 +417,11 @@ fn logical_expert_batches_survive_physical_tails() {
     );
     cancel.store(true, std::sync::atomic::Ordering::Release);
     assert!(split.commit().is_err());
+    drop(hold);
     assert_eq!(session.binding(), initial);
     assert_eq!(source.workspace_reserved_bytes().unwrap(), baseline);
     cancel.store(false, std::sync::atomic::Ordering::Release);
+    // Cross multiple ranked dispatch spans as well as physical tiles.
     session.tile_limit = 1;
     let retry = session.prepare(&ids, &cancel).unwrap();
     assert!(

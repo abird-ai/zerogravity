@@ -3,7 +3,7 @@ use super::{Binding, Error, Result, VerifiedTensorSource, WindowProjector, check
 use std::sync::atomic::AtomicBool;
 use zerogravity_artifacts::{
     codecs::dequantize,
-    source_weights::{VerifiedMatrix, VerifiedProjection},
+    source_weights::{ProjectionPlacement, VerifiedMatrix, VerifiedProjection},
 };
 use zerogravity_core::{
     accelerator::{WindowTransform, program::MatrixAxes},
@@ -61,10 +61,13 @@ impl Projection {
     pub(super) fn retain_tiles(
         &self,
         source: &VerifiedTensorSource,
+        placement: &ProjectionPlacement,
         cancelled: &AtomicBool,
     ) -> Result<()> {
         match self {
-            Self::Gguf(p) => p.retain_tiles(source, cancelled),
+            Self::Gguf(p) => placement
+                .resolve(source, p)?
+                .retain_tiles(source, cancelled),
             Self::Original(_) => Err(Error::Unsupported(
                 "original Qwen4 projections are streamed only".into(),
             )),
@@ -203,6 +206,7 @@ impl Input<'_> {
 pub(super) struct Rows<'m, 'a> {
     pub(super) source: &'m VerifiedTensorSource,
     pub(super) projector: Option<&'m dyn WindowProjector>,
+    pub(super) placement: Option<&'m ProjectionPlacement>,
     pub(super) cancelled: &'a AtomicBool,
     pub(super) batch: GgmlBatch,
 }
@@ -216,6 +220,7 @@ impl Binding<'_> {
         Rows {
             source: self.model().source(),
             projector: self.projector(),
+            placement: Some(&self.model().placement),
             cancelled,
             batch,
         }
@@ -338,12 +343,10 @@ impl Rows<'_, '_> {
     }
 
     fn gguf_batch<'a>(&'a self, inputs: &'a [&'a [f32]]) -> Input<'a> {
-        Input::Gguf(GgufInput::batch_with(
-            self.source,
-            inputs,
-            self.batch,
-            self.cancelled,
-        ))
+        Input::Gguf(
+            GgufInput::prompt_with(self.source, inputs, self.batch, self.cancelled)
+                .with_placement(self.placement),
+        )
     }
 
     pub(super) fn with_input<T>(
@@ -364,11 +367,10 @@ impl Rows<'_, '_> {
         }
         if values.len() == width {
             return if self.batch == GgmlBatch::Reference {
-                f(&mut Input::Gguf(GgufInput::new(
-                    self.source,
-                    values,
-                    self.cancelled,
-                )))
+                f(&mut Input::Gguf(
+                    GgufInput::new(self.source, values, self.cancelled)
+                        .with_placement(self.placement),
+                ))
             } else {
                 f(&mut self.gguf_batch(&[values]))
             };

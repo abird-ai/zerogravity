@@ -18,7 +18,7 @@ use zerogravity_core::{
     optimization::{CausalTail, OutputRows},
     session_root::RootBinding,
 };
-use zerogravity_cpu::ops::GgmlBatch;
+use zerogravity_cpu::ops::{GgmlBatch, grouped_expert_dispatch_bytes};
 
 #[derive(Clone, Copy)]
 pub(super) struct PromptTiles {
@@ -31,6 +31,19 @@ impl PromptTiles {
         projection: 1,
         expert_workspace: 0,
     };
+
+    pub fn wide(c: &TextConfig, projection: usize) -> Result<Self> {
+        let k = c.num_experts_per_tok as usize;
+        let dispatch = grouped_expert_dispatch_bytes(projection, k)?;
+        // At most k-1 pending rows and one result per token. Two indices
+        // per rank cover both the peak pass and saved/next/free lists.
+        let rank = 4 * u128::from(c.hidden_size) + 2 * size_of::<usize>() as u128;
+        let bytes = dispatch as u128 + projection as u128 * k as u128 * rank;
+        Ok(Self {
+            projection,
+            expert_workspace: super::state::extent(bytes)?,
+        })
+    }
 }
 
 pub struct ResidualStack<'m> {

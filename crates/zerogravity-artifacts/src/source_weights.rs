@@ -25,19 +25,12 @@ mod tensor_window;
     any(target_os = "linux", target_os = "macos", windows)
 ))]
 pub use tensor_window::{
-    GatheredRows, ParameterWindow, ProjectionWindow, SourceOwnerWitness, TensorWindow,
-    VerifiedExperts, VerifiedGather, VerifiedLookup, VerifiedMatrix, VerifiedParameter,
-    VerifiedProjection, VerifiedTensorSource, VerifiedWindowPlan, WindowCacheStats, WindowModel,
-    WindowOpenLimits, WindowProjector, WindowStateImport, WindowSwiGlu, WindowWeight,
-    WindowWorkspace,
+    GatheredRows, ParameterWindow, ProjectionPlacement, ProjectionWindow, SourceOwnerWitness,
+    TensorWindow, VerifiedExperts, VerifiedGather, VerifiedLookup, VerifiedMatrix,
+    VerifiedParameter, VerifiedProjection, VerifiedTensorSource, VerifiedWindowPlan,
+    WindowCacheStats, WindowModel, WindowOpenLimits, WindowProjector, WindowStateImport,
+    WindowSwiGlu, WindowWeight, WindowWorkspace,
 };
-
-#[cfg(all(feature = "cache", target_os = "linux"))]
-struct ProjectionCache {
-    projections: Vec<VerifiedProjection>,
-    bytes: usize,
-    _directory: WindowWorkspace,
-}
 
 /// One source identity, possibly backed by several independently verified
 /// immutable allocations. Unadmitted local GGUF remains capped at 4 GiB.
@@ -53,10 +46,7 @@ enum SourceStorage {
     ))]
     Safetensors(Vec<Vec<u8>>),
     #[cfg(all(feature = "cache", target_os = "linux"))]
-    GgufWindows(
-        VerifiedTensorSource,
-        std::sync::OnceLock<Box<ProjectionCache>>,
-    ),
+    GgufWindows(VerifiedTensorSource, ProjectionPlacement),
 }
 impl SourceStorage {
     fn total_bytes(&self) -> usize {

@@ -460,6 +460,12 @@ impl Prepared {
         #[cfg(not(all(feature = "hip", target_os = "linux")))]
         let cpu = true;
         if cpu {
+            if config.active_per_worker == 1 && !options.retain_readout {
+                native
+                    .model()
+                    .retain_cpu_projections(config.max_context, cancelled)
+                    .map_err(|e| execution_error(e, cancelled))?;
+            }
             native.model().check_session_capacity(config.max_context)?;
         }
         let tokens = Arc::new(Tokens {

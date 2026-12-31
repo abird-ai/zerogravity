@@ -8,7 +8,7 @@ use super::{
 use crate::ops::GgmlBatch;
 use std::sync::atomic::{AtomicBool, Ordering};
 use zerogravity_artifacts::source_weights::{
-    TensorWindow, VerifiedMatrix, VerifiedProjection, VerifiedTensorSource,
+    ProjectionPlacement, TensorWindow, VerifiedMatrix, VerifiedProjection, VerifiedTensorSource,
 };
 use zerogravity_core::numerics::ActivationRow;
 
@@ -19,6 +19,7 @@ pub struct GgufInput<'a> {
     source: &'a VerifiedTensorSource,
     cancelled: &'a AtomicBool,
     rows: InputRows<'a>,
+    placement: Option<&'a ProjectionPlacement>,
 }
 
 enum InputRows<'a> {
@@ -28,6 +29,7 @@ enum InputRows<'a> {
         Option<(ActivationRow, QuantizedActivation)>,
     ),
     Many(BatchInputs<'a>, GgmlBatch),
+    Prompt(BatchInputs<'a>, GgmlBatch),
 }
 
 impl<'a> GgufInput<'a> {
@@ -40,6 +42,7 @@ impl<'a> GgufInput<'a> {
             source,
             cancelled,
             rows: InputRows::One(input, GgmlBatch::Reference, None),
+            placement: None,
         }
     }
 
@@ -63,6 +66,7 @@ impl<'a> GgufInput<'a> {
         Self {
             source,
             cancelled,
+            placement: None,
             rows: match inputs {
                 [input] if reduction == GgmlBatch::Vector => InputRows::One(input, reduction, None),
                 _ => InputRows::Many(BatchInputs::new(inputs), reduction),
@@ -70,10 +74,36 @@ impl<'a> GgufInput<'a> {
         }
     }
 
+    /// One admitted GGML prompt or routed group. In addition to all outputs
+    /// and packs, the caller admits one temporary stripe of activation copies.
+    /// Ordinary tiles and vector reductions keep their original reader.
+    pub fn prompt_with(
+        source: &'a VerifiedTensorSource,
+        inputs: &'a [&'a [f32]],
+        reduction: GgmlBatch,
+        cancelled: &'a AtomicBool,
+    ) -> Self {
+        if reduction.is_vector() || inputs.len() <= 1 {
+            return Self::batch_with(source, inputs, reduction, cancelled);
+        }
+        Self {
+            source,
+            cancelled,
+            rows: InputRows::Prompt(BatchInputs::new(inputs), reduction),
+            placement: None,
+        }
+    }
+
+    /// Resolve eligible prebound matrices against a model-wide host directory.
+    pub fn with_placement(mut self, placement: Option<&'a ProjectionPlacement>) -> Self {
+        self.placement = placement;
+        self
+    }
+
     pub fn row_count(&self) -> usize {
         match &self.rows {
             InputRows::One(..) => 1,
-            InputRows::Many(tile, _) => tile.row_count(),
+            InputRows::Many(tile, _) | InputRows::Prompt(tile, _) => tile.row_count(),
         }
     }
 
@@ -90,6 +120,10 @@ impl<'a> GgufInput<'a> {
     ) -> Result<Vec<f32>> {
         let source = self.source;
         let cancelled = self.cancelled;
+        let projection = match self.placement {
+            Some(placement) => placement.resolve(source, projection)?,
+            None => projection,
+        };
         match &mut self.rows {
             InputRows::One(input, reduction, slot) => {
                 let encoding = validate(source, projection, cancelled)?;
@@ -121,14 +155,28 @@ impl<'a> GgufInput<'a> {
                 )?;
                 Ok(result)
             }
-            InputRows::Many(tile, reduction) => tile.project_windows::<false>(
-                source,
-                projection,
-                *reduction,
-                first,
-                super::STRIPE_ROWS,
-                cancelled,
-            ),
+            InputRows::Prompt(tile, reduction)
+                if tile.row_count()
+                    > super::projection_batch_rows(projection.columns().max(projection.rows())) =>
+            {
+                tile.project_windows::<true>(
+                    source,
+                    projection,
+                    *reduction,
+                    first,
+                    super::STRIPE_ROWS,
+                    cancelled,
+                )
+            }
+            InputRows::Many(tile, reduction) | InputRows::Prompt(tile, reduction) => tile
+                .project_windows::<false>(
+                    source,
+                    projection,
+                    *reduction,
+                    first,
+                    super::STRIPE_ROWS,
+                    cancelled,
+                ),
         }
     }
 

@@ -19,6 +19,64 @@ impl WindowModel for TextSource {
     }
 }
 
+#[cfg(feature = "cpu")]
+impl TextSource {
+    /// Exclusive CPU serving. Keep the full session and prompt charged while
+    /// placing dense GGUF operands; experts and lookup tables stay streamed.
+    pub fn retain_cpu_projections(
+        &self,
+        capacity: usize,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<usize> {
+        super::check_cancelled(cancelled)?;
+        let source = self.source();
+        let retained = self.placement.retained_bytes(source)?;
+        if retained != 0 || cfg!(windows) || source.gguf_architecture().is_none() {
+            return Ok(retained);
+        }
+        // An explicitly pinned readout already owns its tiles.
+        let pinned = match &self.output {
+            super::rows::Projection::Gguf(p) if p.is_retained() => Some(p.tensor().name.as_str()),
+            _ => None,
+        };
+        let prepare = || -> Result<usize> {
+            let count = source.tensor_names().count();
+            let _names = source.reserve_workspace(count * size_of::<&str>())?;
+            let mut names = Vec::with_capacity(count);
+            let roles = self.visit_weights(&mut |name, kind| {
+                if kind == WindowWeight::Projection && Some(name) != pinned {
+                    names.push(source.tensor_info(name)?.name.as_str());
+                }
+                Ok(())
+            });
+            // The inventory declines scaled sources. Keep their existing
+            // paired-operand path; never place one half of a sealed pair.
+            if matches!(roles, Err(Error::Unsupported(_))) {
+                return Ok(0);
+            }
+            roles?;
+            names.sort_unstable();
+            let _session = self.ggml_session(capacity, cancelled)?;
+            let rows = capacity.min(zerogravity_cpu::ops::GgmlBatch::MICROBATCH_ROWS);
+            let _prompt = self.prompt_tiles(rows, rows > 1)?;
+            // Leave another quarter for gathers, staging and the serving worker.
+            let limit = source.workspace_limit_bytes()?;
+            let spare = (limit - limit / 4).saturating_sub(source.workspace_reserved_bytes()?);
+            self.placement
+                .retain(source, spare as usize, cancelled, |info| {
+                    names.binary_search(&info.name.as_str()).is_ok()
+                })
+        };
+        match prepare() {
+            Err(Error::Resource(_)) => {
+                super::check_cancelled(cancelled)?;
+                Ok(0)
+            }
+            result => result,
+        }
+    }
+}
+
 struct Roles<'a, 'v> {
     source: &'a VerifiedTensorSource,
     visit: Option<Visit<'v>>,

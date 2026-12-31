@@ -15,7 +15,7 @@ use zerogravity_artifacts::source_weights::{
 };
 use zerogravity_core::accelerator::{MatVecRegion, WindowTransform};
 use zerogravity_cpu::ops::{
-    ExpertGroup, GgmlBatch, ggml_source_exp_sum, grouped_expert_dispatch_bytes, grouped_experts,
+    ExpertGroup, GgmlBatch, ggml_source_exp_sum, grouped_expert_dispatch_bytes,
     ranked_expert_batches, top_k, try_grouped_experts_tiled,
 };
 
@@ -77,6 +77,7 @@ impl SharedGate {
                 input
                     .chunks_exact(p.elements())
                     .map(|activation| {
+                        check_cancelled(rows.cancelled)?;
                         Ok(rows.batch.project_vector(MatVecRegion {
                             source_identity: p.source_identity(),
                             tensor_name: &p.tensor().name,
@@ -175,9 +176,17 @@ impl Experts {
                     let routes = logits
                         .chunks_exact(c.num_experts as usize)
                         .map(|x| route(ggml, x, k));
-                    grouped_experts(&input, k, routes, |id, selected| {
-                        self.project_group(rows, c, id, selected, selected.len())
-                    })?
+                    // This tile is the complete logical operation, so the
+                    // selected row count is also the expert's reduction size.
+                    try_grouped_experts_tiled(
+                        &input,
+                        k,
+                        routes,
+                        tile,
+                        tiles.expert_workspace,
+                        |id, selected| self.project_group(rows, c, id, selected, selected.len()),
+                    )?
+                    .ok_or_else(|| Error::Limit("Qwen4 ranked expert workspace".into()))?
                 };
                 self.add_shared(rows, &input, hidden, &mut result)?;
                 Ok(result)

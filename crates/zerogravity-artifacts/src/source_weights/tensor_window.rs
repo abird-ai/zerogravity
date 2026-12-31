@@ -29,7 +29,7 @@ mod gguf;
 mod projection;
 pub use cache::WindowCacheStats;
 pub use gather::{GatheredRows, VerifiedGather, VerifiedLookup};
-pub use projection::{ProjectionWindow, VerifiedExperts, VerifiedProjection};
+pub use projection::{ProjectionPlacement, ProjectionWindow, VerifiedExperts, VerifiedProjection};
 
 #[derive(Clone, Copy, Debug)]
 pub struct WindowOpenLimits {

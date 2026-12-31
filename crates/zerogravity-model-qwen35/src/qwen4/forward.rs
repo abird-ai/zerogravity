@@ -19,7 +19,7 @@ use gdn::Gdn;
 use std::sync::{Arc, atomic::AtomicBool};
 use zerogravity_artifacts::source_weights::WindowWorkspace;
 use zerogravity_core::resource_arbiter::ResourceArbiter;
-use zerogravity_cpu::ops::GgmlBatch;
+use zerogravity_cpu::{ops::GgmlBatch, source::projection_batch_rows};
 
 pub struct TextSession<'m> {
     binding: Binding<'m>,
@@ -60,12 +60,13 @@ impl TextSource {
     /// Opt in before serving repeated readouts. All sessions share the
     /// admitted packed output tiles until the source model is dropped.
     pub fn retain_readout(&self, cancelled: &AtomicBool) -> Result<()> {
-        self.output.retain_tiles(self.source(), cancelled)
+        self.output
+            .retain_tiles(self.source(), &self.placement, cancelled)
     }
 
-    // One temporary tile for the entire traversal. The session already
-    // admits the scalar recurrence, attention scores, and output row.
-    fn prompt_tiles(
+    // One lease for the traversal. Only CPU GGML groups complete logical
+    // batches; reference and projected sessions retain bounded tiles.
+    pub(super) fn prompt_tiles(
         &self,
         limit: usize,
         grouped: bool,
@@ -91,7 +92,8 @@ impl TextSource {
             .max(routes.div_ceil(4))
             .max(256);
         let width = extent(width.into())?;
-        let span = limit.min(zerogravity_cpu::source::projection_batch_rows(width));
+        let limit = limit.min(GgmlBatch::MICROBATCH_ROWS);
+        let span = limit.min(projection_batch_rows(width));
         if span < 2 && !grouped {
             return Ok((PromptTiles::SINGLE, None));
         }
@@ -99,6 +101,13 @@ impl TextSource {
         // grouped dispatch buffers, not the decode-only workspace.
         if span == 0 {
             return Err(Error::Limit("Qwen4 projection tile width".into()));
+        }
+        if grouped && limit > span && self.source().gguf_architecture().is_some() {
+            match self.wide_prompt(limit, width) {
+                Ok((tiles, scratch)) => return Ok((tiles, Some(scratch))),
+                Err(Error::Resource(_) | Error::Limit(_)) => {}
+                Err(e) => return Err(e),
+            }
         }
         // At most 12 live planes (residual, mixer or trunk, packs and
         // row metadata) plus four planes for ranked MoE. Each <= 2 MiB.
@@ -112,6 +121,30 @@ impl TextSource {
             expert_workspace: bytes - span * 4 * 6 * expert_width as usize,
         };
         Ok((tiles, Some(self.source().reserve_workspace(bytes)?)))
+    }
+
+    fn wide_prompt(&self, rows: usize, width: usize) -> Result<(PromptTiles, WindowWorkspace)> {
+        let source = self.source();
+        let c = self.config();
+        let tiles = PromptTiles::wide(c, rows)?;
+        // Same live planes, including the router input pack while a selected
+        // expert runs. Only one reader stripe makes an extra packed copy.
+        let readers = rows.min(projection_batch_rows(1));
+        let planes = (12 * rows + readers) as u128 * width as u128 * 4;
+        let bytes = extent(planes + tiles.expert_workspace as u128)?;
+        let scratch = source.reserve_backend_workspace(bytes)?;
+
+        // Probe both live gather outputs, one decoded row and the larger
+        // (ngram) permutation. Actual gathers and cold weight/scale windows
+        // still admit their own leases, including on later microbatches.
+        let row = 4 * c.hidden_size as usize;
+        let order = 2 * u128::from(c.heads_per_ngram) * size_of::<[usize; 2]>() as u128;
+        let gather = rows as u128 * (2 * row as u128 + order) + row as u128;
+        let _gather = source.reserve_backend_workspace(extent(gather)?)?;
+        let tile = source.projection_tile_bytes();
+        let window = tile.max(4 * width).max(source.staging_chunk_bytes() + row);
+        source.reserve_window_staging([window, tile])?;
+        Ok((tiles, scratch))
     }
 
     /// Raw IDs, fixed vector reductions. Retains the serial replay control.
@@ -310,13 +343,14 @@ impl<'m> TextSession<'m> {
         } else {
             self.residuals.gather_span
         };
-        let mut residuals =
-            self.residuals
-                .begin_windowed(tokens, gather, cancelled, Some(root.base()))?;
         let limit = tokens.len().min(gather);
         #[cfg(test)]
         let limit = limit.min(self.tile_limit);
         let model = self.binding.model();
+        let mut residuals =
+            self.residuals
+                .begin_windowed(tokens, gather, cancelled, Some(root.base()))?;
+        // Release temporary gather storage before admission. No layer has run.
         let (tiles, scratch) = model.prompt_tiles(limit, self.ggml && tokens.len() > 1)?;
         let mut layers = Vec::with_capacity(self.layers.len());
         for layer in &mut self.layers {

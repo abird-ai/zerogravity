@@ -532,17 +532,54 @@ fn authenticated_text_components_are_ordered_and_transactional() {
             let mid = visits();
             longer.limit_gather_span(1);
             let serial = longer.prepare(&twice, &stop).unwrap();
-            assert!(mid - before < visits() - mid);
+            if cfg!(unix) {
+                assert!(mid - before < visits() - mid);
+            }
             assert!(
                 serial
                     .logits()
                     .unwrap()
                     .iter()
                     .map(|x| x.to_bits())
-                    .eq(last.into_iter().map(f32::to_bits))
+                    .eq(last.iter().map(|x| x.to_bits()))
             );
+            drop(serial);
+            drop(longer);
+            assert_eq!(reserved(), baseline);
+            #[cfg(unix)]
+            {
+                let retain = || model.retain_cpu_projections(twice.len(), &stop).unwrap();
+                let pressure = || {
+                    let remaining = host.arbiter.snapshot(&host.resource).unwrap().remaining;
+                    model
+                        .source()
+                        .reserve_backend_workspace((remaining - 1) as usize)
+                        .unwrap()
+                };
+                let hold = pressure();
+                assert_eq!(retain(), 0);
+                drop(hold);
+                let bytes = retain();
+                assert!(bytes > 0);
+                let hold = pressure();
+                assert_eq!(retain(), bytes);
+                drop(hold);
+                model.retain_readout(&stop).unwrap();
+                assert_eq!(reserved(), baseline + bytes as u64);
+                let mut retained = model.session(twice.len(), &stop).unwrap();
+                let start = visits();
+                let replay = retained.prepare(&twice, &stop).unwrap();
+                assert!(visits() - start < mid - before);
+                assert!(
+                    replay
+                        .logits()
+                        .unwrap()
+                        .iter()
+                        .map(|x| x.to_bits())
+                        .eq(last.into_iter().map(f32::to_bits))
+                );
+            }
         }
-        assert_eq!(reserved(), baseline);
         logits
     };
     let initial = model.initial_history();

@@ -414,6 +414,7 @@ impl IndexAttempt<'_> {
         let rows = Rows {
             source: &source,
             projector: None,
+            placement: None,
             cancelled: self.cancelled,
             batch: GgmlBatch::Reference,
         };

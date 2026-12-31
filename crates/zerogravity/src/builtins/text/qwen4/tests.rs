@@ -410,22 +410,7 @@ fn concurrent_populated_conversations() -> TestResult {
     Ok(())
 }
 
-#[test]
-#[ignore = "requires an approved Qwen4 weight snapshot paired with the original text assets"]
-fn windowed_native_generation() -> TestResult {
-    use crate::run::{TaskTarget, TextControls, TextTask};
-    let cancel = AtomicBool::new(false);
-    let alias = "native-windowed";
-    let config = TextConfig {
-        host_mib: 4096,
-        max_context: 512,
-        max_output: 32,
-        ..Default::default()
-    };
-    let host = ServingHost::new(config.host_mib)?;
-    crate::cpu::runtime::admit_global_rayon(&host.transfer_admission(alias, "global-rayon")?)?;
-    let reserved = || host.budget_snapshot().unwrap().reserved_bytes;
-    let baseline = reserved();
+fn windowed_model(alias: &str, config: TextConfig, cancel: &AtomicBool) -> TestResult<Prepared> {
     let root = std::env::var("ZEROGRAVITY_QWEN4_CACHE")?;
     let weights = std::env::var("ZEROGRAVITY_QWEN4_WEIGHT_SNAPSHOT")?;
     let disk = std::env::var("ZEROGRAVITY_QWEN4_DISK_BYTES")?.parse()?;
@@ -442,10 +427,97 @@ fn windowed_native_generation() -> TestResult {
             text: config,
             ..Default::default()
         },
-        &cancel,
+        cancel,
     )?;
     let native = &prepared.model.tokens.native;
     assert_eq!(native.snapshot_ids(), Some(approved));
+    Ok(prepared)
+}
+
+#[test]
+#[ignore = "approved split GGUF, original text assets and Haswell FP32 logits"]
+fn ggml_windowed_replay() -> TestResult {
+    use std::io::Read;
+    use zerogravity_core::numerics::greedy_finite;
+
+    let ids = std::env::var("ZG_LLAMA_PROMPT_IDS")?
+        .split(',')
+        .map(str::parse::<u32>)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut reference =
+        std::fs::File::open(std::env::var_os("ZG_LLAMA_LOGITS").ok_or("missing logits")?)?;
+    const WIDTH: usize = 248_320;
+    const BYTES: usize = WIDTH * size_of::<f32>();
+    let len = usize::try_from(reference.metadata()?.len())?;
+    let steps = len / BYTES;
+    assert!(len.is_multiple_of(BYTES) && (2..=128).contains(&steps));
+    let config = TextConfig {
+        host_mib: 4096,
+        active_per_worker: 1,
+        max_context: ids.len() + steps,
+        max_output: steps,
+        ..Default::default()
+    };
+    let cancel = AtomicBool::new(false);
+    let alias = "ggml-replay";
+    let host = ServingHost::new(config.host_mib)?;
+    crate::cpu::runtime::admit_global_rayon(&host.transfer_admission(alias, "global-rayon")?)?;
+    let baseline = host.budget_snapshot().unwrap().reserved_bytes;
+    let prepared = windowed_model(alias, config, &cancel)?;
+    {
+        let model = prepared.model.tokens.native.model();
+        let retained = model.retain_cpu_projections(config.max_context, &cancel)?;
+        let _scratch = model.source().reserve_workspace(BYTES)?;
+        let mut raw = vec![0; BYTES];
+        let mut session = model.ggml_session(config.max_context, &cancel)?;
+        let rows = GgmlBatch::MICROBATCH_ROWS;
+        let split = (ids.len() - 1) / rows * rows;
+        for batch in ids[..split].chunks_exact(rows) {
+            session.prefill_without_logits(batch, &cancel)?;
+        }
+        let mut feedback = [0];
+        for step in 0..steps {
+            reference.read_exact(&mut raw)?;
+            let input = if step == 0 { &ids[split..] } else { &feedback };
+            let attempt = session.prepare(input, &cancel)?;
+            let logits = attempt.logits().unwrap();
+            assert_eq!(logits.len(), WIDTH);
+            feedback[0] = greedy_finite(logits)?.0;
+            for (i, (&value, &word)) in logits.iter().zip(raw.as_chunks::<4>().0).enumerate() {
+                assert_eq!(value.to_le_bytes(), word, "decision {step}, logit {i}");
+            }
+            let end = attempt.commit()?.frontier();
+            assert_eq!(end, (ids.len() + step) as u64);
+            eprintln!(
+                "Haswell: all {WIDTH} logits exact at {end}, greedy={}, retained={retained}",
+                feedback[0]
+            );
+        }
+    }
+    drop(prepared);
+    assert_eq!(host.budget_snapshot().unwrap().reserved_bytes, baseline);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires an approved Qwen4 weight snapshot paired with the original text assets"]
+fn windowed_native_generation() -> TestResult {
+    use crate::run::{TaskTarget, TextControls, TextTask};
+    let cancel = AtomicBool::new(false);
+    let alias = "native-windowed";
+    let config = TextConfig {
+        host_mib: 4096,
+        max_context: 512,
+        max_output: 32,
+        ..Default::default()
+    };
+    let host = ServingHost::new(config.host_mib)?;
+    crate::cpu::runtime::admit_global_rayon(&host.transfer_admission(alias, "global-rayon")?)?;
+    let reserved = || host.budget_snapshot().unwrap().reserved_bytes;
+    let baseline = reserved();
+    let prepared = windowed_model(alias, config, &cancel)?;
+    let native = &prepared.model.tokens.native;
+    let approved = native.snapshot_ids().unwrap();
     let model = native.model();
     let indexed = model.source().gguf_architecture().is_none();
     assert_eq!(
@@ -488,7 +560,11 @@ fn windowed_native_generation() -> TestResult {
     let tokens = ids.ids();
     let n = tokens.len() as u64;
     assert!(n > 9); // longest PLE delay
-    eprintln!("{weights} prepared; {} bytes reserved", reserved());
+    eprintln!(
+        "{} prepared; {} bytes reserved",
+        approved.weights,
+        reserved()
+    );
     let admitted = reserved();
     let remaining = host.budget_snapshot().unwrap().remaining_bytes;
     let pressure = host.admit(
