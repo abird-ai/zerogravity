@@ -220,6 +220,54 @@ fn hip_ordered_f32_rows() -> Result<()> {
         check(&p, &probabilities);
         check(&result, &expected);
     }
+    // KV publication relies on the producing append, even for a copied
+    // word outside the current query's nonzero channels. Neither append
+    // may clear an earlier status bit or inspect the unused prior suffix.
+    use cubecl::prelude::{BufferArg, CubeDim};
+    let mut poisoned = keys(253);
+    poisoned[252 * 256 + 1] = f32::NAN;
+    let prior = upload(&poisoned);
+    let new = upload(&[1.; 4 * 256]);
+    for start in [252, 253] {
+        let flags = || client.create_from_slice(u32::as_bytes(&[0x40]));
+        let (single, tile) = (flags(), flags());
+        let layout = F32Layout::dense(g, cap, start + 1, 4)?;
+        // SAFETY: complete disjoint banks and four new rows. The singleton
+        // consumes only the first. Read back on the same queue.
+        unsafe {
+            let arg = |h: &Handle, n| BufferArg::from_raw_parts(h.clone(), n);
+            crate::resident_bindings::append_checked_kv::launch_unchecked(
+                &client,
+                CubeCount::Static(cap as u32 * 2, 1, 1),
+                CubeDim::new_1d(128),
+                arg(&prior, cap * 256),
+                arg(&root_v, cap * 256),
+                arg(&new, 256),
+                arg(&new, 256),
+                arg(&next_k, cap * 256),
+                arg(&next_v, cap * 256),
+                arg(&single, 1),
+                start as u32,
+                0,
+                256,
+                cap,
+            );
+            layout.append(
+                &client,
+                false,
+                [
+                    &prior, &root_v, &new, &new, &alt_k, &alt_v, &next_k, &next_v, &tile,
+                ],
+            )?;
+        }
+        for flag in [single, tile] {
+            let expected = if start == 253 { NONFINITE_VALUE } else { 0 };
+            assert_eq!(
+                u32::from_bytes(&client.read_one(flag).unwrap())[0],
+                0x40 | expected
+            );
+        }
+    }
     check(&root_k, &keys(253));
     check(&root_v, &bank(253, tiny));
 

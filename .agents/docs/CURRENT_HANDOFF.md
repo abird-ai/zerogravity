@@ -1564,8 +1564,9 @@ for 27B IQ1/IQ2, `one08-mj` and `one2b-mj` for Q1_0/IQ1_M, `low08-ud` and
 backend agreement. Separate the public CPU arithmetic from ReferenceV1
 when checking the weak one-bit answers against independent implementations.
 [27B IQ1](CURRENT_BASELINE.md#qwen38-27b-iq1-extended-histories) served
-8K/16K +32 on CPU and HIP. Investigate HIP first text 231 → 1,165 s
-with no measured storage reads at 16K. [Indexed CPU](CURRENT_BASELINE.md#indexed-cpu-readout-and-peer-prefill)
+8K/16K +32 on CPU and HIP. [Tiled FP32 attention](CURRENT_BASELINE.md#hip-dense-attention-tiles)
+cut HIP 16K first text from 1,164–1,165 to 450–453 s. All four 27B
+GGUFs served both lengths on HIP; still behind llama.cpp. [Indexed CPU](CURRENT_BASELINE.md#indexed-cpu-readout-and-peer-prefill)
 readout and resident peer prompt reuse cut 16K C1 and 1K C2 latency
 on both small models. C1 still trails [fresh vLLM](CURRENT_BASELINE.md#extended-original-bf16-cpu-serving).
 Use the existing [CPU worker](../../crates/zerogravity/src/builtins/text/original_cpu.rs).

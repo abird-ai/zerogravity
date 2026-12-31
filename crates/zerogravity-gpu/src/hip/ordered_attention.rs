@@ -76,8 +76,10 @@ pub(crate) enum OrderedAttention {
     },
     F32Append,
     F32Scores,
+    F32TiledScores,
     F32Values,
     F32PromptValues,
+    F32TiledValues,
     WindowScores,
     WindowValues,
 }
@@ -87,6 +89,8 @@ impl OrderedAttention {
         match self {
             Self::F32Append => Some("zg_f32_append"),
             Self::F32Scores => Some("zg_f32_scores"),
+            Self::F32TiledScores => Some("zg_f32_tiled_scores"),
+            Self::F32TiledValues => Some("zg_f32_tiled_values"),
             Self::F32Values => Some("zg_f32_values"),
             Self::F32PromptValues => Some("zg_f32_prompt_values"),
             Self::WindowScores => Some("zg_f32_window_scores"),
@@ -954,9 +958,23 @@ impl F32Layout {
         [query, keys, dots, scores, status]: [&Handle; 5],
     ) -> Result<()> {
         use BufferIOAttr::*;
-        OrderedAttention::F32Scores.enqueue_grid(
+        // Keep a stripe of 64 keys local across query tiles and GQA
+        // siblings. Each wave still owns a single physical column.
+        let [blocks, heads, rows] = self.score_grid;
+        let stripes = blocks.div_ceil(16);
+        let (kernel, grid) = if rows.is_multiple_of(4)
+            && stripes <= client.properties().hardware.max_cube_count.2 as usize
+        {
+            (
+                OrderedAttention::F32TiledScores,
+                [16 * (rows / 4), heads, stripes],
+            )
+        } else {
+            (OrderedAttention::F32Scores, self.score_grid)
+        };
+        kernel.enqueue_grid(
             client,
-            self.score_grid,
+            grid,
             &[
                 (query, self.vector, ReadOnly),
                 (keys, self.cache, ReadOnly),
@@ -975,14 +993,20 @@ impl F32Layout {
         [probabilities, values, output, status]: [&Handle; 4],
     ) -> Result<()> {
         use BufferIOAttr::*;
-        let kernel = if self.rows == 1 {
-            OrderedAttention::F32Values
+        let [channels, heads, rows] = self.value_grid;
+        let (kernel, grid) = if rows.is_multiple_of(4) {
+            (
+                OrderedAttention::F32TiledValues,
+                [channels * (rows / 4), heads, 1],
+            )
+        } else if rows == 1 {
+            (OrderedAttention::F32Values, self.value_grid)
         } else {
-            OrderedAttention::F32PromptValues
+            (OrderedAttention::F32PromptValues, self.value_grid)
         };
         kernel.enqueue_grid(
             client,
-            self.value_grid,
+            grid,
             &[
                 (probabilities, self.plane, ReadOnly),
                 (values, self.cache, ReadOnly),
@@ -1060,8 +1084,10 @@ impl OrderedAttention {
             self,
             Self::F32Append
                 | Self::F32Scores
+                | Self::F32TiledScores
                 | Self::F32Values
                 | Self::F32PromptValues
+                | Self::F32TiledValues
                 | Self::WindowScores
                 | Self::WindowValues
         )

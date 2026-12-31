@@ -518,6 +518,19 @@ elapsed, slower 2B 1K post-first. Long C1 still behind the fresh vLLM
 measurements above; these A/Bs compare ZG builds only. No prefix hits,
 workers joined, no incremental device use.
 
+**Fresh C2 controls.** Same workload, vLLM CPU as above with two slots,
+two later launches per model. Warmup and both requests reproduced
+separate concurrent finite-logprob controls in each run. Identical work,
+no identical measured text across engines. All exited 0, no device delta.
+
+| vLLM | P95 first text s | P95 elapsed s | Output tok/s | P95 SSE gap ms | Mean post-first ms/token | Max child RSS MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.8B | 0.85–1.13 | 2.87–4.48 | 28.5–44.5 | 44–121 | 35–58 | 4,549–4,567 |
+| 2B | 1.66–2.42 | 5.87–6.82 | 18.8–21.8 | 66–67 | 60–87 | 8,194–8,275 |
+
+ZG lost both on elapsed, principally prefill. ZG P95 gap 48 / 77–82 ms,
+mean post-first 36 / 62–64 ms. Not interleaved or a sustained comparison.
+
 ## Same-file GGUF serving on X2
 
 31 Dec · Qwen3.5 0.8B Q4_K_M (`bd258782e35f7f45…`), `8ce88f2a`
@@ -895,6 +908,34 @@ first text and elapsed in seconds. Not upstream pairs.
 Elapsed fell 2.9–18.3%. Post-first mixed; 8K P95 gap rose 19.1 →
 20.4 ms in one order. <1 MiB change in sampled VRAM deltas. All retired.
 
+### HIP dense attention tiles
+
+X2 gfx1151 vs `f1e35aca`. Four consecutive queries per key wave, 64-key
+stripes across heads, four independent value reductions per load. Check
+KV at the producer instead of rereading both planes at publication. Joint
+change, not an attribution to one kernel. Fresh servers, new / prior / prior /
+new. Same files, prompts, usage and text in all ten cases. Zero prefix hits.
+27B +32, others +64; P95 times in seconds, prior → new.
+
+| File · C · input | First text | Elapsed | Output tok/s | Mean post-first ms/token |
+| --- | ---: | ---: | ---: | ---: |
+| 27B IQ1 · 1 · 1,033 | 25.31–25.33 → 24.98–25.02 | 28.46 → 28.00–28.04 | 1.12 → 1.14 | 101–102 → 97 |
+| 27B IQ1 · 1 · 2,063 | 47.00–47.13 → 46.89–46.95 | 50.09–50.22 → 49.86–49.94 | 0.637–0.639 → 0.641–0.642 | 100 → 96 |
+| 27B IQ1 · 1 · 8,193 | 231 → 197–200 | 236 → 202–205 | 0.135–0.136 → 0.156–0.159 | 159–160 → 145–147 |
+| 27B IQ1 · 1 · 16,389 | 1,164–1,165 → 450–453 | 1,172–1,173 → 458–460 | 0.027 → 0.070 | 256–257 → 243–244 |
+| 0.8B Q4 · 1 · 1,033 | 1.94 → 1.89–1.90 | 2.69 → 2.63–2.70 | 23.76–23.80 → 23.72–24.32 | 11.9 → 11.7–12.6 |
+| 0.8B Q4 · 1 · 2,063 | 3.38–3.40 → 3.25–3.34 | 4.15–4.18 → 4.01–4.10 | 15.3–15.4 → 15.6–15.9 | 12.1–12.3 → 12.2 |
+| 0.8B Q4 · 1 · 8,197 | 15.39–15.41 → 12.07–12.12 | 16.50–16.53 → 13.17–13.19 | 3.87–3.88 → 4.85–4.86 | 17.8 → 17.0–17.5 |
+| 0.8B Q4 · 4 · ~1K | 6.79–6.81 → 6.71–6.80 | 8.94–8.96 → 8.76–8.78 | 28.6 → 29.2 | 34.1 → 31.4–32.5 |
+| 2B Q8 · 1 · 1,033 | 2.94–2.97 → 2.91–2.94 | 4.47–4.49 → 4.40–4.46 | 14.2–14.3 → 14.3–14.5 | 24.2–24.3 → 23.5–24.1 |
+| 2B Q8 · 1 · 2,063 | 5.60–5.61 → 5.40–5.41 | 7.14–7.16 → 6.93 | 8.94–8.96 → 9.23–9.24 | 24.4–24.7 → 24.2 |
+
+Elapsed split at 0.8B 1K C1 (+4 / −57 ms); C4 first text split. P95
+SSE gap 258–259 → 245–247 ms at 27B 16K, 12.5–12.8 → 12.2–14.5 ms
+at 0.8B 1K C1. No storage reads on either 16K arm, peak RSS ≤8,729 MiB,
+sampled VRAM delta within 1 MiB of prior in each case. All workers joined,
+idle baseline restored. Still behind [llama.cpp](#qwen38-27b-iq1-extended-histories).
+
 ## Large GGUF serving on X2
 
 31 Dec · `f5b47bc8` / llama.cpp 1.1.1 `1579b02`. Same GGUFs, C1,
@@ -1042,9 +1083,31 @@ VRAM. Upstream HIP reported 65/65 layers offloaded.
 | HIP · 16,389 | 1,165 / 48 | 1,173 / 50 | 257 / 48 | 260 / 50 | 0.027 / 0.641 |
 
 Only HIP 8K text matched. Peak RSS MiB: CPU 9,444 / 8,130, HIP
-8,665 / 1,363; sampled HIP VRAM delta 15,117 / 8,225 MiB. Investigate
-HIP prefill scaling; no process storage reads on ZG's 16K HIP request.
-Workers joined, exits 0, VRAM back to 272,351,232 B, KFD empty.
+8,665 / 1,363; sampled HIP VRAM delta 15,117 / 8,225 MiB. No process
+storage reads on ZG's 16K HIP request. [Tiled attention](#hip-dense-attention-tiles)
+later reduced elapsed to 458–460 s. Workers joined, exits 0, VRAM back
+to 272,351,232 B, KFD empty.
+
+### Qwen3.8 27B HIP extended histories
+
+After [attention tiling](#hip-dense-attention-tiles), same inputs as IQ1,
+C1 +32, 17,408 context. ZG first, one pair per file, host 10.25–10.5 GiB,
+auto VRAM. llama.cpp offloaded 66/66 layers on Q4/Q8 and 65/65 on IQ2.
+All reached `length`, no hits. ZG / llama.cpp:
+
+| File · inputs | First text s | Elapsed s | Post-first ms/token | P95 SSE gap ms | Output tok/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Q4 · 8,193 | 197 / 22 | 203 / 25 | 185 / 84 | 188 / 87 | 0.158 / 1.291 |
+| Q4 · 16,389 | 449 / 47 | 458 / 50 | 286 / 87 | 288 / 89 | 0.070 / 0.646 |
+| Q8 · 8,193 | 296 / 22 | 304 / 26 | 262 / 138 | 262 / 142 | 0.105 / 1.226 |
+| Q8 · 16,389 | 649 / 46 | 660 / 50 | 362 / 141 | 365 / 144 | 0.049 / 0.638 |
+| IQ2 · 8,193 | 197 / 24 | 202 / 25 | 149 / 49 | 164 / 51 | 0.159 / 1.269 |
+| IQ2 · 16,389 | 448 / 48 | 455 / 50 | 245 / 51 | 248 / 54 | 0.070 / 0.640 |
+
+Lost throughout. Identical cross-engine text only at 16K on Q4 and Q8.
+Peak RSS MiB (Q4, Q8, IQ2): 2,064 / 1,634, 1,930 / 2,182, 9,099 / 1,274.
+Sampled VRAM deltas MiB: 24,585 / 16,580, 39,290 / 27,674, 15,625 / 8,431.
+No ZG storage reads at 16K. Workers joined, exits 0, idle VRAM/KFD restored.
 
 ### Qwen4 35B-A3B raw inputs
 

@@ -87,7 +87,7 @@ pub(crate) fn append_kv(
 /// initialized alternating bank. Every written word contributes to status.
 #[cfg(any(feature = "hip-source", feature = "qualification"))]
 #[cube(launch_unchecked)]
-pub(crate) fn append_prompt_kv(
+pub(crate) fn append_checked_kv(
     previous_k: &[u32],
     previous_v: &[u32],
     k: &[u32],

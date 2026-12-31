@@ -565,7 +565,7 @@ impl ResidentProgram {
             execution,
         )?;
         // Fused producers and the tile append check all written words.
-        // Terminal proposal checks still apply.
+        // Other proposals still get a terminal check.
         #[cfg(all(feature = "hip-source", target_os = "linux"))]
         if legacy.certifies_output(i, &node.operation) {
             return Ok(count);
@@ -847,9 +847,7 @@ impl ResidentProgram {
             dispatches += 1;
             for version in self.plan.proposed_domains() {
                 let candidate = position.candidate(version.slot);
-                for v in candidate.buffers() {
-                    dispatches += self.certify(client, &v.handle, v.elements);
-                }
+                dispatches += self.certify_candidate(client, candidate);
                 proposals.push((*version, candidate.clone()));
             }
         }

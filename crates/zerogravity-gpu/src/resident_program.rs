@@ -2582,9 +2582,7 @@ impl ResidentProgram {
         };
         for row in candidate_rows {
             for binding in row {
-                for value in binding.candidate.buffers() {
-                    dispatches += self.certify(client, &value.handle, value.elements);
-                }
+                dispatches += self.certify_candidate(client, &binding.candidate);
             }
         }
         #[cfg(all(feature = "cuda-native-qualification", target_os = "linux"))]
@@ -2676,6 +2674,28 @@ impl ResidentProgram {
             );
         }
     }
+    fn checked_kv_append(&self) -> bool {
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        if let ResidentProgramBody::Legacy(legacy) = &self.body {
+            return legacy.gfx1151_wave32;
+        }
+        false
+    }
+
+    fn certify_candidate(&self, client: &Client, candidate: &StateBuffers) -> usize {
+        // Only AppendKv creates legacy KV slots. Both the closed span and
+        // checked append cover both full planes on the same sticky status;
+        // subsequent writes within the flight check every changed slab.
+        if matches!(candidate, StateBuffers::Kv { .. }) && self.checked_kv_append() {
+            return 0;
+        }
+        candidate
+            .buffers()
+            .into_iter()
+            .map(|v| self.certify(client, &v.handle, v.elements))
+            .sum()
+    }
+
     fn certify_causal(&self, client: &Client, value: &DeviceBuffer, valid: usize, heads: usize) {
         // SAFETY: checked attention geometry and bounded runtime prefix.
         unsafe {
@@ -3618,14 +3638,14 @@ impl ResidentProgram {
                     let (candidate_k, candidate_v) = kv(effect.write);
                     let slab = input(0).elements;
                     #[cfg(any(feature = "hip-source", feature = "qualification"))]
-                    if let Some(frame) = &execution.tile {
-                        let first = if frame.reuse_kv {
+                    if execution.tile.is_some() || self.checked_kv_append() {
+                        let first = if execution.tile.as_ref().is_some_and(|frame| frame.reuse_kv) {
                             p.position.saturating_sub(1)
                         } else {
                             0
                         };
                         let tokens = if first == 0 { cap } else { 2 };
-                        crate::resident_bindings::append_prompt_kv::launch_unchecked(
+                        crate::resident_bindings::append_checked_kv::launch_unchecked(
                             client,
                             grid(slab * tokens),
                             threads(),

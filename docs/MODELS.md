@@ -86,8 +86,8 @@ greedy positions using AVX2. Other CPU kernel choices can round differently.
   ReferenceV1 logits and state at position 4,096. Mixed Q4_0 was checked
   at 512 only. At 0.8B and 2B, all six tested Q8_0, Q4_K_M, Q2 and Q1
   files per size reached 8,192 positions. These are HTTP
-  checks, not state comparisons. [Packed prefill][packed] uses 16/8/4/2 positions when
-  admitted, with single-vector decode and odd tails.
+  checks, not state comparisons. [Packed prefill][packed] uses 32/16/8/4/2
+  positions when admitted, with single-vector decode and odd tails.
   Earlier [2K requests][hashes] were substantially slower than
   [llama.cpp HIP][packed] on the same files; continuations differed.
   The [Vulkan test][vulkan] on RADV covered one input and one output token.
@@ -104,9 +104,10 @@ greedy positions using AVX2. Other CPU kernel choices can round differently.
   llama.cpp Haswell on every logit over two decisions from a five-token
   prompt, and on [513 inputs for Q4 and 65 for Q8](../.agents/plans/model-execution/TODO.md#qwen-execution-matrix).
   ROCm uploads the full model in windows with a 48 GiB device
-  envelope. Both backends served overlapping completions. On gfx1151,
-  Q4 also served 1,025 input and 32 output tokens; Q8 served 231 + 32.
-  These checks do not establish general answer quality or long-context fit.
+  envelope. Both backends served overlapping completions. With automatic
+  device admission on gfx1151, all four GGUFs served 8,193 and 16,389
+  input tokens plus 32 output tokens at 17,408 context. These are
+  single-request checks, not general quality or concurrency guarantees.
 - **Qwen3.5 one-bit mixes:** Majipa Q1_0 and IQ1_M completed short requests on
   CPU and ROCm, but **none followed the one-word instruction**. Q1_0
   returned only newlines; 0.8B IQ1_M text differed between backends.

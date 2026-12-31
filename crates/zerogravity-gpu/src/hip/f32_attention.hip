@@ -65,48 +65,59 @@ __device__ __forceinline__ unsigned f32_window_row(const unsigned* mapping,
     return token;
 }
 
-// One wave per query head and physical column. A nonfinite operand or
-// intermediate propagates through the ordered tree and finite positive scale.
-template<bool Window>
+// One wave per head and physical column. Consecutive queries share K,
+// never the reduction. Only dense tiles reorder blocks into 64-key stripes.
+template<bool Window, unsigned Rows=1>
 __device__ __forceinline__ void f32_scores(const float* query, const float* keys,
     const unsigned* mapping, float* dots, float* scores, unsigned* status,
     const unsigned long long* info) {
-    const unsigned row=blockIdx.z;
+    const unsigned row=Rows==1 ? blockIdx.z : (blockIdx.x/16)*Rows;
+    const unsigned block=Rows==1 ? blockIdx.x : blockIdx.z*16+blockIdx.x%16;
     const unsigned pitch=info[0], visible=info[1]+row, groups=info[2], kv=info[3];
-    const unsigned head=blockIdx.y, lane=threadIdx.x%32, column=4*blockIdx.x+attention_wave();
+    const unsigned head=blockIdx.y, lane=threadIdx.x%32, column=4*block+attention_wave();
     const unsigned query_head=row*gridDim.y+head;
+    const float masked=__uint_as_float(0xff800000u);
     if constexpr(!Window) {
-        // Finish the partial four-column group with the wave code below.
-        // Remaining groups only initialize the dense observation suffix.
-        const unsigned active=(visible+3)/4;
-        if(blockIdx.x>=active) {
-            const unsigned future=4*active+(blockIdx.x-active)*blockDim.x+threadIdx.x;
+        // Finish the last partial group below. Clear both observation planes
+        // beyond it, including the extra columns of a short final stripe.
+        const unsigned active=(visible+Rows-1+3)/4;
+        if(block>=active) {
+            const unsigned future=4*active+(block-active)*blockDim.x+threadIdx.x;
             if(future<pitch) {
-                dots[query_head*pitch+future]=0.0f;
-                scores[query_head*pitch+future]=__uint_as_float(0xff800000u);
+                #pragma unroll
+                for(unsigned r=0;r<Rows;++r) {
+                    const unsigned at=(query_head+r*gridDim.y)*pitch+future;
+                    dots[at]=0.0f;
+                    scores[at]=masked;
+                }
             }
             return;
         }
     }
     unsigned flags=0;
     const unsigned token=Window ? f32_window_row(mapping+row*pitch,column,visible,flags) : column;
-    float dot=0.0f;
-    if(token<visible) {
+    float dot[Rows]={};
+    if(token<visible+Rows-1) {
         const unsigned key=(token*kv+head/groups)*256;
-        dot=source_wave_dot(query+query_head*256,keys+key,256);
+        #pragma unroll
+        for(unsigned r=0;r<Rows;++r)
+            dot[r]=source_wave_dot(query+(query_head+r*gridDim.y)*256,keys+key,256);
     }
     if(lane==0) {
-        const unsigned at=query_head*pitch+column;
-        const float score=token<visible ? ordered_mul(dot,__uint_as_float(unsigned(info[4])))
-                                        : __uint_as_float(0xff800000u);
-        if constexpr(!Window) {
-            // Keep the original raw observations, including +0 for future keys.
-            dots[at]=dot;
-            if(!finite_word(dot)) flags|=ZG_NONFINITE_VALUE;
+        #pragma unroll
+        for(unsigned r=0;r<Rows;++r) {
+            const unsigned at=(query_head+r*gridDim.y)*pitch+column;
+            const bool valid=token<visible+r;
+            const float d=valid ? dot[r] : 0.0f;
+            const float score=valid ? ordered_mul(d,__uint_as_float(unsigned(info[4]))) : masked;
+            if constexpr(!Window) {
+                dots[at]=d;
+                if(!finite_word(d)) flags|=ZG_NONFINITE_VALUE;
+            }
+            if(valid && !finite_word(score)) flags|=ZG_NONFINITE_VALUE;
+            scores[at]=score;
         }
-        if(token<visible && !finite_word(score)) flags|=ZG_NONFINITE_VALUE;
         if(flags) atomicOr(status,flags);
-        scores[at]=score;
     }
 }
 
@@ -117,6 +128,12 @@ void zg_f32_scores(const float* query, const float* keys, float* dots, float* sc
 }
 
 extern "C" __global__ __launch_bounds__(128)
+void zg_f32_tiled_scores(const float* query, const float* keys, float* dots, float* scores,
+                         unsigned* status, const unsigned long long* info) {
+    f32_scores<false,4>(query,keys,nullptr,dots,scores,status,info);
+}
+
+extern "C" __global__ __launch_bounds__(128)
 void zg_f32_window_scores(const float* query, const float* keys, const unsigned* mapping,
                           float* scores, unsigned* status, const unsigned long long* info) {
     f32_scores<true>(query,keys,mapping,nullptr,scores,status,info);
@@ -124,18 +141,17 @@ void zg_f32_window_scores(const float* query, const float* keys, const unsigned*
 
 // Transpose the 32 source accumulators across four waves, eight registers
 // each. Contiguous V channels per wave, one shared fold per output.
-template<bool Window, bool Prompt=false>
+template<bool Window, bool Prompt=false, unsigned Rows=1>
 __device__ __forceinline__ void f32_values(const float* probabilities, const float* values,
     const unsigned* mapping, float* output, unsigned* status, const unsigned long long* info) {
-    const unsigned row=Window || Prompt ? blockIdx.z : 0;
+    const unsigned row=Rows==1 ? blockIdx.z : (blockIdx.x/8)*Rows;
     const unsigned pitch=info[0], extent=info[1]+row, groups=info[2], kv=info[3];
-    // Each dense row stops at its own source padding boundary.
-    const unsigned padded=Window ? pitch : ((extent+255u)&~255u);
+    const unsigned padded=Window ? pitch : ((extent+Rows-1+255u)&~255u);
     const unsigned head=blockIdx.y, lane=threadIdx.x%32, stripe=attention_wave();
     const unsigned query_head=row*gridDim.y+head;
-    const unsigned dim=blockIdx.x*32+lane, offset=(head/groups)*256+dim;
+    const unsigned dim=(blockIdx.x%8)*32+lane, offset=(head/groups)*256+dim;
     unsigned flags=0;
-    float carry[8]={};
+    float carry[Rows][8]={};
     for(unsigned block=0;block<padded;block+=32) {
         #pragma unroll
         for(unsigned i=0;i<8;++i) {
@@ -145,40 +161,51 @@ __device__ __forceinline__ void f32_values(const float* probabilities, const flo
                 token=f32_window_row(mapping+row*pitch,column,extent,flags);
                 if(token>=extent) {
                     // Interior holes preserve -0. Only terminal padding adds +0.
-                    if(token==f32_padding) carry[i]=attention_fma(0.0f,0.0f,carry[i]);
+                    if(token==f32_padding) carry[0][i]=attention_fma(0.0f,0.0f,carry[0][i]);
                     continue;
                 }
             }
-            const float p=probabilities[query_head*pitch+column];
-            if constexpr(Window) {
-                // Unsigned order excludes -0 as well as negative probabilities.
-                if(__float_as_uint(p)>0x3f800000u)
-                    flags|=finite_word(p) ? ZG_OUTSIDE_INTERVAL : ZG_NONFINITE_VALUE;
+            const float v=values[token*kv*256+offset];
+            #pragma unroll
+            for(unsigned r=0;r<Rows;++r) {
+                // No extra FMA beyond this row's own 256-token boundary.
+                if constexpr(Rows>1) if(block>=((extent+r+255u)&~255u)) continue;
+                const float p=probabilities[(query_head+r*gridDim.y)*pitch+column];
+                if constexpr(Window) {
+                    // Unsigned order excludes -0 as well as negative probabilities.
+                    if(__float_as_uint(p)>0x3f800000u)
+                        flags|=finite_word(p) ? ZG_OUTSIDE_INTERVAL : ZG_NONFINITE_VALUE;
+                }
+                // Later rows can populate padding. Preserve +0 * +0 there.
+                const float x=Prompt && token>=extent+r ? 0.0f : v;
+                carry[r][i]=attention_fma(x,p,carry[r][i]);
             }
-            // The latest bank may already contain a later row. A zero P
-            // alone cannot reproduce the sign of a padded +0 * +0 FMA.
-            const float v=Prompt && token>=extent ? 0.0f : values[token*kv*256+offset];
-            carry[i]=attention_fma(v,p,carry[i]);
         }
     }
     // Mapping and probability faults are uniform within each wave.
     if constexpr(Window) {
         if(lane==0 && flags) atomicOr(status,flags);
     }
+    __shared__ float partial[Rows][4][32];
     #pragma unroll
-    for(unsigned stride=4;stride;stride>>=1)
+    for(unsigned r=0;r<Rows;++r) {
         #pragma unroll
-        for(unsigned i=0;i<stride;++i)
-            carry[i]=ordered_add(carry[i],carry[i+stride]);
-    __shared__ float partial[4][32];
-    partial[stripe][lane]=carry[0];
+        for(unsigned stride=4;stride;stride>>=1)
+            #pragma unroll
+            for(unsigned i=0;i<stride;++i)
+                carry[r][i]=ordered_add(carry[r][i],carry[r][i+stride]);
+        partial[r][stripe][lane]=carry[r][0];
+    }
     __syncthreads();
     if(stripe==0) {
-        const float lo=ordered_add(partial[0][lane],partial[1][lane]);
-        const float hi=ordered_add(partial[2][lane],partial[3][lane]);
-        const float y=ordered_add(lo,hi);
-        if(!finite_word(y)) atomicOr(status,ZG_NONFINITE_VALUE);
-        output[query_head*256+dim]=y;
+        #pragma unroll
+        for(unsigned r=0;r<Rows;++r) {
+            const float lo=ordered_add(partial[r][0][lane],partial[r][1][lane]);
+            const float hi=ordered_add(partial[r][2][lane],partial[r][3][lane]);
+            const float y=ordered_add(lo,hi);
+            if(!finite_word(y)) atomicOr(status,ZG_NONFINITE_VALUE);
+            output[(query_head+r*gridDim.y)*256+dim]=y;
+        }
     }
 }
 
@@ -192,6 +219,12 @@ extern "C" __global__ __launch_bounds__(128)
 void zg_f32_prompt_values(const float* probabilities, const float* values, float* output,
                           unsigned* status, const unsigned long long* info) {
     f32_values<false,true>(probabilities,values,nullptr,output,status,info);
+}
+
+extern "C" __global__ __launch_bounds__(128)
+void zg_f32_tiled_values(const float* probabilities, const float* values, float* output,
+                         unsigned* status, const unsigned long long* info) {
+    f32_values<false,true,4>(probabilities,values,nullptr,output,status,info);
 }
 
 extern "C" __global__ __launch_bounds__(128)

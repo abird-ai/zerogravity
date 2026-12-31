@@ -31,7 +31,7 @@ coverage. Keep exact source variants separate within each quantization.
 | Qwen3.5 2B | CPU | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
 | Qwen3.5 2B | ROCm | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
 | Qwen3.8 27B | CPU | run/scope/yes/– | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap | run/scope/16K+/gap |
-| Qwen3.8 27B | ROCm | run/scope/16K+/gap | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap | run/scope/16K+/gap |
+| Qwen3.8 27B | ROCm | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
 | Qwen4 35B-A3B | CPU | run/scope/yes/– | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap | run/scope/16K+/gap |
 | Qwen4 35B-A3B | ROCm | hybrid/scope/yes/– | hybrid/scope/2K/gap | hybrid/scope/2K/gap | hybrid/scope/2K/gap | hybrid/scope/2K/gap |
 
@@ -83,6 +83,23 @@ coverage. Keep exact source variants separate within each quantization.
   initially lost all 32 further C1 comparisons. [Q1_0 CPU rerun](../../docs/CURRENT_BASELINE.md#cpu-one-bit-and-vector-readout):
   elapsed wins in both orders on 2B and at 2K on 0.8B. 0.8B at 1K split.
   Identical text but slower post-first. No fully competitive cell.
+- [HIP dense attention tiles](../../docs/CURRENT_BASELINE.md#hip-dense-attention-tiles):
+  share each key and value across four prompt rows, preserve each row's
+  causal padding, certify KV at the append instead of rescanning. 27B IQ1
+  16K +32 elapsed 1,172–1,173 → 458–460 s; same replies. Q8, Q4 and
+  IQ2 also served [both longer histories](../../docs/CURRENT_BASELINE.md#qwen38-27b-hip-extended-histories).
+  Still slower than llama.cpp at both lengths on all four files.
+  - X2: 256-boundary signed zero, partial columns, poisoned copied KV
+    vs unused suffix and sticky status. Real 0.8B Q4/2B Q8 and 27B Q4
+    split/restore/replay exact, 42/112 domains, all 248,320 logits.
+    Q1_0 at 16,640 matched retained CPU ReferenceV1. Qwen4 projected
+    Q4 matched CPU at 5/6 and duplicate-row state through 14.
+  - C2/4/8 cohorts matched both steps. Interrupted cohort fenced,
+    unpublished. Healthy and unknown completion checks passed. Four active
+    plus one pending, HTTP 429, cancellation and four survivors identical
+    to isolation. 17,818 B queue backing; VRAM/KFD restored.
+  - All 13 isolated `scripts/check.sh` phases passed, resuming at CPU,
+    serving and acquisition after local timeouts.
 - [HIP packed prompts](../../docs/CURRENT_BASELINE.md#qwen38-27b-rocm):
   gfx1151, 27B Q4 17+7 vs 24 matched all 248,320 logits and 112 state
   domains. Stale refusal, replay, 2/4/8-row cohorts and unpublished
