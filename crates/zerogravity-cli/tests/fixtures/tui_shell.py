@@ -120,9 +120,12 @@ class Terminal:
     def __exit__(self, *_):
         if self.proc.poll() is None:
             self.proc.terminate()
-            try:
-                self.proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
+            # Let the UI flush a pending frame and restore the terminal.
+            deadline = time.monotonic() + 5
+            while self.proc.poll() is None and time.monotonic() < deadline:
+                if select.select([self.master], [], [], 0.05)[0]:
+                    os.read(self.master, 65536)
+            if self.proc.poll() is None:
                 self.proc.kill()
                 self.proc.wait()
         os.close(self.slave)
@@ -1111,6 +1114,14 @@ def shared_download():
                 assert b"NOT_IN_OUTPUT" not in terminal.transcript
                 print("Shared transfer:", outcome, "native safe pause, attached Firefox command, same operation and joined retirement")
 
+
+def interrupted(signum, _frame):
+    # The child owns a separate session. Unwind the context so it can
+    # retire before a gate timeout closes the master underneath it.
+    raise SystemExit(128 + signum)
+
+
+signal.signal(signal.SIGTERM, interrupted)
 
 if len(sys.argv) == 2:
     with tempfile.TemporaryDirectory(prefix="zg-tui-") as tmp:
