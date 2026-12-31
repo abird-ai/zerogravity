@@ -54,9 +54,23 @@ fn gguf() -> Vec<u8> {
         for d in &shape {
             header.extend_from_slice(&d.to_le_bytes());
         }
-        header.extend_from_slice(&0u32.to_le_bytes());
+        // Keep the actual layer and head geometry without copying and hashing
+        // 30 MiB of F32 zeros for every CLI spelling. Norms and FFN stay F32.
+        let packed = shape.len() == 2 && name.contains(".attn_");
+        let kind = if packed { 2u32 } else { 0 }; // GGML Q4_0 or F32
+        header.extend_from_slice(&kind.to_le_bytes());
         header.extend_from_slice(&(payload.len() as u64).to_le_bytes());
         let n = shape.iter().product::<u64>() as usize;
+        if packed {
+            assert_eq!(value, 0.);
+            assert!(shape[0].is_multiple_of(32));
+            let mut block = [0x88; 18];
+            block[..2].fill(0); // zero F16 scale and 32 zero codes
+            for _ in 0..n / 32 {
+                payload.extend_from_slice(&block);
+            }
+            continue;
+        }
         for i in 0..n {
             let v = if name == "token_embd.weight" && i < 1024 {
                 1.0f32
