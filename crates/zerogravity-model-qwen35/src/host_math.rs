@@ -1432,7 +1432,7 @@ impl<'e, 's, 't> super::forward::ForwardRows<HostMath<'e, 's, 't>> for Prompt<'_
                 x.as_slice()
             })
             .collect::<Result<Vec<_>>>()?;
-        let ready = SourceBatch::map_tiles(
+        let ready = SourceBatch::map_prompt(
             &model.weights,
             &inputs,
             self.projection_rows,

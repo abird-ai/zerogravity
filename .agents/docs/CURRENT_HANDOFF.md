@@ -12,6 +12,12 @@ through split prefill and decode replay. [Cached `run` and `serve`](../plans/ser
 returned ` Paris.` (5 + 2) on both files and backends. On that prompt,
 both CPU runs matched every llama.cpp Haswell logit at both decisions.
 CPU matched on 65+2 too (30+30+5 versus one Haswell prompt batch).
+[Exclusive CPU](CURRENT_BASELINE.md#qwen38-27b-cpu) now retains admitted
+projections and can scan 512 prompt positions together. Q4 513+2 and
+Q8 65+2 matched Haswell. Q4 2,063+32 dropped from 1,297 to 321 s,
+still slower than llama.cpp. [Grouped HIP experts](CURRENT_BASELINE.md#qwen4-35b-a3b-rocm)
+and [input-first grids](CURRENT_BASELINE.md#qwen38-27b-rocm) also helped
+at 1K/2K, not enough to close the gap.
 Both backends served overlapping requests, queued a third, rejected
 overload and isolated a stream disconnect. At 4 GiB Q4 admitted two CPU
 requests with 8K slots. With 16K slots both files admitted one, refused

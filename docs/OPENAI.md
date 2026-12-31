@@ -200,6 +200,10 @@ Linux CPU `run` and `serve` use authenticated rows when the cached weight exceed
 the host limit. Each active CPU request reserves one KV history at the
 configured context length, even for a short prompt. Reduce `--max-context`
 or `--active-per-worker` if simultaneous requests exceed the host budget.
+With one model, one worker and one active slot, CPU serving can use spare
+host memory to retain verified matrices and process up to 512 prompt
+positions per scan. Reducing the budget can increase repeated reads.
+Shared workers use shorter turns and do not prefill this weight cache.
 ROCm uploads cached GGUF in verified windows but still
 requires room for the full resident model, state and workspace on device.
 The tested budgets are not minima. `auto` does not select ROCm for GGUF.

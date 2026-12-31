@@ -43,22 +43,20 @@ pub enum QwenMatrixRole {
 }
 impl QwenMatrixRole {
     /// Only projections consumed by the direct dense forward, never lookup.
-    pub(crate) fn validate_scaled_gguf_role(
+    pub(crate) fn gguf_layer_projection(
         layers: &[crate::config::LayerKind],
         name: &str,
-    ) -> Result<()> {
+    ) -> Option<Self> {
         use crate::config::LayerKind;
-        if name == "output.weight" {
-            return Ok(());
-        }
-        let allowed = name
-            .strip_prefix("blk.")
+        name.strip_prefix("blk.")
             .and_then(|rest| rest.split_once('.'))
             .and_then(|(index, _)| index.parse::<usize>().ok())
             .and_then(|i| layers.get(i).map(|kind| (i, kind)))
-            .is_some_and(|(i, kind)| {
+            .and_then(|(i, kind)| {
                 let attention: &[Self] = match kind {
                     LayerKind::LinearAttention => &[
+                        Self::GdnQkvGate(i),
+                        Self::GdnBetaAlpha(i),
                         Self::GdnQkv(i),
                         Self::GdnGate(i),
                         Self::GdnAlpha(i),
@@ -76,9 +74,21 @@ impl QwenMatrixRole {
                 [Self::FfnGate(i), Self::FfnUp(i), Self::FfnDown(i)]
                     .iter()
                     .chain(attention)
-                    .any(|role| role.gguf_name() == name)
-            });
-        if !allowed {
+                    .copied()
+                    .find(|role| role.gguf_name() == name)
+            })
+    }
+
+    pub(crate) fn validate_scaled_gguf_role(
+        layers: &[crate::config::LayerKind],
+        name: &str,
+    ) -> Result<()> {
+        if name != "output.weight"
+            && matches!(
+                Self::gguf_layer_projection(layers, name),
+                None | Some(Self::GdnQkvGate(_) | Self::GdnBetaAlpha(_))
+            )
+        {
             return Err(Error::Unsupported(format!(
                 "unconsumed Qwen GGUF scale for '{name}'"
             )));

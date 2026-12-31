@@ -20,9 +20,14 @@ allocation, separate from reusable turn pools. [X2 results](../../docs/CURRENT_B
 Linux CPU `run` and `serve` select windows when the single cached weight
 exceeds configured host capacity. Explicit Linux ROCm uses windows for
 every cached GGUF. Neither retries failed admission with another strategy.
-Verify the whole source before binding, authenticate each staged extent
-and keep only the directory, bounded cache and small decoded parameters
-on host. The [split loader](../../../crates/zerogravity-artifacts/src/source_weights/tensor_window/gguf.rs)
+Verify the whole source before binding and authenticate each staged extent.
+In addition to the directory, bounded cache and small decoded parameters,
+exclusive CPU serving may retain complete verified projections. Protect
+the configured session, prompt expansion and worker headroom. Charge exact
+tiles and directories to the original host. On pressure discard the
+unpublished set; on a changed stamp read and authenticate the held extent
+again. No retry of an I/O or authentication failure. Shared workers keep
+short turns. The [split loader](../../../crates/zerogravity-artifacts/src/source_weights/tensor_window/gguf.rs)
 still requires every numbered part. Local GGUF loads keep the full copy.
 X2 [CLI and HTTP](../serving-and-speculation/TODO.md#serving-and-speculation):
 27B Q4 and Q8, 4 GiB host, 48 GiB total device on gfx1151.

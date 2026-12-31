@@ -123,7 +123,7 @@ impl GgmlBatch {
             );
             let mut result = [const { Vec::new() }; N];
             for (out, name) in result.iter_mut().zip(names) {
-                *out = tile.project(&windows.gguf_projection(name)?)?;
+                *out = source.with_gguf_projection(name, |p| tile.project(p))?;
             }
             return Ok(result);
         }
@@ -195,6 +195,8 @@ impl GgmlBatch {
 pub struct SourceBatch<'a> {
     source: &'a SourceWeights,
     tile: BatchInputs<'a>,
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    window_prompt: Option<usize>,
 }
 
 impl<'a> SourceBatch<'a> {
@@ -202,13 +204,36 @@ impl<'a> SourceBatch<'a> {
         Self {
             source,
             tile: BatchInputs::new(inputs),
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            window_prompt: None,
         }
+    }
+
+    /// Map an admitted prompt. Direct matrices split by input tile. A streamed
+    /// microbatch can invoke `project` once for the whole prompt, splitting
+    /// into at most `rows` readers inside each authenticated window. Admit all
+    /// outputs, one pack per input and one temporary striped copy.
+    pub fn map_prompt<T: Send>(
+        source: &'a SourceWeights,
+        inputs: &'a [&'a [f32]],
+        rows: usize,
+        project: impl Fn(&mut Self, std::ops::Range<usize>) -> Result<T> + Sync,
+    ) -> Result<Vec<T>> {
+        #[cfg(all(feature = "cache", target_os = "linux"))]
+        if (1..=MAX_ROWS).contains(&rows)
+            && inputs.len() > rows
+            && inputs.len() <= GgmlBatch::MICROBATCH_ROWS
+            && source.gguf_windows().is_some()
+        {
+            let mut prompt = Self::new(source, inputs);
+            prompt.window_prompt = Some(rows);
+            return Ok(vec![project(&mut prompt, 0..inputs.len())?]);
+        }
+        Self::map_tiles(source, inputs, rows, project)
     }
 
     /// Project independent tiles on the same pool as their output stripes.
     /// Keep siblings on one tile to reuse its pack. Return in input order.
-    /// The caller owns all results; concurrent packs and their striped
-    /// copies together cover at most one input plane's worth of rows.
     pub fn map_tiles<T: Send>(
         source: &'a SourceWeights,
         inputs: &'a [&'a [f32]],
@@ -254,13 +279,16 @@ impl<'a> SourceBatch<'a> {
         #[cfg(all(feature = "cache", target_os = "linux"))]
         if let Some(windows) = self.source.gguf_windows() {
             let active = std::sync::atomic::AtomicBool::new(false);
-            return super::GgufInput::batch_with(
-                windows,
-                self.tile.inputs,
-                batch,
-                _cancelled.unwrap_or(&active),
-            )
-            .project_suffix(&windows.gguf_projection(name)?, first);
+            let cancelled = _cancelled.unwrap_or(&active);
+            return self.source.with_gguf_projection(name, |projection| {
+                if let Some(rows) = self.window_prompt {
+                    return self.tile.project_windows::<true>(
+                        windows, projection, batch, first, rows, cancelled,
+                    );
+                }
+                super::GgufInput::batch_with(windows, self.tile.inputs, batch, cancelled)
+                    .project_suffix(projection, first)
+            });
         }
         let cpu = SourceCpu::new(self.source);
         let scale = cpu.gguf_projection_scale(name);
@@ -342,14 +370,14 @@ impl<'a> BatchInputs<'a> {
     ) -> Result<Vec<f32>> {
         let encoding =
             activation_encoding(matrix.kind, ProjectionContract::Source, scale.is_some())?;
-        let packed = self.prepare(encoding, matrix.columns, matrix.rows, first)?;
+        let packed = self.prepare::<false>(encoding, matrix.columns, matrix.rows, first)?;
         let mut output = vec![0.; matrix.rows * packed.inputs.len()];
         let reduction = batch.projection(matrix.kind, matrix.rows, false);
         packed.project_into::<true>(matrix, scale, &mut output, reduction)?;
         Ok(output)
     }
 
-    pub(super) fn prepare(
+    pub(super) fn prepare<const PROMPT: bool>(
         &mut self,
         encoding: ActivationEncoding,
         columns: usize,
@@ -363,7 +391,11 @@ impl<'a> BatchInputs<'a> {
         if inputs.is_empty() || rows == 0 || columns == 0 {
             return Err(Error::Malformed("GGUF projection batch geometry".into()));
         }
-        if inputs.len() > projection_batch_rows(rows.max(columns)) {
+        let limit = projection_batch_rows(rows.max(columns));
+        if limit == 0
+            || inputs.len() > GgmlBatch::MICROBATCH_ROWS
+            || (!PROMPT && inputs.len() > limit)
+        {
             return Err(Error::Limit("GGUF projection batch size".into()));
         }
         if inputs.iter().any(|x| x.len() != columns) {
@@ -399,9 +431,43 @@ pub(super) struct PackedBatch<'a> {
 }
 
 impl PackedBatch<'_> {
+    // Split readers inside the window. Offsetting the destination by the
+    // window start leaves the full token stride intact, even on the last tile.
+    #[cfg(any(
+        test,
+        all(
+            feature = "cache",
+            any(target_os = "linux", target_os = "macos", windows)
+        )
+    ))]
+    pub(super) fn project_window<const STRIPED: bool>(
+        &self,
+        matrix: MatVecRegion<'_>,
+        scale: Option<&[[u8; 4]]>,
+        output: &mut [f32],
+        batch: GgmlBatch,
+        limit: usize,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<()> {
+        let rows = limit.min(projection_batch_rows(matrix.columns.max(self.stride)));
+        let tiles = self.inputs.chunks(rows).zip(self.packs.chunks(rows));
+        for ((inputs, packs), out) in tiles.zip(output.chunks_mut(rows * self.stride)) {
+            if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(Error::State("GGUF projection cancelled".into()));
+            }
+            let tile = PackedBatch {
+                inputs,
+                packs,
+                stride: self.stride,
+            };
+            tile.project_into::<STRIPED>(matrix, scale, out, batch)?;
+        }
+        Ok(())
+    }
+
     // The caller offsets the destination by the first row in this weight window.
     // The stride is the complete matrix height for Reference Q4_0 dispatch.
-    pub(super) fn project_into<const STRIPED: bool>(
+    fn project_into<const STRIPED: bool>(
         &self,
         matrix: MatVecRegion<'_>,
         scale: Option<&[[u8; 4]]>,

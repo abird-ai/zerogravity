@@ -79,10 +79,14 @@ impl HipWindowProjector {
         accesses: &[(ResidentLease, DeviceAccess)],
     ) -> Result<()> {
         let leases = accesses.iter().map(|(lease, _)| lease);
-        if !self.service.pairwise_disjoint_iter(leases.clone())? {
+        if !self.service.pairwise_disjoint_iter(leases)? {
             return Err(Error::State("overlapping HIP bank leases".into()));
         }
-        for lease in leases {
+        Self::check_bank_bindings(accesses)
+    }
+
+    pub(super) fn check_bank_bindings(accesses: &[(ResidentLease, DeviceAccess)]) -> Result<()> {
+        for (lease, _) in accesses {
             let handle = lease.handle();
             crate::resident_program::BufferRange::new(&handle)?.require_exact_len(lease.bytes())?;
             if !handle.offset_start.unwrap_or(0).is_multiple_of(4) {
@@ -270,7 +274,18 @@ pub(super) async fn finish_or_discard(
     cancelled: &AtomicBool,
     validate: impl FnOnce(&[Bytes]) -> Result<Option<Error>>,
 ) -> Result<Bytes> {
-    let (_ready, mut read) = flight
+    let mut read = finish_many(flight, outputs, back, cancelled, validate).await?;
+    Ok(read.swap_remove(0))
+}
+
+pub(super) async fn finish_many(
+    flight: ResidentSubmission<'_>,
+    outputs: &[ResidentLease],
+    back: &[ResidentReadback],
+    cancelled: &AtomicBool,
+    validate: impl FnOnce(&[Bytes]) -> Result<Option<Error>>,
+) -> Result<Vec<Bytes>> {
+    let (_ready, read) = flight
         .complete_or_discard_with_readback(outputs, back, |bytes| {
             // Cancellation must not mask an invalid numerical certificate.
             let refusal = validate(bytes)?;
@@ -280,5 +295,5 @@ pub(super) async fn finish_or_discard(
             Ok(refusal)
         })
         .await?;
-    Ok(read.swap_remove(0))
+    Ok(read)
 }

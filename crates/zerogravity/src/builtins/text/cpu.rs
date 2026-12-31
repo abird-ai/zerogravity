@@ -26,6 +26,7 @@ pub(crate) use planned::load_planned_router;
 struct Model {
     weights: Arc<AdmittedGguf>,
     zero_root: Option<super::GlobalResourceLease>,
+    retained_projections: u64,
     tokenizer: Arc<dyn TextTokenizer>,
     max_context: usize,
     max_session_bytes: u64,
@@ -119,6 +120,7 @@ impl PreparedModel for Model {
                         .transpose()?
                         .unwrap_or(0),
                 )
+                .and_then(|bytes| bytes.checked_add(self.retained_projections))
                 .ok_or_else(|| crate::Error::Limit("CPU source reservation overflow".into()))?,
         ))
     }
@@ -241,7 +243,7 @@ pub(crate) fn prepare_addition(
             "live addition must preserve the current scheduler and host budget; drain and reprepare to change them",
         ));
     }
-    let models = load::load_models(declared.resolve()?, host, config)?;
+    let models = load::load_models(declared.resolve()?, host, config, load::Mode::Shared)?;
     let alias = models
         .keys()
         .next()
@@ -270,9 +272,14 @@ pub(crate) fn load_router_declared(
         max_output,
         max_pending,
     )?;
+    let mode = if declared.len() == 1 && workers == 1 && active_per_worker == 1 {
+        load::Mode::Exclusive
+    } else {
+        load::Mode::Shared
+    };
     let declared = declared.resolve()?;
     let host = ServingHost::new(host_mib)?;
-    let models = load::load_models(declared, &host, config)?;
+    let models = load::load_models(declared, &host, config, mode)?;
     start(models, host, config)
 }
 
@@ -312,7 +319,7 @@ pub(super) fn load_private_gguf(
         if cancelled.load(std::sync::atomic::Ordering::Acquire) {
             return Err(ServiceError::new(499, "cancelled", "GGUF load cancelled"));
         }
-        let model = load::prepare(loaded?, &host, alias, config, true)?;
+        let model = load::prepare(loaded?, &host, alias, config, load::Mode::Raw)?;
         start(BTreeMap::from([(alias.to_owned(), model)]), host, config)
     })
 }

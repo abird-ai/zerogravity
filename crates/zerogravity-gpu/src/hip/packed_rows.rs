@@ -65,6 +65,7 @@ impl Dot {
 struct Kernel {
     dot: Dot,
     columns: usize,
+    inputs_first: bool,
     certify: bool,
     table_hash: u64,
 }
@@ -117,12 +118,13 @@ impl PackedRows {
         };
         let parameters = prefix(parameters, extent(blocks, PARAMETER_WORDS)?)?;
         let codes = prefix(codes, extent(inputs, layout.columns)?)?;
+        let max_grid = client.properties().hardware.max_cube_count;
         // A Q8 wave shares four consecutive blocks across four groups of
         // four inputs. Other widths retain independent eight-lane dots.
         let (columns, lanes) = if dot.0 == QuantScheme::Q8_0
             && inputs.is_multiple_of(16)
             && layout.blocks.is_multiple_of(4)
-            && layout.rows.div_ceil(4) <= client.properties().hardware.max_cube_count.0 as usize
+            && layout.rows.div_ceil(4) <= max_grid.0 as usize
         {
             (16, 32)
         } else if inputs.is_multiple_of(4) {
@@ -132,10 +134,17 @@ impl PackedRows {
         } else {
             (1, 8)
         };
-        let grid = [
-            layout.rows.div_ceil(THREADS as usize / lanes),
-            inputs / columns,
-        ];
+        // Vary inputs along X so adjacent workgroups reuse the same weight rows.
+        let row_tiles = layout.rows.div_ceil(THREADS as usize / lanes);
+        let input_tiles = inputs / columns;
+        let inputs_first = input_tiles > 1
+            && input_tiles <= max_grid.0 as usize
+            && row_tiles <= max_grid.1 as usize;
+        let grid = if inputs_first {
+            [input_tiles, row_tiles]
+        } else {
+            [row_tiles, input_tiles]
+        };
         // MXFP4 reads byte codes via memcpy. A plane can begin on an
         // odd byte after an odd number of 17-byte blocks.
         let alignment = if dot.0 == QuantScheme::MxFp4 { 1 } else { 2 };
@@ -185,6 +194,7 @@ impl PackedRows {
             kernel: Kernel {
                 dot,
                 columns,
+                inputs_first,
                 certify: certificate.is_some(),
                 table_hash: hasher.finish(),
             },
@@ -235,6 +245,7 @@ impl KernelMetadata for Kernel {
                 kind.name(),
                 self.dot.stride(),
                 self.columns,
+                self.inputs_first,
                 self.certify,
                 crate::program_kernels::NONFINITE_VALUE,
                 self.table_hash,
@@ -267,8 +278,10 @@ impl CubeKernel for Kernel {
         // Instantiate only this dot and its codec table, not every variant
         // for each compilation. No expanded weights or auxiliary binding.
         let mut source = format!(
-            "#define ZG_COLUMNS {}\n#define ZG_CERTIFY {}\n#define ZG_NONFINITE_VALUE {}u\n{SOURCE}\n",
+            "#define ZG_COLUMNS {}\n#define ZG_INPUTS_FIRST {}\n\
+             #define ZG_CERTIFY {}\n#define ZG_NONFINITE_VALUE {}u\n{SOURCE}\n",
             self.columns,
+            u8::from(self.inputs_first),
             u8::from(self.certify),
             crate::program_kernels::NONFINITE_VALUE
         );

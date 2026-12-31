@@ -886,9 +886,15 @@ mod tests {
         let profile = ProjectionContract::Source;
         let encoding = profile.activation(kind)?;
         let activation = QuantizedActivation::prepare(encoding, &input)?;
-        // Four shared inputs on AVX2 plus a single-input tail.
-        let inputs = [&input[..]; 5];
+        // A full reader tile followed by four shared inputs and a scalar tail.
+        let zero = [0.; 96];
+        let inputs: [_; STRIPE_ROWS + 7] =
+            std::array::from_fn(|i| if i % 3 == 0 { &zero[..] } else { &input[..] });
         let mut tile = batch::BatchInputs::new(&inputs);
+        assert!(matches!(
+            tile.prepare::<false>(encoding, input.len(), 8, 0),
+            Err(Error::Limit(_))
+        ));
         for (reduction, rows, span, value) in [
             (GgmlBatch::Reference, 8, 3, 0.),
             (GgmlBatch::Reference, 9, 8, 1.),
@@ -906,9 +912,10 @@ mod tests {
             };
             let full = reduction.project_vector(matrix)?;
             assert_eq!(full, vec![value; rows]);
-            let batch = tile.prepare(encoding, input.len(), rows, 0)?;
+            tile.prepare::<true>(encoding, input.len(), rows, 0)?;
+            let batch = tile.prepare::<true>(encoding, input.len(), rows, 2)?;
             let mut one = vec![f32::NAN; rows];
-            let mut many = vec![f32::NAN; rows * inputs.len()];
+            let mut many = vec![f32::NAN; rows * batch.inputs.len()];
             let bytes = checked_row_bytes(matrix)?;
             for start in (0..rows).step_by(span) {
                 let end = (start + span).min(rows);
@@ -926,10 +933,25 @@ mod tests {
                     &activation,
                     &mut one[start..end],
                 )?;
-                batch.project_into::<false>(window, None, &mut many[start..], reduction)?;
+                batch.project_window::<true>(
+                    window,
+                    None,
+                    &mut many[start..],
+                    reduction,
+                    STRIPE_ROWS,
+                    &false.into(),
+                )?;
             }
             assert_eq!(one, full);
-            assert_eq!(many, full.repeat(inputs.len()));
+            for (actual, x) in many.chunks_exact(rows).zip(&inputs[2..]) {
+                assert_eq!(
+                    actual,
+                    reduction.project_vector(MatVecRegion {
+                        activation: x,
+                        ..matrix
+                    })?
+                );
+            }
         }
         Ok(())
     }

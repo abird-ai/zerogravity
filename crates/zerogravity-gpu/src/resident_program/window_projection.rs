@@ -25,7 +25,7 @@ use zerogravity_artifacts::{
     artifact::TensorInfo,
     source_weights::{
         VerifiedMatrix, VerifiedProjection, VerifiedTensorSource, WindowModel, WindowProjector,
-        WindowStateImport,
+        WindowStateImport, WindowSwiGlu,
     },
 };
 use zerogravity_core::{
@@ -43,6 +43,8 @@ enum Operand<'a> {
 }
 
 type TileVisitor<'a> = dyn FnMut(Range<usize>, Operand<'_>) -> Result<()> + 'a;
+
+const MAX_INPUT_ROWS: usize = 16;
 
 #[derive(Clone, Copy)]
 enum Weight<'a> {
@@ -64,27 +66,17 @@ struct Matrix<'a> {
 
 impl<'a> Matrix<'a> {
     fn gguf(p: &'a HipWindowProjector, weight: &'a VerifiedProjection) -> Result<Self> {
-        let source = &p.source;
-        let rows = weight.rows();
-        let tile = weight.tile_rows(source)?.min(rows);
-        let matrix = weight.unscaled_matrix()?;
+        let tile = weight.tile_rows(&p.source)?.min(weight.rows());
+        let matrix = Self::bind(p, Weight::Gguf(weight), weight.unscaled_matrix()?, tile)?;
         if weight.tensor().kind
             == StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_0)
-            && (!rows.is_multiple_of(8) || !tile.is_multiple_of(8))
+            && (!matrix.rows.is_multiple_of(8) || !matrix.tile.is_multiple_of(8))
         {
             return Err(Error::Unsupported(
                 "HIP window Q4_0 needs aligned full and tile rows".into(),
             ));
         }
-        Ok(Self {
-            weight: Weight::Gguf(weight),
-            pages: p.weights.projection(source, matrix)?,
-            matrix,
-            tensor: weight.tensor(),
-            columns: weight.columns(),
-            rows,
-            tile,
-        })
+        Ok(matrix)
     }
 
     fn original(p: &'a HipWindowProjector, weight: &'a VerifiedMatrix) -> Result<Self> {
@@ -102,17 +94,41 @@ impl<'a> Matrix<'a> {
                 "HIP window original matrix layout".into(),
             ));
         }
+        let tile = weight.tile_rows(source.projection_tile_bytes(), weight.rows());
+        Self::bind(p, Weight::Original(weight), weight, tile)
+    }
+
+    fn bind(
+        p: &'a HipWindowProjector,
+        weight: Weight<'a>,
+        matrix: &'a VerifiedMatrix,
+        mut tile: usize,
+    ) -> Result<Self> {
+        let pages = p.weights.projection(&p.source, matrix)?;
+        let rows = matrix.rows();
+        if let Some(pages) = pages {
+            let first = matrix.first_row();
+            let (page, _) = pages.packed(first)?;
+            // At 16 inputs, at most 2 MiB each for output and packed row status.
+            // The cap and resident Q4_0 pages both preserve eight-row groups.
+            let wide = rows.min(page.len()).min(32 * 1024);
+            tile = tile.min(wide);
+            if tile < wide && p.fits_resident_tile(matrix, wide)? {
+                tile = wide;
+            }
+            // A full tile promises SwiGLU one contiguous view, even for an expert.
+            if tile == rows {
+                tile = tile.min(page.end - first);
+            }
+        }
         Ok(Self {
-            weight: Weight::Original(weight),
-            pages: p.weights.projection(source, weight)?,
-            matrix: weight,
-            tensor: weight.tensor(),
-            columns: weight.columns(),
-            rows: weight.rows(),
-            tile: weight.tile_rows(
-                (16 * source.staging_chunk_bytes()).min(4 << 20),
-                weight.rows(),
-            ),
+            weight,
+            pages,
+            matrix,
+            tensor: matrix.tensor(),
+            columns: matrix.columns(),
+            rows,
+            tile,
         })
     }
 
@@ -128,10 +144,7 @@ impl<'a> Matrix<'a> {
                 active(cancelled)?;
                 let absolute = self.matrix.first_row() + first;
                 let (page, _) = pages.packed(absolute)?;
-                let end = self
-                    .rows
-                    .min(first + self.tile)
-                    .min(page.end - self.matrix.first_row());
+                let end = first + self.tile.min(self.rows - first).min(page.end - absolute);
                 visit(first..end, Operand::Resident(pages, absolute))?;
                 first = end;
             }
@@ -269,6 +282,33 @@ impl HipWindowProjector {
         self.service.cleanup_and_close_model()
     }
 
+    fn fits_resident_tile(&self, matrix: &VerifiedMatrix, rows: usize) -> Result<bool> {
+        let columns = matrix.columns();
+        let plan = match tile::Plan::new(
+            self.service.client(),
+            matrix.tensor().kind,
+            columns,
+            rows,
+            MAX_INPUT_ROWS,
+            true,
+        ) {
+            Ok(plan) => plan,
+            Err(Error::Limit(_)) => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        // Input plus scratch also bounds standalone transfer: no weight upload,
+        // just input, output and both status planes. Actual flights admit again.
+        let fresh = 4 * MAX_INPUT_ROWS * columns + plan.scratch;
+        if fresh > self.service.remaining_capacity()? {
+            return Ok(false);
+        }
+        match self.staging(fresh) {
+            Ok(_) => Ok(true),
+            Err(Error::Resource(_) | Error::Limit(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     fn project_matrix(
         &self,
         matrix: Matrix<'_>,
@@ -310,7 +350,7 @@ impl HipWindowProjector {
                 "window projection activation, shape or capture".into(),
             ));
         }
-        if columns > u32::MAX as usize / (16 * 4) {
+        if columns > u32::MAX as usize / (MAX_INPUT_ROWS * 4) {
             return Err(Error::Limit("window projection input width".into()));
         }
         let count = inputs.len() / columns;
@@ -324,7 +364,7 @@ impl HipWindowProjector {
             let mut start = 0;
             while start < count {
                 active(cancelled)?;
-                let n = (count - start).min(16);
+                let n = (count - start).min(MAX_INPUT_ROWS);
                 let x = &inputs[start * columns..(start + n) * columns];
                 let plan = tile::Plan::new(
                     self.service.client(),
@@ -464,6 +504,13 @@ impl WindowProjector for HipWindowProjector {
         }
         Ok(result)
     }
+    fn try_swiglu_batch(
+        &self,
+        jobs: &[WindowSwiGlu<'_>],
+        cancelled: &AtomicBool,
+    ) -> Result<Option<Vec<Vec<f32>>>> {
+        self.swiglu_chains(jobs, cancelled)
+    }
     fn try_swiglu_gguf(
         &self,
         gate: &VerifiedProjection,
@@ -472,13 +519,15 @@ impl WindowProjector for HipWindowProjector {
         input: &[f32],
         cancelled: &AtomicBool,
     ) -> Result<Option<Vec<f32>>> {
-        self.try_swiglu(
-            Matrix::gguf(self, gate)?,
-            up.map(|p| Matrix::gguf(self, p)).transpose()?,
-            Matrix::gguf(self, down)?,
+        let job = WindowSwiGlu::Gguf {
+            gate,
+            up,
+            down,
             input,
-            cancelled,
-        )
+        };
+        Ok(self
+            .swiglu_chains(&[job], cancelled)?
+            .map(|mut v| v.remove(0)))
     }
     fn try_swiglu_original(
         &self,
@@ -488,13 +537,15 @@ impl WindowProjector for HipWindowProjector {
         input: &[f32],
         cancelled: &AtomicBool,
     ) -> Result<Option<Vec<f32>>> {
-        self.try_swiglu(
-            Matrix::original(self, gate)?,
-            up.map(|m| Matrix::original(self, m)).transpose()?,
-            Matrix::original(self, down)?,
+        let job = WindowSwiGlu::Original {
+            gate,
+            up,
+            down,
             input,
-            cancelled,
-        )
+        };
+        Ok(self
+            .swiglu_chains(&[job], cancelled)?
+            .map(|mut v| v.remove(0)))
     }
     fn project_gguf(
         &self,

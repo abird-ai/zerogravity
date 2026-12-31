@@ -1798,6 +1798,24 @@ pub trait WindowModel {
     fn visit_weights(&self, visit: &mut dyn FnMut(&str, WindowWeight) -> Result<()>) -> Result<()>;
 }
 
+/// Independent down(SiLU(gate(input)) * up(input)) chain. With no separate
+/// `up`, the two halves are adjacent in each projected row.
+#[derive(Clone, Copy)]
+pub enum WindowSwiGlu<'a> {
+    Gguf {
+        gate: &'a VerifiedProjection,
+        up: Option<&'a VerifiedProjection>,
+        down: &'a VerifiedProjection,
+        input: &'a [f32],
+    },
+    Original {
+        gate: &'a VerifiedMatrix,
+        up: Option<&'a VerifiedMatrix>,
+        down: &'a VerifiedMatrix,
+        input: &'a [f32],
+    },
+}
+
 /// Synchronous source-arithmetic operators over authenticated operands.
 /// Caller admits the token-major input and output; the backend pays for
 /// staging and scratch and drains every submitted operation before return.
@@ -1856,6 +1874,16 @@ pub trait WindowProjector: Send + Sync {
         inputs: &[f32],
         cancelled: &AtomicBool,
     ) -> Result<Vec<f32>>;
+    /// One token-major result per independent chain in request order. The
+    /// caller admits all results. `None` declines the entire batch before
+    /// execution. Never retry an error as individual chains.
+    fn try_swiglu_batch(
+        &self,
+        _jobs: &[WindowSwiGlu<'_>],
+        _cancelled: &AtomicBool,
+    ) -> Result<Option<Vec<Vec<f32>>>> {
+        Ok(None)
+    }
     /// Per token: down(SiLU(gate(input)) * up(input)) on contiguous input rows.
     /// Absent `up` means each token's gate and up halves are adjacent, each
     /// `down.columns()` wide. Returns token-major down rows. `None` declines

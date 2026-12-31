@@ -8,10 +8,119 @@ pub(super) fn tile_bytes(chunk_bytes: usize) -> usize {
     (16 * chunk_bytes).min(4 << 20)
 }
 
+impl VerifiedTensorSource {
+    /// Target per operand, before rounding to whole rows and scan chunks.
+    pub fn projection_tile_bytes(&self) -> usize {
+        tile_bytes(self.staging_chunk_bytes())
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Scale {
     pub(super) companion: Arc<TensorLocation>,
     pub(super) axis: ScaleAxis,
+}
+
+// Keep the directory outside the issuer: each retained projection owns that
+// issuer and its authenticated tile leases. No owner cycle, no per-session copy.
+#[cfg(target_os = "linux")]
+impl SourceWeights {
+    /// Cold preparation for unscaled, windowed matrices. Select whole projections
+    /// within the caller's spare budget. Never retry a failed read as a miss.
+    pub fn retain_gguf_projections(
+        &self,
+        limit: usize,
+        cancelled: &AtomicBool,
+        select: impl Fn(&TensorInfo) -> bool,
+    ) -> Result<usize> {
+        use super::super::{ProjectionCache, SourceStorage};
+        let SourceStorage::GgufWindows(source, slot) = &self.source else {
+            return Ok(0);
+        };
+        source_not_cancelled(Some(cancelled))?;
+        if let Some(cache) = slot.get() {
+            return Ok(cache.bytes);
+        }
+        let count = source.0.tensors.len();
+        let metadata = size_of::<ProjectionCache>() + count * size_of::<VerifiedProjection>();
+        if metadata >= limit || metadata > MAX_OPERATOR_BYTES {
+            return Ok(0);
+        }
+        // Retention is optional even if capacity changes after the cold
+        // observation. Drop the whole unpublished set on admission refusal.
+        let prepare = || -> Result<usize> {
+            source
+                .0
+                .admission
+                .arbiter
+                .check_host_cold_allocation(limit as u64)?;
+            let directory = source.reserve_workspace(metadata)?;
+            let mut projections = Vec::with_capacity(count);
+            let mut bytes = metadata;
+            for t in source.0.tensors.values() {
+                let info = &t.info;
+                if info.shape.len() != 2 || info.byte_len > (limit - bytes) as u64 || !select(info)
+                {
+                    continue;
+                }
+                let p = source.gguf_projection(&info.name)?;
+                if p.has_scale() || !source.0.shards[t.shard].source.cache_stamp_unchanged()? {
+                    continue;
+                }
+                let tiles = p.rows().div_ceil(p.rows_per_tile(source));
+                let extra = info.byte_len as usize + p.directory_bytes(tiles)?;
+                if extra <= limit - bytes {
+                    p.retain_tiles(source, cancelled)?;
+                    projections.push(p);
+                    bytes += extra;
+                }
+            }
+            if projections.is_empty() {
+                return Ok(0);
+            }
+            source_not_cancelled(Some(cancelled))?;
+            let cache = ProjectionCache {
+                projections,
+                bytes,
+                _directory: directory,
+            };
+            Ok(slot.get_or_init(|| Box::new(cache)).bytes)
+        };
+        match prepare() {
+            Err(Error::Resource(_)) => {
+                source_not_cancelled(Some(cancelled))?;
+                Ok(0)
+            }
+            result => result,
+        }
+    }
+
+    /// Resolve against the same immutable issuer, including after partial placement.
+    pub fn with_gguf_projection<T>(
+        &self,
+        name: &str,
+        run: impl FnOnce(&VerifiedProjection) -> Result<T>,
+    ) -> Result<T> {
+        let super::super::SourceStorage::GgufWindows(source, slot) = &self.source else {
+            return Err(Error::State("expected windowed GGUF projection".into()));
+        };
+        if let Some(cache) = slot.get()
+            && let Ok(index) = cache
+                .projections
+                .binary_search_by(|p| p.tensor().name.as_str().cmp(name))
+        {
+            let p = &cache.projections[index];
+            // A new hard link also changes ctime. Use the held descriptor's
+            // verified reads instead of trusting or refreshing a stale stamp.
+            if source.0.shards[p.matrix.location.shard]
+                .source
+                .cache_stamp_unchanged()?
+            {
+                return run(p);
+            }
+        }
+        run(&source.gguf_projection(name)?)
+    }
 }
 
 pub struct VerifiedProjection {
@@ -203,6 +312,13 @@ impl VerifiedProjection {
         source.require_matrix_binding(&self.matrix)
     }
 
+    fn directory_bytes(&self, count: usize) -> Result<usize> {
+        count
+            .checked_mul(size_of::<ProjectionWindow>())
+            .and_then(|n| n.checked_add(size_of::<Retained>()))
+            .ok_or_else(|| Error::Limit("projection tile directory".into()))
+    }
+
     /// Opt in at cold preparation. Keep exact authenticated weights and scales
     /// with their own leases; do not retain the enclosing verification chunks.
     pub fn retain_tiles(
@@ -217,11 +333,7 @@ impl VerifiedProjection {
         }
         let rows = self.rows_per_tile(source);
         let count = self.rows().div_ceil(rows);
-        let bytes = count
-            .checked_mul(size_of::<ProjectionWindow>())
-            .and_then(|n| n.checked_add(size_of::<Retained>()))
-            .ok_or_else(|| Error::Limit("projection tile directory".into()))?;
-        let metadata = source.reserve_workspace(bytes)?;
+        let metadata = source.reserve_workspace(self.directory_bytes(count)?)?;
         let mut tiles = Vec::with_capacity(count);
         self.visit_streamed(source, rows, cancelled, |_, window| {
             tiles.push(window.retain_exact(&source.0.admission)?);
@@ -296,6 +408,6 @@ impl VerifiedProjection {
 
     fn rows_per_tile(&self, source: &VerifiedTensorSource) -> usize {
         let stride = self.matrix.row_bytes.max(size_of::<f32>());
-        (tile_bytes(source.staging_chunk_bytes()) / stride).max(1)
+        (source.projection_tile_bytes() / stride).max(1)
     }
 }

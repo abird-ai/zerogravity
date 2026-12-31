@@ -158,7 +158,7 @@ impl Input<'_> {
                 #[cfg(unix)]
                 {
                     // Same authenticated window bound as GGUF, including narrow rows.
-                    let bytes = (16 * source.staging_chunk_bytes()).min(4 << 20);
+                    let bytes = source.projection_tile_bytes();
                     let tile = matrix.tile_rows(bytes, (bytes / size_of::<f32>()).max(1));
                     // FP32 source accumulations, not the Torch BF16 profile.
                     zerogravity_cpu::source::window_projection::project_output_first(

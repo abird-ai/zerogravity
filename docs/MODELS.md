@@ -99,9 +99,11 @@ greedy positions using AVX2. Other CPU kernel choices can round differently.
   19-token instruction (two decisions each, including the instruction’s
   stop token). Local files load fully into host RAM. Both commands also completed
   short requests on cached UD-Q4_K_M and Q8_0 snapshots under a 4 GiB host
-  limit. CPU reads verified rows on demand. Both cached files matched
+  limit. CPU reads verified rows on demand and can [retain matrices](OPENAI.md#cached-27b-q4-and-q8-on-linux-cpu-and-rocm)
+  within spare host capacity. Both cached files matched
   llama.cpp Haswell on every logit over two decisions from a five-token
-  prompt. ROCm uploads the full model in windows with a 48 GiB device
+  prompt, and on [513 inputs for Q4 and 65 for Q8](../.agents/plans/model-execution/TODO.md#qwen-execution-matrix).
+  ROCm uploads the full model in windows with a 48 GiB device
   envelope. Both backends served overlapping completions. On gfx1151,
   Q4 also served 1,025 input and 32 output tokens; Q8 served 231 + 32.
   These checks do not establish general answer quality or long-context fit.

@@ -815,6 +815,22 @@ impl LoadedQwenModel {
                     state: heads * head_dim * head_dim,
                 });
             } else {
+                // Charge prompt planes from this geometry only after validating
+                // the actual output extents, including the interleaved gate.
+                let q = g.num_attention_heads * g.head_dim;
+                let kv = g.num_key_value_heads * g.head_dim;
+                for (name, shape) in [
+                    ("attn_q.weight", [g.hidden_size, 2 * q]),
+                    ("attn_k.weight", [g.hidden_size, kv]),
+                    ("attn_v.weight", [g.hidden_size, kv]),
+                    ("attn_output.weight", [q, g.hidden_size]),
+                ] {
+                    if weights.tensor(&layer_tensor(i, name))?.shape != shape {
+                        return Err(Error::Malformed(format!(
+                            "layer {i} {name} geometry mismatch"
+                        )));
+                    }
+                }
                 let qn = weights.vector(&layer_tensor(i, "attn_q_norm.weight"))?;
                 let kn = weights.vector(&layer_tensor(i, "attn_k_norm.weight"))?;
                 if qn.len() != g.head_dim as usize || kn.len() != qn.len() {
@@ -835,7 +851,7 @@ impl LoadedQwenModel {
                     ffn_dim,
                 });
                 state_specs.push(StateSpec::Full {
-                    kv_width: (g.num_key_value_heads * g.head_dim) as usize,
+                    kv_width: kv as usize,
                 });
             }
         }
@@ -879,28 +895,38 @@ impl LoadedQwenModel {
         QwenDenseCpu::from_shared(self.clone())
     }
 
-    // Keep a quarter of scratch for packs, row temporaries and readout.
-    // The layer span can retain several source projection tiles.
+    // Maximum projection width and live F32 layer words per prompt row.
     #[cfg(feature = "cpu")]
-    fn prompt_tiles(&self, arithmetic: GgufArithmetic) -> (usize, usize) {
+    fn prompt_geometry(&self) -> (usize, usize) {
         let query_gate = (self.geometry.num_attention_heads as usize)
             .saturating_mul(self.geometry.head_dim as usize)
             .saturating_mul(2);
         let hidden = self.geometry.hidden_size as usize;
-        let mut width = query_gate.max(hidden);
+        let heads = self.geometry.recurrent_value_heads.unwrap_or(0) as usize;
+        let mut width = query_gate.max(hidden).max(2 * heads);
         let mut channels = 0;
         for layer in &self.layers {
-            channels = channels.max(layer.conv_kernel.as_ref().map_or(0, |k| k.len() / 4));
-            width = width.max(layer.ffn_dim).max(channels);
+            let conv = layer.conv_kernel.as_ref().map_or(0, |k| k.len() / 4);
+            let merged = if layer.gdn.qkv_gate.is_some() {
+                layer.ssm_norm.as_ref().map_or(0, |norm| heads * norm.len())
+            } else {
+                0
+            };
+            channels = channels.max(conv);
+            width = width.max(layer.ffn_dim).max(conv + merged);
         }
+        // Narrow GDN heads can retain alpha/beta, packed and unpacked triples,
+        // softplus and raw gate alongside residual, norm, QKV, Z and convolution.
+        let gdn = 2 * hidden + 5 * channels + 10 * heads;
+        (width, (8 * width).max(gdn))
+    }
+
+    // Keep a quarter of scratch for packs, row temporaries and readout.
+    #[cfg(feature = "cpu")]
+    fn prompt_tiles(&self, arithmetic: GgufArithmetic) -> (usize, usize) {
+        let (width, row_words) = self.prompt_geometry();
         let projection = zerogravity_cpu::source::projection_batch_rows(width).max(1);
         let span = if arithmetic == GgufArithmetic::Ggml {
-            // Eight wide planes normally suffice. Narrow GDN heads can also
-            // retain alpha/beta, packed and unpacked triples, softplus and
-            // raw gate alongside residual, norm, QKV, Z and convolution rows.
-            let heads = self.geometry.recurrent_value_heads.unwrap_or(0) as usize;
-            let gdn = 2 * hidden + 5 * channels + 10 * heads;
-            let row_words = (8 * width).max(gdn);
             let words = QwenDenseCpu::SCRATCH_BYTES * 3 / 4 / size_of::<f32>();
             (words / row_words).clamp(1, 128)
         } else {
@@ -1795,12 +1821,8 @@ impl QwenDenseCpu {
         let mut logits = Vec::new();
         let mut observations = Vec::new();
         // Preserve the exact order of provider calls and trace observations.
-        let (span, projection_rows) =
-            if session.kernel.is_some() || last_token_trace || tokens.len() == 1 {
-                (1, 1)
-            } else {
-                session.prompt_tiles(session.arithmetic)
-            };
+        let (span, projection_rows, _prompt_lease) =
+            session.prefill_tiles(tokens.len(), last_token_trace)?;
         let crop_last = session.native_ggml() && !last_token_trace;
         let mut done = 0;
         while done < tokens.len() {

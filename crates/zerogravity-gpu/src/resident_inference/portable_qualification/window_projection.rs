@@ -824,6 +824,7 @@ fn expert_swiglu(
     tokens: &[u32],
     cancel: &AtomicBool,
 ) -> Result<()> {
+    use zerogravity_artifacts::source_weights::WindowSwiGlu;
     use zerogravity_core::accelerator::program::MatrixAxes;
 
     let source = projector.source();
@@ -877,12 +878,40 @@ fn expert_swiglu(
             let actual = projector
                 .try_swiglu_gguf(&gate, up.as_ref(), &down, input, cancel)?
                 .unwrap_or_else(|| panic!("{label} GGUF SwiGLU declined"));
+            let chain = |input| WindowSwiGlu::Gguf {
+                gate: &gate,
+                up: up.as_ref(),
+                down: &down,
+                input,
+            };
             if projector.streamed_weight_bytes() == 0 {
                 // One input and sticky status only. No weights, scales or minima.
                 assert_eq!(
                     projector.uploaded_bytes() - before,
                     (size_of_val(input) + 4) as u64
                 );
+                // Share the exact same physical reads, but not writes or row extents.
+                let last = &input[input.len() - gate.columns()..];
+                let before = projector.uploaded_bytes();
+                let batch = projector
+                    .try_swiglu_batch(&[chain(last), chain(input)], cancel)?
+                    .expect("resident batch");
+                assert_eq!(
+                    projector.uploaded_bytes() - before,
+                    (size_of_val(input) + size_of_val(last) + 4) as u64
+                );
+                assert_eq!(batch.len(), 2);
+                exact_words(&actual[actual.len() - down.rows()..], &batch[0], label)?;
+                exact_words(&actual, &batch[1], label)?;
+                if label == "shared" {
+                    let tied = projector
+                        .try_swiglu_gguf(&gate, Some(&gate), &down, last, cancel)?
+                        .expect("tied reads in a single flight");
+                    let g = projector.project_gguf(&gate, last, cancel)?;
+                    let hidden = activate(g.clone(), Some(g))?;
+                    let expected = projector.project_gguf(&down, &hidden, cancel)?;
+                    exact_words(&expected, &tied, "tied gate/up")?;
+                }
             }
             let project = |p| projector.project_gguf(p, input, cancel);
             let gates = project(&gate)?;
@@ -895,8 +924,17 @@ fn expert_swiglu(
                 for x in &mut large[input.len() - gate.columns()..] {
                     *x *= scale;
                 }
+                let refused = if projector.streamed_weight_bytes() == 0 {
+                    projector
+                        .try_swiglu_batch(&[chain(input), chain(&large)], cancel)
+                        .map(|_| ())
+                } else {
+                    projector
+                        .try_swiglu_gguf(&gate, up.as_ref(), &down, &large, cancel)
+                        .map(|_| ())
+                };
                 assert!(matches!(
-                    projector.try_swiglu_gguf(&gate, up.as_ref(), &down, &large, cancel),
+                    refused,
                     Err(Error::Unsupported(s)) if s.contains("SiLU outside")
                 ));
             }

@@ -889,6 +889,15 @@ ZG retained the IQ sources on host as well as their device operands.
 All measured servers exited 0; VRAM returned to 272,351,232 B, KFD empty
 including after the failed mmap start.
 
+**Input-first packed grids** · X2 gfx1151, one ZG rerun per file, same
+workloads and 10.5 GiB host. Adjacent workgroups share weight rows when
+multiple input groups fit. Unchanged ZG text, usage, finish and prefix
+counts. 1,033 / 2,063 inputs, +32. Q4 first text 24.46 / 45.78 s,
+end to end 28.84 / 50.16 s. Q8 first text 35.48 / 68.87 s, end to end
+42.23 / 75.65 s. Post-first 141 ms Q4, 218–219 ms Q8. Faster prompts
+than both earlier ZG orders, still behind llama.cpp. Same sampled device
+footprint within 1 MiB. Both servers joined and X2 returned to idle.
+
 ### Qwen3.8 27B CPU
 
 Same IQ files and prompts as ROCm, llama.cpp CPU `-ngl 0 --load-mode mmap`.
@@ -907,6 +916,38 @@ with zero cached IDs. All exits 0; no VRAM change or KFD clients.
 IQ1 7,339 / 7,371. IQ2 initially refused a 149 MiB cold reservation
 with 98 MiB left after protected commitments. The 3,072-slot pair used
 fresh headroom and the same actual requests, not a disabled guard.
+
+**Windowed UD-Q4_K_M** · one pair, llama.cpp first, same snapshot and
+workloads, mmap without repacking on llama.cpp. Previous ZG build above,
+11,520 MiB host budget. No prefix hits, all four streams reached `length`,
+text differed across engines at both lengths. Peak RSS 887 / 14,518 MiB.
+Both providers exited 0, no GPU use. Excluded an earlier SSH interruption
+with no recorded client result.
+
+| Actual inputs + 32 | First text s | Elapsed s | Post-first ms/token | ZG read GB | Storage read GB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1,033 | 470.72 / 41.42 | 825.73 / 253.55 | 11,452 / 6,843 | 1,138 | 859 / 108 |
+| 2,063 | 937.78 / 64.44 | 1,296.77 / 305.23 | 11,580 / 7,767 | 1,720 | 796 / 119 |
+
+Per-request Linux `/proc/PID/io` deltas. ZG `rchar` includes cached
+reads, not mmap faults; `read_bytes` depends on page-cache state.
+The 30-row prefill limit required at least 35 and 69 scans before
+decode. These are serving measurements, not storage benchmarks.
+
+**Wider CPU scans and partial retention** · X2, same prompts, 11,264 MiB
+host. One rerun against the pair above. Same ZG text, usage, zero prefix
+hits and `length`. Peak RSS 7,913 MiB, readiness 32.53 s vs 30.04 s
+previously. Workers joined, exit 0, VRAM unchanged. The two changes
+were measured together, not independently.
+
+| Actual inputs + 32 | First text s | Elapsed s | Post-first ms/token | ZG read GB | Storage read GB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1,033 | 68.41 | 254.65 | 6,008 | 311 | 202 |
+| 2,063 | 131.32 | 321.14 | 6,123 | 330 | 220 |
+
+3.24× / 4.04× faster end to end than the streaming control. Lower
+post-first latency than llama.cpp in this pair, but still slower first
+text and total. No repeatability or cross-engine text claim.
 
 ### Qwen4 35B-A3B raw inputs
 
@@ -957,6 +998,21 @@ and sampled VRAM delta in MiB:
 
 Each ZG arm committed 3,152 model tokens including warmups, no failures
 or parked requests. All processes exited 0; idle VRAM/KFD restored.
+
+**Grouped HIP experts** · one Q4 rerun with up to eight resident
+SwiGLU chains per flight, wider contiguous tiles, producer status checks
+and input-first packed grids. 10.75 GiB host. Same 36,760,508,116 B
+placed, zero matrices streamed. Peak RSS 664 MiB; sampled VRAM delta
+36,663 MiB. Same work, text and release as above.
+
+| Actual inputs + 32 | First text s | Elapsed s | Post-first ms/token | P95 SSE gap ms |
+| --- | ---: | ---: | ---: | ---: |
+| 1,025 | 130.21 | 149.98 | 638 | 666 |
+| 2,055 | 381.46 | 402.51 | 679 | 707 |
+
+Lower elapsed and post-first than both previous ZG runs, far behind
+llama.cpp. Not an isolated attribution to any one change. Recurrent
+layers still synchronize multiple operations per token.
 
 ## Resident GGUF on X2
 

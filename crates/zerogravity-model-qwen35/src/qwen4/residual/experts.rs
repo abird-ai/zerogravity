@@ -4,17 +4,22 @@
 use super::super::{
     WindowProjector,
     rows::{Input, Projection},
-    state::{extent, zeros},
+    state::{extent, slots, zeros},
 };
 use super::{
     Error, Mixer, PromptTiles, Result, Rows, TextConfig, check_cancelled, combine, finite,
 };
-use zerogravity_artifacts::source_weights::{VerifiedExperts, VerifiedMatrix, VerifiedParameter};
+use std::borrow::Cow;
+use zerogravity_artifacts::source_weights::{
+    VerifiedExperts, VerifiedMatrix, VerifiedParameter, WindowSwiGlu,
+};
 use zerogravity_core::accelerator::{MatVecRegion, WindowTransform};
 use zerogravity_cpu::ops::{
-    GgmlBatch, ggml_source_exp_sum, grouped_expert_dispatch_bytes, grouped_experts,
-    ranked_expert_rows, top_k, try_grouped_experts_tiled,
+    ExpertGroup, GgmlBatch, ggml_source_exp_sum, grouped_expert_dispatch_bytes, grouped_experts,
+    ranked_expert_batches, top_k, try_grouped_experts_tiled,
 };
+
+type ExpertPlanes = (Projection, Option<Projection>, Projection);
 
 pub(super) struct Experts {
     router: Projection,
@@ -296,14 +301,22 @@ impl Experts {
             .map(|row| projected_route(row, experts));
         let mut ranked = zeros(words)?;
         let mut weights = zeros(slots)?;
-        ranked_expert_rows(
-            input,
-            k,
-            routes,
-            &mut ranked,
-            &mut weights,
-            |id, selected| self.project_group(rows, c, id, selected, selected.len()),
-        )?;
+        ranked_expert_batches::<8, _>(input, k, routes, |groups| {
+            if groups.len() > 1
+                && self.try_project_batch(rows, c, projector, groups, &mut ranked, &mut weights)?
+            {
+                return Ok(());
+            }
+            // A singleton or a pre-submission decline. No batch scratch held.
+            let mut selected = Vec::with_capacity(tokens);
+            for group in groups {
+                selected.clear();
+                selected.extend(group.inputs());
+                let output = self.project_group(rows, c, group.id(), &selected, selected.len())?;
+                group.scatter(&output, &mut ranked, &mut weights)?;
+            }
+            Ok(())
+        })?;
         drop(choices);
 
         let (shared, gate) = self.project_shared(rows, input, hidden)?;
@@ -322,6 +335,92 @@ impl Experts {
         )?;
         finite(&output)?;
         Ok(output)
+    }
+
+    fn select(&self, expert: usize) -> Result<ExpertPlanes> {
+        Ok((
+            self.gate.select(expert)?,
+            self.up.as_ref().map(|up| up.select(expert)).transpose()?,
+            self.down.select(expert)?,
+        ))
+    }
+
+    fn try_project_batch(
+        &self,
+        rows: &Rows<'_, '_>,
+        c: &TextConfig,
+        projector: &dyn WindowProjector,
+        groups: &[ExpertGroup<'_>],
+        ranked: &mut [f32],
+        weights: &mut [f32],
+    ) -> Result<bool> {
+        check_cancelled(rows.cancelled)?;
+        // All down rows coexist until scatter. Only discontiguous groups
+        // need an activation copy; decode borrows the mixed row throughout.
+        let metadata = size_of::<(ExpertPlanes, Cow<'_, [f32]>)>()
+            + size_of::<WindowSwiGlu<'_>>()
+            + size_of::<Vec<f32>>();
+        let mut live_rows = 0u128;
+        for group in groups {
+            let count = group.inputs().len() as u128;
+            live_rows += count;
+            if group.contiguous_input().is_none() {
+                live_rows += count;
+            }
+        }
+        let bytes = extent(
+            groups.len() as u128 * metadata as u128
+                + live_rows * u128::from(c.hidden_size) * size_of::<f32>() as u128,
+        )?;
+        let _scratch = match rows.source.reserve_workspace(bytes) {
+            Err(Error::Resource(_) | Error::Limit(_)) => return Ok(false),
+            result => result?,
+        };
+
+        let (Ok(mut batch), Ok(mut jobs)) = (slots(groups.len()), slots(groups.len())) else {
+            return Ok(false);
+        };
+        for group in groups {
+            let input = if let Some(values) = group.contiguous_input() {
+                Cow::Borrowed(values)
+            } else {
+                let inputs = group.inputs();
+                let Ok(mut values) = slots(inputs.len() * c.hidden_size as usize) else {
+                    return Ok(false);
+                };
+                for row in inputs {
+                    values.extend_from_slice(row);
+                }
+                Cow::Owned(values)
+            };
+            batch.push((self.select(group.id())?, input));
+        }
+        for (group, ((gate, up, down), input)) in groups.iter().zip(&batch) {
+            jobs.push(swiglu_job(
+                gate,
+                up.as_ref(),
+                down,
+                c.moe_intermediate_size as usize,
+                input,
+                group.inputs().len(),
+            )?);
+        }
+        check_cancelled(rows.cancelled)?;
+        let outputs = projector.try_swiglu_batch(&jobs, rows.cancelled)?;
+        check_cancelled(rows.cancelled)?;
+        let Some(outputs) = outputs else {
+            return Ok(false);
+        };
+        if outputs.len() != groups.len() {
+            return Err(Error::State("invalid Qwen4 expert batch size".into()));
+        }
+        for (group, output) in groups.iter().zip(&outputs) {
+            if !crate::all_finite_f32(output) {
+                return Err(Error::State("invalid Qwen4 projected expert".into()));
+            }
+            group.scatter(output, ranked, weights)?;
+        }
+        Ok(true)
     }
 
     fn project_group(
@@ -391,9 +490,7 @@ impl Experts {
         hidden: &mut Input<'_>,
         expert: usize,
     ) -> Result<Vec<f32>> {
-        let gate = self.gate.select(expert)?;
-        let up = self.up.as_ref().map(|up| up.select(expert)).transpose()?;
-        let down = self.down.select(expert)?;
+        let (gate, up, down) = self.select(expert)?;
         let split = c.moe_intermediate_size as usize;
         if let Some(output) = try_swiglu(hidden, &gate, up.as_ref(), &down, split)? {
             return Ok(output);
@@ -412,7 +509,6 @@ fn try_swiglu(
     down: &Projection,
     split: usize,
 ) -> Result<Option<Vec<f32>>> {
-    use Projection::{Gguf, Original};
     let Input::Contiguous {
         rows,
         values,
@@ -426,24 +522,19 @@ fn try_swiglu(
     };
     let cancel = rows.cancelled;
     check_cancelled(cancel)?;
-    if split != down.columns()
-        || down.rows() != gate.columns()
-        || gate.columns().checked_mul(*count) != Some(values.len())
-    {
-        return Err(Error::Malformed("Qwen4 expert projection geometry".into()));
-    }
-    let output = match (gate, up, down) {
-        (Gguf(g), Some(Gguf(u)), Gguf(d)) => {
-            projector.try_swiglu_gguf(g, Some(u), d, values, cancel)?
-        }
-        (Gguf(g), None, Gguf(d)) => projector.try_swiglu_gguf(g, None, d, values, cancel)?,
-        (Original(g), Some(Original(u)), Original(d)) => {
-            projector.try_swiglu_original(g, Some(u), d, values, cancel)?
-        }
-        (Original(g), None, Original(d)) => {
-            projector.try_swiglu_original(g, None, d, values, cancel)?
-        }
-        _ => return Err(Error::State("mixed Qwen4 expert sources".into())),
+    let output = match swiglu_job(gate, up, down, split, values, *count)? {
+        WindowSwiGlu::Gguf {
+            gate,
+            up,
+            down,
+            input,
+        } => projector.try_swiglu_gguf(gate, up, down, input, cancel)?,
+        WindowSwiGlu::Original {
+            gate,
+            up,
+            down,
+            input,
+        } => projector.try_swiglu_original(gate, up, down, input, cancel)?,
     };
     check_cancelled(cancel)?;
     if let Some(output) = &output
@@ -452,6 +543,49 @@ fn try_swiglu(
         return Err(Error::State("invalid Qwen4 projected expert".into()));
     }
     Ok(output)
+}
+
+fn swiglu_job<'a>(
+    gate: &'a Projection,
+    up: Option<&'a Projection>,
+    down: &'a Projection,
+    split: usize,
+    input: &'a [f32],
+    count: usize,
+) -> Result<WindowSwiGlu<'a>> {
+    use Projection::{Gguf, Original};
+    if split != down.columns()
+        || down.rows() != gate.columns()
+        || split.checked_mul(if up.is_some() { 1 } else { 2 }) != Some(gate.rows())
+        || up.is_some_and(|u| u.rows() != split || u.columns() != gate.columns())
+        || gate.columns().checked_mul(count) != Some(input.len())
+    {
+        return Err(Error::Malformed("Qwen4 expert projection geometry".into()));
+    }
+    let mixed = || Error::State("mixed Qwen4 expert sources".into());
+    match (gate, down) {
+        (Gguf(gate), Gguf(down)) => Ok(WindowSwiGlu::Gguf {
+            gate,
+            up: match up {
+                Some(Gguf(up)) => Some(up),
+                None => None,
+                _ => return Err(mixed()),
+            },
+            down,
+            input,
+        }),
+        (Original(gate), Original(down)) => Ok(WindowSwiGlu::Original {
+            gate,
+            up: match up {
+                Some(Original(up)) => Some(up),
+                None => None,
+                _ => return Err(mixed()),
+            },
+            down,
+            input,
+        }),
+        _ => Err(mixed()),
+    }
 }
 
 fn accumulate(dst: &mut [f32], values: &[f32], weight: f32) {

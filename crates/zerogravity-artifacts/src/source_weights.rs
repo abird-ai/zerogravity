@@ -28,8 +28,16 @@ pub use tensor_window::{
     GatheredRows, ParameterWindow, ProjectionWindow, SourceOwnerWitness, TensorWindow,
     VerifiedExperts, VerifiedGather, VerifiedLookup, VerifiedMatrix, VerifiedParameter,
     VerifiedProjection, VerifiedTensorSource, VerifiedWindowPlan, WindowCacheStats, WindowModel,
-    WindowOpenLimits, WindowProjector, WindowStateImport, WindowWeight, WindowWorkspace,
+    WindowOpenLimits, WindowProjector, WindowStateImport, WindowSwiGlu, WindowWeight,
+    WindowWorkspace,
 };
+
+#[cfg(all(feature = "cache", target_os = "linux"))]
+struct ProjectionCache {
+    projections: Vec<VerifiedProjection>,
+    bytes: usize,
+    _directory: WindowWorkspace,
+}
 
 /// One source identity, possibly backed by several independently verified
 /// immutable allocations. Unadmitted local GGUF remains capped at 4 GiB.
@@ -45,14 +53,17 @@ enum SourceStorage {
     ))]
     Safetensors(Vec<Vec<u8>>),
     #[cfg(all(feature = "cache", target_os = "linux"))]
-    GgufWindows(VerifiedTensorSource),
+    GgufWindows(
+        VerifiedTensorSource,
+        std::sync::OnceLock<Box<ProjectionCache>>,
+    ),
 }
 impl SourceStorage {
     fn total_bytes(&self) -> usize {
         match self {
             Self::Gguf { bytes, .. } => bytes.len(),
             #[cfg(all(feature = "cache", target_os = "linux"))]
-            Self::GgufWindows(source) => source.source_bytes() as usize,
+            Self::GgufWindows(source, _) => source.source_bytes() as usize,
             #[cfg(all(
                 feature = "cache",
                 any(target_os = "linux", target_os = "macos", windows)
@@ -274,7 +285,7 @@ impl SourceWeights {
             .to_owned();
         Ok(Self {
             source_identity: source.source_identity(),
-            source: SourceStorage::GgufWindows(source),
+            source: SourceStorage::GgufWindows(source, Default::default()),
             #[cfg(feature = "state-checkpoint")]
             gguf_digest: std::sync::OnceLock::new(),
             tensors: HashMap::new(),
@@ -290,7 +301,7 @@ impl SourceWeights {
     #[cfg(all(feature = "cache", target_os = "linux"))]
     pub fn gguf_windows(&self) -> Option<&VerifiedTensorSource> {
         match &self.source {
-            SourceStorage::GgufWindows(source) => Some(source),
+            SourceStorage::GgufWindows(source, _) => Some(source),
             _ => None,
         }
     }

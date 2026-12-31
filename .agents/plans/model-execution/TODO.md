@@ -30,16 +30,17 @@ coverage. Keep exact source variants separate within each quantization.
 | Qwen3.5 0.8B | ROCm | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
 | Qwen3.5 2B | CPU | run/scope/8K/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
 | Qwen3.5 2B | ROCm | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
-| Qwen3.8 27B | CPU | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/2K/gap | run/scope/2K/gap |
+| Qwen3.8 27B | CPU | run/scope/yes/– | run/scope/yes/– | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap |
 | Qwen3.8 27B | ROCm | run/scope/16K+/gap | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap |
 | Qwen4 35B-A3B | CPU | run/scope/yes/– | run/scope/yes/diag | run/scope/yes/diag | run/scope/yes/– | run/scope/yes/– |
 | Qwen4 35B-A3B | ROCm | hybrid/scope/yes/– | hybrid/scope/2K/gap | hybrid/scope/2K/gap | hybrid/scope/2K/gap | hybrid/scope/2K/gap |
 
-- Matched serving comparisons in 31/40 cells: [original ROCm](../../docs/CURRENT_BASELINE.md#four-model-comparison-scope)
+- Matched serving comparisons in 32/40 cells: [original ROCm](../../docs/CURRENT_BASELINE.md#four-model-comparison-scope)
   through 27B, [original CPU](../../docs/CURRENT_BASELINE.md#original-bf16-cpu-serving-on-x2)
   at both small sizes, both backends on small GGUF, [large GGUF](../../docs/CURRENT_BASELINE.md#large-gguf-serving-on-x2)
-  on ROCm and 27B IQ1/IQ2 on CPU. All ten new cells trailed llama.cpp
-  at 1K/2K +32 C1 in both orders. Qwen4 matched raw IDs, not templated
+  on ROCm and 27B IQ1/IQ2/Q4 on CPU. Large GGUF trailed llama.cpp
+  at 1K/2K +32 C1 in both orders where repeated; one pair on 27B CPU Q4.
+  Qwen4 matched raw IDs, not templated
   controls. Exclude private Haswell timings and the mismatched raw frame.
   Qwen4 original requires a matching provider,
   not Exp. No ratio on failed length guards or incomplete streams.
@@ -57,6 +58,30 @@ coverage. Keep exact source variants separate within each quantization.
   initially lost all 32 further C1 comparisons. [Q1_0 CPU rerun](../../docs/CURRENT_BASELINE.md#cpu-one-bit-and-vector-readout):
   elapsed wins in both orders on 2B and at 2K on 0.8B. 0.8B at 1K split.
   Identical text but slower post-first. No fully competitive cell.
+- [HIP packed prompts](../../docs/CURRENT_BASELINE.md#qwen38-27b-rocm):
+  gfx1151, 27B Q4 17+7 vs 24 matched all 248,320 logits and 112 state
+  domains. Stale refusal, replay, 2/4/8-row cohorts and unpublished
+  fenced interruption passed. Q4 and Q8 1K/2K output text unchanged.
+  [Qwen4 grouped experts](../../docs/CURRENT_BASELINE.md#qwen4-35b-a3b-rocm):
+  full-tile SwiGLU matched separate HIP operations on all five sources.
+  Unequal rows, repeated reads, vector interval rejection, projected
+  sessions, cancellation, constrained Q4 streaming and interruption
+  passed. Unknown completion stayed fenced after drop. Q4 HTTP with
+  32K slots repeated overload and both disconnects; 33+2 and 5+2
+  survived. Separate C1 1,025 / 2,055 +32 matched previous ZG and
+  llama.cpp text. All physical runs retired to 272,351,232 B, KFD empty.
+- [27B CPU window scans](../../docs/CURRENT_BASELINE.md#qwen38-27b-cpu):
+  X2, 4 GiB replay. Retained 717,217,768 B Q4 or 717,022,704 B Q8
+  including directories. Q4 513 inputs (512 + 1) and Q8 65 inputs
+  matched every llama.cpp Haswell logit at both decisions, including
+  greedy feedback. Q4 129 inputs: 3,932 window-cache visits vs 10,904
+  with 9 MiB left. Same logits and state; refused partial placement
+  released all charges. Public Q4 1,033 / 2,063 +32 kept both replies,
+  elapsed 825.73 → 254.65 / 1,296.77 → 321.14 s with more host RAM.
+  Both still behind the measured llama.cpp pair. At 4 GiB, shared CPU
+  serving rejected overload, handled disconnect, finished 33+2 and 5+2
+  and joined workers. All 13 private check phases passed on resumption;
+  an interrupted portable UI test left a child spinning on PTY closure.
 - [27B GGUF](#execution-foundations): CPU and ROCm `run` and `serve` on
   Unsloth UD-IQ1_M and UD-IQ2_XXS. Both commands also ran complete cached
   UD-Q4_K_M and Q8_0 at 4 GiB host. All four matched llama.cpp 1.1.1

@@ -334,6 +334,23 @@ impl Operation<'_> {
         status: &Handle,
         arm: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
+        // SAFETY: the caller's arm protects these bindings through completion.
+        let launch = unsafe { self.prepare(client, n, status) }?;
+        let flight = arm()?;
+        launch();
+        Ok(flight)
+    }
+
+    /// Validate and own the launch arguments before arming an ordered chain.
+    ///
+    /// # Safety
+    /// As for `enqueue`; only invoke the returned launch in the armed flight.
+    pub(crate) unsafe fn prepare<'a>(
+        self,
+        client: &'a Client,
+        n: usize,
+        status: &Handle,
+    ) -> Result<impl FnOnce() + use<'a>> {
         use BufferIOAttr::{ReadOnly, ReadWrite, WriteOnly};
         if n == 0 || n > u32::MAX as usize / 16 {
             return Err(Error::Limit("FP32 producer extent".into()));
@@ -971,14 +988,16 @@ impl Operation<'_> {
         for &(h, _, _, io) in bindings {
             args = args.with_buffer_io(h.clone().binding(), io);
         }
-        let flight = arm()?;
-        client.launch(
-            Box::new(Kernel(entry)),
-            CubeCount::Static(grid as u32, grid_y as u32, 1),
-            args.with_buffer_io(status.clone().binding(), ReadWrite)
-                .with_info(MetadataBindingInfo::custom(info.to_vec())),
-        );
-        Ok(flight)
+        let args = args
+            .with_buffer_io(status.clone().binding(), ReadWrite)
+            .with_info(MetadataBindingInfo::custom(info.to_vec()));
+        Ok(move || {
+            client.launch(
+                Box::new(Kernel(entry)),
+                CubeCount::Static(grid as u32, grid_y as u32, 1),
+                args,
+            )
+        })
     }
 }
 

@@ -1,7 +1,7 @@
 //! Source-bound GGUF projections over authenticated windows.
 use super::{
-    Error, MAX_MATRIX_ROWS, MatVecRegion, ProjectionContract, QuantizedActivation, Result,
-    activation_encoding,
+    ActivationEncoding, Error, MAX_MATRIX_ROWS, MatVecRegion, ProjectionContract,
+    QuantizedActivation, Result, activation_encoding,
     batch::{BatchInputs, compatible},
     checked_row_bytes, project_into, source_reference_projection,
 };
@@ -88,20 +88,13 @@ impl<'a> GgufInput<'a> {
         projection: &VerifiedProjection,
         first: usize,
     ) -> Result<Vec<f32>> {
-        projection.require_binding(self.source)?;
-        let count = projection.rows();
-        let width = projection.columns();
-        if count == 0 || count as u64 > MAX_MATRIX_ROWS {
-            return Err(Error::Malformed("GGUF projection geometry".into()));
-        }
-        check_cancelled(self.cancelled)?;
-        let kind = projection.tensor().kind;
-        let profile = ProjectionContract::Source;
-        let encoding = activation_encoding(kind, profile, projection.has_scale())?;
         let source = self.source;
         let cancelled = self.cancelled;
         match &mut self.rows {
             InputRows::One(input, reduction, slot) => {
+                let encoding = validate(source, projection, cancelled)?;
+                let count = projection.rows();
+                let width = projection.columns();
                 if first != 0 || width != input.len() {
                     return Err(Error::Malformed("GGUF projection geometry".into()));
                 }
@@ -118,7 +111,7 @@ impl<'a> GgufInput<'a> {
                         project_into(
                             matrix,
                             checked_row_bytes(matrix)?,
-                            profile,
+                            ProjectionContract::Source,
                             (*reduction, count),
                             scale,
                             activation,
@@ -128,24 +121,14 @@ impl<'a> GgufInput<'a> {
                 )?;
                 Ok(result)
             }
-            InputRows::Many(tile, reduction) => {
-                let routed = projection.tensor().shape.len() == 3;
-                let reduction = reduction.projection(kind, count, routed);
-                let batch = tile.prepare(encoding, width, count, first)?;
-                let inputs = batch.inputs;
-                let mut result = vec![0.; inputs.len() * count];
-                visit_windows(
-                    source,
-                    projection,
-                    inputs[0],
-                    cancelled,
-                    |matrix, scale, start| {
-                        // Window callers admit one reusable activation pack only.
-                        batch.project_into::<false>(matrix, scale, &mut result[start..], reduction)
-                    },
-                )?;
-                Ok(result)
-            }
+            InputRows::Many(tile, reduction) => tile.project_windows::<false>(
+                source,
+                projection,
+                *reduction,
+                first,
+                super::STRIPE_ROWS,
+                cancelled,
+            ),
         }
     }
 
@@ -167,6 +150,61 @@ impl<'a> GgufInput<'a> {
             return Ok((a, self.project(second)?));
         }
         super::projection::split_projected_rows(a, stride, split)
+    }
+}
+
+fn validate(
+    source: &VerifiedTensorSource,
+    projection: &VerifiedProjection,
+    cancelled: &AtomicBool,
+) -> Result<ActivationEncoding> {
+    projection.require_binding(source)?;
+    if projection.rows() == 0 || projection.rows() as u64 > MAX_MATRIX_ROWS {
+        return Err(Error::Malformed("GGUF projection geometry".into()));
+    }
+    check_cancelled(cancelled)?;
+    activation_encoding(
+        projection.tensor().kind,
+        ProjectionContract::Source,
+        projection.has_scale(),
+    )
+}
+
+impl BatchInputs<'_> {
+    pub(super) fn project_windows<const PROMPT: bool>(
+        &mut self,
+        source: &VerifiedTensorSource,
+        projection: &VerifiedProjection,
+        reduction: GgmlBatch,
+        first: usize,
+        limit: usize,
+        cancelled: &AtomicBool,
+    ) -> Result<Vec<f32>> {
+        let encoding = validate(source, projection, cancelled)?;
+        let count = projection.rows();
+        let width = projection.columns();
+        let tensor = projection.tensor();
+        let reduction = reduction.projection(tensor.kind, count, tensor.shape.len() == 3);
+        let batch = self.prepare::<PROMPT>(encoding, width, count, first)?;
+        let mut result = vec![0.; batch.inputs.len() * count];
+        visit_windows(
+            source,
+            projection,
+            batch.inputs[0],
+            cancelled,
+            |matrix, scale, start| {
+                // Only the prompt caller admits the extra striped activation copy.
+                batch.project_window::<PROMPT>(
+                    matrix,
+                    scale,
+                    &mut result[start..],
+                    reduction,
+                    limit,
+                    cancelled,
+                )
+            },
+        )?;
+        Ok(result)
     }
 }
 

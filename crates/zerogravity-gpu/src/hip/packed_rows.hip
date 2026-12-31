@@ -174,9 +174,11 @@ __device__ __forceinline__ void project(
     constexpr bool wave = ZG_COLUMNS == 16;
     constexpr unsigned lanes = wave ? 32 : 8;
     constexpr unsigned N = wave ? 4 : ZG_COLUMNS;
-    const unsigned row = blockIdx.x * (blockDim.x / lanes) + threadIdx.x / lanes;
+    const unsigned row_tile = ZG_INPUTS_FIRST ? blockIdx.y : blockIdx.x;
+    const unsigned input_tile = ZG_INPUTS_FIRST ? blockIdx.x : blockIdx.y;
+    const unsigned row = row_tile * (blockDim.x / lanes) + threadIdx.x / lanes;
     const unsigned group = (threadIdx.x % lanes) / 8, lane = threadIdx.x % 8;
-    const unsigned first = blockIdx.y * ZG_COLUMNS + group * N;
+    const unsigned first = input_tile * ZG_COLUMNS + group * N;
     if (row >= rows) return;
     constexpr bool lookup = F == MXFP4 || F == IQ4_NL;
     constexpr bool small = F == Q8_0 || F == Q4_0 || F == Q4_1 || F == Q5_0 || F == Q5_1 || lookup;

@@ -221,15 +221,18 @@ impl Upload<'_> {
     }
 }
 
-impl Bound {
-    pub(super) fn has_pack(&self) -> bool {
-        self.packed.is_some()
-    }
+pub(super) enum Validation<'a> {
+    Standalone,
+    Intermediate(&'a Handle),
+    Final(&'a Handle),
+}
 
+impl Bound {
     /// Complete all fallible operand preparation before arming the submission.
     pub(super) fn prepare<'a>(
         &'a self,
         client: &'a Client,
+        validation: Validation<'a>,
     ) -> Result<impl FnOnce() -> Result<()> + 'a> {
         let Plan {
             kind,
@@ -241,8 +244,16 @@ impl Bound {
         if self.input.size_in_used() != (4 * columns * n) as u64 {
             return Err(Error::State("HIP window activation extent".into()));
         }
+        // Standalone reads every plane. A flight reads only the final FP32
+        // values and the shared word, so packed refusals must always reach it.
+        let status = match validation {
+            Validation::Standalone => None,
+            Validation::Final(word) => self.packed.is_some().then_some(word),
+            Validation::Intermediate(word) => Some(word),
+        };
         let output = self.output.handle();
         let packed = if let Some(p) = &self.packed {
+            let certificate = status.filter(|_| client.properties().hardware.max_bindings >= 9);
             let pack = PreparedBlocks::prepare(
                 client,
                 &p.layout,
@@ -255,7 +266,7 @@ impl Bound {
                     block_status: &p.blocks.handle(),
                 },
             )?
-            .for_packed_dot(None)?;
+            .for_packed_dot(certificate)?;
             let dot = PackedRows::prepare(
                 client,
                 &p.layout,
@@ -269,7 +280,7 @@ impl Bound {
                     &output,
                     &p.rows.handle(),
                 ],
-                None,
+                certificate,
             )?;
             Some((pack, dot))
         } else {
@@ -290,26 +301,32 @@ impl Bound {
         Ok(move || {
             if let Some((pack, dot)) = packed {
                 pack.launch(client)?;
-                return dot.launch(client);
+                dot.launch(client)?;
+                if dot.certifies_output() {
+                    return Ok(());
+                }
+            } else if let Some(dot) = half {
+                dot.launch(client)?;
+            } else {
+                // SAFETY: StaticSource checked complete F32 rows with a 32-wide
+                // stride. Exact n*columns input and n*rows output, disjoint leases.
+                unsafe {
+                    crate::batch_projection::f32_source_batched_projection::launch_unchecked(
+                        client,
+                        grid(rows * n),
+                        threads(),
+                        arg(&self.weight, rows * columns),
+                        arg(&self.input, columns * n),
+                        arg(&output, rows * n),
+                        columns,
+                        rows,
+                        n,
+                        true,
+                    );
+                }
             }
-            if let Some(dot) = half {
-                return dot.launch(client);
-            }
-            // SAFETY: StaticSource checked complete F32 rows with a 32-wide
-            // stride. Exact n*columns input and n*rows output, disjoint leases.
-            unsafe {
-                crate::batch_projection::f32_source_batched_projection::launch_unchecked(
-                    client,
-                    grid(rows * n),
-                    threads(),
-                    arg(&self.weight, rows * columns),
-                    arg(&self.input, columns * n),
-                    arg(&output, rows * n),
-                    columns,
-                    rows,
-                    n,
-                    true,
-                );
+            if let Some(word) = status {
+                self.certify(client, word);
             }
             Ok(())
         })
@@ -317,7 +334,7 @@ impl Bound {
 
     /// Preserve both packed certificates and the finite result check when
     /// the projection no longer crosses the host boundary.
-    pub(super) fn certify(&self, client: &Client, status: &Handle) {
+    fn certify(&self, client: &Client, status: &Handle) {
         let words = self.plan.rows * self.plan.n;
         // SAFETY: exact token-major buffers and initialized sticky word.
         // The selector bounds the full certificate extent and grid.
@@ -393,7 +410,7 @@ impl HipWindowProjector {
                         back.push(flags.readback(0, flags.bytes())?);
                     }
                 }
-                let launch = dot.prepare(client)?;
+                let launch = dot.prepare(client, Validation::Standalone)?;
                 let flight = self.arm(0, &accesses, &host)?;
                 launch()?;
                 #[cfg(all(test, feature = "hardware-abort-probe"))]

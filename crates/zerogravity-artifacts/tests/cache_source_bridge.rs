@@ -193,14 +193,19 @@ mod split {
         }
         b
     }
-    #[test]
-    fn merged_marker_requires_a_complete_directory_and_exact_types() {
-        use zerogravity_artifacts::artifact::parse_gguf;
+    fn merged_matrix() -> (Vec<u8>, usize) {
         let mut merged = part(0, "matrix.weight", 1);
-        let parse = |b: &[u8]| parse_gguf(&mut std::io::Cursor::new(b), b.len() as u64);
         let key = b"split.count";
         let ty = merged.windows(key.len()).position(|w| w == key).unwrap() + key.len();
         merged[ty + 4] = 0; // llama-gguf-split --merge retains ordinal and total
+        (merged, ty)
+    }
+
+    #[test]
+    fn merged_marker_requires_a_complete_directory_and_exact_types() {
+        use zerogravity_artifacts::artifact::parse_gguf;
+        let (mut merged, ty) = merged_matrix();
+        let parse = |b: &[u8]| parse_gguf(&mut std::io::Cursor::new(b), b.len() as u64);
         SourceWeights::validate_gguf_info(&parse(&merged).unwrap()).unwrap();
         merged[ty] = 3; // int16 is not uint16
         assert!(parse(&merged).is_err());
@@ -251,6 +256,41 @@ mod split {
                 .prepare_gguf_windows(limits(), &h)
                 .is_err()
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn retained_projection_rechecks_bytes_after_another_publication() {
+        let fixture = Fixture::new();
+        let store = fixture.open();
+        let (mut bytes, _) = merged_matrix();
+        let (id, _) = publish(&store, &bytes, FileRole::Weights);
+        let snapshot = store.open_snapshot_descriptors(&id).unwrap();
+        let h = host();
+        let plan = snapshot.prepare_gguf_windows(limits(), &h).unwrap();
+        let cancel = AtomicBool::new(false);
+        let weights = SourceWeights::from_windowed_gguf(plan, &cancel).unwrap();
+        let retained = weights
+            .retain_gguf_projections(1 << 20, &cancel, |_| true)
+            .unwrap();
+        assert!(retained > 0);
+        let visit = || {
+            weights.with_gguf_projection("matrix.weight", |p| {
+                p.visit_tiles(weights.gguf_windows().unwrap(), &cancel, |_, window| {
+                    assert_eq!(window.operands().0.last(), Some(&1));
+                    Ok(())
+                })
+            })
+        };
+        visit().unwrap();
+        let _other = publish_named(&store, "other/model.gguf", &bytes, FileRole::Weights);
+        visit().unwrap();
+        let blob = fixture.root.join(format!("blobs/sha256/{}", hash(&bytes)));
+        *bytes.last_mut().unwrap() = 2;
+        fs::write(blob, &bytes).unwrap();
+        assert!(visit().is_err());
+        drop(weights);
+        assert_eq!(h.arbiter.snapshot(&h.resource).unwrap().reserved, 0);
     }
 
     #[test]

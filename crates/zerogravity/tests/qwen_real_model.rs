@@ -302,6 +302,15 @@ fn windowed_gguf_prompt_and_decode_replay() -> zerogravity::Result<()> {
     let session = model.new_admitted_append(capacity, &admission, &exact)?;
     drop(session);
     drop(exact);
+    let before = reserved();
+    let pressure = reserve(budget - before - (8 << 20))?;
+    assert_eq!(model.retain_cpu_projections(1 << 30, &false.into())?, 0);
+    drop(pressure);
+    assert_eq!(reserved(), before);
+    let retained = model.retain_cpu_projections(1 << 30, &false.into())? as u64;
+    assert!(retained > 0 && retained < windows.source_bytes());
+    assert_eq!(reserved(), before + retained);
+    eprintln!("windowed retained projection bytes={retained}");
     let result = gguf_prompt_and_decode(&model, &admission, &scratch, |mut whole| {
         let root = whole.root_id();
         let pressure = reserve(budget - reserved())?;
@@ -328,6 +337,34 @@ fn windowed_gguf_prompt_and_decode_replay() -> zerogravity::Result<()> {
             whole.snapshot().domain_values().len()
         );
         check_replay(&model, whole, &tokens, expected);
+
+        // Force a ragged reader tail and compare the wide path with fixed
+        // session scratch. Leave room for an unaligned authenticated window.
+        // More than the maximum 128 fixed-scratch rows, with a one-row tail.
+        let prompt: Vec<_> = tokens.into_iter().cycle().take(129).collect();
+        assert!(model.cpu_prefill_rows() >= prompt.len());
+        let mut expanded = model.new_session()?;
+        let mut tight = model.new_session()?;
+        let base = reserved();
+        let visits = || {
+            let stats = windows.window_cache_stats().unwrap();
+            stats.hits + stats.misses
+        };
+        let start = visits();
+        let expected = expanded.prefill_transaction(&prompt)?;
+        let wide = visits() - start;
+        assert_eq!(reserved(), base);
+        let pressure = reserve(budget - base - (9 << 20))?;
+        assert_eq!(tight.prefill_transaction(&prompt)?, expected);
+        let fixed = visits() - start - wide;
+        eprintln!("window visits: wide={wide} fixed={fixed}");
+        assert!(wide > 0 && wide < fixed);
+        assert_eq!(
+            tight.snapshot().domain_values(),
+            expanded.snapshot().domain_values()
+        );
+        drop(pressure);
+        assert_eq!(reserved(), base);
         Ok(())
     });
     drop((model, windows, scratch));

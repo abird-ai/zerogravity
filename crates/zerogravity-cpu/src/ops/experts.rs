@@ -128,8 +128,9 @@ fn route_slots(tokens: usize, k: usize) -> Result<usize> {
         .ok_or_else(|| Error::Limit("expert dispatch".into()))
 }
 
-/// Scratch for [`ranked_expert_rows`]: one record per rank and one borrowed
-/// row per token. Excludes routes, projection buffers and destinations.
+/// Scratch for [`ranked_expert_rows`] or [`ranked_expert_batches`] with a
+/// serial fallback: one record per rank and one borrowed row per token.
+/// Excludes routes, projection buffers and destinations.
 pub fn grouped_expert_dispatch_bytes(tokens: usize, k: usize) -> Result<usize> {
     let bytes = route_slots(tokens, k)? as u128 * size_of::<Route>() as u128
         + tokens as u128 * size_of::<&[f32]>() as u128;
@@ -178,6 +179,82 @@ fn group_routes<I: ExactSizeIterator<Item = (usize, f32)>>(
     Ok(dispatch)
 }
 
+/// One expert's input rows in token order, with their original rank slots.
+#[derive(Clone, Copy)]
+pub struct ExpertGroup<'a> {
+    input: &'a [f32],
+    routes: &'a [Route],
+    k: usize,
+    width: usize,
+}
+
+impl<'a> ExpertGroup<'a> {
+    pub fn id(self) -> usize {
+        self.routes[0].0
+    }
+
+    pub fn inputs(self) -> impl ExactSizeIterator<Item = &'a [f32]> {
+        self.routes
+            .iter()
+            .map(move |&(_, slot, _)| &self.input[slot / self.k * self.width..][..self.width])
+    }
+
+    /// Borrow the whole activation when the selected tokens are consecutive.
+    pub fn contiguous_input(self) -> Option<&'a [f32]> {
+        // Per-token uniqueness and slot order make the endpoints sufficient.
+        let first = self.routes[0].1 / self.k;
+        let end = self.routes.last()?.1 / self.k + 1;
+        (end - first == self.routes.len())
+            .then(|| &self.input[first * self.width..end * self.width])
+    }
+
+    fn visit(
+        self,
+        output: &[f32],
+        mut visit: impl FnMut(usize, f32, &[f32]) -> Result<()>,
+    ) -> Result<()> {
+        if output.len() != self.routes.len() * self.width {
+            return Err(Error::Malformed("expert output geometry".into()));
+        }
+        for (&(_, slot, weight), row) in self.routes.iter().zip(output.chunks_exact(self.width)) {
+            visit(slot, weight, row)?;
+        }
+        Ok(())
+    }
+
+    /// Scatter unweighted output and routing weights into token-rank order.
+    pub fn scatter(self, output: &[f32], rows: &mut [f32], weights: &mut [f32]) -> Result<()> {
+        if self.input.len().checked_mul(self.k) != Some(rows.len())
+            || weights.len().checked_mul(self.width) != Some(rows.len())
+        {
+            return Err(Error::Malformed("ranked expert geometry".into()));
+        }
+        self.visit(output, |slot, weight, row| {
+            rows[slot * self.width..][..self.width].copy_from_slice(row);
+            weights[slot] = weight;
+            Ok(())
+        })
+    }
+}
+
+fn expert_groups<'a>(
+    input: &'a [f32],
+    k: usize,
+    width: usize,
+    tile: usize,
+    dispatch: &'a [Route],
+) -> impl Iterator<Item = ExpertGroup<'a>> {
+    dispatch
+        .chunk_by(|a, b| a.0 == b.0)
+        .flat_map(move |group| group.chunks(tile))
+        .map(move |routes| ExpertGroup {
+            input,
+            routes,
+            k,
+            width,
+        })
+}
+
 // Project in expert-major, then token order. The slot is always token * k + rank.
 fn project_groups(
     input: &[f32],
@@ -189,21 +266,36 @@ fn project_groups(
     mut visit: impl FnMut(usize, f32, &[f32]) -> Result<()>,
 ) -> Result<()> {
     let mut selected = Vec::with_capacity(tile);
-    for group in dispatch.chunk_by(|a, b| a.0 == b.0) {
-        for part in group.chunks(tile) {
-            selected.clear();
-            selected.extend(
-                part.iter()
-                    .map(|&(_, slot, _)| &input[slot / k * width..][..width]),
-            );
-            let output = project(group[0].0, &selected)?;
-            if output.len() != part.len() * width {
-                return Err(Error::Malformed("expert output geometry".into()));
-            }
-            for (&(_, slot, weight), row) in part.iter().zip(output.chunks_exact(width)) {
-                visit(slot, weight, row)?;
-            }
+    for group in expert_groups(input, k, width, tile, dispatch) {
+        selected.clear();
+        selected.extend(group.inputs());
+        let output = project(group.id(), &selected)?;
+        group.visit(&output, &mut visit)?;
+    }
+    Ok(())
+}
+
+/// Validate and sort once, then visit up to `N` distinct experts at a time.
+/// Groups borrow the dispatch records; the caller owns projection scratch and
+/// scatters each result with [`ExpertGroup::scatter`] before reducing ranks.
+pub fn ranked_expert_batches<const N: usize, I: ExactSizeIterator<Item = (usize, f32)>>(
+    input: &[f32],
+    k: usize,
+    routes: impl ExactSizeIterator<Item = Result<I>>,
+    mut visit: impl FnMut(&[ExpertGroup<'_>]) -> Result<()>,
+) -> Result<()> {
+    let tokens = routes.len();
+    let (width, slots) = batch_shape(input, tokens, k, N)?;
+    let dispatch = group_routes(k, slots, routes)?;
+    let mut groups = expert_groups(input, k, width, tokens, &dispatch);
+    while let Some(first) = groups.next() {
+        let mut batch = [first; N];
+        let mut len = 1;
+        for group in groups.by_ref().take(N - 1) {
+            batch[len] = group;
+            len += 1;
         }
+        visit(&batch[..len])?;
     }
     Ok(())
 }
@@ -416,6 +508,52 @@ mod tests {
         assert_eq!(groups, [(0, 1), (2, 1), (3, 2)]);
         assert_eq!(rows, [31., 1., 22., 32.]);
         assert_eq!(weights, [0.75, 0.25, 0.5, 0.5]);
+    }
+
+    #[test]
+    fn batched_experts_scatter_sparse_rows_and_a_short_tail_by_rank() {
+        let input = [1., 2., 3., 4., 5., 6.];
+        let routes = [
+            [(4, 0.75), (1, 0.25)],
+            [(3, 0.5), (4, 0.5)],
+            [(1, 1.), (4, 0.)],
+        ]
+        .into_iter()
+        .map(|row| Ok(row.into_iter()));
+        let mut rows = [0.; 12];
+        let mut weights = [0.; 6];
+        let mut batches = Vec::new();
+        ranked_expert_batches::<2, _>(&input, 2, routes, |groups| {
+            batches.push(groups.iter().map(|g| g.id()).collect::<Vec<_>>());
+            for group in groups {
+                let contiguous = match group.id() {
+                    1 => None,
+                    3 => Some(&input[2..4]),
+                    4 => Some(&input[..]),
+                    _ => unreachable!(),
+                };
+                assert_eq!(group.contiguous_input(), contiguous);
+                let output: Vec<_> = group
+                    .inputs()
+                    .flatten()
+                    .map(|&x| x + 10. * group.id() as f32)
+                    .collect();
+                assert!(
+                    group
+                        .scatter(&output[1..], &mut rows, &mut weights)
+                        .is_err()
+                );
+                group.scatter(&output, &mut rows, &mut weights)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(batches, [vec![1, 3], vec![4]]);
+        assert_eq!(
+            rows,
+            [41., 42., 11., 12., 33., 34., 43., 44., 15., 16., 45., 46.]
+        );
+        assert_eq!(weights, [0.75, 0.25, 0.5, 0.5, 1., 0.]);
     }
 
     #[test]
