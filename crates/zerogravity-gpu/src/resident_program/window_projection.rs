@@ -1,5 +1,5 @@
 //! Authenticated source projections and private resident state. No model
-//! policy, persistent weight cache or logical publication authority.
+//! policy or logical publication authority. Immutable weights belong to the model.
 mod gather;
 mod kv;
 mod ordered;
@@ -9,6 +9,7 @@ mod recurrent;
 mod rotary;
 mod swiglu;
 mod tile;
+mod weights;
 use super::{arg, grid, threads};
 use crate::resident_leases::{ResidentPhysical, ResidentService, ResidentSource};
 use cubecl::{CubeElement, bytes::Bytes};
@@ -19,10 +20,11 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+use weights::{Pages, Weights};
 use zerogravity_artifacts::{
     artifact::TensorInfo,
     source_weights::{
-        VerifiedMatrix, VerifiedProjection, VerifiedTensorSource, WindowProjector,
+        VerifiedMatrix, VerifiedProjection, VerifiedTensorSource, WindowModel, WindowProjector,
         WindowStateImport,
     },
 };
@@ -34,7 +36,13 @@ use zerogravity_core::{
     resource_arbiter::{AllocationClass, AllocationRequest, PhysicalDeviceKey, ResourceOwner},
 };
 
-type TileVisitor<'a> = dyn FnMut(Range<usize>, &[u8]) -> Result<()> + 'a;
+#[derive(Clone, Copy)]
+enum Operand<'a> {
+    Window(&'a [u8]),
+    Resident(&'a Pages, usize),
+}
+
+type TileVisitor<'a> = dyn FnMut(Range<usize>, Operand<'_>) -> Result<()> + 'a;
 
 #[derive(Clone, Copy)]
 enum Weight<'a> {
@@ -50,15 +58,16 @@ struct Matrix<'a> {
     columns: usize,
     rows: usize,
     tile: usize,
+    pages: Option<&'a Pages>,
+    matrix: &'a VerifiedMatrix,
 }
 
 impl<'a> Matrix<'a> {
-    fn gguf(source: &VerifiedTensorSource, weight: &'a VerifiedProjection) -> Result<Self> {
+    fn gguf(p: &'a HipWindowProjector, weight: &'a VerifiedProjection) -> Result<Self> {
+        let source = &p.source;
         let rows = weight.rows();
         let tile = weight.tile_rows(source)?.min(rows);
-        if weight.has_scale() {
-            return Err(Error::Unsupported("HIP window post-dot scales".into()));
-        }
+        let matrix = weight.unscaled_matrix()?;
         if weight.tensor().kind
             == StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q4_0)
             && (!rows.is_multiple_of(8) || !tile.is_multiple_of(8))
@@ -69,6 +78,8 @@ impl<'a> Matrix<'a> {
         }
         Ok(Self {
             weight: Weight::Gguf(weight),
+            pages: p.weights.projection(source, matrix)?,
+            matrix,
             tensor: weight.tensor(),
             columns: weight.columns(),
             rows,
@@ -76,8 +87,8 @@ impl<'a> Matrix<'a> {
         })
     }
 
-    fn original(source: &VerifiedTensorSource, weight: &'a VerifiedMatrix) -> Result<Self> {
-        source.require_matrix_binding(weight)?;
+    fn original(p: &'a HipWindowProjector, weight: &'a VerifiedMatrix) -> Result<Self> {
+        let source = &p.source;
         if source.gguf_architecture().is_some()
             || weight.axes() != MatrixAxes::OutputInput
             || !matches!(
@@ -93,6 +104,8 @@ impl<'a> Matrix<'a> {
         }
         Ok(Self {
             weight: Weight::Original(weight),
+            pages: p.weights.projection(source, weight)?,
+            matrix: weight,
             tensor: weight.tensor(),
             columns: weight.columns(),
             rows: weight.rows(),
@@ -109,12 +122,28 @@ impl<'a> Matrix<'a> {
         cancelled: &AtomicBool,
         visit: &mut TileVisitor<'_>,
     ) -> Result<()> {
+        if let Some(pages) = self.pages {
+            let mut first = 0;
+            while first < self.rows {
+                active(cancelled)?;
+                let absolute = self.matrix.first_row() + first;
+                let (page, _) = pages.packed(absolute)?;
+                let end = self
+                    .rows
+                    .min(first + self.tile)
+                    .min(page.end - self.matrix.first_row());
+                visit(first..end, Operand::Resident(pages, absolute))?;
+                first = end;
+            }
+            source.require_current_matrix(self.matrix)?;
+            return active(cancelled);
+        }
         match self.weight {
             Weight::Gguf(p) => p.visit_tiles(source, cancelled, |span, window| {
-                visit(span, window.operands().0)
+                visit(span, Operand::Window(window.operands().0))
             }),
             Weight::Original(m) => m.visit_tiles(source, self.tile, Some(cancelled), |span, w| {
-                visit(span, w.as_slice())
+                visit(span, Operand::Window(w.as_slice()))
             }),
         }
     }
@@ -142,6 +171,7 @@ pub struct HipWindowProjector {
     pub(crate) interrupt_convolution: AtomicBool,
     #[cfg(all(test, feature = "hardware-abort-probe"))]
     pub(crate) cancel_recurrence: AtomicBool,
+    weights: Weights,
     service: Arc<ResidentService>,
     source: VerifiedTensorSource,
 }
@@ -156,10 +186,14 @@ fn active(cancelled: &AtomicBool) -> Result<()> {
 impl HipWindowProjector {
     pub fn attach(
         physical: &Arc<ResidentPhysical>,
-        source: &VerifiedTensorSource,
+        model: &impl WindowModel,
         owner: ResourceOwner,
         device_bytes: usize,
+        cancelled: &AtomicBool,
+        probe: impl FnOnce(&HipWindowProjector) -> Result<usize>,
     ) -> Result<Self> {
+        active(cancelled)?;
+        let source = model.weight_source();
         source.require_process_host_workspace(source.workspace_limit_bytes()?)?;
         physical.require_unscoped_hip()?;
         if !crate::hip::gfx1151_wave32(physical.client(), 128) {
@@ -176,7 +210,8 @@ impl HipWindowProjector {
             owner,
             device_bytes,
         )?;
-        Ok(Self {
+        let mut projector = Self {
+            weights: Weights::default(),
             #[cfg(all(test, feature = "hardware-abort-probe"))]
             interrupt_after_launch: AtomicBool::new(false),
             #[cfg(all(test, feature = "hardware-abort-probe"))]
@@ -199,10 +234,38 @@ impl HipWindowProjector {
             cancel_recurrence: AtomicBool::new(false),
             service,
             source: source.clone(),
-        })
+        };
+        match Weights::prepare(&projector, model, probe, cancelled) {
+            Ok(weights) => {
+                projector.weights = weights;
+                Ok(projector)
+            }
+            Err(e) => match projector.shutdown() {
+                Ok(()) => Err(e),
+                Err(retire) => Err(Error::State(format!(
+                    "HIP placement: {e}; retirement: {retire}"
+                ))),
+            },
+        }
+    }
+
+    pub fn resident_weight_bytes(&self) -> usize {
+        self.weights.resident
+    }
+    pub fn streamed_weight_bytes(&self) -> usize {
+        self.weights.streamed
+    }
+    pub fn resident_bytes(&self) -> Result<usize> {
+        self.service.resident_bytes()
+    }
+
+    #[cfg(all(test, feature = "qualification"))]
+    pub(crate) fn uploaded_bytes(&self) -> u64 {
+        self.service.uploaded_value_bytes()
     }
 
     pub fn shutdown(self) -> Result<()> {
+        drop(self.weights);
         self.service.cleanup_and_close_model()
     }
 
@@ -256,23 +319,28 @@ impl HipWindowProjector {
             .filter(|&n| n <= 8 << 20)
             .ok_or_else(|| Error::Limit("window projection result".into()))?;
         let mut output = vec![0.; len];
-        visit(&mut |span, bytes| {
-            let matrix = MatVecRegion {
-                source_identity: self.source.source_identity(),
-                tensor_name: &tensor.name,
-                kind: tensor.kind,
-                columns,
-                rows: span.len(),
-                packed_weights: bytes,
-                activation: &inputs[..columns],
-            };
+        visit(&mut |span, data| {
             // Whole independent rows, including an unpadded expert tail.
             let mut start = 0;
             while start < count {
                 active(cancelled)?;
                 let n = (count - start).min(16);
                 let x = &inputs[start * columns..(start + n) * columns];
-                let readout = futures_lite::future::block_on(self.tile(matrix, x, n, cancelled))?;
+                let plan = tile::Plan::new(
+                    self.service.client(),
+                    tensor.kind,
+                    columns,
+                    span.len(),
+                    n,
+                    matches!(data, Operand::Resident(..)),
+                )?;
+                let readout = futures_lite::future::block_on(self.tile(
+                    plan,
+                    &tensor.name,
+                    data,
+                    x,
+                    cancelled,
+                ))?;
                 for (dst, src) in output[start * rows..]
                     .chunks_exact_mut(rows)
                     .zip(readout.values.chunks_exact(span.len() * 4))
@@ -373,15 +441,28 @@ impl WindowProjector for HipWindowProjector {
         {
             return Err(Error::Unsupported("HIP window scalar vector layout".into()));
         }
-        let window = self
-            .source
-            .read_complete_parameter(weight, Some(cancelled))?;
-        if tensor.kind == StoredTensorEncoding::Scalar(ScalarDType::F32) {
-            return self.project_f32_vector(window.as_slice(), inputs, cancelled);
+        active(cancelled)?;
+        let resident = self.weights.vector(&self.source, weight)?;
+        let window;
+        let data = if let Some(pages) = resident {
+            Operand::Resident(pages, 0)
+        } else {
+            window = self
+                .source
+                .read_complete_parameter(weight, Some(cancelled))?;
+            Operand::Window(window.as_slice())
+        };
+        let result = if tensor.kind == StoredTensorEncoding::Scalar(ScalarDType::F32) {
+            self.project_f32_vector(data, inputs, cancelled)?
+        } else {
+            self.project(tensor, weight.elements(), 1, inputs, cancelled, |visit| {
+                visit(0..1, data)
+            })?
+        };
+        if resident.is_some() {
+            self.source.require_current_parameter(weight)?;
         }
-        self.project(tensor, weight.elements(), 1, inputs, cancelled, |visit| {
-            visit(0..1, window.as_slice())
-        })
+        Ok(result)
     }
     fn try_swiglu_gguf(
         &self,
@@ -392,9 +473,9 @@ impl WindowProjector for HipWindowProjector {
         cancelled: &AtomicBool,
     ) -> Result<Option<Vec<f32>>> {
         self.try_swiglu(
-            Matrix::gguf(&self.source, gate)?,
-            up.map(|p| Matrix::gguf(&self.source, p)).transpose()?,
-            Matrix::gguf(&self.source, down)?,
+            Matrix::gguf(self, gate)?,
+            up.map(|p| Matrix::gguf(self, p)).transpose()?,
+            Matrix::gguf(self, down)?,
             input,
             cancelled,
         )
@@ -408,9 +489,9 @@ impl WindowProjector for HipWindowProjector {
         cancelled: &AtomicBool,
     ) -> Result<Option<Vec<f32>>> {
         self.try_swiglu(
-            Matrix::original(&self.source, gate)?,
-            up.map(|m| Matrix::original(&self.source, m)).transpose()?,
-            Matrix::original(&self.source, down)?,
+            Matrix::original(self, gate)?,
+            up.map(|m| Matrix::original(self, m)).transpose()?,
+            Matrix::original(self, down)?,
             input,
             cancelled,
         )
@@ -421,7 +502,7 @@ impl WindowProjector for HipWindowProjector {
         inputs: &[f32],
         cancelled: &AtomicBool,
     ) -> Result<Vec<f32>> {
-        self.project_matrix(Matrix::gguf(&self.source, weight)?, inputs, cancelled)
+        self.project_matrix(Matrix::gguf(self, weight)?, inputs, cancelled)
     }
     fn project_original(
         &self,
@@ -429,7 +510,7 @@ impl WindowProjector for HipWindowProjector {
         inputs: &[f32],
         cancelled: &AtomicBool,
     ) -> Result<Vec<f32>> {
-        self.project_matrix(Matrix::original(&self.source, weight)?, inputs, cancelled)
+        self.project_matrix(Matrix::original(self, weight)?, inputs, cancelled)
     }
 }
 

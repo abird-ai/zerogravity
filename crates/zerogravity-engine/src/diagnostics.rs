@@ -79,6 +79,14 @@ pub enum ModelMemory {
         admission: ResidentTextAdmission,
         resident_bytes: usize,
     },
+    WindowedText {
+        device: zerogravity_core::resource_arbiter::PhysicalDeviceKey,
+        /// Live device leases, including the immutable weights below.
+        resident_bytes: usize,
+        resident_weight_bytes: usize,
+        /// Unplaced matrix source bytes, not transfer traffic or host transforms.
+        streamed_weight_bytes: usize,
+    },
 }
 
 /// Exact reported transformer-layer compute placement, not a weight

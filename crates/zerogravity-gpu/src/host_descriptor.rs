@@ -85,6 +85,37 @@ impl StaticLayout {
         })
     }
 
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    /// Size the entire destination before using it to charge conversion workspace.
+    pub(crate) fn page_bytes(
+        kind: StoredTensorEncoding,
+        columns: usize,
+        rows: usize,
+        scales: bool,
+    ) -> Result<[Option<usize>; 3]> {
+        use StoredTensorEncoding::{Quantized, Scalar};
+        // Sealed matrices exclude companion scales, even for raw gather rows.
+        if kind.requires_ggml_scale() || !matches!(kind, Scalar(_) | Quantized(_)) {
+            return Err(Error::Unsupported("matrix upload encoding".into()));
+        }
+        if !scales {
+            let packed = PreparedTensorLayout::packed_rows(kind, columns, rows)?.byte_len()?;
+            return Ok([Some(packed), None, None]);
+        }
+        let format = ProjectionFormat::new(kind)?;
+        let packed = StaticLayout::new(kind, columns, rows)?.gpu_bytes;
+        // One F32 per weight block, independent of individual dot launch limits.
+        let factors = (columns / kind.block().0 as usize)
+            .checked_mul(rows)
+            .and_then(|n| n.checked_mul(size_of::<f32>()))
+            .ok_or_else(|| Error::Limit("matrix upload factor bytes".into()))?;
+        Ok([
+            Some(packed),
+            Some(factors),
+            format.with_bias.then_some(factors),
+        ])
+    }
+
     fn for_region(region: MatVecRegion<'_>) -> Result<Self> {
         let layout = Self::new(region.kind, region.columns, region.rows)?;
         if layout.source_bytes != region.packed_weights.len() {

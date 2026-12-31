@@ -180,6 +180,15 @@ impl VerifiedProjection {
     pub fn has_scale(&self) -> bool {
         self.scale.is_some()
     }
+    /// Never separate an external scale from the authenticated rows.
+    pub fn unscaled_matrix(&self) -> Result<&VerifiedMatrix> {
+        if self.has_scale() {
+            return Err(Error::Unsupported(
+                "scaled projection requires both operands".into(),
+            ));
+        }
+        Ok(&self.matrix)
+    }
     pub fn tensor(&self) -> &TensorInfo {
         self.matrix.tensor()
     }

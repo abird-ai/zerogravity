@@ -101,7 +101,7 @@ fn help(key: &str) -> &'static str {
             "GPU cohort width: auto, 0 (off), 2 (ROCm), 4 or 8 within active capacity. ROCm GGUF: opt-in decode only."
         }
         "serve.device_mib" => {
-            "ROCm device envelope in MiB for original weights or one GGUF, subject to live headroom."
+            "ROCm device envelope in MiB or auto. Qwen4 places shared weights after reserving active sessions."
         }
         "serve.max_context" => "Serving context capacity; may inherit run.task.context.",
         "serve.max_output" => "Serving output capacity; may inherit run.task.max_tokens.",

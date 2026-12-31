@@ -58,21 +58,26 @@ pub(crate) fn validate_profile(
     backend: GpuBackend,
     profile: &GpuProfile,
 ) -> Result<(), ServiceError> {
+    let max_mib = if backend == GpuBackend::Hip {
+        isize::MAX as usize >> 20 // physical admission checks the actual device
+    } else {
+        65536
+    };
     let context_ok = profile.context == GPU_CAPACITY
         || (backend == GpuBackend::Hip && crate::gpu::hip_gguf_context(profile.context));
     if profile.workers != 1
         || !(1..=MAX_ACTIVE).contains(&profile.active)
         || !context_ok
         || !(1..=profile.context).contains(&profile.output)
-        || !(256..=65536).contains(&profile.provider_mib)
-        || !(256..=65536).contains(&profile.device_mib)
+        || !(256..=max_mib).contains(&profile.provider_mib)
+        || !(256..=max_mib).contains(&profile.device_mib)
         || profile.provider_mib > profile.device_mib
     {
         return Err(ServiceError::new(
             400,
             "invalid_gpu_profile",
             "GPU serve requires workers=1, context=512 (ROCm: 512..32768 by 256), active=1..8, \
-                 output=1..context, provider/device 256..65536 MiB and provider<=device",
+                 output=1..context, 256 MiB <= provider <= device within backend limits",
         ));
     }
     let width = profile.cohort_width;
@@ -99,19 +104,20 @@ pub(crate) fn load_gpu_router_declared(
     backend: GpuBackend,
     profile: GpuProfile,
 ) -> Result<Router, ServiceError> {
-    load_gpu_router_checked(declared, backend, profile, || Ok(()))
+    load_gpu_router_checked(declared, backend, profile, || {
+        Ok((profile.device_mib as u64) << 20)
+    })
 }
 
 pub(crate) fn load_gpu_router_checked(
     declared: local::SourceDeclarations<'_>,
     backend: GpuBackend,
     profile: GpuProfile,
-    check_device: impl Fn() -> crate::Result<()>,
+    physical_limit: impl Fn() -> crate::Result<u64>,
 ) -> Result<Router, ServiceError> {
     let GpuProfile {
         context,
         provider_mib,
-        device_mib,
         cohort_width,
         host_mib,
         max_pending,
@@ -146,7 +152,6 @@ pub(crate) fn load_gpu_router_checked(
     let provider_cap = provider_mib
         .checked_mul(1024 * 1024)
         .ok_or_else(|| ServiceError::new(400, "provider_budget", "GPU provider cap overflow"))?;
-    let device_cap = (device_mib as u64) * 1024 * 1024;
     // The host ledger exists before any source is parsed so the
     // process-global tokenizer bootstrap, the retained inventory and the
     // cold constructor are admitted ahead of the work they price.
@@ -183,7 +188,7 @@ pub(crate) fn load_gpu_router_checked(
         )
         .map_err(ServiceError::inference)?;
         let device = backend.device().map_err(ServiceError::inference)?;
-        check_device().map_err(ServiceError::inference)?;
+        let device_cap = physical_limit().map_err(ServiceError::inference)?;
         let provider = crate::gpu::ResidentModelProvider::new(device, provider_cap, device_cap)
             .map_err(ServiceError::inference)?;
         #[cfg(all(feature = "hip", feature = "cache", target_os = "linux"))]
@@ -343,6 +348,13 @@ mod tests {
             max_pending: None,
         };
         assert!(validate_profile(GpuBackend::Cuda, &profile).is_ok());
+        let large = GpuProfile {
+            device_mib: 81920,
+            provider_mib: 77824,
+            ..profile
+        };
+        assert!(validate_profile(GpuBackend::Hip, &large).is_ok());
+        assert!(validate_profile(GpuBackend::Cuda, &large).is_err());
         for cohort_width in [2, 4, 8] {
             let fused = GpuProfile {
                 active: cohort_width,
@@ -405,6 +417,10 @@ mod tests {
             },
             GpuProfile {
                 output: 513,
+                ..profile
+            },
+            GpuProfile {
+                device_mib: usize::MAX,
                 ..profile
             },
             GpuProfile {

@@ -549,10 +549,14 @@ fn launch(
                         .and_then(|d| d.execution.as_ref())
                         .map(|e| format!("{:?}", e.selected.provider))
                         .unwrap_or_else(|| "unreported".into());
-                    let device = details.and_then(|d| d.memory.as_ref()).and_then(|memory| {
+                    let memory = details.and_then(|d| d.memory.as_ref());
+                    let device = memory.and_then(|memory| {
                         use zerogravity::models::ModelMemory;
                         match memory {
                             ModelMemory::Resident(memory) => Some(memory.device.device.as_str()),
+                            ModelMemory::WindowedText { device, .. } => {
+                                Some(device.device.as_str())
+                            }
                             ModelMemory::ResidentText { admission, .. } => {
                                 Some(admission.device.device.as_str())
                             }
@@ -567,6 +571,7 @@ fn launch(
                         backend,
                         device.map_or_else(String::new, |device| format!(" · {device}"))
                     );
+                    crate::output::windowed_weights(memory);
                 }
                 crate::output::emit!(
                     Status,

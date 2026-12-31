@@ -38,6 +38,7 @@ impl Plan {
         columns: usize,
         rows: usize,
         n: usize,
+        resident: bool,
     ) -> Result<Self> {
         let limits = client.properties();
         let source = kind
@@ -83,48 +84,47 @@ impl Plan {
             rows,
             n,
             layout,
-            source_bytes: source,
-            weights: packed + factors,
-            transfer,
+            source_bytes: if resident { 0 } else { source },
+            weights: if resident { 0 } else { packed + factors },
+            transfer: if resident { 0 } else { transfer },
             scratch,
         })
     }
 
     /// Decode static factors only after host admission, before any upload.
-    pub(super) fn prepare(self, matrix: MatVecRegion<'_>) -> Result<Upload<'_>> {
-        if (matrix.kind, matrix.columns, matrix.rows) != (self.kind, self.columns, self.rows)
-            || self.layout.is_none() && self.source_bytes != matrix.packed_weights.len()
-        {
-            return Err(Error::State("HIP window tile binding changed".into()));
-        }
-        let converted = match self.kind {
-            Scalar(ScalarDType::Bf16 | ScalarDType::F16) => None,
-            _ => Some(StaticSource::from_region(matrix)?),
+    pub(super) fn prepare<'a>(
+        self,
+        source: &VerifiedTensorSource,
+        name: &str,
+        data: Operand<'a>,
+    ) -> Result<Upload<'a>> {
+        let converted = match data {
+            Operand::Window(bytes) if self.source_bytes == bytes.len() => match self.kind {
+                Scalar(ScalarDType::Bf16 | ScalarDType::F16) => None,
+                _ => Some(StaticSource::from_region(MatVecRegion {
+                    source_identity: source.source_identity(),
+                    tensor_name: name,
+                    kind: self.kind,
+                    columns: self.columns,
+                    rows: self.rows,
+                    packed_weights: bytes,
+                    activation: &[],
+                })?),
+            },
+            Operand::Resident(..) if self.weights == 0 => None,
+            _ => return Err(Error::State("HIP projection placement changed".into())),
         };
         Ok(Upload {
             plan: self,
-            raw: matrix.packed_weights,
+            data,
             converted,
         })
     }
 }
 
-pub(super) fn requests(weights: usize, scratch: usize) -> [AllocationRequest; 2] {
-    [
-        AllocationRequest {
-            kind: AllocationClass::ImmutableWeights,
-            bytes: weights as u64,
-        },
-        AllocationRequest {
-            kind: AllocationClass::Scratch,
-            bytes: scratch as u64,
-        },
-    ]
-}
-
 pub(super) struct Upload<'a> {
     plan: Plan,
-    raw: &'a [u8],
+    data: Operand<'a>,
     converted: Option<(StaticSource, Vec<u8>)>,
 }
 
@@ -158,30 +158,42 @@ impl Upload<'_> {
         use BufferRole::{ImmutableWeights, Scratch};
         use DeviceAccess::{Read, Write};
         let plan = self.plan;
-        let mut bind = |lease: ResidentLease, access| {
-            let handle = lease.handle();
-            accesses.push((lease, access));
-            handle
+        let (weight, factors) = match self.data {
+            Operand::Resident(pages, first) => pages.bind(first..first + plan.rows, accesses)?,
+            Operand::Window(raw) => {
+                let mut upload = |bytes: &[u8]| -> Result<_> {
+                    let lease = init.upload_bytes(bytes, ImmutableWeights)?;
+                    let handle = lease.handle();
+                    accesses.push((lease, Read));
+                    Ok(handle)
+                };
+                let weight = upload(self.converted.as_ref().map_or(raw, |(_, v)| v.as_slice()))?;
+                let factors = if let Some(layout) = plan.layout {
+                    let desc = &self.converted.as_ref().expect("packed source").0;
+                    let bias = if layout.with_bias {
+                        desc.biases()
+                    } else {
+                        &[0.]
+                    };
+                    Some([
+                        upload(f32::as_bytes(desc.weight_scales()))?,
+                        upload(f32::as_bytes(bias))?,
+                    ])
+                } else {
+                    None
+                };
+                (weight, factors)
+            }
         };
-        let bytes = self
-            .converted
-            .as_ref()
-            .map_or(self.raw, |(_, v)| v.as_slice());
-        let weight = bind(init.upload_bytes(bytes, ImmutableWeights)?, Read);
         let output = init.allocate_empty(4 * plan.rows * plan.n, Scratch)?;
         let packed = if let Some(layout) = plan.layout {
-            let desc = &self.converted.as_ref().expect("packed source").0;
-            let bias = if layout.with_bias {
-                desc.biases()
-            } else {
-                &[0.]
+            let [scales, bias] =
+                factors.ok_or_else(|| Error::State("missing resident factors".into()))?;
+            let mut bind = |lease: ResidentLease, access| {
+                let handle = lease.handle();
+                accesses.push((lease, access));
+                handle
             };
-            let mut factor = |values: &[f32]| -> Result<_> {
-                let lease = init.upload_bytes(f32::as_bytes(values), ImmutableWeights)?;
-                Ok(bind(lease, Read))
-            };
-            let scales = factor(desc.weight_scales())?;
-            let bias = factor(bias)?;
             let mut scratch = |words| init.allocate_empty(words * plan.n * 4, Scratch);
             let packed = Packed {
                 layout,
@@ -352,22 +364,22 @@ impl Bound {
 impl HipWindowProjector {
     pub(super) async fn tile(
         &self,
-        matrix: MatVecRegion<'_>,
+        plan: Plan,
+        name: &str,
+        data: Operand<'_>,
         x: &[f32],
-        n: usize,
         cancelled: &AtomicBool,
     ) -> Result<Readout> {
         let client = self.service.client();
-        let plan = Plan::new(client, matrix.kind, matrix.columns, matrix.rows, n)?;
-        let len = matrix.rows * n;
+        let n = plan.n;
+        let len = plan.rows * n;
         let scratch = size_of_val(x) + plan.scratch;
         let flags = plan.layout.map_or(0, |l| n * (l.blocks + l.rows));
         let transfer = checked_sum([plan.transfer, size_of_val(x), 4 * (len + flags)])?;
         let host = self.staging(transfer)?;
-        let upload = plan.prepare(matrix)?;
-        let requests = requests(plan.weights, scratch);
+        let upload = plan.prepare(&self.source, name, data)?;
         let values = self
-            .with_slot(&requests, plan.weights + scratch, Some(cancelled), async {
+            .with_weight_slot(plan.weights, scratch, cancelled, async {
                 let mut init = self.initialize(0, &host)?;
                 let input = init.upload_bytes(f32::as_bytes(x), BufferRole::Scratch)?;
                 let mut accesses = vec![(input.clone(), DeviceAccess::Read)];

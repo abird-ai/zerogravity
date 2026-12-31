@@ -15,11 +15,11 @@ Serialize builds, transfers and model runs. Continue across signed checkpoints.
 
 Each cell tracks **implementation / correctness / public serving / performance**.
 `run` = real execution, `hybrid` = full session with ROCm
-forward arithmetic and resident numerical state, host-coordinated windows,
-intermediate transfers, ID history and publication;
+forward arithmetic, resident numerical state and shared weight placement,
+host-coordinated transfers, ID history and publication;
 `part` = components or derived controls only;
 `scope` = bounded real-source checks, `diag` = diagnostic only;
-`yes` = specific public file/backend, `4K`/`8K`/`16K+` = observed request history on that backend;
+`yes` = specific public file/backend, `2K`/`4K`/`8K`/`16K+` = observed request history on that backend;
 `gap` = prior comparison with losses or incomplete coverage. `–` means
 missing or not established, never exempt. No cell has full competitive
 coverage. Keep exact source variants separate within each quantization.
@@ -27,13 +27,19 @@ coverage. Keep exact source variants separate within each quantization.
 | Model | Backend | Original BF16 | GGUF Q8 | GGUF Q4 | GGUF Q2 | GGUF Q1 |
 |---|---|---|---|---|---|---|
 | Qwen3.5 0.8B | CPU | run/scope/8K/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
-| Qwen3.5 0.8B | ROCm | run/scope/yes/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
+| Qwen3.5 0.8B | ROCm | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
 | Qwen3.5 2B | CPU | run/scope/8K/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
-| Qwen3.5 2B | ROCm | run/scope/yes/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
+| Qwen3.5 2B | ROCm | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
 | Qwen3.8 27B | CPU | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
-| Qwen3.8 27B | ROCm | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
-| Qwen4 35B-A3B | CPU | run/scope/yes/– | run/scope/yes/gap | run/scope/yes/gap | run/scope/yes/– | run/scope/yes/– |
-| Qwen4 35B-A3B | ROCm | hybrid/scope/yes/– | hybrid/scope/yes/– | hybrid/scope/yes/– | hybrid/scope/yes/– | hybrid/scope/yes/– |
+| Qwen3.8 27B | ROCm | run/scope/16K+/gap | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– | run/scope/yes/– |
+| Qwen4 35B-A3B | CPU | run/scope/yes/– | run/scope/yes/diag | run/scope/yes/diag | run/scope/yes/– | run/scope/yes/– |
+| Qwen4 35B-A3B | ROCm | hybrid/scope/yes/– | hybrid/scope/yes/– | hybrid/scope/2K/– | hybrid/scope/yes/– | hybrid/scope/yes/– |
+
+- Matched serving comparisons in 21/40 cells: [original ROCm](../../docs/CURRENT_BASELINE.md#four-model-comparison-scope)
+  through 27B, [original CPU](../../docs/CURRENT_BASELINE.md#original-bf16-cpu-serving-on-x2)
+  at both small sizes, and both backends on small GGUF. Exclude private
+  Qwen4 Q4/Q8 Haswell timings. Qwen4 original requires a matching provider,
+  not Exp. No ratio on failed length guards or incomplete streams.
 
 - 40/40 have real execution, including [five hybrid Qwen4 cells](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-token-addressing-and-gdn-coefficients);
   40/40 have [ordinary `run` and `serve`](../serving-and-speculation/TODO.md#serving-and-speculation)
@@ -201,6 +207,19 @@ coverage. Keep exact source variants separate within each quantization.
   orders, including byte-identical Q8_0 continuations. See Q1 rerun above.
 
 ## Execution foundations
+
+- [x] [Shared HIP matrix placement](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-shared-hip-weight-placement)
+  on all five Qwen4 sources. X2 resident and partially placed sessions
+  matched Reference. Cached 27B Q4 uses the same dedicated allocator and
+  verified plane uploader: 24 vs 17+7 positions, 248,320 logits and 112
+  domains, stale refusal and replay; interrupted transfer retained
+  91,131,256 staging bytes and fenced as required. Packed dot checks
+  passed on 24 encodings including an odd-byte MXFP4 expert view.
+  Canonical ROCm GGUF uses observed capacity, not a 64 GiB software cap.
+  The model envelope stays bounded by the request and live headroom.
+  - A1: all 13 private-network `scripts/check.sh` phases passed, resuming
+    `gpu`, `cpu`, `sdk`, `serving`, `native-protocol` and `native-ui` after
+    local timeouts. Nine web tests and the production rebuild passed.
 
 - [x] **One-bit CPU and 32-row HIP prefill, X2.** [Q1_0](../../../crates/zerogravity-cpu/src/source/quantization/avx2/small.rs)
   signs Q8 bytes with AVX-512 masks, including wrapping −128, for

@@ -125,10 +125,14 @@ input tokens plus 32 generated tokens with `--host-mib 6144 --max-context 9216`
 and `--no-prefix-cache`. These are tested limits, not minimum requirements.
 
 Use `--backend cpu` for Qwen4 CPU. Explicit ROCm on gfx1151 rechecks the
-selected PCI device and available memory after authentication. The default
-2 GiB device envelope includes a 512 MiB window provider. For more state,
-raise `--device-mib`: each MiB above 2,048 also increases the provider by
-one MiB. Qwen4 ROCm accepts up to 32,768 positions, including feedback.
+selected PCI device and available memory after authentication. By default
+it uses available local VRAM after headroom and runtime space. It reserves
+state for all active slots and one turn, then places shared projection
+weights, expert stacks and lookup tables on the GPU. Set `--device-mib`
+to cap the envelope. Matrices that don't fit stream in verified windows;
+smaller budgets can substantially increase latency. Startup reports resident
+weight bytes and the source bytes left to stream, not cumulative traffic.
+Qwen4 ROCm accepts up to 32,768 positions, including feedback.
 Allow `prompt_tokens + max_tokens - 1` positions. The loader checks
 whether the active sessions fit together. These are admission budgets,
 not whole-process memory measurements. Use one direct model and one

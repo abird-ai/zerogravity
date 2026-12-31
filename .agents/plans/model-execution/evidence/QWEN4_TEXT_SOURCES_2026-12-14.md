@@ -205,6 +205,39 @@ remain separate. Check the complete text inventory; no MTP or vision execution.
   respectively, not throughput measurements. No sparse-boundary, ROCm or
   public serving credit from these CPU runs.
 
+### X2 shared HIP weight placement
+
+31 Dec · gfx1151, private network. The [window projector](../../../../crates/zerogravity-gpu/src/resident_program/window_projection/weights.rs)
+places selected text operands at model load, not session open. No MTP or
+vision. The host still coordinates transforms, small coefficients, token
+history and activation transfers. [Uninterrupted public request](../../../docs/CURRENT_BASELINE.md#hip-window-weight-placement).
+
+`physical_hip_projected_session`, release, `ZEROGRAVITY_TEST_WINDOW_RESIDENT=1`:
+8 GiB host, 80 GiB device including 1.5 GiB runtime space. Two private
+512-position sessions (220,118,016 B each) and a 32 MiB turn protected.
+Unplaced bytes are original source extents, **not** transferred bytes.
+
+| Weights | Device weight leases B | Unplaced B | Sampled VRAM increase B |
+| --- | ---: | ---: | ---: |
+| Original BF16 | 83,774,990,336 | 27,257,706,496 | 84,468,051,968 |
+| UD-Q8_K_XL | 64,666,891,172 | 0 | 65,470,533,632 |
+| UD-Q4_K_XL | 36,760,508,116 | 0 | 37,914,103,808 |
+| UD-IQ2_XXS | 24,022,284,248 | 0 | 25,096,515,584 |
+| UD-IQ1_M | 23,099,701,008 | 0 | 24,161,140,736 |
+
+- All five: CPU Reference state and 248,320 logits bitwise at 5 and 6
+  (`11751`, `13`); cancel, retry, duplicate-row continuation and state at
+  14. Shared and routed four-row SwiGLU matched separate operations.
+  Each fully placed GGUF chain uploaded only input and a status word.
+  Q4 also matched after importing independent histories at 2,051 and
+  advancing to 2,052 and 2,053. Not a new full-prefix numerical replay.
+- Q4 pressure control: 512 MiB provider, 62,538,016 B retained and
+  35,571,126,272 B unplaced. Same short results, third session refused.
+  SDK peer cancellation, retry and HTTP 503 recovery released host and
+  provider. Interrupted resident SwiGLU fenced the entire 78.5 GiB
+  provider and prevented publication. All processes, including faults,
+  returned to 272,351,232 B VRAM and empty KFD after deferred frees.
+
 ### X2 windowed HIP projections
 
 30 Dec · Projection-only control, before [resident recurrence](#x2-resident-recurrence).

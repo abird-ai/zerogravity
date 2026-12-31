@@ -311,6 +311,11 @@ zerogravity run qwen4-35b-a3b-q4 --offline --cache "$CACHE" --backend cpu \
   --raw --max-tokens 2 --prompt 'The capital of France is'
 ```
 
+For gfx1151, use `--backend rocm`. Leave `--device-mib` on auto to
+[fit weights after session state](OPENAI.md#managed-indexed-and-qwen4-text-on-linux).
+Startup reports resident weights and any matrices still streamed from the
+source. `--host-mib` is separate; raising it does not increase GPU residency.
+
 For Q8 replace both occurrences of `UD-Q4_K_XL` in each path with
 `UD-Q8_K_XL`. For `UD-IQ1_M` or `UD-IQ2_XXS` use the corresponding paths
 and weight revision `e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda`.

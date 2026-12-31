@@ -168,7 +168,15 @@ async fn compare(
         packed_weights: &w,
         activation: &xs[..l.columns],
     };
-    let (desc, bytes) = StaticSource::from_region(matrix)?;
+    let (desc, mut bytes) = StaticSource::from_region(matrix)?;
+    // A resident expert immediately following one odd-stride row.
+    let offset = if kind == StoredTensorEncoding::Quantized(QuantScheme::MxFp4) && inputs == 3 {
+        let row = blocks * stride as usize;
+        bytes.splice(..0, std::iter::repeat_n(0, row));
+        row
+    } else {
+        0
+    };
     let mut expected = Vec::new();
     for activation in xs.chunks_exact(l.columns) {
         expected.extend(zerogravity_cpu::source::source_reference_projection(
@@ -249,13 +257,14 @@ async fn compare(
         },
     )?
     .for_packed_dot(certificate)?;
+    let packed = reads[0].view(offset, bytes.len() - offset)?;
     let bind = |status: &Handle| {
         PackedRows::prepare(
             client,
             &l,
             inputs,
             [
-                &reads[0].handle(),
+                &packed,
                 &reads[1].handle(),
                 &reads[2].handle(),
                 &writes[0].handle(),

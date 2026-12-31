@@ -31,8 +31,9 @@ variants. Keep reusable primitives even when a selector loses.
   improved all eight measured cases each vs prior ZG. [32-row HIP](../../docs/CURRENT_BASELINE.md#hip-32-position-prefill)
   improved six more vs 16 rows. [Q1_0 CPU](../../docs/CURRENT_BASELINE.md#cpu-one-bit-and-vector-readout)
   beat llama.cpp on elapsed in both orders at 2B 1K/2K and 0.8B 2K;
-  post-first still slower. Next: fix repeated HIP weight streaming and
-  share CPU decode projections across ready sessions.
+  post-first still slower. [Qwen4 HIP placement](../../docs/CURRENT_BASELINE.md#hip-window-weight-placement)
+  cut 2,082+8 from 1,723 to 367 s vs repeated uploads. Next: reduce host
+  activation round trips and share CPU decode projections across ready sessions.
   Cover remaining sources, prompt and output
   lengths, mixed requests and widths through saturation. No model-name
   or benchmark switches.

@@ -160,7 +160,11 @@ fn run(check: Check) -> Result<()> {
         owner: ResourceOwner::new("projected", "reference")?,
     };
     let arbiter = &admission.arbiter;
-    arbiter.register_matching(admission.resource.clone(), 4 << 30)?;
+    let wide = std::env::var_os("ZEROGRAVITY_TEST_WINDOW_RESIDENT").is_some();
+    arbiter.register_matching(
+        admission.resource.clone(),
+        if wide { 8 << 30 } else { 4 << 30 },
+    )?;
     zerogravity_cpu::runtime::admit_global_rayon(&admission)?;
     let host_bytes = || arbiter.snapshot(&admission.resource).map(|s| s.reserved);
     let baseline = host_bytes()?;
@@ -204,19 +208,22 @@ fn run(check: Check) -> Result<()> {
     let model = native.model();
     let prompt = native.encode("The capital of France is")?;
     assert_eq!(prompt.ids().len(), 5);
-    let physical = ResidentPhysical::new(device, 512 << 20, 2 << 30)?;
+    let device_bytes = if wide { 80 << 30 } else { 2 << 30 };
+    let physical = ResidentPhysical::new(device, device_bytes - (1536 << 20), device_bytes as u64)?;
     let key = physical.physical_key();
     assert_eq!(key, PhysicalDeviceKey::new("pci", PCI)?);
     let capacity = physical.available_model_capacity()?;
     let budget = arbiter.snapshot(&key)?;
     assert_eq!(budget.reserved, capacity as u64);
-    assert_eq!(budget.limit, 2 << 30);
-    let attach = |bytes| {
+    assert_eq!(budget.limit, device_bytes as u64);
+    let attach = |bytes, protected| {
         HipWindowProjector::attach(
             &physical,
-            model.source(),
+            model,
             ResourceOwner::new("projected", "hip")?,
             bytes,
+            &cancel,
+            |_| Ok(protected),
         )
     };
     let before = host_bytes()?;
@@ -244,7 +251,7 @@ fn run(check: Check) -> Result<()> {
     let state_bytes = size_of::<f32>()
         * (3 * (layers * (matrix + convolution) as usize + ple as usize) + kv + pools);
     // Pressure after the first layer must retire previously admitted banks.
-    let partial = attach(state_bytes - 1)?;
+    let partial = attach(state_bytes - 1, state_bytes - 1)?;
     assert!(matches!(
         model.projected_session(512, &partial, &cancel),
         Err(Error::Limit(_) | Error::Resource(_))
@@ -252,7 +259,7 @@ fn run(check: Check) -> Result<()> {
     assert_eq!(physical.resident_bytes()?, 0);
     partial.shutdown()?;
     // A refused first tile must not submit, fence, or advance the logical root.
-    let tiny = attach(state_bytes + 4096)?;
+    let tiny = attach(state_bytes + 4096, state_bytes + 4096)?;
     {
         let mut rejected = model.projected_session(512, &tiny, &cancel)?;
         let base = rejected.binding();
@@ -267,7 +274,14 @@ fn run(check: Check) -> Result<()> {
     assert_eq!(physical.available_model_capacity()?, capacity);
     assert_eq!(host_bytes()?, before);
     assert!(!arbiter.snapshot(&key)?.fenced);
-    let projector = attach(capacity)?;
+    let projector = attach(capacity, 2 * state_bytes + (32 << 20))?;
+    let resident = projector.resident_weight_bytes();
+    let streamed = projector.streamed_weight_bytes();
+    assert!(resident > 0);
+    // The original BF16 lookup tables and trunk together exceed 80 GiB.
+    let full = streamed == 0;
+    assert_eq!(full, wide && model.source().gguf_architecture().is_some());
+    eprintln!("HIP placement: immutable={resident}, streamed source={streamed}");
     // Refuse unsupported activation inputs before arming a flight. An unpadded
     // tail still uses the same GGML exponential, even on a single row.
     let silu = |values: &mut [f32]| {
@@ -287,7 +301,7 @@ fn run(check: Check) -> Result<()> {
     silu(&mut tail)?;
     exact_words(&expected, &tail, "vector SiLU tail")?;
     assert!(!arbiter.snapshot(&key)?.fenced);
-    assert_eq!(physical.resident_bytes()?, 0);
+    assert_eq!(physical.resident_bytes()?, resident);
     eprintln!(
         "Prepared {weights}, provider={capacity}, device={}, refused small envelope, host={before}",
         budget.limit
@@ -355,19 +369,25 @@ fn run(check: Check) -> Result<()> {
         pooled_selection(model, &projector, prompt.ids(), &cancel)?;
         assert!(!arbiter.snapshot(&key)?.fenced);
     } else {
+        if wide {
+            expert_swiglu(&projector, &prompt.ids()[..4], &cancel)?;
+        }
         let mut gpu = model.projected_session(512, &projector, &cancel)?;
         let mut cpu = model.session(512, &cancel)?;
-        assert_eq!(physical.resident_bytes()?, state_bytes);
+        assert_eq!(physical.resident_bytes()?, resident + state_bytes);
         let peer = model.projected_session(512, &projector, &cancel)?;
-        assert!(matches!(
-            model.projected_session(512, &projector, &cancel),
-            Err(Error::Limit(_) | Error::Resource(_))
-        ));
-        assert_eq!(physical.resident_bytes()?, 2 * state_bytes);
+        if !wide {
+            assert!(matches!(
+                model.projected_session(512, &projector, &cancel),
+                Err(Error::Limit(_) | Error::Resource(_))
+            ));
+        }
+        assert_eq!(physical.resident_bytes()?, resident + 2 * state_bytes);
         drop(peer);
-        assert_eq!(physical.resident_bytes()?, state_bytes);
+        assert_eq!(physical.resident_bytes()?, resident + state_bytes);
         eprintln!(
-            "Live state banks: {state_bytes} device bytes per session; two admitted, third refused"
+            "Live state banks: {state_bytes} device bytes per session; two admitted, pressure check={}",
+            !wide
         );
         let mut feedback = [0];
         for step in 0..2 {
@@ -377,9 +397,17 @@ fn run(check: Check) -> Result<()> {
             assert_eq!(expected.len(), 248320);
             assert!(expected.iter().all(|x| x.is_finite()));
             let base = gpu.binding();
+            let before_reads = model.source().window_cache_stats()?;
             let attempt = gpu.prepare(ids, &cancel)?;
+            if full {
+                let after = model.source().window_cache_stats()?;
+                assert_eq!(
+                    (before_reads.hits, before_reads.misses),
+                    (after.hits, after.misses)
+                );
+            }
             exact_words(expected, attempt.logits().unwrap(), "projected logits")?;
-            assert_eq!(physical.resident_bytes()?, state_bytes);
+            assert_eq!(physical.resident_bytes()?, resident + state_bytes);
             #[cfg(feature = "hardware-abort-probe")]
             if let Check::Interrupt(fault) = check {
                 let mut sibling = model.projected_session(512, &projector, &cancel)?;
@@ -421,7 +449,7 @@ fn run(check: Check) -> Result<()> {
                 assert_eq!(gpu.binding(), base);
                 assert!(sibling.prepare(ids, &cancel).is_err());
                 let pinned = physical.resident_bytes()?;
-                assert!(pinned > 2 * state_bytes);
+                assert!(pinned > resident + 2 * state_bytes);
                 assert!(host_bytes()? > held);
                 let device = arbiter.snapshot(&key)?;
                 assert!(device.fenced && device.reserved >= capacity as u64);
@@ -476,7 +504,7 @@ fn run(check: Check) -> Result<()> {
                     cancel.store(false, Ordering::Release);
                     assert_eq!(gpu.binding(), base);
                     assert!(!arbiter.snapshot(&key)?.fenced);
-                    assert_eq!(physical.resident_bytes()?, state_bytes);
+                    assert_eq!(physical.resident_bytes()?, resident + state_bytes);
                     assert!(gpu.same_committed_state(&cpu)?);
                 }
                 // Cross the dilation period so a PLE lane is written twice.
@@ -499,7 +527,7 @@ fn run(check: Check) -> Result<()> {
         let end = cpu.prefill_without_logits(&tail, &cancel)?.frontier();
         assert_eq!(gpu.prefill_without_logits(&tail, &cancel)?.frontier(), end);
         assert!(gpu.same_committed_state(&cpu)?);
-        assert_eq!(physical.resident_bytes()?, state_bytes);
+        assert_eq!(physical.resident_bytes()?, resident + state_bytes);
         eprintln!("Duplicate-row state-only continuation identical at frontier {end}");
         assert!(matches!(check, Check::Session));
     }
@@ -845,9 +873,17 @@ fn expert_swiglu(
         let shared = (shared("gate")?, Some(shared("up")?), shared("down")?);
         let routed = (gate, up, routed("down")?);
         for (label, (gate, up, down)) in [("shared", shared), ("routed", routed)] {
+            let before = projector.uploaded_bytes();
             let actual = projector
                 .try_swiglu_gguf(&gate, up.as_ref(), &down, input, cancel)?
                 .unwrap_or_else(|| panic!("{label} GGUF SwiGLU declined"));
+            if projector.streamed_weight_bytes() == 0 {
+                // One input and sticky status only. No weights, scales or minima.
+                assert_eq!(
+                    projector.uploaded_bytes() - before,
+                    (size_of_val(input) + 4) as u64
+                );
+            }
             let project = |p| projector.project_gguf(p, input, cancel);
             let gates = project(&gate)?;
             if label == "shared" {

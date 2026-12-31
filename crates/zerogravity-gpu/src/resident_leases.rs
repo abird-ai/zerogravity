@@ -1797,7 +1797,23 @@ impl ResidentInitialization<'_> {
         self.completion_owners.push(owner);
         self.service.ensure_usable()
     }
+    /// Model-lifetime pages must not strand spare capacity in the turn pools.
+    /// Dedicated storage retires with the original lease, not the process.
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    pub(crate) fn allocate_weight(&mut self, bytes: usize) -> Result<ResidentLease> {
+        self.allocate_with(bytes, BufferRole::ImmutableWeights, |client, bytes| {
+            client.memory_dedicated_allocation(bytes, |n| client.empty(n))
+        })
+    }
     pub fn allocate_empty(&mut self, bytes: usize, role: BufferRole) -> Result<ResidentLease> {
+        self.allocate_with(bytes, role, Client::empty)
+    }
+    fn allocate_with(
+        &mut self,
+        bytes: usize,
+        role: BufferRole,
+        allocate: impl FnOnce(&Client, usize) -> Handle,
+    ) -> Result<ResidentLease> {
         self.service.ensure_usable()?;
         let allocation_generation = issue(&self.service.next_allocation)?;
         let (id, event) = {
@@ -1817,7 +1833,7 @@ impl ResidentInitialization<'_> {
         };
         // Retain the event before create can panic; no write/copy has occurred.
         self.events.push(event);
-        let handle = self.service.client.empty(bytes);
+        let handle = allocate(&self.service.client, bytes);
         let lease = ResidentLease(Arc::new(LeaseInner {
             handle: Some(handle),
             _backing: None,

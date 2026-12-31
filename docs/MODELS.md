@@ -167,8 +167,10 @@ original configuration and tokenizer. Explicit cache names take precedence.
 
 - [Run or serve](OPENAI.md#managed-indexed-and-qwen4-text-on-linux) with one
   worker. Auto chooses CPU. Explicit ROCm runs forward arithmetic and state
-  on the GPU with host-managed windows, transfers and token history.
-  When an expert’s weights fit in full tiles, gate/up, activation and
+  on the GPU. Sessions share immutable device weights; only unplaced
+  matrices use host-managed windows. The host still coordinates token
+  history, coefficients and intermediate transfers. When an expert’s
+  weights fit in full tiles, gate/up, activation and
   down projection can stay on device without intermediate readback.
   No silent CPU fallback. Both require a CPU-enabled build.
 - Text only. Chat uses the native high-effort frame and returns only the

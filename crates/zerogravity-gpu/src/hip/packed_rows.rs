@@ -136,8 +136,15 @@ impl PackedRows {
             layout.rows.div_ceil(THREADS as usize / lanes),
             inputs / columns,
         ];
+        // MXFP4 reads byte codes via memcpy. A plane can begin on an
+        // odd byte after an odd number of 17-byte blocks.
+        let alignment = if dot.0 == QuantScheme::MxFp4 { 1 } else { 2 };
         let buffers = [
-            (packed, extent(layout.weight_count, dot.stride())?, 2),
+            (
+                packed,
+                extent(layout.weight_count, dot.stride())?,
+                alignment,
+            ),
             (scales, extent(layout.weight_count, 4)?, 4),
             (
                 minima,

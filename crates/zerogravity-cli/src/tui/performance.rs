@@ -545,6 +545,23 @@ pub(super) fn details(model: &ModelSnapshot) -> Vec<String> {
                         format::bytes(memory.model_capacity_bytes)
                     ));
                 }
+                ModelMemory::WindowedText {
+                    device,
+                    resident_bytes,
+                    resident_weight_bytes,
+                    streamed_weight_bytes,
+                } => {
+                    lines.push(format!(
+                        "Device: {} · resident {}",
+                        device.device,
+                        format::bytes(*resident_bytes as u64)
+                    ));
+                    lines.push(format!(
+                        "Resident weights: {} · streamed matrices: {}",
+                        format::bytes(*resident_weight_bytes as u64),
+                        format::bytes(*streamed_weight_bytes as u64)
+                    ));
+                }
                 ModelMemory::ResidentText {
                     admission,
                     resident_bytes,

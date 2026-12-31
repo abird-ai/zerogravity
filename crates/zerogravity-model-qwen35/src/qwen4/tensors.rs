@@ -1,17 +1,34 @@
 //! Validate native tensor axes. Merged siblings are alternatives, not extra roles.
 //! No ordinary final norm in the gated residual stack.
-use super::{Error, LayerType, Result, TextConfig, VerifiedTensorSource};
+use super::{Error, LayerType, Result, TextConfig, TextSource, VerifiedTensorSource};
+use zerogravity_artifacts::source_weights::{WindowModel, WindowWeight};
 use zerogravity_core::encoding::StoredTensorEncoding;
 
-struct Roles<'a> {
+type Visit<'a> = &'a mut dyn FnMut(&str, WindowWeight) -> Result<()>;
+
+impl WindowModel for TextSource {
+    fn weight_source(&self) -> &VerifiedTensorSource {
+        self.source()
+    }
+
+    fn visit_weights(&self, visit: Visit<'_>) -> Result<()> {
+        self.lookup.visit_weights(visit)?;
+        // Only the authenticated trunk is reachable from text sessions.
+        walk(self.source(), self.config(), 0, Some(visit))?;
+        Ok(())
+    }
+}
+
+struct Roles<'a, 'v> {
     source: &'a VerifiedTensorSource,
+    visit: Option<Visit<'v>>,
     count: usize,
     trunk: bool,
     original: bool,
 }
 
-impl Roles<'_> {
-    fn tensor(&mut self, name: &str, shape: &[u64]) -> Result<()> {
+impl<'a> Roles<'a, '_> {
+    fn checked_name(&mut self, name: &str, shape: &[u64]) -> Result<&'a str> {
         if self.original {
             let path = super::original::name(name)?;
             let info = self.source.tensor_info(&path)?;
@@ -31,7 +48,7 @@ impl Roles<'_> {
                 return Err(Error::Malformed(format!("Qwen4 original role: {path}")));
             }
             self.count += 1;
-            return Ok(());
+            return Ok(&info.name);
         }
         let info = self.source.tensor_info(name)?;
         if info.shape != shape
@@ -40,28 +57,44 @@ impl Roles<'_> {
             return Err(Error::Malformed(format!("Qwen4 role: {name}")));
         }
         self.count += 1;
-        Ok(())
+        Ok(&info.name)
+    }
+    fn tensor(&mut self, name: &str, shape: &[u64]) -> Result<()> {
+        self.checked_name(name, shape).map(|_| ())
     }
     fn weight(&mut self, name: &str, shape: &[u64]) -> Result<()> {
         self.tensor(&format!("{name}.weight"), shape)
     }
-    // Count a companion only for an actual dense consumer. Draft weights
-    // are inventory only; embeddings, norms and convolutions are not dots.
-    fn projection(&mut self, role: &str, shape: &[u64; 2]) -> Result<()> {
-        let name = format!("{role}.weight");
-        self.tensor(&name, shape)?;
-        if !self.original && self.trunk && self.source.gguf_projection(&name)?.has_scale() {
+    fn window(&mut self, name: &str, shape: &[u64], kind: WindowWeight) -> Result<()> {
+        let name = self.checked_name(name, shape)?;
+        if !self.trunk {
+            return Ok(());
+        }
+        // Count sealed operands with their companions at bind. Never report
+        // a partial inventory or offer a scaled operand as a bare weight.
+        let scaled = !self.original
+            && match kind {
+                WindowWeight::Projection => self.source.gguf_projection(name)?.has_scale(),
+                WindowWeight::Experts => self.source.gguf_experts(name)?.has_scale(),
+                WindowWeight::Lookup | WindowWeight::Vector => false,
+            };
+        if let Some(visit) = &mut self.visit {
+            if scaled {
+                return Err(Error::Unsupported(format!(
+                    "scaled Qwen4 window weight: {name}"
+                )));
+            }
+            visit(name, kind)?;
+        } else if scaled {
             self.count += 1;
         }
         Ok(())
     }
+    fn projection(&mut self, role: &str, shape: &[u64; 2]) -> Result<()> {
+        self.window(&format!("{role}.weight"), shape, WindowWeight::Projection)
+    }
     fn experts(&mut self, role: &str, shape: &[u64; 3]) -> Result<()> {
-        let name = format!("{role}.weight");
-        self.tensor(&name, shape)?;
-        if !self.original && self.trunk && self.source.gguf_experts(&name)?.has_scale() {
-            self.count += 1;
-        }
-        Ok(())
+        self.window(&format!("{role}.weight"), shape, WindowWeight::Experts)
     }
     // Original grouped RMS weights are flat. Only the contiguous
     // [hidden, streams] reshape has the same per-stream order.
@@ -98,16 +131,39 @@ pub(super) fn validate(
     draft: usize,
     lookup: &super::lookup::Table,
 ) -> Result<()> {
+    let count = lookup.tensor_count() + walk(source, c, draft, None)?;
+    // Other original namespaces are authenticated but never routed to text.
+    let original = source.gguf_architecture().is_none();
+    let text = source.tensor_names().filter(|name| {
+        !original || !(name.starts_with("model.visual.") || name.starts_with("mtp."))
+    });
+    if count != text.count() {
+        return Err(Error::Malformed("extra or ambiguous Qwen4 roles".into()));
+    }
+    Ok(())
+}
+
+fn walk(
+    source: &VerifiedTensorSource,
+    c: &TextConfig,
+    draft: usize,
+    visit: Option<Visit<'_>>,
+) -> Result<usize> {
     let mut r = Roles {
         source,
-        count: lookup.tensor_count(),
+        visit,
+        count: 0,
         trunk: true,
         original: source.gguf_architecture().is_none(),
     };
     let h = c.hidden_size;
     let hc = h * c.hc_count;
     let rank = c.hc_lowrank;
-    r.weight("token_embd", &[h, c.vocab_size])?;
+    r.window(
+        "token_embd.weight",
+        &[h, c.vocab_size],
+        WindowWeight::Lookup,
+    )?;
     r.projection("output", &[h, c.vocab_size])?;
     r.norm("output_hc_norm", c)?;
     r.projection("output_hc_down", &[hc, rank])?;
@@ -194,7 +250,7 @@ pub(super) fn validate(
         // One scalar gate per token. GGML also loads a squeezed vector.
         let shared_gate = w("ffn_gate_inp_shexp.weight");
         if !r.original && source.tensor_info(&shared_gate)?.shape.len() == 1 {
-            r.tensor(&shared_gate, &[h])?;
+            r.window(&shared_gate, &[h], WindowWeight::Vector)?;
         } else {
             r.projection(&w("ffn_gate_inp_shexp"), &[h, 1])?;
         }
@@ -210,12 +266,5 @@ pub(super) fn validate(
             r.weight(&w("nextn.hc_head_up"), &[rank, hc])?;
         }
     }
-    // Other original namespaces are authenticated but never routed to text.
-    let text = source.tensor_names().filter(|name| {
-        !r.original || !(name.starts_with("model.visual.") || name.starts_with("mtp."))
-    });
-    if r.count != text.count() {
-        return Err(Error::Malformed("extra or ambiguous Qwen4 roles".into()));
-    }
-    Ok(())
+    Ok(r.count)
 }

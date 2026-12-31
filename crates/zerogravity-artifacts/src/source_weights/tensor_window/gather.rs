@@ -4,32 +4,81 @@ use super::*;
 type RowIndex = (usize, usize); // source row, destination row
 const DEVICE_BATCH_ROWS: usize = 64;
 
-/// Borrowed, unscaled rows from one issuer. Only the gather reader can pack
-/// this batch; no gaps, duplicate requests or padding reach the projector.
+/// Sorted unique local rows of one sealed, unscaled matrix. A resident
+/// projector needs only the binding and IDs, never a host weight window.
 pub struct VerifiedGather<'a> {
     source: &'a VerifiedTensorSource,
-    kind: StoredTensorEncoding,
-    columns: usize,
-    packed: &'a [u8],
+    matrix: &'a VerifiedMatrix,
+    rows: &'a [usize],
+    ranges: &'a [Range<usize>],
+    stream: &'a mut GatherStream,
+    cancelled: &'a AtomicBool,
 }
 
-impl VerifiedGather<'_> {
+#[derive(Default)]
+struct GatherStream {
+    previous: Option<TensorWindow>,
+    packed: Option<(Vec<u8>, WindowWorkspace)>,
+}
+
+impl<'a> VerifiedGather<'a> {
     pub fn source(&self) -> &VerifiedTensorSource {
         self.source
     }
+    pub fn matrix(&self) -> &VerifiedMatrix {
+        self.matrix
+    }
+    pub fn rows(&self) -> &[usize] {
+        self.rows
+    }
     pub fn kind(&self) -> StoredTensorEncoding {
-        self.kind
+        self.matrix.tensor().kind
     }
     pub fn columns(&self) -> usize {
-        self.columns
+        self.matrix.columns
     }
-    pub fn packed(&self) -> &[u8] {
-        self.packed
+
+    /// Stream only: pack the exact rows under a separate transfer reservation.
+    /// Each read spans the whole selected chunk group, even across batches.
+    pub fn packed(self) -> Result<&'a [u8]> {
+        source_not_cancelled(Some(self.cancelled))?;
+        let stride = self.matrix.row_bytes;
+        let bytes = self
+            .rows
+            .len()
+            .checked_mul(stride)
+            .ok_or_else(|| Error::Limit("gather packed extent".into()))?;
+        let GatherStream { previous, packed } = self.stream;
+        if packed
+            .as_ref()
+            .is_none_or(|(_, lease)| lease.bytes() < bytes)
+        {
+            *packed = None;
+            let transfer = self.source.reserve_transfer_workspace(bytes)?;
+            *packed = Some((Vec::with_capacity(bytes), transfer));
+        }
+        let (buffer, _) = packed.as_mut().unwrap();
+        buffer.clear();
+        for (&row, range) in self.rows.iter().zip(self.ranges) {
+            if previous.as_ref().is_none_or(|window| {
+                window.row_range() != *range || !window.matrix().same_binding(self.matrix)
+            }) {
+                *previous = Some(self.source.read_rows_reusing(
+                    self.matrix,
+                    range.clone(),
+                    Some(self.cancelled),
+                    previous.take(),
+                )?);
+            }
+            let start = (row - range.start) * stride;
+            let window = previous.as_ref().unwrap();
+            buffer.extend_from_slice(&window.as_slice()[start..start + stride]);
+        }
+        Ok(buffer)
     }
 }
 
-/// A sealed GGUF table. The underlying matrix never escapes as a bare
-/// projection, parameter, or transfer window.
+/// A sealed GGUF table. Only unscaled matrices may reach a device projector.
 pub struct VerifiedLookup(VerifiedMatrix);
 
 impl VerifiedLookup {
@@ -167,7 +216,6 @@ impl VerifiedTensorSource {
         }
         let width = first.columns;
         let mut total_rows = 0usize;
-        let mut max_stride = 0;
         for matrix in matrices {
             self.require_matrix_binding(matrix)?;
             source_not_cancelled(Some(cancelled))?;
@@ -182,7 +230,6 @@ impl VerifiedTensorSource {
                 if kind == StoredTensorEncoding::I64 {
                     return Err(Error::Unsupported("integer device gather".into()));
                 }
-                max_stride = max_stride.max(matrix.row_bytes);
             }
             total_rows = total_rows
                 .checked_add(matrix.rows)
@@ -203,17 +250,12 @@ impl VerifiedTensorSource {
         } else {
             1
         };
-        let scratch_bytes = order_bytes
-            .checked_add(batch_rows * decoded)
+        let scratch_bytes = batch_rows
+            .checked_mul(decoded)
+            .and_then(|bytes| bytes.checked_add(order_bytes))
             .ok_or_else(overflow)?;
         let (output, _scratch) =
             self.reserve_operator_buffers_split(output_bytes, scratch_bytes)?;
-        // Contiguous transfer input, separate from authenticated read windows
-        // and numeric scratch. Keep the charge through synchronous readback.
-        let packed_bytes = batch_rows.checked_mul(max_stride).ok_or_else(overflow)?;
-        let _transfer = projector
-            .map(|_| self.reserve_transfer_workspace(packed_bytes))
-            .transpose()?;
         let mut order = Vec::<RowIndex>::with_capacity(count);
         for row in rows {
             if row >= total_rows || order.len() == count {
@@ -230,87 +272,8 @@ impl VerifiedTensorSource {
             _output: output,
         };
         let mut buffer = Vec::with_capacity(batch_rows * width);
-        if let Some(projector) = projector {
-            let mut packed = Vec::with_capacity(packed_bytes);
-            // Borrow duplicate runs from the one sorted permutation, never
-            // the windows whose storage the reader recycles between groups.
-            let mut targets: [&[RowIndex]; DEVICE_BATCH_ROWS] = [&[]; DEVICE_BATCH_ROWS];
-            let mut used = 0;
-            let mut kind = first.tensor().kind;
-            let mut flush = |kind, packed: &[u8], targets: &[&[RowIndex]]| -> Result<()> {
-                source_not_cancelled(Some(cancelled))?;
-                let batch = VerifiedGather {
-                    source: self,
-                    kind,
-                    columns: width,
-                    packed,
-                };
-                // An incomplete write must not reuse a preceding batch's values.
-                buffer.clear();
-                buffer.resize(targets.len() * width, f32::NAN);
-                projector.gather(batch, &mut buffer, cancelled)?;
-                source_not_cancelled(Some(cancelled))?;
-                for (duplicates, row) in targets.iter().zip(buffer.chunks_exact(width)) {
-                    result.scatter(duplicates, row)?;
-                }
-                Ok(())
-            };
-            self.visit_gather_rows(
-                matrices,
-                total_rows,
-                &order,
-                cancelled,
-                |next, _, bytes, duplicates| {
-                    if used != 0 && (next != kind || used == batch_rows) {
-                        flush(kind, &packed, &targets[..used])?;
-                        packed.clear();
-                        used = 0;
-                    }
-                    kind = next;
-                    packed.extend_from_slice(bytes);
-                    targets[used] = duplicates;
-                    used += 1;
-                    Ok(())
-                },
-            )?;
-            flush(kind, &packed, &targets[..used])?;
-        } else {
-            self.visit_gather_rows(
-                matrices,
-                total_rows,
-                &order,
-                cancelled,
-                |kind, scale, bytes, duplicates| {
-                    buffer.clear();
-                    // GGML get_rows then scale, once per unique row. Never fold
-                    // the scalar into block factors or activation arithmetic.
-                    if let (StoredTensorEncoding::F8E4M3, Some(scale)) = (kind, scale) {
-                        buffer.extend(crate::codecs::scaled_e4m3fn(bytes, scale));
-                    } else {
-                        crate::codecs::decode(kind, bytes, width, &mut buffer)?;
-                        if let Some(scale) = scale {
-                            for v in &mut buffer {
-                                *v *= scale;
-                            }
-                        }
-                    }
-                    result.scatter(duplicates, &buffer)
-                },
-            )?;
-        }
-        source_not_cancelled(Some(cancelled))?;
-        Ok(result)
-    }
-
-    fn visit_gather_rows<'a>(
-        &self,
-        matrices: &[VerifiedMatrix],
-        total_rows: usize,
-        mut remaining: &'a [RowIndex],
-        cancelled: &AtomicBool,
-        mut visit: impl FnMut(StoredTensorEncoding, Option<f32>, &[u8], &'a [RowIndex]) -> Result<()>,
-    ) -> Result<()> {
-        let mut previous = None;
+        let mut remaining = order.as_slice();
+        let mut stream = GatherStream::default();
         let chunk_bytes = self.staging_chunk_bytes() as u64;
         let mut row_end = 0;
         for matrix in matrices {
@@ -330,26 +293,86 @@ impl VerifiedTensorSource {
             let (selected, rest) = remaining.split_at(split);
             remaining = rest;
 
-            // Only chunk addresses and read ranges need matrix-local rows.
-            let kind = matrix.tensor().kind;
-            let scale = matrix.lookup_scale();
             let base = matrix.byte_range()?.start;
             let stride = matrix.row_bytes;
             let chunk =
                 |row: usize| (base + (row - row_start) as u64 * stride as u64) / chunk_bytes;
-            for group in selected.chunk_by(|a, b| chunk(a.0) == chunk(b.0)) {
-                let first = group[0].0;
-                let end = group[group.len() - 1].0 + 1;
-                let local = first - row_start..end - row_start;
-                let window = self.read_rows_reusing(matrix, local, Some(cancelled), previous)?;
-                for duplicates in group.chunk_by(|a, b| a.0 == b.0) {
+            // Plan whole authentication groups before splitting unique rows into
+            // batches. Only the CPU decoder or a streaming projector reads them.
+            let groups = selected
+                .chunk_by(|a, b| chunk(a.0) == chunk(b.0))
+                .map(|group| {
+                    let range = group[0].0 - row_start..group[group.len() - 1].0 - row_start + 1;
+                    (range, group.chunk_by(|a, b| a.0 == b.0))
+                });
+            if let Some(projector) = projector {
+                let mut unique = groups.flat_map(|(range, runs)| {
+                    runs.map(move |duplicates| (range.clone(), duplicates))
+                });
+                let mut ids = [0; DEVICE_BATCH_ROWS];
+                let mut ranges = [const { 0..0 }; DEVICE_BATCH_ROWS];
+                let mut targets: [&[RowIndex]; DEVICE_BATCH_ROWS] = [&[]; DEVICE_BATCH_ROWS];
+                loop {
+                    let mut used = 0;
+                    for (range, duplicates) in unique.by_ref().take(batch_rows) {
+                        ids[used] = duplicates[0].0 - row_start;
+                        ranges[used] = range;
+                        targets[used] = duplicates;
+                        used += 1;
+                    }
+                    if used == 0 {
+                        break;
+                    }
+                    source_not_cancelled(Some(cancelled))?;
+                    let batch = VerifiedGather {
+                        source: self,
+                        matrix,
+                        rows: &ids[..used],
+                        ranges: &ranges[..used],
+                        stream: &mut stream,
+                        cancelled,
+                    };
+                    // An incomplete write must not reuse a preceding batch's values.
+                    buffer.clear();
+                    buffer.resize(used * width, f32::NAN);
+                    projector.gather(batch, &mut buffer, cancelled)?;
+                    source_not_cancelled(Some(cancelled))?;
+                    for (duplicates, row) in targets[..used].iter().zip(buffer.chunks_exact(width))
+                    {
+                        result.scatter(duplicates, row)?;
+                    }
+                }
+                continue;
+            }
+
+            let kind = matrix.tensor().kind;
+            let scale = matrix.lookup_scale();
+            for (range, runs) in groups {
+                let first = row_start + range.start;
+                let window =
+                    self.read_rows_reusing(matrix, range, Some(cancelled), stream.previous)?;
+                for duplicates in runs {
                     let start = (duplicates[0].0 - first) * stride;
                     let bytes = &window.as_slice()[start..start + stride];
-                    visit(kind, scale, bytes, duplicates)?;
+                    buffer.clear();
+                    // GGML get_rows then scale, once per unique row. Never fold
+                    // the scalar into block factors or activation arithmetic.
+                    if let (StoredTensorEncoding::F8E4M3, Some(scale)) = (kind, scale) {
+                        buffer.extend(crate::codecs::scaled_e4m3fn(bytes, scale));
+                    } else {
+                        crate::codecs::decode(kind, bytes, width, &mut buffer)?;
+                        if let Some(scale) = scale {
+                            for v in &mut buffer {
+                                *v *= scale;
+                            }
+                        }
+                    }
+                    result.scatter(duplicates, &buffer)?;
                 }
-                previous = Some(window);
+                stream.previous = Some(window);
             }
         }
-        Ok(())
+        source_not_cancelled(Some(cancelled))?;
+        Ok(result)
     }
 }

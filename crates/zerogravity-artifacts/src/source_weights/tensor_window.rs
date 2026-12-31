@@ -1037,12 +1037,7 @@ impl VerifiedTensorSource {
     ) -> Result<ParameterWindow> {
         self.read_parameter_inner(parameter, elements, Some(cancelled))
     }
-    fn read_parameter_inner(
-        &self,
-        parameter: &VerifiedParameter,
-        elements: Range<usize>,
-        cancelled: Option<&AtomicBool>,
-    ) -> Result<ParameterWindow> {
+    fn require_parameter_binding(&self, parameter: &VerifiedParameter) -> Result<()> {
         if !Arc::ptr_eq(&self.0, &parameter.owner)
             || parameter.source_identity() != self.source_identity()
             || !self
@@ -1055,6 +1050,21 @@ impl VerifiedTensorSource {
                 "foreign original parameter window owner".into(),
             ));
         }
+        Ok(())
+    }
+
+    pub fn require_current_parameter(&self, parameter: &VerifiedParameter) -> Result<()> {
+        self.require_parameter_binding(parameter)?;
+        self.require_current_shard(parameter.location.shard)
+    }
+
+    fn read_parameter_inner(
+        &self,
+        parameter: &VerifiedParameter,
+        elements: Range<usize>,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<ParameterWindow> {
+        self.require_parameter_binding(parameter)?;
         if elements.start >= elements.end || elements.end > parameter.elements {
             return Err(Error::Malformed(
                 "original parameter window element range".into(),
@@ -1153,6 +1163,19 @@ impl VerifiedTensorSource {
         matrix.at_expert(expert, count)
     }
 
+    /// Contiguous unscaled planes in source order for bounded bulk upload.
+    /// Individual dot bindings still select their own authenticated row ranges.
+    pub fn expert_rows(&self, name: &str) -> Result<VerifiedMatrix> {
+        self.require_unscaled(name)?;
+        let (mut matrix, count) = self.expert_geometry(name)?;
+        matrix.rows = matrix
+            .rows
+            .checked_mul(count)
+            .ok_or_else(|| Error::Limit("expert stack extent".into()))?;
+        matrix.byte_range()?;
+        Ok(matrix)
+    }
+
     fn expert_geometry(&self, name: &str) -> Result<(VerifiedMatrix, usize)> {
         let location = self
             .0
@@ -1231,10 +1254,11 @@ impl VerifiedTensorSource {
     /// Metadata only; no byte access, cache grant or completion authority.
     pub fn require_current_matrix(&self, matrix: &VerifiedMatrix) -> Result<()> {
         self.require_matrix_binding(matrix)?;
-        if !self.0.shards[matrix.location.shard]
-            .source
-            .cache_stamp_unchanged()?
-        {
+        self.require_current_shard(matrix.location.shard)
+    }
+
+    fn require_current_shard(&self, shard: usize) -> Result<()> {
+        if !self.0.shards[shard].source.cache_stamp_unchanged()? {
             return Err(Error::Malformed(
                 "cached matrix original source changed".into(),
             ));
@@ -1575,6 +1599,10 @@ impl VerifiedMatrix {
             && self.row_bytes == other.row_bytes
             && self.first_row == other.first_row
     }
+    /// First physical row in this tensor, including the selected expert offset.
+    pub fn first_row(&self) -> usize {
+        self.first_row
+    }
     /// Actual contiguous authenticated operand range, not the containing expert tensor.
     pub fn byte_range(&self) -> Result<Range<u64>> {
         let start = (self.first_row as u64)
@@ -1753,6 +1781,22 @@ impl Seek for VerifiedReader<'_> {
 }
 
 mod conv_parameter;
+
+/// Model-declared use, not authority to read the named source. Backends
+/// must bind the matching verified layout before admitting any weights.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowWeight {
+    Projection,
+    Experts,
+    Lookup,
+    Vector,
+}
+
+/// All reachable projection and lookup operands, once per model, not per session.
+pub trait WindowModel {
+    fn weight_source(&self) -> &VerifiedTensorSource;
+    fn visit_weights(&self, visit: &mut dyn FnMut(&str, WindowWeight) -> Result<()>) -> Result<()>;
+}
 
 /// Synchronous source-arithmetic operators over authenticated operands.
 /// Caller admits the token-major input and output; the backend pays for

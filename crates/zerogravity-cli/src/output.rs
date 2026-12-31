@@ -11,6 +11,32 @@ use crate::args::{TREE, Topic, node};
 pub(crate) use presentation::{document_color, launch_interaction};
 pub(crate) use presentation::{install_document, reporter};
 
+#[cfg(any(
+    feature = "serve",
+    all(
+        feature = "model-qwen35",
+        feature = "cpu",
+        feature = "hip",
+        target_os = "linux"
+    )
+))]
+pub(crate) fn windowed_weights(memory: Option<&zerogravity::models::ModelMemory>) {
+    if let Some(zerogravity::models::ModelMemory::WindowedText {
+        device,
+        resident_weight_bytes,
+        streamed_weight_bytes,
+        ..
+    }) = memory
+    {
+        emit!(
+            Status,
+            "{}:{} · resident weights {resident_weight_bytes} B · streamed matrices {streamed_weight_bytes} B",
+            device.backend,
+            device.device
+        );
+    }
+}
+
 /// Wildcard addresses are bindings, not usable client destinations.
 #[cfg(any(feature = "serve", feature = "tui", all(feature = "web", native_host)))]
 pub(crate) fn inference_endpoint(address: std::net::SocketAddr) -> String {

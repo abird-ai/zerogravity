@@ -18,6 +18,8 @@ fn device_only_route_shares_exact_qualified_policy_with_advanced_flags() {
         DeviceRef::parse("cpu:0").unwrap(),
     );
     assert_eq!(cmd(&["qwen.gguf"]).backend, None);
+    assert_eq!(cmd(&["qwen.gguf", "--device-mib", "auto"]).device_mib, None);
+    assert!(parse(&words(&["--device-mib=auto", "--device-mib=8192"]), None).is_err());
     let specific_gpu = cmd(&["qwen.gguf", "-d", "gpu:0"]);
     assert_eq!(specific_gpu.backend, None);
     assert!(matches!(

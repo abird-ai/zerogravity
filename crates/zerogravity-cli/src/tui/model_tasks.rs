@@ -134,6 +134,9 @@ fn execution(rows: &mut Vec<Line<'static>>, app: &App, key: &Key, theme: Theme) 
             Some(zerogravity::models::ModelMemory::ResidentText { admission, .. }) => {
                 Some(admission.device.device.as_str())
             }
+            Some(zerogravity::models::ModelMemory::WindowedText { device, .. }) => {
+                Some(device.device.as_str())
+            }
             Some(zerogravity::models::ModelMemory::Host { .. }) => Some("host"),
             None => None,
         };

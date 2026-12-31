@@ -27,8 +27,8 @@ mod tensor_window;
 pub use tensor_window::{
     GatheredRows, ParameterWindow, ProjectionWindow, SourceOwnerWitness, TensorWindow,
     VerifiedExperts, VerifiedGather, VerifiedLookup, VerifiedMatrix, VerifiedParameter,
-    VerifiedProjection, VerifiedTensorSource, VerifiedWindowPlan, WindowCacheStats,
-    WindowOpenLimits, WindowProjector, WindowStateImport, WindowWorkspace,
+    VerifiedProjection, VerifiedTensorSource, VerifiedWindowPlan, WindowCacheStats, WindowModel,
+    WindowOpenLimits, WindowProjector, WindowStateImport, WindowWeight, WindowWorkspace,
 };
 
 /// One source identity, possibly backed by several independently verified

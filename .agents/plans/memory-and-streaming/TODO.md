@@ -5,6 +5,17 @@ set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
 
+**[HIP window placement](../../../crates/zerogravity-gpu/src/resident_program/window_projection/weights.rs).**
+Host windows authenticate the source; they do not imply per-turn device
+uploads. Plan once from the model's selected operand roles. Protect all
+private banks and a turn before charging shared immutable pages, including
+expanded factors. Place dense weights, whole expert stacks, then lookup
+tables. Only explicit capacity misses stream. Missing roles, stale retained
+sources and failed transfers do not fall back. Use the original lease for
+completion even when dispatch binds an expert or page subrange. Ordinary
+cached GGUF and the projector share row upload and dedicated weight
+allocation, separate from reusable turn pools. [X2 results](../../docs/CURRENT_BASELINE.md#hip-window-weight-placement).
+
 **[Windowed GGUF](../model-execution/TODO.md#execution-foundations):**
 Linux CPU `run` and `serve` select windows when the single cached weight
 exceeds configured host capacity. Explicit Linux ROCm uses windows for

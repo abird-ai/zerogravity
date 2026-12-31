@@ -1,5 +1,5 @@
 //! Independent token rows, one full authenticated tile per matrix and one physical flight.
-use super::tile::{Plan, Upload, requests};
+use super::tile::{Plan, Upload};
 use super::*;
 use crate::{
     hip::ordered_f32::Operation,
@@ -23,19 +23,11 @@ impl Matrix<'_> {
         let invalid = || Error::State("HIP window expected one complete tile".into());
         let mut run = Some(run);
         let mut result = None;
-        self.visit(source, cancelled, &mut |span, packed_weights| {
+        self.visit(source, cancelled, &mut |span, data| {
             if span != (0..self.rows) {
                 return Err(invalid());
             }
-            let upload = plan.prepare(MatVecRegion {
-                source_identity: source.source_identity(),
-                tensor_name: &self.tensor.name,
-                kind: self.tensor.kind,
-                columns: self.columns,
-                rows: self.rows,
-                packed_weights,
-                activation: &[],
-            })?;
+            let upload = plan.prepare(source, &self.tensor.name, data)?;
             let run = run.take().ok_or_else(invalid)?;
             result = Some(run(upload)?);
             Ok(())
@@ -95,7 +87,16 @@ impl HipWindowProjector {
         }
         let elements = width * n;
         let output_len = down.rows * n;
-        let plan = |m: Matrix<'_>| Plan::new(client, m.tensor.kind, m.columns, m.rows, n);
+        let plan = |m: Matrix<'_>| {
+            Plan::new(
+                client,
+                m.tensor.kind,
+                m.columns,
+                m.rows,
+                n,
+                m.pages.is_some(),
+            )
+        };
         let g = plan(gate)?;
         let u = up.map(plan).transpose()?;
         let d = plan(down)?;
@@ -132,9 +133,13 @@ impl HipWindowProjector {
         let source = &self.source;
         // Hold the uncached window bound through transfer admission only.
         // The nested visitors charge actual windows; no retry once reads begin.
-        let admission = source
-            .reserve_window_staging(plans.map(|p| p.source_bytes))
-            .and_then(|_windows| self.staging(transfer));
+        let admission = if weights == 0 {
+            self.staging(transfer)
+        } else {
+            source
+                .reserve_window_staging(plans.map(|p| p.source_bytes).filter(|&n| n != 0))
+                .and_then(|_windows| self.staging(transfer))
+        };
         let host = match admission {
             Err(Error::Resource(_)) => return Ok(None),
             result => result?,
@@ -149,10 +154,10 @@ impl HipWindowProjector {
                         width,
                         elements,
                     };
-                    block_on(self.with_slot(
-                        &requests(weights, scratch),
-                        fresh,
-                        Some(cancelled),
+                    block_on(self.with_weight_slot(
+                        weights,
+                        scratch,
+                        cancelled,
                         self.swiglu_flight(dots, input, tables, &host, cancelled),
                     ))
                 })

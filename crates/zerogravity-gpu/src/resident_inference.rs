@@ -1362,6 +1362,12 @@ impl ResidentModel {
                     ResidentBufferRole::Parameter => (BufferRole::Activation, DeviceAccess::Write),
                 };
                 let lease = match data {
+                    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                    AllocationInit::Empty
+                        if windows.is_some() && role == BufferRole::ImmutableWeights =>
+                    {
+                        initialization.allocate_weight(bytes)?
+                    }
                     AllocationInit::Empty => initialization.allocate_empty(bytes, role)?,
                     AllocationInit::Upload(data) => {
                         if data.len() != bytes {

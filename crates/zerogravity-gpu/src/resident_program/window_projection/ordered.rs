@@ -26,18 +26,22 @@ fn rows(len: usize, width: usize, streams: usize) -> Result<()> {
 impl HipWindowProjector {
     pub(super) fn project_f32_vector(
         &self,
-        weights: &[u8],
+        weights: Operand<'_>,
         inputs: &[f32],
         cancelled: &AtomicBool,
     ) -> Result<Vec<f32>> {
-        let width = weights.len() / 4;
+        let bytes = match weights {
+            Operand::Window(v) => v.len(),
+            Operand::Resident(pages, first) => pages.packed(first)?.1.bytes(),
+        };
+        let width = bytes / 4;
         rows(inputs.len(), width, 1)?;
-        if !weights.len().is_multiple_of(4) || !zerogravity_core::numerics::all_finite_f32(inputs) {
+        if !bytes.is_multiple_of(4) || !zerogravity_core::numerics::all_finite_f32(inputs) {
             return Err(Error::Malformed("HIP vector dot operands".into()));
         }
         let n = inputs.len() / width;
-        let result = self.ordered(
-            [weights, f32::as_bytes(inputs)],
+        let result = self.ordered_operands(
+            [weights, Operand::Window(f32::as_bytes(inputs))],
             n,
             cancelled,
             |[weights, inputs], output| Operation::VectorDot {
@@ -444,10 +448,28 @@ impl HipWindowProjector {
         cancelled: &AtomicBool,
         lower: impl for<'a> FnOnce([&'a Handle; N], &'a Handle) -> Operation<'a>,
     ) -> Result<Readout> {
+        self.ordered_operands(inputs.map(Operand::Window), n, cancelled, lower)
+    }
+
+    fn ordered_operands<const N: usize>(
+        &self,
+        inputs: [Operand<'_>; N],
+        n: usize,
+        cancelled: &AtomicBool,
+        lower: impl for<'a> FnOnce([&'a Handle; N], &'a Handle) -> Operation<'a>,
+    ) -> Result<Readout> {
         if !(1..=8 << 20).contains(&n) {
             return Err(Error::Limit("HIP transform length".into()));
         }
-        let bytes = checked_sum(inputs.iter().map(|x| x.len()).chain([n * 4, 4]))?;
+        let bytes = checked_sum(
+            inputs
+                .iter()
+                .map(|x| match x {
+                    Operand::Window(b) => b.len(),
+                    Operand::Resident(..) => 0,
+                })
+                .chain([n * 4, 4]),
+        )?;
         let limits = self.service.client().properties();
         if bytes as u64 > limits.memory.max_page_size
             || n > limits.hardware.max_cube_count.0 as usize
@@ -463,7 +485,10 @@ impl HipWindowProjector {
             let mut init = self.initialize(0, &host)?;
             let reads = inputs
                 .into_iter()
-                .map(|x| init.upload_bytes(x, BufferRole::Scratch))
+                .map(|x| match x {
+                    Operand::Window(bytes) => init.upload_bytes(bytes, BufferRole::Scratch),
+                    Operand::Resident(pages, row) => Ok(pages.packed(row)?.1.clone()),
+                })
                 .collect::<Result<Vec<_>>>()?;
             let output = init.allocate_empty(4 * n, BufferRole::Scratch)?;
             let status = init.upload_zeroed(4, BufferRole::Scratch)?;

@@ -1,14 +1,15 @@
 //! A model owns one device namespace. Each active row borrows its projector
 //! and source together, and owns its own publication authority and state banks.
 use super::{
-    AllocationClass, Arc, AtomicBool, Error, GlobalResourceLease, GreedySession, Native, Result,
-    Service, ServingHost, TextConfig, arc_owner_bytes, check_cancelled, execution_error,
+    AllocationClass, Arc, AtomicBool, Error, GlobalResourceLease, GreedySession, LayerDevice,
+    ModelMemory, Native, Result, Service, ServingHost, TextConfig, arc_owner_bytes,
+    check_cancelled, execution_error,
 };
 use crate::{gpu::HipWindowProjector, loading::qwen_source::HipWindowAdmission};
 use std::sync::Mutex;
 use yoke::{Yoke, Yokeable};
 use zerogravity_artifacts::source_weights::WindowProjector;
-use zerogravity_core::resource_arbiter::{PhysicalDeviceKey, ResourceOwner};
+use zerogravity_core::resource_arbiter::ResourceOwner;
 use zerogravity_model_qwen35::qwen4::GreedyStep;
 
 pub(crate) enum HipPlacement {
@@ -41,10 +42,9 @@ pub(super) struct Owner {
 // packed tiles, activations and attention scratch beside all live banks.
 const TURN_BYTES: usize = 32 << 20;
 
-fn check_active_capacity(bank_bytes: usize, active: usize, capacity: usize) -> Result<()> {
-    let required = bank_bytes
-        .checked_mul(active)
-        .and_then(|bytes| bytes.checked_add(TURN_BYTES))
+fn protected_bytes(banks: usize, capacity: usize) -> Result<usize> {
+    let required = banks
+        .checked_add(TURN_BYTES)
         .ok_or_else(|| Error::Limit("Qwen4 HIP active state overflow".into()))?;
     if required > capacity {
         return Err(Error::resource(
@@ -54,7 +54,7 @@ fn check_active_capacity(bank_bytes: usize, active: usize, capacity: usize) -> R
             capacity as u64,
         ));
     }
-    Ok(())
+    Ok(required)
 }
 
 impl Owner {
@@ -89,39 +89,44 @@ impl Owner {
             } => (physical, model_bytes),
         };
         check_cancelled(cancelled)?;
-        let projector =
-            HipWindowProjector::attach(&physical, native.model().source(), owner, model_bytes)
-                .map_err(|e| execution_error(e, cancelled))?;
         // Fill a projection tile for one slot. Keep the existing shorter
         // turn when another request may need the worker.
         let prefill = if config.active_per_worker == 1 { 16 } else { 8 };
-        // Keep all rows live together on the original host and projector.
-        // Drop them before shutdown on any error; real opens still readmit.
-        let probe = (|| {
+        // Measure all banks together, then release the rows before weight placement.
+        let probe = |projector: &HipWindowProjector| {
             let active = config.active_per_worker;
             let source = native.model().source();
             let _storage = source.reserve_workspace(active * size_of::<GreedySession<'_>>())?;
             let mut rows = Vec::with_capacity(active);
             for i in 0..active {
                 rows.push(native.projected_greedy_session(
-                    &projector,
+                    projector,
                     config.max_context,
                     prefill,
                     cancelled,
                 )?);
-                if i == 0 {
-                    // This physical owner is dedicated to one model. Price the
-                    // actual layout before initializing further identical rows.
-                    check_active_capacity(physical.resident_bytes()?, active, model_bytes)?;
+                if i == 0 && active > 1 {
+                    // Refuse an impossible layout before initializing more rows.
+                    let banks = projector
+                        .resident_bytes()?
+                        .checked_mul(active)
+                        .ok_or_else(|| Error::Limit("Qwen4 HIP active state overflow".into()))?;
+                    protected_bytes(banks, model_bytes)?;
                 }
             }
             // One staging/bounce allowance, separate from HIP's retained host workspace.
-            source.reserve_transfer_workspace(4 * TURN_BYTES).map(drop)
-        })();
-        if let Err(e) = probe {
-            projector.shutdown()?;
-            return Err(execution_error(e, cancelled));
-        }
+            let _transfer = source.reserve_transfer_workspace(4 * TURN_BYTES)?;
+            protected_bytes(projector.resident_bytes()?, model_bytes)
+        };
+        let projector = HipWindowProjector::attach(
+            &physical,
+            native.model(),
+            owner,
+            model_bytes,
+            cancelled,
+            probe,
+        )
+        .map_err(|e| execution_error(e, cancelled))?;
         Ok(Self {
             prefill,
             execution: Mutex::new(Some(Arc::new(Execution {
@@ -143,8 +148,18 @@ impl Owner {
         f(execution)
     }
 
-    pub(super) fn device(&self) -> Result<PhysicalDeviceKey> {
-        self.with_execution(|execution| execution.projector.physical_key())
+    pub(super) fn placement(&self) -> Result<(LayerDevice, ModelMemory)> {
+        self.with_execution(|execution| {
+            let projector = &execution.projector;
+            let device = projector.physical_key()?;
+            let memory = ModelMemory::WindowedText {
+                device: device.clone(),
+                resident_bytes: projector.resident_bytes()?,
+                resident_weight_bytes: projector.resident_weight_bytes(),
+                streamed_weight_bytes: projector.streamed_weight_bytes(),
+            };
+            Ok((LayerDevice::Device { device }, memory))
+        })
     }
 
     pub(super) fn open(&self, context: usize, cancelled: &AtomicBool) -> Result<Session> {
@@ -210,10 +225,10 @@ impl Session {
 fn active_banks_share_one_turn_but_not_state() {
     let bank = 200 << 20;
     let bytes = 2 * bank + TURN_BYTES;
-    check_active_capacity(bank, 2, bytes).unwrap();
+    assert_eq!(protected_bytes(2 * bank, bytes).unwrap(), bytes);
     assert!(matches!(
-        check_active_capacity(bank, 2, bytes - 1),
+        protected_bytes(2 * bank, bytes - 1),
         Err(Error::Resource(_))
     ));
-    assert!(check_active_capacity(usize::MAX, 2, bytes).is_err());
+    assert!(protected_bytes(usize::MAX, bytes).is_err());
 }

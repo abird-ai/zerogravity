@@ -210,7 +210,7 @@ from the original shards. Each dot still spans the full input width.
 Owned and windowed weights use the same AVX2 reduction and BF16 casts.
 
 **[ROCm GGUF prefill][matrix].** All 24 unscaled GGML projections
-support [packed tiles][gpuq] of 16, eight, four or two consecutive
+support [packed tiles][gpuq] of up to 32 consecutive
 positions on gfx1151. Up to four tokens share each weight fragment.
 An odd tail and decode use a single vector. Attention reads private KV
 directly; each Gated DeltaNet layer updates and reads its state in one
@@ -233,14 +233,14 @@ format and shape. Verification checks a reference in that scope.
 | [GGUF][matrix] · multi-token prefill | ● | — | — | [◕][cpu-batch] |
 | [GGUF][gg] · token-serial prefill | ◕ | ◑ | ◔ | ◑ |
 | [GGUF][matrix] · single-token decode | ◕ | ◑ | ◔ | [◕][cpu-mv] |
-| [Qwen4 split GGUF](MODELS.md#qwen4-35b-a3b) · greedy prefill and decode | — | — | — | ◑† |
+| [Qwen4 original and split GGUF](MODELS.md#qwen4-35b-a3b) · greedy prefill and decode | ◑ | — | — | ◑ |
 | [Qwen3.5 Base FP8](MODELS.md#dynamic-fp8) · dynamic W8A8 | — | — | — | ◑† |
 
 Linux results: mainly Radeon 8060S (gfx1151), RTX 3060 Laptop, RADV and
 Ryzen 7 5800H. [Vulkan serving][vk] has a 1-in/1-out smoke test,
-not full-model parity. [Ordinary GPU GGUF][serve] supports 512–8,192
-positions in steps of 256 on Linux gfx1151. Other GPU GGUF routes stay
-at 512.
+not full-model parity. [Ordinary GPU GGUF][serve] for Qwen3.5 and
+Qwen3.8 accepts 512–32,768 positions in steps of 256 on Linux gfx1151,
+subject to admission. Qwen4 uses [a separate context policy](OPENAI.md#managed-indexed-and-qwen4-text-on-linux).
 
 ## Cross-backend reuse
 
@@ -486,8 +486,8 @@ remains one token per turn.
 | Kernel family / optimization | ROCm | CUDA | Vulkan | CPU |
 |---|:---:|:---:|:---:|:---:|
 | [KV / recurrent state][state] · append, gather, scatter, copy | ◑ | ◑ | ◔ | ◑ |
-| [Qwen4 state][state-q4] · [cold fit check][prepare-q4], [full-batch prefill with retained readout][batch-q4], KV, compressed keys and recurrent bank admission | — | — | — | ◑† |
-| [Qwen4 private scheduler][scheduled-q4] · [resumable prefill][resume-q4], [owned sessions][worker-q4], SDK lifecycle on [Q4][sdk-q4] and [Q8][sdk-q8] | — | — | — | ◑† |
+| [Qwen4 state][state-q4] · [cold fit check][prepare-q4], KV, compressed keys and recurrent bank admission | ◑ | — | — | ◑ |
+| [Qwen4 scheduler][scheduled-q4] · [resumable prefill][resume-q4], [owned sessions][worker-q4], [SDK and HTTP](OPENAI.md#managed-indexed-and-qwen4-text-on-linux) | ◑ | — | — | ◑ |
 | [Dynamic FP8 CPU][fp-host] · host memory admission, cancellation before publication, same-session rewind and replay | — | — | — | ◑† |
 | Grouped state copies, paged append, private tails | ◑ | ◑ | — | — |
 | [GGUF · incremental append to private prompt KV][position] | ◕ | — | — | — |
@@ -501,9 +501,15 @@ remains one token per turn.
 | [GGUF · combined row diagnostics and finite checks][matrix] | ◑ | — | — | — |
 | [Queue, leases, completion and fault quarantine][parity] | ◑ | ◑ | ◑ | — |
 
-**State and memory limits.** The [Qwen4 CPU checks](MODELS.md#qwen4-35b-a3b)
-reserved session state under a host budget. They streamed output weights
-by default. Retaining the Q4 output tiles cut logical reads at the cost
+**State and memory limits.** On gfx1151 the [window projector](../crates/zerogravity-gpu/src/resident_program/window_projection/weights.rs)
+reserves private state for all active slots before placing shared weights.
+Resident dots and gathers read their original device pages. Only matrices
+that did not fit stream from the source. The host still coordinates turns,
+small coefficients, activation transfers and publication.
+
+The [Qwen4 CPU checks](MODELS.md#qwen4-35b-a3b) reserved session state
+under a host budget and streamed output weights by default.
+[Retaining the Q4 output tiles][batch-q4] cut logical reads at the cost
 of extra memory and higher physical reads. The [FP8 diagnostic][fp-host]
 reserves each proposed state alongside the current state. Temporary
 workspace is released after computation. Snapshots share the state

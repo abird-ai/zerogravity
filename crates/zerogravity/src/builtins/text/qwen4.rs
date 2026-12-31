@@ -31,7 +31,7 @@ use zerogravity_core::{
 };
 use zerogravity_cpu::ops::GgmlBatch;
 use zerogravity_engine::{
-    diagnostics::{ArtifactDescription, LayerDevice, LayerPlacement, ModelDetails},
+    diagnostics::{ArtifactDescription, LayerDevice, LayerPlacement, ModelDetails, ModelMemory},
     model_instance::{PreparedModel, PromptBounds, TextTokenizer, execution::*},
     router::{
         Router, ServiceError,
@@ -125,17 +125,13 @@ struct Model {
 }
 
 impl Model {
-    fn placement(&self) -> Result<(ProviderKind, LayerDevice)> {
+    fn placement(&self) -> Result<(ProviderKind, LayerDevice, Option<ModelMemory>)> {
         #[cfg(all(feature = "hip", target_os = "linux"))]
         if let Some(owner) = &self.hip {
-            return Ok((
-                ProviderKind::Hip,
-                LayerDevice::Device {
-                    device: owner.device()?,
-                },
-            ));
+            let (device, memory) = owner.placement()?;
+            return Ok((ProviderKind::Hip, device, Some(memory)));
         }
-        Ok((ProviderKind::Cpu, LayerDevice::HostCpu))
+        Ok((ProviderKind::Cpu, LayerDevice::HostCpu, None))
     }
 
     fn quantum(&self) -> usize {
@@ -194,7 +190,7 @@ impl PreparedModel for Model {
     fn describe(&self) -> Result<ModelDetails> {
         let native = &self.tokens.native;
         let model = native.model();
-        let (provider, device) = self.placement()?;
+        let (provider, device, memory) = self.placement()?;
         Ok(ModelDetails {
             artifact: Some(ArtifactDescription {
                 family: "qwen4".into(),
@@ -216,7 +212,8 @@ impl PreparedModel for Model {
                 program: None,
                 region: None,
             }),
-            // Windowed layer execution does not imply resident weights or state.
+            memory,
+            // Layer compute is independent of weight placement and host transforms.
             layer_placement: LayerPlacement::single(model.config().layer_types.len(), device),
             prefix_sharing: Some(false),
             ..Default::default()
@@ -338,7 +335,7 @@ fn check_cancelled(cancelled: &AtomicBool) -> Service<()> {
     Ok(())
 }
 
-/// Streaming weights remain the default. Retention is a model-wide charge.
+/// CPU readout retention is a model-wide charge.
 #[derive(Default)]
 pub(crate) struct LoadOptions {
     pub text: TextConfig,

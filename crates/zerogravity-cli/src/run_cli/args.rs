@@ -154,6 +154,7 @@ pub(super) fn parse(args: &[String], alias: Option<&str>) -> Result<Arguments> {
             "--device" => a.devices.get_or_insert_with(Vec::new).push(v),
             "--draft-device" => a.draft_device.get_or_insert_with(Vec::new).push(v),
             "--headroom" => a.headroom = Some(Headroom::parse(&v)?),
+            "--device-mib" if v == "auto" => a.device_mib = None,
             "--host-mib" | "--device-mib" => {
                 let mib = v
                     .parse()

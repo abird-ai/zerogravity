@@ -17,7 +17,7 @@ use zerogravity_core::{
     resource_arbiter::{PhysicalDeviceKey, ResourceArbiter},
 };
 use zerogravity_engine::{
-    diagnostics::{LayerDevice, LayerPlacement},
+    diagnostics::{LayerDevice, LayerPlacement, ModelMemory},
     router::pending::ServingHost,
     scheduler::SchedulerLimits,
 };
@@ -95,8 +95,20 @@ fn placed(check: impl FnOnce(&Runtime, &ServingHost, &ResidentPhysical) -> Check
         Some(placement)
     );
     assert_eq!(details.prefix_sharing, Some(false));
-    assert!(details.memory.is_none() && details.state_policy.is_none());
-    assert_eq!(physical.resident_bytes()?, 0);
+    assert!(details.state_policy.is_none());
+    let Some(ModelMemory::WindowedText {
+        device,
+        resident_bytes,
+        resident_weight_bytes,
+        streamed_weight_bytes,
+    }) = details.memory
+    else {
+        panic!("missing HIP placement");
+    };
+    assert_eq!(device, key);
+    assert!(resident_weight_bytes > 0 && streamed_weight_bytes > 0);
+    assert_eq!(resident_bytes, resident_weight_bytes);
+    assert_eq!(physical.resident_bytes()?, resident_weight_bytes);
     assert_eq!(physical.available_model_capacity()?, 0);
     eprintln!("HIP {weights} admitted, host={:?}", totals());
     let result = check(&runtime, &host, &physical);
@@ -176,12 +188,13 @@ fn interleaved() -> Check {
 #[ignore = "requires a managed Qwen4 snapshot, isolated gfx1151 and private loopback"]
 fn http() -> Check {
     placed(|runtime, host, physical| {
+        let weights = physical.resident_bytes()?;
         let pressure = super::leave_headroom(host, 1 << 20)?;
         let mut refused = submit(runtime, ",", 2)?;
         assert!(matches!(refused.next()?, Some(ResponseEvent::Error(e)) if e.status == 503));
         assert!(refused.next()?.is_none());
         drop((refused, pressure));
-        assert_eq!(physical.resident_bytes()?, 0);
+        assert_eq!(physical.resident_bytes()?, weights);
         assert_eq!(
             runtime
                 .scheduler_snapshot()?

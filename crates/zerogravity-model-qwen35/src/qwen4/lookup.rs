@@ -3,7 +3,7 @@
 use super::{Error, GgufValue, Header, Result, TextConfig, TextSource, VerifiedTensorSource};
 use std::sync::atomic::{AtomicBool, Ordering};
 use zerogravity_artifacts::source_weights::{
-    GatheredRows, VerifiedLookup, VerifiedMatrix, WindowProjector, WindowWorkspace,
+    GatheredRows, VerifiedLookup, VerifiedMatrix, WindowProjector, WindowWeight, WindowWorkspace,
 };
 use zerogravity_core::accelerator::{NgramRows, SourceIdentity, program::MatrixAxes};
 use zerogravity_core::encoding::{ScalarDType, StoredTensorEncoding};
@@ -59,6 +59,21 @@ impl Table {
         match &self.storage {
             Storage::Gguf(matrix) => 1 + usize::from(matrix.has_scale()),
             Storage::Original { matrices, .. } => 3 + matrices.len(),
+        }
+    }
+
+    pub(super) fn visit_weights(
+        &self,
+        visit: &mut dyn FnMut(&str, WindowWeight) -> Result<()>,
+    ) -> Result<()> {
+        match &self.storage {
+            Storage::Gguf(matrix) if matrix.has_scale() => {
+                Err(Error::Unsupported("scaled Qwen4 PLE window weight".into()))
+            }
+            Storage::Gguf(_) => visit(WEIGHT, WindowWeight::Lookup),
+            Storage::Original { matrices, .. } => matrices
+                .iter()
+                .try_for_each(|matrix| visit(&matrix.tensor().name, WindowWeight::Lookup)),
         }
     }
 

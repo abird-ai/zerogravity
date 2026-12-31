@@ -24,8 +24,8 @@ also ran through the CLI on both backends. **40/40 have `run` and `serve`
 on specific sources.** Deliver new routes through ordinary clients
 in the implementation phase, not as a later registration task.
 Qwen4 runs forward arithmetic on HIP,
-including n-gram lookup and GDN coefficients, with host-managed windows,
-intermediates and publication. [Q8 CPU state](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-independent-sparse-sessions)
+including n-gram lookup and GDN coefficients, with [shared device weights](memory-and-streaming/TODO.md#memory-and-streaming),
+host-managed intermediates, unplaced windows and publication. [Q8 CPU state](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q8-independent-sparse-sessions)
 matched independent Haswell sessions through 2,084. [Q4 HIP](model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-q4-sparse-hip-continuation)
 computed 2,051 positions in bounded segments independently of CPU
 Reference. Exact state, rollback, sparse selection and both readouts
@@ -53,7 +53,8 @@ alone at 6 GiB. At 27B
 mixed Torch CPU served 17+2 alone and 8+2 with queued 5+2, overload
 and cancellation, at 4 GiB. Qwen4 Q4
 served 641+2 under pressure and 1,046+2 alone on CPU and 37+8 and
-113+2 on ROCm. At 32K ROCm capacity (not prompt length), 33+2 and 5+2
+113+2 on ROCm. [One uncached ROCm request](../docs/CURRENT_BASELINE.md#hip-window-weight-placement)
+completed 2,082+8. At 32K ROCm capacity (not prompt length), 33+2 and 5+2
 survived overload and two disconnects. Multi-row expert and recurrent
 normalization intermediates stay on device.
 [Independent checks](model-execution/TODO.md#execution-foundations):

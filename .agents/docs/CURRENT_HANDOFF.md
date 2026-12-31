@@ -1534,10 +1534,12 @@ and the verified-window controls. Each new push needs authorization.
    positions. HIP used only its own checkpoints across 22 processes.
    Rolled back an alternate fourth group member and matched all state
    and logits at 2,052 and 2,053. Separately, [one HTTP request](../plans/serving-and-speculation/TODO.md#serving-and-speculation)
-   completed 2,082+8 in 1,722.90 s. Only 1.30 GiB peak VRAM despite
-   80 GiB device admission. Fix repeated source streaming in the shared
-   HIP projector, then rerun the same request. Longer sessions and
-   concurrency through saturation still need measurement.
+   completed 2,082+8 in 1,722.90 s with per-turn weight streaming. With
+   [shared HIP placement](CURRENT_BASELINE.md#hip-window-weight-placement)
+   the same request returned identical text in 367.11 s. 34.24 GiB
+   weight leases, 36.04 GiB sampled peak, no streamed matrices. Still
+   host-coordinated. Compare larger GGUFs to llama.cpp on matching files;
+   longer sessions and concurrency through saturation remain open.
 
 **Other live work.**
 Reuse verified data-only bundles in X2’s managed cache: `qwen3.8-27b-gguf-unsloth-hf-bundle-4af51b35`

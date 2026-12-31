@@ -34,6 +34,11 @@ pub(super) fn snapshot(
                         "device":memory.device,"resident_bytes":memory.resident_bytes,
                         "model_capacity_bytes":memory.model_capacity_bytes,
                     }),
+                    ModelMemory::WindowedText { device, resident_bytes, resident_weight_bytes, streamed_weight_bytes } => json!({
+                        "device":device,"resident_bytes":resident_bytes,
+                        "resident_weight_bytes":resident_weight_bytes,
+                        "streamed_weight_bytes":streamed_weight_bytes,
+                    }),
                     ModelMemory::ResidentText{admission,resident_bytes} => json!({
                         "device":admission.device,"resident_bytes":resident_bytes,
                         "resident_weight_bytes":admission.resident_weight_bytes,

@@ -16,6 +16,17 @@ all unfinished requirements and actual qualification limits.
   to 272,351,232 B with no KFD clients. Joined, exit 0. The projector
   streamed weights even with room for residency. This is the pre-fix
   delivery baseline, not a numerical comparison.
+  - [Shared weight placement](../../docs/CURRENT_BASELINE.md#hip-window-weight-placement):
+    same text, usage, commits and queue backing. Dedicated pages: 10.25 GiB
+    host, 80 GiB device, 51.05 s ready, 360.89 s first text, 367.11 s total.
+    36,760,508,116 B resident weights, zero streamed matrices. Peak RSS
+    705,288 KiB, VRAM 38,695,329,792 B. Joined, exit 0; driver returned
+    to idle after deferred frees. Not a llama.cpp comparison.
+  - Auto device admission: same placement and 2,082+8 response in 366.84 s.
+    With `--device-mib auto`, 32K capacity and two slots, Q4 also repeated
+    both disconnects, queue replacement, two 429s and surviving 33+2 and
+    5+2. One active cancellation, no failures or parked rows. `run` on
+    Qwen4 Q4 and cached 27B Q4 returned ` Paris.`. All retired cleanly.
 - [x] **Original BF16 CPU at 8K, X2.** `serve --offline` with one active
   slot, one worker, no prefix cache, 6 GiB host, 9,216 context, 128 max
   output, 16 Rayon threads. 0.8B initially reached 7,272 of 8,193 prompt

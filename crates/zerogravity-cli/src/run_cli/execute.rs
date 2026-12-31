@@ -243,6 +243,12 @@ fn run_text(
             ));
         }
         crate::output::emit!(Status, "{target} · {route} · context {}", task.context);
+        #[cfg(all(feature = "cpu", feature = "hip", target_os = "linux"))]
+        if let Ok(snapshot) = model.inspect()
+            && let Some(cap) = snapshot.capabilities
+        {
+            crate::output::windowed_weights(cap.details.memory.as_ref());
+        }
         if interactive {
             let generate = |prompt| invoke(&model, prompt, &task, cancellation);
             #[cfg(any(

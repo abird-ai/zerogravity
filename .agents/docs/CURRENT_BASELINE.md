@@ -8,6 +8,8 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 ## Where performance stands
 
+- [Qwen4 Q4 ROCm](#hip-window-weight-placement): 2,082+8, same text,
+  1,723 → 367 s with 34.24 GiB resident weights. Not an upstream pair.
 - [31 Dec Q1_0 CPU](#cpu-one-bit-and-vector-readout): both 2B C1 lengths
   and 0.8B at 2K beat llama.cpp on elapsed time in both orders; 0.8B at
   1K split. Identical text, still slower post-first. [Other small GGUF
@@ -990,6 +992,32 @@ completed in 155.45 s at 2 GiB; the profiled attempt timed out.
 [Two concurrent 1,984 + 64 requests](../plans/model-execution/evidence/CPU_QWEN_DYNAMIC_FP8_2026-12-13.md#concurrent-2k-delivery--26-dec)
 matched isolated streams in 140.28 s with serial per-request prefill.
 These are separate runs, not a matched speedup estimate.
+
+## HIP window weight placement
+
+X2 gfx1151, same Qwen4 UD-Q4_K_XL and uncached engineering prompt,
+`serve --offline`, one worker and slot at 4,096 positions, 80 GiB device.
+One HTTP stream per run: 2,082 prompt tokens, eight generated, same text
+and length stop. Readiness is separate from request time. Device figures
+are whole-device samples including 272,351,232 B idle, not lease totals.
+
+| Placement | Ready (s) | First text (s) | Elapsed (s) | Peak VRAM (GiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Per-turn weight uploads | 26.04 | 1,688.79 | 1,722.90 | 1.30 |
+| Resident, pooled | 51.05 | 359.94 | 366.08 | 43.19 |
+| Resident, dedicated | 51.05 | 360.89 | 367.11 | 36.04 |
+
+Host limits from live headroom: 10.5, 10.5 and 10.25 GiB respectively.
+Resident weight leases: 36,760,508,116 B, no streamed matrices. Dedicated
+pages saved 7.16 GiB of sampled peak vs pooled, not a latency gain. The two
+resident requests added 96,552,438 and 103,028,418 B to process `rchar`,
+including session setup and non-model reads. Not a transfer counter.
+
+Assembled build with automatic device admission and 10.75 GiB host:
+53.05 s ready, 360.59 s first text, 366.84 s elapsed. Same text, leases,
+36.04 GiB peak and clean retirement. [Physical checks](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-shared-hip-weight-placement)
+measure uploads separately. Host-managed activations and coefficients
+remain. This compares implementations, not performance against llama.cpp.
 
 ## Split GGUF source access
 

@@ -92,6 +92,35 @@ impl HipWindowProjector {
         Ok(())
     }
 
+    /// Resident pages already hold their charge. Only streamed operands
+    /// and turn scratch need fresh physical credit.
+    pub(super) async fn with_weight_slot<T>(
+        &self,
+        weights: usize,
+        scratch: usize,
+        cancelled: &AtomicBool,
+        work: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let requests = [
+            AllocationRequest {
+                kind: AllocationClass::ImmutableWeights,
+                bytes: weights as u64,
+            },
+            AllocationRequest {
+                kind: AllocationClass::Scratch,
+                bytes: scratch as u64,
+            },
+        ];
+        let fresh = crate::resident_program::checked_sum([weights, scratch])?;
+        self.with_slot(
+            &requests[usize::from(weights == 0)..],
+            fresh,
+            Some(cancelled),
+            work,
+        )
+        .await
+    }
+
     pub(super) async fn with_slot<T>(
         &self,
         allocations: &[AllocationRequest],
