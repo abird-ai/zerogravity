@@ -8,6 +8,12 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 ## Where performance stands
 
+**[Speed differences by workload](#speed-differences-by-workload)** ·
+[40-cell execution matrix](../plans/model-execution/TODO.md#qwen-execution-matrix).
+Through `b008aa04`: 40 ordinary routes, 27 with a populated 16K+ history,
+37 with some upstream comparison, none qualified across the full workload
+range. These are different measures, not percentages of overall completion.
+
 - [27B CPU GGUF](#qwen38-27b-cpu): Q8_0 was faster than llama.cpp at
   C1 1K and 2K +32 in both storage-bound orders with identical text.
   Q4 closed most of the gap but still trailed; both IQ files lost.
@@ -45,6 +51,132 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
   logical feedback reads in separate Rust comparisons. SDK pressure
   and release checks are not benchmarks. No matched vLLM results for
   these GGUFs or [dynamic FP8](#dynamic-fp8-cpu-diagnostic).
+
+## Speed differences by workload
+
+X2 through `b008aa04`. Latest comparable runs **per workload**, not one
+build rerun on the full matrix. C = simultaneous requests. Use the linked
+measurements for raw rates, first text, post-first delivery, stream gaps,
+memory, stop reasons, profiles and placement. A speed lead does not imply
+identical replies, quality, or sustained capacity.
+
+### Original BF16 vs vLLM
+
+**ROCm** · measured ZG output tok/s relative to vLLM 0.33.0, positive
+favors ZG. Natural stops; compare only when every lane passes the length
+guard. A pass can still have different output counts. `×` = guard failed,
+`–` = no comparable run. [C1, C8 and 27B](#four-model-comparison-scope) ·
+[2B C8 and Reference64](#unpadded-decode).
+
+| Model · C | 1K:128 | 1K:256 | 2K:64 | 2K:128 | 2K:256 | 8K:64 | 8K:128 | 8K:256 | 16K:256 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.8B · 1 | −1.1% | – | – | +19.6% | – | – | +77.4% | – | × |
+| 0.8B · 8 | +23.4% | +27.0% | – | × | +43.2% | – | +52.0% | × | +26.1% |
+| 2B · 1 | +0.3% | – | – | +11.9% | – | – | +46.1% | – | × |
+| 2B · 8 | × | +10.4%¹ | – | +21.0–22.5% | × | – | +30.6% | × | × |
+| 27B · 1 | −3.9% | – | – | −4.9% | – | −16.7% | – | – | – |
+| 27B · 8 | −2.4% | – | −4.1% | – | – | – | – | – | – |
+
+¹ Reverse only. Auto passed 3/8 short 2B C8 comparisons. Explicit
+Reference64 forward led by 17.5%, 17.1%, 21.7%, 26.6% at 1K:128,
+1K:256, 2K:128, 2K:256; reversed 2K:256 failed. Do not substitute this
+for Auto. The 27B 8K:128 and 16K:32 controls did not finish. Small C1
+first text still trailed at 1K and 2K. No original Qwen4 provider.
+
+**CPU** · vLLM 0.24.0 elapsed advantage, ×. Distinct 32+8 warmup, fresh
+server, one wave. Each stream verified against a separate finite-logprob
+control. C1 by run order, C2 P95 across separately timed launches. +64
+except 2B 8K +32 (excluded +64 finish mismatch). [Short](#original-bf16-cpu-serving-on-x2) ·
+[long](#extended-original-bf16-cpu-serving) · [C2 and newer ZG timings](#indexed-cpu-readout-and-peer-prefill).
+
+| Model | C1 1K | C1 2K | C1 8K | C1 16K | C2 1K |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0.8B | 3.50–3.75 | 2.98–3.83 | 9.03–9.74 | 14.13–14.85 | 3.74–5.84 |
+| 2B | 1.55–3.25 | 3.37 | 5.70–8.24 | 11.19–12.38 | 3.88–4.59 |
+
+Later ZG-only C1 runs cut 16K to 187–191 / 252 s respectively, vs
+17.8–18.7 / 26.8–29.0 s for the fresh controls. Different launch pattern,
+not a fresh pair. No fitting 27B CPU or compatible Qwen4 CPU control.
+
+### GGUF vs llama.cpp
+
+**Completion time factors, ×.** Plain numbers = how many times as long ZG
+needed as llama.cpp 1.1.1. **ZG** = reversed, how many times as long
+llama.cpp needed. Ranges span paired orders where repeated. `→` gives
+**later ZG-only** timing relative to the previous control range, not a new
+head-to-head; it spans all combinations of the newer and control times.
+No ratio on mismatched work. CPU and HIP are separate comparisons.
+
+At C1 1K/2K, the 20 GGUF files × two backends × two lengths below
+produced **5 ZG leads, 1 split, 74 llama.cpp leads** in the latest
+head-to-heads. Some have only one order. This counts exact files, not
+the 40 configuration families, and excludes later standalone reruns.
+
+**Qwen3.5**, C1 +64, 1,033 / 2,063 inputs. [Q8/Q4](#same-file-gguf-serving-on-x2) ·
+[follow-up](#follow-up-same-file-serving) · [IQ2/Q2](#two-bit-same-file-serving) ·
+[IQ1/Q1](#one-bit-same-file-serving) · [Q1 rerun](#cpu-one-bit-and-vector-readout) ·
+[latest HIP tiles](#hip-dense-attention-tiles). IQ2 = UD-IQ2_XXS, Q2 =
+UD-Q2_K_XL, IQ1 = IQ1_M, Q1 = Q1_0. Do not pool variants.
+
+| Model · file | CPU 1K | CPU 2K | HIP 1K | HIP 2K |
+| --- | ---: | ---: | ---: | ---: |
+| 0.8B Q8 | 1.48–1.71 → 1.06–1.21 | 1.78–1.91 → 1.15–1.26 | 9.32–9.80 → 8.39–8.77 | 13.70–13.78 → 11.23–11.51 |
+| 0.8B Q4 | 1.24–1.40 | 1.23–1.41 | 9.50–9.71 → 6.07–6.32 | 12.39–12.68 → 7.58–7.85 |
+| 0.8B IQ2 | 2.94–3.01 → 2.01–2.05 | 2.95–3.54 → 1.86–2.28 | 9.10–9.15 → 6.81–6.95 | 11.44–11.69 → 7.85–8.07 |
+| 0.8B Q2 | 1.79–2.00 → 1.61–1.89 | 2.07–2.35 → 1.80–2.05 | 8.68–8.70 | 10.77–11.25 |
+| 0.8B IQ1 | 2.80–2.89 → 2.18–2.44 | 3.00–3.08 → 2.39–2.43 | 9.69–9.79 | 11.99–12.20 |
+| 0.8B Q1 | split¹ | **ZG 1.03–1.07** | 9.38–9.58 | 12.08–12.33 |
+| 2B Q8 | 1.26–1.33 → 1.11–1.14 | 1.27–1.42 → 1.07–1.16 | 4.66–6.08 → 3.47–4.53 | 8.38–8.54 → 5.94–5.99 |
+| 2B Q4 | 1.64–1.76 → 1.27–1.39 | 1.68–1.74 → 1.27–1.34 | 7.50–7.81 → 6.90–7.18 | 10.71–10.74 → 9.22–9.54 |
+| 2B IQ2 | 4.01–4.12 → 2.35–2.48 | 4.46–4.63 → 2.49–2.60 | 6.86–6.97 | 9.30–9.33 |
+| 2B Q2 | 2.23–2.52 → 1.91–2.24 | 2.75–2.81 → 2.47–2.51 | 6.06–6.16 | 7.89–8.11 |
+| 2B IQ1 | 3.23–3.56 → 2.43–2.73 | 3.79–3.81 → 2.84–2.87 | 6.67–7.20 | 8.77–8.80 |
+| 2B Q1 | **ZG 1.19–1.22** | **ZG 1.23–1.24** | 7.71–8.01 | 10.63–10.66 |
+
+¹ ZG elapsed −0.7% then +8.5%. On the earlier **different** 1,028 /
+2,048 population, 0.8B Q4 CPU trailed by 1.52–1.62× / 1.95–2.07×,
+HIP by 11.31–12.53× / 14.46–16.57×. Exclude unequal cap-128 stops.
+
+**Large models**, C1 +32. [27B CPU](#qwen38-27b-cpu) · [27B HIP](#qwen38-27b-rocm) ·
+[Qwen4 CPU](#qwen4-35b-a3b-cpu) · [Qwen4 HIP](#qwen4-35b-a3b-rocm).
+27B 1,033 / 2,063 inputs, Qwen4 1,025 / 2,055 raw IDs. 27B CPU Q8 was
+storage-bound, not resident; builds and budgets differed between orders.
+Qwen4 HIP is hybrid, with lazy CPU-mapped embeddings on llama.cpp.
+
+| Model · file | CPU 1K | CPU 2K | HIP 1K | HIP 2K |
+| --- | ---: | ---: | ---: | ---: |
+| 27B Q8 | **ZG 2.27–2.45** | **ZG 2.17–2.26** | 6.24–6.27 → 5.96 | 8.10–8.13 → 7.68–7.70 |
+| 27B Q4 | 3.26 → 1.004 | 4.25 → 1.05 | 5.69–5.87 → 4.94–5.12 | 6.84–7.50 → 5.64–6.21 |
+| 27B IQ2 | 4.89–4.90 | 5.49–5.54 | 6.23–6.25 | 6.94–6.95 |
+| 27B IQ1 | 4.65–4.74 | 5.08–5.18 | 6.44–6.47 → 6.63–6.66 | 7.01–7.04 → 6.90–6.92 |
+| 35B-A3B Q8 | 2.18 → 1.90–1.91 | 1.46 → 1.32 | 87.31–91.18 | 148.77–156.67 |
+| 35B-A3B Q4 | 2.58 → 1.21–1.27 | 3.23 → 1.51–1.60 | 94.62–94.97 → 53.60–54.25 | 162.57–162.84 → 97.61–98.60 |
+| 35B-A3B IQ2 | 9.50–10.53 → 6.31–6.95 | 10.16–10.44 → 6.96–7.36 | 97.37–99.00 | 164.58–167.39 |
+| 35B-A3B IQ1 | 11.48–11.77 → 7.91–8.46 | 10.86–11.90 → 7.69–8.00 | 83.89–96.13 | 159.65–164.35 |
+
+**Longer C1** · [27B IQ1](#qwen38-27b-iq1-extended-histories) ·
+[other 27B HIP](#qwen38-27b-hip-extended-histories) ·
+[Qwen4 CPU](#iq1-cpu-concurrency-and-longer-histories). One pair per 27B
+file and length. Both orders on Qwen4 CPU. All trailed.
+
+| Model · file · backend · output | 8K | 16K |
+| --- | ---: | ---: |
+| 27B IQ1 CPU +32 | 5.45 | 5.19 |
+| 27B Q8 HIP +32 | 11.65 | 13.16 |
+| 27B Q4 HIP +32 | 8.19 | 9.24 |
+| 27B IQ2 HIP +32 | 8.00 | 9.10 |
+| 27B IQ1 HIP +32 | 9.66 → 8.26–8.38 | 23.49 → 9.16–9.22 |
+| 35B-A3B IQ1 CPU +64 | 8.56–9.10 | 8.40–8.78 |
+
+**1K concurrency**, P95 elapsed factors, not saturation. [0.8B Q4](#same-file-gguf-serving-on-x2)
+uses the earlier 2,048-position sweep; [Qwen4 IQ1](#iq1-cpu-concurrency-and-longer-histories)
+uses 3,072 positions per slot. Later Qwen4 C6–8 P95 gaps were 19–22 s. All trailed.
+
+| File · output | C1 | C2 | C3 | C4 | C5 | C6 | C7 | C8 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.8B Q4 CPU +64 | 1.72–1.81 | 1.97–2.09 | 2.03–2.06 | 2.26 | 2.08–2.23 | 2.25–2.26 | 2.15–2.37 | 2.34–2.36 |
+| 0.8B Q4 HIP +64 | 10.65–11.37 | 14.56–15.48 | 15.83–16.53 | 16.02–16.74 | 17.99–18.09 | 18.19–18.54 | 18.65–19.30 | 17.84–17.90 |
+| 35B-A3B IQ1 CPU +32 | 11.48–11.77 → 7.91–8.46 | 14.68 → 7.32–7.94 | 16.49 → 8.05–8.14 | 8.96 | 8.32 | 8.95 | 7.80 | 8.09 |
 
 ## 2B C8 BF16 on X2
 
