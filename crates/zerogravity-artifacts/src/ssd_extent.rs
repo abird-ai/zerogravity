@@ -13,8 +13,8 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 use zerogravity_core::resource_arbiter::{AllocationClass, AllocationRequest, GlobalResourceLease};
 
 const SCHEMA: &str = "zerogravity.extents.v1";
@@ -102,6 +102,7 @@ pub struct StagedSlice {
     stage: StagedExtents,
     range: Range<usize>,
     source_offset: u64,
+    issuer: Weak<File>,
 }
 impl StagedSlice {
     pub fn as_slice(&self) -> &[u8] {
@@ -118,12 +119,72 @@ impl StagedSlice {
         self.stage.offsets.clear();
         self
     }
-    /// Contiguous, already authenticated chunks underlying this window.
-    pub(crate) fn verified_span(&self) -> (u64, &[u8]) {
-        (
-            self.source_offset - self.range.start as u64,
-            &self.stage.bytes,
-        )
+    /// Prefer the whole authenticated span; an oversized span keeps only
+    /// the exact window, which may not end in a complete extent.
+    pub(crate) fn verified_span(&self, limit: usize) -> VerifiedSpan<&[u8]> {
+        let (offset, range) = if self.stage.len() <= limit {
+            let start = self.source_offset - self.range.start as u64;
+            (start, 0..self.stage.len())
+        } else {
+            (self.source_offset, self.range.clone())
+        };
+        let last_start = self
+            .stage
+            .offsets
+            .last()
+            .filter(|(_, last)| range.start <= last.start && range.end == last.end)
+            .map_or(range.len(), |(_, last)| last.start - range.start);
+        VerifiedSpan {
+            issuer: self.issuer.clone(),
+            offset,
+            last_start,
+            bytes: &self.stage.bytes[range],
+        }
+    }
+}
+
+/// Only a staged window can issue these bytes. Keep the original descriptor
+/// allocation identity without extending its lifetime or trusting a cache key.
+pub(crate) struct VerifiedSpan<B> {
+    issuer: Weak<File>,
+    offset: u64,
+    // Relative to bytes; bytes.len() if no complete trailing extent.
+    last_start: usize,
+    bytes: B,
+}
+impl<B: AsRef<[u8]>> VerifiedSpan<B> {
+    pub(crate) fn as_slice(&self) -> &[u8] {
+        self.bytes.as_ref()
+    }
+    pub(crate) fn offset(&self) -> u64 {
+        self.offset
+    }
+    pub(crate) fn in_last_extent(&self, start: usize) -> bool {
+        self.last_start <= start && start < self.as_slice().len()
+    }
+    fn borrowed(&self) -> VerifiedSpan<&[u8]> {
+        VerifiedSpan {
+            issuer: self.issuer.clone(),
+            offset: self.offset,
+            last_start: self.last_start,
+            bytes: self.as_slice(),
+        }
+    }
+}
+impl VerifiedSpan<&[u8]> {
+    pub(crate) fn try_copy(self) -> Option<VerifiedSpan<Vec<u8>>> {
+        let mut copy = Vec::new();
+        copy.try_reserve_exact(self.bytes.len()).ok()?;
+        if copy.capacity() != self.bytes.len() {
+            return None;
+        }
+        copy.extend_from_slice(self.bytes);
+        Some(VerifiedSpan {
+            issuer: self.issuer,
+            offset: self.offset,
+            last_start: self.last_start,
+            bytes: copy,
+        })
     }
 }
 
@@ -410,7 +471,7 @@ impl ExtentSource {
         bytes: usize,
         admission: &TransferAdmission,
     ) -> Result<StagedSlice> {
-        self.read_window_reusing(offset, bytes, admission, None)
+        self.read_window_reusing(offset, bytes, admission, None, None)
     }
 
     pub(crate) fn read_window_reusing(
@@ -419,14 +480,15 @@ impl ExtentSource {
         bytes: usize,
         admission: &TransferAdmission,
         previous: Option<StagedSlice>,
+        boundary: Option<&VerifiedSpan<Vec<u8>>>,
     ) -> Result<StagedSlice> {
         self.read_window_bounded::<MAX_READ_CHUNKS>(
             offset,
             bytes,
             MAX_READ,
             admission,
-            previous.map(|p| p.stage),
-            None,
+            previous,
+            boundary.map(VerifiedSpan::borrowed),
         )
     }
 
@@ -471,8 +533,8 @@ impl ExtentSource {
             bytes,
             MAX_TRANSFER_READ,
             admission,
-            previous.map(|p| p.stage),
-            boundary.map(|p| &p.stage),
+            previous,
+            boundary.map(|p| p.verified_span(MAX_TRANSFER_READ)),
         )
     }
 
@@ -482,8 +544,8 @@ impl ExtentSource {
         bytes: usize,
         max_read: usize,
         admission: &TransferAdmission,
-        previous: Option<StagedExtents>,
-        boundary: Option<&StagedExtents>,
+        previous: Option<StagedSlice>,
+        boundary: Option<VerifiedSpan<&[u8]>>,
     ) -> Result<StagedSlice> {
         let end = offset
             .checked_add(bytes as u64)
@@ -533,6 +595,7 @@ impl ExtentSource {
             stage,
             range: start..tail,
             source_offset: offset,
+            issuer: Arc::downgrade(&self.file),
         })
     }
 
@@ -550,8 +613,8 @@ impl ExtentSource {
         max_read: usize,
         max_chunks: usize,
         admission: &TransferAdmission,
-        previous: Option<StagedExtents>,
-        boundary: Option<&StagedExtents>,
+        previous: Option<StagedSlice>,
+        boundary: Option<VerifiedSpan<&[u8]>>,
     ) -> Result<StagedExtents> {
         if indices.is_empty()
             || indices.len() > max_chunks
@@ -586,13 +649,14 @@ impl ExtentSource {
         // keeps the original charge; an insufficient buffer is dropped before
         // admitting a new allocation. Never expose capacity as verified bytes.
         let (mut stage, mut reused) = match previous {
-            Some(mut stage)
-                if stage.bytes.capacity() >= count && stage.offsets.capacity() >= indices.len() =>
-            {
+            Some(StagedSlice {
+                mut stage, issuer, ..
+            }) if stage.bytes.capacity() >= count && stage.offsets.capacity() >= indices.len() => {
                 // Adjacent tensor windows can intersect one rounded extent.
                 // Only reuse the actual immutable bytes, and only while the
                 // original descriptor stamp still agrees. Windows must reread.
                 let reused = if !cfg!(windows)
+                    && issuer.as_ptr() == Arc::as_ptr(&self.file)
                     && stage.offsets.last().is_some_and(|(i, _)| *i == indices[0])
                     && self.cache_stamp_unchanged()?
                 {
@@ -642,21 +706,18 @@ impl ExtentSource {
             }
         };
 
-        // A concurrently consumed adjacent window can supply its final
-        // complete authenticated extent without surrendering ownership.
-        // Copy only into this independently charged destination, and apply
-        // exactly the same before/after descriptor stamp check as serial reuse.
+        // A cached span or live adjacent transfer can lend its last complete
+        // extent. The destination still owns and pays for the entire read.
+        let first = &self.chunks[indices[0]];
         if reused == 0
             && !cfg!(windows)
-            && let Some(prefix) = boundary
-                .and_then(|stage| {
-                    let (index, range) = stage.offsets.last()?;
-                    (*index == indices[0]).then(|| &stage.bytes[range.clone()])
-                })
-                .filter(|prefix| prefix.len() == self.chunks[indices[0]].bytes)
+            && let Some(span) = boundary
+            && span.issuer.as_ptr() == Arc::as_ptr(&self.file)
+            && span.offset + span.last_start as u64 == first.offset
+            && span.bytes.len() - span.last_start == first.bytes
             && self.cache_stamp_unchanged()?
         {
-            stage.bytes[..prefix.len()].copy_from_slice(prefix);
+            stage.bytes[..first.bytes].copy_from_slice(&span.bytes[span.last_start..]);
             reused = 1;
         }
         let mut offset = 0usize;
@@ -770,6 +831,18 @@ pub(crate) fn source_not_cancelled(cancelled: Option<&AtomicBool>) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Cache bookkeeping only: no descriptor can accept this boundary.
+    impl<'a> VerifiedSpan<&'a [u8]> {
+        pub(crate) fn detached(offset: u64, bytes: &'a [u8]) -> Self {
+            Self {
+                issuer: Weak::new(),
+                offset,
+                last_start: 0,
+                bytes,
+            }
+        }
+    }
 
     #[test]
     fn scan_rejects_one_byte_over_the_manifest_cap_without_a_new_chunk() {

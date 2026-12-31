@@ -326,12 +326,29 @@ mod split {
         assert_eq!(expert.axes(), InputOutput);
         assert!(source.expert_matrix("experts.weight", 3).is_err());
         assert!(source.read_rows(&expert, 1..3).is_err());
+        // Expert 1 warms 256..384. Expert 2 needs 320..384 plus the 12-byte tail.
+        let warm = {
+            let previous = source.expert_matrix("experts.weight", 1).unwrap();
+            drop(source.read_rows(&previous, 0..2).unwrap());
+            source.window_cache_stats().unwrap()
+        };
         let window = source
             .read_rows_reusing(&expert, 0..2, None, Some(row))
             .unwrap();
         window.require_rows(&expert, 0..2).unwrap();
         assert_eq!(window.as_slice(), &b[b.len() - 68..]);
         assert_eq!(window.shard_sha256(), hash(&b));
+        let charge = 64 + 12 + 2 * size_of::<(usize, std::ops::Range<usize>)>();
+        assert_eq!(window.charged_staging_bytes(), charge);
+        assert_eq!(reserved(), limits().max_metadata_bytes + charge as u64);
+        if cfg!(unix) {
+            let stats = source.window_cache_stats().unwrap();
+            assert_eq!(stats.misses, warm.misses + 1);
+            assert_eq!(stats.hits, warm.hits);
+            let hit = source.read_rows(&expert, 0..2).unwrap();
+            assert_eq!(hit.as_slice(), window.as_slice());
+            assert_eq!(source.window_cache_stats().unwrap().hits, warm.hits + 1);
+        }
         // A valid directory is not proof of an unchanged payload.
         let mut changed = b.clone();
         *changed.last_mut().unwrap() ^= 1;

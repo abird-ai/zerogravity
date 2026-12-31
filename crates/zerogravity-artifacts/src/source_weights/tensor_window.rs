@@ -618,7 +618,7 @@ impl VerifiedTensorSource {
         let source = &self.0.shards[shard].source;
         if bytes == 0 || bytes > self.0.cached_window_max_bytes {
             return source
-                .read_window_reusing(offset, bytes, &self.0.admission, previous)
+                .read_window_reusing(offset, bytes, &self.0.admission, previous, None)
                 .map(cache::Storage::Staged);
         }
         let key = cache::Key(shard, offset, bytes);
@@ -635,34 +635,33 @@ impl VerifiedTensorSource {
                 // A rename/unlink may change ctime without changing this held
                 // source. Never remint trust: use the original verified reads.
                 windows.invalidate_shard(shard);
-                None
+                cache::Lookup::Miss(None)
             }
         };
-        let result = if let Some(cached) = cached {
-            if !source.cache_stamp_unchanged()? {
-                return Err(Error::Malformed("source changed during cached read".into()));
-            }
-            cached
-        } else {
-            let staged = source.read_window_reusing(offset, bytes, &self.0.admission, previous)?;
-            if unchanged && source.cache_stamp_unchanged()? {
-                let (start, verified) = staged.verified_span();
-                let mut windows = self
-                    .0
-                    .windows
-                    .lock()
-                    .map_err(|_| Error::State("source window cache poisoned".into()))?;
-                // Reuse bytes already read/hashed for neighbouring page windows.
-                // Oversized spans keep the existing exact-window fallback.
-                if verified.len() <= self.0.cached_window_max_bytes {
-                    windows.insert(cache::Key(shard, start, verified.len()), verified);
-                } else {
-                    windows.insert(key, staged.as_slice());
+        let staged = match cached {
+            cache::Lookup::Hit(window) => {
+                if !source.cache_stamp_unchanged()? {
+                    return Err(Error::Malformed("source changed during cached read".into()));
                 }
+                return Ok(window);
             }
-            cache::Storage::Staged(staged)
+            cache::Lookup::Miss(boundary) => source.read_window_reusing(
+                offset,
+                bytes,
+                &self.0.admission,
+                previous,
+                boundary.as_ref().map(|b| &b.span),
+            )?,
         };
-        Ok(result)
+        if unchanged && source.cache_stamp_unchanged()? {
+            let span = staged.verified_span(self.0.cached_window_max_bytes);
+            self.0
+                .windows
+                .lock()
+                .map_err(|_| Error::State("source window cache poisoned".into()))?
+                .insert(shard, span);
+        }
+        Ok(cache::Storage::Staged(staged))
     }
     /// Additional CPU state and scratch must compete on the source's host.
     pub fn host_admission(&self) -> Result<zerogravity_core::resource_arbiter::HostAdmission> {

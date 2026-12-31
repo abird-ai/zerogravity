@@ -1,6 +1,7 @@
 //! Authenticated windows/chunks, paid from unused source metadata capacity.
 //! No source owner backedge; outstanding evicted readers retain their budget.
 use super::*;
+use crate::ssd_extent::VerifiedSpan;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const ENTRIES: usize = 512;
@@ -43,8 +44,12 @@ impl Budget {
     }
 }
 pub(super) struct Bytes {
-    data: Vec<u8>,
+    pub(super) span: VerifiedSpan<Vec<u8>>,
     _charge: Charge,
+}
+pub(super) enum Lookup {
+    Hit(Storage),
+    Miss(Option<Arc<Bytes>>),
 }
 pub(super) enum Storage {
     Staged(StagedSlice),
@@ -87,7 +92,7 @@ impl Storage {
     pub(super) fn as_slice(&self) -> &[u8] {
         match self {
             Self::Staged(s) => s.as_slice(),
-            Self::Cached(b, _, range) => &b.data[range.clone()],
+            Self::Cached(b, _, range) => &b.span.as_slice()[range.clone()],
             Self::Retained { bytes, .. } => bytes,
         }
     }
@@ -148,25 +153,33 @@ impl Cache {
             misses: 0,
         })
     }
-    pub(super) fn get(&mut self, key: Key) -> Option<Storage> {
+    pub(super) fn get(&mut self, key: Key) -> Lookup {
         if key.2 > MAX_WINDOW || self.budget.is_none() {
-            return None;
+            return Lookup::Miss(None);
         }
         self.clock = self.clock.saturating_add(1);
-        if let Some(e) = self.entries.iter_mut().find(|e| {
-            e.key.0 == key.0
-                && key.1.checked_sub(e.key.1).is_some_and(|offset| {
-                    offset <= e.key.2 as u64 && key.2 as u64 <= e.key.2 as u64 - offset
-                })
-        }) {
-            e.touched = self.clock;
-            self.hits = self.hits.saturating_add(1);
-            let start = (key.1 - e.key.1) as usize;
-            Some(Storage::Cached(e.data.clone(), key.1, start..start + key.2))
-        } else {
-            self.misses = self.misses.saturating_add(1);
-            None
+        let mut boundary = None;
+        for e in &mut self.entries {
+            if e.key.0 != key.0 || key.1 < e.key.1 {
+                continue;
+            }
+            let start = key.1 - e.key.1;
+            if start >= e.key.2 as u64 {
+                continue;
+            }
+            let start = start as usize;
+            if key.2 <= e.key.2 - start {
+                e.touched = self.clock;
+                self.hits = self.hits.saturating_add(1);
+                return Lookup::Hit(Storage::Cached(e.data.clone(), key.1, start..start + key.2));
+            }
+            // Prefer a later full hit; pin a partial match only on a miss.
+            if e.data.span.in_last_extent(start) {
+                boundary = Some(&e.data);
+            }
         }
+        self.misses = self.misses.saturating_add(1);
+        Lookup::Miss(boundary.cloned())
     }
     pub(super) fn invalidate_shard(&mut self, shard: usize) {
         self.entries.retain(|e| e.key.0 != shard);
@@ -183,12 +196,10 @@ impl Cache {
         self.entries.swap_remove(i);
         true
     }
-    pub(super) fn insert(&mut self, key: Key, data: &[u8]) {
-        if data.is_empty()
-            || data.len() != key.2
-            || data.len() > MAX_WINDOW
-            || self.entries.iter().any(|e| e.key == key)
-        {
+    pub(super) fn insert(&mut self, shard: usize, span: VerifiedSpan<&[u8]>) {
+        let data = span.as_slice();
+        let key = Key(shard, span.offset(), data.len());
+        if data.is_empty() || data.len() > MAX_WINDOW || self.entries.iter().any(|e| e.key == key) {
             return;
         }
         let Some(budget) = self.budget.clone() else {
@@ -206,16 +217,14 @@ impl Cache {
                 return;
             }
         };
-        let mut copy = Vec::new();
-        if copy.try_reserve_exact(data.len()).is_err() || copy.capacity() != data.len() {
+        let Some(span) = span.try_copy() else {
             return;
-        }
-        copy.extend_from_slice(data);
+        };
         self.clock = self.clock.saturating_add(1);
         self.entries.push(Entry {
             key,
             data: Arc::new(Bytes {
-                data: copy,
+                span,
                 _charge: charge,
             }),
             touched: self.clock,
@@ -242,54 +251,64 @@ mod tests {
     fn eviction_never_reclaims_a_live_reader_or_spends_its_capacity() {
         let mut c = Cache::new(128 * 1024).unwrap();
         let data = vec![0x5a; 64 * 1024];
-        c.insert(Key(0, 1, data.len()), &data);
-        let held = c.get(Key(0, 1, data.len())).unwrap();
+        c.insert(0, VerifiedSpan::detached(1, &data));
+        let Lookup::Hit(held) = c.get(Key(0, 1, data.len())) else {
+            panic!("missing cached window");
+        };
         let used = c.stats().live_payload_bytes;
-        c.insert(Key(0, 2, data.len()), &data);
+        c.insert(0, VerifiedSpan::detached(2, &data));
         assert_eq!(c.stats().entries, 0);
         assert_eq!(c.stats().live_payload_bytes, used);
         assert_eq!(held.as_slice(), data);
         drop(held);
         assert_eq!(c.stats().live_payload_bytes, 0);
-        c.insert(Key(0, 2, data.len()), &data);
-        assert!(c.get(Key(0, 2, data.len())).is_some());
-        assert!(c.get(Key(1, 2, data.len())).is_none());
-        assert!(c.get(Key(0, 1, data.len())).is_none());
+        c.insert(0, VerifiedSpan::detached(2, &data));
+        assert!(matches!(c.get(Key(0, 2, data.len())), Lookup::Hit(_)));
+        assert!(matches!(c.get(Key(1, 2, data.len())), Lookup::Miss(None)));
+        assert!(matches!(c.get(Key(0, 1, data.len())), Lookup::Miss(None)));
         assert!(c.stats().live_payload_bytes <= c.stats().budget_bytes);
     }
     #[test]
     fn adjacent_windows_share_verified_bytes_without_extending_the_source_range() {
         let mut c = Cache::new(8 * 1024 * 1024).unwrap();
         let data: Vec<_> = (0..MAX_WINDOW).map(|n| (n % 251) as u8).collect();
-        c.insert(Key(1, 64, data.len()), &data);
+        c.insert(1, VerifiedSpan::detached(64, &data));
         let used = c.stats().live_payload_bytes;
         for offset in [0, 1024 * 1024, 2 * 1024 * 1024, 3 * 1024 * 1024] {
-            let view = c.get(Key(1, 64 + offset as u64, 1024 * 1024)).unwrap();
+            let Lookup::Hit(view) = c.get(Key(1, 64 + offset as u64, 1024 * 1024)) else {
+                panic!("missing cached subrange");
+            };
             assert_eq!(view.as_slice(), &data[offset..offset + 1024 * 1024]);
             assert_eq!(view.source_offset(), 64 + offset as u64);
             assert_eq!(c.stats().live_payload_bytes, used);
         }
-        assert!(c.get(Key(0, 64, 1)).is_none());
-        assert!(c.get(Key(1, 63, 1)).is_none());
-        assert!(c.get(Key(1, 65, data.len())).is_none());
-        assert!(c.get(Key(1, u64::MAX, 2)).is_none());
-        let held = c.get(Key(1, 64, 1)).unwrap();
+        assert!(matches!(c.get(Key(0, 64, 1)), Lookup::Miss(None)));
+        assert!(matches!(c.get(Key(1, 63, 1)), Lookup::Miss(None)));
+        assert!(matches!(c.get(Key(1, u64::MAX, 2)), Lookup::Miss(None)));
+        let Lookup::Miss(Some(boundary)) = c.get(Key(1, 65, data.len())) else {
+            panic!("expected a pinned boundary, not a full hit");
+        };
+        let Lookup::Hit(held) = c.get(Key(1, 64, 1)) else {
+            panic!("missing cached byte");
+        };
         c.invalidate_shard(1);
-        assert!(c.get(Key(1, 64, 1)).is_none());
-        assert_eq!(c.stats().live_payload_bytes, used);
+        assert!(matches!(c.get(Key(1, 64, 1)), Lookup::Miss(None)));
         assert_eq!(held.as_slice(), &data[..1]);
         drop(held);
+        assert_eq!(c.stats().live_payload_bytes, used);
+        assert_eq!(boundary.span.as_slice(), data);
+        drop(boundary);
         assert_eq!(c.stats().live_payload_bytes, 0);
     }
     #[test]
     fn disabled_and_large_streamed_windows_allocate_no_cache_payload() {
         let mut c = Cache::new(0).unwrap();
-        c.insert(Key(0, 0, 1), &[1]);
+        c.insert(0, VerifiedSpan::detached(0, &[1]));
         assert_eq!(c.stats().live_payload_bytes, 0);
         let mut c = Cache::new(8 * 1024 * 1024).unwrap();
         let large = vec![1; MAX_WINDOW + 1];
-        c.insert(Key(0, 0, large.len()), &large);
+        c.insert(0, VerifiedSpan::detached(0, &large));
         assert_eq!(c.stats().live_payload_bytes, 0);
-        assert!(c.get(Key(0, 0, large.len())).is_none());
+        assert!(matches!(c.get(Key(0, 0, large.len())), Lookup::Miss(None)));
     }
 }
