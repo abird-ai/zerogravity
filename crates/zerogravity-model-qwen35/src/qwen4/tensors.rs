@@ -21,14 +21,27 @@ impl WindowModel for TextSource {
 
 #[cfg(feature = "cpu")]
 impl TextSource {
-    /// Exclusive CPU serving. Keep the full session and prompt charged while
-    /// placing dense GGUF operands; experts and lookup tables stay streamed.
+    /// Place GGUF operands for a single CPU session.
     pub fn retain_cpu_projections(
         &self,
         capacity: usize,
         cancelled: &std::sync::atomic::AtomicBool,
     ) -> Result<usize> {
+        self.retain_cpu_worker_projections(capacity, 1, cancelled)
+    }
+
+    /// One interleaved worker: protect all live sessions but only one prompt
+    /// traversal. Place dense operands, then expert planes. Lookups stay streamed.
+    pub fn retain_cpu_worker_projections(
+        &self,
+        capacity: usize,
+        active: usize,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<usize> {
         super::check_cancelled(cancelled)?;
+        if active == 0 {
+            return Err(Error::Limit("empty CPU worker".into()));
+        }
         let source = self.source();
         let retained = self.placement.retained_bytes(source)?;
         if retained != 0 || cfg!(windows) || source.gguf_architecture().is_none() {
@@ -44,7 +57,9 @@ impl TextSource {
             let _names = source.reserve_workspace(count * size_of::<&str>())?;
             let mut names = Vec::with_capacity(count);
             let roles = self.visit_weights(&mut |name, kind| {
-                if kind == WindowWeight::Projection && Some(name) != pinned {
+                if matches!(kind, WindowWeight::Projection | WindowWeight::Experts)
+                    && Some(name) != pinned
+                {
                     names.push(source.tensor_info(name)?.name.as_str());
                 }
                 Ok(())
@@ -56,7 +71,21 @@ impl TextSource {
             }
             roles?;
             names.sort_unstable();
+            // Probe real layer workspaces as well as the capacity-derived banks.
+            // On pressure drop the entire probe and leave weights streamed.
             let _session = self.ggml_session(capacity, cancelled)?;
+            let peers = active - 1;
+            let _directory = (peers > 0)
+                .then(|| {
+                    source.reserve_workspace(super::state::extent(
+                        peers as u128 * size_of::<super::TextSession<'_>>() as u128,
+                    )?)
+                })
+                .transpose()?;
+            let mut sessions = Vec::with_capacity(peers);
+            for _ in 0..peers {
+                sessions.push(self.ggml_session(capacity, cancelled)?);
+            }
             let rows = capacity.min(zerogravity_cpu::ops::GgmlBatch::MICROBATCH_ROWS);
             let _prompt = self.prompt_tiles(rows, rows > 1)?;
             // Leave another quarter for gathers, staging and the serving worker.

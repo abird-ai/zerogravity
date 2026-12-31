@@ -32,7 +32,7 @@ coverage. Keep exact source variants separate within each quantization.
 | Qwen3.5 2B | ROCm | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
 | Qwen3.8 27B | CPU | run/scope/yes/– | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap |
 | Qwen3.8 27B | ROCm | run/scope/16K+/gap | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap |
-| Qwen4 35B-A3B | CPU | run/scope/yes/– | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap |
+| Qwen4 35B-A3B | CPU | run/scope/yes/– | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap | run/scope/16K+/gap |
 | Qwen4 35B-A3B | ROCm | hybrid/scope/yes/– | hybrid/scope/2K/gap | hybrid/scope/2K/gap | hybrid/scope/2K/gap | hybrid/scope/2K/gap |
 
 - Matched serving comparisons in 37/40 cells: [original ROCm](../../docs/CURRENT_BASELINE.md#four-model-comparison-scope)
@@ -40,9 +40,10 @@ coverage. Keep exact source variants separate within each quantization.
   at both small sizes and all 32 GGUF cells, including all 16
   [large GGUF](../../docs/CURRENT_BASELINE.md#large-gguf-serving-on-x2) paths.
   [27B CPU Q8](../../docs/CURRENT_BASELINE.md#qwen38-27b-cpu) finished
-  2.45× / 2.26× faster than llama.cpp at 1K/2K +32 C1 with identical text
-  in one storage-bound pair. Other large GGUF pairs trailed at both lengths,
-  including both orders where repeated. No repeatable Q8 win yet.
+  2.27–2.45× / 2.17–2.26× faster than llama.cpp at 1K/2K +32 C1 with
+  identical text in both storage-bound orders. Builds and host budgets
+  differed between orders. Other large GGUF pairs trailed at both lengths,
+  including both orders where repeated.
   Qwen4 matched raw IDs, not templated
   controls. Exclude private Haswell timings and the mismatched raw frame.
   27B BF16 CPU lacks a fitting matched control. Qwen4 original needs
@@ -81,6 +82,27 @@ coverage. Keep exact source variants separate within each quantization.
   decisions: 1,025 → 760 → 1822 and 2,055 → 332 → 6008. Host charges
   returned to baseline. F32 KV, no flash, repacking or GPU offload;
   not the default llama-server arithmetic or a full response comparison.
+- **Qwen4 CPU routed weights** · X2. The [placement directory](../../../crates/zerogravity-artifacts/src/source_weights/tensor_window/projection.rs)
+  charges complete expert planes after dense operands. Active slots share
+  immutable tiles, not session state. A partial cache miss can borrow the
+  last complete verified extent on the same descriptor, with both stamp
+  checks and full destination admission. No changed scale or digest policy.
+  [Two CPU passes](../../docs/CURRENT_BASELINE.md#qwen4-35b-a3b-cpu)
+  reduced elapsed at both lengths on all four files; more RAM, still
+  behind llama.cpp. [IQ1](../../docs/CURRENT_BASELINE.md#iq1-cpu-concurrency-and-longer-histories)
+  completed 8,189 and 16,378 +64 twice and C1–C8 at 1K +32. Sharing
+  weights halved C2/C3 elapsed at higher RSS. Stable ZG text, large
+  stream gaps from C6. IQ1 1,025 +32 matched **all** Haswell logits at each
+  decision and both prior CPU streams after decoding. Q4 2,055 +2 and
+  IQ2 5+2 exact again. Same F32-KV controls, 4 GiB. Public IQ1 `run`:
+  5+2 ` Paris.`. Q4 HTTP: both queue refusals, pending replacement,
+  active cancellation, 33+2 and 5+2, workers joined. Q8 SDK at 3 GiB:
+  both 2,079 and 2,051 prompts live; 54 and 79 tokens through natural
+  stop, expected StateRoot and TaskCoordinator answers, charges released.
+  Constrained Q4 and resident IQ1 HIP matched CPU Reference state and all
+  logits at 5 and 6, state through 14. Unknown Q4 SwiGLU completion stayed
+  fenced after drop. All runs retired to 272,351,232 B VRAM, KFD empty.
+  All 13 private-network gate phases passed with bounded resumption.
 - **Qwen4 HIP prompt banks** · X2. Even recurrent prefixes use both
   private planes; cancelled rewrites invalidate both and preserve the root.
   Dense queries share consecutive RoPE and causal KV reads, split at

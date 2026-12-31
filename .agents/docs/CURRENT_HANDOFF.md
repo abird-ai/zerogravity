@@ -1548,8 +1548,11 @@ and the verified-window controls. Each new push needs authorization.
    CPU state through 2,051 in one HIP prefill process and both sparse
    decisions. [Matched large GGUF](CURRENT_BASELINE.md#large-gguf-serving-on-x2):
    all 16 CPU/HIP paths measured at C1 1K/2K +32. Only 27B CPU Q8 led,
-   in one storage-bound order. Repeat with order reversed. Qwen4 CPU
-   still rereads routed weights; HIP still transfers intermediates.
+   in both storage-bound orders with matching replies. CPU Qwen4 shared
+   dense and routed placement cut elapsed on every GGUF. [IQ1 CPU](CURRENT_BASELINE.md#iq1-cpu-concurrency-and-longer-histories)
+   completed C1 8K/16K +64 and every C1–C8 width at 1K +32. Still slower
+   throughout. Investigate 19–22 s P95 stream gaps from C6, where long
+   prompt turns interleave with decode. HIP still transfers intermediates.
    For Qwen4 use the raw user body, not literal chat markers; the two raw
    endpoints treat those differently. Longer sessions and concurrency
    through saturation remain open.

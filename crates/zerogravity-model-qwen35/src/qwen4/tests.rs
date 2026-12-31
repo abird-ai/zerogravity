@@ -548,7 +548,46 @@ fn authenticated_text_components_are_ordered_and_transactional() {
             assert_eq!(reserved(), baseline);
             #[cfg(unix)]
             {
-                let retain = || model.retain_cpu_projections(twice.len(), &stop).unwrap();
+                // A budget one byte short of this stack must not alias its
+                // last expert to a resident sibling or charge a partial plane.
+                let source = model.source();
+                let name = "blk.0.ffn_down_exps.weight";
+                let stack = source.gguf_experts(name).unwrap();
+                let place = |limit| {
+                    let dir = zerogravity_artifacts::source_weights::ProjectionPlacement::default();
+                    let bytes = dir
+                        .retain(source, limit, &stop, |t| t.name == name)
+                        .unwrap();
+                    assert_eq!(reserved(), baseline + bytes as u64);
+                    (dir, bytes)
+                };
+                let (full, cost) = place(1 << 20);
+                assert!(
+                    full.resolve(source, &stack.select(3).unwrap())
+                        .unwrap()
+                        .is_retained()
+                );
+                drop(full);
+                let (partial, bytes) = place(cost - 1);
+                assert!(bytes < cost);
+                for id in [0, 2, 3] {
+                    let plane = stack.select(id).unwrap();
+                    let resolved = partial.resolve(source, &plane).unwrap();
+                    assert_eq!(resolved.is_retained(), id < 3);
+                    assert!(
+                        resolved
+                            .unscaled_matrix()
+                            .unwrap()
+                            .same_binding(plane.unscaled_matrix().unwrap())
+                    );
+                }
+                drop(partial);
+                assert_eq!(reserved(), baseline);
+                let retain = || {
+                    model
+                        .retain_cpu_worker_projections(twice.len(), 2, &stop)
+                        .unwrap()
+                };
                 let pressure = || {
                     let remaining = host.arbiter.snapshot(&host.resource).unwrap().remaining;
                     model

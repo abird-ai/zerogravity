@@ -475,24 +475,32 @@ fn ggml_windowed_replay() -> TestResult {
         for batch in ids[..split].chunks_exact(rows) {
             session.prefill_without_logits(batch, &cancel)?;
         }
-        let mut feedback = [0];
+        let mut generated = Vec::with_capacity(steps);
         for step in 0..steps {
             reference.read_exact(&mut raw)?;
-            let input = if step == 0 { &ids[split..] } else { &feedback };
+            let input = if step == 0 {
+                &ids[split..]
+            } else {
+                &generated[step - 1..]
+            };
             let attempt = session.prepare(input, &cancel)?;
             let logits = attempt.logits().unwrap();
             assert_eq!(logits.len(), WIDTH);
-            feedback[0] = greedy_finite(logits)?.0;
+            let next = greedy_finite(logits)?.0;
+            generated.push(next);
             for (i, (&value, &word)) in logits.iter().zip(raw.as_chunks::<4>().0).enumerate() {
                 assert_eq!(value.to_le_bytes(), word, "decision {step}, logit {i}");
             }
             let end = attempt.commit()?.frontier();
             assert_eq!(end, (ids.len() + step) as u64);
             eprintln!(
-                "Haswell: all {WIDTH} logits exact at {end}, greedy={}, retained={retained}",
-                feedback[0]
+                "Haswell: all {WIDTH} logits exact at {end}, greedy={next}, retained={retained}"
             );
         }
+        eprintln!(
+            "Haswell text: {:?}",
+            prepared.model.tokens.decode(&generated, true)?
+        );
     }
     drop(prepared);
     assert_eq!(host.budget_snapshot().unwrap().reserved_bytes, baseline);

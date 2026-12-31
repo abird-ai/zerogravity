@@ -146,7 +146,9 @@ Each keeps its own attention and recurrent state. A lone request does not
 wait for a partner. If the two drafts cannot fit together, the worker
 tries them separately. The mixed Torch 27B CPU and Qwen4 routes
 interleave requests. The 27B CPU worker reads each matrix window for
-up to eight prompt positions per turn. Qwen4 ROCm groups up to 16
+up to eight prompt positions per turn. Qwen4 CPU GGUF shares verified
+weights across slots when the host budget permits. More slots can reduce
+weight residency and increase gaps between streamed tokens. Qwen4 ROCm groups up to 16
 with a single active slot, or eight when multiple slots share the
 worker. Each turn uses one request's own history. Add
 `--max-pending-requests 1` to allow one more request to wait. A full queue

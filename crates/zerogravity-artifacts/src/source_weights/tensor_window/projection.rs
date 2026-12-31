@@ -26,9 +26,32 @@ pub(super) struct Scale {
 pub struct ProjectionPlacement(std::sync::OnceLock<Box<ProjectionCache>>);
 
 struct ProjectionCache {
-    projections: Vec<VerifiedProjection>,
+    projections: Vec<Placed>,
     bytes: usize,
     directory: WindowWorkspace,
+}
+
+// A retained prefix of a stack is indexed by the original expert ID. No
+// directory entries or placeholder projections for unplaced planes.
+enum Placed {
+    Dense(VerifiedProjection),
+    Experts {
+        planes: Vec<VerifiedProjection>,
+        _metadata: WindowWorkspace,
+    },
+}
+
+impl Placed {
+    fn planes(&self) -> &[VerifiedProjection] {
+        match self {
+            Self::Dense(p) => std::slice::from_ref(p),
+            Self::Experts { planes, .. } => planes,
+        }
+    }
+
+    fn name(&self) -> &str {
+        &self.planes()[0].tensor().name
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -42,7 +65,9 @@ impl SourceWeights {
         let super::super::SourceStorage::GgufWindows(source, placement) = &self.source else {
             return Ok(0);
         };
-        placement.retain(source, limit, cancelled, select)
+        placement.retain(source, limit, cancelled, |info| {
+            info.shape.len() == 2 && select(info)
+        })
     }
 
     /// Resolve against the same immutable issuer, including after partial placement.
@@ -54,7 +79,7 @@ impl SourceWeights {
         let super::super::SourceStorage::GgufWindows(source, placement) = &self.source else {
             return Err(Error::State("expected windowed GGUF projection".into()));
         };
-        if let Some(p) = placement.find(source, name)? {
+        if let Some(p) = placement.find(source, name, 0)? {
             return run(p);
         }
         run(&source.gguf_projection(name)?)
@@ -75,8 +100,8 @@ impl ProjectionPlacement {
         Ok(self.cache(source)?.map_or(0, |c| c.bytes))
     }
 
-    /// Cold preparation for unscaled, windowed matrices. Select whole projections
-    /// within the caller's spare budget. Never retry a failed read as a miss.
+    /// Place whole unscaled projections first, then complete expert planes
+    /// with any remaining budget. Never retry a failed read as a miss.
     pub fn retain(
         &self,
         source: &VerifiedTensorSource,
@@ -92,7 +117,7 @@ impl ProjectionPlacement {
             return Ok(0);
         }
         let count = source.0.tensors.len();
-        let metadata = size_of::<ProjectionCache>() + count * size_of::<VerifiedProjection>();
+        let metadata = size_of::<ProjectionCache>() + count * size_of::<Placed>();
         if metadata >= limit || metadata > MAX_OPERATOR_BYTES {
             return Ok(0);
         }
@@ -117,13 +142,33 @@ impl ProjectionPlacement {
                 if p.has_scale() || !source.0.shards[t.shard].source.cache_stamp_unchanged()? {
                     continue;
                 }
-                let tiles = p.rows().div_ceil(p.rows_per_tile(source));
-                let extra = info.byte_len as usize + p.directory_bytes(tiles)?;
+                let extra = p.unscaled_tile_bytes(source)?;
                 if extra <= limit - bytes {
                     p.retain_tiles(source, cancelled)?;
-                    projections.push(p);
+                    projections.push(Placed::Dense(p));
                     bytes += extra;
                 }
+            }
+            let dense = projections.len();
+            for t in source.0.tensors.values() {
+                let info = &t.info;
+                if info.shape.len() != 3 || !select(info) {
+                    continue;
+                }
+                source_not_cancelled(Some(cancelled))?;
+                let stack = source.gguf_experts(&info.name)?;
+                if stack.has_scale() || !source.0.shards[t.shard].source.cache_stamp_unchanged()? {
+                    continue;
+                }
+                if let Some((placed, extra)) =
+                    stack.retain_prefix(source, limit - bytes, cancelled)?
+                {
+                    projections.push(placed);
+                    bytes += extra;
+                }
+            }
+            if projections.len() > dense {
+                projections.sort_unstable_by(|a, b| a.name().cmp(b.name()));
             }
             if projections.is_empty() {
                 return Ok(0);
@@ -150,13 +195,12 @@ impl ProjectionPlacement {
         &self,
         source: &VerifiedTensorSource,
         name: &str,
+        plane: usize,
     ) -> Result<Option<&VerifiedProjection>> {
         if let Some(cache) = self.cache(source)?
-            && let Ok(index) = cache
-                .projections
-                .binary_search_by(|p| p.tensor().name.as_str().cmp(name))
+            && let Ok(index) = cache.projections.binary_search_by(|p| p.name().cmp(name))
+            && let Some(p) = cache.projections[index].planes().get(plane)
         {
-            let p = &cache.projections[index];
             // A new hard link also changes ctime. Use the held descriptor's
             // verified reads instead of trusting or refreshing a stale stamp.
             if source.0.shards[p.matrix.location.shard]
@@ -175,10 +219,17 @@ impl ProjectionPlacement {
         source: &VerifiedTensorSource,
         projection: &'a VerifiedProjection,
     ) -> Result<&'a VerifiedProjection> {
-        if !projection.has_scale()
-            && projection.tensor().shape.len() == 2
-            && let Some(p) = self.find(source, &projection.tensor().name)?
-        {
+        if projection.has_scale() || self.0.get().is_none() {
+            return Ok(projection);
+        }
+        let plane = match projection.tensor().shape.as_slice() {
+            [_, _] => 0,
+            [_, rows, _] if *rows == projection.rows() as u64 => {
+                projection.matrix.first_row / projection.rows()
+            }
+            _ => return Ok(projection),
+        };
+        if let Some(p) = self.find(source, &projection.tensor().name, plane)? {
             if !p.matrix.same_binding(&projection.matrix) {
                 return Err(Error::State("foreign GGUF projection binding".into()));
             }
@@ -207,6 +258,40 @@ pub struct VerifiedExperts<P = VerifiedProjection> {
 }
 
 impl VerifiedExperts {
+    // All planes have the same packed geometry. Charge the plane directory
+    // before allocating it; retain_tiles owns the tile directories and bytes.
+    fn retain_prefix(
+        &self,
+        source: &VerifiedTensorSource,
+        limit: usize,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<(Placed, usize)>> {
+        let slot = size_of::<VerifiedProjection>();
+        let cost = self
+            .first
+            .unscaled_tile_bytes(source)?
+            .checked_add(slot)
+            .ok_or_else(|| Error::Limit("expert projection extent".into()))?;
+        let count = self.count.min(limit / cost).min(MAX_OPERATOR_BYTES / slot);
+        if count == 0 {
+            return Ok(None);
+        }
+        let metadata = source.reserve_workspace(count * slot)?;
+        let mut planes = Vec::with_capacity(count);
+        for id in 0..count {
+            let plane = self.select(id)?;
+            plane.retain_tiles(source, cancelled)?;
+            planes.push(plane);
+        }
+        Ok(Some((
+            Placed::Experts {
+                planes,
+                _metadata: metadata,
+            },
+            count * cost,
+        )))
+    }
+
     pub fn has_scale(&self) -> bool {
         self.first.has_scale()
     }
@@ -382,6 +467,16 @@ impl VerifiedProjection {
             .checked_mul(size_of::<ProjectionWindow>())
             .and_then(|n| n.checked_add(size_of::<Retained>()))
             .ok_or_else(|| Error::Limit("projection tile directory".into()))
+    }
+
+    fn unscaled_tile_bytes(&self, source: &VerifiedTensorSource) -> Result<usize> {
+        let tiles = self.rows().div_ceil(self.rows_per_tile(source));
+        let metadata = self.directory_bytes(tiles)?;
+        self.unscaled_matrix()?
+            .row_bytes
+            .checked_mul(self.rows())
+            .and_then(|bytes| bytes.checked_add(metadata))
+            .ok_or_else(|| Error::Limit("retained projection extent".into()))
     }
 
     pub fn is_retained(&self) -> bool {
