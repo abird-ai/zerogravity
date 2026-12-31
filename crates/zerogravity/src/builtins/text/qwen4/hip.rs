@@ -40,7 +40,7 @@ pub(super) struct Owner {
 
 // One worker, one flight at a time. Leave room inside the provider for
 // packed tiles, activations and attention scratch beside all live banks.
-const TURN_BYTES: usize = 32 << 20;
+const TURN_BYTES: usize = HipWindowProjector::TURN_BYTES;
 
 fn protected_bytes(banks: usize, capacity: usize) -> Result<usize> {
     let required = banks

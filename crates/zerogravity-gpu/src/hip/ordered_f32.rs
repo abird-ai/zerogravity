@@ -122,8 +122,9 @@ pub(crate) enum Operation<'a> {
         trig: &'a Handle,
         outputs: [&'a Handle; 3],
     },
-    /// One position, shared trig table across all heads.
+    /// `[row, head, channel]` with one shared trig table per row.
     Rotary {
+        rows: usize,
         width: usize,
         pairs: usize,
         input: &'a Handle,
@@ -472,6 +473,7 @@ impl Operation<'_> {
                 )
             }
             Self::Rotary {
+                rows,
                 width,
                 pairs,
                 input,
@@ -480,16 +482,23 @@ impl Operation<'_> {
             } => {
                 if !(1..=MAX_HEAD_WIDTH).contains(&width)
                     || !(1..=width / 2).contains(&pairs)
-                    || !n.is_multiple_of(width)
+                    || rows == 0
+                    || !n.is_multiple_of(rows)
+                    || !(n / rows).is_multiple_of(width)
                 {
                     return Err(Error::State("FP32 rotary geometry".into()));
                 }
                 checked = Some((output, None, 0));
-                info[1] = width as u64;
-                info[2] = pairs as u64;
+                grid = (n / rows).div_ceil(128);
+                grid_y = rows;
+                info = [(n / rows) as u64, width as u64, pairs as u64, 0];
                 (
                     "zg_f32_rotary",
-                    &[read(input), (trig, pairs * 8, 4, ReadOnly), write(output)],
+                    &[
+                        read(input),
+                        (trig, rows * pairs * 8, 4, ReadOnly),
+                        write(output),
+                    ],
                 )
             }
             Self::PoolSum {

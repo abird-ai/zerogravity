@@ -8,6 +8,9 @@ queue. See the [current handoff](CURRENT_HANDOFF.md) and
 
 ## Where performance stands
 
+- [27B CPU GGUF](#qwen38-27b-cpu): Q8_0 was faster than llama.cpp at
+  C1 1K and 2K +32 in one storage-bound pair with identical text.
+  Q4 closed most of the gap but still trailed; both IQ files lost.
 - [27B and Qwen4 ROCm GGUF](#large-gguf-serving-on-x2): Q8, Q4, IQ2 and
   IQ1 lost at C1 1K and 2K +32. First text accounts for most of the gap.
 - [Qwen4 Q4 ROCm](#hip-window-weight-placement): 2,082+8, same text,
@@ -949,6 +952,20 @@ were measured together, not independently.
 post-first latency than llama.cpp in this pair, but still slower first
 text and total. No repeatability or cross-engine text claim.
 
+**Windowed Q8_0** · one pair, ZG first, 11,520 MiB host, 3,072 slots.
+Same 29,047,086,048-byte GGUF, mmap without repacking on llama.cpp.
+No prefix hits, both replies identical, all streams reached `length`.
+Peak RSS 8,071 / 14,339 MiB; readiness 57.06 / 74.95 s. Both exited 0,
+workers joined, VRAM unchanged and KFD empty.
+
+| Actual inputs + 32 | First text s | Elapsed s | Post-first ms/token | P95 SSE gap ms | ZG read GB | Storage read GB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,033 | 112.85 / 177.92 | 537.99 / 1,320.41 | 13,714 / 36,854 | 14,170 / 41,104 | 717 | 620 / 808 |
+| 2,063 | 213.01 / 274.32 | 640.50 / 1,444.33 | 13,790 / 37,742 | 14,382 / 41,355 | 759 | 676 / 873 |
+
+2.45× / 2.26× faster elapsed in this storage-bound pair. No reversed
+order or resident comparison; page-cache state affects both arms.
+
 ### Qwen4 35B-A3B raw inputs
 
 Qwen4 [raw input](../../crates/zerogravity-model-qwen35/src/qwen4/tokenize/prompt.rs)
@@ -964,6 +981,53 @@ without template controls, followed by `\n\nAnswer:\n`. Verified **every**
 ID against `llama-tokenize` on all four split GGUFs using normal control
 recognition: 1,025 and 2,055 inputs and five warmup IDs. No change to raw
 or chat semantics. Not the same prompts as 27B.
+
+### Qwen4 35B-A3B CPU
+
+UD-Q4_K_XL, X2 C1, 3,072 slots. One pair in ZG / llama.cpp order,
+10 GiB ZG budget, mmap with lazy PLE and no repack on llama.cpp.
+Both providers reported zero cached tokens and `length` on both requests;
+texts differed. Peak RSS 322 / 14,276 MiB. ZG committed 3,152 model
+tokens including warmups. Workers joined; both exits 0, no GPU use.
+
+| Actual inputs + 32 | First text s | Elapsed s | Post-first ms/token | ZG read GB | Storage read GB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1,025 | 109.89 / 56.95 | 174.70 / 67.68 | 2,091 / 346 | 259 | 70 / 22 |
+| 2,055 | 218.32 / 80.76 | 289.85 / 89.81 | 2,307 / 292 | 394 | 100 / 34 |
+
+**Retained projections and wider prompt scans** · Q4 rerun, 10.5 GiB
+host, 2,902 MiB peak RSS. Same requests and ZG replies. Cold readiness
+26.53 s. Worker joined, exit 0, no GPU use.
+
+| Actual inputs + 32 | First text s | Elapsed s | Post-first ms/token | P95 SSE gap ms | ZG read GB | Storage read GB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,025 | 66.99 | 104.17 | 1,199 | 1,373 | 95 | 68 |
+| 2,055 | 137.80 | 173.97 | 1,167 | 1,603 | 153 | 109 |
+
+About 40% less elapsed than the streaming control at each length.
+Logical reads fell at both; storage reads increased at 2K. Still behind
+llama.cpp. Separate Haswell F32-KV replay matched all logits for the
+first two decisions at each length, not a default-server text match.
+
+**Remaining CPU files** · one pair each on the wider build, ZG first,
+same 3,072 slots and 1,025 / 2,055 +32. ZG budgets 10.5 GiB IQ2,
+10.75 GiB IQ1 and Q8. Same mmap/lazy/no-repack control as Q4. No hits,
+all 12 streams reached `length`; text differed on all six pairs.
+
+| File · inputs | First text s | Elapsed s | Post-first ms/token | P95 SSE gap ms | ZG read GB | Storage read GB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| UD-IQ2_XXS · 1,025 | 52.38 / 6.29 | 71.08 / 7.48 | 603 / 39 | 688 / 46 | 62 | 33 / 0.22 |
+| UD-IQ2_XXS · 2,055 | 102.94 / 10.76 | 122.71 / 12.08 | 638 / 43 | 744 / 49 | 99 | 38 / 0.16 |
+| UD-IQ1_M · 1,025 | 50.09 / 4.94 | 70.06 / 5.95 | 644 / 33 | 743 / 38 | 60 | 32 / 0.08 |
+| UD-IQ1_M · 2,055 | 103.91 / 9.04 | 123.01 / 10.34 | 616 / 42 | 688 / 55 | 95 | 43 / 0.07 |
+| UD-Q8_K_XL · 1,025 | 94.69 / 48.33 | 148.55 / 68.20 | 1,737 / 641 | 2,029 / 1,293 | 126 | 107 / 81 |
+| UD-Q8_K_XL · 2,055 | 189.97 / 145.78 | 241.24 / 165.42 | 1,654 / 634 | 1,845 / 1,106 | 202 | 165 / 99 |
+
+Peak RSS MiB: IQ2 2,375 / 12,265, IQ1 2,278 / 11,602, Q8 4,481 / 14,037.
+All lost on first text and decode. Both IQ controls read less than 0.25 GB
+from storage per timed request. Check routed-weight reuse and page-cache
+sensitivity before attributing differences to arithmetic. Each ZG server
+committed 3,152 model tokens and joined workers. All exits 0; no GPU use.
 
 ### Qwen4 35B-A3B ROCm
 
@@ -1011,8 +1075,21 @@ placed, zero matrices streamed. Peak RSS 664 MiB; sampled VRAM delta
 | 2,055 | 381.46 | 402.51 | 679 | 707 |
 
 Lower elapsed and post-first than both previous ZG runs, far behind
-llama.cpp. Not an isolated attribution to any one change. Recurrent
-layers still synchronize multiple operations per token.
+llama.cpp. Not an isolated attribution to any one change.
+
+**Batched recurrence and dense attention** · one further Q4 rerun,
+10 GiB host. Same weight placement, delivered work and text. Peak RSS
+663 MiB; sampled VRAM delta 36,673 MiB. Joined, exit 0, idle VRAM/KFD
+restored.
+
+| Actual inputs + 32 | First text s | Elapsed s | Post-first ms/token | P95 SSE gap ms |
+| --- | ---: | ---: | ---: | ---: |
+| 1,025 | 80.26 | 95.89 | 504 | 582 |
+| 2,055 | 236.30 | 257.29 | 677 | 698 |
+
+36% less elapsed at both lengths than the grouped expert run; the
+2K post-first time barely changed. No isolated decode gain claimed.
+Still 54× / 98× the paired llama.cpp times (1.77 / 2.64 s).
 
 ## Resident GGUF on X2
 

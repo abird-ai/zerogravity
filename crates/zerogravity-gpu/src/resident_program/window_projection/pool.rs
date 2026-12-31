@@ -280,7 +280,7 @@ impl Bank<'_> {
                     .enqueue(client, n, &status)?;
                     rotary::angles(
                         client,
-                        position,
+                        position..position + 1,
                         g.theta_scale,
                         pairs,
                         &angles,
@@ -288,6 +288,7 @@ impl Bank<'_> {
                         &trig,
                     )?;
                     Operation::Rotary {
+                        rows: 1,
                         width,
                         pairs,
                         input: &op.normalized,

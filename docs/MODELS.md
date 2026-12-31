@@ -171,16 +171,23 @@ original configuration and tokenizer. Explicit cache names take precedence.
   worker. Auto chooses CPU. Explicit ROCm runs forward arithmetic and state
   on the GPU. Sessions share immutable device weights; only unplaced
   matrices use host-managed windows. The host still coordinates token
-  history, coefficients and intermediate transfers. When an expert’s
-  weights fit in full tiles, gate/up, activation and
-  down projection can stay on device without intermediate readback.
-  No silent CPU fallback. Both require a CPU-enabled build.
+  history and intermediate transfers. ROCm batches recurrent updates
+  and dense attention during prefill. When an expert’s weights fit in
+  full tiles, gate/up, activation and down projection can stay on device
+  without intermediate readback. No silent CPU fallback. Both require a
+  CPU-enabled build.
+- With one active slot, CPU GGUF can use spare host budget to keep
+  verified dense weights in RAM. Larger prompt batches reuse weight
+  reads when scratch space permits. Routed weights may still require
+  substantial storage traffic.
 - Text only. Chat uses the native high-effort frame and returns only the
   answer. Reasoning counts toward `--max-tokens` (128 by default for Qwen4
   CLI chat). A short cap can yield no visible text. Use `--raw` for literal
   completions. No tools, vision, speculative decoding or prefix sharing.
-- The public checks covered short generation on every listed pair. They do
-  not establish long-context performance, interactive speed or quality.
+- Public checks covered short generation on every listed pair and
+  [1K and 2K prompts with 32 output tokens](../.agents/docs/CURRENT_BASELINE.md#qwen4-35b-a3b-cpu)
+  on all four GGUFs on both backends. These checks do not establish
+  interactive speed, long-context performance or quality.
 
 **CPU reference checks.** Each two-file [GGUF checkpoint][q4gg] used
 the [original text configuration and tokenizer][native-q4] from a

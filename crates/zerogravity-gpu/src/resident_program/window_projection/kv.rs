@@ -130,10 +130,13 @@ impl Bank<'_> {
 
 // Internal holes preserve absolute reduction lanes without a PV operation.
 // Trailing omissions, like alignment padding, contribute explicit zeroes.
-fn lane_map(row: &KvQuery<'_>, visible: usize, pitch: usize) -> Vec<u32> {
-    let mut map = Vec::with_capacity(pitch);
+fn lane_map(row: &KvQuery<'_>, view: WindowAttention) -> Vec<u32> {
+    let mut map = Vec::with_capacity(view.pitch * view.rows);
     if row.positions.is_empty() {
-        map.extend(0..visible as u32);
+        for i in 0..view.rows {
+            map.extend(0..(view.visible + i) as u32);
+            map.resize((i + 1) * view.pitch, u32::MAX - 1);
+        }
     } else {
         for &position in row.positions {
             if row.preserve_lanes {
@@ -141,8 +144,8 @@ fn lane_map(row: &KvQuery<'_>, visible: usize, pitch: usize) -> Vec<u32> {
             }
             map.push(position as u32);
         }
+        map.resize(view.pitch, u32::MAX - 1);
     }
-    map.resize(pitch, u32::MAX - 1);
     map
 }
 
@@ -165,21 +168,37 @@ impl KvBank for Bank<'_> {
     fn append(&mut self, key: &[f32], value: &[f32], cancelled: &AtomicBool) -> Result<()> {
         active(cancelled)?;
         let width = self.shape.kv_heads * self.shape.width;
-        if self.cursor >= self.shape.capacity {
+        let len = key.len();
+        let rows = len / width;
+        if rows > self.shape.capacity - self.cursor {
             return Err(Error::Limit("HIP KV capacity exhausted".into()));
         }
-        if key.len() != width
-            || value.len() != width
+        if rows == 0
+            || !len.is_multiple_of(width)
+            || value.len() != len
             || !all_finite_f32(key)
             || !all_finite_f32(value)
         {
-            return Err(Error::Malformed("invalid HIP KV row".into()));
+            return Err(Error::Malformed("invalid HIP KV rows".into()));
+        }
+        checked_copy_words(1, len, len, len)?;
+        if len.div_ceil(32)
+            > self
+                .owner
+                .service
+                .client()
+                .properties()
+                .hardware
+                .max_cube_count
+                .0 as usize
+        {
+            return Err(Error::Limit("HIP KV append grid".into()));
         }
         let offset = self.cursor * width;
         let words = self.shape.capacity * width;
         let owner = self.owner;
         let root = self.base.root();
-        let bytes = 4 * (2 * width + 1);
+        let bytes = 4 * (2 * len + 1);
         let host = owner.staging(bytes + 4)?;
         let request = AllocationRequest {
             kind: AllocationClass::Scratch,
@@ -203,22 +222,22 @@ impl KvBank for Bank<'_> {
             let [k, v, keys, values, status] = self.handles(&accesses)?;
             let flight = owner.arm(root, &accesses, &host)?;
             for (source, destination) in [(&k, &keys), (&v, &values)] {
-                // SAFETY: one checked finite row at cursor < capacity, distinct
+                // SAFETY: one contiguous, checked range past the prefix, distinct
                 // full original leases and a shared, initialized sticky word.
                 unsafe {
                     copy_strided_words::launch_unchecked(
                         owner.service.client(),
-                        grid(width),
+                        grid(len),
                         threads(),
-                        arg(source, width),
+                        arg(source, len),
                         arg(destination, words),
                         arg(&status, 1),
                         0,
                         offset as u32,
-                        width as u32,
-                        width as u32,
+                        len as u32,
+                        len as u32,
                         1,
-                        width,
+                        len,
                         true,
                     );
                 }
@@ -237,101 +256,73 @@ impl KvBank for Bank<'_> {
             .await
             .map(drop)
         }))?;
-        self.cursor += 1;
+        self.cursor += rows;
         Ok(())
     }
 
     fn attend(&self, row: KvQuery<'_>, output: &mut [f32], cancelled: &AtomicBool) -> Result<()> {
         active(cancelled)?;
-        let visible = self.cursor;
         let heads = self.shape.heads;
-        let len = heads * self.shape.width;
-        if visible == 0
-            || row.query.len() != len
-            || output.len() != len
+        let width = heads * self.shape.width;
+        let rows = row.query.len() / width;
+        if self.cursor == 0
+            || rows == 0
+            || !row.query.len().is_multiple_of(width)
+            || output.len() != row.query.len()
+            || (rows > 1
+                && (!row.positions.is_empty()
+                    || rows > self.cursor - self.base.frontier() as usize))
             || !row.scale.is_finite()
             || row.scale <= 0.
             || !all_finite_f32(row.query)
-            || row.positions.len() > visible
-            || row.positions.last().is_some_and(|&p| p >= visible)
+            || row.positions.len() > self.cursor
+            || row.positions.last().is_some_and(|&p| p >= self.cursor)
             || !row.positions.is_sorted_by(|a, b| a < b)
         {
             return Err(Error::Malformed("invalid HIP KV query or selection".into()));
         }
-        let extent = if row.positions.is_empty() || row.preserve_lanes {
-            visible
-        } else {
-            row.positions.len()
-        };
-        let pitch = extent.next_multiple_of(32);
-        let n = heads * pitch;
-        let owner = self.owner;
-        let root = self.base.root();
-        let bytes = checked_sum([8 * len, 4 * pitch, 8 * n, 4])?;
-        let _map = owner.source.reserve_workspace(4 * pitch)?;
-        let host = owner.staging(8 * len + 4 * pitch + 8)?;
-        let request = AllocationRequest {
-            kind: AllocationClass::Scratch,
-            bytes: bytes as u64,
-        };
-        let values = block_on(owner.with_slot(&[request], bytes, Some(cancelled), async {
-            let map = lane_map(&row, visible, pitch);
-            let mut init = owner.initialize(root, &host)?;
-            let query = init.upload_bytes(f32::as_bytes(row.query), BufferRole::Scratch)?;
-            let mapping = init.upload_bytes(u32::as_bytes(&map), BufferRole::Scratch)?;
-            let scores = init.allocate_empty(4 * n, BufferRole::Scratch)?;
-            let probs = init.allocate_empty(4 * n, BufferRole::Scratch)?;
-            let result = init.allocate_empty(4 * len, BufferRole::Scratch)?;
-            let status = init.upload_zeroed(4, BufferRole::Scratch)?;
-            let scratch = [&query, &mapping, &scores, &probs, &result, &status];
-            owner.settle(init, scratch.into_iter()).await?;
+        let limits = self.owner.service.client().properties();
+        let grid = limits.hardware.max_cube_count;
+        let mut first = 0;
+        while first < rows {
             active(cancelled)?;
-            let back = [result.readback(0, result.bytes())?, status.readback(0, 4)?];
-            let accesses = [
-                (query, DeviceAccess::Read),
-                (self.planes[0].clone(), DeviceAccess::Read),
-                (self.planes[1].clone(), DeviceAccess::Read),
-                (mapping, DeviceAccess::Read),
-                (scores, DeviceAccess::Write),
-                (probs, DeviceAccess::Write),
-                (result.clone(), DeviceAccess::Write),
-                (status, DeviceAccess::Write),
-            ];
-            let [query, keys, values, mapping, scores, probs, output, status] =
-                self.handles(&accesses)?;
-            let attention = WindowAttention {
-                heads,
-                kv_heads: self.shape.kv_heads,
-                capacity: self.shape.capacity,
-                visible,
-                pitch,
+            let visible = self.cursor + 1 - rows + first;
+            let extent = if row.positions.is_empty() || row.preserve_lanes {
+                visible
+            } else {
+                row.positions.len()
             };
-            let client = owner.service.client();
-            let flight = owner.arm(root, &accesses, &host)?;
-            // SAFETY: one Wave32 flight owns the original full planes, checked
-            // prefix map, disjoint padded intermediates and sticky status.
-            unsafe {
-                attention.scores(
-                    client,
-                    row.scale,
-                    [&query, &keys, &mapping, &scores, &status],
-                )?;
-                Operation::MaskedSoftmax {
-                    capacity: pitch,
-                    valid: pitch,
-                    scores: &scores,
-                    probabilities: &probs,
-                }
-                .enqueue(client, n, &status)?;
-                attention.values(client, [&probs, &values, &mapping, &output, &status])?;
-            }
-            physical::finish(flight, &[result], &back, len, cancelled).await
-        }))?;
-        Readout {
-            values,
-            _host: host,
+            // Preserve each scalar reduction's terminal +0 lanes. Split at a
+            // pitch change, and keep scratch, pages and grids within one turn.
+            let pitch = extent.next_multiple_of(32);
+            let per_row = 8 * (width + heads * pitch) + 4 * pitch;
+            let page = 4 * heads * pitch.max(self.shape.width);
+            let count = (rows - first)
+                .min(pitch + 1 - extent)
+                .min((HipWindowProjector::TURN_BYTES - 4) / per_row)
+                .min(limits.memory.max_page_size as usize / page)
+                .min(grid.0 as usize / heads)
+                .min(grid.2 as usize)
+                .max(1);
+            let range = first * width..(first + count) * width;
+            self.attend_group(
+                WindowAttention {
+                    heads,
+                    kv_heads: self.shape.kv_heads,
+                    capacity: self.shape.capacity,
+                    rows: count,
+                    visible,
+                    pitch,
+                },
+                KvQuery {
+                    query: &row.query[range.clone()],
+                    ..row
+                },
+                &mut output[range],
+                cancelled,
+            )?;
+            first += count;
         }
-        .copy_to(output);
         Ok(())
     }
 
@@ -387,6 +378,82 @@ impl KvBank for Bank<'_> {
             }
             .copy_to(output);
         }
+        Ok(())
+    }
+}
+
+impl Bank<'_> {
+    fn attend_group(
+        &self,
+        attention: WindowAttention,
+        row: KvQuery<'_>,
+        output: &mut [f32],
+        cancelled: &AtomicBool,
+    ) -> Result<()> {
+        let len = row.query.len();
+        let pitch = attention.pitch;
+        let map_len = pitch * attention.rows;
+        let n = attention.heads * map_len;
+        let owner = self.owner;
+        let root = self.base.root();
+        let bytes = checked_sum([8 * len, 4 * map_len, 8 * n, 4])?;
+        let _map = owner.source.reserve_workspace(4 * map_len)?;
+        let host = owner.staging(8 * len + 4 * map_len + 8)?;
+        let request = AllocationRequest {
+            kind: AllocationClass::Scratch,
+            bytes: bytes as u64,
+        };
+        let values = block_on(owner.with_slot(&[request], bytes, Some(cancelled), async {
+            let map = lane_map(&row, attention);
+            let mut init = owner.initialize(root, &host)?;
+            let query = init.upload_bytes(f32::as_bytes(row.query), BufferRole::Scratch)?;
+            let mapping = init.upload_bytes(u32::as_bytes(&map), BufferRole::Scratch)?;
+            let scores = init.allocate_empty(4 * n, BufferRole::Scratch)?;
+            let probs = init.allocate_empty(4 * n, BufferRole::Scratch)?;
+            let result = init.allocate_empty(4 * len, BufferRole::Scratch)?;
+            let status = init.upload_zeroed(4, BufferRole::Scratch)?;
+            let scratch = [&query, &mapping, &scores, &probs, &result, &status];
+            owner.settle(init, scratch.into_iter()).await?;
+            active(cancelled)?;
+            let back = [result.readback(0, result.bytes())?, status.readback(0, 4)?];
+            let accesses = [
+                (query, DeviceAccess::Read),
+                (self.planes[0].clone(), DeviceAccess::Read),
+                (self.planes[1].clone(), DeviceAccess::Read),
+                (mapping, DeviceAccess::Read),
+                (scores, DeviceAccess::Write),
+                (probs, DeviceAccess::Write),
+                (result.clone(), DeviceAccess::Write),
+                (status, DeviceAccess::Write),
+            ];
+            let [query, keys, values, mapping, scores, probs, output, status] =
+                self.handles(&accesses)?;
+            let client = owner.service.client();
+            let flight = owner.arm(root, &accesses, &host)?;
+            // SAFETY: one Wave32 flight owns the original full planes, checked
+            // prefix map, disjoint padded intermediates and sticky status.
+            unsafe {
+                attention.scores(
+                    client,
+                    row.scale,
+                    [&query, &keys, &mapping, &scores, &status],
+                )?;
+                Operation::MaskedSoftmax {
+                    capacity: pitch,
+                    valid: pitch,
+                    scores: &scores,
+                    probabilities: &probs,
+                }
+                .enqueue(client, n, &status)?;
+                attention.values(client, [&probs, &values, &mapping, &output, &status])?;
+            }
+            physical::finish(flight, &[result], &back, len, cancelled).await
+        }))?;
+        Readout {
+            values,
+            _host: host,
+        }
+        .copy_to(output);
         Ok(())
     }
 }

@@ -133,12 +133,18 @@ impl HipWindowProjector {
         active(cancelled)?;
         match op {
             Rotary {
+                rows,
                 width,
                 rotate,
                 theta_scale,
                 position,
                 values,
-            } => self.rotate(width, rotate, theta_scale, position, values, cancelled)?,
+            } => {
+                let end = position
+                    .checked_add(rows)
+                    .ok_or_else(|| Error::Limit("HIP rotary position overflow".into()))?;
+                self.rotate(width, rotate, theta_scale, position..end, values, cancelled)?;
+            }
             SoftmaxTopK {
                 width,
                 k,

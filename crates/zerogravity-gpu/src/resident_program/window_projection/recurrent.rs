@@ -2,7 +2,9 @@
 //! domain: an immutable committed prefix plus two alternating destinations.
 use super::*;
 use crate::{
-    hip::ordered_f32::Operation, resident_leases::ResidentLease, resident_program::checked_sum,
+    hip::ordered_f32::Operation,
+    resident_leases::{ResidentLease, ResidentReadback, ResidentSubmission},
+    resident_program::checked_sum,
     source_transcendentals::TABLES,
 };
 use futures_lite::future::block_on;
@@ -10,7 +12,7 @@ use zerogravity_artifacts::source_weights::WindowWorkspace;
 use zerogravity_core::{
     accelerator::{
         ConvBank, ConvBankStep, GdnBank, GdnBankCoefficients, GdnBankGeometry, GdnBankStep,
-        GdnRmsGate,
+        GdnRmsGate, RecurrentPrompt,
     },
     numerics::all_finite_f32,
     session_root::RootBinding,
@@ -24,6 +26,45 @@ pub(super) struct Bank<'a, Shape> {
     // A cancelled rewrite can leave an initialized lease without a valid row.
     valid: [bool; 3],
     _metadata: WindowWorkspace,
+}
+
+struct Transition {
+    prior: ResidentLease,
+    next: ResidentLease,
+    alternate: Option<ResidentLease>,
+    rows: usize,
+}
+
+impl Transition {
+    fn bind(&self, accesses: &mut Vec<(ResidentLease, DeviceAccess)>) {
+        accesses.push((self.prior.clone(), DeviceAccess::Read));
+        accesses.push((self.next.clone(), DeviceAccess::Write));
+        if let Some(plane) = &self.alternate {
+            accesses.push((plane.clone(), DeviceAccess::Write));
+        }
+    }
+
+    async fn finish(
+        self,
+        flight: ResidentSubmission<'_>,
+        result: ResidentLease,
+        back: &[ResidentReadback],
+        len: usize,
+        cancelled: &AtomicBool,
+    ) -> Result<Bytes> {
+        if let Some(alternate) = self.alternate {
+            physical::finish(
+                flight,
+                &[self.next, alternate, result],
+                back,
+                len,
+                cancelled,
+            )
+            .await
+        } else {
+            physical::finish(flight, &[self.next, result], back, len, cancelled).await
+        }
+    }
 }
 
 fn unpack(bytes: &Bytes, output: &mut [f32]) {
@@ -103,18 +144,32 @@ impl<'a, Shape> Bank<'a, Shape> {
         base: RootBinding,
         prior: usize,
         next: usize,
-    ) -> Result<(ResidentLease, ResidentLease)> {
+        prompt: Option<RecurrentPrompt>,
+    ) -> Result<Transition> {
         let previous = self.plane(base, prior)?;
         let destination = self.plane(base, next)?;
         if prior == next || !self.valid[prior] || !previous.is_initialized() {
             return Err(Error::State("invalid HIP recurrent transition".into()));
         }
-        Ok((previous, destination))
+        let (rows, alternate) = if let Some(p) = prompt {
+            if p.rows < 2 || !p.rows.is_multiple_of(2) || [prior, next].contains(&p.alternate) {
+                return Err(Error::State("invalid HIP recurrent prompt".into()));
+            }
+            (p.rows, Some(self.plane(base, p.alternate)?))
+        } else {
+            (1, None)
+        };
+        Ok(Transition {
+            prior: previous,
+            next: destination,
+            alternate,
+            rows,
+        })
     }
 
-    fn write_slot(
+    fn write_slots(
         &mut self,
-        slot: usize,
+        slots: [Option<usize>; 2],
         io: usize,
         scratch: usize,
         output: &mut [f32],
@@ -124,7 +179,9 @@ impl<'a, Shape> Bank<'a, Shape> {
         // The sticky word occupies one device binding but crosses the bus twice.
         let bytes = checked_sum([io, scratch, 4])?;
         let host = self.owner.staging(checked_sum([io, 8])?)?;
-        self.valid[slot] = false;
+        for slot in slots.into_iter().flatten() {
+            self.valid[slot] = false;
+        }
         let read = block_on(self.owner.with_slot(
             &[AllocationRequest {
                 kind: AllocationClass::Scratch,
@@ -135,7 +192,9 @@ impl<'a, Shape> Bank<'a, Shape> {
             work(&host, output.len()),
         ))?;
         unpack(&read, output);
-        self.valid[slot] = true;
+        for slot in slots.into_iter().flatten() {
+            self.valid[slot] = true;
+        }
         Ok(())
     }
 
@@ -191,13 +250,16 @@ impl<'a> Bank<'a, GdnBankGeometry> {
         {
             return Err(Error::Unsupported("HIP recurrent bank geometry".into()));
         }
-        let hw = &owner.service.client().properties().hardware;
+        let props = owner.service.client().properties();
+        let hw = &props.hardware;
+        // This bank also supplies gated prompts: nine buffers plus launch metadata.
         if hw.max_cube_dim.0 < 128
             || hw.max_cube_dim.1 == 0
             || hw.max_cube_dim.2 == 0
             || hw.max_cube_count.1 == 0
             || hw.max_cube_count.2 == 0
-            || hw.max_bindings < 8
+            || hw.max_bindings < 10
+            || size_of_val(&TABLES) as u64 > props.memory.max_page_size
         {
             return Err(Error::Limit("HIP recurrent launch limits".into()));
         }
@@ -214,6 +276,7 @@ impl Bank<'_, GdnBankGeometry> {
         &mut self,
         row: GdnBankStep<'_>,
         gate: Option<GdnRmsGate<'_>>,
+        prompt: Option<RecurrentPrompt>,
         output: &mut [f32],
         cancelled: &AtomicBool,
     ) -> Result<()> {
@@ -222,32 +285,27 @@ impl Bank<'_, GdnBankGeometry> {
         use GdnBankCoefficients::{Log1p, Prepared};
         active(cancelled)?;
         let shape = self.shape;
-        let (previous, next) = self.transition(row.base, row.prior, row.next)?;
-        if output.len() != row.v.len() {
+        let planes = self.transition(row.base, row.prior, row.next, prompt)?;
+        let rows = planes.rows;
+        if output.len() != row.v.len() || size_of_val(output) > u32::MAX as usize {
             return Err(Error::State("invalid HIP recurrent transition".into()));
         }
-        row.validate(shape, previous.bytes() / 4)?;
+        row.validate_rows(shape, planes.prior.bytes() / 4, rows)?;
         let owner = self.owner;
         let client = owner.service.client();
         let root = row.base.root();
-        let head_bytes = 4 * shape.heads;
+        let head_bytes = 4 * rows * shape.heads;
         let (coeff_io, scratch) = match row.coefficients {
             Prepared(_) => (3 * head_bytes, 0),
             Log1p(_) => {
-                let props = client.properties();
-                // Eight coefficient buffers, sticky status and launch metadata.
-                if props.hardware.max_bindings < 10
-                    || size_of_val(&TABLES) as u64 > props.memory.max_page_size
-                {
-                    return Err(Error::Limit("HIP GDN coefficient launch limits".into()));
-                }
-                // Four inputs plus tables. Packed triples, softplus and raw stay local.
-                let inputs = checked_sum([4 * head_bytes, size_of_val(&TABLES)])?;
+                // Row-wise alpha/beta, shared dt/A and tables. Packed triples,
+                // softplus and raw stay local.
+                let inputs = checked_sum([2 * head_bytes, 8 * shape.heads, size_of_val(&TABLES)])?;
                 (inputs, 5 * head_bytes)
             }
         };
         let (gate_io, extra) = if let Some(gate) = gate {
-            gate.validate(shape)?;
+            gate.validate_rows(shape, rows)?;
             // Gamma and gate cross once. Core and normalized heads stay local.
             (
                 size_of_val(gate.gamma) + size_of_val(gate.gate),
@@ -263,15 +321,17 @@ impl Bank<'_, GdnBankGeometry> {
             coeff_io,
             gate_io,
         ])?;
-        self.write_slot(
-            row.next,
+        self.write_slots(
+            [Some(row.next), prompt.map(|p| p.alternate)],
             io,
             scratch,
             output,
             cancelled,
             async |host, len| {
                 let mut init = owner.initialize(root, host)?;
-                let mut accesses = Vec::with_capacity(if gate.is_some() { 19 } else { 15 });
+                let mut accesses = Vec::with_capacity(
+                    15 + 4 * usize::from(gate.is_some()) + usize::from(prompt.is_some()),
+                );
                 let mut bind = |lease: ResidentLease, access| {
                     let handle = lease.handle();
                     accesses.push((lease, access));
@@ -326,8 +386,10 @@ impl Bank<'_, GdnBankGeometry> {
                 };
                 owner.settle(init, accesses.iter().map(|(l, _)| l)).await?;
                 let back = [result.readback(0, result.bytes())?, flags.readback(0, 4)?];
-                let prior = previous.handle();
-                accesses.extend([(previous, Read), (next.clone(), Write)]);
+                let prior = planes.prior.handle();
+                let next = planes.next.handle();
+                let alternate = planes.alternate.as_ref().map(ResidentLease::handle);
+                planes.bind(&mut accesses);
                 owner.check_bank_accesses(&accesses)?;
                 let arm = || {
                     active(cancelled)?;
@@ -352,17 +414,27 @@ impl Bank<'_, GdnBankGeometry> {
                             softplus,
                             raw,
                         }
-                        .enqueue_with(client, shape.heads, &status, arm)?
+                        .enqueue_with(
+                            client,
+                            rows * shape.heads,
+                            &status,
+                            arm,
+                        )?
                     } else {
                         arm()?
                     };
                     let core = gated.as_ref().map_or(&out, |g| &g.0);
-                    crate::hip::gdn::enqueue_f32_heads(
+                    crate::hip::gdn::enqueue_f32_rows(
                         client,
                         shape.key_heads,
                         shape.heads,
                         shape.grouped,
-                        [&prior, &q, &k, &v, &packed, &next.handle(), core, &status],
+                        [&prior, &q, &k, &v, &packed, &next, core, &status],
+                        alternate.as_ref().map(|alternate| crate::hip::gdn::Prompt {
+                            rows,
+                            alternate,
+                            continuation: false,
+                        }),
                     )?;
                     if let Some((core, norm, gamma, gate, eps, tables)) = gated {
                         Operation::RmsStreams {
@@ -392,7 +464,7 @@ impl Bank<'_, GdnBankGeometry> {
                 if owner.cancel_recurrence.swap(false, Ordering::AcqRel) {
                     cancelled.store(true, Ordering::Release);
                 }
-                physical::finish(flight, &[next, result], &back, len, cancelled).await
+                planes.finish(flight, result, &back, len, cancelled).await
             },
         )
     }
@@ -405,7 +477,7 @@ impl GdnBank for Bank<'_, GdnBankGeometry> {
         output: &mut [f32],
         cancelled: &AtomicBool,
     ) -> Result<()> {
-        self.dispatch(row, None, output, cancelled)
+        self.dispatch(row, None, None, output, cancelled)
     }
 
     fn try_step_gated(
@@ -419,8 +491,19 @@ impl GdnBank for Bank<'_, GdnBankGeometry> {
         if !matches!(row.coefficients, GdnBankCoefficients::Log1p(_)) {
             return Ok(false);
         }
-        self.dispatch(row, Some(gate), output, cancelled)?;
+        self.dispatch(row, Some(gate), None, output, cancelled)?;
         Ok(true)
+    }
+
+    fn prompt_gated(
+        &mut self,
+        step: GdnBankStep<'_>,
+        prompt: RecurrentPrompt,
+        gate: GdnRmsGate<'_>,
+        output: &mut [f32],
+        cancelled: &AtomicBool,
+    ) -> Result<()> {
+        self.dispatch(step, Some(gate), Some(prompt), output, cancelled)
     }
 
     fn readback(&self, base: RootBinding, slot: usize, output: &mut [f32]) -> Result<()> {
@@ -455,19 +538,21 @@ impl<'a> Bank<'a, usize> {
     }
 }
 
-impl ConvBank for Bank<'_, usize> {
-    fn step(
+impl Bank<'_, usize> {
+    fn dispatch_conv(
         &mut self,
         row: ConvBankStep<'_>,
+        prompt: Option<RecurrentPrompt>,
         output: &mut [f32],
         cancelled: &AtomicBool,
     ) -> Result<()> {
         active(cancelled)?;
         let channels = self.shape;
-        let (previous, next) = self.transition(row.base, row.prior, row.next)?;
-        if row.input.len() != channels
+        let planes = self.transition(row.base, row.prior, row.next, prompt)?;
+        if channels.checked_mul(planes.rows) != Some(row.input.len())
             || row.weights.len() != 4 * channels
-            || output.len() != channels
+            || output.len() != row.input.len()
+            || size_of_val(output) > u32::MAX as usize
             || !all_finite_f32(row.input)
             || !all_finite_f32(row.weights)
         {
@@ -475,47 +560,98 @@ impl ConvBank for Bank<'_, usize> {
         }
         let owner = self.owner;
         // Input, four taps and raw output. Both histories stay resident.
-        let io = 4 * 6 * channels;
-        self.write_slot(row.next, io, 0, output, cancelled, async |host, len| {
-            let mut init = owner.initialize(row.base.root(), host)?;
-            let input = init.upload_bytes(f32::as_bytes(row.input), BufferRole::Scratch)?;
-            let weights = init.upload_bytes(f32::as_bytes(row.weights), BufferRole::Scratch)?;
-            let result = init.allocate_empty(4 * len, BufferRole::Scratch)?;
-            let status = init.upload_zeroed(4, BufferRole::Scratch)?;
-            owner
-                .settle(init, [&input, &weights, &result, &status].into_iter())
-                .await?;
-            active(cancelled)?;
-            let back = [result.readback(0, result.bytes())?, status.readback(0, 4)?];
-            let accesses = [
-                (input, DeviceAccess::Read),
-                (weights, DeviceAccess::Read),
-                (previous, DeviceAccess::Read),
-                (next.clone(), DeviceAccess::Write),
-                (result.clone(), DeviceAccess::Write),
-                (status, DeviceAccess::Write),
-            ];
-            let [input, weights, prior, destination, output, status] =
-                accesses.each_ref().map(|(lease, _)| lease.handle());
-            let flight = owner.arm(row.base.root(), &accesses, host)?;
-            // SAFETY: the original Wave32 flight owns all bindings, including
-            // disjoint history planes, the full result and initialized status.
-            unsafe {
-                Operation::Conv {
-                    input: &input,
-                    weights: &weights,
-                    prior: &prior,
-                    next: &destination,
-                    output: &output,
+        let io = checked_sum([
+            size_of_val(row.input),
+            size_of_val(row.weights),
+            size_of_val(output),
+        ])?;
+        self.write_slots(
+            [Some(row.next), prompt.map(|p| p.alternate)],
+            io,
+            0,
+            output,
+            cancelled,
+            async |host, len| {
+                let mut init = owner.initialize(row.base.root(), host)?;
+                let input = init.upload_bytes(f32::as_bytes(row.input), BufferRole::Scratch)?;
+                let weights = init.upload_bytes(f32::as_bytes(row.weights), BufferRole::Scratch)?;
+                let result = init.allocate_empty(4 * len, BufferRole::Scratch)?;
+                let status = init.upload_zeroed(4, BufferRole::Scratch)?;
+                owner
+                    .settle(init, [&input, &weights, &result, &status].into_iter())
+                    .await?;
+                active(cancelled)?;
+                let back = [result.readback(0, result.bytes())?, status.readback(0, 4)?];
+                let mut accesses = Vec::with_capacity(7);
+                accesses.extend([
+                    (input.clone(), DeviceAccess::Read),
+                    (weights.clone(), DeviceAccess::Read),
+                    (result.clone(), DeviceAccess::Write),
+                    (status.clone(), DeviceAccess::Write),
+                ]);
+                planes.bind(&mut accesses);
+                owner.check_bank_accesses(&accesses)?;
+                let input = &input.handle();
+                let weights = &weights.handle();
+                let prior = &planes.prior.handle();
+                let next = &planes.next.handle();
+                let output = &result.handle();
+                let alternate = planes.alternate.as_ref().map(ResidentLease::handle);
+                let op = match &alternate {
+                    Some(alternate) => Operation::ConvRows {
+                        rows: planes.rows,
+                        continuation: false,
+                        input,
+                        weights,
+                        prior,
+                        alternate,
+                        next,
+                        output,
+                    },
+                    None => Operation::Conv {
+                        input,
+                        weights,
+                        prior,
+                        next,
+                        output,
+                    },
+                };
+                // SAFETY: all planes are disjoint. The immutable prefix is the
+                // only history read; both prompt destinations are written in full.
+                let flight = unsafe {
+                    op.enqueue_with(owner.service.client(), len, &status.handle(), || {
+                        active(cancelled)?;
+                        owner.arm(row.base.root(), &accesses, host)
+                    })?
+                };
+                #[cfg(all(test, feature = "hardware-abort-probe"))]
+                if owner.interrupt_convolution.swap(false, Ordering::AcqRel) {
+                    return Err(Error::State("interrupted convolution dispatch".into()));
                 }
-                .enqueue(owner.service.client(), len, &status)?;
-            }
-            #[cfg(all(test, feature = "hardware-abort-probe"))]
-            if owner.interrupt_convolution.swap(false, Ordering::AcqRel) {
-                return Err(Error::State("interrupted convolution dispatch".into()));
-            }
-            physical::finish(flight, &[next, result], &back, len, cancelled).await
-        })
+                planes.finish(flight, result, &back, len, cancelled).await
+            },
+        )
+    }
+}
+
+impl ConvBank for Bank<'_, usize> {
+    fn step(
+        &mut self,
+        row: ConvBankStep<'_>,
+        output: &mut [f32],
+        cancelled: &AtomicBool,
+    ) -> Result<()> {
+        self.dispatch_conv(row, None, output, cancelled)
+    }
+
+    fn prompt(
+        &mut self,
+        step: ConvBankStep<'_>,
+        prompt: RecurrentPrompt,
+        output: &mut [f32],
+        cancelled: &AtomicBool,
+    ) -> Result<()> {
+        self.dispatch_conv(step, Some(prompt), output, cancelled)
     }
 
     fn readback(&self, base: RootBinding, slot: usize, output: &mut [f32]) -> Result<()> {

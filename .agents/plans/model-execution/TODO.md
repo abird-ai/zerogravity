@@ -30,20 +30,24 @@ coverage. Keep exact source variants separate within each quantization.
 | Qwen3.5 0.8B | ROCm | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
 | Qwen3.5 2B | CPU | run/scope/8K/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
 | Qwen3.5 2B | ROCm | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
-| Qwen3.8 27B | CPU | run/scope/yes/– | run/scope/yes/– | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap |
+| Qwen3.8 27B | CPU | run/scope/yes/– | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap |
 | Qwen3.8 27B | ROCm | run/scope/16K+/gap | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap |
-| Qwen4 35B-A3B | CPU | run/scope/yes/– | run/scope/yes/diag | run/scope/yes/diag | run/scope/yes/– | run/scope/yes/– |
+| Qwen4 35B-A3B | CPU | run/scope/yes/– | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap |
 | Qwen4 35B-A3B | ROCm | hybrid/scope/yes/– | hybrid/scope/2K/gap | hybrid/scope/2K/gap | hybrid/scope/2K/gap | hybrid/scope/2K/gap |
 
-- Matched serving comparisons in 32/40 cells: [original ROCm](../../docs/CURRENT_BASELINE.md#four-model-comparison-scope)
+- Matched serving comparisons in 37/40 cells: [original ROCm](../../docs/CURRENT_BASELINE.md#four-model-comparison-scope)
   through 27B, [original CPU](../../docs/CURRENT_BASELINE.md#original-bf16-cpu-serving-on-x2)
-  at both small sizes, both backends on small GGUF, [large GGUF](../../docs/CURRENT_BASELINE.md#large-gguf-serving-on-x2)
-  on ROCm and 27B IQ1/IQ2/Q4 on CPU. Large GGUF trailed llama.cpp
-  at 1K/2K +32 C1 in both orders where repeated; one pair on 27B CPU Q4.
+  at both small sizes and all 32 GGUF cells, including all 16
+  [large GGUF](../../docs/CURRENT_BASELINE.md#large-gguf-serving-on-x2) paths.
+  [27B CPU Q8](../../docs/CURRENT_BASELINE.md#qwen38-27b-cpu) finished
+  2.45× / 2.26× faster than llama.cpp at 1K/2K +32 C1 with identical text
+  in one storage-bound pair. Other large GGUF pairs trailed at both lengths,
+  including both orders where repeated. No repeatable Q8 win yet.
   Qwen4 matched raw IDs, not templated
   controls. Exclude private Haswell timings and the mismatched raw frame.
-  Qwen4 original requires a matching provider,
-  not Exp. No ratio on failed length guards or incomplete streams.
+  27B BF16 CPU lacks a fitting matched control. Qwen4 original needs
+  a matching provider on both backends, not Exp. No ratio on failed
+  length guards or incomplete streams.
 
 - 40/40 have real execution, including [five hybrid Qwen4 cells](evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-token-addressing-and-gdn-coefficients);
   40/40 have [ordinary `run` and `serve`](../serving-and-speculation/TODO.md#serving-and-speculation)
@@ -70,6 +74,32 @@ coverage. Keep exact source variants separate within each quantization.
   32K slots repeated overload and both disconnects; 33+2 and 5+2
   survived. Separate C1 1,025 / 2,055 +32 matched previous ZG and
   llama.cpp text. All physical runs retired to 272,351,232 B, KFD empty.
+- **Qwen4 CPU GGML** · X2, UD-Q4_K_XL, 4 GiB. Whole logical
+  microbatches reuse admitted projections across reader stripes; retained
+  2,013,316,584 B including directories. On both raw serving prompts,
+  all 248,320 logits matched llama.cpp Haswell bitwise at each of two
+  decisions: 1,025 → 760 → 1822 and 2,055 → 332 → 6008. Host charges
+  returned to baseline. F32 KV, no flash, repacking or GPU offload;
+  not the default llama-server arithmetic or a full response comparison.
+- **Qwen4 HIP prompt banks** · X2. Even recurrent prefixes use both
+  private planes; cancelled rewrites invalidate both and preserve the root.
+  Dense queries share consecutive RoPE and causal KV reads, split at
+  scalar padding boundaries. Cross-32 replay exact; compact and preserved
+  masks exact through 32,768. BF16 and four GGUFs matched CPU vector
+  state and all 248,320 logits at 5 and 6, including constrained Q4.
+  A new Q4 HIP prefill matched independent CPU state through 2,051;
+  abandoned group closure left the root intact. All logits and state
+  matched at 2,052 and 2,053 (next 369 and 524). Interrupted convolution,
+  recurrence and KV writes refused publication and stayed fenced after
+  drop. All 14 cases returned to 272,351,232 B VRAM with no KFD clients.
+  SDK interleaving and HTTP passed. Public CPU (3,072 slots) and HIP
+  (32,768 slots) each rejected both overloads, freed a disconnected
+  pending slot, handled active disconnect, finished 33+2 and 5+2 and
+  joined workers. [Q4 reruns](../../docs/CURRENT_BASELINE.md#qwen4-35b-a3b-cpu)
+  retained both ZG replies per backend; CPU and HIP still trail llama.cpp.
+  All 13 private-network check phases passed with bounded resumption.
+  The PTY fixture now drains on cancellation; a fresh child exited 0 on
+  parent interruption. The prior disconnected child was not force-stopped.
 - [27B CPU window scans](../../docs/CURRENT_BASELINE.md#qwen38-27b-cpu):
   X2, 4 GiB replay. Retained 717,217,768 B Q4 or 717,022,704 B Q8
   including directories. Q4 513 inputs (512 + 1) and Q8 65 inputs

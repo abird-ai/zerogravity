@@ -1544,11 +1544,15 @@ and the verified-window controls. Each new push needs authorization.
    [shared HIP placement](CURRENT_BASELINE.md#hip-window-weight-placement)
    the same request returned identical text in 367.11 s. 34.24 GiB
    weight leases, 36.04 GiB sampled peak, no streamed matrices. Still
-   host-coordinated. [Matched large GGUF](CURRENT_BASELINE.md#large-gguf-serving-on-x2):
-   all eight HIP files and 27B IQ2/IQ1 on CPU trailed at 1K/2K +32.
+   host-coordinated. Batched recurrence and dense attention reproduced
+   CPU state through 2,051 in one HIP prefill process and both sparse
+   decisions. [Matched large GGUF](CURRENT_BASELINE.md#large-gguf-serving-on-x2):
+   all 16 CPU/HIP paths measured at C1 1K/2K +32. Only 27B CPU Q8 led,
+   in one storage-bound order. Repeat with order reversed. Qwen4 CPU
+   still rereads routed weights; HIP still transfers intermediates.
    For Qwen4 use the raw user body, not literal chat markers; the two raw
-   endpoints treat those differently. Compare the remaining CPU files;
-   longer sessions and concurrency through saturation remain open.
+   endpoints treat those differently. Longer sessions and concurrency
+   through saturation remain open.
 
 **Other live work.**
 Reuse verified data-only bundles in X2’s managed cache: `qwen3.8-27b-gguf-unsloth-hf-bundle-4af51b35`

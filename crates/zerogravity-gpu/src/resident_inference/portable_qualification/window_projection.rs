@@ -352,6 +352,8 @@ fn run(check: Check) -> Result<()> {
         ranked_rows(&projector, &cancel)?;
         expert_swiglu(&projector, &prompt.ids()[..4], &cancel)?;
         mapped_attention(&projector, &cancel)?;
+        #[cfg(feature = "hardware-abort-probe")]
+        cancelled_prompt_planes(&projector, &cancel)?;
         assert!(!arbiter.snapshot(&key)?.fenced);
     } else if matches!(check, Check::Profiles | Check::Replay) {
         compare_profiles(
@@ -491,10 +493,14 @@ fn run(check: Check) -> Result<()> {
             if step == 0 {
                 let base = gpu.binding();
                 #[cfg(feature = "hardware-abort-probe")]
-                for hook in [&projector.cancel_recurrence, &projector.cancel_swiglu] {
+                for (hook, ids) in [
+                    (&projector.cancel_recurrence, &prompt.ids()[..4]),
+                    (&projector.cancel_recurrence, std::slice::from_ref(&next)),
+                    (&projector.cancel_swiglu, std::slice::from_ref(&next)),
+                ] {
                     hook.store(true, Ordering::Release);
                     let error = gpu
-                        .prepare(&[next], &cancel)
+                        .prepare(ids, &cancel)
                         .err()
                         .expect("post-dispatch cancellation");
                     assert!(
@@ -1040,6 +1046,72 @@ fn ngram_rows(projector: &HipWindowProjector, cancel: &AtomicBool) -> Result<()>
     Ok(())
 }
 
+#[cfg(feature = "hardware-abort-probe")]
+fn cancelled_prompt_planes(projector: &HipWindowProjector, cancel: &AtomicBool) -> Result<()> {
+    use zerogravity_core::{
+        accelerator::{
+            GdnBankCoefficients, GdnBankGeometry, GdnBankStep, GdnCoefficientRegion, GdnRmsGate,
+            RecurrentPrompt,
+        },
+        session_root::SessionAuthority,
+    };
+    let source_identity = projector.source().source_identity();
+    let base = SessionAuthority::new(source_identity)?.binding();
+    let shape = GdnBankGeometry {
+        width: 128,
+        heads: 1,
+        key_heads: 1,
+        grouped: false,
+    };
+    let mut bank = projector.gdn_bank(base, shape, cancel)?;
+    let step = GdnBankStep {
+        base,
+        prior: 0,
+        next: 2,
+        q: &[0.01; 256],
+        k: &[0.01; 256],
+        v: &[1.; 256],
+        coefficients: GdnBankCoefficients::Log1p(GdnCoefficientRegion {
+            source_identity,
+            operation: "gdn_coefficients",
+            alpha: &[0.; 2],
+            beta: &[1.; 2],
+            dt: &[0.],
+            a: &[-1.],
+            scale: 128f32.sqrt().recip(),
+        }),
+    };
+    let gate = GdnRmsGate {
+        gamma: &[1.; 128],
+        gate: &[0.; 256],
+        eps: 1e-6,
+    };
+    let prompt = RecurrentPrompt {
+        rows: 2,
+        alternate: 1,
+    };
+    let mut output = [0.; 256];
+    let mut plane = vec![0.; 128 * 128];
+    bank.prompt_gated(step, prompt, gate, &mut output, cancel)?;
+    for slot in [1, 2] {
+        bank.readback(base, slot, &mut plane)?;
+        assert!(plane[0] > 0.);
+    }
+    // Both initialized planes lose validity when the rewrite is discarded.
+    projector.cancel_recurrence.store(true, Ordering::Release);
+    assert!(
+        bank.prompt_gated(step, prompt, gate, &mut output, cancel)
+            .is_err()
+    );
+    assert!(cancel.swap(false, Ordering::AcqRel));
+    for slot in [1, 2] {
+        assert!(bank.readback(base, slot, &mut plane).is_err());
+    }
+    bank.readback(base, 0, &mut plane)?;
+    assert!(plane.iter().all(|&x| x == 0.));
+    bank.prompt_gated(step, prompt, gate, &mut output, cancel)
+}
+
 fn mapped_attention(projector: &HipWindowProjector, cancel: &AtomicBool) -> Result<()> {
     use zerogravity_core::{
         accelerator::{
@@ -1089,6 +1161,71 @@ fn mapped_attention(projector: &HipWindowProjector, cancel: &AtomicBool) -> Resu
     for v in values.iter_mut().step_by(STRIDE) {
         *v = -f32::from_bits(1);
     }
+
+    // Replay a private suffix across a pitch change with distinct query rows.
+    let row = kv_heads * width;
+    let prefix = 30 * row;
+    let end = prefix + 4 * row;
+    let queries = samples(4 * query.len());
+    bank.append(&keys[..prefix], &values[..prefix], cancel)?;
+    let mut actual = vec![f32::NAN; queries.len()];
+    let dense = KvQuery {
+        query: &queries,
+        positions: &[],
+        preserve_lanes: true,
+        scale,
+    };
+    let stopped = AtomicBool::new(true);
+    assert!(
+        bank.append(&keys[prefix..end], &values[prefix..end], &stopped)
+            .is_err()
+    );
+    assert_eq!(bank.frontier(), 30);
+    bank.append(&keys[prefix..end], &values[prefix..end], cancel)?;
+    assert!(
+        bank.attend(
+            KvQuery {
+                positions: &[0],
+                ..dense
+            },
+            &mut actual,
+            cancel
+        )
+        .is_err()
+    );
+    bank.attend(dense, &mut actual, cancel)?;
+    bank.begin(&authority)?;
+    for (k, v) in keys[..prefix]
+        .chunks_exact(row)
+        .zip(values[..prefix].chunks_exact(row))
+    {
+        bank.append(k, v, cancel)?;
+    }
+    let mut expected = vec![f32::NAN; queries.len()];
+    for (i, (q, out)) in queries
+        .chunks_exact(query.len())
+        .zip(expected.chunks_exact_mut(query.len()))
+        .enumerate()
+    {
+        let start = prefix + i * row;
+        bank.append(
+            &keys[start..start + row],
+            &values[start..start + row],
+            cancel,
+        )?;
+        bank.attend(
+            KvQuery {
+                query: q,
+                positions: &[],
+                preserve_lanes: true,
+                scale,
+            },
+            out,
+            cancel,
+        )?;
+    }
+    exact_words(&expected, &actual, "dense KV across 32 lanes")?;
+    bank.begin(&authority)?;
 
     // Visible prefix and omitted four-row group starts. Incomplete tails stay visible.
     let cases: &[(usize, &[usize])] = &[

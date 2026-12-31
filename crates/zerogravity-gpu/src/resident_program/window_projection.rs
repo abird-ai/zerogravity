@@ -197,6 +197,9 @@ fn active(cancelled: &AtomicBool) -> Result<()> {
 }
 
 impl HipWindowProjector {
+    /// Scratch protected beside all session banks for one active window turn.
+    pub const TURN_BYTES: usize = 32 << 20;
+
     pub fn attach(
         physical: &Arc<ResidentPhysical>,
         model: &impl WindowModel,

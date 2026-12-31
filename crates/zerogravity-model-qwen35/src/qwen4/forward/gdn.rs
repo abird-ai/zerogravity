@@ -3,11 +3,11 @@
 use super::super::rows::{Input, Projection};
 use super::{
     Error, Result, RootAttempt, RootBinding, Rows, TextConfig, WindowProjector, WindowWorkspace,
-    state::{StateReservation, extent, zeros},
+    state::{StateReservation, extent, next_plane, zeros},
 };
 use crate::accelerator::{
     ConvBank, ConvBankStep, GdnBank, GdnBankCoefficients, GdnBankGeometry, GdnBankStep,
-    GdnCoefficientRegion, GdnRmsGate, WindowTransform,
+    GdnCoefficientRegion, GdnRmsGate, RecurrentPrompt, WindowTransform,
 };
 use zerogravity_artifacts::source_weights::VerifiedTensorSource;
 use zerogravity_cpu::ops::{GdnRecurrentHeads, gdn_conv_step};
@@ -188,6 +188,20 @@ impl<'m> Gdn<'m> {
     }
 }
 
+// Reuse the consumed convolution input for three token-major planes.
+fn pack_prompt(mixed: &[f32], raw: &mut [f32], key_width: usize, inner: usize) {
+    let rows = mixed.chunks_exact(2 * key_width + inner);
+    let (q, kv) = raw.split_at_mut(rows.len() * key_width);
+    let (k, v) = kv.split_at_mut(rows.len() * key_width);
+    for (i, row) in rows.enumerate() {
+        let (query, rest) = row.split_at(key_width);
+        let (key, value) = rest.split_at(key_width);
+        q[i * key_width..][..key_width].copy_from_slice(query);
+        k[i * key_width..][..key_width].copy_from_slice(key);
+        v[i * inner..][..inner].copy_from_slice(value);
+    }
+}
+
 impl GdnAttempt<'_, '_> {
     pub(super) fn complete(&self, root: &RootAttempt) -> bool {
         self.base == root.base()
@@ -211,7 +225,7 @@ impl GdnAttempt<'_, '_> {
         let d = layer.gamma.len();
         let keys = c.linear_num_key_heads as usize;
         let heads = layer.a.len();
-        let ((raw, mut z), (beta, alpha)) =
+        let ((mut raw, mut z), (beta, alpha)) =
             rows.with_input(input, c.hidden_size as usize, |hidden| {
                 Ok((
                     layer.qkv_gate.project(hidden)?,
@@ -219,53 +233,74 @@ impl GdnAttempt<'_, '_> {
                 ))
             })?;
         let (channels, inner) = c.linear_widths();
-        let channels = channels as usize;
+        let (channels, inner) = (channels as usize, inner as usize);
+        let count = raw.len() / channels;
+        // Only the first tile can use both private slots. Leave an odd tail scalar.
+        let span = if first_output == 0 && layer.bank.is_some() && self.cursor == layer.committed {
+            (count & !1).max(1)
+        } else {
+            1
+        };
         let (history, state) = layer.draft.split_at_mut(if layer.bank.is_some() {
             0
         } else {
             3 * channels
         });
-        let mut mixed = vec![0.; channels];
+        let mut mixed = vec![0.; span * channels];
         let original = rows.source.gguf_architecture().is_none();
         // Original Q/K L2 uses a fixed epsilon, independent of gated RMS.
         let l2_eps = if original { 1e-6 } else { c.rms_norm_eps };
         let scale = (d as f32).sqrt().recip();
         let qk_gamma = vec![scale; d];
-        let mut core = vec![0.; inner as usize];
-        for (i, (((raw, gate), beta), alpha)) in raw
-            .chunks_exact(channels)
-            .zip(z.chunks_exact_mut(inner as usize))
-            .zip(beta.chunks_exact(heads))
-            .zip(alpha.chunks_exact(heads))
-            .enumerate()
-        {
+        let mut core = vec![0.; span * inner];
+        for i in (0..count).step_by(span) {
             super::check_cancelled(rows.cancelled)?;
-            // Both domains advance to the same private slot, even across tiles.
-            let next = super::state::next_plane(layer.committed, self.cursor);
-            if let Some(bank) = &mut layer.bank {
-                bank.convolution.step(
-                    ConvBankStep {
-                        base: self.base,
-                        prior: self.cursor,
-                        next,
-                        input: raw,
-                        weights: &layer.taps,
-                    },
-                    &mut mixed,
-                    rows.cancelled,
-                )?;
+            let end = (i + span).min(count);
+            let n = end - i;
+            let raw = &mut raw[i * channels..end * channels];
+            let gate = &mut z[i * inner..end * inner];
+            let mixed = &mut mixed[..raw.len()];
+            let core = &mut core[..gate.len()];
+            // An even prompt ends one slot past its penultimate row in both banks.
+            let alternate = next_plane(layer.committed, self.cursor);
+            let prompt = (n > 1).then_some(RecurrentPrompt { rows: n, alternate });
+            let next = if prompt.is_some() {
+                next_plane(layer.committed, alternate)
             } else {
-                gdn_conv_step(raw, &layer.taps, history, &mut mixed)?;
+                alternate
+            };
+            if let Some(bank) = &mut layer.bank {
+                let step = ConvBankStep {
+                    base: self.base,
+                    prior: self.cursor,
+                    next,
+                    input: raw,
+                    weights: &layer.taps,
+                };
+                if let Some(prompt) = prompt {
+                    bank.convolution
+                        .prompt(step, prompt, mixed, rows.cancelled)?;
+                } else {
+                    bank.convolution.step(step, mixed, rows.cancelled)?;
+                }
+            } else {
+                gdn_conv_step(raw, &layer.taps, history, mixed)?;
             }
-            rows.silu_in_place(&mut mixed, None)?;
-            let (qk, v) = mixed.split_at(2 * d * keys);
-            let qk = rows.normalize_heads(qk, &qk_gamma, keys * 2, l2_eps / d as f32)?;
-            let (q, k) = qk.split_at(d * keys);
+            rows.silu_in_place(mixed, None)?;
+            let qkv = if prompt.is_some() {
+                pack_prompt(mixed, raw, d * keys, inner);
+                raw
+            } else {
+                mixed
+            };
+            let (qk, v) = qkv.split_at(2 * d * keys * n);
+            let qk = rows.normalize_heads(qk, &qk_gamma, keys * 2 * n, l2_eps / d as f32)?;
+            let (q, k) = qk.split_at(d * keys * n);
             let region = GdnCoefficientRegion {
                 source_identity: rows.source.source_identity(),
                 operation: "gdn_coefficients",
-                alpha,
-                beta,
+                alpha: &alpha[i * heads..end * heads],
+                beta: &beta[i * heads..end * heads],
                 dt: &layer.dt,
                 a: &layer.a,
                 scale,
@@ -282,42 +317,46 @@ impl GdnAttempt<'_, '_> {
                     coefficients: GdnBankCoefficients::Log1p(region),
                 };
                 if i >= first_output {
-                    gated = bank.matrix.try_step_gated(
-                        step,
-                        GdnRmsGate {
-                            gamma: &layer.gamma,
-                            eps: c.rms_norm_eps,
-                            gate,
-                        },
-                        &mut core,
-                        rows.cancelled,
-                    )?;
+                    let gate = GdnRmsGate {
+                        gamma: &layer.gamma,
+                        eps: c.rms_norm_eps,
+                        gate,
+                    };
+                    gated = if let Some(prompt) = prompt {
+                        bank.matrix
+                            .prompt_gated(step, prompt, gate, core, rows.cancelled)?;
+                        true
+                    } else {
+                        bank.matrix
+                            .try_step_gated(step, gate, core, rows.cancelled)?
+                    };
                 }
                 if !gated {
-                    bank.matrix.step(step, &mut core, rows.cancelled)?;
+                    bank.matrix.step(step, core, rows.cancelled)?;
                 }
-                if !crate::all_finite_f32(&core) {
+                if !crate::all_finite_f32(core) {
                     return Err(Error::State("invalid Qwen4 GDN bank output".into()));
                 }
+                super::check_cancelled(rows.cancelled)?;
                 self.cursor = next;
             } else {
                 let coeff = crate::gdn_coefficients(region, crate::log1p_softplus)?;
                 let recurrent = GdnRecurrentHeads::new(d, q, k, v, &coeff.coefficients, state)?;
                 if original {
-                    recurrent.step_grouped(&mut core)?;
+                    recurrent.step_grouped(core)?;
                 } else {
-                    recurrent.step(&mut core)?;
+                    recurrent.step(core)?;
                 }
             }
-            self.position += 1;
+            self.position += n as u64;
             if i < first_output {
                 continue;
             }
             if gated {
-                gate.copy_from_slice(&core);
+                gate.copy_from_slice(core);
                 continue;
             }
-            let output = rows.normalize_heads(&core, &layer.gamma, heads, c.rms_norm_eps)?;
+            let output = rows.normalize_heads(core, &layer.gamma, heads, c.rms_norm_eps)?;
             // Reuse Z for the gated row. SiLU belongs to the convolution.
             if let Some(projector) = rows.projector {
                 projector.transform(
@@ -333,7 +372,7 @@ impl GdnAttempt<'_, '_> {
                 }
             }
         }
-        let live = &z[first_output * inner as usize..];
+        let live = &z[first_output * inner..];
         if live.is_empty() {
             Ok(Vec::new())
         } else {

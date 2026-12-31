@@ -401,6 +401,13 @@ pub(super) struct Projected {
     first_query: usize,
 }
 
+impl Projected {
+    /// First requested sparse row in this tile, or the row count if none.
+    pub(super) fn first_sparse(&self) -> usize {
+        self.first_sparse
+    }
+}
+
 impl IndexAttempt<'_> {
     /// Consume the same mixed hidden row used by the main Q/K/V projections.
     /// A failed row invalidates the entire proposal, including earlier rows.

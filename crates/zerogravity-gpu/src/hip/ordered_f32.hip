@@ -715,8 +715,11 @@ __device__ __forceinline__ void rotate_split_pair(const float* src, const float*
 extern "C" __global__ __launch_bounds__(128)
 void zg_f32_rotary(const float* input, const float* trig, float* output,
                    unsigned* status, const unsigned long long* info) {
+    const unsigned n = info[0], width = info[1], pairs = info[2];
+    const unsigned row = blockIdx.y;
     const unsigned i = blockIdx.x*128 + threadIdx.x;
-    if (i < info[0]) rotate_split_pair(input, trig, output, i, info[1], info[2], status);
+    if (i >= n) return;
+    rotate_split_pair(input + row*n, trig + row*2*pairs, output + row*n, i, width, pairs, status);
 }
 
 extern "C" __global__ __launch_bounds__(128)

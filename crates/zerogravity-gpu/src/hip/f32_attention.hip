@@ -58,9 +58,11 @@ void zg_f32_append(const float* root_k, const float* root_v, const float* keys,
 constexpr unsigned f32_omitted = ~0u, f32_padding = f32_omitted - 1;
 __device__ __forceinline__ unsigned f32_window_row(const unsigned* mapping,
     unsigned column, unsigned visible, unsigned& flags) {
-    const unsigned row=mapping[column];
-    if(row>=visible && row<f32_padding) flags|=ZG_VIEW_OUT_OF_BOUNDS;
-    return row;
+    const unsigned token=mapping[column];
+    if(gridDim.z>1) {
+        if(token!=(column<visible ? column : f32_padding)) flags|=ZG_VIEW_OUT_OF_BOUNDS;
+    } else if(token>=visible && token<f32_padding) flags|=ZG_VIEW_OUT_OF_BOUNDS;
+    return token;
 }
 
 // One wave per query head and physical column. A nonfinite operand or
@@ -69,7 +71,7 @@ template<bool Window>
 __device__ __forceinline__ void f32_scores(const float* query, const float* keys,
     const unsigned* mapping, float* dots, float* scores, unsigned* status,
     const unsigned long long* info) {
-    const unsigned row=Window ? 0 : blockIdx.z;
+    const unsigned row=blockIdx.z;
     const unsigned pitch=info[0], visible=info[1]+row, groups=info[2], kv=info[3];
     const unsigned head=blockIdx.y, lane=threadIdx.x%32, column=4*blockIdx.x+attention_wave();
     const unsigned query_head=row*gridDim.y+head;
@@ -87,7 +89,7 @@ __device__ __forceinline__ void f32_scores(const float* query, const float* keys
         }
     }
     unsigned flags=0;
-    const unsigned token=Window ? f32_window_row(mapping,column,visible,flags) : column;
+    const unsigned token=Window ? f32_window_row(mapping+row*pitch,column,visible,flags) : column;
     float dot=0.0f;
     if(token<visible) {
         const unsigned key=(token*kv+head/groups)*256;
@@ -125,7 +127,7 @@ void zg_f32_window_scores(const float* query, const float* keys, const unsigned*
 template<bool Window, bool Prompt=false>
 __device__ __forceinline__ void f32_values(const float* probabilities, const float* values,
     const unsigned* mapping, float* output, unsigned* status, const unsigned long long* info) {
-    const unsigned row=Prompt ? blockIdx.z : 0;
+    const unsigned row=Window || Prompt ? blockIdx.z : 0;
     const unsigned pitch=info[0], extent=info[1]+row, groups=info[2], kv=info[3];
     // Each dense row stops at its own source padding boundary.
     const unsigned padded=Window ? pitch : ((extent+255u)&~255u);
@@ -140,7 +142,7 @@ __device__ __forceinline__ void f32_values(const float* probabilities, const flo
             const unsigned column=block+4*i+stripe;
             unsigned token=column;
             if constexpr(Window) {
-                token=f32_window_row(mapping,column,extent,flags);
+                token=f32_window_row(mapping+row*pitch,column,extent,flags);
                 if(token>=extent) {
                     // Interior holes preserve -0. Only terminal padding adds +0.
                     if(token==f32_padding) carry[i]=attention_fma(0.0f,0.0f,carry[i]);

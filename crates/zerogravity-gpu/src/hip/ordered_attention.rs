@@ -738,11 +738,13 @@ fn valid(
         && (rows..=zerogravity_core::numerics::HIP_NATIVE_SOURCE_MAX_CONTEXT).contains(&tokens)
 }
 
-/// One FP32 query row; K and V each have shape `[capacity, kv_heads, 256]`.
-/// Each of `pitch` columns maps to an absolute row below `visible`, `u32::MAX`
-/// for a hole or `u32::MAX - 1` for terminal padding.
+/// FP32 queries `[rows, heads, 256]` share K and V `[capacity, kv_heads, 256]`.
+/// Map `[rows, pitch]` row `i` selects `0..visible+i`, then `u32::MAX - 1`
+/// padding. A single row may instead select sparse absolute positions below
+/// `visible`, compacted or with `u32::MAX` holes.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct WindowAttention {
+    pub rows: usize,
     pub heads: usize,
     pub kv_heads: usize,
     pub capacity: usize,
@@ -755,10 +757,20 @@ impl WindowAttention {
         if !super::gfx1151_wave32(client, 128) {
             return Err(Error::Unsupported("native FP32 attention window".into()));
         }
-        F32Layout::checked(*self)
+        let layout = F32Layout::checked(*self)?;
+        // All dense rows must stop at their own scalar +0 padding boundary.
+        if self.rows > 1 && self.pitch != self.visible.next_multiple_of(32) {
+            return Err(Error::State("native FP32 window padding".into()));
+        }
+        // The map is at most as large as the score plane.
+        let largest = layout.vector.max(layout.cache).max(layout.plane);
+        if (largest * 4) as u64 > client.properties().memory.max_page_size {
+            return Err(Error::Limit("native FP32 attention window page".into()));
+        }
+        Ok(layout)
     }
 
-    /// Write `[heads, pitch]` scaled scores, masking both sentinel kinds with -inf.
+    /// Write `[rows, heads, pitch]` scaled scores, masking both sentinel kinds with -inf.
     ///
     /// # Safety
     /// Qualified FP mode. Retain immutable query, map and initialized K prefix,
@@ -775,13 +787,13 @@ impl WindowAttention {
             return Err(Error::State("native FP32 attention scale".into()));
         }
         let layout = self.layout(client)?;
-        OrderedAttention::WindowScores.enqueue(
+        OrderedAttention::WindowScores.enqueue_grid(
             client,
             layout.score_grid,
             &[
                 (query, layout.vector, ReadOnly),
                 (keys, layout.cache, ReadOnly),
-                (mapping, self.pitch, ReadOnly),
+                (mapping, layout.mapping, ReadOnly),
                 (scores, layout.plane, WriteOnly),
                 (status, 1, ReadWrite),
             ],
@@ -789,7 +801,7 @@ impl WindowAttention {
         )
     }
 
-    /// Reduce `[heads, pitch]` probabilities in 32 physical source lanes.
+    /// Reduce `[rows, heads, pitch]` probabilities in 32 physical source lanes.
     ///
     /// # Safety
     /// Same flight, FP mode, immutable map, disjoint writes and status contract
@@ -801,13 +813,13 @@ impl WindowAttention {
     ) -> Result<()> {
         use BufferIOAttr::*;
         let layout = self.layout(client)?;
-        OrderedAttention::WindowValues.enqueue(
+        OrderedAttention::WindowValues.enqueue_grid(
             client,
             layout.value_grid,
             &[
                 (probabilities, layout.plane, ReadOnly),
                 (values, layout.cache, ReadOnly),
-                (mapping, self.pitch, ReadOnly),
+                (mapping, layout.mapping, ReadOnly),
                 (output, layout.vector, WriteOnly),
                 (status, 1, ReadWrite),
             ],
@@ -821,9 +833,10 @@ pub(crate) struct F32Layout {
     rows: usize,
     vector: usize,
     cache: usize,
+    mapping: usize,
     plane: usize,
-    score_grid: [usize; 2],
-    value_grid: [usize; 2],
+    score_grid: [usize; 3],
+    value_grid: [usize; 3],
     pitch: usize,
     visible: usize,
     groups: usize,
@@ -843,20 +856,13 @@ impl F32Layout {
             return Err(Error::State("native FP32 attention geometry".into()));
         }
         let mut layout = Self::checked(WindowAttention {
+            rows,
             heads: g.query_heads,
             kv_heads: g.kv_heads,
             capacity,
             visible: valid,
             pitch: capacity,
         })?;
-        if !(1..=capacity - valid + 1).contains(&rows)
-            || layout.plane > u32::MAX as usize / 4 / rows
-        {
-            return Err(Error::Limit("native FP32 attention rows".into()));
-        }
-        layout.rows = rows;
-        layout.vector *= rows;
-        layout.plane *= rows;
         // Four waves compute four keys. Past the last such group each
         // thread clears one future column, still covering both full planes.
         let active = (valid + rows - 1).div_ceil(4);
@@ -950,7 +956,7 @@ impl F32Layout {
         use BufferIOAttr::*;
         OrderedAttention::F32Scores.enqueue_grid(
             client,
-            [self.score_grid[0], self.score_grid[1], self.rows],
+            self.score_grid,
             &[
                 (query, self.vector, ReadOnly),
                 (keys, self.cache, ReadOnly),
@@ -976,7 +982,7 @@ impl F32Layout {
         };
         kernel.enqueue_grid(
             client,
-            [self.value_grid[0], self.value_grid[1], self.rows],
+            self.value_grid,
             &[
                 (probabilities, self.plane, ReadOnly),
                 (values, self.cache, ReadOnly),
@@ -989,6 +995,7 @@ impl F32Layout {
 
     fn checked(view: WindowAttention) -> Result<Self> {
         let WindowAttention {
+            rows,
             heads,
             kv_heads,
             capacity,
@@ -1004,19 +1011,27 @@ impl F32Layout {
         {
             return Err(Error::State("native FP32 attention geometry".into()));
         }
+        // Only a compact single-row selection can be narrower than its prefix.
+        if !(1..=capacity - visible + 1).contains(&rows)
+            || (rows > 1 && visible + (rows - 1) > pitch)
+        {
+            return Err(Error::Limit("native FP32 attention rows".into()));
+        }
         // The launch boundary converts words to bytes; both must fit the U32 ABI.
         let words = |rows: usize, width: usize| {
             rows.checked_mul(width)
                 .filter(|&n| n <= u32::MAX as usize / 4)
                 .ok_or_else(|| Error::Limit("native FP32 attention extent".into()))
         };
+        let query_heads = words(rows, heads)?;
         Ok(Self {
-            rows: 1,
-            vector: words(heads, 256)?,
+            rows,
+            vector: words(query_heads, 256)?,
             cache: words(capacity, words(kv_heads, 256)?)?,
-            plane: words(heads, pitch)?,
-            score_grid: [pitch / 4, heads],
-            value_grid: [256 / 32, heads],
+            mapping: words(rows, pitch)?,
+            plane: words(query_heads, pitch)?,
+            score_grid: [pitch / 4, heads, rows],
+            value_grid: [256 / 32, heads, rows],
             pitch,
             visible,
             groups: heads / kv_heads,

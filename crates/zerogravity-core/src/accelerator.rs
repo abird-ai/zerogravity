@@ -154,18 +154,20 @@ pub struct GdnCoefficientRegion<'a> {
 
 impl GdnCoefficientRegion<'_> {
     pub fn validate(self) -> Result<()> {
-        let n = self.alpha.len();
-        if n == 0
-            || self.beta.len() != n
-            || self.dt.len() != n
-            || self.a.len() != n
-            || !self
-                .alpha
-                .iter()
-                .chain(self.beta)
-                .chain(self.dt)
-                .chain(self.a)
-                .all(|x| x.is_finite())
+        self.validate_rows(self.alpha.len(), 1)
+    }
+
+    fn validate_rows(self, heads: usize, rows: usize) -> Result<()> {
+        if heads == 0
+            || rows == 0
+            || rows.checked_mul(heads) != Some(self.alpha.len())
+            || self.beta.len() != self.alpha.len()
+            || self.dt.len() != heads
+            || self.a.len() != heads
+            || !all_finite_f32(self.alpha)
+            || !all_finite_f32(self.beta)
+            || !all_finite_f32(self.dt)
+            || !all_finite_f32(self.a)
             || !self.scale.is_finite()
             || self.scale <= 0.0
         {
@@ -866,8 +868,10 @@ pub struct NgramRows<'a> {
 /// token-major slices; stream index precedes column within each token.
 /// A failed operation invalidates the private attempt, never its committed state.
 pub enum WindowTransform<'a> {
-    /// Rotate the split halves of each head at a single absolute position.
+    /// Rotate split halves in `[rows, heads, width]` order. All heads in
+    /// row `r` share absolute position `position + r`.
     Rotary {
+        rows: usize,
         width: usize,
         rotate: usize,
         theta_scale: f32,
@@ -961,7 +965,8 @@ pub struct KvBankGeometry {
     pub width: usize,
 }
 
-/// Sorted visible positions for one query; empty selects the whole prefix.
+/// One query with sorted visible positions, or consecutive dense queries
+/// ending at the frontier. Empty positions select each row's causal prefix.
 /// Preserved lanes retain gaps in the source reduction tree; compact lanes
 /// use selected ordinals.
 pub struct KvQuery<'a> {
@@ -976,12 +981,15 @@ pub struct KvQuery<'a> {
 pub trait KvBank: Send + Sync {
     fn begin(&mut self, authority: &crate::session_root::SessionAuthority) -> Result<()>;
     fn frontier(&self) -> usize;
+    /// Nonempty matching `[rows, kv_heads, width]` planes in token order.
     fn append(
         &mut self,
         key: &[f32],
         value: &[f32],
         cancelled: &std::sync::atomic::AtomicBool,
     ) -> Result<()>;
+    /// Query and output are `[rows, heads, width]`. Multi-row queries must
+    /// address only the private suffix, never a previous attempt's rows.
     fn attend(
         &self,
         row: KvQuery<'_>,
@@ -1040,6 +1048,17 @@ pub trait PoolBank: Send + Sync {
     ) -> Result<()>;
 }
 
+/// An even run of at least two consecutive tokens. Each per-token vector
+/// independently stores contiguous `[rows, ...]` data. The bank checks
+/// three distinct, in-range slots: `prior` is the immutable committed root,
+/// `alternate` holds the penultimate state and `next` the final proposal.
+/// Never retry after an error.
+#[derive(Clone, Copy, Debug)]
+pub struct RecurrentPrompt {
+    pub rows: usize,
+    pub alternate: usize,
+}
+
 /// Four taps and three private history frames per channel. Slot ownership
 /// follows the same commit/rollback contract as `GdnBank`.
 pub struct ConvBankStep<'a> {
@@ -1054,6 +1073,14 @@ pub trait ConvBank: Send + Sync {
     fn step(
         &mut self,
         row: ConvBankStep<'_>,
+        output: &mut [f32],
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<()>;
+    /// Process `[rows, channels]` input and output with shared tap weights.
+    fn prompt(
+        &mut self,
+        step: ConvBankStep<'_>,
+        prompt: RecurrentPrompt,
         output: &mut [f32],
         cancelled: &std::sync::atomic::AtomicBool,
     ) -> Result<()>;
@@ -1075,6 +1102,21 @@ pub struct GdnBankGeometry {
     pub grouped: bool,
 }
 
+impl GdnBankGeometry {
+    fn value_row_len(self) -> Result<usize> {
+        if self.width == 0
+            || self.heads == 0
+            || self.key_heads == 0
+            || !self.heads.is_multiple_of(self.key_heads)
+        {
+            return Err(Error::Malformed("invalid GDN bank geometry".into()));
+        }
+        self.heads
+            .checked_mul(self.width)
+            .ok_or_else(|| Error::Malformed("GDN value row overflow".into()))
+    }
+}
+
 /// Per-value-head coefficients in the same order as V and the state planes.
 #[derive(Clone, Copy)]
 pub enum GdnBankCoefficients<'a> {
@@ -1093,8 +1135,14 @@ pub struct GdnRmsGate<'a> {
 
 impl GdnRmsGate<'_> {
     pub fn validate(self, shape: GdnBankGeometry) -> Result<()> {
-        if self.gamma.len() != shape.width
-            || shape.heads.checked_mul(shape.width) != Some(self.gate.len())
+        self.validate_rows(shape, 1)
+    }
+
+    /// One shared gamma vector and a gate per token, value head and lane.
+    pub fn validate_rows(self, shape: GdnBankGeometry, rows: usize) -> Result<()> {
+        if rows == 0
+            || self.gamma.len() != shape.width
+            || shape.value_row_len()?.checked_mul(rows) != Some(self.gate.len())
             || self.eps <= 0.
             || !self.eps.is_finite()
             || !all_finite_f32(self.gamma)
@@ -1122,12 +1170,30 @@ pub struct GdnBankStep<'a> {
 impl GdnBankStep<'_> {
     /// The bank separately verifies session ownership and prior state validity.
     pub fn validate(&self, shape: GdnBankGeometry, state_elements: usize) -> Result<()> {
-        if shape.key_heads.checked_mul(shape.width) != Some(self.q.len())
-            || shape.heads.checked_mul(shape.width) != Some(self.v.len())
+        self.validate_rows(shape, state_elements, 1)
+    }
+
+    /// `state_elements` counts one state plane, independent of the token count.
+    pub fn validate_rows(
+        &self,
+        shape: GdnBankGeometry,
+        state_elements: usize,
+        rows: usize,
+    ) -> Result<()> {
+        let value_row = shape.value_row_len()?;
+        if rows == 0
+            || rows
+                .checked_mul(shape.key_heads)
+                .and_then(|n| n.checked_mul(shape.width))
+                != Some(self.q.len())
+            || rows.checked_mul(value_row) != Some(self.v.len())
         {
             return Err(Error::Malformed("GDN bank head count mismatch".into()));
         }
         match self.coefficients {
+            GdnBankCoefficients::Prepared(_) if rows > 1 => Err(Error::Malformed(
+                "GDN prompt requires Log1p coefficients".into(),
+            )),
             GdnBankCoefficients::Prepared(coefficients) => validate_gdn_recurrent_row(
                 shape.width,
                 self.q,
@@ -1142,17 +1208,12 @@ impl GdnBankStep<'_> {
                 {
                     return Err(Error::State("foreign GDN coefficient source".into()));
                 }
-                if !valid_gdn_recurrent_inputs(
-                    shape.width,
-                    self.q,
-                    self.k,
-                    self.v,
-                    region.alpha.len(),
-                    state_elements,
-                ) {
+                if value_row.checked_mul(shape.width) != Some(state_elements)
+                    || !valid_gdn_vectors(self.q, self.k, self.v)
+                {
                     return Err(Error::Malformed("invalid GDN bank row".into()));
                 }
-                region.validate()
+                region.validate_rows(shape.heads, rows)
             }
         }
     }
@@ -1178,6 +1239,16 @@ pub trait GdnBank: Send + Sync {
     ) -> Result<bool> {
         Ok(false)
     }
+    /// Log1p only. Q, K, V, alpha, beta, gate and output each carry all rows;
+    /// dt, A and gamma are shared across rows.
+    fn prompt_gated(
+        &mut self,
+        step: GdnBankStep<'_>,
+        prompt: RecurrentPrompt,
+        gate: GdnRmsGate<'_>,
+        output: &mut [f32],
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<()>;
     fn readback(
         &self,
         base: crate::session_root::RootBinding,
@@ -1241,25 +1312,8 @@ pub fn validate_gdn_state_values(state: &[f32]) -> Result<()> {
     Ok(())
 }
 
-fn valid_gdn_recurrent_inputs(
-    width: usize,
-    q: &[f32],
-    k: &[f32],
-    v: &[f32],
-    heads: usize,
-    state_elements: usize,
-) -> bool {
-    width != 0
-        && !q.is_empty()
-        && q.len() == k.len()
-        && q.len().is_multiple_of(width)
-        && heads != 0
-        && heads.checked_mul(width) == Some(v.len())
-        && v.len().is_multiple_of(q.len())
-        && v.len().checked_mul(width) == Some(state_elements)
-        && all_finite_f32(q)
-        && all_finite_f32(k)
-        && all_finite_f32(v)
+fn valid_gdn_vectors(q: &[f32], k: &[f32], v: &[f32]) -> bool {
+    q.len() == k.len() && all_finite_f32(q) && all_finite_f32(k) && all_finite_f32(v)
 }
 
 /// Row read set for a sequence whose state bank is validated separately.
@@ -1271,7 +1325,14 @@ pub fn validate_gdn_recurrent_row(
     coefficients: &[GdnCoefficients],
     state_elements: usize,
 ) -> Result<()> {
-    if !valid_gdn_recurrent_inputs(width, q, k, v, coefficients.len(), state_elements)
+    if width == 0
+        || q.is_empty()
+        || !q.len().is_multiple_of(width)
+        || coefficients.is_empty()
+        || coefficients.len().checked_mul(width) != Some(v.len())
+        || !v.len().is_multiple_of(q.len())
+        || v.len().checked_mul(width) != Some(state_elements)
+        || !valid_gdn_vectors(q, k, v)
         || !coefficients
             .iter()
             .all(|c| c.gain.is_finite() && c.beta.is_finite() && c.scale.is_finite())
@@ -1570,6 +1631,49 @@ mod tests {
         ] {
             assert!(invalid.validate().is_err());
         }
+    }
+
+    #[test]
+    fn gdn_prompt_shares_parameters_and_one_state_plane() -> Result<()> {
+        let source_identity = SourceIdentity::for_new_allocation()?;
+        let shape = GdnBankGeometry {
+            width: 2,
+            key_heads: 1,
+            heads: 2,
+            grouped: true,
+        };
+        let mut region = GdnCoefficientRegion {
+            source_identity,
+            operation: "gdn",
+            alpha: &[0.; 4],
+            beta: &[1.; 4],
+            dt: &[-1.; 2],
+            a: &[-2.; 2],
+            scale: 0.5,
+        };
+        let mut step = GdnBankStep {
+            base: crate::session_root::SessionAuthority::new(source_identity)?.binding(),
+            prior: 0,
+            next: 2,
+            q: &[1.; 4],
+            k: &[2.; 4],
+            v: &[3.; 8],
+            coefficients: GdnBankCoefficients::Log1p(region),
+        };
+        let mut gate = GdnRmsGate {
+            gamma: &[1.; 2],
+            eps: 1e-6,
+            gate: &[0.; 8],
+        };
+        step.validate_rows(shape, 8, 2)?;
+        gate.validate_rows(shape, 2)?;
+        assert!(step.validate_rows(shape, 16, 2).is_err());
+        region.beta = &[1., 1., 1., f32::NAN];
+        step.coefficients = GdnBankCoefficients::Log1p(region);
+        assert!(step.validate_rows(shape, 8, 2).is_err());
+        gate.gamma = &[1.; 4];
+        assert!(gate.validate_rows(shape, 2).is_err());
+        Ok(())
     }
 
     #[test]
