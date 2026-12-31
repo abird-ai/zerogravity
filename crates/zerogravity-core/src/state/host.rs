@@ -14,19 +14,22 @@ impl TaskDraft {
         &self.attempt
     }
 
-    /// The named domain stages only its suffix for this state-only commit.
+    /// Stage only the suffix of a committed domain, with or without a readout.
     /// Reserve the entire backing capacity plus the temporary suffix in KV.
     pub fn append_kv(&mut self, name: &str, capacity: usize) -> Result<()> {
         let memory = self
             .memory
             .as_mut()
-            .filter(|m| m.readout.is_none())
-            .ok_or_else(|| Error::State("KV append requires admitted state-only draft".into()))?;
+            .ok_or_else(|| Error::State("KV append requires an admitted draft".into()))?;
         if capacity == 0 || memory.appends.contains_key(name) {
             return Err(Error::State("invalid or duplicate KV append".into()));
         }
         memory.appends.insert(name.to_owned(), capacity);
         Ok(())
+    }
+
+    pub(super) fn has_appends(&self) -> bool {
+        self.memory.as_ref().is_some_and(|m| !m.appends.is_empty())
     }
 }
 

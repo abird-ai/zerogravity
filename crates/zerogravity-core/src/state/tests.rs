@@ -1,4 +1,8 @@
 use super::*;
+use crate::resource_arbiter::{
+    AllocationClass, AllocationRequest, GlobalResourceLease, PhysicalDeviceKey, ResourceArbiter,
+    ResourceOwner,
+};
 use std::collections::BTreeSet;
 
 fn required() -> [(String, u64); 3] {
@@ -307,30 +311,28 @@ fn source_bound_stale_competing_and_cloned_attempts_cannot_republish() {
     assert_eq!((out.root_id, out.sequence, out.epoch), (4, 3, 8));
 }
 
+fn reserve_host() -> (PhysicalDeviceKey, ResourceArbiter, GlobalResourceLease) {
+    let key = PhysicalDeviceKey::new("host", "same-name").unwrap();
+    let arbiter = ResourceArbiter::new();
+    arbiter.register(key.clone(), 64).unwrap();
+    let weights = arbiter
+        .admit(
+            &key,
+            ResourceOwner::new("test", "weights").unwrap(),
+            &[AllocationRequest {
+                kind: AllocationClass::ImmutableWeights,
+                bytes: 8,
+            }],
+        )
+        .unwrap();
+    (key, arbiter, weights)
+}
+
 #[test]
 fn host_bound_publication_rejects_raw_foreign_and_undersized_drafts() {
-    use crate::resource_arbiter::{
-        AllocationClass, AllocationRequest, PhysicalDeviceKey, ResourceArbiter, ResourceOwner,
-    };
-    let key = PhysicalDeviceKey::new("host", "same-name").unwrap();
-    let reserve = || {
-        let arbiter = ResourceArbiter::new();
-        arbiter.register(key.clone(), 64).unwrap();
-        let source = arbiter
-            .admit(
-                &key,
-                ResourceOwner::new("test", "weights").unwrap(),
-                &[AllocationRequest {
-                    kind: AllocationClass::ImmutableWeights,
-                    bytes: 8,
-                }],
-            )
-            .unwrap();
-        (arbiter, source)
-    };
-    let (arbiter, weights) = reserve();
+    let (key, arbiter, weights) = reserve_host();
     let host = weights.host_admission().unwrap();
-    let (_, foreign) = reserve();
+    let (_, _, foreign) = reserve_host();
     let source = source();
     let mut c = TaskCoordinator::new_host_bound(1, source, required(), &host).unwrap();
     let before = snapshot(&c);
@@ -441,6 +443,59 @@ fn host_bound_publication_rejects_raw_foreign_and_undersized_drafts() {
     assert_eq!(arbiter.snapshot(&key).unwrap().reserved, 8 + 12);
     drop(later);
     assert_eq!(arbiter.snapshot(&key).unwrap().reserved, 8);
+}
+
+#[test]
+fn readout_append_survives_cancellation_and_is_rejected_in_private_sequences() {
+    let (key, arbiter, weights) = reserve_host();
+    let reserved = || arbiter.snapshot(&key).unwrap().reserved;
+    let host = weights.host_admission().unwrap();
+    let source = source();
+    let mut c = TaskCoordinator::new_host_bound(1, source, required(), &host).unwrap();
+    let draft = |c: &TaskCoordinator| {
+        let attempt = c.begin_advance(1).unwrap();
+        let (mut draft, _scratch) = c.admit_host_draft(&host, attempt, 10, 2, 1, 8).unwrap();
+        draft.append_kv("kv", 8).unwrap();
+        draft
+    };
+    let append = |c: &mut TaskCoordinator, suffix: [u8; 2], cancel: bool| {
+        let draft = draft(c);
+        let mut domains = prepared(draft.attempt().frontier());
+        domains[0].bytes = suffix.to_vec();
+        c.publish_source_bound_cancellable(
+            source,
+            draft,
+            domains,
+            vec![suffix[0]],
+            Some(&AtomicBool::new(cancel)),
+        )
+    };
+    append(&mut c, [1, 2], false).unwrap();
+    let before = snapshot(&c);
+    let mut sequence = c.begin_host_sequence().unwrap();
+    assert!(
+        c.stage_host_readout(&mut sequence, source, draft(&c), prepared(2), vec![3])
+            .is_err()
+    );
+    assert!(sequence.prior().is_none());
+    assert!(append(&mut c, [3, 4], true).is_err());
+    assert_unchanged(&c, &before);
+    assert_eq!(reserved(), 8 + 12);
+
+    let output = append(&mut c, [5, 6], false).unwrap();
+    assert_eq!((output.root_id, output.sequence), (2, 2));
+    assert_eq!(output.payload.as_ref(), &[5]);
+    let saved = c.snapshot();
+    append(&mut c, [7, 8], false).unwrap();
+    let kv = &c.root().domains["kv"].bytes;
+    assert_eq!(kv.as_ptr(), saved.domains["kv"].bytes.as_ptr());
+    assert_eq!(kv.as_ref(), &[1, 2, 5, 6, 7, 8]);
+    assert_eq!(saved.domains["kv"].bytes.as_ref(), &[1, 2, 5, 6]);
+    assert_eq!(before.1.domains["kv"].bytes.as_ref(), &[1, 2]);
+    drop((c, saved, before));
+    assert_eq!(reserved(), 8 + 1);
+    drop(output);
+    assert_eq!(reserved(), 8);
 }
 
 #[test]

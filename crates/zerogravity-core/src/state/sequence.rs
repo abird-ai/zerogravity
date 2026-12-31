@@ -78,17 +78,23 @@ impl TaskCoordinator {
     }
 
     /// Stage equal-sized, nonempty packets in evaluation order with the final
-    /// domains. The producer evaluates from `prior()` or the committed base.
+    /// domains as full replacements. The producer evaluates from `prior()`
+    /// or the committed base.
     pub fn stage_host_readouts(
         &self,
         sequence: &mut HostTaskSequence,
         source: SourceIdentity,
-        TaskDraft { attempt, memory }: TaskDraft,
+        draft: TaskDraft,
         prepared: Vec<PreparedDomain>,
         count: NonZeroUsize,
         payload: Vec<u8>,
     ) -> Result<()> {
         self.require_source(source)?;
+        // prepare_contents appends to the committed root, not sequence.prior().
+        if draft.has_appends() {
+            return Err(Error::State("host sequence requires full domains".into()));
+        }
+        let TaskDraft { attempt, memory } = draft;
         let frontier = self.next_sequence_window(sequence, count)?.frontier();
         attempt.require_advance(sequence.base, source, sequence.base.frontier(), frontier)?;
         let last = self
