@@ -25,9 +25,11 @@ and [correctness policy](../numerics-and-context/CORRECTNESS_POLICY.md).
    shapes and device placement are checked configuration/capability fields.
    Different mathematical architectures get different family implementations;
    matching dimensions alone never establishes interchangeable behavior.
-5. **Share demonstrated behavior.** Reuse the existing operators, source readers,
-   admission and execution spine. Extract an abstraction at a real consumer
-   boundary; do not create a crate/trait/registry for each concept or future use.
+5. **Share the complete execution path.** Reuse source readers, arithmetic,
+   operators, routing, admission and the prepared connections between operations.
+   Extend the shared owner and migrate compatible consumers. Follow the
+   [fast-path composition and opt-out rules](SHARED_EXECUTION_ARCHITECTURE.md#fast-path-composition);
+   do not create a crate/trait/registry for each concept or future use.
 6. **Keep authority explicit.** One mathematical engine/ForwardPlan, the existing
    ResourceArbiter, original completion/fence and sole StateRoot publisher.
    Composing modules cannot introduce another allocator, scheduler or publisher.

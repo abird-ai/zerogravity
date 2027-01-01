@@ -287,7 +287,12 @@ and remaining ports. Read the tables below for measured scope.
 Bind operations, not a list of model-specific optimizations. The
 [model crate](../.agents/plans/pipeline-composition/STRUCTURE_AND_NAMING.md#model-template)
 owns tensor roles, axes, ties, scales, traversal, masks, persistent state
-and readout. Reuse the shared operation wherever those contracts match.
+and readout. Reuse the [complete fast path](../.agents/plans/pipeline-composition/SHARED_EXECUTION_ARCHITECTURE.md#fast-path-composition)
+wherever those contracts match. Trace a real prompt and decode step: does the
+next operation consume the prepared buffer directly, or did the adapter add
+a host readback, synchronization, repack or smaller batch? Check the selected
+route on both the new model and an existing optimized consumer. Fix shared
+gaps at their owner; a separate performance path requires explicit opt-out.
 
 | What the model supplies | Shared implementation | What stays specialized |
 |---|---|---|

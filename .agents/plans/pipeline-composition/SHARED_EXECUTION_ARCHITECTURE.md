@@ -40,6 +40,46 @@ The goal is low complete-request cost under the declared quality and ownership
 contract. Fewer types, launches or copies are useful mechanisms, not independent
 acceptance criteria.
 
+## Fast-path composition
+
+**Default: one implementation for every compatible consumer, old and new.**
+This applies to integration, correctness fixes and optimization. Review the
+actual `run` and `serve` path, not just shared symbols or available kernels.
+
+- **Trace the best compatible path first.** Follow source binding and numerical
+  profile through preparation, dispatch, prefill, decode and publication.
+  Reuse arithmetic, layouts and packs, kernels, routing and expert grouping,
+  batching, fusion, attention, recurrence, scheduling and feedback together.
+  Put missing capabilities in the shared owner; move existing compatible
+  callers there. A different size, codec or model name is not a reason to fork.
+- **Review every producer → consumer boundary.** Keep compatible intermediates
+  in their admitted buffers through the last reader. Reuse prepared bindings,
+  workspace, queues, status and completion. Explain required copies, repacks,
+  waits, host decisions and batch splits. A library boundary is not a reason
+  for one. Resident weights do not imply resident execution.
+- **Keep real differences narrow.** Preserve source identity, logical reduction
+  order, rounding, state effects, capacity, cancellation, fencing and retirement.
+  Select compatible variants by contract and measured device/shape regime.
+  If a contract differs, isolate that operation, not the surrounding pipeline.
+- **Explicit opt-out only.** Before forking otherwise shareable work for
+  specialized performance, obtain explicit user approval for that scope.
+  Record the common path, why shared selection is insufficient, affected
+  regime, matched end-to-end result and when to rejoin in the owning TODO.
+  Keep the common path the default elsewhere. A deadline, a faster kernel
+  alone or a general instruction to optimize is not approval.
+- **Verify inheritance in the same batch.** Check what actually ran, including
+  fallbacks after dependency or layout changes. Compare a real new consumer
+  and an affected established fast path against their controls. Check output,
+  state and release as well as first text, decode, elapsed time and fit. Rank
+  remaining losses by excess seconds for equivalent work. Use existing tests
+  and measurements; report unverified scopes, not a new per-helper gate.
+
+**Failure to avoid:** [Qwen4 HIP](../../docs/CURRENT_BASELINE.md#qwen4-35b-a3b-rocm)
+shared kernels and resident weights but passed host slices and vectors between
+operators. That forced repeated readbacks, and a CPU row cap limited GPU prefill.
+Review where the next operation reads its input, not just where the previous
+one computed it.
+
 ## Follow-up: shared physical ownership and the next native consumer
 
 The Astra architecture-only follow-up

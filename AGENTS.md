@@ -281,10 +281,24 @@ identities and historical evidence while migrating actual consumers.
   limits. A private worker or test-only HTTP adapter is not delivery. Keep
   diagnostics separate and report concrete blockers rather than silently
   deferring registration or exposing unsupported behavior.
-- **Shared inference primitives.** Keep model-neutral operations, resource
-  owners and execution mechanisms in shared libraries. Keep cold configuration,
-  discovery and diagnostics out of inference loops. Claim speedups only where
-  measured.
+- **Share the whole fast path by default.** For every model, format and
+  backend, reuse or extend the shared implementation wherever contracts match.
+  This includes arithmetic, kernels, routing, batching, fusion, scheduling,
+  device buffers, lifetimes, completion **and the connections between operations**.
+  Migrate compatible existing callers too. Sharing a kernel while copying its
+  outputs through the host or bypassing its prepared schedule is not reuse of
+  the fast path. Keep cold configuration and diagnostics out of inference loops.
+- **No implicit performance forks.** A separate implementation of otherwise
+  shareable work requires the user's explicit, scoped opt-out for specialized
+  performance and a measured end-to-end benefit. General implementation
+  approval is not an opt-out. Isolate genuinely different semantics; preserve
+  all compatible work and the original safety and numerical contracts. Follow
+  the [composition review](.agents/plans/pipeline-composition/SHARED_EXECUTION_ARCHITECTURE.md#fast-path-composition).
+- **Largest losses first.** Rank matched workloads by excess wall time, locate
+  the dominant cost and fix it at the shared owner. Remeasure and re-rank after
+  each substantial batch before tackling smaller wins. Check the actual selected
+  path and affected previous wins; correctness alone does not establish reuse
+  or performance. Claim speedups only where measured.
 - **Compound small wins.** Accept repeatable net-positive optimizations even
   when individually small, especially simpler shared primitives and lower
   dispatch, bandwidth or allocation overhead. Select by actual regime; a
