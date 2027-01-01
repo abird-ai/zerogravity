@@ -130,21 +130,25 @@ impl Bank<'_> {
 
 // Internal holes preserve absolute reduction lanes without a PV operation.
 // Trailing omissions, like alignment padding, contribute explicit zeroes.
-fn lane_map(row: &KvQuery<'_>, view: WindowAttention) -> Vec<u32> {
+fn lane_map<'a>(
+    view: WindowAttention,
+    preserve_lanes: bool,
+    positions: impl Fn(usize) -> &'a [usize],
+) -> Vec<u32> {
     let mut map = Vec::with_capacity(view.pitch * view.rows);
-    if row.positions.is_empty() {
-        for i in 0..view.rows {
-            map.extend(0..(view.visible + i) as u32);
-            map.resize((i + 1) * view.pitch, u32::MAX - 1);
-        }
-    } else {
-        for &position in row.positions {
-            if row.preserve_lanes {
-                map.resize(position, u32::MAX);
+    for i in 0..view.rows {
+        let start = i * view.pitch;
+        if view.sparse {
+            for &position in positions(i) {
+                if preserve_lanes {
+                    map.resize(start + position, u32::MAX);
+                }
+                map.push(position as u32);
             }
-            map.push(position as u32);
+        } else {
+            map.extend(0..(view.visible + i) as u32);
         }
-        map.resize(view.pitch, u32::MAX - 1);
+        map.resize(start + view.pitch, u32::MAX - 1);
     }
     map
 }
@@ -260,68 +264,110 @@ impl KvBank for Bank<'_> {
         Ok(())
     }
 
-    fn attend(&self, row: KvQuery<'_>, output: &mut [f32], cancelled: &AtomicBool) -> Result<()> {
+    fn attend_suffix(
+        &self,
+        batch: KvQuery<'_>,
+        row_ends: &[usize],
+        output: &mut [f32],
+        cancelled: &AtomicBool,
+    ) -> Result<()> {
         active(cancelled)?;
         let heads = self.shape.heads;
         let width = heads * self.shape.width;
-        let rows = row.query.len() / width;
+        let rows = batch.query.len() / width;
+        let valid_ends = if row_ends.is_empty() {
+            rows == 1 || batch.positions.is_empty()
+        } else {
+            row_ends.len() == rows
+                && row_ends.last() == Some(&batch.positions.len())
+                && row_ends.is_sorted()
+        };
         if self.cursor == 0
             || rows == 0
-            || !row.query.len().is_multiple_of(width)
-            || output.len() != row.query.len()
-            || (rows > 1
-                && (!row.positions.is_empty()
-                    || rows > self.cursor - self.base.frontier() as usize))
-            || !row.scale.is_finite()
-            || row.scale <= 0.
-            || !all_finite_f32(row.query)
-            || row.positions.len() > self.cursor
-            || row.positions.last().is_some_and(|&p| p >= self.cursor)
-            || !row.positions.is_sorted_by(|a, b| a < b)
+            || !batch.query.len().is_multiple_of(width)
+            || output.len() != batch.query.len()
+            || (rows > 1 && rows > self.cursor - self.base.frontier() as usize)
+            || !valid_ends
+            || !batch.scale.is_finite()
+            || batch.scale <= 0.
+            || !all_finite_f32(batch.query)
         {
             return Err(Error::Malformed("invalid HIP KV query or selection".into()));
         }
+        let positions = |i: usize| {
+            if row_ends.is_empty() {
+                batch.positions
+            } else {
+                let start = if i == 0 { 0 } else { row_ends[i - 1] };
+                &batch.positions[start..row_ends[i]]
+            }
+        };
+        // Check the whole suffix before dispatch. A token already appended for
+        // another query can still be in the future for this one.
+        let prefix = self.cursor - rows;
+        for i in 0..rows {
+            active(cancelled)?;
+            let selected = positions(i);
+            if selected.len() > prefix + i + 1
+                || selected.last().is_some_and(|&p| p > prefix + i)
+                || !selected.is_sorted_by(|a, b| a < b)
+            {
+                return Err(Error::Malformed("invalid HIP KV row selection".into()));
+            }
+        }
+        let layout = |i| {
+            let selected = positions(i);
+            let sparse = !selected.is_empty();
+            let extent = if sparse && !batch.preserve_lanes {
+                selected.len()
+            } else {
+                prefix + i + 1
+            };
+            (extent.next_multiple_of(32), sparse)
+        };
         let limits = self.owner.service.client().properties();
         let grid = limits.hardware.max_cube_count;
         let mut first = 0;
         while first < rows {
             active(cancelled)?;
-            let visible = self.cursor + 1 - rows + first;
-            let extent = if row.positions.is_empty() || row.preserve_lanes {
-                visible
-            } else {
-                row.positions.len()
-            };
-            // Preserve each scalar reduction's terminal +0 lanes. Split at a
-            // pitch change, and keep scratch, pages and grids within one turn.
-            let pitch = extent.next_multiple_of(32);
+            // The compact pitch can shrink as well as grow. Never add extra
+            // terminal +0 operations to make a group rectangular.
+            let (pitch, sparse) = layout(first);
             let per_row = 8 * (width + heads * pitch) + 4 * pitch;
             let page = 4 * heads * pitch.max(self.shape.width);
-            let count = (rows - first)
-                .min(pitch + 1 - extent)
+            let limit = (rows - first)
                 .min((HipWindowProjector::TURN_BYTES - 4) / per_row)
                 .min(limits.memory.max_page_size as usize / page)
                 .min(grid.0 as usize / heads)
                 .min(grid.2 as usize)
                 .max(1);
+            let mut count = 1
+                + (first + 1..first + limit)
+                    .take_while(|&i| layout(i) == (pitch, sparse))
+                    .count();
+            if count > 1 {
+                let room = self.owner.service.remaining_capacity()?.saturating_sub(4);
+                count = count.min((room / per_row).max(1));
+            }
             let range = first * width..(first + count) * width;
-            self.attend_group(
+            first += self.attend_group(
                 WindowAttention {
                     heads,
                     kv_heads: self.shape.kv_heads,
                     capacity: self.shape.capacity,
                     rows: count,
-                    visible,
+                    visible: prefix + first + 1,
                     pitch,
+                    sparse,
                 },
                 KvQuery {
-                    query: &row.query[range.clone()],
-                    ..row
+                    query: &batch.query[range.clone()],
+                    ..batch
                 },
+                |i| positions(first + i),
                 &mut output[range],
                 cancelled,
             )?;
-            first += count;
         }
         Ok(())
     }
@@ -383,30 +429,45 @@ impl KvBank for Bank<'_> {
 }
 
 impl Bank<'_> {
-    fn attend_group(
+    fn attend_group<'a>(
         &self,
-        attention: WindowAttention,
+        mut attention: WindowAttention,
         row: KvQuery<'_>,
+        positions: impl Fn(usize) -> &'a [usize],
         output: &mut [f32],
         cancelled: &AtomicBool,
-    ) -> Result<()> {
-        let len = row.query.len();
+    ) -> Result<usize> {
         let pitch = attention.pitch;
-        let map_len = pitch * attention.rows;
-        let n = attention.heads * map_len;
+        let width = attention.heads * self.shape.width;
         let owner = self.owner;
         let root = self.base.root();
+        // Narrow only before submission. Never retry a flight or its status.
+        let (_map, host) = loop {
+            let map = 4 * pitch * attention.rows;
+            let transfer = 8 * width * attention.rows + map + 8;
+            let admission = owner
+                .source
+                .reserve_workspace(map)
+                .and_then(|lease| owner.staging(transfer).map(|host| (lease, host)));
+            match admission {
+                Err(Error::Resource(_) | Error::Limit(_)) if attention.rows > 1 => {
+                    attention.rows /= 2;
+                }
+                result => break result?,
+            }
+        };
+        let len = width * attention.rows;
+        let map_len = pitch * attention.rows;
+        let n = attention.heads * map_len;
         let bytes = checked_sum([8 * len, 4 * map_len, 8 * n, 4])?;
-        let _map = owner.source.reserve_workspace(4 * map_len)?;
-        let host = owner.staging(8 * len + 4 * map_len + 8)?;
         let request = AllocationRequest {
             kind: AllocationClass::Scratch,
             bytes: bytes as u64,
         };
         let values = block_on(owner.with_slot(&[request], bytes, Some(cancelled), async {
-            let map = lane_map(&row, attention);
+            let map = lane_map(attention, row.preserve_lanes, positions);
             let mut init = owner.initialize(root, &host)?;
-            let query = init.upload_bytes(f32::as_bytes(row.query), BufferRole::Scratch)?;
+            let query = init.upload_bytes(f32::as_bytes(&row.query[..len]), BufferRole::Scratch)?;
             let mapping = init.upload_bytes(u32::as_bytes(&map), BufferRole::Scratch)?;
             let scores = init.allocate_empty(4 * n, BufferRole::Scratch)?;
             let probs = init.allocate_empty(4 * n, BufferRole::Scratch)?;
@@ -453,7 +514,7 @@ impl Bank<'_> {
             values,
             _host: host,
         }
-        .copy_to(output);
-        Ok(())
+        .copy_to(&mut output[..len]);
+        Ok(attention.rows)
     }
 }

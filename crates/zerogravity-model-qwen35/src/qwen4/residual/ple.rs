@@ -6,7 +6,7 @@ use super::{
     TextConfig, TextSource, WindowWorkspace, check_cancelled, finite, normalize,
 };
 use zerogravity_core::{
-    accelerator::{ConvBank, ConvBankStep, WindowTransform},
+    accelerator::{ConvBank, ConvBankStep, RecurrentPrompt, WindowTransform},
     encoding::{ScalarDType, StoredTensorEncoding},
 };
 use zerogravity_cpu::ops::{GgmlBatch, causal_conv4_step, ggml_f16_conv4_step};
@@ -42,6 +42,62 @@ struct Lane<'m> {
 
 fn projected_base(base: Option<RootBinding>) -> Result<RootBinding> {
     base.ok_or_else(|| Error::State("Qwen4 projected PLE requires a session root".into()))
+}
+
+impl Lane<'_> {
+    // Only the initial even run can use both private slots. A trailing
+    // token or a later tile must keep the committed plane untouched.
+    fn convolve(
+        &mut self,
+        base: RootBinding,
+        taps: &[f32],
+        input: &[f32],
+        output: &mut [f32],
+        cancelled: &AtomicBool,
+    ) -> Result<()> {
+        let width = taps.len() / 4;
+        let rows = input.len() / width;
+        let span = if self.cursor == self.committed {
+            (rows & !1).max(1)
+        } else {
+            1
+        };
+        for (x, y) in input
+            .chunks(span * width)
+            .zip(output.chunks_mut(span * width))
+        {
+            check_cancelled(cancelled)?;
+            let alternate = next_plane(self.committed, self.cursor);
+            let next = if x.len() > width {
+                next_plane(self.committed, alternate)
+            } else {
+                alternate
+            };
+            let step = ConvBankStep {
+                base,
+                prior: self.cursor,
+                next,
+                input: x,
+                weights: taps,
+            };
+            if x.len() > width {
+                self.bank.prompt(
+                    step,
+                    RecurrentPrompt {
+                        rows: span,
+                        alternate,
+                    },
+                    y,
+                    cancelled,
+                )?;
+            } else {
+                self.bank.step(step, y, cancelled)?;
+            }
+            finite(y)?;
+            self.cursor = next;
+        }
+        Ok(())
+    }
 }
 
 impl<'m> History<'m> {
@@ -156,33 +212,32 @@ impl<'m> Ple<'m> {
         })?;
         let scale = (width as f32).sqrt().recip();
         let floor = 1e-6;
-        let mut query = vec![0.; wide];
-        let mut normalized = vec![0.; wide];
-        for (i, ((residual, gated), value)) in residual
-            .chunks_exact_mut(wide)
-            .zip(key.chunks_exact_mut(wide))
-            .zip(value.chunks_exact(width))
-            .enumerate()
-        {
-            check_cancelled(rows.cancelled)?;
-            query.copy_from_slice(residual);
-            normalize(rows, c, gated, &self.key_norm)?;
-            normalize(rows, c, &mut query, &self.query_norm)?;
-            if let Some(projector) = rows.projector {
-                projector.transform(
-                    WindowTransform::GatedDot {
-                        width,
-                        streams: c.hc_count as usize,
-                        scale,
-                        floor,
-                        values: gated,
-                        query: &query,
-                        value,
-                    },
-                    rows.cancelled,
-                )?;
-                finite(gated)?;
-            } else {
+        // Key/query normalization, gating and residual updates are row-local.
+        // Only the convolution needs to visit each dilated lane in causal order.
+        let mut query = residual.to_vec();
+        normalize(rows, c, &mut key, &self.key_norm)?;
+        normalize(rows, c, &mut query, &self.query_norm)?;
+        if let Some(projector) = rows.projector {
+            projector.transform(
+                WindowTransform::GatedDot {
+                    width,
+                    streams: c.hc_count as usize,
+                    scale,
+                    floor,
+                    values: &mut key,
+                    query: &query,
+                    value: &value,
+                },
+                rows.cancelled,
+            )?;
+            finite(&key)?;
+        } else {
+            for ((gated, query), value) in key
+                .chunks_exact_mut(wide)
+                .zip(query.chunks_exact(wide))
+                .zip(value.chunks_exact(width))
+            {
+                check_cancelled(rows.cancelled)?;
                 for (k, q) in gated.chunks_exact_mut(width).zip(query.chunks_exact(width)) {
                     // Rounded products, double accumulation, one FP32 scale.
                     let score = k
@@ -206,63 +261,82 @@ impl<'m> Ple<'m> {
                     }
                 }
             }
-            normalized.copy_from_slice(gated);
-            normalize(rows, c, &mut normalized, &self.conv_norm)?;
-            // Independent causal lanes implement dilation without shifting all
-            // history each step. EOS affects the ID hash, not the delay banks.
-            let index = ((position + i as u64) % c.ngram_size) as usize;
-            let conv = &mut query;
-            match &mut self.history {
-                History::Host { draft, .. } => {
-                    let stride = draft.len() / c.ngram_size as usize;
-                    let start = index * stride;
-                    convolve(
-                        &normalized,
-                        &self.taps,
-                        &mut draft[start..start + stride],
-                        conv,
-                    )?;
-                }
-                History::Device {
-                    draft_base, lanes, ..
-                } => {
-                    let lane = &mut lanes[index];
-                    let next = next_plane(lane.committed, lane.cursor);
-                    lane.bank.step(
-                        ConvBankStep {
-                            base: *draft_base,
-                            prior: lane.cursor,
-                            next,
-                            input: &normalized,
-                            weights: &self.taps,
-                        },
-                        conv,
-                        rows.cancelled,
-                    )?;
-                    finite(conv)?;
-                    lane.cursor = next;
+        }
+        let mut normalized = key.clone();
+        normalize(rows, c, &mut normalized, &self.conv_norm)?;
+        let conv = &mut query;
+        let count = residual.len() / wide;
+        let dilation = c.ngram_size as usize;
+        let first = (position % c.ngram_size) as usize;
+        match &mut self.history {
+            History::Host { draft, .. } => {
+                let stride = draft.len() / dilation;
+                for (i, (x, y)) in normalized
+                    .chunks_exact(wide)
+                    .zip(conv.chunks_exact_mut(wide))
+                    .enumerate()
+                {
+                    check_cancelled(rows.cancelled)?;
+                    let start = ((first + i) % dilation) * stride;
+                    convolve(x, &self.taps, &mut draft[start..start + stride], y)?;
                 }
             }
-            rows.silu_in_place(conv, None)?;
-            if let Some(projector) = rows.projector {
-                projector.transform(
-                    WindowTransform::Add {
-                        values: gated,
-                        rhs: conv,
-                    },
-                    rows.cancelled,
-                )?;
-                projector.transform(
-                    WindowTransform::Add {
-                        values: residual,
-                        rhs: gated,
-                    },
-                    rows.cancelled,
-                )?;
-            } else {
-                for ((x, &v), &y) in residual.iter_mut().zip(gated.iter()).zip(conv.iter()) {
-                    *x += v + y;
+            History::Device {
+                draft_base, lanes, ..
+            } => {
+                let mut packed = Vec::new();
+                let mut out = Vec::new();
+                for start in 0..dilation.min(count) {
+                    let lane = &mut lanes[(first + start) % dilation];
+                    let at = start * wide;
+                    if count - start <= dilation {
+                        lane.convolve(
+                            *draft_base,
+                            &self.taps,
+                            &normalized[at..at + wide],
+                            &mut conv[at..at + wide],
+                            rows.cancelled,
+                        )?;
+                        continue;
+                    }
+                    packed.clear();
+                    for x in normalized[at..].chunks_exact(wide).step_by(dilation) {
+                        packed.extend_from_slice(x);
+                    }
+                    out.resize(packed.len(), 0.);
+                    lane.convolve(*draft_base, &self.taps, &packed, &mut out, rows.cancelled)?;
+                    for (y, x) in conv[at..]
+                        .chunks_exact_mut(wide)
+                        .step_by(dilation)
+                        .zip(out.chunks_exact(wide))
+                    {
+                        y.copy_from_slice(x);
+                    }
                 }
+            }
+        }
+        if let Some(projector) = rows.projector {
+            rows.silu_in_place(conv, None)?;
+            projector.transform(
+                WindowTransform::Add {
+                    values: &mut key,
+                    rhs: conv,
+                },
+                rows.cancelled,
+            )?;
+            projector.transform(
+                WindowTransform::Add {
+                    values: residual,
+                    rhs: &key,
+                },
+                rows.cancelled,
+            )?;
+        } else {
+            for part in conv.chunks_exact_mut(wide) {
+                rows.silu_in_place(part, None)?;
+            }
+            for ((x, &v), &y) in residual.iter_mut().zip(&key).zip(conv.iter()) {
+                *x += v + y;
             }
         }
         finite(residual)

@@ -32,7 +32,7 @@ SOFTWARE.
 #[cfg(target_arch = "x86_64")]
 mod avx2;
 #[cfg(target_arch = "x86_64")]
-pub(super) use avx2::{eight_dot, four_dot, sixteen_dot};
+pub(super) use avx2::{eight_dot, four_dot, is_grid, sixteen_dot};
 
 mod float;
 use super::dot_row;
@@ -1332,10 +1332,8 @@ mod tests {
                         "four-column tile {scheme:?} {mode:?}"
                     );
                 }
-                if matches!(
-                    scheme,
-                    QuantScheme::Iq2Xxs | QuantScheme::Q2K | QuantScheme::Iq1M | QuantScheme::Iq1S
-                ) {
+                let grid = iq::codebook(scheme).is_some();
+                if grid || matches!(scheme, QuantScheme::Q2K | QuantScheme::Q6K) {
                     let paired = packs.first_chunk().unwrap();
                     let dot = sixteen_dot(kind, paired, batch);
                     if is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512vnni")
@@ -1353,14 +1351,12 @@ mod tests {
                         assert!(dot.is_none());
                     }
                 }
-                if matches!(
-                    scheme,
-                    QuantScheme::Q4K
-                        | QuantScheme::Q5K
-                        | QuantScheme::Q6K
-                        | QuantScheme::Iq1S
-                        | QuantScheme::Iq1M
-                ) {
+                if grid
+                    || matches!(
+                        scheme,
+                        QuantScheme::Q4K | QuantScheme::Q5K | QuantScheme::Q6K
+                    )
+                {
                     let expected = std::array::from_fn::<_, 8, _>(|c| {
                         portable_dot(kind, &row, &columns[c], &packs[c], batch).to_bits()
                     });
@@ -1489,6 +1485,10 @@ mod tests {
             let mut affine = [0xff; 84];
             affine[80..].copy_from_slice(&row[..4]);
             check(QuantScheme::Q2K, &affine);
+            let mut six = [0; 210]; // centered -32, most negative subscale
+            six[192..208].fill(0x80);
+            six[208..].copy_from_slice(&row[..2]);
+            check(QuantScheme::Q6K, &six);
             let mut grid = [0xff; 66]; // all negative signs, including against -128
             grid[..2].copy_from_slice(&row[..2]);
             check(QuantScheme::Iq2Xxs, &grid);

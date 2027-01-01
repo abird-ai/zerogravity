@@ -3,7 +3,7 @@ use super::{Binding, Error, Result, VerifiedTensorSource, WindowProjector, check
 use std::sync::atomic::AtomicBool;
 use zerogravity_artifacts::{
     codecs::dequantize,
-    source_weights::{ProjectionPlacement, VerifiedMatrix, VerifiedProjection},
+    source_weights::{ProjectionPlacement, VerifiedMatrix, VerifiedProjection, WindowMatrix},
 };
 use zerogravity_core::{
     accelerator::{WindowTransform, program::MatrixAxes},
@@ -20,6 +20,13 @@ pub(super) enum Projection {
 }
 
 impl Projection {
+    pub(super) fn view(&self) -> WindowMatrix<'_> {
+        match self {
+            Self::Gguf(p) => WindowMatrix::Gguf(p),
+            Self::Original(m) => WindowMatrix::Original(m),
+        }
+    }
+
     pub(super) fn bind(source: &VerifiedTensorSource, name: &str) -> Result<Self> {
         if source.gguf_architecture().is_some() {
             return source.gguf_projection(name).map(Self::Gguf);
@@ -396,7 +403,10 @@ impl Rows<'_, '_> {
         if width == 0 || selected.iter().any(|row| row.len() != width) {
             return Err(Error::Malformed("Qwen4 selected row geometry".into()));
         }
-        if selected.len() > projection_batch_rows(width) {
+        if selected.len()
+            > projection_batch_rows(width)
+                .max(self.projector.map_or(1, WindowProjector::prompt_rows))
+        {
             return Err(Error::Limit("Qwen4 selected input tile".into()));
         }
         let mut tile = Vec::with_capacity(selected.len() * width);

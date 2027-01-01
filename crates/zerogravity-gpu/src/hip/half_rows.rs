@@ -30,17 +30,19 @@ const THREADS: u32 = 128;
 #[derive(Clone, Copy, Debug)]
 struct Kernel {
     bf16: bool,
+    indexed: bool,
+    batch: usize,
 }
 
 pub(crate) struct HalfRows {
     kernel: Kernel,
     grid: [u32; 2],
-    info: [u64; 3],
+    info: Vec<u64>,
     handles: [Handle; 3],
 }
 
 impl HalfRows {
-    /// Exact contiguous views: [rows, columns], [inputs, columns], [inputs, rows].
+    /// Contiguous weight view, optionally selecting a matrix per input row.
     pub(crate) fn prepare(
         client: &Client,
         kind: StoredTensorEncoding,
@@ -48,7 +50,9 @@ impl HalfRows {
         rows: usize,
         inputs: usize,
         [weights, activations, output]: [&Handle; 3],
+        starts: &[usize],
     ) -> Result<Self> {
+        let weight_rows = super::raw::weight_rows(rows, inputs, starts)?;
         let bf16 = match kind {
             StoredTensorEncoding::Scalar(ScalarDType::Bf16) => true,
             StoredTensorEncoding::Scalar(ScalarDType::F16) => false,
@@ -67,12 +71,23 @@ impl HalfRows {
             Ok(bytes)
         };
         let floats = StoredTensorEncoding::Scalar(ScalarDType::F32);
-        let grid = [rows.div_ceil(THREADS as usize), inputs];
+        // Indexed inputs need not address the same matrix.
+        let batch = if starts.is_empty() && inputs >= 4 {
+            8
+        } else {
+            1
+        };
+        if client.properties().hardware.max_shared_memory_size < (128 * 33 + batch * 32) * 4 {
+            return Err(Error::Unsupported(
+                "native half projection shared tile".into(),
+            ));
+        }
+        let grid = [rows.div_ceil(THREADS as usize), inputs.div_ceil(batch)];
         check_launch(
             client,
             grid,
             [
-                (weights, extent(kind, columns, rows)?, 2),
+                (weights, extent(kind, columns, weight_rows)?, 2),
                 (activations, extent(floats, columns, inputs)?, 4),
                 (output, extent(floats, rows, inputs)?, 4),
             ],
@@ -85,17 +100,24 @@ impl HalfRows {
         }
         // Take the signed identity (-0.0) from the same f32 Sum as dot_row.
         let seed = std::iter::empty::<f32>().sum::<f32>().to_bits();
+        let mut info = Vec::with_capacity(4 + starts.len());
+        info.extend([columns as u64, rows as u64, u64::from(seed), inputs as u64]);
+        info.extend(starts.iter().map(|&s| s as u64));
         Ok(Self {
-            kernel: Kernel { bf16 },
+            kernel: Kernel {
+                bf16,
+                indexed: !starts.is_empty(),
+                batch,
+            },
             grid: grid.map(|n| n as u32),
-            info: [columns as u64, rows as u64, u64::from(seed)],
+            info,
             handles: [weights.clone(), activations.clone(), output.clone()],
         })
     }
 
     /// Enqueue only. The caller initializes the reads, retains the original
     /// leases through completion and checks every readback value for finiteness.
-    pub(crate) fn launch(&self, client: &Client) -> Result<()> {
+    pub(crate) fn launch(self, client: &Client) -> Result<()> {
         let [weights, activations, output] = &self.handles;
         if client.service_id() != weights.service {
             return Err(Error::State("half projection service changed".into()));
@@ -104,7 +126,7 @@ impl HalfRows {
             .with_buffer_io(weights.clone().binding(), BufferIOAttr::ReadOnly)
             .with_buffer_io(activations.clone().binding(), BufferIOAttr::ReadOnly)
             .with_buffer_io(output.clone().binding(), BufferIOAttr::WriteOnly)
-            .with_info(MetadataBindingInfo::custom(self.info.to_vec()));
+            .with_info(MetadataBindingInfo::custom(self.info));
         client.launch(
             Box::new(self.kernel),
             CubeCount::Static(self.grid[0], self.grid[1], 1),
@@ -118,7 +140,12 @@ impl KernelMetadata for Kernel {
     fn id(&self) -> KernelId {
         KernelId::new::<Self>()
             .cube_dim(Dim3::new_1d(THREADS))
-            .info((self.bf16, const { source_hash(SOURCE) }))
+            .info((
+                self.bf16,
+                self.indexed,
+                self.batch,
+                const { source_hash(SOURCE) },
+            ))
     }
     fn address_type(&self) -> ElemType {
         ElemType::UInt(UIntKind::U32)
@@ -140,7 +167,10 @@ impl CubeKernel for Kernel {
     }
     fn source(&self) -> Option<PrecompiledSource> {
         Some(PrecompiledSource {
-            source: format!("#define ZG_BF16 {}\n{SOURCE}", self.bf16),
+            source: format!(
+                "#define ZG_BF16 {}\n#define ZG_INDEXED {}\n#define ZG_BATCH {}\n{SOURCE}",
+                self.bf16, self.indexed, self.batch
+            ),
             entrypoint_name: "zg_half_rows".into(),
             lang: "hip",
         })

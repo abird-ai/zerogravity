@@ -2712,6 +2712,12 @@ impl ResidentProgram {
         }
     }
     fn certify(&self, client: &Client, source: &Handle, elements: usize) -> usize {
+        Self::certify_plane(client, source, elements, &self.status)
+    }
+
+    // MAX_WORD_OPS bounds a dispatch, not a resident edge. Both planned and
+    // windowed flights pin the complete plane and one initialized sticky word.
+    fn certify_plane(client: &Client, source: &Handle, elements: usize, status: &Handle) -> usize {
         let mut dispatches = 0;
         for offset in (0..elements).step_by(crate::program_kernels::MAX_WORD_OPS) {
             let count = (elements - offset).min(crate::program_kernels::MAX_WORD_OPS);
@@ -2721,7 +2727,7 @@ impl ResidentProgram {
                     grid(count),
                     threads(),
                     arg(source, elements),
-                    arg(&self.status, 1),
+                    arg(status, 1),
                     offset as u32,
                     count as u32,
                     1,

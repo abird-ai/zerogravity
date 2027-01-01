@@ -393,6 +393,8 @@ impl Indexer {
 }
 
 pub(super) struct Projected {
+    start: usize,
+    pooled: usize,
     keys: Vec<f32>,
     queries: Vec<f32>,
     first_selection: usize,
@@ -466,6 +468,8 @@ impl IndexAttempt<'_> {
         };
         self.failed = false;
         Ok(Projected {
+            start: self.next,
+            pooled: 0,
             keys,
             queries,
             first_selection,
@@ -479,11 +483,37 @@ impl IndexAttempt<'_> {
         projected: &mut Projected,
         row: usize,
     ) -> Result<Option<IndexSelection<'_>>> {
+        if self.failed || projected.start.checked_add(row) != Some(self.next) {
+            self.failed = true;
+            return Err(Error::State("out-of-order indexer proposal".into()));
+        }
         self.failed = true;
         check_cancelled(self.cancelled)?;
         let index = &mut *self.index;
         let k = index.groups.shape.width;
         let q = index.groups.shape.heads * k;
+        // Submit after the caller's other projections release their staging.
+        // The logical cursor still consumes every row. validate() rejects a
+        // partially consumed run even if its device flight already completed.
+        let prefix = projected.first_sparse;
+        if row == 0
+            && prefix > 1
+            && let Some(bank) = self.bank.as_deref_mut()
+        {
+            if bank.frontier() != self.next {
+                return Err(Error::State("Qwen4 pool frontier".into()));
+            }
+            if bank.try_append_keys(
+                &projected.keys[..prefix * k],
+                &index.groups.key_gamma,
+                self.cancelled,
+            )? {
+                projected.pooled = prefix;
+            }
+            if bank.frontier() != self.next + projected.pooled {
+                return Err(Error::State("Qwen4 pooled key extent".into()));
+            }
+        }
         let key = &projected.keys[row * k..][..k];
         let query = if row < projected.first_selection {
             None
@@ -492,7 +522,9 @@ impl IndexAttempt<'_> {
         } else {
             Some(&mut projected.queries[(row - projected.first_query) * q..][..q])
         };
-        let selection = if let Some(bank) = self.bank.as_deref_mut() {
+        let selection = if row < projected.pooled {
+            query.map(|_| index.groups.selection(self.next + 1, false))
+        } else if let Some(bank) = self.bank.as_deref_mut() {
             index
                 .groups
                 .append_projected(bank, self.next, key, query.as_deref(), self.cancelled)?

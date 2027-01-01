@@ -1,10 +1,10 @@
-//! Append private KV before attention. Dense device spans use causal prefixes;
+//! Append private KV before attention. Device queries share a causal suffix;
 //! sparse omissions affect only the current query, never later selections.
 use super::super::IndexSelection;
 use super::{
     Error, IndexAttempt, Projection, Result, RootBinding, Rows, TextConfig, WindowProjector,
     WindowWorkspace,
-    state::{StateReservation, extent},
+    state::{StateReservation, extent, slots},
 };
 use crate::accelerator::{
     AttentionQkRegion, AttentionSoftmaxRegion, AttentionValueRegion, KvBank, KvBankGeometry,
@@ -199,12 +199,33 @@ impl<'m> Attention<'m> {
                 };
                 Ok((count, projected, q, k, v))
             })?;
-        let dense_tile =
-            rows.projector.is_some() && first_output == 0 && projected.first_sparse() == count;
-        let span = if dense_tile { count } else { 1 };
-        let mut attended = Vec::with_capacity(if dense_tile { 0 } else { q.len() / 2 });
-        let need_positions = rows.projector.is_some() || self.preserve_mask_lanes;
+        let first_sparse = projected.first_sparse();
+        let sparse = count - first_sparse;
+        let live = count - first_output;
+        // The layer admits one mask. Only an actual sparse prompt needs more,
+        // bounded by its selected groups and partial tail, not KV capacity.
+        let selected = (c.indexer_budget + c.indexer_compress_ratio - 1) as usize;
         let mut positions = Vec::new();
+        let mut row_ends = Vec::new();
+        let (span, mask_workspace) = if rows.projector.is_none() {
+            (1, None)
+        } else if sparse == 0 || live <= 1 {
+            (count, None)
+        } else {
+            let extra = ((sparse - 1) * selected + live) * size_of::<usize>();
+            let admission = rows.source.reserve_workspace(extra).and_then(|lease| {
+                (positions, row_ends) = (slots(sparse * selected)?, slots(live)?);
+                Ok(lease)
+            });
+            match admission {
+                Ok(lease) => (count, Some(lease)),
+                // Keep the single-mask path on pressure, before advancing either bank.
+                Err(Error::Resource(_) | Error::Limit(_)) => (1, None),
+                Err(e) => return Err(e),
+            }
+        };
+        let whole = rows.projector.is_some() && span == count;
+        let mut attended = Vec::with_capacity(if whole { 0 } else { q.len() / 2 });
         for i in (0..count).step_by(span) {
             let end = i + span;
             let k = &mut k[i * self.k.rows()..end * self.k.rows()];
@@ -214,32 +235,33 @@ impl<'m> Attention<'m> {
                 .checked_add(span)
                 .filter(|&n| n <= i32::MAX as usize + 1)
                 .ok_or_else(|| Error::Malformed("invalid source RoPE position".into()))?;
-            // Advance every pooled key. Only dense spans can discard earlier masks;
-            // the last selection borrows the index until this span is consumed.
-            for row in i..end - 1 {
-                index.append(&mut projected, row)?;
-            }
-            let selection = index.append(&mut projected, end - 1)?;
-            let live = if i < first_output {
-                None
-            } else {
-                let selection =
-                    selection.ok_or_else(|| Error::State("missing Qwen4 QSA selection".into()))?;
-                positions.clear();
-                if need_positions && selection.len() != visible {
-                    if dense_tile {
-                        return Err(Error::State("Qwen4 dense KV prefix mismatch".into()));
-                    }
-                    positions.reserve_exact(selection.len());
-                    positions.extend(selection.positions());
-                }
-                let raw = &mut q[(i - first_output) * self.q.rows()..][..span * self.q.rows()];
-                Some((raw, selection))
-            };
+            positions.clear();
             match (&mut self.history, rows.projector) {
                 (History::Device(bank), Some(projector)) => {
-                    // Normalize and rotate the private projection buffers in place.
-                    let prepare = |values: &mut [f32], gamma: &[f32], heads: usize| -> Result<()> {
+                    // The selection borrows the indexer's reusable order buffer.
+                    // Copy each sparse row before appending the next pooled key.
+                    for row in i..end {
+                        let selection = index.append(&mut projected, row)?;
+                        if row < first_output {
+                            continue;
+                        }
+                        let selection = selection
+                            .ok_or_else(|| Error::State("missing Qwen4 QSA selection".into()))?;
+                        if row >= first_sparse {
+                            if !(1..=selected).contains(&selection.len()) {
+                                return Err(Error::State("invalid Qwen4 sparse mask".into()));
+                            }
+                            positions.reserve_exact(selection.len());
+                            positions.extend(selection.positions());
+                        } else if selection.len() != position + (row - i) + 1 {
+                            return Err(Error::State("Qwen4 dense KV prefix mismatch".into()));
+                        }
+                        if mask_workspace.is_some() {
+                            row_ends.push(positions.len());
+                        }
+                    }
+                    // K includes state-only rows. Q starts at the first live position.
+                    let prepare = |values: &mut [f32], gamma: &[f32], heads: usize, skip: usize| {
                         if gamma.len() != head_width
                             || heads.checked_mul(head_width) != Some(values.len())
                         {
@@ -256,11 +278,11 @@ impl<'m> Attention<'m> {
                         )?;
                         projector.transform(
                             WindowTransform::Rotary {
-                                rows: span,
+                                rows: span - skip,
                                 width: head_width,
                                 rotate,
                                 theta_scale,
-                                position,
+                                position: position + skip,
                                 values,
                             },
                             rows.cancelled,
@@ -270,26 +292,37 @@ impl<'m> Attention<'m> {
                         }
                         super::check_cancelled(rows.cancelled)
                     };
-                    prepare(k, &self.k_norm, span * kv_heads)?;
+                    prepare(k, &self.k_norm, span * kv_heads, 0)?;
+                    let suffix = if end <= first_output {
+                        None
+                    } else {
+                        let first = i.max(first_output);
+                        let heads = (end - first) * query_heads;
+                        let start = (first - first_output) * self.q.rows();
+                        let raw = &mut q[start..(end - first_output) * self.q.rows()];
+                        let (mut query, gate) =
+                            crate::split_interleaved_query_gate(raw, heads, head_width)?;
+                        prepare(&mut query, &self.q_norm, heads, first - i)?;
+                        // Reuse the consumed Q/gate plane for the causal PV suffix.
+                        let output = &mut raw[..query.len()];
+                        Some((query, gate, output))
+                    };
                     bank.append(k, v, rows.cancelled)?;
                     super::check_cancelled(rows.cancelled)?;
                     if bank.frontier() != visible {
                         return Err(Error::State("Qwen4 KV append frontier".into()));
                     }
-                    let Some((raw, _)) = live else { continue };
-                    let heads = span * query_heads;
-                    let (mut query, mut gate) =
-                        crate::split_interleaved_query_gate(raw, heads, head_width)?;
-                    prepare(&mut query, &self.q_norm, heads)?;
-                    // Reuse the consumed Q/gate plane for the causal PV suffix.
-                    let output = &mut raw[..query.len()];
-                    bank.attend(
+                    let Some((query, mut gate, output)) = suffix else {
+                        continue;
+                    };
+                    bank.attend_suffix(
                         KvQuery {
                             query: &query,
                             positions: &positions,
                             preserve_lanes: self.preserve_mask_lanes,
                             scale: (head_width as f32).sqrt().recip(),
                         },
+                        &row_ends,
                         output,
                         rows.cancelled,
                     )?;
@@ -306,23 +339,31 @@ impl<'m> Attention<'m> {
                     if !crate::all_finite_f32(&gate) {
                         return Err(Error::State("invalid Qwen4 attention gate".into()));
                     }
-                    if dense_tile {
+                    if whole {
                         attended = gate;
                     } else {
                         attended.extend_from_slice(&gate);
                     }
                 }
                 (History::Host(host), None) => {
+                    let selection = index.append(&mut projected, i)?;
                     let mut key =
                         rows.normalize_heads(k, &self.k_norm, kv_heads, c.rms_norm_eps)?;
-                    let Some((raw, selection)) = live else {
+                    if i < first_output {
                         // K and V persist even when no later layer consumes this row.
                         for head in key.chunks_exact_mut(head_width) {
                             crate::source_rope_head(head, position, rotate, theta_scale);
                         }
                         host.append(&key, v)?;
                         continue;
-                    };
+                    }
+                    let selection = selection
+                        .ok_or_else(|| Error::State("missing Qwen4 QSA selection".into()))?;
+                    if self.preserve_mask_lanes && selection.len() != visible {
+                        positions.reserve_exact(selection.len());
+                        positions.extend(selection.positions());
+                    }
+                    let raw = &q[(i - first_output) * self.q.rows()..][..self.q.rows()];
                     let (query, gate) =
                         crate::split_interleaved_query_gate(raw, query_heads, head_width)?;
                     let kv = crate::source_rope_kv(RopeKvRegion {
@@ -353,6 +394,7 @@ impl<'m> Attention<'m> {
                 _ => return Err(Error::State("Qwen4 KV backend mismatch".into())),
             }
         }
+        drop((positions, row_ends, mask_workspace));
         if attended.is_empty() {
             Ok(attended)
         } else {

@@ -89,9 +89,6 @@ impl Owner {
             } => (physical, model_bytes),
         };
         check_cancelled(cancelled)?;
-        // Fill a projection tile for one slot. Keep the existing shorter
-        // turn when another request may need the worker.
-        let prefill = if config.active_per_worker == 1 { 16 } else { 8 };
         // Measure all banks together, then release the rows before weight placement.
         let probe = |projector: &HipWindowProjector| {
             let active = config.active_per_worker;
@@ -102,7 +99,7 @@ impl Owner {
                 rows.push(native.projected_greedy_session(
                     projector,
                     config.max_context,
-                    prefill,
+                    projector.prefill_rows(active),
                     cancelled,
                 )?);
                 if i == 0 && active > 1 {
@@ -128,7 +125,7 @@ impl Owner {
         )
         .map_err(|e| execution_error(e, cancelled))?;
         Ok(Self {
-            prefill,
+            prefill: projector.prefill_rows(config.active_per_worker),
             execution: Mutex::new(Some(Arc::new(Execution {
                 projector,
                 native: native.clone(),

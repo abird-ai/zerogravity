@@ -1,6 +1,6 @@
 # ZeroGravity — current handoff
 
-Updated: 31 December 2026 (Singapore). **Stage 3a/3b — compare the
+Updated: 1 January 2027 (Singapore). **Stage 3a/3b — compare the
 [40 Qwen combinations](../plans/model-execution/TODO.md#qwen-execution-matrix)
 against matched upstreams.** The selected implementations passed scoped
 checks; no blanket performance acceptance. Stages 1 and 2 are accepted in scope.
@@ -1464,6 +1464,12 @@ do not rerun unchanged model/GPU qualification.
 Work on `pvl-a1` main only. Follow [Start here](#1-start-here) and the
 [live execution checklist](../plans/model-execution/TODO.md#execution-foundations).
 
+**Execution priority.** Apply [fast-path composition](../plans/pipeline-composition/SHARED_EXECUTION_ARCHITECTURE.md#fast-path-composition)
+to existing and new consumers. Start with the largest measured excess time,
+fix common execution and connections together, then re-rank. No independent
+performance fork without explicit user opt-out. Keep work on the main agent;
+no new subagents or unattended long benchmark sweeps.
+
 **X2 testing — 31 Dec user direction.** Use the available host and GPU
 capacity after live headroom and admission. The earlier 4 GiB window
 check and 165 s process deadline are not X2 test limits. Run whole
@@ -1515,9 +1521,11 @@ and the verified-window controls. Each new push needs authorization.
    The host coordinates sources, intermediate transfers and publication.
    [Scheduled HIP](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-private-scheduled-hip-delivery)
    passed two live roots, cancellation, retry, pressure, private HTTP and
-   shutdown on all five. Projected turns consume up to 16 prompt positions
-   with one slot (Q4 113+2), eight otherwise, then one feedback token.
-   Multi-row experts retain gate/up through down projection on device.
+   shutdown on all five. Exclusive HIP turns take up to 128 prompt positions
+   with resident weights, 32 with streaming, eight for concurrent slots.
+   Physical rows still require workspace admission. Adjacent
+   resident expert chains sharing pages use per-input matrix starts;
+   gate/up stay on device through down projection.
    For ` 1 `, [independent controls](../plans/serving-and-speculation/TODO.md#serving-and-speculation)
    attribute the Q4 digit difference to GGML versus Reference arithmetic.
    Both Qwen4 IQ files matched Haswell on 5+2 CPU GGML; HIP matched
@@ -1546,7 +1554,17 @@ and the verified-window controls. Each new push needs authorization.
    weight leases, 36.04 GiB sampled peak, no streamed matrices. Still
    host-coordinated. Batched recurrence and dense attention reproduced
    CPU state through 2,051 in one HIP prefill process and both sparse
-   decisions. [Matched large GGUF](CURRENT_BASELINE.md#large-gguf-serving-on-x2):
+   decisions. [Mapped expert and attention batches](CURRENT_BASELINE.md#qwen4-35b-a3b-rocm)
+   cut Q4 C1 1K/2K +32 from 96/257 to 46/79 s. Wider resident turns,
+   chained mixing, tiled half projections and batched lookup operations
+   reached 30/46 s. Same replies as llama.cpp HIP (1.80/2.56 s).
+   The 2K post-first time did not improve. Q8 1K/2K +32 fell from
+   206/500–510 to 44/68 s across the combined changes; still 20–21×
+   llama.cpp at 2K. CPU/HIP state matched at 135 for Q4 and Q8.
+   Re-rank the largest current losses before selecting work. Reduce host
+   round trips between projections, transforms and state banks through
+   shared prepared execution; preserve rollback on each private root.
+   [Matched large GGUF](CURRENT_BASELINE.md#large-gguf-serving-on-x2):
    all 16 CPU/HIP paths measured at C1 1K/2K +32. Only 27B CPU Q8 led,
    in both storage-bound orders with matching replies. CPU Qwen4 shared
    dense and routed placement cut elapsed on every GGUF. [IQ1 CPU](CURRENT_BASELINE.md#iq1-cpu-concurrency-and-longer-histories)
@@ -1564,7 +1582,10 @@ for 27B IQ1/IQ2, `one08-mj` and `one2b-mj` for Q1_0/IQ1_M, `low08-ud` and
 backend agreement. Separate the public CPU arithmetic from ReferenceV1
 when checking the weak one-bit answers against independent implementations.
 [27B IQ1](CURRENT_BASELINE.md#qwen38-27b-iq1-extended-histories) served
-8K/16K +32 on CPU and HIP. [Tiled FP32 attention](CURRENT_BASELINE.md#hip-dense-attention-tiles)
+8K/16K +32 on CPU and HIP. [27B Q4/Q8 CPU](CURRENT_BASELINE.md#qwen38-27b-windowed-cpu-extended-histories)
+served both lengths, with heavy storage reads. The user stopped the long
+CPU run during the Q8 16K control. Do not resume that sweep.
+[Tiled FP32 attention](CURRENT_BASELINE.md#hip-dense-attention-tiles)
 cut HIP 16K first text from 1,164–1,165 to 450–453 s. All four 27B
 GGUFs served both lengths on HIP; still behind llama.cpp. [Indexed CPU](CURRENT_BASELINE.md#indexed-cpu-readout-and-peer-prefill)
 readout and resident peer prompt reuse cut 16K C1 and 1K C2 latency

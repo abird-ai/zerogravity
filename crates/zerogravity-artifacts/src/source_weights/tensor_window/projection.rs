@@ -49,8 +49,51 @@ impl Placed {
         }
     }
 
+    fn first(&self) -> &VerifiedProjection {
+        &self.planes()[0]
+    }
+
     fn name(&self) -> &str {
-        &self.planes()[0].tensor().name
+        &self.first().tensor().name
+    }
+
+    // Adjacent tiles share their boundary, but a cold projection still
+    // authenticates every chunk it touches. Rank in the paid directory.
+    fn order_dense(
+        entries: &mut [Self],
+        source: &VerifiedTensorSource,
+        budget: usize,
+    ) -> Result<()> {
+        let chunk = source.staging_chunk_bytes() as u64;
+        let chunks = |entry: &Self| {
+            let t = entry.first().tensor();
+            (t.byte_offset % chunk + t.byte_len).div_ceil(chunk)
+        };
+        let coverage = |order: &[Self]| -> Result<u64> {
+            let mut remaining = budget;
+            let mut saved = 0;
+            for entry in order {
+                let cost = entry.first().unscaled_tile_bytes(source)?;
+                if cost <= remaining {
+                    remaining -= cost;
+                    saved += chunks(entry);
+                }
+            }
+            Ok(saved)
+        };
+        // Fewer packed bytes per chunk first. Whole matrices can leave a
+        // hole in the budget, so keep name order unless coverage improves.
+        let original = coverage(entries)?;
+        entries.sort_unstable_by_key(|entry| {
+            let p = entry.first();
+            let t = p.tensor();
+            let density = t.byte_len / chunks(entry);
+            (density, p.matrix.location.shard, t.byte_offset)
+        });
+        if coverage(entries)? <= original {
+            entries.sort_unstable_by(|a, b| a.name().cmp(b.name()));
+        }
+        Ok(())
     }
 }
 
@@ -138,18 +181,26 @@ impl ProjectionPlacement {
                 {
                     continue;
                 }
+                source_not_cancelled(Some(cancelled))?;
                 let p = source.gguf_projection(&info.name)?;
-                if p.has_scale() || !source.0.shards[t.shard].source.cache_stamp_unchanged()? {
-                    continue;
-                }
-                let extra = p.unscaled_tile_bytes(source)?;
-                if extra <= limit - bytes {
-                    p.retain_tiles(source, cancelled)?;
+                if !p.has_scale() {
                     projections.push(Placed::Dense(p));
+                }
+            }
+            Placed::order_dense(&mut projections, source, limit - bytes)?;
+            for placed in &projections {
+                let p = placed.first();
+                let extra = p.unscaled_tile_bytes(source)?;
+                if extra <= limit - bytes
+                    && source.0.shards[p.matrix.location.shard]
+                        .source
+                        .cache_stamp_unchanged()?
+                {
+                    p.retain_tiles(source, cancelled)?;
                     bytes += extra;
                 }
             }
-            let dense = projections.len();
+            projections.retain(|placed| placed.first().is_retained());
             for t in source.0.tensors.values() {
                 let info = &t.info;
                 if info.shape.len() != 3 || !select(info) {
@@ -167,12 +218,10 @@ impl ProjectionPlacement {
                     bytes += extra;
                 }
             }
-            if projections.len() > dense {
-                projections.sort_unstable_by(|a, b| a.name().cmp(b.name()));
-            }
             if projections.is_empty() {
                 return Ok(0);
             }
+            projections.sort_unstable_by(|a, b| a.name().cmp(b.name()));
             source_not_cancelled(Some(cancelled))?;
             let cache = ProjectionCache {
                 projections,

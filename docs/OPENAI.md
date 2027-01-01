@@ -149,9 +149,10 @@ cannot fit together, the worker tries them separately. The mixed Torch 27B CPU a
 interleave requests. The 27B CPU worker reads each matrix window for
 up to eight prompt positions per turn. Qwen4 CPU GGUF shares verified
 weights across slots when the host budget permits. More slots can reduce
-weight residency and increase gaps between streamed tokens. Qwen4 ROCm groups up to 16
-with a single active slot, or eight when multiple slots share the
-worker. Each turn uses one request's own history. Add
+weight residency and increase gaps between streamed tokens. With one active
+slot, Qwen4 ROCm takes up to 128 prompt positions per turn when all weights
+are resident, or 32 with streamed weights. Multiple slots share the worker
+in turns of up to eight positions. Each turn uses one request's own history. Add
 `--max-pending-requests 1` to allow one more request to wait. A full queue
 returns HTTP 429 `queue_full`. If a queued client disconnects, a new request
 can reuse its slot before the worker finishes the current turn. This does

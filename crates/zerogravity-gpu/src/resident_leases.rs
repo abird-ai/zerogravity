@@ -2008,7 +2008,8 @@ impl ResidentInitialization<'_> {
         self.pending_writes.insert(lease.id());
         Ok(lease)
     }
-    pub async fn complete_sync(mut self) -> Result<ResidentReady> {
+
+    fn require_sync_ready(&self) -> Result<()> {
         #[cfg(all(
             any(feature = "qualification", feature = "hip-source"),
             target_os = "linux"
@@ -2027,11 +2028,28 @@ impl ResidentInitialization<'_> {
         if self.events.is_empty() {
             return Err(Error::State("empty resident initialization".into()));
         }
+        Ok(())
+    }
+
+    /// Check the original allocations and any retained operands on the same
+    /// stream barrier. The caller already holds the leases; export no Ready.
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    pub(crate) async fn complete_sync_buffers<'a>(
+        mut self,
+        retained: impl Iterator<Item = &'a ResidentLease>,
+    ) -> Result<()> {
+        self.require_sync_ready()?;
+        let allocated = self.leases.iter().map(|lease| lease.0.handle());
+        let retained = retained.map(|lease| lease.0.handle());
         self.service
             .client
-            .sync()
+            .sync_buffers(allocated.chain(retained))
             .await
-            .map_err(|e| Error::State(format!("resident preparation barrier failed: {e}")))?;
+            .map_err(|e| Error::State(format!("HIP window allocation or upload: {e}")))?;
+        self.retire_after_sync()
+    }
+
+    fn retire_after_sync(&mut self) -> Result<()> {
         self.service.ensure_usable()?;
         {
             let mut ledger =
@@ -2059,6 +2077,17 @@ impl ResidentInitialization<'_> {
             }
         }
         self.armed = false;
+        Ok(())
+    }
+
+    pub async fn complete_sync(mut self) -> Result<ResidentReady> {
+        self.require_sync_ready()?;
+        self.service
+            .client
+            .sync()
+            .await
+            .map_err(|e| Error::State(format!("resident preparation barrier failed: {e}")))?;
+        self.retire_after_sync()?;
         Ok(ResidentReady {
             service: self.service.clone(),
             events: self.events.clone(),

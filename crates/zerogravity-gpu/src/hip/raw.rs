@@ -15,6 +15,24 @@ pub(super) const fn source_hash(source: &str) -> u64 {
     hash
 }
 
+/// Optional per-input weight starts, relative to one exact page view.
+/// The final address of every selected matrix must fit the shader domain.
+pub(super) fn weight_rows(rows: usize, inputs: usize, starts: &[usize]) -> Result<usize> {
+    if starts.is_empty() {
+        return Ok(rows);
+    }
+    if starts.len() != inputs || rows == 0 || !starts.iter().all(|s| s.is_multiple_of(rows)) {
+        return Err(Error::Malformed("HIP input-to-matrix selection".into()));
+    }
+    starts
+        .iter()
+        .max()
+        .unwrap()
+        .checked_add(rows)
+        .filter(|&end| end <= u32::MAX as usize)
+        .ok_or_else(|| Error::Limit("HIP selected weight extent".into()))
+}
+
 pub(super) fn check_launch<'a>(
     client: &Client,
     [gx, gy]: [usize; 2],

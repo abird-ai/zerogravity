@@ -12,7 +12,9 @@ use super::{
 use experts::Experts;
 use ple::Ple;
 use std::sync::{Arc, atomic::AtomicBool};
-use zerogravity_artifacts::source_weights::{GatheredRows, VerifiedMatrix, WindowWorkspace};
+use zerogravity_artifacts::source_weights::{
+    GatheredRows, VerifiedMatrix, WindowMix, WindowWorkspace,
+};
 use zerogravity_core::{
     accelerator::{WindowTransform, program::MatrixAxes},
     optimization::{CausalTail, OutputRows},
@@ -503,12 +505,41 @@ impl Mixer {
         c: &TextConfig,
         residual: &[f32],
     ) -> Result<(Vec<f32>, Vec<f32>)> {
+        let scale = (c.hc_count as f32).recip();
+        let width = c.hidden_size as usize;
+        let wide = self.norm.len();
+        if let Some(projector) = rows.projector
+            && (self.inject.is_some() || self.down.rows() > self.up.columns())
+        {
+            let op = WindowMix {
+                input: residual,
+                width,
+                gamma: &self.norm,
+                eps: c.rms_norm_eps,
+                down: self.down.view(),
+                scatter: self.inject.as_ref().map(Projection::view),
+                up: self.up.view(),
+                scale,
+                scatter_gain: 2.,
+                vector_silu: rows.source.gguf_architecture().is_some(),
+            };
+            if let Some((mixed, scatter)) = projector.try_mix(op, rows.cancelled)? {
+                check_cancelled(rows.cancelled)?;
+                if mixed.len() != residual.len() / wide * width
+                    || scatter.len() != residual.len() / width
+                {
+                    return Err(Error::State("invalid Qwen4 stream mix extent".into()));
+                }
+                finite(&mixed)?;
+                finite(&scatter)?;
+                return Ok((mixed, scatter));
+            }
+        }
         let mut x = residual.to_vec();
         normalize(rows, c, &mut x, &self.norm)?;
         let (mut low, mut scatter) = rows.with_input(&x, self.down.columns(), |input| {
             input.project_pair(&self.down, self.inject.as_ref(), c.hc_lowrank as usize)
         })?;
-        let scale = (c.hc_count as f32).recip();
         if let Some(projector) = rows.projector {
             projector.transform(
                 WindowTransform::Scale {
@@ -538,8 +569,6 @@ impl Mixer {
         }
         rows.silu_in_place(&mut low, None)?;
         let gate = rows.project(&self.up, &low)?;
-        let width = c.hidden_size as usize;
-        let wide = self.norm.len();
         let mut mixed = vec![0.; x.len() / wide * width];
         if let Some(projector) = rows.projector {
             projector.transform(

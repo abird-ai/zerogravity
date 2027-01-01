@@ -178,6 +178,40 @@ __device__ __forceinline__ float sigmoid(float x, const double* tables) {
 }
 
 template<bool Scalar>
+__device__ __forceinline__ float silu_value(float x, const double* tables, unsigned* status) {
+    if (!Scalar && (!finite_word(x) || fabsf(x) > 256.0f)) atomicOr(status, ZG_INTERVAL);
+    const float e = Scalar ? scalar_exp(-x, tables) : vector_exp(-x);
+    // Do not multiply x by a rounded sigmoid here.
+    return rounded_quotient(x, ordered_add(1.0f, e));
+}
+
+// Independent strided halves or two projections. Check before sigmoid:
+// a saturated gate must not hide a nonfinite logit.
+extern "C" __global__ __launch_bounds__(128)
+void zg_f32_split_silu(const float* low, const float* gate, const double* tables,
+                       float* activated, float* scatter, unsigned* status,
+                       const unsigned long long* info) {
+    const unsigned i = blockIdx.x*128 + threadIdx.x;
+    const unsigned n = info[0], width = info[1], streams = info[2];
+    const bool merged = info[1] >> 32, vector = info[2] >> 32;
+    const float scale = __uint_as_float(unsigned(info[3]));
+    if (i < n) {
+        const float x = ordered_mul(low[merged ? i + (i / width) * streams : i], scale);
+        const float y = vector ? silu_value<false>(x, tables, status)
+                               : silu_value<true>(x, tables, status);
+        activated[i] = y;
+        if (!finite_word(x) || !finite_word(y)) atomicOr(status, ZG_NONFINITE_VALUE);
+    } else {
+        const unsigned j = i - n;
+        if (j >= (n / width) * streams) return;
+        const float x = ordered_mul(gate[merged ? j + (1 + j / streams) * width : j], scale);
+        const float y = ordered_mul(__uint_as_float(unsigned(info[3] >> 32)), sigmoid(x, tables));
+        scatter[j] = y;
+        if (!finite_word(x) || !finite_word(y)) atomicOr(status, ZG_NONFINITE_VALUE);
+    }
+}
+
+template<bool Scalar>
 __device__ __forceinline__ void apply_silu(const float* input, const float* multiplier,
     const double* tables, float* output, unsigned* status, const unsigned long long* info) {
     const unsigned i = blockIdx.x*128 + threadIdx.x;
@@ -186,10 +220,7 @@ __device__ __forceinline__ void apply_silu(const float* input, const float* mult
     const unsigned width = info[2];
     const unsigned gate = width ? i + (i / width) * width : i;
     const float x = input[gate];
-    if (!Scalar && (!finite_word(x) || fabsf(x) > 256.0f)) atomicOr(status, ZG_INTERVAL);
-    const float e = Scalar ? scalar_exp(-x, tables) : vector_exp(-x);
-    // Do not multiply x by a rounded sigmoid here.
-    float y = rounded_quotient(x, ordered_add(1.0f, e));
+    float y = silu_value<Scalar>(x, tables, status);
     if (info[1]) y = ordered_mul(y, multiplier[gate + width]);
     output[i] = y;
     if (!finite_word(y)) atomicOr(status, ZG_NONFINITE_VALUE);
@@ -245,44 +276,72 @@ extern "C" __global__ __launch_bounds__(128)
 void zg_f32_pool_sum(const float* key, const float* prior, float* next, float* pooled,
                      unsigned* status, const unsigned long long* info) {
     const unsigned i = blockIdx.x*128 + threadIdx.x;
-    if (i >= info[0]) return;
-    // Copy the first key (including -0) without consuming stale partials.
-    const float sum = info[1] ? ordered_add(prior[i], key[i]) : key[i];
-    const bool complete = info[2] != 0;
+    const unsigned width = info[0], rows = unsigned(info[1]), phase = info[1] >> 32;
+    if (i >= width) return;
+    // Independent groups, serial source order within each channel. Only the
+    // first group may consume prior; only the last writes the new partial.
+    const unsigned group = blockIdx.y, ratio = info[2];
+    const unsigned start = group ? group*ratio - phase : 0;
+    const unsigned used = group ? 0 : phase;
+    const unsigned count = rows - start < ratio - used ? rows - start : ratio - used;
+    // Copy each fresh first key (including -0), never add it to a zero seed.
+    float sum = key[start*width + i];
+    if (used) sum = ordered_add(prior[i], sum);
+    for (unsigned r = 1; r < count; ++r)
+        sum = ordered_add(sum, key[(start+r)*width + i]);
+    const bool complete = used + count == ratio;
     const float mean = complete ? ordered_mul(sum, __uint_as_float(unsigned(info[3]))) : 0.0f;
-    next[i] = complete ? 0.0f : sum;
-    pooled[i] = mean;
+    if (complete || !group) pooled[group*width + i] = mean;
+    if (start + count == rows) next[i] = complete ? 0.0f : sum;
     if (!finite_word(sum) || !finite_word(mean)) atomicOr(status, ZG_NONFINITE_VALUE);
 }
 
-// Four independent Wave32 dots per round, including a partial final round.
-template<unsigned Groups>
-__device__ __forceinline__ void pool_select(const float* query, const float* keys, float* output,
-                                           unsigned* status, const unsigned long long* info) {
-    static_assert(Groups <= 65536 && (Groups & (Groups - 1)) == 0, "pool rank geometry");
-    const unsigned width = info[0], heads = info[1], complete = unsigned(info[2]), k = info[2] >> 32;
+// One Wave32 per group. The same ordered head fold feeds both the grid
+// producer and the single-workgroup fallback without score scratch.
+__device__ __forceinline__ void pool_score(const float* query, const float* keys, float* scores,
+    unsigned group, unsigned* status, const unsigned long long* info) {
+    const unsigned width = info[0], heads = info[1], lane = threadIdx.x % 32;
     const float scale = __uint_as_float(unsigned(info[3]));
+    float score = 0.0f;
+    bool invalid = false;
+    for (unsigned h = 0; h < heads; ++h) {
+        const float dot = source_wave_dot(query + h*width, keys + group*width, width);
+        // ReLU can hide a nonfinite dot.
+        if (!lane) {
+            invalid |= !finite_word(dot);
+            score = __builtin_fmaf(fmaxf(dot, 0.0f), scale, score);
+        }
+    }
+    if (!lane) {
+        if (invalid || !finite_word(score)) {
+            atomicOr(status, ZG_NONFINITE_VALUE);
+            score = 0.0f;
+        }
+        scores[group] = score;
+    }
+}
+
+extern "C" __global__ __launch_bounds__(128)
+void zg_f32_pool_scores(const float* query, const float* keys, float* scores,
+                        unsigned* status, const unsigned long long* info) {
+    const unsigned group = blockIdx.x*4 + threadIdx.x/32;
+    if (group < unsigned(info[2])) pool_score(query, keys, scores, group, status, info);
+}
+
+template<unsigned Groups>
+__device__ __forceinline__ void pool_select(const float* query, const float* keys,
+    const float* precomputed, float* output, unsigned* status, const unsigned long long* info) {
+    static_assert(Groups <= 65536 && (Groups & (Groups - 1)) == 0, "pool rank geometry");
+    const unsigned complete = unsigned(info[2]), k = info[2] >> 32;
     const unsigned tid = threadIdx.x, lane = tid % 32;
     __shared__ float scores[Groups];
     __shared__ unsigned short order[Groups];
-    for (unsigned group = tid / 32; group < complete; group += 4) {
-        float score = 0.0f;
-        bool invalid = false;
-        for (unsigned h = 0; h < heads; ++h) {
-            const float dot = source_wave_dot(query + h*width, keys + group*width, width);
-            // Lane zero includes the scalar tail. ReLU can hide a nonfinite dot.
-            if (!lane) {
-                invalid |= !finite_word(dot);
-                score = __builtin_fmaf(fmaxf(dot, 0.0f), scale, score);
-            }
-        }
-        if (!lane) {
-            if (invalid || !finite_word(score)) {
-                atomicOr(status, ZG_NONFINITE_VALUE);
-                score = 0.0f;
-            }
-            scores[group] = score;
-        }
+    if (precomputed) {
+        for (unsigned group = tid; group < complete; group += 128)
+            scores[group] = precomputed[group];
+    } else {
+        for (unsigned group = tid / 32; group < complete; group += 4)
+            pool_score(query, keys, scores, group, status, info);
     }
     unsigned padded = 1;
     while (padded < complete) padded <<= 1;
@@ -317,13 +376,25 @@ __device__ __forceinline__ void pool_select(const float* query, const float* key
 extern "C" __global__ __launch_bounds__(128)
 void zg_f32_pool_select(const float* query, const float* keys, float* output,
                         unsigned* status, const unsigned long long* info) {
-    pool_select<ZG_TOP_K_MAX>(query, keys, output, status, info);
+    pool_select<ZG_TOP_K_MAX>(query, keys, nullptr, output, status, info);
 }
 
 extern "C" __global__ __launch_bounds__(128)
 void zg_f32_pool_select_wide(const float* query, const float* keys, float* output,
                              unsigned* status, const unsigned long long* info) {
-    pool_select<ZG_POOL_MAX>(query, keys, output, status, info);
+    pool_select<ZG_POOL_MAX>(query, keys, nullptr, output, status, info);
+}
+
+extern "C" __global__ __launch_bounds__(128)
+void zg_f32_pool_rank(const float* scores, float* output,
+                      unsigned* status, const unsigned long long* info) {
+    pool_select<ZG_TOP_K_MAX>(nullptr, nullptr, scores, output, status, info);
+}
+
+extern "C" __global__ __launch_bounds__(128)
+void zg_f32_pool_rank_wide(const float* scores, float* output,
+                           unsigned* status, const unsigned long long* info) {
+    pool_select<ZG_POOL_MAX>(nullptr, nullptr, scores, output, status, info);
 }
 
 // One unpadded softmax per block. Padding is only for the permutation:

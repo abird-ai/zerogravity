@@ -310,21 +310,8 @@ impl Experts {
             .map(|row| projected_route(row, experts));
         let mut ranked = zeros(words)?;
         let mut weights = zeros(slots)?;
-        ranked_expert_batches::<8, _>(input, k, routes, |groups| {
-            if groups.len() > 1
-                && self.try_project_batch(rows, c, projector, groups, &mut ranked, &mut weights)?
-            {
-                return Ok(());
-            }
-            // A singleton or a pre-submission decline. No batch scratch held.
-            let mut selected = Vec::with_capacity(tokens);
-            for group in groups {
-                selected.clear();
-                selected.extend(group.inputs());
-                let output = self.project_group(rows, c, group.id(), &selected, selected.len())?;
-                group.scatter(&output, &mut ranked, &mut weights)?;
-            }
-            Ok(())
+        ranked_expert_batches::<{ WindowSwiGlu::MAX_CHAINS }, _>(input, k, routes, |groups| {
+            self.project_batches(rows, c, projector, groups, &mut ranked, &mut weights)
         })?;
         drop(choices);
 
@@ -352,6 +339,37 @@ impl Experts {
             self.up.as_ref().map(|up| up.select(expert)).transpose()?,
             self.down.select(expert)?,
         ))
+    }
+
+    fn project_batches(
+        &self,
+        rows: &Rows<'_, '_>,
+        c: &TextConfig,
+        projector: &dyn WindowProjector,
+        groups: &[ExpertGroup<'_>],
+        ranked: &mut [f32],
+        weights: &mut [f32],
+    ) -> Result<()> {
+        if groups.len() > 1 {
+            if self.try_project_batch(rows, c, projector, groups, ranked, weights)? {
+                return Ok(());
+            }
+            // The selected row count, not just the number of distinct experts,
+            // can exceed one flight. Split only a pre-submission decline.
+            if projector.prompt_rows() > 1 {
+                let (left, right) = groups.split_at(groups.len() / 2);
+                self.project_batches(rows, c, projector, left, ranked, weights)?;
+                return self.project_batches(rows, c, projector, right, ranked, weights);
+            }
+        }
+        let mut selected = Vec::new();
+        for group in groups {
+            selected.clear();
+            selected.extend(group.inputs());
+            let output = self.project_group(rows, c, group.id(), &selected, selected.len())?;
+            group.scatter(&output, ranked, weights)?;
+        }
+        Ok(())
     }
 
     fn try_project_batch(

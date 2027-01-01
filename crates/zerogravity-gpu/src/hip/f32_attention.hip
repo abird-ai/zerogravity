@@ -57,9 +57,9 @@ void zg_f32_append(const float* root_k, const float* root_v, const float* keys,
 // the KV load uses the mapped row. Both callers guard it before indexing.
 constexpr unsigned f32_omitted = ~0u, f32_padding = f32_omitted - 1;
 __device__ __forceinline__ unsigned f32_window_row(const unsigned* mapping,
-    unsigned column, unsigned visible, unsigned& flags) {
+    unsigned column, unsigned visible, bool sparse, unsigned& flags) {
     const unsigned token=mapping[column];
-    if(gridDim.z>1) {
+    if(!sparse) {
         if(token!=(column<visible ? column : f32_padding)) flags|=ZG_VIEW_OUT_OF_BOUNDS;
     } else if(token>=visible && token<f32_padding) flags|=ZG_VIEW_OUT_OF_BOUNDS;
     return token;
@@ -95,7 +95,8 @@ __device__ __forceinline__ void f32_scores(const float* query, const float* keys
         }
     }
     unsigned flags=0;
-    const unsigned token=Window ? f32_window_row(mapping+row*pitch,column,visible,flags) : column;
+    const unsigned token=Window ? f32_window_row(mapping+row*pitch,column,visible,info[5]!=0,flags)
+                                : column;
     float dot[Rows]={};
     if(token<visible+Rows-1) {
         const unsigned key=(token*kv+head/groups)*256;
@@ -158,7 +159,7 @@ __device__ __forceinline__ void f32_values(const float* probabilities, const flo
             const unsigned column=block+4*i+stripe;
             unsigned token=column;
             if constexpr(Window) {
-                token=f32_window_row(mapping+row*pitch,column,extent,flags);
+                token=f32_window_row(mapping+row*pitch,column,extent,info[5]!=0,flags);
                 if(token>=extent) {
                     // Interior holes preserve -0. Only terminal padding adds +0.
                     if(token==f32_padding) carry[0][i]=attention_fma(0.0f,0.0f,carry[0][i]);

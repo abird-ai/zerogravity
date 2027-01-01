@@ -743,9 +743,9 @@ fn valid(
 }
 
 /// FP32 queries `[rows, heads, 256]` share K and V `[capacity, kv_heads, 256]`.
-/// Map `[rows, pitch]` row `i` selects `0..visible+i`, then `u32::MAX - 1`
-/// padding. A single row may instead select sparse absolute positions below
-/// `visible`, compacted or with `u32::MAX` holes.
+/// Map `[rows, pitch]` row `i` selects the prefix `0..visible+i` or a
+/// sorted subset, compacted or with `u32::MAX` holes. `u32::MAX - 1` is
+/// terminal padding. Each row must use its own scalar reduction pitch.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct WindowAttention {
     pub rows: usize,
@@ -754,6 +754,7 @@ pub(crate) struct WindowAttention {
     pub capacity: usize,
     pub visible: usize,
     pub pitch: usize,
+    pub sparse: bool,
 }
 
 impl WindowAttention {
@@ -763,7 +764,7 @@ impl WindowAttention {
         }
         let layout = F32Layout::checked(*self)?;
         // All dense rows must stop at their own scalar +0 padding boundary.
-        if self.rows > 1 && self.pitch != self.visible.next_multiple_of(32) {
+        if !self.sparse && self.pitch != self.visible.next_multiple_of(32) {
             return Err(Error::State("native FP32 window padding".into()));
         }
         // The map is at most as large as the score plane.
@@ -801,7 +802,7 @@ impl WindowAttention {
                 (scores, layout.plane, WriteOnly),
                 (status, 1, ReadWrite),
             ],
-            &layout.score_info(scale),
+            &layout.window_info(scale, self.sparse),
         )
     }
 
@@ -827,7 +828,7 @@ impl WindowAttention {
                 (output, layout.vector, WriteOnly),
                 (status, 1, ReadWrite),
             ],
-            &layout.value_info(),
+            &layout.window_info(0., self.sparse),
         )
     }
 }
@@ -866,6 +867,7 @@ impl F32Layout {
             capacity,
             visible: valid,
             pitch: capacity,
+            sparse: false,
         })?;
         // Four waves compute four keys. Past the last such group each
         // thread clears one future column, still covering both full planes.
@@ -1025,6 +1027,7 @@ impl F32Layout {
             capacity,
             visible,
             pitch,
+            sparse,
         } = view;
         if heads == 0
             || kv_heads == 0
@@ -1035,9 +1038,9 @@ impl F32Layout {
         {
             return Err(Error::State("native FP32 attention geometry".into()));
         }
-        // Only a compact single-row selection can be narrower than its prefix.
+        // Compact mapped rows can be narrower than their causal prefixes.
         if !(1..=capacity - visible + 1).contains(&rows)
-            || (rows > 1 && visible + (rows - 1) > pitch)
+            || (!sparse && visible + (rows - 1) > pitch)
         {
             return Err(Error::Limit("native FP32 attention rows".into()));
         }
@@ -1075,6 +1078,11 @@ impl F32Layout {
 
     fn value_info(&self) -> [usize; 4] {
         [self.pitch, self.visible, self.groups, self.kv_heads]
+    }
+
+    fn window_info(&self, scale: f32, sparse: bool) -> [usize; 6] {
+        let [pitch, visible, groups, kv, bits] = self.score_info(scale);
+        [pitch, visible, groups, kv, bits, usize::from(sparse)]
     }
 }
 

@@ -2,6 +2,7 @@
 //! policy or logical publication authority. Immutable weights belong to the model.
 mod gather;
 mod kv;
+mod mix;
 mod ordered;
 mod physical;
 mod pool;
@@ -24,8 +25,8 @@ use weights::{Pages, Weights};
 use zerogravity_artifacts::{
     artifact::TensorInfo,
     source_weights::{
-        VerifiedMatrix, VerifiedProjection, VerifiedTensorSource, WindowModel, WindowProjector,
-        WindowStateImport, WindowSwiGlu,
+        VerifiedMatrix, VerifiedProjection, VerifiedTensorSource, WindowMatrix as Weight,
+        WindowMix, WindowModel, WindowProjector, WindowStateImport, WindowSwiGlu,
     },
 };
 use zerogravity_core::{
@@ -44,13 +45,7 @@ enum Operand<'a> {
 
 type TileVisitor<'a> = dyn FnMut(Range<usize>, Operand<'_>) -> Result<()> + 'a;
 
-const MAX_INPUT_ROWS: usize = 16;
-
-#[derive(Clone, Copy)]
-enum Weight<'a> {
-    Gguf(&'a VerifiedProjection),
-    Original(&'a VerifiedMatrix),
-}
+const MAX_INPUT_ROWS: usize = crate::quantization::activation_fused::MAX_PACKED_ROWS;
 
 /// The same issuer, layout and tile bounds for standalone and chained dots.
 #[derive(Clone, Copy)]
@@ -109,7 +104,7 @@ impl<'a> Matrix<'a> {
         if let Some(pages) = pages {
             let first = matrix.first_row();
             let (page, _) = pages.packed(first)?;
-            // At 16 inputs, at most 2 MiB each for output and packed row status.
+            // At a full tile, at most 16 MiB each for output and packed row status.
             // The cap and resident Q4_0 pages both preserve eight-row groups.
             let wide = rows.min(page.len()).min(32 * 1024);
             tile = tile.min(wide);
@@ -199,6 +194,17 @@ fn active(cancelled: &AtomicBool) -> Result<()> {
 impl HipWindowProjector {
     /// Scratch protected beside all session banks for one active window turn.
     pub const TURN_BYTES: usize = 32 << 20;
+    /// One traversal tile per turn. Streamed placements also need room for
+    /// weight windows; concurrent peers retain the shorter fairness quantum.
+    pub fn prefill_rows(&self, active: usize) -> usize {
+        if active > 1 {
+            8
+        } else if self.weights.streamed != 0 {
+            32
+        } else {
+            MAX_INPUT_ROWS
+        }
+    }
 
     pub fn attach(
         physical: &Arc<ResidentPhysical>,
@@ -402,6 +408,22 @@ impl HipWindowProjector {
 }
 
 impl WindowProjector for HipWindowProjector {
+    fn prompt_rows(&self) -> usize {
+        if self.weights.streamed == 0 {
+            MAX_INPUT_ROWS
+        } else {
+            1
+        }
+    }
+
+    fn try_mix(
+        &self,
+        op: WindowMix<'_>,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<(Vec<f32>, Vec<f32>)>> {
+        self.mix_rows(op, cancelled)
+    }
+
     fn gather(
         &self,
         batch: zerogravity_artifacts::source_weights::VerifiedGather<'_>,

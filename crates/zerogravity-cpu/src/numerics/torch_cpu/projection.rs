@@ -104,13 +104,52 @@ fn dot_four(weight: &[u8], input: [&[[f32; 64]]; 4]) -> [f32; 4] {
             }
         }
     }
-    sums.map(|[a, b, c, d]| {
-        let pairs = _mm512_add_ps(_mm512_add_ps(a, c), _mm512_add_ps(b, d));
-        let lo = _mm512_castps512_ps256(pairs);
-        let hi = _mm256_castpd_ps(_mm512_extractf64x4_pd::<1>(_mm512_castps_pd(pairs)));
-        // Same final reduction and empty-tail addition as native_dot.
-        crate::avx2::sum8(_mm256_add_ps(lo, hi)) + 0.0
-    })
+    sums.map(|s| fold_wide(s))
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2,fma,avx512f")]
+fn fold_wide([a, b, c, d]: [std::arch::x86_64::__m512; 4]) -> f32 {
+    use std::arch::x86_64::*;
+    let pairs = _mm512_add_ps(_mm512_add_ps(a, c), _mm512_add_ps(b, d));
+    let lo = _mm512_castps512_ps256(pairs);
+    let hi = _mm256_castpd_ps(_mm512_extractf64x4_pd::<1>(_mm512_castps_pd(pairs)));
+    // Same final reduction and empty-tail addition as native_dot.
+    crate::avx2::sum8(_mm256_add_ps(lo, hi)) + 0.0
+}
+
+// Each dot keeps all 64 Torch FMA chains in four ZMMs. Two channels by
+// three readers leaves eight registers for the widened weights and inputs.
+#[cfg(target_arch = "x86_64")]
+#[allow(dead_code)] // Retained for other shapes; no serving selector after the X2 comparison.
+#[target_feature(enable = "avx2,fma,avx512f")]
+fn dot_pair<const R: usize>(weights: [&[u8]; 2], input: [&[[f32; 64]]; R]) -> [[f32; R]; 2] {
+    use std::arch::x86_64::*;
+    let blocks = input[0].len();
+    let weights = weights.map(|w| &w.as_chunks::<128>().0[..blocks]);
+    let input = input.map(|x| &x[..blocks]);
+    let mut sums = [[[_mm512_setzero_ps(); 4]; R]; 2];
+    for block in 0..blocks {
+        let words = weights.map(|w| &w[block]);
+        let rows = input.map(|row| &row[block]);
+        for i in 0..4 {
+            let widened = words.map(|packed| {
+                let bytes = &packed.as_chunks::<32>().0[i];
+                // SAFETY: 16 complete unaligned BF16 words, little endian on x86.
+                let bits = unsafe { _mm256_loadu_si256(bytes.as_ptr().cast()) };
+                _mm512_castsi512_ps(_mm512_slli_epi32::<16>(_mm512_cvtepu16_epi32(bits)))
+            });
+            for (r, row) in rows.iter().enumerate() {
+                // SAFETY: a complete, possibly unaligned activation vector.
+                let x = unsafe { _mm512_loadu_ps(row.as_chunks::<16>().0[i].as_ptr()) };
+                for (w, channel) in widened.into_iter().zip(&mut sums) {
+                    channel[r][i] = _mm512_fmadd_ps(w, x, channel[r][i]);
+                }
+            }
+        }
+    }
+    sums.map(|channel| channel.map(|s| fold_wide(s)))
 }
 
 fn dot<T: Copy>(row: &[T], x: &[f32], widen: impl Fn(T) -> f32) -> f32 {

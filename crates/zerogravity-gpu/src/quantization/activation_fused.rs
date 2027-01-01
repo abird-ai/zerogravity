@@ -13,6 +13,8 @@ use zerogravity_core::encoding::StoredTensorEncoding;
 use zerogravity_core::{Error, Result};
 
 const LANES: usize = 32;
+/// Upper bound on the ragged activation batch in a single native packed dot.
+pub(crate) const MAX_PACKED_ROWS: usize = 128;
 
 /// Existing request-major buffers; no additional persistent scratch.
 pub(crate) struct BlockBindings<'a> {
@@ -175,7 +177,7 @@ impl PreparedBlocks {
 fn geometry(layout: &ActivationLayout, batch: usize) -> Result<Geometry> {
     // One workgroup per whole block. Routed expert rows need not come
     // in powers of two; neither the launch nor the layout uses padding.
-    if !matches!(batch, 1..=16 | 32) {
+    if !(1..=MAX_PACKED_ROWS).contains(&batch) {
         return Err(Error::Malformed("fused activation batch size".into()));
     }
     layout.validate()?;
@@ -205,7 +207,7 @@ pub(crate) fn validate(
     batch: usize,
     binding: &BlockBindings<'_>,
 ) -> Result<()> {
-    if !selected(client) || (batch == 32 && !crate::backend::gfx1151_wave32(client)) {
+    if !selected(client) || (batch > 16 && !crate::backend::gfx1151_wave32(client)) {
         return Err(Error::Unsupported(
             "fused activation unavailable for this device".into(),
         ));
@@ -450,7 +452,7 @@ mod tests {
             StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q5K),
             StoredTensorEncoding::Quantized(zerogravity_core::encoding::QuantScheme::Q6K),
         ] {
-            for batch in (1..=16).chain([32]) {
+            for batch in (1..=16).chain([17, 31, 32, 83, MAX_PACKED_ROWS]) {
                 let l = ActivationLayout::new(kind, 1024, 8).unwrap();
                 let g = geometry(&l, batch).unwrap();
                 assert_eq!(g.columns, 1024 * batch);
@@ -480,7 +482,7 @@ mod tests {
             8,
         )
         .unwrap();
-        for batch in [0, 17, 31, 33, usize::MAX] {
+        for batch in [0, MAX_PACKED_ROWS + 1, usize::MAX] {
             assert!(geometry(&l, batch).is_err());
         }
         for bad in [

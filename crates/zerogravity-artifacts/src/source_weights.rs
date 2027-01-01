@@ -28,8 +28,8 @@ pub use tensor_window::{
     GatheredRows, ParameterWindow, ProjectionPlacement, ProjectionWindow, SourceOwnerWitness,
     TensorWindow, VerifiedExperts, VerifiedGather, VerifiedLookup, VerifiedMatrix,
     VerifiedParameter, VerifiedProjection, VerifiedTensorSource, VerifiedWindowPlan,
-    WindowCacheStats, WindowModel, WindowOpenLimits, WindowProjector, WindowStateImport,
-    WindowSwiGlu, WindowWeight, WindowWorkspace,
+    WindowCacheStats, WindowMatrix, WindowMix, WindowModel, WindowOpenLimits, WindowProjector,
+    WindowStateImport, WindowSwiGlu, WindowWeight, WindowWorkspace,
 };
 
 /// One source identity, possibly backed by several independently verified

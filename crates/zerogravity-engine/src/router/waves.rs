@@ -43,14 +43,27 @@ pub struct Limits {
 pub struct Fairness {
     /// Aggregate logical tokens allowed across all waves selected this round.
     pub round_tokens: usize,
-    /// Decode may defer an eligible prefill this many complete rounds.
+    /// Maximum decode-only rounds before the oldest eligible prefill gets a turn.
     pub prefill_age_rounds: usize,
+}
+
+// One decode round per 32 prompt tokens, up to 16 rounds. For serial
+// lanes aim to spend at most one such unit on decode, never fewer than
+// the usual two rounds. Count runnable lanes, not configured capacity.
+const PREFILL_UNIT: usize = 32;
+pub(crate) const SMALL_PREFILL: usize = 2 * PREFILL_UNIT;
+pub(crate) fn interleaved_age(tokens: usize, decodes: usize) -> usize {
+    tokens
+        .div_ceil(PREFILL_UNIT)
+        .min(PREFILL_UNIT / decodes.max(1))
+        .clamp(2, 16)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FairRound {
     pub waves: Vec<Wave>,
     pub deferred: Vec<usize>,
+    pub reset_prefill_age: bool,
 }
 
 /// Decode rows always receive their eligible one-token quantum. Prefill runs
@@ -61,7 +74,8 @@ pub(crate) fn fair_round(
     slots: &[Ready],
     ages: &[usize],
     waves: Vec<Wave>,
-    fairness: Fairness,
+    mut fairness: Fairness,
+    paced: bool,
 ) -> Result<FairRound, ServiceError> {
     if slots.is_empty()
         || slots.len() != ages.len()
@@ -76,6 +90,8 @@ pub(crate) fn fair_round(
     }
     let mut seen = vec![false; slots.len()];
     let mut classified = Vec::with_capacity(waves.len());
+    let mut decode_tokens = 0usize;
+    let mut prefill_tokens = 0usize;
     for (order, wave) in waves.into_iter().enumerate() {
         if wave.indices.is_empty() || wave.tokens == 0 || wave.tokens > fairness.round_tokens {
             return Err(ServiceError::new(
@@ -114,6 +130,10 @@ pub(crate) fn fair_round(
             seen[index] = true;
             age = age.max(ages[index]);
         }
+        match phase {
+            Phase::Decode => decode_tokens = decode_tokens.saturating_add(wave.tokens),
+            Phase::Prefill => prefill_tokens = prefill_tokens.saturating_add(wave.tokens),
+        }
         classified.push((order, phase, age, wave));
     }
     if seen.iter().any(|&included| !included) {
@@ -124,9 +144,13 @@ pub(crate) fn fair_round(
         ));
     }
 
-    let decode_live = classified
-        .iter()
-        .any(|(_, phase, _, _)| *phase == Phase::Decode);
+    let decode_live = decode_tokens != 0;
+    if paced && decode_live && prefill_tokens != 0 {
+        // Short prompt tails alone need only the ordinary decode protection.
+        fairness.prefill_age_rounds = fairness
+            .prefill_age_rounds
+            .min(interleaved_age(prefill_tokens, decode_tokens));
+    }
     let mut priority = classified
         .iter()
         .enumerate()
@@ -197,9 +221,12 @@ pub(crate) fn fair_round(
     for wave in remaining.into_iter().flatten() {
         deferred.extend(wave.indices);
     }
+    // All decode tokens were selected. A costly prompt turn spends the
+    // whole queue's opportunity, even if it creates the first decoder.
     Ok(FairRound {
         waves: chosen,
         deferred,
+        reset_prefill_age: paced && used - decode_tokens > SMALL_PREFILL,
     })
 }
 
@@ -643,6 +670,7 @@ mod tests {
                 round_tokens,
                 prefill_age_rounds: 2,
             },
+            false,
         )
         .unwrap()
     }
@@ -742,6 +770,7 @@ mod tests {
                     round_tokens: 33,
                     prefill_age_rounds: 2,
                 },
+                false,
             )
             .is_err()
         );

@@ -71,6 +71,15 @@ impl TextSource {
         limit: usize,
         grouped: bool,
     ) -> Result<(PromptTiles, Option<WindowWorkspace>)> {
+        self.traversal_tiles(limit, grouped, 1)
+    }
+
+    fn traversal_tiles(
+        &self,
+        limit: usize,
+        grouped: bool,
+        resident: usize,
+    ) -> Result<(PromptTiles, Option<WindowWorkspace>)> {
         if limit <= 1 && !grouped {
             return Ok((PromptTiles::SINGLE, None));
         }
@@ -102,8 +111,14 @@ impl TextSource {
         if span == 0 {
             return Err(Error::Limit("Qwen4 projection tile width".into()));
         }
-        if grouped && limit > span && self.source().gguf_architecture().is_some() {
-            match self.wide_prompt(limit, width) {
+        let wide = if grouped && self.source().gguf_architecture().is_some() {
+            limit
+        } else {
+            // Bound the largest resident row plane as well as the row count.
+            limit.min(resident).min((2 << 20) / width)
+        };
+        if wide > span {
+            match self.wide_prompt(wide, width) {
                 Ok((tiles, scratch)) => return Ok((tiles, Some(scratch))),
                 Err(Error::Resource(_) | Error::Limit(_)) => {}
                 Err(e) => return Err(e),
@@ -351,7 +366,12 @@ impl<'m> TextSession<'m> {
             self.residuals
                 .begin_windowed(tokens, gather, cancelled, Some(root.base()))?;
         // Release temporary gather storage before admission. No layer has run.
-        let (tiles, scratch) = model.prompt_tiles(limit, self.ggml && tokens.len() > 1)?;
+        let resident = self
+            .binding
+            .projector()
+            .map_or(1, WindowProjector::prompt_rows);
+        let (tiles, scratch) =
+            model.traversal_tiles(limit, self.ggml && tokens.len() > 1, resident)?;
         let mut layers = Vec::with_capacity(self.layers.len());
         for layer in &mut self.layers {
             check_cancelled(cancelled)?;

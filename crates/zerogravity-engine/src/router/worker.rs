@@ -765,6 +765,9 @@ pub fn advance_round<A: Executor>(
         return;
     }
     let ready = eligible_rows.iter().map(Active::ready).collect::<Vec<_>>();
+    let paced = policy.max_members == 1
+        && matches!(policy.cohorts, Cohorts::None)
+        && policy.prefill_quantum > waves::SMALL_PREFILL;
     let ages = eligible_rows
         .iter()
         .map(|row| row.prefill_wait_rounds)
@@ -781,7 +784,7 @@ pub fn advance_round<A: Executor>(
         policy.unequal_prefill,
         policy.prefill_quantum,
     )
-    .and_then(|waves| waves::fair_round(&ready, &ages, waves, policy.fairness));
+    .and_then(|waves| waves::fair_round(&ready, &ages, waves, policy.fairness, paced));
     let round = match planned {
         Ok(round) => round,
         Err(error) => {
@@ -798,7 +801,11 @@ pub fn advance_round<A: Executor>(
     for index in round.deferred {
         let mut row = pending[index].take().expect("deferred scheduler row");
         debug_assert!(row.cursor < row.prompt.len());
-        row.prefill_wait_rounds = row.prefill_wait_rounds.saturating_add(1);
+        row.prefill_wait_rounds = if round.reset_prefill_age {
+            0
+        } else {
+            row.prefill_wait_rounds.saturating_add(1)
+        };
         active.push_back(row);
     }
     let mut promotion_attempted = false;

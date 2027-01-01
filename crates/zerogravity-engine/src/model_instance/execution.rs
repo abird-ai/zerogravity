@@ -2,7 +2,7 @@
 //! Associated state/Ready/lease types retain the original physical owners.
 use super::{LogitModel, PreparedModel};
 pub use crate::router::waves::Fairness;
-use crate::router::waves::Phase;
+use crate::router::waves::{self, Phase};
 use crate::router::worker::{Active, SchedulerSnapshot};
 use crate::router::{GpuTokenObservation, ServiceError, pending::ServingHost as HostPool};
 use crate::state_cache::{PrefixCacheEviction, PrefixSharingScope};
@@ -99,10 +99,10 @@ impl WorkPolicy {
             initial_fill: None,
             max_members: 1,
             max_tokens: quantum,
-            max_scratch: crate::router::waves::ROW_SCRATCH_CREDIT,
+            max_scratch: waves::ROW_SCRATCH_CREDIT,
             fairness: Fairness {
                 round_tokens: quantum.saturating_add(active),
-                prefill_age_rounds: 2,
+                prefill_age_rounds: waves::interleaved_age(quantum, 1),
             },
             prefill_quantum: quantum,
             unequal_prefill: false,

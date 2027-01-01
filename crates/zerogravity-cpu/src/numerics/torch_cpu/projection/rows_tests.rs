@@ -97,6 +97,23 @@ fn striped_bf16_dots_preserve_unrounded_bits_and_padding() {
         let input: Vec<_> = (0..columns * rows).map(|i| bf16(17 * i + 3)).collect();
         let mut actual = vec![-1.; (rows - 1) * stride + outputs];
         rows_into(&weights, &input, &mut actual, outputs, columns, stride, Ok).unwrap();
+        #[cfg(target_arch = "x86_64")]
+        if is_x86_feature_detected!("avx512f")
+            && is_x86_feature_detected!("avx2")
+            && is_x86_feature_detected!("fma")
+        {
+            let mut channels = weights.chunks_exact(2 * columns);
+            let pair = std::array::from_fn(|_| channels.next().unwrap());
+            let mut readers = input.chunks_exact(columns);
+            let tile =
+                std::array::from_fn::<_, 3, _>(|_| readers.next().unwrap().as_chunks::<64>().0);
+            // SAFETY: ISA checked above, complete channel and activation blocks.
+            for (i, dots) in unsafe { dot_pair(pair, tile) }.into_iter().enumerate() {
+                for (r, dot) in dots.into_iter().enumerate() {
+                    assert_eq!(actual[r * stride + i].to_bits(), dot.to_bits());
+                }
+            }
+        }
         for (x, y) in input.chunks_exact(columns).zip(actual.chunks(stride)) {
             for (weight, value) in weights.chunks_exact(columns * 2).zip(y) {
                 assert_eq!(value.to_bits(), dot_bf16_cpu_avx2(weight, x).to_bits());

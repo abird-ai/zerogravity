@@ -1797,6 +1797,28 @@ pub trait WindowModel {
     fn visit_weights(&self, visit: &mut dyn FnMut(&str, WindowWeight) -> Result<()>) -> Result<()>;
 }
 
+/// A projection view, preserving the issuer, orientation and row range.
+#[derive(Clone, Copy)]
+pub enum WindowMatrix<'a> {
+    Gguf(&'a VerifiedProjection),
+    Original(&'a VerifiedMatrix),
+}
+
+/// Stream RMS, scaled low-rank SiLU gate, then sigmoid-weighted stream sum.
+/// The scatter logits are either appended to each down row or projected separately.
+pub struct WindowMix<'a> {
+    pub input: &'a [f32],
+    pub width: usize,
+    pub gamma: &'a [f32],
+    pub eps: f32,
+    pub down: WindowMatrix<'a>,
+    pub scatter: Option<WindowMatrix<'a>>,
+    pub up: WindowMatrix<'a>,
+    pub scale: f32,
+    pub scatter_gain: f32,
+    pub vector_silu: bool,
+}
+
 /// Independent down(SiLU(gate(input)) * up(input)) chain. With no separate
 /// `up`, the two halves are adjacent in each projected row.
 #[derive(Clone, Copy)]
@@ -1815,12 +1837,30 @@ pub enum WindowSwiGlu<'a> {
     },
 }
 
+impl WindowSwiGlu<'_> {
+    /// Bound dispatch metadata separately from per-flight activation and weight limits.
+    pub const MAX_CHAINS: usize = 128;
+}
+
 /// Synchronous source-arithmetic operators over authenticated operands.
 /// Caller admits the token-major input and output; the backend pays for
 /// staging and scratch and drains every submitted operation before return.
 /// No fallback or state publication. A successful readback remains private
 /// until the caller commits the complete transition on the unfenced device.
 pub trait WindowProjector: Send + Sync {
+    /// Preferred resident prompt span, subject to the caller's workspace admission.
+    fn prompt_rows(&self) -> usize {
+        1
+    }
+    /// Token-major mixed rows and scatter gates. Only a preflight decline
+    /// permits the caller to execute the individual operations instead.
+    fn try_mix(
+        &self,
+        _op: WindowMix<'_>,
+        _cancelled: &AtomicBool,
+    ) -> Result<Option<(Vec<f32>, Vec<f32>)>> {
+        Ok(None)
+    }
     fn gather(
         &self,
         batch: VerifiedGather<'_>,

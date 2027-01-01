@@ -4,7 +4,10 @@
 set delivery order. Dated priority, continuation and status statements below
 are historical evidence unless confirmed by the current selected scope; keep
 all unfinished requirements and actual qualification limits.
-29 Dec steering: implement the full CPU/ROCm scope before benchmarking.
+Apply [fast-path composition](../pipeline-composition/SHARED_EXECUTION_ARCHITECTURE.md#fast-path-composition)
+during integration. Rank matched losses by excess seconds, fix the largest
+shared cost first and re-rank after each batch. Verify that affected existing
+wins still select the intended path. Do not defer reuse until after correctness.
 Serialize builds, transfers and model runs. Continue across signed checkpoints.
 
 ## Qwen execution matrix
@@ -30,7 +33,7 @@ coverage. Keep exact source variants separate within each quantization.
 | Qwen3.5 0.8B | ROCm | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
 | Qwen3.5 2B | CPU | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
 | Qwen3.5 2B | ROCm | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
-| Qwen3.8 27B | CPU | run/scope/yes/– | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap | run/scope/16K+/gap |
+| Qwen3.8 27B | CPU | run/scope/yes/– | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/2K/gap | run/scope/16K+/gap |
 | Qwen3.8 27B | ROCm | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap | run/scope/16K+/gap |
 | Qwen4 35B-A3B | CPU | run/scope/yes/– | run/scope/2K/gap | run/scope/2K/gap | run/scope/2K/gap | run/scope/16K+/gap |
 | Qwen4 35B-A3B | ROCm | hybrid/scope/yes/– | hybrid/scope/2K/gap | hybrid/scope/2K/gap | hybrid/scope/2K/gap | hybrid/scope/2K/gap |
@@ -55,7 +58,54 @@ coverage. Keep exact source variants separate within each quantization.
   CPU; exclude 2B 8K +64 on finish reason, matched +32 instead.
   [27B IQ1](../../docs/CURRENT_BASELINE.md#qwen38-27b-iq1-extended-histories)
   completed 8,193 and 16,389 +32 on CPU and HIP. Lost to llama.cpp.
+  [Windowed CPU Q4/Q8](../../docs/CURRENT_BASELINE.md#qwen38-27b-windowed-cpu-extended-histories)
+  also served both lengths. Q4 replies matched; prefill outweighed faster
+  decode. Q8 upstream interrupted at 16K; IQ2 CPU not run at these lengths.
   These are served histories, not independent state comparisons.
+
+- [Shared prompt work](../../docs/CURRENT_BASELINE.md#shared-prompt-work):
+  CPU eight-way grid and sixteen-way signed dot readers and grouped causal
+  attention panels. Keep paired BF16 dots and the 32-input Q8 wave dormant:
+  their selectors lost both C1 lengths on X2. Dense placement
+  prefers more authenticated chunks covered within the same budget; no
+  storage speed claim. X2 IQ2 0.8B and Q8 2B matched Haswell on 257+2;
+  Qwen4 IQ1 all 248,320 logits at each of 32 steps from 1,025. Both
+  small Q4 models passed chunking parity. Indexed BF16 matched 81 frontiers,
+  42 domains and full logits, including unequal histories, cancellation,
+  retry and release. All 24 HIP packed formats passed physical checks.
+- [HIP mapped batches](../../docs/CURRENT_BASELINE.md#qwen4-35b-a3b-rocm):
+  select whole resident planes per activation; retain separate bindings
+  across page boundaries. Share a completion barrier and sticky status.
+  Batch consecutive pooled keys and causal suffixes with individual masks;
+  score long ranked prefixes in parallel when scratch fits. Qwen4 Q4:
+  descending, repeated and uneven expert selections matched separate dots;
+  compact and preserved masks through 32K, tie/discard at 4,097 and 8,192
+  groups, real layer state through 2,060. Independent CPU/HIP state at
+  2,051 and exact logits/state after alternate discard at 2,052 and 2,053.
+  Unknown completion during expert dispatch, pooled append or KV append
+  prevented publication and fenced the provider through drop. Each fresh
+  process returned to idle VRAM/KFD on exit. Still hybrid. Reduce host
+  transfers across operators, not only weight IO.
+- [Resident HIP turns](../../docs/CURRENT_BASELINE.md#qwen4-35b-a3b-rocm):
+  reuse the resident program's bounded finite checks for whole planes;
+  normalized stream projections and gates stay together through readback.
+  Batch dilated convolution by lane and reuse contiguous half rows across
+  inputs without changing the summation order. One active slot admits up
+  to 128 resident or 32 streamed positions per turn; concurrent slots use
+  eight. X2 Q4 and Q8 matched CPU state after 128+1 additional IDs at
+  frontier 135; original BF16 at 14. All three matched state and all
+  248,320 logits at 5 and 6, cancellation, retry and release. Q4 also
+  passed with streamed weights and a refused third session. Unknown HIP
+  projection completion blocked publication and kept the provider fenced
+  after drop; process exit restored idle VRAM/KFD. At 2K +32 Q4 elapsed 79.22 → 46.25 s; Q8 500–510 → 68.03 s across the combined
+  changes. Still 18× and 20–21× llama.cpp. Recheck IQ files before using
+  historical timings to rank residual gaps. No across-model parity claim.
+  All 13 private `scripts/check.sh` phases passed on A1, resuming
+  interrupted phases at the host time limit.
+- X2 mixed serving, 0.8B original CPU and Q4 HIP: four active plus one
+  queued, overflow 429, one live disconnect. All four completions matched
+  isolation (1,028+64, 15+32, 19+16, 5+2); only the 17,818 B queue
+  backing remained before shutdown. Workers joined and both exited 0.
 
 - [Indexed BF16 CPU](../../docs/CURRENT_BASELINE.md#indexed-cpu-readout-and-peer-prefill):
   reuse grouped value loads and publish admitted KV suffixes on readout;

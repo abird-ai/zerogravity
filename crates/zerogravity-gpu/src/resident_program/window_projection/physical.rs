@@ -192,14 +192,8 @@ impl HipWindowProjector {
         init: ResidentInitialization<'_>,
         leases: impl Iterator<Item = &'a ResidentLease>,
     ) -> Result<()> {
-        let handles = leases.map(ResidentLease::handle).collect::<Vec<_>>();
-        self.service
-            .client()
-            .sync_buffers(&handles)
-            .await
-            .map_err(|e| Error::State(format!("HIP window allocation or upload: {e}")))?;
-        drop(init.complete_sync().await?);
-        Ok(())
+        init.require_service(&self.service)?;
+        init.complete_sync_buffers(leases).await
     }
 
     pub(super) fn arm(
@@ -276,6 +270,40 @@ pub(super) async fn finish_or_discard(
 ) -> Result<Bytes> {
     let mut read = finish_many(flight, outputs, back, cancelled, validate).await?;
     Ok(read.swap_remove(0))
+}
+
+/// Finite output planes followed by one sticky word shared by the chain.
+pub(super) async fn finish_activated(
+    flight: ResidentSubmission<'_>,
+    outputs: &[ResidentLease],
+    back: &[ResidentReadback],
+    cancelled: &AtomicBool,
+    vector: bool,
+) -> Result<Vec<Bytes>> {
+    use crate::program_kernels::OUTSIDE_INTERVAL;
+    let mut results = finish_many(flight, outputs, back, cancelled, |read| {
+        if read.len() != outputs.len() + 1 {
+            return Err(Error::State("HIP activation readback extent".into()));
+        }
+        // Physical readback checks each exact byte extent. Validate every
+        // output even for cancellation or a lone vector interval refusal.
+        let (values, status) = read.split_at(outputs.len());
+        for (bytes, output) in values.iter().zip(outputs) {
+            physical::validate_readout(std::slice::from_ref(bytes), 1, output.bytes() / 4)?;
+        }
+        if vector && status[0][..] == OUTSIDE_INTERVAL.to_le_bytes() {
+            return Ok(Some(Error::Unsupported(
+                "HIP vector SiLU outside the qualified interval".into(),
+            )));
+        }
+        if status[0][..] != [0; 4] {
+            return Err(Error::State("HIP activation chain status".into()));
+        }
+        Ok(None)
+    })
+    .await?;
+    results.pop();
+    Ok(results)
 }
 
 pub(super) async fn finish_many(

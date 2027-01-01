@@ -62,6 +62,7 @@ pub fn source_attention_qk_batch_retained(
 struct Aligned<T>(T);
 
 const QK_BLOCK: usize = 16;
+const STAGED_COLUMNS: usize = 16;
 // Split the key axis coarsely for scheduling, then keep one KV head's
 // short block hot across every reader. Columns point into the final dots.
 const KEY_STRIPE: usize = 256;
@@ -118,7 +119,7 @@ fn qk_rows(
         && rows.len() == 1
         && r.head_width == 256
         && group.is_multiple_of(2)
-        && group < 16
+        && group < STAGED_COLUMNS
         && kv_heads.is_multiple_of(2)
         && stripes >= 2 * rayon::current_num_threads()
     {
@@ -157,18 +158,34 @@ fn qk_rows(
         }
     }
     crate::runtime::record_generic_rayon();
+    // Short prefixes can have fewer KV stripes than workers. Split only
+    // whole readers, keeping enough columns to amortize staging each key.
+    let bands = if rows.len() > 1 {
+        rayon::current_num_threads().div_ceil(work.len())
+    } else {
+        1
+    };
     work.into_par_iter()
         .enumerate()
         .for_each(|(i, mut columns)| {
             let begin = (i % stripes) * KEY_STRIPE;
             let keys = &r.keys[begin..r.keys.len().min(begin + KEY_STRIPE)];
-            qk_group(
-                keys,
-                (first_kv + i / stripes * span) * r.head_width,
-                group,
-                span,
-                &mut columns,
-            );
+            let start = (first_kv + i / stripes * span) * r.head_width;
+            if bands > 1 && columns.len() >= 2 * STAGED_COLUMNS {
+                let readers = columns.len() / group;
+                let chunk = readers.div_ceil(bands).max(STAGED_COLUMNS.div_ceil(group));
+                columns.par_chunks_mut(chunk * group).for_each(|cols| {
+                    let n = cols
+                        .iter()
+                        .step_by(group)
+                        .map(|c| c.dots.len())
+                        .max()
+                        .unwrap();
+                    qk_group(&keys[..n], start, group, span, cols);
+                });
+            } else {
+                qk_group(keys, start, group, span, &mut columns);
+            }
         });
     Ok(())
 }
@@ -228,7 +245,7 @@ fn qk_avx2(
     }
     let paired =
         |[a, b]: [&[f32]; 2], k: &[f32]| source_f32::dots_avx2([&a[..256], &b[..256]], &k[..256]);
-    if columns.len() == group * span && group < 16 {
+    if columns.len() == group * span && group < STAGED_COLUMNS {
         // One reader: finish all sibling pairs while the key is hot.
         let mut next = keys.iter().skip(8);
         for (i, key) in keys.iter().enumerate() {
@@ -248,13 +265,13 @@ fn qk_avx2(
         }
         return;
     }
-    if columns.len() < 16 {
+    if columns.len() < STAGED_COLUMNS {
         return qk(keys, start, columns, paired);
     }
     // Amortize the gather over at least eight pairs. Reuse one 16 KiB
     // block per worker stripe, copying cache lines rather than calling
     // memcpy for each head. No change to the retained KV layout.
-    let wide = group.is_multiple_of(4) && is_x86_feature_detected!("avx512f");
+    let wide = is_x86_feature_detected!("avx512f");
     let mut panel = Aligned([[0.; 256]; QK_BLOCK]);
     for (block, keys) in keys.chunks(QK_BLOCK).enumerate() {
         for (x, k) in panel.0.iter_mut().zip(keys) {
@@ -271,8 +288,8 @@ fn qk_avx2(
         let staged = &panel.0[..keys.len()];
         let first = block * QK_BLOCK;
         if wide {
-            // SAFETY: AVX-512F checked above; groups of four share a causal extent.
-            unsafe { qk_panel(staged, first, columns) };
+            // SAFETY: AVX-512F checked above; each pair shares a causal extent.
+            unsafe { qk_panel(staged, first, columns, &paired) };
         } else {
             qk_block(staged, 0, first, columns, &paired);
         }
@@ -281,23 +298,45 @@ fn qk_avx2(
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma,avx512f")]
-fn qk_panel(keys: &[[f32; 256]], first: usize, columns: &mut [Column<'_>]) {
-    for cols in columns.as_chunks_mut::<4>().0 {
+fn qk_panel(
+    keys: &[[f32; 256]],
+    first: usize,
+    columns: &mut [Column<'_>],
+    paired: &impl Fn([&[f32]; 2], &[f32]) -> [f32; 2],
+) {
+    let (quads, rest) = columns.as_chunks_mut::<4>();
+    let visible = |c: &Column<'_>| c.dots.len().saturating_sub(first).min(keys.len());
+    for cols in quads {
+        // A quartet can straddle two readers. Share full panels, but
+        // return to independent pairs wherever their causal tails differ.
+        let n = visible(&cols[0]);
+        if n != visible(&cols[2]) {
+            qk_block(keys, 0, first, cols, paired);
+            continue;
+        }
+        if n == 0 {
+            continue;
+        }
         let queries = cols.each_ref().map(|c| c.query.first_chunk().unwrap());
-        let n = cols[0].dots.len().saturating_sub(first).min(keys.len());
+        let mut dst = cols
+            .each_mut()
+            .map(|c| c.dots[first..first + n].as_chunks_mut::<2>());
         let (pairs, tail) = keys[..n].as_chunks::<2>();
         for (j, pair) in pairs.iter().enumerate() {
             let dots = source_f32::wide::dots(queries, pair);
-            for (c, dot) in cols.iter_mut().zip(dots) {
-                c.dots[first + 2 * j..][..2].copy_from_slice(&dot);
+            for ((pairs, _), dot) in dst.iter_mut().zip(dots) {
+                pairs[j] = dot;
             }
         }
         if let Some(last) = tail.first() {
             let dots = source_f32::wide::dots(queries, std::array::from_ref(last));
-            for (c, [dot]) in cols.iter_mut().zip(dots) {
-                c.dots[first + n - 1] = dot;
+            for ((_, tail), [dot]) in dst.into_iter().zip(dots) {
+                tail[0] = dot;
             }
         }
+    }
+    if !rest.is_empty() {
+        qk_block(keys, 0, first, rest, paired);
     }
 }
 
@@ -792,8 +831,12 @@ impl super::GgmlBatch {
                     && grouped_shape(a, 2, 64)
                     && source_f32::avx2_available()
                 {
-                    let paired = if (a.query_heads / a.kv_heads).is_multiple_of(4) {
+                    let group = a.query_heads / a.kv_heads;
+                    let paired = if group.is_multiple_of(4) {
                         paired_groups::<8>(rows, first)
+                    } else if group.is_multiple_of(3) && is_x86_feature_detected!("avx512f") {
+                        // Two scans per six siblings instead of three.
+                        paired_groups::<6>(rows, first)
                     } else {
                         paired_groups::<4>(rows, first)
                     };
@@ -1162,13 +1205,13 @@ fn panel_lane<const HEADS: usize, const TOKENS: usize, const C: usize>(
     }
 }
 
-// Share each value pair over eight heads without changing the eight token lanes.
+// Share each value pair over a register bank without changing the eight token lanes.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma,avx512f")]
-fn panel_lane_wide<const TOKENS: usize, const C: usize>(
-    sums: &mut [&mut [f32; C]; 8],
+fn panel_lane_wide<const HEADS: usize, const TOKENS: usize, const C: usize>(
+    sums: &mut [&mut [f32; C]; HEADS],
     x: &[&[f32; C]; TOKENS],
-    w: &[&[f32; TOKENS]; 8],
+    w: &[&[f32; TOKENS]; HEADS],
     lane: usize,
 ) {
     use source_f32::wide::{load, store};
@@ -1211,7 +1254,7 @@ fn dense_tile<const HEADS: usize, const C: usize>(
     let sums = &mut storage.0;
     let common = probabilities[0].len();
     let (panels, tail) = r.values[..common].as_chunks::<PANEL>();
-    let wide = HEADS.is_multiple_of(8) && is_x86_feature_detected!("avx512f");
+    let wide = (HEADS == 6 || HEADS.is_multiple_of(8)) && is_x86_feature_detected!("avx512f");
     for (p, rows) in panels.iter().enumerate() {
         let x = rows
             .each_ref()
@@ -1225,7 +1268,10 @@ fn dense_tile<const HEADS: usize, const C: usize>(
                 }
             }
             let mut lane_sums = sums.each_mut().map(|h| &mut h[lane]);
-            if wide {
+            if wide && HEADS == 6 {
+                // SAFETY: checked AVX-512F on this worker.
+                unsafe { panel_lane_wide(&mut lane_sums, &x, &w, lane) };
+            } else if wide {
                 for (hs, ps) in lane_sums
                     .as_chunks_mut::<8>()
                     .0
@@ -1529,17 +1575,24 @@ mod tests {
     #[test]
     fn dense_batch_preserves_each_prefix_across_kv_heads_and_an_odd_tail() {
         for width in [65, 128] {
-            check_dense_batch(width);
+            check_dense_batch(width, 4);
         }
         // Three key stripes suffice to pair KV heads on one worker.
         rayon::ThreadPoolBuilder::new()
             .num_threads(1)
             .build()
             .unwrap()
-            .install(|| check_dense_batch(256));
+            .install(|| check_dense_batch(256, 4));
+        // Split short stripes into reader bands. With six siblings a
+        // quartet spans readers and odd bands leave a final pair.
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap()
+            .install(|| check_dense_batch(256, 6));
     }
 
-    fn check_dense_batch(width: usize) {
+    fn check_dense_batch(width: usize, siblings: usize) {
         use crate::ops::GgmlBatch;
         let mut rows = KvSlabs::default();
         for t in 0..577 {
@@ -1552,7 +1605,7 @@ mod tests {
         }
         let queries: Vec<_> = rows
             .iter()
-            .take(6)
+            .take(siblings + 2)
             .flat_map(|x| x.iter().copied())
             .collect();
         // Four readers straddle a panel, then a pair crosses a padding
@@ -1561,9 +1614,9 @@ mod tests {
             source_identity: SourceIdentity::unbound(),
             operation: "dense attention",
             keys: &rows[..n],
-            query: &queries[n % 256..][..8 * width],
+            query: &queries[n % 256..][..2 * siblings * width],
             head_width: width,
-            query_heads: 8,
+            query_heads: 2 * siblings,
             kv_heads: 2,
             scale: 0.125,
         });
@@ -1571,7 +1624,7 @@ mod tests {
         // Reuse the long readers' scores for a shorter, odd final batch.
         let mut scores = AttentionScores::new(rows.len());
         let got: Vec<_> = regions
-            .chunks(4)
+            .chunks(siblings)
             .flat_map(|chunk| {
                 batch
                     .attention_batch_retained_in(chunk, &rows, &rows, 256, 1, &mut scores)
@@ -1589,7 +1642,7 @@ mod tests {
                 .eq(full.iter().flatten().map(|x| x.to_bits()))
         );
         #[cfg(target_arch = "x86_64")]
-        if width == 256 && source_f32::avx2_available() {
+        if width == 256 && siblings == 4 && source_f32::avx2_available() {
             let mut dots = AttentionScores::default();
             qk_rows(&regions[..4], 1, 1, &mut dots).unwrap();
             let mut exp = Vec::new();
@@ -1619,12 +1672,13 @@ mod tests {
                 );
             }
         }
-        for (r, out) in regions.into_iter().zip(got) {
+        let shared = source_attention_qk_batch_retained(&regions, &rows).unwrap();
+        for ((r, out), shared) in regions.into_iter().zip(got).zip(shared) {
             let qk = source_attention_qk(r).unwrap();
             let retained = source_attention_qk_retained(r, &rows).unwrap();
             if width == 256 && r.keys.len() == 513 {
                 for (h, query) in r.query.chunks_exact(width).enumerate() {
-                    let start = h / 4 * width;
+                    let start = h / siblings * width;
                     for (j, key) in r.keys.iter().enumerate() {
                         let dot = source_f32::dot(query, &key[start..start + width]);
                         let i = h * r.keys.len() + j;
@@ -1633,13 +1687,15 @@ mod tests {
                     }
                 }
             }
-            assert!(
-                retained
-                    .dots
-                    .iter()
-                    .map(|x| x.to_bits())
-                    .eq(qk.dots.iter().map(|x| x.to_bits()))
-            );
+            for actual in [retained, shared] {
+                assert!(
+                    actual
+                        .dots
+                        .iter()
+                        .map(|x| x.to_bits())
+                        .eq(qk.dots.iter().map(|x| x.to_bits()))
+                );
+            }
             let probabilities = source_attention_softmax(AttentionSoftmaxRegion {
                 source_identity: r.source_identity,
                 operation: r.operation,

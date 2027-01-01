@@ -965,8 +965,8 @@ pub struct KvBankGeometry {
     pub width: usize,
 }
 
-/// One query with sorted visible positions, or consecutive dense queries
-/// ending at the frontier. Empty positions select each row's causal prefix.
+/// Consecutive queries ending at the KV frontier. Positions are absolute,
+/// strictly increasing within each row. An empty row selects its causal prefix.
 /// Preserved lanes retain gaps in the source reduction tree; compact lanes
 /// use selected ordinals.
 pub struct KvQuery<'a> {
@@ -988,11 +988,22 @@ pub trait KvBank: Send + Sync {
         value: &[f32],
         cancelled: &std::sync::atomic::AtomicBool,
     ) -> Result<()>;
-    /// Query and output are `[rows, heads, width]`. Multi-row queries must
-    /// address only the private suffix, never a previous attempt's rows.
+    /// One selected query or a dense suffix, both `[rows, heads, width]`.
     fn attend(
         &self,
         row: KvQuery<'_>,
+        output: &mut [f32],
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<()> {
+        self.attend_suffix(row, &[], output, cancelled)
+    }
+    /// `row_ends` gives the cumulative end in `positions` for each query.
+    /// Omit it only for one query or an entirely dense suffix. Multi-row
+    /// queries must address only the current attempt's private suffix.
+    fn attend_suffix(
+        &self,
+        batch: KvQuery<'_>,
+        row_ends: &[usize],
         output: &mut [f32],
         cancelled: &std::sync::atomic::AtomicBool,
     ) -> Result<()>;
@@ -1034,6 +1045,17 @@ pub struct PoolRow<'a> {
 pub trait PoolBank: Send + Sync {
     fn begin(&mut self, authority: &crate::session_root::SessionAuthority) -> Result<()>;
     fn frontier(&self) -> usize;
+    /// Append consecutive unranked `[rows, width]` keys with one shared gamma.
+    /// `false` declines before submission; only then may the caller use `append`.
+    /// Success advances the private frontier by the entire run, never a prefix.
+    fn try_append_keys(
+        &mut self,
+        _keys: &[f32],
+        _key_gamma: &[f32],
+        _cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<bool> {
+        Ok(false)
+    }
     /// Return whether the last selected score tied an omitted score.
     fn append(
         &mut self,

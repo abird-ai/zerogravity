@@ -488,6 +488,13 @@ fn accumulate_stripes<const N: usize, const PAIRS: bool, const XOR: bool>(
     })
 }
 
+pub(in crate::source) fn is_grid(kind: StoredTensorEncoding) -> bool {
+    matches!(
+        kind,
+        Quantized(Iq1S | Iq1M | Iq2Xxs | Iq2Xs | Iq2S | Iq3Xxs | Iq3S)
+    )
+}
+
 // GGML's eight-column integer contraction over original weight blocks.
 pub(in crate::source) fn eight_dot<'a, const STRIPED: bool>(
     kind: StoredTensorEncoding,
@@ -509,7 +516,9 @@ pub(in crate::source) fn eight_dot<'a, const STRIPED: bool>(
         // SAFETY: AVX2 checked above.
         Slabs::Small(unsafe { small::prepare(kind, packs)? })
     } else {
-        if batch != GgmlBatch::Tiled || !matches!(kind, Quantized(Q4K | Q5K | Q6K | Iq1S | Iq1M)) {
+        if batch != GgmlBatch::Tiled
+            || !(matches!(kind, Quantized(Q4K | Q5K | Q6K)) || is_grid(kind))
+        {
             return None;
         }
         let [a, b, c, d, e, f, g, h] = packs.each_ref().map(|pack| match pack {
@@ -518,18 +527,20 @@ pub(in crate::source) fn eight_dot<'a, const STRIPED: bool>(
         });
         let columns = [a?, b?, c?, d?, e?, f?, g?, h?];
         let blocks = (0..columns[0].len()).map(|b| columns.map(|col| &col[b]));
-        // SAFETY: AVX2 checked above. Only direct projections stage codes.
+        // SAFETY: AVX2 checked above. Only striped projections stage codes.
         match kind {
             Quantized(Q6K) if STRIPED => {
                 Slabs::Six(blocks.map(|x| unsafe { stripe_q6(x) }).collect())
             }
-            Quantized(Q6K | Iq1S | Iq1M) => Slabs::Borrowed(columns, Vec::new()),
-            _ if STRIPED => Slabs::Affine(
+            Quantized(Q4K | Q5K) if STRIPED => Slabs::Affine(
                 blocks
                     .map(|x| unsafe { stripe(AffineSlab8::new(x)) })
                     .collect(),
             ),
-            _ => Slabs::Borrowed(columns, blocks.map(AffineSlab8::new).collect()),
+            Quantized(Q4K | Q5K) => {
+                Slabs::Borrowed(columns, blocks.map(AffineSlab8::new).collect())
+            }
+            _ => Slabs::Borrowed(columns, Vec::new()),
         }
     };
     // SAFETY: checked AVX2, FMA and F16C; each column has validated geometry.
@@ -575,13 +586,19 @@ pub(in crate::source) fn sixteen_dot(
     packs: &[QuantizedActivation; 16],
     batch: GgmlBatch,
 ) -> Option<impl Fn(&[u8]) -> [f32; 16] + '_> {
+    use paired_low::Readers;
     enum Tile<A> {
         Affine(A),
         Q8(Vec<small::Q8Slab16<true>>),
         Q1(Vec<small::Q8Slab16<false>>),
-        Iq2Xxs(Vec<paired_low::Readers>),
-        Iq1M(Vec<paired_low::Readers>),
-        Iq1S(Vec<paired_low::Readers>),
+        Q6(Vec<Readers>),
+        Iq1M(Vec<Readers>),
+        Iq1S(Vec<Readers>),
+        Iq2Xxs(Vec<Readers>),
+        Iq2Xs(Vec<Readers>),
+        Iq2S(Vec<Readers>),
+        Iq3Xxs(Vec<Readers>),
+        Iq3S(Vec<Readers>),
         Low(Vec<paired_low::WithSums>),
     }
     let tile = if matches!(kind, Quantized(Q4K | Q5K)) {
@@ -592,16 +609,20 @@ pub(in crate::source) fn sixteen_dot(
         }
         // SAFETY: AVX2 and AVX-512F checked above.
         unsafe {
+            let signed = || paired_low::prepare_signed(packs);
             match (kind, batch) {
                 (Quantized(Q8_0), GgmlBatch::Vector) => Tile::Q8(small::prepare_q8(packs)?),
                 (Quantized(Q1_0), GgmlBatch::Vector) if is_x86_feature_detected!("avx512bw") => {
                     Tile::Q1(small::prepare_q8(packs)?)
                 }
-                (Quantized(Iq2Xxs), GgmlBatch::Tiled) => {
-                    Tile::Iq2Xxs(paired_low::prepare_grid(packs)?)
-                }
-                (Quantized(Iq1M), GgmlBatch::Tiled) => Tile::Iq1M(paired_low::prepare_grid(packs)?),
-                (Quantized(Iq1S), GgmlBatch::Tiled) => Tile::Iq1S(paired_low::prepare_grid(packs)?),
+                (Quantized(Q6K), GgmlBatch::Tiled) => Tile::Q6(signed()?),
+                (Quantized(Iq1M), GgmlBatch::Tiled) => Tile::Iq1M(signed()?),
+                (Quantized(Iq1S), GgmlBatch::Tiled) => Tile::Iq1S(signed()?),
+                (Quantized(Iq2Xxs), GgmlBatch::Tiled) => Tile::Iq2Xxs(signed()?),
+                (Quantized(Iq2Xs), GgmlBatch::Tiled) => Tile::Iq2Xs(signed()?),
+                (Quantized(Iq2S), GgmlBatch::Tiled) => Tile::Iq2S(signed()?),
+                (Quantized(Iq3Xxs), GgmlBatch::Tiled) => Tile::Iq3Xxs(signed()?),
+                (Quantized(Iq3S), GgmlBatch::Tiled) => Tile::Iq3S(signed()?),
                 (Quantized(Q2K), GgmlBatch::Tiled) => Tile::Low(paired_low::prepare_low(packs)?),
                 _ => return None,
             }
@@ -614,9 +635,14 @@ pub(in crate::source) fn sixteen_dot(
             Tile::Affine(dot) => dot(row),
             Tile::Q8(slabs) => small::dot_q8(row, slabs),
             Tile::Q1(slabs) => small::dot_q1(row, slabs),
-            Tile::Iq2Xxs(slabs) => paired_low::grid(iq::Iq2Xxs, row, slabs),
+            Tile::Q6(slabs) => paired_low::q6_k(row, slabs),
             Tile::Iq1M(slabs) => paired_low::grid(iq::Iq1M, row, slabs),
             Tile::Iq1S(slabs) => paired_low::grid(iq::Iq1S, row, slabs),
+            Tile::Iq2Xxs(slabs) => paired_low::grid(iq::Iq2Xxs, row, slabs),
+            Tile::Iq2Xs(slabs) => paired_low::grid(iq::Iq2Xs, row, slabs),
+            Tile::Iq2S(slabs) => paired_low::grid(iq::Iq2S, row, slabs),
+            Tile::Iq3Xxs(slabs) => paired_low::grid(iq::Iq3Xxs, row, slabs),
+            Tile::Iq3S(slabs) => paired_low::grid(iq::Iq3S, row, slabs),
             Tile::Low(slabs) => paired_low::q2_k(row, slabs),
         }
     })
@@ -666,11 +692,6 @@ pub(super) fn dot_k<const C: usize>(
     tiled: bool,
 ) -> [f32; C] {
     match kind {
-        Quantized(Iq2Xxs) => grid(iq::Iq2Xxs, row, blocks, tiled),
-        Quantized(Iq2Xs) => grid(iq::Iq2Xs, row, blocks, tiled),
-        Quantized(Iq3Xxs) => grid(iq::Iq3Xxs, row, blocks, tiled),
-        Quantized(Iq3S) => grid(iq::Iq3S, row, blocks, tiled),
-        Quantized(Iq2S) => grid(iq::Iq2S, row, blocks, tiled),
         Quantized(Iq4Xs) => iq4_xs(row, blocks, tiled),
         Quantized(Tq1_0) => ternary::<54, C>(row, blocks),
         Quantized(Tq2_0) => ternary::<66, C>(row, blocks),
@@ -684,14 +705,8 @@ pub(super) fn dot_k<const C: usize>(
             blocks,
             tiled,
         ),
-        Quantized(Q4K | Q5K | Q6K | Iq1S | Iq1M) => {
-            if tiled {
-                k_columns::<C, true>(kind, row, blocks, &[])
-            } else {
-                k_columns::<C, false>(kind, row, blocks, &[])
-            }
-        }
-        _ => unreachable!("validated Q8_K activation"),
+        _ if tiled => k_columns::<C, true>(kind, row, blocks, &[]),
+        _ => k_columns::<C, false>(kind, row, blocks, &[]),
     }
 }
 
@@ -716,6 +731,11 @@ fn k_columns<const N: usize, const TILED: bool>(
         Quantized(Q6K) => q6_k::<N, TILED>(row, xs),
         Quantized(Iq1S) => grid(iq::Iq1S, row, xs, TILED),
         Quantized(Iq1M) => grid(iq::Iq1M, row, xs, TILED),
+        Quantized(Iq2Xxs) => grid(iq::Iq2Xxs, row, xs, TILED),
+        Quantized(Iq2Xs) => grid(iq::Iq2Xs, row, xs, TILED),
+        Quantized(Iq2S) => grid(iq::Iq2S, row, xs, TILED),
+        Quantized(Iq3Xxs) => grid(iq::Iq3Xxs, row, xs, TILED),
+        Quantized(Iq3S) => grid(iq::Iq3S, row, xs, TILED),
         _ => unreachable!("validated K-block columns"),
     }
 }
@@ -1057,6 +1077,7 @@ fn grid<const N: usize, G: Grid<N>, const C: usize>(
     tiled: bool,
 ) -> [f32; C] {
     let fold = tiled && G::CORRECTION != Correction::None;
+    let mut tile = _mm256_setzero_ps();
     let mut lanes = [_mm256_setzero_ps(); C];
     let mut delta = [_mm256_setzero_ps(); C];
     let mut scalar = [0.; C];
@@ -1094,14 +1115,20 @@ fn grid<const N: usize, G: Grid<N>, const C: usize>(
             }
         }
         let scale = half(G::scale(w));
+        if tiled {
+            let d = scale * if fold { 0.125 } else { G::FACTOR };
+            if C == 8 {
+                tile = _mm256_fmadd_ps(scale_k8(d, &dot), scales_k8(&inputs), tile);
+            } else {
+                for j in 0..C {
+                    let block = d * sum_i32(dot[j]) as f32;
+                    scalar[j] = block.mul_add(inputs[j].d, scalar[j]);
+                }
+            }
+            continue;
+        }
         for j in 0..C {
             let a = inputs[j];
-            if tiled {
-                let factor = if fold { 0.125 } else { G::FACTOR };
-                let block = (scale * factor) * sum_i32(dot[j]) as f32;
-                scalar[j] = block.mul_add(a.d, scalar[j]);
-                continue;
-            }
             let d = a.d * scale;
             lanes[j] = add_scaled(lanes[j], d, dot[j]);
             match G::CORRECTION {
@@ -1112,7 +1139,7 @@ fn grid<const N: usize, G: Grid<N>, const C: usize>(
         }
     }
     if tiled {
-        return scalar;
+        return if C == 8 { finish_k8(tile) } else { scalar };
     }
     std::array::from_fn(|j| match G::CORRECTION {
         Correction::None => sum8(lanes[j]) * G::FACTOR,

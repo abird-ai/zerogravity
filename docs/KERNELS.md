@@ -278,6 +278,16 @@ and remaining ports. Read the tables below for measured scope.
   A [CUDA diagnostic](../tools/gpu-qualify/README.md#cuda-gguf-prompt-comparison)
   binds those tiles through the same executor. No production CUDA or
   Vulkan prompt selection or device parity claim.
+- **Keep intermediate results resident.** The HIP [window projector](../crates/zerogravity-gpu/src/resident_program/window_projection.rs)
+  uses the resident program’s bounded finite checks and packed dots. For
+  [stream mixing](../crates/zerogravity-gpu/src/resident_program/window_projection/mix.rs),
+  one submission carries normalized rows through both projections and the
+  gate; only the mixed rows, scatter gates and status return. [Mapped expert
+  chains](../crates/zerogravity-gpu/src/resident_program/window_projection/swiglu.rs)
+  share admitted weight pages and completion without combining reductions.
+  [Half rows](../crates/zerogravity-gpu/src/hip/half_rows.hip) reuse transposed
+  tiles across dense inputs and preserve serial FP32 accumulation. See
+  [measured scope and remaining host transfers](../.agents/docs/CURRENT_BASELINE.md#qwen4-35b-a3b-rocm).
 - **Select per backend.** [GPU projection formats](../crates/zerogravity-gpu/src/quantization.rs)
   distinguish portable, restricted resident and packed-only dots.
   A compatible activation alone never enables an unqualified kernel.

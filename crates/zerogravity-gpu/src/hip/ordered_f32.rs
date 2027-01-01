@@ -21,18 +21,27 @@ use zerogravity_core::{Error, Result};
 pub(crate) const MAX_HEAD_WIDTH: usize = 4096;
 pub(crate) const MAX_TOP_K_WIDTH: usize = 4096;
 pub(crate) const MAX_POOL_GROUPS: usize = 8192;
+pub(crate) const MAX_POOL_ROWS: usize = crate::quantization::activation_fused::MAX_PACKED_ROWS;
 const SOFTMAX_CACHE: usize = 4096;
 pub(crate) const SOFTMAX_SHARED_BYTES: usize = (SOFTMAX_CACHE + SOFTMAX_CACHE / 8) * 4;
 // FP32 scores and u16 permutation. Softmax also needs one subtotal per eight lanes.
 const RANK_BYTES: usize = size_of::<f32>() + size_of::<u16>();
 const TOP_K_SHARED_BYTES: usize = MAX_TOP_K_WIDTH * RANK_BYTES + MAX_TOP_K_WIDTH / 8 * 4;
 
-pub(crate) fn pool_selection(groups: usize) -> (&'static str, usize) {
-    if groups <= MAX_TOP_K_WIDTH {
-        ("zg_f32_pool_select", MAX_TOP_K_WIDTH * RANK_BYTES)
+pub(crate) fn pool_selection(groups: usize, scored: bool) -> (&'static str, usize) {
+    let wide = groups > MAX_TOP_K_WIDTH;
+    let kernel = match (wide, scored) {
+        (false, false) => "zg_f32_pool_select",
+        (true, false) => "zg_f32_pool_select_wide",
+        (false, true) => "zg_f32_pool_rank",
+        (true, true) => "zg_f32_pool_rank_wide",
+    };
+    let capacity = if wide {
+        MAX_POOL_GROUPS
     } else {
-        ("zg_f32_pool_select_wide", MAX_POOL_GROUPS * RANK_BYTES)
-    }
+        MAX_TOP_K_WIDTH
+    };
+    (kernel, capacity * RANK_BYTES)
 }
 
 const SOURCE: &str = concat!(
@@ -131,8 +140,10 @@ pub(crate) enum Operation<'a> {
         trig: &'a Handle,
         output: &'a Handle,
     },
-    /// One raw key at zero-based `phase`. Only the final phase emits a mean.
+    /// Consecutive raw keys starting at zero-based `phase`. Emit the closed
+    /// groups' means in order and exactly one final partial sum.
     PoolSum {
+        rows: usize,
         phase: usize,
         ratio: usize,
         key: &'a Handle,
@@ -140,17 +151,24 @@ pub(crate) enum Operation<'a> {
         next: &'a Handle,
         pooled: &'a Handle,
     },
-    /// Rank only the complete prefix of `[capacity, width]` pooled keys.
-    /// Write `k` ascending numeric group IDs and a numeric cutoff tie flag.
-    PoolSelect {
+    /// Score the complete prefix of `[capacity, width]`. With `select`,
+    /// rank in the same workgroup instead of writing a score plane.
+    PoolScores {
         width: usize,
         heads: usize,
         capacity: usize,
         complete: usize,
-        k: usize,
+        select: Option<usize>,
         scale: f32,
         query: &'a Handle,
         keys: &'a Handle,
+        output: &'a Handle,
+    },
+    /// As for fused selection: `k` ascending group IDs and a cutoff tie flag.
+    PoolRank {
+        complete: usize,
+        k: usize,
+        scores: &'a Handle,
         output: &'a Handle,
     },
     Softmax {
@@ -220,6 +238,18 @@ pub(crate) enum Operation<'a> {
         output: &'a Handle,
     },
     /// Reduce `[token, stream, channel]` to `[token, channel]`.
+    SplitSilu {
+        width: usize,
+        streams: usize,
+        scale: f32,
+        gain: f32,
+        vector: bool,
+        low: &'a Handle,
+        gate: Option<&'a Handle>,
+        tables: &'a Handle,
+        activated: &'a Handle,
+        scatter: &'a Handle,
+    },
     Mix {
         width: usize,
         streams: usize,
@@ -307,8 +337,8 @@ pub(crate) enum Operation<'a> {
 
 impl Operation<'_> {
     /// For stream and ranked operations `n` counts output elements, including
-    /// both words of each `SoftmaxTopK` pair and the `PoolSelect` tie flag.
-    /// `PoolSum` takes the common width of its four bindings.
+    /// both words of each `SoftmaxTopK` pair and the pool selection tie flag.
+    /// `PoolSum` takes the width of one key.
     ///
     /// # Safety
     /// Qualified gfx1151 Wave32 FP mode, original typed flight with disjoint
@@ -502,6 +532,7 @@ impl Operation<'_> {
                 )
             }
             Self::PoolSum {
+                rows,
                 phase,
                 ratio,
                 key,
@@ -509,24 +540,36 @@ impl Operation<'_> {
                 next,
                 pooled,
             } => {
-                if n > MAX_HEAD_WIDTH || phase >= ratio {
+                if n > MAX_HEAD_WIDTH
+                    || !(1..=MAX_POOL_ROWS).contains(&rows)
+                    || phase >= ratio
+                    || ratio > u32::MAX as usize
+                    || phase > u32::MAX as usize - rows
+                {
                     return Err(Error::State("FP32 pool sum geometry".into()));
                 }
+                let closed = (phase + rows) / ratio;
+                grid_y = (phase + rows).div_ceil(ratio);
                 checked = Some((next, Some(pooled), 0));
-                info[1] = u64::from(phase != 0);
-                info[2] = u64::from(phase + 1 == ratio);
+                info[1] = ((phase as u64) << 32) | rows as u64;
+                info[2] = ratio as u64;
                 info[3] = u64::from((ratio as f32).recip().to_bits());
                 (
                     "zg_f32_pool_sum",
-                    &[read(key), read(prior), write(next), write(pooled)],
+                    &[
+                        (key, rows * bytes, 4, ReadOnly),
+                        read(prior),
+                        write(next),
+                        (pooled, closed.max(1) * bytes, 4, WriteOnly),
+                    ],
                 )
             }
-            Self::PoolSelect {
+            Self::PoolScores {
                 width,
                 heads,
                 capacity,
                 complete,
-                k,
+                select,
                 scale,
                 query,
                 keys,
@@ -537,9 +580,7 @@ impl Operation<'_> {
                     || !width.is_multiple_of(32)
                     || heads == 0
                     || !(1..=MAX_POOL_GROUPS).contains(&capacity)
-                    || complete > capacity
-                    || !(1..complete).contains(&k)
-                    || k != n - 1
+                    || !(1..=capacity).contains(&complete)
                     || !scale.is_finite()
                     || scale <= 0.
                 {
@@ -547,13 +588,22 @@ impl Operation<'_> {
                 }
                 let query_bytes = ranked_bytes(4 * width, heads)?;
                 let key_bytes = ranked_bytes(4 * width, capacity)?;
-                grid = 1;
-                let (kernel, shared) = pool_selection(complete);
+                let (kernel, shared) = match select {
+                    Some(k) if (1..complete).contains(&k) && k == n - 1 => {
+                        grid = 1;
+                        pool_selection(complete, false)
+                    }
+                    None if n == complete => {
+                        grid = complete.div_ceil(4);
+                        ("zg_f32_pool_scores", 0)
+                    }
+                    _ => return Err(Error::State("FP32 pool score output".into())),
+                };
                 checked = Some((output, None, shared));
                 info = [
                     width as u64,
                     heads as u64,
-                    ((k as u64) << 32) | complete as u64,
+                    ((select.unwrap_or(0) as u64) << 32) | complete as u64,
                     u64::from(scale.to_bits()),
                 ];
                 (
@@ -563,6 +613,24 @@ impl Operation<'_> {
                         (keys, key_bytes, 4, ReadOnly),
                         write(output),
                     ],
+                )
+            }
+            Self::PoolRank {
+                complete,
+                k,
+                scores,
+                output,
+            } => {
+                if complete > MAX_POOL_GROUPS || !(1..complete).contains(&k) || k != n - 1 {
+                    return Err(Error::State("FP32 pool rank geometry".into()));
+                }
+                grid = 1;
+                let (kernel, shared) = pool_selection(complete, true);
+                checked = Some((output, None, shared));
+                info[2] = ((k as u64) << 32) | complete as u64;
+                (
+                    kernel,
+                    &[(scores, complete * 4, 4, ReadOnly), write(output)],
                 )
             }
             Self::SoftmaxRows {
@@ -726,6 +794,48 @@ impl Operation<'_> {
                     ),
                     None => ("zg_f32_silu", &[pair(), pair(), write(output)]),
                 }
+            }
+            Self::SplitSilu {
+                width,
+                streams,
+                scale,
+                gain,
+                vector,
+                low,
+                gate,
+                tables: t,
+                activated,
+                scatter,
+            } => {
+                stream_width(width, 1)?;
+                let tail = ranked_bytes(bytes / width, streams)?;
+                let total = bytes
+                    .checked_add(tail)
+                    .filter(|&b| b <= u32::MAX as usize)
+                    .ok_or_else(|| Error::Limit("FP32 split projection extent".into()))?;
+                if streams == 0 || !scale.is_finite() || !gain.is_finite() {
+                    return Err(Error::Malformed("FP32 split gate".into()));
+                }
+                grid = (total / 4).div_ceil(128);
+                info[1] = width as u64 | (u64::from(gate.is_none()) << 32);
+                info[2] = streams as u64 | (u64::from(vector) << 32);
+                info[3] = u64::from(scale.to_bits()) | (u64::from(gain.to_bits()) << 32);
+                checked = Some((activated, Some(scatter), 0));
+                (
+                    "zg_f32_split_silu",
+                    &[
+                        (low, if gate.is_some() { bytes } else { total }, 4, ReadOnly),
+                        (
+                            gate.unwrap_or(low),
+                            if gate.is_some() { tail } else { total },
+                            4,
+                            ReadOnly,
+                        ),
+                        tables(t),
+                        write(activated),
+                        (scatter, tail, 4, WriteOnly),
+                    ],
+                )
             }
             Self::Mix {
                 width,

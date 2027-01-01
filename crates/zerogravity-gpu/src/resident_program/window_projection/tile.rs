@@ -5,7 +5,7 @@ use crate::{
     host_descriptor::{StaticLayout, StaticSource},
     quantization::{
         activation::{ActivationLayout, PARAMETER_WORDS},
-        activation_fused::{BlockBindings, PreparedBlocks},
+        activation_fused::{BlockBindings, MAX_PACKED_ROWS, PreparedBlocks},
     },
     resident_leases::{ResidentInitialization, ResidentLease},
     resident_program::checked_sum,
@@ -47,9 +47,9 @@ impl Plan {
             .filter(|&bytes| bytes <= u32::MAX as u64)
             .ok_or_else(|| Error::Limit("HIP window source extent".into()))?
             as usize;
-        if !(1..=16).contains(&n)
+        if !(1..=MAX_PACKED_ROWS).contains(&n)
             || source == 0
-            || columns > u32::MAX as usize / (16 * 4)
+            || columns > u32::MAX as usize / (n * 4)
             || rows > (u32::MAX as usize / 4) / n
             || (kind == Scalar(ScalarDType::F32)
                 && (rows * n).div_ceil(32) > limits.hardware.max_cube_count.0 as usize)
@@ -118,6 +118,7 @@ impl Plan {
             plan: self,
             data,
             converted,
+            starts: Vec::new(),
         })
     }
 }
@@ -126,6 +127,7 @@ pub(super) struct Upload<'a> {
     plan: Plan,
     data: Operand<'a>,
     converted: Option<(StaticSource, Vec<u8>)>,
+    starts: Vec<usize>,
 }
 
 struct Packed {
@@ -143,11 +145,48 @@ pub(super) struct Bound {
     plan: Plan,
     weight: Handle,
     input: Handle,
+    starts: Vec<usize>,
     pub output: ResidentLease,
     packed: Option<Packed>,
 }
 
 impl Upload<'_> {
+    /// Coalesce complete matrix views on a single original page. Scratch and
+    /// outputs remain linear in the sum of input counts, not the page span.
+    pub(super) fn select_rows(mut self, client: &Client, mut starts: Vec<usize>) -> Result<Self> {
+        let Operand::Resident(pages, _) = self.data else {
+            return Err(Error::State(
+                "indexed projection requires resident weights".into(),
+            ));
+        };
+        let first = *starts
+            .iter()
+            .min()
+            .ok_or_else(|| Error::State("empty weight selection".into()))?;
+        let p = self.plan;
+        let page = pages.packed(first)?.0;
+        for start in &mut starts {
+            if !page.contains(start)
+                || page.end - *start < p.rows
+                || !(*start - first).is_multiple_of(p.rows)
+            {
+                return Err(Error::State(
+                    "indexed projection outside matrix page".into(),
+                ));
+            }
+            *start -= first;
+        }
+        self.data = Operand::Resident(pages, first);
+        self.plan = Plan::new(client, p.kind, p.columns, p.rows, starts.len(), true)?;
+        if starts.iter().any(|&s| s != 0) {
+            if p.kind == Scalar(ScalarDType::F32) {
+                return Err(Error::Unsupported("indexed F32 window projection".into()));
+            }
+            self.starts = starts;
+        }
+        Ok(self)
+    }
+
     /// The caller binds the input once, including when a prior Write produces it.
     pub(super) fn bind(
         &self,
@@ -159,7 +198,10 @@ impl Upload<'_> {
         use DeviceAccess::{Read, Write};
         let plan = self.plan;
         let (weight, factors) = match self.data {
-            Operand::Resident(pages, first) => pages.bind(first..first + plan.rows, accesses)?,
+            Operand::Resident(pages, first) => {
+                let last = first + self.starts.iter().max().copied().unwrap_or(0);
+                pages.bind(first..last + plan.rows, accesses)?
+            }
             Operand::Window(raw) => {
                 let mut upload = |bytes: &[u8]| -> Result<_> {
                     let lease = init.upload_bytes(bytes, ImmutableWeights)?;
@@ -215,13 +257,19 @@ impl Upload<'_> {
             plan,
             weight,
             input: input.handle(),
+            starts: self.starts.clone(),
             output,
             packed,
         })
     }
 }
 
+fn packed_certificate_available(client: &Client) -> bool {
+    client.properties().hardware.max_bindings >= 9
+}
+
 pub(super) enum Validation<'a> {
+    /// Host checks the output and both packed planes, if present.
     Standalone,
     Intermediate(&'a Handle),
     Final(&'a Handle),
@@ -244,8 +292,8 @@ impl Bound {
         if self.input.size_in_used() != (4 * columns * n) as u64 {
             return Err(Error::State("HIP window activation extent".into()));
         }
-        // Standalone reads every plane. A flight reads only the final FP32
-        // values and the shared word, so packed refusals must always reach it.
+        // Final FP32 values still cross the host boundary. Packed failures
+        // must reach the word whenever the planes stay on device.
         let status = match validation {
             Validation::Standalone => None,
             Validation::Final(word) => self.packed.is_some().then_some(word),
@@ -253,7 +301,7 @@ impl Bound {
         };
         let output = self.output.handle();
         let packed = if let Some(p) = &self.packed {
-            let certificate = status.filter(|_| client.properties().hardware.max_bindings >= 9);
+            let certificate = status.filter(|_| packed_certificate_available(client));
             let pack = PreparedBlocks::prepare(
                 client,
                 &p.layout,
@@ -267,7 +315,7 @@ impl Bound {
                 },
             )?
             .for_packed_dot(certificate)?;
-            let dot = PackedRows::prepare(
+            let dot = PackedRows::prepare_mapped(
                 client,
                 &p.layout,
                 n,
@@ -281,6 +329,7 @@ impl Bound {
                     &p.rows.handle(),
                 ],
                 certificate,
+                &self.starts,
             )?;
             Some((pack, dot))
         } else {
@@ -294,6 +343,7 @@ impl Bound {
                 rows,
                 n,
                 [&self.weight, &self.input, &output],
+                &self.starts,
             )?)
         } else {
             None
@@ -362,16 +412,11 @@ impl Bound {
                     words,
                 );
             } else {
-                crate::program_kernels::certify_finite_strided::launch_unchecked(
+                super::super::ResidentProgram::certify_plane(
                     client,
-                    grid(words),
-                    threads(),
-                    arg(&self.output.handle(), words),
-                    arg(status, 1),
-                    0,
-                    words as u32,
-                    1,
+                    &self.output.handle(),
                     words,
+                    status,
                 );
             }
         }
@@ -390,9 +435,20 @@ impl HipWindowProjector {
         let client = self.service.client();
         let n = plan.n;
         let len = plan.rows * n;
-        let scratch = size_of_val(x) + plan.scratch;
-        let flags = plan.layout.map_or(0, |l| n * (l.blocks + l.rows));
-        let transfer = checked_sum([plan.transfer, size_of_val(x), 4 * (len + flags)])?;
+        let scratch = checked_sum([size_of_val(x), plan.scratch])?;
+        let flag_words = plan.layout.map_or(0, |l| n * (l.blocks + l.rows));
+        // One zero upload and one readback. Keep the original plane reads
+        // if the extra scratch word would change tile eligibility.
+        let compact = flag_words > 2
+            && packed_certificate_available(client)
+            && (scratch + 4) as u64 <= client.properties().memory.max_page_size
+            && checked_sum([plan.weights, scratch, 4])? <= self.service.remaining_capacity()?;
+        let (scratch, status_bytes) = if compact {
+            (scratch + 4, 8)
+        } else {
+            (scratch, 4 * flag_words)
+        };
+        let transfer = checked_sum([plan.transfer, size_of_val(x), 4 * len, status_bytes])?;
         let host = self.staging(transfer)?;
         let upload = plan.prepare(&self.source, name, data)?;
         let values = self
@@ -401,16 +457,35 @@ impl HipWindowProjector {
                 let input = init.upload_bytes(f32::as_bytes(x), BufferRole::Scratch)?;
                 let mut accesses = vec![(input.clone(), DeviceAccess::Read)];
                 let dot = upload.bind(&mut init, &mut accesses, &input)?;
+                let status = if compact {
+                    let word = init.upload_zeroed(4, BufferRole::Scratch)?;
+                    accesses.push((word.clone(), DeviceAccess::Write));
+                    Some(word)
+                } else {
+                    None
+                };
                 self.settle(init, accesses.iter().map(|(l, _)| l)).await?;
                 active(cancelled)?;
                 let output = &dot.output;
-                let mut back = vec![output.readback(0, output.bytes())?];
-                if let Some(p) = &dot.packed {
-                    for flags in [&p.blocks, &p.rows] {
-                        back.push(flags.readback(0, flags.bytes())?);
+                let values = output.readback(0, output.bytes())?;
+                let word;
+                let (validation, back) = if let Some(status) = status {
+                    word = status.handle();
+                    (
+                        Validation::Final(&word),
+                        vec![values, status.readback(0, 4)?],
+                    )
+                } else {
+                    let mut back = vec![values];
+                    if let Some(p) = &dot.packed {
+                        for flags in [&p.blocks, &p.rows] {
+                            back.push(flags.readback(0, flags.bytes())?);
+                        }
                     }
-                }
-                let launch = dot.prepare(client, Validation::Standalone)?;
+                    (Validation::Standalone, back)
+                };
+                let launch = dot.prepare(client, validation)?;
+                active(cancelled)?;
                 let flight = self.arm(0, &accesses, &host)?;
                 launch()?;
                 #[cfg(all(test, feature = "hardware-abort-probe"))]

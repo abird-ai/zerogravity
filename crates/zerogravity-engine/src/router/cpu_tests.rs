@@ -151,7 +151,7 @@ impl PreparedModel for MockModel {
         Arc::new(MockTokenizer)
     }
     fn max_context(&self) -> usize {
-        128
+        128.max(2 * self.prefill)
     }
 
     fn max_token_bytes(&self) -> usize {
@@ -331,6 +331,70 @@ fn scheduler_bounds_prefill_quanta_and_round_robins_independent_sessions() {
     }
     drop(log);
     drop((first, second, router, model));
+    assert_eq!(host.snapshot().unwrap().1, 0);
+}
+
+#[test]
+fn coarse_prefill_rotates_an_aged_queue_between_decode_bursts() {
+    let host = HostPool::isolated(256).unwrap();
+    let gate = Arc::new(Gate::default());
+    let mut model = MockModel::new(&host, Some(gate.clone()));
+    Arc::get_mut(&mut model).unwrap().prefill = 512;
+    let mut router = Router::with_executor::<HostLogits>(
+        BTreeMap::from([("model".into(), model.clone() as Arc<dyn LogitModel>)]),
+        host.clone(),
+        WorkerConfig {
+            workers: 1,
+            active: 3,
+            context: 1024,
+            output: 36,
+            max_pending: Some(2),
+            policy: WorkPolicy::interleaved(3, model.prefill),
+        },
+    )
+    .unwrap();
+    let mut decode = request("x");
+    decode.max_tokens = 36;
+    let first = router.request(decode).unwrap();
+    gate.entered();
+    let peers = ["a", "b"].map(|s| router.request(request(&s.repeat(1023))).unwrap());
+    gate.release();
+    assert!(matches!(
+        first.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+        ResponseEvent::Done {
+            completion_tokens: 36,
+            ..
+        }
+    ));
+    for peer in &peers {
+        assert_eq!(done(peer), "AB");
+    }
+    router.shutdown().unwrap();
+    let mut decodes = 0;
+    let mut prompts = Vec::new();
+    for &(id, step, tokens) in model.log.lock().unwrap().iter() {
+        match (id, step) {
+            (0, "decode") => decodes += 1,
+            (1 | 2, "chunk" | "last") => prompts.push((decodes, id, step, tokens)),
+            _ => {}
+        }
+    }
+    // Sixteen decode-only rounds, then decode first in the shared turn.
+    // Once decode drains, both terminal spans must still produce readouts.
+    assert_eq!(
+        prompts,
+        [
+            (17, 1, "chunk", 512),
+            (34, 2, "chunk", 512),
+            (35, 1, "last", 511),
+            (35, 2, "last", 511),
+        ]
+    );
+    let counters = router.scheduler_snapshot().counters;
+    assert_eq!((counters.active, counters.failed), (0, 0));
+    // Only the two state-only chunks add work beyond the output tokens.
+    assert_eq!((counters.groups, counters.output_tokens), (42, 40));
+    drop((first, peers, router, model));
     assert_eq!(host.snapshot().unwrap().1, 0);
 }
 

@@ -106,8 +106,11 @@ greedy positions using AVX2. Other CPU kernel choices can round differently.
   ROCm uploads the full model in windows with a 48 GiB device
   envelope. Both backends served overlapping completions. With automatic
   device admission on gfx1151, all four GGUFs served 8,193 and 16,389
-  input tokens plus 32 output tokens at 17,408 context. These are
-  single-request checks, not general quality or concurrency guarantees.
+  input tokens plus 32 output tokens at 17,408 context. CPU served those
+  lengths with IQ1, cached Q4 and cached Q8. When weights exceed RAM,
+  [repeated storage reads](../.agents/docs/CURRENT_BASELINE.md#qwen38-27b-windowed-cpu-extended-histories)
+  can make even a single request take tens of minutes. These checks do
+  not establish general quality or concurrency.
 - **Qwen3.5 one-bit mixes:** Majipa Q1_0 and IQ1_M completed short requests on
   CPU and ROCm, but **none followed the one-word instruction**. Q1_0
   returned only newlines; 0.8B IQ1_M text differed between backends.
@@ -172,10 +175,10 @@ original configuration and tokenizer. Explicit cache names take precedence.
   worker. Auto chooses CPU. Explicit ROCm runs forward arithmetic and state
   on the GPU. Sessions share immutable device weights; only unplaced
   matrices use host-managed windows. The host still coordinates token
-  history and intermediate transfers. ROCm batches recurrent updates
-  and dense attention during prefill. When an expert’s weights fit in
-  full tiles, gate/up, activation and down projection can stay on device
-  without intermediate readback. No silent CPU fallback. Both require a
+  history and intermediate transfers. ROCm batches recurrent updates,
+  causal attention, pooled keys and dilated convolution during prefill.
+  When complete tiles fit, [stream mixing and expert projections](../.agents/docs/CURRENT_BASELINE.md#qwen4-35b-a3b-rocm)
+  can keep their intermediate activations on device. No silent CPU fallback. Both require a
   CPU-enabled build.
 - CPU GGUF can share verified dense weights and complete expert matrices
   in RAM. It budgets for all active sessions and one prompt batch first.

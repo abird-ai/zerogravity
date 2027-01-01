@@ -493,8 +493,12 @@ impl PackedBatch<'_> {
                     .and_then(|p| quantization::sixteen_dot(matrix.kind, p, batch))
             });
             let paired = pairs.iter().take_while(|d| d.is_some()).count() * 16;
-            // Only affine K has an active eight-column borrowed layout.
-            let groups = if STRIPED || matches!(matrix.kind, Quantized(Q4K | Q5K)) {
+            // Grid readers borrow the original packs, including routed groups
+            // without space for striped copies. Affine K stages only metadata.
+            let groups = if STRIPED
+                || matches!(matrix.kind, Quantized(Q4K | Q5K))
+                || quantization::is_grid(matrix.kind)
+            {
                 self.packs[paired..].as_chunks::<8>().0
             } else {
                 &[]

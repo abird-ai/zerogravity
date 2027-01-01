@@ -2,12 +2,10 @@
 use super::tile::{Plan, Upload, Validation};
 use super::*;
 use crate::{
-    hip::ordered_f32::Operation,
-    program_kernels::{MAX_WORD_OPS, OUTSIDE_INTERVAL},
-    resident_program::checked_sum,
-    source_transcendentals::TABLES,
+    hip::ordered_f32::Operation, resident_program::checked_sum, source_transcendentals::TABLES,
 };
 use futures_lite::future::block_on;
+use std::borrow::Cow;
 use zerogravity_artifacts::source_weights::{WindowSwiGlu, WindowWorkspace};
 
 impl<'a> Matrix<'a> {
@@ -35,10 +33,10 @@ impl<'a> Matrix<'a> {
         result.ok_or_else(invalid)
     }
 
-    fn resident(self, source: &VerifiedTensorSource, plan: Plan) -> Result<Upload<'a>> {
+    pub(super) fn resident(self, source: &VerifiedTensorSource, plan: Plan) -> Result<Upload<'a>> {
         let pages = self
             .pages
-            .ok_or_else(|| Error::State("missing resident SwiGLU page".into()))?;
+            .ok_or_else(|| Error::State("missing resident projection page".into()))?;
         plan.prepare(
             source,
             &self.tensor.name,
@@ -51,7 +49,7 @@ struct Chain<'a, T> {
     gate: T,
     up: Option<T>,
     down: T,
-    input: &'a [f32],
+    input: Cow<'a, [f32]>,
     width: usize,
     elements: usize,
 }
@@ -65,17 +63,82 @@ impl<'a> Planned<'a> {
             .flatten()
     }
 
-    fn resident(&self, source: &VerifiedTensorSource) -> Result<Chain<'a, Upload<'a>>> {
-        let view = |(m, p): (Matrix<'a>, Plan)| m.resident(source, p);
+    fn inputs(&self) -> usize {
+        self.input.len() / self.gate.0.columns
+    }
+
+    fn shares_pages(&self, other: &Self) -> Result<bool> {
+        if self.up.is_some() != other.up.is_some() {
+            return Ok(false);
+        }
+        for ((left, _), (right, _)) in self.matrices().zip(other.matrices()) {
+            let (Some(a), Some(b)) = (left.pages, right.pages) else {
+                return Ok(false);
+            };
+            let start = left.matrix.first_row();
+            let next = right.matrix.first_row();
+            if !std::ptr::eq(a, b)
+                || left.rows != right.rows
+                || left.columns != right.columns
+                || left.tensor.kind == StoredTensorEncoding::Scalar(ScalarDType::F32)
+                || !start.abs_diff(next).is_multiple_of(left.rows)
+                || !a.packed(start)?.0.contains(&next)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// One ordered activation plane and one launch per projection. Each
+    /// input keeps the selected row base in its own authenticated stack.
+    fn resident_group(owner: &HipWindowProjector, group: &[Self]) -> Result<Chain<'a, Upload<'a>>> {
+        let first = &group[0];
+        let view = |select: fn(&Self) -> (Matrix<'a>, Plan)| {
+            let (m, p) = select(first);
+            let upload = m.resident(&owner.source, p)?;
+            if group.len() == 1 {
+                return Ok(upload);
+            }
+            let starts = group
+                .iter()
+                .flat_map(|c| std::iter::repeat_n(select(c).0.matrix.first_row(), c.inputs()))
+                .collect();
+            upload.select_rows(owner.service.client(), starts)
+        };
         Ok(Chain {
-            gate: view(self.gate)?,
-            up: self.up.map(view).transpose()?,
-            down: view(self.down)?,
-            input: self.input,
-            width: self.width,
-            elements: self.elements,
+            gate: view(|c| c.gate)?,
+            up: first
+                .up
+                .map(|_| view(|c| c.up.expect("matching SwiGLU chains")))
+                .transpose()?,
+            down: view(|c| c.down)?,
+            input: if group.len() == 1 {
+                first.input.clone()
+            } else {
+                let mut input = Vec::with_capacity(group.iter().map(|c| c.input.len()).sum());
+                for chain in group {
+                    input.extend_from_slice(&chain.input);
+                }
+                Cow::Owned(input)
+            },
+            width: first.width,
+            elements: group.iter().map(|c| c.elements).sum(),
         })
     }
+}
+
+fn fits_chain(
+    gate: Matrix<'_>,
+    up: Option<Matrix<'_>>,
+    down: Matrix<'_>,
+    n: usize,
+    grid: usize,
+) -> bool {
+    down.columns <= grid / n
+        && [Some(gate), up, Some(down)].into_iter().flatten().all(|m| {
+            m.tile == m.rows && m.rows <= (8 << 20) / n && (m.rows * n).div_ceil(32) <= grid
+        })
 }
 
 impl HipWindowProjector {
@@ -121,17 +184,7 @@ impl HipWindowProjector {
         let n = input.len() / gate.columns;
         let limits = client.properties();
         let max_grid = limits.hardware.max_cube_count.0 as usize;
-        let mut producers = [Some(gate), up].into_iter().flatten();
-        if n > MAX_INPUT_ROWS
-            || width > max_grid / n
-            || producers.clone().chain([down]).any(|m| {
-                m.tile != m.rows || m.rows > (8 << 20) / n || (m.rows * n).div_ceil(32) > max_grid
-            })
-            || producers.any(|m| {
-                matches!(m.tensor.kind, StoredTensorEncoding::Scalar(_))
-                    && m.rows > MAX_WORD_OPS / n
-            })
-        {
+        if n > MAX_INPUT_ROWS || !fits_chain(gate, up, down, n, max_grid) {
             return Ok(None);
         }
         let plan = |m: Matrix<'a>| {
@@ -149,7 +202,7 @@ impl HipWindowProjector {
             gate: plan(gate)?,
             up: up.map(plan).transpose()?,
             down: plan(down)?,
-            input,
+            input: Cow::Borrowed(input),
             width,
             elements: width * n,
         }))
@@ -162,7 +215,7 @@ impl HipWindowProjector {
     ) -> Result<Option<Vec<Vec<f32>>>> {
         active(cancelled)?;
         self.service.ensure_usable()?;
-        if jobs.is_empty() || jobs.len() > 8 {
+        if jobs.is_empty() || jobs.len() > WindowSwiGlu::MAX_CHAINS {
             return Ok(None);
         }
         let mut chains = Vec::with_capacity(jobs.len());
@@ -178,14 +231,6 @@ impl HipWindowProjector {
         if chains.len() > 1 && weights != 0 {
             return Ok(None);
         }
-        for (m, _) in matrices() {
-            if let Some(pages) = m.pages {
-                let first = m.matrix.first_row();
-                if pages.packed(first)?.0.end - first < m.rows {
-                    return Ok(None);
-                }
-            }
-        }
         let tables = self
             .source
             .gguf_architecture()
@@ -195,7 +240,7 @@ impl HipWindowProjector {
         let inputs = checked_sum(
             chains
                 .iter()
-                .map(|c| size_of_val(c.input))
+                .map(|c| size_of_val(c.input.as_ref()))
                 .chain([table_bytes]),
         )?;
         // One activation per chain and one shared sticky word. No host gate/up.
@@ -207,7 +252,8 @@ impl HipWindowProjector {
         )?;
         let fresh = checked_sum([weights, scratch])?;
         let page = self.service.client().properties().memory.max_page_size;
-        if fresh > self.service.remaining_capacity()?
+        if (chains.len() > 1 && fresh > Self::TURN_BYTES)
+            || fresh > self.service.remaining_capacity()?
             || chains
                 .iter()
                 .any(|c| (12 * c.elements + 4 + table_bytes) as u64 > page)
@@ -217,11 +263,7 @@ impl HipWindowProjector {
         let transfer = checked_sum(
             matrices()
                 .map(|(_, p)| p.transfer)
-                .chain(
-                    chains
-                        .iter()
-                        .map(|c| 4 * c.down.0.rows * (c.input.len() / c.gate.0.columns)),
-                )
+                .chain(chains.iter().map(|c| 4 * c.down.0.rows * c.inputs()))
                 .chain([inputs, 8]),
         )?;
         let source = &self.source;
@@ -248,10 +290,39 @@ impl HipWindowProjector {
             ))
         };
         let results = if weights == 0 {
-            let views = chains
-                .iter()
-                .map(|c| c.resident(source))
-                .collect::<Result<Vec<_>>>()?;
+            let mut views = Vec::new();
+            let mut rest = chains.as_slice();
+            let limits = self.service.client().properties();
+            let grid = limits.hardware.max_cube_count;
+            while let Some(first) = rest.first() {
+                let mut count = 1;
+                let mut n = first.inputs();
+                // The combined buffers have the same total charge. Keep
+                // independent bindings across pages or outside tile limits.
+                for next in &rest[1..] {
+                    n += next.inputs();
+                    if n > crate::quantization::activation_fused::MAX_PACKED_ROWS
+                        || n > grid.1 as usize
+                        || scratch as u64 > page
+                        || !fits_chain(
+                            first.gate.0,
+                            first.up.map(|(m, _)| m),
+                            first.down.0,
+                            n,
+                            grid.0 as usize,
+                        )
+                        || first
+                            .matrices()
+                            .any(|(m, _)| m.columns > grid.0 as usize / n)
+                        || !first.shares_pages(next)?
+                    {
+                        break;
+                    }
+                    count += 1;
+                }
+                views.push(Planned::resident_group(self, &rest[..count])?);
+                rest = &rest[count..];
+            }
             let results = run(&views)?;
             for (m, _) in matrices() {
                 source.require_current_matrix(m.matrix)?;
@@ -266,7 +337,7 @@ impl HipWindowProjector {
                             gate,
                             up,
                             down,
-                            input: c.input,
+                            input: Cow::Borrowed(&c.input),
                             width: c.width,
                             elements: c.elements,
                         }])
@@ -280,15 +351,29 @@ impl HipWindowProjector {
                 }
             })?
         };
-        let mut outputs = Vec::with_capacity(results.len());
+        let mut outputs = Vec::with_capacity(chains.len());
         for values in results {
-            let mut output = vec![0.; values.len() / 4];
-            Readout {
-                values,
-                _host: host.clone(),
+            let mut rest = &values[..];
+            while !rest.is_empty() {
+                let chain = chains
+                    .get(outputs.len())
+                    .ok_or_else(|| Error::State("unexpected HIP expert output".into()))?;
+                let len = chain.down.0.rows * chain.inputs();
+                let (head, tail) = rest
+                    .split_at_checked(4 * len)
+                    .ok_or_else(|| Error::State("short HIP expert output".into()))?;
+                outputs.push(
+                    head.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|&word| f32::from_le_bytes(word))
+                        .collect(),
+                );
+                rest = tail;
             }
-            .copy_to(&mut output);
-            outputs.push(output);
+        }
+        if outputs.len() != chains.len() {
+            return Err(Error::State("incomplete HIP expert output".into()));
         }
         active(cancelled)?;
         Ok(Some(outputs))
@@ -317,7 +402,7 @@ impl HipWindowProjector {
         };
         let mut bound = Vec::with_capacity(chains.len());
         for dots in chains {
-            let input = init.upload_bytes(f32::as_bytes(dots.input), Scratch)?;
+            let input = init.upload_bytes(f32::as_bytes(&dots.input), Scratch)?;
             let gate = dots.gate.bind(&mut init, &mut accesses, &input)?;
             let up = dots
                 .up
@@ -400,25 +485,9 @@ impl HipWindowProjector {
         if self.cancel_swiglu.swap(false, Ordering::AcqRel) {
             cancelled.store(true, Ordering::Release);
         }
-        let mut results = physical::finish_many(flight, &outputs, &back, cancelled, |read| {
-            // Physical readback checks each exact byte extent. Validate every
-            // output even for cancellation or a lone vector interval refusal.
-            let (values, status) = read.split_at(outputs.len());
-            for (bytes, output) in values.iter().zip(&outputs) {
-                physical::validate_readout(std::slice::from_ref(bytes), 1, output.bytes() / 4)?;
-            }
-            if tables.is_none() && status[0][..] == OUTSIDE_INTERVAL.to_le_bytes() {
-                return Ok(Some(Error::Unsupported(
-                    "HIP vector SiLU outside the qualified interval".into(),
-                )));
-            }
-            if status[0][..] != [0; 4] {
-                return Err(Error::State("HIP SwiGLU status".into()));
-            }
-            Ok(None)
-        })
-        .await?;
-        results.pop(); // shared status
+        let results =
+            physical::finish_activated(flight, &outputs, &back, cancelled, tables.is_none())
+                .await?;
         Ok(results)
     }
 }

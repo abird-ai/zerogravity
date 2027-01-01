@@ -350,7 +350,7 @@ fn run(check: Check) -> Result<()> {
     if matches!(check, Check::Operators) {
         ngram_rows(&projector, &cancel)?;
         ranked_rows(&projector, &cancel)?;
-        expert_swiglu(&projector, &prompt.ids()[..4], &cancel)?;
+        expert_swiglu(&projector, &prompt.ids()[..4], wide, &cancel)?;
         mapped_attention(&projector, &cancel)?;
         #[cfg(feature = "hardware-abort-probe")]
         cancelled_prompt_planes(&projector, &cancel)?;
@@ -372,7 +372,7 @@ fn run(check: Check) -> Result<()> {
         assert!(!arbiter.snapshot(&key)?.fenced);
     } else {
         if wide {
-            expert_swiglu(&projector, &prompt.ids()[..4], &cancel)?;
+            expert_swiglu(&projector, &prompt.ids()[..4], wide, &cancel)?;
         }
         let mut gpu = model.projected_session(512, &projector, &cancel)?;
         let mut cpu = model.session(512, &cancel)?;
@@ -529,7 +529,10 @@ fn run(check: Check) -> Result<()> {
         }
         // Duplicate token and n-gram rows across a multi-batch gather, state only.
         let p = prompt.ids();
-        let tail = [p[0], p[1], p[2], p[3], p[4], p[0], p[1], p[2]];
+        // Cross a full resident turn, including repeated routes and an odd
+        // suffix, against independently tiled CPU state.
+        let count = if full { projector.prompt_rows() + 1 } else { 8 };
+        let tail: Vec<_> = p.iter().copied().cycle().take(count).collect();
         let end = cpu.prefill_without_logits(&tail, &cancel)?.frontier();
         assert_eq!(gpu.prefill_without_logits(&tail, &cancel)?.frontier(), end);
         assert!(gpu.same_committed_state(&cpu)?);
@@ -823,11 +826,12 @@ fn ranked_rows(projector: &HipWindowProjector, cancel: &AtomicBool) -> Result<()
     exact_words(&[3., -1.], &output, "ranked then shared")
 }
 
-// Real embeddings, one shared expert and one nonzero routed plane.
+// Real embeddings, shared and nonadjacent routed expert planes.
 // Compare the full-tile flight with separate HIP projections and SiLU.
 fn expert_swiglu(
     projector: &HipWindowProjector,
     tokens: &[u32],
+    wide: bool,
     cancel: &AtomicBool,
 ) -> Result<()> {
     use zerogravity_artifacts::source_weights::WindowSwiGlu;
@@ -909,7 +913,42 @@ fn expert_swiglu(
                 assert_eq!(batch.len(), 2);
                 exact_words(&actual[actual.len() - down.rows()..], &batch[0], label)?;
                 exact_words(&actual, &batch[1], label)?;
-                if label == "shared" {
+                if label == "routed" {
+                    // Nonadjacent planes, descending row starts, unequal counts.
+                    let other = |role: &str| {
+                        source
+                            .gguf_experts(&format!("blk.0.ffn_{role}_exps.weight"))?
+                            .select(3)
+                    };
+                    let g = other(if merged { "gate_up" } else { "gate" })?;
+                    let u = (!merged).then(|| other("up")).transpose()?;
+                    let d = other("down")?;
+                    let single = projector
+                        .try_swiglu_gguf(&g, u.as_ref(), &d, last, cancel)?
+                        .expect("other expert");
+                    // Seventeen rows in one ragged pack, including repeated starts.
+                    let _batch = source.reserve_workspace(4 * size_of_val(input))?;
+                    let jobs = [
+                        WindowSwiGlu::Gguf {
+                            gate: &g,
+                            up: u.as_ref(),
+                            down: &d,
+                            input: last,
+                        },
+                        chain(input),
+                        chain(input),
+                        chain(input),
+                        chain(input),
+                    ];
+                    let grouped = projector
+                        .try_swiglu_batch(&jobs, cancel)?
+                        .expect("routed batch");
+                    exact_words(&single, &grouped[0], "selected packed plane")?;
+                    assert_eq!(grouped.len(), jobs.len());
+                    for rows in &grouped[1..] {
+                        exact_words(&actual, rows, "selected packed rows")?;
+                    }
+                } else {
                     let tied = projector
                         .try_swiglu_gguf(&gate, Some(&gate), &down, last, cancel)?
                         .expect("tied reads in a single flight");
@@ -969,6 +1008,36 @@ fn expert_swiglu(
             let actual = projector
                 .try_swiglu_original(&gate, up.as_ref(), &down, input, cancel)?
                 .unwrap_or_else(|| panic!("{label} original SwiGLU declined"));
+            // The lookup table can stream even when all expert planes fit.
+            if label == "routed" && wide {
+                let last = &input[input.len() - gate.columns()..];
+                let other =
+                    |role: &str| source.expert_matrix(&format!("{mlp}.experts.{role}_proj"), 3);
+                let g = other("gate_up")?;
+                let d = other("down")?;
+                let single = projector
+                    .try_swiglu_original(&g, None, &d, last, cancel)?
+                    .expect("other expert");
+                let jobs = [
+                    WindowSwiGlu::Original {
+                        gate: &g,
+                        up: None,
+                        down: &d,
+                        input: last,
+                    },
+                    WindowSwiGlu::Original {
+                        gate: &gate,
+                        up: None,
+                        down: &down,
+                        input,
+                    },
+                ];
+                let grouped = projector
+                    .try_swiglu_batch(&jobs, cancel)?
+                    .expect("routed batch");
+                exact_words(&single, &grouped[0], "selected half plane")?;
+                exact_words(&actual, &grouped[1], "selected half rows")?;
+            }
             let project = |p| projector.project_original(p, input, cancel);
             let hidden = activate(project(&gate)?, up.as_ref().map(project).transpose()?)?;
             let expected = projector.project_original(&down, &hidden, cancel)?;
@@ -1162,11 +1231,21 @@ fn mapped_attention(projector: &HipWindowProjector, cancel: &AtomicBool) -> Resu
         *v = -f32::from_bits(1);
     }
 
-    // Replay a private suffix across a pitch change with distinct query rows.
+    // Replay distinct queries at frontiers 31..=36. After a dense row,
+    // compact widths 31, 32, 33, 32, 32 cross the pitch boundary both ways.
+    let gaps: &[&[usize]] = &[&[], &[3], &[17], &[1], &[0, 5, 34], &[8, 21, 22, 31]];
+    let mut positions = Vec::new();
+    let mut ends = Vec::new();
+    for (i, omitted) in gaps.iter().enumerate() {
+        if !omitted.is_empty() {
+            positions.extend((0..31 + i).filter(|p| !omitted.contains(p)));
+        }
+        ends.push(positions.len());
+    }
     let row = kv_heads * width;
     let prefix = 30 * row;
-    let end = prefix + 4 * row;
-    let queries = samples(4 * query.len());
+    let end = prefix + gaps.len() * row;
+    let queries = samples(gaps.len() * query.len());
     bank.append(&keys[..prefix], &values[..prefix], cancel)?;
     let mut actual = vec![f32::NAN; queries.len()];
     let dense = KvQuery {
@@ -1193,6 +1272,34 @@ fn mapped_attention(projector: &HipWindowProjector, cancel: &AtomicBool) -> Resu
         )
         .is_err()
     );
+    // Move the second mask to the first row: token 31 is still in its future.
+    let mut future = ends.clone();
+    future[0] = ends[1];
+    assert!(
+        bank.attend_suffix(
+            KvQuery {
+                positions: &positions,
+                ..dense
+            },
+            &future,
+            &mut actual,
+            cancel,
+        )
+        .is_err()
+    );
+    let mut mapped = [false, true].map(|preserve| (preserve, vec![f32::NAN; queries.len()]));
+    for (preserve, out) in &mut mapped {
+        bank.attend_suffix(
+            KvQuery {
+                positions: &positions,
+                preserve_lanes: *preserve,
+                ..dense
+            },
+            &ends,
+            out,
+            cancel,
+        )?;
+    }
     bank.attend(dense, &mut actual, cancel)?;
     bank.begin(&authority)?;
     for (k, v) in keys[..prefix]
@@ -1202,6 +1309,8 @@ fn mapped_attention(projector: &HipWindowProjector, cancel: &AtomicBool) -> Resu
         bank.append(k, v, cancel)?;
     }
     let mut expected = vec![f32::NAN; queries.len()];
+    let mut scalar = vec![f32::NAN; query.len()];
+    let mut offset = 0;
     for (i, (q, out)) in queries
         .chunks_exact(query.len())
         .zip(expected.chunks_exact_mut(query.len()))
@@ -1223,6 +1332,24 @@ fn mapped_attention(projector: &HipWindowProjector, cancel: &AtomicBool) -> Resu
             out,
             cancel,
         )?;
+        for (preserve, batch) in &mapped {
+            bank.attend(
+                KvQuery {
+                    query: q,
+                    positions: &positions[offset..ends[i]],
+                    preserve_lanes: *preserve,
+                    scale,
+                },
+                &mut scalar,
+                cancel,
+            )?;
+            exact_words(
+                &scalar,
+                &batch[i * q.len()..][..q.len()],
+                &format!("mapped KV suffix row={i} preserve_lanes={preserve}"),
+            )?;
+        }
+        offset = ends[i];
     }
     exact_words(&expected, &actual, "dense KV across 32 lanes")?;
     bank.begin(&authority)?;
@@ -1451,13 +1578,64 @@ fn pooled_selection(
     let query_gamma = gamma("q_norm")?;
     let mut selected = vec![usize::MAX; limit];
     let mut ties = 0;
-    // Cross the first sparse boundary twice; discard one proposal that
-    // completed a group and started another, then recover three prior keys.
-    for (end, discard) in [(2051, false), (2054, true), (2057, false), (2060, false)] {
+    // Start a partial, carry it across full turns, then end exactly on a
+    // group boundary. Cross the sparse cutoff twice with a discarded draft.
+    let mut unranked = Vec::with_capacity(32 * width);
+    for (end, discard) in [
+        (3, false),
+        (2048, false),
+        (2051, false),
+        (2054, true),
+        (2057, false),
+        (2060, false),
+    ] {
         let first = index.position();
-        let root = authority.begin_advance((end - first) as u64)?;
         bank.begin(&authority)?;
         assert_eq!(bank.frontier(), first);
+        if first == 3 {
+            // Exercise the no-score-plane selector too: both groups tie on zero Q.
+            let _short = authority.begin_advance(5)?;
+            let zeros = vec![0.; heads.max(4) * width];
+            assert!(bank.try_append_keys(&zeros[..4 * width], &key_gamma, cancel)?);
+            let tied = bank.append(
+                PoolRow {
+                    key: &zeros[..width],
+                    key_gamma: &key_gamma,
+                    query: &zeros[..heads * width],
+                    query_gamma: &query_gamma,
+                    selected: &mut selected[..1],
+                },
+                cancel,
+            )?;
+            assert!(tied && selected[0] == 0);
+            bank.begin(&authority)?;
+            assert_eq!(bank.frontier(), first);
+        }
+        if discard {
+            // State-only rows past the cutoff can close multiple groups.
+            // Abandon that suffix and recover the three published partial keys.
+            let _draft = authority.begin_advance((capacity - first) as u64)?;
+            let draft = vec![0.; (capacity - first) * width];
+            #[cfg(feature = "hardware-abort-probe")]
+            {
+                projector.cancel_pool.store(true, Ordering::Release);
+                let err = bank
+                    .try_append_keys(&draft, &key_gamma, cancel)
+                    .unwrap_err();
+                assert!(
+                    matches!(err, Error::State(ref text) if text == "cancelled after window dispatch"),
+                    "{err}"
+                );
+                cancel.store(false, Ordering::Release);
+                assert_eq!(bank.frontier(), first);
+                bank.begin(&authority)?;
+            }
+            assert!(bank.try_append_keys(&draft, &key_gamma, cancel)?);
+            assert_eq!(bank.frontier(), capacity);
+            bank.begin(&authority)?;
+            assert_eq!(bank.frontier(), first);
+        }
+        let root = authority.begin_advance((end - first) as u64)?;
         #[cfg(feature = "hardware-abort-probe")]
         if discard {
             projector.cancel_pool.store(true, Ordering::Release);
@@ -1490,35 +1668,41 @@ fn pooled_selection(
             };
             let cpu = attempt.push(&inputs[token * hidden..][..hidden])?;
             let groups = (p + 1) / ratio;
-            let sparse = groups > limit;
+            let key = &keys[token * width..][..width];
+            if groups <= limit {
+                unranked.extend_from_slice(key);
+                if unranked.len() == 32 * width || p + 1 == end {
+                    assert!(bank.try_append_keys(&unranked, &key_gamma, cancel)?);
+                    assert_eq!(bank.frontier(), p + 1);
+                    unranked.clear();
+                }
+                assert!(!cpu.cutoff_tied());
+                if p == 2050 {
+                    assert!(cpu.positions().eq(0..2051));
+                }
+                continue;
+            }
+            assert!(unranked.is_empty());
             selected.fill(usize::MAX);
             let tied = bank.append(
                 PoolRow {
-                    key: &keys[token * width..][..width],
+                    key,
                     key_gamma: &key_gamma,
-                    query: if sparse {
-                        &queries[token * heads * width..][..heads * width]
-                    } else {
-                        &[]
-                    },
+                    query: &queries[token * heads * width..][..heads * width],
                     query_gamma: &query_gamma,
-                    selected: if sparse { &mut selected } else { &mut [] },
+                    selected: &mut selected,
                 },
                 cancel,
             )?;
             assert_eq!(tied, cpu.cutoff_tied(), "QSA tie at {p}");
-            if sparse {
-                let positions = selected
-                    .iter()
-                    .flat_map(|&g| g * ratio..(g + 1) * ratio)
-                    .chain(groups * ratio..p + 1);
-                assert!(cpu.positions().eq(positions), "QSA selection at {p}");
-                ties += usize::from(tied);
-                if p == 2055 {
-                    assert!(tied && selected.iter().copied().eq(0..limit));
-                }
-            } else if p == 2050 {
-                assert!(cpu.positions().eq(0..2051));
+            let positions = selected
+                .iter()
+                .flat_map(|&g| g * ratio..(g + 1) * ratio)
+                .chain(groups * ratio..p + 1);
+            assert!(cpu.positions().eq(positions), "QSA selection at {p}");
+            ties += usize::from(tied);
+            if p == 2055 {
+                assert!(tied && selected.iter().copied().eq(0..limit));
             }
         }
         assert_eq!(bank.frontier(), end);
