@@ -299,6 +299,13 @@ identities and historical evidence while migrating actual consumers.
   each substantial batch before tackling smaller wins. Check the actual selected
   path and affected previous wins; correctness alone does not establish reuse
   or performance. Claim speedups only where measured.
+- **Recheck direction during long runs.** Ask whether the next action measures,
+  removes or validates the largest outstanding cost. If not, redirect. If
+  attribution is missing, measure first; if blocked, name the blocker and take
+  the largest unblocked cost. Recheck whole-path reuse at the same time.
+  [Pi](.pi/extensions/zerogravity.ts) prompts on the first active request,
+  after compaction or branch changes, then every 12 requests or 10 minutes
+  (whichever comes first, on the next request). No idle wakeups or extra reports.
 - **Compound small wins.** Accept repeatable net-positive optimizations even
   when individually small, especially simpler shared primitives and lower
   dispatch, bandwidth or allocation overhead. Select by actual regime; a
